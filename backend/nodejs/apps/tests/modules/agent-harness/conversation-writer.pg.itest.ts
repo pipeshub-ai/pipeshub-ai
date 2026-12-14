@@ -13,6 +13,7 @@
  */
 import 'reflect-metadata';
 import { expect } from 'chai';
+import mongoose from 'mongoose';
 import { scheduledConversationOrigin } from '../../../src/modules/agent-harness/transport/scheduled-turn-mark';
 import { PgConversationRepository } from '../../../src/libs/repositories/conversation/pg';
 import {
@@ -24,6 +25,7 @@ import { PgHarnessChatSessionRepository } from '../../../src/libs/repositories/a
 import { PgHarnessConversationWriter } from '../../../src/libs/repositories/agent-harness/conversation-writer/pg';
 import { PgHarnessHistorySource } from '../../../src/libs/repositories/agent-harness/history-source/pg';
 import { runFailureFields } from '../../../src/libs/repositories/agent-harness/conversation-writer/mongo';
+import { setHostAnswerFields } from '../../../src/modules/agent-harness/application/host-answer-fields';
 import {
   appendMessages,
   buildUserQueryMessage,
@@ -52,6 +54,7 @@ import type { Tx } from '../../../src/libs/repositories/uow';
 import {
   PgStack,
   hexOrg,
+  inOrg,
   pgBins,
   pgSuite,
   scopedStore,
@@ -215,6 +218,15 @@ class LegacyWriter {
   }
 }
 
+const UNAVAILABLE = {
+  kind: 'mcp',
+  instanceId: 'jira-1',
+  displayName: 'Jira',
+  problem: 'not_authenticated',
+  sharedCredential: false,
+  userCanConnect: true,
+};
+
 const answer = (
   text: string,
   extra: Record<string, unknown> = {},
@@ -243,6 +255,7 @@ const answer = (
     referenceData: [
       { name: 'PROJ-1', id: '1', app: 'jira', metadata: { key: 'PROJ-1' } },
     ],
+    unavailableTools: [UNAVAILABLE],
     ...extra,
   },
   questions: [],
@@ -372,9 +385,22 @@ for (const bin of pgBins()) {
             ledger!.seq,
           ),
         );
+        // Every row carries a change stamp taken from its session's counter, in write order and never past it (a stamp past
+        // the counter would be handed out again). The two paths take different numbers of stamps, so the values are not
+        // compared between them, nor the counters they end at.
+        const sessionRev = (await transactAs(() => repo().findById(sessionId), org))!.rev as number;
+        const stamps = messages.map((m) => m.changeRev as number);
+        expect(stamps.every((r) => Number.isInteger(r) && r > 0 && r <= sessionRev), `stamps ${String(stamps)} within rev ${sessionRev}`).to.equal(true);
+        expect([...stamps].sort((a, b) => a - b), 'stamps follow the write order').to.deep.equal(stamps);
+        const session: Record<string, unknown> = { ...row?.session };
+        delete session.rev;
         return comparable({
-          row: { ...row, harnessLedger: { ...ledger, digest: 'digest' } },
-          messages,
+          row: { ...row, session, harnessLedger: { ...ledger, digest: 'digest' } },
+          messages: messages.map((m) => {
+            const copy: Record<string, unknown> = { ...m };
+            delete copy.changeRev;
+            return copy;
+          }),
           citations,
         });
       };
@@ -471,8 +497,7 @@ for (const bin of pgBins()) {
           lean.saveRunTranscript(run, transcript, tx),
       });
 
-      // MongoDB only until the follow-up moves chats onto the repositories: chats refuse DOC_STORE=postgres in this version.
-      it.skip('PERFE2-6 on PostgreSQL: the same session, messages, citations and ledger as the legacy path', async () => {
+      it('PERFE2-6 on PostgreSQL: the same session, messages, citations and ledger as the legacy path', async () => {
         const org = hexOrg(),
           owner = hexOrg(),
           collaborator = hexOrg();
@@ -520,6 +545,57 @@ for (const bin of pgBins()) {
           complete: true,
           sources: [{ kind: 'attachment', recordId: 'r-9' }],
         });
+      });
+
+      it('a terminal save with neither a unit nor a lease keeps no answer or citation when its session write fails', async () => {
+        const org = hexOrg(), owner = hexOrg();
+        const sessionId = await newSession(org, owner);
+        const chat = (await conversations.findHarnessSession(sessionId, org))!.session;
+        // The session write matches nothing (as after a concurrent delete) once the answer and its citations are written.
+        const real = getConversationRepository();
+        setConversationRepository(
+          Object.assign(Object.create(real) as object, { patchTurnSession: () => Promise.resolve(false) }) as ConversationRepository,
+        );
+        const before = await transactAs(() => repo().countMessages(sessionId, org), org);
+        const cited = {
+          answer: 'Ship it.',
+          citations: [{ content: 'plan', chunkIndex: 0, citationType: 'vectordb|document', metadata: { recordId: 'r1' } }],
+        } as unknown as IAIResponse;
+        let failed: unknown;
+        // The install runs on this store, so a unit the save opens is a PostgreSQL one.
+        const docStore = process.env.DOC_STORE;
+        process.env.DOC_STORE = 'postgres';
+        try {
+          await inOrg(org, () => saveCompleteConversation(chat, cited, org, null)).catch((e: unknown) => (failed = e));
+        } finally {
+          setConversationRepository(real);
+          if (docStore === undefined) delete process.env.DOC_STORE;
+          else process.env.DOC_STORE = docStore;
+        }
+        expect((failed as Error | undefined)?.message).to.equal('Failed to update conversation');
+        expect(await transactAs(() => repo().countMessages(sessionId, org), org)).to.equal(before);
+        const citations = await stack.admin((c) =>
+          c.query<{ n: number }>('SELECT count(*)::int AS n FROM conversation.citations WHERE org_id = $1', [org]),
+        );
+        expect(citations.rows[0]!.n).to.equal(0);
+      });
+
+      it('stores and reads the tools an answer ran without on PostgreSQL alone, with no Mongoose call', async () => {
+        const org = hexOrg();
+        // Without a connection, any Mongoose query now throws instead of waiting.
+        const buffering: unknown = mongoose.get('bufferCommands');
+        mongoose.set('bufferCommands', false);
+        try {
+          const sessionId = await conversation(org, hexOrg(), hexOrg(), leanWrite(org));
+          const rows = await transactAs(
+            (tx) => repo().listMessages(sessionId, { orgId: org }, tx),
+            org,
+          );
+          expect(rows[1]!.dto.unavailableTools).to.deep.equal([UNAVAILABLE]);
+          expect(rows[0]!.dto).to.not.have.property('unavailableTools');
+        } finally {
+          mongoose.set('bufferCommands', buffering as boolean);
+        }
       });
 
       it('PERFE2-7 on PostgreSQL: the next import reads the history the ledger accounts for', async () => {
@@ -796,8 +872,7 @@ for (const bin of pgBins()) {
         );
       });
 
-      // MongoDB only until the follow-up moves chats onto the repositories: chats refuse DOC_STORE=postgres in this version.
-      it.skip('a write by someone else between harness writes marks the ledger diverged', async () => {
+      it('a write by someone else between harness writes marks the ledger diverged', async () => {
         const org = hexOrg(),
           owner = hexOrg();
         const sessionId = await newSession(org, owner);
@@ -1133,6 +1208,111 @@ for (const bin of pgBins()) {
           await conversations.listMessages(sessionId, { orgId: org })
         ).map((r) => r.dto.content);
         expect(left).to.deep.equal(['first', 'One.']);
+      });
+
+      describe("a run whose host pinned its earlier turns: the host's fields on its rows", () => {
+        let built: ReturnType<typeof setHostAnswerFields>;
+        beforeEach(() => {
+          built = setHostAnswerFields(undefined);
+        });
+        afterEach(() => setHostAnswerFields(built));
+
+        const hosted = (org: string, sessionId: string, owner: string, host: string, question: string): HarnessRun =>
+          ({
+            ...runOf(org, sessionId, owner),
+            userMessageKey: question,
+            turnRows: { answer: { requestedBy: host }, basis: { kept: 'with the run' } },
+          }) as HarnessRun;
+        const rowsOf = async (org: string, sessionId: string) =>
+          (await conversations.listMessages(sessionId, { orgId: org })).map(
+            (r) => r.dto as unknown as Record<string, unknown>,
+          );
+        const hostFieldsOf = (row: Record<string, unknown> | undefined) => ({
+          requestedBy: row?.['requestedBy'],
+          inReplyTo: row?.['inReplyTo'],
+          runId: row?.['runId'],
+        });
+
+        it('the answer, each question card before it, and the failure in its place carry them', async () => {
+          const org = hexOrg();
+          const owner = hexOrg();
+          const host = hexOrg();
+          const answered = hexOrg();
+          setHostAnswerFields(() => ({ authorUserId: answered }));
+          const sessionId = await newSession(org, owner);
+          const question = await transactAs(
+            (tx) =>
+              lean.appendUserTurn(
+                { orgId: org, sessionId },
+                {
+                  query: 'What is PTO?',
+                  chatMode: 'quick',
+                  attachments: [],
+                  hostFields: { authorUserId: host, messageType: 'bot_response', content: 'not the question' },
+                },
+                tx,
+              ),
+            org,
+          );
+          runs = 0;
+          const run = hosted(org, sessionId, owner, host, question);
+          await transactAs(
+            (tx) =>
+              lean.saveRunTranscript(
+                run,
+                { ...answer('Ten.'), questions: [{ toolData: { questions: [{ question: 'Which country?' }] } }] } as RunTranscript,
+                tx,
+              ),
+            org,
+          );
+          const failing = hosted(org, sessionId, owner, host, question);
+          await transactAs(
+            (tx) => lean.saveRunTranscript(failing, { kind: 'failure', code: 'quarantined', message: 'It kept failing.' }, tx),
+            org,
+          );
+          const [asked, card, reply, failure] = await rowsOf(org, sessionId);
+          expect(asked).to.include({ messageType: 'user_query', content: 'What is PTO?', authorUserId: host });
+          expect(card?.['messageType']).to.equal('tool_call');
+          expect(hostFieldsOf(card)).to.deep.equal({ requestedBy: host, inReplyTo: question, runId: run.runId });
+          expect(card?.['authorUserId'] ?? null, "the maker's fields go on an answer only").to.equal(null);
+          expect(reply).to.include({ messageType: 'bot_response', content: 'Ten.', authorUserId: answered });
+          expect(hostFieldsOf(reply)).to.deep.equal({ requestedBy: host, inReplyTo: question, runId: run.runId });
+          expect(failure).to.include({ messageType: 'error', errorCode: 'quarantined', authorUserId: answered });
+          expect(hostFieldsOf(failure)).to.deep.equal({ requestedBy: host, inReplyTo: question, runId: failing.runId });
+        });
+
+        it('a run without them writes its rows as before', async () => {
+          const org = hexOrg();
+          const owner = hexOrg();
+          setHostAnswerFields(() => ({ authorUserId: hexOrg() }));
+          const sessionId = await newSession(org, owner);
+          runs = 0;
+          await transactAs(
+            (tx) =>
+              lean.saveRunTranscript(
+                runOf(org, sessionId, owner),
+                { ...answer('Ten.'), questions: [{ toolData: { q: 1 } }] } as RunTranscript,
+                tx,
+              ),
+            org,
+          );
+          await transactAs(
+            (tx) =>
+              lean.saveRunTranscript(
+                runOf(org, sessionId, owner),
+                { kind: 'failure', code: 'quarantined', message: 'It kept failing.' },
+                tx,
+              ),
+            org,
+          );
+          const rows = await rowsOf(org, sessionId);
+          expect(rows.map((row) => row['messageType'])).to.deep.equal(['tool_call', 'bot_response', 'error']);
+          for (const row of rows) {
+            for (const key of ['requestedBy', 'inReplyTo', 'authorUserId']) {
+              expect(row[key] ?? null, key).to.equal(null);
+            }
+          }
+        });
       });
     },
   );

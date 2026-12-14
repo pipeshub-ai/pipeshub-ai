@@ -241,6 +241,23 @@ describe('ExpandableUserQuery', () => {
     expect(screen.getByRole('link', { name: 'example.com/a' }).getAttribute('href')).toBe('https://example.com/a');
   });
 
+  it('opens a mentioned file or folder on click or Enter', () => {
+    const onOpenNode = vi.fn();
+    const file = { id: 'n1', name: 'report.pdf', nodeType: 'record', connector: 'KB' };
+    renderQuery({
+      question: 'Compare report.pdf with Specs',
+      mentions: [file, { id: 'n2', name: 'Specs', nodeType: 'folder', connector: 'KB' }],
+      onOpenNode,
+    });
+    const chip = screen.getByRole('button', { name: 'report.pdf' });
+    fireEvent.click(chip);
+    fireEvent.keyDown(chip, { key: 'Enter' });
+    expect(onOpenNode).toHaveBeenCalledTimes(2);
+    expect(onOpenNode).toHaveBeenCalledWith(file);
+    fireEvent.click(screen.getByRole('button', { name: 'Specs' }));
+    expect(onOpenNode).toHaveBeenLastCalledWith(expect.objectContaining({ id: 'n2', nodeType: 'folder' }));
+  });
+
   it('does not cut a URL in half when truncating a long question', () => {
     const url = 'https://example.com/docs/guide';
     const q = 'x'.repeat(QUESTION_CHAR_LIMIT - 10) + ' ' + url + ' ' + 'y'.repeat(40);
@@ -439,6 +456,13 @@ describe('ExpandableUserQuery on touch', () => {
   it('keeps Copy and Edit apart with a mouse, so their 28 px boxes do not overlap', () => {
     renderQuery({ question: 'How do I reset my password?', messageId: 'msg-1', onEdit: vi.fn() });
     expect(screen.getByRole('button', { name: 'Copy' }).parentElement?.className).toContain('rt-r-gap-2');
+  });
+
+  it("puts an extension's actions (a room's Reply) first, next to the question, before Copy and Edit", () => {
+    renderQuery({ question: 'Q?', messageId: 'm1', onEdit: vi.fn(), extraActions: h('button', { type: 'button' }, 'Reply') });
+    const group = screen.getByTestId('user-query-inline-actions');
+    expect(group.firstElementChild?.textContent).toBe('Reply');
+    expect(Array.from(group.querySelectorAll('button')).map((b) => b.getAttribute('aria-label') ?? b.textContent)[0]).toBe('Reply');
   });
 
   it('keeps Copy hidden until hover on desktop', () => {

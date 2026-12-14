@@ -1,8 +1,5 @@
-import { ClientSession, Types } from 'mongoose';
-import {
-  ChatSessionMessage,
-  NOT_REMOVED,
-} from '../../../schema/chat.session.message.schema';
+import { getConversationRepository } from '../../../../../libs/repositories/conversation';
+import type { Tx } from '../../../../../libs/repositories/uow';
 import { IMessage } from '../../../types/conversation.interfaces';
 
 export interface IConversationHistory {
@@ -11,29 +8,27 @@ export interface IConversationHistory {
    * row's `label`, which names records a reader may not see: for the history's label only, never for a response.
    */
   historyBefore(
-    sessionId: Types.ObjectId | string,
+    sessionId: { toString(): string } | string,
     seq: number,
-    opts?: { dbSession?: ClientSession | null; withLabels?: boolean },
+    opts?: { tx?: Tx | null; orgId?: string; withLabels?: boolean },
   ): Promise<IMessage[]>;
 }
 
-export class MongoConversationHistory implements IConversationHistory {
+/** The history a turn is answered from, read through the conversation repository. */
+export class RepositoryConversationHistory implements IConversationHistory {
   async historyBefore(
-    sessionId: Types.ObjectId | string,
+    sessionId: { toString(): string } | string,
     seq: number,
-    opts: { dbSession?: ClientSession | null; withLabels?: boolean } = {},
+    opts: { tx?: Tx | null; orgId?: string; withLabels?: boolean } = {},
   ): Promise<IMessage[]> {
-    let query = ChatSessionMessage.find({
-      sessionId,
-      seq: { $lt: seq },
-      ...NOT_REMOVED,
-    }).sort({ seq: 1 });
-    if (opts.withLabels) {
-      query = query.select('+label') as typeof query;
-    }
-    if (opts.dbSession) {
-      query = query.session(opts.dbSession);
-    }
-    return await query.lean().exec();
+    const repo = getConversationRepository();
+    const orgId = opts.orgId ?? (await repo.findById(String(sessionId)))?.orgId;
+    if (orgId === undefined) return [];
+    const rows = await repo.listMessages(
+      String(sessionId),
+      { orgId, maxSeq: seq - 1, withLabels: opts.withLabels === true },
+      opts.tx ?? undefined,
+    );
+    return rows.map((row) => row.dto as unknown as IMessage);
   }
 }

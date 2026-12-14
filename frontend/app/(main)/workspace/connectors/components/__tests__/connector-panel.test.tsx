@@ -62,7 +62,7 @@ import {
 
 const SECRET = 'tok_live_do_not_log';
 
-const nextButton = () => screen.getByRole('button', { name: 'Next' });
+const nextButton = () => screen.getByRole('button', { name: /^(Next|Create connector)$/ });
 const saveButton = () => screen.getByRole('button', { name: 'Save configuration' });
 
 function startCreate(connector = makeConnector()) {
@@ -80,7 +80,7 @@ async function startEdit(overrides: Parameters<typeof makeInstance>[0] = {}) {
 
 function fillCredentials(values: { name?: string; url?: string; email?: string; token?: string }) {
   if (values.name !== undefined) {
-    fireEvent.change(screen.getByPlaceholderText('e.g. Production Slack'), {
+    fireEvent.change(screen.getByPlaceholderText('e.g. Production Jira'), {
       target: { value: values.name },
     });
   }
@@ -163,7 +163,7 @@ describe('ConnectorPanel: validating credentials', () => {
   it("suggests the connector's name as the instance name", async () => {
     startCreate();
     await screen.findByText('API Token credentials');
-    expect((screen.getByPlaceholderText('e.g. Production Slack') as HTMLInputElement).value).toBe('Jira');
+    expect((screen.getByPlaceholderText('e.g. Production Jira') as HTMLInputElement).value).toBe('Jira');
   });
 
   it('keeps Next disabled without an instance name, and says why under the field once it is left', async () => {
@@ -172,7 +172,7 @@ describe('ConnectorPanel: validating credentials', () => {
     fillCredentials({ name: '   ' });
 
     expect((nextButton() as HTMLButtonElement).disabled).toBe(true);
-    const nameInput = screen.getByPlaceholderText('e.g. Production Slack');
+    const nameInput = screen.getByPlaceholderText('e.g. Production Jira');
     fireEvent.blur(nameInput);
 
     expect(await screen.findByText('Enter an instance name.')).toBeTruthy();
@@ -683,7 +683,7 @@ describe('ConnectorPanel: OAuth instance not yet signed in', () => {
     expect(screen.getByText('Sign in with your provider')).toBeTruthy();
     expect(screen.getByRole('tab', { name: /Configure records/ }).hasAttribute('disabled')).toBe(true);
     expect(
-      screen.getByRole('button', { name: 'Continue to configuration →' }).hasAttribute('disabled')
+      screen.getByRole('button', { name: /^Continue to configuration/ }).hasAttribute('disabled')
     ).toBe(true);
   });
 });

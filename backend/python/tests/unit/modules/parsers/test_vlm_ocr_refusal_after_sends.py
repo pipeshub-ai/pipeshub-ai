@@ -3,11 +3,12 @@
 from __future__ import annotations
 
 import asyncio
-from unittest.mock import MagicMock
+from unittest.mock import MagicMock, patch
 
 import pytest
 
 from app.modules.indexing.rate_limit_deferral import provider_refusal_wait
+from app.modules.parsers.pdf import vlm_ocr_strategy
 from app.modules.parsers.pdf.vlm_ocr_strategy import VLMOCRStrategy
 from app.services.llm_gateway.gateway import ProviderUnavailableError
 
@@ -103,17 +104,19 @@ async def test_pages_served_from_the_stored_results_are_not_sends() -> None:
 async def test_a_page_whose_truncated_answer_is_retried_into_a_refusal_counts_as_sent() -> None:
     from app.modules.parsers.pdf.vlm_ocr_strategy import VlmOutputTruncated
 
-    calls = {"n": 0}
     strat = _strategy(["ok"])
-    strat.MAX_RETRY_ATTEMPTS = 2
+    strat.llm_config = None
+    strat._page_images = {1: "data:image/png;base64,AAAA"}
 
     async def process_page(page, number):  # noqa: ANN202
-        calls["n"] += 1
-        if calls["n"] == 1:
-            raise VlmOutputTruncated("cut off")  # a paid answer came back
-        raise _refusal()  # the retry is refused
+        raise VlmOutputTruncated("cut off")  # an answer came back: a request went out
+
+    async def refused(*_args, **_kwargs):  # noqa: ANN202
+        raise _refusal()  # the page's next send is refused
 
     strat.process_page = process_page
-    with pytest.raises(ProviderUnavailableError) as raised:
-        await strat._preprocess_document()
+    with patch.object(vlm_ocr_strategy, "_split_page_image", return_value=("half", "half")):
+        strat._call_llm_for_markdown = refused
+        with pytest.raises(ProviderUnavailableError) as raised:
+            await strat._preprocess_document()
     assert provider_refusal_wait(raised.value) is None

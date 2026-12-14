@@ -100,7 +100,15 @@ WORLD_GROUPS: dict[str, tuple[str, ...]] = {
     # the organisation's All team, which it joins on the way in.
     "service_accounts": ("service_account", "service_account_email", "all_team"),
     # A team the creator made and owns; the other member has no role on it.
-    "teams": ("creator_team",),
+    "teams": ("creator_team", "creator_team_name"),
+    # A team connector of the admin's, limited to its creator (the admin) by the
+    # backend's own `set_access_limit`, since no route sets a limit; and an agent
+    # shared with the whole org that searches it.
+    "limited": ("limited_connector", "limited_connector_name", "limited_agent", "limited_agent_name"),
+    # Two team Web connectors of the admin's with sync switched on, crawling one
+    # page of the stack's web-fixtures site: one limited to its creator as in
+    # "limited", one not. Web is an open type, so a sync never sets or lifts the limit.
+    "active": ("active_limited", "active_team"),
     # /commands: the creator's own, and one the admin made and shared with the whole org.
     "commands": ("member_command", "org_command"),
     # The creator's knowledge base above, with knowledge publications switched on.
@@ -114,6 +122,8 @@ FRESH_KEYS = frozenset({
     # The admin's own /command, one the admin shared with the org, and a publication of the
     # creator's knowledge base, for a case that changes or revokes it.
     "fresh_admin_command", "fresh_org_command", "fresh_publication",
+    # An org /command the admin changed once after sharing it, so it has a past version.
+    "fresh_edited_org_command",
 })
 DERIVED_KEYS = frozenset({"target", "target_name", "target_state"})
 
@@ -147,6 +157,8 @@ class ConditionalRoute:
     cases: tuple[Case, ...]
     params: dict[str, str] = field(default_factory=dict)
     body: Any = None
+    # A multipart upload, as `requests` takes it ({field: (filename, bytes, content type)}).
+    files: dict[str, tuple[str, bytes, str]] | None = None
     service: str = GATEWAY
     # Filled in when the handler asks who is calling but answers everyone the
     # same way. Such a route needs a member case and an admin case that match.
@@ -188,6 +200,8 @@ def fill(value: Any, lookup: Callable[[str], str]) -> Any:
 # answers the same way for a connector that is not there and one that is not yours.
 NOT_YOURS = "This connector was removed, or you no longer have access"
 _CONNECTORS = "/api/v1/connectors"
+_NO_GRAPH_NODE = "No readable node matches the request."
+_NO_GRAPH_PATHS = "Paths are not available for the knowledge graph."
 _ROUTER = "connectors/api/router.py"
 
 
@@ -433,6 +447,17 @@ CONDITIONAL_ROUTES: tuple[ConditionalRoute, ...] = (
             Case("fresh_personal", ADMIN, True, 202, _DELETING),
         ),
     ),
+    # Following a deletion has the delete's gate: the admin also on someone else's personal connector.
+    ConditionalRoute(
+        f"{_ROUTER}::get_connector_deletion_status", "GET", f"{_CONNECTORS}/{{target}}/deletion",
+        cases=(
+            Case("team", MEMBER, False, 404, NOT_YOURS),
+            Case("team", ADMIN, True, 200, "recordsLeft"),
+            Case("personal", CREATOR, True, 200, "recordsLeft"),
+            Case("personal", MEMBER, False, 404, NOT_YOURS),
+            Case("personal", ADMIN, True, 200, "recordsLeft"),
+        ),
+    ),
     _on_a_connector("get_connector_instance", "GET", "/{target}", 200),
     _on_a_connector("get_connector_instance_config", "GET", "/{target}/config", 200),
     # The plain connector has no saved settings, which this route lists filters from.
@@ -465,11 +490,11 @@ CONDITIONAL_ROUTES: tuple[ConditionalRoute, ...] = (
                     body={"instanceName": "{unique_name}"}),
     _on_a_connector("get_oauth_authorization_url", "GET", "/{target}/oauth/authorize", 400,
                     "does not support OAuth"),
-    # The connector's id travels in ``state``. The handler answers 200 with an
-    # error name either way, so the name is what tells the two apart.
-    _on_a_connector("handle_oauth_callback", "GET", "/oauth/callback", 200, '"success":false',
+    # The connector's id travels in ``state``. A failed sign-in answers an error
+    # status with an error name, and the name is what tells the two apart.
+    _on_a_connector("handle_oauth_callback", "GET", "/oauth/callback", 400, '"success":false',
                     params={"code": "it-code", "state": "{target_state}"},
-                    refusal=(200, "instance_not_found")),
+                    refusal=(400, "instance_not_found")),
     _on_a_connector("reindex_connector", "POST", "/{target}/reindex", 409, "currently disabled",
                     body={}),
     _on_a_connector("stop_connector_sync", "POST", "/{target}/sync/stop", 200,
@@ -774,6 +799,60 @@ CONDITIONAL_ROUTES: tuple[ConditionalRoute, ...] = (
         ),
         body={"serviceAccountUserId": ABSENT_SERVICE_ACCOUNT},
     ),
+    # A connector limited to its creator (accessLimit) is kept from a member the
+    # limit refuses: named by its id among an agent's sources, and left out of the
+    # connector list. The admin sees it either way. The agent is shared with the
+    # org, so the member is shown the agent and its source, only not the name.
+    ConditionalRoute(
+        "api/routes/agent.py::get_agent", "GET", f"{_AGENTS}/{{target}}",
+        cases=(
+            Case("limited_agent", MEMBER, False, 200, "{limited_connector}",
+                 absent=("{limited_connector_name}",)),
+            Case("limited_agent", ADMIN, True, 200, "{limited_connector_name}"),
+        ),
+    ),
+    # An export names each source by its connector: one the limit refuses the member is
+    # left out, as a source that is gone. The draft is exported, so no version is needed.
+    ConditionalRoute(
+        "api/routes/agent.py::export_agent", "GET", f"{_AGENTS}/{{target}}/export",
+        cases=(
+            Case("limited_agent", MEMBER, False, 200, "{limited_agent_name}",
+                 absent=("{limited_connector_name}",)),
+            Case("limited_agent", ADMIN, True, 200, "{limited_connector_name}"),
+        ),
+        params={"version": "draft"},
+        needs_harness=True,
+    ),
+    ConditionalRoute(
+        "api/routes/agent.py::get_agents", "GET", f"{_AGENTS}/",
+        cases=(
+            Case("limited_agent", MEMBER, False, 200, "{limited_connector}",
+                 absent=("{limited_connector_name}",)),
+            Case("limited_agent", ADMIN, True, 200, "{limited_connector_name}"),
+        ),
+        params={"search": "{limited_agent_name}", "limit": "50"},
+    ),
+    # Never synced, so both connectors are on the inactive list. The unlimited
+    # team connector is the control: a member is shown every team connector but
+    # the limited one.
+    ConditionalRoute(
+        f"{_ROUTER}::get_inactive_connector_instances", "GET", f"{_CONNECTORS}/inactive",
+        cases=(
+            Case("limited_connector", MEMBER, False, 200, '"connectors":', absent=("{target}",)),
+            Case("limited_connector", ADMIN, True, 200, "{target}"),
+            Case("team", MEMBER, True, 200, "{target}"),
+        ),
+    ),
+    # The same rule on the active list. The unlimited active team connector is
+    # the control.
+    ConditionalRoute(
+        f"{_ROUTER}::get_active_connector_instances", "GET", f"{_CONNECTORS}/active",
+        cases=(
+            Case("active_limited", MEMBER, False, 200, '"connectors":', absent=("{target}",)),
+            Case("active_limited", ADMIN, True, 200, "{target}"),
+            Case("active_team", MEMBER, True, 200, "{target}"),
+        ),
+    ),
     # The directory behind the people screen. Every row carries the `userId`
     # that binds an agent to a service account, and the gateway attaches the
     # groups each one belongs to, so a member asking for machine identities is
@@ -888,6 +967,31 @@ CONDITIONAL_ROUTES: tuple[ConditionalRoute, ...] = (
              None, {"path": "it-cond-absent.md"}),
         )
     ),
+    ConditionalRoute(
+        "api/routes/skills.py::upload_resource", "PUT", f"{_SKILLS}/{{target}}/resource/file",
+        cases=(
+            Case("fresh_org_command", MEMBER, False, 403, _SHARED_ORG_COMMAND),
+            Case("fresh_org_command", ADMIN, True, 200, '"status":"success"', absent=(_SHARED_ORG_COMMAND,)),
+        ),
+        params={"path": "notes.md"},
+        files={"file": ("notes.md", b"Made by the conditional-admin tests.", "text/plain")},
+    ),
+    # A skill's past versions are read by those who work on it. A member who only uses the org
+    # command gets its current version alone; its first version answers as one that is not there.
+    ConditionalRoute(
+        "api/routes/skills.py::list_versions", "GET", f"{_SKILLS}/{{target}}/versions",
+        cases=(
+            Case("fresh_edited_org_command", MEMBER, False, 200, '"current":true', absent=('"version":"1.0.0"',)),
+            Case("fresh_edited_org_command", ADMIN, True, 200, '"version":"1.0.0"'),
+        ),
+    ),
+    ConditionalRoute(
+        "api/routes/skills.py::get_version", "GET", f"{_SKILLS}/{{target}}/versions/1.0.0",
+        cases=(
+            Case("fresh_edited_org_command", MEMBER, False, 404, "Skill version not found."),
+            Case("fresh_edited_org_command", ADMIN, True, 200, '"version":"1.0.0"'),
+        ),
+    ),
     # Only an org admin shares a /command with the whole org. The creator's own command is
     # refused; the admin's is shared.
     ConditionalRoute(
@@ -997,6 +1101,58 @@ CONDITIONAL_ROUTES: tuple[ConditionalRoute, ...] = (
             Case("fresh_publication", ADMIN, True, 200, "{target}"),
         ),
         forwards_to=f"{_KNOWLEDGE_PUBLICATIONS}/{{target}}", needs_harness=True,
+    ),
+    # The knowledge graph's team nodes: a member opens only their own teams, an admin any.
+    ConditionalRoute(
+        "api/routes/graph_view.py::expand", "POST", "/api/v1/graph/expand",
+        cases=(
+            Case("creator_team", MEMBER, False, 404, _NO_GRAPH_NODE),
+            Case("creator_team", ADMIN, True, 200, "team:{target}"),
+        ),
+        body={"source": "knowledge", "nodeIds": ["team:{target}"]},
+    ),
+    ConditionalRoute(
+        "api/routes/graph_view.py::revalidate", "POST", "/api/v1/graph/revalidate",
+        cases=(
+            Case("creator_team", MEMBER, False, 200, '"visible"', absent=("team:{target}",)),
+            Case("creator_team", ADMIN, True, 200, "team:{target}"),
+        ),
+        body={"source": "knowledge", "nodeIds": ["team:{target}"]},
+    ),
+    ConditionalRoute(
+        "api/routes/graph_view.py::access_path", "POST", "/api/v1/graph/access-path",
+        cases=(
+            Case("creator_team", MEMBER, False, 404, _NO_GRAPH_NODE),
+            Case("creator_team", ADMIN, True, 200, "team:{target}"),
+        ),
+        body={"source": "knowledge", "nodeId": "team:{target}"},
+    ),
+    ConditionalRoute(
+        "api/routes/graph_view.py::search", "POST", "/api/v1/graph/search",
+        cases=(
+            Case("creator_team", MEMBER, False, 200, '"nodes"', absent=("team:{target}",)),
+            Case("creator_team", ADMIN, True, 200, "team:{target}"),
+        ),
+        body={"source": "knowledge", "query": "{target_name}"},
+    ),
+    # A team's id is no record's, and the knowledge graph has no paths.
+    ConditionalRoute(
+        "api/routes/graph_view.py::resolve", "POST", "/api/v1/graph/resolve",
+        cases=(
+            Case("creator_team", MEMBER, True, 404, _NO_GRAPH_NODE),
+            Case("creator_team", ADMIN, True, 404, _NO_GRAPH_NODE),
+        ),
+        body={"source": "knowledge", "recordId": "{target}"},
+        same_for_everyone="no role reaches a record it holds no permission on",
+    ),
+    ConditionalRoute(
+        "api/routes/graph_view.py::path", "POST", "/api/v1/graph/path",
+        cases=(
+            Case("creator_team", MEMBER, True, 400, _NO_GRAPH_PATHS),
+            Case("creator_team", ADMIN, True, 400, _NO_GRAPH_PATHS),
+        ),
+        body={"source": "knowledge", "fromId": "team:{target}", "toId": "team:{target}"},
+        same_for_everyone="refused for every caller",
     ),
 )
 

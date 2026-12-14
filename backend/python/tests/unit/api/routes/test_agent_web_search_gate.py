@@ -15,6 +15,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 
 from tests.support.agent_versions import versions_beside
+from tests.support.ai_mode_config import resolver_ready
 
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator
@@ -55,7 +56,7 @@ async def _run(agent_id: str, body: dict, *, agent: dict | None = None, resolved
         "graph_provider": graph,
         "retrieval_service": MagicMock(),
         "reranker_service": MagicMock(),
-        "config_service": AsyncMock(),
+        "config_service": resolver_ready(AsyncMock()),
         "logger": logging.getLogger(LOGGER),
     }
     request = MagicMock()

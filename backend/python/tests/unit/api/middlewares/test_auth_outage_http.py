@@ -2,7 +2,7 @@
 hand the gate's answer on with its headers (docs/logging.md, "Auth refusals").
 
 Every case goes through the real app object of the connectors service (``app.connectors_main.app``, its
-``authenticate_requests`` wrapper) and of the query service (``app.query_main.app``, its ``AuthenticateRequests`` wrapper),
+``authenticate_requests`` wrapper), of the Knowledge Hub read service (``app.kh_read_main.app``, the same wrapper) and of the query service (``app.query_main.app``, its ``AuthenticateRequests`` wrapper),
 plus one ``Depends(authMiddleware)`` app (the shape parsing and extraction use), with the real request logging, gate,
 caller-role cache and ``ConfigurationService``. Only the edges are faked: the key-value store under ``ConfigurationService``
 (``EncryptedKeyValueStore.get_key``'s contract: a failure is ``None`` unless ``raise_on_error=True``) and Node's
@@ -34,6 +34,7 @@ if TYPE_CHECKING:
     from collections.abc import Iterator
 
 SECRET_KEYS = config_node_constants.SECRET_KEYS.value
+REPLAY_STATE_KEY = auth.REPLAY_STATE_KEY
 JWT_SECRET = "outage-regular-secret-0123456789abcdef"
 SCOPED_SECRET = "outage-scoped-secret-0123456789abcdef"
 PROBE = "/api/v1/auth-outage-probe"
@@ -52,7 +53,7 @@ class Store:
     def __init__(self) -> None:
         self.error: BaseException | None = None
         self.undecodable = False
-        self.secrets: dict | None = {"jwtSecret": JWT_SECRET, "scopedJwtSecret": SCOPED_SECRET}
+        self.stored: dict | None = {"jwtSecret": JWT_SECRET, "scopedJwtSecret": SCOPED_SECRET}
         self.reads = 0
 
     async def get_key(self, key: str, *, raise_on_error: bool = False) -> object:
@@ -61,13 +62,15 @@ class Store:
             if raise_on_error:
                 raise self.error
             return None
+        if key == REPLAY_STATE_KEY:  # Node's record that its session-end records are complete: its answers may be reused
+            return {"state": "done", "at": 1, "instance": "node-1"}
         if key != SECRET_KEYS:
             return None
         if self.undecodable:  # the value came back and could not be decrypted (SECRET_KEY differs from Node's)
             if raise_on_error:
                 raise DecryptionError("Decryption failed")
             return None
-        return self.secrets
+        return self.stored
 
 
 class Node:
@@ -90,8 +93,8 @@ class Node:
 
 def _token(**claims: object) -> str:
     now = int(time.time())
-    return jwt.encode({"userId": "u-1", "orgId": "o-1", "role": "member", "iat": now, "exp": now + 3600, **claims},
-                      JWT_SECRET, algorithm="HS256")
+    payload = {"userId": "u-1", "orgId": "o-1", "role": "member", "iat": now, "sst": now * 1000, "exp": now + 3600}
+    return jwt.encode({**payload, **claims}, JWT_SECRET, algorithm="HS256")
 
 
 def _oauth() -> str:
@@ -118,12 +121,14 @@ def _container(config_service: ConfigurationService) -> SimpleNamespace:
 def _service_app(name: str) -> FastAPI:
     if name == "connectors":
         import app.connectors_main as module
+    elif name == "kh_read":
+        import app.kh_read_main as module
     else:
         import app.query_main as module
     return module.app
 
 
-@pytest.fixture(params=["connectors", "query"])
+@pytest.fixture(params=["connectors", "kh_read", "query"])
 def service(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch,
             caplog: pytest.LogCaptureFixture) -> Iterator[SimpleNamespace]:
     store, node = Store(), Node()
@@ -197,7 +202,7 @@ def test_a_store_outage_on_the_secret_read_answers_503_for_a_service_token(servi
 
 
 def test_secrets_really_missing_stay_500(service) -> None:
-    service.store.secrets = None
+    service.store.stored = None
     response = _get(service, _token())
     assert (response.status_code, response.json()) == (500, {"detail": "Authentication configuration error"})
     assert "retry-after" not in response.headers
@@ -210,16 +215,23 @@ def test_an_undecodable_secret_value_stays_500_not_401_or_503(service) -> None:
     assert "retry-after" not in response.headers
 
 
-@pytest.mark.parametrize("token", [_token, _service_token], ids=["session", "service"])
-def test_a_warm_secret_cache_keeps_answering_during_a_store_outage(service, token) -> None:
-    """A service token skips Node's role check, whose own secret read would otherwise warm the cache for the gate. One
-    token for both requests: a second one minted a second later is a new session-cache key."""
-    bearer = token()
+def test_a_warm_secret_cache_keeps_answering_during_a_store_outage(service) -> None:
+    """A service token skips Node's role check, whose own secret read would otherwise warm the cache for the gate."""
+    bearer = _service_token()
     assert _get(service, bearer).status_code == PASSED
     service.store.error = ConnectionError(STORE_TEXT)
     reads = service.store.reads
     assert _get(service, bearer).status_code == PASSED
     assert service.store.reads == reads
+
+
+def test_a_session_during_a_store_outage_answers_503_with_retry_after(service) -> None:
+    """A session token also needs the session-ended record, read on every request: when the store cannot answer, the
+    session cannot be confirmed, so the answer is retry later, not a pass from the warm secret cache."""
+    bearer = _token()
+    assert _get(service, bearer).status_code == PASSED
+    service.store.error = ConnectionError(STORE_TEXT)
+    _assert_retry_later(_get(service, bearer), UNCONFIRMED)
 
 
 # --- the wrappers keep the gate's headers ---------------------------------------------------------------------------

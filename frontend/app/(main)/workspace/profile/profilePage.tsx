@@ -1,5 +1,6 @@
 "use client";
 
+import { ProfileSkeleton } from '@/app/(main)/workspace/components/settings-skeletons';
 import React from 'react';
 import { useTranslation } from 'react-i18next';
 import { Box, Flex, Text, Heading } from '@radix-ui/themes';
@@ -11,9 +12,9 @@ import {
   RolesPermissionsSection,
   PasswordSecuritySection,
   DemoDataSection,
+  ChatPanelSection,
 } from "./components";
 import { ProfileExtraSections } from "@/config";
-import { LottieLoader } from "@/app/components/ui/lottie-loader";
 import { useProfilePage } from "./hooks/use-profile-page";
 import { USER_ROLES } from "../constants";
 import { SettingsPageContainer } from '@/app/(main)/workspace/components/settings-page-container';
@@ -64,13 +65,7 @@ export default function ProfilePage() {
 
   if (isLoading) {
     return (
-      <Flex
-        align="center"
-        justify="center"
-        style={{ height: "100%", width: "100%" }}
-      >
-        <LottieLoader variant="loader" size={48} showLabel />
-      </Flex>
+      <ProfileSkeleton />
     );
   }
 
@@ -123,6 +118,9 @@ export default function ProfilePage() {
         <Box style={{ marginBottom: 'var(--space-5)' }}>
           <RolesPermissionsSection role={role} />
         </Box>
+
+        {/* ── Chat section: how the context panel starts ── */}
+        <ChatPanelSection />
 
         {/* ── Demo data section (only while the Acme Corp demo exists) ── */}
         <DemoDataSection isAdmin={role === USER_ROLES.ADMIN} />

@@ -1,10 +1,10 @@
 'use client';
 
+import { CardGridSkeleton } from '@/app/components/data-display/page-skeletons';
 import { useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Flex, Grid, Heading, Text } from '@radix-ui/themes';
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
-import { LottieLoader } from '@/app/components/ui/lottie-loader';
 import { WorkspaceHeaderIconButton } from '../../components';
 import type { SlackBotConfig, AgentOption } from '../types';
 import { BotCard } from './bot-card';
@@ -98,9 +98,7 @@ export function BotPageLayout({
 
       {/* ── Content ── */}
       {isLoading ? (
-        <Flex align="center" justify="center" style={{ width: '100%', flex: 1 }}>
-          <LottieLoader variant="loader" size={48} showLabel label={t('workspace.bots.loading')} />
-        </Flex>
+        <CardGridSkeleton columns={{ initial: '1', sm: '2', md: '3', lg: '4' }}  label={t('workspace.bots.loading')} />
       ) : configs.length === 0 ? (
         <EmptyState onAdd={onCreateBot} />
       ) : (

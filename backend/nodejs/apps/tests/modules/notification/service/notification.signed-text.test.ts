@@ -96,7 +96,7 @@ describe('notification/service/notification.signed-text', () => {
       (Array.isArray(ids) ? ids : []).map(String),
     );
     insertNew = sinon.stub().callsFake(store);
-    setNotificationRepository({ insertNew } as never);
+    setNotificationRepository({ insertNew, invalidPaths: () => [] } as never);
     setOutboxRepository({
       append: async (row: { value: string } & Record<string, unknown>) => {
         outbox.push({ org: getCurrentOrgId(), row });

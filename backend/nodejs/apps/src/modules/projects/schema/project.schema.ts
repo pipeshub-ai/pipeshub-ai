@@ -121,6 +121,7 @@ const projectSchema = new Schema<IProjectDocument>(
     archivedBy: { type: Schema.Types.ObjectId },
     isDeleted: { type: Boolean, default: false },
     deletedBy: { type: Schema.Types.ObjectId },
+    deletedAt: { type: Number },
     lastActivityAt: { type: Number, default: Date.now },
     metadata: { type: Map, of: Schema.Types.Mixed },
   },
@@ -138,6 +139,10 @@ projectSchema.index({
 projectSchema.index({ orgId: 1, 'members.principalId': 1, isDeleted: 1 });
 projectSchema.index({ orgId: 1, visibility: 1, isDeleted: 1 });
 projectSchema.index({ orgId: 1, userId: 1, name: 1 });
+projectSchema.index(
+  { orgId: 1, updatedAt: 1 },
+  { partialFilterExpression: { isDeleted: true } },
+);
 
 schemaExtensions.project(projectSchema);
 

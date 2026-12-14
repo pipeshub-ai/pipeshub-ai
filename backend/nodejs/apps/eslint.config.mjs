@@ -73,6 +73,8 @@ export default tseslint.config(
       '@typescript-eslint/no-confusing-void-expression': 'warn',
       '@typescript-eslint/prefer-nullish-coalescing': 'warn',
       '@typescript-eslint/prefer-optional-chain': 'warn',
+      // New in typescript-eslint 8.73 (strictTypeChecked); warn until the existing findings are worked through.
+      '@typescript-eslint/no-unsafe-class-instance-assignment': 'warn',
 
       // --- Keep explicit types — we WANT them (compiled-language style) ---
       '@typescript-eslint/no-inferrable-types': 'off',
@@ -163,6 +165,26 @@ export default tseslint.config(
       '@typescript-eslint/strict-boolean-expressions': 'off',
       '@typescript-eslint/explicit-module-boundary-types': 'off',
       '@typescript-eslint/no-dynamic-delete': 'off',
+    },
+  },
+
+  // A plain Error thrown while handling a request is answered as a 500 "Something went wrong on PipesHub's side", even
+  // when the caller's request or the data it named is the cause. Controllers throw an HttpError subclass
+  // (BadRequestError, NotFoundError, ConflictError, ...) instead; a genuine server fault is disabled on its line,
+  // with the reason.
+  {
+    files: ['src/**/controller/**/*.ts', 'src/**/controllers/**/*.ts'],
+    rules: {
+      'no-restricted-syntax': [
+        'error',
+        {
+          // `throw Error('...')` without `new` builds the same plain Error.
+          selector:
+            "ThrowStatement > :matches(NewExpression, CallExpression)[callee.name='Error']",
+          message:
+            'A plain Error becomes a 500 with the infrastructure sentence. Throw the HttpError subclass for the status (libs/errors/http.errors.ts), or disable this line with the reason when it is a server fault.',
+        },
+      ],
     },
   },
 

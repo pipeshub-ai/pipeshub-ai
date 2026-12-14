@@ -35,7 +35,7 @@ for (const bin of PG_BINS.length ? PG_BINS : ['none']) {
         expect(stray.length, `${name} missing: ${stray.join(',')}`).to.equal(expected);
         expect(d.filter((x) => x.kind !== 'missing_in_pg'), name).to.deep.equal([]);
       }
-      expect(await count(stack, 'conversation.chat_messages')).to.equal(5);
+      expect(await count(stack, 'conversation.chat_messages')).to.equal(6); // the removed row goes as its marker
       expect(await count(stack, 'conversation.chat_session_members')).to.equal(2); // S1: two users (U2 once)
       expect(await count(stack, 'conversation.citations')).to.equal(2);
       expect(await copyAgainInserts(docs, mappings)).to.equal(0);
@@ -84,6 +84,27 @@ for (const bin of PG_BINS.length ? PG_BINS : ['none']) {
       const again = await copyAndCompare({ chatSessions: [session], chatSessionMessages: [answer] }, mappings);
       expect(again.diffs.chatSessionMessages!.map((d) => d.id)).to.deep.equal([String(answer._id)]);
       expect(again.diffs.chatSessions!.map((d) => d.id)).to.deep.equal([String(sid)]);
+    });
+
+    it('a Compare models branch is not copied by the importer, and neither are its messages', async () => {
+      const branch = {
+        _id: oid(), sessionType: 'chat', nextSeq: 1, userId: U1, orgId: ORG1, initiator: U1, lastActivityAt: 1772359200000,
+        compareOf: S1, compareFromMessageId: C1,
+        createdAt: at('2026-03-04T09:59:00.000Z'), updatedAt: at('2026-03-04T10:00:00.000Z'), __v: 0,
+      };
+      const message = {
+        _id: oid(), sessionId: branch._id, orgId: ORG1, seq: 1, messageType: 'bot_response', content: 'answer',
+        createdAt: at('2026-03-04T10:00:00.000Z'), updatedAt: at('2026-03-04T10:00:00.000Z'),
+      };
+      const r = await copyAndCompare({ chatSessions: [branch], chatSessionMessages: [message] }, mappings);
+      const rows = await stack.admin(async (c) => ({
+        sessions: (await c.query('SELECT id FROM conversation.chat_sessions WHERE id = $1', [String(branch._id)])).rowCount,
+        messages: (await c.query('SELECT id FROM conversation.chat_messages WHERE id = $1', [String(message._id)])).rowCount,
+      }));
+      expect(rows).to.deep.equal({ sessions: 0, messages: 0 });
+      // the verifier leaves the branch out too; its message is the one left over
+      expect(r.diffs.chatSessions).to.deep.equal([]);
+      expect(r.diffs.chatSessionMessages!.map((d) => [d.id, d.kind])).to.deep.equal([[String(message._id), 'missing_in_pg']]);
     });
 
     it('the planted organisation mismatch is found', async () => {

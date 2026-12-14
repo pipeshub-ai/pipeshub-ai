@@ -116,6 +116,8 @@ export interface ShareAdapter {
 
   /** Shown under the search box, for what sharing this entity implies. */
   notice?: string;
+  /** False when the user may not share: only the people with access are listed, to remove (default: true). */
+  canAdd?: boolean;
 
   getSharedMembers: () => Promise<SharedMember[]>;
   /**

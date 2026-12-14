@@ -9,13 +9,11 @@ import json
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock
 
-from tests.unit.agents.actions.knowledge_graph.test_fetch_sizing import (
-    _context,
-    _fetch,
-    _hits,
-    _sheet,
-    _text_record,
-)
+from tests.support.knowledge_fetch import fetch as _fetch
+from tests.support.knowledge_fetch import fetch_context as _context
+from tests.support.knowledge_fetch import hits as _hits
+from tests.support.knowledge_fetch import sheet as _sheet
+from tests.support.knowledge_fetch import text_record as _text_record
 
 _SCENARIOS: list[tuple[str, dict[str, Any], list[dict[str, Any]], dict[str, Any]]] = [
     ("fits", {}, [_text_record("a", 300, 150)], {}),

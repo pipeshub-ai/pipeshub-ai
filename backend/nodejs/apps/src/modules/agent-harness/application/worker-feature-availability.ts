@@ -117,24 +117,39 @@ export class WorkerFeatureAvailability {
    * answers `false`: requiring a feature nobody is known to serve strands runs.
    */
   async live(feature: WorkerFeature): Promise<boolean> {
+    const { live, lastSeenAt, answer } = await this.read(feature);
+    if (answer !== 'cached') {
+      await this.transition(feature, live, lastSeenAt, answer === 'read');
+    }
+    return live;
+  }
+
+  private async read(
+    feature: WorkerFeature,
+    keep = true,
+  ): Promise<{
+    live: boolean;
+    lastSeenAt: number | null;
+    answer: 'cached' | 'read' | 'failed';
+  }> {
     const now = this.clock.now();
     const cached = this.cached.get(feature);
     if (cached !== undefined && now - cached.at < AVAILABILITY_CACHE_MS) {
-      return cached.live;
+      return { live: cached.live, lastSeenAt: null, answer: 'cached' };
     }
-    let live = false;
-    let lastSeenAt: number | null = null;
     const admission = admissionReads.getStore();
-    if (admission?.unreadable === true) return live;
+    if (admission?.unreadable === true) {
+      return { live: false, lastSeenAt: null, answer: 'cached' };
+    }
     try {
       const sighting = await this.sightings.sighting(feature);
-      lastSeenAt = sighting.seenAt;
-      live =
+      const live =
         sighting.seenAt !== null &&
         sighting.now - sighting.seenAt <= this.windowMs;
       // Only a read is an answer to keep: a failure cached as not live, beside a liveness read after the store
       // returned, made the next turn read the feature as absent and withhold it (guardedFeatureState).
-      this.cached.set(feature, { at: now, live });
+      if (keep) this.cached.set(feature, { at: now, live });
+      return { live, lastSeenAt: sighting.seenAt, answer: 'read' };
     } catch (error) {
       if (admission !== undefined) admission.unreadable = true;
       this.logger.warn(
@@ -144,16 +159,16 @@ export class WorkerFeatureAvailability {
           errorType: error instanceof Error ? error.name : typeof error,
         }),
       );
+      return { live: false, lastSeenAt: null, answer: 'failed' };
     }
-    this.transition(feature, live, lastSeenAt);
-    return live;
   }
 
-  private transition(
+  private async transition(
     feature: WorkerFeature,
     live: boolean,
     lastSeenAt: number | null,
-  ): void {
+    readable: boolean,
+  ): Promise<void> {
     this.metrics.live(feature, live);
     const before = this.known.get(feature);
     this.known.set(feature, live);
@@ -167,11 +182,17 @@ export class WorkerFeatureAvailability {
       }
       return;
     }
+    // A live worker that lacks the feature is not an outage: say which it is. Not kept, so the liveness feature's
+    // own next read still settles its gauge and log; not asked of a store that just failed.
+    const workerLive =
+      readable &&
+      feature !== LIVENESS_FEATURE &&
+      (await this.read(LIVENESS_FEATURE, false)).live;
     this.logger.warn(
       'worker.feature_gap',
       harnessLogMeta('worker.feature_gap', {
         feature,
-        reason: 'no_live_worker',
+        reason: workerLive ? 'not_advertised' : 'no_live_worker',
         lastSeenAt:
           lastSeenAt === null ? null : new Date(lastSeenAt).toISOString(),
         windowMs: this.windowMs,

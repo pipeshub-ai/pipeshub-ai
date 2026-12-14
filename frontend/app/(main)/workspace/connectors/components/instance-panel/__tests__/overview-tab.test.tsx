@@ -2,6 +2,9 @@ import React from 'react';
 import { describe, it, expect, vi, afterEach, beforeEach } from 'vitest';
 import { screen, fireEvent, cleanup, waitFor } from '@testing-library/react';
 import '@/lib/__tests__/test-i18n';
+import { AxiosError, type InternalAxiosRequestConfig } from 'axios';
+import { processError } from '@/lib/api/api-error';
+import { i18n } from '@/lib/i18n';
 
 // These tests are about other behaviour; group permissions grant everything.
 vi.mock('@/config', async (importOriginal) => ({
@@ -305,8 +308,19 @@ describe('OverviewTab: actions', () => {
     await waitFor(() => expect(toastTitles()).toContain('Sync started'));
   });
 
-  it('explains a failed sync start with the reason it was given', async () => {
-    runConnectorResync.mockRejectedValue(new Error('A sync is already running for this connector.'));
+  it("explains a failed sync start with the server's reason", async () => {
+    // What the API client rejects with when the server refuses the sync.
+    runConnectorResync.mockRejectedValue(
+      processError(
+        new AxiosError('Request failed with status code 409', 'ERR_BAD_REQUEST', undefined, undefined, {
+          status: 409,
+          statusText: 'Conflict',
+          headers: {},
+          config: {} as InternalAxiosRequestConfig,
+          data: { error: { code: 'HTTP_CONFLICT', message: 'A sync is already running for this connector.' } },
+        })
+      )
+    );
     renderInTheme(<OverviewTab instance={makeInstance({ isActive: true })} stats={stats({ COMPLETED: 1 })} />);
 
     fireEvent.click(screen.getByRole('button', { name: /Sync now/ }));
@@ -314,6 +328,18 @@ describe('OverviewTab: actions', () => {
     await waitFor(() => expect(toastTitles()).toContain('Failed to start sync'));
     expect(toasts().find((t) => t.title === 'Failed to start sync')?.description).toBe(
       'A sync is already running for this connector.'
+    );
+  });
+
+  it("does not show a failure's technical text when no server gave a reason", async () => {
+    runConnectorResync.mockRejectedValue(new Error('Cannot read properties of undefined (reading "status")'));
+    renderInTheme(<OverviewTab instance={makeInstance({ isActive: true })} stats={stats({ COMPLETED: 1 })} />);
+
+    fireEvent.click(screen.getByRole('button', { name: /Sync now/ }));
+
+    await waitFor(() => expect(toastTitles()).toContain('Failed to start sync'));
+    expect(toasts().find((t) => t.title === 'Failed to start sync')?.description).toBe(
+      i18n.t('errorToast.somethingWentWrongDescription')
     );
   });
 

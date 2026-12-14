@@ -51,7 +51,7 @@ HEAVY = {
 # every event, an unrelated label included, so each run reports a real result rather than a skip (LABEL_EVENTS).
 UNGATED = {
     "Integration Tests": {"changes", "setup", "it-fork"},
-    "Helm chart": {"check"},
+    "Helm chart": {"check", "helm-3-18"},
 }
 # The heavy-event predicate a cheap ungated job must not carry: skipping it on a label event would record a skip
 # that replaces its last real result on the commit.
@@ -309,6 +309,14 @@ class CiLabelGateTest(unittest.TestCase):
         listed = listed_checks(REQUIRED.read_text(encoding="utf-8"))
         self.assertTrue(listed)
         self.assertEqual(required_check_problems(listed, workflows), [])
+
+    def test_the_migration_revision_lint_is_a_required_check(self) -> None:
+        """A duplicate revision id or a second head must not merge: the lint is required, so it is a light workflow of its own."""
+        listed = listed_checks(REQUIRED.read_text(encoding="utf-8"))
+        self.assertIn("Migration revision ids", listed)
+        job = yaml.safe_load((WORKFLOWS / "db-revision-ids.yml").read_text(encoding="utf-8"))["jobs"]["revision-ids"]
+        self.assertEqual(job["name"], "Migration revision ids")
+        self.assertTrue(any("db.epoch_lint" in str(step.get("run", "")) for step in job["steps"]))
 
     def test_a_check_that_can_stay_pending_is_not_required(self) -> None:
         fast = "name: Fast checks\non:\n  pull_request:\njobs:\n  lint:\n    name: Lint\n    runs-on: ubuntu-latest\n"

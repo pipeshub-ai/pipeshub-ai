@@ -73,18 +73,17 @@ async def test_sync3_search_by_entities_on_both_loops_exactly_when_the_deploymen
     durable toolset source makes the same decision before it loads, so both loops offer the same tools."""
     from unittest.mock import patch
 
-    from app.agents.agent_loop.entity_search_tool import (
+    from app.agents.agent_loop.knowledge_graph_policy import (
         ENTITY_SEARCH_TOOL_ENV_VAR,
         SEARCH_BY_ENTITIES_TOOL_NAME,
     )
+    from app.services.featureflag.platform_settings import KnowledgeGraphFlags
 
     monkeypatch.setenv(ENTITY_SEARCH_TOOL_ENV_VAR, "true" if switched_on else "false")
     script = ModelScript(id="entity", turns=[Turn(reply=Reply(text="Priya leads Atlas."))])
-    flag_on = AsyncMock(return_value=True)
-    # Both bindings of the flag: the factory imports it by name (main), the durable toolset source from its module.
-    with patch("app.services.featureflag.platform_settings.is_named_entity_extraction_enabled", flag_on), patch(
-        "app.agents.agent_loop.factory.is_named_entity_extraction_enabled", flag_on
-    ):
+    flags = AsyncMock(return_value=KnowledgeGraphFlags(tools=True, people_and_companies=True, named_entities=True))
+    # Both loops decide the request's policy through the same read.
+    with patch("app.agents.agent_loop.knowledge_graph_policy.knowledge_graph_flags", flags):
         legacy = await drive_captured(legacy_driver.drive, _spec(_store()), script)
         durable = await drive_captured(durable_driver.drive, _spec(_store()), script)
     assert first_difference(legacy.requests, durable.requests) is None, first_difference(

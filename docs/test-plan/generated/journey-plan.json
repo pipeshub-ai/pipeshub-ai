@@ -40,6 +40,7 @@
    "J-assistant.mode-owner-cancel",
    "J-assistant.mode-owner-delete",
    "J-assistant.mode-owner-memory",
+   "J-assistant.mode-owner-memory_forget",
    "J-assistant.mode-owner-memory_session",
    "J-assistant.mode-owner-question",
    "J-assistant.mode-owner-steer",
@@ -72,6 +73,7 @@
    "J-agent.deep-seeded-deny",
    "J-agent.deep-seeded-flow",
    "J-agent.deep-seeded-hub",
+   "J-agent.deep-seeded-memory_forget",
    "J-agent.deep-seeded-question",
    "J-agent.deep-seeded-sandbox",
    "J-agent.deep-seeded-steer",
@@ -98,6 +100,7 @@
    "J-job.opencode-owner-find_read",
    "J-job.opencode-owner-flow",
    "J-job.opencode-owner-hub",
+   "J-job.opencode-owner-memory_forget",
    "J-job.opencode-owner-oom",
    "J-job.opencode-owner-pins",
    "J-job.opencode-owner-question",
@@ -122,6 +125,7 @@
    "J-job.codex-owner-find_read",
    "J-job.codex-owner-flow",
    "J-job.codex-owner-memory",
+   "J-job.codex-owner-memory_forget",
    "J-job.codex-owner-oom",
    "J-job.codex-owner-pins",
    "J-job.codex-owner-question",
@@ -321,6 +325,7 @@
    "J-assistant.mode-owner-cancel",
    "J-assistant.mode-owner-delete",
    "J-assistant.mode-owner-memory",
+   "J-assistant.mode-owner-memory_forget",
    "J-assistant.mode-owner-memory_session",
    "J-assistant.mode-owner-question",
    "J-assistant.mode-owner-steer",
@@ -374,6 +379,7 @@
    "J-agent.deep-seeded-flow",
    "J-agent.deep-seeded-hub",
    "J-agent.deep-seeded-memory",
+   "J-agent.deep-seeded-memory_forget",
    "J-agent.deep-seeded-question",
    "J-agent.deep-seeded-sandbox",
    "J-agent.deep-seeded-steer",
@@ -403,6 +409,7 @@
    "J-job.opencode-owner-flow",
    "J-job.opencode-owner-hub",
    "J-job.opencode-owner-memory",
+   "J-job.opencode-owner-memory_forget",
    "J-job.opencode-owner-oom",
    "J-job.opencode-owner-pins",
    "J-job.opencode-owner-question",
@@ -427,6 +434,7 @@
    "J-job.opencode-owner_pinned-flow",
    "J-job.opencode-owner_pinned-hub",
    "J-job.opencode-owner_pinned-memory",
+   "J-job.opencode-owner_pinned-memory_forget",
    "J-job.opencode-owner_pinned-oom",
    "J-job.opencode-owner_pinned-pins",
    "J-job.opencode-owner_pinned-question",
@@ -450,6 +458,7 @@
    "J-job.opencode-seeded-flow",
    "J-job.opencode-seeded-hub",
    "J-job.opencode-seeded-memory",
+   "J-job.opencode-seeded-memory_forget",
    "J-job.opencode-seeded-oom",
    "J-job.opencode-seeded-question",
    "J-job.opencode-seeded-repo_allow",
@@ -472,6 +481,7 @@
    "J-job.codex-owner-flow",
    "J-job.codex-owner-hub",
    "J-job.codex-owner-memory",
+   "J-job.codex-owner-memory_forget",
    "J-job.codex-owner-oom",
    "J-job.codex-owner-pins",
    "J-job.codex-owner-question",
@@ -495,6 +505,7 @@
    "J-job.codex-owner_pinned-flow",
    "J-job.codex-owner_pinned-hub",
    "J-job.codex-owner_pinned-memory",
+   "J-job.codex-owner_pinned-memory_forget",
    "J-job.codex-owner_pinned-oom",
    "J-job.codex-owner_pinned-pins",
    "J-job.codex-owner_pinned-question",
@@ -517,6 +528,7 @@
    "J-job.codex-seeded-flow",
    "J-job.codex-seeded-hub",
    "J-job.codex-seeded-memory",
+   "J-job.codex-seeded-memory_forget",
    "J-job.codex-seeded-oom",
    "J-job.codex-seeded-question",
    "J-job.codex-seeded-repo_allow",
@@ -539,6 +551,7 @@
    "J-job.claude_code-owner-flow",
    "J-job.claude_code-owner-hub",
    "J-job.claude_code-owner-memory",
+   "J-job.claude_code-owner-memory_forget",
    "J-job.claude_code-owner-oom",
    "J-job.claude_code-owner-pins",
    "J-job.claude_code-owner-question",
@@ -562,6 +575,7 @@
    "J-job.claude_code-owner_pinned-flow",
    "J-job.claude_code-owner_pinned-hub",
    "J-job.claude_code-owner_pinned-memory",
+   "J-job.claude_code-owner_pinned-memory_forget",
    "J-job.claude_code-owner_pinned-oom",
    "J-job.claude_code-owner_pinned-pins",
    "J-job.claude_code-owner_pinned-question",
@@ -584,6 +598,7 @@
    "J-job.claude_code-seeded-flow",
    "J-job.claude_code-seeded-hub",
    "J-job.claude_code-seeded-memory",
+   "J-job.claude_code-seeded-memory_forget",
    "J-job.claude_code-seeded-oom",
    "J-job.claude_code-seeded-question",
    "J-job.claude_code-seeded-repo_allow",
@@ -606,6 +621,7 @@
    "J-job.acp-opencode-owner-flow",
    "J-job.acp-opencode-owner-hub",
    "J-job.acp-opencode-owner-memory",
+   "J-job.acp-opencode-owner-memory_forget",
    "J-job.acp-opencode-owner-oom",
    "J-job.acp-opencode-owner-pins",
    "J-job.acp-opencode-owner-question",
@@ -629,6 +645,7 @@
    "J-job.acp-opencode-owner_pinned-flow",
    "J-job.acp-opencode-owner_pinned-hub",
    "J-job.acp-opencode-owner_pinned-memory",
+   "J-job.acp-opencode-owner_pinned-memory_forget",
    "J-job.acp-opencode-owner_pinned-oom",
    "J-job.acp-opencode-owner_pinned-pins",
    "J-job.acp-opencode-owner_pinned-question",
@@ -652,6 +669,7 @@
    "J-job.acp-gemini-owner-flow",
    "J-job.acp-gemini-owner-hub",
    "J-job.acp-gemini-owner-memory",
+   "J-job.acp-gemini-owner-memory_forget",
    "J-job.acp-gemini-owner-oom",
    "J-job.acp-gemini-owner-pins",
    "J-job.acp-gemini-owner-question",
@@ -675,6 +693,7 @@
    "J-job.acp-gemini-owner_pinned-flow",
    "J-job.acp-gemini-owner_pinned-hub",
    "J-job.acp-gemini-owner_pinned-memory",
+   "J-job.acp-gemini-owner_pinned-memory_forget",
    "J-job.acp-gemini-owner_pinned-oom",
    "J-job.acp-gemini-owner_pinned-pins",
    "J-job.acp-gemini-owner_pinned-question",
@@ -698,6 +717,7 @@
    "J-job.acp-goose-owner-flow",
    "J-job.acp-goose-owner-hub",
    "J-job.acp-goose-owner-memory",
+   "J-job.acp-goose-owner-memory_forget",
    "J-job.acp-goose-owner-oom",
    "J-job.acp-goose-owner-pins",
    "J-job.acp-goose-owner-question",
@@ -721,6 +741,7 @@
    "J-job.acp-goose-owner_pinned-flow",
    "J-job.acp-goose-owner_pinned-hub",
    "J-job.acp-goose-owner_pinned-memory",
+   "J-job.acp-goose-owner_pinned-memory_forget",
    "J-job.acp-goose-owner_pinned-oom",
    "J-job.acp-goose-owner_pinned-pins",
    "J-job.acp-goose-owner_pinned-question",
@@ -744,6 +765,7 @@
    "J-job.acp-qwen-owner-flow",
    "J-job.acp-qwen-owner-hub",
    "J-job.acp-qwen-owner-memory",
+   "J-job.acp-qwen-owner-memory_forget",
    "J-job.acp-qwen-owner-oom",
    "J-job.acp-qwen-owner-pins",
    "J-job.acp-qwen-owner-question",
@@ -767,6 +789,7 @@
    "J-job.acp-qwen-owner_pinned-flow",
    "J-job.acp-qwen-owner_pinned-hub",
    "J-job.acp-qwen-owner_pinned-memory",
+   "J-job.acp-qwen-owner_pinned-memory_forget",
    "J-job.acp-qwen-owner_pinned-oom",
    "J-job.acp-qwen-owner_pinned-pins",
    "J-job.acp-qwen-owner_pinned-question",
@@ -790,6 +813,7 @@
    "J-job.acp-dsh-owner-flow",
    "J-job.acp-dsh-owner-hub",
    "J-job.acp-dsh-owner-memory",
+   "J-job.acp-dsh-owner-memory_forget",
    "J-job.acp-dsh-owner-oom",
    "J-job.acp-dsh-owner-pins",
    "J-job.acp-dsh-owner-question",
@@ -813,6 +837,7 @@
    "J-job.acp-dsh-owner_pinned-flow",
    "J-job.acp-dsh-owner_pinned-hub",
    "J-job.acp-dsh-owner_pinned-memory",
+   "J-job.acp-dsh-owner_pinned-memory_forget",
    "J-job.acp-dsh-owner_pinned-oom",
    "J-job.acp-dsh-owner_pinned-pins",
    "J-job.acp-dsh-owner_pinned-question",
@@ -1560,6 +1585,15 @@
    ]
   },
   {
+   "id": "J-assistant.mode-owner-memory_forget",
+   "path": "assistant.mode",
+   "shape": "owner",
+   "turn": "memory_forget",
+   "features": [
+    "memory.forget"
+   ]
+  },
+  {
    "id": "J-assistant.mode-owner-memory_session",
    "path": "assistant.mode",
    "shape": "owner",
@@ -2055,6 +2089,15 @@
    ]
   },
   {
+   "id": "J-agent.deep-seeded-memory_forget",
+   "path": "agent.deep",
+   "shape": "seeded",
+   "turn": "memory_forget",
+   "features": [
+    "memory.forget"
+   ]
+  },
+  {
    "id": "J-agent.deep-seeded-question",
    "path": "agent.deep",
    "shape": "seeded",
@@ -2330,6 +2373,15 @@
    ]
   },
   {
+   "id": "J-job.opencode-owner-memory_forget",
+   "path": "job.opencode",
+   "shape": "owner",
+   "turn": "memory_forget",
+   "features": [
+    "memory.forget"
+   ]
+  },
+  {
    "id": "J-job.opencode-owner-oom",
    "path": "job.opencode",
    "shape": "owner",
@@ -2553,6 +2605,15 @@
    ]
   },
   {
+   "id": "J-job.opencode-owner_pinned-memory_forget",
+   "path": "job.opencode",
+   "shape": "owner_pinned",
+   "turn": "memory_forget",
+   "features": [
+    "memory.forget"
+   ]
+  },
+  {
    "id": "J-job.opencode-owner_pinned-oom",
    "path": "job.opencode",
    "shape": "owner_pinned",
@@ -2767,6 +2828,15 @@
    ]
   },
   {
+   "id": "J-job.opencode-seeded-memory_forget",
+   "path": "job.opencode",
+   "shape": "seeded",
+   "turn": "memory_forget",
+   "features": [
+    "memory.forget"
+   ]
+  },
+  {
    "id": "J-job.opencode-seeded-oom",
    "path": "job.opencode",
    "shape": "seeded",
@@ -2969,6 +3039,15 @@
    "turn": "memory",
    "features": [
     "memory"
+   ]
+  },
+  {
+   "id": "J-job.codex-owner-memory_forget",
+   "path": "job.codex",
+   "shape": "owner",
+   "turn": "memory_forget",
+   "features": [
+    "memory.forget"
    ]
   },
   {
@@ -3186,6 +3265,15 @@
    ]
   },
   {
+   "id": "J-job.codex-owner_pinned-memory_forget",
+   "path": "job.codex",
+   "shape": "owner_pinned",
+   "turn": "memory_forget",
+   "features": [
+    "memory.forget"
+   ]
+  },
+  {
    "id": "J-job.codex-owner_pinned-oom",
    "path": "job.codex",
    "shape": "owner_pinned",
@@ -3391,6 +3479,15 @@
    ]
   },
   {
+   "id": "J-job.codex-seeded-memory_forget",
+   "path": "job.codex",
+   "shape": "seeded",
+   "turn": "memory_forget",
+   "features": [
+    "memory.forget"
+   ]
+  },
+  {
    "id": "J-job.codex-seeded-oom",
    "path": "job.codex",
    "shape": "seeded",
@@ -3593,6 +3690,15 @@
    "turn": "memory",
    "features": [
     "memory"
+   ]
+  },
+  {
+   "id": "J-job.claude_code-owner-memory_forget",
+   "path": "job.claude_code",
+   "shape": "owner",
+   "turn": "memory_forget",
+   "features": [
+    "memory.forget"
    ]
   },
   {
@@ -3810,6 +3916,15 @@
    ]
   },
   {
+   "id": "J-job.claude_code-owner_pinned-memory_forget",
+   "path": "job.claude_code",
+   "shape": "owner_pinned",
+   "turn": "memory_forget",
+   "features": [
+    "memory.forget"
+   ]
+  },
+  {
    "id": "J-job.claude_code-owner_pinned-oom",
    "path": "job.claude_code",
    "shape": "owner_pinned",
@@ -4015,6 +4130,15 @@
    ]
   },
   {
+   "id": "J-job.claude_code-seeded-memory_forget",
+   "path": "job.claude_code",
+   "shape": "seeded",
+   "turn": "memory_forget",
+   "features": [
+    "memory.forget"
+   ]
+  },
+  {
    "id": "J-job.claude_code-seeded-oom",
    "path": "job.claude_code",
    "shape": "seeded",
@@ -4217,6 +4341,15 @@
    "turn": "memory",
    "features": [
     "memory"
+   ]
+  },
+  {
+   "id": "J-job.acp-opencode-owner-memory_forget",
+   "path": "job.acp-opencode",
+   "shape": "owner",
+   "turn": "memory_forget",
+   "features": [
+    "memory.forget"
    ]
   },
   {
@@ -4434,6 +4567,15 @@
    ]
   },
   {
+   "id": "J-job.acp-opencode-owner_pinned-memory_forget",
+   "path": "job.acp-opencode",
+   "shape": "owner_pinned",
+   "turn": "memory_forget",
+   "features": [
+    "memory.forget"
+   ]
+  },
+  {
    "id": "J-job.acp-opencode-owner_pinned-oom",
    "path": "job.acp-opencode",
    "shape": "owner_pinned",
@@ -4645,6 +4787,15 @@
    "turn": "memory",
    "features": [
     "memory"
+   ]
+  },
+  {
+   "id": "J-job.acp-gemini-owner-memory_forget",
+   "path": "job.acp-gemini",
+   "shape": "owner",
+   "turn": "memory_forget",
+   "features": [
+    "memory.forget"
    ]
   },
   {
@@ -4862,6 +5013,15 @@
    ]
   },
   {
+   "id": "J-job.acp-gemini-owner_pinned-memory_forget",
+   "path": "job.acp-gemini",
+   "shape": "owner_pinned",
+   "turn": "memory_forget",
+   "features": [
+    "memory.forget"
+   ]
+  },
+  {
    "id": "J-job.acp-gemini-owner_pinned-oom",
    "path": "job.acp-gemini",
    "shape": "owner_pinned",
@@ -5073,6 +5233,15 @@
    "turn": "memory",
    "features": [
     "memory"
+   ]
+  },
+  {
+   "id": "J-job.acp-goose-owner-memory_forget",
+   "path": "job.acp-goose",
+   "shape": "owner",
+   "turn": "memory_forget",
+   "features": [
+    "memory.forget"
    ]
   },
   {
@@ -5290,6 +5459,15 @@
    ]
   },
   {
+   "id": "J-job.acp-goose-owner_pinned-memory_forget",
+   "path": "job.acp-goose",
+   "shape": "owner_pinned",
+   "turn": "memory_forget",
+   "features": [
+    "memory.forget"
+   ]
+  },
+  {
    "id": "J-job.acp-goose-owner_pinned-oom",
    "path": "job.acp-goose",
    "shape": "owner_pinned",
@@ -5501,6 +5679,15 @@
    "turn": "memory",
    "features": [
     "memory"
+   ]
+  },
+  {
+   "id": "J-job.acp-qwen-owner-memory_forget",
+   "path": "job.acp-qwen",
+   "shape": "owner",
+   "turn": "memory_forget",
+   "features": [
+    "memory.forget"
    ]
   },
   {
@@ -5718,6 +5905,15 @@
    ]
   },
   {
+   "id": "J-job.acp-qwen-owner_pinned-memory_forget",
+   "path": "job.acp-qwen",
+   "shape": "owner_pinned",
+   "turn": "memory_forget",
+   "features": [
+    "memory.forget"
+   ]
+  },
+  {
    "id": "J-job.acp-qwen-owner_pinned-oom",
    "path": "job.acp-qwen",
    "shape": "owner_pinned",
@@ -5932,6 +6128,15 @@
    ]
   },
   {
+   "id": "J-job.acp-dsh-owner-memory_forget",
+   "path": "job.acp-dsh",
+   "shape": "owner",
+   "turn": "memory_forget",
+   "features": [
+    "memory.forget"
+   ]
+  },
+  {
    "id": "J-job.acp-dsh-owner-oom",
    "path": "job.acp-dsh",
    "shape": "owner",
@@ -6143,6 +6348,15 @@
    "turn": "memory",
    "features": [
     "memory"
+   ]
+  },
+  {
+   "id": "J-job.acp-dsh-owner_pinned-memory_forget",
+   "path": "job.acp-dsh",
+   "shape": "owner_pinned",
+   "turn": "memory_forget",
+   "features": [
+    "memory.forget"
    ]
   },
   {

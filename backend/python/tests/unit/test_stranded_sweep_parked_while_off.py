@@ -70,8 +70,26 @@ class FakeGraph:
         rows.sort(key=lambda d: d["_key"])
         return rows[skip:skip + limit]
 
+    async def get_waiting_record_page(self, org_id, connector_id, status, after_key, limit, count_foreign=True) -> list[dict]:
+        """The org's waiting records of one connector in key order after the cursor (the stranded sweep's keyset read)."""
+        rows = [dict(r) for r in self.records.values() if r.get("connectorId") == connector_id and r.get("indexingStatus") == status
+                and (not after_key or r["_key"] > after_key)]
+        return sorted(rows, key=lambda r: r["_key"])[:limit]
+
+    async def get_waiting_split_page(self, org_id, kind, status, connector_id, bound, after, limit):  # noqa: ANN201
+        from tests.support.waiting_split_reference import split_page
+
+        return split_page([{**r, "orgId": r.get("orgId", org_id)} for r in self.records.values()], org_id, kind, status, connector_id, bound, after, limit)
+
     async def update_node(self, key, collection, updates, transaction=None) -> bool:
         self.records[key].update(updates)
+        return True
+
+    async def update_node_fields_if_match(self, key, collection, updates, expected, transaction=None, **_kwargs) -> bool:
+        doc = self.records.get(key)
+        if doc is None or not all(doc.get(f) == v for f, v in expected.items()):
+            return False
+        doc.update(updates)
         return True
 
     async def update_nodes_fields_if_match(self, collection, rows, transaction=None) -> list[str]:
@@ -227,8 +245,18 @@ async def test_parked_records_are_read_only_per_connector_that_is_on() -> None:
         "connectorId": ON,
         "indexingStatus": ProgressStatus.AUTO_INDEX_OFF.value,
         "reason": CONNECTOR_OFF,
-        "orgId": "org-1",
-    }]
+    }], "the org is not a filter: it would sit in the keyset's ORDER BY and every page would sort the connector's matches"
+
+
+@pytest.mark.asyncio
+async def test_a_parked_row_of_another_org_is_not_sent() -> None:
+    graph, producer = FakeGraph(), Producer()
+    graph.records["mine"] = _parked("mine", connector_id=ON)
+    graph.records["theirs"] = {**_parked("theirs", connector_id=ON), "orgId": "org-2"}
+
+    await _sweep(graph, producer)
+
+    assert producer.sent == ["mine"]
 
 
 @pytest.mark.asyncio
@@ -382,3 +410,22 @@ async def test_an_app_the_organisation_is_linked_to_is_swept_without_an_org_id_o
     other.unlinked = {ON}                                                 # linked to no organisation: nobody's to sweep
     other.records["r1"] = _parked("r1")
     assert await _sweep(other, producer) == 0 and producer.sent == []
+
+
+@pytest.mark.asyncio
+async def test_a_parked_walk_whose_index_is_not_ready_is_skipped_for_the_pass_and_the_rest_of_the_sweep_runs() -> None:
+    from app.exceptions.graph_db_exceptions import GraphIndexNotReady
+
+    graph, producer = FakeGraph(), Producer()
+    graph.records["parked"] = _parked("parked", connector_id=ON)
+    graph.records["queued"] = {**_parked("queued", connector_id=ON), "indexingStatus": ProgressStatus.QUEUED.value}
+    real = graph.get_documents_paginated
+
+    async def not_ready(collection, *a, **kw) -> list[dict]:
+        if (kw.get("filters") or {}).get("indexingStatus") == ProgressStatus.AUTO_INDEX_OFF.value:
+            raise GraphIndexNotReady("the index is not online")
+        return await real(collection, *a, **kw)
+
+    graph.get_documents_paginated = not_ready
+    await _sweep(graph, producer)
+    assert "parked" not in producer.sent and "queued" in producer.sent

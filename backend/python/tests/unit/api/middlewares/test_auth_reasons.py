@@ -37,7 +37,7 @@ USER_CLAIMS = {"userId": "u1", "orgId": "o1", "role": "member"}
 def _token(claims: dict, secret: str = JWT_SECRET, ttl_seconds: int = 600) -> str:
     """Signed when the test runs: a token made at collection expires if a long CI job reaches this file late."""
     now = int(time.time())
-    return jwt.encode({"iat": now, "exp": now + ttl_seconds, **claims}, secret, "HS256")
+    return jwt.encode({"iat": now, "sst": now * 1000, "exp": now + ttl_seconds, **claims}, secret, "HS256")
 
 
 class _Config:
@@ -47,13 +47,18 @@ class _Config:
     async def get_config(self, key: str, **kwargs: object) -> object:
         if isinstance(self.keys, Exception):
             raise self.keys
+        if key == auth_module.REPLAY_STATE_KEY:  # Node's session-end records are complete: its answers may be reused
+            return {"state": "done", "at": 1, "instance": "node-1"}
         return self.keys
 
 
-def _request(authorization: str | None, *, keys: object = None, path: str = "/api/v1/x") -> Request:
+def _request(
+    authorization: str | None, *, keys: object = None, path: str = "/api/v1/x", more: tuple[tuple[str, str], ...] = (),
+) -> Request:
     config = _Config({"jwtSecret": JWT_SECRET, "scopedJwtSecret": SCOPED_SECRET} if keys is None else keys)
     app = SimpleNamespace(container=SimpleNamespace(logger=lambda: logging.getLogger(LOGGER), config_service=lambda: config))
     headers = [(b"authorization", authorization.encode())] if authorization is not None else []
+    headers += [(name.encode(), value.encode()) for name, value in more]
     return Request({"type": "http", "method": "GET", "path": path, "headers": headers, "query_string": b"", "app": app})
 
 
@@ -110,6 +115,30 @@ async def test_expired_with_only_the_session_secret_is_still_expired() -> None:
 
 
 @pytest.mark.parametrize(
+    ("first", "more"),
+    [
+        (lambda: f"Bearer {_token(USER_CLAIMS)}", lambda: (("authorization", f"Bearer {_token(USER_CLAIMS)}x"),)),
+        (lambda: f"Bearer {_token(USER_CLAIMS)}", lambda: (("authorization", f"Bearer {_token(USER_CLAIMS)}"),)),
+        (lambda: "junk", lambda: (("authorization", f"Bearer {_token(USER_CLAIMS)}"),)),
+        (lambda: f"Bearer {_token(USER_CLAIMS)}", lambda: (("x-pipeshub-mcp-relay", "a"), ("x-pipeshub-mcp-relay", "b"))),
+    ],
+    ids=["two_different_values", "two_identical_values", "malformed_first_copy", "repeated_relay_header"],
+)
+async def test_a_request_that_repeats_a_credential_header_is_repeated_header(first, more) -> None:
+    exc = await _refusal(first(), more=more())
+
+    _same_as_main(exc, 401, "Send each credential header only once.", BEARER, "repeated_header")
+
+
+async def test_a_secret_read_failure_is_still_auth_config_when_a_credential_header_repeats() -> None:
+    token = f"Bearer {_token(USER_CLAIMS)}"
+
+    exc = await _refusal(token, keys={}, more=(("authorization", token),))
+
+    _same_as_main(exc, 500, "Authentication configuration error", None, "auth_config")
+
+
+@pytest.mark.parametrize(
     ("_node", "claims", "status", "detail", "headers", "reason"),
     [
         (CallerRoleStatus.REJECTED, USER_CLAIMS, 401, "Your session has ended. Please sign in again.", BEARER,
@@ -141,10 +170,11 @@ async def test_a_secret_read_that_fails_for_another_reason_than_an_outage_is_aut
     assert isinstance(exc.__cause__, ValueError) and exc.__cause__.__cause__ is cause
 
 
-async def test_an_unexpected_validation_error_is_auth_error() -> None:
+async def test_an_unexpected_validation_error_is_the_500_auth_error() -> None:
     exc = await _refusal(f"Bearer {_token(USER_CLAIMS)}", keys="not-a-mapping")
 
-    _same_as_main(exc, 401, "Could not validate credentials", BEARER, "auth_error")
+    _same_as_main(exc, 500, "Internal server error", None, "auth_error")
+    assert isinstance(exc.__cause__, AttributeError)
 
 
 @pytest.mark.parametrize("outage", [ConnectionError("kv down"), TimeoutError("kv slow")], ids=["refused", "timeout"])
@@ -170,11 +200,13 @@ def _assert_database_unreachable(exc: HTTPException, outage: Exception) -> None:
     assert exc.__cause__ is outage
 
 
-async def test_an_unexpected_middleware_error_is_auth_error() -> None:
-    with patch("app.api.middlewares.auth.resolve_request_role", new_callable=AsyncMock, side_effect=RuntimeError("bug")):
+async def test_an_unexpected_middleware_error_is_the_500_auth_error() -> None:
+    bug = RuntimeError("bug")
+    with patch("app.api.middlewares.auth.resolve_request_role", new_callable=AsyncMock, side_effect=bug):
         exc = await _refusal(f"Bearer {_token(USER_CLAIMS)}")
 
-    _same_as_main(exc, 401, "Not authenticated", BEARER, "auth_error")
+    _same_as_main(exc, 500, "Internal server error", None, "auth_error")
+    assert exc.__cause__ is bug
 
 
 def _with_user(user: object) -> Request:

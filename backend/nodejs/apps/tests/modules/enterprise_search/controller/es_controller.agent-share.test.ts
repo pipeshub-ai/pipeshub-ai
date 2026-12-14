@@ -12,6 +12,7 @@ import { ConversationOperation } from '../../../../src/modules/enterprise_search
 import { behindGuard, realGuards } from '../helpers/guarded-chat'
 import { agentArchivesScope, agentListScope, chatListScope, ListScopeEnv, withListScope } from '../helpers/list-scope'
 import { turnDeps } from '../helpers/turn-deps'
+import { inRequestOrg } from '../../../helpers/request-org-context'
 import { FakeAIBackend, FakeSSEResponse, InMemoryChatStore, oid, settle } from './chat-test-harness'
 import { registerUpstreams } from '../../../../src/libs/http/upstream-call'
 import { registerAppUpstreams } from '../../../../src/modules/tokens_manager/config/config'
@@ -57,9 +58,14 @@ interface Setup {
 /** One agent chat and one plain chat, both owned by OWNER and not shared with anyone. */
 let hookOrgUsers: () => void = () => undefined
 
+/** The fake AI service of the current test, and the client streams the test opened against it. */
+let currentAi: FakeAIBackend | undefined
+const openedStreams: FakeSSEResponse[] = []
+
 function setup(): Setup {
   const store = new InMemoryChatStore()
   const ai = new FakeAIBackend()
+  currentAi = ai
   store.install()
   store.stubNotifications()
   ai.install()
@@ -128,7 +134,7 @@ interface JsonOutcome {
 async function callJson(handler: JsonHandler, req: never): Promise<JsonOutcome> {
   const res = new FakeSSEResponse()
   const next = sinon.stub()
-  await handler(req, res as never, next as never)
+  await inRequestOrg(handler)(req, res as never, next as never)
   await settle()
   return { status: res.statusCode, body: res.jsonBody, error: next.firstCall?.args[0] as JsonOutcome['error'] }
 }
@@ -175,8 +181,9 @@ const refusals = new WeakMap<FakeSSEResponse, Error & { statusCode?: number }>()
 
 async function callStream(handler: StreamHandler, req: never): Promise<FakeSSEResponse> {
   const res = new FakeSSEResponse()
+  openedStreams.push(res)
   const next = sinon.stub()
-  await (handler as (...args: unknown[]) => Promise<void>)(req, res, next)
+  await inRequestOrg(handler as (...args: unknown[]) => Promise<void>)(req, res, next)
   await settle()
   if (next.called) refusals.set(res, next.firstCall.args[0] as Error)
   return res
@@ -203,6 +210,16 @@ const sharedWithOf = (s: Setup): string[] =>
 const share = (userIds: unknown, accessLevel?: string) => ({ userIds, ...(accessLevel ? { accessLevel } : {}) })
 
 describe('es_controller agent-chat sharing: read-only for recipients, owner-only to change', () => {
+  // A turn whose AI stream is left open outlives its test. Under a run limit it ends later, in whatever test runs then and
+  // with the store stubs gone, and its chat_stream.end line lands in that test's log capture. Close it while it is ours.
+  afterEach(async () => {
+    const ai = currentAi
+    const streams = openedStreams.splice(0)
+    currentAi = undefined
+    if (!ai || ai.streamCalls.length === 0) return
+    ai.finish()
+    await Promise.race([Promise.all(streams.map((res) => res.ended)), settle(40)])
+  })
   beforeEach(() => registerAppUpstreams(appConfig))
   afterEach(() => registerUpstreams({}))
 

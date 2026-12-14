@@ -20,6 +20,7 @@ from app.modules.authz.chat_content_access import (
     ChatContentAccess,
     get_chat_content_access,
 )
+from app.services.graph_db.common.record_visibility import is_live_record
 from app.utils.user_lookup import get_caller_user
 
 from .models import Actor
@@ -118,7 +119,7 @@ class AccessPolicy:
         user record itself cannot be resolved — this should never happen
         for an authenticated request, but failing closed is the only safe
         default."""
-        user_doc = await get_caller_user(self._graph_provider, actor.user_id)
+        user_doc = await get_caller_user(self._graph_provider, actor.user_id, org_id=actor.org_id)
         if not user_doc:
             raise ArtifactNotFoundError(f"User not found for userId: {actor.user_id}")
         user_key = user_doc.get("_key") or user_doc.get("id")
@@ -132,7 +133,8 @@ class AccessPolicy:
         success. Any `USER -> RECORD` PERMISSION edge suffices (OWNER for the
         creator, or a READER grant unless the installed `ChatContentAccess`
         says graph edges do not grant chat content); without one, that
-        `ChatContentAccess` decides."""
+        `ChatContentAccess` decides. A discarded (trashed) artifact reads as
+        not found."""
         record, _ = await self._authorize(actor, artifact_id, require_owner=False, version=version)
         return record
 
@@ -184,19 +186,23 @@ class AccessPolicy:
             raise AccessDeniedError(f"Not authorized for artifact: {artifact_id}")
         return record, readable
 
-    async def authorize_write(self, actor: Actor, artifact_id: str) -> dict:
+    async def authorize_write(self, actor: Actor, artifact_id: str, *, include_deleted: bool = False) -> dict:
         """Verify `actor` may create a new version of, or promote, `artifact_id`.
         Requires an OWNER edge, so a READER from a shared conversation cannot
-        overwrite the owner's artifact through `update_artifact` and friends."""
-        record, _ = await self._authorize(actor, artifact_id, require_owner=True)
+        overwrite the owner's artifact through `update_artifact` and friends.
+        A discarded artifact reads as not found unless `include_deleted`, which
+        only removing it again needs."""
+        record, _ = await self._authorize(actor, artifact_id, require_owner=True, include_deleted=include_deleted)
         return record
 
-    async def _record(self, actor: Actor, artifact_id: str) -> dict:
+    async def _record(self, actor: Actor, artifact_id: str, *, include_deleted: bool = False) -> dict:
         record = await self._graph_provider.get_document(artifact_id, CollectionNames.RECORDS.value)
         if not record:
             raise ArtifactNotFoundError(f"Artifact not found: {artifact_id}")
         if record.get("orgId") != actor.org_id:
             # Same message as "not found" — never leak cross-org existence.
+            raise ArtifactNotFoundError(f"Artifact not found: {artifact_id}")
+        if not include_deleted and not is_live_record(record):
             raise ArtifactNotFoundError(f"Artifact not found: {artifact_id}")
         return record
 
@@ -222,12 +228,12 @@ class AccessPolicy:
 
     async def _authorize(
         self, actor: Actor, artifact_id: str, *, require_owner: bool,
-        version: int | None = None, newest: bool = False,
+        version: int | None = None, newest: bool = False, include_deleted: bool = False,
     ) -> tuple[dict, int | None]:
         """The record, and the version to serve: `version` as asked (None for the
         current one) unless `newest` lets a reader `ChatContentAccess` decides
         be given the newest version they may open."""
-        record = await self._record(actor, artifact_id)
+        record = await self._record(actor, artifact_id, include_deleted=include_deleted)
 
         user_key = await self.resolve_user_key(actor)
         edge = await self._graph_provider.get_edge(

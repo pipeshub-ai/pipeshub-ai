@@ -6,9 +6,10 @@ by reading ``connection_limit`` (to bound a search or a turn) or by calling one
 of the shared checks in ``app.api.connection_limit``, which read it for it.
 
 This walks every mounted route, picks those that read records, and follows the
-code each one runs (through the helpers it calls) looking for a use of the
-limit. A route that reads records and neither applies it nor sits in
-``NOT_LIMITED`` with a reason fails. Add the check to the route, never an
+code each one runs (through the helpers it calls), and the dependencies it
+declares (its router's included), looking for a use of the limit. A route
+that reads records and neither applies it nor sits in ``NOT_LIMITED`` with a
+reason fails. Add the check to the route, never an
 entry here, unless the route cannot be limited and you can say why.
 
 This is a name check: it finds that a route reads the limit, not that it
@@ -23,10 +24,12 @@ import types
 from collections.abc import Callable
 
 import pytest
+from fastapi import APIRouter, Depends, Request
 from fastapi.routing import APIRoute
 
 import app.edition_config  # noqa: F401 - the routers load cleanly only after this
-from app.api.middlewares.auth import connection_limit
+from app.api.middlewares.auth import connection_limit, require_scopes
+from app.connectors.sources.localKB.api.kb_router import kb_push_router
 from tests.unit.api.test_route_auth_policy import _mounted_routes, _policies
 
 #: Reading the limit, directly or through a shared check that reads it.
@@ -71,9 +74,10 @@ NOT_LIMITED: dict[Key, str] = {
     ("agent", "GET", "/{agent_id}/run-definition"): "an agent's settings; a limited token never starts a durable run",
     ("agent", "GET", "/{agent_id}/readiness"): "which of the agent's actions and MCP servers the caller can use; reads no record",
     ("connectors", "POST", "/api/v1/record/buffer/convert"): "converts a buffer the caller posts; reads no stored record",
-    ("connectors", "POST", "/api/v1/records/{record_id}/reindex"): "a write: queues indexing",
-    ("connectors", "POST", "/api/v1/record-groups/{record_group_id}/reindex"): "a write: queues indexing",
     ("connectors", "GET", "/api/v1/stats"): "counts only (follow-up: not bounded to the limit)",
+    # Admit chat and agent-run scopes because Node calls them during a run; they return no record.
+    ("entity", "GET", "/api/v1/entity/user/teams"): "the caller's own team ids",
+    ("toolsets", "GET", "/api/v1/toolsets/my-toolsets"): "the caller's own toolset instances",
     # Artifacts are conversation outputs kept in the artifact store, not connector or collection records.
     # Follow-up: decide whether a connected app's limit should reach them.
     ("artifacts", "GET", "/api/v1/artifacts"): "artifact store, not connection records (follow-up)",
@@ -109,6 +113,17 @@ def applies_the_limit(fn: Callable[..., object], _seen: set | None = None, _dept
         and applies_the_limit(target, seen, _depth + 1)
         for target in (scope.get(n) for n in names)
     )
+
+
+def route_applies_the_limit(route: APIRoute) -> bool:
+    """Whether the endpoint, or a dependency the route declares (its router's included), reads the limit."""
+    pending = [route.dependant]
+    while pending:
+        dependant = pending.pop()
+        if dependant.call is not None and applies_the_limit(dependant.call):
+            return True
+        pending.extend(dependant.dependencies)
+    return False
 
 
 def _scopes(route: APIRoute) -> set[str]:
@@ -165,7 +180,7 @@ def test_the_detector_tells_a_limited_function_from_an_unlimited_one() -> None:
 def test_every_route_that_reads_records_applies_the_connection_limit() -> None:
     missing = sorted(
         key for key, route in _routes().items()
-        if _reads_records(route, key) and key not in NOT_LIMITED and not applies_the_limit(route.endpoint)
+        if _reads_records(route, key) and key not in NOT_LIMITED and not route_applies_the_limit(route)
     )
     assert not missing, (
         "These routes read records but never apply the connected app's limit. "
@@ -179,4 +194,38 @@ def test_each_exemption_names_a_real_route_that_still_needs_it(key: Key) -> None
     routes = _routes()
     assert key in routes, f"{key} is not mounted any more: remove it from NOT_LIMITED"
     assert NOT_LIMITED[key].strip()
-    assert not applies_the_limit(routes[key].endpoint), f"{key} applies the limit now: remove it from NOT_LIMITED"
+    assert not route_applies_the_limit(routes[key]), f"{key} applies the limit now: remove it from NOT_LIMITED"
+
+
+def _route(router: APIRouter, path: str, method: str) -> APIRoute:
+    (found,) = [r for r in router.routes if isinstance(r, APIRoute) and r.path.endswith(path) and method in r.methods]
+    return found
+
+
+async def _bounds_the_request(request: Request) -> None:
+    connection_limit(request.state.user)
+
+
+def _router(*dependencies: object) -> APIRouter:
+    router = APIRouter(dependencies=[Depends(d) for d in dependencies])
+
+    @router.get("/thing")
+    async def endpoint() -> dict:
+        return {}
+
+    return router
+
+
+def test_the_kb_push_route_applies_the_limit_through_its_router() -> None:
+    route = _route(kb_push_router, "/{kb_id}/records", "POST")
+    assert not applies_the_limit(route.endpoint)  # the endpoint itself never reads it
+    assert route_applies_the_limit(route)
+
+
+def test_a_router_dependency_that_reads_the_limit_counts() -> None:
+    assert route_applies_the_limit(_route(_router(_bounds_the_request), "/thing", "GET"))
+
+
+def test_a_route_whose_dependencies_never_read_the_limit_is_still_caught() -> None:
+    assert not route_applies_the_limit(_route(_router(require_scopes("kb:read")), "/thing", "GET"))
+    assert not route_applies_the_limit(_route(_router(), "/thing", "GET"))

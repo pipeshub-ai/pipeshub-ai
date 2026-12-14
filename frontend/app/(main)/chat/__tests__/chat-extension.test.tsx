@@ -12,6 +12,7 @@ vi.mock('@/lib/api', () => ({
 const { defaultChatExtension: ext, defaultChatSlots: slots } = await import('../chat-extension');
 const { useChatStore } = await import('../store');
 const { useFeatureFlagsStore } = await import('@/lib/store/feature-flags-store');
+const { useUserStore: userStore } = await import('@/lib/store/user-store');
 import type { ChatSlot, ConversationMessage, StreamChatRequest } from '../types';
 import type { MessagePair } from '../components/message-area/message-pairs';
 
@@ -84,10 +85,12 @@ describe('default chat slots', () => {
       isOwner: true,
       canShare: true,
       showComposer: true,
+      readOnlyNote: false,
       shareAgentChats: true,
     });
-    expect(renderHook(() => slots.useChatAccess(shared)).result.current).toMatchObject({ canShare: false, showComposer: false });
-    expect(renderHook(() => slots.useChatAccess(loading)).result.current).toMatchObject({ canShare: false, showComposer: true });
+    // Someone else's chat: the read-only note in the composer's place. Loading: no note (the page hides the composer).
+    expect(renderHook(() => slots.useChatAccess(shared)).result.current).toMatchObject({ canShare: false, showComposer: false, readOnlyNote: true });
+    expect(renderHook(() => slots.useChatAccess(loading)).result.current).toMatchObject({ canShare: false, showComposer: true, readOnlyNote: false });
   });
 
   it('someone a durable chat was shared with for editing gets the composer while the harness is on for the org', () => {
@@ -107,9 +110,10 @@ describe('default chat slots', () => {
     const composer = (slotId: string) => renderHook(() => slots.useChatAccess(slotId)).result.current;
     try {
       harness(true);
-      expect(composer(editing)).toEqual({ isOwner: false, canShare: false, showComposer: true, shareAgentChats: true });
+      expect(composer(editing)).toEqual({ isOwner: false, canShare: false, showComposer: true, readOnlyNote: false, shareAgentChats: true });
       // Today's loop serves only the owner, a read share stays read-only, and an agent's chat takes its owner's turns only.
       for (const slotId of [classic, reading, agentChat]) expect(composer(slotId).showComposer, slotId).toBe(false);
+      for (const slotId of [classic, reading, agentChat]) expect(composer(slotId).readOnlyNote, slotId).toBe(true);
       harness(false);
       expect(composer(editing).showComposer).toBe(false);
     } finally {
@@ -160,6 +164,51 @@ describe('default chat slots', () => {
     const mine = renderHook(() => slots.useResponseExtension(input)).result.current;
     expect(mine).toEqual({ hideTabs: false, hideConfidence: false, allowRegenerate: true });
     useChatStore.setState({ activeSlotId: null });
+  });
+
+  it("in a chat shared for editing, the viewer's own answers are theirs and the others' are not", async () => {
+    const { useAuthStore } = await import('@/config');
+    const before = useAuthStore.getState().user;
+    useAuthStore.setState({ user: { id: 'editor-a', email: 'editor-a@example.com' } as never });
+    const editing = useChatStore.getState().createSlot('c-write');
+    const rawMessages = [
+      { _id: 'q1', messageType: 'user_query', content: 'owner asks' },
+      { _id: 'a1', messageType: 'bot_response', content: 'owner answer' },
+      { _id: 'q2', messageType: 'user_query', content: 'editor a asks', senderId: 'editor-a' },
+      { _id: 'a2', messageType: 'bot_response', content: 'editor a answer', senderId: 'editor-a' },
+      { _id: 'q3', messageType: 'user_query', content: 'editor b asks', senderId: 'editor-b' },
+      { _id: 'a3', messageType: 'bot_response', content: 'editor b answer', senderId: 'editor-b' },
+    ] as ConversationMessage[];
+    useChatStore.getState().updateSlot(editing, { isOwner: false, accessLevel: 'write', rawMessages });
+    useChatStore.setState({ activeSlotId: editing });
+    const answer = (key: string, over: Partial<MessagePair> = {}) =>
+      renderHook(() =>
+        slots.useResponseExtension({ pair: { ...pair, key, messageId: key, ...over }, question: 'q', isStreaming: false, isLastMessage: true, unanswered: false }),
+      ).result.current;
+    try {
+      // The viewer's own: they answer its approval card and connect its tools; their stop is theirs.
+      const own = answer('a2');
+      expect(own.askedByViewer).toBe(true);
+      expect(own.approvalCardReadOnlyFor).toBeNull();
+      expect(own.stoppedByOther).toBeUndefined();
+      expect(own.toolsConnectReadOnlyFor).toBeUndefined();
+      // The owner's and another editor's are someone else's.
+      for (const key of ['a1', 'a3']) {
+        const theirs = answer(key);
+        expect(theirs.askedByViewer, key).toBe(false);
+        expect(theirs.toolsConnectReadOnlyFor, key).toEqual({ agentName: null });
+        expect(theirs.stoppedByOther, key).toBeDefined();
+      }
+      // A run the viewer follows live, joined after its question was saved, is its asker's: the owner's here.
+      useChatStore.getState().updateSlot(editing, { rawMessages: [...rawMessages, { _id: 'q4', messageType: 'user_query', content: 'owner again' } as ConversationMessage] });
+      expect(answer('live', { messageId: undefined, isStreaming: true }).askedByViewer).toBe(false);
+      // One this tab sent (its question not saved yet in what the tab read) is the viewer's.
+      useChatStore.getState().updateSlot(editing, { rawMessages });
+      expect(answer('live', { messageId: undefined, isStreaming: true }).askedByViewer).toBe(true);
+    } finally {
+      useAuthStore.setState({ user: before });
+      useChatStore.setState({ activeSlotId: null });
+    }
   });
 
   it('adds nothing around the composer, the list or a row', async () => {
@@ -230,5 +279,18 @@ describe('default chat slots', () => {
     expect(list.getByText('the message list')).toBeTruthy();
     expect(render(<slots.SidePanel slotId="s1" />).container.innerHTML).toBe('');
     expect(render(<slots.SidePanel slotId={null} />).container.innerHTML).toBe('');
+  });
+});
+
+describe('default chat extension: whose question the composer takes back', () => {
+  it('takes back only the viewer\'s own question', async () => {
+    userStore.setState({ profile: { userId: 'me' } as never });
+    const asked = (author: unknown) => ({ _id: 'q', messageType: 'user_query', author }) as never;
+    expect(ext.history.restoresFiltersOf(asked({ userId: 'me' }), { isOwner: false })).toBe(true);
+    expect(ext.history.restoresFiltersOf(asked({ userId: 'bob' }), { isOwner: true })).toBe(false);
+    expect(ext.history.restoresFiltersOf(asked(null), { isOwner: true })).toBe(false);
+    // No author: from before the chat was shared, or never shared: its owner's.
+    expect(ext.history.restoresFiltersOf(asked(undefined), { isOwner: true })).toBe(true);
+    expect(ext.history.restoresFiltersOf(asked(undefined), { isOwner: false })).toBe(false);
   });
 });

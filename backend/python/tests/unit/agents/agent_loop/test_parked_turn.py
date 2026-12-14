@@ -306,6 +306,13 @@ async def _stopped_on_the_card(store: _Store) -> str:
     mapper = first.tool_state["citation_ref_mapper"] = CitationRefMapper()
     ref = mapper.get_or_create_ref(_RECORD)
     mapper.get_or_create_ref(_UNSHOWN)
+    # What the search read, as the request holds it: the record's block, and one the turn never cites.
+    first.tool_state["final_results"] = [
+        {"block_web_url": _RECORD, "content": "Project Heron's owner is Mira Holt.", "virtual_record_id": "vr-heron",
+         "metadata": {"recordId": "rec-heron", "orgId": "org-1"}},
+        {"block_web_url": _UNSHOWN, "content": "Something else.", "virtual_record_id": "vr-other", "metadata": {}},
+    ]
+    first.tool_state["virtual_record_id_to_result"] = {"vr-heron": {"record_name": "Heron plan", "origin": "UPLOAD", "id": "rec-heron"}}
     agent = SimpleNamespace(visible_tools=set(), context=await _history(
         UserMessage(content=_ASKED),
         AssistantMessage(content="", tool_calls=[_SEARCH]),
@@ -368,6 +375,79 @@ async def test_after_the_card_a_fact_from_the_record_never_cites_the_page_the_ca
     assert "Mira Holt" in owner and "](" not in owner
     assert quote.endswith(f"[1]({_WIKI_BLOCKS[1]})")
     assert [c["metadata"]["webUrl"] for c in citations] == [_WIKI_BLOCKS[1]]
+
+
+async def test_after_the_card_the_fact_from_the_record_cites_the_record_from_the_block_the_turn_kept() -> None:
+    """The turn kept the block each of its refs cites, for the citations alone. The answering
+    request read none of the record, yet the fact from it cites it; the request's own results stay as they were."""
+    store = _Store()
+    await _stopped_on_the_card(store)
+    kept = store.values[_KEY]["cited"]
+    assert [b["block_web_url"] for b in kept] == [_RECORD]
+    assert kept[0]["metadata"]["recordName"] == "Heron plan" and kept[0]["metadata"]["recordId"] == "rec-heron"
+
+    from app.agents.agent_loop.hooks.citations import CitationCollector
+
+    second = _context(store)
+    mapper = second.tool_state["citation_ref_mapper"] = CitationRefMapper()
+    page = [mapper.get_or_create_ref(url) for url in _WIKI_BLOCKS]
+    own = [{"block_web_url": _WIKI_BLOCKS[0], "content": "Herons and people.", "metadata": {}}]
+    second.tool_state["final_results"] = list(own)
+    history = await _the_card_as_the_history_has_it()
+    assert await parked_turn.restore(second, history, call_id="f1") == []
+    (record_ref,) = re.findall(r"\[(ref\d+)\]", _shown(await history.messages(), "s1"))
+
+    collector = CitationCollector(second)
+    assert second.tool_state["final_results"] == own, "the request's own results are never added to"
+    answer = f"Project Heron's owner is Mira Holt [source]({record_ref}).\n\"Herons are long-legged birds.\" [source]({page[1]})"
+    text, citations = normalize_citations_and_chunks_for_agent(
+        answer, collector.final_results, virtual_record_id_to_result={}, records=[], ref_to_url=mapper.ref_to_url,
+        web_records=[{"url": url, "content": "Herons are long-legged birds.", "title": "Heron - Wikipedia"} for url in _WIKI_BLOCKS],
+    )
+    owner, quote = text.split("\n")
+    assert owner == f"Project Heron's owner is Mira Holt [1]({_RECORD})."
+    assert quote.endswith(f"[2]({_WIKI_BLOCKS[1]})")
+    assert citations[0]["metadata"]["recordId"] == "rec-heron"
+    assert citations[0]["content"] == "Project Heron's owner is Mira Holt."
+
+
+async def test_a_turn_put_back_that_stops_again_keeps_the_blocks_its_earlier_refs_cite() -> None:
+    """The answering request reads none of the record, and its run stops on a second card. The turn is kept again
+    with the block the record's ref cites, which this request holds only as what the turn put back kept."""
+    store = _Store()
+    await _stopped_on_the_card(store)
+    second = _context(store)
+    second.tool_state["citation_ref_mapper"] = CitationRefMapper()
+    second.tool_state["final_results"] = []
+    history = await _the_card_as_the_history_has_it()
+    assert await parked_turn.restore(second, history, call_id="f1") == []
+    parked_turn.carried_on(second, len(await history.messages()))
+    again = ToolCall(id="f2", name="dynamic__fetch_url", arguments={"url": _WIKI})
+    await history.add(AssistantMessage(content="", tool_calls=[again]))
+    await history.add(ToolMessage(content=_WAITING, tool_call_id="f2"))
+
+    await parked_turn.keep(second, SimpleNamespace(visible_tools=set(), context=history), call_id="f2", ttl_seconds=60)  # type: ignore[arg-type]
+
+    kept = store.values[_KEY]
+    assert sorted(kept["callIds"]) == ["f2"]
+    assert [b["block_web_url"] for b in kept["cited"]] == [_RECORD]
+    assert kept["cited"][0]["content"] == "Project Heron's owner is Mira Holt."
+
+
+async def test_a_turn_too_large_with_its_cited_blocks_is_kept_without_them() -> None:
+    store = _Store()
+    first = _context(store)
+    mapper = first.tool_state["citation_ref_mapper"] = CitationRefMapper()
+    ref = mapper.get_or_create_ref(_RECORD)
+    first.tool_state["final_results"] = [{"block_web_url": _RECORD, "content": "x" * 950_000, "metadata": {}}]
+    agent = SimpleNamespace(visible_tools=set(), context=await _history(
+        UserMessage(content=_ASKED),
+        AssistantMessage(content=f"Owner [source]({ref}).", tool_calls=[_FETCH]),
+        ToolMessage(content=_WAITING, tool_call_id="f1"),
+    ))
+    await parked_turn.keep(first, agent, call_id="f1", ttl_seconds=60)  # type: ignore[arg-type]
+    assert store.values[_KEY]["refs"] == {ref: _RECORD}
+    assert "cited" not in store.values[_KEY]
 
 
 async def test_a_turn_put_back_before_this_request_numbered_anything_starts_its_refs() -> None:
@@ -434,3 +514,99 @@ async def test_a_ref_the_kept_results_cut_split_is_never_carried_as_a_shorter_on
     await parked_turn.restore(_context(store), history, call_id="f1")
 
     assert _shown(await history.messages(), "s1").endswith(f"[{EARLIER_TURN_REF}…\n[result cut]")
+
+
+# ---- a chat others read: its history gives the earlier replies' text alone (Node's `answersOnlyTurns`) ----------
+
+_ROOM_WAITING = "Waiting for your approval to run createConfluencePage on Atlassian."
+
+
+def _in_the_room(store: _Store, ref: str = "participant_1") -> Any:  # noqa: ANN401
+    """A room turn's context: `parked_turn` reads only the sender's name in the history from the collaboration block."""
+    context = _context(store)
+    context.extensions["collaboration"] = SimpleNamespace(currentSenderRef=ref)
+    return context
+
+
+async def _kept_in_the_room(store: _Store) -> None:
+    """Dana's run as the model had it: the page created, then a call that stopped on its approval card."""
+    agent = SimpleNamespace(visible_tools={"mcp_atlassian_createConfluencePage"}, context=await _history(
+        UserMessage(content=f"[participant_1]: {_QUESTION}"),
+        AssistantMessage(content="", tool_calls=[ToolCall(id="c0", name="mcp_atlassian_getSpaces", arguments={})]),
+        ToolMessage(content="Spaces: TS (id 77).", tool_call_id="c0"),
+        AssistantMessage(content="", tool_calls=[_CREATE]),
+        ToolMessage(content=_ROOM_WAITING, tool_call_id="c1"),
+    ))
+    await parked_turn.keep(_in_the_room(store), agent, call_id="c1", ttl_seconds=60)  # type: ignore[arg-type]
+
+
+def _bobs_rows() -> list[Message]:
+    return [UserMessage(content="[participant_2]: what is on the board today?"), AssistantMessage(content="Two items.")]
+
+
+async def test_in_a_chat_others_read_the_turn_goes_back_in_place_of_the_persons_own_waiting_reply() -> None:
+    """The history has Dana's reply as its text alone, then Bob's turn: her turn goes back in place of that reply, and
+    Bob's rows stay as the history gives them."""
+    store = _Store()
+    await _kept_in_the_room(store)
+    history = await _history(
+        UserMessage(content=f"[participant_1]: {_QUESTION}"),
+        AssistantMessage(content=_ROOM_WAITING),
+        *_bobs_rows(),
+    )
+
+    assert await parked_turn.restore(_in_the_room(store), history, call_id="c1") == ["mcp_atlassian_createConfluencePage"]
+
+    messages = await history.messages()
+    assert [type(m).__name__ for m in messages] == [
+        "UserMessage", "AssistantMessage", "ToolMessage", "AssistantMessage", "ToolMessage", "UserMessage", "AssistantMessage",
+    ]
+    assert messages[2].content == "Spaces: TS (id 77)." and messages[4].tool_call_id == "c1"
+    assert [m.content for m in messages[5:]] == [m.content for m in _bobs_rows()]
+
+
+async def test_someone_elses_waiting_reply_is_never_replaced() -> None:
+    """The same waiting line after Bob's question is Bob's turn: nothing of Dana's goes there."""
+    store = _Store()
+    await _kept_in_the_room(store)
+    history = await _history(UserMessage(content="[participant_2]: make the plan page"), AssistantMessage(content=_ROOM_WAITING))
+
+    assert await parked_turn.restore(_in_the_room(store), history, call_id="c1") is None
+    assert not any(isinstance(m, ToolMessage) for m in await history.messages())
+
+
+async def test_a_waiting_reply_blanked_since_gets_nothing_back() -> None:
+    """Blanked because Dana can't read what her turn used any more: the reply no longer waits, so nothing goes back."""
+    store = _Store()
+    await _kept_in_the_room(store)
+    history = await _history(
+        UserMessage(content=f"[participant_1]: {_QUESTION}"),
+        AssistantMessage(content="You can't see this answer. It used content you don't have access to."),
+        *_bobs_rows(),
+    )
+
+    assert await parked_turn.restore(_in_the_room(store), history, call_id="c1") is None
+    assert not any(isinstance(m, ToolMessage) for m in await history.messages())
+
+
+async def test_another_cards_waiting_reply_is_not_taken_for_this_one() -> None:
+    store = _Store()
+    await _kept_in_the_room(store)
+    history = await _history(
+        UserMessage(content=f"[participant_1]: {_QUESTION}"),
+        AssistantMessage(content="Waiting for your approval to run deletePage on Atlassian."),
+    )
+
+    assert await parked_turn.restore(_in_the_room(store), history, call_id="c1") is None
+
+
+async def test_a_turn_kept_in_parts_goes_back_only_where_its_copies_are() -> None:
+    """A turn carried on once had other people's rows between its parts: with no copy to place them by, it stays out."""
+    store = _Store()
+    await _kept_in_the_room(store)
+    store.values[_KEY]["parts"] = [2, 2]
+    history = await _history(
+        UserMessage(content=f"[participant_1]: {_QUESTION}"), AssistantMessage(content=_ROOM_WAITING), *_bobs_rows(),
+    )
+
+    assert await parked_turn.restore(_in_the_room(store), history, call_id="c1") is None

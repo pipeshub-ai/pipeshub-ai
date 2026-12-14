@@ -8,6 +8,7 @@ import { turnDeps } from '../helpers/turn-deps'
 import { withOwnerGrant } from '../helpers/conversation-grant'
 import { registerUpstreams } from '../../../../src/libs/http/upstream-call'
 import { registerAppUpstreams } from '../../../../src/modules/tokens_manager/config/config'
+import { inRequestOrg } from '../../../helpers/request-org-context'
 
 /** The answer a regenerate targets is the newest answer, then its question, however many rows came after them. */
 
@@ -34,7 +35,8 @@ function regenerate(w: ReturnType<typeof world>, agent: boolean, messageId: stri
     context: { requestId: 'req-regenerate' },
   })
   const handler = agent ? controller.regenerateAgentAnswers(appConfig, turnDeps()) : controller.regenerateAnswers(appConfig, turnDeps())
-  const done = handler(req as never, res as never, next as never)
+  // Behind the auth middleware, in the owner's org.
+  const done = inRequestOrg(handler)(req as never, res as never, next as never)
   return { res, next, done }
 }
 
@@ -89,6 +91,17 @@ describe('regenerate the latest answer', () => {
         expect(answer?.seq).to.equal(failed.seq)
         expect(rows.filter((m) => m.messageType === 'user_query' && m.content === 'And now?')).to.have.length(1)
         expect(answer?.labelHistory ?? []).to.deep.equal([])
+      })
+
+      it('the latest answer named in upper case is still the latest', async () => {
+        const w = world(agent)
+        const run = regenerate(w, agent, w.botId.toUpperCase())
+        await settle()
+
+        expect(run.res.eventsOf('RUN_ERROR')).to.deep.equal([])
+        expect(w.ai.streamCalls, 'the AI service is asked again').to.have.length(1)
+        w.ai.finish()
+        await run.done
       })
 
       it('an answer older than a failed run is not the newest one, and is refused', async () => {

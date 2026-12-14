@@ -47,6 +47,7 @@ export const HARNESS_STORES: Readonly<Record<string, HarnessStoreEntry>> = {
   'agent-harness/inbox': { postgres: true },
   'agent-harness/journal': { postgres: true },
   'agent-harness/journal-durability-probe': { postgres: true },
+  'agent-harness/journal-record-index': { postgres: true },
   'agent-harness/journal-startup': { postgres: 'not-needed' }, // the replica-set and majority-write probe and the Mongo index migrations; on PostgreSQL the schema is Alembic's (`backend/db/versions/harness`) and every commit is durable
   'agent-harness/journal-tail': { postgres: true },
   'agent-harness/leader-lease': { postgres: true },

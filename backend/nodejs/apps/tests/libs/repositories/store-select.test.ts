@@ -126,9 +126,9 @@ describe('DOC_STORE switch', () => {
       expect(keys()).to.deep.equal(all) // every repository has a PostgreSQL implementation: none is kept
       process.env.DOC_STORE_MONGO_REPOS = 'conversation'
       expect(keys()).to.deep.equal(all) // saved searches still need their tables
-      process.env.DOC_STORE_MONGO_REPOS = 'document,project'
+      process.env.DOC_STORE_MONGO_REPOS = 'document,project,prompt'
       expect(keys()).to.deep.equal(withEdition(shipped.filter((b) => b !== 'content')))
-      process.env.DOC_STORE_MONGO_REPOS = 'oauth-app,oauth-token,identity-lookup,delegation,agent-call-event'
+      process.env.DOC_STORE_MONGO_REPOS = 'oauth-app,oauth-token,identity-lookup,delegation'
       expect(keys()).to.deep.equal(withEdition(shipped.filter((b) => b !== 'oauth')))
       process.env.DOC_STORE_MONGO_REPOS = 'slack-thread'
       expect(keys()).to.deep.equal(all) // the Slack account links still need their table
@@ -136,7 +136,7 @@ describe('DOC_STORE switch', () => {
       expect(keys()).to.deep.equal(withEdition(shipped.filter((b) => b !== 'integrations')))
       process.env.DOC_STORE_MONGO_REPOS = 'identity,credential,user,group,org,org-auth-config,activity,picture,reset-link,org-metrics-job'
       expect(keys()).to.include('identity') // an OAuth app takes its slug number from the identity tables
-      process.env.DOC_STORE_MONGO_REPOS = 'conversation,semantic-search,document,project,notification,mail-log,outbox,connectors-config,oauth-app,oauth-token,identity-lookup,delegation,agent-call-event,slack-thread,slack-user-link,identity,credential,user,group,org,org-auth-config,activity,picture,reset-link,org-metrics-job,session-family'
+      process.env.DOC_STORE_MONGO_REPOS = 'conversation,semantic-search,document,project,prompt,notification,mail-log,outbox,connectors-config,oauth-app,oauth-token,identity-lookup,delegation,slack-thread,slack-user-link,identity,credential,user,group,org,org-auth-config,activity,picture,reset-link,org-metrics-job,session-family'
       expect(keys()).to.deep.equal(withEdition(['platform', 'harness'])) // the harness has no per-store fallback: its branch is needed under postgres
     })
 

@@ -7,6 +7,7 @@
  * could already read. Pure, with opaque ids.
  */
 import { createHash } from 'node:crypto';
+import { appliedFiltersFor } from '../../../libs/utils/applied-filters';
 import { FOREIGN_TURN_STUB, projectTurns } from './session-audience';
 import type { SessionRole } from './session-roles';
 import type { LabelledTurn, TurnLabel } from './turn-labels';
@@ -84,6 +85,27 @@ const stubPair = (): ForkedMessage[] =>
   }));
 
 /**
+ * A copied message's fields. The people filter the asker chose (ids and names) stay only with the asker's own
+ * copy; a turn of another participant that passes the label check is copied without them.
+ */
+function withPeopleOfSenderOnly(
+  message: ForkSourceMessage,
+  forkerId: string,
+  ownerId: string,
+): ForkedMessageFields {
+  const { appliedFilters } = message.fields;
+  if (appliedFilters === undefined) return message.fields;
+  return {
+    ...message.fields,
+    appliedFilters: appliedFiltersFor(
+      appliedFilters,
+      message.senderId ?? ownerId,
+      forkerId,
+    ),
+  };
+}
+
+/**
  * The fork's transcript before its citations and artifacts are checked: the
  * forker's own questions and answers with only the fields a copy keeps, and
  * one stub pair for each run of someone else's messages.
@@ -107,7 +129,7 @@ export function forkTranscript(
       messageType: message.messageType as ForkMessageType,
       content: message.content,
       citations: message.citations,
-      fields: message.fields,
+      fields: withPeopleOfSenderOnly(message, forkerId, ownerId),
       foreignTurn: false,
       ...(own(message) ? {} : { passed: true }),
     }),

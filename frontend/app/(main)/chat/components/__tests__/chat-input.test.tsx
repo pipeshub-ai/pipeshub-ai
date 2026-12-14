@@ -3,6 +3,8 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { render, screen, cleanup, fireEvent, act, within, waitFor } from '@testing-library/react';
 import { Theme } from '@radix-ui/themes';
 import '@/lib/__tests__/test-i18n';
+import { PromptLibraryApi } from '@/chat/components/prompt-library/api';
+import { useFeatureFlagsStore } from '@/lib/store/feature-flags-store';
 
 const router = vi.hoisted(() => ({ push: vi.fn(), replace: vi.fn() }));
 const streaming = vi.hoisted(() => ({
@@ -20,11 +22,11 @@ const speech = vi.hoisted(() => ({
   toggle: vi.fn(),
   stop: vi.fn(),
   resetTranscript: vi.fn(),
-  onError: null as null | ((error: string, refusal?: string) => void),
+  onError: null as null | ((error: string, refusal?: string, cause?: unknown) => void),
 }));
 const device = vi.hoisted(() => ({ isMobile: false }));
 const steering = vi.hoisted(() => ({ steerRunningTask: vi.fn() }));
-const webSearchSetup = vi.hoisted(() => ({ configured: null as boolean | null }));
+const webSearchSetup = vi.hoisted(() => ({ configured: null as boolean | null, switchedOff: false, orgOff: false }));
 const mentionField = vi.hoisted(() => ({
   latest: null as null | { onChange: (value: string) => void; onMentionsChange: (nodes: { id: string; name: string; nodeType: string; connector: string }[]) => void },
   rendered: vi.fn<(mentionsOff: boolean | undefined, context?: { preferredSources?: readonly { id: string; name: string }[] | null }) => void>(),
@@ -65,7 +67,7 @@ vi.mock('@/chat/streaming', () => ({
 }));
 
 vi.mock('@/lib/hooks/use-chat-speech-recognition', () => ({
-  useChatSpeechRecognition: (opts: { onError?: (error: string, refusal?: string) => void }) => {
+  useChatSpeechRecognition: (opts: { onError?: (error: string, refusal?: string, cause?: unknown) => void }) => {
     speech.onError = opts.onError ?? null;
     return {
       ...speech.state,
@@ -77,7 +79,11 @@ vi.mock('@/lib/hooks/use-chat-speech-recognition', () => ({
 }));
 
 vi.mock('@/lib/hooks/use-is-mobile', () => ({ useIsMobile: () => device.isMobile }));
-vi.mock('@/chat/hooks/use-web-search-configured', () => ({ useWebSearchConfigured: () => webSearchSetup.configured }));
+vi.mock('@/chat/hooks/use-web-search-configured', () => ({
+  useWebSearchConfigured: () => webSearchSetup.configured,
+  useWebSearchSwitchedOff: () => webSearchSetup.switchedOff,
+  useWebSearchOrgOff: () => webSearchSetup.orgOff,
+}));
 
 vi.mock('@/chat/steering', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@/chat/steering')>()),
@@ -190,11 +196,11 @@ import { ChatInput } from '../chat-input';
 import { ASSISTANT_CTX, useChatStore } from '@/chat/store';
 import { applyConversationModelInfoToStore } from '@/chat/utils/apply-conversation-model-info';
 import { useCommandStore } from '@/lib/store/command-store';
-import { useToastStore } from '@/lib/store/toast-store';
-import { useFeatureFlagsStore } from '@/lib/store/feature-flags-store';
+import { toast, useToastStore } from '@/lib/store/toast-store';
 import { useCommandCatalog } from '@/chat/commands';
 import { useWorkspaceHeads } from '@/chat/builtin-results';
 import { chatSlots, useAuthStore } from '@/config';
+import { HINT_INTERVAL_MS } from '@/chat/hooks/use-rotating-hint';
 import { DRAFT_SAVE_DEBOUNCE_MS } from '@/chat/hooks/use-composer-draft';
 import { loadDraft, saveDraft } from '@/chat/utils/composer-draft';
 import { allowChatDraftWrites, discardAllChatDrafts } from '@/lib/storage/chat-drafts';
@@ -245,6 +251,8 @@ beforeEach(() => {
   speech.resetTranscript.mockReset();
   device.isMobile = false;
   webSearchSetup.configured = null;
+  webSearchSetup.switchedOff = false;
+  webSearchSetup.orgOff = false;
   org.value = { org: null, logoUrl: null };
   org.calls = 0;
   vi.stubGlobal('ResizeObserver', FakeResizeObserver);
@@ -805,9 +813,60 @@ describe('ChatInput — typing and sending', () => {
     );
     expect(composer().value).toBe('Summarise my week');
   });
+  it('commits once per keystroke, so fast typing stays under React\'s nested-update limit', () => {
+    let commits = 0;
+    render(
+      <Theme>
+        <React.Profiler id="composer" onRender={() => { commits += 1; }}>
+          <ChatInput onSend={vi.fn()} />
+        </React.Profiler>
+      </Theme>,
+    );
+    const word = 'rivers and cities';
+    for (let i = 1; i <= word.length; i += 1) type(word.slice(0, i));
+    commits = 0;
+    for (let i = 1; i <= 10; i += 1) type(`${word} ${'x'.repeat(i)}`);
+
+    // A keystroke that also queued a state update the box did not need committed twice; under fast typing every
+    // commit then left work behind and React threw "Maximum update depth exceeded" (#185).
+    expect(commits).toBe(10);
+  });
 });
 
 describe('ChatInput — attachments', () => {
+  /** The hint toasts in the store that have not left: shown or waiting their turn. */
+  const hints = () =>
+    useToastStore.getState().toasts.filter((t) => t.title === 'Waiting for the upload to finish…' && !t.isExiting);
+
+  it('says it again when its hint was closed while the file still uploads, however soon Enter is pressed', async () => {
+    const upload = deferred<AttachmentRef>();
+    renderInput({ onUploadFile: vi.fn(() => upload.promise) });
+    pick(pdf());
+    type('Summarise the attached report');
+    fireEvent.keyDown(composer(), { key: 'Enter' });
+    expect(hints()).toHaveLength(1);
+    act(() => toast.dismiss(hints()[0]!.id));
+    expect(hints()).toHaveLength(0);
+    fireEvent.keyDown(composer(), { key: 'Enter' });
+    expect(hints()).toHaveLength(1);
+    await act(async () => upload.resolve(ref('rec-1')));
+  });
+
+  it('a hint waiting behind an action toast is dropped once the upload is done, never shown late or twice', async () => {
+    const upload = deferred<AttachmentRef>();
+    renderInput({ onUploadFile: vi.fn(() => upload.promise) });
+    pick(pdf());
+    type('Summarise the attached report');
+    act(() => {
+      toast.info('Chat archived', { action: { label: 'Undo', onClick: () => undefined } });
+    });
+    fireEvent.keyDown(composer(), { key: 'Enter' });
+    fireEvent.keyDown(composer(), { key: 'Enter' });
+    expect(hints().map((t) => t.isWaiting)).toEqual([true]);
+    await act(async () => upload.resolve(ref('rec-1')));
+    expect(hints()).toHaveLength(0);
+  });
+
   it('uploads a picked file straight away and sends its reference with the message', async () => {
     const upload = deferred<AttachmentRef>();
     const onUploadFile = vi.fn(() => upload.promise);
@@ -821,6 +880,9 @@ describe('ChatInput — attachments', () => {
     expect(sendButton().getAttribute('aria-disabled')).toBe('true');
     fireEvent.keyDown(composer(), { key: 'Enter' });
     expect(onSend).not.toHaveBeenCalled();
+    // Enter says why nothing was sent, once however often it is pressed (round 3, L3 P17).
+    fireEvent.keyDown(composer(), { key: 'Enter' });
+    expect(toastTitles()).toEqual(['Waiting for the upload to finish…']);
 
     await act(async () => upload.resolve(ref('rec-1')));
     expect(screen.queryByLabelText('Uploading report.pdf')).toBeNull();
@@ -848,7 +910,7 @@ describe('ChatInput — attachments', () => {
 
     expect(onUploadFile).not.toHaveBeenCalled();
     expect(toastTitles()).toEqual([
-      'Unsupported file type: setup.exe. Supported types: PDF, PNG, JPEG, JPG, TXT, MD, DOCX, XLSX, CSV.',
+      'Unsupported file type: setup.exe. Supported types: PDF, PNG, JPEG, JPG, TXT, MD, DOCX, XLSX, PPTX, PPT, CSV.',
     ]);
   });
 
@@ -862,6 +924,20 @@ describe('ChatInput — attachments', () => {
     expect(toastTitles()).toEqual(['File too large: huge.pdf. Maximum size is 5 MB per file.']);
   });
 
+  it('names every file over its limit in one toast when files pass different limits', () => {
+    const onUploadFile = vi.fn(() => new Promise<AttachmentRef>(() => {}));
+    renderInput({ onUploadFile });
+    const deck = new File(['PK'], 'big.ppt', { type: 'application/vnd.ms-powerpoint' });
+    Object.defineProperty(deck, 'size', { value: 26 * 1024 * 1024 });
+
+    pick(pdf('huge.pdf', 6 * 1024 * 1024), deck, pdf('small.pdf'));
+
+    expect(onUploadFile).toHaveBeenCalledTimes(1);
+    expect(toastTitles()).toEqual([
+      'Files too large: huge.pdf (maximum 5 MB); big.ppt (maximum 25 MB).',
+    ]);
+  });
+
   it('keeps at most ten attachments and says so', () => {
     const onUploadFile = vi.fn(() => new Promise<AttachmentRef>(() => {}));
     renderInput({ onUploadFile });
@@ -871,6 +947,19 @@ describe('ChatInput — attachments', () => {
     expect(onUploadFile).toHaveBeenCalledTimes(10);
     expect(toastTitles()).toEqual(['Maximum 10 attachments per message.']);
     expect(screen.queryByText('doc-10.pdf')).toBeNull();
+  });
+
+  it('says why an eleventh attachment is not added', () => {
+    const onUploadFile = vi.fn(() => new Promise<AttachmentRef>(() => {}));
+    renderInput({ onUploadFile });
+    pick(...Array.from({ length: 10 }, (_, i) => pdf(`doc-${i}.pdf`)));
+    expect(toastTitles()).toEqual([]);
+
+    pick(pdf('extra.pdf'));
+
+    expect(onUploadFile).toHaveBeenCalledTimes(10);
+    expect(toastTitles()).toEqual(['Maximum 10 attachments per message.']);
+    expect(screen.queryByText('extra.pdf')).toBeNull();
   });
 
   it('shows why an upload failed, and a retry that uploads again', async () => {
@@ -1024,7 +1113,7 @@ describe('ChatInput — attachments', () => {
     expect(screen.getByText('Upload your file')).toBeTruthy();
     expect(screen.getByText('Up to 10 files per message')).toBeTruthy();
     expect(
-      screen.getByText('Supports: PDF, PNG, JPEG, JPG, TXT, MD, DOCX, XLSX, CSV.'),
+      screen.getByText('Supports: PDF, PNG, JPEG, JPG, TXT, MD, DOCX, XLSX, PPTX, PPT, CSV.'),
     ).toBeTruthy();
   });
 
@@ -1072,6 +1161,21 @@ function holdQuestionCard(slotId: string, messageId = 'msg-7'): void {
   });
 }
 
+describe('ChatInput — temporary chat', () => {
+  const edge = () => (document.querySelector('[data-composer-card]') as HTMLElement).style.border;
+
+  it('draws the box with a dashed orange edge only while the chat is temporary', () => {
+    const store = useChatStore.getState();
+    const slotId = store.createSlot(null);
+    store.setActiveSlot(slotId);
+    renderInput();
+    expect(edge()).not.toContain('dashed');
+
+    act(() => store.setTemporaryChat(slotId, true));
+    expect(edge()).toContain('dashed');
+  });
+});
+
 describe('ChatInput — regenerate and edit a previous message', () => {
   function openActiveConversation(): string {
     const store = useChatStore.getState();
@@ -1115,6 +1219,66 @@ describe('ChatInput — regenerate and edit a previous message', () => {
     expect(onSend).not.toHaveBeenCalled();
     expect(composer().value).toBe('');
     expect(screen.queryByText('Regenerate response')).toBeNull();
+  });
+
+  it('regenerates with the Author the question was first asked with', () => {
+    const slotId = openActiveConversation();
+    renderInput();
+    act(() => {
+      useCommandStore.getState().dispatch('showRegenBar', {
+        messageId: 'msg-7',
+        text: 'Pricing?',
+        appliedFilters: {
+          apps: [],
+          kb: [],
+          people: [{ roles: ['author'], ids: ['p-arjun'], labels: ['Arjun Rao'] }],
+        },
+      });
+    });
+    fireEvent.click(sendButton());
+
+    expect(streaming.streamRegenerateForSlot).toHaveBeenCalledWith(
+      slotId,
+      'msg-7',
+      undefined,
+      { apps: [], kb: [], people: [{ roles: ['author'], ids: ['p-arjun'] }] },
+    );
+  });
+
+  it('an edited question keeps the Author it was first asked with', () => {
+    const slotId = openActiveConversation();
+    renderInput();
+    act(() => {
+      useCommandStore.getState().dispatch('showEditQuery', {
+        messageId: 'msg-3',
+        text: 'Original question',
+        appliedFilters: { apps: [], kb: [], people: [{ roles: ['author'], ids: ['p-arjun'], labels: ['Arjun Rao'] }] },
+      });
+    });
+    type('Edited question');
+    fireEvent.keyDown(composer(), { key: 'Enter' });
+
+    expect(streaming.streamRegenerateForSlot).toHaveBeenCalledWith(
+      slotId,
+      'msg-3',
+      undefined,
+      { apps: [], kb: [], people: [{ roles: ['author'], ids: ['p-arjun'] }] },
+      { query: 'Edited question' },
+    );
+  });
+
+  it('hides the composer chips while regenerating, since the turn resends its own filters', async () => {
+    const slotId = openActiveConversation();
+    // Only a reply that holds a question card opens the bar; a plain one re-runs at once.
+    holdQuestionCard(slotId);
+    const { useComposerFiltersStore } = await import('@/chat/stores/composer-filters-store');
+    useComposerFiltersStore.getState().setPeople(slotId, [{ id: 'p-arjun', name: 'Arjun Rao' }]);
+    renderInput();
+    expect(screen.queryByTestId('composer-filters-row')).not.toBeNull();
+    act(() => {
+      useCommandStore.getState().dispatch('showRegenBar', { messageId: 'msg-7', text: 'Pricing?' });
+    });
+    expect(screen.queryByTestId('composer-filters-row')).toBeNull();
   });
 
   it("re-runs a question card's reply with the answers picked again on the card", () => {
@@ -1171,6 +1335,30 @@ describe('ChatInput — regenerate and edit a previous message', () => {
     expect(onSend).not.toHaveBeenCalled();
     expect(screen.queryByText('Regenerate response')).toBeNull();
     expect(composer().value).toBe('');
+  });
+
+  it('re-runs a plain answer at once with its own Author, not the composer\'s', async () => {
+    const slotId = openActiveConversation();
+    const { useComposerFiltersStore } = await import('@/chat/stores/composer-filters-store');
+    useComposerFiltersStore.getState().setPeople(slotId, [{ id: 'p-now', name: 'Someone Else' }]);
+    renderInput();
+    act(() => {
+      useCommandStore.getState().dispatch('showRegenBar', {
+        messageId: 'msg-7',
+        text: 'Which vendors renewed?',
+        appliedFilters: {
+          apps: [],
+          kb: [],
+          people: [{ roles: ['author'], ids: ['p-asked'], labels: ['Asked Person'] }],
+        },
+      });
+    });
+
+    expect(streaming.streamRegenerateForSlot).toHaveBeenCalledTimes(1);
+    const args = vi.mocked(streaming.streamRegenerateForSlot).mock.calls[0];
+    expect(args.slice(0, 3)).toEqual([slotId, 'msg-7', undefined]);
+    expect(args[3]).toMatchObject({ people: [{ roles: ['author'], ids: ['p-asked'] }] });
+    expect(JSON.stringify(args[3])).not.toContain('p-now');
   });
 
   it('does not start a second run while the answer is still being written', () => {
@@ -1939,6 +2127,125 @@ describe('ChatInput — connectors and collections', () => {
   });
 });
 
+describe('ChatInput — rotating hints', () => {
+  const shown = () => document.querySelector('.chat-placeholder-shimmer')?.textContent ?? null;
+  const next = () =>
+    act(() => {
+      vi.advanceTimersByTime(HINT_INTERVAL_MS);
+    });
+
+  beforeEach(() => {
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+    org.value = { org: { shortName: 'Acme' }, logoUrl: null };
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.restoreAllMocks();
+  });
+
+  it('teaches @ for sources and / for commands, one at a time, then starts over', async () => {
+    renderInput({ useWorkspacePlaceholder: true });
+    await act(async () => {});
+    expect(shown()).toBe('Ask or search anything on Acme...');
+    next();
+    expect(shown()).toBe('Type @ to search a collection or app');
+    next();
+    expect(shown()).toBe('Type / to see commands');
+    next();
+    expect(shown()).toBe('Ask or search anything on Acme...');
+  });
+
+  it('keeps the box named by its placeholder while the hint changes', async () => {
+    renderInput({ useWorkspacePlaceholder: true });
+    await act(async () => {});
+    next();
+    expect(screen.getByRole('textbox', { name: 'Ask or search anything on Acme...' })).toBeTruthy();
+    // Assistive tech hears every hint, the drawn one being hidden from it.
+    const box = screen.getByRole('textbox', { name: 'Ask or search anything on Acme...' });
+    const described = document.getElementById(box.getAttribute('aria-describedby') ?? '');
+    expect(described?.textContent).toBe('Type @ to search a collection or app. Type / to see commands');
+    expect(document.querySelector('.chat-placeholder-shimmer')?.className).toContain('chat-placeholder-rise');
+  });
+
+  it('describes no hint while a message is edited, where neither @ nor / opens a menu', async () => {
+    const store = useChatStore.getState();
+    const slotId = store.createSlot('conv-1');
+    store.updateSlot(slotId, { isInitialized: true });
+    store.setActiveSlot(slotId);
+    renderInput({ useWorkspacePlaceholder: true });
+    await act(async () => {});
+    expect(screen.getByRole('textbox').getAttribute('aria-describedby')).toBeTruthy();
+    act(() => {
+      useCommandStore.getState().dispatch('showEditQuery', { messageId: 'msg-3', text: 'Original question' });
+    });
+    expect(screen.getByRole('textbox').getAttribute('aria-describedby')).toBeNull();
+  });
+
+  it('has no / hint while the org has no commands', async () => {
+    useFeatureFlagsStore.setState({ agentHarness: null });
+    renderInput({ useWorkspacePlaceholder: true });
+    await act(async () => {});
+    next();
+    expect(shown()).toBe('Type @ to search a collection or app');
+    next();
+    expect(shown()).toBe('Ask or search anything on Acme...');
+  });
+
+  it('stops while the box holds text, and starts again from the placeholder once it is empty', async () => {
+    renderInput({ useWorkspacePlaceholder: true });
+    await act(async () => {});
+    next();
+    const box = screen.getByRole('textbox') as HTMLTextAreaElement;
+    fireEvent.change(box, { target: { value: 'hello' } });
+    expect(shown()).toBe(null);
+    next();
+    fireEvent.change(box, { target: { value: '' } });
+    expect(shown()).toBe('Ask or search anything on Acme...');
+    next();
+    expect(shown()).toBe('Type @ to search a collection or app');
+  });
+
+  it('has no @ hint where @ does not name sources (an agent chat)', async () => {
+    renderInput({ useWorkspacePlaceholder: true, isAgentChat: true, agentId: 'agent-1' });
+    await act(async () => {});
+    expect(shown()).toBe('Ask anything...');
+    next();
+    expect(shown()).toBe('Type / to see commands');
+  });
+
+  it("adds an edition's hints after the sources hint, or shows only them", async () => {
+    const plain = chatSlots.useComposerInput;
+    const input = vi.spyOn(chatSlots, 'useComposerInput');
+    input.mockImplementation((opts) => ({ ...plain(opts), hints: { list: ['Type @ to ask one of your agents'] } }));
+    renderInput({ useWorkspacePlaceholder: true });
+    await act(async () => {});
+    next();
+    expect(shown()).toBe('Type @ to search a collection or app');
+    next();
+    expect(shown()).toBe('Type @ to ask one of your agents');
+    next();
+    expect(shown()).toBe('Type / to see commands');
+    cleanup();
+
+    input.mockImplementation((opts) => ({ ...plain(opts), hints: { list: ['Type @ to notify a teammate'], only: true } }));
+    renderInput({ useWorkspacePlaceholder: true, placeholder: 'Message the chat, or @PipesHub to ask' });
+    await act(async () => {});
+    expect(shown()).toBe('Message the chat, or @PipesHub to ask');
+    next();
+    expect(shown()).toBe('Type @ to notify a teammate');
+    next();
+    expect(shown()).toBe('Message the chat, or @PipesHub to ask');
+  });
+
+  it('never moves in a composer that does not ask for the hints (a widget, a page box)', async () => {
+    renderInput();
+    await act(async () => {});
+    next();
+    next();
+    expect(shown()).toBe('Ask anything...');
+  });
+});
+
 describe('ChatInput — placeholder', () => {
   const field = (text: string) => screen.getByPlaceholderText(text) as HTMLTextAreaElement;
 
@@ -2227,6 +2534,40 @@ describe('ChatInput — model, voice and search view', () => {
     expect(toastTitles()).toEqual(['This request is not allowed right now. Ask your admin.']);
   });
 
+  it("says why dictation failed, in the server's words", () => {
+    renderInput();
+    const failure = { type: 'SERVER_ERROR', statusCode: 400, message: 'The audio format is not supported by the speech model.' };
+
+    act(() => speech.onError?.('transcription-failed', undefined, failure));
+
+    expect(toastTitles()).toEqual(['The audio format is not supported by the speech model.']);
+  });
+
+  it('says dictation failed in our own words when the server text is technical', () => {
+    renderInput();
+    const failure = { type: 'SERVER_ERROR', statusCode: 500, message: 'Request failed with status code 500' };
+
+    act(() => speech.onError?.('transcription-failed', undefined, failure));
+
+    expect(toastTitles()).toEqual(["Couldn't turn your speech into text. Please try again."]);
+  });
+
+  it('says when a recording is too long to transcribe', () => {
+    renderInput();
+
+    act(() => speech.onError?.('audio-too-large'));
+
+    expect(toastTitles()).toEqual(['The recording is too long to transcribe. Record a shorter message.']);
+  });
+
+  it('says when voice input stopped for any other reason', () => {
+    renderInput();
+
+    act(() => speech.onError?.('recording-error'));
+
+    expect(toastTitles()).toEqual(['Voice input stopped because of an error. Please try again.']);
+  });
+
   it('explains why voice input is off when no speech model is set up', () => {
     speech.state = { ...speech.state, isSupported: false, unavailableReason: 'stt-not-configured' };
     renderInput();
@@ -2235,6 +2576,20 @@ describe('ChatInput — model, voice and search view', () => {
       name: 'Configure a Speech-to-Text (STT) model in AI models settings to enable voice input.',
     }) as HTMLButtonElement;
     expect(mic.disabled).toBe(true);
+  });
+
+  it('hides the composer filters in the search view, which has its own filter row', () => {
+    const newChat = vi.fn();
+    useCommandStore.getState().register('newChat', newChat);
+    renderInput();
+    expect(screen.queryByRole('button', { name: 'Filters' })).not.toBeNull();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Switch to search view' }));
+    expect(screen.queryByRole('button', { name: 'Filters' })).toBeNull();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Back to chat' }));
+    expect(screen.queryByRole('button', { name: 'Filters' })).not.toBeNull();
+    useCommandStore.getState().unregister('newChat');
   });
 
   it('switches to the search view and back to chat', () => {
@@ -2351,7 +2706,7 @@ describe('ChatInput — the Collections and All records dock, once open, is the 
     expect(surface(card(dock.container))).toEqual(chatSurface);
   });
 
-  it('has the same toolbar as the chat composer, apps button included', () => {
+  it('has the chat composer\'s toolbar, apps button included, without the Filters button: Author stays in the chat\'s own composer', () => {
     const chat = renderInput();
     const chatButtons = within(card(chat.container)).getAllByRole('button').map((b) => b.getAttribute('aria-label') ?? b.textContent);
     cleanup();
@@ -2359,7 +2714,10 @@ describe('ChatInput — the Collections and All records dock, once open, is the 
     const dock = openDock();
     const dockButtons = within(card(dock.container)).getAllByRole('button').map((b) => b.getAttribute('aria-label') ?? b.textContent);
 
-    expect(dockButtons).toEqual(chatButtons);
+    // "Answer only from" (Author) belongs to the chat's own composer; the dock scopes with its sources.
+    const filtersButton = (label: string | null) => /^Filters\b/.test(label ?? '');
+    expect(chatButtons.filter(filtersButton)).toHaveLength(1);
+    expect(dockButtons).toEqual(chatButtons.filter((label) => !filtersButton(label)));
     expect(appsButton()).toBeTruthy();
   });
 
@@ -2576,6 +2934,63 @@ describe('CTL-7: the "New agent harness" switch in the + menu', () => {
     expect(screen.queryByTestId('harness-switch-hint')).toBeNull();
   });
 
+  for (const phone of [false, true]) {
+    it(`is absent where a build says the chat always runs on the classic chat, with every harness-only row${phone ? ', on a phone' : ''}`, () => {
+      useFeatureFlagsStore.setState({ agentHarness: ON });
+      // Agent mode: a new chat's first message goes to the harness, so the repository and run-gate rows are offered.
+      useChatStore.setState({ settings: { ...useChatStore.getState().settings, queryMode: 'agent' } });
+      device.isMobile = phone;
+      // On a phone the + opens its sheet on a tap.
+      const openMenu = () =>
+        phone ? fireEvent.click(screen.getByRole('button', { name: 'Attach files and capabilities' })) : openPlusMenu();
+      const harnessRows = () => [
+        harnessSwitch() !== null,
+        screen.queryByText('Work on a repository') !== null,
+        screen.queryByText('Dry run') !== null,
+        screen.queryByText('Approve plan first') !== null,
+        screen.queryByText('Check the result') !== null,
+      ];
+      // A new chat the harness will run offers them all, as a positive control.
+      const view = renderInput();
+      openMenu();
+      expect(harnessRows()).toEqual([true, true, true, true, true]);
+      view.unmount();
+      const plain = chatSlots.useComposerInput;
+      const input = vi.spyOn(chatSlots, 'useComposerInput').mockImplementation((opts) => ({ ...plain(opts), classicOnly: true }));
+      try {
+        renderInput();
+        openMenu();
+        expect(screen.getByText('Attach files')).toBeTruthy();
+        expect(harnessRows()).toEqual([false, false, false, false, false]);
+      } finally {
+        input.mockRestore();
+        device.isMobile = false;
+      }
+    });
+  }
+
+  it('is present in a shared chat when the build does not say it always runs on the classic chat', () => {
+    useFeatureFlagsStore.setState({ agentHarness: ON });
+    const store = useChatStore.getState();
+    const slotId = store.createSlot('conv-shared');
+    store.updateSlot(slotId, {
+      isInitialized: true,
+      messages: [],
+      isOwner: true,
+      access: { role: 'owner', isOwner: true, accessLevel: 'owner', canSend: true, canManage: true, canInvite: true, isCollaborative: true } as never,
+    });
+    store.setActiveSlot(slotId);
+    const plain = chatSlots.useComposerInput;
+    const input = vi.spyOn(chatSlots, 'useComposerInput').mockImplementation((opts) => ({ ...plain(opts), classicOnly: false }));
+    try {
+      renderInput();
+      openPlusMenu();
+      expect(harnessSwitch()).not.toBeNull();
+    } finally {
+      input.mockRestore();
+    }
+  });
+
   for (const answer of ['killSwitch', 'infraNotReady'] as const) {
     it(`${answer} + Labs on: stays, off and disabled, and says new runs are paused (ADR-OPS-08)`, () => {
       useFeatureFlagsStore.setState({ agentHarness: HARNESS_ORG_ANSWERS[answer] });
@@ -2588,6 +3003,107 @@ describe('CTL-7: the "New agent harness" switch in the + menu', () => {
       expect(screen.queryByTestId('harness-switch-hint')).toBeNull();
     });
   }
+});
+
+// A new agent chat's first turn runs on the harness when the switch is on (the client sends no `harness` field and
+// the server routes it there) or when the agent needs it. The gate rows follow that, before the first message.
+describe('GATE-1: the harness gate rows in a new agent chat', () => {
+  const ON = { useHarness: true, harnessMajor: 2, reason: 'enabled', resumeInFlightRuns: true, harnessOn: true };
+  // The file's own opener: the + menu opens the same way it does everywhere else here.
+  const openMenu = openPlusMenu;
+  // Work on a repository, Dry run, Approve plan first, Check the result.
+  const gateRows = () => [
+    screen.queryByText('Work on a repository') !== null,
+    screen.queryByText('Dry run') !== null,
+    screen.queryByText('Approve plan first') !== null,
+    screen.queryByText('Check the result') !== null,
+  ];
+  const SHOWN = [true, true, true, true];
+  const HIDDEN = [false, false, false, false];
+  const set = (over: { newHarness: boolean; queryMode?: 'chat' | 'agent'; agentNeedsHarness?: boolean }) =>
+    useChatStore.setState({
+      agentNeedsHarness: over.agentNeedsHarness ?? false,
+      settings: {
+        ...useChatStore.getState().settings,
+        newHarness: over.newHarness,
+        ...(over.queryMode ? { queryMode: over.queryMode } : {}),
+      },
+    });
+
+  beforeEach(() => useFeatureFlagsStore.setState({ agentHarness: ON }));
+  afterEach(() => useFeatureFlagsStore.setState({ agentHarness: null }));
+
+  it('GATE-1a: shows them with the switch on, before the first message', () => {
+    set({ newHarness: true });
+    renderInput({ isAgentChat: true, agentId: 'agent-1' });
+    openMenu();
+    expect(screen.getByRole('switch', { name: 'New agent harness' }).getAttribute('aria-checked')).toBe('true');
+    expect(gateRows()).toEqual(SHOWN);
+  });
+
+  it('GATE-1b: hides them with the switch off: the turn goes to the classic chat', () => {
+    set({ newHarness: false });
+    renderInput({ isAgentChat: true, agentId: 'agent-1' });
+    openMenu();
+    expect(screen.getByText('Attach files')).toBeTruthy();
+    expect(gateRows()).toEqual(HIDDEN);
+  });
+
+  it('GATE-1c: shows them for an agent that needs the harness, even with the switch off', () => {
+    set({ newHarness: false, agentNeedsHarness: true });
+    renderInput({ isAgentChat: true, agentId: 'agent-1' });
+    openMenu();
+    expect(gateRows()).toEqual(SHOWN);
+  });
+
+  it('GATE-1d: hides them while the org\'s harness is off, switch or not', () => {
+    useFeatureFlagsStore.setState({
+      agentHarness: { ...ON, useHarness: false, reason: 'org_disabled', resumeInFlightRuns: false, harnessOn: false },
+    });
+    set({ newHarness: true });
+    renderInput({ isAgentChat: true, agentId: 'agent-1' });
+    openMenu();
+    expect(screen.getByText('Attach files')).toBeTruthy();
+    expect(gateRows()).toEqual(HIDDEN);
+  });
+
+  it('GATE-1e: hides them in a project, which the server keeps on the classic chat', () => {
+    set({ newHarness: true });
+    useChatStore.setState({
+      projectScope: {
+        projectId: 'p1',
+        connectors: [],
+        knowledgeCollectionRows: [],
+        knowledgeDefaults: { apps: [], kb: [] },
+        toolGroups: [],
+        mcpGroups: [],
+        toolCatalogFullNames: [],
+      },
+    });
+    renderInput({ isAgentChat: true, agentId: 'agent-1' });
+    openMenu();
+    expect(screen.getByText('Attach files')).toBeTruthy();
+    expect(gateRows()).toEqual(HIDDEN);
+  });
+
+  it('GATE-1f: a normal new chat is unchanged: shown in agent mode, hidden in chat mode or with the switch off', () => {
+    set({ newHarness: true, queryMode: 'agent' });
+    const agentMode = renderInput();
+    openMenu();
+    expect(gateRows()).toEqual(SHOWN);
+    agentMode.unmount();
+
+    set({ newHarness: true, queryMode: 'chat' });
+    const chatMode = renderInput();
+    openMenu();
+    expect(gateRows()).toEqual(HIDDEN);
+    chatMode.unmount();
+
+    set({ newHarness: false, queryMode: 'agent' });
+    renderInput();
+    openMenu();
+    expect(gateRows()).toEqual(HIDDEN);
+  });
 });
 
 describe('ChatInput — SLASH1 /commands', () => {
@@ -3840,6 +4356,20 @@ describe('ChatInput — web search before an admin has set it up', () => {
     expect(useChatStore.getState().settings.agentCapabilities.webSearch).toBe(true);
   });
 
+  it('says it was turned off, not that it is not set up, when an admin switched web search off', () => {
+    webSearchSetup.configured = false;
+    webSearchSetup.switchedOff = true;
+    renderInput();
+    openPlusMenu();
+
+    expect(webSearchSwitch().getAttribute('data-state')).toBe('unchecked');
+    fireEvent.click(webSearchSwitch());
+
+    expect(screen.getByTestId('web-search-setup-dialog')).toBeTruthy();
+    expect(screen.getByText('Web search is turned off')).toBeTruthy();
+    expect(screen.queryByText(/isn.t set up yet/)).toBeNull();
+  });
+
   it('does not mark the + button as filtered when the only difference is the missing setup', () => {
     webSearchSetup.configured = false;
     renderInput();
@@ -3875,6 +4405,20 @@ describe('ChatInput — web search before an admin has set it up', () => {
     fireEvent.click(webSearchSwitch());
 
     expect(screen.queryByTestId('web-search-setup-dialog')).toBeNull();
+  });
+
+  it('takes web search from a chat with its own agent while the org switch is off, and says it is turned off', () => {
+    webSearchSetup.configured = false;
+    webSearchSetup.orgOff = true;
+    useChatStore.setState({ agentHasWebSearch: true });
+    renderInput({ isAgentChat: true, agentId: 'agent-1' });
+    openPlusMenu();
+
+    expect(webSearchSwitch().getAttribute('data-state')).toBe('unchecked');
+    fireEvent.click(webSearchSwitch());
+
+    expect(screen.getByText('Web search is turned off')).toBeTruthy();
+    expect(screen.queryByText(/isn.t set up yet/)).toBeNull();
   });
 });
 
@@ -4060,5 +4604,82 @@ describe('ChatInput — composer behaviour that must survive a change of input c
     expect(onSend).toHaveBeenCalledWith('See attached', [ref('r1')], undefined);
     expect(composer().value).toBe('');
     expect(screen.queryByText('report.pdf')).toBeNull();
+  });
+});
+
+describe('ChatInput — prompt library', () => {
+  const saved = { _id: 'p1', orgId: 'o', createdBy: 'me', title: 'Weekly bugs', content: 'Summarise open bugs', visibility: 'private' as const, createdAt: '', updatedAt: '' };
+
+  beforeEach(() => {
+    useFeatureFlagsStore.setState({ flags: { ENABLE_PROMPT_LIBRARY: true } });
+    vi.spyOn(PromptLibraryApi, 'list').mockResolvedValue({ prompts: [saved], pagination: { page: 1, limit: 20, totalCount: 1, totalPages: 1 } });
+  });
+  afterEach(() => {
+    vi.restoreAllMocks();
+    useFeatureFlagsStore.setState({ flags: null });
+  });
+
+  async function openLibrary() {
+    fireEvent.click(screen.getByRole('button', { name: 'Prompt library' }));
+    return screen.findByRole('button', { name: 'Use prompt: Weekly bugs' });
+  }
+
+  it.each([
+    ['not loaded yet', null],
+    ['absent', {}],
+    ['off', { ENABLE_PROMPT_LIBRARY: false }],
+  ])('shows no library button while the Labs flag is %s', (_state, flags) => {
+    useFeatureFlagsStore.setState({ flags });
+    renderInput();
+    expect(screen.queryByRole('button', { name: 'Prompt library' })).toBeNull();
+  });
+
+  it('takes the button and an open library away when the flag is turned off', async () => {
+    renderInput();
+    await openLibrary();
+    act(() => useFeatureFlagsStore.setState({ flags: { ENABLE_PROMPT_LIBRARY: false } }));
+    expect(screen.queryByRole('dialog')).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Prompt library' })).toBeNull();
+  });
+
+  it('asks the server for nothing until it is opened', () => {
+    renderInput();
+    expect(PromptLibraryApi.list).not.toHaveBeenCalled();
+  });
+
+  it('puts a prompt in the empty composer without sending it', async () => {
+    const { onSend } = renderInput();
+    fireEvent.click(await openLibrary());
+    expect(composer().value).toBe('Summarise open bugs');
+    expect(onSend).not.toHaveBeenCalled();
+  });
+
+  it('adds a prompt after the text already typed', async () => {
+    const { onSend } = renderInput();
+    type('first');
+    fireEvent.click(await openLibrary());
+    expect(composer().value).toBe('first\n\nSummarise open bugs');
+    expect(onSend).not.toHaveBeenCalled();
+  });
+
+  it('grows the composer to show every line it now holds', async () => {
+    renderInput();
+    type('first');
+    // jsdom lays nothing out: the text's height is stood in for
+    Object.defineProperty(composer(), 'scrollHeight', { configurable: true, get: () => 72 });
+    fireEvent.click(await openLibrary());
+    await vi.waitFor(() => expect(composer().style.height).toBe('72px'));
+  });
+
+  it('does not turn a long paste into the library into a chat attachment', async () => {
+    const onUploadFile = vi.fn();
+    renderInput({ onUploadFile });
+    await openLibrary();
+    const long = 'line\n'.repeat(2000);
+    fireEvent.paste(screen.getByRole('textbox', { name: 'Search prompts' }), {
+      clipboardData: { items: [], getData: () => long },
+    });
+    expect(onUploadFile).not.toHaveBeenCalled();
+    expect(composer().value).toBe('');
   });
 });

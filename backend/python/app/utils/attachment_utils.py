@@ -122,7 +122,7 @@ async def keep_accessible_attachments(
             if record_id and is_chat_attachment(row, org_id):
                 record_by_vrid.setdefault(row["virtualRecordId"], record_id)
     elif vrids:
-        user_key = await resolve_user_key(graph_provider, user_id) if user_id else None
+        user_key = await resolve_user_key(graph_provider, user_id, org_id) if user_id else None
         # A failed check raises: answering as if nothing were attached would hide
         # the outage from the user.
         if user_key:

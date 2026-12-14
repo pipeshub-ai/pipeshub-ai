@@ -29,11 +29,24 @@ const appConfig: any = {
   scopedJwtSecret: 'test-scoped-secret',
 }
 
+/** A query that answers `value`; a list in the order, and within the window, the query asked for. */
 const chain = (value: unknown): any => {
   const q: any = {}
-  for (const m of ['select', 'sort', 'skip', 'limit', 'populate', 'lean', 'session']) q[m] = sinon.stub().returns(q)
-  q.exec = sinon.stub().resolves(value)
-  q.then = (ok: (v: unknown) => unknown, bad?: (e: unknown) => unknown) => Promise.resolve(value).then(ok, bad)
+  const asked: { sort?: Record<string, number>; skip?: number; limit?: number } = {}
+  for (const m of ['select', 'populate', 'lean', 'session']) q[m] = sinon.stub().returns(q)
+  q.sort = (by: Record<string, number>) => ((asked.sort = by), q)
+  q.skip = (k: number) => ((asked.skip = k), q)
+  q.limit = (k: number) => ((asked.limit = k), q)
+  const answer = (): unknown => {
+    if (!Array.isArray(value)) return value
+    const dir = asked.sort?.seq ?? 1
+    const sorted = [...value].sort((a, b) => dir * (a.seq - b.seq))
+    const from = asked.skip ?? 0
+    // MongoDB reads a limit of 0 as no limit.
+    return sorted.slice(from, asked.limit ? from + asked.limit : undefined)
+  }
+  q.exec = () => Promise.resolve(answer())
+  q.then = (ok: (v: unknown) => unknown, bad?: (e: unknown) => unknown) => Promise.resolve(answer()).then(ok, bad)
   return q
 }
 
@@ -114,5 +127,36 @@ describe("a reader's read while the access service cannot answer", () => {
     expect(perRead.slice(0, 5)).to.deep.equal([2, 2, 2, 2, 2])
     expect(perRead[5], 'the sixth read asked nothing').to.equal(0)
     expect(new Set(asked)).to.deep.equal(new Set(['http://localhost:8000/api/v1/chat/records/access', 'http://localhost:8000/api/v1/chat/artifacts/permissions']))
+  })
+
+  it('a service that answers nothing holds the read to one sync and one check deadline, the rows before the page included', async function () {
+    this.timeout(15_000)
+    // Never answers: each request ends only at the budget its command was given, as the real command aborts it.
+    sinon.stub(AIServiceCommand.prototype, 'execute').callsFake(function (this: any) {
+      return new Promise((_resolve, reject) =>
+        setTimeout(() => reject(Object.assign(new Error('The operation was aborted due to timeout'), { name: 'TimeoutError' })), this.timeoutMs),
+      )
+    })
+    // A page of the newest turn: the rows before it are read and checked beside the page's own.
+    const stored = rows()
+    stubChat(stored)
+    const started = Date.now()
+    const r: any = { status: sinon.stub(), json: sinon.stub() }
+    r.status.returns(r)
+    await getChat()(
+      { headers: { authorization: 'Bearer t' }, body: {}, params: { conversationId: SESSION }, query: { page: '1', limit: '2' }, user: { userId: READER, orgId: ORG }, context: { requestId: 'r' }, on: sinon.stub() },
+      r,
+      sinon.stub(),
+    )
+    const took = Date.now() - started
+    const page = r.json.firstCall.args[0].conversation.messages
+    // The page holds only the newest turn.
+    expect(page.map((m: any) => String(m._id))).to.deep.equal(stored.slice(2).map((m) => String(m._id)))
+    const answers = page.filter((m: any) => m.messageType === 'bot_response')
+    expect(answers.length).to.be.greaterThan(0)
+    for (const a of answers) expect(a.answerHidden).to.deep.equal({ redacted: true, reason: 'access_check_unavailable' })
+    // The view's permission sync (3 s budget), then one 2.5 s deadline for the page's check and the rows before it
+    // together: about 5.5 s, never a second check's 2.5 s after the first.
+    expect(took, `${took} ms`).to.be.greaterThan(5_000).and.lessThan(7_000)
   })
 })

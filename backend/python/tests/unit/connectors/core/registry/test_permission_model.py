@@ -57,7 +57,9 @@ RECORD_GROUP_LEVEL_SITES = [
     ("app/connectors/sources/gitlab/projects.py", 3),
     # The mailbox group is written twice: once per user, and again when a departed user loses the grant.
     ("app/connectors/sources/google/gmail/team/connector.py", 2),
-    ("app/connectors/sources/microsoft/outlook/connector.py", 3),
+    # Plus the mail folders, which declare it only when no folder permission lets in anyone beyond the mailbox's
+    # audience (``permission_model=None if own_readers else ...``).
+    ("app/connectors/sources/microsoft/outlook/connector.py", 2),
     ("app/connectors/sources/notion/connector.py", 2),
     ("app/connectors/sources/slack/team/connector.py", 2),
     ("app/connectors/sources/slack/individual/connector.py", 2),
@@ -169,6 +171,8 @@ def _graph() -> MagicMock:
 def _registry() -> ConnectorRegistry:
     container = MagicMock()
     container.logger.return_value = MagicMock()
+    # No licence key in the config store, which counts as licensed.
+    container.config_service.return_value.get_config = AsyncMock(return_value=None)
     return ConnectorRegistry(container)
 
 
@@ -259,7 +263,7 @@ class TestPersistAndBackfill:
                 {"_key": "kb", "type": Connectors.KNOWLEDGE_BASE.value, "isActive": True},
             ]
         )
-        graph.update_node = AsyncMock(return_value=True)
+        graph.update_node_fields_if_match = AsyncMock(return_value=True)
         graph.batch_update_connector_status = AsyncMock(return_value=0)
         registry._graph_provider = graph
 
@@ -267,7 +271,7 @@ class TestPersistAndBackfill:
 
         updated = {
             call.args[0]: call.args[2]["permissionModel"]
-            for call in graph.update_node.await_args_list
+            for call in graph.update_node_fields_if_match.await_args_list
         }
         assert updated == {"a": PermissionModel.APP_LEVEL.value, "b": PermissionModel.APP_LEVEL.value}
 
@@ -300,20 +304,44 @@ class TestPersistAndBackfill:
                  "permissionModel": PermissionModel.RECORD_LEVEL.value},
             ]
         )
-        graph.update_node = AsyncMock(return_value=True)
+        graph.update_node_fields_if_match = AsyncMock(return_value=True)
         graph.batch_update_connector_status = AsyncMock(return_value=0)
         registry._graph_provider = graph
 
         assert await registry.sync_with_database() is True
 
-        written = {call.args[0]: call.args[2] for call in graph.update_node.await_args_list}
+        calls = graph.update_node_fields_if_match.await_args_list
+        written = {call.args[0]: call.args[2] for call in calls}
         assert written == {
             "limited-stale": {"permissionModel": PermissionModel.APP_LEVEL.value},
             "open-stale": {"permissionModel": PermissionModel.RECORD_LEVEL.value},
             "cleared-stale": {"permissionModel": PermissionModel.RECORD_LEVEL.value},
         }
-        # the sweep never writes the limit itself
+        # the sweep never writes the limit itself, and writes only while the limit it read is still there
         assert all("accessLimit" not in fields for fields in written.values())
+        assert {call.args[0]: call.args[3] for call in calls} == {
+            "limited-stale": {"accessLimit": "CREATOR"}, "open-stale": {"accessLimit": None}, "cleared-stale": {"accessLimit": None},
+        }
+
+    @pytest.mark.asyncio
+    async def test_a_limit_set_or_cleared_since_the_read_keeps_the_model_it_wrote(self) -> None:
+        """The model is written only while the limit is the one it was chosen from: when a limit was set or cleared
+        between the read and the write (the conditional write does not apply), the sweep writes nothing else."""
+        registry = _registry()
+        registry._connectors = {"DRIVE": {"config": {"permissionModel": PermissionModel.RECORD_LEVEL.value}}}
+        graph = _graph()
+        graph.get_all_documents = AsyncMock(return_value=[
+            {"_key": "limited-stale", "type": "DRIVE", "isActive": True, "accessLimit": "CREATOR",
+             "permissionModel": PermissionModel.RECORD_LEVEL.value},
+        ])
+        graph.update_node_fields_if_match = AsyncMock(return_value=False)        # the limit changed since the read
+        graph.update_node = AsyncMock(return_value=True)
+        graph.batch_update_connector_status = AsyncMock(return_value=0)
+        registry._graph_provider = graph
+
+        assert await registry.sync_with_database() is True
+        graph.update_node_fields_if_match.assert_awaited_once()
+        assert all("permissionModel" not in call.args[2] for call in graph.update_node.await_args_list)
 
     @pytest.mark.asyncio
     async def test_requests_root_membership_once_for_root_scoped_connectors(self) -> None:
@@ -445,7 +473,7 @@ class TestPersistAndBackfill:
         graph.get_all_documents = AsyncMock(
             return_value=[{"_key": "a", "type": "S3", "isActive": True}]
         )
-        graph.update_node = AsyncMock(side_effect=RuntimeError("graph down"))
+        graph.update_node_fields_if_match = AsyncMock(side_effect=RuntimeError("graph down"))
         graph.batch_update_connector_status = AsyncMock(return_value=0)
         registry._graph_provider = graph
 

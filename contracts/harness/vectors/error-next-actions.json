@@ -162,6 +162,34 @@
     "budget_insufficient": {
       "kind": "ask_admin",
       "text": "Too little budget was left for the next step. Ask your admin to raise the limit, or ask for less at a time."
+    },
+    "model_timeout": {
+      "kind": "retry",
+      "text": "The model took too long to start answering. Try again, or ask a shorter question."
+    },
+    "model_timeout_cpu": {
+      "kind": "retry",
+      "text": "The local model took too long to start answering. Try again or ask a shorter question, or ask your admin about a GPU deployment."
+    },
+    "answer_cut_off": {
+      "kind": "retry",
+      "text": "The model stopped partway through, so the answer is cut off. Try again, or ask a shorter question."
+    },
+    "answer_cut_off_cpu": {
+      "kind": "retry",
+      "text": "The local model stopped partway through, so the answer is cut off. Try again or ask a shorter question, or ask your admin about a GPU deployment."
+    },
+    "model_busy": {
+      "kind": "wait_then_retry",
+      "text": "The model is busy with other questions. Wait a minute, then try again."
+    },
+    "model_busy_cpu": {
+      "kind": "wait_then_retry",
+      "text": "The local model is busy with other questions. Wait a minute, then try again, or ask your admin about a GPU deployment."
+    },
+    "model_unreachable": {
+      "kind": "wait_then_retry",
+      "text": "PipesHub couldn't connect to the model. Wait a minute, then try again; if it keeps happening, ask your admin to check the model's server."
     }
   },
   "toolErrors": {

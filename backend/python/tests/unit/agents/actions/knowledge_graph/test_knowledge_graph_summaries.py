@@ -242,7 +242,7 @@ class TestGetUserKey:
         from app.agents.actions.knowledge_graph.knowledge_graph import _get_user_key
         gp = AsyncMock()
         gp.get_user_by_user_id.return_value = {"_key": "k1", "id": "u1"}
-        result = await _get_user_key(gp, "u1")
+        result = await _get_user_key(gp, "u1", "org-1")
         assert result == "k1"
 
     @pytest.mark.asyncio
@@ -250,7 +250,7 @@ class TestGetUserKey:
         from app.agents.actions.knowledge_graph.knowledge_graph import _get_user_key
         gp = AsyncMock()
         gp.get_user_by_user_id.return_value = {"id": "u1"}
-        result = await _get_user_key(gp, "u1")
+        result = await _get_user_key(gp, "u1", "org-1")
         assert result == "u1"
 
     @pytest.mark.asyncio
@@ -258,7 +258,7 @@ class TestGetUserKey:
         from app.agents.actions.knowledge_graph.knowledge_graph import _get_user_key
         gp = AsyncMock()
         gp.get_user_by_user_id.return_value = None
-        result = await _get_user_key(gp, "u1")
+        result = await _get_user_key(gp, "u1", "org-1")
         assert result is None
 
     @pytest.mark.asyncio
@@ -270,7 +270,7 @@ class TestGetUserKey:
         gp = AsyncMock()
         gp.get_user_by_user_id.side_effect = RuntimeError("db error")
         with pytest.raises(PermissionVerificationUnavailableError):
-            await _get_user_key(gp, "u1")
+            await _get_user_key(gp, "u1", "org-1")
 
 
 class TestTimeRangeToKhFilters:

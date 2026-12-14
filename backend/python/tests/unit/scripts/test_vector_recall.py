@@ -62,9 +62,10 @@ def test_the_vector_to_query_is_found_or_must_be_named() -> None:
     def info(vectors):  # noqa: ANN202
         return {"config": {"params": {"vectors": vectors}}}
 
-    assert vr.pick_vector(info({"size": 128, "distance": "Cosine"}), None) == (None, 128)
-    assert vr.pick_vector(info({"dense": {"size": 1536}, "other": {"size": 8}}), None) == ("dense", 1536)
-    assert vr.pick_vector(info({"img": {"size": 512}}), None) == ("img", 512)
+    assert vr.pick_vector(info({"size": 128, "distance": "Cosine"}), None) == (None, {"size": 128, "distance": "Cosine"})
+    assert vr.pick_vector(info({"dense": {"size": 1536}, "other": {"size": 8}}), None) == ("dense", {"size": 1536})
+    assert vr.pick_vector(info({"img": {"size": 512}}), None) == ("img", {"size": 512})
+    assert vr.pick_vector(info({"a": {"size": 1}, "b": {"size": 2}}), "b") == ("b", {"size": 2})
     with pytest.raises(ValueError):
         vr.pick_vector(info({"a": {"size": 1}, "b": {"size": 2}}), None)
     with pytest.raises(ValueError):
@@ -72,8 +73,21 @@ def test_the_vector_to_query_is_found_or_must_be_named() -> None:
 
 
 def test_the_exact_scan_estimate() -> None:
-    assert vr.exact_scan_bytes(1000, 1536, vr.TRUTH_FULL) == 1000 * 1536 * 4
-    assert vr.exact_scan_bytes(1000, 1536, vr.TRUTH_QUANTIZED) == 1000 * 1540
+    assert vr.exact_scan_bytes(1000, {"size": 1536}, vr.TRUTH_FULL) == 1000 * 1536 * 4
+    assert vr.exact_scan_bytes(1000, {"size": 1536}, vr.TRUTH_QUANTIZED) == 1000 * 1540
+
+
+@pytest.mark.parametrize("dense, per_dimension", [
+    ({"size": 1536, "datatype": "float16"}, 2),
+    ({"size": 1536, "datatype": "float32"}, 4),
+    ({"size": 1536}, 4),  # Qdrant leaves datatype out for float32
+])
+def test_the_exact_scan_reads_the_collections_datatype(dense, per_dimension) -> None:
+    info = {"config": {"params": {"vectors": {"dense": dense}}}}
+    _, vector = vr.pick_vector(info, None)
+    assert vr.exact_scan_bytes(1000, vector, vr.TRUTH_FULL) == 1000 * 1536 * per_dimension
+    # The quantized copy does not depend on the originals' datatype.
+    assert vr.exact_scan_bytes(1000, vector, vr.TRUTH_QUANTIZED) == 1000 * 1540
 
 
 def test_url_and_key_come_from_args_or_env(tmp_path) -> None:

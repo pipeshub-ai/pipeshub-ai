@@ -4,6 +4,7 @@ import { createAdapter, createShardedAdapter } from '@socket.io/redis-adapter';
 import type { Cluster } from 'ioredis';
 import { Logger } from '../../../libs/services/logger.service';
 import { usesInProcessCache } from '../../../libs/services/redis.service';
+import { spawnDetached } from '../../../libs/context/orgContext';
 import { inject, injectable } from 'inversify';
 import {
   BadRequestError,
@@ -12,7 +13,10 @@ import {
 import { classifyError } from '../../../libs/utils/error-class';
 import { AuthTokenService } from '../../../libs/services/authtoken.service';
 import { TYPES } from '../../../libs/types/container.types';
-import { findSessionRefusal } from '../../../libs/utils/user-session.utils';
+import {
+  findSessionRefusal,
+  findSessionRefusals,
+} from '../../../libs/utils/user-session.utils';
 import { isNotYetVisible } from '../../../libs/repositories/notification/dates';
 import type {
   IRedisConnectionProvider,
@@ -28,6 +32,9 @@ interface CustomSocketData {
   userId: string;
   orgId: string;
   forceLogoutReason?: 'missing_role' | 'invalid_token' | 'session_ended';
+  /** When the session this socket belongs to began (the token's `sst`), and its address, for re-checking it later. */
+  sessionStart?: number;
+  email?: string;
 }
 
 type CustomSocket = Socket<
@@ -84,6 +91,8 @@ export interface SocketExtension {
   /** When the server shuts down. */
   stop(): Promise<void>;
 }
+/** How long a socket can outlive the session it was accepted for. */
+export const SESSION_RECHECK_INTERVAL_MS = 10_000;
 
 @injectable()
 export class NotificationService {
@@ -92,6 +101,8 @@ export class NotificationService {
   private connectedUsers: Set<string> = new Set();
   private notificationQueue: Map<string, QueuedNotification[]> = new Map();
   private queueProcessingInterval: NodeJS.Timeout | null = null;
+  private sessionRecheckInterval: NodeJS.Timeout | null = null;
+  private sessionRecheckRunning = false;
   private readonly MAX_RETRY_COUNT = 3;
   private readonly QUEUE_PROCESSING_INTERVAL_MS = 5000; // Process queue every 5 seconds
   private readonly MAX_QUEUE_SIZE_PER_USER = 100; // Maximum notifications per user to prevent memory issues
@@ -110,6 +121,7 @@ export class NotificationService {
   // The same session rules authMiddleware holds every HTTP request to.
   private sessionRefusal: typeof findSessionRefusal = findSessionRefusal;
   private readonly extensions: SocketExtension[] = [];
+  private sessionRefusals: typeof findSessionRefusals = findSessionRefusals;
 
   constructor(
     @inject(TYPES.AuthTokenService) private authTokenService: AuthTokenService,
@@ -189,6 +201,11 @@ export class NotificationService {
 
         socket.data.userId = decodedData.userId;
         socket.data.orgId = decodedData.orgId;
+        const claims = decodedData as { sst?: unknown; email?: unknown };
+        socket.data.sessionStart =
+          typeof claims.sst === 'number' ? claims.sst : undefined;
+        socket.data.email =
+          typeof claims.email === 'string' ? claims.email : undefined;
 
         const role = (decodedData as { role?: unknown }).role;
         if (role !== 'admin' && role !== 'member') {
@@ -322,9 +339,74 @@ export class NotificationService {
 
     // Start queue processing interval
     this.startQueueProcessing();
+    this.startSessionRecheck();
 
     this.logger.info('Socket.IO server initialized successfully');
     this.extensions.forEach((extension) => this.startExtension(extension));
+  }
+
+  /**
+   * A socket was accepted once; the session behind it can end later (sign-out, password change, removal, the
+   * organisation going). Every few seconds each connected session is judged again by the rule every request is held
+   * to, and the ones that have ended are told and disconnected.
+   */
+  private startSessionRecheck(): void {
+    if (this.sessionRecheckInterval) {
+      return;
+    }
+    // Each pass schedules the next once it is done, so passes never overlap. Started with an empty org context, and
+    // unref'd so it never holds the process open.
+    const schedule = (): void => {
+      const timer = spawnDetached(() =>
+        setTimeout(() => {
+          void this.recheckSessions().finally(() => {
+            if (this.sessionRecheckInterval !== null) schedule();
+          });
+        }, SESSION_RECHECK_INTERVAL_MS),
+      );
+      timer.unref();
+      this.sessionRecheckInterval = timer;
+    };
+    schedule();
+  }
+
+  /** Disconnects the sockets whose session has ended. Resolves once they are told. */
+  async recheckSessions(): Promise<void> {
+    if (!this.io || this.sessionRecheckRunning) return;
+    const sockets = [...this.io.sockets.sockets.values()].filter(
+      (socket: CustomSocket) =>
+        Boolean(socket.data.userId) &&
+        Boolean(socket.data.orgId) &&
+        socket.data.forceLogoutReason === undefined,
+    );
+    if (sockets.length === 0) return;
+    this.sessionRecheckRunning = true;
+    try {
+      const refusals = await this.sessionRefusals(
+        sockets.map((socket: CustomSocket) => ({
+          userId: socket.data.userId,
+          orgId: socket.data.orgId,
+          sst: socket.data.sessionStart,
+          email: socket.data.email,
+        })),
+      );
+      sockets.forEach((socket: CustomSocket, i: number) => {
+        if (refusals[i] === null || refusals[i] === undefined) return;
+        this.logger.info('Disconnecting notification socket: session ended', {
+          target_user_id: socket.data.userId,
+          org_id: socket.data.orgId,
+        });
+        socket.emit('force_logout', { reason: 'session_ended' });
+        socket.disconnect(true);
+      });
+    } catch (error) {
+      // Not read as "still valid" or as "ended": the next pass asks again.
+      this.logger.error('Notification sockets: session re-check failed', {
+        error,
+      });
+    } finally {
+      this.sessionRecheckRunning = false;
+    }
   }
 
   /**
@@ -710,6 +792,10 @@ export class NotificationService {
 
   // Method to shutdown the Socket.IO server
   shutdown(): void {
+    if (this.sessionRecheckInterval) {
+      clearTimeout(this.sessionRecheckInterval);
+      this.sessionRecheckInterval = null;
+    }
     if (this.queueProcessingInterval) {
       clearInterval(this.queueProcessingInterval);
       this.queueProcessingInterval = null;

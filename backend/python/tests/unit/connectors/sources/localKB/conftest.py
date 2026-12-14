@@ -7,6 +7,9 @@ import pytest
 
 from app.connectors.sources.localKB.handlers import kb_service as kb_module
 from app.connectors.sources.localKB.handlers.kb_service import KnowledgeBaseService
+from app.core.org_context import for_org
+
+TEST_ORG = "org1"
 
 
 @pytest.fixture(autouse=True)
@@ -17,6 +20,14 @@ def _restore_background_tasks() -> Iterator[None]:
     yield
     kb_module._BACKGROUND_TASKS.clear()
     kb_module._BACKGROUND_TASKS.update(before)
+
+
+@pytest.fixture(autouse=True)
+def _bound_org() -> Iterator[None]:
+    # As in a request, where the auth middleware binds the caller's org: the service reads users in the bound org and
+    # reads none where no org is bound.
+    with for_org(TEST_ORG, job="unit"):
+        yield
 
 
 @pytest.fixture

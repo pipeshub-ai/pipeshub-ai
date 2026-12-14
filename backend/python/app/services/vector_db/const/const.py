@@ -21,6 +21,10 @@ EMBED_KEY_FIELD = "metadata.embedKey"
 EMBED_PRECISION_FIELD = "metadata.embedPrecision"
 # Which epoch of the collection a point was written under (see app/services/vector_db/collection_epoch.py).
 EMBED_EPOCH_FIELD = "metadata.embedEpoch"
+# The kind of block a point holds (``record_summary`` for a code file's summary; none for its code units). ``codeVectorScope`` filters on it.
+BLOCK_TYPE_FIELD = "metadata.blockType"
+# What kind of code unit a point is (symbol, class, residue); absent on every other point.
+UNIT_KIND_FIELD = "metadata.unitKind"
 CONNECTOR_IDS_FIELD = "connectorIds"
 RECORD_GROUP_IDS_FIELD = "recordGroupIds"
 # Root of a record's group chain, so search can scope by root instead of every
@@ -36,6 +40,8 @@ PAYLOAD_KEYWORD_INDEXES = (
     (EMBED_KEY_FIELD, {"type": "keyword"}),
     (EMBED_PRECISION_FIELD, {"type": "keyword"}),
     (EMBED_EPOCH_FIELD, {"type": "keyword"}),
+    (BLOCK_TYPE_FIELD, {"type": "keyword"}),
+    (UNIT_KIND_FIELD, {"type": "keyword"}),
     (CONNECTOR_IDS_FIELD, {"type": "keyword"}),
     (RECORD_GROUP_IDS_FIELD, {"type": "keyword"}),
     (ROOT_RECORD_GROUP_IDS_FIELD, {"type": "keyword"}),

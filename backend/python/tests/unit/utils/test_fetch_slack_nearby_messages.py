@@ -606,6 +606,21 @@ class TestUserCanReadChannel:
             graph, connector_id="conn-1", channel_id="C123", user_id="u1", org_id="org-1", scope_state=state,
         ) is expected
 
+    @patch("app.utils.fetch_slack_thread.user_can_access_node", new_callable=AsyncMock)
+    @patch("app.utils.fetch_slack_thread.resolve_user_key", new_callable=AsyncMock)
+    async def test_live_messages_are_not_read_under_the_turns_people(self, mock_key, mock_access):
+        """Live channel messages are not records the turn's people can be checked against: none are read."""
+        mock_key.return_value = "ukey"
+        mock_access.return_value = True
+        state = {"filters": {"kb": [], "people": [{"roles": ["author"], "ids": ["u-1"]}]}}
+        assert await fsn._user_can_read_channel(
+            _graph(), connector_id="conn-1", channel_id="C123", user_id="u1", org_id="org-1", scope_state=state,
+        ) is False
+        assert await fsn._user_can_read_channel(
+            _graph(), connector_id="conn-1", channel_id="C123", user_id="u1", org_id="org-1",
+            scope_state={"filters": {"kb": []}},
+        ) is True
+
     @patch("app.utils.fetch_slack_thread.resolve_user_key", new_callable=AsyncMock)
     async def test_denied_when_channel_not_indexed(self, mock_key):
         mock_key.return_value = "ukey"

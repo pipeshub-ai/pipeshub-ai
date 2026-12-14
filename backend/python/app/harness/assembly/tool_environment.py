@@ -19,6 +19,7 @@ from typing import TYPE_CHECKING, Any, Literal, cast
 
 from app.agents.run_definition import ASSISTANT_AGENT_KEY
 from app.harness.classification import in_tool_call
+from app.modules.retrieval.turn_filters import TURN_TIME_RANGE_KEY
 from app.utils.run_model_scope import RunModelScope, run_model_scope
 from harness_core.driver import RunRefused
 from harness_core.logs import HarnessLog
@@ -438,6 +439,7 @@ async def _turn_scope(
     user_info: dict[str, Any],
     graph: Any,  # noqa: ANN401
     logger: Any,  # noqa: ANN401
+    config_service: Any,  # noqa: ANN401
     *,
     knowledge_user_id: str | None = None,
 ) -> tuple[dict[str, Any], list[dict[str, Any]]]:
@@ -446,6 +448,7 @@ async def _turn_scope(
     searches, the agent's sources bound for reads by id. Projects route legacy, so no project bound."""
     from app.api.routes.agent import (
         _filter_knowledge_by_enabled_sources,
+        _licensed_for_a_run,
         _resolve_turn_filters,
     )
     from app.harness.assembly.scope import (
@@ -466,13 +469,23 @@ async def _turn_scope(
     if not universal:
         knowledge = await bounded_agent_knowledge(knowledge, run.knowledge.source_limits, graph, run.org_id)
     reader = knowledge_user_id or user_info.get("userId")
+    # As main's agent route (chat_stream): anyone the agent is shared with may use a service-account agent, so it keeps
+    # only what the whole org shares, and a collection only when it is bound to a service account. An unbound one reads
+    # as its creator, so no collection is put back either, the caller's own project collections included. Without
+    # a licence (or when it cannot be read) an unbound one keeps open sources only.
+    collections_allowed = agent is None or not agent.get("isServiceAccount", False) or bool(
+        agent.get("serviceAccountUserId")
+    )
+    open_sources_only = False
     if agent is not None and agent.get("isServiceAccount", False):
-        # Anyone the agent is shared with may use a service agent, so it keeps only the sources shared with the
-        # org, and a collection only when it is bound, as main's agent route does.
+        open_sources_only = not collections_allowed and not await _licensed_for_a_run(config_service, logger)
         knowledge = await service_account_knowledge(
-            graph, knowledge, str(reader or ""), run.org_id, logger, bound=bool(agent.get("serviceAccountUserId")),
+            graph, knowledge, str(reader or ""), run.org_id, logger,
+            bound=collections_allowed,
+            licensed=not open_sources_only,
         )
-    requested = requested_filters(run.knowledge)
+    # The turn's people and types pass through, and narrow inside the agent's sources.
+    requested = {**requested_filters(run.knowledge), **run.turn_filters}
     try:
         filters = await _resolve_turn_filters(
             agent_id=agent_id,
@@ -484,12 +497,15 @@ async def _turn_scope(
             logger=logger,
             project_sources=None,
             retrieval_user_id=reader,
+            admit_project_collections=collections_allowed,
         )
     except (SelectionTooLargeError, SelectionNotReadyError) as exc:
         raise selection_refused(exc, agent_limit=not universal and not has_selection(requested)) from exc
     if not filters.get("kb") and not universal:
         filters["kb"] = [NO_KB_SELECTED]
-    if run.knowledge.strict_scope:
+    # An agent held to open sources keeps a strict scope, so a scope with none left reads as nothing, not as
+    # everything its creator can read.
+    if run.knowledge.strict_scope or open_sources_only:
         filters["strictScope"] = True
     return filters, _filter_knowledge_by_enabled_sources(knowledge, filters)
 
@@ -497,11 +513,26 @@ async def _turn_scope(
 async def build_tool_environment(
     run: RunContext, services: RunServices, model: ResolvedModel
 ) -> ToolEnvironment:
+    await refuse_in_private_mode(run, services)
     if run.chat is not None:
         from app.harness.assembly.chat import build_chat_environment
 
         return await build_chat_environment(run, services, model)
     return await _agent_environment(run, services, model)
+
+
+async def refuse_in_private_mode(run: RunContext, services: RunServices) -> None:
+    """A durable run in a Private AI mode is refused, assistant or agent: its turn is not built the way a Private
+    mode requires (`app.agents.chat_modes.private_mode`). A mode that cannot be decided raises: nothing runs."""
+    from app.agents.chat_modes.private_mode import (
+        DURABLE_OFF_CODE,
+        DURABLE_OFF_MESSAGE,
+        chat_profile,
+    )
+    from harness_core.driver.refusal import RunRefused
+
+    if (await chat_profile(services.config_service(), run.org_id)).private:
+        raise RunRefused(DURABLE_OFF_CODE, DURABLE_OFF_MESSAGE)
 
 
 async def _agent_environment(
@@ -628,7 +659,7 @@ async def _agent_environment(
         mcp_servers = ready
 
     filters, agent_knowledge = await _turn_scope(
-        run, agent, user_info, graph, logger, knowledge_user_id=knowledge_user_id,
+        run, agent, user_info, graph, logger, config_service, knowledge_user_id=knowledge_user_id,
     )
     attachments, previous_conversations = await keep_accessible_attachments(
         graph,
@@ -639,7 +670,13 @@ async def _agent_environment(
         previous_conversations=[dict(turn) for turn in run.previous_conversations],
         logger=logger,
     )
-    connector_ids = [k["connectorId"] for k in agent_knowledge if k.get("connectorId")]
+    # As chat_stream: a limited connector the caller cannot open is named by its id on the prompt, and gets no config
+    # (its sync filters' labels would name it). shortcut: a durable run carries no request role, so an org admin is
+    # weighed as a member here and sees the id; read the role into RunContext if admins need the names.
+    from app.modules.agents.knowledge_scope import hide_limited_names
+
+    hidden = await hide_limited_names(graph, agent_knowledge, run.actor_id, run.org_id, logger, is_admin=False)
+    connector_ids = [k["connectorId"] for k in agent_knowledge if k.get("connectorId") and k["connectorId"] not in hidden]
     web_search_config = (
         await resolve_web_search(config_service, logger, provider=web_provider)
         if web_provider
@@ -664,11 +701,13 @@ async def _agent_environment(
         "locale": run.locale,
         "includeRetrievalContext": run.include_retrieval_context,
         "keywordSearchBudget": run.keyword_search_budget,
+        TURN_TIME_RANGE_KEY: run.turn_time_range,
         "toolsets": toolsets,
         "mcpServers": mcp_servers,
         "mcpServerConfigs": mcp_server_configs,
         "knowledge": agent_knowledge,
-        "skills": list(run.skills) or None,
+        # The run's offer is its whole scope (`with_offered_skills`): none offered is none, not the person's own.
+        "skills": list(run.skills),
         "connector_configs": await fetch_connector_configs(config_service, connector_ids),
         "toolsetConfigs": toolset_configs,
         "conversationId": run.session_id,

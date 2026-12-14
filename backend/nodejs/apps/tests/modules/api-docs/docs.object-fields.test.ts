@@ -72,4 +72,25 @@ describe('published spec objects', () => {
     }
     expect(found).to.deep.equal([]);
   });
+
+  // OpenAPI 3.0 reads `nullable` only beside a `type`; without one, linters reject the schema.
+  it('every nullable schema names its type', () => {
+    const found: string[] = [];
+    const walk = (node: unknown, at: string): void => {
+      if (!node || typeof node !== 'object') return;
+      const object = node as Record<string, unknown>;
+      if (object.nullable === true && object.type === undefined) found.push(at);
+      for (const [key, value] of Object.entries(object)) {
+        if (key !== 'example' && key !== 'examples') walk(value, `${at}/${key}`);
+      }
+    };
+    walk(spec, '#');
+    expect(found).to.deep.equal([]);
+  });
+
+  it('no path ends with a slash', () => {
+    expect(
+      Object.keys(spec.paths).filter((path) => path.endsWith('/')),
+    ).to.deep.equal([]);
+  });
 });

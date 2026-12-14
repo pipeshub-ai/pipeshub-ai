@@ -9,6 +9,7 @@ import { act, cleanup, fireEvent, screen, waitFor, within } from '@testing-libra
 import '@/lib/__tests__/test-i18n';
 import { installMemoryStorage } from '@/lib/api/__tests__/sse-response';
 import { TOAST_DEFAULT_DURATIONS, useToastStore } from '@/lib/store/toast-store';
+import { nodeError, serverRefusal } from '@/lib/api/__tests__/server-refusal';
 import { installBrowserShims, renderInTheme } from '@/app/(main)/agents/agent-builder/__tests__/agent-builder-harness';
 import type { Conversation } from '@/chat/types';
 
@@ -179,7 +180,7 @@ describe('renaming your own chat in the sidebar', () => {
   });
 
   it('says so in one error toast when the rename fails, and keeps the old title', async () => {
-    api.renameConversation.mockRejectedValue(new Error('500'));
+    api.renameConversation.mockRejectedValue(new Error('Request failed with status code 500'));
     renderInTheme(<StoreRow />);
 
     await rename('Q3 plan');
@@ -189,5 +190,18 @@ describe('renaming your own chat in the sidebar', () => {
     expect(toasts()[0].title).toBe("Couldn't rename the chat");
     expect(toasts()[0].description).toBe('It keeps its old name. Try again.');
     expect(screen.getByRole('link', { name: 'Quarterly plan' })).toBeTruthy();
+  });
+
+  it("puts the server's reason for a refused rename under the title", async () => {
+    api.renameConversation.mockRejectedValue(
+      serverRefusal(400, nodeError('HTTP_BAD_REQUEST', 'A title can be at most 200 characters', 'req-rn-1')),
+    );
+    renderInTheme(<StoreRow />);
+
+    await rename('Q3 plan');
+
+    await waitFor(() => expect(toasts()).toHaveLength(1));
+    expect(toasts()[0].title).toBe("Couldn't rename the chat");
+    expect(toasts()[0].description).toBe('A title can be at most 200 characters. Reference: req-rn-1');
   });
 });

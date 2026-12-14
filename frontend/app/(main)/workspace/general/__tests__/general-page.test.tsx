@@ -11,6 +11,11 @@ vi.mock('@/lib/api', () => ({
   sharedGet: (url: string) => api.get(url).then(({ data }: { data: unknown }) => data),
   streamSSERequest: vi.fn(),
 }));
+// The Plan section shows once the plan is known; these tests follow its link from a Community install.
+vi.mock('@/app/(main)/workspace/license/use-current-plan', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/app/(main)/workspace/license/use-current-plan')>()),
+  useCurrentPlan: () => 'community',
+}));
 vi.mock('next/navigation', async (importOriginal) => ({
   ...(await importOriginal<typeof import('next/navigation')>()),
   useRouter: () => router,
@@ -49,6 +54,7 @@ import { useUserStore } from '@/lib/store/user-store';
 import { useFeatureFlagsStore, type AgentHarnessRollout } from '@/lib/store/feature-flags-store';
 import { HARNESS_ORG_ANSWERS, SURFACES_SHOWN } from '@/lib/store/__tests__/harness-org-answers';
 import { clearSessionCache } from '@/lib/api/session-cache';
+import { toast } from '@/lib/store/toast-store';
 
 const ORG = {
   _id: 'o1',
@@ -217,6 +223,7 @@ describe('General settings page', () => {
   });
 
   it('a failed upload goes back to the saved logo and shows the error', async () => {
+    const errorToast = vi.spyOn(toast, 'error');
     await renderPage();
     api.put.mockRejectedValueOnce(new Error('too large'));
 
@@ -226,7 +233,7 @@ describe('General settings page', () => {
     });
 
     await waitFor(() =>
-      expect(addToast).toHaveBeenCalledWith(expect.objectContaining({ title: 'workspace.general.toasts.logoUploadError' })),
+      expect(errorToast).toHaveBeenCalledWith('workspace.general.toasts.logoUploadError', expect.anything()),
     );
     expect(screen.getByTestId('logo').getAttribute('data-src')).toBe('');
   });
@@ -282,7 +289,7 @@ describe('General settings page', () => {
   });
 
   describe('the Edition link, with the form edited', () => {
-    const editionLink = () => screen.getByRole('link', { name: 'workspace.enterprise.seeWhatsInEnterprise' });
+    const editionLink = () => screen.getByRole('link', { name: 'workspace.enterprise.seePlans' });
 
     it('asks before leaving, and goes on to the Enterprise page once the edits are discarded', async () => {
       await renderPage();

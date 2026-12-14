@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
 import Link from 'next/link';
 import { useTranslation } from 'react-i18next';
 import type { TFunction } from 'i18next';
@@ -46,6 +46,10 @@ export interface ExpandableUserQueryProps {
   withheldSources?: readonly number[];
   /** Under a byline: 20 px, 18 px when `compact`. Without it the window width decides. */
   headline?: { compact: boolean };
+  /** Opens a named source: a file in the preview panel, a folder, collection or connector in its details panel. */
+  onOpenNode?: (node: MentionNode) => void;
+  /** More actions, before Copy and Edit, which show and hide themselves (a group chat's Reply and Stop). */
+  extraActions?: ReactNode;
 }
 
 const NO_MENTIONS: readonly MentionNode[] = [];
@@ -79,7 +83,11 @@ const HEADLINE_TRACKING_VARS = Object.fromEntries(
  * The question with each named source as its chip and each source the reader can't open as a locked chip, at `spans`
  * (found in the whole question); the text between goes through `withLinks`.
  */
-function withSources(text: string, spans: readonly SourceSpan[]): React.ReactNode[] {
+function withSources(
+  text: string,
+  spans: readonly SourceSpan[],
+  onOpenNode?: (node: MentionNode) => void
+): React.ReactNode[] {
   if (spans.length === 0) return withLinks(text, 't0');
   const out: React.ReactNode[] = [];
   let cursor = 0;
@@ -87,7 +95,12 @@ function withSources(text: string, spans: readonly SourceSpan[]): React.ReactNod
     if (span.start > cursor) out.push(...withLinks(text.slice(cursor, span.start), `t${cursor}`));
     out.push(
       span.node ? (
-        <SourceChip key={`s${span.start}`} source={span.node} label={mentionLabel(span.node)} />
+        <SourceChip
+          key={`s${span.start}`}
+          source={span.node}
+          label={mentionLabel(span.node)}
+          onOpen={onOpenNode}
+        />
       ) : (
         <WithheldSourceChip key={`w${span.start}`} />
       )
@@ -421,7 +434,9 @@ export function ExpandableUserQuery({
   command,
   headline,
   mentions = NO_MENTIONS,
+  onOpenNode,
   withheldSources,
+  extraActions,
 }: ExpandableUserQueryProps) {
   const [expanded, setExpanded] = useState(false);
   const [hovered, setHovered] = useState(false);
@@ -465,7 +480,10 @@ export function ExpandableUserQuery({
   };
 
   const actions = (
+    // An extension's actions (a room's Reply) come first, next to the question, as on a message: Copy and Edit, shown
+    // on hover, come after them, so they never hold an empty place between the two.
     <span data-testid="user-query-inline-actions" style={{ display: 'inline-flex', verticalAlign: 'middle' }}>
+      {extraActions}
       <QueryActions
         question={question}
         showEdit={showEdit}
@@ -538,7 +556,7 @@ export function ExpandableUserQuery({
                 overflowY: 'auto',
               }}
             >
-              {withSources(shown, spans)}
+              {withSources(shown, spans, onOpenNode)}
             </h1>
           </Text>
           <Flex
@@ -552,13 +570,16 @@ export function ExpandableUserQuery({
             }}
           >
             <ToggleButton expanded onToggle={toggle} ref={toggleRef} />
-            <QueryActions
-              question={question}
-              showEdit={showEdit}
-              onEdit={onEdit}
-              visible
-              reserveEdit={Boolean(isStreaming && onEdit)}
-            />
+            <Flex align="center" gap="2">
+              <QueryActions
+                question={question}
+                showEdit={showEdit}
+                onEdit={onEdit}
+                visible
+                reserveEdit={Boolean(isStreaming && onEdit)}
+              />
+              {extraActions}
+            </Flex>
           </Flex>
         </Box>
       ) : (
@@ -585,8 +606,8 @@ export function ExpandableUserQuery({
                   }}
                 >
                   {folded === null
-                    ? withSources(shown, spans)
-                    : withSources(`${folded}…`, spans.filter((span) => span.end <= folded.length))}
+                    ? withSources(shown, spans, onOpenNode)
+                    : withSources(`${folded}…`, spans.filter((span) => span.end <= folded.length), onOpenNode)}
                 </h1>
               </Text>
               <span aria-hidden style={{ display: 'inline-block', width: 'var(--space-2)' }} />

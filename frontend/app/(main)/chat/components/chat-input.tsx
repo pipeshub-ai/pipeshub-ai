@@ -1,9 +1,10 @@
 'use client';
 
-import React, { useState, useRef, useCallback, useEffect, useMemo } from 'react';
+import React, { useState, useRef, useCallback, useEffect, useLayoutEffect, useMemo } from 'react';
 import { useRouter } from 'next/navigation';
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
 import { useComposerResizeAnimation } from '../hooks/use-composer-resize-animation';
+import { useRotatingHint } from '../hooks/use-rotating-hint';
 import { FileIcon } from '@/app/components/ui/file-icon';
 import { Spinner } from '@/app/components/ui/spinner';
 import { Flex, Box, Text, Button, IconButton, Tooltip, Popover, VisuallyHidden } from '@radix-ui/themes';
@@ -17,6 +18,7 @@ import { bareToolFullName } from '@/chat/tool-groups';
 import { UniversalAgentResourcesPanel } from '@/chat/components/chat-panel/expansion-panels/universal-agent-resources-panel';
 import { MessageActionIndicator, QuotedExcerptChip } from '@/chat/components/chat-panel/expansion-panels/message-actions';
 import { formatQuotedSelection, parseQuotedSelection } from '@/chat/utils/quoted-selection';
+import { resendScope } from '@/chat/utils/restore-applied-filters';
 import {
   ModelSelectorPanel,
   getAppliedReasoningEffortLabel,
@@ -38,10 +40,20 @@ import {
   hasNonDefaultSearchCapabilities,
 } from '@/chat/components/chat-panel';
 import { MobileQueryOptionsSheet } from '@/chat/components/chat-panel/expansion-panels/mobile-query-options-sheet';
+import { ComposerFiltersButton } from '@/chat/components/composer-filters/composer-filters-button';
+import { ComposerFiltersPanel, ComposerFiltersPopover } from '@/chat/components/composer-filters/composer-filters-popover';
+import { ComposerFiltersRow } from '@/chat/components/composer-filters/composer-filters-row';
+import { COMPOSER_PANEL_WIDTH } from '@/chat/components/composer-filters/constants';
+import { useComposerFilterCount, useComposerFilters, useNewChatStartsEmpty } from '@/chat/components/composer-filters/use-composer-filters';
+import {
+  composerFiltersOffered,
+  turnComposerScope,
+  useComposerFiltersStore,
+} from '@/chat/stores/composer-filters-store';
 import {
   WebSearchSetupDialog,
 } from '@/chat/components/chat-panel/web-search-setup-dialog';
-import { useWebSearchConfigured } from '@/chat/hooks/use-web-search-configured';
+import { useWebSearchConfigured, useWebSearchOrgOff, useWebSearchSwitchedOff } from '@/chat/hooks/use-web-search-configured';
 import {
   getQueryModeConfig,
   PROVIDER_FRIENDLY_NAMES,
@@ -52,15 +64,20 @@ import {
   ctxKeyFromAgent,
   getEffectiveModel,
   isModelReasoningCapable,
+  isModelLocal,
   getModelDefaultReasoningEffort,
   projectCapabilitiesKey,
 } from '@/chat/store';
-import { chatModelOptions, SelectedFiltersRow, useAuthStore } from '@/config';
+import { chatModelOptions, SelectedFiltersRow, useAuthStore, useHasExtraFilterChips } from '@/config';
+import { pillStripVisible } from '@/chat/hooks/use-extra-filter-chips';
 import { useIsMobile } from '@/lib/hooks/use-is-mobile';
+import { useLingeringValue } from '@/lib/hooks/use-lingering-value';
 import { useScrollEdges } from '@/lib/hooks/use-scroll-edges';
+import { PromptLibraryDialog } from '@/chat/components/prompt-library/prompt-library-dialog';
 import { touchTarget, TOUCH_TARGET_PX } from '@/app/components/ui/responsive';
 import { FILL_COMPOSER_COMMAND, useCommandStore } from '@/lib/store/command-store';
-import { toast } from '@/lib/store/toast-store';
+import { isToastActive, toast } from '@/lib/store/toast-store';
+import { getUserFacingErrorMessage } from '@/lib/api/api-error';
 import { canSteerSlot, steerRunningTask, untilSlotIdle } from '@/chat/steering';
 import { slotWaitingCount } from '@/chat/interactions';
 import { composerCommandState, useCommandCatalog, type MenuEntry } from '@/chat/commands';
@@ -100,6 +117,7 @@ import {
   selectAgentHarnessOn,
   selectAgentHarnessResumeEnabled,
   selectMcpEnabled,
+  selectPromptLibraryEnabled,
   selectSkillsEnabled,
   useFeatureFlagsStore,
 } from '@/lib/store/feature-flags-store';
@@ -135,7 +153,6 @@ import type {
   AttachmentRef,
 } from '@/chat/types';
 import {
-  CHAT_ATTACHMENT_MAX_BYTES,
   CHAT_ATTACHMENT_MAX_FILES,
   DEFAULT_REASONING_EFFORT,
   buildAssistantApiFilters,
@@ -167,6 +184,7 @@ import {
   SUPPORTED_FILE_TYPES,
   ACCEPTED_MIME_TYPES,
   ACCEPTED_EXTENSIONS,
+  attachmentMaxBytes,
   isFileTypeSupported,
   pasteFallbackExtension,
 } from '../utils/attachment-file-types';
@@ -191,16 +209,16 @@ function chipForStoredFile(ref: AttachmentRef): UploadedFile {
 const sameFiles = (a: AttachmentRef[], b: AttachmentRef[]): boolean =>
   a.length === b.length && a.every((file) => b.some((other) => other.recordId === file.recordId));
 
-/** A past answer's scope in the form the stream request takes. */
-const appliedFiltersToApi = (af: AppliedFilters | undefined) =>
+/**
+ * A past answer's scope in the form the stream request takes, with the question's Author. In an agent chat a list
+ * the question left out is the agent's own sources of that kind (`resendScope`).
+ */
+const appliedFiltersToApi = (af: AppliedFilters | undefined, forAgent: boolean) =>
   af
-    ? buildAssistantApiFilters({
-        apps: af.apps.map((a) => a.id),
-        kb: af.kb.map((k) => k.id),
-        recordGroups: (af.recordGroups ?? []).map((g) => g.id),
-        records: (af.records ?? []).map((r) => r.id),
-        recordsExact: (af.recordsExact ?? []).map((r) => r.id),
-      })
+    ? {
+        ...buildAssistantApiFilters(resendScope(af, forAgent)),
+        ...turnComposerScope(af)?.filters,
+      }
     : undefined;
 
 /** Whether the reply holds a question card, whose answers Regenerate lets a person change before the re-run. */
@@ -398,13 +416,24 @@ export function ChatInput({
   const [isAgentResourcesPanelOpen, setIsAgentResourcesPanelOpen] = useState(false);
   const [isModelPanelOpen, setIsModelPanelOpen] = useState(false);
   const [isMobileOptionsOpen, setIsMobileOptionsOpen] = useState(false);
+  // Where the phone's options sheet and the compact overflow open: their root list or the filters.
+  const [mobileOptionsPanel, setMobileOptionsPanel] = useState<'root' | 'filters'>('root');
+  const [compactMenuView, setCompactMenuView] = useState<'root' | 'filters'>('root');
+  const [isComposerFiltersOpen, setIsComposerFiltersOpen] = useState(false);
   /** "+" menu — Attach files & Internal Search / Web Search capability toggles. */
   const [isPlusMenuOpen, setIsPlusMenuOpen] = useState(false);
   const [isMobilePlusMenuOpen, setIsMobilePlusMenuOpen] = useState(false);
+  const [isPromptLibraryOpen, setIsPromptLibraryOpen] = useState(false);
+  // Stays mounted a moment after it closes, so the library closes with its animation.
+  const promptLibraryShown = useLingeringValue(isPromptLibraryOpen || null);
+  const isPromptLibraryEnabled = useFeatureFlagsStore(selectPromptLibraryEnabled);
   const [isWebSearchSetupOpen, setIsWebSearchSetupOpen] = useState(false);
   // Only an unconfigured org (known, not merely loading) blocks the switch. A chat with its own agent
   // searches with the provider that agent was built with, whatever the org default is.
   const webSearchNotSetUp = useWebSearchConfigured() === false && !isAgentChat;
+  // The org switch also takes web search from an agent chat: its own provider is not used while it is off.
+  const agentChatWebSearchOff = useWebSearchOrgOff() && isAgentChat;
+  const webSearchSwitchedOff = (useWebSearchSwitchedOff() && !isAgentChat) || agentChatWebSearchOff;
   const [isCompactToolbar, setIsCompactToolbar] = useState(false);
   const [isCompactMenuOpen, setIsCompactMenuOpen] = useState(false);
   const [isInputFocused, setIsInputFocused] = useState(false);
@@ -500,6 +529,23 @@ export function ChatInput({
   /** id of the `UploadedFile` currently shown in the text preview dialog (composer, pre-send). */
   const [textPreviewFileId, setTextPreviewFileId] = useState<string | null>(null);
   const { t, i18n } = useTranslation();
+  // Enter while a file uploads says why nothing was sent: one hint at a time, however often it is pressed, and again
+  // once that one has gone (closed, timed out or replaced). Once the uploads are done, a hint still up or waiting its
+  // turn behind another toast goes: it would only say something no longer true.
+  const uploading = uploadedFiles.some((f) => f.status === 'uploading');
+  const uploadHint = useRef<string | null>(null);
+  const waitForUploads = (): boolean => {
+    if (!uploading) return false;
+    if (uploadHint.current === null || !isToastActive(uploadHint.current)) {
+      uploadHint.current = toast.info(t('chat.waitingForUpload'));
+    }
+    return true;
+  };
+  useEffect(() => {
+    if (uploading || uploadHint.current === null) return;
+    toast.dismiss(uploadHint.current);
+    uploadHint.current = null;
+  }, [uploading]);
   // UXINT-5: while a card waits, the box says so; what is typed steers the run and the card stays.
   // A question ended its run: typing starts a new one and skips it (D6). An approval holds a running task: typing steers it.
   const waitingForYou = useChatStore((s) => {
@@ -507,6 +553,10 @@ export function ChatInput({
     if (!slot || slotWaitingCount(slot) === 0) return null;
     return slot.isStreaming ? 'interaction.composerWaiting' : 'interaction.composerQuestion';
   });
+  // A temporary chat's box wears a dashed orange edge, so the mode shows where the person types.
+  const temporaryChat = useChatStore((s) =>
+    variant !== 'widget' && s.activeSlotId ? Boolean(s.slots[s.activeSlotId]?.isTemporaryChat) : false,
+  );
   // The workspace's name, from the org request the sidebar already made (memoised: no second request).
   const [workspaceName, setWorkspaceName] = useState<string | null>(null);
   const wantsWorkspaceName = useWorkspacePlaceholder && placeholder === undefined && !isAgentChat;
@@ -540,11 +590,20 @@ export function ChatInput({
     unavailableReason: speechUnavailableReason,
   } = useChatSpeechRecognition({
     lang: i18n.language,
-    onError: (error, refusal) => {
+    onError: (error, refusal, cause) => {
       if (refusal) {
         toast.error(refusal);
-      } else if (error === 'not-allowed') {
+      } else if (error === 'not-allowed' || error === 'audio-capture') {
         toast.error(t('chat.voiceError'));
+      } else if (error === 'not-supported') {
+        toast.error(t('chat.voiceInputNotSupported'));
+      } else if (error === 'audio-too-large') {
+        toast.error(t('chat.voiceTooLong'));
+      } else if (error === 'transcription-failed') {
+        // The server's reason when it wrote one for a reader; otherwise our own line.
+        toast.error(getUserFacingErrorMessage(cause, t('chat.voiceTranscriptionFailed')));
+      } else {
+        toast.error(t('chat.voiceFailed'));
       }
     },
   });
@@ -638,14 +697,14 @@ export function ChatInput({
       : settings.agentCapabilities;
     return {
       internalSearch: isAgentChat ? scopedInternalSearch : ownCaps.internalSearch,
-      webSearch: isAgentChat ? scopedWebSearch : ownCaps.webSearch && !webSearchNotSetUp,
+      webSearch: isAgentChat ? scopedWebSearch && !agentChatWebSearchOff : ownCaps.webSearch && !webSearchNotSetUp,
       onToggleInternalSearch: (enabled: boolean) => {
         if (canPersistScoped) setScopedAgentCapabilities(agentId as string, { internalSearch: enabled });
         else if (projectCapsKey) setScopedAgentCapabilities(projectCapsKey, { internalSearch: enabled });
         else if (!isAgentChat) setAgentCapabilities({ internalSearch: enabled });
       },
       onToggleWebSearch: (enabled: boolean) => {
-        if (enabled && webSearchNotSetUp) {
+        if (enabled && (webSearchNotSetUp || agentChatWebSearchOff)) {
           setIsPlusMenuOpen(false);
           setIsMobilePlusMenuOpen(false);
           setIsWebSearchSetupOpen(true);
@@ -661,7 +720,7 @@ export function ChatInput({
       agentHasWebSearch: isAgentChat
         ? (agentHasWebSearch && canPersistScoped ? undefined : false)
         : undefined,
-      webSearchNotSetUp,
+      webSearchNotSetUp: webSearchNotSetUp || agentChatWebSearchOff,
       // A project chat always runs on the classic loop (its knowledge is the loop's), so it shows no switch. With
       // the org's harness on but new runs refused, the switch stays and says why, instead of vanishing.
       ...(!isProjectChat && (harnessOffered || harnessOn)
@@ -697,11 +756,12 @@ export function ChatInput({
     agentHasInternalSearch,
     agentHasWebSearch,
     webSearchNotSetUp,
+    agentChatWebSearchOff,
   ]);
 
   const showPlusMenuFilterBadge = hasNonDefaultSearchCapabilities(
     plusMenuCapabilities.internalSearch,
-    plusMenuCapabilities.webSearch || webSearchNotSetUp,
+    plusMenuCapabilities.webSearch || webSearchNotSetUp || agentChatWebSearchOff,
   );
 
   // Context key for the active (agent-scoped or assistant) chat. All
@@ -734,6 +794,8 @@ export function ChatInput({
   // toolbar shows what's actually applied without opening the panel, the same
   // way Claude's model picker shows "Sonnet 5 · High" inline.
   const activeModelSupportsReasoning = isModelReasoningCapable(modelCtxKey, displayModel);
+  // A self-hosted model with no effort chosen does not think: the chip names no level.
+  const activeModelIsLocal = isModelLocal(modelCtxKey, displayModel);
   const reasoningEffortOverride = settings.reasoningEffort[modelCtxKey] ?? null;
   const agentDefault = useChatStore((s) => s.settings.agentDefaultReasoningEffort[modelCtxKey] ?? null);
   const reasoningEffortLabel = activeModelSupportsReasoning
@@ -741,18 +803,17 @@ export function ChatInput({
         picked: reasoningEffortOverride,
         agentDefault,
         modelDefault: getModelDefaultReasoningEffort(modelCtxKey, displayModel),
+        local: activeModelIsLocal,
       })
     : null;
   // The chip names the level the chat actually runs with ("High"), never "Default (High)".
-  const reasoningEffortLevelLabel = activeModelSupportsReasoning
-    ? getReasoningEffortLabel(
-        t,
-        reasoningEffortOverride ??
-          agentDefault ??
-          getModelDefaultReasoningEffort(modelCtxKey, displayModel) ??
-          DEFAULT_REASONING_EFFORT,
-      )
+  const appliedReasoningEffort = activeModelSupportsReasoning
+    ? (reasoningEffortOverride ??
+      agentDefault ??
+      getModelDefaultReasoningEffort(modelCtxKey, displayModel) ??
+      (activeModelIsLocal ? null : DEFAULT_REASONING_EFFORT))
     : null;
+  const reasoningEffortLevelLabel = appliedReasoningEffort ? getReasoningEffortLabel(t, appliedReasoningEffort) : null;
   const modelProviderLabel = useMemo(() => {
     const raw = displayModel?.modelProvider?.trim();
     if (!raw) return null;
@@ -790,6 +851,11 @@ export function ChatInput({
     attachmentCount: uploadedFiles.filter((f) => f.status !== 'error').length,
     files: { list: uploadedFiles, set: setUploadedFiles },
   });
+  // A chat a build always runs on the classic chat shows no "New agent harness" switch, as a project chat doesn't.
+  const menuCapabilities = useMemo(
+    () => (composerInput.classicOnly ? { ...plusMenuCapabilities, harness: undefined } : plusMenuCapabilities),
+    [composerInput.classicOnly, plusMenuCapabilities],
+  );
   // A text given back fills only an empty box: a draft restored in the same commit (`useComposerDraft`) stays.
   const fillEmptyComposer = useCallback((text: string) => setMessage((current) => current || text), []);
   useQueuedSendComposer(boxSlotId, message, fillEmptyComposer);
@@ -838,6 +904,27 @@ export function ChatInput({
   // Once open, the Collections and All records dock is the chat composer: same surface, same toolbar, apps included.
   // Only its one-line resting state, its placeholder and the scope its question carries are its own.
   const showFullUI = variant === 'full' || isExpanded;
+  // "Answer only from" applies wherever the turn reads knowledge: not the widget, not web search, not the search
+  // view (its results page has its own filter row).
+  const showComposerFilters =
+    variant !== 'widget' &&
+    composerFiltersOffered({
+      isAgent: isAgentChat,
+      agentKnowledgeDefaults,
+      queryMode: settings.queryMode,
+      searchMode: settings.mode === 'search',
+    });
+  // A new chat's filters belong to its place, so the assistant's never reach an agent's or a project's.
+  const composerContextAgentId = isAgentChat ? (agentId ?? null) : null;
+  const composerContextProjectId = isProjectChat ? (projectScope?.projectId ?? null) : null;
+  useLayoutEffect(() => {
+    useComposerFiltersStore
+      .getState()
+      .setNewChatContext({ agentId: composerContextAgentId, projectId: composerContextProjectId });
+  }, [composerContextAgentId, composerContextProjectId]);
+  const { key: composerFiltersKey } = useComposerFilters();
+  useNewChatStartsEmpty(composerFiltersKey);
+  const composerFiltersSet = useComposerFilterCount();
   const resolvedWidgetPlaceholder = widgetPlaceholder || resolvedPlaceholder;
 
   const isSearchMode = settings.mode === 'search' && !isAgentChat;
@@ -850,6 +937,12 @@ export function ChatInput({
   // An agent's or a project's own sources come first in the @ menu, where their names are known here; a search
   // still reaches every source.
   const mentionScopeDefaults = isAgentChat ? agentKnowledgeDefaults : isProjectChat ? projectScope.knowledgeDefaults : null;
+  // What an agent or a project chat sends its question scoped to; plain chats carry theirs as `mentionSelection`.
+  const mentionSourceScope = isAgentChat
+    ? (agentKnowledgeScope ?? agentKnowledgeDefaults)
+    : isProjectChat
+      ? (projectKnowledgeScope ?? projectScope.knowledgeDefaults)
+      : null;
   const mentionContext = useMemo<ComposerMentionContext>(() => {
     const preferredSources = mentionScopeDefaults
       ? selectedIds(mentionScopeDefaults).flatMap((id) => {
@@ -859,8 +952,8 @@ export function ChatInput({
           return [{ id, name, nodeType: meta?.nodeType || 'app', connector: meta?.connector ?? '', extension: meta?.extension, mimeType: meta?.mimeType }];
         })
       : null;
-    return { surface: variant === 'widget' ? 'widget' : 'chat', preferredSources, sourcesFirst: variant === 'widget' };
-  }, [mentionScopeDefaults, collectionMetaCache, collectionNamesCache, variant]);
+    return { surface: variant === 'widget' ? 'widget' : 'chat', preferredSources, sourcesFirst: variant === 'widget', sourceScope: mentionSourceScope };
+  }, [mentionScopeDefaults, mentionSourceScope, collectionMetaCache, collectionNamesCache, variant]);
   const agentResourcesCustomized =
     isAgentChat &&
     (agentKnowledgeScope !== null ||
@@ -962,10 +1055,13 @@ export function ChatInput({
     const slot = s.activeSlotId ? s.slots[s.activeSlotId] : undefined;
     return !slot || (!slot.convId && slot.messages.length === 0 && !slot.isStreaming);
   });
+  // A new agent chat's first turn runs on the harness when the agent needs it, or when the org's harness is on and
+  // the person's switch is: the client then sends no `harness` field and the server routes the turn there. Never in
+  // a project, which the server keeps on the classic loop (`project_scope`).
   const firstTurnOnHarness =
     newChatNoMessage &&
     (isAgentChat
-      ? agentNeedsHarness
+      ? agentNeedsHarness || (harnessOffered && newHarness && projectScope === null)
       : chatHarnessField({
           queryMode: settings.queryMode,
           scopedAgent: false,
@@ -981,7 +1077,12 @@ export function ChatInput({
     () => (draftConvId ? { ...(repoSessionAgent ? { agentId: repoSessionAgent } : {}), sessionId: draftConvId } : null),
     [draftConvId, repoSessionAgent],
   );
-  const repoMenuEnabled = variant !== 'widget' && (activeConversationHarness === 'durable' || firstTurnOnHarness) && !notOwner;
+  // Never in a chat a build always runs on the classic chat: the harness would not serve it.
+  const repoMenuEnabled =
+    variant !== 'widget' &&
+    (activeConversationHarness === 'durable' || firstTurnOnHarness) &&
+    !notOwner &&
+    !composerInput.classicOnly;
   const repoMenu = useRepositoryMenu({
     enabled: repoMenuEnabled,
     session: repoSession,
@@ -1086,10 +1187,14 @@ export function ChatInput({
   const activeCommandName = commandState.phase === 'args' ? commandState.command.name : null;
   const commandBlocked =
     commandState.phase === 'args' && commandState.preview !== null && !commandState.preview.ok;
+  // Cleared only when set, as the mentions above: a call on every keystroke queues a render per key even when it keeps
+  // the value, and fast typing then trips React's nested-update limit.
+  const commandMenuRef = useRef({ menuAnnouncement, showAllBuiltins });
+  commandMenuRef.current = { menuAnnouncement, showAllBuiltins };
   useEffect(() => {
     if (harnessOn && message.startsWith('/')) void useCommandCatalog.getState().load();
-    setMenuAnnouncement(null);
-    if (message === '') setShowAllBuiltins(false);
+    if (commandMenuRef.current.menuAnnouncement !== null) setMenuAnnouncement(null);
+    if (message === '' && commandMenuRef.current.showAllBuiltins) setShowAllBuiltins(false);
   }, [harnessOn, message]);
   useEffect(() => {
     if (activeCommandName) void useCommandCatalog.getState().loadBody(activeCommandName);
@@ -1313,6 +1418,7 @@ export function ChatInput({
   const selectedToolGroups = useSelectedToolGroups(
     !isAgentChat && !isProjectChat && !isRegenerateMode && variant !== 'widget' && settings.queryMode === 'agent'
   );
+  const hasExtraFilterChips = useHasExtraFilterChips();
   const showSelectedCollectionsRow = selectedCollections.length > 0 || selectedToolGroups.length > 0;
 
   /**
@@ -1474,7 +1580,7 @@ export function ChatInput({
       if (targetSlot.isStreaming || targetSlot.stopping) return;
       dismissExpansionPanels();
       useChatStore.getState().setRegenAnswers(null);
-      streamRegenerateForSlot(targetSlotId, messageId, undefined, appliedFiltersToApi(appliedFilters));
+      streamRegenerateForSlot(targetSlotId, messageId, undefined, appliedFiltersToApi(appliedFilters, isAgentChat));
       return;
     }
     dismissExpansionPanels();
@@ -1485,7 +1591,7 @@ export function ChatInput({
     setActiveMessageAction({ type: 'regenerate', messageId, appliedFilters, ...(slotId ? { slotId } : {}) });
     // Pre-fill the field so the user can see what will be regenerated (shown dimmed/disabled)
     setMessage(applyQuotedPayload(text));
-  }, [applyQuotedPayload, dismissExpansionPanels, leaveEditFiles, stashDraftBeforeAction]);
+  }, [applyQuotedPayload, dismissExpansionPanels, isAgentChat, leaveEditFiles, stashDraftBeforeAction]);
 
   // Edit query: same as regenerate but the textarea is editable so the user can
   // amend the question before resending. Also focuses the textarea immediately.
@@ -1609,7 +1715,8 @@ export function ChatInput({
     // An empty edit has no question to answer; stay in edit mode so the text can be fixed.
     if (isEdit && !nextQuery.trim()) return;
     const modelOverride = regenModelOverride ?? undefined;
-    const originalFilters = appliedFiltersToApi(af);
+    // The question's Author goes with it again, as Ask again sends it (`appliedFiltersToApi`).
+    const originalFilters = appliedFiltersToApi(af, isAgentChat);
     // Only what changed is sent; an unchanged edit is a plain regenerate.
     const storedFiles = isEdit ? (activeMessageAction.attachments ?? []) : [];
     const editedFiles = uploadedFiles
@@ -1639,7 +1746,7 @@ export function ChatInput({
       else if (answers) streamRegenerateForSlot(...target, undefined, answers);
       else streamRegenerateForSlot(...target);
     }
-  }, [activeMessageAction, regenModelOverride, activeSlotId, message, mentions, uploadedFiles, leaveEditFiles, quotedExcerpt]);
+  }, [activeMessageAction, regenModelOverride, activeSlotId, message, mentions, uploadedFiles, leaveEditFiles, quotedExcerpt, isAgentChat]);
 
   // Submitting the reopened question card regenerates as the bar's button does, with the bar's model.
   useEffect(() => {
@@ -1692,7 +1799,7 @@ export function ChatInput({
     // Block submit while any chip is still uploading — every chip must be
     // either `uploaded` (forwarded as a ref) or removed by the user before
     // we hand off to the runtime.
-    if (uploadedFiles.some((f) => f.status === 'uploading')) return;
+    if (waitForUploads()) return;
 
     // ── Message action intercept ──────────────────────────────
     if (activeMessageAction) {
@@ -1930,7 +2037,7 @@ export function ChatInput({
   /** A message while a durable run streams joins that running task (T2), with its files (C-21). */
   const sendToRunningTask = (slotId: string) => {
     const text = message.trim();
-    if (uploadedFiles.some((f) => f.status === 'uploading')) return;
+    if (waitForUploads()) return;
     const files = uploadedFiles;
     const refs = files.filter((f) => f.status === 'uploaded' && f.ref).map((f) => f.ref!);
     if (!text && refs.length === 0) return;
@@ -2071,19 +2178,29 @@ export function ChatInput({
     }
 
     const sizeValid: File[] = [];
-    const sizeRejected: File[] = [];
+    // By the cap of each file's type: a presentation may be larger than the rest.
+    const sizeRejected = new Map<number, File[]>();
     for (const f of typeValid) {
-      if (f.size > CHAT_ATTACHMENT_MAX_BYTES) {
-        sizeRejected.push(f);
+      const maxBytes = attachmentMaxBytes(f);
+      if (f.size > maxBytes) {
+        sizeRejected.set(maxBytes, [...(sizeRejected.get(maxBytes) ?? []), f]);
       } else {
         sizeValid.push(f);
       }
     }
-    if (sizeRejected.length > 0) {
+    // One toast for every limit: a second toast would replace the first, and its files would vanish unexplained.
+    const sizeGroups = Array.from(sizeRejected, ([maxBytes, rejected]) => ({
+      names: rejected.map((f) => f.name).join(', '),
+      maxMb: Math.round(maxBytes / (1024 * 1024)),
+    }));
+    if (sizeGroups.length === 1) {
+      toast.error(t('chat.attachments.fileTooLarge', sizeGroups[0]));
+    } else if (sizeGroups.length > 1) {
       toast.error(
-        t('chat.attachments.fileTooLarge', {
-          names: sizeRejected.map((f) => f.name).join(', '),
-          maxMb: Math.round(CHAT_ATTACHMENT_MAX_BYTES / (1024 * 1024)),
+        t('chat.attachments.filesTooLarge', {
+          groups: sizeGroups
+            .map((group) => t('chat.attachments.filesTooLargeGroup', group))
+            .join(t('chat.attachments.filesTooLargeSeparator')),
         })
       );
     }
@@ -2096,9 +2213,7 @@ export function ChatInput({
     // produce duplicate chips and duplicate upload calls.
     const currentCount = uploadedFiles.length;
     const remaining = CHAT_ATTACHMENT_MAX_FILES - currentCount;
-    if (remaining <= 0) return;
-
-    const toAdd = sizeValid.slice(0, remaining);
+    const toAdd = sizeValid.slice(0, Math.max(0, remaining));
     if (toAdd.length < sizeValid.length) {
       toast.error(
         t('chat.attachments.tooManyFiles', {
@@ -2106,6 +2221,7 @@ export function ChatInput({
         })
       );
     }
+    if (toAdd.length === 0) return;
 
     const newFiles: UploadedFile[] = toAdd.map((file) => ({
       id: `${file.name}-${Date.now()}-${Math.random().toString(36).substring(2, 11)}`,
@@ -2347,6 +2463,12 @@ export function ChatInput({
     });
   }, [removeFile]);
 
+  // Added after what is already typed, never over it; nothing is sent.
+  const handleInsertPrompt = useCallback((content: string) => {
+    setMessage((prev) => (prev.trim() ? `${prev}\n\n${content}` : content));
+    setTimeout(() => composerRef.current?.focus(), 0);
+  }, []);
+
   // Track Shift key state for the paste-as-plain-text bypass (see handlePaste).
   // ClipboardEvent carries no modifier state, so it has to be tracked globally.
   useEffect(() => {
@@ -2424,6 +2546,31 @@ export function ChatInput({
     uploadedFiles.some((f) => f.source === 'paste-text')
       ? t('chat.askAboutPaste')
       : resolvedPlaceholder;
+  // The empty chat box teaches what it takes, one hint at a time after its placeholder: `@` for sources while the
+  // field mentions them, an edition's own (people, agents, a shared chat's), and `/` while commands are on.
+  const editionHints = composerInput.hints;
+  const composerHints = useMemo(() => {
+    if (!useWorkspacePlaceholder) return [];
+    // Where `@` is off (an agent's or a project's own chat) only a list that replaces the plain chat's is taught.
+    const mentionHints = editionHints?.only
+      ? editionHints.list
+      : mentionsOff
+        ? []
+        : [t('chat.hints.sources'), ...(editionHints?.list ?? [])];
+    const commands = !editionHints?.only && harnessOn ? [t('chat.hints.commands')] : [];
+    return [...mentionHints, ...commands];
+  }, [useWorkspacePlaceholder, editionHints, mentionsOff, harnessOn, t]);
+  const hintList = useMemo(() => [fieldPlaceholder, ...composerHints], [fieldPlaceholder, composerHints]);
+  const rotatingPlaceholder = useRotatingHint(
+    hintList,
+    fieldPlaceholder === resolvedPlaceholder &&
+      !waitingForYou &&
+      !message &&
+      !interimTranscript &&
+      !isListening &&
+      !isActionMode &&
+      !quotedExcerpt,
+  );
   const hasContent = Boolean(message.trim()) || hasSendableAttachment || isListening || Boolean(quotedExcerpt);
   const hasUploadingAttachments = uploadedFiles.some((f) => f.status === 'uploading');
   const canSubmit =
@@ -2768,10 +2915,32 @@ export function ChatInput({
             : 'none',
         transition:
           'background-color var(--motion-micro) var(--motion-ease), border-color var(--motion-micro) var(--motion-ease), box-shadow var(--motion-micro) var(--motion-ease)',
-        border: composerActive ? '1px solid var(--accent-11)' : '1px solid var(--border-subtle)',
+        border: composerActive
+          ? '1px solid var(--accent-11)'
+          : temporaryChat
+            ? '1px dashed var(--orange-8)'
+            : '1px solid var(--border-subtle)',
         borderRadius: 'var(--radius-1)',
       }}
     >
+      {/* Editing or regenerating resends the turn's own filters, so the composer's chips would not apply. */}
+      {showComposerFilters && !activeMessageAction && (
+        <ComposerFiltersRow
+          onOpenFilters={() => {
+            if (isMobile) {
+              setMobileOptionsPanel('filters');
+              setIsMobileOptionsOpen(true);
+            } else if (isCompactToolbar) {
+              setCompactMenuView('filters');
+              setIsCompactMenuOpen(true);
+            } else {
+              setIsComposerFiltersOpen(true);
+            }
+          }}
+          onEmptied={() => composerRef.current?.focus()}
+        />
+      )}
+
       {/* Uploaded Files Preview — inside the same bordered composer. Pastes ride on the chip rail instead. */}
       {uploadedNonPasteFiles.length > 0 && (
         <Flex
@@ -3101,7 +3270,7 @@ export function ChatInput({
 
       {/* Attachments ride inside the bar as the first row of the text column, 12px above the text: the selected
           sources and pastes on one rail. */}
-      {(inlineFilterPanelOpen ? showSelectedCollectionsRow : !inlinePanelOpen && (showSelectedCollectionsRow || pastedTextFiles.length > 0)) && (
+      {pillStripVisible({ inlineFilterPanelOpen, inlinePanelOpen, showSelectedCollectionsRow, hasExtraFilterChips, pastedTextCount: pastedTextFiles.length }) && (
         <SelectedFiltersRow
           collections={showSelectedCollectionsRow ? selectedCollections : []}
           removable={!isRegenerateMode}
@@ -3260,8 +3429,9 @@ export function ChatInput({
             onKeyDown={handleKeyDown}
             onFocus={() => setIsInputFocused(true)}
             onBlur={() => setIsInputFocused(false)}
-            placeholder={isListening ? t('chat.listening') : fieldPlaceholder}
+            placeholder={isListening ? t('chat.listening') : rotatingPlaceholder}
             ariaLabel={isListening ? t('chat.listening') : fieldPlaceholder}
+            ariaDescription={!isActionMode && composerHints.length > 0 ? composerHints.join('. ') : undefined}
             readOnly={isRegenerateMode}
             mentionParent={mentionParent}
             mentionSelection={mentionSelection}
@@ -3377,11 +3547,41 @@ export function ChatInput({
                 onAttachFiles={toggleUploadArea}
                 // Agent chats have no search toggle, so the + is the first control and takes the pull.
                 triggerStyle={{ ...touchTarget(touch), ...(isAgentChat ? { marginLeft: firstToolbarControlPull } : null) }}
-                {...plusMenuCapabilities}
+                {...menuCapabilities}
                 repository={repositoryMenuEntry}
                 gates={gatesMenuEntry}
               />
             )
+          )}
+
+          {isPromptLibraryEnabled && !isSearchMode && (
+            <Tooltip content={t('chat.promptLibrary.title')} side="top">
+              <IconButton
+                type="button"
+                className="touch-size"
+                variant="ghost"
+                color="gray"
+                size="2"
+                disabled={isRegenerateMode}
+                aria-label={t('chat.promptLibrary.title')}
+                onClick={() => {
+                  // an open panel or upload area hides the text field the prompt goes into
+                  dismissExpansionPanels();
+                  setIsPromptLibraryOpen(true);
+                }}
+                style={{ ...composerIconButtonStyle, ...touchTarget(isMobile), cursor: isRegenerateMode ? 'default' : 'pointer' }}
+              >
+                <MaterialIcon name="bookmarks" size={16} color={isRegenerateMode ? 'var(--slate-5)' : toolbarIconColor} />
+              </IconButton>
+            </Tooltip>
+          )}
+          {isPromptLibraryEnabled && promptLibraryShown.value && (
+            <PromptLibraryDialog
+              open={promptLibraryShown.open}
+              onOpenChange={setIsPromptLibraryOpen}
+              draft={message}
+              onInsert={handleInsertPrompt}
+            />
           )}
         </Flex>
 
@@ -3395,7 +3595,10 @@ export function ChatInput({
                 variant="ghost"
                 color="gray"
                 size="2"
-                onClick={() => setIsMobileOptionsOpen(true)}
+                onClick={() => {
+                  setMobileOptionsPanel('root');
+                  setIsMobileOptionsOpen(true);
+                }}
                 style={{ margin: 0, ...touchTarget(touch), cursor: 'pointer' }}
               >
                 <MaterialIcon name="more_horiz" size={ICON_SIZES.PRIMARY} color={toolbarIconColor} />
@@ -3414,7 +3617,13 @@ export function ChatInput({
             </Flex>
           ) : isCompactToolbar ? (
             /* Compact desktop: overflow popover with all secondary controls */
-            <Popover.Root open={isCompactMenuOpen} onOpenChange={setIsCompactMenuOpen}>
+            <Popover.Root
+              open={isCompactMenuOpen}
+              onOpenChange={(open) => {
+                setIsCompactMenuOpen(open);
+                if (!open) setCompactMenuView('root');
+              }}
+            >
               <Popover.Trigger>
                 <IconButton
                   variant={isCompactMenuOpen ? 'soft' : 'ghost'}
@@ -3423,7 +3632,7 @@ export function ChatInput({
                   style={{ margin: 0, cursor: 'pointer' }}
                   aria-label={t('common.moreOptions')}
                 >
-                  <MaterialIcon name="tune" size={ICON_SIZES.PRIMARY} color={activeIconColor} />
+                  <MaterialIcon name="more_horiz" size={ICON_SIZES.PRIMARY} color={activeIconColor} />
                 </IconButton>
               </Popover.Trigger>
               <Popover.Content
@@ -3434,12 +3643,62 @@ export function ChatInput({
                   ...COMPOSER_POPOVER_FITS_VIEWPORT,
                   padding: 'var(--space-2)',
                   minWidth: '220px',
+                  ...(compactMenuView === 'filters'
+                    ? { width: `min(${COMPOSER_PANEL_WIDTH}, calc(100vw - var(--space-6)))`, padding: 'var(--space-3)' }
+                    : {}),
                   backgroundColor: 'var(--color-panel-solid)',
                   borderRadius: 'var(--radius-3)',
                   boxShadow: 'var(--shadow-4)',
                 }}
               >
+                {compactMenuView === 'filters' ? (
+                  <Flex direction="column" gap="2">
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      color="gray"
+                      size="1"
+                      onClick={() => setCompactMenuView('root')}
+                      style={{ alignSelf: 'flex-start', cursor: 'pointer', margin: 0 }}
+                    >
+                      <MaterialIcon name="chevron_left" size={16} color="currentColor" />
+                      {t('common.back')}
+                    </Button>
+                    <ComposerFiltersPanel agentKey={isAgentChat ? agentId : null} selection={composerFilters} />
+                  </Flex>
+                ) : (
                 <Flex direction="column" gap="1">
+                  {/* Answer only from */}
+                  {showComposerFilters && !isRegenerateMode && (
+                    <Flex
+                      asChild
+                      align="center"
+                      gap="2"
+                      style={{
+                        padding: 'var(--space-2) var(--space-2)',
+                        borderRadius: 'var(--radius-2)',
+                        cursor: 'pointer',
+                        border: 'none',
+                        background: composerFiltersSet > 0 ? 'var(--olive-3)' : 'transparent',
+                        width: '100%',
+                        textAlign: 'left',
+                        font: 'inherit',
+                      }}
+                    >
+                      <button
+                        type="button"
+                        data-testid="compact-composer-filters"
+                        onClick={() => setCompactMenuView('filters')}
+                      >
+                        <MaterialIcon name="tune" size={ICON_SIZES.PRIMARY} color={activeIconColor} />
+                        <Text size="2" style={{ color: 'var(--slate-12)' }}>
+                          {composerFiltersSet > 0
+                            ? t('chat.composerFilters.buttonWithCount', { count: composerFiltersSet })
+                            : t('chat.composerFilters.button')}
+                        </Text>
+                      </button>
+                    </Flex>
+                  )}
 
                   {/* Collections / Connectors */}
                   {settings.queryMode !== 'web-search' && (
@@ -3572,6 +3831,7 @@ export function ChatInput({
                     </Flex>
                   )}
                 </Flex>
+                )}
               </Popover.Content>
             </Popover.Root>
           ) : (
@@ -3759,6 +4019,20 @@ export function ChatInput({
                     </IconButton>
                   </Tooltip>
                 ) : null}
+                {showComposerFilters && !isRegenerateMode && (
+                  <ComposerFiltersPopover
+                    open={isComposerFiltersOpen}
+                    onOpenChange={setIsComposerFiltersOpen}
+                    agentKey={isAgentChat ? agentId : null}
+                    selection={composerFilters}
+                  >
+                    <ComposerFiltersButton
+                      iconColor={toolbarIconColor}
+                      active={isComposerFiltersOpen}
+                      style={{ ...composerIconButtonStyle, ...touchTarget(touch) }}
+                    />
+                  </ComposerFiltersPopover>
+                )}
                 <SpeechInputButton
                   tooltip={speechTooltip}
                   ariaLabel={speechTooltip}
@@ -3904,16 +4178,22 @@ export function ChatInput({
       agentId={agentId}
       selection={composerFilters}
       onSelectionChange={variant === 'widget' ? setWidgetFilters : setFilters}
+      showFilters={showComposerFilters && !isRegenerateMode}
+      initialPanel={mobileOptionsPanel}
     />
 
-    <WebSearchSetupDialog open={isWebSearchSetupOpen} onOpenChange={setIsWebSearchSetupOpen} />
+    <WebSearchSetupDialog
+      open={isWebSearchSetupOpen}
+      onOpenChange={setIsWebSearchSetupOpen}
+      switchedOff={webSearchSwitchedOff}
+    />
 
     {/* Mobile "+" menu sheet — attach files & Internal Search / Web Search toggles */}
     <PlusMenuSheet
       open={isMobilePlusMenuOpen}
       onOpenChange={setIsMobilePlusMenuOpen}
       onAttachFiles={toggleUploadArea}
-      {...plusMenuCapabilities}
+      {...menuCapabilities}
       repository={repositoryMenuEntry}
       gates={gatesMenuEntry}
     />

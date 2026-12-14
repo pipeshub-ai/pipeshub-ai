@@ -3,6 +3,8 @@
 import { useCallback } from 'react';
 import type { TFunction } from 'i18next';
 import { isProcessedError } from '@/lib/api';
+import { getUserFacingErrorMessage } from '@/lib/api/api-error';
+import { asSentence, describeFailure, isUntoldFailure } from '@/lib/api/error-description';
 import { ProfileApi } from '../profile/api';
 import { USER_ROLES, isMaxOrgAdminsErrorMessage } from '../constants';
 import type { User } from './types';
@@ -74,17 +76,26 @@ export function useChangeRole({
                     }),
                     duration: 3000,
                   });
-                } catch {
-                  addToast({
-                    variant: 'error',
-                    title: t('workspace.users.actions.changeRoleUndoError', 'Could not restore the role'),
-                    description: t('workspace.users.actions.changeRoleUndoErrorDescription', {
+                } catch (undoErr: unknown) {
+                  if (!isUntoldFailure(undoErr)) {
+                    const stillNew = t('workspace.users.actions.changeRoleUndoErrorDescription', {
                       name: displayName,
                       role: newRole,
                       defaultValue: `${displayName} is still ${newRole}. Change the role again to put it back.`,
-                    }),
-                    duration: 5000,
-                  });
+                    });
+                    // The reason first, then what state the person is left in, then the reference.
+                    const reason = getUserFacingErrorMessage(undoErr, '');
+                    const requestId = isProcessedError(undoErr) ? undoErr.requestId : undefined;
+                    const told = [reason && asSentence(reason), stillNew].filter(Boolean).join(' ');
+                    addToast({
+                      variant: 'error',
+                      title: t('workspace.users.actions.changeRoleUndoError', 'Could not restore the role'),
+                      description: requestId
+                        ? t('errorToast.withReference', { message: told, requestId })
+                        : told,
+                      duration: 8000,
+                    });
+                  }
                 }
                 onChanged();
               })();
@@ -96,7 +107,9 @@ export function useChangeRole({
         onChanged();
       } catch (err: unknown) {
         const apiMessage = isProcessedError(err) ? err.message : undefined;
-        if (isMaxOrgAdminsErrorMessage(apiMessage)) {
+        if (isUntoldFailure(err)) {
+          // Cancelled, or signed out: sign-in takes over, nothing to say.
+        } else if (isMaxOrgAdminsErrorMessage(apiMessage)) {
           addToast({
             variant: 'error',
             title: t('workspace.users.actions.maxAdminsReachedTitle', 'Cannot add another admin'),
@@ -110,7 +123,7 @@ export function useChangeRole({
           addToast({
             variant: 'error',
             title: t('workspace.users.actions.changeRoleError', 'Failed to change role'),
-            ...(apiMessage ? { description: apiMessage } : {}),
+            description: describeFailure(err, t('errorToast.somethingWentWrongDescription')),
             duration: 5000,
           });
         }

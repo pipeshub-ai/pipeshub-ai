@@ -4,9 +4,12 @@ import React, { createContext, type ReactNode } from 'react';
 import { Flex } from '@radix-ui/themes';
 import { ProgressiveBlur } from '@/app/components/ui/progressive-blur';
 
-/** The bar's height: 40px, and 52px on a phone, where its controls take 44px targets. */
+/**
+ * The bar's height: 40px, and 56px on a phone, where its controls take 44px targets. Either way its centre line is the
+ * sidebar's reopen button's (8px down; 24px on a desktop, 40px on a phone), so the title and Share sit level with it.
+ */
 export const CHAT_TOP_BAR_HEIGHT = 'var(--space-7)';
-export const CHAT_TOP_BAR_PHONE_HEIGHT = 'calc(var(--space-7) + var(--space-3))';
+export const CHAT_TOP_BAR_PHONE_HEIGHT = 'calc(var(--space-7) + var(--space-4))';
 /**
  * The fade under the bar: the transcript runs beneath it and dissolves into the page over this height, as the design's
  * top band does, so text never meets a hard edge. The newest question rests just below its heavy part.

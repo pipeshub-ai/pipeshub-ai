@@ -15,12 +15,16 @@ import { ToolsetsApi, type BuilderSidebarToolset } from '@/app/(main)/toolsets/a
 import { UserToolsetConfigDialog } from '@/app/(main)/agents/agent-builder/components/user-toolset-config-dialog';
 import { streamMessageForSlot } from '../../streaming';
 import { buildStreamChatRequestForSlot } from '../../runtime';
-import { connectableHere, type UnavailableTool } from '../../unavailable-tools';
+import { connectableHere, ownerUnchecked, someoneElsesPersonalAction, type UnavailableTool } from '../../unavailable-tools';
 import { answerSlotIdNow, useScopedSlotId } from './answer-slot-scope';
 import { ToolLogo } from './tool-logo';
+import { getUserFacingErrorMessage } from '@/lib/api/api-error';
+import { isUntoldFailure } from '@/lib/api/error-description';
+import { useLingeringValue } from '@/lib/hooks/use-lingering-value';
 
 async function findMyMcpEntry(instanceId: string): Promise<McpMyServerEntry | null> {
-  const { instances } = await McpServersApi.getMyMcpServers(false);
+  // Quiet: the card's own line says why, so the reason shows once.
+  const { instances } = await McpServersApi.getMyMcpServers(false, { quiet: true });
   return instances.find((entry) => entry._id === instanceId) ?? null;
 }
 
@@ -64,6 +68,9 @@ export function ConnectToolsCard({ items, agentId, serviceAccount, question, blo
   const [toolsetDialog, setToolsetDialog] = useState<{ toolset: BuilderSidebarToolset; item: UnavailableTool } | null>(
     null,
   );
+  // Stays a moment after it clears, so the dialog closes with its animation.
+  const dialogOpeningRef = useRef(0);
+  const { value: shownToolsetDialog, open: toolsetDialogOpen } = useLingeringValue(toolsetDialog);
   const [resent, setResent] = useState(false);
   const [showAll, setShowAll] = useState(false);
   const mcpTargetRef = useRef<string | null>(null);
@@ -121,7 +128,11 @@ export function ConnectToolsCard({ items, agentId, serviceAccount, question, blo
         if (entry) setTokenEntry(entry);
         else setError(keyOf(item), t('chat.mcpConnect.unavailable'));
       })
-      .catch(() => setError(keyOf(item), t('chat.mcpConnect.unavailable')))
+      // The server's reason when it gave one (a refusal, an outage), not "unavailable" for every failure.
+      // A request the app cancelled (or a sign-out) says nothing: it is not a failure the reader can act on.
+      .catch((error: unknown) => {
+        if (!isUntoldFailure(error)) setError(keyOf(item), getUserFacingErrorMessage(error, t('chat.mcpConnect.unavailable')));
+      })
       .finally(() => setBusyKey(null));
   };
 
@@ -129,9 +140,11 @@ export function ConnectToolsCard({ items, agentId, serviceAccount, question, blo
     toolsetTargetRef.current = item;
     let toolset: BuilderSidebarToolset | undefined;
     try {
-      toolset = await ToolsetsApi.findMyToolsetByInstanceId(item.instanceId);
-    } catch {
-      toolset = undefined;
+      toolset = await ToolsetsApi.findMyToolsetByInstanceId(item.instanceId, { quiet: true });
+    } catch (error) {
+      if (isUntoldFailure(error)) setBusyKey(null);
+      else toolsetFailed(getUserFacingErrorMessage(error, ''));
+      return;
     }
     if (!toolset) {
       toolsetFailed();
@@ -139,6 +152,8 @@ export function ConnectToolsCard({ items, agentId, serviceAccount, question, blo
     }
     // The sign-in dialog runs every auth type, OAuth included, with the same popup handling as the agent builder.
     setBusyKey(null);
+    // A new key per opening, so reopening the same toolset during the close animation starts a fresh form.
+    dialogOpeningRef.current += 1;
     setToolsetDialog({ toolset, item });
   };
 
@@ -175,6 +190,8 @@ export function ConnectToolsCard({ items, agentId, serviceAccount, question, blo
   const statusText = (item: UnavailableTool): string => {
     if (item.problem === 'not_found') return t('chat.mcpConnect.removed');
     if (item.sharedCredential && !serviceAccount) return t('chat.mcpConnect.waitingForAdmin');
+    if (!serviceAccount && someoneElsesPersonalAction(item)) return t('chat.connectTools.askOwner');
+    if (!serviceAccount && ownerUnchecked(item)) return t('chat.connectTools.ownerUnchecked');
     return t('chat.connectTools.askAdmin');
   };
 
@@ -366,12 +383,14 @@ export function ConnectToolsCard({ items, agentId, serviceAccount, question, blo
         }}
       />
 
-      {toolsetDialog && (
+      {shownToolsetDialog && (
         <UserToolsetConfigDialog
-          toolset={toolsetDialog.toolset}
-          instanceId={toolsetDialog.item.instanceId}
+          key={`${shownToolsetDialog.item.instanceId}-${dialogOpeningRef.current}`}
+          open={toolsetDialogOpen}
+          toolset={shownToolsetDialog.toolset}
+          instanceId={shownToolsetDialog.item.instanceId}
           onClose={() => setToolsetDialog(null)}
-          onSuccess={() => markConnected(keyOf(toolsetDialog.item))}
+          onSuccess={() => markConnected(keyOf(shownToolsetDialog.item))}
         />
       )}
     </Box>

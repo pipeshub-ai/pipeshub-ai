@@ -25,6 +25,12 @@ pytestmark = [pytest.mark.integration, pytest.mark.timeout(900), pytest.mark.pg_
 LOG = logging.getLogger("code-path-scope")
 
 
+@pytest.fixture(autouse=True)
+def _enforce_org_context(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The product's default mode: the backfill calls the store with no org under a system context, which only an org_optional method allows."""
+    monkeypatch.setenv("ORG_CONTEXT_MODE", "enforce")
+
+
 async def _one_call(p, org: str, connector: str, world: dict, counter: world_of.RowCounter) -> int:
     before = counter.rows
     with ctx(org):
@@ -71,11 +77,11 @@ async def test_rows_written_before_the_scope_are_filled_and_a_backfill_cut_short
     real = pg_provider.backfill_code_path_scope
     calls = {"n": 0}
 
-    async def cut_short(limit: int = 5000, *, org_id: str | None = None) -> int:
+    async def cut_short(limit: int = 5000, *, org_id: str | None = None, cursor: object = None) -> int:
         calls["n"] += 1
         if calls["n"] > 1:
             raise RuntimeError("stopped mid-backfill")
-        return await real(limit=3, org_id=org_id)
+        return await real(limit=3, org_id=org_id, cursor=cursor)
     monkeypatch.setattr(pg_provider, "backfill_code_path_scope", cut_short)
     await world_of.backfill(pg_provider, LOG)      # the org's failure is logged; it stays unmarked
     with ctx(org):
@@ -100,7 +106,7 @@ async def test_a_repo_key_is_the_casefolded_last_segment() -> None:
     assert repo_key("Acme/Straße") == "strasse" and repo_key("solo") == "solo" and repo_key("a/") == "" and repo_key(None) is None
 
 
-@pytest.mark.parametrize("how", ["batch_update_nodes", "update_node", "batch_upsert_nodes"])
+@pytest.mark.parametrize("how", ["batch_update_nodes", "update_node", "batch_upsert_nodes", "batch_upsert_records"])
 async def test_a_code_record_moved_to_another_repo_is_found_in_the_new_repo_only(pg_provider, how) -> None:
     """The scoped lookup reads the code file's copy of its record's group: every write that moves the record moves the copy with it."""
     org, connector = new_org(), "conn-code"
@@ -113,6 +119,8 @@ async def test_a_code_record_moved_to_another_repo_is_found_in_the_new_repo_only
             await pg_provider.batch_update_nodes([{"id": moved, "recordGroupId": new_group}], "records")
         elif how == "update_node":
             await pg_provider.update_node(moved, "records", {"recordGroupId": new_group})
+        elif how == "batch_upsert_records":
+            await pg_provider.batch_upsert_records([world["record_objects"][3].model_copy(update={"record_group_id": new_group})])
         else:
             doc = await pg_provider.get_document(moved, "records")
             await pg_provider.batch_upsert_nodes([{**doc, "recordGroupId": new_group}], "records")
@@ -212,13 +220,208 @@ async def _strip(org: str) -> None:
     await _admin("UPDATE graph.nodes SET doc = doc - 'repoKey' WHERE org_id = $1 AND coll = 'recordGroups'", org)
 
 
-async def test_an_external_org_is_filled_and_marked(pg_provider) -> None:
-    await world_of.external_org_is_marked(pg_provider, LOG, _strip)
+async def test_an_external_org_is_not_walked(pg_provider) -> None:
+    await world_of.external_org_is_not_walked(pg_provider, LOG, _strip)
+
+
+async def test_many_orgs_with_nothing_pending_cost_one_pass(pg_provider, monkeypatch) -> None:
+    await world_of.many_orgs_with_nothing_pending_cost_one_pass(pg_provider, LOG, monkeypatch)
+
+
+async def test_several_orgs_are_filled_and_a_second_start_does_nothing(pg_provider, monkeypatch) -> None:
+    await world_of.several_orgs_are_filled_and_a_second_start_does_nothing(pg_provider, LOG, monkeypatch, _strip)
 
 
 async def test_an_org_with_leftovers_does_not_keep_another_org_unmarked(pg_provider, monkeypatch) -> None:
     await world_of.org_with_leftovers_does_not_block_another(pg_provider, LOG, monkeypatch, _strip)
 
 
+async def test_the_walk_resumes_after_the_last_key(pg_provider, monkeypatch) -> None:
+    await world_of.keyed_walk_reads_each_code_file_once(pg_provider, LOG, monkeypatch, _strip)
+
+
+async def test_the_keyset_page_seeks_past_the_cursor_instead_of_reading_the_org(pg_provider) -> None:
+    """A page past the cursor reads about its own rows: 30,000 unscoped code files, the page after the 29,900th, a few dozen buffers (a scan sorted by a
+    collation the primary key does not have read every page of the org)."""
+    import asyncpg
+
+    from app.services.graph_db.postgres.codegraph import CODE_FILE_SCOPE_PAGE_SQL
+    if not os.environ.get("PG_ADMIN_URL"):
+        pytest.fail("PG_ADMIN_URL is not set")
+    org = new_org()
+    con = await asyncpg.connect(os.environ["PG_ADMIN_URL"])
+    try:
+        await con.execute("""INSERT INTO graph.nodes (org_id, coll, id, doc) SELECT $1, 'codeFiles', 'f' || lpad(i::text, 6, '0'),
+            jsonb_build_object('filePath', 'src/' || i || '/main.py', 'pad', repeat('x', 200)) FROM generate_series(1, 30000) i""", org)
+        await con.execute("ANALYZE graph.nodes")
+        plan = "\n".join(r[0] for r in await con.fetch("EXPLAIN (ANALYZE, BUFFERS, FORMAT TEXT) " + CODE_FILE_SCOPE_PAGE_SQL.replace("/* pipeshub:graph.code_file_scope_page */", ""),
+                                                         org, "f029900", 100))
+    finally:
+        await con.execute("DELETE FROM graph.nodes WHERE org_id = $1", org)
+        await con.close()
+    assert "Seq Scan" not in plan and "Sort" not in plan, plan
+    buffers = [int(x) for x in __import__("re").findall(r"shared hit=(\d+)", plan.split("Planning")[0])]
+    assert buffers and max(buffers) < 300, plan
+
+
+async def test_unscoped_rows_written_after_the_settle_are_still_found(pg_provider) -> None:
+    await world_of.unscoped_rows_after_the_settle_are_still_found(pg_provider, LOG, _strip)
+
+
+async def test_both_scoped_lookups_read_the_code_files_by_the_path_index(pg_provider) -> None:
+    """The scoped lookup and the one for rows without the scope both go through ``graph.code_files_by_path`` (the path's hash index, the key filters applied to what
+    it finds): the plan of its page statement, on 30,000 code files at 3,000 paths, is an index scan, not a scan of the org."""
+    import asyncpg
+    if not os.environ.get("PG_ADMIN_URL"):
+        pytest.fail("PG_ADMIN_URL is not set")
+    org = new_org()
+    con = await asyncpg.connect(os.environ["PG_ADMIN_URL"])
+    try:
+        await con.execute("""INSERT INTO graph.nodes (org_id, coll, id, doc) SELECT $1, 'codeFiles', 'f' || lpad(i::text, 6, '0'),
+            jsonb_build_object('filePath', 'src/' || (i % 3000) || '/main.py', 'connectorId', 'c', 'pad', repeat('x', 100)) FROM generate_series(1, 30000) i""", org)
+        await con.execute("ANALYZE graph.nodes")
+        for keys, vals in ((["connectorId"], ['"c"']), (["connectorId"], ["null"])):
+            plan = "\n".join(r[0] for r in await con.fetch("""EXPLAIN (ANALYZE, BUFFERS, FORMAT TEXT) SELECT n.id FROM graph.nodes n
+                WHERE n.org_id = $1 AND n.coll = 'codeFiles' AND hashtext(n.doc->>'filePath') = hashtext($2) AND n.doc->>'filePath' IS NOT DISTINCT FROM $2
+                AND NOT EXISTS (SELECT 1 FROM unnest($3::text[], $4::jsonb[]) f(k, v) WHERE coalesce(n.doc->f.k, 'null'::jsonb) IS DISTINCT FROM f.v)
+                AND n.id > '' ORDER BY hashtext(n.doc->>'filePath'), n.id LIMIT 1000""", org, "src/7/main.py", keys, vals))
+            assert "Index" in plan and "Seq Scan" not in plan, (vals, plan)
+    finally:
+        await con.execute("DELETE FROM graph.nodes WHERE org_id = $1", org)
+        await con.close()
+
+
+@pytest.mark.parametrize("state", ["unkeyed", "keyed_child", "stale_key"])
+@pytest.mark.parametrize("how", world_of.RECORD_WRITE_PATHS)
+async def test_a_code_record_write_stamps_the_repo_key_of_an_old_build_group(pg_provider, how, state) -> None:
+    await world_of.new_build_write_stamps_the_repo_key_of_an_old_build_group(pg_provider, LOG, _strip, how, state)
+
 async def test_a_marked_org_is_skipped_and_an_unmarked_one_is_filled(pg_provider, monkeypatch) -> None:
     await world_of.marked_org_is_skipped(pg_provider, LOG, monkeypatch, _strip)
+
+
+async def test_the_stamp_leaves_another_orgs_group_alone(pg_provider) -> None:
+    await world_of.stamp_leaves_another_orgs_group_alone(pg_provider, LOG, _strip)
+
+
+async def test_the_code_scope_sweep_walks_internal_organisations_only(pg_provider) -> None:
+    """An external organisation (an account or entity of an org) holds no code files: the store-wide backfill does not enumerate it. On PostgreSQL its node
+    lives in its parent's partition, so the sweep lists the parent once (a set of org ids) and never a partition of its own."""
+    from app.config.constants.arangodb import CollectionNames
+    from app.core.org_context import system
+    org, external = new_org(), new_org()
+    with ctx(org):
+        await pg_provider.batch_upsert_nodes([{"_key": org, "accountType": "enterprise", "isActive": True, "name": "internal"}], CollectionNames.ORGS.value)
+        await pg_provider.batch_upsert_nodes([{"_key": external, "accountType": "enterprise", "isActive": True, "name": "Acme Ltd", "isExternal": True,
+                                               "parentOrgId": org}], CollectionNames.ORGS.value)
+    with system("code-path-scope-test"):
+        swept = await pg_provider._code_scope_orgs(None)
+    assert org in swept and external not in swept, (org in swept, external in swept)
+
+
+async def test_a_new_orgs_fill_beside_a_skipped_org_resumes_by_key(pg_provider, monkeypatch) -> None:
+    await world_of.per_org_fill_resumes_by_key(pg_provider, LOG, monkeypatch, _strip)
+
+
+@pytest.mark.parametrize("how", world_of.GENERIC_RECORD_WRITERS)
+async def test_a_generic_write_that_sets_a_records_group_stamps_its_repo_key(pg_provider, how) -> None:
+    await world_of.new_build_write_stamps_the_repo_key_of_an_old_build_group(pg_provider, LOG, _strip, how)
+
+
+async def test_the_stamp_costs_one_read_and_no_write_when_every_key_is_current(pg_provider, monkeypatch) -> None:
+    """The connectors' write path pays one statement for the groups and their parents when every key is current, and a write only when one differs:
+    this is the cost budget (the stamp's share of a batch is one planned statement, 10 % of a 1,000-record batch at 300,000 code files)."""
+    from app.core.db import Tx
+    org, connector = new_org(), "conn-code"
+    with ctx(org):
+        world = await world_of.write_world(pg_provider, org, connector, 3)
+    statements: list[str] = []
+    real_fetch, real_execute = Tx.fetch, Tx.execute
+
+    async def fetch(self, sql, *args, **kwargs):  # noqa: ANN202
+        statements.append(sql)
+        return await real_fetch(self, sql, *args, **kwargs)
+
+    async def execute(self, sql, *args, **kwargs):  # noqa: ANN202
+        statements.append(sql)
+        return await real_execute(self, sql, *args, **kwargs)
+    monkeypatch.setattr(Tx, "fetch", fetch)
+    monkeypatch.setattr(Tx, "execute", execute)
+    with ctx(org):
+        await pg_provider.batch_upsert_records(world["record_objects"])
+    stamp = [s for s in statements if "graph.code_record_groups" in s or "graph.stamp_repo_keys" in s]
+    assert [("code_record_groups" in s) for s in stamp] == [True], stamp          # one read, no write
+
+
+async def test_the_stamps_group_read_probes_by_id_before_the_partition_is_analysed(pg_provider) -> None:
+    """Right after an org's groups are first written the partition has no statistics: the read of the groups a batch names must still be one probe per
+    group by id (it read every group of the org per record: 52,000 buffers against 360)."""
+    import asyncpg
+
+    from app.services.graph_db.postgres.base import _CODE_RECORD_GROUPS
+    if not os.environ.get("PG_ADMIN_URL"):
+        pytest.fail("PG_ADMIN_URL is not set")
+    org = new_org()
+    con = await asyncpg.connect(os.environ["PG_ADMIN_URL"])
+    try:
+        async with con.transaction():          # nothing committed, nothing analysed
+            await con.execute("""INSERT INTO graph.nodes (org_id, coll, id, doc) SELECT $1, 'recordGroups', 'g' || lpad(i::text, 5, '0'),
+                jsonb_build_object('groupName', 'acme/repo' || i, 'connectorId', 'c', 'externalGroupId', 'x' || i, 'parentExternalGroupId', 'p' || (i % 50),
+                                   'repoKey', 'repo' || i) FROM generate_series(1, 2000) i""", org)
+            await con.execute("""INSERT INTO graph.nodes (org_id, coll, id, doc) SELECT $1, 'recordGroups', 'top' || i,
+                jsonb_build_object('groupName', 'acme/top' || i, 'connectorId', 'c', 'externalGroupId', 'p' || i) FROM generate_series(0, 49) i""", org)
+            await con.execute("""INSERT INTO graph.nodes (org_id, coll, id, doc) SELECT $1, 'records', 'r' || i,
+                jsonb_build_object('recordType', 'CODE_FILE', 'recordGroupId', 'g' || lpad(((i % 50) + 1)::text, 5, '0')) FROM generate_series(1, 1000) i""", org)
+            plan = "\n".join(r[0] for r in await con.fetch("EXPLAIN (ANALYZE, BUFFERS, FORMAT TEXT) " + _CODE_RECORD_GROUPS.replace("/* pipeshub:graph.code_record_groups */", ""),
+                                                             org, [f"r{i}" for i in range(1, 1001)]))
+            top = plan.splitlines()
+            buffers = [int(x) for line in top for x in __import__("re").findall(r"shared hit=(\d+)", line)][:1]
+            raise _Rollback
+    except _Rollback:
+        pass
+    finally:
+        await con.close()
+    assert "Join Filter" not in plan, plan
+    assert buffers and buffers[0] < 8000, (buffers, plan)
+
+
+class _Rollback(Exception):
+    pass
+
+
+async def test_a_stamp_in_a_skipped_org_clears_its_wait(pg_provider) -> None:
+    await world_of.stamp_clears_the_skipped_record(pg_provider, LOG, _strip)
+
+
+async def test_many_orgs_beside_a_skipped_org_cost_no_store_wide_read(pg_provider, monkeypatch) -> None:
+    await world_of.many_orgs_beside_a_skipped_org_cost_no_store_wide_read(pg_provider, LOG, monkeypatch, _strip)
+
+
+async def test_the_page_fill_probes_by_id_before_the_partition_is_analysed(pg_provider) -> None:
+    """The fill of one page of 20 code files, in an org of 20,000 whose partition nothing has analysed yet: a probe by key for each, not a scan of the org."""
+    import re
+
+    import asyncpg
+
+    from app.services.graph_db.postgres.codegraph import CODE_FILE_SCOPE_FILL_SQL
+    if not os.environ.get("PG_ADMIN_URL"):
+        pytest.fail("PG_ADMIN_URL is not set")
+    org = new_org()
+    con = await asyncpg.connect(os.environ["PG_ADMIN_URL"])
+    try:
+        async with con.transaction():
+            await con.execute("""INSERT INTO graph.nodes (org_id, coll, id, doc) SELECT $1, 'codeFiles', 'f' || lpad(i::text, 6, '0'), '{"filePath": "x"}'::jsonb
+                FROM generate_series(1, 20000) i""", org)
+            await con.execute("""INSERT INTO graph.nodes (org_id, coll, id, doc) SELECT $1, 'records', 'f' || lpad(i::text, 6, '0'),
+                '{"connectorId": "c", "recordGroupId": "g"}'::jsonb FROM generate_series(1, 20000) i""", org)
+            plan = "\n".join(r[0] for r in await con.fetch("EXPLAIN (ANALYZE, BUFFERS, FORMAT TEXT) " + CODE_FILE_SCOPE_FILL_SQL.replace("/* pipeshub:graph.backfill_code_file_scope_page */", ""),
+                                                             org, [f"f{i:06d}" for i in range(1, 21)]))
+            raise _Rollback
+    except _Rollback:
+        pass
+    finally:
+        await con.close()
+    assert "Seq Scan" not in plan, plan
+    # The statement's own reads only: planning's catalog reads (``Planning: Buffers``) grow with every index and trigger the schema gains.
+    hit = [int(x) for x in re.findall(r"shared hit=(\d+)", plan.split("\nPlanning:")[0])]
+    assert hit and max(hit) < 2000, (hit, plan)

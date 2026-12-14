@@ -20,6 +20,10 @@ import { InMemoryChatStore, settle } from '../controller/chat-test-harness'
 import { appConfig, Flow, flows, RUN, Run, startStream } from '../controller/streaming-flows'
 import { registerUpstreams } from '../../../../src/libs/http/upstream-call'
 import { registerAppUpstreams } from '../../../../src/modules/tokens_manager/config/config'
+import { asRequestUser } from '../../../helpers/request-org-context'
+
+/** Runs `fn` as a request of `orgId` does: the helpers act only for the org the call runs as. */
+const inOrg = <T>(orgId: unknown, fn: () => T): T => asRequestUser({ orgId: String(orgId) }, fn)
 
 type Row = Record<string, unknown>
 
@@ -201,7 +205,8 @@ describe('answer labels in storage', () => {
       store.install()
       const s = session(store)
       const [inserted] = await appendMessages(s._id, s.orgId, [buildAIResponseMessage({ statusCode: 200, data: { answer: 'A.', citations: [], provenance: DANAS_LABEL } as never })])
-      const returned = (inserted as unknown as mongoose.Document).toObject() as Row
+      // The repository returns plain rows.
+      const returned = inserted as unknown as Row
       expect(returned).to.not.have.any.keys('provenance', 'labelHistory')
       expect(returned.labelVer).to.be.a('string')
       expect((store.messagesOf(s._id)[0]?.provenance as Row).ver).to.equal(returned.labelVer)
@@ -213,8 +218,8 @@ describe('answer labels in storage', () => {
       const s = session(store)
       const old = store.addMessage(s, { messageType: 'bot_response', content: 'Old.' })
       const next = buildAIResponseMessage({ statusCode: 200, data: { answer: 'New.', citations: [], provenance: DANAS_LABEL } as never })
-      const replaced = await updateMessageById(old._id, s.orgId, next)
-      const returned = (replaced as unknown as mongoose.Document).toObject() as Row
+      const replaced = await inOrg(s.orgId, () => updateMessageById(old._id, s.orgId, next))
+      const returned = replaced as unknown as Row
       expect(returned).to.not.have.any.keys('provenance', 'labelHistory')
       const stored = store.messagesOf(s._id)[0] as Row
       expect(stored.labelHistory).to.deep.equal([{ ver: LEGACY_LABEL_VER }])
@@ -225,7 +230,7 @@ describe('answer labels in storage', () => {
       store.install()
       const s = session(store)
       const row = store.addMessage(s, { messageType: 'bot_response', content: 'Old.', labelVer: 'bbbbbbbbbbbbbbbbbbbbbbbb', provenance: { ...DANAS_LABEL, ver: 'bbbbbbbbbbbbbbbbbbbbbbbb' }, runId: 'run-9' })
-      expect(await retireMessagesById([row._id], { sessionId: s._id, orgId: s.orgId })).to.equal(1)
+      expect(await inOrg(s.orgId, () => retireMessagesById([row._id], { sessionId: s._id, orgId: s.orgId }))).to.equal(1)
       const stored = store.messagesOf(s._id)[0] as Row
       expect(stored).to.not.have.property('provenance')
       expect(stored.content).to.equal('')
@@ -242,7 +247,7 @@ describe('answer labels in storage', () => {
       store.install()
       const s = session(store)
       const card = store.addMessage(s, { messageType: 'tool_call', content: '', tools: [{ toolName: 'ask_user_question', toolResult: {} }] })
-      expect(await retireMessagesById([card._id], { sessionId: s._id, orgId: s.orgId })).to.equal(1)
+      expect(await inOrg(s.orgId, () => retireMessagesById([card._id], { sessionId: s._id, orgId: s.orgId }))).to.equal(1)
       const stored = store.messagesOf(s._id)[0] as Row
       expect(stored).to.not.have.any.keys('labelVer', 'labelHistory', 'provenance')
       expect(stored.removedAt).to.be.instanceOf(Date)

@@ -356,6 +356,7 @@ export function SpreadsheetRenderer({ fileUrl, fileName, fileType, citations, ac
       } catch (err) {
         if (!cancelled) {
           console.error('Error loading spreadsheet:', err);
+          // eslint-disable-next-line api-errors/no-error-message-fallback -- native fetch of the file URL and local parsing; the caught value is an Error this code or the parser threw, not an API failure
           dispatch({ type: 'SET_ERROR', error: err instanceof Error ? err.message : 'Failed to load spreadsheet' });
         }
       }
@@ -660,7 +661,7 @@ export function SpreadsheetRenderer({ fileUrl, fileName, fileType, citations, ac
           flex: 1,
           overflow: 'auto',
         }}
-        className="file-preview-scroll-area"
+        className="file-preview-scroll-area keep-scrollbar"
       >
         <table
           ref={tableElRef}
@@ -824,7 +825,7 @@ function SheetTabs({
         backgroundColor: isDark ? '#1e2125' : 'white',
         flexShrink: 0,
       }}
-      className="file-preview-scroll-area"
+      className="file-preview-scroll-area keep-scrollbar"
     >
       {sheets.map((name) => {
         const isActive = name === selected;

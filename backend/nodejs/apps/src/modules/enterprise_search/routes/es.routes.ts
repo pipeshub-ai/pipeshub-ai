@@ -28,13 +28,15 @@ import {
   sessionParticipants,
   sharedArtifacts,
   sharedCitations,
+  journalRecords,
 } from '../../agent-harness/composition';
 import {
   slackSurface,
   webSurface,
 } from '../../agent-harness/transport/chat-turn-route';
 import { Container } from 'inversify';
-import { createSessionRoles } from '../../../libs/repositories/agent-harness/session-roles';
+import { createSessionRoles as createStoredSessionRoles } from '../../../libs/repositories/agent-harness/session-roles';
+import type { SessionRoleLookup } from '../../agent-harness/ports/session-roles';
 import { refuseNonOwnerTurns, storedAsker } from '../utils/turn-role-guard';
 import { forkConversation as forkConversationPrivately } from '../controller/session-fork.controller';
 import {
@@ -47,6 +49,7 @@ import {
   recordsByPerson,
   recordsByValue,
   recordsByEntities,
+  searchPeople,
 } from '../controller/exact_search.controller';
 import multer from 'multer';
 import { createMulter } from '../../../libs/utils/multer.utils';
@@ -55,6 +58,7 @@ import {
   archiveConversation,
   archiveSearch,
   deleteConversationByIdWith,
+  purgeTemporaryConversation,
   deleteSearchById,
   deleteSearchHistory,
   getAllConversations,
@@ -76,6 +80,9 @@ import {
   updateFeedbackWith,
   updateTitle,
   streamChat,
+  CHAT_ATTACHMENT_FIELDS_BYTES,
+  CHAT_ATTACHMENT_MAX_REQUEST_BYTES,
+  CHAT_ATTACHMENT_UPLOAD_MAX_BYTES,
   uploadChatAttachments,
   uploadChatAttachmentsInternal,
   deleteChatAttachment,
@@ -90,6 +97,12 @@ import {
   createAgent,
   getAgent,
   deleteAgent,
+  deleteAgentChatsInternal,
+  conversationsExistInternal,
+  redactRecordsInternal,
+  citedRecordsInternal,
+  readRecordsInternal,
+  redactedRecordsInternal,
   updateAgent,
   agentVersions,
   listAgents,
@@ -116,6 +129,7 @@ import {
   forkArtifactCopier,
   unshareAgentConversation,
 } from '../controller/es_controller';
+import { isTemporaryConversation } from '../utils/temporary-chat';
 import {
   deleteArtifactById,
   deleteConversationArtifacts,
@@ -134,6 +148,11 @@ import {
 import { ValidationMiddleware } from '../../../libs/middlewares/validation.middleware';
 import {
   conversationIdParamsSchema,
+  conversationsExistSchema,
+  redactRecordsSchema,
+  citedRecordsSchema,
+  readRecordsSchema,
+  agentChatsSoftDeleteSchema,
   enterpriseSearchCreateSchema,
   slackStreamCreateSchema,
   slackAddMessageStreamSchema,
@@ -146,6 +165,7 @@ import {
   enterpriseSearchEntityRecordsSchema,
   enterpriseSearchCoMentionedSchema,
   enterpriseSearchRecordsByPersonSchema,
+  enterpriseSearchPeopleSchema,
   enterpriseSearchRecordsByValueSchema,
   enterpriseSearchRecordsByEntitiesSchema,
   enterpriseSearchSearchHistorySchema,
@@ -207,9 +227,11 @@ import {
   forkAgentConversationParamsSchema,
   agentConversationShareParamsSchema,
   agentConversationUnshareParamsSchema,
+  carriedAttachmentsSchema,
 } from '../validators/es_validators';
 import { AppConfig, loadAppConfig } from '../../tokens_manager/config/config';
 import { TokenScopes } from '../../../libs/enums/token-scopes.enum';
+import { carriedAttachments } from '../lifecycle/carried-attachments';
 import {
   AuthenticatedServiceRequest,
   AuthenticatedUserRequest,
@@ -251,9 +273,6 @@ import type { SessionWorkspaceService } from '../../agent-harness/application/se
 import { AGENT_HARNESS_SESSION_WORKSPACES } from '../../agent-harness/binders/tokens';
 import { rejectClientConversationHistory } from '../utils/client-history-guard';
 
-/** Max bytes per file for chat attachment uploads (PDF/JPEG/PNG). Aligned with frontend, Slack, and Python. */
-const CHAT_ATTACHMENT_UPLOAD_MAX_BYTES = 5 * 1024 * 1024;
-
 /** `/review` and `/init`, PipesHub's own prompt commands (SLASH2), expanded before SLASH1's user commands. */
 const pipeshubCommandsOf = (
   container: Container,
@@ -280,6 +299,10 @@ export function createConversationalRouter(container: Container): Router {
   const guards = requireConversationGuards(container);
   const turnDeps = requireTurnDeps(container);
   const extensions = conversationExtensions().routes;
+  // The participants' roles the role guards below read: the build's own, when its access is more than the
+  // conversation's direct shares (a team's role, say); otherwise the stored shares'.
+  const createSessionRoles = (): SessionRoleLookup =>
+    extensions.sessionRoles(container) ?? createStoredSessionRoles();
   // SEC-CR-07: a pasted secret never reaches validation, routing or storage; SEC-C-01: nor is an anonymous body scanned.
   const authMiddleware = scanAfterAuthentication(
     container.get<AuthMiddleware>('AuthMiddleware'),
@@ -300,11 +323,17 @@ export function createConversationalRouter(container: Container): Router {
   const chatPdfUpload = createMulter({
     storage: multer.memoryStorage(),
     limits: { fileSize: CHAT_ATTACHMENT_UPLOAD_MAX_BYTES, files: 10 },
+    // A file may be a 25 MiB deck, but one upload carries what the query service takes in all.
+    maxRequestBytes:
+      CHAT_ATTACHMENT_MAX_REQUEST_BYTES + CHAT_ATTACHMENT_FIELDS_BYTES,
   });
 
   const internalAttachmentUpload = createMulter({
     storage: multer.memoryStorage(),
     limits: { fileSize: CHAT_ATTACHMENT_UPLOAD_MAX_BYTES, files: 10 },
+    // A file may be a 25 MiB deck, but one upload carries what the query service takes in all.
+    maxRequestBytes:
+      CHAT_ATTACHMENT_MAX_REQUEST_BYTES + CHAT_ATTACHMENT_FIELDS_BYTES,
   });
   const turnRoleGuard = refuseNonOwnerTurns(createSessionRoles());
   // R38AUTHZ-FU-2: a collaborator the org lets send turns reaches the harness, which admits their turn as them; one
@@ -333,6 +362,7 @@ export function createConversationalRouter(container: Container): Router {
   const chatTurn = createChatTurnMiddleware(container, {
     kind: 'chat',
     surface: webSurface,
+    legacyOnly: isTemporaryConversation,
   });
   // A /command becomes the turn's text before validation and routing (SLASH1).
   const chatCommand = expandChatCommand(
@@ -342,6 +372,7 @@ export function createConversationalRouter(container: Container): Router {
   const chatRegenerate = createChatTurnMiddleware(container, {
     kind: 'chat',
     surface: webSurface,
+    legacyOnly: isTemporaryConversation,
     turn: 'regenerate',
   });
   // A run id naming a running durable turn stops it; any other is today's cancel (LAT2).
@@ -424,11 +455,60 @@ export function createConversationalRouter(container: Container): Router {
   );
 
   router.post(
+    '/internal/exists',
+    authMiddleware.scopedTokenValidator(TokenScopes.CONVERSATION_PURGE),
+    ValidationMiddleware.validate(conversationsExistSchema),
+    conversationsExistInternal,
+  );
+
+  // A record delete in the connectors or indexing service: the records' text leaves the org's journal and conversations.
+  router.post(
+    '/internal/records/redact',
+    authMiddleware.scopedTokenValidator(TokenScopes.CONVERSATION_PURGE),
+    ValidationMiddleware.validate(redactRecordsSchema),
+    redactRecordsInternal(journalRecords(container)),
+  );
+
+  // The connectors service's deleted-record sweep: which records the org's unredacted citations or its journal name.
+  router.post(
+    '/internal/records/cited',
+    authMiddleware.scopedTokenValidator(TokenScopes.CONVERSATION_PURGE),
+    ValidationMiddleware.validate(citedRecordsSchema),
+    citedRecordsInternal(journalRecords(container)),
+  );
+
+  // The same sweep, in an org whose graph holds no record: which records a redaction was already requested for.
+  router.post(
+    '/internal/records/redacted',
+    authMiddleware.scopedTokenValidator(TokenScopes.CONVERSATION_PURGE),
+    ValidationMiddleware.validate(redactRecordsSchema),
+    redactedRecordsInternal,
+  );
+
+  // The same sweep's pass over the records answers read without citing them.
+  router.post(
+    '/internal/records/read',
+    authMiddleware.scopedTokenValidator(TokenScopes.CONVERSATION_PURGE),
+    ValidationMiddleware.validate(readRecordsSchema),
+    readRecordsInternal,
+  );
+
+  router.post(
     '/internal/attachments/upload',
     authMiddleware.scopedTokenValidator(TokenScopes.CONVERSATION_CREATE),
     internalAttachmentUpload.array('files'),
     ValidationMiddleware.validate(attachmentUploadSchema),
     uploadChatAttachmentsInternal(appConfig),
+  );
+
+  // The connectors service's abandoned-upload sweep: which of the org's chat uploads a message carries.
+  router.post(
+    '/internal/attachments/carried',
+    authMiddleware.scopedTokenValidator(
+      TokenScopes.CONVERSATION_ATTACHMENT_REFS,
+    ),
+    ValidationMiddleware.validate(carriedAttachmentsSchema),
+    carriedAttachments,
   );
 
   /**
@@ -645,6 +725,21 @@ export function createConversationalRouter(container: Container): Router {
         sessionRunStopper(container),
       ),
     ),
+  );
+
+  /**
+   * @route DELETE /api/v1/conversations/:conversationId/temporary
+   * @desc Hard-delete a temporary chat, its messages, citations, artifacts and chat attachments
+   */
+  router.delete(
+    '/:conversationId/temporary',
+    // eslint-disable-next-line @typescript-eslint/unbound-method -- used as a method reference by every route in this file
+    authMiddleware.authenticate,
+    requireScopes(OAuthScopeNames.CONVERSATION_WRITE),
+    ValidationMiddleware.validate(conversationIdParamsSchema),
+    // Reading is enough to reach the chat; the handler removes only the caller's own temporary chat.
+    guards.authorize('read', 'chat'),
+    purgeTemporaryConversation(appConfig),
   );
 
   /**
@@ -1044,6 +1139,18 @@ export function createSemanticSearchRouter(container: Container): Router {
     ),
     entityCapabilities(appConfig),
   );
+  // People to pick in a people filter. Registered above `/:searchId`, so `people` is never read as a search id.
+  router.get(
+    '/people',
+    // eslint-disable-next-line @typescript-eslint/unbound-method -- used as a method reference by every route in this file
+    authMiddleware.authenticate,
+    requireScopes(
+      OAuthScopeNames.SEMANTIC_READ,
+      OAuthScopeNames.SEMANTIC_WRITE,
+    ),
+    ValidationMiddleware.validate(enterpriseSearchPeopleSchema),
+    searchPeople(appConfig),
+  );
   entityRoute(
     '/entities/records',
     enterpriseSearchEntityRecordsSchema,
@@ -1167,6 +1274,10 @@ export function createAgentConversationalRouter(container: Container): Router {
   const guards = requireConversationGuards(container);
   const turnDeps = requireTurnDeps(container);
   const extensions = conversationExtensions().routes;
+  // The participants' roles the role guards below read: the build's own, when its access is more than the
+  // conversation's direct shares (a team's role, say); otherwise the stored shares'.
+  const createSessionRoles = (): SessionRoleLookup =>
+    extensions.sessionRoles(container) ?? createStoredSessionRoles();
   // SEC-CR-07: a pasted secret never reaches validation, routing or storage; SEC-C-01: nor is an anonymous body scanned.
   const authMiddleware = scanAfterAuthentication(
     container.get<AuthMiddleware>('AuthMiddleware'),
@@ -1181,6 +1292,9 @@ export function createAgentConversationalRouter(container: Container): Router {
   const agentAttachmentUpload = createMulter({
     storage: multer.memoryStorage(),
     limits: { fileSize: CHAT_ATTACHMENT_UPLOAD_MAX_BYTES, files: 10 },
+    // A file may be a 25 MiB deck, but one upload carries what the query service takes in all.
+    maxRequestBytes:
+      CHAT_ATTACHMENT_MAX_REQUEST_BYTES + CHAT_ATTACHMENT_FIELDS_BYTES,
   });
   const turnRoleGuard = refuseNonOwnerTurns(createSessionRoles());
   const legacyAgentTurn = legacyTurnMetrics('agent', prometheusChatPathMetrics);
@@ -1345,6 +1459,13 @@ export function createAgentConversationalRouter(container: Container): Router {
     agentAttachmentUpload.array('files'),
     ValidationMiddleware.validate(agentAttachmentUploadSchema),
     uploadChatAttachmentsInternal(appConfig, keyValueStoreService),
+  );
+
+  router.post(
+    '/:agentKey/conversations/internal/soft-delete',
+    authMiddleware.scopedTokenValidator(TokenScopes.CONVERSATION_PURGE),
+    ValidationMiddleware.validate(agentChatsSoftDeleteSchema),
+    deleteAgentChatsInternal(keyValueStoreService),
   );
 
   router.post(

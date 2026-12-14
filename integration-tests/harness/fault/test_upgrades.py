@@ -36,6 +36,7 @@ from typing import Any
 import pytest
 
 import stack
+from projection_retry import JOURNAL_RETURN_DEADLINE_S
 from test_crash_points import (
     LEASE_MS,
     ONE_CALL_EACH,
@@ -58,6 +59,9 @@ NEWER = {"foldVersion": FOLD_VERSION + 1}
 OUTAGE_S = 45
 # SLO #6 (restated in T4): runnable again within 60 s of the control plane's return.
 RECOVERY_SLO_S = 60
+# A worker's stop budget: its drain (30 s) caps the run it is finishing, and the projection that run ends with waits up
+# to JOURNAL_RETURN_DEADLINE_S for the journal; the budget outlasts both.
+WORKER_STOP_S = JOURNAL_RETURN_DEADLINE_S + 5
 # RU-4a: the longest gap between two frames a browser sees during a rolling deploy. Proposed bound: a
 # model call (2 s here) plus a Node's replacement behind the balancer and the client's reconnect (SLO #8, 3 s).
 ROLL_STALL_SLO_S = 15
@@ -96,7 +100,7 @@ def roll(
     """A rolling deploy (RU-4): the workers replaced one at a time, then the Nodes; each worker's drain time."""
     drains: list[float | None] = []
     for index, worker in enumerate(workers):
-        drains.append(worker.term(45))
+        drains.append(worker.term(WORKER_STOP_S))
         workers[index] = stack.worker_process(worker_env, run_dir)
         workers[index].start()
         time.sleep(3)
@@ -128,7 +132,7 @@ def test_ru5a_a_rollback_leaves_a_newer_run_waiting_for_a_newer_worker(
         workers.append(newer)
         newer.start()
         first_model_call(run_dir, run_id)
-        assert newer.term(40) is not None, "the N+1 worker did not drain"
+        assert newer.term(WORKER_STOP_S) is not None, "the N+1 worker did not drain"
 
         # Rolled back: only N workers are left, polling and taking hints.
         scenario_file(run_dir, modelDelayS=3)

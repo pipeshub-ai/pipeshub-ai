@@ -6,7 +6,10 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 
 from app.exceptions.indexing_exceptions import EmbeddingError
-from app.services.embeddings.multimodal.bedrock_provider import BedrockMultimodalProvider
+from app.services.embeddings.multimodal.bedrock_provider import (
+    _TITAN_FAILURE,
+    BedrockMultimodalProvider,
+)
 
 
 def _provider(**kwargs) -> BedrockMultimodalProvider:
@@ -222,7 +225,7 @@ class TestBedrockErrorReportedInBody:
             results = await provider.embed_images(["aW1hZ2U="])
 
         assert results[0].embedding is None
-        assert "image too large" in results[0].error
+        assert results[0].error == _TITAN_FAILURE
         logger.warning.assert_called()
 
     @pytest.mark.asyncio

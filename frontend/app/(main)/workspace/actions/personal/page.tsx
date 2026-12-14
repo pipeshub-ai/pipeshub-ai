@@ -9,6 +9,7 @@ import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
 import { ConnectorIcon } from '@/app/components/ui';
 import { WorkspaceRightPanel } from '@/app/(main)/workspace/components/workspace-right-panel';
 import { useToastStore } from '@/lib/store/toast-store';
+import { toastApiFailure } from '@/lib/api';
 import {
   useFeatureFlagsStore,
   selectActionsEnabled,
@@ -195,8 +196,8 @@ function PersonalActionsPageContent() {
       setMyToolsets(myRes);
       if (filterCounts) setCatalogTabCounts(filterCounts);
       else setCatalogTabCounts(null);
-    } catch {
-      addToast({ variant: 'error', title: t('workspace.actions.loadError') });
+    } catch (err: unknown) {
+      toastApiFailure(err, t('workspace.actions.loadError'));
     } finally {
       setIsLoading(false);
     }

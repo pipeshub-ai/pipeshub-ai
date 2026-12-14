@@ -72,8 +72,8 @@ describe('foundation tokens', () => {
   });
 
   it('hides scrollbars everywhere except the escape hatches, and keeps no per-surface bars', () => {
-    expect(css).toContain(':where(*:not(.keep-scrollbar):not([data-table-scroll-area]))::-webkit-scrollbar {\n  display: none;');
-    expect(css).toMatch(/:where\(\*:not\(\.keep-scrollbar\):not\(\[data-table-scroll-area\]\)\) \{[^}]*scrollbar-width: none;/);
+    expect(css).toContain(':where(*:not(.keep-scrollbar, .file-preview-pdf-root .PdfHighlighter):not([data-table-scroll-area]))::-webkit-scrollbar {\n  display: none;');
+    expect(css).toMatch(/:where\(\*:not\(\.keep-scrollbar, \.file-preview-pdf-root \.PdfHighlighter\):not\(\[data-table-scroll-area\]\)\) \{[^}]*scrollbar-width: none;/);
     expect(css).toContain('.rt-ScrollAreaScrollbar:not(.keep-scrollbar .rt-ScrollAreaScrollbar) {\n  display: none !important;');
     for (const gone of ['.no-scrollbar {', '[data-upload-scroll-area]', '.workspace-menu-scroll', '.team-member-scroll-area', '.chat-message-scroll', '.response-tabs-scroll', '.file-preview-scroll-area', 'scrollbar-gutter']) {
       expect(css, gone).not.toContain(gone);
@@ -83,11 +83,11 @@ describe('foundation tokens', () => {
   it('paints the selected segment as the sliding indicator, without !important', () => {
     expect(css).not.toContain('--segment-on');
     expect(block('.radix-themes .rt-SegmentedControlRoot {')).toContain('background-color: var(--fill-ghost-hover);');
-    expect(block('.dark .rt-SegmentedControlRoot,')).toContain('linear-gradient(var(--black-a5), var(--black-a5))');
-    expect(block('.radix-themes .rt-SegmentedControlIndicator::before {')).toContain('border: 1px solid var(--gray-a4);');
-    const darkIndicator = block('.dark .rt-SegmentedControlIndicator::before,');
-    expect(darkIndicator).toContain('background-color: var(--fill-muted);');
-    expect(darkIndicator).toContain('border-color: var(--border-strong);');
+    const indicator = block('.radix-themes .rt-SegmentedControlIndicator::before {');
+    // The page's own colour with a hairline, in both modes.
+    expect(indicator).toContain('background-color: var(--color-background);');
+    expect(indicator).toContain('border: 1px solid var(--gray-a4);');
+    expect(css).not.toContain('.dark .rt-SegmentedControlIndicator::before');
   });
 
   it('draws icons with Material Symbols defaults and no !important', () => {
@@ -98,7 +98,7 @@ describe('foundation tokens', () => {
   });
 
   it('stops the shimmer loops under reduced motion', () => {
-    expect(block('.skeleton-shimmer {')).toContain('animation: shimmer-sweep 1.5s linear infinite;');
+    expect(block('.skeleton-shimmer {')).toContain('animation: shimmer-pulse 1.4s ease-in-out infinite;');
     expect(css).toMatch(/@media \(prefers-reduced-motion: reduce\) \{\s*\.skeleton-shimmer,[^}]*animation: none !important;/);
   });
 

@@ -6,8 +6,8 @@ answers "retry?" and ``agents/agent_loop/error_classification`` gives user-facin
 where the latter is also imported, call this module qualified:
 ``from app.utils import error_class`` then ``error_class.classify_error(exc)``.
 
-SDK exception types (openai, anthropic, starlette, httpx, aiohttp) are looked up in
-``sys.modules`` rather than imported: an SDK that was never loaded cannot have raised.
+SDK and driver exception types (openai, anthropic, starlette, httpx, aiohttp, neo4j, redis, aiokafka, asyncpg) are looked
+up in ``sys.modules`` rather than imported: an SDK that was never loaded cannot have raised.
 """
 
 import asyncio
@@ -24,7 +24,11 @@ import weakref
 from collections.abc import Awaitable, Callable, Iterator
 
 from app.services.base_client import ServiceAuthRefusedError
-from app.services.messaging.error_classifier import CONTENT_ERRORS, extract_status_code
+from app.services.messaging.error_classifier import (
+    CONTENT_ERRORS,
+    extract_status_code,
+    is_budget_refusal,
+)
 from app.utils.log_redaction import (
     URL_PATTERN,
     redact_error_for_log,
@@ -178,6 +182,10 @@ def _classify_link(link: BaseException) -> str | None:
         return stamped
     if isinstance(link, (asyncio.CancelledError, concurrent.futures.CancelledError, RunCancelled)):
         return "cancelled"
+    # The model gateway's budget refusal (HTTP 402 by default): a limit being reached, not a malformed request and not
+    # an upstream fault, whatever status this SDK reports it with.
+    if is_budget_refusal(link, this_link_only=True):
+        return "rate_limited"
     if (
         isinstance(link, ServiceAuthRefusedError)
         or getattr(link, "code", None) == _LLM_NOT_CONFIGURED
@@ -193,7 +201,8 @@ def _classify_link(link: BaseException) -> str | None:
         if is_permanent_grant_rejection(str(link), error_code, status=status if isinstance(status, int) else None):
             return "auth_expired"
     if isinstance(link, (TimeoutError, *_types("httpx", "TimeoutException"), *_types("aiohttp", "ServerTimeoutError"),
-                         *_types("openai", "APITimeoutError"))):
+                         *_types("openai", "APITimeoutError"), *_types("redis.exceptions", "TimeoutError"),
+                         *_types("aiokafka.errors", "KafkaTimeoutError", "RequestTimedOutError"))):
         return "timeout"
     if isinstance(link, (*OUR_BUGS, *_types("pydantic", "ValidationError"))):
         return "internal"
@@ -203,9 +212,16 @@ def _classify_link(link: BaseException) -> str | None:
         and not (status >= 500 and isinstance(link, _types("starlette.exceptions", "HTTPException")))
     ):
         return _status_class(status)
+    # A refused password or ACL (NOPERM) is our configuration, not an outage, even with a redis ConnectionError as context.
+    if isinstance(link, _types("redis.exceptions", "AuthenticationError", "AuthorizationError", "NoPermissionError")):
+        return "internal"
     if isinstance(link, (ConnectionError, socket.gaierror, *_types("httpx", "TransportError"),
                          *_types("aiohttp", "ClientConnectionError"), *_types("openai", "APIConnectionError"),
-                         *_types("neo4j.exceptions", "ServiceUnavailable", "SessionExpired"))):
+                         *_types("neo4j.exceptions", "ServiceUnavailable", "SessionExpired"),
+                         *_types("redis.exceptions", "ConnectionError"),
+                         *_types("aiokafka.errors", "KafkaConnectionError", "NodeNotReadyError"),
+                         *_types("asyncpg.exceptions", "PostgresConnectionError", "TooManyConnectionsError",
+                                 "AdminShutdownError", "CrashShutdownError", "CannotConnectNowError"))):
         return "unavailable"
     if isinstance(link, (*CONTENT_ERRORS, json.JSONDecodeError, UnicodeDecodeError)):
         return "bad_request"

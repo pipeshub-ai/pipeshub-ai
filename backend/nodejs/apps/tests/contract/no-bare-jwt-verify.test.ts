@@ -35,6 +35,8 @@ const ALLOWED_VERIFIERS: Record<string, readonly string[]> = {
   ],
   // verifies an Azure AD id token against its JWKS
   'modules/auth/utils/azureAdTokenValidation.ts': ['jwkToPem(signingKey)'],
+  // verifies a metadata document client's private_key_jwt assertion against the key it publishes
+  'modules/oauth_provider/services/client_assertion.ts': ['key'],
 };
 
 // Files that name a JWT library to sign, decode or configure, but never verify.

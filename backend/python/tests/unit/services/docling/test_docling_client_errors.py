@@ -438,3 +438,15 @@ async def test_load_shed_past_the_budget_keeps_whether_docling_saw_the_file(firs
         )
 
     assert raised.value.delivered is first_answered
+
+
+@pytest.mark.parametrize("exc_type", [httpx.ReadError, httpx.RemoteProtocolError])
+async def test_a_dropped_conversion_is_sent_once(exc_type: type[httpx.TransportError]) -> None:
+    """A connection dropped mid-answer may be a file that brought Docling down: it is not sent again, so the caller's PdfPlumber
+    fallback (and the attempt count) decide what happens next."""
+    requests: list[httpx.Request] = []
+
+    with pytest.raises(DoclingUnavailableError):
+        await _parse(_client(_raise(exc_type, "connection dropped"), requests))
+
+    assert len(requests) == 1

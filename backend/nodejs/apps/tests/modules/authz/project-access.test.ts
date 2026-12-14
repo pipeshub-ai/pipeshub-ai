@@ -4,15 +4,18 @@ import sinon from 'sinon';
 import mongoose from 'mongoose';
 import { BadRequestError, ForbiddenError, NotFoundError } from '../../../src/libs/errors/http.errors';
 import { Subject } from '../../../src/modules/authz/domain/types';
-import { projectAccessFilter } from '../../../src/modules/authz/loaders/project.loader';
 import { Project } from '../../../src/modules/projects/schema/project.schema';
 import { ProjectServiceAccessAdapter } from '../../../src/modules/projects/services/project-access.adapter';
 import { ProjectService } from '../../../src/modules/projects/services/project.service';
 import { matchesFilter } from '../enterprise_search/controller/chat-test-harness';
+import { itAsOrg } from '../../helpers/request-org-context';
+import { validationErrorOf } from '../../helpers/validation-error';
 
 const oid = () => new mongoose.Types.ObjectId();
 const ORG = oid();
 const OTHER_ORG = oid();
+// The adapter acts for the org the request runs as.
+const it = itAsOrg(ORG.toString());
 const ME = oid();
 const OWNER = oid();
 const TEAM_A = oid();
@@ -39,7 +42,7 @@ const subject = (teamIds: Subject['teamIds']): Subject => ({
 describe('projects behind IProjectAccessPort', () => {
   afterEach(() => sinon.restore());
 
-  describe('list, detail and getAccessibleProjectIds share one predicate', () => {
+  describe('accessibleProjectIds and the project role share one predicate', () => {
     const corpus: Row[] = [
       project({ userId: ME }),
       project({ members: [{ principalType: 'user', principalId: ME, role: 'viewer' }] }),
@@ -59,11 +62,13 @@ describe('projects behind IProjectAccessPort', () => {
       ['two teams', [TEAM_A.toString(), TEAM_B.toString()]],
       ['unresolved', 'unresolved' as const],
     ] as Array<[string, Subject['teamIds']]>) {
-      it(`matches exactly the projects whose role is not none (${name})`, () => {
+      it(`matches exactly the projects whose role is not none (${name})`, async () => {
         const s = subject(teams);
         const callerTeamIds = teams === 'unresolved' ? [] : [...teams];
-        const filter = { orgId: ORG, isDeleted: false, $or: projectAccessFilter(s, 'all') };
-        const listed = corpus.filter((p) => matchesFilter(p, filter)).map((p) => p._id.toString());
+        sinon.stub(Project, 'find').callsFake(((filter: Row) => ({
+          lean: async () => corpus.filter((p) => matchesFilter(p, filter)),
+        })) as any);
+        const listed = await new ProjectServiceAccessAdapter().accessibleProjectIds(s);
         // computeRole reads the project as the repository hands it over: ids as strings.
         const asDto = (p: Row) => ({
           ...p,
@@ -78,19 +83,17 @@ describe('projects behind IProjectAccessPort', () => {
       });
     }
 
-    it('scope "mine" never matches by membership', () => {
-      const p = project({ members: [{ principalType: 'user', principalId: ME, role: 'viewer' }] });
-      expect(matchesFilter(p, { $or: projectAccessFilter(subject([]), 'mine') })).to.equal(false);
-    });
-
-    it('a user row and a team row on different members do not combine in one $elemMatch', () => {
+    it('a user row and a team row on different members do not combine in one $elemMatch', async () => {
       const p = project({
         members: [
           { principalType: 'user', principalId: oid(), role: 'viewer' },
           { principalType: 'team', principalId: TEAM_B, role: 'viewer' },
         ],
       });
-      expect(matchesFilter(p, { $or: projectAccessFilter(subject([TEAM_A.toString()]), 'shared') })).to.equal(false);
+      sinon.stub(Project, 'find').callsFake(((filter: Row) => ({
+        lean: async () => [p].filter((x) => matchesFilter(x, filter)),
+      })) as any);
+      expect(await new ProjectServiceAccessAdapter().accessibleProjectIds(subject([TEAM_A.toString()]))).to.deep.equal([]);
     });
   });
 
@@ -117,7 +120,7 @@ describe('projects behind IProjectAccessPort', () => {
       const row = project({ members: [{ principalType: 'user', principalId: ME, role: 'viewer' }] });
       const stub = sinon.stub(Project, 'findOne');
       stub.resolves(row as any);
-      expect((await adapter.assertAtLeast(subject([]), String(row._id), 'viewer')) as any).to.equal(row);
+      expect((await adapter.assertAtLeast(subject([]), String(row._id), 'viewer'))._id).to.equal(String(row._id));
       let caught: unknown;
       try {
         await adapter.assertAtLeast(subject([]), String(row._id), 'editor');
@@ -149,16 +152,15 @@ describe('projects behind IProjectAccessPort', () => {
 
   describe('project member schema', () => {
     const base = { orgId: ORG, userId: OWNER, name: 'p' };
-    // eslint-disable-next-line @typescript-eslint/no-deprecated -- the schema check alone, synchronously
-    const validate = (member: Row) => new Project({ ...base, members: [{ addedBy: OWNER, ...member }] }).validateSync();
+    const validate = (member: Row) => validationErrorOf(new Project({ ...base, members: [{ addedBy: OWNER, ...member }] }));
 
-    it('accepts a team row with an ObjectId principalId', () => {
-      expect(validate({ principalType: 'team', principalId: TEAM_A, role: 'viewer' })).to.equal(undefined);
+    it('accepts a team row with an ObjectId principalId', async () => {
+      expect(await validate({ principalType: 'team', principalId: TEAM_A, role: 'viewer' })).to.equal(undefined);
     });
 
-    it('rejects a user or team row without principalId', () => {
-      expect(validate({ principalType: 'user', role: 'viewer' })).to.not.equal(undefined);
-      expect(validate({ principalType: 'team', role: 'viewer' })).to.not.equal(undefined);
+    it('rejects a user or team row without principalId', async () => {
+      expect(await validate({ principalType: 'user', role: 'viewer' })).to.not.equal(undefined);
+      expect(await validate({ principalType: 'team', role: 'viewer' })).to.not.equal(undefined);
     });
   });
 });

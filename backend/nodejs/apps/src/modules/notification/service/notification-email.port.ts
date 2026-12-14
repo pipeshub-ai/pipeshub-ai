@@ -1,5 +1,3 @@
-import mongoose from 'mongoose';
-
 /**
  * Broker-only hint on a notification event: what an email about it needs. The
  * consumer hands it to the email dispatcher as is.
@@ -9,8 +7,8 @@ export interface EmailIntent {
 }
 
 export interface EmailDispatchInput {
-  orgId: string | mongoose.Types.ObjectId;
-  assignedTo: string | mongoose.Types.ObjectId;
+  orgId: string;
+  assignedTo: string;
   dedupeKey?: string;
   /** App-relative path, e.g. `/chat?conversationId=…`. */
   redirectLink?: string;

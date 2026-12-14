@@ -1,15 +1,15 @@
 'use client';
 
+import { InstanceCardsSkeleton } from '@/app/components/data-display/page-skeletons';
 import React, { useCallback, useState } from 'react';
 import Link from 'next/link';
 import { useTranslation } from 'react-i18next';
 import { Flex, Heading, Text, Button, Box } from '@radix-ui/themes';
 import { ConnectorIcon, MaterialIcon } from '@/app/components/ui';
 import { PermissionLockIcon } from '@/config';
-import { LottieLoader } from '@/app/components/ui/lottie-loader';
 import { InstanceCard } from './instance-card';
 import type { Connector, ConnectorInstance, ConnectorConfig, ConnectorScope } from '../types';
-import { useToastStore } from '@/lib/store/toast-store';
+import { toastApiFailure } from '@/lib/api/error-toast';
 import { getConnectorInfoText, getConnectorDocumentationUrl } from '../utils/connector-metadata';
 import {
   getPersonalConnectorRedirectType,
@@ -83,7 +83,6 @@ export function ConnectorDetailsLayout({
 }: ConnectorDetailsLayoutProps) {
   const isMobile = useIsBelowDesktop();
   const { t } = useTranslation();
-  const addToast = useToastStore((s) => s.addToast);
   const connectorName = connector?.name ?? '';
   const connectorInfoText = getConnectorInfoText(connector);
 
@@ -121,11 +120,8 @@ export function ConnectorDetailsLayout({
       setRefreshingCardIds((prev) => new Set(prev).add(id));
       try {
         await onRefreshInstance(instance);
-      } catch {
-        addToast({
-          variant: 'error',
-          title: t('workspace.connectors.toasts.refreshInstancesError'),
-        });
+      } catch (error) {
+        toastApiFailure(error, t('workspace.connectors.toasts.refreshInstancesError'));
       } finally {
         setRefreshingCardIds((prev) => {
           const next = new Set(prev);
@@ -134,7 +130,7 @@ export function ConnectorDetailsLayout({
         });
       }
     },
-    [onRefreshInstance, refreshingCardIds, addToast, t]
+    [onRefreshInstance, refreshingCardIds, t]
   );
 
   const refreshAllBusy = isRefreshingAll;
@@ -316,9 +312,7 @@ export function ConnectorDetailsLayout({
 
       {/* ── Instance list ── */}
       {isLoading ? (
-        <Flex align="center" justify="center" style={{ flex: 1 }}>
-          <LottieLoader variant="loader" size={48} showLabel label={t('workspace.connectors.loadingInstances')} />
-        </Flex>
+        <InstanceCardsSkeleton label={t('workspace.connectors.loadingInstances')} />
       ) : instances.length === 0 ? (
         <Flex
           direction="column"

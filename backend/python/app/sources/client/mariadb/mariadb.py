@@ -24,6 +24,7 @@ from app.config.configuration_service import ConfigurationService
 from app.core.org_context import spawn_in_request
 from app.sources.client.http.send_ambiguity import note_dbapi_failure
 from app.sources.client.iclient import IClient
+from app.utils.temp_sweep import owner_marker, remove_owned
 from app.utils.url_fetcher import (
     HostCheckError,
     public_address_refusal,
@@ -288,13 +289,14 @@ class MariaDBClient:
             fd, path = tempfile.mkstemp(prefix="mariadb-ca-", suffix=".pem")
             with os.fdopen(fd, "w") as f:  # mkstemp creates it 0600
                 f.write(self.ssl_ca_pem.strip() + "\n")
+            with contextlib.suppress(OSError):
+                owner_marker(path)
             self._ca_file = path
         return self._ca_file
 
     def _remove_ca_file(self) -> None:
         if self._ca_file is not None:
-            with contextlib.suppress(OSError):
-                os.remove(self._ca_file)
+            remove_owned(self._ca_file)
             self._ca_file = None
 
     async def close(self) -> None:
@@ -418,9 +420,8 @@ class MariaDBClient:
         """Execute a SQL query and return raw columns and rows.
 
         ``timeout_s`` and ``max_rows`` bound the statement's time and the rows read (see ``execute_query``)."""
-        logger.debug(
-            f"🔧 [MariaDBClient.execute_query_raw] Executing query: {query[:200]}..."
-        )
+        # The statement's text can hold anything the user typed, so only its length is logged.
+        logger.debug(f"🔧 [MariaDBClient.execute_query_raw] Executing query (len={len(query)})")
 
         if not self.is_connected():
             await self.connect()
@@ -442,7 +443,7 @@ class MariaDBClient:
                             await cursor.close()
                             logger.debug(
                                 f"🔧 [MariaDBClient.execute_query_raw] Fetched {len(rows)} rows "
-                                f"with columns {columns}"
+                                f"and {len(columns)} columns"
                             )
                         else:
                             columns = []

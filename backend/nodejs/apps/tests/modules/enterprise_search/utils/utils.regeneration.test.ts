@@ -1,4 +1,7 @@
 import 'reflect-metadata'
+import { asRequestUser } from '../../../helpers/request-org-context'
+/** Runs `fn` as a request of `orgId` does: the helpers act only for the org the call runs as. */
+const inOrg = <T>(orgId: unknown, fn: () => T): T => asRequestUser({ orgId: String(orgId) }, fn)
 import { expect } from 'chai'
 import sinon from 'sinon'
 import mongoose from 'mongoose'
@@ -28,6 +31,8 @@ import { CONVERSATION_STATUS } from '../../../../src/modules/enterprise_search/c
 import Citation from '../../../../src/modules/enterprise_search/schema/citation.schema'
 import { ChatSession } from '../../../../src/modules/enterprise_search/schema/chat.session.schema'
 import { ChatSessionMessage } from '../../../../src/modules/enterprise_search/schema/chat.session.message.schema'
+import type { Tx } from '../../../../src/libs/repositories/uow'
+import { MongoTx } from '../../../../src/libs/repositories/mongo'
 import type {
   IAIModel,
   IAIResponse,
@@ -111,10 +116,12 @@ const asRes = (res: FakeResponse): Response => res as unknown as Response
 const written = (res: FakeResponse): string =>
   res.write.getCalls().map((call) => String(call.args[0])).join('')
 
-/** Lets the fire-and-forget persistence inside the stream handler settle. */
+/** The persistence writes the stream handler starts without awaiting, handed out through its `trackWrite` hook. */
+const pendingWrites: Array<Promise<void>> = []
+
+/** Waits for every write the handler started: the writes themselves, not a guess at how many ticks they take. */
 const settle = async (): Promise<void> => {
-  for (let i = 0; i < 10; i++) await Promise.resolve()
-  await new Promise((resolve) => setImmediate(resolve))
+  while (pendingWrites.length > 0) await Promise.all(pendingWrites.splice(0))
 }
 
 const completeAnswer = (overrides: Partial<IAIResponse> = {}): IAIResponse => ({
@@ -139,7 +146,9 @@ interface StreamCall {
 
 const feed = (res: FakeResponse, call: StreamCall): string => {
   if (call.conversation) useDocumentAsSession(call.conversation)
-  return handleRegenerationStreamData(
+  // As the AI stream's listener runs it: in the org of the request that regenerates.
+  const run = (fn: () => string): string => (call.conversation ? inOrg(call.conversation.orgId, fn) : fn())
+  return run(() => handleRegenerationStreamData(
     Buffer.from(call.chunk),
     call.buffer ?? '',
     call.conversation ? asDoc(call.conversation) : null,
@@ -152,7 +161,11 @@ const feed = (res: FakeResponse, call: StreamCall): string => {
     call.accumulator,
     call.onUpstreamError,
     call.onAskUserQuestion,
-  )
+    undefined,
+    (write) => {
+      pendingWrites.push(write)
+    },
+  ))
 }
 
 /** The change stamp a row changed in place takes from the session before it is written. */
@@ -164,6 +177,7 @@ describe('Regenerating an answer (enterprise search utils)', () => {
   })
 
   afterEach(() => {
+    pendingWrites.length = 0
     sinon.restore()
     setConversationRepository()
   })
@@ -272,7 +286,7 @@ describe('Regenerating an answer (enterprise search utils)', () => {
       expect(at(conversation.conversationErrors).messageId?.toString()).to.equal(messageId.toString())
       expect(sessionWrite.calledOnce).to.equal(true)
       const [writeFilter, update] = sessionWrite.firstCall.args as [Record<string, unknown>, Record<string, any>]
-      expect(writeFilter).to.deep.include({ _id: conversation._id, isDeleted: false })
+      expect(writeFilter).to.deep.include({ _id: String(conversation._id), isDeleted: false })
       expect(update.$set).to.include({ status: CONVERSATION_STATUS.FAILED, failReason: 'The AI model is not configured.' })
       expect(update.$push.conversationErrors.$each[0].messageId.toString()).to.equal(messageId.toString())
       expect(update.$inc, 'the row took its own stamp; the session write adds none').to.equal(undefined)
@@ -451,8 +465,9 @@ describe('Regenerating an answer (enterprise search utils)', () => {
   })
 
   describe('handleRegenerationSuccess', () => {
+    // The repository inserts an answer's citations in one call; their fields are the AI service's, not validated here.
     const stubCitationSave = (): sinon.SinonStub =>
-      sinon.stub(Citation, 'insertMany').callsFake(((docs: unknown) => Promise.resolve(docs)) as never)
+      sinon.stub(Citation, 'insertMany').callsFake(((docs: object[]) => Promise.resolve(docs.map((d) => new Citation(d)))) as never)
 
     beforeEach(() => {
       stubSessionWrite()
@@ -486,14 +501,14 @@ describe('Regenerating an answer (enterprise search utils)', () => {
         chatMode: 'deep',
       }
 
-      const outcome = await handleRegenerationSuccess(
+      const outcome = await inOrg(conversation.orgId, () => handleRegenerationSuccess(
         data,
         asDoc(conversation),
         messageId,
         orgId,
         null,
         modelInfo,
-      )
+      ))
       const response: unknown = outcome.conversation
       const { savedCitations } = outcome
 
@@ -509,7 +524,7 @@ describe('Regenerating an answer (enterprise search utils)', () => {
       expect(replacement.messageType).to.equal('bot_response')
       expect(replacement.seq).to.equal(6)
       expect(replacement.changeRev).to.equal(STAMP)
-      expect(replacement.sessionId).to.equal(conversation._id)
+      expect(String(replacement.sessionId)).to.equal(String(conversation._id))
       expect(at(replacement.citations ?? []).citationId.toString()).to.equal(
         (savedCitations[0] as unknown as { _id: mongoose.Types.ObjectId })._id.toString(),
       )
@@ -545,7 +560,7 @@ describe('Regenerating an answer (enterprise search utils)', () => {
         questions: [{ question: 'Which region?', options: ['EU', 'US'] }],
       }
 
-      await handleRegenerationSuccess(
+      await inOrg(conversation.orgId, () => handleRegenerationSuccess(
         completeAnswer({ answer: '', status: 'waiting_input' } as IAIResponse),
         asDoc(conversation),
         messageId,
@@ -553,7 +568,7 @@ describe('Regenerating an answer (enterprise search utils)', () => {
         null,
         undefined,
         askPayload,
-      )
+      ))
 
       const replacement = replace.firstCall.args[1] as {
         tools?: Array<{ toolName: string; toolResult: unknown }>
@@ -570,17 +585,52 @@ describe('Regenerating an answer (enterprise search utils)', () => {
       sinon.stub(ChatSessionMessage, 'findOneAndReplace').resolves({ toObject: () => ({ _id: messageId }) })
       const citationSave = stubCitationSave()
 
-      await handleRegenerationSuccess(
+      await inOrg(conversation.orgId, () => handleRegenerationSuccess(
         completeAnswer({ citations: [{ content: 'x', citationType: 'vectordb|document', metadata: {} }] as unknown as IAIResponse['citations'] }),
         asDoc(conversation),
         messageId.toString(),
         new mongoose.Types.ObjectId().toString(),
-        mongoSession,
-      )
+        new MongoTx(mongoSession),
+      ))
 
       expect(citationSave.firstCall.args[1]).to.deep.equal({ session: mongoSession })
       expect((ChatSession.updateOne as sinon.SinonStub).firstCall.args[2]).to.deep.equal({ session: mongoSession })
       expect(((findById.firstCall.args as unknown[])[2] as { session: unknown }).session).to.equal(mongoSession)
+    })
+
+    describe('a failed removal of the stale cards beside the replaced answer', () => {
+      const regenerate = async (tx: Tx | null) => {
+        const conversation = makeConversation()
+        const messageId = new mongoose.Types.ObjectId()
+        sinon.stub(ChatSessionMessage, 'findOne').resolves({ _id: messageId, seq: 1 } as never)
+        sinon.stub(ChatSessionMessage, 'findOneAndReplace').resolves({ toObject: () => ({ _id: messageId }) } as never)
+        stubCitationSave()
+        useDocumentAsSession(asDoc(conversation))
+        const { getConversationRepository } = await import('../../../../src/libs/repositories/conversation')
+        const failure = new Error('could not serialize access')
+        sinon.stub(getConversationRepository(), 'retireMessages').rejects(failure)
+        const out = await inOrg(conversation.orgId, () => (utilsModule.handleRegenerationSuccess as any)(
+          completeAnswer(),
+          asDoc(conversation),
+          messageId.toString(),
+          new mongoose.Types.ObjectId().toString(),
+          tx,
+          undefined,
+          undefined,
+          [new mongoose.Types.ObjectId()],
+        )).then(() => 'saved', (error: unknown) => error)
+        return { out, failure }
+      }
+
+      it('in a PostgreSQL transaction, fails the write with its own error, so the unit can retry', async () => {
+        const { out, failure } = await regenerate({ store: 'postgres' } as Tx)
+        expect(out).to.equal(failure)
+      })
+
+      it('with no transaction, is only logged: the answer is saved', async () => {
+        const { out } = await regenerate(null)
+        expect(out).to.equal('saved')
+      })
     })
 
     it('fails without saving the conversation when the message to replace is gone', async () => {
@@ -609,7 +659,7 @@ describe('Regenerating an answer (enterprise search utils)', () => {
 
       let caught: unknown
       try {
-        await handleRegenerationSuccess(completeAnswer(), asDoc(conversation), messageId, 'org', null)
+        await inOrg(conversation.orgId, () => handleRegenerationSuccess(completeAnswer(), asDoc(conversation), messageId, 'org', null))
       } catch (error) {
         caught = error
       }
@@ -628,7 +678,7 @@ describe('Regenerating an answer (enterprise search utils)', () => {
         errorCode: 'auth_error',
       })
 
-      await handleRegenerationSuccess(failure, asDoc(conversation), messageId, 'org', null)
+      await inOrg(conversation.orgId, () => handleRegenerationSuccess(failure, asDoc(conversation), messageId, 'org', null))
 
       expect((replace.firstCall.args[1] as ReplacedMessage).messageType).to.equal('error')
       expect(conversation.status).to.equal(CONVERSATION_STATUS.FAILED)
@@ -642,13 +692,13 @@ describe('Regenerating an answer (enterprise search utils)', () => {
       sinon.stub(ChatSessionMessage, 'findOne').resolves({ _id: messageId, seq: 1 })
       const replace = sinon.stub(ChatSessionMessage, 'findOneAndReplace').resolves({ toObject: () => ({}) })
 
-      await handleRegenerationSuccess(
+      await inOrg(conversation.orgId, () => handleRegenerationSuccess(
         completeAnswer({ answer: '', status: 'stopped' }),
         asDoc(conversation),
         messageId,
         'org',
         null,
-      )
+      ))
 
       const replacement = replace.firstCall.args[1] as ReplacedMessage
       expect(replacement.status).to.equal('stopped')
@@ -670,7 +720,7 @@ describe('Regenerating an answer (enterprise search utils)', () => {
         const update = ChatSession.updateOne as sinon.SinonStub
         update.resetHistory()
 
-        await handleRegenerationSuccess(completeAnswer(), asDoc(conversation), messageId, 'org', null, modelInfo, undefined, undefined, { requestedBy })
+        await inOrg(conversation.orgId, () => handleRegenerationSuccess(completeAnswer(), asDoc(conversation), messageId, 'org', null, modelInfo, undefined, undefined, { requestedBy }))
 
         const [, change] = update.firstCall.args as [unknown, { $set: Record<string, unknown> }]
         const written = Object.keys(change.$set).filter((field) => field.startsWith('modelInfo'))
@@ -707,16 +757,16 @@ describe('Regenerating an answer (enterprise search utils)', () => {
       sinon.stub(ChatSessionMessage, 'findOneAndReplace').resolves({ _id: messageId })
       stubSessionWrite()
       const reloaded = { _id: conversation._id, toObject: () => ({ _id: conversation._id, initiator: 'author-1', title: 'Reloaded', nextSeq: 3 }) }
-      const findConversation = sinon.stub(ChatSession, 'findById').resolves(reloaded)
+      const findConversation = sinon.stub(ChatSession, 'findOne').resolves(reloaded as never)
       // The failed answer names who regenerated it, as its write stamps it.
       stubMessagesQuery([{ _id: messageId, messageType: 'error', content: CHAT_ERROR_MESSAGES.unavailable, seq: 2, orgId: 'o', requestedBy: 'u' }])
       const error = Object.assign(new Error('connect ECONNREFUSED 10.0.0.7:8000'), { code: 'ECONNREFUSED' })
 
-      await handleRegenerationError(
+      await asRequestUser({ userId: 'u', orgId: String(conversation.orgId) }, () => handleRegenerationError(
         asRes(res), error, asDoc(conversation), messageId, conversation._id.toString(), null, 'req-1', 'regeneration_error', AGUI_PROTOCOL, undefined, undefined, undefined, reader,
-      )
+      ))
 
-      expect(findConversation.calledOnceWithExactly(conversation._id.toString())).to.equal(true)
+      expect(findConversation.calledOnceWithExactly({ _id: conversation._id.toString(), orgId: conversation.orgId } as never)).to.equal(true)
       const out = written(res)
       expect(out.startsWith('event: RUN_ERROR\n')).to.equal(true)
       const payload = JSON.parse(at(out.split('data: '), 1)) as { message: string; conversation: { title: string; nextSeq?: number; messages: Array<{ content: string; seq?: number }> } }
@@ -736,7 +786,7 @@ describe('Regenerating an answer (enterprise search utils)', () => {
       sinon.stub(ChatSessionMessage, 'findOne').resolves({ _id: messageId, seq: 2 })
       sinon.stub(ChatSessionMessage, 'findOneAndReplace').resolves({ _id: messageId })
       stubSessionWrite()
-      sinon.stub(ChatSession, 'findById').resolves({ _id: conversation._id, toObject: () => ({ _id: conversation._id, title: 'T' }) })
+      sinon.stub(ChatSession, 'findOne').resolves({ _id: conversation._id, toObject: () => ({ _id: conversation._id, title: 'T' }) } as never)
       stubMessagesQuery([
         { _id: new mongoose.Types.ObjectId(), messageType: 'bot_response', content: 'SECRET-OLD-ANSWER', attachments: [{ recordId: 'rec-lost' }], seq: 1, orgId: 'o' },
         { _id: messageId, messageType: 'error', content: CHAT_ERROR_MESSAGES.unavailable, seq: 2, orgId: 'o' },
@@ -744,7 +794,7 @@ describe('Regenerating an answer (enterprise search utils)', () => {
       sinon.stub(AIServiceCommand.prototype, 'execute').resolves({ statusCode: 200, data: { accessible: [], accessibleUrls: [] } } as never)
       const secured = { appConfig: { aiBackend: 'http://ai', jwtSecret: 's', scopedJwtSecret: 's2' } as any, userId: 'u', orgId: 'o' }
 
-      await handleRegenerationError(asRes(res), new Error('boom'), asDoc(conversation), messageId, conversation._id.toString(), null, 'req-1', 'regeneration_error', AGUI_PROTOCOL, undefined, undefined, undefined, secured)
+      await asRequestUser({ userId: 'u', orgId: String(conversation.orgId) }, () => handleRegenerationError(asRes(res), new Error('boom'), asDoc(conversation), messageId, conversation._id.toString(), null, 'req-1', 'regeneration_error', AGUI_PROTOCOL, undefined, undefined, undefined, secured))
 
       const out = written(res)
       expect(out).to.not.include('SECRET-OLD-ANSWER')
@@ -758,11 +808,11 @@ describe('Regenerating an answer (enterprise search utils)', () => {
       sinon.stub(ChatSessionMessage, 'findOne').resolves({ _id: messageId, seq: 2 } as never)
       sinon.stub(ChatSessionMessage, 'findOneAndReplace').resolves({ _id: messageId })
       stubSessionWrite()
-      sinon.stub(ChatSession, 'findById').resolves(null)
+      sinon.stub(ChatSession, 'findOne').resolves(null)
 
-      await handleRegenerationError(
+      await asRequestUser({ userId: 'u', orgId: String(conversation.orgId) }, () => handleRegenerationError(
         asRes(res), new Error('socket hang up'), asDoc(conversation), messageId, 'conv-1', null, 'req-1', 'regeneration_error', AGUI_PROTOCOL, undefined, undefined, undefined, reader,
-      )
+      ))
 
       const payload = JSON.parse(at(written(res).split('data: '), 1)) as { message: string; conversation?: unknown }
       expect(payload.message).to.equal(CHAT_ERROR_MESSAGES.interrupted)
@@ -776,11 +826,11 @@ describe('Regenerating an answer (enterprise search utils)', () => {
       sinon.stub(ChatSessionMessage, 'findOne').resolves({ _id: messageId, seq: 2 } as any)
       sinon.stub(ChatSessionMessage, 'findOneAndReplace').resolves({ _id: messageId } as any)
       sinon.stub(ChatSession, 'updateOne').rejects(new Error('write conflict'))
-      const reload = sinon.stub(ChatSession, 'findById')
+      const reload = sinon.stub(ChatSession, 'findOne')
 
-      await handleRegenerationError(
+      await asRequestUser({ userId: 'u', orgId: String(conversation.orgId) }, () => handleRegenerationError(
         asRes(res), new Error('stack overflow in parser at line 7'), asDoc(conversation), messageId, 'conv-1', null, 'req-1', 'regeneration_error', AGUI_PROTOCOL, undefined, undefined, undefined, reader,
-      )
+      ))
 
       expect(reload.called).to.equal(false)
       const out = written(res)

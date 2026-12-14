@@ -1,5 +1,7 @@
 /// <reference types="mocha" />
 import 'reflect-metadata'
+import { isKnownJanitorTask, registerJanitorTaskNames } from '../../../../src/libs/janitor/data-retention'
+import { ossJanitorTasks } from '../../../../src/libs/services/janitor/registry'
 import { expect } from 'chai'
 import { CONFIG_SECRET_PLACEHOLDER } from '../../../../src/modules/configuration_manager/utils/maskConfigSecrets'
 import {
@@ -256,6 +258,25 @@ describe('CM Validators', () => {
       expect(result.success).to.be.true
     })
 
+    it('accepts switches of the tasks either service runs, and refuses a name no task has', () => {
+      const tasks = (names: string[]) =>
+        platformSettingsSchema.safeParse({
+          body: { featureFlags: {}, fileUploadMaxSizeBytes: 10485760, dataRetention: { tasks: Object.fromEntries(names.map((n) => [n, { dryRun: true }])) } },
+        })
+      expect(tasks(['userPurge', 'orphanVectorPoints']).success).to.be.true
+      const typo = tasks(['userPurge', 'orgPurgee'])
+      expect(typo.success).to.be.false
+      expect(JSON.stringify(typo.error?.issues)).to.include('Unknown janitor task')
+      registerJanitorTaskNames(['editionOnlyTask'])
+      expect(tasks(['editionOnlyTask']).success).to.be.true
+    })
+
+    it('every shared Node janitor task is a known name', () => {
+      const deps = { logger: { info() {}, warn() {}, error() {}, debug() {} } as never, kv: {} as never, appConfig: {} as never }
+      const unknown = ossJanitorTasks(deps).map((t) => t.name).filter((n) => !isKnownJanitorTask(n))
+      expect(unknown).to.deep.equal([])
+    })
+
     it('should reject file size exceeding 1GB', () => {
       const result = platformSettingsSchema.safeParse({
         body: { fileUploadMaxSizeBytes: 2 * 1024 * 1024 * 1024, featureFlags: {} },
@@ -420,6 +441,14 @@ describe('CM Validators', () => {
       expect(webSearchSettingsSchema.safeParse({ includeImages: true, maxImages: 10 }).success).to.be.true
       expect(webSearchSettingsSchema.safeParse({ includeImages: true }).success).to.be.false
       expect(webSearchSettingsSchema.safeParse({ includeImages: false }).success).to.be.true
+    })
+
+    it('webSearchSettingsSchema accepts an enable-only update but not an empty one', () => {
+      expect(webSearchSettingsSchema.safeParse({ enabled: false }).success).to.be.true
+      expect(webSearchSettingsSchema.safeParse({ enabled: true, includeImages: false }).success).to.be.true
+      expect(webSearchSettingsSchema.safeParse({}).success).to.be.false
+      expect(webSearchSettingsSchema.safeParse({ maxImages: 5 }).success).to.be.false
+      expect(webSearchSettingsSchema.safeParse({ enabled: 'no' }).success).to.be.false
     })
 
     it('updateWebSearchSettingsSchema should wrap in body', () => {

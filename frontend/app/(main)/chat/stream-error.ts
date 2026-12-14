@@ -1,7 +1,7 @@
 import type { McpAuthMode } from '@/app/(main)/workspace/mcp-servers/types';
 import { DurableAdmissionError, type ErrorSource } from './harness-errors';
 import { adminRefusals } from '@/lib/api/admin-refusals';
-import { StreamError } from '@/lib/api/stream-errors';
+import { isReadableServerText, StreamError } from '@/lib/api/stream-errors';
 import { parseUnavailableTools, type ToolsUnavailableNotice, type UnavailableTool } from './unavailable-tools';
 
 /** A stream the server ended with RUN_ERROR; `code` and `details` say what the thread can offer. */
@@ -35,17 +35,23 @@ export function streamErrorInfo(error: unknown): ChatStreamErrorInfo | undefined
 }
 
 /**
- * What a failed row says. A refusal keeps the server's words only when they say what to fix or `knownCode` knows them;
- * anything else it wrote reads as `generic`, so raw server text never reaches the screen. Text the app wrote stays.
+ * What a failed row says. A refusal keeps the server's words when they read as a sentence for a person (D2: "This
+ * agent is not shared with you" says more than any line the app could write), or when `knownCode` knows its code;
+ * technical text reads as `generic`, so a raw error never reaches the screen. Text the app wrote stays.
  */
 export function failedRowText(error: unknown, generic: string, knownCode: (code: string | undefined) => boolean): string {
   const text = error instanceof Error ? error.message : '';
-  const raw = error instanceof StreamError && error.serverText && error.code !== 'VALIDATION_ERROR' && !knownCode(error.code);
-  return raw || !text ? generic : text;
+  if (!text) return generic;
+  const raw = error instanceof StreamError && error.serverText && !knownCode(error.code) && !isReadableServerText(text);
+  return raw ? generic : text;
 }
 
+// A Private AI mode's refusal: the same turn is refused again until an admin changes the mode or the model.
+const AI_MODE_REFUSALS: ReadonlySet<string> = new Set(['AI_MODE_AGENTS_OFF', 'AI_MODE_PLACEMENT_REFUSED']);
+
 /** A refusal only an admin can lift: sending again, or sending what waits, would only be refused again. */
-export const cannotRun = (info: ChatStreamErrorInfo | undefined): boolean => adminRefusals().isRunCode(info?.code);
+export const cannotRun = (info: ChatStreamErrorInfo | undefined): boolean =>
+  AI_MODE_REFUSALS.has(info?.code ?? '') || adminRefusals().isRunCode(info?.code);
 
 export const MCP_SERVER_CONFIG_MISSING = 'mcp_server_config_missing';
 /** A reply that failed without a more specific code: the answer text is the error. */

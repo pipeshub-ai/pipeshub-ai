@@ -4,6 +4,14 @@ import { expect } from 'chai'
 import sinon from 'sinon'
 import axios from 'axios'
 import { Logger } from '../../../../src/libs/services/logger.service'
+import {
+  BadGatewayError,
+  BadRequestError,
+  ConflictError,
+  ForbiddenError,
+  LargePayloadError,
+} from '../../../../src/libs/errors/http.errors'
+import { serverFailureMessage } from '../../../../src/libs/errors/reader-friendly'
 
 import {
   getSpeechCapabilities,
@@ -64,15 +72,16 @@ describe('SpeechController', () => {
       expect(next.called).to.be.false
     })
 
-    it('should forward non-200 status from upstream', async () => {
+    it('should answer a non-200 status from upstream in the error envelope, keeping the status', async () => {
       sinon.stub(axios, 'get').resolves({ status: 409, data: { detail: 'no provider' } })
       const res = makeRes()
       const next = sinon.stub()
 
       await getSpeechCapabilities(appConfig)(makeReq(), res, next)
 
-      expect(res.status.calledWith(409)).to.be.true
-      expect(res.json.calledWith({ detail: 'no provider' })).to.be.true
+      const err = passedOn(res, next)
+      expect(err).to.be.instanceOf(ConflictError)
+      expect(err.message).to.equal('no provider')
     })
 
     it('should hide a 5xx service message, which is the path that happens', async () => {
@@ -80,13 +89,13 @@ describe('SpeechController', () => {
       // than throwing: this is the reply a reader actually receives.
       sinon.stub(axios, 'get').resolves({ status: 500, data: { detail: 'broken' } })
       const res = makeRes()
+      const next = sinon.stub()
 
-      await getSpeechCapabilities(appConfig)(makeReq(), res, sinon.stub<unknown[]>())
+      await getSpeechCapabilities(appConfig)(makeReq(), res, next)
 
-      expect(res.status.calledWith(500)).to.be.true
-      const body = res.json.firstCall.args[0]
-      expect(JSON.stringify(body)).to.not.include('broken')
-      expect(body.detail).to.include('check the speech settings')
+      const err = passedOn(res, next)
+      expect(err).to.be.instanceOf(BadGatewayError)
+      expect(err.message).to.equal(serverFailureMessage('check the speech settings'))
     })
 
     it("should keep the words of a refusal the service sends as a structured detail", async () => {
@@ -99,8 +108,9 @@ describe('SpeechController', () => {
 
       await getSpeechCapabilities(appConfig)(makeReq(), res, next)
 
-      expect(res.status.calledWith(403)).to.be.true
-      expect(res.json.firstCall.args[0].detail).to.equal('This request is not allowed right now. Ask your admin.')
+      const err = passedOn(res, next)
+      expect(err).to.be.instanceOf(ForbiddenError)
+      expect(err.message).to.equal('This request is not allowed right now. Ask your admin.')
     })
 
     it('should keep a resolved 4xx message and its status', async () => {
@@ -109,11 +119,13 @@ describe('SpeechController', () => {
         data: { detail: 'No speech provider is set up yet.' },
       })
       const res = makeRes()
+      const next = sinon.stub()
 
-      await getSpeechCapabilities(appConfig)(makeReq(), res, sinon.stub<unknown[]>())
+      await getSpeechCapabilities(appConfig)(makeReq(), res, next)
 
-      expect(res.status.calledWith(409)).to.be.true
-      expect(res.json.firstCall.args[0].detail).to.equal('No speech provider is set up yet.')
+      const err = passedOn(res, next)
+      expect(err.statusCode).to.equal(409)
+      expect(err.message).to.equal('No speech provider is set up yet.')
     })
 
     it('should hide a 5xx service message behind plain advice', async () => {
@@ -277,7 +289,7 @@ describe('SpeechController', () => {
       expect(setHeaderCalls).to.not.include('X-TTS-Model')
     })
 
-    it('should forward error JSON when upstream returns >= 400', async () => {
+    it('should answer an error JSON reply (>= 400) in the error envelope with its words', async () => {
       const errBody = Buffer.from(JSON.stringify({ detail: 'text too long' }))
       sinon.stub(axios, 'post').resolves({
         status: 400,
@@ -285,12 +297,13 @@ describe('SpeechController', () => {
         headers: { 'content-type': 'application/json' },
       })
       const res = makeRes()
+      const next = sinon.stub()
 
-      await synthesizeSpeech(appConfig)(makeReq(), res, sinon.stub<unknown[]>())
+      await synthesizeSpeech(appConfig)(makeReq(), res, next)
 
-      expect(res.status.calledWith(400)).to.be.true
-      expect(res.json.calledOnce).to.be.true
-      expect(res.json.firstCall.args[0]).to.deep.equal({ detail: 'text too long' })
+      const err = passedOn(res, next)
+      expect(err).to.be.instanceOf(BadRequestError)
+      expect(err.message).to.equal('text too long')
     })
 
     it('should hide a resolved 5xx service message behind plain advice', async () => {
@@ -300,13 +313,13 @@ describe('SpeechController', () => {
         headers: { 'content-type': 'application/json' },
       })
       const res = makeRes()
+      const next = sinon.stub()
 
-      await synthesizeSpeech(appConfig)(makeReq(), res, sinon.stub<unknown[]>())
+      await synthesizeSpeech(appConfig)(makeReq(), res, next)
 
-      expect(res.status.calledWith(500)).to.be.true
-      const body = res.json.firstCall.args[0]
-      expect(JSON.stringify(body)).to.not.include('broken')
-      expect(body.detail).to.include('read this message aloud')
+      const err = passedOn(res, next)
+      expect(err).to.be.instanceOf(BadGatewayError)
+      expect(err.message).to.equal(serverFailureMessage('read this message aloud'))
     })
 
     it('should handle upstream error with plain text body', async () => {
@@ -317,14 +330,29 @@ describe('SpeechController', () => {
         headers: { 'content-type': 'text/plain' },
       })
       const res = makeRes()
+      const next = sinon.stub()
 
-      await synthesizeSpeech(appConfig)(makeReq(), res, sinon.stub<unknown[]>())
+      await synthesizeSpeech(appConfig)(makeReq(), res, next)
 
-      expect(res.status.calledWith(500)).to.be.true
       // The service's own words described its internals; the reader gets advice.
-      const body = res.json.firstCall.args[0]
-      expect(body.detail).to.include('read this message aloud')
-      expect(JSON.stringify(body)).to.not.include('Internal Server Error')
+      const err = passedOn(res, next)
+      expect(err.message).to.equal(serverFailureMessage('read this message aloud'))
+    })
+
+    it('should word a 4xx plain text reply by its status, never the page text', async () => {
+      sinon.stub(axios, 'post').resolves({
+        status: 413,
+        data: Buffer.from('<html>nginx: request entity too large</html>'),
+        headers: { 'content-type': 'text/html' },
+      })
+      const res = makeRes()
+      const next = sinon.stub()
+
+      await synthesizeSpeech(appConfig)(makeReq(), res, next)
+
+      const err = passedOn(res, next)
+      expect(err).to.be.instanceOf(LargePayloadError)
+      expect(err.message).to.not.include('nginx')
     })
 
     it('should handle upstream error with empty body', async () => {
@@ -334,13 +362,13 @@ describe('SpeechController', () => {
         headers: { 'content-type': 'application/json' },
       })
       const res = makeRes()
+      const next = sinon.stub()
 
-      await synthesizeSpeech(appConfig)(makeReq(), res, sinon.stub<unknown[]>())
+      await synthesizeSpeech(appConfig)(makeReq(), res, next)
 
-      expect(res.status.calledWith(502)).to.be.true
-      const body = res.json.firstCall.args[0]
-      expect(body.detail).to.include('read this message aloud')
-      expect(JSON.stringify(body)).to.not.include('502')
+      const err = passedOn(res, next)
+      expect(err.statusCode).to.equal(502)
+      expect(err.message).to.equal(serverFailureMessage('read this message aloud'))
     })
 
     it('should handle upstream error with malformed JSON', async () => {
@@ -350,10 +378,11 @@ describe('SpeechController', () => {
         headers: { 'content-type': 'application/json' },
       })
       const res = makeRes()
+      const next = sinon.stub()
 
-      await synthesizeSpeech(appConfig)(makeReq(), res, sinon.stub<unknown[]>())
+      await synthesizeSpeech(appConfig)(makeReq(), res, next)
 
-      expect(res.json.firstCall.args[0].detail).to.include('read this message aloud')
+      expect(passedOn(res, next).message).to.equal(serverFailureMessage('read this message aloud'))
     })
 
     it('should call next on network error', async () => {
@@ -515,13 +544,12 @@ describe('SpeechController', () => {
         body: {},
       })
       const res = makeRes()
+      const next = sinon.stub()
 
-      await transcribeAudio(appConfig)(req, res, sinon.stub<unknown[]>())
+      await transcribeAudio(appConfig)(req, res, next)
 
-      expect(res.status.calledWith(500)).to.be.true
-      const body = res.json.firstCall.args[0]
-      expect(JSON.stringify(body)).to.not.include('broken')
-      expect(body.detail).to.include('turn your recording into text')
+      const err = passedOn(res, next)
+      expect(err.message).to.equal(serverFailureMessage('turn your recording into text'))
     })
 
     it('should forward upstream error status', async () => {
@@ -534,10 +562,13 @@ describe('SpeechController', () => {
         body: {},
       })
       const res = makeRes()
+      const next = sinon.stub()
 
-      await transcribeAudio(appConfig)(req, res, sinon.stub<unknown[]>())
+      await transcribeAudio(appConfig)(req, res, next)
 
-      expect(res.status.calledWith(413)).to.be.true
+      const err = passedOn(res, next)
+      expect(err).to.be.instanceOf(LargePayloadError)
+      expect(err.message).to.equal('file too large')
     })
 
     it('should call next on network error', async () => {
@@ -605,3 +636,10 @@ describe('SpeechController', () => {
     })
   })
 })
+
+// The error middleware answers what these pass to `next`: one envelope for every relayed failure.
+function passedOn(res: any, next: sinon.SinonStub): any {
+  expect(res.json.called, 'no raw body is sent').to.be.false
+  expect(next.calledOnce).to.be.true
+  return next.firstCall.args[0]
+}

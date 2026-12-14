@@ -555,6 +555,27 @@ class TestPipesHubGlobalCatalogFallback:
         assert "authenticate" in hits[0].description.lower()
         assert "Your actions" in hits[0].description
 
+    async def test_search_reports_a_misconfigured_toolset_with_its_fix(self, monkeypatch) -> None:
+        fake_registry = _FakeToolsetRegistry({
+            "jira": _toolset_meta(tools=[
+                {"name": "create_issue", "description": "Create a Jira issue"},
+            ]),
+        })
+        monkeypatch.setattr(
+            "app.agents.registry.toolset_registry.get_toolset_registry", lambda: fake_registry,
+        )
+        message = "The Jira Cloud site URL must be your Atlassian site, like https://your-company.atlassian.net"
+        context = SimpleNamespace(
+            toolset_load_failures={"jira": "misconfigured"}, toolset_misconfigurations={"jira": message},
+            mcp_tool_load_failures=[], mcp_servers=[],
+        )
+
+        hits = await PipesHubGlobalCatalogFallback(context).search("jira issue", limit=5)
+
+        assert hits[0].reason == "misconfigured"
+        assert message in hits[0].description
+        assert "administrator" in hits[0].description
+
     async def test_a_service_account_agent_is_sent_to_the_agent_builder(self, monkeypatch) -> None:
         fake_registry = _FakeToolsetRegistry({
             "jira": _toolset_meta(tools=[

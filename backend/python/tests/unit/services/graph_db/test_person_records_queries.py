@@ -8,6 +8,7 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
+from app.config.constants.arangodb import EntityRelations
 from app.services.graph_db.arango.arango_http_provider import ArangoHTTPProvider
 from app.services.graph_db.common.utils import (
     PERSON_EDGES_FROM_USER,
@@ -39,28 +40,52 @@ def _arango(rows: list | None = None) -> ArangoHTTPProvider:
 
 
 class TestPersonQueryRef:
-    def test_edges_are_kept_to_the_allow_list_of_their_direction(self) -> None:
+    def test_edges_are_kept_to_the_person_allow_list_whichever_key_named_them(self) -> None:
+        # A role is one edge type, whichever way a connector stored it: each named type is read both ways.
         assert person_query_ref(PERSON_REF) == {
             "userIds": ["u1", "u2"], "personIds": [],
-            "outTypes": ["REPORTED_BY", "CREATED_BY"],
-            "inTypes": ["MENTIONED_IN"],
+            "outTypes": ["ASSIGNED_TO", "REPORTED_BY", "CREATED_BY", "MENTIONED_IN"],
+            "inTypes": ["ASSIGNED_TO", "REPORTED_BY", "CREATED_BY", "MENTIONED_IN"],
         }
 
     def test_user_ids_default_to_the_ref_id(self) -> None:
         assert person_query_ref({"id": "u9"})["userIds"] == ["u9"]
 
+    def test_an_id_from_search_names_a_member_or_an_outsider_and_given_lists_are_kept_apart(self) -> None:
+        ref = person_query_ref({"id": "p9"})
+        assert (ref["userIds"], ref["personIds"]) == (["p9"], ["p9"])
+        ref = person_query_ref({"id": "users:same", "userIds": ["same"], "personIds": []})
+        assert (ref["userIds"], ref["personIds"]) == (["same"], [])
+
     def test_a_ref_naming_no_relation_links_by_every_person_relation(self) -> None:
         """A person entity from search carries only its id, and lists every
         record naming them; an explicit empty list still names none."""
+        every = [*PERSON_EDGES_TO_USER, *PERSON_EDGES_FROM_USER]
         assert person_query_ref({"id": "u9", "type": "person"}) == {
-            "userIds": ["u9"], "personIds": [],
-            "outTypes": list(PERSON_EDGES_TO_USER),
-            "inTypes": list(PERSON_EDGES_FROM_USER),
+            "userIds": ["u9"], "personIds": ["u9"], "outTypes": every, "inTypes": every,
         }
-        assert person_query_ref({"id": "u9", "outTypes": [], "inTypes": []})["outTypes"] == []
+        ref = person_query_ref({"id": "u9", "outTypes": [], "inTypes": []})
+        assert ref["outTypes"] == ref["inTypes"] == []
 
-    def test_naming_one_direction_leaves_the_other_empty(self) -> None:
-        assert person_query_ref({"id": "u9", "inTypes": ["MENTIONED_IN"]})["outTypes"] == []
+    def test_a_type_stored_person_to_record_is_kept_when_asked_as_either_direction(self) -> None:
+        ref = person_query_ref({"id": "u9", "inTypes": ["ASSIGNED_TO"]})
+        assert ref["outTypes"] == ref["inTypes"] == ["ASSIGNED_TO"]
+        ref = person_query_ref({"id": "u9", "outTypes": ["MENTIONED_IN"]})
+        assert ref["outTypes"] == ref["inTypes"] == ["MENTIONED_IN"]
+
+    def test_a_ref_naming_no_relation_never_follows_an_organisation_edge(self) -> None:
+        ref = person_query_ref({"id": "u9"})
+        organisation = {EntityRelations.FOR_ACCOUNT.value, EntityRelations.MENTIONS.value}
+        assert not organisation & {*ref["outTypes"], *ref["inTypes"]}
+
+    def test_every_record_to_person_edge_a_connector_writes_is_in_its_direction(self) -> None:
+        written = {
+            EntityRelations.ASSIGNED_TO, EntityRelations.REPORTED_BY, EntityRelations.CREATED_BY,
+            EntityRelations.LEAD_BY, EntityRelations.AUTHORED_BY, EntityRelations.OWNED_BY,
+            EntityRelations.REVIEWED_BY, EntityRelations.LAST_MODIFIED_BY, EntityRelations.ADDRESSED_TO,
+            EntityRelations.SHARED_WITH,
+        }
+        assert {r.value for r in written} == set(PERSON_EDGES_TO_USER)
 
 
 class TestNeo4jPersonQuery:
@@ -89,8 +114,7 @@ class TestNeo4jPersonQuery:
         await p.get_permitted_entity_records([PERSON_REF], "org1", "ukey", within=WITHIN, **KWARGS)
         params = p.client.execute_query.call_args.kwargs["parameters"]
         (ref,) = params["refs"]
-        assert ref["outTypes"] == ["REPORTED_BY", "CREATED_BY"]
-        assert ref["inTypes"] == ["MENTIONED_IN"]
+        assert ref["outTypes"] == ref["inTypes"] == ["ASSIGNED_TO", "REPORTED_BY", "CREATED_BY", "MENTIONED_IN"]
         assert ref["userIds"] == ["u1", "u2"]
         assert params["within"] == WITHIN
 
@@ -150,15 +174,13 @@ class TestArangoPersonQuery:
         await p.get_permitted_entity_records([PERSON_REF], "org1", "ukey", within=WITHIN, **KWARGS)
         binds = p.execute_query.await_args.kwargs["bind_vars"]
         (ref,) = binds["refs"]
-        assert (ref["outTypes"], ref["inTypes"], ref["userIds"]) == (
-            ["REPORTED_BY", "CREATED_BY"], ["MENTIONED_IN"], ["u1", "u2"],
-        )
+        assert (ref["outTypes"], ref["inTypes"], ref["userIds"]) == (["ASSIGNED_TO", "REPORTED_BY", "CREATED_BY", "MENTIONED_IN"], ["ASSIGNED_TO", "REPORTED_BY", "CREATED_BY", "MENTIONED_IN"], ["u1", "u2"])
         assert binds["within"] == WITHIN
 
     async def test_candidate_listing_sends_the_same_refs(self) -> None:
         p = _arango()
         await p.get_entity_candidate_records([PERSON_REF], "org1")
-        assert p.execute_query.await_args.kwargs["bind_vars"]["refs"][0]["inTypes"] == ["MENTIONED_IN"]
+        assert p.execute_query.await_args.kwargs["bind_vars"]["refs"][0]["inTypes"] == ["ASSIGNED_TO", "REPORTED_BY", "CREATED_BY", "MENTIONED_IN"]
 
 
 @pytest.fixture(params=["neo4j", "arango"])

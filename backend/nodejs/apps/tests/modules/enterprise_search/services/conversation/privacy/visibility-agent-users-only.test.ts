@@ -320,7 +320,7 @@ describe('a turn kept to the users of an agent (agentUsersOnly)', () => {
       expect(forUser.map((r) => (r as Row)._id)).to.deep.equal([before._id, q._id, a._id])
     })
 
-    it("a note replying to the hidden turn shows, its quote withheld; the agent user reads the quote", async () => {
+    it("a note replying to the hidden turn shows as a reply to nothing: no quote, no placeholder, no id; the agent user reads the quote", async () => {
       const { q, a } = hiddenTurn()
       const toQuestion = {
         ...question('Agreed.', { authorUserId: USER, messageType: 'note' }),
@@ -334,19 +334,125 @@ describe('a turn kept to the users of an agent (agentUsersOnly)', () => {
       // The hidden turn is not on the page: the quotes are judged on their own.
       const { rows } = await readerView(reader(OTHER), session, [toQuestion, toAnswer], { deps: w.deps, member: true })
       expect((rows[0] as Row).content).to.equal('Agreed.')
-      expect((rows[0] as Row).replyTo).to.deep.include({ excerpt: '', withheld: true, kind: 'message' })
-      expect((rows[1] as Row).replyTo).to.deep.include({ excerpt: '', withheld: true, kind: 'answer' })
-      expect((rows[1] as Row).replyTo).to.not.have.property('agentKey')
-      expect(JSON.stringify(rows)).to.not.include('hello')
-      expect(JSON.stringify(rows)).to.not.include('quoted text')
+      expect((rows[1] as Row).content).to.equal('Nice.')
+      // "You can't see the quoted answer" would say there is an answer: the reply quotes nothing at all.
+      for (const row of rows) expect(row as Row).to.not.have.property('replyTo')
+      const sent = JSON.stringify(rows)
+      expect(sent).to.not.include('hello')
+      expect(sent).to.not.include('quoted text')
+      expect(sent).to.not.include(String(q._id))
+      expect(sent).to.not.include(String(a._id))
+      expect(sent).to.not.include(AGENT)
+      expect(sent).to.not.include('withheld')
 
       // On the page with the turn, the same.
       const page = await readerView(reader(OTHER), session, [q, a, toQuestion, toAnswer], { deps: w.deps, member: true })
       expect(withoutAbsent(page.rows).map((r) => (r as Row)._id)).to.deep.equal([toQuestion._id, toAnswer._id])
-      expect((page.rows[2] as Row).replyTo).to.deep.include({ excerpt: '', withheld: true })
+      expect(page.rows[2] as Row).to.not.have.property('replyTo')
+      expect(page.rows[3] as Row).to.not.have.property('replyTo')
 
       const forUser = await readerView(reader(USER), session, [toQuestion], { deps: w.deps, member: true })
       expect((forUser.rows[0] as Row).replyTo).to.deep.include({ excerpt: 'What does the quoted text say?' })
+    })
+
+    it('a reply that stored no words of the hidden answer is no reply to anything either, so it names neither the answer nor its agent', async () => {
+      const { a } = hiddenTurn()
+      const wordless = {
+        ...question('Thanks.', { authorUserId: USER, messageType: 'note' }),
+        replyTo: { messageId: a._id, authorUserId: ASKER, kind: 'answer', agentKey: AGENT, excerpt: '', ver: a.labelVer },
+      }
+      const w = world([a, wordless])
+      const { rows } = await readerView(reader(OTHER), session, [wordless], { deps: w.deps, member: true })
+      expect(rows[0] as Row).to.include({ content: 'Thanks.' })
+      expect(rows[0] as Row).to.not.have.property('replyTo')
+      expect(JSON.stringify(rows)).to.not.include(AGENT)
+      // Whoever may use the agent still sees what it replies to.
+      const forUser = await readerView(reader(USER), session, [wordless], { deps: w.deps, member: true })
+      expect((forUser.rows[0] as Row).replyTo).to.deep.include({ messageId: a._id, kind: 'answer' })
+    })
+
+    it('with the label rule off, a reply to the hidden turn still quotes nothing for who may not use the agent', async () => {
+      const { a } = hiddenTurn()
+      const toAnswer = {
+        ...question('Nice.', { authorUserId: USER, messageType: 'note' }),
+        replyTo: { messageId: a._id, authorUserId: ASKER, kind: 'answer', agentKey: AGENT, excerpt: 'It says hello.', ver: a.labelVer },
+      }
+      const w = world([a, toAnswer])
+      w.deps.labelRule = async () => false
+      const view = { deps: w.deps, member: true, perRecordView: async <R extends object>(list: R[]) => list }
+      const { rows } = await readerView(reader(OTHER), session, [toAnswer], view)
+      expect(rows[0] as Row).to.include({ content: 'Nice.' })
+      expect(rows[0] as Row).to.not.have.property('replyTo')
+      const sent = JSON.stringify(rows)
+      expect(sent).to.not.include('hello')
+      expect(sent).to.not.include(String(a._id))
+      expect(sent).to.not.include(AGENT)
+      const forUser = await readerView(reader(USER), session, [toAnswer], view)
+      expect((forUser.rows[0] as Row).replyTo).to.deep.include({ messageId: a._id, kind: 'answer' })
+    })
+
+    it('with the label rule off, an agent-only answer also given earlier results stays absent, so a reply to it quotes nothing', async () => {
+      const { q, a } = hiddenTurn()
+      const given = { ...a, earlierResults: true }
+      const toAnswer = {
+        ...question('Nice.', { authorUserId: USER, messageType: 'note' }),
+        replyTo: { messageId: given._id, authorUserId: ASKER, kind: 'answer', agentKey: AGENT, excerpt: 'It says hello.', ver: given.labelVer },
+      }
+      const w = world([q, given, toAnswer])
+      w.deps.labelRule = async () => false
+      const view = { deps: w.deps, member: true, perRecordView: async <R extends object>(list: R[]) => list }
+      const { rows } = await readerView(reader(OTHER), session, [q, given, toAnswer], view)
+      expect(rows[2] as Row).to.include({ content: 'Nice.' })
+      expect(rows[2] as Row).to.not.have.property('replyTo')
+      expect(JSON.stringify(rows[2])).to.not.include('hello')
+    })
+
+    it('a question quoting an answer of a row the reader may not have at all is a reply to nothing, not a withheld quote', async () => {
+      const { q } = hiddenTurn()
+      const quoting = {
+        ...question('Why?', { authorUserId: USER }),
+        replyTo: { messageId: q._id, authorUserId: ASKER, kind: 'message', excerpt: 'Quoted excerpt:\n"""\nIt says hello.\n"""' },
+      }
+      const w = world([q, quoting])
+      const { rows } = await readerView(reader(OTHER), session, [quoting], { deps: w.deps, member: true })
+      expect(rows[0] as Row).to.not.have.property('replyTo')
+      expect(JSON.stringify(rows)).to.not.include(String(q._id))
+      expect(JSON.stringify(rows)).to.not.include('withheld')
+    })
+
+    it('an agent the read was granted keeps the reply to its thread\'s answer, even when asking about the agent fails', async () => {
+      // An answer of the agent's own thread (another session), replied to in the room.
+      const a = answer('It says hello.', { sessionId: nextId() })
+      const toAnswer = {
+        ...question('Nice.', { authorUserId: USER, messageType: 'note' }),
+        replyTo: { messageId: a._id, authorUserId: ASKER, kind: 'answer', agentKey: AGENT, excerpt: 'It says hello.', ver: a.labelVer },
+      }
+      const w = world([a, toAnswer])
+      w.deps.canUseAgent = async () => {
+        throw new Error('agent service down')
+      }
+      const { rows } = await readerView(reader(USER), session, [toAnswer], { deps: w.deps, member: true, usableAgents: [AGENT] })
+      expect((rows[0] as Row).replyTo).to.deep.include({ messageId: a._id, kind: 'answer' })
+    })
+
+    it('a reply to an answer hidden for its sources (not kept to an agent) keeps "You can\'t see the quoted answer"', async () => {
+      const record = { records: ['r-board-deck'], vrids: ['v-board-deck'], nodes: [], saVrids: [], personal: [], agents: [], chat: [], projects: [], marks: [] }
+      const hidden = answer('Four runbooks.', {}, { direct: record })
+      const reply = {
+        ...question('Noted.', { authorUserId: USER, messageType: 'note' }),
+        replyTo: { messageId: hidden._id, authorUserId: ASKER, kind: 'answer', excerpt: 'Four runbooks.', ver: hidden.labelVer },
+      }
+      const w = world([hidden, reply])
+      w.deps.readable = async (_who, ids) => ({
+        readable: new Set<string>(),
+        asked: new Set(ids),
+        deleted: new Set(),
+        failed: false,
+        validUntil: Date.now() + 30_000,
+      })
+      const { rows } = await readerView(reader(OTHER), session, [reply], { deps: w.deps, member: true })
+      expect((rows[0] as Row).replyTo).to.deep.include({ messageId: hidden._id, excerpt: '', withheld: true })
+      expect(JSON.stringify(rows)).to.not.include('Four runbooks')
     })
 
     it("a person's quote of another person's question is kept when that question is no one's to hide", async () => {
@@ -412,6 +518,90 @@ describe('a turn kept to the users of an agent (agentUsersOnly)', () => {
       const w = world([])
       expect(await includableRows(reader(ASKER), session, [idless], { deps: w.deps, keptTo: [] })).to.have.length(0)
       expect(await includableRows(reader(ASKER), session, [idless], { deps: w.deps, keptTo: [AGENT] })).to.have.length(1)
+    })
+  })
+
+  describe("its asker's share of the answer", () => {
+    /** The turn, its answer shared with everyone by its asker; `consent` adds to the share. */
+    const sharedTurn = (consent: Record<string, unknown> = {}) => {
+      const t = hiddenTurn()
+      t.a.consent = { ver: t.a.labelVer, scope: 'everyone', by: ASKER, at: T1, ...consent }
+      return t
+    }
+    const verdictsOf = async (who: string, rows: Row[], w: World) =>
+      visibleRows(reader(who), session, rows, { deps: w.deps, member: true })
+
+    it("a share with everyone gives someone who can't use the agent the answer's text; its question stays absent", async () => {
+      const { q, a } = sharedTurn()
+      const w = world([q, a])
+      const verdicts = await verdictsOf(OTHER, [q, a], w)
+      expect(verdicts.get(String(a._id))).to.include({ verdict: 'visible' })
+      expect(verdicts.get(String(q._id))?.absent).to.equal(true)
+    })
+
+    it("a share kept to the agent's users gives someone who can't use the agent nothing: no text, no placeholder, no count", async () => {
+      const { q, a, card } = sharedTurn({ agents: [AGENT] })
+      const w = world([q, a, card as Row])
+      const verdicts = await verdictsOf(OTHER, [q, a, card as Row], w)
+      for (const row of [q, a, card]) {
+        expect(verdicts.get(String(row._id)), String(row.messageType)).to.include({ verdict: 'hidden', reason: 'agent', absent: true })
+      }
+      const { rows } = await readerView(reader(OTHER), session, [q, a, card], { deps: w.deps, member: true })
+      expect(withoutAbsent(rows)).to.deep.equal([])
+      expect(JSON.stringify(rows)).to.not.include('hello')
+      expect(await includableRows(reader(OTHER), session, [q, a], { deps: w.deps })).to.deep.equal([])
+    })
+
+    it("a share kept to the agent's users gives someone who can use the agent the answer", async () => {
+      const { q, a } = sharedTurn({ agents: [AGENT] })
+      const w = world([q, a])
+      const verdicts = await verdictsOf(USER, [q, a], w)
+      expect(verdicts.get(String(a._id))).to.include({ verdict: 'visible' })
+      expect(verdicts.get(String(a._id))?.absent).to.equal(undefined)
+      const { rows } = await readerView(reader(USER), session, [a], { deps: w.deps, member: true })
+      expect((rows[0] as Row).content).to.equal('It says hello.')
+    })
+
+    it("a share kept to an agent beyond the turn's covers only who can use that one too", async () => {
+      const { q, a } = sharedTurn({ agents: [AGENT, 'other-agent'] })
+      const w = world([q, a])
+      // USER can use AGENT but not the other: the share does not cover them, and the answer is the turn's again.
+      const verdicts = await verdictsOf(USER, [q, a], w)
+      expect(verdicts.get(String(a._id))?.absent).to.equal(undefined)
+      const forOther = await verdictsOf(OTHER, [q, a], w)
+      expect(forOther.get(String(a._id))?.absent).to.equal(true)
+    })
+
+    it('a share that counts on an earlier share covers only who that one holds for', async () => {
+      // The earlier answer used the agent: whoever can't use it doesn't read it whole, and nobody shared it with them.
+      const direct = { records: [], vrids: [], nodes: [], saVrids: [], personal: [], agents: [{ key: AGENT, kind: 'service' }], chat: [], projects: [], marks: [] }
+      const earlier = answer('Earlier.', { requestedBy: USER }, { direct })
+      const { q, a } = sharedTurn({ on: [{ row: earlier._id, ver: earlier.labelVer }] })
+      const w = world([earlier, q, a])
+      const forOther = await verdictsOf(OTHER, [q, a], w)
+      expect(forOther.get(String(a._id))).to.include({ verdict: 'hidden', absent: true })
+      const forUser = await verdictsOf(USER, [q, a], w)
+      expect(forUser.get(String(a._id))).to.include({ verdict: 'visible' })
+    })
+
+    it("with the label rule off, a share kept to the agent's users still gives someone who can't use it nothing", async () => {
+      const { q, a } = sharedTurn({ agents: [AGENT] })
+      const w = world([q, a])
+      w.deps.labelRule = async () => false
+      const view = { deps: w.deps, member: true, perRecordView: async <R extends object>(list: R[]) => list }
+      const forOther = await visibleRows(reader(OTHER), session, [q, a], view)
+      expect(forOther.get(String(a._id))?.absent).to.equal(true)
+      const plain = sharedTurn()
+      const w2 = world([plain.q, plain.a])
+      w2.deps.labelRule = async () => false
+      const forOtherPlain = await visibleRows(reader(OTHER), session, [plain.q, plain.a], { ...view, deps: w2.deps })
+      expect(forOtherPlain.get(String(plain.a._id))?.absent).to.equal(undefined)
+      // Nor one that counts on an earlier share, which this read can't hold for them.
+      const counting = sharedTurn({ on: [{ row: plain.a._id, ver: plain.a.labelVer }] })
+      const w3 = world([counting.q, counting.a])
+      w3.deps.labelRule = async () => false
+      const forOtherCounting = await visibleRows(reader(OTHER), session, [counting.q, counting.a], { ...view, deps: w3.deps })
+      expect(forOtherCounting.get(String(counting.a._id))?.absent).to.equal(true)
     })
   })
 })

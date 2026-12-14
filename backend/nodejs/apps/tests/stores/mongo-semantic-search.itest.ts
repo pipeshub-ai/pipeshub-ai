@@ -8,12 +8,14 @@ import 'reflect-metadata';
 import { randomUUID } from 'crypto';
 import { expect } from 'chai';
 import mongoose from 'mongoose';
+import sinon from 'sinon';
 import { MongoService } from '../../src/libs/services/mongo.service';
 import { MongoUnitOfWork } from '../../src/libs/repositories/mongo';
 import { MongoSemanticSearchRepository } from '../../src/libs/repositories/semantic-search/mongo';
 import Citation from '../../src/modules/enterprise_search/schema/citation.schema';
 import EnterpriseSemanticSearch from '../../src/modules/enterprise_search/schema/search.schema';
 import { describeSemanticSearchContract } from './contract/semantic-search.contract';
+import { inOrg } from './pg-store-harness';
 
 function requireEnv(name: string): string {
   const value = process.env[name];
@@ -61,6 +63,52 @@ describe('MongoSemanticSearchRepository against a real MongoDB', function () {
     },
   });
 
+  describe('a record redaction while a search is saved (Mongo, no transaction)', () => {
+    it("a redaction that finds a hit's citation finds the search too: its entry for the record goes", async () => {
+      const orgId = newId();
+      const userId = newId();
+      const insertMany = Citation.insertMany.bind(Citation);
+      // The redaction runs just after the hits are written: it found the hit, and its last dropRecords runs now.
+      const race = sinon.stub(Citation, 'insertMany').callsFake((async (...args: Parameters<typeof insertMany>) => {
+        const written = await insertMany(...args);
+        await repo.dropRecords(orgId, ['gone']);
+        return written;
+      }) as never);
+      try {
+        const created = await repo.create({
+          orgId,
+          userId,
+          query: 'race',
+          limit: 3,
+          hits: [{ content: 'c', chunkIndex: 0, citationType: 'vector', metadata: { orgId, mimeType: 'text/plain', recordId: 'gone', recordName: 'n', origin: 'UPLOAD' } }],
+          records: new Map([['gone', '{"name":"salaries.pdf"}'], ['kept', '{"name":"q3.pdf"}']]),
+        });
+        expect(race.calledOnce).to.equal(true);
+        expect((await repo.findVisible(orgId, userId, created._id))!.records).to.deep.equal({ kept: '{"name":"q3.pdf"}' });
+      } finally {
+        race.restore();
+      }
+    });
+
+    it('a search whose hits could not be written is not kept', async () => {
+      const orgId = newId();
+      const userId = newId();
+      const failing = sinon.stub(Citation, 'insertMany').rejects(new Error('write failed'));
+      try {
+        let error: unknown;
+        try {
+          await repo.create({ orgId, userId, query: 'fails', limit: 3, hits: [{ content: 'c', chunkIndex: 0, citationType: 'vector', metadata: { orgId, mimeType: 'text/plain', recordId: 'r', recordName: 'n', origin: 'UPLOAD' } }], records: new Map() });
+        } catch (e) {
+          error = e;
+        }
+        expect(error).to.be.instanceOf(Error);
+        expect(await EnterpriseSemanticSearch.countDocuments({ orgId, userId })).to.equal(0);
+      } finally {
+        failing.restore();
+      }
+    });
+  });
+
   describe('row shape (Mongo)', () => {
     it('has the same key set and values as the lean row, ids as strings', async () => {
       const orgId = newId();
@@ -73,7 +121,7 @@ describe('MongoSemanticSearchRepository against a real MongoDB', function () {
         hits: [],
         records: new Map([['a', 'b']]),
       });
-      await repo.setSharing(created._id, { isShared: true, shareLink: 'l', sharedWith: [{ userId: newId(), accessLevel: 'read' }] });
+      await inOrg(orgId, () => repo.setSharing(created._id, { isShared: true, shareLink: 'l', sharedWith: [{ userId: newId(), accessLevel: 'read' }] }));
       const lean = (await EnterpriseSemanticSearch.findById(created._id).lean())!;
       const dto = await repo.findVisible(orgId, userId, created._id);
       expect(Object.keys(dto!).sort()).to.deep.equal(Object.keys(lean).sort());

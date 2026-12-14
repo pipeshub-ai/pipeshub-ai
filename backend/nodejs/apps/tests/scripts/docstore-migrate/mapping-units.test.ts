@@ -1,5 +1,6 @@
 import 'reflect-metadata'
 import { expect } from 'chai'
+import { ObjectId } from 'mongodb'
 import { importActivityDocs } from '../../../src/libs/repositories/activity/pg-import'
 import { importAuthConfigDocs } from '../../../src/libs/repositories/org-auth-config/pg-import'
 import { importOrgDocs, orgLogoRow, orgRow } from '../../../src/libs/repositories/org/pg-import'
@@ -14,7 +15,7 @@ import { stripNulCounted } from '../../../src/scripts/docstore-migrate/canonical
 import { idFilter, idString } from '../../../src/scripts/docstore-migrate/mongo-read'
 import { loadConfig } from '../../../src/scripts/docstore-migrate/config'
 import { canon } from '../../../src/scripts/docstore-migrate/state'
-import { sha256 } from '../../../src/scripts/docstore-migrate/decode'
+import { decodeDoc, sha256 } from '../../../src/scripts/docstore-migrate/decode'
 import { identityDocs } from './fixtures/identity'
 import { conversationDocs } from './fixtures/conversation'
 
@@ -94,7 +95,12 @@ describe('identity importers: documents become rows', () => {
 
   it('user: lower-cased address, defaults, and the documents that cannot be stored', async () => {
     const d = { _id: U, orgId: O, slug: 'user-1', email: 'Ada@X.Example', createdAt: T }
-    expect(userRow(d)).to.include({ email: 'ada@x.example', kind: 'human', role: 'member', has_logged_in: false, version: 0, updated_at: T })
+    // A user stored without `hasLoggedIn` is one every MongoDB list reads as signed in (`$ne: false`): the share picker lists
+    // them. The copy keeps that, so the picker lists them on PostgreSQL too; an explicit false stays false.
+    expect(userRow(d)).to.include({ email: 'ada@x.example', kind: 'human', role: 'member', has_logged_in: true, version: 0, updated_at: T })
+    expect(userRow({ ...d, hasLoggedIn: false })).to.include({ has_logged_in: false })
+    const mapped = MAPPINGS.find((m) => m.collection === 'users')!.fields.find((f) => f.col === 'has_logged_in')!
+    expect(mapped.readAbsentAs, 'verify reads an absent field as the copy wrote it').to.equal(true)
     expect(() => userRow({ ...d, orgId: undefined })).to.throw('no usable orgId')
     expect(() => userRow({ ...d, slug: 1 })).to.throw('no slug')
     const { tx, writes } = capture()
@@ -150,6 +156,17 @@ describe('docstore-migrate source preparation', () => {
     expect(rep.applied.size).to.be.greaterThan(0)
   })
 
+  it('a Compare models branch is not copied, so it never lists as an ordinary chat; the chat it branched from is', () => {
+    const m = MAPPINGS.find((x) => x.collection === 'chatSessions')!
+    const rep = new SourceReport()
+    const chat = { _id: new ObjectId(I), orgId: new ObjectId(O), userId: new ObjectId(U), sessionType: 'chat', title: 't' }
+    expect(prepareSource(m, chat, rep)).to.not.equal(null)
+    expect(prepareSource(m, { ...chat, _id: new ObjectId(U), compareOf: new ObjectId(I), compareFromMessageId: new ObjectId(O) }, rep)).to.equal(null)
+    expect([...rep.skipped.keys()]).to.deep.equal([
+      'a Compare models branch: Compare models is off on the PostgreSQL document store, so branches are not copied',
+    ])
+  })
+
   it('a report adds up and prints as JSON', () => {
     const a = new SourceReport()
     a.bump('x')
@@ -177,6 +194,16 @@ describe('docstore-migrate source preparation', () => {
     expect(idFilter(I).constructor.name).to.equal('ObjectId')
     expect(idFilter('abc')).to.equal('abc')
     expect(idString(I.toUpperCase())).to.equal(I)
+  })
+
+  it('a composed string id (redactedRecords) keeps its case: in a checkpoint and in the document a rollback writes back', () => {
+    const id = `${I}/Rec-AbC`
+    expect(idString(id)).to.equal(id)
+    const m = MAPPINGS.find((x) => x.collection === 'redactedRecords')!
+    expect(m.stringId).to.equal(true)
+    expect(decodeDoc(m, { org_id: I, id, record_id: 'Rec-AbC', at: new Date(0) }, {})._id).to.equal(id)
+    // an ObjectId's text is still lower-case
+    expect(decodeDoc(m, { org_id: I, id: I.toUpperCase(), record_id: 'r', at: new Date(0) }, {})._id).to.equal(I)
   })
 
   it('the configuration names the variable that is missing; json is stored with keys in one order; hashes are SHA-256', () => {

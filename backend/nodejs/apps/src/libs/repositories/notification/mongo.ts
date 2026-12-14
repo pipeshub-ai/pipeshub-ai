@@ -194,6 +194,18 @@ export class MongoNotificationRepository implements NotificationRepository {
     }
   }
 
+  async invalidPaths(row: NewNotification): Promise<string[]> {
+    try {
+      await new Notifications(row).validate();
+      return [];
+    } catch (error) {
+      if (error instanceof mongoose.Error.ValidationError) {
+        return Object.keys(error.errors);
+      }
+      throw error;
+    }
+  }
+
   async deleteByIds(orgId: string, ids: readonly string[]): Promise<number> {
     const valid = ids.filter((id) => HEX_ID.test(id));
     if (valid.length === 0 || !HEX_ID.test(orgId)) {

@@ -128,6 +128,13 @@ class OpenEditionRoots(unittest.TestCase):
             "backend/python/tests/unit/ee/LICENSE",
             "backend/nodejs/apps/src/ee/LICENSE",
             "backend/nodejs/apps/tests/ee/LICENSE",
+            "backend/nodejs/apps/ee/LICENSE",
+            "frontend/ee/LICENSE",
+            # SAML: file roots in directories that hold other features, and two directories of its own.
+            "backend/nodejs/apps/src/ee/modules/auth/routes/saml.routes.ts",
+            "backend/nodejs/apps/ee/tests/modules/auth/routes/saml.routes.test.ts",
+            "frontend/ee/lib/auth/saml-errors.ts",
+            "frontend/ee/app/(public)/auth/sign-in/samlSso/success/samlSsoSuccessPage.tsx",
         ):
             with self.subTest(path=path):
                 self.assertEqual(edition_guard.check([path], "").errors, [])
@@ -146,7 +153,11 @@ class OpenEditionRoots(unittest.TestCase):
             "backend/python/tests/unit/ee/__init__.py.bak",
             "backend/python/app/ee/LICENSE.txt",
             "backend/python/app/ee/other/LICENSE",
-            "frontend/ee/LICENSE",
+            "frontend/ee/other/LICENSE",
+            # Beside a file root: its directory holds other features.
+            "backend/nodejs/apps/src/ee/modules/auth/routes/ldap.routes.ts",
+            "backend/nodejs/apps/src/ee/modules/auth/routes/saml.routes.ts.bak",
+            "backend/nodejs/apps/ee/tests/modules/auth/routes/ldap.routes.test.ts",
         ):
             with self.subTest(path=path):
                 self.assertEqual(len(edition_guard.check([path], "").errors), 1)
@@ -173,6 +184,13 @@ class OpenEditionRoots(unittest.TestCase):
              "import { checkLicense } from '../../../../src/ee/modules/license/license-codec';"),
             ("backend/nodejs/apps/src/config.ts",
              "export { licenseEditionBoot as editionBoot } from './ee/modules/license/license-boot';"),
+            # A script specifier leaves out the extension of the file root it names.
+            ("backend/nodejs/apps/src/ee/modules/license/license-boot.ts",
+             "import { mountSaml } from '../auth/routes/saml.routes';"),
+            ("backend/nodejs/apps/src/ee/modules/auth/routes/saml.routes.ts",
+             "import { SamlController } from '../controller/saml.controller';"),
+            ("frontend/config-pages.ts",
+             "export { default as P } from './ee/app/(public)/auth/sign-in/samlSso/success/samlSsoSuccessPage';"),
         ):
             with self.subTest(line=line):
                 self.assertEqual(edition_guard.check([], diff(path, line)).errors, [])
@@ -205,6 +223,9 @@ class OpenEditionRoots(unittest.TestCase):
             ("backend/python/tests/unit/ee/permission_sync/test_x.py", "from ..other import helper"),
             ("backend/nodejs/apps/src/ee/modules/license/bridge.ts", "export { x } from '../billing/secret';"),
             ("backend/nodejs/apps/src/ee/modules/license/bridge.ts", "const m = require('../billing/m');"),
+            # Beside a file root, or past it.
+            ("backend/nodejs/apps/src/ee/modules/license/bridge.ts", "import { x } from '../auth/routes/ldap.routes';"),
+            ("backend/nodejs/apps/src/ee/modules/license/bridge.ts", "import { x } from '../auth/routes/saml.routes/x';"),
             # A relative import into an ee directory from shared code, without naming ee in a way rule 2 reads.
             ("backend/python/app/x.py", "from .ee.harness import edition"),
         ):
@@ -494,7 +515,8 @@ class ScriptImportsAreReadWhole(unittest.TestCase):
             ("backend/nodejs/apps/src/config.ts", ("const m = require('./'.concat('ee/modules/billing/secret'));",)),
         ):
             with self.subTest(lines=lines):
-                self.assertEqual(len(edition_guard.check([], diff(path, *lines)).errors), 1, lines)
+                (error,) = edition_guard.check([], diff(path, *lines)).errors
+                self.assertIn("imports an edition directory", error)
 
     def test_open_imports_pass_however_they_are_written(self) -> None:
         for lines in (
@@ -550,7 +572,11 @@ class ScriptImportsAreReadWhole(unittest.TestCase):
                      "eval(\"'../billing/secret'\")", "Function('return \"../billing/secret\"')()",
                      "'x' in {} || '../billing/secret'", "[] instanceof Array && '../billing/secret'",
                      "this && '../billing/secret'", "null ?? '../billing/secret'", "undefined || '../billing/secret'",
-                     "NaN || '../billing/secret'", "Infinity && '../billing/secret'", "false || '../billing/secret'"):
+                     "NaN || '../billing/secret'", "Infinity && '../billing/secret'", "false || '../billing/secret'",
+                     # A number too large for a float reads as infinity: not an integer.
+                     "'.'.repeat(1e999) + '/billing/secret'", "['../billing/secret'][1e999]",
+                     # An integer too large for a float stays an integer, refused by its size.
+                     "'.'.repeat(0x" + "f" * 257 + ") + '/billing/secret'"):
             for call in (f"const m = require({spec});", f"const m = await import(\n  {spec}\n);"):
                 with self.subTest(call=call):
                     (error,) = edition_guard.check([], diff(self.BRIDGE, *call.split("\n"))).errors
@@ -592,6 +618,153 @@ class ScriptImportsAreReadWhole(unittest.TestCase):
             self.assertEqual(edition_guard.check([], diff(self.BRIDGE, line)).errors, [])
             other = "import { x } from '../auth/routes/other.routes';"
             self.assertEqual(len(edition_guard.check([], diff(self.BRIDGE, other)).errors), 1)
+
+    def test_an_unreadable_number_does_not_stop_the_scan(self) -> None:
+        lines = ("const a = require('.'.repeat(1e999) + '/billing/secret');", "const b = require('../billing/other');")
+        unjudgeable, closed = edition_guard.check([], diff(self.BRIDGE, *lines)).errors
+        self.assertIn(edition_guard.UNJUDGEABLE_ERROR, unjudgeable)
+        self.assertIn("imports an edition directory", closed)
+
+    def test_a_deletion_that_changes_an_import_fails(self) -> None:
+        """Deleting ``'./nested/' +`` turns an import of the open root into one of a closed sibling, adding no line."""
+        source = f"// {HEADER[2:]}\nconst m = require(\n  '../billing/secret'\n);\nrun(m);\n"
+        deleted = f"+++ b/{self.BRIDGE}\n@@ -3 +2,0 @@\n-  './nested/' +\n"
+        (error,) = edition_guard.check([], deleted, read=lambda _p: source).errors
+        self.assertTrue(error.startswith(f"{self.BRIDGE}:2: imports an edition directory"), error)
+        python = "backend/python/app/ee/permission_sync/x.py"
+        source = f"{HEADER}\nfrom app.ee.billing import (\n    secret,\n)\n"
+        deleted = f"+++ b/{python}\n@@ -2 +1,0 @@\n-from app.ee.permission_sync import (\n-    x,\n-)\n"
+        (error,) = edition_guard.check([], deleted, read=lambda _p: source).errors
+        self.assertIn("imports an edition package", error)
+
+    def test_a_deletion_inside_a_multi_line_import_clause_is_judged(self) -> None:
+        path = "backend/nodejs/apps/src/x.ts"
+        source = "import {\n  a,\n  c,\n  d,\n} from '@/ee/billing';\nrun(a);\n"
+        deleted = f"+++ b/{path}\n@@ -3 +2,0 @@\n-  b,\n"
+        (error,) = edition_guard.check([], deleted, read=lambda _p: source).errors
+        self.assertTrue(error.startswith(f"{path}:2: imports an edition directory"), error)
+        for kind in ("export", "import type"):
+            with self.subTest(kind=kind):
+                text = source.replace("import", kind, 1)
+                self.assertEqual(len(edition_guard.check([], deleted, read=lambda _p: text).errors), 1)
+        # The span still ends at the specifier: a deletion after the next statement passes.
+        later = f"+++ b/{path}\n@@ -8 +7,0 @@\n-cleanup();\n"
+        self.assertEqual(edition_guard.check([], later, read=lambda _p: source + "\nfinish();\n").errors, [])
+
+    def test_comments_inside_an_import_clause_are_part_of_it(self) -> None:
+        """Deleting the ``/*`` and ``*/`` around an import brings it to life; neither deletion is next to ``from``. A
+        keyword inside one of the clause's comments does not hide the declaration's own."""
+        path = "backend/nodejs/apps/src/x.ts"
+        deleted = f"+++ b/{path}\n@@ -1 +0,0 @@\n-/*\n@@ -9 +7,0 @@\n-*/\n"
+        for comment in ("// explanation", "// import: explanation", "/* import(\"x\") */", "// export * from here"):
+            with self.subTest(comment=comment):
+                source = (f"import {{\n  a,\n  {comment}\n  b, /* and c */ c,\n}} from '@/ee/billing';\nrun(a);\n"
+                          "finish();\n")
+                (error,) = edition_guard.check([], deleted, read=lambda _p: source).errors
+                self.assertTrue(error.startswith(f"{path}:1: imports an edition directory"), error)
+
+    def test_every_form_of_clause_text_is_read_as_part_of_the_clause(self) -> None:
+        """A ``*`` glued to a comment, a quoted export name (continued over CRLF too), a ``\\u`` escape and a joiner or
+        combining mark in a name are clause text, so a deletion that is not next to ``from`` still touches the import."""
+        path = "backend/nodejs/apps/src/x.ts"
+        glued = "import*/**c*/{\n  other,\n} from '@/ee/billing';\n"
+        (error,) = edition_guard.check([], f"+++ b/{path}\n@@ -2 +1,0 @@\n-  secret,\n", read=lambda _p: glued).errors
+        self.assertTrue(error.startswith(f"{path}:1: imports an edition directory"), error)
+        for name in ('"secret" as secret', "'sec\\'ret' as secret", "\\u0061 as secret", "\\u{61} as secret",
+                     # A string continued over CRLF; a joiner, a non-joiner and a combining mark inside a name.
+                     '"sec\\\r\nret" as secret', "secre\u200dt", "secre\u200ct", "cafe\u0301"):
+            with self.subTest(name=name):
+                source = f"import {{\n  {name},\n}} from '@/ee/billing';\nrun(secret);\n"
+                lines = source.count("\n")  # the */ was the line after them, one more for the /* above
+                unwrapped = f"+++ b/{path}\n@@ -1 +0,0 @@\n-/*\n@@ -{lines + 2} +{lines},0 @@\n-*/\n"
+                (error,) = edition_guard.check([], unwrapped, read=lambda _p: source).errors
+                self.assertTrue(error.startswith(f"{path}:1: imports an edition directory"), error)
+
+    def test_a_line_comment_ends_at_any_line_terminator(self) -> None:
+        """``//`` runs to LF, CR, U+2028 or U+2029. Ending it only at LF let the comment swallow the specifier after it,
+        and made a clause holding it fail, so a deletion elsewhere in the clause went unchecked."""
+        path = "backend/nodejs/apps/src/x.ts"
+        for end in ("\r", "\u2028", "\u2029"):
+            with self.subTest(end=repr(end)):
+                line = f"import {{ x }} from // c{end}'@/ee/billing';"
+                (error,) = edition_guard.check([], diff(path, line)).errors
+                self.assertIn("imports an edition directory", error)
+                (error,) = edition_guard.check([], diff(path, line), read=lambda _p: line + "\n").errors
+                self.assertTrue(error.startswith(f"{path}:1: imports an edition directory"), error)
+                source = f"import {{\n  keep,\n  other // note{end}}} from '@/ee/billing';\nrun(keep);\n"
+                lines = source.count("\n")
+                unwrapped = f"+++ b/{path}\n@@ -1 +0,0 @@\n-/*\n@@ -{lines + 2} +{lines},0 @@\n-*/\n"
+                (error,) = edition_guard.check([], unwrapped, read=lambda _p: source).errors
+                self.assertTrue(error.startswith(f"{path}:1: imports an edition directory"), error)
+
+    def test_a_comment_line_ends_at_any_line_terminator_before_a_keyword(self) -> None:
+        """A ``//`` comment and a ``.`` in it end at CR, U+2028 or U+2029 too, so the ``import`` or ``require`` after
+        them on the same git line is neither skipped as part of a comment nor taken for a method call."""
+        path = "backend/nodejs/apps/src/x.ts"
+        for end in ("\r", "\u2028", "\u2029"):
+            with self.subTest(end=repr(end)):
+                source = f"// c{end}import {{\n  keep,\n  other,\n}} from '@/ee/billing';\nrun(keep);\n"
+                lines = source.count("\n")
+                unwrapped = f"+++ b/{path}\n@@ -1 +0,0 @@\n-/*\n@@ -{lines + 2} +{lines},0 @@\n-*/\n"
+                (error,) = edition_guard.check([], unwrapped, read=lambda _p: source).errors
+                self.assertTrue(error.startswith(f"{path}:1: imports an edition directory"), error)
+                line = f"// .{end}require('@/ee/billing'.toLocaleLowerCase());"
+                for read in (None, lambda _p: line + "\n"):
+                    (error,) = edition_guard.check([], diff(path, line), read=read).errors
+                    self.assertIn(edition_guard.UNJUDGEABLE_ERROR, error)
+
+    def test_a_deletion_above_a_re_export_comment_is_judged(self) -> None:
+        path = "backend/nodejs/apps/src/x.ts"
+        source = "export {\n  // re-export: keep the public name\n  secret as name,\n} from '@/ee/billing';\n"
+        deleted = f"+++ b/{path}\n@@ -2 +1,0 @@\n-  other,\n"
+        (error,) = edition_guard.check([], deleted, read=lambda _p: source).errors
+        self.assertTrue(error.startswith(f"{path}:1: imports an edition directory"), error)
+
+    def test_a_namespace_import_and_a_comment_line_before_the_declaration(self) -> None:
+        path = "backend/nodejs/apps/src/x.ts"
+        source = "// we import the billing module below\nimport * as /* all */ ns\n  from '@/ee/billing';\n"
+        self.assertEqual(edition_guard._closed_script_imports(path, source), [(2, 3, False)])
+
+    def test_many_comments_in_a_clause_are_read_in_linear_time(self) -> None:
+        import time
+
+        path = "backend/nodejs/apps/src/x.ts"
+        for piece in ("/* c */ ", "*/* c */ ", "'c' /* c */ ", "\\u0061 // c\n", "'c\\\r\n' e\u0301\u200d ",
+                      "// c d e\r", "// c d e\u2028"):
+            with self.subTest(piece=piece):
+                source = "import {\n  a, " + piece * 200 + "b: 1,\n} from '@/ee/billing';\n"
+                last = source.count("\n")
+                began = time.monotonic()
+                self.assertEqual(edition_guard._closed_script_imports(path, source), [(last, last, False)])
+                self.assertLess(time.monotonic() - began, 1.0)
+
+    def test_a_clause_with_anything_else_after_a_comment_starts_at_from(self) -> None:
+        path = "backend/nodejs/apps/src/x.ts"
+        source = "import {\n  a, /* c */ b: 1,\n} from '@/ee/billing';\n"
+        self.assertEqual(edition_guard._closed_script_imports(path, source), [(3, 3, False)])
+        top = f"+++ b/{path}\n@@ -1 +0,0 @@\n-// top\n"
+        self.assertEqual(edition_guard.check([], top, read=lambda _p: source).errors, [])
+
+    def test_a_deletion_in_a_python_file_that_does_not_parse_is_read_line_by_line(self) -> None:
+        path = "backend/python/app/x.py"
+        source = "from app.ee import (\n    billing)\n\ndef broken(:\n    pass\n"
+        deleted = f"+++ b/{path}\n@@ -2 +1,0 @@\n-    permission_sync,\n"
+        (error,) = edition_guard.check([], deleted, read=lambda _p: source).errors
+        self.assertEqual(error, f"{path}:1: imports an edition package; use an extension point instead")
+        far = f"+++ b/{path}\n@@ -6 +5,0 @@\n-    return\n"
+        self.assertEqual(edition_guard.check([], far, read=lambda _p: source).errors, [])
+
+    def test_a_deletion_away_from_an_import_leaves_it_alone(self) -> None:
+        source = f"// {HEADER[2:]}\nconst m = require(\n  '../billing/secret'\n);\nrun(m);\n\nfinish();\n"
+        deleted = f"+++ b/{self.BRIDGE}\n@@ -7 +6,0 @@\n-cleanup();\n"
+        self.assertEqual(edition_guard.check([], deleted, read=lambda _p: source).errors, [])
+
+    def test_an_import_without_a_semicolon_ends_at_its_specifier(self) -> None:
+        source = f"// {HEADER[2:]}\nimport {{ x }} from '../billing/secret'\n\n// the next statement\nrun(x);\n"
+        for added, errors in ((5, 0), (4, 0), (2, 1)):
+            with self.subTest(line=added):
+                changed = f"+++ b/{self.BRIDGE}\n@@ -{added - 1},0 +{added},1 @@\n+{source.splitlines()[added - 1]}\n"
+                self.assertEqual(len(edition_guard.check([], changed, read=lambda _p: source).errors), errors)
 
     def test_the_error_is_at_the_first_added_line_of_the_import(self) -> None:
         changed = f"+++ b/{self.BRIDGE}\n@@ -2,0 +3,1 @@\n+  '../billing/secret'\n"
@@ -747,6 +920,54 @@ class AgainstGit(unittest.TestCase):
     def test_a_clean_tree_passes_and_main_says_so(self) -> None:
         self.assertEqual(edition_guard.main(["--worktree"]), 0)
 
+    def test_a_file_is_read_with_its_lines_as_git_numbers_them(self) -> None:
+        """A bare CR is not a line break to git; reading the file with newline translation would put the import a line
+        below the one the diff adds."""
+        (self.repo / "backend/nodejs/apps/src").mkdir(parents=True)
+        target = self.repo / "backend/nodejs/apps/src/x.ts"
+        target.write_bytes(b"const a = 1;\rconst b = 2;\n")
+        self.git("add", "-A")
+        self.git("commit", "-q", "-m", "x")
+        target.write_bytes(b"const a = 1;\rconst b = 2;\nimport { y } from '@/ee/billing';\n")
+        added, changed, _ = edition_guard.collect(None, worktree=True)
+        _files, read = edition_guard.tree(worktree=True)
+        self.assertEqual(edition_guard.check(added, changed, read=read).errors,
+                         ["backend/nodejs/apps/src/x.ts:2: imports an edition directory; use an extension point instead"])
+
+    def test_a_python_import_after_a_bare_cr_is_on_gits_line(self) -> None:
+        """Python ends a line at a bare CR; git does not. The import after one is on the git line the diff adds."""
+        path = "backend/python/app/x.py"
+        (error,) = edition_guard.check([], diff(path, "x = 1\rfrom app.ee import y")).errors  # a new file, read whole
+        self.assertEqual(error, f"{path}:1: imports an edition package; use an extension point instead")
+        self.git("checkout", "-q", "-b", "change")
+        for added, failing in ((b"x = 1\rfrom app.ee import y\n", True), (b"x = 1\r\nfrom app.ee import y\n", True),
+                               (b"x = 1\nfrom app.ee import y\n", True), (b"z = 2\r\n", False)):
+            with self.subTest(added=added):
+                self.write(path, "x = 1\n")
+                self.git("add", "-A")
+                self.git("commit", "-q", "--allow-empty", "-m", "reset")
+                (self.repo / path).write_bytes(b"x = 1\n" + added)
+                lines = added.count(b"\n")
+                expected = [f"{path}:{lines + 1}: imports an edition package; use an extension point instead"] * failing
+                added_paths, changed, _ = edition_guard.collect(None, worktree=True)
+                self.assertEqual(edition_guard.check(added_paths, changed, read=edition_guard.tree(True)[1]).errors,
+                                 expected)
+                self.assertEqual(edition_guard.check(added_paths, changed).errors, expected)  # the diff alone
+                self.git("add", "-A")
+                self.git("commit", "-q", "-m", "change")
+                added_paths, changed, _ = edition_guard.collect("main", worktree=False)
+                self.assertEqual(edition_guard.check(added_paths, changed, read=edition_guard.tree(False)[1]).errors,
+                                 expected)
+
+    def test_a_new_binary_file_under_an_open_root_is_not_read_as_text(self) -> None:
+        self.git("checkout", "-q", "-b", "change")
+        target = self.repo / "backend/python/app/ee/permission_sync/logo.png"
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes(b"\x89PNG\x00\xff\xfe")
+        self.git("add", "-A")
+        self.git("commit", "-q", "-m", "a logo")
+        self.assertEqual(edition_guard.main(["--base", "main"]), 0)
+
 
 OPENAPI_KEPT = textwrap.dedent("""\
     openapi: 3.0.0
@@ -846,9 +1067,6 @@ class AdminSurfaces(unittest.TestCase):
         self.assertEqual(edition_guard.check_admin_surfaces(*edition_guard.tree(worktree=True)).errors, [])
 
 
-if __name__ == "__main__":
-    unittest.main()
-
 
 class EnterpriseHeader(unittest.TestCase):
     """A file in an open ee/ root is under the Enterprise License because its header says so."""
@@ -883,7 +1101,32 @@ class EnterpriseHeader(unittest.TestCase):
         (error,) = edition_guard.check([], changed, read=lambda _p: "x = 1\n").errors
         self.assertIn("Enterprise License header", error)
 
+    def test_an_empty_new_file_needs_the_header(self) -> None:
+        """An empty new file has no lines in the diff; git still lists it as added."""
+        (error,) = edition_guard.check([self.ROOT_FILE], "", read=lambda _p: "").errors
+        self.assertIn("Enterprise License header", error)
+        licence = "backend/python/app/ee/LICENSE"
+        self.assertEqual(edition_guard.check([licence], "", read=lambda _p: "").errors, [])
+
+    def test_the_header_is_a_comment_line_that_starts_with_it(self) -> None:
+        for header in (HEADER, f"// {HEADER[2:]}", f"/* {HEADER[2:]} */", f" * {HEADER[2:]} See the LICENSE file.",
+                       f"<!-- {HEADER[2:]} -->"):
+            with self.subTest(header=header):
+                self.assertEqual(edition_guard.check([], diff(self.ROOT_FILE, header, "x = 1", header=False)).errors, [])
+        # A form feed or U+2028 inside a Python string does not start a line there.
+        for quoted in (f'NOTE = "{HEADER[2:]}"', f"# Files say: {HEADER[2:]}", HEADER[2:], f'NOTE = "\x0c{HEADER}"',
+                       f'NOTE = "\u2028{HEADER}"'):
+            with self.subTest(quoted=quoted):
+                (error,) = edition_guard.check([], diff(self.ROOT_FILE, quoted, header=False)).errors
+                self.assertIn("needs the PipesHub Enterprise License header", error)
+                guide = "docs/contributing/editions.md"
+                self.assertEqual(edition_guard.check([], diff(guide, "# Editions", quoted)).errors, [])
+
     def test_a_shared_file_cannot_claim_the_header(self) -> None:
         path = "backend/python/app/edition.py"
         (error,) = edition_guard.check([], diff(path, HEADER, "x = 1")).errors
         self.assertIn("belongs only to files in the ee/ directories", error)
+
+
+if __name__ == "__main__":
+    unittest.main()

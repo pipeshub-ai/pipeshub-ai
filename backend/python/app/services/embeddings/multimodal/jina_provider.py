@@ -7,14 +7,12 @@ from typing import Any
 
 import httpx
 
-from app.services.embeddings.multimodal._response import (
-    describe_request_error,
-    map_embedding_response,
-)
+from app.services.embeddings.multimodal._response import map_embedding_response
 from app.services.embeddings.multimodal.interface import (
     ImageEmbeddingResult,
     IMultimodalEmbeddingProvider,
 )
+from app.utils.error_class import failure_reason
 
 _CONCURRENCY_LIMIT = 5
 _BATCH_SIZE = 32
@@ -91,14 +89,18 @@ class JinaMultimodalProvider(IMultimodalEmbeddingProvider):
                     )
                     return valid_results + invalid_results
                 except Exception as e:
+                    reason = failure_reason(e)
                     if self.logger:
-                        self.logger.warning(f"Jina batch {batch_start} failed: {describe_request_error(e)}")
+                        self.logger.warning(f"Jina batch {batch_start} failed: {reason}")
                     return [
-                        ImageEmbeddingResult(index=idx, error=describe_request_error(e))
+                        ImageEmbeddingResult(index=idx, error=reason)
                         for idx, _ in valid
                     ] + invalid_results
 
-        async with httpx.AsyncClient(timeout=60.0) as client:
+        from app.ai_mode.guard import install_ai_mode_guards
+
+        # The mode is checked on each request, so a batch queued behind a switch to a Private mode is never sent.
+        async with install_ai_mode_guards(httpx.AsyncClient(timeout=60.0), "embedding", self.provider_name, None) as client:
             batches = [
                 (start, image_base64s[start:start + _BATCH_SIZE])
                 for start in range(0, len(image_base64s), _BATCH_SIZE)

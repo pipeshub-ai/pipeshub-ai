@@ -62,7 +62,7 @@ def session() -> dict:
 
 @pytest.fixture(autouse=True)
 def _graph_edges_grant() -> Iterator[None]:
-    # The gallery as the graph's own permissions grant it, whichever edition is installed.
+    # The gallery as the graph's own permissions grant it, whichever build is installed.
     with patch("app.services.artifact_registry.gallery.get_chat_content_access", return_value=NoChatContentAccess()):
         yield
 
@@ -147,12 +147,24 @@ class TestDeleteOne:
         {"visibility": ArtifactVisibility.STAGING},
         {"is_temporary": True},
     ])
-    async def test_hidden_artifacts_cannot_be_deleted_by_id(self, client, graph, blob, kwargs) -> None:
+    async def test_owner_can_delete_a_hidden_artifact_by_id(self, client, graph, blob, kwargs) -> None:
         artifact_id = await _create(graph, blob, **kwargs)
 
         response = client.delete(f"/api/v1/artifacts/{artifact_id}")
 
-        assert response.status_code == 404
+        assert response.status_code == 204
+        assert artifact_id not in graph.nodes[RECORDS]
+        assert len(blob.purge_calls) == 1
+
+    @pytest.mark.parametrize("kwargs", [{"visibility": ArtifactVisibility.STAGING}, {"is_temporary": True}])
+    async def test_a_reader_cannot_delete_a_hidden_artifact(self, client, graph, blob, session, kwargs) -> None:
+        artifact_id = await _create(graph, blob, **kwargs)
+        _share(graph, artifact_id)
+        session["user"] = dict(READER_SESSION)
+
+        response = client.delete(f"/api/v1/artifacts/{artifact_id}")
+
+        assert response.status_code == 403
         assert artifact_id in graph.nodes[RECORDS]
         assert blob.purge_calls == []
 

@@ -15,10 +15,12 @@ from typing import TYPE_CHECKING, Any
 from app.config.constants.arangodb import CollectionNames, ProgressStatus
 from app.core.org_context import for_org, system
 from app.services.graph_db.interface.graph_db_provider import (
+    CLASSIFY_OWED_FIELD,
     DUPLICATE_RECONCILE_ATTEMPTS_FIELD,
     DUPLICATE_RECONCILE_DUE_AT_FIELD,
     DUPLICATE_RECONCILE_GRACE_MS,
     DUPLICATE_RECONCILE_PENDING_FIELD,
+    DUPLICATE_RECONCILE_TOKEN_FIELD,
 )
 from app.telemetry.modules.record_storage_metrics import record_recovery_org_pass
 from app.utils.time_conversion import get_epoch_timestamp_in_ms
@@ -108,6 +110,9 @@ class DuplicateReconciler:
                     outcome in _FINAL_EXTRACTION
                     and sibling_doc.get("indexingStatus") == ProgressStatus.COMPLETED.value
                     and sibling_doc.get("extractionStatus") == ProgressStatus.NOT_STARTED.value
+                    # A copy that owes its classification is settled by the revision's follower, which writes the outcome
+                    # together with the taxonomy it belongs to; this copy would otherwise read as final before it has it.
+                    and not sibling_doc.get(CLASSIFY_OWED_FIELD)
                     # Fenced: a copy whose revision moved since the read is that revision's own.
                     and not await self.graph.update_node_fields_if_match(
                         sibling_key,
@@ -192,7 +197,8 @@ async def retry_pending_duplicate_reconciles(
                 try:
                     cleared = await graph_provider.update_node_fields_if_match(
                         record_id, _RECORDS, _cleared(0),
-                        {DUPLICATE_RECONCILE_PENDING_FIELD: True, DUPLICATE_RECONCILE_DUE_AT_FIELD: due},
+                        {DUPLICATE_RECONCILE_PENDING_FIELD: True, DUPLICATE_RECONCILE_DUE_AT_FIELD: due,
+                         DUPLICATE_RECONCILE_TOKEN_FIELD: row.get(DUPLICATE_RECONCILE_TOKEN_FIELD)},
                     )
                 except Exception:
                     cleared = False
@@ -213,6 +219,7 @@ async def retry_pending_duplicate_reconciles(
                     await _record_failure(
                         graph_provider, logger, record_id,
                         _int(row.get(DUPLICATE_RECONCILE_ATTEMPTS_FIELD)), due, now_ms,
+                        row.get(DUPLICATE_RECONCILE_TOKEN_FIELD),
                     )
                 except Exception:
                     logger.warning("duplicate_reconcile: could not count the failure on %s", record_id)
@@ -234,7 +241,11 @@ async def _retry_one(
     if not record or record.get(DUPLICATE_RECONCILE_PENDING_FIELD) is not True:
         return False
     due = record.get(DUPLICATE_RECONCILE_DUE_AT_FIELD)
-    fence = {DUPLICATE_RECONCILE_PENDING_FIELD: True, DUPLICATE_RECONCILE_DUE_AT_FIELD: due}
+    fence = {
+        DUPLICATE_RECONCILE_PENDING_FIELD: True,
+        DUPLICATE_RECONCILE_DUE_AT_FIELD: due,
+        DUPLICATE_RECONCILE_TOKEN_FIELD: record.get(DUPLICATE_RECONCILE_TOKEN_FIELD),
+    }
     if record.get("indexingStatus") not in _RECONCILED_STATUSES:
         # Reindexed or failed since the promotion: there is nothing to copy
         # now, and its next completion re-arms the flag if needed.
@@ -258,6 +269,7 @@ async def _retry_one(
     await _record_failure(
         graph_provider, logger, record_id,
         _int(record.get(DUPLICATE_RECONCILE_ATTEMPTS_FIELD)), due, now_ms,
+        record.get(DUPLICATE_RECONCILE_TOKEN_FIELD),
     )
     return False
 
@@ -302,10 +314,12 @@ async def rearm_failed_reconcile(
                     DUPLICATE_RECONCILE_PENDING_FIELD: True,
                     DUPLICATE_RECONCILE_ATTEMPTS_FIELD: attempts,
                     DUPLICATE_RECONCILE_DUE_AT_FIELD: (now_ms or get_epoch_timestamp_in_ms)() + DUPLICATE_RECONCILE_GRACE_MS * 2 ** attempts,
+                    DUPLICATE_RECONCILE_TOKEN_FIELD: _int(record.get(DUPLICATE_RECONCILE_TOKEN_FIELD)) + 1,
                 },
                 {
                     DUPLICATE_RECONCILE_PENDING_FIELD: record.get(DUPLICATE_RECONCILE_PENDING_FIELD),
                     DUPLICATE_RECONCILE_DUE_AT_FIELD: record.get(DUPLICATE_RECONCILE_DUE_AT_FIELD),
+                    DUPLICATE_RECONCILE_TOKEN_FIELD: record.get(DUPLICATE_RECONCILE_TOKEN_FIELD),
                     "indexingStatus": record.get("indexingStatus"),
                 },
             )
@@ -322,9 +336,14 @@ async def _record_failure(
     previous_attempts: int,
     due: object,
     now_ms: Callable[[], int],
+    token: object = None,
 ) -> None:
     attempts = previous_attempts + 1
-    fence = {DUPLICATE_RECONCILE_PENDING_FIELD: True, DUPLICATE_RECONCILE_DUE_AT_FIELD: due}
+    fence = {
+        DUPLICATE_RECONCILE_PENDING_FIELD: True,
+        DUPLICATE_RECONCILE_DUE_AT_FIELD: due,
+        DUPLICATE_RECONCILE_TOKEN_FIELD: token,
+    }
     if attempts >= MAX_RECONCILE_ATTEMPTS:
         if await graph_provider.update_node_fields_if_match(
             record_id, _RECORDS, _cleared(attempts), fence,
@@ -339,6 +358,42 @@ async def _record_failure(
         DUPLICATE_RECONCILE_ATTEMPTS_FIELD: attempts,
         DUPLICATE_RECONCILE_DUE_AT_FIELD: now_ms() + DUPLICATE_RECONCILE_GRACE_MS * 2 ** attempts,
     }, fence)
+
+
+async def read_reconcile_token(graph_provider: IGraphDBProvider, record_id: str) -> int | None:
+    """The record's arm token as it stands now (None: never armed), read before a reconcile."""
+    record = await graph_provider.get_document(record_id, _RECORDS, raise_on_error=True)
+    token = (record or {}).get(DUPLICATE_RECONCILE_TOKEN_FIELD)
+    return token if isinstance(token, int) else None
+
+
+async def arm_pending_reconcile(graph_provider: IGraphDBProvider, record_id: str, now_ms: Callable[[], int] | None = None) -> None:
+    """Arm the retry trigger: pending, attempts reset, due after the grace, and the token one higher, in one write.
+
+    The write is fenced on the token it read, so two arms (even in one millisecond) never share a token.
+    """
+    for _ in range(3):
+        token = await read_reconcile_token(graph_provider, record_id)
+        if await graph_provider.update_node_fields_if_match(
+            record_id, _RECORDS,
+            {
+                DUPLICATE_RECONCILE_PENDING_FIELD: True,
+                DUPLICATE_RECONCILE_ATTEMPTS_FIELD: 0,
+                DUPLICATE_RECONCILE_DUE_AT_FIELD: (now_ms or get_epoch_timestamp_in_ms)() + DUPLICATE_RECONCILE_GRACE_MS,
+                DUPLICATE_RECONCILE_TOKEN_FIELD: (token or 0) + 1,
+            },
+            {DUPLICATE_RECONCILE_TOKEN_FIELD: token},
+        ):
+            return
+    raise RuntimeError("could not arm the duplicate reconcile: the token kept moving")
+
+
+async def clear_pending_reconcile(graph_provider: IGraphDBProvider, record_id: str, token: int | None) -> bool:
+    """Clear the pending flag only while the token is still the one read before the reconcile: an arm made
+    meanwhile (a later promotion) keeps its flag. Returns whether the flag was cleared."""
+    return bool(await graph_provider.update_node_fields_if_match(
+        record_id, _RECORDS, {DUPLICATE_RECONCILE_PENDING_FIELD: False}, {DUPLICATE_RECONCILE_TOKEN_FIELD: token},
+    ))
 
 
 def _cleared(attempts: int) -> dict[str, Any]:
@@ -359,6 +414,9 @@ def _int(value: object) -> int:
 __all__ = [
     "MAX_RECONCILE_ATTEMPTS",
     "DuplicateReconciler",
+    "arm_pending_reconcile",
+    "clear_pending_reconcile",
+    "read_reconcile_token",
     "rearm_failed_reconcile",
     "retry_pending_duplicate_reconciles",
 ]

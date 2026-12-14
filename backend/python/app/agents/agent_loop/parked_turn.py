@@ -13,13 +13,18 @@ answered. One that would be too large isn't kept; the answer then uses the histo
 It goes back where its copy is, found by its own tool calls: other people may have written after it
 (a room), and their rows stay as the history gives them. A part of the turn whose copy the history no
 longer carries (removed, or blanked because the person can't read what it used any more) is never
-put back.
+put back. A chat others read gives each request the earlier replies' text alone, never their tool
+results (Node's `answersOnlyTurns`): there no copy of an approval card's turn holds a call, and the
+turn goes back in place of the person's own reply that closed it with that card's waiting line, right
+after their own question (`_own_closing_reply`). A blanked or removed reply has no such line.
 
 Its citation refs (`ref1`) are numbered per request, and the request that answers numbers its own
 afresh: the call the person allowed runs first, so its results take the numbers the turn's refs had.
 So the turn is kept with what its refs stood for, and put back with each made a ref of the answering
 request for the same source (`carry_request_refs`): a fact the model took from a record never cites
-the page the card fetched.
+the page the card fetched. The blocks its refs name are kept too, for the citations alone
+(`CITED_BLOCKS`): the answering request reads none of them, so without them the fact would cite
+nothing. They never join the request's results, which the prompt and the label read.
 """
 from __future__ import annotations
 
@@ -67,6 +72,9 @@ QUESTION_TTL_SECONDS = 86400
 VISIBLE_TOOLS = "_parked_turn_visible_tools"
 _STOPPED = "_parked_turn_stopped_calls"
 _MAX_BYTES = 900_000
+# `context.tool_state`: the blocks the refs of a turn put back stand for, as the citations of this request's answer
+# read them (`CitationCollector.final_results`); never the request's own results.
+CITED_BLOCKS = "_parked_turn_cited_blocks"
 # Each result is kept up to the size an approved call's result is given to the model.
 _MAX_RESULT_CHARS = 20_000
 _MESSAGE = TypeAdapter(Message)
@@ -172,6 +180,36 @@ def _span(messages: list[Any], ids: set[str], sender_ref: Optional[str]) -> Opti
     return start, stop
 
 
+def _is_own_question(message: Message, sender_ref: Optional[str]) -> bool:
+    """The person's own question (`history.render_user_turn` names their rows in a room), not an answer to a card."""
+    if not isinstance(message, UserMessage) or message.injected:
+        return False
+    text = _text(message.content).lstrip()
+    if sender_ref is not None:
+        named = next((n for n in (f"[{sender_ref}]:", f"[{sender_ref} · private]:") if text.startswith(n)), None)
+        if named is None:
+            return False
+        text = text[len(named):].lstrip()
+    return not text.startswith((ASK_USER_QUESTION_RESUME_PREFIX, _TOOL_APPROVAL_PREFIX))
+
+
+def _own_closing_reply(messages: list[Any], turn: list[Any], call_id: str, sender_ref: Optional[str]) -> Optional[int]:
+    """Where a history of the replies' text alone keeps the turn that stopped on the card for `call_id`: the person's
+    own reply right after their own question, closing with that card's waiting line (the call's result in the kept
+    turn). The newest such reply; None when there is none, as for a reply blanked or removed since."""
+    waiting = next(
+        (m.content for m in turn if isinstance(m, ToolMessage) and m.tool_call_id == call_id and isinstance(m.content, str)),
+        "",
+    ).strip()
+    if not waiting.startswith(WAITING_PREFIX):
+        return None
+    found: Optional[int] = None
+    for i in range(1, len(messages)):
+        if closes_a_stopped_turn(messages[i]) and waiting in _text(messages[i].content) and _is_own_question(messages[i - 1], sender_ref):
+            found = i
+    return found
+
+
 def _own_parts(context: "AgentContext", messages: list[Any]) -> list[list[Any]]:
     """The run's own messages, in the parts the model had them in: from the person's question on, or,
     for a run that carried on a turn this request put back, that turn where it stands and what the run
@@ -271,6 +309,45 @@ def _refs_of(context: "AgentContext", turn: list[Any]) -> dict[str, str]:
     return {ref: known[ref] for ref in sorted(used) if ref in known}
 
 
+def _cited_blocks(context: "AgentContext", refs: dict[str, str]) -> list[dict[str, Any]]:
+    """The result blocks of this request the turn's refs stand for, as a citation is made of one: its text, its address
+    and its metadata, with what the record of its block says filled in where the block doesn't."""
+    from app.utils.chat_helpers import group_child_results
+
+    wanted = set(refs.values())
+    records = context.tool_state.get("virtual_record_id_to_result") or {}
+    found: dict[str, dict[str, Any]] = {}
+    for doc in context.tool_state.get("final_results") or []:
+        if not isinstance(doc, dict):
+            continue
+        for block in group_child_results(doc) or [doc]:
+            url = block.get("block_web_url") if isinstance(block, dict) else None
+            if url not in wanted or url in found:
+                continue
+            content = block.get("content")
+            content = content[0] if isinstance(content, tuple) and content else content
+            if not isinstance(content, str) or not content:
+                continue
+            metadata = dict(block.get("metadata") or {})
+            vrid = block.get("virtual_record_id") or metadata.get("virtualRecordId")
+            record = records.get(vrid) if isinstance(records, dict) and vrid else None
+            if isinstance(record, dict):
+                for key, field in (("origin", "origin"), ("recordName", "record_name"), ("recordId", "id"), ("mimeType", "mime_type")):
+                    if not metadata.get(key) and record.get(field):
+                        metadata[key] = record.get(field)
+            found[url] = json.loads(json.dumps(
+                {"block_web_url": url, "content": content, "metadata": metadata, "virtual_record_id": vrid},
+                default=str,
+            ))
+    # A turn put back by this request and stopped again: the blocks it kept are only in `CITED_BLOCKS`, as this
+    # request read none of them. A block this request read itself comes first.
+    for block in context.tool_state.get(CITED_BLOCKS) or []:
+        url = block.get("block_web_url") if isinstance(block, dict) else None
+        if url in wanted and url not in found and isinstance(block.get("content"), str):
+            found[url] = block
+    return list(found.values())
+
+
 def _carried(context: "AgentContext", part: list[Any], refs: object) -> list[Any]:
     """A part of the kept turn with its refs made this request's, each for the source it stood for (`refs`, as the turn
     was kept); a ref it doesn't name (a turn kept before refs were) can't be cited."""
@@ -310,6 +387,10 @@ async def keep(context: "AgentContext", agent: "Agent", *, call_id: Optional[str
         if len(json.dumps(record, default=str)) > _MAX_BYTES:
             log_event(logger, "parked_turn.not_kept", reason="too_large")
             return
+        # The blocks its refs cite, while the turn still fits with them: without them a fact cites nothing.
+        cited = {**record, "cited": _cited_blocks(context, record["refs"])}
+        if cited["cited"] and len(json.dumps(cited, default=str)) <= _MAX_BYTES:
+            record = cited
         await context.config_service.set_config(
             _path(context.conversation_id, context.user_id), record, ttl_seconds=max(stopped.values()),
             keep_in_cache=False,
@@ -354,13 +435,20 @@ async def restore(context: "AgentContext", history: "ContextManager", *, call_id
     messages = list(await history.messages())
     sender_ref = _sender_ref(context)
     placed: list[tuple[tuple[int, int], list[Any], set[str]]] = []
-    for part in _parts_of(turn, raw.get("parts")):
+    parts = _parts_of(turn, raw.get("parts"))
+    for part in parts:
         ids = _call_ids(part)
         span = _span(messages, ids, sender_ref) if ids else None
         if span is not None:
             placed.append((span, part, ids))
     spans = sorted(span for span, _, _ in placed)
     overlapping = any(spans[i][1] > spans[i + 1][0] for i in range(len(spans) - 1))
+    if not placed and len(parts) == 1:
+        # No call of the turn is in the history: a chat others read, whose history has the replies' text alone. A turn
+        # kept in parts had other people's rows between them, and is put back only where its copies are.
+        at = _own_closing_reply(messages, turn, call_id, sender_ref)
+        if at is not None:
+            placed = [((at, at + 1), turn, _call_ids(turn))]
     if overlapping or not any(call_id in ids for _, _, ids in placed):
         log_event(logger, "parked_turn.not_restored", reason="not_in_history")
         return None
@@ -377,6 +465,10 @@ async def restore(context: "AgentContext", history: "ContextManager", *, call_id
     for message in messages:
         await history.add(message)
     _note_results(placed)
+    context.tool_state[CITED_BLOCKS] = [
+        b for b in raw.get("cited") or []
+        if isinstance(b, dict) and isinstance(b.get("block_web_url"), str) and isinstance(b.get("content"), str)
+    ]
     context.tool_state[_CARRIED_ON] = {"callIds": sorted(set().union(*(ids for _, _, ids in placed)))}
     names = raw.get("visibleTools")
     return [n for n in names if isinstance(n, str)] if isinstance(names, list) else []

@@ -25,6 +25,8 @@ on:
       - 'deployment/docker-compose/tests/pg_image_rev_test.sh'
       - 'deployment/docker-compose/tests/fixtures/pgbackrest-info.json'
       - 'deployment/docker-compose/docker-compose.postgres-only.yml'
+      - 'deployment/docker-compose/docker-compose.postgres-graph.yml'
+      - 'deployment/docker-compose/install.sh'
       - 'backend/db/**'
       - 'deployment/docker-compose/tests/pg_entrypoint_layout_test.sh'
       - 'deployment/docker-compose/tests/pg_restore_reach_test.sh'
@@ -108,8 +110,14 @@ jobs:
       - name: Migration job and the document-store override
         run: bash deployment/docker-compose/tests/postgres_migrate_test.sh
 
+      - name: A fresh install's metrics exporters log in
+        run: bash deployment/docker-compose/tests/postgres_metrics_test.sh
+
       - name: The PostgreSQL-only override starts no other store
         run: bash deployment/docker-compose/tests/postgres_only_test.sh
+
+      - name: Documents and graph on PostgreSQL with Redis and Qdrant render no MongoDB or Neo4j
+        run: bash deployment/docker-compose/tests/postgres_graph_overlay_test.sh
 
       - name: Server and pooler under the Helm chart's pod restrictions
         run: bash deployment/docker-compose/tests/postgres_nonroot_test.sh

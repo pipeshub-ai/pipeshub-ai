@@ -20,6 +20,7 @@ from app.api.routes import agent, ai_models_registry, mcp_servers, skills, tools
 from app.connectors.api import router
 from app.connectors.sources.localKB.api import knowledge_hub_router
 from app.connectors.sources.localKB.handlers.kb_service import KnowledgeBaseService
+from app.core.org_context import for_org
 from app.services.graph_db.arango.arango_http_provider import ArangoHTTPProvider
 from app.services.graph_db.neo4j.neo4j_provider import Neo4jProvider
 from app.services.graph_db.postgres import kb as postgres_kb
@@ -102,17 +103,28 @@ async def test_an_unknown_ai_model_provider_is_not_named(monkeypatch: pytest.Mon
     assert (refused.status_code, refused.detail) == (404, "Provider not found")
 
 
-def _skills_manager(monkeypatch: pytest.MonkeyPatch, **methods) -> None:
+def _skills_manager(monkeypatch: pytest.MonkeyPatch, **methods) -> SimpleNamespace:
     manager = SimpleNamespace(**{name: AsyncMock(**spec) for name, spec in methods.items()})
-    monkeypatch.setattr(skills, "_build_manager", AsyncMock(return_value=(manager, {})))
-    monkeypatch.setattr(skills, "_reject_if_builtin_skill", AsyncMock())
-    monkeypatch.setattr(skills, "_moderation_manager", AsyncMock(return_value=(manager, SimpleNamespace(source=None))))
+    # The skill is nobody's shared one, so a version route reads it as its editor would.
+    ctx = {"store": SimpleNamespace(sharing=AsyncMock(return_value=None))}
+    monkeypatch.setattr(skills, "_build_manager", AsyncMock(return_value=(manager, ctx)))
+    # A route whose test stubs get_skill runs its real lookup (_reject_if_builtin_skill, or for a delete
+    # _moderation_manager, as a caller who is no admin), so the stub's miss is what answers; the others skip it.
+    if "get_skill" in methods:
+        monkeypatch.setattr(skills, "_is_admin", AsyncMock(return_value=False))
+    else:
+        monkeypatch.setattr(skills, "_reject_if_builtin_skill", AsyncMock())
+        monkeypatch.setattr(skills, "_moderation_manager", AsyncMock(return_value=(manager, SimpleNamespace(source=None))))
+    return manager
 
 
 @pytest.mark.parametrize("route, args, methods, detail", [
     ("deprecate_skill", (EMAIL, SimpleNamespace(reason="r", replaced_by=None)),
      {"deprecate": {"return_value": False}}, "Skill not found."),
-    ("delete_skill", (EMAIL,), {"delete": {"return_value": False}}, "Skill not found."),
+    # A delete may read the skill first, to decide who may delete it.
+    ("delete_skill", (EMAIL,),
+     {"get_skill": {"side_effect": RegistryError(f"Skill {EMAIL!r} not found")}, "delete": {"return_value": False}},
+     "Skill not found."),
     ("get_version", (EMAIL, EMAIL), {"get_version": {"return_value": None}}, "Skill version not found."),
     ("write_resource", (EMAIL, SimpleNamespace(path="a.md", content="x")),
      {"write_resource": {"return_value": False}}, "Skill not found."),
@@ -120,12 +132,15 @@ def _skills_manager(monkeypatch: pytest.MonkeyPatch, **methods) -> None:
      "Resource not found for this skill."),
 ])
 async def test_an_unknown_skill_is_not_named(monkeypatch: pytest.MonkeyPatch, route, args, methods, detail) -> None:
-    _skills_manager(monkeypatch, **methods)
+    manager = _skills_manager(monkeypatch, **methods)
     kwargs = {"detach": False} if route == "delete_skill" else {}
 
     refused = await _refusal(getattr(skills, route)(MagicMock(), *args, **kwargs))
 
     assert (refused.status_code, refused.detail) == (404, detail)
+    if "get_skill" in methods:
+        manager.get_skill.assert_awaited_once_with(EMAIL)
+        manager.delete.assert_not_awaited()  # the lookup's miss answers before anything is deleted
 
 
 @pytest.mark.parametrize("store_text, detail", [
@@ -214,7 +229,8 @@ async def test_an_unknown_oauth_config_is_not_named(monkeypatch: pytest.MonkeyPa
 
     assert (refused.status_code, refused.detail) == (404, "OAuth config not found or access denied")
     assert EMAIL not in _logged(logger)
-    logger.error.assert_any_call("OAuth config not found or access denied")
+    # Expected for an unknown id, so not an error.
+    logger.info.assert_any_call("OAuth config not found or access denied")
 
 
 async def test_an_unknown_filter_field_is_not_named(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -299,6 +315,7 @@ async def test_an_unknown_parent_folder_is_not_named() -> None:
 async def test_a_record_outside_the_knowledge_base_is_not_named(kb_context) -> None:
     service = _kb_service(_get_kb_context_for_record=kb_context)
 
-    result = await service.move_record("kb1", EMAIL, None, "u1")
+    with for_org("o1", job="t"):  # as in a request: the service reads the caller in the bound org
+        result = await service.move_record("kb1", EMAIL, None, "u1")
 
     assert (result["code"], result["reason"]) == (404, "The record was not found in this knowledge base.")

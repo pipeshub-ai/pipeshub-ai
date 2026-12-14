@@ -1,9 +1,10 @@
 'use client';
 
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { Flex, Text } from '@radix-ui/themes';
 import { useTranslation } from 'react-i18next';
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
+import { FilterPanelFooterExtras } from '@/config';
 import { MobileBottomSheet } from '@/app/components/ui/mobile-bottom-sheet';
 import { ICON_SIZES } from '@/lib/constants/icon-sizes';
 import { useChatStore, ctxKeyFromAgent, getEffectiveModel } from '@/chat/store';
@@ -13,8 +14,10 @@ import type { CollectionScopeSelection } from '@/chat/components/chat-panel/expa
 import { AgentScopedResourcesPanel } from '@/chat/components/chat-panel/expansion-panels/agent-scoped-resources-panel';
 import { UniversalAgentResourcesPanel } from '@/chat/components/chat-panel/expansion-panels/universal-agent-resources-panel';
 import { ModelSelectorPanel } from '@/chat/components/chat-panel/expansion-panels/model-selector/model-selector-panel';
+import { ComposerFiltersPanel } from '@/chat/components/composer-filters/composer-filters-popover';
+import { useComposerFilterCount } from '@/chat/components/composer-filters/use-composer-filters';
 
-type ActivePanel = 'root' | 'models' | 'connectors' | 'agent-resources' | 'universal-agent-resources';
+type ActivePanel = 'root' | 'models' | 'connectors' | 'agent-resources' | 'universal-agent-resources' | 'filters';
 
 interface MobileQueryOptionsSheetProps {
   open: boolean;
@@ -29,6 +32,10 @@ interface MobileQueryOptionsSheetProps {
    */
   selection?: CollectionScopeSelection;
   onSelectionChange?: (next: CollectionScopeSelection) => void;
+  /** Offer "Answer only from" (not in web search or while regenerating). */
+  showFilters?: boolean;
+  /** Open straight on the filters, as a chip above the message box does. */
+  initialPanel?: 'root' | 'filters';
 }
 
 /**
@@ -46,8 +53,13 @@ export function MobileQueryOptionsSheet({
   agentId,
   selection: selectionProp,
   onSelectionChange,
+  showFilters = false,
+  initialPanel = 'root',
 }: MobileQueryOptionsSheetProps) {
   const [activePanel, setActivePanel] = useState<ActivePanel>('root');
+  useEffect(() => {
+    if (open) setActivePanel(initialPanel === 'filters' && showFilters ? 'filters' : 'root');
+  }, [open, initialPanel, showFilters]);
   const { t } = useTranslation();
 
   const settings = useChatStore((s) => s.settings);
@@ -85,6 +97,7 @@ export function MobileQueryOptionsSheet({
     'universal-agent-resources': t('chat.agentResources.sheetTitle', {
       defaultValue: 'Connectors, collections & actions',
     }),
+    filters: t('chat.composerFilters.title'),
   };
 
   return (
@@ -99,8 +112,10 @@ export function MobileQueryOptionsSheet({
           queryMode={settings.queryMode}
           onNavigate={setActivePanel}
           isAgentChat={isAgentChat}
+          showFilters={showFilters}
         />
       )}
+      {activePanel === 'filters' && <ComposerFiltersPanel agentKey={isAgentChat ? agentId : null} selection={selection} hideTitle />}
       {activePanel === 'models' && (
         <ModelSelectorPanel
           selectedModel={displayModel}
@@ -111,7 +126,11 @@ export function MobileQueryOptionsSheet({
         />
       )}
       {activePanel === 'connectors' && (
-        <CollectionsTab selection={selection} onSelectionChange={setFilters} />
+        <>
+          <CollectionsTab selection={selection} onSelectionChange={setFilters} />
+          {/* The same footer the desktop filter panel draws, so a filter added there is reachable on a phone too. */}
+          <FilterPanelFooterExtras selection={selection} onSelectionChange={setFilters} />
+        </>
       )}
       {activePanel === 'agent-resources' && (
         <Flex
@@ -141,10 +160,12 @@ interface RootPanelProps {
   queryMode: QueryMode;
   onNavigate: (panel: ActivePanel) => void;
   isAgentChat?: boolean;
+  showFilters?: boolean;
 }
 
-function RootPanel({ queryMode, onNavigate, isAgentChat }: RootPanelProps) {
+function RootPanel({ queryMode, onNavigate, isAgentChat, showFilters }: RootPanelProps) {
   const { t } = useTranslation();
+  const setCount = useComposerFilterCount();
 
   return (
     <Flex direction="column" gap="5">
@@ -159,6 +180,15 @@ function RootPanel({ queryMode, onNavigate, isAgentChat }: RootPanelProps) {
             label={t('chat.models', { defaultValue: 'Models' })}
             onClick={() => onNavigate('models')}
           />
+          {showFilters && (
+            <ManageRow
+              icon="tune"
+              label={t('chat.composerFilters.button')}
+              subtitle={setCount > 0 ? t('chat.composerFilters.setCount', { count: setCount }) : t('chat.composerFilters.title')}
+              onClick={() => onNavigate('filters')}
+              testId="mobile-composer-filters"
+            />
+          )}
           {!isAgentChat && (queryMode !== 'web-search' && queryMode !== 'agent') ? (
             <ManageRow
               icon="hub"
@@ -198,19 +228,31 @@ interface ManageRowProps {
   subtitle?: string;
   onClick?: () => void;
   disabled?: boolean;
+  testId?: string;
 }
 
-function ManageRow({ icon, label, subtitle, onClick, disabled }: ManageRowProps) {
+function ManageRow({ icon, label, subtitle, onClick, disabled, testId }: ManageRowProps) {
   const [isHovered, setIsHovered] = useState(false);
   return (
     <Flex
       align="center"
       justify="between"
+      role="button"
+      tabIndex={disabled ? -1 : 0}
+      aria-disabled={disabled || undefined}
+      data-testid={testId}
       onClick={disabled ? undefined : onClick}
+      onKeyDown={(e) => {
+        if (disabled || (e.key !== 'Enter' && e.key !== ' ')) return;
+        e.preventDefault();
+        onClick?.();
+      }}
       onMouseEnter={() => setIsHovered(true)}
       onMouseLeave={() => setIsHovered(false)}
       style={{
         padding: 'var(--space-3) var(--space-4)',
+        minHeight: 44,
+        boxSizing: 'border-box',
         borderRadius: 'var(--radius-1)',
         border: '1px solid var(--olive-3)',
         backgroundColor: isHovered && !disabled ? 'var(--olive-3)' : 'var(--olive-2)',

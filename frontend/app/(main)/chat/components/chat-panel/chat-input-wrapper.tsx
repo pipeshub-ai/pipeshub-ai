@@ -23,11 +23,13 @@ import { InteractionWaitingBar } from '../interaction-waiting-bar';
 import { JobAskFloat } from '../job-ask/job-ask-float';
 import { sendChatMessage } from '../../send-chat-message';
 import { i18n } from '@/lib/i18n';
+import { toast } from '@/lib/store/toast-store';
 import { readAccessNotices } from '@/app/components/feedback/access-notice';
 import { chatSlots } from '@/config';
 import type { ComposerSendExtra } from '../../chat-extension';
 import { queueSend, shouldQueueSend } from '../../utils/queued-send';
 import { QueueList } from './queue-list';
+import { SEARCH_FETCH_LIMIT } from '../search-results/narrowing';
 
 // Module-level abort controller for cancelling in-flight searches
 let currentSearchAbort: AbortController | null = null;
@@ -51,6 +53,9 @@ export function ChatInputWrapper() {
   const composerSend = chatSlots.useComposerSend({ isAgentChat, agentId: effectiveAgentId ?? null });
   const queueSends = composerSend.queueSends !== false;
   const openSlotId = useChatStore((s) => s.activeSlotId);
+  const isTemporaryChat = useChatStore((s) =>
+    s.activeSlotId ? Boolean(s.slots[s.activeSlotId]?.isTemporaryChat) : false,
+  );
 
   useEffect(() => {
     if (effectiveAgentId) {
@@ -101,7 +106,7 @@ export function ChatInputWrapper() {
 
     const request: SearchRequest = {
       query,
-      limit: 10,
+      limit: SEARCH_FETCH_LIMIT,
       filters: buildAssistantApiFilters(store.settings.filters),
     };
 
@@ -189,9 +194,15 @@ export function ChatInputWrapper() {
     let store = useChatStore.getState();
 
     // Search mode: direct API call, no slots/runtime (disabled for agent-scoped chat)
-    // Attachments are not supported in search mode — silently ignored.
     if (store.settings.mode === 'search' && !isAgentChat) {
       if (message.trim()) handleSearchSubmit(message.trim());
+      if (attachments && attachments.length > 0) {
+        toast.info(
+          i18n.t('chat.attachments.notUsedInSearch', {
+            defaultValue: "Search doesn't use attachments, so your files weren't included.",
+          }),
+        );
+      }
       return;
     }
 
@@ -229,7 +240,7 @@ export function ChatInputWrapper() {
       <QueueList slotId={openSlotId} />
       <ChatInput
         onSend={handleSend}
-        placeholder={composerSend.placeholder}
+        placeholder={composerSend.placeholder ?? (isTemporaryChat ? i18n.t('chat.temporaryChatPlaceholder') : undefined)}
         sendDuringRun={composerSend.sendDuringRun}
         queueDuringRun={queueSends}
         onUploadFile={handleUploadFile}

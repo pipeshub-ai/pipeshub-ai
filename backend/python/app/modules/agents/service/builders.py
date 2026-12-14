@@ -4,10 +4,11 @@ servers, knowledge, skills), moved verbatim out of `app/api/routes/agent.py`."""
 import asyncio
 import json
 import uuid
-from collections.abc import Awaitable, Callable, Iterable
+from collections.abc import Awaitable, Callable, Iterable, Mapping
 from logging import Logger
 from typing import TYPE_CHECKING, Any
 
+from app.agents.agent_purge import stores_agent_org_id
 from app.agents.openapi import attachments as api_toolset_attachments
 from app.agents.openapi.service import ApiToolsetError
 from app.agents.openapi.store import ApiToolsetStore
@@ -17,11 +18,15 @@ from app.config.constants.ai_models import (
     validate_reasoning_effort,
 )
 from app.config.constants.arangodb import CollectionNames, Connectors
+from app.connectors.core.base.data_processor.permission_sync_gate import (
+    gated as gated_connector,
+)
 from app.connectors.core.base.data_store.graph_data_store import (
     GraphDataStore,
     ensure_written,
 )
 from app.connectors.core.registry.connector_builder import ConnectorScope
+from app.core.org_context import bound_org_id
 from app.harness.tool_identity.settings import instance_tool_ids_enabled
 from app.modules.agents.knowledge_scope import (
     UnreadableSourceLimitError,
@@ -43,6 +48,12 @@ SPLIT_PATH_EXPECTED_PARTS = 2  # Expected parts when splitting path with "/" sep
 
 
 _SUPPORTED_WEB_SEARCH_PROVIDERS = frozenset(WEB_SEARCH_PROVIDERS)
+
+
+def _in_org(nodes: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """New agent nodes carry the request's org, so an org's agents can be found without walking their creators."""
+    org_id = bound_org_id()
+    return [{**node, "orgId": org_id} for node in nodes] if org_id and stores_agent_org_id() else nodes
 
 
 def sa_forces_org_sharing() -> bool:
@@ -170,6 +181,7 @@ def _parse_toolsets(raw_toolsets: list[Any]) -> dict[str, dict[str, Any]]:
     The key of the returned dict is the toolset name (lowercase); with
     instance-scoped tool ids on (P2.2), a toolset bound to an instance is keyed
     by name and instance, so two instances of one type stay two toolsets.
+    With it off, two instances of one type are refused, as for MCP servers.
     Each value carries the parsed fields: its ``name`` and optional instanceId.
     """
     toolsets_with_tools = {}
@@ -204,6 +216,11 @@ def _parse_toolsets(raw_toolsets: list[Any]) -> dict[str, dict[str, Any]]:
                 "instanceId": instance_id,
                 "instanceName": instance_name,
             }
+        elif instance_id and toolsets_with_tools[entry_key].get("instanceId") not in (None, "", instance_id):
+            # Keyed by type, the second instance's tools would run with the first one's credentials.
+            raise InvalidRequestError(
+                f"Cannot attach two instances of the same action ('{toolset_name}') to one agent."
+            )
         elif instance_id and not toolsets_with_tools[entry_key].get("instanceId"):
             # Update instanceId if not yet set
             toolsets_with_tools[entry_key]["instanceId"] = instance_id
@@ -253,6 +270,15 @@ def _parse_knowledge_sources(raw_knowledge: list[Any]) -> dict[str, dict[str, An
             filters = json.loads(filters) if filters.strip() else {}
         if not isinstance(filters, dict):
             filters = {}
+        nodes = filters.get("nodes")
+        if nodes is not None and not (
+            isinstance(nodes, list)
+            and all(isinstance(n, dict) and isinstance(n.get("id", ""), str) for n in nodes)
+        ):
+            raise InvalidRequestError(
+                f"The filters of knowledge source '{connector_id}' cannot be read. "
+                "Give nodes as a list of objects whose id is a string."
+            )
 
         knowledge_sources[connector_id] = {
             "connectorId": connector_id,
@@ -360,7 +386,7 @@ async def _create_toolset_edges(
 
     # Batch create all toolset nodes
     result = await graph_provider.batch_upsert_nodes(
-        toolset_nodes, CollectionNames.AGENT_TOOLSETS.value, transaction=transaction
+        _in_org(toolset_nodes), CollectionNames.AGENT_TOOLSETS.value, transaction=transaction
     )
     if not result:
         return created_toolsets, [{"name": "all", "error": "Failed to create toolset nodes"}]
@@ -412,7 +438,7 @@ async def _create_toolset_edges(
     # silently even when the referenced node was never created.
     if tool_nodes:
         result = await graph_provider.batch_upsert_nodes(
-            tool_nodes, CollectionNames.AGENT_TOOLS.value, transaction=transaction
+            _in_org(tool_nodes), CollectionNames.AGENT_TOOLS.value, transaction=transaction
         )
         if not result:
             raise RuntimeError("Failed to create tool nodes")
@@ -883,7 +909,7 @@ async def _create_mcp_server_edges(
 
     # Batch create all MCP server nodes
     result = await graph_provider.batch_upsert_nodes(
-        mcp_server_nodes, CollectionNames.AGENT_MCP_SERVERS.value, transaction=transaction
+        _in_org(mcp_server_nodes), CollectionNames.AGENT_MCP_SERVERS.value, transaction=transaction
     )
     if not result:
         if raise_on_failure:
@@ -937,7 +963,7 @@ async def _create_mcp_server_edges(
     # silently even when the referenced node was never created.
     if tool_nodes:
         result = await graph_provider.batch_upsert_nodes(
-            tool_nodes, CollectionNames.AGENT_TOOLS.value, transaction=transaction
+            _in_org(tool_nodes), CollectionNames.AGENT_TOOLS.value, transaction=transaction
         )
         if not result:
             raise RuntimeError("Failed to create MCP tool nodes")
@@ -1139,7 +1165,7 @@ async def _create_knowledge_edges(
     # Raise, as the toolset and MCP helpers do: returning quietly reported success
     # for an agent whose previous knowledge update_agent had just removed.
     result = await graph_provider.batch_upsert_nodes(
-        knowledge_nodes, CollectionNames.AGENT_KNOWLEDGE.value, transaction=transaction
+        _in_org(knowledge_nodes), CollectionNames.AGENT_KNOWLEDGE.value, transaction=transaction
     )
     if not result:
         raise RuntimeError("Failed to create knowledge nodes")
@@ -1301,6 +1327,34 @@ def _parse_skills(raw_skills: list[Any]) -> list[str]:
     return names
 
 
+async def _skill_creations(
+    names: list[str], user_key: str, graph_provider: IGraphDBProvider, transaction: str | None = None,
+) -> dict[str, Mapping[str, Any] | None]:
+    """The creation of the skill under each name now (`GraphSkillStore.creation`)."""
+    from app.core.org_context import current_org_id
+    from app.edition_services import skill_store
+
+    store = skill_store(graph_provider, current_org_id(), user_key)
+    return {name: await store.creation(name, transaction=transaction) for name in names}
+
+
+def _links_creation(
+    link: Mapping[str, Any], creation: Mapping[str, Any], earlier: Mapping[str, Any] | None,
+) -> bool:
+    """Whether an agent's skill link was made to the creation of the skill that holds its name now. A link made before
+    links carried the generation counts when `earlier`, the creation read before the read that found the link, is this
+    same one: a skill's delete takes its links with it, so a link found while one creation held the name throughout
+    was made to it. A skill from before generations gets its first on an edit, which keeps its creation's time and
+    author; a skill created again under the name has its own."""
+    if link.get("toGeneration"):
+        return link["toGeneration"] == creation.get("generation")
+    if earlier is None:
+        return False
+    if earlier.get("generation") is None and creation.get("generation") is not None:
+        return all(earlier.get(f) == creation.get(f) for f in ("createdAtTimestamp", "createdBy"))
+    return earlier.get("generation") == creation.get("generation")
+
+
 async def _create_skill_edges(
     agent_key: str,
     skill_names: list[str],
@@ -1308,6 +1362,8 @@ async def _create_skill_edges(
     graph_provider: IGraphDBProvider,
     logger: Logger,
     transaction: str | None = None,
+    already_linked: Mapping[str | None, Mapping[str, Any]] | None = None,
+    earlier_creations: Mapping[str, Mapping[str, Any] | None] | None = None,
 ) -> list[str]:
     """Create `agentHasSkill` edges from an agent to each assigned skill —
     mirrors `_create_toolset_edges`/`_create_knowledge_edges` in shape, but
@@ -1319,9 +1375,17 @@ async def _create_skill_edges(
     can share it. Any name that doesn't resolve is logged
     and skipped rather than failing the whole create/update — a stale
     skill reference in the payload should never block agent creation.
+
+    A name in `already_linked` (the agent's links before this save, by name) is linked again without those checks
+    while it names the same creation of the skill: a save keeps what the agent has, so a skill switched off,
+    deprecated or owned by someone else stays assigned, and the run decides whether to use it (`skills.offer`). A
+    skill created under that name since is another skill, and is checked like any new name. A link without a
+    generation needs its name's creation in `earlier_creations`, read before the link was (`_links_creation`).
     """
     if not skill_names:
         return []
+    already_linked = already_linked or {}
+    earlier_creations = earlier_creations or {}
 
     from app.agent_loop_lib.modules.providers.skills.base import SkillStatus
     from app.core.org_context import current_org_id
@@ -1335,7 +1399,13 @@ async def _create_skill_edges(
     linked_names: list[str] = []
 
     for name in skill_names:
-        status = await store.get_status(name, transaction=transaction)
+        creation = await store.creation(name, transaction=transaction)
+        prior = already_linked.get(name)
+        status, kept_at = None, None
+        if prior is not None and creation is not None and _links_creation(prior, creation, earlier_creations.get(name)):
+            status, kept_at = SkillStatus.ACTIVE.value, int(prior.get("createdAtTimestamp") or 0)
+        if status is None:
+            status = await store.get_status(name, transaction=transaction)
         if status is None:
             log_event(logger, "agent.skill.skipped", reason=await store.hidden_reason(name, transaction=transaction), skill=name)
             continue
@@ -1346,13 +1416,17 @@ async def _create_skill_edges(
             # deprecated skill the UI never offers.
             log_event(logger, "agent.skill.skipped", reason="inactive", skill=name)
             continue
-        edges.append({
+        edge: dict[str, Any] = {
             "_from": f"{CollectionNames.AGENT_INSTANCES.value}/{agent_key}",
             "_to": f"{skills_collection}/{org_id}_{name}",
             "skillName": name,
-            "createdAtTimestamp": time,
+            # A link kept keeps when it was first made, not this worker's clock.
+            "createdAtTimestamp": kept_at if kept_at is not None else time,
             "updatedAtTimestamp": time,
-        })
+        }
+        if creation is not None and creation.get("generation"):
+            edge["toGeneration"] = creation["generation"]
+        edges.append(edge)
         linked_names.append(name)
 
     if edges:
@@ -1554,13 +1628,39 @@ def _assert_no_personal_toolsets(
         )
 
 
+async def _assert_knowledge_sources_exist(
+    connector_ids: Iterable[str], graph_provider: IGraphDBProvider, org_id: str,
+) -> None:
+    """Every knowledge source attached to an agent must exist and be visible in the caller's
+    organisation. A connectorId that resolves to nothing would be stored and then resolve to an
+    unknown source on every turn, so it is refused here, as a missing action or MCP server is."""
+    ids = list(dict.fromkeys(connector_ids))
+    if not ids:
+        return
+    try:
+        apps = await graph_provider.get_org_apps(org_id, active_only=False, raise_on_error=True, app_ids=ids)
+    except Exception as e:
+        error_class.mark_error(e, hide_text=True)  # the store's text can quote what was sent
+        raise AgentError(
+            "This agent's knowledge couldn't be checked, so it can't be saved right now. Please try again in a moment.",
+            status_code=503,
+        ) from e
+    found = {str(a.get("_key") or a.get("id")) for a in apps}
+    missing = [cid for cid in ids if cid not in found]
+    if missing:
+        raise InvalidRequestError(f"Knowledge source(s) not found: {', '.join(missing)}.")
+
+
 async def _assert_service_account_knowledge(
     connector_ids: Iterable[str], graph_provider: IGraphDBProvider, org_id: str, user_id: str, *, bound: bool,
+    licensed: Callable[[], Awaitable[bool]],
 ) -> None:
     """A service-account agent may be used by anyone in the organisation, so it may only be
     given sources shared with the whole organisation: no personal connector, and a collection
-    only when it is bound to a service account. A source that is not the organisation's (or no
-    longer exists) is refused too. The run applies the same rule."""
+    only when it is bound to a service account. Without a licence key, an unbound agent
+    searches as its creator, so it may only be given the connectors everyone can already see.
+    A source that is not the organisation's (or no longer exists) is refused too. The run
+    applies the same rule."""
     ids = list(dict.fromkeys(connector_ids))
     if not ids:
         return
@@ -1595,4 +1695,22 @@ async def _assert_service_account_knowledge(
         raise InvalidRequestError(
             f"Collections ({', '.join(collections)}) can be attached to a service-account agent only when it is "
             "bound to a service account."
+        )
+    gated = [] if bound else [
+        label(a) for a in apps if a.get("type") != kb and gated_connector(a)
+    ]
+    if not gated:
+        return
+    try:
+        is_licensed = await licensed()
+    except Exception as e:
+        raise AgentError(
+            "The license couldn't be checked, so this agent can't be saved right now. Please try again in a moment.",
+            status_code=503,
+        ) from e
+    if not is_licensed:
+        raise InvalidRequestError(
+            f"Without a license key, an agent that isn't bound to a service account searches as its creator, so it "
+            f"can use only sources everyone in the organization can see. Remove {', '.join(gated)}, or bind the "
+            "agent to a service account."
         )

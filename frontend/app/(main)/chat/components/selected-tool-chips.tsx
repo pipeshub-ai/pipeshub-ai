@@ -10,6 +10,12 @@ import { McpServerIcon } from '@/app/(main)/workspace/mcp-servers/components/mcp
 import { UniversalToolsetRowIcon } from '@/chat/components/chat-panel/expansion-panels/universal-toolset-row-icon';
 import { useChatStore, type ScopedToolGroupRow } from '@/chat/store';
 import { bareToolFullName } from '@/chat/tool-groups';
+import {
+  ATTACHMENT_CHIP_HEIGHT,
+  ATTACHMENT_CHIP_MAX_WIDTH,
+  AttachmentRemoveButton,
+  useRevealOnHoverOrFocus,
+} from '@/app/(main)/chat/components/selected-collections';
 
 /** The tools picked from one action or MCP server instance, as one composer chip shows them. */
 export interface SelectedToolGroup {
@@ -153,6 +159,86 @@ export function ToolGroupIcon({
   );
 }
 
+function ToolGroupChip({
+  group,
+  onRemove,
+  expandable,
+}: {
+  group: SelectedToolGroup;
+  onRemove?: (instanceId: string) => void;
+  expandable: boolean;
+}) {
+  const { t } = useTranslation();
+  const { revealed, handlers } = useRevealOnHoverOrFocus();
+  const label = group.label || t('chat.selectedTools.unknown');
+  return (
+    // The same 28px chip as a selected source, with the same corner remove button.
+    <Flex
+      align="center"
+      gap="2"
+      {...(onRemove ? handlers : null)}
+      style={{
+        position: 'relative',
+        flexShrink: 0,
+        boxSizing: 'border-box',
+        height: ATTACHMENT_CHIP_HEIGHT,
+        maxWidth: ATTACHMENT_CHIP_MAX_WIDTH,
+        paddingLeft: 'var(--space-2)',
+        paddingRight: 'calc(var(--space-2) + var(--space-1) / 2)',
+        backgroundColor: 'var(--surface-raised)',
+        border: '1px solid var(--border-strong)',
+        borderRadius: 'var(--radius-4)',
+      }}
+    >
+      <ToolGroupIcon group={group} size={16} />
+      <Text
+        size="1"
+        weight="medium"
+        style={{
+          color: 'var(--text-primary)',
+          whiteSpace: 'nowrap',
+          overflow: 'hidden',
+          textOverflow: 'ellipsis',
+          minWidth: 0,
+        }}
+      >
+        {t('chat.selectedTools.chip', { name: label, count: group.tools.length })}
+      </Text>
+      {expandable && (
+        <Popover.Root>
+          <Popover.Trigger>
+            <IconButton
+              variant="ghost"
+              size="1"
+              color="gray"
+              aria-label={t('chat.selectedTools.show', { name: label })}
+              style={{ margin: 0, flexShrink: 0, cursor: 'pointer' }}
+            >
+              <MaterialIcon name="expand_more" size={16} color="var(--slate-11)" />
+            </IconButton>
+          </Popover.Trigger>
+          <Popover.Content size="1" style={{ maxWidth: 320, maxHeight: 280, overflowY: 'auto' }}>
+            <Flex direction="column" gap="1">
+              {group.tools.map((tool) => (
+                <Text key={tool.key} size="1" style={{ color: 'var(--slate-12)' }}>
+                  {tool.label}
+                </Text>
+              ))}
+            </Flex>
+          </Popover.Content>
+        </Popover.Root>
+      )}
+      {onRemove && (
+        <AttachmentRemoveButton
+          label={t('chat.selectedTools.remove', { name: label })}
+          onRemove={() => onRemove(group.instanceId)}
+          visible={revealed}
+        />
+      )}
+    </Flex>
+  );
+}
+
 /** One chip per action or MCP server picked: its name and tool count, the tools in a popover, and × to drop them. */
 export function SelectedToolChips({
   groups,
@@ -167,75 +253,13 @@ export function SelectedToolChips({
   /** Wrap onto more lines (inside a wrapping row) instead of one line. */
   wrap?: boolean;
 }) {
-  const { t } = useTranslation();
   if (groups.length === 0) return null;
   return (
     // Wrapping: the chips join the parent's wrapping row instead of keeping their own line.
     <Flex align="center" gap="2" style={wrap ? { display: 'contents' } : { flexShrink: 0, minWidth: 0 }}>
-      {groups.map((group) => {
-        const label = group.label || t('chat.selectedTools.unknown');
-        return (
-          <Flex
-            key={group.instanceId}
-            align="center"
-            gap="1"
-            style={{
-              height: 28,
-              padding: '0 4px 0 6px',
-              boxSizing: 'border-box',
-              borderRadius: 'var(--radius-2)',
-              border: '1px solid var(--olive-3)',
-              backgroundColor: 'var(--olive-a2)',
-              flexShrink: 0,
-              maxWidth: 220,
-            }}
-          >
-            <ToolGroupIcon group={group} size={16} />
-            <Text size="2" truncate style={{ color: 'var(--slate-11)', minWidth: 0 }}>
-              {t('chat.selectedTools.chip', {
-                name: label,
-                count: group.tools.length,
-              })}
-            </Text>
-            {expandable && (
-              <Popover.Root>
-                <Popover.Trigger>
-                  <IconButton
-                    variant="ghost"
-                    size="1"
-                    color="gray"
-                    aria-label={t('chat.selectedTools.show', { name: label })}
-                    style={{ margin: 0, flexShrink: 0, cursor: 'pointer' }}
-                  >
-                    <MaterialIcon name="expand_more" size={16} color="var(--slate-11)" />
-                  </IconButton>
-                </Popover.Trigger>
-                <Popover.Content size="1" style={{ maxWidth: 320, maxHeight: 280, overflowY: 'auto' }}>
-                  <Flex direction="column" gap="1">
-                    {group.tools.map((tool) => (
-                      <Text key={tool.key} size="1" style={{ color: 'var(--slate-12)' }}>
-                        {tool.label}
-                      </Text>
-                    ))}
-                  </Flex>
-                </Popover.Content>
-              </Popover.Root>
-            )}
-            {onRemove && (
-              <IconButton
-                variant="ghost"
-                size="1"
-                color="gray"
-                aria-label={t('chat.selectedTools.remove', { name: label })}
-                onClick={() => onRemove(group.instanceId)}
-                style={{ margin: 0, flexShrink: 0, cursor: 'pointer' }}
-              >
-                <MaterialIcon name="close" size={14} color="var(--slate-11)" />
-              </IconButton>
-            )}
-          </Flex>
-        );
-      })}
+      {groups.map((group) => (
+        <ToolGroupChip key={group.instanceId} group={group} onRemove={onRemove} expandable={expandable} />
+      ))}
     </Flex>
   );
 }

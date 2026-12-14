@@ -92,6 +92,24 @@ class TestSqlTables:
         assert fk.await_args.args[2:] == ("u1", "org-1")
         blob_store.assert_not_awaited()
 
+    async def test_a_table_is_told_the_turns_people_scope(self) -> None:
+        admit = AsyncMock(return_value=None)
+        with patch(
+            "app.utils.fetch_full_record._enrich_sql_table_with_fk_relations", AsyncMock(return_value={"id": "t1"}),
+        ) as fk:
+            await EXT.enrich_sql_table(
+                {"id": "t1"}, MagicMock(), user_id="u1", org_id="org-1", connection_sources=None,
+                blob_store=AsyncMock(), admit_ids=admit,
+            )
+
+        assert fk.await_args.kwargs["admit_ids"] is admit
+
+    async def test_no_concept_context_is_given_to_a_turn_with_a_people_scope_either(self) -> None:
+        graph = MagicMock()
+        out = await EXT.concept_context("t1", graph, org_id="org-1", user_id="u1", admit_ids=AsyncMock())
+        assert out == ""
+        assert graph.mock_calls == []
+
     async def test_the_fetch_tool_asks_the_editions_hook_for_a_table(self, monkeypatch: pytest.MonkeyPatch) -> None:
         asked: list[dict] = []
 
@@ -103,9 +121,10 @@ class TestSqlTables:
         monkeypatch.setattr("app.edition_services.sql_extension", lambda: _Recording())
         graph = MagicMock()
         sources = {"conn-1": ["t1"]}
+        admit = AsyncMock(return_value=None)
         resolver = _RecordResolver(
             virtual_record_id_to_result={}, graph_provider=graph, blob_store=MagicMock(), config_service=None,
-            org_id="org-1", user_id="u1", frontend_url=None, gate=None, connection_sources=sources,
+            org_id="org-1", user_id="u1", frontend_url=None, gate=None, connection_sources=sources, admit_ids=admit,
         )
         with patch("app.utils.fetch_full_record._apply_live_ticket_context_metadata", AsyncMock()):
             out = await resolver._enrich({"id": "t1", "record_type": "SQL_TABLE"})
@@ -115,5 +134,6 @@ class TestSqlTables:
         (call,) = asked
         assert (call["graph_provider"], call["user_id"], call["org_id"]) == (graph, "u1", "org-1")
         assert call["connection_sources"] is sources
+        assert call["admit_ids"] is admit
         assert call["blob_store"] == resolver._ensure_blob_store
         assert plain == {"id": "f1", "record_type": "FILE"}

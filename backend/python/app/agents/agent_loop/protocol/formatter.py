@@ -164,6 +164,11 @@ def compacted_view(before_tokens: int, after_tokens: int) -> dict[str, Any]:
     }
 
 
+# Fields of the completion that Node records on the answer and never forwards: the label (FG2) and what the run's
+# tools read (`sourcesRead`), which names records a reader may not open.
+_NODE_ONLY_FIELDS = frozenset({"label", "sourcesRead"})
+
+
 class LegacyFormatter(ProtocolFormatter):
     """Byte-identical to today's hand-built dict literals — the default
     for every request that doesn't explicitly negotiate `agui`."""
@@ -253,7 +258,7 @@ class AGUIFormatter(ProtocolFormatter):
             frame(
                 AGUIEventType.STATE_SNAPSHOT,
                 runId=context.run_id,
-                snapshot={"final": True, **{k: v for k, v in completion_data.items() if k != "label"}},
+                snapshot={"final": True, **{k: v for k, v in completion_data.items() if k not in _NODE_ONLY_FIELDS}},
             ),
             frame(
                 AGUIEventType.RUN_FINISHED, runId=context.run_id, threadId=context.conversation_id,

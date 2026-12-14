@@ -31,6 +31,12 @@ LOG = logging.getLogger("code-path-scope-arango")
 ARANGO_DB = f"code_path_scope_it_{os.environ.get('PYTEST_XDIST_WORKER', 'main')}"
 
 
+@pytest.fixture(autouse=True)
+def _enforce_org_context(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The product's default mode: the backfill calls the store with no org under a system context, which only an org_optional method allows."""
+    monkeypatch.setenv("ORG_CONTEXT_MODE", "enforce")
+
+
 @pytest.fixture
 async def arango() -> AsyncIterator[IGraphDBProvider]:
     try:
@@ -99,11 +105,11 @@ async def test_rows_written_before_the_scope_are_filled_and_a_backfill_cut_short
     real = arango.backfill_code_path_scope
     calls = {"n": 0}
 
-    async def cut_short(limit: int = 5000, *, org_id: str | None = None) -> int:
+    async def cut_short(limit: int = 5000, *, org_id: str | None = None, cursor: object = None) -> int:
         calls["n"] += 1
         if calls["n"] > 1:
             raise RuntimeError("stopped mid-backfill")
-        return await real(limit=3, org_id=org_id)
+        return await real(limit=3, org_id=org_id, cursor=cursor)
     monkeypatch.setattr(arango, "backfill_code_path_scope", cut_short)
     await world_of.backfill(arango, LOG)      # the org's failure is logged; it stays unmarked
     with for_org(org, job="code-path-scope-test"):
@@ -131,7 +137,7 @@ async def test_the_lookup_indexes_exist(arango) -> None:
     assert {("orgId", "repoKey"), ("orgId", "connectorId", "parentExternalGroupId")} <= groups
 
 
-@pytest.mark.parametrize("how", ["batch_update_nodes", "update_node", "batch_upsert_nodes"])
+@pytest.mark.parametrize("how", ["batch_update_nodes", "update_node", "batch_upsert_nodes", "batch_upsert_records"])
 async def test_a_code_record_moved_to_another_repo_is_found_in_the_new_repo_only(arango, how) -> None:
     """The scoped lookup reads the code file's copy of its record's group: every write that moves the record moves the copy with it."""
     org, connector = _new_org()
@@ -144,6 +150,8 @@ async def test_a_code_record_moved_to_another_repo_is_found_in_the_new_repo_only
             await arango.batch_update_nodes([{"id": moved, "recordGroupId": new_group}], "records")
         elif how == "update_node":
             await arango.update_node(moved, "records", {"recordGroupId": new_group})
+        elif how == "batch_upsert_records":
+            await arango.batch_upsert_records([world["record_objects"][3].model_copy(update={"record_group_id": new_group})])
         else:
             doc = await arango.get_document(moved, "records")
             await arango.batch_upsert_nodes([{**doc, "recordGroupId": new_group}], "records")
@@ -238,13 +246,88 @@ async def test_an_upsert_of_code_records_whose_transaction_is_refused_is_run_aga
         assert (await arango.get_document(rid, "codeFiles"))["recordGroupId"] == new_group
 
 
-async def test_an_external_org_is_filled_and_marked(arango) -> None:
-    await world_of.external_org_is_marked(arango, LOG, lambda org: _strip_scope(arango, org))
+async def test_an_external_org_is_not_walked(arango) -> None:
+    await world_of.external_org_is_not_walked(arango, LOG, lambda org: _strip_scope(arango, org))
+
+
+async def test_many_orgs_with_nothing_pending_cost_one_pass(arango, monkeypatch) -> None:
+    await world_of.many_orgs_with_nothing_pending_cost_one_pass(arango, LOG, monkeypatch)
+
+
+async def test_several_orgs_are_filled_and_a_second_start_does_nothing(arango, monkeypatch) -> None:
+    await world_of.several_orgs_are_filled_and_a_second_start_does_nothing(arango, LOG, monkeypatch, lambda org: _strip_scope(arango, org))
 
 
 async def test_an_org_with_leftovers_does_not_keep_another_org_unmarked(arango, monkeypatch) -> None:
     await world_of.org_with_leftovers_does_not_block_another(arango, LOG, monkeypatch, lambda org: _strip_scope(arango, org))
 
 
+async def test_the_walk_resumes_after_the_last_key(arango, monkeypatch) -> None:
+    await world_of.keyed_walk_reads_each_code_file_once(arango, LOG, monkeypatch, lambda org: _strip_scope(arango, org))
+
+
+async def test_unscoped_rows_written_after_the_settle_are_still_found(arango) -> None:
+    await world_of.unscoped_rows_after_the_settle_are_still_found(arango, LOG, lambda org: _strip_scope(arango, org))
+
+
+async def test_both_scoped_lookups_use_an_index_on_the_path(arango) -> None:
+    """The scoped lookup (org, path, connector) and the one for rows without the scope (org, path, no connector) both read through an index."""
+    import aiohttp
+
+    from tests.integration.real_graph import ARANGO_PASSWORD
+    from tests.support import it_backends
+    url = it_backends.endpoint("ARANGO_IT_URL").rstrip("/")
+    async with aiohttp.ClientSession(auth=aiohttp.BasicAuth("root", ARANGO_PASSWORD)) as http:
+        for where in ('c.connectorId == "c"', "c.connectorId == null"):
+            query = f'FOR c IN codeFiles FILTER c.orgId == "o" AND c.filePath == "p" AND {where} RETURN c._key'
+            async with http.post(f"{url}/_db/{ARANGO_DB}/_api/explain", json={"query": query}) as resp:
+                kinds = [n["type"] for n in (await resp.json())["plan"]["nodes"]]
+            assert "IndexNode" in kinds and "EnumerateCollectionNode" not in kinds, (where, kinds)
+
+
+@pytest.mark.parametrize("state", ["unkeyed", "keyed_child", "stale_key"])
+@pytest.mark.parametrize("how", world_of.RECORD_WRITE_PATHS)
+async def test_a_code_record_write_stamps_the_repo_key_of_an_old_build_group(arango, how, state) -> None:
+    await world_of.new_build_write_stamps_the_repo_key_of_an_old_build_group(arango, LOG, lambda org: _strip_scope(arango, org), how, state)
+
 async def test_a_marked_org_is_skipped_and_an_unmarked_one_is_filled(arango, monkeypatch) -> None:
     await world_of.marked_org_is_skipped(arango, LOG, monkeypatch, lambda org: _strip_scope(arango, org))
+
+
+async def test_the_stamp_leaves_another_orgs_group_alone(arango) -> None:
+    await world_of.stamp_leaves_another_orgs_group_alone(arango, LOG, lambda org: _strip_scope(arango, org))
+
+
+async def test_a_new_orgs_fill_beside_a_skipped_org_resumes_by_key(arango, monkeypatch) -> None:
+    await world_of.per_org_fill_resumes_by_key(arango, LOG, monkeypatch, lambda org: _strip_scope(arango, org))
+
+
+@pytest.mark.parametrize("how", world_of.GENERIC_RECORD_WRITERS)
+async def test_a_generic_write_that_sets_a_records_group_stamps_its_repo_key(arango, how) -> None:
+    await world_of.new_build_write_stamps_the_repo_key_of_an_old_build_group(arango, LOG, lambda org: _strip_scope(arango, org), how)
+
+
+async def test_one_orgs_key_page_is_served_by_the_org_and_key_index(arango) -> None:
+    """The per-org page filters on the org and pages by key through one index (the primary index walked every org's keys in front of it)."""
+    import aiohttp
+
+    from app.services.graph_db.arango.arango_http_provider import aql_scope_page
+    from tests.integration.real_graph import ARANGO_PASSWORD
+    from tests.support import it_backends
+    url = it_backends.endpoint("ARANGO_IT_URL").rstrip("/")
+    await arango._ensure_indexes()          # the provider's own index set (a database that predates it gets the new index here, at the next start in production)
+    async with aiohttp.ClientSession(auth=aiohttp.BasicAuth("root", ARANGO_PASSWORD)) as http:
+        body = {"query": aql_scope_page(by_org=True), "bindVars": {"@files": "codeFiles", "after": "", "org": "o", "limit": 10}}
+        async with http.post(f"{url}/_db/{ARANGO_DB}/_api/explain", json=body) as resp:
+            nodes = (await resp.json())["plan"]["nodes"]
+    index = next((n for n in nodes if n["type"] == "IndexNode"), None)
+    assert index is not None and "EnumerateCollectionNode" not in [n["type"] for n in nodes] and "SortNode" not in [n["type"] for n in nodes], nodes
+    assert [f for ix in index["indexes"] for f in ix["fields"]] == ["orgId", "_key"], index["indexes"]
+
+
+async def test_a_stamp_in_a_skipped_org_clears_its_wait(arango) -> None:
+    await world_of.stamp_clears_the_skipped_record(arango, LOG, lambda org: _strip_scope(arango, org))
+
+
+async def test_many_orgs_beside_a_skipped_org_cost_no_store_wide_read(arango, monkeypatch) -> None:
+    await world_of.many_orgs_beside_a_skipped_org_cost_no_store_wide_read(arango, LOG, monkeypatch, lambda org: _strip_scope(arango, org))

@@ -21,6 +21,7 @@ vi.mock('../api', async (orig) => ({
 }));
 
 import { NotificationsPanel } from '../panel';
+import { NotificationsApi } from '../api';
 import { useNotificationStore } from '../store';
 
 beforeEach(() => {
@@ -111,5 +112,25 @@ describe('NotificationsPanel Escape with the filter menu open', () => {
     fireEvent.keyDown(filter, { key: 'Escape' });
     expect(useNotificationStore.getState().isPanelOpen).toBe(false);
     await waitFor(() => expect(document.activeElement).toBe(trigger));
+  });
+});
+
+describe('NotificationsPanel load failure', () => {
+  it("says the notifications did not load and why: a ProcessedError is not an Error, so its words were dropped", async () => {
+    mobile.value = false;
+    vi.mocked(NotificationsApi.list).mockRejectedValueOnce({
+      type: 'SERVER_ERROR',
+      statusCode: 503,
+      message: 'Notifications are briefly unavailable while the service restarts',
+      requestId: 'req-12',
+    });
+    act(() => useNotificationStore.setState({ isPanelOpen: true } as never));
+    render(<NotificationsPanel />);
+
+    expect(
+      await screen.findByText(
+        `${en.notifications.loadFailed}. Notifications are briefly unavailable while the service restarts. Reference: req-12`,
+      ),
+    ).toBeTruthy();
   });
 });

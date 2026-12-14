@@ -1,6 +1,6 @@
 'use client';
 
-import { useState, useCallback, useRef } from 'react';
+import { useState, useCallback, useEffect, useRef } from 'react';
 import { useRouter } from 'next/navigation';
 import { takeSignInRefusal, useAuthStore } from '@/config';
 import { toast } from '@/lib/store/toast-store';
@@ -8,62 +8,33 @@ import { i18n } from '@/lib/i18n';
 import { fetchAndSetCurrentUser } from '@/lib/auth/hydrate-user';
 import { AuthApi } from '../api';
 import { peekReturnTo } from '@/lib/auth/post-sign-in-return';
+import { getApiBaseUrl } from '@/lib/utils/api-base-url';
+import { desktopOAuthErrorMessage, isElectron, runDesktopOAuth } from '@/lib/electron';
+import { createPkcePair, makeDesktopState } from '@/lib/auth/desktop-oauth';
+import { getSamlErrorDescription } from '../../../ee/lib/auth/saml-errors';
+import { SAML_WEB_VERIFIER_KEY } from '../../../ee/lib/auth/saml-web-signin';
 import {
+  formatBlockedUntil,
   getUserAccountApiErrorMessage,
   getUserAccountApiResponseMessage,
   getUserAccountBlockedUntil,
 } from '@/lib/api/user-account-api-error';
+import { getUserFacingErrorMessage, isProcessedError } from '@/lib/api/api-error';
+import { apiErrorStatus } from '@/lib/api/caught-api-error';
 
 // ─── Local error classification (login-module only) ───────────────────────────
 
 type AuthErrorKind = 'wrongPassword' | 'accessRevoked' | 'noPasswordSet' | 'generic';
 
-type HttpError = {
-  response?: { data?: { error?: { message?: string }; message?: string }; status?: number };
-  message?: string;
-};
-
-function rawApiErrorMessage(err: unknown): string {
-  const e = err as HttpError;
-  return (
-    e.response?.data?.error?.message ??
-    e.response?.data?.message ??
-    e.message ??
-    ''
-  );
-}
-
-function extractErrorMessage(error: unknown): string {
+/** The server's own words, lower-cased, for the English fallback checks below. */
+function serverText(error: unknown): string {
   const fromBody = getUserAccountApiResponseMessage(error);
   if (fromBody) return fromBody.toLowerCase();
-  const e = error as HttpError;
-  return (
-    e?.response?.data?.error?.message ??
-    e?.response?.data?.message ??
-    e?.message ??
-    ''
-  ).toLowerCase();
-}
-
-function formatBlockedUntilLocal(blockedUntilIso?: string): string | undefined {
-  if (!blockedUntilIso) {
-    return undefined;
-  }
-
-  const blockedUntilDate = new Date(blockedUntilIso);
-  if (Number.isNaN(blockedUntilDate.getTime())) {
-    return undefined;
-  }
-
-  return new Intl.DateTimeFormat(undefined, {
-    dateStyle: 'medium',
-    timeStyle: 'short',
-  }).format(blockedUntilDate);
+  return isProcessedError(error) ? error.message.toLowerCase() : '';
 }
 
 function getBlockedUntilDescription(error: unknown): string | undefined {
-  const blockedUntilIso = getUserAccountBlockedUntil(error);
-  const blockedUntilLocal = formatBlockedUntilLocal(blockedUntilIso);
+  const blockedUntilLocal = formatBlockedUntil(getUserAccountBlockedUntil(error));
   if (!blockedUntilLocal) {
     return undefined;
   }
@@ -71,13 +42,22 @@ function getBlockedUntilDescription(error: unknown): string | undefined {
   return i18n.t('auth.toasts.tryAgainAfter', { time: blockedUntilLocal });
 }
 
+/**
+ * Structured signals first: the status, and the `[blockedUntil:...]` marker the
+ * server puts on every lock. Node sends no reason code for these refusals (its
+ * reason stays on the audit line), so the English checks remain as a fallback
+ * for answers that carry neither.
+ */
 function classifyAuthError(error: unknown): AuthErrorKind {
-  const status: number = (error as HttpError)?.response?.status ?? 0;
-  const msg = extractErrorMessage(error);
+  const status = apiErrorStatus(error) ?? 0;
+  if (status === 403 || getUserAccountBlockedUntil(error)) {
+    return 'accessRevoked';
+  }
+
+  const msg = serverText(error);
 
   // Account blocked / access revoked / removed
   if (
-    status === 403 ||
     msg.includes('blocked') ||
     msg.includes('disabled') ||
     msg.includes('revoked') ||
@@ -128,7 +108,7 @@ export interface UseAuthActionsOptions {
  * useAuthActions — single source of truth for all sign-in actions.
  *
  * Handles: password sign-in (API → token storage → redirect),
- * forgot-password (API → toast), email OTP, Google and Microsoft.
+ * forgot-password (API → toast), email OTP, SAML SSO, Google and Microsoft.
  *
  * Every form screen pulls from this hook instead of reimplementing auth logic.
  */
@@ -140,10 +120,12 @@ export function useAuthActions({
   const router = useRouter();
   const setTokens = useAuthStore((s) => s.setTokens);
   const setUser = useAuthStore((s) => s.setUser);
+  const logout = useAuthStore((s) => s.logout);
 
   const [loading, setLoading] = useState(false);
   const [forgotLoading, setForgotLoading] = useState(false);
   const [googleLoading, setGoogleLoading] = useState(false);
+  const [ssoLoading, setSsoLoading] = useState(false);
   const [microsoftLoading, setMicrosoftLoading] = useState(false);
   const [otpSendLoading, setOtpSendLoading] = useState(false);
   const [otpVerifyLoading, setOtpVerifyLoading] = useState(false);
@@ -220,7 +202,7 @@ export function useAuthActions({
             description: i18n.t('auth.toasts.noPasswordSetDescription'),
           });
         } else {
-          toast.error(bodyMsg ?? apiMsg, { showCloseButton: true });
+          toast.error(apiMsg, { showCloseButton: true });
         }
 
         setError({
@@ -246,14 +228,125 @@ export function useAuthActions({
         description: i18n.t('auth.toasts.resetLinkSent'),
       });
     } catch (err: unknown) {
-      const rawMsg = rawApiErrorMessage(err);
       toast.error(i18n.t('auth.toasts.resetRequestFailed'), {
-        description: rawMsg || i18n.t('auth.toasts.tryAgainLater'),
+        description: getUserFacingErrorMessage(err, i18n.t('auth.toasts.tryAgainLater')),
       });
     } finally {
       setForgotLoading(false);
     }
   }, [email, forgotLoading]);
+
+  // ── SAML SSO ────────────────────────────────────────────────────────────────
+
+  // The desktop SAML sign-in this form started: unmounting cancels it, and a result that comes back late is dropped.
+  const samlDesktopFlowRef = useRef<{ cancel: () => void } | null>(null);
+  useEffect(
+    () => () => {
+      samlDesktopFlowRef.current?.cancel();
+      samlDesktopFlowRef.current = null;
+    },
+    [],
+  );
+
+  /**
+   * SAML SSO redirect through /api/v1/saml/signIn, with the auth session token
+   * so the server knows the organisation. The browser proves the sign-in with a
+   * PKCE verifier on the success page; the desktop app with a deep link.
+   */
+  const redirectToSSO = useCallback(() => {
+    const sessionToken =
+      typeof window !== 'undefined'
+        ? sessionStorage.getItem('auth_session_token')
+        : null;
+    const params = new URLSearchParams({ email });
+    if (sessionToken) params.set('sessionToken', sessionToken);
+    const samlSignInHref = () => {
+      const dest = new URL(
+        '/api/v1/saml/signIn',
+        getApiBaseUrl() || window.location.origin,
+      );
+      params.forEach((value, key) => {
+        dest.searchParams.set(key, value);
+      });
+      return dest.href;
+    };
+
+    if (!isElectron()) {
+      void (async () => {
+        try {
+          const { verifier, challenge } = await createPkcePair();
+          sessionStorage.setItem(SAML_WEB_VERIFIER_KEY, verifier);
+          params.set('client', 'web');
+          params.set('code_challenge', challenge);
+          window.location.assign(samlSignInHref());
+        } catch {
+          // eslint-disable-next-line api-errors/no-toast-without-error -- making the PKCE pair failed in the browser, not an API call
+          toast.error(i18n.t('auth.login.samlSignInFailedTitle'), {
+            description: i18n.t('auth.login.samlSignInFailedDescription'),
+          });
+        }
+      })();
+      return;
+    }
+
+    if (ssoLoading) return;
+    setSsoLoading(true);
+    setError(null);
+    // Marked before the first await, so a form that goes while the PKCE pair is made starts nothing.
+    const attempt = { cancel: () => {} };
+    samlDesktopFlowRef.current = attempt;
+    void (async () => {
+      try {
+        const { verifier, challenge } = await createPkcePair();
+        if (samlDesktopFlowRef.current !== attempt) return;
+        const random = Array.from(window.crypto.getRandomValues(new Uint8Array(16)))
+          .map((b) => b.toString(16).padStart(2, '0'))
+          .join('');
+        const state = makeDesktopState(random);
+        params.set('client', 'desktop');
+        params.set('state', state);
+        params.set('code_challenge', challenge);
+
+        const flow = runDesktopOAuth({
+          provider: 'saml',
+          authUrl: samlSignInHref(),
+          expectedState: state,
+        });
+        attempt.cancel = flow.cancel;
+        const result = await flow.promise;
+
+        if (result.saml_error) {
+          toast.error(i18n.t('auth.login.samlErrorTitle'), {
+            description: getSamlErrorDescription(result.saml_error),
+          });
+          return;
+        }
+        if (!result.code) throw new Error('No sign-in code was returned.');
+
+        const response = await AuthApi.exchangeSamlDesktopCode(result.code, verifier);
+        // Cancelling cannot stop an exchange already under way: the form may have gone meanwhile.
+        if (samlDesktopFlowRef.current !== attempt) return;
+        samlDesktopFlowRef.current = null;
+        if (!response.accessToken || !response.refreshToken) {
+          throw new Error('SSO sign-in did not return a session.');
+        }
+        setTokens(response.accessToken, response.refreshToken);
+        if (!(await fetchAndSetCurrentUser())) {
+          logout();
+          throw new Error('Could not load your account after SSO sign-in.');
+        }
+        localStorage.setItem('pipeshub_last_email', email);
+        router.push(afterSignIn());
+      } catch (err: unknown) {
+        const message = desktopOAuthErrorMessage(err, 'SSO');
+        if (message) {
+          toast.error(i18n.t('auth.login.samlSignInFailedTitle'), { description: message });
+        }
+      } finally {
+        setSsoLoading(false);
+      }
+    })();
+  }, [email, ssoLoading, afterSignIn, router, setTokens, logout]);
 
   // ── Google / Microsoft ──────────────────────────────────────────────────────
 
@@ -306,7 +399,7 @@ export function useAuthActions({
             });
           }
         } else {
-          toast.error(bodyMsg ?? apiMsg, { showCloseButton: true });
+          toast.error(apiMsg, { showCloseButton: true });
         }
         setError({ type: kind, message: kind === 'generic' ? apiMsg : undefined });
       } finally {
@@ -327,14 +420,9 @@ export function useAuthActions({
       });
       return true;
     } catch (err: unknown) {
-      const rawMsg = rawApiErrorMessage(err);
       toast.error(i18n.t('auth.toasts.otpSendFailed'), {
-        description: rawMsg || i18n.t('auth.toasts.tryAgainLater'),
+        description: getUserFacingErrorMessage(err, i18n.t('auth.toasts.tryAgainLater')),
       });
-      // setError({
-      //   type: 'generic',
-      //   message: rawMsg || 'Could not send the code. Please try again.',
-      // });
       return false;
     } finally {
       setOtpSendLoading(false);
@@ -412,7 +500,7 @@ export function useAuthActions({
             });
           }
         } else {
-          toast.error(bodyMsg ?? apiMsg, { showCloseButton: true });
+          toast.error(apiMsg, { showCloseButton: true });
         }
 
         setError({
@@ -471,7 +559,7 @@ export function useAuthActions({
             });
           }
         } else {
-          toast.error(bodyMsg ?? apiMsg, { showCloseButton: true });
+          toast.error(apiMsg, { showCloseButton: true });
         }
         setError({ type: kind, message: kind === 'generic' ? apiMsg : undefined });
       } finally {
@@ -485,6 +573,7 @@ export function useAuthActions({
   return {
     signInWithPassword,
     forgotPassword,
+    redirectToSSO,
     signInWithGoogle,
     signInWithMicrosoft,
     sendLoginOtp,
@@ -494,6 +583,7 @@ export function useAuthActions({
     loading,
     forgotLoading,
     googleLoading,
+    ssoLoading,
     microsoftLoading,
     otpSendLoading,
     otpVerifyLoading,

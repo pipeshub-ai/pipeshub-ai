@@ -25,6 +25,7 @@ from harness_core.testing.sandbox.egress import FakeEgressProxy
 from harness_core.testing.sandbox.mcp_echo_server import SECRET_HEADER
 from harness_core.testing.sandbox.mcp_runner import SECRET_NAME, digest
 from tests.support.bound_org import bind_test_org
+from tests.support.in_memory_config import InMemoryConfigService
 from tests.unit.harness.mcp_runner.support import (
     INSTANCE_ID,
     TOKEN,
@@ -215,7 +216,7 @@ async def test_mw9_the_admin_discover_tools_route_runs_the_server_in_the_callers
 
     monkeypatch.setattr(mcp_servers, "_get_org_instance", org_instance)
     monkeypatch.setattr(mcp_servers, "_resolve_effective_user_auth", effective)
-    monkeypatch.setattr(mcp_servers, "_get_config_service", lambda _request: object())
+    monkeypatch.setattr(mcp_servers, "_get_config_service", lambda _request: InMemoryConfigService())
 
     async def visible(*_: object) -> list[dict[str, Any]]:
         return [instance]

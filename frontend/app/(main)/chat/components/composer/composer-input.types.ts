@@ -11,6 +11,8 @@ export interface ComposerMentionContext {
   preferredSources?: readonly MentionNode[] | null;
   /** Sources come before the other groups (a page about sources). */
   sourcesFirst?: boolean;
+  /** The sources a send is scoped to when the field carries no selection of its own (an agent's or a project's). */
+  sourceScope?: ChatKnowledgeFilters | null;
 }
 
 export interface ComposerValue {
@@ -37,6 +39,8 @@ export interface ComposerInputProps {
   onFocus?(): void;
   onBlur?(): void;
   ariaLabel: string;
+  /** What the field also tells assistive tech, unchanged while its visible hint rotates (the hints, in order). */
+  ariaDescription?: string;
   /** Knowledge nodes embedded with `@`. Without `onMentionsChange`, `@` is plain text. */
   mentions?: readonly MentionNode[];
   onMentionsChange?(mentions: MentionNode[]): void;

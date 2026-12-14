@@ -218,7 +218,7 @@ async def test_cached_user_read_raises_a_fixed_message(monkeypatch) -> None:
     service.graph_provider = MagicMock()
     service.graph_provider.get_user_by_user_id = AsyncMock(side_effect=cause)
     with pytest.raises(PermissionVerificationUnavailableError) as err:
-        await service._get_user_cached("u1")
+        await service._get_user_cached("u1", "org-1")
     _assert_fixed(err.value, cause)
 
 

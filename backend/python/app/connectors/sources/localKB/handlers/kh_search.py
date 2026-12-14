@@ -129,6 +129,8 @@ async def search_page(
         sort_dir = cursor.sort_order or sort_dir
 
     filters = dict(filters or {})
+    # `ext` belongs to the cursor alone: no provider is given it.
+    provider_filters = {k: v for k, v in filters.items() if k != "ext"}
     direction = cursor.direction if cursor else "next"
     if skip and direction != "next":
         raise ValueError("skip places a page going forward only")
@@ -167,7 +169,7 @@ async def search_page(
     results = await _run(
         provider, targets,
         org_id=org_id, access=access, limit=limit + skip,
-        sort_field=sort_field, sort_dir=sort_dir, filters=filters,
+        sort_field=sort_field, sort_dir=sort_dir, filters=provider_filters,
         after=cursor.boundary.as_after() if cursor else None,
         direction=direction, include_total=not reuse_total and not recount,
         max_concurrency=max_concurrency,
@@ -179,7 +181,7 @@ async def search_page(
         counted = await _run(
             provider, recounted,
             org_id=org_id, access=access, limit=1,
-            sort_field=sort_field, sort_dir=sort_dir, filters=filters,
+            sort_field=sort_field, sort_dir=sort_dir, filters=provider_filters,
             after=None, direction="next", include_total=True,
             max_concurrency=max_concurrency,
             user_key=user_key, grants_read=None if grants_read is None else {}, max_depth=max_depth,

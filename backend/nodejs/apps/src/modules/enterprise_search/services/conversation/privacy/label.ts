@@ -55,6 +55,28 @@ const isPlain = (value: unknown): value is Plain => {
   return proto === Object.prototype || proto === null;
 };
 
+/**
+ * The run that wrote a row: its `runId`, or, for a row saved without a lease (the collaborative-chats flag off, or
+ * before it), the run its own top-level steps name. A sub-agent's step names the sub-agent's run, so it never answers.
+ */
+export const runIdOfRow = (row: {
+  runId?: unknown;
+  parts?: unknown;
+}): string | undefined => {
+  if (typeof row.runId === 'string' && row.runId !== '') return row.runId;
+  if (!Array.isArray(row.parts)) return undefined;
+  for (const part of row.parts as unknown[]) {
+    if (
+      isPlain(part) &&
+      part.type !== 'sub_agent' &&
+      typeof part.runId === 'string' &&
+      part.runId !== ''
+    )
+      return part.runId;
+  }
+  return undefined;
+};
+
 const isStrings = (value: unknown): value is string[] =>
   Array.isArray(value) && value.every((item) => typeof item === 'string');
 
@@ -304,6 +326,7 @@ export interface StoredLabelFields {
   messageType?: unknown;
   labelVer?: unknown;
   runId?: unknown;
+  parts?: unknown;
   provenance?: unknown;
   labelHistory?: unknown;
   consent?: unknown;
@@ -330,10 +353,10 @@ export function archivedLabelHistory(
       : LEGACY_LABEL_VER;
   const consent = existing.consent as LabelHistoryEntry['consent'] | undefined;
   const sharedThen = consent != null && consent.ver === ver;
+  const runId = runIdOfRow(existing);
   const entry: LabelHistoryEntry = {
     ver,
-    ...(typeof existing.runId === 'string' &&
-      existing.runId !== '' && { runId: existing.runId }),
+    ...(runId !== undefined && { runId }),
     ...(existing.provenance !== undefined &&
       existing.provenance !== null && {
         provenance: existing.provenance as AnswerProvenance,
@@ -376,6 +399,17 @@ export function withoutLabelFields<T>(row: T): T {
     ),
   );
   return out as T;
+}
+
+/**
+ * A row as it leaves the server, without the records its run read (`sourcesRead`): they stay here, as its label does,
+ * since they name what a reader may not open. The reader check reads them; a frame or a response never carries them.
+ */
+export function withoutSourcesRead<T>(row: T): T {
+  if (row === null || typeof row !== 'object' || !('sourcesRead' in row))
+    return row;
+  const { sourcesRead: _read, ...rest } = row as Plain;
+  return rest as T;
 }
 
 /** How far a reader may rely on a row's own label. Anything but `ok` means only the asker may read the answer. */

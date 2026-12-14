@@ -14,12 +14,13 @@ describe('ConversationHeaderOverlay', () => {
     cleanup();
   });
 
-  it('pins the share group top-right', () => {
+  it('pins the share group top-right, centred in the chat top bar', () => {
     render(<ConversationHeaderOverlay conversationId="c1" shareGroup={share} />);
 
     const row = box('share');
     expect(row.style.position).toBe('absolute');
-    expect(row.style.top).toBe('12px');
+    expect(row.style.top).toBe('0px');
+    expect(row.style.height).toBe('var(--space-7)');
     expect(row.style.right).toBe('16px');
     expect(row.lastElementChild).toBe(screen.getByTestId('share'));
   });
@@ -38,5 +39,20 @@ describe('ConversationHeaderOverlay', () => {
     );
 
     expect(container.innerHTML).toBe('');
+  });
+
+  it('shows the temporary-chat toggle in the same top-right row', () => {
+    const toggle = <span data-testid="temporary">Temporary</span>;
+    render(
+      <ConversationHeaderOverlay
+        conversationId={null}
+        agentChip={null}
+        shareGroup={null}
+        temporaryToggle={toggle}
+      />,
+    );
+
+    expect(screen.getByTestId('temporary')).toBeTruthy();
+    expect(box('temporary').style.right).toBe('16px');
   });
 });

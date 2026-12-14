@@ -117,16 +117,17 @@ async def test_a_users_sync_state_is_read_and_set_on_the_app_of_that_name_in_the
             await graph.delete_nodes_and_edges([other, mine], CollectionNames.ORGS.value)
 
 
-@pytest.mark.parametrize("graph", ["neo4j"], indirect=True)      # ArangoDB does not create a missing app here; it raises
-async def test_an_app_the_user_sync_creates_is_the_orgs_for_its_sync_state(graph: IGraphDBProvider) -> None:
+@pytest.mark.parametrize("graph", ["neo4j", "arango"], indirect=True)
+async def test_a_user_sync_never_creates_a_missing_app(graph: IGraphDBProvider) -> None:
+    """A sync that outlives its connector's delete must not bring the app back: the write fails and writes nothing."""
     run = uuid.uuid4().hex[:10]
     org, connector, email = f"org-c-{run}", f"conn-{run}", f"kim-{run}@example.com"
     user = AppUser(app_name=Connectors.JIRA, connector_id=connector, source_user_id=f"acc-{run}", org_id=org, email=email, full_name="Kim")
     try:
-        await graph.batch_upsert_app_users([user], org_id=org)
-        app = await graph.get_document(connector, CollectionNames.APPS.value)
-        assert app is not None and app.get("orgId") == org, "the app is created in the users' org"
-        assert await graph.get_user_sync_state(email, connector, org_id=org) is not None, "its sync state is the org's to read"
+        with pytest.raises(Exception, match="not found|get/create app"):  # each backend words the refusal its own way
+            await graph.batch_upsert_app_users([user], org_id=org)
+        assert await graph.get_document(connector, CollectionNames.APPS.value) is None
+        assert await graph.get_user_sync_state(email, connector, org_id=org) is None
     finally:
         with contextlib.suppress(Exception):
             stored = await graph.get_user_by_email(email, org_id=org)

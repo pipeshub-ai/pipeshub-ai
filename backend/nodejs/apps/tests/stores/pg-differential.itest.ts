@@ -21,7 +21,7 @@ import { MongoSemanticSearchRepository } from '../../src/libs/repositories/seman
 import { PgSemanticSearchRepository } from '../../src/libs/repositories/semantic-search/pg';
 import type { ConversationRepository, NewMessage, SessionListQuery } from '../../src/libs/repositories/conversation';
 import type { SemanticSearchRepository } from '../../src/libs/repositories/semantic-search';
-import { HEX24, OrgLedger, PG_BINS, PgStack, haveStack, newId, scoped, startPgStack } from './pg-store-harness';
+import { HEX24, OrgLedger, PG_BINS, PgStack, haveStack, inOrg, newId, scoped, startPgStack } from './pg-store-harness';
 
 interface Repos {
   conv: ConversationRepository;
@@ -207,14 +207,14 @@ async function script(r: Repos, step: <T>(label: string, p: Promise<T>) => Promi
   await step('updateUserQueryContent unknown', conv.updateUserQueryContent(newId(), ORG, s3._id, 'x'));
 
   // ---- archive, delete, project links
-  await step('archive chat', conv.setArchived(CHAT, s2._id, { by: ALICE }));
-  await step('archive agent', conv.setArchived(agent('ag1'), a1._id, { by: ALICE }));
-  await step('archive agent 2', conv.setArchived(agent('ag2'), a2._id, { by: ALICE }));
+  await step('archive chat', conv.setArchived(CHAT, s2._id, ORG, { by: ALICE }));
+  await step('archive agent', conv.setArchived(agent('ag1'), a1._id, ORG, { by: ALICE }));
+  await step('archive agent 2', conv.setArchived(agent('ag2'), a2._id, ORG, { by: ALICE }));
   await step('list archived', conv.listSessions(q({ archived: 'only' })));
   await step('searchArchived', conv.searchArchived({ orgId: ORG, userId: ALICE, escapedSearch: 'a', contentMatchIds: [], deletedAgentKeys: ['ag2'], skip: 0, limit: 10 }));
   await step('searchArchived by content', conv.searchArchived({ orgId: ORG, userId: ALICE, escapedSearch: 'zzz', contentMatchIds: [s2._id], deletedAgentKeys: null, skip: 0, limit: 10 }));
   await step('listArchivedAgentGroups', conv.listArchivedAgentGroups({ orgId: ORG, userId: ALICE, deletedAgentKeys: null, agentSkip: 0, agentLimit: 10, chatsPerAgent: 3 }));
-  await step('unarchive', conv.setArchived(CHAT, s2._id, null));
+  await step('unarchive', conv.setArchived(CHAT, s2._id, ORG, null));
   await step('list after unarchive', conv.listSessions(q({ archived: 'no' })));
   // ---- pin
   const pinFirst = { isPinned: -1, lastActivityAt: -1, _id: -1 } as const;
@@ -224,9 +224,9 @@ async function script(r: Repos, step: <T>(label: string, p: Promise<T>) => Promi
   await step('pin an agent chat', conv.setPinned(a1._id, actor(ALICE), true));
   await step('list pinned first', conv.listSessions(q({ sort: pinFirst })));
   await step('list shared hides the pin', conv.listSessions(q({ userId: BOB, owned: false, shared: true, omitSharedWith: true, sort: pinFirst })));
-  await step('archive a pinned chat', conv.setArchived(CHAT, s1._id, { by: ALICE }));
+  await step('archive a pinned chat', conv.setArchived(CHAT, s1._id, ORG, { by: ALICE }));
   await step('pin an archived chat', conv.setPinned(s1._id, actor(ALICE), true));
-  await step('unarchive does not bring the pin back', conv.setArchived(CHAT, s1._id, null));
+  await step('unarchive does not bring the pin back', conv.setArchived(CHAT, s1._id, ORG, null));
   await step('list after the pin cycle', conv.listSessions(q({ sort: pinFirst })));
   await step('pin s3', conv.setPinned(s3._id, actor(ALICE), true));
   await step('unpin s3', conv.setPinned(s3._id, actor(ALICE), false));
@@ -243,15 +243,16 @@ async function script(r: Repos, step: <T>(label: string, p: Promise<T>) => Promi
   await step('read the copy', conv.listMessages(forkId, { orgId: ORG }));
   await step('softDelete the copy', conv.softDelete(forkId, actor(ALICE)));
 
-  await step('set project link', conv.setProjectLink(CHAT, s1._id, { projectId: PROJECT2, projectVisibility: 'private' }));
-  await step('set project visibility', conv.setProjectVisibility(CHAT, s1._id, 'project'));
+  // These act for the org the request runs as.
+  await step('set project link', inOrg(ORG, () => conv.setProjectLink(CHAT, s1._id, { projectId: PROJECT2, projectVisibility: 'private' })));
+  await step('set project visibility', inOrg(ORG, () => conv.setProjectVisibility(CHAT, s1._id, 'project')));
   await step('unlink from another project', conv.unlinkFromProject(ORG, s1._id, PROJECT));
   await step('unlink project', conv.unlinkProject(PROJECT));
   await step('after unlink', conv.listSessions(q({ projectFilter: { kind: 'unassigned' } })));
   await step('unshare', conv.setSharing(CHAT, s1._id, { isShared: false, sharedWith: [], clearShareLink: true }));
   await step('softDelete', conv.softDelete(s2._id, actor(ALICE)));
   await step('softDelete again', conv.softDelete(s2._id, actor(ALICE)).catch((e: Error) => `error: ${e.message}`));
-  await step('softDeleteAgent', conv.softDeleteAgent(a2._id, ALICE));
+  await step('softDeleteAgent', conv.softDeleteAgent(a2._id, ORG, ALICE, 'ag2'));
   await step('list after deletes', conv.listSessions(q({ archived: 'any', scope: agent('ag1') })));
 
   // ---- saved searches
@@ -262,14 +263,15 @@ async function script(r: Repos, step: <T>(label: string, p: Promise<T>) => Promi
   await step('search findVisible', search.findVisible(ORG, ALICE, m1._id));
   await step('search findVisible populated', search.findVisible(ORG, ALICE, m1._id, { populateCitations: true }));
   await step('search findVisible stranger', search.findVisible(ORG, DAVE, m1._id));
-  await step('search share', search.setSharing(m1._id, { isShared: true, shareLink: 'https://x/search', sharedWith: [{ userId: CAROL, accessLevel: 'read' }] }));
+  // These act for the org the request runs as.
+  await step('search share', inOrg(ORG, () => search.setSharing(m1._id, { isShared: true, shareLink: 'https://x/search', sharedWith: [{ userId: CAROL, accessLevel: 'read' }] })));
   await step('search findVisible member', search.findVisible(ORG, CAROL, m1._id));
   await step('search list', search.listVisible(ORG, ALICE, { skip: 0, limit: 10 }));
   await step('search list by created asc', search.listVisible(ORG, ALICE, { skip: 0, limit: 10, sort: { field: 'createdAt', direction: 1 } }));
   await step('search list owned only', search.listVisible(ORG, ALICE, { skip: 0, limit: 10, shared: false }));
   await step('search list shared', search.listVisible(ORG, CAROL, { skip: 0, limit: 10, owned: false, shared: true }));
   await step('search list text filters', search.listVisible(ORG, ALICE, { skip: 0, limit: 10, isShared: true, startDate: new Date(0), search: 'x' }));
-  await step('search archive', search.archive(m2._id, ALICE));
+  await step('search archive', inOrg(ORG, () => search.archive(m2._id, ALICE)));
   await step('search findVisible archived', search.findVisible(ORG, ALICE, m2._id, { archived: true }));
   await step('search unarchive', search.unarchive(ORG, ALICE, m2._id));
   await step('search findVisible unarchived', search.findVisible(ORG, ALICE, m2._id));
@@ -358,16 +360,19 @@ for (const bin of PG_BINS.length ? PG_BINS : ['none']) {
       }
     });
 
-    // MongoDB only until the follow-up moves chats onto the repositories: chats refuse DOC_STORE=postgres in this version.
-    it.skip('every answer is JSON-semantically equal', async () => {
+    it('every answer is JSON-semantically equal', async () => {
       const ledger = new OrgLedger();
+      const convOrgArgs = {
+        findIdsByContent: 0, listArtifactMarkerContents: 1, updateUserQueryContent: 1, listVisibleSummaries: 0, appendMessages: 1, replaceMessage: 1, deleteMessages: 1, appendFeedback: 1, findMessage: 1, countMessages: 1, getCitations: 1,
+      };
       const pg: Repos = {
-        conv: scoped(new PgConversationRepository(), ledger, {
-          findIdsByContent: 0, listArtifactMarkerContents: 1, updateUserQueryContent: 1, listVisibleSummaries: 0, appendMessages: 1, replaceMessage: 1, deleteMessages: 1, appendFeedback: 1, findMessage: 1, countMessages: 1, getCitations: 1,
-        }),
+        conv: scoped(new PgConversationRepository(), ledger, convOrgArgs),
         search: scoped(new PgSemanticSearchRepository(), ledger, { findVisible: 0, listVisible: 0, unarchive: 0, delete: 0, deleteVisible: 0, findCitations: 0 }),
       };
-      const mongoLog = normalise(await run({ conv: new MongoConversationRepository(), search: new MongoSemanticSearchRepository() })) as Array<{ label: string; out: unknown }>;
+      // Mongo runs each call as the same org PostgreSQL does: methods that name no org act for the bound one.
+      const mongoLog = normalise(
+        await run({ conv: scoped(new MongoConversationRepository(), new OrgLedger(), convOrgArgs), search: new MongoSemanticSearchRepository() }),
+      ) as Array<{ label: string; out: unknown }>;
       const pgLog = normalise(await run(pg)) as Array<{ label: string; out: unknown }>;
       expect(pgLog.map((l) => l.label)).to.deep.equal(mongoLog.map((l) => l.label));
       const problems = mongoLog.flatMap((m, i) => jsonDiff(m.out, pgLog[i]?.out).map((d) => `${m.label}: ${d}`));

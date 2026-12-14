@@ -1,16 +1,13 @@
 import { RequestHandler, Router } from 'express';
 import { Container } from 'inversify';
-import { ClientSession, Types, UpdateQuery } from 'mongoose';
+import type { SessionRoleLookup } from '../../../agent-harness/ports/session-roles';
 import { z, ZodRawShape } from 'zod';
 import { AuthenticatedUserRequest } from '../../../../libs/middlewares/types';
 import { Logger } from '../../../../libs/services/logger.service';
 import { CallerIdentity } from '../../../../libs/types/caller-identity';
 import { IUserDirectory } from '../../../user_management/services/user-directory.service';
 import { AppConfig } from '../../../tokens_manager/config/config';
-import {
-  IChatSession,
-  IMessagePart,
-} from '../../types/conversation.interfaces';
+import { TurnSession, IMessagePart } from '../../types/conversation.interfaces';
 import { sanitizeAnswerMessage } from '../../utils/answer-sanitizer';
 import { AccessView } from './domain/types';
 import {
@@ -27,6 +24,8 @@ import { ProjectUpdateExtension } from '../../../projects/services/project.servi
 import { defaultTurnExtension } from './turn/default-turn-extension';
 import { schemaExtensions } from '../../../../edition-schemas';
 import { defaultListSelect } from '../../schema/schema-extensions';
+import type { EditionSessionUpdate } from '../../../../libs/repositories/conversation';
+import type { Tx } from '../../../../libs/repositories/uow';
 
 /** What the AI backend is told about one earlier tool call. */
 export interface PreviousToolResult {
@@ -43,8 +42,15 @@ export interface PreviousToolResult {
 export interface ConversationViewExtension {
   /** The title a list row or detail shows for a stored title. */
   displayTitle(title: string | undefined): string | undefined;
-  /** One stored message as `viewerId` may see it; left out, as anyone may. */
-  viewMessage<T extends object>(message: T, viewerId?: string): T;
+  /**
+   * One stored message as `viewerId` may see it; left out, as anyone may. `ownerId` is its conversation's owner, whose
+   * turn a row that names no sender is.
+   */
+  viewMessage<T extends object>(
+    message: T,
+    viewerId?: string,
+    ownerId?: string,
+  ): T;
   /** A stored conversation, without its messages, as `viewerId` may see it; left out, as anyone may. */
   viewConversation<T extends object>(conversation: T, viewerId?: string): T;
   /**
@@ -96,8 +102,13 @@ export interface ConversationListExtension {
     ctx: ConversationRequestContext,
     row: T,
   ): T;
-  /** The state clause of an archive list. */
-  archivedStateFilter(ctx: ConversationRequestContext): Record<string, unknown>;
+  /**
+   * The state clause of an archive list when the policy archives per member (document-store terms); undefined: the
+   * conversation-wide archive.
+   */
+  archivedStateFilter(
+    ctx: ConversationRequestContext,
+  ): Record<string, unknown> | undefined;
   /** The clause archive lists that build their own owner filter add, if any. */
   ownArchivedClause(
     ctx: ConversationRequestContext,
@@ -107,7 +118,7 @@ export interface ConversationListExtension {
 export interface ArchiveDecision {
   archived: boolean;
   /** The update to apply instead of the conversation-wide archive flag, when there is one. */
-  update?: UpdateQuery<IChatSession>;
+  update?: EditionSessionUpdate;
 }
 
 /** Archive and unarchive of one conversation. */
@@ -121,7 +132,7 @@ export interface ConversationArchiveExtension {
   rowFields(ctx: ConversationRequestContext): readonly string[] | undefined;
   decide(
     ctx: ConversationRequestContext,
-    session: IChatSession,
+    session: TurnSession,
     userId: string,
     action: 'archive' | 'unarchive',
   ): ArchiveDecision;
@@ -141,7 +152,7 @@ export interface ConversationPinExtension {
   /** The conversations the caller pinned through `setOwn`; undefined when there are no such pins. */
   ownIds(
     ctx: ConversationRequestContext,
-  ): Promise<Types.ObjectId[] | undefined>;
+  ): Promise<Array<{ toString(): string }> | undefined>;
 }
 
 /** What a conversation detail adds to its messages. */
@@ -199,11 +210,11 @@ export interface ConversationEventsExtension {
     sessionId: string;
     senderUserId: string;
   }): Promise<void>;
-  /** Inside the delete's transaction when there is one: a failure aborts it. */
+  /** Inside the delete's unit of work: a failure aborts it. */
   conversationDeleted(
     req: AuthenticatedUserRequest,
     grant: ConversationAccessGrant,
-    session?: ClientSession,
+    tx?: Tx,
   ): Promise<void>;
   /** After the fork commits; the caller does not wait on it. Fire and forget; never throws. */
   conversationForked(
@@ -268,6 +279,18 @@ export interface PrincipalLifecycleExtension {
 export interface AgentExtension {
   /** An agent was created, changed or removed: drop anything cached about it. */
   changed(identity: CallerIdentity, agentKey: string | undefined): void;
+  /**
+   * Before an agent is deleted, while it can still say who may use it: gets ready to keep some of its chats. Resolves to
+   * what the delete calls once the agent is gone, which returns the ids of the agent's chats to keep; every other chat of
+   * the agent is deleted with it. When the delete fails, that is never called. When `deleting` rejects, or what it
+   * resolved to rejects, nothing is kept: every chat of the agent is deleted with it, as before any build kept one.
+   */
+  deleting(
+    identity: CallerIdentity,
+    agentKey: string,
+  ): Promise<() => Promise<readonly string[]>>;
+  /** The ids of a deleted agent's chats that `deleting` kept, which the agent's purge keeps too. */
+  keptChats(orgId: string, agentKey: string): Promise<readonly string[]>;
 }
 
 /** What the chat and agent routers mount besides their own routes. */
@@ -297,6 +320,11 @@ export interface ConversationRouteExtension {
     container: Container,
     appConfig: AppConfig,
   ): RequestHandler | undefined;
+  /**
+   * The participants' roles the turn routes' role guards read, when the build's access is more than the
+   * conversation's direct shares (a team's role, say); undefined (the default) reads the stored shares.
+   */
+  sessionRoles(container: Container): SessionRoleLookup | undefined;
 }
 
 /**
@@ -381,10 +409,7 @@ const defaults = (): ConversationExtensions => ({
     accessViews: () => Promise.resolve(new Map()),
     rowDecorator: () => Promise.resolve((row) => row),
     redactRecipients: (_ctx, row) => row,
-    archivedStateFilter: () => ({
-      isArchived: true,
-      archivedBy: { $exists: true },
-    }),
+    archivedStateFilter: () => undefined,
     ownArchivedClause: () => undefined,
   },
   archives: {
@@ -413,7 +438,11 @@ const defaults = (): ConversationExtensions => ({
     projectPlacement: () => ({ set: {}, unset: [] }),
   },
   content: new RecordPermissionChatContentAccess(),
-  agents: { changed: () => undefined },
+  agents: {
+    changed: () => undefined,
+    deleting: () => Promise.resolve(() => Promise.resolve([])),
+    keptChats: () => Promise.resolve([]),
+  },
   routes: {
     mountFirst: () => undefined,
     mountLast: () => undefined,
@@ -423,6 +452,7 @@ const defaults = (): ConversationExtensions => ({
     requestFields: () => ({}),
     mountNotificationRoutes: () => undefined,
     createAgent: () => undefined,
+    sessionRoles: () => undefined,
   },
   projects: { settings: () => undefined },
   lifecycle: {
@@ -449,9 +479,10 @@ export function useConversationExtensions(
 export const viewMessages = <T extends object>(
   messages: readonly T[],
   viewerId?: string,
+  ownerId?: string,
 ): T[] =>
   messages.map((m) =>
     sanitizeAnswerMessage(
-      conversationExtensions().views.viewMessage(m, viewerId),
+      conversationExtensions().views.viewMessage(m, viewerId, ownerId),
     ),
   );

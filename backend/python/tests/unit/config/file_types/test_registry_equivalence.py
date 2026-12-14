@@ -32,6 +32,8 @@ _MAIN: dict[str, Any] = json.loads(PINNED_LISTS.read_text())
 
 _NEW = ("msg", "odt", "rtf", "xlsm", "log", "cfg", "docm", "dotx", "potx", "pptm")
 _GRAMMARS = ("pyi", "mts", "cts", "scala", "groovy", "gradle", "lua")
+# Source with no grammar, read as line spans (reason line-span-code): repository code with the code parser's format.
+_LINE_SPAN = ("m", "mm", "gn", "gni", "mojom", "test-mojom", "idl", "webidl", "pdl", "grdp")
 _RTF = ("application/rtf", "text/rtf", "application/x-rtf")
 _NEW_MIMES = (
     "application/vnd.ms-outlook", "application/vnd.oasis.opendocument.text", *_RTF,
@@ -46,7 +48,7 @@ _PPTM_MIME = "application/vnd.ms-powerpoint.presentation.macroEnabled.12"
 # What each list gains: the new types, the code grammars, the xlsm hint, the reconciled spreadsheets.
 _ADDED: dict[str, object] = {
     "gate_mimes": (*_NEW_MIMES, *_TEXT_MIMES, _PPTM_MIME),
-    "gate_extensions": (*_NEW, *_GRAMMARS),
+    "gate_extensions": (*_NEW, *_GRAMMARS, "markdown"),
     "_MIME_TO_FORMAT": {
         "application/vnd.ms-outlook": "msg", "application/vnd.oasis.opendocument.text": "odt",
         **dict.fromkeys(_RTF, "rtf"), "application/vnd.ms-excel.sheet.macroEnabled.12": "xlsx",
@@ -54,7 +56,13 @@ _ADDED: dict[str, object] = {
         _TEMPLATE_MIMES[0]: "dotx", _TEMPLATE_MIMES[1]: "potx", "text/x-log": "log", "text/x-cfg": "cfg",
         _PPTM_MIME: "pptx",
     },
-    "_EXT_TO_FORMAT": {**{k: k for k in _NEW}, "xlsm": "xlsx", "pptm": "pptx"},
+    "_EXT_TO_FORMAT": {
+        **{k: k for k in _NEW}, "xlsm": "xlsx", "pptm": "pptx", "code_lines": "code", "markdown": "md", **dict.fromkeys(_LINE_SPAN, "txt"),
+    },
+    "SUPPORTED_CODE_FILE_EXTENSIONS": (*_LINE_SPAN, "markdown"),
+    "FILE_MIME_TYPES": {".markdown": "text/markdown"},
+    "docling_name_ext": {"markdown": ".md"},
+    "legacy_parser_extensions": ("markdown",),
     "mime_to_extension": {
         "application/vnd.ms-outlook": "msg", "application/vnd.oasis.opendocument.text": "odt",
         **dict.fromkeys(_RTF, "rtf"), "application/vnd.ms-excel.sheet.macroEnabled.12": "xlsm",
@@ -63,7 +71,7 @@ _ADDED: dict[str, object] = {
     },
     "libreoffice_probe_inputs": ("odt", "rtf"),
     # Spreadsheets are reconciled block by block (delta reason sheets-reconciled).
-    "RECONCILIATION_ENABLED_EXTENSIONS": ("csv", "tsv", "xls", "xlsx"),
+    "RECONCILIATION_ENABLED_EXTENSIONS": ("csv", "tsv", "xls", "xlsx", "markdown"),
     "RECONCILIATION_ENABLED_MIME_TYPES": (
         "text/csv", "text/tab-separated-values", "application/vnd.ms-excel",
         "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
@@ -124,7 +132,7 @@ def _main_value_for_spelling(table: dict[str, str], mime: str) -> str | None:
 def test_the_tier_lists_are_reproduced_by_the_fall_through() -> None:
     by_ext = {e: file_types.by_extension(e).tier for e in file_types._BY_EXTENSION}  # type: ignore[union-attr]
     heavy_new = {"odt", "rtf", "xlsm", "docm", "dotx", "potx", "pptm"}
-    light_new = {"msg", "log", "cfg"}
+    light_new = {"msg", "log", "cfg", "markdown"}
     assert _sorted(e for e, t in by_ext.items() if t == "heavy") == sorted({*_MAIN["HEAVY_EXTENSIONS"], *heavy_new})
     assert _sorted(e for e, t in by_ext.items() if t == "light") == sorted({*_MAIN["LIGHT_EXTENSIONS"], *light_new})
     main_by_mime = {
@@ -139,7 +147,7 @@ def test_the_tier_lists_are_reproduced_by_the_fall_through() -> None:
 
 def test_the_kind_lists_are_reproduced_by_the_fall_through() -> None:
     by_ext = {e: ft.kind for e, ft in file_types._BY_EXTENSION.items() if ft.kind}
-    new = {e: by_ext[e] for e in _NEW if e != "xlsm"}
+    new = {e: by_ext[e] for e in (*_NEW, "markdown") if e != "xlsm"}
     assert dict(sorted(by_ext.items())) == dict(sorted({**_MAIN["kind_by_extension"], **new}.items()))
     new_mimes = {m.lower() for m in (*_NEW_MIMES, *_TEXT_MIMES, _PPTM_MIME)}
     for mime, ft in file_types._KIND_BY_MIME.items():
@@ -154,7 +162,9 @@ def test_the_node_table_is_main_s_without_the_upper_case_duplicates() -> None:
         # A new .log upload is stored under its own mime (rows stored as text/plain keep it).
         "log": "text/x-log", "cfg": "text/x-cfg", "docm": "application/vnd.ms-word.document.macroEnabled.12",
         "dotx": _TEMPLATE_MIMES[0], "potx": _TEMPLATE_MIMES[1],
-        "xlsm": "application/vnd.ms-excel.sheet.macroEnabled.12", "pptm": _PPTM_MIME,
+        "xlsm": "application/vnd.ms-excel.sheet.macroEnabled.12", "pptm": _PPTM_MIME, "markdown": "text/markdown",
+        # A coding engine's .patch/.diff output is stored as text: refused, the upload used to end the run.
+        "patch": "text/plain", "diff": "text/plain",
     }
     assert file_types.node_upload_table() == dict(sorted({**main, **added}.items()))
     dropped = {k for k in _MAIN["node_extension_to_mime"] if k != k.lower()}

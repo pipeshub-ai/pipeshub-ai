@@ -1,4 +1,5 @@
 import mongoose from 'mongoose';
+import { ensureSessionClock } from '../../../utils/session-clock';
 import { authJwtGenerator } from '../../../utils/createJwt';
 import { ACTOR_CREDENTIAL_TTL } from '../../../../modules/agent-harness/domain/schedules';
 import type {
@@ -28,8 +29,8 @@ export type ActorReader = (
   actorId: string,
 ) => Promise<ActorRecord | null>;
 
-export const mongoActorReader: ActorReader = (_orgId, actorId) =>
-  Users.findOne({ _id: actorId })
+export const mongoActorReader: ActorReader = (orgId, actorId) =>
+  Users.findOne({ _id: actorId, orgId })
     .select('orgId email fullName role kind isDisabled isDeleted')
     .lean<ActorRecord>()
     .exec();
@@ -70,6 +71,8 @@ export class HarnessActorAuthority implements ActorAuthority {
     if (user.isDisabled === true) return { refused: 'actor_disabled' };
     const org = await findActiveOrgById(orgId);
     if (org === null) return { refused: 'org_inactive' };
+    // The credential starts a session: only once the shared session clock has been read (503 until then).
+    await ensureSessionClock();
     const token = authJwtGenerator(
       this.jwtSecret(),
       user.email ?? null,

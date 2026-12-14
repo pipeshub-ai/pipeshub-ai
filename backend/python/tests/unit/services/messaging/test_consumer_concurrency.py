@@ -1255,3 +1255,17 @@ class TestSlotPoolLimitOnPostgres:
 
         assert concurrency_module.slot_pool_limit(consumer, "index") == 5
         assert concurrency_module.slot_pool_limit(consumer, Pool.INDEX_HEAVY.value) == consumer._concurrency()
+
+
+def test_a_lost_lease_hands_the_record_back_without_an_attempt() -> None:
+    """A renewal that missed its window (a stalled process) is not the record's failure."""
+    from types import SimpleNamespace
+
+    from app.services.messaging import consumer_concurrency as cc
+
+    err = cc.lease_guard_error(SimpleNamespace(reason="Lost distributed record:r1 concurrency lease"))
+    assert isinstance(err, cc.RequeueWithoutAttempt)
+    assert isinstance(err, RuntimeError)
+    assert err.counts_toward_backstop and not err.pauses_consumer
+    assert str(err) == "Lost distributed record:r1 concurrency lease"
+    assert str(cc.lease_guard_error(None)) == "Distributed concurrency lease guard stopped"

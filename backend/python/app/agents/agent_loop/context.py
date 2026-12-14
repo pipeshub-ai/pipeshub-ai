@@ -123,6 +123,8 @@ class AgentContext(BaseModel):
     # The flow rules Node resolved for this turn (its verified X-PipesHub-Resolved); None: the request carried none.
     resolved_flow_rules: tuple[FlowRule, ...] | None = None
     send_user_info: bool = True
+    # Org-wide answer language set in Labs; None leaves each agent to its own prompt.
+    response_language: str | None = None
 
     # Services (injected, not serializable)
     retrieval_service: Any = None
@@ -263,7 +265,9 @@ class AgentContext(BaseModel):
 
     # Populated by `PipesHubToolLoader.load()`: toolset registry name ->
     # `"not_authenticated"` (configured, `ToolsetAuthError`/auth-flavored
-    # `ValueError` from `ToolInstanceCreator`) | `"error"` (any other load
+    # `ValueError` from `ToolInstanceCreator`) | `"misconfigured"`
+    # (`ClientConfigError`, e.g. `ToolsetMisconfiguredError`: settings a retry
+    # cannot fix, its message in `toolset_misconfigurations`) | `"error"` (any other load
     # failure). Read by `PipesHubGlobalCatalogFallback` (auth-aware
     # `search_tools` reasons) and `capability_summary.py` (proactive
     # "needs authentication" flagging) — see `tool_loader.py`'s per-toolset
@@ -272,6 +276,12 @@ class AgentContext(BaseModel):
     # `_seed_tool_state`) so `build_capability_summary(state)` can read it
     # without a hard dependency on `AgentContext`.
     toolset_load_failures: dict[str, str] = Field(default_factory=dict)
+    # Toolset registry name -> the admin-facing fix, for each `"misconfigured"`
+    # entry above. Mirrored onto `tool_state` the same way.
+    toolset_misconfigurations: dict[str, str] = Field(default_factory=dict)
+    # Toolset registry name -> `ClientConfigError.fix` (code-written words for the person) for each
+    # `"misconfigured"` entry that has one: what a run that cannot start without the toolset tells them.
+    toolset_config_fixes: dict[str, str] = Field(default_factory=dict)
 
     # Populated by `MCPToolProvider.load_into()` (`mcp_tool_loader.py`): one
     # entry per attached MCP instance whose runtime discovery/registration
@@ -373,6 +383,11 @@ class AgentContext(BaseModel):
     # storage credentials can accidentally enter a checkpoint.
     virtual_filesystem: Any = Field(default=None, exclude=True)
     workspace_manifest: Any = Field(default=None, exclude=True)
+
+    # Files of every skill `load_skill` loaded in this run (`skills/<name>/<path>` -> bytes). Each tool call runs in
+    # its own task, so a skill loaded in one call reaches a later `run_code` only through this run-wide map, which
+    # `sandbox_bridge.coding_sandbox_skill_staging` stages into each code run.
+    skill_sandbox_files: dict[str, bytes] = Field(default_factory=dict, exclude=True)
 
     # Flipped to True by `sandbox_bridge.py::coding_sandbox_artifact_bridge`
     # the moment ANY `run_code` call (top-level or from a spawned
@@ -575,6 +590,7 @@ class AgentContext(BaseModel):
             history_label=state.get("history_label"),
             resolved_flow_rules=state.get("resolved_flow_rules"),
             send_user_info=state.get("send_user_info", True) is not False,
+            response_language=state.get("response_language"),
             retrieval_service=state.get("retrieval_service"),
             graph_provider=state.get("graph_provider"),
             config_service=state.get("config_service"),
@@ -869,6 +885,7 @@ class AgentContext(BaseModel):
             "all_tool_results": [],
             "web_records": [],
             "toolset_load_failures": self.toolset_load_failures,
+            "toolset_misconfigurations": self.toolset_misconfigurations,
             # record_escalation stash — retrieval.py writes these after each
             # search call for observability/debugging.
             "fetch_coverage": {},

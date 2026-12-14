@@ -10,15 +10,18 @@ import * as controller from '../../../../src/modules/enterprise_search/controlle
 import type { RatedAnswer } from '../../../../src/modules/agent-harness/application/run-feedback'
 import { FakeSSEResponse, InMemoryChatStore, oid, settle } from './chat-test-harness'
 import { behindGuard, realGuards } from '../helpers/guarded-chat'
+import { Logger } from '../../../../src/libs/services/logger.service'
 
 const ORG = oid()
 const OWNER = oid()
 const AGENT_KEY = 'agent-1'
 
-function setup() {
+const READER = String(oid())
+
+function setup(shared: Record<string, unknown> = {}) {
   const store = new InMemoryChatStore()
   store.install()
-  const chat = store.addSession({ orgId: ORG, userId: OWNER, initiator: OWNER, title: 'Q3', sessionType: 'chat' })
+  const chat = store.addSession({ orgId: ORG, userId: OWNER, initiator: OWNER, title: 'Q3', sessionType: 'chat', ...shared })
   store.addMessage(chat, { messageType: 'user_query', content: 'When does Q3 close?' })
   const bot = store.addMessage(chat, { messageType: 'bot_response', content: 'Q3 closes on 31 August.', runId: 'r-chat' })
   const legacy = store.addMessage(chat, { messageType: 'bot_response', content: 'An answer before runs.' })
@@ -30,6 +33,7 @@ function setup() {
     sessionType: 'agent',
     agentKey: AGENT_KEY,
     conversationSource: 'agent_chat',
+    ...shared,
   })
   store.addMessage(agentChat, { messageType: 'user_query', content: 'Summarise the roadmap' })
   const agentBot = store.addMessage(agentChat, { messageType: 'bot_response', content: 'Three themes.', runId: 'r-agent' })
@@ -53,14 +57,19 @@ function runs() {
   }
 }
 
-const request = (params: Record<string, string>, body: Record<string, unknown>): never =>
+const request = (
+  params: Record<string, string>,
+  body: Record<string, unknown>,
+  userId: unknown = OWNER,
+  requestId = 'req-wp36',
+): never =>
   ({
     headers: {},
     params,
     body,
     query: {},
-    user: { userId: OWNER, orgId: ORG, email: 'owner@example.com' },
-    context: { requestId: 'req-wp36' },
+    user: { userId, orgId: ORG, email: 'owner@example.com' },
+    context: { requestId },
   }) as never
 
 /** As the route serves a rating: the conversation guard first, then the handler. */
@@ -104,6 +113,26 @@ describe('WP-36 G-15 feedback is linked to its run and agent version (FB)', () =
     expect(await recorded[0]!.question()).to.equal('When does Q3 close?')
   })
 
+  it('a rating of a message that is not there is a 404 logged as a warning, not an error with a stack (L6 P6)', async () => {
+    const s = setup()
+    const errors = sinon.spy(Logger.prototype, 'error')
+    const warns = sinon.spy(Logger.prototype, 'warn')
+    // This request's own log lines: the spies hear every request the worker serves meanwhile.
+    const requestId = `req-wp36-404-${String(oid())}`
+    const ours = (spy: sinon.SinonSpy): unknown[] =>
+      spy
+        .getCalls()
+        .filter((c) => (c.args[1] as { requestId?: unknown } | undefined)?.requestId === requestId)
+        .map((c) => c.args[0])
+    const out = await call(
+      controller.updateFeedbackWith(runs().port),
+      request({ conversationId: s.chatId, messageId: String(oid()) }, { isHelpful: true }, OWNER, requestId),
+    )
+    expect((out.error as { statusCode?: number } | undefined)?.statusCode).to.equal(404)
+    expect(ours(errors)).to.not.include('Error updating conversation feedback')
+    expect(ours(warns)).to.include('Error updating conversation feedback')
+  })
+
   it("FB-3: an agent's answer records the agent and the version it ran", async () => {
     const s = setup()
     const { port, recorded } = runs()
@@ -132,5 +161,21 @@ describe('WP-36 G-15 feedback is linked to its run and agent version (FB)', () =
     // The default handler, without the harness, still rates.
     const plain = await call(controller.updateFeedback, request({ conversationId: s.chatId, messageId: s.botId }, { isHelpful: true }))
     expect(plain.status).to.equal(200)
+  })
+
+  it("FB-5: a reader who rates another person's answer is given none of the asker's run; the stored rating keeps it", async () => {
+    const s = setup({ isShared: true, sharedWith: [{ userId: READER, accessLevel: 'read' }] })
+    const { port } = runs()
+    const theirs = await call(
+      controller.updateFeedbackWith(port),
+      request({ conversationId: s.chatId, messageId: s.botId }, { isHelpful: true }, READER),
+    )
+    expect(theirs.status, String(theirs.error)).to.equal(200)
+    expect(JSON.stringify(theirs.body)).to.not.include('r-chat')
+    expect(theirs.body.feedback).to.include({ isHelpful: true })
+    expect((s.store.messagesOf(s.chatId)[1]!.feedback as Array<Record<string, unknown>>)[0]).to.include({ runId: 'r-chat' })
+    // The asker's own rating names their run, as before.
+    const own = await call(controller.updateFeedbackWith(port), request({ conversationId: s.chatId, messageId: s.botId }, { isHelpful: false }))
+    expect(own.body.feedback).to.include({ runId: 'r-chat' })
   })
 })

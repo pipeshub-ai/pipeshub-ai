@@ -38,6 +38,7 @@ from app.harness.assembly.assembler import (
     PipesHubRuntimeAssembler,
     first_use_preparer_of,
     late_effect,
+    late_rule,
     lazy_servers,
     load_run_tools,
     run_memory,
@@ -77,6 +78,7 @@ from app.harness.engines.instructions import (
     engine_answer_language,
     engine_task_instructions,
     engine_time_line,
+    org_instructions,
 )
 from app.harness.engines.org_references import attempt_references
 from app.harness.engines.presenter import PipesHubEngineRunPresenter, SessionRevisions
@@ -100,6 +102,7 @@ from app.harness.labels import (
     inherited_fields,
     inherited_grants,
     inherited_label,
+    spec_pins_history,
 )
 from app.harness.memories import recalled_event_for, source_free
 from app.harness.quarantine import bind_summarizer
@@ -197,7 +200,6 @@ from harness_core.memories import (
     render_memories,
     with_memory,
 )
-from harness_core.provenance.rules import MCP_RULE
 from harness_core.provenance.stamp import ProvenanceStamp
 from harness_core.security.classification import UNCONFIGURED, Classification
 from harness_core.skills.materializer import TarSkillMaterializer
@@ -392,6 +394,12 @@ def engine_lazy_tools_threshold() -> int:
     return int(raw)
 
 
+def engine_late_rule(registry: ToolRegistry, lazy: LazyMcpServers) -> Callable[[str], ProvenanceRule | None]:
+    """The engine stamp's rule for a tool its port admits mid-run (``engine_lazy_port``'s ``late``), from the same
+    ``late_effect``, so whatever the port runs is recorded by its kind."""
+    return lambda name: late_rule(registry, name, lazy)
+
+
 def engine_lazy_port(
     registry: ToolRegistry, catalog: Any, lazy: LazyMcpServers, allowed: Callable[[ToolEffect], bool],  # noqa: ANN401
 ) -> dict[str, Any]:
@@ -508,10 +516,11 @@ def engine_checkout(claim: NodeClaim, context: Any) -> GitCheckout | None:  # no
 
 
 def engine_grant(registry: ToolRegistry, effects: dict[str, ToolEffect], allowed: Callable[[ToolEffect], bool]) -> dict[str, ToolEffect]:
-    """What an engine may call of a run's catalog: the profile's classes, never the loop's own tools."""
+    """What an engine may call of a run's catalog: the profile's classes, never the loop's own tools and never a
+    retired tool name, which the loop answers for saved calls and nothing offers."""
     granted: dict[str, ToolEffect] = {}
     for name, effect in effects.items():
-        if name in _META_TOOLS or not allowed(effect):
+        if name in _META_TOOLS or registry.is_hidden(name) or not allowed(effect):
             continue
         if is_loop_internal(registry.resolve_by_name(name), registry.tags_for_name(name)):
             continue
@@ -887,6 +896,7 @@ class PipesHubEngineAssembler:
             tool_names={effect.tool_id: name for name, effect in granted.items()},
             inherited=inherited_label(claim.spec),
             inherited_fields=inherited_fields(claim.spec),
+            pinned_run=claim.run_id if spec_pins_history(claim.spec) else None,
         )
         ledger = GrantingLedger(sessions, inherited_grants(claim.spec, enabled=conversation_grants))
 
@@ -1046,7 +1056,7 @@ class PipesHubEngineAssembler:
             provenance=ProvenanceStamp.for_tools(
                 [*served, *catalog.deferred()], rules, journal=claim.journal_accepts(PROVENANCE_RECORDS),
                 sources_of=call_provenance, log=log,
-                late_rule=(lambda name: MCP_RULE if lazy.owns(name) else None) if lazy is not None else None,
+                late_rule=engine_late_rule(registry, lazy) if lazy is not None else None,
                 # WP83-FU-3: a page from an address only the org reaches is not public.
                 review=PageReview(reachability, log=log) if reachability is not None else None,
             ),
@@ -1093,7 +1103,12 @@ class PipesHubEngineAssembler:
             idempotent={effect.tool_id: effect.idempotent for effect in served.values()},
             skills=mounted.pins,
             instructions=gated_instructions(
-                with_memory(engine_task_instructions(claim.spec.run_kind) + mounted_skills_instructions(mounted), memory),
+                with_memory(
+                    engine_task_instructions(claim.spec.run_kind)
+                    + mounted_skills_instructions(mounted)
+                    + org_instructions(env.context.custom_instructions),
+                    memory,
+                ),
                 claim.spec,
             ),
             workspaces=workspaces,

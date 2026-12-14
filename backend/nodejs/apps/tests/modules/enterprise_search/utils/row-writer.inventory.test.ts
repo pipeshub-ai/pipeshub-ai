@@ -6,13 +6,13 @@ import { join, relative, sep } from 'path'
  * Only the row writers write message rows.
  *
  * Every row write must take a change stamp from its session's `rev`, or a reader that asks
- * what changed after a `rev` misses it for good. The row writer (`appendMessages`,
- * `updateMessageById`, `setMessageFields`, `retireMessagesById`) does that, and so do the
- * conversation repository's answer-share writes, which the row writer cannot host (it imports
- * the repository), and the durable path's accounted append (`appendAccounted`), which stamps a
- * turn's rows and moves `rev` in the session write its ledger rides on; a direct model write
- * elsewhere would not. This walks the source, because such a write reads as harmless where it is
- * made.
+ * what changed after a `rev` misses it for good. The row writer
+ * (`libs/repositories/conversation/row-writer/mongo.ts`: the repository's appends, replaces,
+ * removals and question edits, and `setMessageFields`) does that, and so do the conversation
+ * repository's answer-share writes, and the durable path's accounted append (`appendAccounted`),
+ * which stamps a turn's rows and moves `rev` in the session write its ledger rides on; a direct
+ * model write elsewhere would not. This walks the source, because such a write reads as harmless
+ * where it is made.
  *
  * A write that must not be stamped says so on the line above it, with a reason:
  * `// row-writer-exempt: <why>`.
@@ -21,7 +21,8 @@ import { join, relative, sep } from 'path'
  */
 
 const SRC = join(__dirname, '..', '..', '..', '..', 'src')
-const ROW_WRITER = join('modules', 'enterprise_search', 'utils', 'utils.ts')
+const ROW_WRITER = join('libs', 'repositories', 'conversation', 'row-writer', 'mongo.ts')
+// The durable path's history source stamps the rows it appends as the row writer does (`reserveChangeRevs`).
 const ROW_WRITERS = [
   ROW_WRITER,
   join('libs', 'repositories', 'conversation', 'answer-shares', 'mongo.ts'),
@@ -73,8 +74,8 @@ describe('row writer inventory', () => {
       .map((w) => w.at)
     expect(
       offenders,
-      'Write message rows through appendMessages, updateMessageById, setMessageFields or retireMessagesById ' +
-        '(utils.ts), or the repository writes listed in ROW_WRITERS, which stamp each row; or mark a write that must stay unstamped with ' +
+      'Write message rows through the conversation repository (its row writer) or setMessageFields, ' +
+        'or the repository writes listed in ROW_WRITERS, which stamp each row; or mark a write that must stay unstamped with ' +
         '`// row-writer-exempt: <why>` on the line above:\n  ' +
         offenders.join('\n  '),
     ).to.deep.equal([])

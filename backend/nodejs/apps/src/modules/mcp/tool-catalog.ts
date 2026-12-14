@@ -16,6 +16,7 @@ import {
   registerEntityTools,
 } from './entity.tools';
 import { PUBLIC_MCP_TOOLS } from './constants/allowed-tools';
+import { AGENTS_TOOL, AGENTS_TOOL_SCOPES } from './step-up';
 
 /** One argument of a tool, flattened from its input schema for people to read. */
 export interface McpAccessToolArgument {
@@ -130,7 +131,8 @@ export function toolArguments(inputSchema: unknown): McpAccessToolArgument[] {
 }
 
 /**
- * The scopes a tool needs. The package states its own; the code tools need
+ * The scopes a tool needs. The package states its own; the agents tool also needs
+ * conversation:chat, since it is mounted only for a token that can chat; the code tools need
  * code:read, and the entity tools a search scope (semantic:read, or
  * semantic:write, which the query service accepts too), as the MCP endpoint
  * checks them before mounting the tools.
@@ -139,6 +141,7 @@ function toolScopes(
   name: string,
   packageScopes: (tool: string) => readonly string[] | undefined,
 ): string[] {
+  if (name === AGENTS_TOOL) return [...AGENTS_TOOL_SCOPES];
   if ((CODE_GRAPH_TOOL_NAMES as readonly string[]).includes(name))
     return ['code:read'];
   if ((ENTITY_TOOL_NAMES as readonly string[]).includes(name))

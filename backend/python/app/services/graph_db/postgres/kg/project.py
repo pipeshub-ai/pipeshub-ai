@@ -34,7 +34,7 @@ from app.services.graph_db.postgres.kg.model import (
     Derived,
     Key,
     app_id_of,
-    derive,
+    derive_off_loop,
     edge_ends,
 )
 from app.services.graph_db.postgres.kg.reader import (
@@ -248,7 +248,7 @@ async def _project(tx: Tx, org: str, focus: set[Key], *, lock_for: set[str] | No
         return {**have, **(await w.nodes_upsert(missing) if missing else {})}
 
     snap = await snapshot(tx, org, every, allocate, known_children=expand_neighbours)
-    d = derive(every, snap)
+    d = await derive_off_loop(every, snap)
     # A value the writer refuses would fail the whole unit, and with it every other row of the batch, every time it is retried. The row is written without it (the column empty) and
     # everything else of the node is projected as usual, so no row is left as it was (under a connector the node has left, or with a parent, a group or stamps it no longer has);
     # the connector the row is now under is taken off the readers below, since its copy of this node is not exact, and a verify finds the difference while the value stays.

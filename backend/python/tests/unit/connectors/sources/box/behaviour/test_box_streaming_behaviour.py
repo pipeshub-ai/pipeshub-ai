@@ -141,6 +141,74 @@ class TestOpeningAFile:
         assert "not connected" in err.value.detail and "settings" in err.value.detail
 
 
+class TestBoxTenAnswers:
+    """Download answers as boxsdk 10 reads them: header case, the redirect host, not-ready waits."""
+
+    @pytest.mark.parametrize("header", ["Location", "location"])
+    async def test_the_download_link_on_box_s_redirect_host_is_passed_on(self, box_api, db, checkpoints, header) -> None:
+        connector = await synced(box_api, db, checkpoints)
+        url = "https://public.boxcloud.com/d/1/b1!abc/download"
+        box_api.fail("GET", "/2.0/files/file-1/content", 302, times=1, headers={header: url})
+
+        assert await connector.get_signed_url(db.records["file-1"]) == url
+        assert box_api.calls("GET", "/2.0/files/file-1/content")[-1].as_user == ALICE
+
+    async def test_a_file_not_ready_yet_is_waited_for(self, box_api, db, checkpoints, sdk_sleeps) -> None:
+        connector = await synced(box_api, db, checkpoints)
+        box_api.fail("GET", "/2.0/files/file-1/content", 202, times=2, headers={"retry-after": "2"})
+        before = len(sdk_sleeps)
+
+        url = await connector.get_signed_url(db.records["file-1"])
+
+        assert url.endswith("/d/file-1") and sdk_sleeps[before:] == [2.0, 2.0]
+
+    @pytest.mark.parametrize("retry_after", ["nan", "inf", "-1", "soon"])
+    async def test_a_file_not_ready_with_a_retry_after_that_is_no_wait_gets_the_backoff(
+        self, box_api, db, checkpoints, sdk_sleeps, retry_after
+    ) -> None:
+        connector = await synced(box_api, db, checkpoints)
+        box_api.fail("GET", "/2.0/files/file-1/content", 202, times=2, headers={"Retry-After": retry_after})
+        before = len(sdk_sleeps)
+
+        url = await connector.get_signed_url(db.records["file-1"])
+
+        waits = sdk_sleeps[before:]
+        assert url.endswith("/d/file-1")
+        # The backoff after the first and the second try: 2 s and 4 s, each give or take half.
+        assert len(waits) == 2 and 1 <= waits[0] <= 3 and 2 <= waits[1] <= 6
+
+    async def test_a_file_not_ready_for_longer_than_a_minute_is_not_waited_for(self, box_api, db, checkpoints, sdk_sleeps) -> None:
+        connector = await synced(box_api, db, checkpoints)
+        box_api.fail("GET", "/2.0/files/file-1/content", 202, times=1, headers={"Retry-After": "120"})
+        before = len(sdk_sleeps)
+
+        await open_error(connector, db)
+
+        assert sdk_sleeps[before:] == []
+        assert len(box_api.calls("GET", "/2.0/files/file-1/content")) == 1
+
+    async def test_a_rate_limit_longer_than_a_minute_is_answered_at_once(self, box_api, db, checkpoints, sdk_sleeps) -> None:
+        connector = await synced(box_api, db, checkpoints)
+        box_api.fail("GET", "/2.0/files/file-1/content", 429, times=10, headers={"Retry-After": "100"})
+        before = len(sdk_sleeps)
+
+        error = await open_error(connector, db)
+
+        assert (error.status_code, error.headers["Retry-After"]) == (429, "100")
+        assert sdk_sleeps[before:] == [] and len(box_api.calls("GET", "/2.0/files/file-1/content")) == 1
+
+    async def test_a_deactivated_owner_s_file_costs_one_call(self, box_api, db, checkpoints) -> None:
+        connector = await synced(box_api, db, checkpoints)
+        box_api.deactivate(ALICE)
+        before = len(box_api.requests)
+
+        error = await open_error(connector, db)
+
+        assert [(r.path, r.as_user) for r in box_api.requests[before:]] == [("/2.0/files/file-1/content", ALICE)]
+        # The connection is fine; only the owner cannot be acted as. The user is still told to reconnect (409).
+        assert error.status_code == 409
+
+
 class TestReindex:
     async def test_changed_files_are_rewritten_and_deleted_ones_are_skipped(self, box_api, db, checkpoints) -> None:
         connector = await synced(box_api, db, checkpoints)

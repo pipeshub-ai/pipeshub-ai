@@ -8,7 +8,7 @@ import {
   resolvePreviewMimeAfterStream,
 } from '@/app/components/file-preview/utils';
 import { openRecordContent, PartyLeftError, SessionEndedError, type Pending, type Variant } from '@/lib/record-content';
-import { isGoneError, isProcessedError } from '@/lib/api/api-error';
+import { getUserFacingErrorMessage, isGoneError, isProcessedError } from '@/lib/api/api-error';
 import { i18n } from '@/lib/i18n';
 import { useChatStore, type ChatPreviewFile } from './store';
 
@@ -202,9 +202,7 @@ export async function loadRecordPreview(target: RecordPreviewTarget, store: Prev
       error:
         isProcessedError(error) && isGoneError(error)
           ? i18n.t('chat.cannotOpenSource')
-          : error instanceof Error
-            ? error.message
-            : 'Failed to load file',
+          : getUserFacingErrorMessage(error, i18n.t('artifacts.previewFailed')),
       isLoading: false,
     });
   }

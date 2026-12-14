@@ -67,6 +67,9 @@ MODEL_CALL_SITES: Final[dict[str, Site]] = {
     "app/agents/agent_loop/cancellation_transport.py": Site(SiteClass.TRANSPORT, 2, "cancellation wrapper"),
     "app/agents/agent_loop/image_guard.py": Site(SiteClass.TRANSPORT, 2, "image cap wrapper"),
     "app/agents/agent_loop/langchain_transport.py": Site(SiteClass.TRANSPORT, 4, "LangChain transport"),
+    "app/agents/agent_loop/model_call_interceptor.py": Site(
+        SiteClass.TRANSPORT, 2, "interceptor wrapper, inside the label wrapper: a call it answers is observed too",
+    ),
     "app/agents/agent_loop/output_cap_transport.py": Site(SiteClass.TRANSPORT, 2, "output cap wrapper"),
     "app/agents/agent_loop/usage_transport.py": Site(SiteClass.TRANSPORT, 2, "usage wrapper"),
     "app/modules/agents/privacy/transport.py": Site(SiteClass.TRANSPORT, 2, "the label wrapper itself"),
@@ -148,6 +151,7 @@ PROMPT_SECTIONS: Final[dict[str, str]] = {
     ),
     "custom_instructions": "the org's own instructions: fixed text",
     "operating_rules": "fixed text",
+    "response_language": "the org's own Labs setting: fixed text",
     "response_format": "fixed text",
     "base_system_prompt": "fixed text",
     "citation_rules": "fixed text",

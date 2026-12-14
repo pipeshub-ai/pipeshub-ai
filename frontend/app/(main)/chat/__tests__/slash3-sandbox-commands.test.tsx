@@ -90,6 +90,7 @@ import { FILL_COMPOSER_COMMAND, useCommandStore } from '@/lib/store/command-stor
 import { useActivityPanelStore } from '../components/activity-panel/activity-panel-store';
 import type { WorkspaceFileList, WorkspaceFileRead } from '../types';
 import { useChatStore } from '../store';
+import { nodeError, serverRefusal } from '@/lib/api/__tests__/server-refusal';
 
 const t = i18n.t.bind(i18n) as unknown as BuiltinDeps['t'];
 const SANDBOX = ['files', 'open', 'download', 'upload', 'run', 'sandbox', 'engine', 'repo', 'logs'];
@@ -784,11 +785,104 @@ describe('CMDUI: /engine as the person names it, and their default', () => {
     expect(await screen.findByText('Your default was not changed. Try again from My AI accounts.')).toBeTruthy();
   });
 
+  it("a failed pick and a failed \"Make this my default\" each keep their own reason", async () => {
+    api.getSessionSandbox.mockResolvedValue({ ...SANDBOX, codingEngine: 'codex' });
+    api.setSessionCodingEngine.mockRejectedValue(serverRefusal(409, nodeError('HTTP_CONFLICT', 'A run is still going', 'req-pick')));
+    putCodingEngine.mockRejectedValue(serverRefusal(403, nodeError('HTTP_FORBIDDEN', 'Your admin set the engine', 'req-def')));
+    render(<Rows />);
+    await act(async () => runBuiltin(findBuiltin('engine')!, '', deps()));
+    await act(async () => fireEvent.click(await screen.findByRole('radio', { name: 'Claude Code' })));
+    const pickLine = "This engine can't be used now; the choice was not saved. A run is still going. Reference: req-pick";
+    expect(await screen.findByText(pickLine)).toBeTruthy();
+    await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Make this my default' })));
+    expect(
+      await screen.findByText('Your default was not changed. Try again from My AI accounts. Your admin set the engine. Reference: req-def'),
+    ).toBeTruthy();
+    expect(screen.getByText(pickLine)).toBeTruthy();
+  });
+
+  it('a pick that saves after a failed "Make this my default" drops that reason with the line', async () => {
+    api.getSessionSandbox.mockResolvedValue({ ...SANDBOX, codingEngine: 'codex' });
+    putCodingEngine.mockRejectedValue(serverRefusal(403, nodeError('HTTP_FORBIDDEN', 'Your admin set the engine', 'req-def')));
+    render(<Rows />);
+    await act(async () => runBuiltin(findBuiltin('engine')!, '', deps()));
+    await act(async () => fireEvent.click(await screen.findByRole('button', { name: 'Make this my default' })));
+    expect(rows().at(-1)?.result).toMatchObject({ makeDefault: 'failed', defaultReason: 'Your admin set the engine. Reference: req-def' });
+    await act(async () => fireEvent.click(screen.getByRole('radio', { name: 'Claude Code' })));
+    const result = rows().at(-1)?.result as { makeDefault?: string; defaultReason?: string; current?: string };
+    expect(result.current).toBe('claude_code');
+    expect(result.makeDefault).toBeUndefined();
+    expect(result.defaultReason).toBeUndefined();
+  });
+
   it('a chat that follows the default offers no "Make this my default", only the way to change it', async () => {
     render(<Rows />);
     await act(async () => runBuiltin(findBuiltin('engine')!, '', deps()));
     await screen.findByTestId('sandbox-engine');
     expect(screen.queryByRole('button', { name: 'Make this my default' })).toBeNull();
     expect(screen.getByRole('link', { name: 'My AI accounts' }).getAttribute('href')).toBe('/workspace/ai-accounts');
+  });
+});
+
+describe('a failed command says why (E10a)', () => {
+  const OWNER_ONLY = serverRefusal(403, nodeError('HTTP_FORBIDDEN', "Only the chat's owner can use its workspace", 'req-77'));
+
+  it("a refused /files row gives the server's reason and reference under what failed", async () => {
+    api.listWorkspaceFiles.mockRejectedValue(OWNER_ONLY);
+    render(<Rows />);
+    await act(async () => runBuiltin(findBuiltin('files')!, '', deps()));
+    expect(rows()[0].result).toEqual({ kind: 'failed', reason: "Only the chat's owner can use its workspace. Reference: req-77" });
+    expect(
+      await screen.findByText("Could not load this. Try again. Only the chat's owner can use its workspace. Reference: req-77"),
+    ).toBeTruthy();
+  });
+
+  it('a failure in words not meant for a reader keeps the plain line', async () => {
+    api.listWorkspaceFiles.mockRejectedValue(new Error("TypeError: Cannot read properties of undefined (reading 'files')"));
+    render(<Rows />);
+    await act(async () => runBuiltin(findBuiltin('files')!, '', deps()));
+    expect(rows()[0].result).toEqual({ kind: 'failed' });
+    expect(await screen.findByText('Could not load this. Try again.')).toBeTruthy();
+  });
+
+  it('"End now" refused on the /sandbox card says why', async () => {
+    api.getSessionSandbox.mockResolvedValue({
+      image: { name: 'pipeshub/sandbox:latest', isolation: null },
+      network: false,
+      codeRuns: 'allow',
+      workspace: { revision: 1, files: 1, bytes: 1 },
+      keptSignIn: { idleMinutes: 30, maxHours: 12 },
+    });
+    api.endKeptSandbox.mockRejectedValue(OWNER_ONLY);
+    render(<Rows />);
+    await act(async () => runBuiltin(findBuiltin('sandbox')!, '', deps()));
+    fireEvent.click(await screen.findByRole('button', { name: 'End now…' }));
+    await act(async () => fireEvent.click(screen.getByRole('button', { name: 'End now' })));
+    expect(
+      await screen.findByText("Could not load this. Try again. Only the chat's owner can use its workspace. Reference: req-77"),
+    ).toBeTruthy();
+  });
+
+  it('an upload whose workspace could not be read says why', async () => {
+    api.listWorkspaceFiles.mockRejectedValue(OWNER_ONLY);
+    render(<Rows />);
+    await act(async () =>
+      runBuiltin(findBuiltin('upload')!, '', deps({ pickFiles: async () => [new File(['x'], 'a.txt', { type: 'text/plain' })] })),
+    );
+    expect(
+      await screen.findByText(
+        "Could not add the files to the workspace. Try again. Only the chat's owner can use its workspace. Reference: req-77",
+      ),
+    ).toBeTruthy();
+  });
+
+  it('"Ask about this" that cannot read the output says why', async () => {
+    api.getCommandLog.mockRejectedValue(OWNER_ONLY);
+    api.listWorkspaceVersions.mockResolvedValue({ workspaceId: 'ws', head: 0, versions: [] });
+    render(<Theme><RunCommandActions question="/run ls" answer="Exit code 0." run={{ sessionId: 'conv-1', runId: 'run-3' }} /></Theme>);
+    await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Ask about this' })));
+    expect(
+      await screen.findByText("Could not load this. Try again. Only the chat's owner can use its workspace. Reference: req-77"),
+    ).toBeTruthy();
   });
 });

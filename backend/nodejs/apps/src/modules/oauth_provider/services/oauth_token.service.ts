@@ -2,7 +2,11 @@ import { injectable, inject } from 'inversify';
 import jwt, { Algorithm, Secret } from 'jsonwebtoken';
 import { randomUUID } from 'crypto';
 import { Logger } from '../../../libs/services/logger.service';
-import { forOrg, getCurrentOrgId } from '../../../libs/context/orgContext';
+import {
+  forOrg,
+  getCurrentOrgId,
+  inAccountOrg,
+} from '../../../libs/context/orgContext';
 import { docStore } from '../../../libs/repositories/store-select';
 import {
   AgentRegistrationStatus,
@@ -46,7 +50,7 @@ import {
 import { JwtConfig, getJwtKeyFromConfig } from '../../../libs/utils/jwtConfig';
 import {
   FIRST_PARTY_DEVICE_CLIENT_ID,
-  isPatClientId,
+  hasEditableKnowledgeLimit,
   stripTokenDisplayPrefix,
 } from '../constants/constants';
 import {
@@ -498,10 +502,10 @@ export class OAuthTokenService {
         throw new InvalidTokenError('Token has been revoked');
       }
 
-      // A personal access token's owner can change its limit after it is
-      // signed, so the stored one is the limit. An OAuth app's token keeps the
-      // limit its user agreed to, which is the one it was signed with.
-      if (isPatClientId(payload.client_id)) {
+      // An editable limit (a personal access token's) can change after the
+      // token is signed, so the stored one is the limit. An OAuth app's token
+      // keeps the limit its user agreed to, which is the one it was signed with.
+      if (hasEditableKnowledgeLimit(payload.client_id)) {
         const stored = readStoredKnowledgeLimit(storedToken.knowledgeLimit);
         if (stored === 'unreadable') {
           throw new InvalidTokenError("Token's access limit could not be read");
@@ -657,11 +661,17 @@ export class OAuthTokenService {
       );
     }
 
+    // The token endpoint has no session: the stored token's own writes run as the org it names (bound already on PostgreSQL).
+    const asTokenOrg = <T>(fn: () => Promise<T>): Promise<T> =>
+      inAccountOrg(storedToken.orgId, storedToken.userId, 'oauth.token', fn);
+
     if (this.isRotatedRefreshReplay(storedToken)) {
-      await this.rejectRefreshReplay(
-        storedToken.clientId,
-        storedToken.userId,
-        storedToken._id,
+      await asTokenOrg(() =>
+        this.rejectRefreshReplay(
+          storedToken.clientId,
+          storedToken.userId,
+          storedToken._id,
+        ),
       );
     }
 
@@ -689,11 +699,13 @@ export class OAuthTokenService {
     // presenting the same token only one rotates it; the other has lost the
     // token and must not be issued a second pair.
     const repo = getOAuthTokenRepository();
-    if (!(await repo.rotateRefresh(storedToken._id))) {
-      await this.rejectRefreshReplay(
-        storedToken.clientId,
-        storedToken.userId,
-        storedToken._id,
+    if (!(await asTokenOrg(() => repo.rotateRefresh(storedToken._id)))) {
+      await asTokenOrg(() =>
+        this.rejectRefreshReplay(
+          storedToken.clientId,
+          storedToken.userId,
+          storedToken._id,
+        ),
       );
     }
 
@@ -795,29 +807,33 @@ export class OAuthTokenService {
     // RFC 7009: The authorization server validates...that the token was issued to the client
     // We include clientId in the query to ensure the token belongs to this client
 
-    if (!tokenType || tokenType === 'access_token') {
+    const revokeAccess = async (): Promise<boolean> => {
       if (
-        await this.inHolderOrg(tokenHash, 'access', () =>
+        !(await this.inHolderOrg(tokenHash, 'access', () =>
           repo.revokeAccessByHash(tokenHash, clientId),
-        )
+        ))
       ) {
-        this.logger.info('Access token revoked', { client_id: clientId });
-        return true;
+        return false;
       }
-    }
-
-    if (!tokenType || tokenType === 'refresh_token') {
+      this.logger.info('Access token revoked', { client_id: clientId });
+      return true;
+    };
+    const revokeRefresh = async (): Promise<boolean> => {
       if (
-        await this.inHolderOrg(tokenHash, 'refresh', () =>
+        !(await this.inHolderOrg(tokenHash, 'refresh', () =>
           repo.revokeRefreshByHash(tokenHash, clientId),
-        )
+        ))
       ) {
-        this.logger.info('Refresh token revoked', { client_id: clientId });
-        return true;
+        return false;
       }
-    }
+      this.logger.info('Refresh token revoked', { client_id: clientId });
+      return true;
+    };
 
-    return false;
+    // RFC 7009 §2.1: the hint only orders the lookup; a wrong hint must still revoke.
+    return tokenType === 'refresh_token'
+      ? (await revokeRefresh()) || (await revokeAccess())
+      : (await revokeAccess()) || (await revokeRefresh());
   }
 
   /**
@@ -958,65 +974,68 @@ export class OAuthTokenService {
     token: string,
     clientId: string,
   ): Promise<IntrospectResponse> {
+    let payload: OAuthTokenPayload;
     try {
-      const payload = jwt.verify(token, this.verifyKey, {
+      payload = jwt.verify(token, this.verifyKey, {
         algorithms: [this.algorithm],
       }) as OAuthTokenPayload;
-      if (parseScopeString(payload.scope).length === 0) {
-        return { active: false };
-      }
-      const tokenHash = this.hashToken(token);
-
-      // RFC 7662: Validate that the token was issued to the requesting client
-      // Or the requesting client is authorized to introspect tokens (resource server)
-      // For now, we only allow the token's client to introspect it
-      if (payload.client_id !== clientId) {
-        // Return inactive rather than error to prevent information disclosure
-        return { active: false };
-      }
-
-      // Check revocation
-      const storedToken = !payload.isRefreshToken
-        ? await getIdentityLookup().resolveToken(tokenHash)
-        : await getIdentityLookup().resolveRefresh(tokenHash);
-
-      if (!storedToken) {
-        return { active: false };
-      }
-
-      // Same rule as verifyAccessToken: revoking a registration does not touch its tokens' rows.
-      if (
-        payload.agent_registration_id !== undefined &&
-        !(await this.isAgentRegistrationLive(
-          payload.agent_registration_id,
-          storedToken.orgId,
-        ))
-      ) {
-        return { active: false };
-      }
-
-      // Build introspection response per RFC 7662
-      const response: IntrospectResponse = {
-        active: true,
-        scope: payload.scope,
-        client_id: payload.client_id,
-        token_type: !payload.isRefreshToken ? 'Bearer' : 'refresh_token',
-        exp: payload.exp,
-        iat: payload.iat,
-        user_id: payload.userId,
-        iss: payload.iss,
-        jti: payload.jti,
-      };
-
-      // RFC 7662: Add username if available (for user tokens)
-      if (storedToken.userId) {
-        response.username = storedToken.userId;
-      }
-
-      return response;
     } catch {
+      // RFC 7662 2.2: a token that does not verify (malformed, expired, another key) is inactive.
       return { active: false };
     }
+    // A store read that fails throws: RFC 7662 2.3, the caller is answered an error, not an inactive token.
+    if (parseScopeString(payload.scope).length === 0) {
+      return { active: false };
+    }
+    const tokenHash = this.hashToken(token);
+
+    // RFC 7662: Validate that the token was issued to the requesting client
+    // Or the requesting client is authorized to introspect tokens (resource server)
+    // For now, we only allow the token's client to introspect it
+    if (payload.client_id !== clientId) {
+      // Return inactive rather than error to prevent information disclosure
+      return { active: false };
+    }
+
+    // Check revocation
+    const storedToken = !payload.isRefreshToken
+      ? await getIdentityLookup().resolveToken(tokenHash)
+      : await getIdentityLookup().resolveRefresh(tokenHash);
+
+    if (!storedToken) {
+      return { active: false };
+    }
+
+    // Same rule as verifyAccessToken: revoking a registration does not touch its tokens' rows.
+    if (
+      payload.agent_registration_id !== undefined &&
+      !(await this.isAgentRegistrationLive(
+        payload.agent_registration_id,
+        storedToken.orgId,
+      ))
+    ) {
+      return { active: false };
+    }
+
+    // Build introspection response per RFC 7662
+    const response: IntrospectResponse = {
+      active: true,
+      scope: payload.scope,
+      client_id: payload.client_id,
+      token_type: !payload.isRefreshToken ? 'Bearer' : 'refresh_token',
+      exp: payload.exp,
+      iat: payload.iat,
+      user_id: payload.userId,
+      iss: payload.iss,
+      jti: payload.jti,
+    };
+
+    // RFC 7662: Add username if available (for user tokens)
+    if (storedToken.userId) {
+      response.username = storedToken.userId;
+    }
+
+    return response;
   }
 
   /**
@@ -1174,7 +1193,7 @@ export class OAuthTokenService {
 
   /**
    * Replace the knowledge limit stored on one live access token, scoped to the
-   * owning client and user. Only a personal access token's limit is read back
+   * owning client and user. Only an editable limit (hasEditableKnowledgeLimit) is read back
    * from storage on each request; every other token keeps the one it was
    * signed with. Returns the updated token, or null when there is none.
    */

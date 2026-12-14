@@ -29,10 +29,10 @@ const { useAuthStore } = await import('@/config');
 const { useChatStore } = await import('../store');
 const { streamMessageForSlot, streamRegenerateForSlot, loadOlderMessagesForSlot, cancelStreamForSlot } = await import('../streaming');
 const { fakeApi } = await import('@/lib/api/__tests__/fake-api');
-const { CHAT_STREAM_ERROR_MESSAGES, busyStreamMessage } = await import('@/lib/api/stream-errors');
+const { CHAT_STREAM_ERROR_MESSAGES } = await import('@/lib/api/stream-errors');
 const { getThreadMessagePlainText, loadHistoricalMessages } = await import('../runtime');
 const { apiClient } = await import('@/lib/api');
-const { ErrorType } = await import('@/lib/api/api-error');
+const { ErrorType, busyMessage } = await import('@/lib/api/api-error');
 const { useToastStore } = await import('@/lib/store/toast-store');
 const { clearSessionCache } = await import('@/lib/api/session-cache');
 const { chatExtension } = await import('@/config');
@@ -549,7 +549,7 @@ describe('when the answer fails', () => {
     const slotId = newSlot();
     respondWith(jsonResponse(429, {}, { 'retry-after': '3' }));
     await streamMessageForSlot(slotId, Q, request());
-    expect(texts(slotId)[1]).toEqual(['assistant', busyStreamMessage(3)]);
+    expect(texts(slotId)[1]).toEqual(['assistant', busyMessage(3)]);
   });
 
   it('keeps no half-answer and says it was interrupted when the connection drops', async () => {

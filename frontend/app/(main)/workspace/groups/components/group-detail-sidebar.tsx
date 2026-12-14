@@ -6,13 +6,16 @@ import { LoadingButton } from '@/app/components/ui/loading-button';
 import { useTranslation } from 'react-i18next';
 import { useAuthStore } from '@/config';
 import { useToastStore } from '@/lib/store/toast-store';
+import { toastApiFailure } from '@/lib/api';
 import {
   WorkspaceRightPanel,
   FormField,
   SearchableCheckboxDropdown,
   AvatarCell,
   PaginatedMembersList,
+  ConfirmationDialog,
 } from '../../components';
+import { useWorkspaceDrawerNestedModalHost } from '../../components/workspace-right-panel';
 import type { CheckboxOption, PaginatedMembersListHandle } from '../../components';
 import { useGroupsStore } from '../store';
 import { GroupsApi } from '../api';
@@ -119,6 +122,22 @@ export function GroupDetailSidebar({
     []
   );
 
+  // A confirmation belongs to the group it was opened for: it shows only while the panel is open on that group, so a
+  // closed panel (Back, Escape) or another group never renders it, not even for the commit before the reset below.
+  // A failed delete changes neither, so the confirmation stays open for a retry.
+  const detailGroupId = detailGroup?._id;
+  const [deleteConfirmGroupId, setDeleteConfirmGroupId] = useState<string | null>(null);
+  const isDeleteConfirmOpen = isDetailPanelOpen && !!detailGroupId && deleteConfirmGroupId === detailGroupId;
+  const setIsDeleteConfirmOpen = useCallback(
+    (open: boolean) => setDeleteConfirmGroupId(open ? detailGroupId ?? null : null),
+    [detailGroupId]
+  );
+  // Drop it for good, so returning to the same group later does not bring it back.
+  useEffect(() => {
+    setDeleteConfirmGroupId(null);
+  }, [isDetailPanelOpen, detailGroupId]);
+  const nestedModalHost = useWorkspaceDrawerNestedModalHost(isDetailPanelOpen);
+
   // Handle deleting the group
   const handleDeleteGroup = useCallback(async () => {
     if (!detailGroup) return;
@@ -140,17 +159,11 @@ export function GroupDetailSidebar({
         duration: 3000,
       });
 
+      setIsDeleteConfirmOpen(false);
       closeDetailPanel();
       onUpdateSuccess?.();
-    } catch {
-      addToast({
-        variant: 'error',
-        title: t(
-          'workspace.groups.edit.deleteError',
-          'Failed to delete group'
-        ),
-        duration: 5000,
-      });
+    } catch (error) {
+      toastApiFailure(error, t('workspace.groups.edit.deleteError', 'Failed to delete group'));
     } finally {
       setIsDeleting(false);
     }
@@ -274,7 +287,7 @@ export function GroupDetailSidebar({
       variant="outline"
       color="red"
       size="1"
-      onClick={handleDeleteGroup}
+      onClick={() => setIsDeleteConfirmOpen(true)}
       loading={isDeleting}
       disabled={systemGroup}
       loadingLabel={t('workspace.groups.edit.deleting', 'Deleting...')}
@@ -530,6 +543,27 @@ export function GroupDetailSidebar({
           </Flex>
         </Box>
       )}
+
+      <ConfirmationDialog
+        open={isDeleteConfirmOpen}
+        returnFocus
+        onOpenChange={(open) => {
+          if (!open && !isDeleting) setIsDeleteConfirmOpen(false);
+        }}
+        title={t('workspace.groups.actions.deleteConfirmTitle', 'Delete group?')}
+        message={t('workspace.groups.actions.deleteConfirmMessage', {
+          name: detailGroup?.name ?? '',
+          defaultValue:
+            '"{{name}}" will be deleted and its members will lose the permissions it gives them. This can\'t be undone.',
+        })}
+        confirmLabel={t('workspace.groups.actions.deleteConfirmButton', 'Delete group')}
+        cancelLabel={t('common.cancel', 'Cancel')}
+        confirmVariant="danger"
+        isLoading={isDeleting}
+        confirmLoadingLabel={t('workspace.groups.actions.deleting', 'Deleting…')}
+        onConfirm={() => void handleDeleteGroup()}
+        container={nestedModalHost}
+      />
     </WorkspaceRightPanel>
   );
 }

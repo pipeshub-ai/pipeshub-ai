@@ -37,6 +37,13 @@ const REFUSED = new Set([401, 403]);
 export const recordAccessBreaker = new CircuitBreaker();
 
 /**
+ * The breaker of the calls a read makes with its own short budget (a shared view's citations and files): a service
+ * that answers slower than a read waits trips this one, so reads stop waiting on it, while checks that wait the
+ * authority's own budget (memory, a run's admission) keep their own breaker and keep asking.
+ */
+export const readAccessBreaker = new CircuitBreaker();
+
+/**
  * Asks the query service (`POST /api/v1/records/access`, the P0.1 tiered
  * record authorization; live items through their indexed copy, C-18) with
  * the viewer's own credential. Node never mints a credential for this. More
@@ -131,7 +138,8 @@ const isTimeout = (error: unknown): boolean => {
 
 /**
  * One call to the record authorization, unless its breaker is open: then it fails closed at once. `timeoutMs` is the
- * caller's budget for one try (a read's); without it the call gets the authority's own budget and a second try.
+ * caller's budget for one try (a read's, whose calls have a breaker of their own); without it the call gets the
+ * authority's own budget and a second try.
  */
 async function askRecordAccess(
   aiBackend: string,
@@ -139,7 +147,9 @@ async function askRecordAccess(
   body: { references: CheckedSource[] } | { artifactIds: string[] },
   timeoutMs?: number,
 ): Promise<PipeshubRecordAccessAnswer> {
-  const ticket = recordAccessBreaker.allow();
+  const breaker =
+    timeoutMs === undefined ? recordAccessBreaker : readAccessBreaker;
+  const ticket = breaker.allow();
   if (ticket === undefined) {
     throw new RecordAccessUnavailableError(
       'unavailable',
@@ -173,7 +183,7 @@ async function askRecordAccess(
       error instanceof Error ? error.name : 'request failed',
     );
   } finally {
-    recordAccessBreaker.record(ticket, outcome);
+    breaker.record(ticket, outcome);
   }
   if (REFUSED.has(response.statusCode)) {
     throw new RecordAccessUnavailableError(

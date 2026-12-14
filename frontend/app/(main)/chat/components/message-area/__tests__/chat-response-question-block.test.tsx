@@ -110,12 +110,18 @@ describe('no line under the question: the answer starts 16 px under it', () => {
     expect(answerBox()).toBeTruthy();
   });
 
-  it('a shared block at desktop width: the same', () => {
+  // A room's question is its asker's bubble: what answers it sits 12 under it, the content adding no gap of its own.
+  const flushBox = () => screen.getByText('Two pages.').closest('.answer-lead-flush') as HTMLElement | null;
+
+  it('a shared block at desktop width: the answer 12 px under the bubble, the content adding none', () => {
     response.extra = { headline: { compact: false }, hideTabs: true, questionMeta: false };
     row();
     expect(line()).toBeNull();
-    expect(question().style.marginBottom).toBe('0px');
-    expect((answerBox() as HTMLElement).style.marginTop).toBe('var(--space-4)');
+    expect(question().style.marginBottom).toBe('var(--space-3)');
+    expect((flushBox() as HTMLElement).style.marginTop).toBe('0px');
+    expect(answerBox()).toBeNull();
+    const css = readFileSync(resolve(process.cwd(), 'app/globals.css'), 'utf8');
+    expect(css).toMatch(/\.answer-lead-flush > :first-child \{\s*--answer-lead-gap: 0px;/);
   });
 
   it('a narrow screen narrowed to sources: the chips sit under the question, the answer follows with no line', () => {
@@ -133,30 +139,54 @@ describe('no line under the question: the answer starts 16 px under it', () => {
     expect(answerBox()).toBeNull();
   });
 
-  it('a shared block on a narrow screen is as it was', () => {
+  it('a shared block on a narrow screen: the same 12', () => {
     response.extra = { headline: { compact: true }, hideTabs: true, questionMeta: false };
     row({}, { column: false });
     expect(line()).toBeNull();
-    expect(question().style.marginBottom).toBe('var(--space-2)');
+    expect(question().style.marginBottom).toBe('var(--space-3)');
+    expect((flushBox() as HTMLElement).style.marginTop).toBe('0px');
   });
 
-  it('a shared block with a note under its question: the note stands where the answer would, 24 px down', () => {
+  it('a shared block with a note under its question: the note 12 px down, the answer under the note\'s own gap', () => {
     const note = <div data-testid="steps-note">Only Dana can see the steps and sources for this answer.</div>;
     response.extra = { headline: { compact: true }, hideTabs: true, questionMeta: false, beforeTabs: note };
     row({}, { column: false });
-    expect(question().style.marginBottom).toBe('var(--space-5)');
-    expect(screen.getByTestId('steps-note')).toBeTruthy();
+    expect(question().style.marginBottom).toBe('var(--space-3)');
+    expect(question().nextElementSibling).toBe(screen.getByTestId('steps-note'));
+    expect((flushBox() as HTMLElement).style.marginTop).toBe('0px');
   });
 
-  it('the same note at desktop width stands 16 px down, as every question has', () => {
-    const note = <div data-testid="steps-note">Only Dana can see the steps and sources for this answer.</div>;
-    response.extra = { headline: { compact: false }, hideTabs: true, questionMeta: false, beforeTabs: note };
-    row();
-    expect(question().style.marginBottom).toBe('var(--space-4)');
+  it('a room row that keeps its tabs (below 1024 px): 12 to the tabs, the answer its own 24 under them', () => {
+    response.extra = { headline: { compact: true }, hideTabs: false, questionMeta: false };
+    row({}, { column: false });
+    expect(question().style.marginBottom).toBe('var(--space-3)');
+    expect(screen.getByRole('tablist')).toBeTruthy();
+    expect(flushBox()).toBeNull();
   });
 
   it('a question with no answer yet has no line either', () => {
     row({ unanswered: true }, { column: true });
     expect(line()).toBeNull();
+  });
+});
+
+describe("the question's Author, Type and date chips beside the right column", () => {
+  const ASKED = {
+    apps: [],
+    kb: [],
+    people: [{ roles: ['author'], ids: ['u-priya'], labels: ['Priya Shah'] }],
+    types: ['pdf'],
+    createdAfter: '2026-01-01',
+  };
+
+  it('are hidden with the question\'s other chips while the column beside the chat holds its tabs', () => {
+    row({ appliedFilters: ASKED }, { column: true });
+    expect(screen.queryByText(/Priya Shah/)).toBeNull();
+    expect(document.body.textContent).not.toContain('Priya Shah');
+  });
+
+  it('show under the question when there is no column', () => {
+    row({ appliedFilters: ASKED }, { column: false });
+    expect(screen.getAllByText(/Priya Shah/).length).toBeGreaterThan(0);
   });
 });

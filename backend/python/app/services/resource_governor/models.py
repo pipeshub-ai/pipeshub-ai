@@ -34,7 +34,8 @@ class Pool(StrEnum):
 class LimitRule(StrEnum):
     """Which rule last set, or held, a pool's adaptive limit (policy._next_pool_limit).
 
-    Read-only observability: nothing in the control law reads it back.
+    Read-only observability, except that ``policy.growth_hold`` names the rules under which the record-concurrency controller
+    holds an index pool's growth with the policy.
     """
 
     START = "start"
@@ -55,6 +56,7 @@ class LimitRule(StrEnum):
     NO_DEMAND = "no_demand"
     RESOURCE_DELTA = "resource_delta"
     GROW = "grow"
+    RECORD_CONTROL = "record_control"
     AT_CEILING = "at_ceiling"
     COLLAPSED = "collapsed"
 

@@ -22,7 +22,7 @@ import { ChatSidebarHeader } from './header';
 import { ChatSection } from './chat-section';
 import { getNonEmptyGroups, groupConversationsByTime } from './time-group';
 import { SidebarItem } from './sidebar-item';
-import { onJobListsRefresh } from '@/lib/harness-jobs/swr-keys';
+import { anyWorking, onJobListsRefresh, useWorkingClock } from '@/lib/harness-jobs/swr-keys';
 import { JobsNavEntries } from './jobs-nav-entries';
 import { SIDEBAR_AGENT_CONVERSATIONS_PAGE_SIZE, MAX_VISIBLE_CHATS, SIDEBAR_LISTS_STALE_MS } from '../constants';
 import { getCurrentUserId } from '@/chat/utils/current-user-id';
@@ -142,6 +142,12 @@ export const AgentScopedChatSidebar = React.memo(function AgentScopedChatSidebar
     loadAgentConversations();
   }, [agentId, conversationsVersion, loadAgentConversations]);
 
+  // Run dots come from each chat's `harnessState`, so while one of this agent's listed chats works the lists are read again on the same bounded
+  // clock as the main rail's (classic jobs plan §6): the main rail's own clock is off while this rail shows, and a run that ends in another tab or
+  // on another device would otherwise leave "working" until the window is focused again. Only the clock: the main rail's hook, always mounted, already
+  // re-reads when the tab becomes visible.
+  const working = useChatStore((s) => anyWorking([s.agentConversations, s.agentSharedConversations]));
+  useWorkingClock(working);
   // Run dots move without a skeleton: the job lists' refresh re-reads this list in place (a load for the same agent
   // keeps its rows).
   useEffect(() => onJobListsRefresh(() => void loadAgentConversations()), [loadAgentConversations]);

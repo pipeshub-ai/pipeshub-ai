@@ -74,4 +74,18 @@ describe('regenerate characterization (frames and rows recorded before the turn 
       expect(await record(false, kind)).to.deep.equal(expected(false))
     })
   }
+
+  for (const kind of KINDS) {
+    it(`${kind}: the final frame carries the chat's rev after the replacement answer's write`, async () => {
+      const w = turnWorld({})
+      const turn = await w.startRegenerate('A', kind)
+      await w.answerStream('Regenerated.')
+      await turn.res.ended
+      const [finished] = turn.res.eventsOf('RUN_FINISHED')
+      const shown = (finished?.data.result as { conversation: { rev?: unknown } }).conversation
+      const answer = w.rows(kind).find((r) => r.messageType === 'bot_response' && r.content === 'Regenerated.')
+      expect(answer?.changeRev).to.be.a('number').above(0)
+      expect(shown.rev).to.equal(answer?.changeRev)
+    })
+  }
 })

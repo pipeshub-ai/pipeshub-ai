@@ -30,6 +30,8 @@ import { usePathname, useSearchParams } from 'next/navigation';
 import { useSidebarWidthStore } from '@/lib/store/sidebar-width-store';
 import { useNavHidden } from '@/app/components/sidebar/use-nav-hidden';
 import { useIsMobile } from '@/lib/hooks/use-is-mobile';
+import { isProcessedError } from '@/lib/api/api-error';
+import { asSentence, describeFailure } from '@/lib/api/error-description';
 import {
   PANEL_COMPACT_TIME_WIDTH,
   PANEL_MAX_WIDTH,
@@ -38,6 +40,12 @@ import {
 } from './panel-width-store';
 
 /** Square on the rail side, rounded on the open side. */
+/** What failed, then why in the server's words (with its reference) when the server wrote them for a reader. */
+function withReason(what: string, error: unknown): string {
+  const reason = isProcessedError(error) ? describeFailure(error) : '';
+  return reason ? `${asSentence(what)} ${reason}` : what;
+}
+
 const PANEL_RADIUS = '0 var(--radius-4) var(--radius-4) 0';
 
 /** Opening and closing ride the motion roles, so reduced motion makes both instant. */
@@ -291,7 +299,7 @@ export function NotificationsPanel() {
       setInitialPage(page);
       setStats(stats);
     } catch (e) {
-      setError(e instanceof Error ? e.message : t('notifications.loadFailed'));
+      setError(withReason(t('notifications.loadFailed'), e));
     } finally {
       setLoading(false);
     }
@@ -419,8 +427,8 @@ export function NotificationsPanel() {
       markReadStore(n._id);
       const stats = await NotificationsApi.getStats();
       setStats(stats);
-    } catch {
-      setError(t('notifications.updateFailed'));
+    } catch (e) {
+      setError(withReason(t('notifications.updateFailed'), e));
     } finally {
       endRowAction(n._id);
     }
@@ -433,8 +441,8 @@ export function NotificationsPanel() {
       markUnreadStore(n._id);
       const stats = await NotificationsApi.getStats();
       setStats(stats);
-    } catch {
-      setError(t('notifications.updateFailed'));
+    } catch (e) {
+      setError(withReason(t('notifications.updateFailed'), e));
     } finally {
       endRowAction(n._id);
     }
@@ -449,8 +457,8 @@ export function NotificationsPanel() {
       markAllReadStore();
       const stats = await NotificationsApi.getStats();
       setStats(stats);
-    } catch {
-      setError(t('notifications.updateFailed'));
+    } catch (e) {
+      setError(withReason(t('notifications.updateFailed'), e));
     } finally {
       setMarkingAllRead(false);
     }
@@ -463,8 +471,8 @@ export function NotificationsPanel() {
       removeStore(n._id);
       const stats = await NotificationsApi.getStats();
       setStats(stats);
-    } catch {
-      setError(t('notifications.removeFailed'));
+    } catch (e) {
+      setError(withReason(t('notifications.removeFailed'), e));
     } finally {
       endRowAction(n._id);
     }
@@ -477,8 +485,8 @@ export function NotificationsPanel() {
       archiveStore(n._id);
       const stats = await NotificationsApi.getStats();
       setStats(stats);
-    } catch {
-      setError(t('notifications.updateFailed'));
+    } catch (e) {
+      setError(withReason(t('notifications.updateFailed'), e));
     } finally {
       endRowAction(n._id);
     }
@@ -489,8 +497,8 @@ export function NotificationsPanel() {
     try {
       await NotificationsApi.unarchive(n._id);
       unarchiveStore(n._id);
-    } catch {
-      setError(t('notifications.updateFailed'));
+    } catch (e) {
+      setError(withReason(t('notifications.updateFailed'), e));
     } finally {
       endRowAction(n._id);
     }

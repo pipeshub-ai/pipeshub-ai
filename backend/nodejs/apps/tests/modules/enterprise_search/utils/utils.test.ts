@@ -1,4 +1,7 @@
 import 'reflect-metadata'
+import { asRequestUser } from '../../../helpers/request-org-context'
+/** Runs `fn` as a request of `orgId` does: the helpers act only for the org the call runs as. */
+const inOrg = <T>(orgId: unknown, fn: () => T): T => asRequestUser({ orgId: String(orgId) }, fn)
 import { expect } from 'chai'
 import sinon from 'sinon'
 import mongoose from 'mongoose'
@@ -41,6 +44,7 @@ import {
   getMessages,
   appendMessageFeedback,
   attachMessages,
+  ownerIdOf,
   findSessionIdsMatchingContent,
   isClassifiedFailureAnswer,
 } from '../../../../src/modules/enterprise_search/utils/utils'
@@ -74,6 +78,7 @@ import { Users } from '../../../../src/modules/user_management/schema/users.sche
 import { AGUI_PROTOCOL, LEGACY_PROTOCOL } from '../../../../src/modules/enterprise_search/utils/agui'
 import { CONVERSATION_STATUS } from '../../../../src/modules/enterprise_search/constants/constants'
 import { useConversationExtensions } from '../../../../src/modules/enterprise_search/services/conversation/conversation-extensions'
+import { MongoTx } from '../../../../src/libs/repositories/mongo'
 
 // ---------------------------------------------------------------------------
 // Helpers
@@ -196,8 +201,22 @@ describe('Enterprise Search Utils', () => {
       const replace = sinon.stub(ChatSessionMessage, 'findOneAndReplace')
       const id = new mongoose.Types.ObjectId().toString()
       expect(await updateMessageById(id, orgId, {} as any)).to.equal(null)
-      expect(findOne.firstCall.args[0]).to.deep.equal({ _id: id, orgId })
+      expect(findOne.firstCall.args[0]).to.deep.include({ _id: id, orgId })
       expect(replace.called).to.be.false
+    })
+
+    it('updateMessageById never writes over a label version it did not read: a conflict once its attempts run out', async () => {
+      const id = new mongoose.Types.ObjectId().toString()
+      sinon.stub(ChatSessionMessage, 'findOne').resolves({ _id: id, sessionId, orgId, seq: 1, messageType: 'bot_response', labelVer: 'v1', changeRev: 7 } as any)
+      sinon.stub(ChatSession, 'findOneAndUpdate').resolves({ rev: 1 } as any)
+      // Another write moved the version each time: no attempt matches.
+      const replace = sinon.stub(ChatSessionMessage, 'findOneAndReplace').resolves(null)
+      let failed: unknown
+      await inOrg(orgId, () => updateMessageById(id, orgId, { messageType: 'bot_response', content: 'x' } as any)).catch((e: unknown) => (failed = e))
+      expect((failed as { statusCode?: number } | undefined)?.statusCode).to.equal(409)
+      expect(replace.callCount).to.equal(3)
+      // the version read, and no stamped change since (a share at the same version takes a stamp)
+      for (const call of replace.getCalls()) expect(call.args[0]).to.deep.include({ labelVer: 'v1', changeRev: 7 })
     })
 
     it('retireMessagesById and appendMessageFeedback carry the orgId', async () => {
@@ -208,11 +227,11 @@ describe('Enterprise Search Utils', () => {
       const retire = sinon.stub(ChatSessionMessage, 'updateOne').resolves({ matchedCount: 0 } as any)
       const upd = sinon.stub(ChatSessionMessage, 'findOneAndUpdate').resolves(null as any)
       // The ids go into the filters as given: strings here, as the other helpers of this block take them.
-      await retireMessagesById([id], { sessionId, orgId } as never)
-      await appendMessageFeedback(id, orgId, {})
-      expect(read.firstCall.args[0]).to.deep.include({ _id: id, orgId, sessionId })
-      expect(retire.firstCall.args[0]).to.deep.include({ _id: id, orgId, sessionId })
-      expect(upd.firstCall.args[0]).to.deep.equal({ _id: id, orgId })
+      await inOrg(orgId, () => retireMessagesById([id], { sessionId, orgId } as never))
+      await inOrg(orgId, () => appendMessageFeedback(id, orgId, {}))
+      expect(read.firstCall.args[0]).to.deep.include({ _id: String(id), orgId, sessionId })
+      expect(retire.firstCall.args[0]).to.deep.include({ _id: String(id), orgId, sessionId })
+      expect(upd.firstCall.args[0]).to.deep.include({ _id: String(id), orgId })
     })
   })
 
@@ -471,6 +490,15 @@ describe('Enterprise Search Utils', () => {
       expect(message.unavailableTools).to.deep.equal([{ ...gmail, needed: true }, { ...gmail, instanceId: 'i-2' }])
     })
 
+    it("keeps an action's scope (org, personal or unknown), and only a known one", () => {
+      const jira = { kind: 'toolset', instanceId: 'i-jira', displayName: 'Jira', problem: 'not_configured', sharedCredential: false, userCanConnect: false }
+      const message = buildAIResponseMessage({
+        statusCode: 200,
+        data: { answer: 'x', unavailableTools: [{ ...jira, scope: 'personal' }, { ...jira, instanceId: 'i-2', scope: 'everyone' }, { ...jira, instanceId: 'i-3', scope: 'unknown' }] },
+      } as any)
+      expect(message.unavailableTools).to.deep.equal([{ ...jira, scope: 'personal' }, { ...jira, instanceId: 'i-2' }, { ...jira, instanceId: 'i-3', scope: 'unknown' }])
+    })
+
     it('stores no unavailableTools when the run had none', () => {
       const message = buildAIResponseMessage({ statusCode: 200, data: { answer: 'Hi', unavailableTools: [] } } as any)
       expect(message).to.not.have.property('unavailableTools')
@@ -511,6 +539,40 @@ describe('Enterprise Search Utils', () => {
       } as any)
       expect(result.messageType).to.equal('error')
     })
+    it("keeps a failure answer's provider reason, trimmed and capped, so a reload shows it", () => {
+      const error = buildAIResponseMessage({
+        statusCode: 200,
+        data: {
+          answer: "The AI model's provider rejected its API key.",
+          answerMatchType: 'Error',
+          errorCode: 'auth_error',
+          errorDetail: '  Incorrect API key provided  ',
+        },
+      } as any)
+      expect(error).to.include({ messageType: 'error', errorDetail: 'Incorrect API key provided' })
+
+      const long = buildAIResponseMessage({
+        statusCode: 200,
+        data: { answer: 'x', answerMatchType: 'Error', errorCode: 'unknown', errorDetail: 'y'.repeat(2000) },
+      } as any)
+      expect(long.errorDetail).to.have.length(500)
+
+      for (const errorDetail of ['', '   ', 42, null]) {
+        const none = buildAIResponseMessage({
+          statusCode: 200,
+          data: { answer: 'x', answerMatchType: 'Error', errorCode: 'unknown', errorDetail },
+        } as any)
+        expect(none).to.not.have.property('errorDetail')
+      }
+
+      // Only a failure answer keeps one.
+      const plain = buildAIResponseMessage({
+        statusCode: 200,
+        data: { answer: 'Twenty-five days.', answerMatchType: 'Derived From Blocks', errorDetail: 'stray' },
+      } as any)
+      expect(plain).to.not.have.property('errorDetail')
+    })
+
 
     it('should handle empty citations', () => {
       const aiResponse = {
@@ -2013,14 +2075,16 @@ describe('Enterprise Search Utils', () => {
       }
       const { findByIdStub, findOneAndReplaceStub } = stubUpdateMessageById(existingMessage)
 
+      // A stored conversation always carries its org; the write runs as it.
       const mockConversation: any = {
         _id: 'conv-1',
+        orgId: 'org-1',
         status: 'Complete',
         conversationErrors: [],
         save: sinon.stub().resolves(true),
       }
 
-      await replaceMessageWithError(mockConversation, originalId, 'Error in regeneration')
+      await inOrg('org-1', () => replaceMessageWithError(mockConversation, originalId, 'Error in regeneration'))
 
       expect(findByIdStub.calledOnce).to.be.true
       expect(findOneAndReplaceStub.calledOnce).to.be.true
@@ -2133,28 +2197,31 @@ describe('Enterprise Search Utils', () => {
       deleteAgentConversation = require('../../../../src/modules/enterprise_search/utils/utils').deleteAgentConversation
     })
 
+    // One conditional write: the live agent chat the guard granted, in the caller's org, of this agent.
+    const deleteStub = (result: unknown = null) => sinon.stub(ChatSession, 'findOneAndUpdate').resolves(result as never)
+
     it('RO-5: only the owner matches; a share of any level never deletes (SS0)', async () => {
       // Who may delete is the route guard's rule (`delete`: the owner alone by default), held for every share and
       // stranger in conversation-access.parity.test.ts (A8). The helper deletes only the conversation that guard
       // granted, in the caller's org, and never finds one by a share.
-      const findOneStub = sinon.stub(ChatSession, 'findOne').resolves(null)
+      const stub = deleteStub()
 
       await deleteAgentConversation(VALID_OID, 'agent-1', VALID_OID, VALID_OID2)
 
-      const filter = findOneStub.firstCall.args[0] as Record<string, unknown>
+      const filter = stub.firstCall.args[0] as Record<string, unknown>
       expect(filter).to.deep.include({ sessionType: 'agent', agentKey: 'agent-1', _id: VALID_OID, orgId: VALID_OID2, isDeleted: false })
       expect(JSON.stringify(filter)).to.not.include('sharedWith')
     })
 
     it('returns null when the id cannot be cast, since it can match nothing', async () => {
-      sinon.stub(ChatSession, 'findOne').rejects(new mongoose.Error.CastError('ObjectId', 'not-an-id', '_id'))
-
+      const stub = deleteStub()
       expect(await deleteAgentConversation('not-an-id', 'agent-1', VALID_OID, VALID_OID2)).to.be.null
+      expect(stub.called).to.equal(false)
     })
 
     it('passes any other lookup failure on instead of treating it as not found', async () => {
       const outage = new Error('DB down')
-      sinon.stub(ChatSession, 'findOne').rejects(outage)
+      sinon.stub(ChatSession, 'findOneAndUpdate').rejects(outage)
 
       let thrown: unknown
       try {
@@ -2167,65 +2234,37 @@ describe('Enterprise Search Utils', () => {
     })
 
     it('should return null when conversation not found', async () => {
-      sinon.stub(ChatSession, 'findOne').resolves(null)
-
+      deleteStub()
       const result = await deleteAgentConversation(VALID_OID, 'agent-1', VALID_OID, VALID_OID2)
       expect(result).to.be.null
     })
 
-    it('should soft-delete conversation when found', async () => {
-      const mockConv: any = {
-        _id: VALID_OID,
-        isDeleted: false,
-        save: sinon.stub(),
-      }
-      mockConv.save.resolves(mockConv)
-      sinon.stub(ChatSession, 'findOne').resolves(mockConv)
+    it('should soft-delete conversation when found, in one conditional write', async () => {
+      const stub = deleteStub({ _id: VALID_OID, isDeleted: true })
 
       const result = await deleteAgentConversation(VALID_OID, 'agent-1', VALID_OID, VALID_OID2)
 
       expect(result).to.not.be.null
-      expect(mockConv.isDeleted).to.be.true
+      expect(stub.calledOnce).to.equal(true)
+      expect((stub.firstCall.args[1] as { $set: Record<string, unknown> }).$set).to.include({ isDeleted: true })
     })
 
     it('matches on the granted id and the agent state only, never on the caller as owner', async () => {
-      const findOneStub = sinon.stub(ChatSession, 'findOne').resolves(null)
+      const stub = deleteStub()
 
       await deleteAgentConversation(new mongoose.Types.ObjectId(VALID_OID), 'agent-1', 'caller-1', VALID_OID2)
 
-      const filter = findOneStub.firstCall.args[0] as unknown as Record<string, unknown>
+      const filter = stub.firstCall.args[0] as unknown as Record<string, unknown>
       expect(filter).to.deep.include({ sessionType: 'agent', agentKey: 'agent-1', isDeleted: false })
       expect(filter).to.not.have.property('userId')
     })
 
     it('records who deleted it', async () => {
-      const mockConv: any = { _id: VALID_OID, isDeleted: false, save: sinon.stub() }
-      mockConv.save.resolves(mockConv)
-      sinon.stub(ChatSession, 'findOne').resolves(mockConv)
+      const stub = deleteStub({ _id: VALID_OID, isDeleted: true })
 
       await deleteAgentConversation(VALID_OID, 'agent-1', 'caller-1', VALID_OID2)
 
-      expect(mockConv.deletedBy).to.equal('caller-1')
-    })
-
-    it('returns null when the id cannot be cast, since it can match nothing', async () => {
-      sinon.stub(ChatSession, 'findOne').rejects(new mongoose.Error.CastError('ObjectId', 'not-an-id', '_id'))
-
-      expect(await deleteAgentConversation('not-an-id', 'agent-1', VALID_OID, VALID_OID2)).to.be.null
-    })
-
-    it('passes any other lookup failure on instead of treating it as not found', async () => {
-      const outage = new Error('DB down')
-      sinon.stub(ChatSession, 'findOne').rejects(outage)
-
-      let thrown: unknown
-      try {
-        await deleteAgentConversation(VALID_OID, 'agent-1', VALID_OID, VALID_OID2)
-      } catch (error) {
-        thrown = error
-      }
-
-      expect(thrown).to.equal(outage)
+      expect((stub.firstCall.args[1] as { $set: Record<string, unknown> }).$set).to.include({ deletedBy: 'caller-1' })
     })
   })
 
@@ -2278,12 +2317,13 @@ describe('Enterprise Search Utils', () => {
 
       const mockConv: any = {
         _id: sessionId,
+        orgId: VALID_OID2,
         conversationErrors: [],
         save: sinon.stub().resolves(true),
       }
-      stubUpdateMessageById({ _id: messageId, sessionId, orgId: 'org-1', seq: 2 })
+      stubUpdateMessageById({ _id: messageId, sessionId, orgId: VALID_OID2, seq: 2 })
       stubSessionWrite()
-      sinon.stub(ChatSession, 'findById').resolves({
+      sinon.stub(ChatSession, 'findOne').resolves({
         _id: sessionId,
         toObject: () => ({ _id: sessionId, initiator: 'author-1', title: 'Test' }),
       })
@@ -2291,8 +2331,11 @@ describe('Enterprise Search Utils', () => {
         { _id: messageId, content: 'Regeneration failed', messageType: 'error' },
       ])
 
-      await handleRegenerationError(
-        res, error, mockConv, messageId, sessionId.toString(), null, 'req-1', 'regen_error', undefined, reader
+      // As the request would run it: in its user's org.
+      await asRequestUser({ userId: 'author-1', orgId: VALID_OID2 }, () =>
+        handleRegenerationError(
+          res, error, mockConv, messageId, sessionId.toString(), null, 'req-1', 'regen_error', undefined, reader
+        ),
       )
 
       expect(res.write.calledOnce).to.be.true
@@ -2308,6 +2351,7 @@ describe('Enterprise Search Utils', () => {
 
       const mockConv: any = {
         _id: sessionId,
+        orgId: 'org-1',
         conversationErrors: [],
         save: sinon.stub().resolves(true),
       }
@@ -2319,9 +2363,9 @@ describe('Enterprise Search Utils', () => {
       })
       stubGetMessagesChain([])
 
-      await handleRegenerationError(
+      await inOrg('org-1', () => handleRegenerationError(
         res, error, mockConv, messageId, sessionId.toString(), null, 'req-1', 'stream_error', undefined, reader
-      )
+      ))
 
       const saved = JSON.stringify(findOneAndReplaceStub.firstCall.args)
       expect(saved).to.include(CHAT_ERROR_MESSAGES.interrupted)
@@ -3666,7 +3710,7 @@ describe('Enterprise Search Utils - coverage', () => {
         { _id: conversationId },
         [],
         [],
-        fakeSession,
+        new MongoTx(fakeSession),
       )
 
       expect(chain.session.calledOnceWithExactly(fakeSession)).to.be.true
@@ -4050,6 +4094,36 @@ describe('chatSessions helpers', () => {
     }
   })
 
+  it("attachMessages gives the message view the session's owner: its userId, else a detail read's initiator, never the viewer", () => {
+    const owners: Array<string | undefined> = []
+    useConversationExtensions({
+      views: {
+        displayTitle: (title) => title,
+        viewMessage: (message, _viewerId, ownerId) => {
+          owners.push(ownerId)
+          return message
+        },
+        viewConversation: (conversation) => conversation,
+        viewRunFailures: (conversation) => conversation,
+        viewSources: (rows) => Promise.resolve(rows),
+        rowShownTo: () => Promise.resolve(true),
+        viewOthersRow: (view) => view,
+      },
+    })
+    try {
+      const owner = new mongoose.Types.ObjectId()
+      const row = { _id: new mongoose.Types.ObjectId(), messageType: 'bot_response', content: 'done', runId: 'run-1' }
+      // A detail read (findDetail) selects initiator but not userId.
+      attachMessages({ _id: new mongoose.Types.ObjectId(), initiator: owner }, [row], 'viewer-1')
+      attachMessages({ _id: new mongoose.Types.ObjectId(), userId: owner, initiator: 'someone-else' }, [row], 'viewer-1')
+      attachMessages({ _id: new mongoose.Types.ObjectId() }, [row], 'viewer-1')
+      expect(owners).to.deep.equal([String(owner), String(owner), undefined])
+      expect(ownerIdOf({ initiator: owner })).to.equal(String(owner))
+    } finally {
+      useConversationExtensions(undefined)
+    }
+  })
+
   it('getMessages short-circuits to [] when limit <= 0 without hitting the DB', async () => {
     const findStub = sinon.stub(ChatSessionMessage, 'find')
     expect(await getMessages(new mongoose.Types.ObjectId(), { orgId: new mongoose.Types.ObjectId(), limit: 0 })).to.deep.equal([])
@@ -4090,7 +4164,7 @@ describe('chatSessions helpers', () => {
     sinon.stub(ChatSessionMessage, 'findOne').resolves(existing as any)
     sinon.stub(ChatSession, 'findOneAndUpdate').resolves({ rev: 4 } as any)
     const replaceStub = sinon.stub(ChatSessionMessage, 'findOneAndReplace').resolves({ ...existing, content: 'new' } as any)
-    await updateMessageById(messageId, orgId, { messageType: 'bot_response', content: 'new' } as any)
+    await inOrg(orgId, () => updateMessageById(messageId, orgId, { messageType: 'bot_response', content: 'new' } as any))
     expect(replaceStub.firstCall.args[1]!.seq).to.equal(7)
     expect(replaceStub.firstCall.args[1]!.sessionId).to.equal(sessionId)
   })
@@ -4101,11 +4175,11 @@ describe('chatSessions helpers', () => {
     const updateStub = sinon.stub(ChatSessionMessage, 'findOneAndUpdate').resolves({ _id: messageId } as any)
     const sessionId = new mongoose.Types.ObjectId()
     const orgId = new mongoose.Types.ObjectId()
-    await updateUserQueryContent(messageId, 'Edited question', sessionId, orgId)
+    await inOrg(orgId, () => updateUserQueryContent(messageId, 'Edited question', sessionId, orgId))
     expect(updateStub.firstCall.args[0]).to.deep.equal({
-      _id: messageId,
-      orgId,
-      sessionId,
+      _id: String(messageId),
+      orgId: String(orgId),
+      sessionId: String(sessionId),
       messageType: 'user_query',
       removedAt: { $exists: false },
     })
@@ -4121,10 +4195,11 @@ describe('chatSessions helpers', () => {
       .stub(ChatSessionMessage, 'findOne')
       .callsFake(((filter: { _id: unknown }) => Promise.resolve({ _id: filter._id, messageType: 'tool_call' })) as any)
     const retire = sinon.stub(ChatSessionMessage, 'updateOne').resolves({ matchedCount: 1 } as any)
-    expect(await retireMessagesById(ids, { sessionId, orgId })).to.equal(2)
+    expect(await inOrg(orgId, () => retireMessagesById(ids, { sessionId, orgId }))).to.equal(2)
     for (const [i, id] of ids.entries()) {
-      expect(read.getCall(i).args[0]).to.deep.include({ _id: id, orgId, sessionId })
-      expect(retire.getCall(i).args[0]).to.deep.include({ _id: id, orgId, sessionId })
+      const scope = { _id: String(id), orgId: String(orgId), sessionId: String(sessionId) }
+      expect(read.getCall(i).args[0]).to.deep.include(scope)
+      expect(retire.getCall(i).args[0]).to.deep.include(scope)
     }
   })
 
@@ -4132,7 +4207,8 @@ describe('chatSessions helpers', () => {
     sinon.stub(ChatSession, 'findOneAndUpdate').resolves({ rev: 1 } as any)
     const updateStub = sinon.stub(ChatSessionMessage, 'findOneAndUpdate').resolves({} as any)
     const sessionId = new mongoose.Types.ObjectId()
-    await updateUserQueryContent(new mongoose.Types.ObjectId(), 'Edited question', sessionId, new mongoose.Types.ObjectId())
+    const orgId = new mongoose.Types.ObjectId()
+    await inOrg(orgId, () => updateUserQueryContent(new mongoose.Types.ObjectId(), 'Edited question', sessionId, orgId))
     expect(updateStub.firstCall.args[1]).to.deep.equal({ $set: { content: 'Edited question', changeRev: 1 } })
   })
 
@@ -4142,8 +4218,8 @@ describe('chatSessions helpers', () => {
     const sessionId = new mongoose.Types.ObjectId()
     const orgId = new mongoose.Types.ObjectId()
     const files = [{ recordId: 'rec-1', recordName: 'a.pdf' }]
-    await updateUserQueryContent(new mongoose.Types.ObjectId(), 'Edited question', sessionId, orgId, null, files)
-    await updateUserQueryContent(new mongoose.Types.ObjectId(), 'Edited question', sessionId, orgId, null, [])
+    await inOrg(orgId, () => updateUserQueryContent(new mongoose.Types.ObjectId(), 'Edited question', sessionId, orgId, null, files))
+    await inOrg(orgId, () => updateUserQueryContent(new mongoose.Types.ObjectId(), 'Edited question', sessionId, orgId, null, []))
     expect(updateStub.firstCall.args[1]).to.deep.equal({ $set: { content: 'Edited question', changeRev: 1, attachments: files } })
     expect(updateStub.secondCall.args[1]).to.deep.equal({ $set: { content: 'Edited question', changeRev: 1, attachments: [] } })
   })
@@ -4151,7 +4227,8 @@ describe('chatSessions helpers', () => {
   it('updateUserQueryContent returns null when the row is not a user_query', async () => {
     sinon.stub(ChatSession, 'findOneAndUpdate').resolves({ rev: 1 } as any)
     sinon.stub(ChatSessionMessage, 'findOneAndUpdate').resolves(null as any)
-    expect(await updateUserQueryContent(new mongoose.Types.ObjectId().toString(), 'Edited question', new mongoose.Types.ObjectId().toString(), new mongoose.Types.ObjectId().toString())).to.equal(null)
+    const orgId = new mongoose.Types.ObjectId().toString()
+    expect(await inOrg(orgId, () => updateUserQueryContent(new mongoose.Types.ObjectId().toString(), 'Edited question', new mongoose.Types.ObjectId().toString(), orgId))).to.equal(null)
   })
 
   it('appendMessages is a no-op when given an empty list', async () => {
@@ -4187,12 +4264,18 @@ describe('chatSessions helpers', () => {
     return sinon.stub(ChatSessionMessage, 'find').returns(chain)
   }
 
+  /** A list part the content search narrows: the caller's own chats, under the default policy. */
+  const OWN_PART = {
+    scope: { access: { kind: 'any' as const, owned: true, shareRows: false, projectIds: [] } },
+    archived: 'any' as const,
+  }
+
   it('findSessionIdsMatchingContent groups by sessionId and honours the cap', async () => {
     const sid = new mongoose.Types.ObjectId()
     ownChats(sid)
     const agg = sinon.stub(ChatSessionMessage, 'aggregate').resolves([{ _id: sid }])
-    const ids = await findSessionIdsMatchingContent(VALID_OID2, 'hello', { ownerId: VALID_OID, limit: 10 })
-    expect(ids).to.deep.equal([sid])
+    const ids = await findSessionIdsMatchingContent(VALID_OID2, 'hello', { ownerId: VALID_OID, parts: [OWN_PART], limit: 10 })
+    expect(ids).to.deep.equal([String(sid)])
     // One more than the cap is asked for, to tell whether the search was cut short.
     expect(agg.firstCall.args[0][2]).to.deep.equal({ $limit: 11 })
   })
@@ -4201,8 +4284,8 @@ describe('chatSessions helpers', () => {
     const rows = [1, 2, 3].map(() => ({ _id: new mongoose.Types.ObjectId() }))
     ownChats(...rows.map((r) => r._id))
     sinon.stub(ChatSessionMessage, 'aggregate').resolves(rows)
-    const ids = await findSessionIdsMatchingContent(VALID_OID2, 'hello', { ownerId: VALID_OID, limit: 2 })
-    expect(ids).to.deep.equal([rows[0]!._id, rows[1]!._id])
+    const ids = await findSessionIdsMatchingContent(VALID_OID2, 'hello', { ownerId: VALID_OID, parts: [OWN_PART], limit: 2 })
+    expect(ids).to.deep.equal([String(rows[0]!._id), String(rows[1]!._id)])
   })
 
   it('findSessionIdsMatchingContent matches only within the caller\'s own chats the filter accepts, newest first', async () => {
@@ -4210,13 +4293,18 @@ describe('chatSessions helpers', () => {
     const { chain, find } = ownChats(accessible)
     const filter = { $and: [{ isArchived: false }] }
     const agg = sinon.stub(ChatSessionMessage, 'aggregate').resolves([{ _id: accessible }])
-    const ids = await findSessionIdsMatchingContent(VALID_OID2, 'hello', { ownerId: VALID_OID, sessionFilter: filter })
-    expect(ids).to.deep.equal([accessible])
-    expect(find.firstCall.args[0]).to.deep.equal({
-      $and: [filter, { orgId: new mongoose.Types.ObjectId(VALID_OID2), userId: new mongoose.Types.ObjectId(VALID_OID) }],
+    const ids = await findSessionIdsMatchingContent(VALID_OID2, 'hello', {
+      ownerId: VALID_OID,
+      parts: [{ scope: { editionFilter: filter }, archived: 'any' }],
     })
+    expect(ids).to.deep.equal([String(accessible)])
+    const [scope, own] = (find.firstCall.args[0] as { $and: Array<Record<string, unknown>> }).$and
+    // The policy's own filter, as given, and the rule that a Compare models branch is never listed.
+    expect(scope).to.deep.equal({ $and: [{ $and: [filter, { isTemporary: { $ne: true } }] }, { compareOf: { $exists: false } }] })
+    expect(own).to.deep.equal({ orgId: new mongoose.Types.ObjectId(VALID_OID2), userId: new mongoose.Types.ObjectId(VALID_OID) })
     expect(chain.sort.firstCall.args[0]).to.deep.equal({ lastActivityAt: -1, _id: -1 })
-    expect(chain.limit.firstCall.args[0]).to.equal(10000)
+    // one past the cap, to tell whether the scan was cut short
+    expect(chain.limit.firstCall.args[0]).to.equal(10001)
     expect((agg.firstCall.args[0][0] as { $match: { sessionId: unknown } }).$match.sessionId).to.deep.equal({ $in: [accessible] })
   })
 
@@ -4224,7 +4312,7 @@ describe('chatSessions helpers', () => {
     const own = new mongoose.Types.ObjectId()
     ownChats(own)
     const agg = sinon.stub(ChatSessionMessage, 'aggregate').resolves([])
-    await findSessionIdsMatchingContent(VALID_OID2, 'hello', { ownerId: VALID_OID })
+    await findSessionIdsMatchingContent(VALID_OID2, 'hello', { ownerId: VALID_OID, parts: [OWN_PART] })
     const { $match } = agg.firstCall.args[0][0] as { $match: Record<string, unknown> }
     const owner = new mongoose.Types.ObjectId(VALID_OID)
     expect($match.authorUserId).to.deep.equal({ $in: [owner, null] })
@@ -4236,7 +4324,7 @@ describe('chatSessions helpers', () => {
     expect(answers.authorUserId).to.deep.equal({ $in: [owner, null] })
   })
 
-  it('findSessionIdsMatchingContent matches an own answer only while the reader check still shows it to its asker', async () => {
+  it('findSessionIdsMatchingContent matches an own answer: no label hides an answer from its asker', async () => {
     const kept = new mongoose.Types.ObjectId()
     const lost = new mongoose.Types.ObjectId()
     const chats: any = {
@@ -4282,8 +4370,8 @@ describe('chatSessions helpers', () => {
       }),
     })
     try {
-      const ids = await findSessionIdsMatchingContent(VALID_OID2, 'hello', { ownerId: owner })
-      expect(ids.map(String)).to.deep.equal([String(kept)])
+      const ids = await findSessionIdsMatchingContent(VALID_OID2, 'hello', { ownerId: owner, parts: [OWN_PART] })
+      expect(ids.map(String)).to.deep.equal([String(kept), String(lost)])
     } finally {
       resetVisibility()
     }
@@ -4292,13 +4380,13 @@ describe('chatSessions helpers', () => {
   it('findSessionIdsMatchingContent skips the message scan when the caller has no chat to match', async () => {
     ownChats()
     const agg = sinon.stub(ChatSessionMessage, 'aggregate')
-    expect(await findSessionIdsMatchingContent(VALID_OID2, 'hello', { ownerId: VALID_OID, sessionFilter: {} })).to.deep.equal([])
+    expect(await findSessionIdsMatchingContent(VALID_OID2, 'hello', { ownerId: VALID_OID, parts: [OWN_PART] })).to.deep.equal([])
     expect(agg.called).to.equal(false)
   })
 
   it('findSessionIdsMatchingContent matches nothing for a caller with no valid id', async () => {
     const find = sinon.stub(ChatSession, 'find')
-    expect(await findSessionIdsMatchingContent(VALID_OID2, 'hello', { ownerId: '' })).to.deep.equal([])
+    expect(await findSessionIdsMatchingContent(VALID_OID2, 'hello', { ownerId: '', parts: [OWN_PART] })).to.deep.equal([])
     expect(find.called).to.equal(false)
   })
 
@@ -4344,12 +4432,12 @@ describe('chatSessions helpers', () => {
       const existing = { _id: messageId, sessionId: mockConversation._id, orgId: mockConversation._id, seq: 3 }
       const { findOneAndReplaceStub } = stubUpdateMessageById(existing, { ...existing, content: 'x' })
 
-      await savePartialConversation(
+      await inOrg(mockConversation.orgId, () => savePartialConversation(
         mockConversation,
         'draft ::artifact[a.bin](https://attacker.test/a){m||||}',
         null,
         { replaceMessageId: messageId },
-      )
+      ))
 
       const replacement = findOneAndReplaceStub.firstCall.args[1]
       expect(replacement!.content).to.not.include('::artifact')
@@ -4390,7 +4478,7 @@ describe('chatSessions helpers', () => {
       const { findByIdStub, findOneAndReplaceStub } = stubUpdateMessageById(existing, { ...existing, content: 'partial' })
       const insertManySpy = sinon.stub(ChatSessionMessage, 'insertMany')
 
-      await savePartialConversation(mockConversation, 'partial regen text', null, { replaceMessageId: messageId })
+      await inOrg(mockConversation.orgId, () => savePartialConversation(mockConversation, 'partial regen text', null, { replaceMessageId: messageId }))
 
       expect(findByIdStub.calledOnce).to.be.true
       expect(findOneAndReplaceStub.calledOnce).to.be.true

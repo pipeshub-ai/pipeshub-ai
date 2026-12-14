@@ -13,7 +13,7 @@ from __future__ import annotations
 import asyncio
 from datetime import datetime, timezone
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, MagicMock
+from unittest.mock import AsyncMock
 
 import pytest
 from fastapi import HTTPException
@@ -21,16 +21,16 @@ from fastapi import HTTPException
 from app.config.constants.http_status_code import HttpStatusCode
 from app.connectors.core.registry.filters import Filter, FilterCollection, SyncFilterKey
 from app.connectors.sources.github_teams.common.utils import epoch_ms_or_now
+from app.connectors.sources.github_teams.constants import REINDEX_SKIP
 from app.connectors.sources.github_teams.issues import IssuesSync
 from app.models.entities import TicketRecord
-
+from app.models.work_state import StateCategory
 from tests.unit.connectors.sources.test_github_teams.conftest import (
     failed_response,
     make_mock_connector,
     make_repo,
     ok_response,
 )
-
 
 pytestmark = pytest.mark.anyio
 
@@ -365,6 +365,7 @@ _RESUME = {
     "listing_resume_since": None,
     "listing_resume_watermark": 1_800_000_000_000,
     "listing_resume_created": 100,
+    "listing_resume_top": 99,
     "listing_resume_window": None,
 }
 
@@ -387,7 +388,7 @@ class TestResumeInterruptedListing:
         sync = IssuesSync(c)
         sync._read_checkpoint = AsyncMock(return_value=dict(checkpoint))
         sync._write_checkpoint = AsyncMock()
-        sync._reconcile_removed_issues = AsyncMock(return_value=(True, 5))
+        sync._reconcile_removed_issues = AsyncMock(return_value=(True, 5, None))
         return sync
 
     async def test_a_failure_past_the_first_page_saves_where_it_stopped(self) -> None:
@@ -405,6 +406,7 @@ class TestResumeInterruptedListing:
             "listing_resume_since": None,
             "listing_resume_watermark": epoch_ms_or_now(datetime(2024, 1, 2, tzinfo=timezone.utc)),
             "listing_resume_created": 100,
+            "listing_resume_top": 99,
             "listing_resume_window": None,
         })
 
@@ -426,6 +428,7 @@ class TestResumeInterruptedListing:
             "listing_resume_since": None,
             "listing_resume_watermark": epoch_ms_or_now(datetime(2024, 1, 2, tzinfo=timezone.utc)),
             "listing_resume_created": 100,
+            "listing_resume_top": 99,
             "listing_resume_window": None,
         })
 
@@ -512,7 +515,7 @@ class TestResumeInterruptedListing:
         c = make_mock_connector()
         c.runtime.ds_call = AsyncMock(return_value=ok_response([_issue(number=500)]))
         sync = self._sync(c, _RESUME)
-        sync._reconcile_removed_issues = AsyncMock(return_value=(False, None))
+        sync._reconcile_removed_issues = AsyncMock(return_value=(False, None, None))
 
         assert await sync.fetch_issues_batched(make_repo(repo_id=1)) is False
 
@@ -908,7 +911,7 @@ class TestProcessIssueToTicket:
         )
 
         assert ru is not None
-        assert ru.record.related_external_records == []
+        assert ru.record.related_external_records is None  # links left as stored
 
     async def test_custom_issue_type_is_preserved_verbatim(self) -> None:
         """Issue types are org-defined; dropping an unrecognised one loses more
@@ -937,6 +940,34 @@ class TestProcessIssueToTicket:
             make_repo(repo_id=42), _issue(number=7, state=state, state_reason=reason),
         )
         assert ru.record.status == expected
+
+    @pytest.mark.parametrize(("state", "reason", "expected"), [
+        ("open", None, StateCategory.OPEN),
+        ("open", "reopened", StateCategory.OPEN),
+        ("reopened", None, StateCategory.OPEN),
+        ("closed", "completed", StateCategory.DONE),
+        ("closed", "not_planned", StateCategory.CANCELLED),
+        ("closed", "duplicate", StateCategory.CANCELLED),
+        ("closed", None, None),
+        ("closed", "some_future_reason", None),
+    ])
+    async def test_state_reason_is_the_sources_category(
+        self, state: str, reason: str | None, expected: StateCategory | None,
+    ) -> None:
+        """The close reason is GitHub's own category; a closed issue with no reason
+        GitHub names is left to the normalised status."""
+        c = make_mock_connector()
+        ru = await IssuesSync(c)._process_issue_to_ticket(
+            make_repo(repo_id=42), _issue(number=7, state=state, state_reason=reason),
+        )
+        assert ru.record.state_category == expected
+
+    async def test_a_closed_issue_without_a_reason_is_stored_as_done(self) -> None:
+        c = make_mock_connector()
+        ru = await IssuesSync(c)._process_issue_to_ticket(
+            make_repo(repo_id=42), _issue(number=7, state="closed"),
+        )
+        assert ru.record.to_arango_record()["stateCategory"] == "done"
 
     async def test_does_not_look_up_the_existing_record(self) -> None:
         """Identity and versioning belong to the processor: _process_record
@@ -1046,6 +1077,68 @@ class TestReindexCheck:
         )
         assert await IssuesSync(c).check_and_fetch_updated_ticket_for_reindex(record) is None
 
+    async def test_a_transferred_issue_is_not_reindexed_from_its_new_repository(self) -> None:
+        c = make_mock_connector()
+        moved = _issue(number=3, title="Private report")
+        moved.html_url = "https://github.com/acme/security/issues/3"
+        c.runtime.ds_call.side_effect = _dispatch(c, {
+            "get_repo_by_id": ok_response(make_repo(repo_id=42)),
+            "get_issue": ok_response(moved),
+        })
+        record = TicketRecord(
+            id="r1", org_id="org-1", record_name="x", record_type="TICKET",
+            version=0, origin="CONNECTOR", connector_name="GITHUB TEAMS", connector_id="c-1",
+            external_record_id="42/issues/7", external_record_group_id="42-work-items",
+            external_revision_id="stale-rev",
+        )
+        assert await IssuesSync(c).check_and_fetch_updated_ticket_for_reindex(record) is REINDEX_SKIP
+
+    async def test_a_failed_confirming_lookup_skips_the_reindex_without_raising(self) -> None:
+        c = make_mock_connector()
+        moved = _issue(number=7, title="Crash")
+        moved.html_url = "https://github.com/acme/renamed/issues/7"
+        lookups = iter([ok_response(make_repo(repo_id=42)), failed_response("down", status_code=503)])
+
+        def _call(method: object, *args: object, **kwargs: object) -> object:
+            if method is c.data_source.get_repo_by_id:
+                return next(lookups)
+            return ok_response(moved)
+
+        c.runtime.ds_call.side_effect = _call
+        record = TicketRecord(
+            id="r1", org_id="org-1", record_name="x", record_type="TICKET",
+            version=0, origin="CONNECTOR", connector_name="GITHUB TEAMS", connector_id="c-1",
+            external_record_id="42/issues/7", external_record_group_id="42-work-items",
+            external_revision_id="stale-rev",
+        )
+        assert await IssuesSync(c).check_and_fetch_updated_ticket_for_reindex(record) is REINDEX_SKIP
+
+    async def test_a_reindex_maps_the_confirmed_issue_not_the_first_answer(self) -> None:
+        c = make_mock_connector()
+        stranger = _issue(number=7, title="Stranger secret")
+        stranger.html_url = "https://github.com/acme/elsewhere/issues/7"
+        ours = _issue(number=7, title="Our crash")
+        fresh = make_repo(repo_id=42)
+        lookups = iter([make_repo(repo_id=42, name="old-name"), fresh])
+        issues = iter([stranger, ours])
+
+        def _call(method: object, *args: object, **kwargs: object) -> object:
+            if method is c.data_source.get_repo_by_id:
+                return ok_response(next(lookups))
+            return ok_response(next(issues))
+
+        c.runtime.ds_call.side_effect = _call
+        sync = IssuesSync(c)
+        sync._process_issue_to_ticket = AsyncMock(return_value=None)
+        record = TicketRecord(
+            id="r1", org_id="org-1", record_name="x", record_type="TICKET",
+            version=0, origin="CONNECTOR", connector_name="GITHUB TEAMS", connector_id="c-1",
+            external_record_id="42/issues/7", external_record_group_id="42-work-items",
+            external_revision_id="stale-rev",
+        )
+        await sync.check_and_fetch_updated_ticket_for_reindex(record)
+        sync._process_issue_to_ticket.assert_awaited_once_with(fresh, ours)
+
     async def test_issue_lookup_failure_returns_none(self) -> None:
         c = make_mock_connector()
         c.runtime.ds_call.side_effect = _dispatch(c, {
@@ -1075,7 +1168,7 @@ class TestIndexingFlags:
             {"type": "pdf", "href": "https://github.com/user-attachments/files/1/x.pdf", "filename": "x.pdf"},
         ]))
 
-        updates = await IssuesSync(c)._build_issue_records(make_repo(repo_id=1), [_issue(number=1)])
+        updates, _ = await IssuesSync(c)._build_issue_records(make_repo(repo_id=1), [_issue(number=1)])
 
         assert updates[0].record.indexing_status == "AUTO_INDEX_OFF"
         attachment_updates = updates[1:]
@@ -1093,8 +1186,74 @@ class TestIndexingFlags:
             def title(self) -> str:
                 raise RuntimeError("bad title")
 
-        updates = await IssuesSync(c)._build_issue_records(make_repo(repo_id=1), [_BadIssue()])
+        updates, _ = await IssuesSync(c)._build_issue_records(make_repo(repo_id=1), [_BadIssue()])
         assert updates == []
+
+
+class TestBlockingLinksReadFailure:
+    """A failed read of an issue's blocking links must not delete the stored links, nor
+    let the checkpoint move past the issue: the next sync reads it again."""
+
+    def _sync(self, c: object, blocking_response: object) -> IssuesSync:
+        c.runtime.ds_call.side_effect = _dispatch(c, {
+            "list_issues": ok_response([_issue(number=10, blocking=1), _issue(number=11)]),
+            "list_issue_blocking": blocking_response,
+        })
+        c.comments.clean_github_content = AsyncMock(return_value=("", []))
+        c.indexing_filters = None
+        c.issue_reconciler.source_total = AsyncMock(return_value=2)
+        c.issue_reconciler.reconcile = AsyncMock(return_value=(2, 11))
+        sync = IssuesSync(c)
+        sync._read_checkpoint = AsyncMock(return_value={})
+        sync._write_checkpoint = AsyncMock()
+        return sync
+
+    @staticmethod
+    def _saved(c: object) -> dict[str, object]:
+        (sent,), _ = c.data_entities_processor.on_new_records.await_args
+        return {r.external_record_id: r.related_external_records for r, _ in sent}
+
+    async def test_failed_read_keeps_links_and_marks_the_run_incomplete(self) -> None:
+        c = make_mock_connector()
+        sync = self._sync(c, failed_response("503"))
+
+        assert await sync.fetch_issues_batched(make_repo(repo_id=1007)) is False
+
+        saved = self._saved(c)
+        # Left as stored (links and update time), so the next listing and the removed-issue check read it again;
+        # the rest of the repository's issues still sync.
+        assert "1007/issues/10" not in saved
+        assert saved["1007/issues/11"] == []
+        writes = [call.args[1] for call in sync._write_checkpoint.await_args_list]
+        assert not any("last_sync_time" in w for w in writes), "the watermark moved past the issue"
+
+    async def test_successful_read_writes_the_links(self) -> None:
+        c = make_mock_connector()
+        sync = self._sync(c, ok_response([{"number": 9, "title": "T", "repository": {"id": 1007}}]))
+
+        assert await sync.fetch_issues_batched(make_repo(repo_id=1007)) is True
+
+        assert [r.external_record_id for r in self._saved(c)["1007/issues/10"]] == ["1007/issues/9"]
+        (_group, written), _ = sync._write_checkpoint.await_args
+        assert "last_sync_time" in written
+
+    async def test_issue_that_blocks_nothing_costs_no_call(self) -> None:
+        c = make_mock_connector()
+        c.runtime.ds_call = AsyncMock()
+        assert await IssuesSync(c)._related_from_dependencies(
+            make_repo(repo_id=1007), 11, {"blocking": 0, "total_blocking": 0}
+        ) == []
+        c.runtime.ds_call.assert_not_awaited()
+
+    async def test_missed_issue_with_unread_links_reports_not_ok(self) -> None:
+        """The reconciler's re-read of a missed issue fails the same way, so the sweep is not ok."""
+        c = make_mock_connector()
+        sync = self._sync(c, failed_response("503"))
+        c.data_entities_processor.on_new_records = AsyncMock()
+
+        assert await sync._store_missed_issues(make_repo(repo_id=1007), [_issue(number=10, blocking=1)]) is False
+        saved = [r for call in c.data_entities_processor.on_new_records.await_args_list for r in call.args[0]]
+        assert saved == [], "a missed issue saved with unread links would count as current and not be read again"
 
 
 class TestRelatedAndParentEdges:
@@ -1106,7 +1265,7 @@ class TestRelatedAndParentEdges:
         related = await IssuesSync(c)._related_from_dependencies(
             make_repo(repo_id=42), 2, {"blocking": 1}
         )
-        assert related == []
+        assert related is None  # None, not []: the stored links are kept
 
     async def test_blocking_list_exception_degrades(self) -> None:
         c = make_mock_connector()
@@ -1114,7 +1273,7 @@ class TestRelatedAndParentEdges:
         related = await IssuesSync(c)._related_from_dependencies(
             make_repo(repo_id=42), 2, {"blocking": 1}
         )
-        assert related == []
+        assert related is None
 
     async def test_non_dict_dependency_items_are_skipped(self) -> None:
         c = make_mock_connector()
@@ -1185,6 +1344,147 @@ class TestBuildTicketBlocks:
 
         assert b"Crash" in payload
         c.comments.build_issue_comment_blocks.assert_awaited_once()
+
+    @staticmethod
+    def _record() -> TicketRecord:
+        return TicketRecord(
+            id="r1", org_id="org-1", record_name="Crash", record_type="TICKET",
+            version=0, origin="CONNECTOR", connector_name="GITHUB TEAMS", connector_id="c-1",
+            external_record_id="42/issues/7", external_record_group_id="42-work-items",
+        )
+
+    async def test_a_transferred_issue_is_not_served_as_this_record(self) -> None:
+        """GitHub answers 301 for a transferred issue and the client follows it, so the
+        answer is the new (possibly private) repository's issue."""
+        c = make_mock_connector()
+        moved = _issue(number=3, title="Private report")
+        moved.html_url = "https://github.com/acme/security/issues/3"
+        c.runtime.ds_call.side_effect = _dispatch(c, {
+            "get_repo_by_id": ok_response(make_repo(repo_id=42)),
+            "get_issue": ok_response(moved),
+        })
+        c.comments.embed_images_as_base64 = AsyncMock(return_value="body")
+
+        with pytest.raises(HTTPException) as exc:
+            await IssuesSync(c).build_ticket_blocks(self._record())
+
+        assert exc.value.status_code == HttpStatusCode.NOT_FOUND.value
+        c.comments.embed_images_as_base64.assert_not_awaited()
+        c.runtime.forget_repo_lookup.assert_awaited_once_with(42)
+
+    async def test_a_repository_renamed_since_the_cached_lookup_is_not_taken_for_a_transfer(self) -> None:
+        c = make_mock_connector()
+        issue = _issue(number=7, title="Crash")  # html_url under acme/widgets, the new name
+        lookups = iter([make_repo(repo_id=42, name="old-name"), make_repo(repo_id=42)])
+
+        def _call(method: object, *args: object, **kwargs: object) -> object:
+            if method is c.data_source.get_repo_by_id:
+                return ok_response(next(lookups))
+            return ok_response(issue)
+
+        c.runtime.ds_call.side_effect = _call
+        c.comments.embed_images_as_base64 = AsyncMock(return_value="body")
+        c.comments.make_child_records_of_attachments = AsyncMock(return_value=([], []))
+        c.comments.build_issue_comment_blocks = AsyncMock(return_value=([], []))
+
+        assert b"Crash" in await IssuesSync(c).build_ticket_blocks(self._record())
+        c.runtime.forget_repo_lookup.assert_awaited_once_with(42)
+
+    async def test_a_rename_between_the_issue_fetch_and_the_lookup_is_not_a_transfer(self) -> None:
+        """Cached as old-name, the issue answers under widgets, then the repository is renamed
+        to newest before the confirming lookup: the issue is fetched again under newest."""
+        c = make_mock_connector()
+        under_widgets = _issue(number=7, title="Crash")
+        under_newest = _issue(number=7, title="Crash")
+        under_newest.html_url = "https://github.com/acme/newest/issues/7"
+        lookups = iter([make_repo(repo_id=42, name="old-name"), make_repo(repo_id=42, name="newest")])
+        issues = iter([under_widgets, under_newest])
+
+        def _call(method: object, *args: object, **kwargs: object) -> object:
+            if method is c.data_source.get_repo_by_id:
+                return ok_response(next(lookups))
+            return ok_response(next(issues))
+
+        c.runtime.ds_call.side_effect = _call
+        c.comments.embed_images_as_base64 = AsyncMock(return_value="body")
+        c.comments.make_child_records_of_attachments = AsyncMock(return_value=([], []))
+        c.comments.build_issue_comment_blocks = AsyncMock(return_value=([], []))
+
+        assert b"Crash" in await IssuesSync(c).build_ticket_blocks(self._record())
+
+    async def test_content_comes_from_the_confirming_fetch_not_the_first_answer(self) -> None:
+        """The cached old name now belongs to another repository whose issue 7 moved elsewhere: the first
+        answer is a stranger's issue. Only the refetch under the fresh lookup is this record's."""
+        c = make_mock_connector()
+        stranger = _issue(number=7, title="Stranger secret")
+        stranger.html_url = "https://github.com/acme/elsewhere/issues/7"
+        ours = _issue(number=7, title="Our crash")  # under acme/widgets, the fresh name
+        lookups = iter([make_repo(repo_id=42, name="old-name"), make_repo(repo_id=42)])
+        issues = iter([stranger, ours])
+
+        def _call(method: object, *args: object, **kwargs: object) -> object:
+            if method is c.data_source.get_repo_by_id:
+                return ok_response(next(lookups))
+            return ok_response(next(issues))
+
+        c.runtime.ds_call.side_effect = _call
+        c.comments.embed_images_as_base64 = AsyncMock(side_effect=lambda body, record: body)
+        c.comments.make_child_records_of_attachments = AsyncMock(return_value=([], []))
+        c.comments.build_issue_comment_blocks = AsyncMock(return_value=([], []))
+
+        out = await IssuesSync(c).build_ticket_blocks(self._record())
+        assert b"Our crash" in out and b"Stranger" not in out
+
+    async def test_a_failed_refetch_after_the_lookup_is_a_source_error_not_a_move(self) -> None:
+        c = make_mock_connector()
+        moved = _issue(number=7, title="Crash")
+        moved.html_url = "https://github.com/acme/renamed/issues/7"
+        issues = iter([ok_response(moved), failed_response("slow down", status_code=429)])
+
+        def _call(method: object, *args: object, **kwargs: object) -> object:
+            if method is c.data_source.get_repo_by_id:
+                return ok_response(make_repo(repo_id=42))
+            return next(issues)
+
+        c.runtime.ds_call.side_effect = _call
+        c.comments.embed_images_as_base64 = AsyncMock(return_value="body")
+
+        with pytest.raises(HTTPException) as exc:
+            await IssuesSync(c).build_ticket_blocks(self._record())
+        assert exc.value.status_code == 429
+
+    async def test_an_issue_under_the_looked_up_repository_needs_no_second_lookup(self) -> None:
+        c = make_mock_connector()
+        c.runtime.ds_call.side_effect = _dispatch(c, {
+            "get_repo_by_id": ok_response(make_repo(repo_id=42)),
+            "get_issue": ok_response(_issue(number=7, title="Crash")),
+        })
+        c.comments.embed_images_as_base64 = AsyncMock(return_value="body")
+        c.comments.make_child_records_of_attachments = AsyncMock(return_value=([], []))
+        c.comments.build_issue_comment_blocks = AsyncMock(return_value=([], []))
+
+        assert b"Crash" in await IssuesSync(c).build_ticket_blocks(self._record())
+        c.runtime.forget_repo_lookup.assert_not_awaited()
+
+    async def test_a_failed_confirming_lookup_is_a_source_error_not_a_move(self) -> None:
+        """A 429 on the fresh lookup must reach the consumer as a 429 to retry, not a 404."""
+        c = make_mock_connector()
+        moved = _issue(number=7, title="Crash")
+        moved.html_url = "https://github.com/acme/renamed/issues/7"
+        lookups = iter([ok_response(make_repo(repo_id=42)), failed_response("slow down", status_code=429)])
+
+        def _call(method: object, *args: object, **kwargs: object) -> object:
+            if method is c.data_source.get_repo_by_id:
+                return next(lookups)
+            return ok_response(moved)
+
+        c.runtime.ds_call.side_effect = _call
+        c.comments.embed_images_as_base64 = AsyncMock(return_value="body")
+
+        with pytest.raises(HTTPException) as exc:
+            await IssuesSync(c).build_ticket_blocks(self._record())
+        assert exc.value.status_code == 429
+        c.comments.embed_images_as_base64.assert_not_awaited()
 
     async def test_repo_resolve_failure_raises(self) -> None:
         c = make_mock_connector()

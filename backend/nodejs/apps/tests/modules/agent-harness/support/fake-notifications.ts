@@ -36,6 +36,10 @@ export class FakeNotifications implements NotificationRepository {
     return Promise.all(rows.map((row) => this.insert(row)));
   }
 
+  async invalidPaths(): Promise<string[]> {
+    return [];
+  }
+
   /** A row whose recipient already has its `dedupeKey`, or whose `_id` the org already has, was delivered before. */
   async insertNew(rows: readonly NewNotification[]): Promise<InsertNewResult> {
     const inserted: NotificationRow[] = [];

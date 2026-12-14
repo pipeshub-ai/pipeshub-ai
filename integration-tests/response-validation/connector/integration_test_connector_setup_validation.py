@@ -250,7 +250,8 @@ class TestDocumentedScopes:
 
         resp = call(connectors_api, oauth_configs_api, fixtures, headers)
         try:
-            expected = 202 if operation_id == "deleteConnectorInstance" else 200
+            # The provider refuses the made-up code: a failed sign-in is a 400, which still means the scopes passed.
+            expected = {"deleteConnectorInstance": 202, "handleOAuthCallback": 400}.get(operation_id, 200)
             assert resp.status_code == expected, (
                 f"with the spec's scopes {documented}, {operation_id} answered "
                 f"{resp.status_code}: {resp.text}"

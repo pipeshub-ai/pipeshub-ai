@@ -16,6 +16,7 @@ import {
   resolveEngineProfile,
 } from '../../domain/engine-profiles';
 import {
+  AgentNotVisibleError,
   HarnessConflictError,
   HarnessForbiddenError,
   HarnessGroupAccessRefusedError,
@@ -368,7 +369,7 @@ export class AgentAuthorizer implements PolicyStep {
     } catch {
       throw new HarnessUnavailableError('Agent access could not be verified');
     }
-    if (definition === null) throw new HarnessForbiddenError();
+    if (definition === null) throw new AgentNotVisibleError();
     return definition;
   }
 }
@@ -1320,7 +1321,9 @@ export class OwnerOnlyStep implements PolicyStep {
 /**
  * Governed memory (P7.3), decided with the sender's own credential and never
  * remembered; a steering message starts no run and gets none. Any failure
- * recalls nothing and grants no write.
+ * recalls nothing and grants no write. A turn whose host pinned its earlier
+ * turns (a group chat) gets none either: today's loop gives it no memory, and
+ * a memory could carry what the pinned turns leave out.
  */
 export class MemoryStep implements PolicyStep {
   readonly name = 'memory';
@@ -1332,7 +1335,13 @@ export class MemoryStep implements PolicyStep {
 
   async run(context: PolicyContext): Promise<void> {
     const { request } = context;
-    if (this.memory === undefined || request.steerOnly === true) return;
+    if (
+      this.memory === undefined ||
+      request.steerOnly === true ||
+      request.pinnedHistory !== undefined
+    ) {
+      return;
+    }
     try {
       context.memory = await this.memory.admission({
         orgId: request.orgId,

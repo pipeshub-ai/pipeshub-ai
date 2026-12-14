@@ -65,11 +65,26 @@ OPEN_EE_ROOTS = (
     "backend/python/tests/unit/ee/permission_sync/",
     "backend/nodejs/apps/src/ee/modules/license/",
     "backend/nodejs/apps/tests/ee/modules/license/",
+    # SAML single sign-on: file roots, since the directories around them hold other features.
+    "backend/nodejs/apps/src/ee/modules/auth/controller/saml.controller.ts",
+    "backend/nodejs/apps/src/ee/modules/auth/routes/saml.routes.ts",
+    "backend/nodejs/apps/src/ee/modules/auth/services/samlDesktopHandoff.service.ts",
+    "backend/nodejs/apps/src/ee/modules/auth/utils/passport.adapter.ts",
+    "backend/nodejs/apps/ee/tests/modules/auth/controller/saml.controller.relayState.test.ts",
+    "backend/nodejs/apps/ee/tests/modules/auth/controller/saml.controller.strategy.test.ts",
+    "backend/nodejs/apps/ee/tests/modules/auth/routes/saml.routes.test.ts",
+    "backend/nodejs/apps/ee/tests/modules/auth/routes/saml.routes.callback.test.ts",
+    "backend/nodejs/apps/ee/tests/modules/auth/routes/saml.gate.test.ts",
+    "frontend/ee/app/(public)/auth/sign-in/samlSso/",
+    "frontend/ee/lib/auth/",
+    "frontend/ee/app/(main)/workspace/authentication/components/forms/xml-upload-field.tsx",
     # The PipesHub Enterprise License, one copy at the top of each ee/ directory above.
     "backend/python/app/ee/LICENSE",
     "backend/python/tests/unit/ee/LICENSE",
     "backend/nodejs/apps/src/ee/LICENSE",
     "backend/nodejs/apps/tests/ee/LICENSE",
+    "backend/nodejs/apps/ee/LICENSE",
+    "frontend/ee/LICENSE",
 )
 # Every ee module or path a line names, each judged on its own: a line passes only when all of them are open.
 _PYTHON_EE_TARGET = re.compile(r"\bapp\.ee(?:\.\w+)*")
@@ -505,13 +520,17 @@ def _closed_python_imports(path: str, source: str | None) -> list[tuple[int, int
         tree = ast.parse(source)
     except (SyntaxError, ValueError):
         return None
+    # Python ends a line at LF, CR or CRLF; git at LF only. The git line each of Python's lines is on, by its number.
+    git_line = [0, 1]
+    for brk in _LINE_BREAK.finditer(source):
+        git_line.append(git_line[-1] + (brk.group() != "\r"))
     spans = []
     for node in ast.walk(tree):
         if isinstance(node, (ast.Import, ast.ImportFrom, ast.Call)):
             targets = _python_import_targets(path, node)
             closed = any(_closed_ee_target(t) for t in targets)
             if closed or UNJUDGEABLE in targets:
-                spans.append((node.lineno, node.end_lineno or node.lineno, not closed))
+                spans.append((git_line[node.lineno], git_line[node.end_lineno or node.lineno], not closed))
     return spans
 
 
@@ -565,7 +584,9 @@ def _open_script_import(path: str, text: str) -> bool:
 # subset cannot read fails as unjudgeable: such a specifier must be a plain string literal. An argument with no literal
 # at all (``require()`` in prose) is not judged. Only a specifier with a run-time part is left to review.
 _SCRIPT_IMPORT_KEYWORD = re.compile(r"\b(?:from|import|require)\b")
-_SCRIPT_GAP = re.compile(r"(?:\s|/\*.*?\*/|//[^\n]*(?:\n|$))*", re.S)
+# A ``//`` comment runs to a line terminator (LF, CR, U+2028 or U+2029), which ``\s`` then takes; it cannot stop short.
+_LINE_COMMENT = r"//[^\n\r\u2028\u2029]*(?![^\n\r\u2028\u2029])"
+_SCRIPT_GAP = re.compile(rf"(?:\s|/\*.*?\*/|{_LINE_COMMENT})*", re.S)
 
 
 _SIMPLE_ESCAPES = {"n": "\n", "t": "\t", "r": "\r", "b": "\b", "f": "\f", "v": "\v"}
@@ -596,6 +617,16 @@ def _script_escape(source: str, i: int) -> tuple[str, int]:
         except ValueError:
             return nxt, i + 2
     return _SIMPLE_ESCAPES.get(nxt, nxt), i + 2
+
+
+# A JavaScript line ends at LF, CR (alone or before LF), U+2028 or U+2029. Lines git numbers end at LF only.
+_SCRIPT_LINE_BREAK = re.compile(r"\r\n|[\n\r\u2028\u2029]")
+
+
+def _script_line_start(source: str, i: int) -> int:
+    """Where the JavaScript line holding ``source[i]`` starts: just past the nearest line terminator before it."""
+    start = source.rfind("\n", 0, i) + 1  # bounds the other searches to this git line
+    return max(start, *(source.rfind(c, start, i) + 1 for c in "\r\u2028\u2029"))
 
 
 def _gap(source: str, i: int) -> int:
@@ -677,22 +708,28 @@ def _script_template(source: str, i: int, raw: bool = False) -> tuple[str, int]:
     return _js_bounded(value), _gap(source, i + 1)
 
 
+def _script_string(source: str, i: int) -> tuple[str, int]:
+    """A quoted string at ``source[i]`` (its quote), escapes applied, and the index just past its closing quote."""
+    quote, value, i = source[i], "", i + 1
+    while i < len(source) and source[i] != quote:
+        if source[i] == "\\" and i + 1 < len(source):
+            piece, i = _script_escape(source, i)
+            value += piece
+        else:
+            value, i = value + source[i], i + 1
+    if i >= len(source):
+        raise _NotConstant
+    return _js_bounded(value), i + 1
+
+
 def _script_primary(source: str, i: int) -> tuple[object, int]:
     i = _gap(source, i)
     if i >= len(source):
         raise _NotConstant
     char = source[i]
     if char in "'\"":
-        value, i = "", i + 1
-        while i < len(source) and source[i] != char:
-            if source[i] == "\\" and i + 1 < len(source):
-                piece, i = _script_escape(source, i)
-                value += piece
-            else:
-                value, i = value + source[i], i + 1
-        if i >= len(source):
-            raise _NotConstant
-        return _js_bounded(value), _gap(source, i + 1)
+        value, i = _script_string(source, i)
+        return value, _gap(source, i)
     if char == "`":
         return _script_template(source, i)
     if (raw := _STRING_RAW.match(source, i)):
@@ -709,7 +746,7 @@ def _script_primary(source: str, i: int) -> tuple[object, int]:
         text = number.group()
         digits = text.lstrip("-")
         value = float(text) if digits[:2].lower() not in ("0x", "0o", "0b") else int(text, 0)
-        if value != int(value):
+        if isinstance(value, float) and not value.is_integer():  # 1e999 reads as inf; a huge int is bounded below
             raise _NotConstant
         return _js_bounded(int(value)), _gap(source, number.end())
     raise _NotConstant
@@ -833,7 +870,9 @@ def _script_constant(source: str, i: int) -> tuple[str, int] | None:
             if i >= len(source) or source[i] not in ",)":
                 return None
             i += 1
-        else:  # an import declaration's specifier is a plain string; what follows it is another statement
+        elif source.startswith(("'", '"'), i):  # an import declaration's specifier: its span ends with the string
+            value, i = _script_string(source, i)
+        else:
             value, i = _script_primary(source, i)
     except (_NotConstant, RecursionError):
         return None
@@ -923,6 +962,33 @@ def _script_has_runtime_part(source: str, i: int) -> tuple[bool, int]:
     return True, i
 
 
+# What may stand between an import or export declaration's keyword and its ``from``: names (``\\u`` escapes and any
+# non-ASCII character included, which covers joiners and combining marks),
+# quoted export names, ``*``, braces, commas and comments. Read for at most _CLAUSE_LIMIT characters back. Every
+# alternative starts with its own character and a block comment ends at its first ``*/``, so each position has one
+# reading and a failed match does not backtrack over every split. A ``*`` is either followed by a comment or is not the
+# start of ``*/``.
+_BLOCK_COMMENT = r"/\*[^*]*\*+(?:[^/*][^*]*\*+)*/"
+_CLAUSE = re.compile(
+    rf"(?:[\w$\s{{}},\x80-\U0010ffff]|\*(?:{_BLOCK_COMMENT}|{_LINE_COMMENT}|(?!/))|{_LINE_COMMENT}|{_BLOCK_COMMENT}"
+    r"""|'(?:[^'\\\n]|\\(?:\r\n|[\s\S]))*'|"(?:[^"\\\n]|\\(?:\r\n|[\s\S]))*"|\\u(?:[0-9a-fA-F]{4}|\{[0-9a-fA-F]+\}))*"""
+)
+_CLAUSE_LIMIT = 20000
+_DECLARATION_KEYWORD = re.compile(r"\b(?:import|export)\b")
+
+
+def _declaration_start(source: str, at: int) -> int:
+    """Where the declaration whose ``from`` is at ``source[at]`` starts: its ``import``/``export`` keyword, so a deletion
+    inside a multi-line clause touches the import. ``at`` itself when the clause holds anything else (a string, ``=``).
+    The furthest keyword whose text up to ``from`` is a clause wins: one in a comment inside the clause fails or is
+    covered by the real one, and one on a ``//`` line before the declaration is skipped."""
+    for keyword in _DECLARATION_KEYWORD.finditer(source, max(at - _CLAUSE_LIMIT, 0), at):
+        before = source[_script_line_start(source, keyword.start()) : keyword.start()]
+        if not before.lstrip().startswith("//") and _CLAUSE.fullmatch(source, keyword.end(), at):
+            return keyword.start()
+    return at
+
+
 def _closed_script_imports(path: str, source: str | None) -> list[tuple[int, int, bool]] | None:
     """The (first, last) line of every script import in ``source`` that names a closed ee/ target (an ``@/ee/`` alias,
     or a relative specifier that resolves under an ee/ directory no open root admits), or whose specifier is built only
@@ -934,11 +1000,11 @@ def _closed_script_imports(path: str, source: str | None) -> list[tuple[int, int
         found = _script_constant(source, match.end())
         if found is None:
             call = _gap(source, match.end())
-            before = source[source.rfind("\n", 0, match.start()) + 1 : match.start()].rstrip()  # this line, before it
             if (
                 match.group() in ("require", "import")
                 and source.startswith("(", call)
-                and not before.endswith(".")
+                # Not a method call: this line, before the keyword, does not end with ".".
+                and not source[_script_line_start(source, match.start()) : match.start()].rstrip().endswith(".")
                 and not (judged := _script_has_runtime_part(source, call + 1))[0]
             ):
                 line = source.count("\n", 0, match.start()) + 1
@@ -952,13 +1018,14 @@ def _closed_script_imports(path: str, source: str | None) -> list[tuple[int, int
         else:
             closed = False
         if closed:
-            spans.append((source.count("\n", 0, match.start()) + 1, source.count("\n", 0, stop) + 1, False))
+            start = _declaration_start(source, match.start()) if match.group() == "from" else match.start()
+            spans.append((source.count("\n", 0, start) + 1, source.count("\n", 0, stop) + 1, False))
     return spans
 
 PYTHON_SOURCES = (".py", ".pyi")
 SCRIPT_SOURCES = (".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs", ".mts", ".cts")
 PYTHON_IMPORTS = (
-    re.compile(r"^\s*(?:from|import)\s+app\.ee(?:\.|\s|$)"),
+    re.compile(r"(?:^|\r)\s*(?:from|import)\s+app\.ee(?:\.|\s|$)"),  # a bare CR starts a line in Python
     re.compile(r"""import_module\(\s*["']app\.ee(?:\.|["'])"""),
 )
 _EE_SPECIFIER = r"""["'](?:@/ee/|(?:\.{1,2}/)+ee/)"""
@@ -996,6 +1063,10 @@ LICENCE_MARKER = "LicenseRef-" + "PipesHub-Proprietary"
 # What puts a file in an open ee/ root under the Enterprise License: its header, within the first lines.
 ENTERPRISE_HEADER = "Licensed under the PipesHub Enterprise License."
 HEADER_LINES = 8
+# The header as a file declares it: a comment line that starts with the sentence, not a quote of it in prose or a string.
+# Other files' lines (Python's, and any text's) end at LF, CR or CRLF; a form feed or U+2028 is not a line break there.
+_LINE_BREAK = re.compile(r"\r\n|[\n\r]")
+_HEADER_LINE = re.compile(r"^\s*(?:#|//|/\*+|\*|<!--)\s*" + re.escape(ENTERPRISE_HEADER))
 
 # Built from parts so this file does not carry the name it looks for.
 PRIVATE_REPOSITORY = re.compile(r"(?i)\bpipeshub-?ai" + r"-ee\b")
@@ -1038,7 +1109,7 @@ def added_lines(diff: str) -> list[AddedLine]:
     out: list[AddedLine] = []
     path: str | None = None
     number = 0
-    for line in diff.splitlines():
+    for line in diff.split("\n"):  # git ends a line at LF only; a CR or U+2028 inside one is part of it
         if line.startswith("+++ "):
             target = line[4:].strip()
             path = None if target == "/dev/null" else target.removeprefix("b/")
@@ -1048,6 +1119,20 @@ def added_lines(diff: str) -> list[AddedLine]:
         elif line.startswith("+") and path is not None:
             out.append(AddedLine(path, number, line[1:]))
             number += 1
+    return out
+
+
+def deleted_next_to(diff: str) -> dict[str, set[int]]:
+    """For each hunk of a unified diff (``-U0``) that only deletes lines, the two lines of the new file on either side
+    of the gap: a deletion inside a statement changes it without adding a line."""
+    out: dict[str, set[int]] = {}
+    path: str | None = None
+    for line in diff.split("\n"):
+        if line.startswith("+++ "):
+            target = line[4:].strip()
+            path = None if target == "/dev/null" else target.removeprefix("b/")
+        elif path is not None and (hunk := re.match(r"@@ -\d+(?:,\d+)? \+(\d+),0 @@", line)):
+            out.setdefault(path, set()).update((int(hunk.group(1)), int(hunk.group(1)) + 1))
     return out
 
 
@@ -1066,27 +1151,44 @@ def check(
     added_at: dict[str, set[int]] = {}
     for line in lines:
         added_at.setdefault(line.path, set()).add(line.number)
+    touched = {path: set(numbers) for path, numbers in added_at.items()}
+    beside_deletions = deleted_next_to(diff)
+    for path, numbers in beside_deletions.items():
+        touched.setdefault(path, set()).update(numbers)
     # Per parsed Python file, and per script file read whole (so a specifier on the line after ``require(`` is still
-    # judged): the line each closed or unjudgeable import this diff adds or changes is reported at (its first added
-    # line), with whether it is unjudgeable; None for a file that could not be read.
+    # judged): the line each closed or unjudgeable import this diff adds, changes or deletes a line of is reported at
+    # (its first touched line), with whether it is unjudgeable; None for a file that could not be read.
     parsed: dict[str, dict[int, bool] | None] = {}
-    for path in (p for p in added_at if p.endswith(PYTHON_SOURCES + SCRIPT_SOURCES)):
+    # The lines beside a deletion in a file that was read but did not parse, for the line-alone check below.
+    unparsed_beside: list[AddedLine] = []
+    for path in (p for p in touched if p.endswith(PYTHON_SOURCES + SCRIPT_SOURCES)):
         reader = _closed_python_imports if path.endswith(PYTHON_SOURCES) else _closed_script_imports
-        spans = reader(path, read(path))
+        source = read(path)
+        spans = reader(path, source)
+        if spans is None and source is not None:
+            text = source.split("\n")
+            near = sorted(n for n in beside_deletions.get(path, ()) if 0 < n <= len(text))
+            unparsed_beside += [AddedLine(path, n, text[n - 1]) for n in near]
         parsed[path] = None if spans is None else {
             min(hit): unjudgeable
             for start, end, unjudgeable in spans
-            if (hit := added_at[path] & set(range(start, end + 1)))
+            if (hit := touched[path] & set(range(start, end + 1)))
         }
-    # Every file the diff changes, including one it only deletes lines from, read as it now stands.
-    changed = set(added_at) | {m.group(1) for m in re.finditer(r"^\+\+\+ b/(.+)$", diff, re.M)}
+    # Every file the diff changes, including one it only deletes lines from, and every new file under an open root,
+    # an empty one included (its diff has no lines), read as it now stands.
+    changed = (
+        set(added_at)
+        | {m.group(1) for m in re.finditer(r"^\+\+\+ b/(.+)$", diff, re.M)}
+        | {p for p in added_paths if _open_ee_path(p)}
+    )
     for path in sorted(changed):
         if posixpath.basename(path) == "LICENSE":
             continue
         source = read(path)
         if source is None:
             continue
-        headed = ENTERPRISE_HEADER in "\n".join(source.splitlines()[:HEADER_LINES])
+        breaks = _SCRIPT_LINE_BREAK if path.endswith(SCRIPT_SOURCES) else _LINE_BREAK
+        headed = any(_HEADER_LINE.match(line) for line in breaks.split(source)[:HEADER_LINES])
         if _open_ee_path(path) and not headed:
             report.errors.append(
                 f"{path}: a file in an ee/ directory needs the PipesHub Enterprise License header in its first"
@@ -1104,25 +1206,28 @@ def check(
             report.errors.append(f"{path}: a new file in a directory that accepts fixes only")
         if any(pattern.search(path) for pattern in TRACKER_PATHS):
             report.errors.append(f"{path}: a project-tracking document; the tracker is kept outside this repository")
+    imports = []  # (path, line, unjudgeable)
+    for path, closed in parsed.items():
+        imports.extend((path, number, unjudgeable) for number, unjudgeable in (closed or {}).items())
+    for line in [*lines, *unparsed_beside]:
+        if parsed.get(line.path) is not None:
+            continue
+        # No whole file to read: the line alone.
+        python_import = any(p.search(line.text) for p in PYTHON_IMPORTS) and not _open_python_import(line.text)
+        script_import = any(_closed_ee_target(t) for t in _script_relative_targets(line.path, line.text)) or (
+            any(p.search(line.text) for p in SCRIPT_IMPORTS) and not _open_script_import(line.path, line.text)
+        )
+        if line.path.endswith(PYTHON_SOURCES) and python_import or line.path.endswith(SCRIPT_SOURCES) and script_import:
+            imports.append((line.path, line.number, False))
+    for path, number, unjudgeable in sorted(set(imports)):
+        if unjudgeable:
+            report.errors.append(f"{path}:{number}: {UNJUDGEABLE_ERROR}")
+        elif path.endswith(PYTHON_SOURCES):
+            report.errors.append(f"{path}:{number}: imports an edition package; use an extension point instead")
+        else:
+            report.errors.append(f"{path}:{number}: imports an edition directory; use an extension point instead")
     for line in lines:
         where = f"{line.path}:{line.number}"
-        closed = parsed.get(line.path)
-        if closed is not None:
-            python_import = line.number in closed
-        else:  # unparsable: the line alone
-            python_import = any(p.search(line.text) for p in PYTHON_IMPORTS) and not _open_python_import(line.text)
-        if line.path.endswith(SCRIPT_SOURCES) and closed is not None:
-            script_import = line.number in closed
-        else:  # no whole file to read: the line alone
-            script_import = any(_closed_ee_target(t) for t in _script_relative_targets(line.path, line.text)) or (
-                any(p.search(line.text) for p in SCRIPT_IMPORTS) and not _open_script_import(line.path, line.text)
-            )
-        if closed and closed.get(line.number):
-            report.errors.append(f"{where}: {UNJUDGEABLE_ERROR}")
-        elif line.path.endswith(PYTHON_SOURCES) and python_import:
-            report.errors.append(f"{where}: imports an edition package; use an extension point instead")
-        elif line.path.endswith(SCRIPT_SOURCES) and script_import:
-            report.errors.append(f"{where}: imports an edition directory; use an extension point instead")
         if LICENCE_MARKER in line.text:
             report.errors.append(
                 f"{where}: a proprietary licence marker; code here is Apache-2.0, or under the Enterprise License in an"
@@ -1252,7 +1357,8 @@ def check_admin_surfaces(paths: Sequence[str], read: Callable[[str], str | None]
 
 
 def _git(*args: str) -> str:
-    return subprocess.run(["git", *args], cwd=REPO, check=True, capture_output=True, text=True).stdout
+    # Decoded without newline translation: a bare CR inside a line stays part of it, as git counts lines.
+    return subprocess.run(["git", *args], cwd=REPO, check=True, capture_output=True).stdout.decode("utf-8")
 
 
 def _untracked() -> list[str]:
@@ -1264,10 +1370,10 @@ def _untracked_diff(paths: list[str]) -> str:
     parts: list[str] = []
     for path in paths:
         try:
-            text = (REPO / path).read_text(encoding="utf-8")
+            text = (REPO / path).read_bytes().decode("utf-8")  # no newline translation: git's lines end at LF
         except (UnicodeDecodeError, OSError):
             continue
-        lines = text.splitlines()
+        lines = text.removesuffix("\n").split("\n") if text else []
         parts.append(f"+++ b/{path}\n@@ -0,0 +1,{len(lines)} @@\n" + "".join(f"+{line}\n" for line in lines))
     return "".join(parts)
 
@@ -1293,7 +1399,7 @@ def tree(worktree: bool) -> tuple[list[str], Callable[[str], str | None]]:
 
         def read_file(path: str) -> str | None:
             try:
-                return (REPO / path).read_text(encoding="utf-8")
+                return (REPO / path).read_bytes().decode("utf-8")  # no newline translation: git's lines end at LF
             except (OSError, UnicodeDecodeError):
                 return None
 
@@ -1301,8 +1407,11 @@ def tree(worktree: bool) -> tuple[list[str], Callable[[str], str | None]]:
     files = [p for p in _git("ls-tree", "-r", "--name-only", "HEAD").splitlines() if p]
 
     def read_blob(path: str) -> str | None:
-        shown = subprocess.run(["git", "show", f"HEAD:{path}"], cwd=REPO, capture_output=True, text=True)
-        return shown.stdout if shown.returncode == 0 else None
+        shown = subprocess.run(["git", "show", f"HEAD:{path}"], cwd=REPO, capture_output=True)
+        try:
+            return shown.stdout.decode("utf-8") if shown.returncode == 0 else None
+        except UnicodeDecodeError:  # a binary file, now that new files under an open root are read
+            return None
 
     return files, read_blob
 

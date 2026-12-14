@@ -32,18 +32,26 @@ export function SecondaryPanel({ header, children }: SecondaryPanelProps) {
       style={{
         width: isMobile ? '100%' : `${SIDEBAR_WIDTH}px`,
         height: '100%',
-        backgroundColor: 'var(--olive-1)',
-        ...(isMobile ? {} : { borderRight: '1px solid var(--olive-3)' }),
+        // Frosted, floating over the page (desktop); solid on mobile where it fills the screen
+        backgroundColor: isMobile ? 'var(--olive-1)' : 'var(--frost-bg-strong)',
+        ...(isMobile
+          ? {}
+          : {
+              backdropFilter: 'var(--frost-filter)',
+              WebkitBackdropFilter: 'var(--frost-filter)',
+              borderRight: '1px solid var(--gray-a4)',
+              boxShadow: '8px 0 32px -8px rgba(0, 0, 0, 0.32)',
+            }),
         flexShrink: 0,
         fontFamily: 'Manrope, sans-serif',
       }}
     >
       {/* Header — fixed height */}
       <Box
+        className={isMobile ? undefined : 'secondary-panel-header'}
         style={{
           height: `${HEADER_HEIGHT}px`,
           flexShrink: 0,
-          backgroundColor: 'var(--olive-1)',
         }}
       >
         {header}
@@ -56,7 +64,6 @@ export function SecondaryPanel({ header, children }: SecondaryPanelProps) {
           flex: 1,
           overflowY: 'auto',
           padding: CONTENT_PADDING,
-          backgroundColor: 'var(--olive-1)',
         }}
       >
         {children}

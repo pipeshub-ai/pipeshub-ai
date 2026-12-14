@@ -49,6 +49,8 @@ PIPESHUB_SECTION_ORDER: tuple[tuple[str, Volatility], ...] = (
     # `chat_modes.setup` — Chat Assistant only, never set for Agent Builder.
     ("custom_instructions",        Volatility.STATIC),
     ("operating_rules",            Volatility.STATIC),
+    # Org-wide answer language chosen in Labs; absent when none is set.
+    ("response_language",          Volatility.STATIC),
     ("response_format",            Volatility.STATIC),
     ("base_system_prompt",         Volatility.STATIC),
     ("citation_rules",             Volatility.STATIC),

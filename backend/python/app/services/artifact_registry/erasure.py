@@ -113,6 +113,27 @@ class ArtifactEraser:
             await self._graph.delete_nodes_and_edges(keys, CollectionNames.ARTIFACTS.value)
         return ArtifactErasureReport(len(keys), 0, remaining=len(orphans) > self._page)
 
+    async def erase_owned_by(self, org_id: str, user_key: str) -> ArtifactErasureReport:
+        """Up to one page of the artifacts a deleted user owns, whatever their conversation; `remaining` while more exist."""
+        # shortcut: reads every permission edge of the user to find the OWNER ones on artifact records; a store-side
+        # filter would be cheaper for a user with many record permissions, add one if purges get slow.
+        edges = await self._graph.get_edges_from_node(
+            f"{CollectionNames.USERS.value}/{user_key}", CollectionNames.PERMISSION.value, raise_on_error=True,
+        )
+        owned: list[str] = []
+        for edge in edges or []:
+            to = str(edge.get("_to") or "")
+            collection, _, key = to.partition("/")
+            if edge.get("role") != "OWNER" or collection != CollectionNames.RECORDS.value or not key:
+                continue
+            record = await self._graph.get_document(key, CollectionNames.RECORDS.value)
+            if record is not None and record.get("recordType") == RecordType.ARTIFACT.value:
+                owned.append(key)
+                if len(owned) > self._page:
+                    break
+        artifacts, blobs = await self._erase(org_id, owned[: self._page])
+        return ArtifactErasureReport(artifacts, blobs, remaining=len(owned) > self._page)
+
     async def _erase(self, org_id: str, keys: list[str]) -> tuple[int, int]:
         artifacts = blobs = 0
         for key in keys:

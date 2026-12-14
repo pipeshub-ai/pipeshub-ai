@@ -784,13 +784,26 @@ export class PgScheduleStore implements ScheduleStore, ScheduleEraser {
     return this.remove(orgId, null);
   }
 
-  /** The schedules, their firings and the counters that counted them; `actorId` null: every one of the org. */
-  private remove(orgId: string, actorId: string | null): Promise<number> {
+  /** Its schedules' window counters expire on their own (`expires_at`). */
+  purgeAgent(orgId: string, agentKey: string): Promise<number> {
+    return this.remove(orgId, null, agentKey);
+  }
+
+  /**
+   * The schedules, their firings and the counters that counted them; `actorId` and `agentKey` null: every one of
+   * the org. By agent, the actors' counters stay: they count the actor's other schedules too.
+   */
+  private remove(
+    orgId: string,
+    actorId: string | null,
+    agentKey: string | null = null,
+  ): Promise<number> {
     return this.org(orgId, true, async (k) => {
       const { rows } = await k.query<{ id: string }>(
         `/* pipeshub:harness.schedules_erase */ DELETE FROM harness.schedules
-          WHERE org_id = $1 AND ($2::text IS NULL OR actor_id = $2) RETURNING id`,
-        [orgId, actorId],
+          WHERE org_id = $1 AND ($2::text IS NULL OR actor_id = $2) AND ($3::text IS NULL OR agent_key = $3)
+          RETURNING id`,
+        [orgId, actorId, agentKey],
       );
       const ids = rows.map((row) => row.id);
       if (ids.length > 0)
@@ -799,11 +812,12 @@ export class PgScheduleStore implements ScheduleStore, ScheduleEraser {
             WHERE org_id = $1 AND schedule_id = ANY($2::text[])`,
           [orgId, ids],
         );
-      await k.query(
-        `/* pipeshub:harness.schedule_counters_erase */ DELETE FROM harness.schedule_counters
-          WHERE org_id = $1 AND ($2::text IS NULL OR key = $2)`,
-        [orgId, actorId === null ? null : `actor:${orgId}:${actorId}`],
-      );
+      if (agentKey === null)
+        await k.query(
+          `/* pipeshub:harness.schedule_counters_erase */ DELETE FROM harness.schedule_counters
+            WHERE org_id = $1 AND ($2::text IS NULL OR key = $2)`,
+          [orgId, actorId === null ? null : `actor:${orgId}:${actorId}`],
+        );
       return ids.length;
     });
   }

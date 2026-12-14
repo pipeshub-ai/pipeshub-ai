@@ -3,6 +3,7 @@ import { expect } from 'chai'
 import sinon from 'sinon'
 import mongoose from 'mongoose'
 import { Users } from '../../../../src/modules/user_management/schema/users.schema'
+import { setUserRepository, type UserRepository } from '../../../../src/libs/repositories/user'
 import {
   MongoUserDirectory,
   SEARCH_RANK,
@@ -64,14 +65,13 @@ describe('MongoUserDirectory', () => {
     expect(names.get(other.toString())).to.equal('')
   })
 
-  it('displayNames with emailFallback false never returns or selects the address', async () => {
+  it('displayNames with emailFallback false never returns the address', async () => {
     const noName = new mongoose.Types.ObjectId()
     const named = new mongoose.Types.ObjectId()
-    const { chain } = stubFind([{ _id: noName, email: 'n@x.y' }, { _id: named, firstName: 'Lin', email: 'l@x.y' }])
+    stubFind([{ _id: noName, email: 'n@x.y' }, { _id: named, firstName: 'Lin', email: 'l@x.y' }])
 
     const names = await new MongoUserDirectory().displayNames(org, [noName.toString(), named.toString()], { emailFallback: false })
 
-    expect(chain.select.calledOnceWithExactly('fullName firstName lastName')).to.equal(true)
     expect(names.get(noName.toString())).to.equal('')
     expect(names.get(named.toString())).to.equal('Lin')
   })
@@ -122,6 +122,42 @@ describe('user search tokens', () => {
 
   it('a word of the full name matches when no name part is stored', () => {
     expect(matchesSearchTokens({ fullName: 'Mary Jane Watson' }, ['jane'])).to.equal(true)
+  })
+})
+
+describe('MongoUserDirectory reads through the user repository only', () => {
+  afterEach(() => {
+    sinon.restore()
+    setUserRepository()
+  })
+  const org = new mongoose.Types.ObjectId().toString()
+
+  it('every method calls the repository and no Mongoose model (DOC_STORE=postgres has no MongoDB)', async () => {
+    sinon.stub(Users, 'find').throws(new Error('Mongoose find called'))
+    const a = new mongoose.Types.ObjectId().toString()
+    const b = new mongoose.Types.ObjectId().toString()
+    const ann = { _id: a, orgId: org, email: 'ann@x.y', firstName: 'Ann', fullName: 'Ann Lee', kind: 'human', isDisabled: false }
+    const repo = {
+      listNamesByIds: sinon.stub().resolves([{ _id: a, fullName: 'Ann Lee' }]),
+      listLiveByIds: sinon.stub().resolves([ann]),
+      searchActiveMembers: sinon.stub().callsFake(async (_o: string, _t: string[], q: { tier: number }) => (q.tier === 0 ? [ann] : [])),
+      listNamedActiveMembers: sinon.stub().resolves([ann]),
+    }
+    setUserRepository(repo as unknown as UserRepository)
+    const dir = new MongoUserDirectory()
+
+    expect([...(await dir.displayNames(org, [a, b, 'bad'])).entries()]).to.deep.equal([[a, 'Ann Lee'], [b, '']])
+    expect(repo.listNamesByIds.calledOnceWithExactly(org, [a, b])).to.equal(true)
+    expect((await dir.findByIds(org, [a])).map((u) => u.userId)).to.deep.equal([a])
+    expect(repo.listLiveByIds.calledOnceWithExactly(org, [a])).to.equal(true)
+    expect((await dir.searchOrgMembers(org, 'An', 2)).map((u) => u.userId)).to.deep.equal([a])
+    expect(repo.searchActiveMembers.getCalls().map((c) => c.args)).to.deep.equal([
+      [org, ['an'], { tier: 0, excludeIds: [], limit: 2 }],
+      [org, ['an'], { tier: 1, excludeIds: [a], limit: 1 }],
+      [org, ['an'], { tier: 2, excludeIds: [a], limit: 1 }],
+    ])
+    expect((await dir.listOrgMembers(org, 3, [b, 'bad'])).map((u) => u.userId)).to.deep.equal([a])
+    expect(repo.listNamedActiveMembers.calledOnceWithExactly(org, 3, [b])).to.equal(true)
   })
 })
 
@@ -293,10 +329,10 @@ describe('MongoUserDirectory.searchOrgMembers ranking', () => {
 
   it('puts first-name matches ahead of 30 people who sort first and match only by last name', async () => {
     const lastNameOnly = Array.from({ length: 30 }, (_, i) => person(`Aa${String(i).padStart(2, '0')}`, 'Abbott'))
-    fakeUsers([...lastNameOnly, person('Abhishek', 'Rao'), person('Ab', 'Zed')])
+    fakeUsers([...lastNameOnly, person('Abigail', 'Rao'), person('Ab', 'Zed')])
     const out = await names('ab')
     expect(out).to.have.length(20)
-    expect(out.slice(0, 2)).to.deep.equal(['Ab Zed', 'Abhishek Rao'])
+    expect(out.slice(0, 2)).to.deep.equal(['Ab Zed', 'Abigail Rao'])
     expect(out.slice(2).every((n) => n.endsWith('Abbott'))).to.equal(true)
   })
 

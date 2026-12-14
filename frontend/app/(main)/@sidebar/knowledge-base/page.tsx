@@ -18,6 +18,7 @@ import { collectionNameError, folderNameError } from '../../knowledge-base/utils
 import { useTranslation } from 'react-i18next';
 import { useCallback, useMemo, Suspense } from 'react';
 import { toast } from '@/lib/store/toast-store';
+import { toastApiFailure } from '@/lib/api/error-toast';
 import { useIsBelowDesktop } from '@/lib/hooks/use-is-mobile';
 import { useMobileSidebarStore } from '@/lib/store/mobile-sidebar-store';
 import type { NodeType, EnhancedFolderTreeNode } from '../../knowledge-base/types';
@@ -230,8 +231,8 @@ function KnowledgeBaseSidebarSlotContent() {
         rootKbId: rootKbId ?? undefined,
       });
     } catch (error: unknown) {
-      const httpError = error as { response?: { data?: { message?: string } }; message?: string };
-      toast.error(httpError?.response?.data?.message || 'Failed to rename');
+      // The server's reason (a ProcessedError's `message`) goes under the title, whether or not the call toasted.
+      toastApiFailure(error, 'Failed to rename');
       throw error;
     }
     toast.success(kind === 'folder' ? 'Folder renamed successfully' : 'Collection renamed successfully');

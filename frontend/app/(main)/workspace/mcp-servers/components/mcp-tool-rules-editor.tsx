@@ -5,7 +5,8 @@ import { useTranslation } from 'react-i18next';
 import { Badge, Box, Button, Flex, SegmentedControl, Text, TextField, Tooltip } from '@radix-ui/themes';
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
 import { toast } from '@/lib/store/toast-store';
-import { isProcessedError } from '@/lib/api';
+import { getUserFacingErrorMessage, isProcessedError } from '@/lib/api/api-error';
+import { toastApiFailure } from '@/lib/api/error-toast';
 import { McpServersApi } from '../api';
 import { ownRulesToSave, startingRule, toolDisplayName, toolRuleRows, type McpRuleTool, type ToolRuleSource } from '../tool-rules';
 import type { McpToolKind, McpToolRule, McpToolRules } from '../types';
@@ -22,10 +23,6 @@ const GROUPS: Array<{ id: GroupId; hint?: string }> = [
 ];
 // Fewer tools than this are easier to scan than to search.
 const SEARCH_FROM = 10;
-
-function errorDetail(error: unknown): string | undefined {
-  return isProcessedError(error) ? error.message : undefined;
-}
 
 function groupOf(row: McpRuleTool): GroupId {
   if (row.offered === false) return 'notOffered';
@@ -102,7 +99,10 @@ export function useToolRulesEditor(
         setCanEdit(saved.canEdit !== false);
       })
       .catch((error) => {
-        if (!cancelled) setLoadError(errorDetail(error) ?? t('workspace.mcpServers.toolRules.loadError'));
+        if (cancelled) return;
+        const fallback = t('workspace.mcpServers.toolRules.loadError');
+        // Only the server's words (filtered), never the text of an error our own code threw.
+        setLoadError(isProcessedError(error) ? getUserFacingErrorMessage(error, fallback) : fallback);
       })
       .finally(() => {
         if (!cancelled) setLoading(false);
@@ -128,8 +128,7 @@ export function useToolRulesEditor(
       toast.success(t('workspace.mcpServers.toolRules.saved'));
       return true;
     } catch (error) {
-      const detail = errorDetail(error);
-      toast.error(t('workspace.mcpServers.toolRules.saveError'), detail ? { description: detail } : undefined);
+      toastApiFailure(error, t('workspace.mcpServers.toolRules.saveError'));
       return false;
     } finally {
       setSaving(false);

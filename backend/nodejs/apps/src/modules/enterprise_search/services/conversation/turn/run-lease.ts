@@ -1,8 +1,5 @@
-import { ClientSession, QueryFilter } from 'mongoose';
-import { IChatSession } from '../../../types/conversation.interfaces';
+import type { Tx } from '../../../../../libs/repositories/uow';
 import { ConversationStatus } from '../../../constants/constants';
-
-export type SessionFilter = QueryFilter<IChatSession>;
 
 /** A turn's exclusive hold on its conversation, for policies that serialize turns. */
 export interface LeaseHandle {
@@ -12,11 +9,9 @@ export interface LeaseHandle {
   /** The user whose turn holds the lease. */
   readonly userId: string;
   /** Extends the lease; false when this run no longer holds it. */
-  renew(dbSession?: ClientSession | null): Promise<boolean>;
+  renew(tx?: Tx | null): Promise<boolean>;
   /** Idempotent; clears only its own lease (conditional on `activeRun.runId`). */
   release(status: ConversationStatus, options?: ReleaseOptions): Promise<void>;
-  /** Filter fragment that makes a session write conditional on still holding the lease. */
-  ownershipFilter(): SessionFilter;
   /** Renews every 15 s; stops and calls `onLost` once when a renew finds the lease gone or none has worked for 35 s. */
   startHeartbeat(onLost: () => void): void;
   stopHeartbeat(): void;

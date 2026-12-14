@@ -39,6 +39,8 @@ export { useMemberAccountActions } from '@/app/(main)/workspace/users/components
 export { isMcpInstanceReadOnly, McpInheritedBadge, McpInheritedCallout, McpInstanceBadges } from '@/app/(main)/workspace/mcp-servers/team/components/mcp-inheritance-guards';
 // Who may use an organization MCP server (OSS: everyone, so nothing to manage)
 export { McpManageAccess } from '@/app/(main)/workspace/mcp-servers/team/components/mcp-manage-access';
+// Adding a file to a skill from an upload (OSS: none; skill files are written as text)
+export { SkillFileUpload } from '@/app/(main)/workspace/skills/personal/components/skill-file-upload';
 export { useUserPermission } from '@/lib/hooks/use-user-permission';
 export { PermissionLockIcon } from '@/app/components/ui/permission-lock-icon';
 export { PermissionDeniedDialog, usePermissionDeniedDialog } from '@/app/components/ui/permission-denied-dialog';
@@ -65,8 +67,11 @@ export { ChatMessageExtras } from '@/app/(main)/chat/components/message-area/mes
 export { FeedbackDislikeExtras } from '@/app/(main)/chat/components/message-area/feedback-dislike-extras';
 export type { FeedbackDislikeExtrasProps } from '@/app/(main)/chat/components/message-area/feedback-dislike-extras';
 // An extra chat filter panel tab and footer content, and the composer's pill row (OSS: none; the pills as they are)
-export { useFilterPanelExtraTab, FilterPanelFooterExtras } from '@/app/(main)/chat/components/chat-panel/expansion-panels/filter-panel-extras';
+export { useFilterPanelExtraTab, FilterPanelFooterExtras, AgentPanelFooterExtras } from '@/app/(main)/chat/components/chat-panel/expansion-panels/filter-panel-extras';
 export type { FilterPanelExtraTab, FilterPanelExtrasProps } from '@/app/(main)/chat/components/chat-panel/expansion-panels/filter-panel-extras';
+// More groups of results in the composer's Filters popover, beside People (OSS: none)
+export { useComposerFilterGroups } from '@/app/(main)/chat/components/composer-filters/filter-groups';
+export type { ComposerFilterGroup, ComposerFilterRow, ComposerFilterChosen, ComposerFilterClause, ComposerFilterExtras, ComposerFilterGroupsInput } from '@/app/(main)/chat/components/composer-filters/filter-groups';
 export { SelectedFiltersRow } from '@/app/(main)/chat/components/selected-filters-row';
 export type { SelectedFiltersRowProps } from '@/app/(main)/chat/components/selected-filters-row';
 export { ConversationHeaderOverlay } from '@/app/(main)/chat/components/conversation-header-overlay';
@@ -75,8 +80,12 @@ export { SearchResultsExtras } from '@/app/(main)/chat/components/search-results
 export { KbSelectionActions } from '@/app/(main)/knowledge-base/components/kb-selection-actions';
 export { useKbUploadExtras } from '@/app/(main)/knowledge-base/hooks/use-kb-upload-extras';
 export { useKbListExtraColumns } from '@/app/(main)/knowledge-base/hooks/use-kb-list-extra-columns';
+export { useKbItemMenuExtras } from '@/app/(main)/knowledge-base/hooks/use-kb-item-menu-extras';
+export { useRecordDetailsExtras } from '@/app/(main)/record/hooks/use-record-details-extras';
 export { ConnectorOverviewExtras } from '@/app/(main)/workspace/connectors/components/instance-panel/connector-overview-extras';
 export { ConnectorConfigureExtras } from '@/app/(main)/workspace/connectors/components/configure-tab/connector-configure-extras';
+// How the access check words a connector's results (OSS: the dialog's own wording for every connector)
+export { useAccessCheckKeys } from '@/app/(main)/workspace/connectors/components/instance-panel/access-check-keys';
 // Team connectors to warn about before setup: their data is searchable by the whole organization (OSS: no source permissions applied)
 export { TEAM_CONNECTOR_VISIBILITY_WARNINGS } from '@/app/(main)/workspace/connectors/utils/team-visibility-warning';
 // A toolset's "Tool approvals" (OSS: what its tools do by default; organization rules aren't set here)
@@ -87,6 +96,10 @@ export { EnterpriseFeatureNotice } from '@/app/components/ui/enterprise-badge';
 export { LabsExtras } from '@/app/(main)/workspace/labs/components/labs-extras';
 // Which edition this is, on General settings (OSS: Community Edition, with a link to what Enterprise adds)
 export { WorkspaceEditionSection } from '@/app/(main)/workspace/general/edition-section';
+// What an OAuth app that uses client_credentials may see (OSS: no limit; one it already has can only be removed)
+export { ClientCredentialsKnowledgeLimitField, clientCredentialsKnowledgeLimit } from '@/app/(main)/workspace/developer-settings/oauth2/components/client-credentials-knowledge-limit';
+// More of a service token's mint form, and more for each listed token (OSS: none)
+export { ServiceTokenMintExtras, ServiceTokenRowExtras } from '@/app/(main)/workspace/service-accounts/components/service-token-extras';
 export { McpAgentApprovalsNotice } from '@/app/(main)/agents/agent-builder/components/mcp-agent-approvals-notice';
 // Rules beyond the usual one that decide who approves an ask, and the card's note for one (OSS: none; nothing shown)
 export { approvalAskRules } from '@/app/(main)/chat/approval-ask-rules';
@@ -147,6 +160,12 @@ export { useSkillsPageAction } from '@/app/(main)/workspace/skills/personal/comp
 // Why agents can't use an imported skill, in an edition's own words for its review states (OSS: the card's own)
 export { skillReviewNoticeKey } from '@/app/(main)/workspace/skills/personal/components/skills-page-extras';
 export type { SkillsPageAction } from '@/app/(main)/workspace/skills/personal/components/skills-page-extras';
+
+// Fields a build adds to chat and search request bodies (OSS: none)
+export { requestExtras } from '@/lib/request/request-extras';
+
+// True while an edition's own filter chip is chosen: the composer then shows its pill strip even with no source selected (OSS: never)
+export { useHasExtraFilterChips, useRecordPickLock } from '@/app/(main)/chat/hooks/use-extra-filter-chips';
 
 // Chat extension points
 export { defaultChatExtension as chatExtension, defaultChatSlots as chatSlots } from '@/app/(main)/chat/chat-extension';

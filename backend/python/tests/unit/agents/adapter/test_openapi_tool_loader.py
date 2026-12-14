@@ -22,7 +22,7 @@ from app.agents.openapi import auth as auth_module
 from app.agents.openapi import executor as executor_module
 from app.agents.openapi import service
 from app.agents.openapi.auth import ApiToolsetAuthError
-from app.agents.openapi.models import ApiToolsetCredentials
+from app.agents.openapi.models import ApiToolsetCredentials, OAuthClient
 from app.agents.openapi.store import ApiToolsetStore
 from tests.support.in_memory_config import InMemoryConfigService
 from tests.unit.agents.adapter.conftest import make_context
@@ -339,6 +339,9 @@ async def _call_with_token_endpoint_error(
     owner = service.credential_owner(instance, "user-1")
     expired = OAuthTokens(access_token="old", refresh_token="r1", expires_in=60,
                           created_at=datetime.now(timezone.utc) - timedelta(hours=1))
+    if scheme == "oauth2SignIn":
+        # A sign-in action always has its OAuth app, before anyone signs in; executors are refused without it.
+        await store.save_oauth_client(instance.id, OAuthClient(client_id="acme-client", client_secret="s"))
     await store.save_credentials(instance.id, owner, ApiToolsetCredentials(client_id="acme-client", client_secret="s", oauth=expired))
     executor = await service.build_executor(store, instance, owner)
     adapter = OpenAPIToolAdapter(instance, instance.operations[0], executor, name="api_acme_list_tickets")
