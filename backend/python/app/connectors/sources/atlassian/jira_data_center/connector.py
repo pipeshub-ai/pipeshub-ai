@@ -5,7 +5,7 @@ import asyncio
 import base64
 import json
 import re
-from collections import ChainMap, defaultdict
+from collections import ChainMap, Counter, defaultdict
 from collections.abc import AsyncGenerator
 from collections.abc import Set as AbstractSet
 from datetime import datetime, timezone
@@ -2420,15 +2420,36 @@ class JiraDataCenterConnector(JiraDataCenterPermissionsMixin, BaseConnector):
             and (complete or stored[email][0].source_user_id in deactivated)
         ]
         replaced = [old for old, _new in changes]
+        # An account keeps its key when its email changes (https://developer.atlassian.com/server/jira/platform/renamable-users-in-jira-6-0/,
+        # https://confluence.atlassian.com/adminjiraserver/create-edit-or-remove-a-user-938847025.html): on a complete
+        # read, an address no account is listed with whose one link names an account stored at no other address and
+        # listed once, at another address, holds nothing. Its grants and its link go, by node: a stale link would
+        # still resolve the account to it. Guests count as any stored user (the stored view includes them).
+        moved: list[Any] = []
+        if complete:
+            # Stored at one address only: with emails hidden (REST then omits ``emailAddress``) an account is listed at
+            # the address ``_fetch_users`` fills in from one of its links, which says nothing about its other links.
+            stored_at = Counter(u.source_user_id for held in stored.values() for u in held)
+            listed_at = Counter(u.source_user_id for users in listed.values() for u in users)
+            moved = [
+                held[0] for email, held in stored.items()
+                if email not in listed and len(held) == 1
+                and stored_at[held[0].source_user_id] == 1 and listed_at[held[0].source_user_id] == 1
+            ]
         # A new holder already linked at another address is not newly listed, yet its issues granted that address:
         # queued for reread before anything is removed, so a pass that fails midway still reads them.
         linked = {link.source_user_id for link in links}
-        if again := {new.source_user_id for _old, new in changes} & linked:
+        if again := ({new.source_user_id for _old, new in changes} & linked) | {u.source_user_id for u in moved}:
             self._newly_listed_user_keys = await self._note_people_to_reread(again)
         for old in replaced:
             await self.data_entities_processor.remove_user_node_access_to_connector(self.connector_id, old.id)
+        for old in moved:
+            await self.data_entities_processor.withdraw_user_from_connector(self.connector_id, old.id)
         gone = {old.source_user_id for old in replaced}
-        self._stored_app_users = [u for u in self._stored_app_users if u.source_user_id not in gone]
+        left_ids = {old.id for old in moved}
+        self._stored_app_users = [
+            u for u in self._stored_app_users if u.source_user_id not in gone and u.id not in left_ids
+        ]
         await self.data_entities_processor.on_new_app_users(jira_users)
 
     async def _withdraw_ineligible_app_users(self, jira_users: list[AppUser]) -> None:
