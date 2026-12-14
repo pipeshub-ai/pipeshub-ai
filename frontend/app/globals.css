@@ -937,6 +937,11 @@ input.secret-field-masked::placeholder {
   }
 }
 
+/* A preview with its own zoom overrides this; the image renderer sizes by it. */
+:root {
+  --preview-zoom: 1;
+}
+
 .kb-search-input::placeholder {
   color: var(--gray-11);
 }

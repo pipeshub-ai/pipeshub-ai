@@ -20,6 +20,12 @@ describe('file preview scrolling', () => {
     for (const use of uses) expect(use).toContain('keep-scrollbar');
   });
 
+  it('keeps the scrollbar on the boxes that scroll inside a preview', () => {
+    const markdown = read(`${previewDir}/renderers/markdown-renderer.tsx`);
+    expect(markdown.match(/className=(?:"|\{`)keep-scrollbar/g)).toHaveLength(3);
+    expect(read(`${previewDir}/renderers/text-renderer.tsx`)).toMatch(/<SyntaxHighlighter[^>]*className="keep-scrollbar"/);
+  });
+
   it('keeps the scrollbar on the record page preview pane', () => {
     expect(read('(main)/record/components/record-view-shell.tsx')).toContain('className="keep-scrollbar"');
   });

@@ -268,6 +268,7 @@ export function TextRenderer({ fileUrl, fileName, fileType: _fileType, citations
         {isCode ? (
           <SyntaxHighlighter
             language={language}
+            className="keep-scrollbar"
             style={isDark ? vscDarkPlus : vs}
             showLineNumbers
             wrapLines
