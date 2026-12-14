@@ -12,7 +12,7 @@ DATA_CENTER_FIELDS = [
 
 
 @pytest.fixture
-def fields(monkeypatch):
+def fields(monkeypatch: pytest.MonkeyPatch) -> list[dict[str, object]]:
     declared = list(DATA_CENTER_FIELDS)
     monkeypatch.setattr(toolsets, "_declared_schema_fields", lambda _request, _type, _auth: declared)
     return declared
