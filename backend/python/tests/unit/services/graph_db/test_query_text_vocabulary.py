@@ -118,6 +118,14 @@ GROWING = {
     "a_function_of_the_same_name_that_no_code_calls": (
         'class A:\n    def f(self, label):\n        return f"MATCH (n:{label}) RETURN n"\n\n'
         'class Route:\n    def f(self, label):\n        return A().f(label)\n'),
+    "an_override_with_its_own_default": (
+        'class A:\n    def f(self, label="Record"):\n        return f"MATCH (n:{label}) RETURN n"\n\n'
+        'class B(A):\n    def f(self, label=input()):\n        return super().f(label)\n\n'
+        'def g():\n    return B().f()\n'),
+    "an_override_with_its_own_keyword_default": (
+        'class A:\n    def f(self, *, label="Record"):\n        return f"MATCH (n:{label}) RETURN n"\n\n'
+        'class B(A):\n    def f(self, *, label=input()):\n        return super().f(label=label)\n\n'
+        'def g():\n    return B().f()\n'),
     "an_override_rewriting_the_parameter": (
         'class A:\n    def f(self, label):\n        return f"MATCH (n:{label}) RETURN n"\n\n'
         'class B(A):\n    def f(self, label, extra):\n        label = extra\n        return super().f(label)\n\n'
@@ -141,6 +149,10 @@ CLOSED = {
     "a_closure_reads_its_enclosing_function": 'def f():\n    label = "Record"\n    def inner():\n        return f"MATCH (n:{label}) RETURN n"\n    return inner()\n',
     "clamped_path": 'def f(d):\n    d = clamp_hops(d)\n    return f"MATCH (a)-[*1..{d}]->(b) RETURN b"\n',
     "an_explained_pragma": 'def f(label):\n    # vocabulary: closed (a label from the schema, checked by the validator)\n    return f"MATCH (n:{label}) RETURN n"\n',
+    "an_override_with_the_same_default": (
+        'class A:\n    def f(self, label="Record"):\n        return f"MATCH (n:{label}) RETURN n"\n\n'
+        'class B(A):\n    def f(self, label="Record"):\n        return super().f(label)\n\n'
+        'def g():\n    return B().f()\n'),
     "an_override_hands_its_parameter_on": (
         'class A:\n    def f(self, label):\n        return f"MATCH (n:{label}) RETURN n"\n\n'
         'class B(A):\n    def f(self, label):\n        return super().f(label)\n\n'

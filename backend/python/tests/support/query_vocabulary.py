@@ -537,7 +537,7 @@ def _closed_param(fn: ast.AST | None, name: str, seen: frozenset[Any], depth: in
 def _hands_on_unchanged(call: ast.Call, caller: ast.AST | None, fn: ast.FunctionDef | ast.AsyncFunctionDef, name: str,
                         passed: ast.AST | None) -> bool:
     """Whether ``call`` is ``super().f(...)`` in an override of the same name that passes its own ``name`` parameter, unwritten, for the
-    same parameter in the same place. The override is reached only by calls of that name, which are the calls being checked, and they
+    same parameter in the same place, with no default of its own. The override is reached only by calls of that name, which are the calls being checked, and they
     bind the same argument to it. Only ``super()`` counts: a function that merely shares the name (a route handler calling a provider
     method) is called by its framework, not by these calls. A parameter taken in another place is not skipped either."""
     via_super = (isinstance(call.func, ast.Attribute) and isinstance(call.func.value, ast.Call)
@@ -553,7 +553,14 @@ def _hands_on_unchanged(call: ast.Call, caller: ast.AST | None, fn: ast.Function
             return ("positional", positional.index(name))
         return ("keyword", 0) if name in (a.arg for a in f.args.kwonlyargs) else ("absent", 0)
 
-    return place(caller) == place(fn) != ("absent", 0)
+    def default(f: ast.FunctionDef | ast.AsyncFunctionDef) -> str | None:
+        positional = [a.arg for a in (*f.args.posonlyargs, *f.args.args)]
+        found = {**dict(zip(reversed(positional), reversed(f.args.defaults), strict=False)),
+                 **{a.arg: d for a, d in zip(f.args.kwonlyargs, f.args.kw_defaults, strict=True) if d is not None}}.get(name)
+        return ast.dump(found) if found is not None else None
+
+    # a call that leaves the argument out gets the override's default, not the one checked for ``fn``
+    return place(caller) == place(fn) != ("absent", 0) and default(caller) in (None, default(fn))
 
 
 def _closed_call(call: ast.Call, scope: _Scope, seen: frozenset[Any], depth: int) -> bool:
