@@ -62,6 +62,8 @@ export interface DocumentTreeRow {
   versionHistory?: DocumentVersion[];
   isDeleted?: boolean;
   customMetadata?: { key: string; value?: unknown }[];
+  /** Local storage: where the file is on disk (a file URL). */
+  local?: Document['local'];
 }
 
 /** What the abandoned-upload sweep reads of a row. */

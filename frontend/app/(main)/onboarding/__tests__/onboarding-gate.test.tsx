@@ -27,12 +27,17 @@ vi.mock('../api', () => ({
   getOnboardingStatus: () => getOnboardingStatus(),
   updateOnboardingStatus: (s: string) => updateOnboardingStatus(s),
 }));
+// A deployment without private modes: no AI mode step.
+vi.mock('@/app/(main)/workspace/ai-models/hooks/use-ai-mode', () => ({
+  useAiMode: () => ({ status: { privateModesAvailable: false }, loading: false, error: null, reload: async () => null }),
+}));
 
 vi.mock('../components', () => ({
   OnboardingHeader: () => null,
   OnboardingBrandFooter: () => null,
   OnboardingSteps: () => null,
   StepAiModel: () => null,
+  StepAiMode: () => <div data-testid="step-ai-mode" />,
   StepEmbeddingModel: () => null,
   StepStorage: () => null,
 }));

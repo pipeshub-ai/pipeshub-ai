@@ -1,0 +1,108 @@
+{
+  "description": "AI modes: what each mode allows. The source of truth for Python (backend/python/app/ai_mode/profiles.json) and Node (backend/nodejs/apps/src/modules/ai_mode/profiles.json), which keep byte-identical copies; tests/cohesion/test_ai_mode_contract.py and tests/cohesion/ai-mode-contract.test.ts fail when they differ. A policy says what is allowed, never a token, slot or thread budget: those belong to the endpoint that serves the model. In 'cloud' every field reads as today's behaviour: 'admin' means the admin's own setting applies, null means the current default.",
+  "contractVersion": 1,
+  "modes": {
+    "cloud": {
+      "private": false,
+      "requires": [],
+      "policy": {
+        "locality": "any",
+        "builtAgents": true,
+        "agentChatMode": "agent",
+        "sideCalls": ["compaction", "concept", "critics", "expansion", "grep", "intent", "planner", "rewrite", "verifier"],
+        "webSearchDefault": true,
+        "indexing": {"classify": true, "imageDescription": true, "knowledge": true, "ner": true, "relations": true, "tableLlm": true},
+        "promptProfile": "standard",
+        "retrieval": {"rerankTopN": null, "keepMax": null, "sparseList": false},
+        "rerankerClass": "admin",
+        "ocrClass": "admin",
+        "reasoning": "admin"
+      }
+    },
+    "cpu": {
+      "private": true,
+      "requires": ["llm", "embedding"],
+      "policy": {
+        "locality": "local_only",
+        "builtAgents": false,
+        "agentChatMode": "quick",
+        "sideCalls": [],
+        "webSearchDefault": false,
+        "indexing": {"classify": false, "imageDescription": false, "knowledge": false, "ner": false, "relations": false, "tableLlm": false},
+        "promptProfile": "compact",
+        "retrieval": {"rerankTopN": 24, "keepMax": null, "sparseList": true},
+        "rerankerClass": "cpu_small",
+        "ocrClass": "cpu",
+        "reasoning": "off"
+      }
+    },
+    "gpu_small": {
+      "private": true,
+      "requires": ["llm", "embedding"],
+      "policy": {
+        "locality": "local_only",
+        "builtAgents": true,
+        "agentChatMode": "agent",
+        "sideCalls": ["intent"],
+        "webSearchDefault": false,
+        "indexing": {"classify": true, "imageDescription": false, "knowledge": false, "ner": false, "relations": false, "tableLlm": true},
+        "promptProfile": "compact_plus",
+        "retrieval": {"rerankTopN": 50, "keepMax": 8, "sparseList": true},
+        "rerankerClass": "gpu_base",
+        "ocrClass": "gpu_local",
+        "reasoning": "low"
+      }
+    },
+    "gpu_large": {
+      "private": true,
+      "requires": ["llm", "embedding"],
+      "policy": {
+        "locality": "local_only",
+        "builtAgents": true,
+        "agentChatMode": "agent",
+        "sideCalls": ["compaction", "concept", "critics", "expansion", "grep", "intent", "planner", "rewrite", "verifier"],
+        "webSearchDefault": false,
+        "indexing": {"classify": true, "imageDescription": true, "knowledge": true, "ner": true, "relations": true, "tableLlm": true},
+        "promptProfile": "standard",
+        "retrieval": {"rerankTopN": 100, "keepMax": 12, "sparseList": true},
+        "rerankerClass": "gpu_large",
+        "ocrClass": "gpu_local",
+        "reasoning": "on"
+      }
+    }
+  },
+  "order": ["cpu", "gpu_small", "gpu_large"],
+  "vocabulary": {
+    "locality": ["any", "local_only"],
+    "agentChatMode": ["agent", "quick"],
+    "sideCalls": ["compaction", "concept", "critics", "expansion", "grep", "intent", "planner", "rewrite", "verifier"],
+    "indexing": ["classify", "imageDescription", "knowledge", "ner", "relations", "tableLlm"],
+    "promptProfile": ["standard", "compact_plus", "compact"],
+    "rerankerClass": ["admin", "none", "cpu_small", "gpu_base", "gpu_large"],
+    "ocrClass": ["admin", "cpu", "gpu_local"],
+    "reasoning": ["admin", "off", "low", "on"]
+  },
+  "overrides": {
+    "webSearch": {"type": "bool", "liveness": "live", "modes": "private", "policy": "webSearchDefault", "consumer": "planned"},
+    "agentChatMode": {"type": "enum", "values": ["agent", "quick"], "liveness": "live", "modes": "private", "policy": "agentChatMode", "consumer": "planned"},
+    "rerankTopN": {"type": "int", "min": 0, "max": 200, "liveness": "live", "modes": "private", "policy": "retrieval.rerankTopN", "consumer": "planned"},
+    "keepMax": {"type": "int", "min": 1, "max": 30, "liveness": "live", "modes": "private", "policy": "retrieval.keepMax", "consumer": "planned"},
+    "promptProfile": {"type": "enum", "values": ["standard", "compact_plus", "compact"], "liveness": "live", "modes": "private", "policy": "promptProfile", "consumer": "planned"},
+    "reasoning": {"type": "enum", "values": ["off", "low", "on"], "liveness": "live", "modes": "private", "policy": "reasoning", "consumer": "planned"},
+    "indexing.classify": {"type": "bool", "liveness": "live_per_record", "modes": "*", "policy": "indexing.classify", "consumer": "planned"},
+    "indexing.imageDescription": {"type": "bool", "liveness": "live_per_record", "modes": "*", "policy": "indexing.imageDescription", "consumer": "planned"},
+    "indexing.knowledge": {"type": "bool", "liveness": "live_per_record", "modes": "*", "policy": "indexing.knowledge", "consumer": "planned"},
+    "indexing.ner": {"type": "bool", "liveness": "live_per_record", "modes": "*", "policy": "indexing.ner", "consumer": "planned"},
+    "indexing.relations": {"type": "bool", "liveness": "live_per_record", "modes": "*", "policy": "indexing.relations", "consumer": "planned"},
+    "indexing.tableLlm": {"type": "bool", "liveness": "live_per_record", "modes": "*", "policy": "indexing.tableLlm", "consumer": "planned"}
+  },
+  "repoint": {
+    "targets": ["llm", "decision", "imageGeneration", "tts", "stt"],
+    "unresolvedOnly": ["slm", "ocr", "reasoning", "multiModal"],
+    "neverMoved": ["embedding"]
+  },
+  "deploymentOnly": {
+    "PIPESHUB_AI_MODE": {"values": ["", "cloud", "cpu", "gpu_small", "gpu_large"], "liveness": "restart", "consumer": "backend/python/app/ai_mode/resolver.py"},
+    "PIPESHUB_PRIVATE_AI_MODES": {"type": "bool", "default": false, "liveness": "restart", "consumer": "backend/nodejs/apps/src/modules/ai_mode/release-switch.ts"}
+  }
+}

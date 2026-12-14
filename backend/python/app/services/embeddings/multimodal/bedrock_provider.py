@@ -121,6 +121,9 @@ class BedrockMultimodalProvider(IMultimodalEmbeddingProvider):
         from app.services.llm_gateway.wire import install_boto_hooks
 
         install_boto_hooks(bedrock)
+        from app.ai_mode.guard import install_ai_mode_guards
+
+        install_ai_mode_guards(bedrock, "embedding", "bedrock", None)
         semaphore = asyncio.Semaphore(_CONCURRENCY_LIMIT)
 
         async def embed_single(i: int, image_ref: str) -> ImageEmbeddingResult:

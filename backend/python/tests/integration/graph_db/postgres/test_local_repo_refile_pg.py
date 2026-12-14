@@ -27,6 +27,7 @@ from app.core.org_context import OrgContext, bind
 from app.models.entities import RecordType
 from app.modules.parsers.code_parser.lang_config import config_for_extension
 from app.utils.time_conversion import get_epoch_timestamp_in_ms
+from tests.support.in_memory_config import InMemoryConfigService
 
 pytestmark = [pytest.mark.integration, pytest.mark.timeout(600)]
 logger = logging.getLogger("local-repo-refile-pg")
@@ -93,7 +94,7 @@ async def test_a_file_is_refiled_only_when_its_reader_changes_on_a_real_store(pg
         await graph.batch_create_edges([{"from_id": key, "from_collection": CollectionNames.USERS.value, "to_id": org,
                                          "to_collection": CollectionNames.ORGS.value, "entityType": "ORGANIZATION",
                                          "createdAtTimestamp": now, "updatedAtTimestamp": now}], collection=CollectionNames.BELONGS_TO.value)
-        processor = DataSourceEntitiesProcessor(logger, GraphDataStore(logger, graph), MagicMock())
+        processor = DataSourceEntitiesProcessor(logger, GraphDataStore(logger, graph), InMemoryConfigService())
         processor.org_id = org
         sent: list = []
         processor.messaging_producer = AsyncMock()
@@ -178,7 +179,7 @@ async def test_a_log_or_cfg_stored_as_text_plain_settles(pg_provider, tmp_path) 
         await graph.batch_create_edges([{"from_id": key, "from_collection": CollectionNames.USERS.value, "to_id": org,
                                          "to_collection": CollectionNames.ORGS.value, "entityType": "ORGANIZATION",
                                          "createdAtTimestamp": now, "updatedAtTimestamp": now}], collection=CollectionNames.BELONGS_TO.value)
-        processor = DataSourceEntitiesProcessor(logger, GraphDataStore(logger, graph), MagicMock())
+        processor = DataSourceEntitiesProcessor(logger, GraphDataStore(logger, graph), InMemoryConfigService())
         processor.org_id = org
         processor.messaging_producer = AsyncMock()
         processor.messaging_producer.send_messages.side_effect = lambda _t, messages, **_: [True] * len(messages)

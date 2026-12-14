@@ -273,6 +273,14 @@ async def test_a_repository_file_that_arrives_as_text_is_held_to_the_same_limits
 async def _routed_as(
     record_type: str, ext: str, mime: str, connector: str, content: bytes, *, service: str = "false", name: str | None = None,
 ) -> list[str]:
+    processor = await _processed_as(record_type, ext, mime, connector, content, service=service, name=name)
+    return [call for call, *_ in processor.method_calls if call.startswith("process_")]
+
+
+async def _processed_as(
+    record_type: str, ext: str, mime: str, connector: str, content: bytes, *, service: str = "false", name: str | None = None,
+) -> MagicMock:
+    """The processor (its readers mocked) after one record event."""
     import os
 
     ep, _, processor, gp = _make_event_processor()
@@ -286,7 +294,7 @@ async def _routed_as(
         await _drain(ep.on_event(_make_event_payload(
             extension=ext, mime_type=mime, buffer=content, record_name=name or f"a.{ext}", connector_name=connector,
         )))
-    return [call for call, *_ in processor.method_calls if call.startswith("process_")]
+    return processor
 
 
 @pytest.mark.parametrize("service", ["false", "true"])
@@ -305,7 +313,33 @@ async def test_a_repository_data_or_text_file_takes_the_lines_route_whatever_its
 
     for mime in ("text/plain",):
         assert await _routed_as(record_type, ext, mime, connector, content, service=service) == ["process_plain_text_document"], mime
-        assert pi.parser_key(mime, ext, f"a.{ext}", record_type, service=service == "true", connector_name=connector) == "source_text@1"
+        label = "source_text@1" if ext == "txt" else "source_text_packed@1"  # JSON and YAML are packed by line
+        assert pi.parser_key(mime, ext, f"a.{ext}", record_type, service=service == "true", connector_name=connector) == label
+
+
+@pytest.mark.parametrize("service", ["false", "true"])
+@pytest.mark.parametrize(("connector", "record_type"), [("GITHUB", "CODE_FILE"), ("GITLAB", "CODE_FILE"), ("LOCAL REPOSITORY", "FILE")])
+@pytest.mark.parametrize(("ext", "mime", "content", "packed"), [
+    ("json", "application/json", b'{\n  "b": 1\n}\n', True), ("yaml", "text/plain", b"b: 1\n", True),
+    ("yml", "text/plain", b"b: 1\n", True), ("css", "text/plain", b"a {\n  color: red;\n}\n", True),  # repositories store CSS as text/plain
+    ("html", "text/html", b"<div></div>\n", False), ("txt", "text/plain", b"a note\n", False),
+    ("log", "text/plain", b"line 1\n", False),
+])
+async def test_a_repository_data_file_read_as_lines_is_marked_as_source_lines_and_markup_is_not(
+    connector: str, record_type: str, ext: str, mime: str, content: bytes, packed: bool, service: str,
+) -> None:
+    """JSON, YAML and CSS are packed by line in the vector store; HTML and text keep a point per line for exact lookups."""
+    processor = await _processed_as(record_type, ext, mime, connector, content, service=service)
+    processor.process_plain_text_document.assert_called_once()
+    assert processor.process_plain_text_document.call_args.kwargs.get("source_lines") is packed
+
+
+@pytest.mark.parametrize(("ext", "mime"), [("log", "text/plain"), ("json", "application/json"), ("txt", "text/plain")])
+async def test_another_connectors_text_file_is_not_marked_as_source_lines(ext: str, mime: str) -> None:
+    processor = await _processed_as("FILE", ext, mime, "DRIVE", b"line 1\nline 2\n")
+    calls = [call for call in processor.method_calls if call[0].startswith("process_")]
+    assert len(calls) == 1
+    assert not calls[0].kwargs.get("source_lines")
 
 
 @pytest.mark.parametrize("connector", ["GITHUB", "GITLAB"])

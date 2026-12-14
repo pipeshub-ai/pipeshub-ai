@@ -25,6 +25,7 @@ services:
       - PG_CORE_URL=postgresql://pipeshub_connectors_login:${PG_CONNECTORS_PASSWORD:?PG_CONNECTORS_PASSWORD is empty or unset in .env}@pgbouncer:6432/pipeshub
       - PG_RUNTIME_SERVICE=connectors
       - PG_CORE_CONNECTORS_URL=postgresql://pipeshub_connectors_login:${PG_CONNECTORS_PASSWORD:?PG_CONNECTORS_PASSWORD is empty or unset in .env}@pgbouncer:6432/pipeshub
+      - PG_CORE_KH_READ_URL=postgresql://pipeshub_connectors_login:${PG_CONNECTORS_PASSWORD:?PG_CONNECTORS_PASSWORD is empty or unset in .env}@pgbouncer:6432/pipeshub_kh
       - PG_CORE_INDEXING_URL=postgresql://pipeshub_indexing_login:${PG_INDEXING_PASSWORD:?PG_INDEXING_PASSWORD is empty or unset in .env}@pgbouncer:6432/pipeshub
       - PG_CORE_QUERY_URL=postgresql://pipeshub_query_login:${PG_QUERY_PASSWORD:?PG_QUERY_PASSWORD is empty or unset in .env}@pgbouncer:6432/pipeshub
       - PG_CORE_KV_URL=postgresql://pipeshub_kv_login:${PG_KV_PASSWORD:?PG_KV_PASSWORD is empty or unset in .env}@pgbouncer:6432/pipeshub

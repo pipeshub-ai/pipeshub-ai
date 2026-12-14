@@ -61,7 +61,9 @@ def test_each_arango_path_is_read_as_at_most_one_value(aql: str) -> None:
     assert "LET team_kb_roles = (" in aql and "LET team_kb_role = FIRST(" in aql
     # A user not of the app's organisation gets no role before any path is read; then one null check for all paths.
     assert aql.count("RETURN (NOT ") == 1
-    assert aql.count("(user_app_rel == null AND team_app_rel == null AND direct_perm == null AND team_kb_role == null) ? null") == 1
+    # A direct grant on a knowledge base without a knowledge base role counts as no path.
+    assert aql.count("(user_app_rel == null AND team_app_rel == null AND team_kb_role == null\n"
+                     "                    AND direct_role == null AND (direct_perm == null OR app.type == \"KB\")) ? null") == 1
 
 
 def test_arango_reads_the_highest_direct_role_when_there_are_several(aql: str) -> None:

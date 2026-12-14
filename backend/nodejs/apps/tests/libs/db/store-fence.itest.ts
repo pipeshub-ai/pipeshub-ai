@@ -5,7 +5,7 @@ import { readFileSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { Client, Pool } from 'pg'
-import { Bouncer, Cluster, PG_BINS, createKernelDb, haveStack, startBouncer, startCluster } from './pg-harness'
+import { Bouncer, Cluster, PG_BINS, createKernelDb, extraModuleTables, haveStack, startBouncer, startCluster } from './pg-harness'
 import {
   DbFenced, DbReadOnly, PgRuntime, WriteIsolationRefused, createPgPool, generateTypes, readStoreEpoch,
   waitForSchema,
@@ -315,7 +315,7 @@ for (const bin of PG_BINS.length ? PG_BINS : ['none']) {
       it('the catalog check is clean and the schemas hold the fence and the conversation tables', async () => {
         const v = await admin(async (c) => (await c.query('SELECT rule, object FROM kernel.rls_violations')).rows)
         expect(v).to.deep.equal([])
-        const t = await admin(async (c) => (await c.query(DOCSTORE_TABLES_SQL)).rows.map((r) => `${r.nspname}.${r.relname}`))
+        const t = await admin(async (c) => (await c.query(DOCSTORE_TABLES_SQL)).rows.map((r) => `${r.nspname}.${r.relname}`).filter((n) => !EXTRA_MODULE_TABLES.has(n)))
         expect(t).to.deep.equal([
           'content.documents', 'content.project_members', 'content.projects', 'content.prompts',
           'conversation.answer_closures', 'conversation.chat_messages', 'conversation.chat_session_members', 'conversation.chat_sessions', 'conversation.citations',
@@ -330,7 +330,7 @@ for (const bin of PG_BINS.length ? PG_BINS : ['none']) {
       })
 
       it('the checked-in Kysely types for the docstore schemas match the migrated catalog', async () => {
-        const names = await admin(async (c) => (await c.query(DOCSTORE_TABLES_SQL)).rows.map((r) => `${r.nspname}.${r.relname}`))
+        const names = await admin(async (c) => (await c.query(DOCSTORE_TABLES_SQL)).rows.map((r) => `${r.nspname}.${r.relname}`).filter((n) => !EXTRA_MODULE_TABLES.has(n)))
         const out = await generateTypes(runtime(), names)
         const file = join(__dirname, '../../../src/libs/repositories/generated/docstore-tables.ts')
         if (process.env.PG_TYPES_UPDATE) writeFileSync(file, out) // regenerate when a docstore revision changes a table
@@ -339,6 +339,9 @@ for (const bin of PG_BINS.length ? PG_BINS : ['none']) {
     })
   })
 }
+
+/** The tables added by the build's extra migration modules (reviewed in their allowlist.yaml): their types live with those modules' code. */
+const EXTRA_MODULE_TABLES = haveStack ? extraModuleTables() : new Set<string>()
 
 /** Every ordinary table of the docstore schemas except the kernel's own tables in schema platform (their types live with the kernel's). */
 const DOCSTORE_TABLES_SQL = `SELECT n.nspname, c.relname FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace

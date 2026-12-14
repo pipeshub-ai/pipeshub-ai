@@ -20,11 +20,15 @@ blocks the event loop.
 from __future__ import annotations
 
 import asyncio
-from typing import List, Optional
+from typing import TYPE_CHECKING, List, Optional
 
 from app.services.vector_db.models import SparseVector, to_generic_sparse_vector
 from app.utils.env_utils import hf_hub_offline
 from app.utils.logger import create_logger
+from app.utils.threaded import to_thread_in
+
+if TYPE_CHECKING:
+    from concurrent.futures import ThreadPoolExecutor
 
 logger = create_logger("sparse_embeddings")
 
@@ -113,16 +117,18 @@ class SparseEmbedder:
         )
         return to_generic_sparse_vector(raw)
 
-    async def embed_documents(self, texts: List[str]) -> List[SparseVector]:
+    async def embed_documents(self, texts: List[str], *, executor: ThreadPoolExecutor | None = None) -> List[SparseVector]:
         """Embed a list of texts and return generic ``SparseVector`` instances.
 
-        Uses ``embed`` (batched passage embedding).
+        Uses ``embed`` (batched passage embedding). BM25 is pure-Python work that holds the GIL, so a
+        caller with many batches in flight passes a small thread ``executor`` (None: the loop's default one).
+        A process pool is not supported: the model lives in this process and the call is not picklable.
         """
         if not texts:
             return []
         model = await self._ensure_initialized()
-        raw_list = await asyncio.to_thread(
-            lambda: list(model.embed(texts))  # type: ignore[attr-defined]
+        raw_list = await to_thread_in(
+            executor, lambda: list(model.embed(texts))  # type: ignore[attr-defined]
         )
         return [to_generic_sparse_vector(r) for r in raw_list]
 

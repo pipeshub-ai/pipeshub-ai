@@ -457,6 +457,31 @@ async def test_a_callback_for_another_sign_in_changes_nothing(
     assert (fields["reason"], fields["connector_id"], fields["error_type"]) == ("server_error", CONNECTOR_ID, "OAuthStateError")
 
 
+async def test_a_forged_callback_for_a_connector_without_an_oauth_app_changes_nothing(
+    client: httpx.AsyncClient, store: InMemoryConfigService, registry: MagicMock,
+) -> None:
+    # An admin opening a crafted link must not sign a token-auth connector out.
+    _no_oauth_client(store, MagicMock())
+    saved = copy.deepcopy(store.values)
+
+    body = await _callback(client, code="junk", state=_state({"state": "forgedy", "connector_id": CONNECTOR_ID}))
+
+    assert (body["success"], body["error"]) == (False, "oauth_config_fetch_error")
+    registry.update_connector_instance.assert_not_awaited()
+    assert store.values == saved
+
+
+async def test_a_failure_before_the_state_is_checked_does_not_sign_the_connector_out(
+    client: httpx.AsyncClient, registry: MagicMock, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(routes, "get_oauth_config", MagicMock(side_effect=RuntimeError("bad app config")))
+
+    body = await _callback(client, code="junk", state=_state({"state": "forgedy", "connector_id": CONNECTOR_ID}))
+
+    assert (body["success"], body["error"]) == (False, "server_error")
+    registry.update_connector_instance.assert_not_awaited()
+
+
 async def test_a_config_read_failure_after_the_checks_is_temporarily_unavailable_and_writes_nothing(
     client: httpx.AsyncClient, store: InMemoryConfigService, registry: MagicMock, monkeypatch: pytest.MonkeyPatch,
     caplog: pytest.LogCaptureFixture,
@@ -570,6 +595,11 @@ def _no_oauth_config(store: InMemoryConfigService, _monkeypatch: pytest.MonkeyPa
     del store.values[CONFIG_PATH]["auth"]
 
 
+def _no_oauth_client(store: InMemoryConfigService, _monkeypatch: pytest.MonkeyPatch) -> None:
+    # A connector set up with a token, then sent a (forged or stale) OAuth callback.
+    store.values[CONFIG_PATH]["auth"] = {"authType": "API_TOKEN", "apiToken": "tok"}
+
+
 def _flow_config_refused(_store: InMemoryConfigService, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(routes, "_build_oauth_flow_config", AsyncMock(side_effect=HTTPException(500, "no app")))
 
@@ -582,6 +612,7 @@ def _no_token(_store: InMemoryConfigService, monkeypatch: pytest.MonkeyPatch) ->
 BOUND_FAILURES = {
     "config-not-found": (_no_oauth_config, "config_not_found", "misconfigured", logging.ERROR),
     "oauth-config-fetch-error": (_flow_config_refused, "oauth_config_fetch_error", "misconfigured", logging.ERROR),
+    "no-oauth-client": (_no_oauth_client, "oauth_config_fetch_error", "misconfigured", logging.ERROR),
     "invalid-token": (_no_token, "invalid_token", "internal", logging.ERROR),
 }
 

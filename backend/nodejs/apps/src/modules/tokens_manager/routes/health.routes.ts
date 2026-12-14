@@ -656,10 +656,13 @@ export function createHealthRouter(
       const doclingOk = isServiceHealthy(doclingResp);
       const embeddingOk = isServiceHealthy(embeddingResp);
 
-      const extra = serviceHealthChecks().map((check) => ({
-        check,
-        view: check.view(),
-      }));
+      // Only critical added checks: the rest are an admin's, at GET /services/extra.
+      const extra = serviceHealthChecks()
+        .filter((check) => check.critical)
+        .map((check) => ({
+          check,
+          view: check.view(),
+        }));
       // Critical services: query + connector (required for core functionality), and any critical added check
       const overallHealthy =
         aiOk &&
@@ -718,6 +721,31 @@ export function createHealthRouter(
         .json(wantsDetail(res) ? report : publicServicesHealth(report));
     }
   });
+
+  // Added checks that are not critical, for an admin on the Services page. Kept
+  // out of GET /services, which probes, installers and the app's health gates
+  // read, so one of these never blocks or warns anyone else.
+  router.get(
+    '/services/extra',
+    authMiddleware.authenticate.bind(authMiddleware),
+    requireScopes(OAuthScopeNames.CONFIG_READ),
+    platformAdminCheck,
+    (_req, res) => {
+      const services: Record<string, string> = {};
+      const details: Record<string, string> = {};
+      for (const check of serviceHealthChecks()) {
+        if (check.critical) continue;
+        const view = check.view();
+        services[check.name] = view.status === 'ok' ? 'healthy' : 'unhealthy';
+        if (view.detail !== undefined) details[check.name] = view.detail;
+      }
+      res.setHeader('Cache-Control', 'no-store');
+      res.status(200).json({
+        services,
+        ...(Object.keys(details).length > 0 ? { details } : {}),
+      });
+    },
+  );
 
   // Whether the vector database has the memory to keep search fast. Kept off
   // GET / because that route is the Helm probe target (5s timeout) and this one

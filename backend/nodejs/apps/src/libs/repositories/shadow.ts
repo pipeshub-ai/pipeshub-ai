@@ -42,6 +42,7 @@ function unordered(v: unknown): unknown {
 export const READ_METHODS: ReadonlySet<string> = new Set([
   'count',
   'countActiveAdmins',
+  'countLive',
   'countByProject',
   'countFor',
   'countForOrg',
@@ -198,7 +199,9 @@ export const READ_METHODS: ReadonlySet<string> = new Set([
   'listNamedActiveMembers',
   'listOwned',
   'listRemovedIdsByEmail',
+  'listRemovedSincePage',
   'listServiceAccounts',
+  'listSessionEndingPage',
   'listSessionEndingSince',
   'listSessions',
   'listSet',

@@ -11,7 +11,7 @@ export type FilePreviewSource = 'collections' | 'all-records' | 'agents' | 'chat
 /**
  * Tab identifiers
  */
-export type FilePreviewTab = 'preview' | 'file-details';
+export type FilePreviewTab = 'preview' | 'file-details' | 'record-details';
 
 /**
  * File type categories for determining preview renderer

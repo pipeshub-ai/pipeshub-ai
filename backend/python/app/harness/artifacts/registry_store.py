@@ -11,7 +11,9 @@ from __future__ import annotations
 from typing import TYPE_CHECKING, cast
 
 from app.config.constants.arangodb import Connectors
+from app.exceptions.storage_exceptions import StorageRequestRejectedError
 from app.models.entities import LifecycleStatus
+from app.modules.transformers.blob_storage import StorageDocumentNotFoundError
 from app.sandbox.artifact_upload import infer_artifact_type
 from app.services.artifact_registry.access import (
     AccessDeniedError,
@@ -20,6 +22,7 @@ from app.services.artifact_registry.access import (
 from app.services.artifact_registry.models import ArtifactProvenance, ArtifactVersionPin
 from app.services.artifact_registry.versioning import VersionConflictError
 from harness_core.artifacts.errors import (
+    ArtifactNotStorable,
     ArtifactNotWritable,
     ArtifactTooLarge,
     ArtifactVersionConflict,
@@ -75,6 +78,13 @@ def _outcome(version: ArtifactVersion | None) -> PublishOutcome:
     return "unchanged" if version.deduplicated else "versioned"
 
 
+def _refused(exc: Exception, message: str) -> ArtifactNotStorable | ArtifactTooLarge:
+    """A storage refusal of this file: too large when storage said so, else not storable."""
+    if isinstance(exc, StorageRequestRejectedError) and exc.too_large:
+        return ArtifactTooLarge(f"{message}: too large for the blob store")
+    return ArtifactNotStorable(f"{message} ({type(exc).__name__})")
+
+
 class RegistryArtifactStore:
     def __init__(self, registry: ArtifactRegistryService, actor: Actor) -> None:
         self._registry = registry
@@ -112,6 +122,9 @@ class RegistryArtifactStore:
             raise ArtifactVersionConflict(artifact_id, expected=None, current=None) from exc
         except (ArtifactNotFoundError, AccessDeniedError) as exc:
             raise ArtifactNotWritable(f"artifact named in scope {binding.scope} is not writable") from exc
+        except (StorageRequestRejectedError, StorageDocumentNotFoundError) as exc:
+            # A 404 here is a storage document gone under a live record: this file only, never the run.
+            raise _refused(exc, f"the blob store refused {name!r}") from exc
         return _stored(metadata), _outcome(version)
 
     async def add_version(
@@ -134,6 +147,8 @@ class RegistryArtifactStore:
         except VersionConflictError as exc:
             current = await self._writable(binding, artifact_id)
             raise ArtifactVersionConflict(artifact_id, expected=expected_version, current=current.version) from exc
+        except (StorageRequestRejectedError, StorageDocumentNotFoundError) as exc:
+            raise _refused(exc, f"the blob store refused a version of {artifact_id}") from exc
         outcome = _outcome(version)
         if outcome == "versioned":
             metadata = await self._registry.set_lifecycle(

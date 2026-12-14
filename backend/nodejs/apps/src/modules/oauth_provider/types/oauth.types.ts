@@ -76,7 +76,7 @@ export interface GenerateTokensOptions {
   accessTokenLifetimeOverrideSeconds?: number;
   name?: string;
   // User grants only: PAT and service pseudo-apps store allowedScopes once
-  // and validate against MCP_SCOPES instead.
+  // and validate each request themselves (the caller's role, and MCP_SCOPES).
   recheckAppScopes?: boolean;
   /** Stamps the token with the agent registration (`reg_…`) it was issued under. */
   agentRegistrationId?: string;

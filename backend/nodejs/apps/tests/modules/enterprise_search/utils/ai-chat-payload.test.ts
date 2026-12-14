@@ -48,10 +48,15 @@ describe('enterprise_search/utils/ai-chat-payload', () => {
       })
     })
 
-    it('adds recordIds only when the turn creates the conversation', () => {
-      const body = { query: 'q', recordIds: ['r1'] }
-      expect(buildAiChatRequest({ kind: 'assistant' }, body, context({ isNewConversation: true })).payload.recordIds).to.deep.equal(['r1'])
-      expect(buildAiChatRequest({ kind: 'assistant' }, body, context()).payload).not.to.have.property('recordIds')
+    it('limits every turn to recordIds through filters.records', () => {
+      const body = { query: 'q', recordIds: ['r1', 'r2'], filters: { apps: ['a1'], records: ['r2', 'r0'] } }
+      for (const isNewConversation of [true, false]) {
+        for (const target of [{ kind: 'assistant' as const }, { kind: 'agent' as const, agentKey: 'k' }]) {
+          const { payload } = buildAiChatRequest(target, body, context({ isNewConversation }))
+          expect(payload.filters).to.deep.equal({ apps: ['a1'], records: ['r2', 'r0', 'r1'] })
+          expect(payload).not.to.have.property('recordIds')
+        }
+      }
     })
 
     it('runs an assistant agent turn on the universal agent with tools and capabilities', () => {

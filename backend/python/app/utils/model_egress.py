@@ -206,6 +206,17 @@ def env_proxy_applies(endpoint: str | None) -> bool:
     return False
 
 
+def backend_wraps(backend: object, kind: type | tuple[type, ...]) -> bool:
+    """Whether ``kind`` is anywhere in a chain of network-backend wrappers. SDKs share one cached client across models,
+    and two guards wrap its backend in turn: checking only the outermost layer let each re-wrap the other on every
+    model build, until a new connection overflowed the stack."""
+    while backend is not None:
+        if isinstance(backend, kind):
+            return True
+        backend = getattr(backend, "_inner", None)
+    return False
+
+
 @functools.cache
 def _note_proxied(host: str) -> None:
     logger.info(
@@ -236,10 +247,10 @@ def guard_httpx_client(client: httpx.Client | httpx.AsyncClient, endpoint: str |
     pool = getattr(client._transport, "_pool", None)
     allow_private = private_allowed_for(endpoint)
     if isinstance(pool, httpcore.AsyncConnectionPool):
-        if not isinstance(pool._network_backend, VettedAsyncBackend):
+        if not backend_wraps(pool._network_backend, VettedAsyncBackend):
             pool._network_backend = VettedAsyncBackend(pool._network_backend, allow_private=allow_private)
     elif isinstance(pool, httpcore.ConnectionPool):
-        if not isinstance(pool._network_backend, VettedSyncBackend):
+        if not backend_wraps(pool._network_backend, VettedSyncBackend):
             pool._network_backend = VettedSyncBackend(pool._network_backend, allow_private=allow_private)
     else:
         raise TypeError(f"Cannot guard the connections of {type(client).__name__}: unexpected transport")

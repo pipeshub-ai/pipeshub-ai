@@ -143,6 +143,8 @@ export type RecordType =
   | 'SHAREPOINT_DOCUMENT_LIBRARY'
   | 'LINK'
   | 'PROJECT'
+  | 'RELEASE'
+  | 'ITERATION'
   | 'PULL_REQUEST'
   | 'MEETING'
   | 'PRODUCT'

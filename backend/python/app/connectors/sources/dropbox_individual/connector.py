@@ -6,24 +6,24 @@ from logging import Logger
 from typing import AsyncGenerator, Dict, List, NoReturn, Optional, Tuple, Union
 
 from aiolimiter import AsyncLimiter
-
-# Dropbox SDK specific types
-from dropbox.users import FullAccount
 from dropbox.files import (
     DeletedMetadata,
     FileMetadata,
     FolderMetadata,
 )
+
+# Dropbox SDK specific types
+from dropbox.users import FullAccount
 from fastapi import HTTPException
 from fastapi.responses import StreamingResponse
 
 # Base connector and service imports
 from app.config.configuration_service import ConfigurationService
 from app.config.constants.arangodb import (
-    PermissionModel,
     Connectors,
     MimeTypes,
     OriginTypes,
+    PermissionModel,
     ProgressStatus,
 )
 from app.connectors.core.base.connector.connector_service import (
@@ -34,10 +34,22 @@ from app.connectors.core.base.data_processor.data_source_entities_processor impo
     DataSourceEntitiesProcessor,
 )
 from app.connectors.core.base.data_store.data_store import DataStoreProvider
+from app.connectors.core.base.error.stream_errors import (
+    connector_not_ready,
+    is_source_outage,
+    not_downloadable,
+    not_found_at_source,
+    raise_for_stream_fetch,
+    to_stream_error,
+)
 from app.connectors.core.base.sync_point.sync_point import (
     SyncDataPointType,
     SyncPoint,
     generate_record_sync_point_key,
+)
+from app.connectors.core.constants import (
+    CONNECTOR_EMAIL_IDENTITY_INFO,
+    IconPaths,
 )
 from app.connectors.core.registry.auth_builder import (
     AuthBuilder,
@@ -51,7 +63,6 @@ from app.connectors.core.registry.connector_builder import (
     DocumentationLink,
     SyncStrategy,
 )
-from app.connectors.core.constants import CONNECTOR_EMAIL_IDENTITY_INFO
 from app.connectors.core.registry.filters import (
     FilterCollection,
     FilterOperator,
@@ -59,11 +70,6 @@ from app.connectors.core.registry.filters import (
     SyncFilterKey,
     load_connector_filters,
 )
-from app.connectors.core.constants import (
-    IconPaths,
-)
-# App-specific Dropbox client imports
-from app.connectors.sources.dropbox_individual.common.apps import DropboxIndividualApp
 from app.connectors.core.sync.full_sync_coverage import FullSyncCoverage
 from app.connectors.sources.dropbox.deletes import (
     DeleteOutcome,
@@ -73,7 +79,12 @@ from app.connectors.sources.dropbox.deletes import (
     item_still_exists,
     recheck_owed_deletes,
 )
-from app.connectors.sources.dropbox.errors import is_auth_error, is_cursor_reset
+from app.connectors.sources.dropbox.errors import (
+    error_kind,
+    is_auth_error,
+    is_cursor_reset,
+    log_unexpected,
+)
 from app.connectors.sources.dropbox.owed import OwedDeletes
 from app.connectors.sources.dropbox.parents import ParentResolver
 from app.connectors.sources.dropbox.paths import repath_descendants
@@ -81,6 +92,9 @@ from app.connectors.sources.dropbox.reconcile import remove_unlisted
 from app.connectors.sources.dropbox.sync_health import SyncHealth
 from app.connectors.sources.dropbox.sync_notices import SyncNotices
 from app.connectors.sources.dropbox.weblinks import WebLinks
+
+# App-specific Dropbox client imports
+from app.connectors.sources.dropbox_individual.common.apps import DropboxIndividualApp
 from app.connectors.sources.microsoft.common.msgraph_client import RecordUpdate
 
 # Model imports
@@ -100,14 +114,6 @@ from app.sources.client.dropbox.dropbox_ import (
 )
 from app.sources.client.dropbox.endpoint import dropbox_api_base_url
 from app.sources.external.dropbox.dropbox_ import DropboxDataSource
-from app.connectors.core.base.error.stream_errors import (
-    connector_not_ready,
-    is_source_outage,
-    not_downloadable,
-    not_found_at_source,
-    raise_for_stream_fetch,
-    to_stream_error,
-)
 from app.utils.streaming import create_stream_record_response, stream_content
 
 
@@ -359,7 +365,7 @@ class DropboxIndividualConnector(BaseConnector):
             self.logger.info("Dropbox Individual client initialized successfully.")
             return True
         except Exception as e:
-            self.logger.error(f"Failed to initialize Dropbox Individual client: {e}", exc_info=True)
+            log_unexpected(self.logger, f"Failed to initialize Dropbox Individual client: {type(e).__name__}", e)
             return False
 
 
@@ -380,7 +386,7 @@ class DropboxIndividualConnector(BaseConnector):
             raise ValueError("Failed to retrieve account information (empty response).")
 
         if not response.success:
-            error_detail = response.error or "Unknown Dropbox API error"
+            error_detail = error_kind(response.error)
             self.logger.error("Dropbox API rejected users_get_current_account: %s", error_detail)
             raise ValueError(f"Failed to retrieve account information: {error_detail}")
 
@@ -537,8 +543,8 @@ class DropboxIndividualConnector(BaseConnector):
             )
 
         except Exception as ex:
-            self.logger.error(f"Error processing Dropbox entry {getattr(entry, 'id', entry.path_lower)}: {ex}", exc_info=True)
-            self._health.skipped(f"entry {getattr(entry, 'path_lower', '?')}", ex)
+            log_unexpected(self.logger, f"Error processing Dropbox entry {getattr(entry, 'id', entry.path_lower)}: {type(ex).__name__}", ex)
+            self._health.skipped(f"entry {getattr(entry, 'path_lower', '?')}", error_kind(ex))
             return None
 
     def _note_delete_outcome(self, outcome: DeleteOutcome) -> None:
@@ -566,7 +572,7 @@ class DropboxIndividualConnector(BaseConnector):
         found = item_still_exists(metadata)
         if found is None:
             # Unknown is not "no parent": the entry would be written at the root and Dropbox lists it once.
-            raise RuntimeError(f"could not read the parent folder {parent_path}: {metadata.error}")
+            raise RuntimeError(f"could not read the parent folder {parent_path}: {error_kind(metadata.error)}")
         return metadata.data.id if found else None
 
     async def _item_still_exists(self, record: Record) -> bool | None:
@@ -627,8 +633,8 @@ class DropboxIndividualConnector(BaseConnector):
                     yield (record_update.record, record_update.new_permissions or [], record_update)
                 await asyncio.sleep(0)
             except Exception as e:
-                self.logger.error(f"Error processing item in generator: {e}", exc_info=True)
-                self._health.skipped(f"entry {getattr(entry, 'path_lower', '?')}", e)
+                log_unexpected(self.logger, f"Error processing item in generator: {type(e).__name__}", e)
+                self._health.skipped(f"entry {getattr(entry, 'path_lower', '?')}", error_kind(e))
                 continue
 
     def _pass_date_filters(
@@ -815,7 +821,7 @@ class DropboxIndividualConnector(BaseConnector):
         older = cursor is None and bool((await self.dropbox_cursor_sync_point.read_sync_point(
             generate_record_sync_point_key(RecordType.DRIVE.value, "personal_drive", user_id))).get('cursor'))
 
-        self.logger.info(f"Starting sync for {user_email}. Cursor exists: {bool(cursor)}")
+        self.logger.info(f"Starting sync for Dropbox account {user_id}. Cursor exists: {bool(cursor)}")
 
         modified_after, modified_before, created_after, created_before = self._get_date_filters()
         parents = ParentResolver(
@@ -841,16 +847,16 @@ class DropboxIndividualConnector(BaseConnector):
 
             if not result.success:
                 if cursor and is_cursor_reset(result.error):
-                    self.logger.warning(f"Dropbox reset the cursor of {user_email}; listing it again from the start")
-                    self._health.relisted.append(f"Dropbox of {user_email}")
+                    self.logger.warning(f"Dropbox reset the cursor of account {user_id}; listing it again from the start")
+                    self._health.relisted.append(f"Dropbox of account {user_id}")
                     relisting, cursor = True, None
                     listed.clear()
                     continue
                 if is_auth_error(result.error):
                     self._health.auth_failed(result.error)
                     return
-                self.logger.error(f"Dropbox List Folder failed: {result.error}")
-                self._health.skipped(f"listing of {user_email}'s Dropbox", result.error)
+                self.logger.error(f"Dropbox List Folder failed: {error_kind(result.error)}")
+                self._health.skipped(f"listing of Dropbox account {user_id}", error_kind(result.error))
                 return
 
             entries = result.data.entries
@@ -929,11 +935,11 @@ class DropboxIndividualConnector(BaseConnector):
         try:
             await self._sync_steps()
         except Exception as ex:
-            self.logger.error(f"❌ Error in Dropbox Individual connector run: {ex}", exc_info=True)
+            log_unexpected(self.logger, f"❌ Error in Dropbox Individual connector run: {type(ex).__name__}", ex)
             if is_auth_error(ex):
                 self._health.auth_failed(ex)
             else:
-                self._health.skipped("the sync", ex)
+                self._health.skipped("the sync", error_kind(ex))
             raise
         finally:
             self.last_sync_summary = {"skipped": len(self._health.problems), "relisted": len(self._health.relisted)}
@@ -954,11 +960,11 @@ class DropboxIndividualConnector(BaseConnector):
             if is_auth_error(error):
                 self._health.auth_failed(error)
                 return
-            raise ValueError(f"Failed to retrieve account information for user sync: {error}")
+            raise ValueError(f"Failed to retrieve account information for user sync: {error_kind(error)}")
         await self._grant_creator(response.data)
         self.current_user_id, self.current_user_email = response.data.account_id, response.data.email
         user_id, user_email = self.current_user_id, self.current_user_email
-        self.logger.info(f"Identified current user: {user_email} ({user_id})")
+        self.logger.info(f"Identified the connected Dropbox account {user_id}")
 
         # 2. Create the 'Drive' (Record Group)
         display_name = f"Dropbox - {user_email}"
@@ -1048,7 +1054,7 @@ class DropboxIndividualConnector(BaseConnector):
             )
             if not response.success or not response.data:
                 self.logger.error(
-                    f"Failed to get temporary link for record {record.id}: {response.error}"
+                    f"Failed to get temporary link for record {record.id}: {error_kind(response.error)}"
                 )
             raise_for_stream_fetch(
                 success=response.success,
@@ -1060,9 +1066,7 @@ class DropboxIndividualConnector(BaseConnector):
         except HTTPException:
             raise
         except Exception as e:
-            self.logger.error(
-                f"Error creating signed URL for record {record.id}: {e}", exc_info=True
-            )
+            log_unexpected(self.logger, f"Error creating signed URL for record {record.id}: {type(e).__name__}", e)
             raise to_stream_error(e, connector=self.display_name) from e
 
     async def stream_record(self, record: Record) -> StreamingResponse:
@@ -1091,10 +1095,10 @@ class DropboxIndividualConnector(BaseConnector):
         except Exception as e:
             if is_source_outage(e):
                 raise
-            self.logger.error(f"Dropbox connection test failed: {e}", exc_info=True)
+            log_unexpected(self.logger, f"Dropbox connection test failed: {type(e).__name__}", e)
             return False
         if not response.success:
-            self.logger.error(f"Dropbox connection test failed: {response.error}")
+            self.logger.error(f"Dropbox connection test failed: {error_kind(response.error)}")
             return False
         self.logger.info("Dropbox connection test successful.")
         return True
@@ -1138,7 +1142,7 @@ class DropboxIndividualConnector(BaseConnector):
                     else:
                         non_updated_records.append(record)
                 except Exception as e:
-                    self.logger.error(f"Error checking record {record.id} at source: {e}")
+                    self.logger.error(f"Error checking record {record.id} at source: {type(e).__name__}")
                     continue
 
             # Update DB only for records that changed at source
@@ -1161,7 +1165,7 @@ class DropboxIndividualConnector(BaseConnector):
                 self.logger.info(f"Published reindex events for {len(non_updated_records)} non-updated records")
 
         except Exception as e:
-            self.logger.error(f"Error during Dropbox Individual reindex: {e}", exc_info=True)
+            log_unexpected(self.logger, f"Error during Dropbox Individual reindex: {type(e).__name__}", e)
             raise
 
     async def _check_and_fetch_updated_record(
@@ -1191,7 +1195,7 @@ class DropboxIndividualConnector(BaseConnector):
             metadata_result = await self.data_source.files_get_metadata(path=external_id)
 
             if not metadata_result or not metadata_result.success:
-                self.logger.warning(f"Could not fetch metadata for record {record.id}: {metadata_result.error if metadata_result else 'No response'}")
+                self.logger.warning(f"Could not fetch metadata for record {record.id}: {error_kind(metadata_result.error) if metadata_result else 'No response'}")
                 return None
 
             entry = metadata_result.data
@@ -1223,7 +1227,7 @@ class DropboxIndividualConnector(BaseConnector):
             return (record_update.record, record_update.new_permissions or [])
 
         except Exception as e:
-            self.logger.error(f"Error checking Dropbox Individual record {record.id} at source: {e}", exc_info=True)
+            log_unexpected(self.logger, f"Error checking Dropbox Individual record {record.id} at source: {type(e).__name__}", e)
             return None
 
     def handle_webhook_notification(self, notification: Dict) -> None:

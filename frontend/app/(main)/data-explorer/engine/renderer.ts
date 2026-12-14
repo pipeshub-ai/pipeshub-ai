@@ -7,9 +7,9 @@ import { RING, type ExplorerGraph, type NodeAttrs, type EdgeAttrs } from './mode
 import { darken } from './palette';
 
 export interface Theme {
-  /** Caption beside a node (medium and large views). */
+  /** Caption beside a node (group stubs). */
   label: string;
-  /** Caption inside a filled node (rich view). */
+  /** Caption inside a filled node. */
   inside: string;
   /** The thin outline every node has, and the colour faded nodes take. */
   ring: string;
@@ -26,7 +26,8 @@ export interface Theme {
 export interface RendererHandlers {
   onSelect: (id: string | null) => void;
   onSelectEdge: (id: string) => void;
-  onExpand: (id: string) => void;
+  /** A double click: expands a node, or collapses one already expanded. */
+  onToggle: (id: string) => void;
   onContextMenu: (id: string, x: number, y: number) => void;
   /** The node under the pointer (null when it leaves), with where the pointer is in the container. */
   onHover?: (id: string | null, x: number, y: number) => void;
@@ -45,11 +46,9 @@ export function hasWebgl2(): boolean {
 }
 
 /**
- * How the picture is drawn for the number of nodes in it:
- * rich (Neo4j style: large discs with the caption inside, arrows, edge type labels), medium (small discs, captions
- * beside them) and large (points that shrink as the view fills; edges and labels hidden while moving).
+ * One look at every size, Neo4j style: large discs with the caption inside, arrows, edge type labels. Past this many nodes
+ * edges and captions are hidden while the camera moves, so panning stays smooth; at rest the picture is the same.
  */
-export const RICH_VIEW = 160;
 export const LARGE_VIEW = 3000;
 const RICH_RADIUS = 22;
 const CAPTION_CHARS = 7;
@@ -63,7 +62,7 @@ const SMALL_VIEW = 60;
 const BURST_MS = 1400;
 
 /**
- * Pixels per graph unit at a rich view's natural scale: nodes are RICH_RADIUS px and a neighbour sits about 160 px from the
+ * Pixels per graph unit at the natural scale: nodes are RICH_RADIUS px and a neighbour sits about 160 px from the
  * node it came from (model.ts places them SPACING * 3.5 = 35 units out), the proportions Neo4j draws.
  */
 const NATURAL_SCALE = 4.6;
@@ -78,8 +77,6 @@ const FOCUS_LABELS = 40;
 const BIG_PAGE = 20;
 /** How hard each node is held to where it was while another is dragged (tuned with tools/dragtune.mjs). */
 const DRAG_TETHER = 0.1;
-
-type Mode = 'rich' | 'medium' | 'large';
 
 interface Body extends SimulationNodeDatum {
   id: string;
@@ -120,17 +117,12 @@ export class Renderer {
   private hoveredEdge: string | null = null;
   private focus = new Set<string>();
   private reducedMotion = false;
-  private mode: Mode = 'rich';
-  /** Smaller dots as a large view fills, so 20,000 nodes read as a texture of points rather than one blot. */
-  private shrink = 1;
   /** The springs moving nodes now: new neighbours settling in, or a dragged node's neighbours following it. */
   private motion: Simulation<Body, undefined> | null = null;
   /** The node being dragged, held under the pointer. */
   private dragged: Body | null = null;
   /** New neighbours still settling; still free in the next settle, so edge sets read one after another settle together. */
   private settling = new Set<string>();
-  /** The camera ratio that fits the whole graph: medium and large views size their nodes relative to it. */
-  private fitRatio = 1;
   /** Find in view: the matching nodes and edges stand out and everything else fades; null when nothing is searched. */
   private found: { nodes: Set<string>; edges: Set<string>; ends: Set<string> } | null = null;
   /** Called after every frame sigma draws: overlays tied to a node (the hover card) follow it through drags and zoom. */
@@ -143,19 +135,15 @@ export class Renderer {
   constructor(private readonly graph: ExplorerGraph, private theme: Theme) {}
 
   /**
-   * How much smaller (>1) or larger (<1) than their set pixel size nodes, captions and lines are drawn. A rich view works as
-   * Neo4j: a node is a fixed size in graph space, so the zoom scales everything together and edge length keeps its proportion
-   * to the discs however few nodes there are. A medium view scales with the zoom from its fitted size; a large view only
-   * softens the zoom, so 20,000 points stay visible.
+   * How much smaller (>1) or larger (<1) than their set pixel size nodes, captions and lines are drawn. As in Neo4j a node is
+   * a fixed size in graph space, so the zoom scales everything together and edge length keeps its proportion to the discs.
    */
   private readonly sizeRatio = (ratio: number): number => {
-    if (this.mode === 'rich') return NATURAL_SCALE * this.unitsPerPixel(ratio);
-    return this.mode === 'medium' ? ratio / this.fitRatio : Math.sqrt(ratio / this.fitRatio);
+    return NATURAL_SCALE * this.unitsPerPixel(ratio);
   };
-  /** Captions inside rich discs scale with them; captions beside medium dots stop growing at 12 px when zoomed in. */
+  /** Captions inside the discs scale with them. */
   private readonly labelRatio = (ratio: number): number => {
-    if (this.mode === 'large') return 1;
-    return this.mode === 'rich' ? this.sizeRatio(ratio) : Math.max(this.sizeRatio(ratio), 10 / 12);
+    return this.sizeRatio(ratio);
   };
 
   /** Graph units under one screen pixel at the current camera (proportional to its ratio). */
@@ -168,7 +156,7 @@ export class Renderer {
     return Number.isFinite(d) && d > 0 ? d : fallbackRatio / NATURAL_SCALE;
   }
 
-  /** The camera ratio at which a rich view is at its natural scale (a node RICH_RADIUS pixels). */
+  /** The camera ratio at the natural scale (a node RICH_RADIUS pixels). */
   private naturalRatio(): number {
     const s = this.sigma;
     if (!s) return 1;
@@ -206,7 +194,8 @@ export class Renderer {
         enableNodeDrag: true,
         labelDensity: 1,
         labelGridCellSize: 60,
-        labelRenderedSizeThreshold: 4,
+        // A caption is hidden once its disc is drawn smaller than this (in pixels): inside the disc that is a 4 px font.
+        labelRenderedSizeThreshold: 9,
         // One graph unit is one pixel at ratio 1, whatever the graph holds, as in Neo4j. Rescaling to the graph's extent
         // would shrink the whole picture whenever a node is dragged or settles past the edge of it.
         autoRescale: false,
@@ -228,10 +217,10 @@ export class Renderer {
       this.selectedEdge = null;
       handlers.onSelect(node);
     });
-    // A double click expands; sigma would otherwise zoom in on it.
+    // A double click expands or collapses; sigma would otherwise zoom in on it.
     s.on('doubleClickNode', (e) => {
       e.preventSigmaDefault();
-      handlers.onExpand(e.node);
+      handlers.onToggle(e.node);
     });
     s.on('clickEdge', ({ edge }) => {
       if (edge.endsWith(':edge')) return;      // the tie of a group to its anchor carries nothing
@@ -328,7 +317,7 @@ export class Renderer {
     const first = this.shown === 0 && this.graph.order > 0;
     this.shown = this.graph.order;
     const spring = moving.length > 0 && moving.length <= GROW_MAX && from !== null && this.graph.hasNode(from)
-      && !this.reducedMotion && !this.dragged && this.mode !== 'large';
+      && !this.reducedMotion && !this.dragged;
     if (spring) this.spring(moving, from);
     else this.sigma?.refresh();
     // The first nodes and every search page are fitted (a search is "show me these"); a small view is refitted after an
@@ -404,7 +393,7 @@ export class Renderer {
 
   /** A node's disc in graph units, plus a little air. */
   private discRadius(): number {
-    return this.graphLength(this.mode === 'rich' ? RICH_RADIUS * 1.2 : 9);
+    return this.graphLength(RICH_RADIUS * 1.2);
   }
 
   /** Graph units spanned by `px` screen pixels of a node drawn at the fitted view, at the current zoom. */
@@ -421,12 +410,12 @@ export class Renderer {
    * current length, and every other node is tethered to where it was, so the pull fades with distance instead of the
    * whole graph sliding along. Measured on Neo4j Browser 5.26 (a leaf dragged 433 px): its neighbour moved about 35%,
    * the neighbour's other leaves 8 to 28%; DRAG_TETHER gives 39% and 7 to 28%. Nodes placed by hand stay where they were
-   * put. A large view moves only the dragged node.
+   * put. Past LARGE_VIEW nodes only the dragged node moves.
    */
   private startDrag(node: string): void {
     this.stopMotion();
     this.settling.clear();
-    if (this.mode === 'large' || this.reducedMotion || !this.sigma) return;
+    if (this.graph.order > LARGE_VIEW || this.reducedMotion || !this.sigma) return;
     const radius = this.discRadius();
     const bodies = this.bodies((id, a) => id !== node && !a.pinned);
     const home = new Map([...bodies].map(([id, b]) => [id, { x: b.x ?? 0, y: b.y ?? 0 }]));
@@ -464,7 +453,7 @@ export class Renderer {
   private edgeLabelsForZoom(): void {
     const s = this.sigma;
     if (!s) return;
-    const show = this.mode === 'rich' && s.getCamera().ratio < EDGE_LABELS_UNTIL * this.naturalRatio();
+    const show = s.getCamera().ratio < EDGE_LABELS_UNTIL * this.naturalRatio();
     if (s.getSetting('renderEdgeLabels') !== show) s.setSetting('renderEdgeLabels', show);
   }
 
@@ -477,12 +466,12 @@ export class Renderer {
     this.settle(ids, BURST_MS * 2);
   }
 
-  /** Everything in view; a rich view is never blown up past its natural scale (a few nodes would fill the screen). */
+  /** Everything in view; never blown up past its natural scale (a few nodes would fill the screen). */
   fit(): void {
     const s = this.sigma;
     const view = this.extentView();
     if (!s || !view) return;
-    const ratio = this.mode === 'rich' ? Math.max(view.ratio, this.naturalRatio()) : view.ratio;
+    const ratio = Math.max(view.ratio, this.naturalRatio());
     const centre = s.viewportToFramedGraph(s.graphToViewport(view.centre));
     void s.getCamera().animate({ x: centre.x, y: centre.y, ratio, angle: 0 }, { duration: this.reducedMotion ? 0 : 500 });
   }
@@ -516,7 +505,7 @@ export class Renderer {
     if (!s || !this.graph.hasNode(id)) return;
     const pos = s.getNodeDisplayData(id);
     if (!pos) return;
-    const close = this.mode === 'rich' ? this.naturalRatio() : this.fitRatio * 0.6;
+    const close = this.naturalRatio();
     s.getCamera().animate({ x: pos.x, y: pos.y, ratio: Math.min(s.getCamera().ratio, close) }, { duration: this.reducedMotion ? 0 : 450 });
   }
 
@@ -558,8 +547,7 @@ export class Renderer {
   }
 
   /**
-   * The selected node and its neighbours, or a selected edge and its two ends: their captions always show, and in a large
-   * view everything else fades (among thousands of points the selection is otherwise lost). Smaller views fade nothing.
+   * The selected node and its neighbours, or a selected edge and its two ends: their captions always show.
    */
   private recomputeFocus(): void {
     const centre = this.selected;
@@ -577,19 +565,15 @@ export class Renderer {
     const t = this.theme;
     const group = data.kind === 'group';
     const match = this.found?.nodes.has(id) ?? false;
-    const faded = this.found ? !match && id !== this.selected && !this.found.ends.has(id) : this.mode === 'large' && this.focus.size > 0 && !this.focus.has(id);
+    const faded = this.found !== null && !match && id !== this.selected && !this.found.ends.has(id);
     const out: Record<string, unknown> = { ...data, ringColor: darken(data.color), labelColor: t.label, labelPosition: 'right' };
-    if (this.mode === 'rich') {
-      out.size = group ? RICH_RADIUS * 0.8 : Math.min(RICH_RADIUS + Math.log2(1 + this.graph.degree(id)) * 1.5, RICH_RADIUS * 1.6);
-      if (!group) {
-        out.label = caption(data.label);
-        out.labelPosition = 'over';
-        out.labelSize = 9;          // Manrope is wide: at 10 px a 7-character caption brushes the disc's edge
-        out.labelColor = t.inside;
-        out.labelVisibility = 'visible';
-      }
-    } else {
-      out.size = (data.size ?? 5) * this.shrink;
+    out.size = group ? RICH_RADIUS * 0.8 : Math.min(RICH_RADIUS + Math.log2(1 + this.graph.degree(id)) * 1.5, RICH_RADIUS * 1.6);
+    if (!group) {
+      out.label = caption(data.label);
+      out.labelPosition = 'over';
+      out.labelSize = 9;          // Manrope is wide: at 10 px a 7-character caption brushes the disc's edge
+      out.labelColor = t.inside;
+      out.labelVisibility = 'visible';
     }
     if (group) {
       out.color = t.muted;
@@ -621,7 +605,6 @@ export class Renderer {
       out.backdropShadowBlur = id === this.selected ? 14 : 6;
       out.zIndex = 2;
       out.labelVisibility = 'visible';
-      if (this.mode !== 'rich') out.size = Math.max((out.size as number) * 1.35, 7);
     }
     return out;
   }
@@ -635,13 +618,12 @@ export class Renderer {
     const touches = !this.found && centre !== null && (from === centre || to === centre);
     const chosen = id === this.selectedEdge;
     const hovered = id === this.hoveredEdge;
-    const faded = this.found ? !match && !chosen : this.mode === 'large' && this.focus.size > 0 && !touches && !chosen;
-    const rich = this.mode === 'rich';
+    const faded = this.found !== null && !match && !chosen;
     const out: Record<string, unknown> = {
       ...data,
       color: t.edge,
-      size: rich ? 1.6 : 1,
-      label: rich && (touches || chosen || hovered || this.graph.size <= 60) ? data.label : '',
+      size: 1.6,
+      label: (touches || chosen || hovered || this.graph.size <= 60) ? data.label : '',
       labelColor: t.edgeLabel,
       labelPosition: 'over',
       labelBackgroundColor: t.background,
@@ -651,29 +633,23 @@ export class Renderer {
     // Two edges between the same pair bend apart instead of drawing over each other.
     if (from === to) out.path = 'loop';
     else if (this.graph.edges(from, to).length + this.graph.edges(to, from).length > 1) out.path = 'curved';
-    if (faded) Object.assign(out, { color: t.muted, size: rich ? 1 : 0.5, label: '' });
-    if (touches) Object.assign(out, { color: t.accent, size: rich ? 2.2 : 1.6, labelColor: t.accent, zIndex: 1 });
-    if (match) Object.assign(out, { color: t.accent, size: rich ? 2.6 : 1.8, label: data.label, labelColor: t.accent, zIndex: 2 });
+    if (faded) Object.assign(out, { color: t.muted, size: 1, label: '' });
+    if (touches) Object.assign(out, { color: t.accent, size: 2.2, labelColor: t.accent, zIndex: 1 });
+    if (match) Object.assign(out, { color: t.accent, size: 2.6, label: data.label, labelColor: t.accent, zIndex: 2 });
     if (hovered) Object.assign(out, { size: (out.size as number) + 1, label: data.label, zIndex: 2 });
-    if (chosen) Object.assign(out, { color: t.accent, size: rich ? 3.5 : 2.5, label: data.label, labelColor: t.accent, zIndex: 3 });
+    if (chosen) Object.assign(out, { color: t.accent, size: 3.5, label: data.label, labelColor: t.accent, zIndex: 3 });
     return out;
   }
 
   private applyScale(): void {
     const s = this.sigma;
     if (!s) return;
-    const n = this.graph.order;
-    this.mode = n <= RICH_VIEW ? 'rich' : n <= LARGE_VIEW ? 'medium' : 'large';
-    const large = this.mode === 'large';
-    this.shrink = large ? Math.max(0.35, Math.sqrt(LARGE_VIEW / n)) : 1;
-    this.fitRatio = this.extentView()?.ratio ?? 1;
+    const large = this.graph.order > LARGE_VIEW;
     s.setSetting('hideEdgesOnMove', large);
     s.setSetting('hideLabelsOnMove', large);
-    s.setSetting('labelDensity', large ? 0.25 : this.mode === 'medium' ? 0.5 : 1);
-    // A caption is hidden once its node is drawn smaller than this (in pixels): inside a rich disc that is a 4 px font.
-    s.setSetting('labelRenderedSizeThreshold', this.mode === 'rich' ? 9 : 3);
     this.edgeLabelsForZoom();
   }
+
 
   /** Runs ForceAtlas2 with every node but `moving` held fixed, for a short burst; dragged (pinned) nodes never move. */
   private settle(moving: string[], ms = BURST_MS): void {

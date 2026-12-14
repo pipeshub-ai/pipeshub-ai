@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+from typing import TYPE_CHECKING
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import httpx
@@ -17,6 +18,9 @@ from app.services.base_client import (
 )
 from app.services.parsing.client import ParsingClient, ParsingClientError
 from app.services.parsing.interface import ParseErrorCode, ParseResult, ParserProvider
+
+if TYPE_CHECKING:
+    from contextlib import AbstractContextManager
 
 
 def _bc_dict() -> dict:
@@ -581,3 +585,119 @@ async def test_every_parse_request_carries_the_record_budget_the_client_applies(
         messaging_env.record_processing_timeout_for("pdf", "application/pdf"),
         messaging_env.record_processing_timeout_for("csv", "text/csv"),
     ]
+
+
+# ---------------------------------------------------------------------------
+# The service stopping mid-parse: the marked 503
+# ---------------------------------------------------------------------------
+
+from app.services.docling.client import DoclingNotServing  # noqa: E402
+from tests.support.scripted_http import Script, install, response  # noqa: E402
+
+DRAINING = {"X-Parsing-Draining": "1", "Retry-After": "0"}
+DRAINING_BODY = {"success": False, "error": {"code": "PARSE_DRAINING", "message": "stopping", "details": {}}}
+BARE_503 = {"success": False, "error": {"code": "PARSE_FAILED", "message": "oops", "details": {}}}
+
+
+def _client(**kwargs) -> ParsingClient:
+    kwargs.setdefault("max_retries", 2)
+    kwargs.setdefault("retry_delay", 0.0)
+    return ParsingClient(service_url="http://fake-parsing:8092", config_service=_SecretsConfigService(), **kwargs)
+
+
+def _no_sleep() -> AbstractContextManager[AsyncMock]:
+    return patch("app.services.base_client.asyncio.sleep", new=AsyncMock())
+
+
+@pytest.mark.asyncio
+async def test_a_parse_cut_by_the_service_stopping_is_sent_again() -> None:
+    """Marked 503, a bare 503, then the 200: the marked answer spent no transient attempt, so the bare one is re-sent."""
+    from app.services.paid_cache.run import begin_run, clear_run
+
+    client = _client()
+    script = Script(
+        response(503, DRAINING, DRAINING_BODY), response(503, {}, BARE_503), response(200, body=_success_response())
+    )
+    begin_run("org-1", "rec-1", None, "index", refresh=True)
+    try:
+        with install(client, script), _no_sleep():
+            result = await client.parse(file_content=b"data", record_name="a.csv", mime_type="text/csv", extension="csv")
+    finally:
+        clear_run()
+    assert isinstance(result, ParseResult)
+    assert len(script.requests) == 3
+    assert client.circuit_breaker._consecutive_failures == 0
+    # Every send opens its own connection, and a refresh run names itself the same way each time.
+    assert all(sent["headers"].get("Connection") == "close" for sent in script.requests)
+    tokens = {sent["data"]["refresh_token"] for sent in script.requests}
+    assert len(tokens) == 1 and next(iter(tokens))
+
+
+class _Budget:
+    """A record budget of 10 s, so a 5 s wait cannot be followed by an 8 s read."""
+
+    def __enter__(self) -> _Budget:
+        self._patch = patch("app.services.parsing.client.messaging_env")
+        env = self._patch.start()
+        env.record_processing_timeout_for.return_value = 10.0
+        return self
+
+    def __exit__(self, *exc: object) -> None:
+        self._patch.stop()
+
+
+@pytest.mark.asyncio
+async def test_a_marked_answer_never_counts_as_delivered_or_breaker_failure() -> None:
+    # (a) a marked answer the budget cannot fit another send after: raised drained at once, no breaker failure.
+    client = _client(read_timeout=1.0)
+    script = Script(response(503, {**DRAINING, "Retry-After": "5"}, DRAINING_BODY))
+    with _Budget(), install(client, script), _no_sleep():
+        with pytest.raises(ServiceUnavailableError) as raised:
+            await client.parse(file_content=b"d", record_name="a.csv", mime_type="text/csv", extension="csv")
+    assert len(script.requests) == 1
+    assert getattr(raised.value, "drained", None) is True and raised.value.delivered is False
+    assert client.circuit_breaker._consecutive_failures == 0
+
+    # (b) then Docling is not serving: uncounted.
+    client = _client()
+    docling_down = {
+        "success": False,
+        "error": {"code": "PARSE_BACKPRESSURE", "message": "no docling", "details": {"reason": "docling_unavailable"}},
+    }
+    script = Script(response(503, DRAINING, DRAINING_BODY), response(424, {}, docling_down))
+    with install(client, script), _no_sleep():
+        with pytest.raises(DoclingNotServing):
+            await client.parse(file_content=b"d", record_name="a.csv", mime_type="text/csv", extension="csv")
+
+    # (c) then a refusal before anything was sent: the uncounted path.
+    refused = {
+        "success": False,
+        "error": {"code": "PARSE_BACKPRESSURE", "message": "model", "details": {"sent": False}},
+    }
+    script = Script(response(503, DRAINING, DRAINING_BODY), response(424, {}, refused))
+    client = _client()
+    with install(client, script), _no_sleep():
+        with pytest.raises(ParsingClientError) as raised_c:
+            await client.parse(file_content=b"d", record_name="a.csv", mime_type="text/csv", extension="csv")
+    from app.utils.llm import LLMUnavailableError
+
+    assert isinstance(raised_c.value.__cause__, LLMUnavailableError) and raised_c.value.__cause__.sent is False
+
+    # (d) then only refused connections: drained, nothing delivered; the breaker counted the failures as before.
+    client = _client()
+    script = Script(response(503, DRAINING, DRAINING_BODY), httpx.ConnectError("refused"))
+    with install(client, script), _no_sleep():
+        with pytest.raises(ServiceUnavailableError) as raised_d:
+            await client.parse(file_content=b"d", record_name="a.csv", mime_type="text/csv", extension="csv")
+    assert getattr(raised_d.value, "drained", None) is True and raised_d.value.delivered is False
+    assert isinstance(raised_d.value.__cause__, httpx.ConnectError)
+    assert len(script.requests) == 3
+
+    # (e) a bare 503 was delivered earlier in the call: the cut is still drained, and delivered says so.
+    client = _client(read_timeout=1.0, retry_delay=0.5)
+    script = Script(response(503, {}, BARE_503), response(503, {**DRAINING, "Retry-After": "5"}, DRAINING_BODY))
+    with _Budget(), install(client, script), _no_sleep():
+        with pytest.raises(ServiceUnavailableError) as raised_e:
+            await client.parse(file_content=b"d", record_name="a.csv", mime_type="text/csv", extension="csv")
+    assert getattr(raised_e.value, "drained", None) is True and raised_e.value.delivered is True
+

@@ -44,10 +44,7 @@ from app.sources.external.github.github_async import GhObject
 from app.config.configuration_service import ConfigurationService
 from app.config.constants.arangodb import Connectors, PermissionModel
 from app.connectors.core.base.connector.connector_service import BaseConnector
-from app.connectors.core.base.connector.failure_notices import (
-    SyncIncompleteError,
-    reports_failed_sync,
-)
+from app.connectors.core.base.connector.failure_notices import reports_failed_sync
 from app.connectors.core.base.data_processor.data_source_entities_processor import (
     DataSourceEntitiesProcessor,
 )
@@ -77,7 +74,12 @@ from app.connectors.core.registry.filters import (
     load_connector_filters,
 )
 from app.connectors.sources.github.common.apps import GithubApp
-from app.connectors.sources.github_teams.connector import AUTHORIZE_URL, TOKEN_URL, GitHubTeamsConnector
+from app.connectors.sources.github_teams.connector import (
+    AUTHORIZE_URL,
+    TOKEN_URL,
+    GitHubSyncIncompleteError,
+    GitHubTeamsConnector,
+)
 from app.connectors.sources.github_teams.common.utils import updated_since_filter_field
 from app.connectors.sources.github_teams.projects import ProjectsSync
 from app.models.permission import Permission
@@ -287,6 +289,7 @@ class GithubConnector(GitHubTeamsConnector):
         # Replace the default ProjectsSync with the personal variant so repo
         # discovery and permission-building route through ConnectorGroup.
         self.projects = GitHubPersonalProjectsSync(self)
+        self.repo_scope.hides_by_grants = False  # app-level: every record is readable to the connector's users
 
     def creator_user_permission(self) -> Permission | None:
         """Override: emit a GROUP permission on the shared ConnectorGroup.
@@ -333,7 +336,7 @@ class GithubConnector(GitHubTeamsConnector):
             await self.projects.sync_all_repos()
             self.repos.timestamps.schedule()
             if self.projects.failures:
-                raise SyncIncompleteError(
+                raise GitHubSyncIncompleteError(
                     "GitHub Personal sync did not complete: " + "; ".join(self.projects.failures[:10])
                 )
         except Exception as e:

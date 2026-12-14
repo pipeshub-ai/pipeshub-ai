@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import logging
+import re
 from typing import TYPE_CHECKING, Any
 
 from app.modules.artifacts.reader import record_artifact_reader
@@ -116,7 +117,7 @@ async def read_code_impl(
 
     span = _parse_line_range(lines)
     if lines and span is None:
-        return {"error": f"lines must look like '40-80', got {lines!r}"}
+        return {"error": f"lines must look like '40-80' (or [40, 80]), got {lines!r}"}
     budget = DEFAULT_MAX_LINES if max_lines is None else max(1, min(int(max_lines), MAX_READ_LINES))
     # A file with no code spans (indexed as text) is read from its text: its own lines, said to be so, never an empty answer.
     spans = _outer_spans(record)
@@ -291,17 +292,21 @@ def _parse_error_line(record: dict) -> int | None:
     return None
 
 
+# "40-80", "40", and the "[40, 80]" / "40, 80" models often send instead (the MCP tool's LINE_RANGE accepts them too):
+# a turn lost to a refused call costs more than reading the range the caller plainly meant.
+_LINE_RANGE = re.compile(r"\[?\s*(\d+)\s*(?:[-,]\s*(\d+)\s*)?\]?")
+
+
 def _parse_line_range(lines: str | None) -> tuple[int, int] | None:
-    """``"40-80"`` -> ``(40, 80)``; ``None`` for absent, invalid stays ``None``."""
+    """``"40-80"``, ``"[40, 80]"``, ``"40, 80"`` -> ``(40, 80)``; ``"40"`` -> ``(40, 40)``; ``None`` for absent or
+    invalid."""
     if not lines:
         return None
-    head, sep, tail = lines.partition("-")
-    if not sep:
-        head = tail = lines
-    try:
-        start, end = int(head.strip()), int(tail.strip())
-    except ValueError:
+    match = _LINE_RANGE.fullmatch(lines.strip())
+    if match is None:
         return None
+    start = int(match.group(1))
+    end = int(match.group(2) or start)
     if start < 1 or end < start:
         return None
     return start, end

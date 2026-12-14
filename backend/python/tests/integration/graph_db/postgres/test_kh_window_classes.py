@@ -404,9 +404,7 @@ async def test_a_failed_class_read_raises_its_own_error_not_the_put_back_of_the_
 
     from app.services.graph_db.postgres.kg import read as kg_read
 
-    async def fails(tx, *a, **kw) -> object:
-        return await tx.fetchval("SELECT 1 / 0")
-    monkeypatch.setattr(kg_read, "class_verdicts", fails)
+    monkeypatch.setattr(kg_read, "CLASSES_AT", "/* pipeshub:test.classes_fail */ SELECT 1 / 0 WHERE $1::text IS NOT NULL AND $2::bigint IS NOT NULL AND $3::int IS NOT NULL")
     org = new_org()
     with ctx(org), pytest.raises(asyncpg.DivisionByZeroError):
         await pg_db.run(lambda tx: kh_listing.class_sets(tx, org, 1, kh_listing.KhGrants(held=frozenset()), app_id="app1"))

@@ -19,17 +19,23 @@ from collections import Counter, defaultdict
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
+from app.models.entities import pull_request_state_category
+from app.models.work_state import state_category_of
 from app.modules.retrieval.person_identity import group_people, person_key
 from app.modules.retrieval.record_fields import (
+    LIST_FIELDS,
     ROLE_EDGES,
     ROLE_OF_EDGE,
     SINGLE_PERSON_ROLES,
     FieldKind,
 )
 from app.modules.retrieval.record_fields import field as field_spec
+from app.modules.retrieval.record_query.extensions import registry
 from app.modules.retrieval.record_query.model import (
+    BUILTIN_AGGREGATES,
     AllOf,
     EntityCondition,
+    ExtensionCondition,
     FieldCondition,
     Group,
     LinkCondition,
@@ -57,13 +63,48 @@ _DAY_MS = 86_400_000
 NOT_CLASSIFIED = "classification"
 # ... and when its classification failed: not known either, and not retried on use.
 CLASSIFICATION_FAILED = "classification_failed"
+STATE_CATEGORY = "state_category"
 # The unknown reason of a row a mentions condition did not find: extraction
 # misses values, so no extracted mention is not "does not mention".
 MENTIONS = "mentions"
 
 
-def field_value(row: Row, name: str) -> Any:  # noqa: ANN401 - a field is a value, a number or a date
-    """A row's value for a declared field; None when the record does not carry it."""
+def state_category(row: Row) -> str | None:
+    """Where a record or project stands. A ticket stored before categories
+    were (no ``stateCategory``) is categorised from its stored status as a
+    write would categorise it now; a project's status names no category."""
+    ticket, project = row.get("ticket") or {}, row.get("project") or {}
+    if ticket:
+        return ticket.get("stateCategory") or state_category_of(ticket.get("status"))
+    if pull := row.get("pullRequest"):
+        return pull.get("stateCategory") or pull_request_state_category(pull.get("status"))
+    return project.get("stateCategory") or None
+
+
+def is_work_item(row: Row) -> bool:
+    return bool(row.get("ticket") or row.get("project") or row.get("pullRequest"))
+
+
+# The raw-status key of a record that has no status at all.
+NO_STATUS = "(no status)"
+
+
+def raw_status(row: Row) -> str:
+    """A record's status as its source names it, for saying which ones map to no state category."""
+    ticket, project, pull = row.get("ticket") or {}, row.get("project") or {}, row.get("pullRequest") or {}
+    return str(ticket.get("sourceStatus") or ticket.get("status") or pull.get("status") or project.get("status")
+               or NO_STATUS)
+
+
+_TICKET_LISTS = {"labels": "labels", "component": "components", "release": "fixVersions", "iteration": "iterations",
+                 "iteration_id": "iterationIds"}
+_PROJECT_KEYS = {"project_status": "status", "health": "health", "progress": "progress", "start_date": "startAt",
+                 "target_date": "targetAt", "completed": "completedAt"}
+
+
+def field_value(row: Row, name: str) -> Any:  # noqa: ANN401 - a field is a value, a number, a date or a list
+    """A row's value for a declared field; None when the record does not carry
+    it. A list field is a list, empty when the record carries none."""
     ticket, deal = row.get("ticket") or {}, row.get("deal") or {}
     if name == "deal_outcome":
         if not deal or deal.get("isClosed") is None:
@@ -81,12 +122,20 @@ def field_value(row: Row, name: str) -> Any:  # noqa: ANN401 - a field is a valu
         except ValueError:
             # A connector stored something that is not a date: that is a value the record does not carry.
             return None
+    if name == "state_category":
+        return state_category(row)
+    if name in _TICKET_LISTS:
+        values = ticket.get(_TICKET_LISTS[name])
+        return None if values is None else [str(v) for v in values if v not in (None, "")]
+    if name in _PROJECT_KEYS:
+        return (row.get("project") or {}).get(_PROJECT_KEYS[name])
     plain = {
         "source": row.get("connectorName"), "record_type": row.get("recordType"),
         "container": row.get("recordGroupId"), "created": row.get("createdAt"), "updated": row.get("updatedAt"),
         "status": ticket.get("status"), "source_status": ticket.get("sourceStatus"),
         "priority": ticket.get("priority"), "resolved": ticket.get("resolvedAt"), "due": ticket.get("dueAt"),
-        "amount": deal.get("amount"),
+        "item_type": ticket.get("type"), "milestone": ticket.get("milestone") or None,
+        "points": ticket.get("storyPoints"), "amount": deal.get("amount"),
     }
     return plain[name]
 
@@ -104,6 +153,9 @@ class Verdict:
 
 
 def _field(cond: FieldCondition, row: Row) -> Verdict:
+    if cond.missing:
+        # Never unknown: carrying no value is the fact asked about.
+        return Verdict(field_value(row, cond.field) in (None, []))
     if cond.field == "container":
         # Only ever top level (RecordQuery checks), where the provider applies it
         # with nested groups included; a row knows only its own group.
@@ -114,6 +166,9 @@ def _field(cond: FieldCondition, row: Row) -> Verdict:
     spec = field_spec(cond.field)
     if cond.in_ is not None:
         wanted = {v.upper() for v in cond.in_}
+        if isinstance(value, list):
+            # Any stored value wanted; a record that carries none is a miss, not unknown.
+            return Verdict(any(v.upper() in wanted for v in value))
         return Verdict(str(value).upper() in wanted)
     if spec.kind is FieldKind.DATE:
         low, high = cond.bounds_ms()
@@ -182,6 +237,15 @@ def evaluate(cond: Condition, row: Row, *, recall: bool = False) -> Verdict:
         if any(e["type"] == cond.entity.type and e["id"] == cond.entity.id for e in row["entities"]):
             return Verdict(True)
         return _undecided(row)
+    if isinstance(cond, ExtensionCondition):
+        # Only ever top level. Strict: a walk counts only the records it
+        # reached through records the user can open, never a guess.
+        resolved = cond.resolution
+        if resolved is None or resolved.matches_nothing:
+            return Verdict(False)
+        if resolved.walk is not None and row.get("_key") not in (cond.walk_members or ()):
+            return Verdict(False)
+        return evaluate_all(list(resolved.conditions), row, recall=recall)
     if isinstance(cond, Not):
         inner = evaluate(cond.not_, row, recall=recall)
         return Verdict(None if inner.value is None else not inner.value, inner.unknown_fields)
@@ -228,6 +292,9 @@ class Tally:
     unknown: Counter[str] = field(default_factory=Counter)
     # Rows left unknown only because they are not classified yet, newest first.
     not_classified: list[Row] = field(default_factory=list)
+    # Records a state category condition could not judge, by their raw status: a
+    # status that maps to no state category, never guessed into one.
+    no_state_category: Counter[str] = field(default_factory=Counter)
 
 
 def tally(query: RecordQuery, rows: Iterable[Row], *, keep_not_classified: int = 0) -> Tally:
@@ -238,6 +305,8 @@ def tally(query: RecordQuery, rows: Iterable[Row], *, keep_not_classified: int =
             out.matched.append(row)
         elif verdict.value is None:
             out.unknown.update(verdict.unknown_fields)
+            if STATE_CATEGORY in verdict.unknown_fields and is_work_item(row):
+                out.no_state_category[raw_status(row)] += 1
             if NOT_CLASSIFIED in verdict.unknown_fields and len(out.not_classified) < keep_not_classified:
                 out.not_classified.append(row)
     return out
@@ -248,6 +317,9 @@ def aggregate_value(query: RecordQuery, rows: list[Row]) -> tuple[float | None, 
     op = query.aggregate.op
     if op == "count":
         return float(len(rows)), 0
+    if op not in BUILTIN_AGGREGATES:
+        # An added aggregate is the extension's value (``extension_value``), not one number here.
+        return None, 0
     values = [field_value(r, query.aggregate.field) for r in rows]
     known = [float(v) for v in values if v is not None]
     missing = len(values) - len(known)
@@ -262,6 +334,8 @@ def _group_keys(query: RecordQuery, row: Row) -> list[tuple[str, str]]:
     assert by is not None
     if by.field is not None:
         value = field_value(row, by.field)
+        if isinstance(value, list):
+            return [(v, v) for v in value]
         return [] if value is None else [(str(value), str(value))]
     if by.month is not None:
         value = field_value(row, by.month)
@@ -277,7 +351,8 @@ def _people_in_role(role: str | None, row: Row) -> list[dict[str, Any]]:
 
 
 def groups(query: RecordQuery, rows: list[Row]) -> list[Group]:
-    """Top groups by count; a row with two people in the role counts for both.
+    """Top groups by count; a row with two people in the role counts for both,
+    and a row with two values of a list field (two labels) under each.
     People group by person (``person_identity``), not by node: the key is
     one of their ids, the label their name and email."""
     by = query.group_by
@@ -296,11 +371,7 @@ def groups(query: RecordQuery, rows: list[Row]) -> list[Group]:
         }
         members = {(people[key].ids[0], people[key].label): rows_in for (key, _), rows_in in members.items()}
     ranked = sorted(members.items(), key=lambda kv: (-len(kv[1]), kv[0][1]))[: query.top]
-    out = []
-    for (key, label), rows_in in ranked:
-        value, _ = aggregate_value(query, rows_in) if query.aggregate.op != "count" else (None, 0)
-        out.append(Group(key=key, label=label, count=len(rows_in), value=value))
-    return out
+    return [_group(query, key, label, rows_in) for (key, label), rows_in in ranked]
 
 
 # Rows grouped by organisation that fall in no organisation, by why. Never
@@ -316,20 +387,26 @@ UNASSIGNED_LABELS = {
 
 
 def unassigned(query: RecordQuery, rows: list[Row]) -> list[Group]:
-    """Matched rows a grouping puts in no group, so the groups and these add up.
-    By organisation: those not classified yet, those whose classification
-    failed, and those classified with no organisation. By a field, a month or
-    people in a role: those that do not carry it."""
+    """Matched rows a grouping puts in no group, by why, so the groups and
+    these add up. By organisation (classification-derived): those not
+    classified yet, those whose classification failed, and those classified
+    with no organisation. By state category: each record whose status maps to no
+    state category, under that raw status. By a list field: records that carry none
+    of it, and those stored before the field was (unknown). By another field, a
+    month or people in a role: those that do not carry it."""
     by = query.group_by
     if by is None:
         return []
+    if by.field == STATE_CATEGORY:
+        return _without_state_category(query, rows)
+    if by.field in LIST_FIELDS:
+        return _without_values(query, by.field, rows)
     if not by.organization:
         lacking = [row for row in rows if not _group_keys(query, row)]
         if not lacking:
             return []
         name = by.field or by.month or by.person_role or "person"
-        value, _ = aggregate_value(query, lacking) if query.aggregate.op != "count" else (None, 0)
-        return [Group(key=NO_VALUE, label=f"(no {name})", count=len(lacking), value=value)]
+        return [_group(query, NO_VALUE, f"(no {name})", lacking)]
     members: dict[str, list[Row]] = defaultdict(list)
     for row in rows:
         if row.get("organizations"):
@@ -337,13 +414,46 @@ def unassigned(query: RecordQuery, rows: list[Row]) -> list[Group]:
         reason = (NOT_CLASSIFIED if classification_pending(row)
                   else CLASSIFICATION_FAILED if classification_failed(row) else NO_ORGANIZATION)
         members[reason].append(row)
-    out = []
-    for reason in UNASSIGNED_LABELS:
-        if members.get(reason):
-            value, _ = aggregate_value(query, members[reason]) if query.aggregate.op != "count" else (None, 0)
-            out.append(Group(key=reason, label=UNASSIGNED_LABELS[reason], count=len(members[reason]), value=value))
-    return out
+    return [_group(query, reason, UNASSIGNED_LABELS[reason], members[reason])
+            for reason in UNASSIGNED_LABELS if members.get(reason)]
 
 
-__all__ = ["EDGE_ENTITY_TYPES", "CLASSIFICATION_FAILED", "MENTIONS", "NOT_CLASSIFIED", "NO_ORGANIZATION", "NO_VALUE", "UNASSIGNED_LABELS", "unassigned", "ROLE_OF_EDGE", "Row", "Tally", "Verdict", "aggregate_value", "evaluate", "evaluate_all",
+def _group(query: RecordQuery, key: str, label: str, rows: list[Row]) -> Group:
+    op = query.aggregate.op
+    added = registry().aggregates.get(op)
+    if added is not None:
+        return Group(key=key, label=label, count=len(rows), extension_value=added.compute(query, rows, grouped=True))
+    value, _ = aggregate_value(query, rows) if op != "count" else (None, 0)
+    return Group(key=key, label=label, count=len(rows), value=value)
+
+
+# The unassigned key of a record whose status maps to no state category, before its raw status.
+NO_STATE_CATEGORY = "no_state_category"
+
+
+def _without_state_category(query: RecordQuery, rows: list[Row]) -> list[Group]:
+    members: dict[str, list[Row]] = defaultdict(list)
+    for row in rows:
+        if is_work_item(row) and state_category(row) is None:
+            members[raw_status(row)].append(row)
+    ranked = sorted(members.items(), key=lambda kv: (-len(kv[1]), kv[0]))
+    return [_group(query, f"{NO_STATE_CATEGORY}:{status}", f"no state category: status '{status}'", rows_in)
+            for status, rows_in in ranked]
+
+
+def _without_values(query: RecordQuery, name: str, rows: list[Row]) -> list[Group]:
+    none, unknown = [], []
+    for row in rows:
+        if row.get("ticket"):
+            value = field_value(row, name)
+            if value is None:
+                unknown.append(row)
+            elif not value:
+                none.append(row)
+    out = [_group(query, "none", f"(no {name})", none)] if none else []
+    return out + ([_group(query, "unknown", f"unknown ({name} not stored)", unknown)] if unknown else [])
+
+
+__all__ = ["EDGE_ENTITY_TYPES", "CLASSIFICATION_FAILED", "MENTIONS", "NO_STATE_CATEGORY", "NO_STATUS", "STATE_CATEGORY",
+           "is_work_item", "raw_status", "state_category", "NOT_CLASSIFIED", "NO_ORGANIZATION", "NO_VALUE", "UNASSIGNED_LABELS", "unassigned", "ROLE_OF_EDGE", "Row", "Tally", "Verdict", "aggregate_value", "evaluate", "evaluate_all",
            "field_value", "groups", "tally"]

@@ -224,7 +224,7 @@ _RECORD_CLASSES: dict[type, list[RecordType]] = {
     E.LinkRecord: [_RT.LINK],
     E.CommentRecord: [_RT.COMMENT, _RT.INLINE_COMMENT],
     E.TicketRecord: [_RT.TICKET, _RT.CASE, _RT.TASK],
-    E.ProjectRecord: [_RT.PROJECT],
+    E.ProjectRecord: [_RT.PROJECT, _RT.RELEASE, _RT.ITERATION],
     E.ProductRecord: [_RT.PRODUCT],
     E.DealRecord: [_RT.DEAL],
     E.MeetingRecord: [_RT.MEETING],

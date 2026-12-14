@@ -10,22 +10,18 @@ from contextlib import asynccontextmanager
 from typing import Any
 
 import uvicorn
-from fastapi import Depends, FastAPI, HTTPException, Request
+from fastapi import Depends, FastAPI, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 
 import app.utils.runtime_threads  # noqa: E402 - must precede all ML library imports
-from app.api.middlewares.request_log import (
-    install_request_logging,
-    mark_request_failure,
-)
-from app.api.middlewares.websocket_auth import AuthenticateWebSockets
+from app.api.middlewares.request_log import install_request_logging
+from app.api.middlewares.service_auth import install_service_auth
 from app.api.validation_errors import input_free_422
 from app.core.envelope import configure_from_config as configure_envelope
 from app.core.org_context import for_org, spawn_detached, system
 from app.core.org_jobs import for_each_org, of_org
 from app.edition_config import (
-    authMiddleware,
     connector_router,
     ensure_org_context,
     entity_extension_router,
@@ -1540,25 +1536,7 @@ EXCLUDE_PATHS = [
     "/api/v1/connectors/user-access/link/opt-out",
 ]
 
-@app.middleware("http")
-async def authenticate_requests(request: Request, call_next) -> JSONResponse:
-    """
-    Authentication middleware that authenticates all requests by default,
-    except for paths explicitly excluded (webhooks, health checks).
-    """
-    if request.url.path in EXCLUDE_PATHS:
-        return await call_next(request)
-
-    try:
-        authenticated_request = await authMiddleware(request)
-    except HTTPException as exc:
-        mark_request_failure(request, exc)
-        return JSONResponse(status_code=exc.status_code, content={"detail": exc.detail}, headers=exc.headers)
-    # A route's exception is logged and answered by http.request.end (request_log).
-    return await call_next(authenticated_request)
-
-
-app.add_middleware(AuthenticateWebSockets, authenticate=authMiddleware, is_open=lambda path: path in EXCLUDE_PATHS)
+authenticate_requests = install_service_auth(app, EXCLUDE_PATHS)
 
 
 # Trace context and the request line — outside auth, so both see every request.

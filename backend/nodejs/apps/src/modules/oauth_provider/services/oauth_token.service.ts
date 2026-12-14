@@ -795,29 +795,33 @@ export class OAuthTokenService {
     // RFC 7009: The authorization server validates...that the token was issued to the client
     // We include clientId in the query to ensure the token belongs to this client
 
-    if (!tokenType || tokenType === 'access_token') {
+    const revokeAccess = async (): Promise<boolean> => {
       if (
-        await this.inHolderOrg(tokenHash, 'access', () =>
+        !(await this.inHolderOrg(tokenHash, 'access', () =>
           repo.revokeAccessByHash(tokenHash, clientId),
-        )
+        ))
       ) {
-        this.logger.info('Access token revoked', { client_id: clientId });
-        return true;
+        return false;
       }
-    }
-
-    if (!tokenType || tokenType === 'refresh_token') {
+      this.logger.info('Access token revoked', { client_id: clientId });
+      return true;
+    };
+    const revokeRefresh = async (): Promise<boolean> => {
       if (
-        await this.inHolderOrg(tokenHash, 'refresh', () =>
+        !(await this.inHolderOrg(tokenHash, 'refresh', () =>
           repo.revokeRefreshByHash(tokenHash, clientId),
-        )
+        ))
       ) {
-        this.logger.info('Refresh token revoked', { client_id: clientId });
-        return true;
+        return false;
       }
-    }
+      this.logger.info('Refresh token revoked', { client_id: clientId });
+      return true;
+    };
 
-    return false;
+    // RFC 7009 §2.1: the hint only orders the lookup; a wrong hint must still revoke.
+    return tokenType === 'refresh_token'
+      ? (await revokeRefresh()) || (await revokeAccess())
+      : (await revokeAccess()) || (await revokeRefresh());
   }
 
   /**

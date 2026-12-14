@@ -76,6 +76,8 @@ export const AI_PUBLIC_CONFIG_KEYS = [
   'modelFriendlyName',
   'dimensions',
   'defaultReasoningEffort',
+  // A setting, not a secret: the provider's per-minute limits for an embedding model.
+  'rateLimit',
   // Settings only. The service API key stays out and shows up in `configuredFields`.
   'identityForwardingEnabled',
   'identityForwardingMode',

@@ -171,6 +171,7 @@ export const CONFIG_ROUTER_SPEC: IdentityControlSpec = {
     '/mcp/access',
     '/metricsCollection/serverUrl',
     '/aiModelsConfig',
+    '/ai-mode',
   ],
   // Any write under /ai-models (providers, connections, credentials, roles, defaults,
   // identity forwarding) except the read-only identity preview.
@@ -204,6 +205,8 @@ export const CONFIG_ROUTER_SPEC: IdentityControlSpec = {
     'PUT /ai-models/providers/:modelType/:modelKey',
     'DELETE /ai-models/providers/:modelType/:modelKey',
     'PUT /ai-models/default/:modelType/:modelKey',
+    'POST /ai-mode/preview',
+    'PUT /ai-mode',
     'POST /web-search/providers',
     'PUT /web-search/providers/:providerKey',
   ],
@@ -272,6 +275,38 @@ export const TOOLSETS_ROUTER_SPEC: IdentityControlSpec = {
     'POST /:toolsetId/config': { allowed: {} },
     'PUT /:toolsetId/config': { allowed: {} },
   },
+};
+
+// Shared MCP servers router: the server's URLs and command, and its OAuth app's client secret.
+// The same guards as the Python routes it forwards to.
+export const MCP_SERVERS_ROUTER_SPEC: IdentityControlSpec = {
+  prefixes: [],
+  routes: [
+    'PUT /instances/:instanceId',
+    'PUT /instances/:instanceId/oauth-config',
+  ],
+  fieldRoutes: {},
+  allowlistRoutes: {
+    'POST /instances': {
+      allowed: {
+        name: true,
+        description: true,
+        typeId: true,
+        scope: true,
+        transport: true,
+        authMode: true,
+        useAdminAuth: true,
+        scopes: true,
+      },
+    },
+  },
+};
+
+// Shared API toolsets router: creating or editing an instance sets the host its credentials go to.
+export const API_TOOLSETS_ROUTER_SPEC: IdentityControlSpec = {
+  prefixes: [],
+  routes: ['POST /instances', 'PUT /instances/:instanceId'],
+  fieldRoutes: {},
 };
 
 // Shared service token router: minting one; listing and revoking stay open.

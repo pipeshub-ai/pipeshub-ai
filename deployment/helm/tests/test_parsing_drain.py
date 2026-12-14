@@ -1,0 +1,250 @@
+"""Run: python3 -m unittest discover -s deployment/helm/tests -p 'test_*.py'
+
+The parsing pod's hand-off at shutdown: the chart passes the drain delay and the in-flight bound to the service as
+environment, and the grace period always covers both. A grace period that cannot is refused at render, not left to
+kill the pod mid-parse. Renders the chart with helm (skipped when helm is not on PATH).
+"""
+
+import shutil
+import subprocess
+import tempfile
+import unittest
+from pathlib import Path
+from typing import Any
+
+import yaml
+
+from test_parsing_probes import CHART, SECRETS
+
+
+def parsing_pod(*args: str) -> tuple[dict[str, Any], dict[str, Any]]:
+    """(pod spec, the parsing container's env as a dict) from a render with the given extra helm arguments."""
+    out = subprocess.run(
+        ["helm", "template", "ci", str(CHART), *SECRETS, *args], check=True, capture_output=True, text=True,
+    ).stdout
+    docs = [d for d in yaml.safe_load_all(out) if d]
+    deployment = next(d for d in docs if d["kind"] == "Deployment" and d["metadata"]["name"].endswith("-parsing"))
+    spec = deployment["spec"]["template"]["spec"]
+    container = next(c for c in spec["containers"] if c["name"] == "parsing")
+    return spec, {e["name"]: e.get("value") for e in container["env"]}
+
+
+def render_error(*args: str) -> str:
+    result = subprocess.run(
+        ["helm", "template", "ci", str(CHART), *SECRETS, *args], capture_output=True, text=True,
+    )
+    assert result.returncode != 0, "the render was accepted"
+    return result.stderr
+
+
+ON = ("--set", "parsing.enabled=true")
+
+
+def notes(*args: str) -> str:
+    """NOTES.txt as an install prints it. `helm template` skips it and `helm install --dry-run` needs a cluster, so a
+    copy of the chart renders it as a manifest field."""
+    with tempfile.TemporaryDirectory() as tmp:
+        chart = Path(tmp) / "chart"
+        shutil.copytree(CHART, chart)
+        text = (chart / "templates" / "NOTES.txt").read_text(encoding="utf-8")
+        (chart / "templates" / "NOTES.txt").unlink()
+        (chart / "templates" / "_zz_notes.tpl").write_text('{{- define "zz.notes" -}}\n' + text + "\n{{- end }}\n", encoding="utf-8")
+        (chart / "templates" / "zz-notes.yaml").write_text('notes: {{ include "zz.notes" . | toJson }}\n', encoding="utf-8")
+        out = subprocess.run(
+            ["helm", "template", "ci", str(chart), *SECRETS, *ON, *args, "--show-only", "templates/zz-notes.yaml"],
+            check=True, capture_output=True, text=True,
+        ).stdout
+    return yaml.safe_load(out)["notes"]
+
+
+def sets(*pairs: str) -> list[str]:
+    return [arg for pair in pairs for arg in ("--set", pair)]
+
+
+def times(*args: str) -> tuple[int, int, int, int]:
+    """(grace, delay, inflight bound, answer window) of a render."""
+    spec, env = parsing_pod(*ON, *args)
+    return (
+        spec["terminationGracePeriodSeconds"], int(env["PARSING_DRAIN_DELAY_SECONDS"]),
+        int(env["PARSING_DRAIN_INFLIGHT_SECONDS"]), int(env["PARSING_DRAIN_ANSWER_SECONDS"]),
+    )
+
+
+# The service's own constants: the join of cut parses after the answer (UNWIND_JOIN_SECONDS), the wait for a cut parse
+# to unwind inside the answer (CANCEL_CLEANUP_WAIT_S, 5 s) and Docling's stop, which follows the service's exit.
+UNWIND_JOIN, CANCEL_CLEANUP, DOCLING_STOP = 20, 10, 10  # CANCEL_CLEANUP: the cancel wait (5) plus the bound margin (5)
+
+
+@unittest.skipUnless(shutil.which("helm"), "helm is not on PATH")
+class ParsingDrain(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls) -> None:
+        subprocess.run(["helm", "dependency", "build", str(CHART)], check=True, capture_output=True)
+
+    def assert_sequence_fits(self, grace: int, delay: int, inflight: int, answer: int) -> None:
+        self.assertGreaterEqual(answer, 5)
+        self.assertLessEqual(answer + CANCEL_CLEANUP, inflight, "the answer must go out before uvicorn cancels")
+        self.assertLessEqual(delay + inflight + UNWIND_JOIN + DOCLING_STOP, grace)
+
+    def test_default_render_has_the_three_times_inside_the_grace_period(self) -> None:
+        grace, delay, inflight, answer = times()
+        self.assertEqual(delay, 10)
+        self.assert_sequence_fits(grace, delay, inflight, answer)
+
+    def test_the_times_follow_a_changed_grace_period_and_delay(self) -> None:
+        for grace, delay in ((60, 10), (300, 10), (200, 30)):
+            with self.subTest(grace=grace, delay=delay):
+                got = times(*sets(f"parsing.terminationGracePeriodSeconds={grace}", f"parsing.drain.delaySeconds={delay}"))
+                self.assert_sequence_fits(*got)
+
+    def test_delay_zero_is_the_earlier_behaviour(self) -> None:
+        spec, env = parsing_pod(*ON, *sets("parsing.drain.delaySeconds=0"))
+        self.assertEqual(env["PARSING_DRAIN_DELAY_SECONDS"], "0")
+        self.assertNotIn("PARSING_DRAIN_INFLIGHT_SECONDS", env)
+        self.assertEqual(env["PARSING_DRAIN_ANSWER_SECONDS"], str(spec["terminationGracePeriodSeconds"] - 20))
+
+    def test_explicit_values_are_passed_through(self) -> None:
+        _, env = parsing_pod(*ON, *sets(
+            "parsing.drain.delaySeconds=5", "parsing.drain.inflightSeconds=80", "parsing.drain.answerSeconds=60"))
+        self.assertEqual(
+            (env["PARSING_DRAIN_DELAY_SECONDS"], env["PARSING_DRAIN_INFLIGHT_SECONDS"], env["PARSING_DRAIN_ANSWER_SECONDS"]),
+            ("5", "80", "60"),
+        )
+
+    def test_each_variable_is_rendered_once_with_or_without_an_extra_env_entry(self) -> None:
+        def names(*args: str) -> list[str]:
+            spec, _ = parsing_pod(*ON, *args)
+            return [e["name"] for e in next(c for c in spec["containers"] if c["name"] == "parsing")["env"]]
+
+        for name in ("PARSING_DRAIN_DELAY_SECONDS", "PARSING_DRAIN_INFLIGHT_SECONDS", "PARSING_DRAIN_ANSWER_SECONDS"):
+            with self.subTest(name=name):
+                self.assertEqual(names().count(name), 1)
+                value = "9" if name == "PARSING_DRAIN_DELAY_SECONDS" else "30" if name == "PARSING_DRAIN_ANSWER_SECONDS" else "70"
+                args = ("--set", f"parsing.extraEnv[0].name={name}", "--set-string", f"parsing.extraEnv[0].value={value}")
+                self.assertEqual(names(*args).count(name), 1)
+                self.assertEqual(parsing_pod(*ON, *args)[1][name], value)
+
+    def test_a_grace_period_that_cannot_hold_the_sequence_is_refused(self) -> None:
+        for pairs in (
+            ["parsing.terminationGracePeriodSeconds=100", "parsing.drain.delaySeconds=20", "parsing.drain.inflightSeconds=100"],
+            ["parsing.terminationGracePeriodSeconds=15", "parsing.drain.delaySeconds=5"],
+            ["parsing.terminationGracePeriodSeconds=120", "parsing.drain.inflightSeconds=100"],  # 10 + 100 + 30 > 120
+            ["parsing.drain.answerSeconds=75"],  # the answer window does not fit inside the bound
+        ):
+            with self.subTest(pairs=pairs):
+                self.assertIn("stop sequence", render_error(*ON, *sets(*pairs)))
+
+    def test_the_grace_check_covers_a_value_set_through_extra_env(self) -> None:
+        for name, value in (
+            ("PARSING_DRAIN_DELAY_SECONDS", "500"), ("PARSING_DRAIN_INFLIGHT_SECONDS", "500"),
+            ("PARSING_DRAIN_ANSWER_SECONDS", "500"),
+        ):
+            with self.subTest(name=name):
+                err = render_error(
+                    *ON, "--set", f"parsing.extraEnv[0].name={name}", "--set-string", f"parsing.extraEnv[0].value={value}")
+                self.assertIn("stop sequence", err)
+
+    def test_values_that_are_not_whole_non_negative_seconds_are_refused(self) -> None:
+        for pair, fragment in (
+            ("parsing.drain.delaySeconds=-5", "delaySeconds"),
+            ("parsing.drain.delaySeconds=2.5", "delaySeconds"),
+            ("parsing.drain.inflightSeconds=-1", "inflightSeconds"),
+            ("parsing.drain.answerSeconds=1.5", "answerSeconds"),
+        ):
+            with self.subTest(pair=pair):
+                self.assertIn(fragment, render_error(*ON, *sets(pair)))
+        self.assertIn("delaySeconds", render_error(*ON, "--set-string", "parsing.drain.delaySeconds=10s"))
+
+    def test_an_upgrade_that_does_not_set_the_drain_values_always_renders(self) -> None:
+        # An older values file: no `drain` block at all, whatever grace period it has. The delay shrinks to fit, down
+        # to 0 (the earlier behaviour: no bound, answer window grace - 20), and the sequence always fits.
+        for grace in (3, 10, 20, 44, 45, 50, 55, 60, 120, 300):
+            with self.subTest(grace=grace):
+                spec, env = parsing_pod(*ON, *sets(f"parsing.terminationGracePeriodSeconds={grace}"))
+                delay = int(env["PARSING_DRAIN_DELAY_SECONDS"])
+                self.assertEqual(delay, max(0, min(10, grace - 45)))
+                self.assertLessEqual(delay, 10)
+                if delay:
+                    self.assert_sequence_fits(grace, delay, int(env["PARSING_DRAIN_INFLIGHT_SECONDS"]), int(env["PARSING_DRAIN_ANSWER_SECONDS"]))
+                else:
+                    self.assertNotIn("PARSING_DRAIN_INFLIGHT_SECONDS", env)
+                    self.assertEqual(env["PARSING_DRAIN_ANSWER_SECONDS"], str(max(5, grace - 20)))
+
+    def test_an_older_values_file_without_a_drain_block_renders(self) -> None:
+        import json
+        import tempfile
+
+        for grace in (30, 120):
+            with tempfile.NamedTemporaryFile("w", suffix=".yaml", delete=False) as handle:
+                json.dump({"parsing": {"enabled": True, "terminationGracePeriodSeconds": grace}}, handle)
+            with self.subTest(grace=grace):
+                spec, env = parsing_pod("-f", handle.name)
+                self.assertEqual(spec["terminationGracePeriodSeconds"], grace)
+                self.assertEqual(env["PARSING_DRAIN_DELAY_SECONDS"], "0" if grace == 30 else "10")
+
+    def test_notes_say_when_the_delay_was_shortened_and_only_then(self) -> None:
+        self.assertIn("the delay was shortened", notes(*sets("parsing.terminationGracePeriodSeconds=30")))
+        self.assertNotIn("the delay was shortened", notes())
+        self.assertNotIn(
+            "the delay was shortened",
+            notes(*sets("parsing.terminationGracePeriodSeconds=30", "parsing.drain.delaySeconds=0")),
+        )
+
+    def test_a_null_drain_block_means_not_set(self) -> None:
+        # `parsing.drain: null` deletes the block; the chart and NOTES must not fail on the missing map.
+        _, env = parsing_pod(*ON, *sets("parsing.drain=null"))
+        self.assertEqual(env["PARSING_DRAIN_DELAY_SECONDS"], "10")
+        self.assertIn(
+            "the delay was shortened", notes(*sets("parsing.drain=null", "parsing.terminationGracePeriodSeconds=30")))
+
+    def test_a_blank_extra_env_drain_entry_is_not_set_and_not_rendered(self) -> None:
+        # A blank PARSING_DRAIN_ANSWER_SECONDS must not reach the pod: the service would read its 60 s default, which falls
+        # after the in-flight bound at this grace period.
+        for name in ("PARSING_DRAIN_ANSWER_SECONDS", "PARSING_DRAIN_INFLIGHT_SECONDS", "PARSING_DRAIN_DELAY_SECONDS"):
+            with self.subTest(name=name):
+                spec, env = parsing_pod(
+                    *ON, *sets("parsing.terminationGracePeriodSeconds=90"),
+                    "--set", f"parsing.extraEnv[0].name={name}", "--set-string", "parsing.extraEnv[0].value=",
+                )
+                container = next(c for c in spec["containers"] if c["name"] == "parsing")
+                self.assertEqual([e["name"] for e in container["env"]].count(name), 1)
+                self.assertTrue(env[name], f"{name} rendered blank")
+                self.assert_sequence_fits(
+                    90, int(env["PARSING_DRAIN_DELAY_SECONDS"]), int(env["PARSING_DRAIN_INFLIGHT_SECONDS"]),
+                    int(env["PARSING_DRAIN_ANSWER_SECONDS"]),
+                )
+
+    def test_an_explicit_answer_window_is_checked_when_the_delay_is_zero_too(self) -> None:
+        for pairs in (
+            ["parsing.drain.delaySeconds=0", "parsing.drain.answerSeconds=500"],
+            ["parsing.drain.delaySeconds=0", "parsing.drain.answerSeconds=101"],
+        ):
+            with self.subTest(pairs=pairs):
+                self.assertIn("answer window", render_error(*ON, *sets(*pairs)))
+        # 100 s at grace 120 is what the earlier chart allowed (grace - 20): still accepted.
+        _, env = parsing_pod(*ON, *sets("parsing.drain.delaySeconds=0", "parsing.drain.answerSeconds=100"))
+        self.assertEqual(env["PARSING_DRAIN_ANSWER_SECONDS"], "100")
+
+    def test_notes_do_not_claim_a_shortening_when_extra_env_sets_the_delay(self) -> None:
+        text = notes(
+            *sets("parsing.terminationGracePeriodSeconds=50"),
+            "--set", "parsing.extraEnv[0].name=PARSING_DRAIN_DELAY_SECONDS", "--set-string", "parsing.extraEnv[0].value=2",
+        )
+        self.assertNotIn("the delay was shortened", text)
+
+    def test_values_you_set_that_do_not_fit_are_refused_not_shortened(self) -> None:
+        for pairs in (
+            ["parsing.terminationGracePeriodSeconds=30", "parsing.drain.delaySeconds=10"],
+            ["parsing.terminationGracePeriodSeconds=60", "parsing.drain.inflightSeconds=100"],
+        ):
+            with self.subTest(pairs=pairs):
+                self.assertIn("stop sequence", render_error(*ON, *sets(*pairs)))
+
+    def test_null_inflight_and_answer_mean_computed(self) -> None:
+        self.assertEqual(
+            times(*sets("parsing.drain.inflightSeconds=null", "parsing.drain.answerSeconds=null")), times(),
+        )
+
+
+if __name__ == "__main__":
+    unittest.main()

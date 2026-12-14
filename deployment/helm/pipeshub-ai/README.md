@@ -553,7 +553,7 @@ changes that.
 
 `vectorDb.*` sets the layout, autotune and traffic variables Compose passes to the app (`VECTOR_STORAGE_PRESET`,
 `VECTOR_QUANTIZATION`, `VECTOR_MEMORY_*`, `VECTOR_STORAGE_AUTOTUNE*`, `VECTOR_*_CONCURRENCY`,
-`QDRANT_OVERSAMPLING`, `QDRANT_WAL_CAPACITY_MB`, `QDRANT_DENSE_DATATYPE` and the rest; `values.yaml` names each). An empty value leaves the variable unset and the
+`QDRANT_OVERSAMPLING`, `QDRANT_WAL_CAPACITY_MB`, `QDRANT_MAX_SEGMENT_SIZE_KB`, `QDRANT_DENSE_DATATYPE` and the rest; `values.yaml` names each). An empty value leaves the variable unset and the
 code's default applies, and this release's defaults differ from the last one's in three ways, even if you set nothing:
 a collection created on Qdrant 1.19 or later gets the balanced layout (TurboQuant 2-bit pinned, HNSW cached) instead
 of int8; a new collection stores its dense vectors as float16 instead of float32 (half the disk for them;

@@ -16,6 +16,7 @@ from typing import Any
 import pytest
 
 from app.core.db import uow
+from app.core.db.errors import DbTimeout, LockTimeout
 from app.services.graph_db.postgres.kg import hierarchy as kg_hier
 from app.services.graph_db.postgres.kg import trash as kg_trash
 from app.services.graph_db.postgres.kg.model import CODE_EPOCH
@@ -474,25 +475,113 @@ async def test_a_live_records_projection_writes_no_trash_columns(pg_provider, pg
     assert [(r[2], r[4], r[5]) for r in written] == [("e", None, None)]
 
 
-async def test_a_slow_trash_read_hands_over_to_the_walk(pg_provider, pg_db, tally, monkeypatch) -> None:
-    """A statement past the read's limit (here the count, made slow on purpose and given a 1 ms limit of its own) is the walk's read, counted as slow, not an error. The limit is
-    set just before the count, not for the read's whole transaction: the statements before it must not reach it on a busy server, where they are the error path."""
-    org = new_org()
-    await _tree(pg_provider, pg_db, org)
-    await _trash(pg_provider, org, ["e"])
-    await flip(pg_db, org)
-    monkeypatch.setattr(kg_trash, "COUNT", kg_trash.COUNT.replace("SELECT count(*) FILTER", "SELECT pg_sleep(0.05), count(*) FILTER"))
+def _slow_count(monkeypatch: pytest.MonkeyPatch, sleep_s: float, limit: str | None = None) -> None:
+    """The count sleeps ``sleep_s`` first; with ``limit``, it runs under that statement limit (set just before it)."""
+    monkeypatch.setattr(kg_trash, "COUNT", kg_trash.COUNT.replace("SELECT count(*) FILTER", f"SELECT pg_sleep({sleep_s}), count(*) FILTER"))
+    if limit is None:
+        return
     real = uow.Tx.fetchrow
 
     async def fetchrow(self: Any, sql: str, *args: Any) -> Any:  # noqa: ANN401
         if "pipeshub:kg.trash_count */" in sql:
-            await self.fetchval("SELECT set_config('statement_timeout', '1ms', true)")
+            await self.fetchval("SELECT set_config('statement_timeout', $1, true)", limit)
+        return await real(self, sql, *args)
+    monkeypatch.setattr(uow.Tx, "fetchrow", fetchrow)
+
+
+def _walks(monkeypatch: pytest.MonkeyPatch) -> list[str]:
+    """The walk's page statements, as they run (no sample walks: none is taken)."""
+    from app.services.graph_db.postgres.kg import net
+    monkeypatch.setenv(net.SAMPLE_ENV, "0")
+    ran: list[str] = []
+    real = uow.Tx.fetch
+
+    async def fetch(self: Any, sql: str, *args: Any) -> Any:  # noqa: ANN401
+        if "pipeshub:graph.list_trashed_records */" in sql:
+            ran.append(sql)
+        return await real(self, sql, *args)
+    monkeypatch.setattr(uow.Tx, "fetch", fetch)
+    return ran
+
+
+async def test_a_trash_read_slower_than_two_seconds_is_still_kgs(pg_provider, pg_db, tally, monkeypatch) -> None:
+    """kg's page runs under the unit's own limit, the walk's: a statement of 2.2 s (a cold cache under load) is no reason to start the walk, which reads every trashed record
+    of the organisation."""
+    org = new_org()
+    await _tree(pg_provider, pg_db, org)
+    await _trash(pg_provider, org, ["e"])
+    await flip(pg_db, org)
+    _slow_count(monkeypatch, 2.2)
+    walks = _walks(monkeypatch)
+    tally.c.clear()
+    with ctx(org):
+        assert [i["record"]["id"] for i in (await pg_provider.list_trashed_records(KB, org))["items"]] == ["e"]
+    assert tally.c[("trash", "kg")] == 1 and not walks, (dict(tally.c), len(walks))
+
+
+async def test_a_trash_read_past_the_units_limit_raises_instead_of_walking(pg_provider, pg_db, tally, monkeypatch) -> None:
+    """A statement past the unit's limit (here the count, made slow and given a 1 ms limit) is raised, counted as a timeout: the walk would read more in the same time."""
+    org = new_org()
+    await _tree(pg_provider, pg_db, org)
+    await _trash(pg_provider, org, ["e"])
+    await flip(pg_db, org)
+    _slow_count(monkeypatch, 0.05, "1ms")
+    walks = _walks(monkeypatch)
+    tally.c.clear()
+    with ctx(org), pytest.raises(DbTimeout):
+        await pg_provider.list_trashed_records(KB, org)
+    assert tally.c[("trash", "timeout")] == 1 and not tally.c[("trash", "kg")] and not tally.c[("trash", "error")] and not walks, (dict(tally.c), len(walks))
+
+
+async def test_a_lock_wait_on_kg_hands_the_trash_read_to_the_walk(pg_provider, pg_db, tally, monkeypatch) -> None:
+    """A lock wait on kg's rows is the walk's read (it reads other tables), counted as slow, not an error."""
+    org = new_org()
+    await _tree(pg_provider, pg_db, org)
+    await _trash(pg_provider, org, ["e"])
+    await flip(pg_db, org)
+    real = uow.Tx.fetchrow
+
+    async def fetchrow(self: Any, sql: str, *args: Any) -> Any:  # noqa: ANN401
+        if "pipeshub:kg.trash_count */" in sql:
+            raise LockTimeout("canceling statement due to lock timeout")
         return await real(self, sql, *args)
     monkeypatch.setattr(uow.Tx, "fetchrow", fetchrow)
     tally.c.clear()
     with ctx(org):
         assert [i["record"]["id"] for i in (await pg_provider.list_trashed_records(KB, org))["items"]] == ["e"]
     assert tally.c[("trash", "slow")] and not tally.c[("trash", "kg")] and not tally.c[("trash", "error")], dict(tally.c)
+
+
+async def test_a_sampled_walk_past_its_limit_pauses_that_comparison(pg_provider, pg_db, monkeypatch) -> None:
+    """The sample's walk of a trash too large to read in its limit is not tried on every sampled page: one try, then that comparison pauses (counted slow, then paused),
+    and nothing is demoted."""
+    from app.services.graph_db.postgres.kg import net
+    org = new_org()
+    await _tree(pg_provider, pg_db, org)
+    await _trash(pg_provider, org, ["e"])
+    await flip(pg_db, org)
+    t = Tally()
+    monkeypatch.setattr(net, "NET", t)
+    monkeypatch.setattr(net, "_SLOW", {})
+    monkeypatch.setenv(net.SAMPLE_ENV, "1")
+    tries: list[str] = []
+    real = uow.Tx.fetch
+
+    async def fetch(self: Any, sql: str, *args: Any) -> Any:  # noqa: ANN401
+        if "pipeshub:graph.list_trashed_records */" in sql:          # only the sample walks: kg serves the listing
+            tries.append(sql)
+            await self.fetchval("SELECT set_config('statement_timeout', '1ms', true)")
+            await self.fetchval("SELECT pg_sleep(0.05)")
+        return await real(self, sql, *args)
+    monkeypatch.setattr(uow.Tx, "fetch", fetch)
+    with ctx(org):
+        for _ in range(3):
+            assert [i["record"]["id"] for i in (await pg_provider.list_trashed_records(KB, org))["items"]] == ["e"]
+            await net.settle()
+        mode = await pg_db.run(lambda tx: tx.fetchval("""SELECT s.mode FROM kg.projection_state s JOIN kg.node_keys k ON k.org_id = s.org_id AND k.sk = s.app_sk
+            WHERE s.org_id = $1 AND k.coll = 1 AND k.id = $2""", org, KB))
+    assert len(tries) == 1 and t.c[("hierarchy_trash", "slow")] == 1 and t.c[("hierarchy_trash", "paused")] == 2 and not t.c[("hierarchy_trash", "error")], (len(tries), dict(t.c))
+    assert mode == "enforce"
 
 
 async def test_older_projection_code_cannot_write_into_kg_any_more(pg_provider, pg_db) -> None:

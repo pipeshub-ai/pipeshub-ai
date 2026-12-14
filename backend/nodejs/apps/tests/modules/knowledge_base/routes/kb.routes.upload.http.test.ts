@@ -596,12 +596,12 @@ describe('Knowledge base routes over HTTP: uploading files', () => {
       })
 
       for (const status of [401, 403]) {
-        it(`answers our own 500 when storage refuses our scoped token (${status}), never a ${status} that reads as the session`, async () => {
+        it(`answers 502 when storage refuses our scoped token (${status}), never a ${status} that reads as the session`, async () => {
           storageSays(status, status === 401 ? 'HTTP_UNAUTHORIZED' : 'HTTP_FORBIDDEN', 'Invalid token')
 
           const r = await replace('Quarterly.pdf')
 
-          expect(r.status, r.text).to.equal(500)
+          expect(r.status, r.text).to.equal(502)
           expect(errorMessage(r)).to.include(SAVE_FAILED)
           expect(r.text).to.not.include('Invalid token')
         })

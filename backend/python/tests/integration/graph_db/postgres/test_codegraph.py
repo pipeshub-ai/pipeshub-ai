@@ -684,6 +684,26 @@ async def test_the_inactive_connector_sweep_changes_only_the_org_it_runs_under(p
     assert (await bound(pg_db, orgs[1]).get_document(f"r-{tag}", "records"))["indexingStatus"] == "QUEUED"
 
 
+async def test_the_inactive_connector_sweep_walks_an_inactive_connectors_rows_of_both_statuses_and_leaves_a_live_ones(pg_db) -> None:
+    from app.core.org_context import for_org
+    from app.indexing_main import _sweep_queued_records_for_inactive_connectors
+
+    org = new_org()
+    tag = uuid.uuid4().hex
+    p = bound(pg_db, org)
+    await p.batch_upsert_nodes([{"_key": f"dead-{tag}", "isActive": False, "orgId": org}, {"_key": f"live-{tag}", "isActive": True, "orgId": org}], "apps")
+    rows = [(f"q{i:03d}-{tag}", f"dead-{tag}", "QUEUED") for i in range(130)] + [(f"p-{tag}", f"dead-{tag}", "IN_PROGRESS"), (f"l-{tag}", f"live-{tag}", "QUEUED")]
+    await p.batch_upsert_nodes([
+        {"_key": k, "orgId": org, "connectorId": c, "origin": "CONNECTOR", "indexingStatus": st, **({"processingStartedAt": 1} if st == "IN_PROGRESS" else {})} for k, c, st in rows
+    ], "records")
+    provider = StandInProvider(logging.getLogger("cg"), pg_db)
+    with for_org(org, job="test.queued_sweep"):
+        assert await _sweep_queued_records_for_inactive_connectors(graph_provider=provider, logger=logging.getLogger("cg"), page_size=50, org_id=org) == 131
+    for key in (f"q000-{tag}", f"q129-{tag}", f"p-{tag}"):
+        assert (await p.get_document(key, "records"))["indexingStatus"] == "AUTO_INDEX_OFF"
+    assert (await p.get_document(f"l-{tag}", "records"))["indexingStatus"] == "QUEUED"
+
+
 async def test_a_pointer_page_that_ends_on_a_shared_virtual_record_id_holds_every_orgs_pointer_of_it(pg_db) -> None:
     orgs = [new_org(), new_org()]
     vrid = f"v-{uuid.uuid4().hex}"

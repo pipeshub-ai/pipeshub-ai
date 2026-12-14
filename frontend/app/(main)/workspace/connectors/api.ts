@@ -489,13 +489,17 @@ export const ConnectorsApi = {
     if (params.oauthError) {
       query.error = params.oauthError;
     }
-    const { data } = await apiClient.get<ConnectorOAuthCallbackRaw>('/api/v1/connectors/oauth/callback', {
-      params: query,
-      suppressErrorToast: true,
-    });
-    // The desktop app completes OAuth here even when the instance panel was closed meanwhile.
-    revalidateSwrNamespace(SWR_NS.connectorConfigs);
-    return data ?? {};
+    try {
+      const { data } = await apiClient.get<ConnectorOAuthCallbackRaw>('/api/v1/connectors/oauth/callback', {
+        params: query,
+        suppressErrorToast: true,
+      });
+      return data ?? {};
+    } finally {
+      // The desktop app completes OAuth here even when the instance panel was closed meanwhile.
+      // After a failure too: a failed sign-in can mark the connector signed out.
+      revalidateSwrNamespace(SWR_NS.connectorConfigs);
+    }
   },
 
   // ── Vector store (admin) ──

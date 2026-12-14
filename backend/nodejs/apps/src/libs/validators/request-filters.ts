@@ -154,7 +154,7 @@ const entityFiltersSchema = z
   .strict();
 
 /** Most ids one request may select, across every filter key. */
-const MAX_FILTER_IDS = 200;
+export const MAX_FILTER_IDS = 200;
 
 const filtersShape = {
   apps: z

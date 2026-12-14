@@ -1,12 +1,15 @@
 """Who gets to see a STDIO server's stderr in `app.api.routes.mcp_servers` responses."""
 from __future__ import annotations
 
+import socket
 from typing import TYPE_CHECKING, Any
 from unittest.mock import AsyncMock, patch
 
 import pytest
 from fastapi import HTTPException
 
+from app.agents.mcp import oauth_client as oauth_client_module
+from app.agents.mcp import url_guard
 from app.agents.mcp.errors import (
     MCPConnectionError,
     MCPHttpStatusError,
@@ -26,6 +29,16 @@ from tests.unit.agents.mcp.refresh_failures import (
     token_endpoint_error,
 )
 from tests.unit.api.routes.mcp_route_fakes import FakeConfigService, route_request
+
+_PROXY_VARIABLES = ("HTTPS_PROXY", "HTTP_PROXY", "ALL_PROXY", "NO_PROXY", "https_proxy", "http_proxy", "all_proxy", "no_proxy")
+
+
+@pytest.fixture(autouse=True)
+def _no_proxy(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A proxy in the developer's environment changes how a failed lookup is reported."""
+    for name in _PROXY_VARIABLES:
+        monkeypatch.delenv(name, raising=False)
+
 
 if TYPE_CHECKING:
     from collections.abc import Iterator
@@ -424,8 +437,6 @@ async def test_instance_tools_still_asks_for_a_reconnect_when_the_refresh_is_ref
 @pytest.mark.parametrize(("failure", "reason", "message"), [
     pytest.param(MCPConnectionError("Connection closed", stderr_tail=_STDERR), "unreachable",
                  action_failed("load this MCP server's tools"), id="server-down"),
-    pytest.param(MCPUrlBlockedError("This MCP server's address is not allowed."), "blocked",
-                 action_failed("load this MCP server's tools"), id="url-blocked"),
     pytest.param(MCPRunnerRefused("no", reason="runner_unpinned"), "refused", "MCP runner refused: runner_unpinned",
                  id="runner-refused"),
     pytest.param(MCPHubRefused("no"), "refused", "MCP hub refused: mcp_hub_refused", id="hub-refused"),
@@ -437,3 +448,127 @@ async def test_instance_tools_502_names_its_reason(failure: Exception, reason: s
     assert exc.value.status_code == 502
     assert exc.value.detail == {"reasonCode": reason, "message": message}
 
+
+# --- a URL the guard refuses ---------------------------------------------------------------------------------------
+
+_BLOCKED_ADDRESS = (
+    "This MCP server's address points to a private or internal network and is blocked. "
+    "Ask an admin to change the server URL."
+)
+_REFUSED_IP = "10.0.0.5"
+
+
+def _resolves_to(address: str) -> Any:  # noqa: ANN401
+    def _getaddrinfo(*_args: object, **_kwargs: object) -> list:
+        return [(socket.AF_INET, socket.SOCK_STREAM, 6, "", (address, 0))]
+    return _getaddrinfo
+
+
+def _dns_down(*_args: object, **_kwargs: object) -> list:
+    raise socket.gaierror(socket.EAI_NONAME, "Name or service not known")
+
+
+async def _guard_refusal(getaddrinfo: Any) -> MCPUrlBlockedError:  # noqa: ANN401
+    with patch("socket.getaddrinfo", getaddrinfo), pytest.raises(MCPUrlBlockedError) as exc:
+        await url_guard.assert_mcp_url_allowed("https://mcp.example.com/mcp", allow_private=False)
+    return exc.value
+
+
+async def _token_request_refused(getaddrinfo: Any) -> Exception:  # noqa: ANN401
+    with patch("socket.getaddrinfo", getaddrinfo), pytest.raises(oauth_client_module.MCPOAuthError) as exc:
+        await oauth_client_module.refresh_access_token(
+            "https://auth.example.com/token", "client", None, "r", allow_private=False,
+        )
+    return exc.value
+
+
+async def test_instance_tools_answers_a_blocked_address_with_a_403_the_gateway_passes_on() -> None:
+    failure = await _guard_refusal(_resolves_to(_REFUSED_IP))
+    with patch("app.agents.mcp.discovery.discover_tool_listing", new=AsyncMock(side_effect=failure)), \
+         pytest.raises(HTTPException) as exc:
+        await get_instance_tools(route_request(_token_store()), "inst-1")
+
+    assert exc.value.status_code == 403
+    assert exc.value.detail == _BLOCKED_ADDRESS
+    assert _REFUSED_IP not in exc.value.detail
+
+
+async def test_instance_tools_answers_a_blocked_token_endpoint_with_a_403() -> None:
+    with _refresh_fails(await _token_request_refused(_resolves_to(_REFUSED_IP))), pytest.raises(HTTPException) as exc:
+        await get_instance_tools(route_request(_oauth_store()), "inst-1")
+
+    assert exc.value.status_code == 403
+    assert _REFUSED_IP not in exc.value.detail
+
+
+async def test_instance_tools_answers_a_refused_launch_with_a_403_that_names_no_address() -> None:
+    from app.agents.mcp.errors import MCPLaunchRefusedError
+
+    with patch("app.agents.mcp.discovery.discover_tool_listing",
+               new=AsyncMock(side_effect=MCPLaunchRefusedError("Shells cannot be used"))), \
+         pytest.raises(HTTPException) as exc:
+        await get_instance_tools(route_request(_store()), "inst-1")
+
+    assert exc.value.status_code == 403
+    assert exc.value.detail != _BLOCKED_ADDRESS
+
+
+async def test_instance_tools_answers_a_host_that_doesnt_resolve_with_a_502() -> None:
+    # Reported: a gaierror was coded `blocked`. A DNS failure is the server not reached, not a refusal.
+    failure = await _guard_refusal(_dns_down)
+    with patch("app.agents.mcp.discovery.discover_tool_listing", new=AsyncMock(side_effect=failure)), \
+         pytest.raises(HTTPException) as exc:
+        await get_instance_tools(route_request(_token_store()), "inst-1")
+
+    assert exc.value.status_code == 502
+    assert exc.value.detail == {"reasonCode": "unreachable", "message": action_failed("load this MCP server's tools")}
+
+
+async def test_the_listing_does_not_call_a_host_that_doesnt_resolve_blocked() -> None:
+    entry = await _listing(_keyed_store(), await _guard_refusal(_dns_down), is_admin=False)
+
+    assert entry["toolsErrorCode"] == "unreachable"
+    assert "not allowed" not in entry["toolsError"]
+
+
+async def test_refresh_answers_a_blocked_token_endpoint_with_a_403() -> None:
+    from app.api.routes.mcp_servers import refresh_oauth_token
+
+    failure = await _token_request_refused(_resolves_to(_REFUSED_IP))
+    with patch.object(mcp_servers.mcp_token_refresh, "refresh_credential_record", new=AsyncMock(side_effect=failure)), \
+         pytest.raises(HTTPException) as exc:
+        await refresh_oauth_token(route_request(_oauth_store()), "inst-1")
+
+    assert exc.value.status_code == 403
+    assert _REFUSED_IP not in exc.value.detail
+
+
+async def test_refresh_still_answers_a_token_endpoint_that_doesnt_resolve_with_a_502() -> None:
+    from app.api.routes.mcp_servers import refresh_oauth_token
+
+    failure = await _token_request_refused(_dns_down)
+    with patch.object(mcp_servers.mcp_token_refresh, "refresh_credential_record", new=AsyncMock(side_effect=failure)), \
+         pytest.raises(HTTPException) as exc:
+        await refresh_oauth_token(route_request(_oauth_store()), "inst-1")
+
+    assert exc.value.status_code == 502
+
+
+async def test_sign_in_answers_a_registration_endpoint_on_a_blocked_address_with_a_403() -> None:
+    from app.agents.mcp.models import DiscoveredOAuthMetadata
+
+    discovered = DiscoveredOAuthMetadata(
+        authorization_endpoint="https://auth.example.com/authorize", token_endpoint="https://auth.example.com/token",
+        registration_endpoint="https://auth.example.com/register", code_challenge_methods_supported=["S256"],
+    )
+    with patch("socket.getaddrinfo", _resolves_to(_REFUSED_IP)), \
+         patch.object(mcp_servers, "_client_metadata_document", new=AsyncMock(return_value=None)), \
+         pytest.raises(HTTPException) as exc:
+        await mcp_servers._resolve_oauth_client(
+            FakeConfigService(), "inst-1", "admin-1", "https://app.example.com/cb", discovered,
+            discovered.authorization_endpoint, discovered.token_endpoint,
+            policy=url_guard.MCPUrlPolicy(allow_private=False), request=route_request(FakeConfigService()),
+        )
+
+    assert exc.value.status_code == 403
+    assert _REFUSED_IP not in exc.value.detail

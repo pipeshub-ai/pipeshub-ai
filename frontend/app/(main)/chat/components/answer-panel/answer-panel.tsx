@@ -358,7 +358,7 @@ function OpenAnswerPanel({
       picker={<AnswerPicker answers={answers} currentKey={pair.key} onPick={(key) => pickAnswer(slotId, key)} />}
       sources={pending ? pendingHint : <SourcesTab flush citationMaps={pair.citationMaps} callbacks={callbacks} />}
       citations={pending ? pendingHint : <CitationsTab flush citationMaps={pair.citationMaps} callbacks={callbacks} />}
-      context={<PanelContext pair={pair} slotId={slotId} />}
+      context={<PanelContext pair={pair} slotId={slotId} extras={chatExtension.pairs.filterExtras(pair, 'context')} />}
       outputs={pending ? pendingHint : <PanelOutputs pair={pair} latestArtifactVersions={latestArtifactVersions} />}
       enter={enter}
       leaving={leaving}
