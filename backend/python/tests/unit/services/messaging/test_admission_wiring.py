@@ -12,6 +12,7 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
+from app.services.distributed.interface import ATTEMPT_UNIT
 from app.services.messaging import consumer_concurrency as cc
 from app.services.messaging.config import (
     IndexingEvent,
@@ -98,7 +99,7 @@ async def test_a_suspect_record_waiting_its_turn_is_counted_and_the_count_return
     consumer = build(kind)
     try:
         consumer.message_handler = quick_handler
-        monkeypatch.setattr(cc, "unfinished_attempts", AsyncMock(return_value=1))
+        monkeypatch.setattr(cc, "unfinished_score", AsyncMock(return_value=ATTEMPT_UNIT))
         consumer.retry_manager = MagicMock()
         consumer._suspects = asyncio.Lock()
         await consumer._suspects.acquire()

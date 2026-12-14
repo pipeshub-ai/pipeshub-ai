@@ -45,6 +45,7 @@ from app.utils.model_egress import (
     guarded_async_client,
 )
 from app.utils.url_fetcher import PRIVATE_ADDRESS_SWITCH_ENV
+from tests.support.log_capture import assert_not_logged_mock
 
 METADATA = "169.254.169.254"
 PUBLIC = "93.184.216.34"
@@ -264,6 +265,25 @@ async def test_bedrock_private_endpoint_answer_refused_only_in_blocked_mode(
     assert set(connects) == set(dialled)
 
 
+@pytest.mark.parametrize("call", ["bedrock-llm", "bedrock-embedding"])
+@pytest.mark.parametrize(("switch", "answer"), [
+    ("", [METADATA]),
+    ("", ["::ffff:169.254.169.254"]),
+    ("true", ["127.0.0.1"]),
+    ("true", ["::ffff:127.0.0.1"]),
+    ("true", [PUBLIC, PRIVATE]),
+], ids=["metadata", "mapped-metadata", "loopback", "mapped-loopback", "one-private-answer"])
+async def test_a_bedrock_endpoint_name_that_rebinds_after_its_check_is_never_dialled(
+    monkeypatch: pytest.MonkeyPatch, dns: dict, connects: list, call: str, switch: str, answer: list[str],
+) -> None:
+    """The name passed when the model was saved; botocore looks it up again for each connection, and that answer is
+    the one checked."""
+    monkeypatch.setenv(PRIVATE_ADDRESS_SWITCH_ENV, switch)
+    dns["models.example"] = answer
+    await _call(MODEL_CALLS[call])
+    assert connects == []
+
+
 def test_bedrock_regional_client_keeps_botocores_own_connections() -> None:
     from botocore.awsrequest import AWSHTTPSConnectionPool
 
@@ -289,6 +309,24 @@ def test_bedrock_endpoint_client_is_guarded_and_proxies_keep_their_own_pools() -
 def test_a_client_without_botocores_session_is_refused_not_left_unguarded() -> None:
     with pytest.raises(TypeError, match="unexpected HTTP session"):
         guard_botocore_client(MagicMock(), BEDROCK_ENDPOINT)
+
+
+@pytest.mark.parametrize(
+    "endpoint",
+    [
+        "https://user:pw-in-url@models.example/v1?api_key=k-in-url",
+        "user:pw-in-url@models.example:8000",
+        "https://models.example/v1/k-in-url/chat",
+    ],
+)
+def test_an_unguardable_client_logs_the_endpoint_without_its_credentials(monkeypatch: pytest.MonkeyPatch, endpoint: str) -> None:
+    from app.utils import model_egress
+
+    log = MagicMock()
+    monkeypatch.setattr(model_egress, "logger", log)
+    guard_httpx_client(object(), endpoint)  # type: ignore[arg-type]
+    assert "models.example" in repr(log.error.call_args)
+    assert_not_logged_mock(log, "pw-in-url", "k-in-url")
 
 
 async def test_name_is_looked_up_once_per_connection(dns: dict, connects: list) -> None:

@@ -353,7 +353,7 @@ export function FilePreviewInlinePanel({
                 overflow: 'auto',
                 boxSizing: 'border-box',
               }}
-              className="file-preview-scroll-area"
+              className="file-preview-scroll-area keep-scrollbar"
             >
               {isLoading ? (
                 <Flex

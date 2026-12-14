@@ -144,6 +144,16 @@ describe('clicking a citation', () => {
       expect(api.sent).toHaveLength(0);
     });
 
+    it.each(['javascript:alert(1)', 'data:text/html,x', 'https://user:pw@example.com/'])(
+      'opens nothing for a connector link that is not a plain web address (%s)',
+      async (webUrl) => {
+        await actions().onOpenInCollection(citation({ origin: 'CONNECTOR', webUrl }));
+        fakeApi({ [`GET ${KB}/record/r1`]: { status: 200, data: { record: { origin: 'CONNECTOR', webUrl } } } });
+        await actions().onOpenInCollection(citation());
+        expect(openWindow).not.toHaveBeenCalled();
+      },
+    );
+
     it('opens an uploaded file in its collection', async () => {
       fakeApi({ [`GET ${KB}/record/r1`]: { status: 200, data: { record: { origin: 'UPLOAD' }, knowledgeBase: { id: 'kb 1' } } } });
       await actions().onOpenInCollection(citation({ origin: 'UPLOAD' }));

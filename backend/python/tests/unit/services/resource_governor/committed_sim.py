@@ -21,6 +21,7 @@ import random
 from dataclasses import dataclass, field, replace
 
 from app.services.resource_governor.controller import ResourceGovernor
+from app.services.resource_governor.feedback import DownstreamFeedback
 from app.services.resource_governor.models import Pool, ResourceSnapshot
 
 GIB = 1024 ** 3
@@ -57,7 +58,7 @@ class _World:
 
     def used_gib(self) -> float:
         s = self.spec
-        others = s.start * LIMIT_GIB + sum(d for t0, d in s.steps if self.t >= t0)
+        others = max(0.0, s.start * LIMIT_GIB + sum(d for t0, d in s.steps if self.t >= t0))  # relief cannot free more than the others held
         return others + sum(s.per_record * min(1.0, (self.t - t0) / s.landing) for t0 in self.admitted)
 
     def snapshot(self) -> ResourceSnapshot:
@@ -118,7 +119,7 @@ async def simulate(spec: WorldSpec, interval: float = 15.0, *, ledger: bool = Tr
 
     governor = ResourceGovernor(
         logger=logging.getLogger("committed_sim"), probe=Probe(), sample_interval=interval, jitter=0.0, clock=lambda: world.t,
-        sleep=asyncio.sleep, worker_count=1, reserve_embedding_cpus=True, **governor_kwargs,
+        sleep=asyncio.sleep, worker_count=1, reserve_embedding_cpus=True, **{"feedback": DownstreamFeedback(), **governor_kwargs},
     )
     if not ledger:
         from app.services.resource_governor.committed_memory import NoCommittedMemory

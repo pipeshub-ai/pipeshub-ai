@@ -926,6 +926,7 @@ export const ChatResponse = React.memo(function ChatResponse({
     () => groupApprovals(mergeApprovals(savedApprovals(effectiveParts), liveApprovals ?? [])),
     [effectiveParts, liveApprovals],
   );
+  const heldAsks = useMemo(() => approvalGroups.flatMap((group) => group.items), [approvalGroups]);
   const rowOfAnchor = useMemo(() => {
     const rows = new Map<string, number>();
     visibleActivityParts.forEach((part, index) => {
@@ -1008,10 +1009,14 @@ export const ChatResponse = React.memo(function ChatResponse({
     },
     [effectiveArtifacts, artifactActions],
   );
-  const messageRun = useMessageRun(runId, isLastMessage, { answer: true });
+  // A run is its asker's alone: its activity can name records nobody else may open. Someone else's answer, the latest
+  // one included (which would otherwise take the run this tab followed, its own), opens none of it.
+  const anyRun = useMessageRun(runId, isLastMessage, { answer: true, asked: ext.askedByViewer === true });
+  const messageRun = runIsViewers ? anyRun : null;
   // ADR-MEM-03 D2: the latest answer asks what its turn kept; older ones show their own `remember` steps.
   // A collaborator who started this turn in someone else's conversation reads what it kept too (the route checks the actor).
-  const ownTurnRun = useMessageRun(runId, isLastMessage, { ownTurn: true, answer: true });
+  const anyOwnTurnRun = useMessageRun(runId, isLastMessage, { ownTurn: true, answer: true, asked: ext.askedByViewer === true });
+  const ownTurnRun = runIsViewers ? anyOwnTurnRun : null;
   const turnMemories = useTurnMemories(ownTurnRun, isLastMessage && !isStreaming && ownTurnRun !== null);
   // C10.05: the live cost beside the elapsed time in the steps' header, while the run works.
   const liveCost = useLiveRunCost(messageRun, isStreaming);
@@ -1381,6 +1386,7 @@ export const ChatResponse = React.memo(function ChatResponse({
                     plan={messagePlan}
                     anchored={anchoredInteractions}
                     waiting={waitingAnchors}
+                    heldAsks={heldAsks}
                     unanchored={looseInteractions.length > 0 ? looseInteractions : null}
                     repliedByOther={ext.repliedByOther}
                   />

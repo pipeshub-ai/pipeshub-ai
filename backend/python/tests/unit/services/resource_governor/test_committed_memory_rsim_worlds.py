@@ -57,7 +57,7 @@ def test_the_light_pool_has_its_own_horizon() -> None:
     result = rs.simulate(world, trace=True)
     assert result["killed_at"] is None
     assert result["adm_l"] > 15 and result["done_l"] > 0
-    led = rs.LAST_LEDGER[0]
+    led = result["ledger"]
     assert led._horizon(Pool.INDEX_LIGHT) < 20.0 < led._horizon(Pool.INDEX_HEAVY)
 
 

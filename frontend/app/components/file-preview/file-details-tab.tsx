@@ -4,6 +4,7 @@ import { useTranslation } from 'react-i18next';
 
 import { Flex, Text, Box } from '@radix-ui/themes';
 import { formatDate } from '@/lib/utils/formatters';
+import { safeRecordUrl } from '@/lib/utils/safe-record-url';
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
 import { OpenInGraphLink } from './open-in-graph-link';
 import type { RecordDetailsResponse } from '@/app/(main)/knowledge-base/types';
@@ -51,8 +52,9 @@ function DetailRow({ label, value }: DetailRowProps) {
   );
 }
 
-function LinkRow({ label, href }: LinkRowProps) {
+function LinkRow({ label, href: raw }: LinkRowProps) {
   const { t } = useTranslation();
+  const href = safeRecordUrl(raw);
   if (!href) return null;
 
   return (
@@ -154,7 +156,7 @@ export function FileDetailsTab({ recordDetails }: FileDetailsTabProps) {
         height: '100%',
         overflowY: 'auto',
       }}
-      className="file-preview-scroll-area"
+      className="file-preview-scroll-area keep-scrollbar"
     >
       {/* Metadata Section */}
       <Flex direction="column" gap="2">

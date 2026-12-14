@@ -365,6 +365,12 @@ class AdmissionGate:
         is how long this permit was held; it feeds the pool's typical hold
         time (``PoolDemand.hold_seconds_by_sample``). ``permit`` is the one this acquire returned: releasing it ends its place among
         the warm-start permits whether or not its record landed."""
+        if self._committed.reserves(self._pool) and (permit is None or permit._gate is not self):
+            # An index record's reservation is keyed by its permit: a release without it (or with another gate's) would return a slot another
+            # holder still uses and leave the reservation (and the memory the ledger counts for it) behind. Nothing changes: the caller's
+            # retry with the right permit returns the slot once.
+            msg = f"release of an index permit of pool {self._pool.value!r} without the permit it was granted"
+            raise TypeError(msg)
         now = self._clock()
         self._fold_permit_seconds(now)
         released = min(cost, self._in_use)
@@ -377,11 +383,6 @@ class AdmissionGate:
         if held_seconds is not None and held_seconds >= 0:
             self._sample_holds.append(held_seconds)
         self._wake_head()
-        if permit is None and self._committed.reserves(self._pool):
-            # An index record's reservation is keyed by its permit: without it the reservation (and the memory the ledger counts for it)
-            # stays until it ages out. The slot is back by now, so the caller's cleanup is not stuck; the error is for its author.
-            msg = f"release of an index permit of pool {self._pool.value!r} without the permit it was granted"
-            raise TypeError(msg)
 
     @contextlib.asynccontextmanager
     async def slot(self, cost: int = 1, timeout: float | None = None) -> AsyncIterator[bool]:

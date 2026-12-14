@@ -17,6 +17,7 @@ from __future__ import annotations
 import logging
 import time
 import types
+from typing import TYPE_CHECKING
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
@@ -32,6 +33,9 @@ from app.services.messaging.kafka.consumer.indexing_consumer import (
 from app.services.messaging.scheduling.interface import FairSchedulerConfig
 from app.services.resource_governor.models import Pool
 from tests.unit.services.messaging.governor_test_helpers import make_test_governor
+
+if TYPE_CHECKING:
+    from collections.abc import Iterator
 
 ENGAGED = "Backpressure engaged: both index pools saturated"
 CLEARED = "Backpressure cleared: "
@@ -100,6 +104,14 @@ def _turn(consumer: IndexingKafkaConsumer) -> None:
 
 
 _HELD: dict[tuple[int, Pool], list] = {}  # the permits the test holds, per consumer and pool (an index release names its permit)
+
+
+@pytest.fixture(autouse=True)
+def _clear_held() -> Iterator[None]:
+    """A test that ends saturated leaves its permits here; the next one must start with none (the registry is per test, kept across its flips)."""
+    _HELD.clear()
+    yield
+    _HELD.clear()
 
 
 async def _saturate(consumer: IndexingKafkaConsumer) -> None:

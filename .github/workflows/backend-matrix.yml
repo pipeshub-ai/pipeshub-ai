@@ -254,6 +254,7 @@ on:
       - 'backend/python/tests/unit/modules/pipeline/fakes.py'
       - 'backend/python/tests/unit/modules/transformers/test_entity_vectorstore_delete.py'
       - 'backend/python/tests/unit/services/artifact_registry/fakes.py'
+      - 'backend/python/tests/unit/services/messaging/governor_test_helpers.py'
       - 'backend/python/tests/unit/services/vector_db/test_strategy_contract.py'
       - 'backend/python/tests/unit/web/qa/lab.py'
       - 'backend/python/tests/permissions/graph.py'
@@ -382,7 +383,7 @@ jobs:
           - suite: messaging
             backend: redis-streams
             compose: integration/docker-compose.integration.messaging.yml
-            services: redis-messaging-it
+            services: redis-messaging-it redis-memcap-messaging-it redis62-memcap-messaging-it
             tests: tests/integration/messaging
             select: redis
           - suite: vector
@@ -519,6 +520,9 @@ jobs:
       ARANGO_TEST_PASSWORD: ensure-it-pass
       REDIS_IT_HOST: localhost
       REDIS_IT_PORT: ${{ matrix.redis_port || '6389' }}
+      # The Redis that runs at its memory limit with no eviction (redis-memcap-messaging-it): the stream-retention lease test fills it.
+      REDIS_MEMCAP_IT_PORT: '6390'
+      REDIS62_MEMCAP_IT_PORT: '6391'
       QDRANT_IT_HOST: localhost
       QDRANT_IT_PORT: '6343'
       KAFKA_IT_BOOTSTRAP: localhost:29192

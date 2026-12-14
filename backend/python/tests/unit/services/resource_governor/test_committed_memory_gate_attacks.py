@@ -15,6 +15,7 @@ from app.services.resource_governor.committed_memory import (
 from app.services.resource_governor.gate import AdmissionGate
 from app.services.resource_governor.models import Limits, Pool, ResourceSnapshot
 from app.services.resource_governor.registry import LimitRegistry
+from tests.support.eventually import until
 
 GIB = 1024 ** 3
 LIMIT = 6.5
@@ -36,6 +37,22 @@ class Clock:
 
     def __call__(self) -> float:
         return self.t
+
+
+class _Rechecks:
+    """Counts the admission checks a gate makes of its ledger, and what the last one answered: a negative assertion ("nothing more was
+    admitted") waits for the check that follows a wake instead of a delay."""
+
+    def __init__(self, ledger: ReservationLedger) -> None:
+        self.calls, self.last = 0, True
+        original = ledger.admits
+
+        def admits(pool: Pool, now: float) -> bool:
+            self.last = original(pool, now)
+            self.calls += 1
+            return self.last
+
+        ledger.admits = admits  # type: ignore[method-assign]
 
 
 def _ledger(first: float = 3.0, workers: int = 1) -> ReservationLedger:
@@ -67,8 +84,7 @@ async def test_a_waiter_cancelled_while_memory_refused_leaves_no_reservation() -
     ledger = _ledger(first=LINE * LIMIT - 0.2)
     gate = _gate(ledger, floor=0)
     task = asyncio.ensure_future(gate.acquire())
-    await asyncio.sleep(0.01)
-    assert gate.head_block == "memory"
+    assert await until(lambda: gate.head_block == "memory")
     task.cancel()
     with pytest.raises(asyncio.CancelledError):
         await task
@@ -90,14 +106,16 @@ def test_a_permit_never_released_stops_counting_and_is_forgotten() -> None:
 # 4. Release of another gate's permit on an index gate: nothing of this gate's ledger entries is ended by it, and the
 #    other gate's reservation is not ended either (keys are per pool).
 @pytest.mark.asyncio
-async def test_a_foreign_permit_ends_nothing_and_does_not_raise() -> None:
+async def test_a_foreign_permit_is_refused_and_ends_nothing() -> None:
     ledger = _ledger()
     heavy, light = _gate(ledger), _gate(ledger, pool=LIGHT)
     hp = await heavy.acquire()
     await light.acquire()
     before = ledger.outstanding_bytes()
-    light.release(permit=hp)  # wrong gate
+    with pytest.raises(TypeError):
+        light.release(permit=hp)  # wrong gate: refused before the slot is returned
     assert ledger.outstanding_bytes() == before
+    assert light.in_use == 1 and heavy.in_use == 1
 
 
 # 5. Released twice: the second release must not end someone else's reservation (ids are unique per gate).
@@ -127,12 +145,14 @@ def test_a_reading_without_a_working_set_keeps_the_last_room() -> None:
 async def test_a_blind_reading_does_not_open_a_pool_whose_limit_has_risen() -> None:
     ledger = _ledger(first=LINE * LIMIT - 0.3)
     gate = _gate(ledger, limit=60, floor=2)  # the limit the policy inflated while the gate refused
+    checks = _Rechecks(ledger)
     waiters = [asyncio.ensure_future(gate.acquire()) for _ in range(40)]
-    await asyncio.sleep(0.05)
-    assert gate.in_use == 2
+    assert await until(lambda: gate.in_use == 2 and gate.waiting == 38 and gate.head_block == "memory")
+    seen = checks.calls
     ledger.observe(_snap(None), 1.0)  # the probe could not read the working set
     gate.wake()
-    await asyncio.sleep(0.2)
+    assert await until(lambda: checks.calls > seen)  # the head asked again after the blind reading
+    assert checks.last is False
     assert gate.in_use == 2 and gate.waiting == 38
     for w in waiters:
         w.cancel()
@@ -214,24 +234,26 @@ async def test_memory_that_frees_suddenly_after_a_long_refusal_admits_no_more_th
     clock = Clock()
     ledger = _ledger(first=LINE * LIMIT - 0.3)  # 0.3 GiB under the line: nothing but the floor goes in
     gate = _gate(ledger, limit=60, floor=2, clock=clock)  # a limit the policy inflated while the gate refused; one clock for gate and readings
+    checks = _Rechecks(ledger)
     waiters = [asyncio.ensure_future(gate.acquire()) for _ in range(40)]
-    await asyncio.sleep(0.05)
-    assert gate.in_use == 2 and gate.waiting == 38  # the floor, and the rest refused
+    assert await until(lambda: gate.in_use == 2 and gate.waiting == 38 and gate.head_block == "memory")  # the floor, and the rest refused
     for t in range(15, 300, 15):  # a long refusal: readings change nothing
         clock.t = float(t)
         ledger.observe(_snap(LINE * LIMIT - 0.3), float(t))
     freed = 2.0  # another process lets go of 2 GiB at once
     clock.t = 300.0
     ledger.observe(_snap(LINE * LIMIT - 0.3 - freed), 300.0)
+    seen = checks.calls
     gate.wake()
-    await asyncio.sleep(0.2)
+    assert await until(lambda: checks.calls > seen)  # the head asked again, and the hold refused it
+    assert checks.last is False
     assert gate.in_use == 2  # memory another process let go is held for the relief hold: nothing is admitted into it at once
     clock.t = 361.0
     ledger.observe(_snap(LINE * LIMIT - 0.3 - freed), 361.0)
     reservation = 0.15 * ledger.ratio  # GiB per record
     room_for = int((freed + 0.3 - ledger.outstanding_bytes() / GIB) / reservation)  # what the room holds, before anything is admitted into it
     gate.wake()
-    await asyncio.sleep(0.3)
+    assert await until(lambda: gate.in_use > 2 and checks.last is False)  # admitted one at a time until a check finds the room used up
     admitted_after = gate.in_use - 2
     assert 0 < admitted_after <= room_for, f"{admitted_after} admitted after the free, the room held {room_for}"
     assert gate.waiting == 38 - admitted_after

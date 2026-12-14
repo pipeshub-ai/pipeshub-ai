@@ -780,6 +780,8 @@ export function NotificationsPanel() {
             </Text>
           )}
 
+          {listFilter !== 'archived' && rowExtension.top}
+
           {showListSkeleton ? (
             <ListSkeleton
               variant="two-line"
@@ -821,7 +823,7 @@ export function NotificationsPanel() {
             </Flex>
           ) : (
             <Flex direction="column">
-              {displayNotifications.map((n) => (
+              {displayNotifications.filter((n) => !rowExtension.hidden?.(n)).map((n) => (
                 <NotificationRow
                   key={n._id}
                   notification={n}

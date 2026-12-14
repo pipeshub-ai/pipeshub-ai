@@ -18,11 +18,11 @@ if TYPE_CHECKING:
     import random
 
 from app.services.resource_governor.controller import ResourceGovernor
+from app.services.resource_governor.feedback import DownstreamFeedback
 from app.services.resource_governor.models import Pool, ResourceSnapshot
 
 GIB = 1024 ** 3
 STEP = 0.5
-LAST_LEDGER: list = [None]  # the first governor's ledger of the last world run (for a test that reads it)
 
 
 @dataclass(frozen=True)
@@ -82,7 +82,7 @@ async def _simulate(w: W, variant: str, interval: float, want_trace: bool) -> di
     refused = [0]
     leads = []
     for _ in range(w.workers):
-        kw = {}
+        kw = {"feedback": DownstreamFeedback()}  # each governor reads its own: no throttle a test before it left in the default one
         if w.adaptive:
             kw["record_sources"], lead = _record_sources()
             leads.append(lead)
@@ -107,7 +107,6 @@ async def _simulate(w: W, variant: str, interval: float, want_trace: bool) -> di
                 return ok
             g._committed.admits = _adm  # type: ignore[method-assign]
         govs.append(g)
-        LAST_LEDGER[0] = getattr(g, "_committed", None)
     has_look = hasattr(govs[0], "_startup_brake_once")
     events = sorted([(interval / 3, "look"), (2 * interval / 3, "look")] * has_look
                     + [(interval * k, "sample") for k in range(1, int(w.horizon / interval) + 1)]
@@ -183,7 +182,7 @@ async def _simulate(w: W, variant: str, interval: float, want_trace: bool) -> di
     modes = [getattr(g, "record_mode", "?") for g in govs]
     out = {"mode": modes[0], "killed_at": killed, "peak": round(peak, 3), "adm_h": n_adm[Pool.INDEX_HEAVY], "adm_l": n_adm[Pool.INDEX_LIGHT],
            "done_h": n_done[Pool.INDEX_HEAVY], "done_l": n_done[Pool.INDEX_LIGHT], "by150": by150, "done150": done150,
-           "refused_mem": refused[0], "max_h": max_inflight_h, "ratio": round(getattr(led, "ratio", 0.0), 2) if led else None}
+           "refused_mem": refused[0], "max_h": max_inflight_h, "ratio": round(getattr(led, "ratio", 0.0), 2) if led else None, "ledger": led}
     if want_trace:
         out["trace"] = tr
     return out
@@ -223,7 +222,6 @@ def gen(kind: str, rng: random.Random) -> W:
 
 def _record_sources():  # noqa: ANN202
     from app.services.llm_gateway.embed_window import Headroom, KeyReading, KeysReading
-    from app.services.resource_governor.feedback import DownstreamFeedback
     from app.services.resource_governor.record_wiring import RecordSources
     from app.services.resource_governor.signals import RecordLeadMeter, VectorWriteStats
 

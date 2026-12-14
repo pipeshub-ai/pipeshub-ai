@@ -76,6 +76,8 @@ EDITED = {
         "parse_ceiling", "parse_lease_pool",  # one heavy lease for both tiers, only with USE_PARSING_SERVICE and PARSING_SERVICE_CONCURRENCY set; otherwise unchanged
         "RequeueWithoutAttempt.pauses_consumer",  # read only by the PostgreSQL consumer's stage admission, not by a memory gate
         "RequeueWithoutAttempt.queued_reason",  # the reason shown while queued; read by no gate
+        "RequeueWithoutAttempt.keeps_delivery_count",  # class default read only by the consumers' hand-back arm; no gate, permit or memory charge
+        "RequeueWithoutAttempt.requeue_payload",  # fields a hand-back adds to the re-published message; read only by first_admission_kwargs, no gate
         "RequeueWithoutAttempt.__init__",  # adds the level the consumer logs the hand-back at; reserves nothing
         "RequeueWithoutAttempt.queued_reason",  # the reason a handed-back record shows while queued; reserves nothing
         "ParseAdmissionTimeout.__init__",  # sets that text on the instance after the unchanged super().__init__; the wait and its accounting are as before (test_queued_reason_pins)
@@ -129,8 +131,13 @@ EDITED = {
         "downstream_read_pause", "read_pausing_services", "held_pools", "held_downstream",
         # A planned stop releases the records its drain cut short and lets their attempts finish (TS2-1B): crash
         # bookkeeping in a consumer's stop and a record's way out; no gate, permit or memory charge.
-        "finish_attempt", "_finish_attempt", "assign:RELEASE_TIMEOUT_S", "class RecordTasks", "RecordTasks:Expr",
+        "finish_attempt", "assign:RELEASE_TIMEOUT_S", "class RecordTasks", "RecordTasks:Expr",
         "RecordTasks.__init__", "RecordTasks.track", "RecordTasks._cancel_and_wait", "RecordTasks.release",
+        # Crash bookkeeping, no gate, permit or memory charge: an attempt's unfinished count is read and written through its process's
+        # epoch (``unfinished_score``, ``start_charged_attempt``, ``finish_charged_attempt``) in place of the three plain wrappers
+        # (``unfinished_attempts``, ``start_attempt``, ``finish_attempt``), and a crash is charged by the records that process was running.
+        "start_attempt", "unfinished_score", "new_attempt_token", "start_charged_attempt", "finish_charged_attempt", "_finish_charged_attempt",
+        "process_epoch", "class _Epoch", "_Epoch.pid", "_Epoch.name", "_Epoch:Expr", "assign:UNFINISHED_LIMIT",
         # A wait for capacity wrapped by a reader's own error is found again at the handler boundary and handed back,
         # not failed as a bad file: a read of an exception's cause chain, and the existing wording as a name. No gate,
         # permit or memory charge.
@@ -165,6 +172,9 @@ EDITED = {
         # (_sample_once, report_memory_incident) and shown in admission_explain: no limit, state or
         # admission outcome changes. Reason: load notifications must not miss an entry a delayed read skipped.
         "ResourceGovernor._count_brake_entries",
+        # Read-only: how long the oldest queued event has waited, registered by a consumer and shown as stats()["waiting"] (absent until
+        # a source registers). No limit, state or admission outcome changes.
+        "ResourceGovernor.add_waiting_source", "ResourceGovernor._waiting_stats",
     },
 }
 

@@ -65,6 +65,7 @@ RELIEF_MIN_FRACTION = 0.02
 RELEASE_SETTLE_READINGS = 3
 #: Own releases are netted out of a fall for this many readings.
 RELEASE_NET_READINGS = 6
+MAX_RELEASED_KEPT = 4096  # released records kept for a fall to excuse, whatever the readings (a probe that stays blind never prunes them)
 #: Memory that moves less than this share of the limit between two readings has stopped moving.
 FLAT_FRACTION = 0.0025
 #: A record still rising is taken to end at this multiple of what its rate gives over its age (it has as long to go as it has been going).
@@ -167,6 +168,7 @@ class ReservationLedger:
         self._extra_gb = 0.0  # declared size of the records that reading saw: the rise is theirs, and leaves with them
         self._rising_age = 0.0  # age of the youngest overdue record when the last reading saw memory rising that the younger records cannot explain (0: none)
         self._ever_reserved = False
+        self._saved_horizons: dict[Pool, float] = self._horizons()  # the landing horizons as of the last reading (``_outstanding`` decays against them)
 
     @property
     def ratio(self) -> float:
@@ -193,10 +195,13 @@ class ReservationLedger:
                 if self._settling == 0 and self._readings > self._settled_through:
                     self._settling = RELEASE_SETTLE_READINGS
                 # A ratio not yet learned up to what the records hold would excuse too little of the fall, and the rest would be held as
-                # others' memory and taken off the base.
-                self._released.append(_Released(
-                    self._readings, max(self._ratio.value, self._holding) * held.declared_gb * GIB, self._holding * held.declared_gb * GIB,
-                ))
+                # others' memory and taken off the base. Before the first reading there is no fall to excuse (the reading will already be without
+                # this record), and readings that stay blind never prune the list, so it is capped: a gap drops its oldest entries.
+                if self._readings > 0:
+                    self._released.append(_Released(
+                        self._readings, max(self._ratio.value, self._holding) * held.declared_gb * GIB, self._holding * held.declared_gb * GIB,
+                    ))
+                    del self._released[:-MAX_RELEASED_KEPT]
                 self._turned += 1
             elif not held.landed:
                 held.landed = True
@@ -224,80 +229,91 @@ class ReservationLedger:
 
     # -- readings ---------------------------------------------------------------------------------------------------------
     def observe(self, snapshot: ResourceSnapshot, now: float) -> None:
+        with self._lock:
+            readings = self._readings
+            self._observe(snapshot, now)
+            if self._readings != readings:
+                # Saved with the time the room was read at: a lead sample that lands later (``settle``) applies from the next reading, so it
+                # cannot shorten the horizon an older open record is charged over and open room the reading has not.
+                self._saved_horizons = self._horizons()
+
+    def _observe(self, snapshot: ResourceSnapshot, now: float) -> None:
         raw = snapshot.mem_working_set_raw_bytes if snapshot.mem_working_set_raw_bytes is not None else snapshot.mem_working_set_bytes
         limit = snapshot.mem_limit_bytes
-        with self._lock:
-            before, self._now = self._read_at, now
-            for key in [k for k, v in self._open.items() if now - v.admitted_at >= LEAK_SECONDS]:
-                del self._open[key]
-            # What this process's records could still add since the last reading (the cgroup's, every worker's): a rise up to it may be theirs.
-            ours_due = self._outstanding() * self._workers if self._room is not None else 0.0
-            if raw is None or not limit:
-                # A reading without a working set (the probe could not read it) says nothing: the last room stays, with the time it was read at,
-                # so a pool whose limit has risen is not opened wide by a blind reading. Before the first reading there is no room (nothing refused).
-                return
-            self._read_at = now
-            # The line is a share of the cgroup's raw limit: a baseline credited to growth (``mem_pressure``) is memory the cgroup really holds.
-            self._room = LINE * limit - raw
-            previous, self._last = self._last, raw
-            settling, self._settling = self._settling > 0, max(0, self._settling - 1)
-            self._readings += 1
-            if settling and self._settling == 0:
-                self._settled_through = self._readings
-            if previous is not None and limit and self._ever_reserved:
-                returned = self._take_back(raw - previous)
+        before, self._now = self._read_at, now
+        # What this process's records could still add since the last reading (the cgroup's, every worker's): a rise up to it may be theirs.
+        ours_due = self._outstanding() * self._workers if self._room is not None else 0.0
+        if raw is None or not limit:
+            # A reading without a working set (the probe could not read it) says nothing: the last room stays, with the time it was read at,
+            # so a pool whose limit has risen is not opened wide by a blind reading. Before the first reading there is no room (nothing refused).
+            return
+        # A record whose permit was never given back is dropped once a reading is there to confirm it (a blind reading keeps every
+        # open record: the room it is charged against has not moved).
+        for key in [k for k, v in self._open.items() if now - v.admitted_at >= LEAK_SECONDS]:
+            del self._open[key]
+        self._holds = [(t, b) for t, b in self._holds if now - t < RELIEF_HOLD_SECONDS]  # observation-side expiry: admits() only reads
+        self._read_at = now
+        # The line is a share of the cgroup's raw limit: a baseline credited to growth (``mem_pressure``) is memory the cgroup really holds.
+        self._room = LINE * limit - raw
+        previous, self._last = self._last, raw
+        settling, self._settling = self._settling > 0, max(0, self._settling - 1)
+        self._readings += 1
+        if settling and self._settling == 0:
+            self._settled_through = self._readings
+        if previous is not None and limit and self._ever_reserved:
+            returned = self._take_back(raw - previous)
+            if self._base is not None:
+                # The fall was taken off the base. Of what came back, only the part this process's own records cannot explain goes back on
+                # it: a rise that may be theirs stays theirs, so the learned ratio errs high.
+                self._base += int(min(returned, max(0.0, raw - previous - ours_due)))
+            self._released = [e for e in self._released if self._readings - e.at <= RELEASE_NET_READINGS]
+            # The fall is first the memory this process released (each released byte excuses a fall once, whatever the readings it
+            # drains over): the bytes the reading still held of it, then what its excuse has above them; only what is left of it was
+            # freed by someone else.
+            fall = self._net_releases(previous - raw)
+            if fall >= RELIEF_MIN_FRACTION * limit:
+                self._holds.append((now, int(fall)))
                 if self._base is not None:
-                    # The fall was taken off the base. Of what came back, only the part this process's own records cannot explain goes back on
-                    # it: a rise that may be theirs stays theirs, so the learned ratio errs high.
-                    self._base += int(min(returned, max(0.0, raw - previous - ours_due)))
-                self._released = [e for e in self._released if self._readings - e.at <= RELEASE_NET_READINGS]
-                # The fall is first the memory this process released (each released byte excuses a fall once, whatever the readings it
-                # drains over): the bytes the reading still held of it, then what its excuse has above them; only what is left of it was
-                # freed by someone else.
-                fall = self._net_releases(previous - raw)
-                if fall >= RELIEF_MIN_FRACTION * limit:
-                    self._holds.append((now, int(fall)))
-                    if self._base is not None:
-                        self._base -= int(fall)
-            live = list(self._open.values())
-            # Memory still rising beyond what the records still inside their lead-time horizon can explain (each at most its own
-            # reservation, spread over its horizon) comes from records that should have landed by now: they are still landing, however early they said
-            # ``land()``. The horizon then follows the youngest of them (it has as long to go as it has been going).
-            base = {pool: self._base_horizon(pool) for pool in self._leads}
-            overdue = [v for v in live if now - v.admitted_at >= base[v.pool] and v.admitted_at <= before]
-            span = now - before
-            explained = sum(
-                self._ratio.value * v.declared_gb * min(1.0, span / base[v.pool]) for v in live if now - v.admitted_at < base[v.pool]
-            ) * GIB
-            rising = (
-                previous is not None and bool(limit) and bool(overdue) and now > before
-                and (raw - previous) / self._workers - explained > FLAT_FRACTION * limit
-            )
-            by_overdue = min(now - v.admitted_at for v in overdue) if rising else 0.0
-            # And, with nothing admitted since the previous reading, whatever rise there is belongs to the records there are: the oldest
-            # of them has been rising that long.
-            alone = (
-                previous is not None and bool(limit) and bool(live) and now > before and all(v.admitted_at <= before for v in live)
-                and raw - previous > FLAT_FRACTION * limit
-            )
-            self._rising_age = max(by_overdue, max(now - v.admitted_at for v in live) if alone else 0.0)
-            self._extra, self._extra_gb = 0.0, sum(v.declared_gb for v in live)
-            if previous is not None and live and now > before and raw > previous:
-                mean_age = sum(now - v.admitted_at for v in live) / len(live)
-                # This worker's share of the cgroup's rise: its outstanding is charged against its share of the room.
-                self._extra = (raw - previous) / self._workers / (now - before) * min(EXTENSION_MAX_SECONDS, EXTENSION_SHARE * mean_age)
-            declared = sum(v.declared_gb for v in live)
-            if declared <= 0:
-                self._base = raw  # nothing of ours is in the reading: all of it is the others'
-                self._holding = 0.0
-                return
-            if self._base is None:
-                self._base = max(0, raw - int(declared * GIB))
-                return
-            self._holding = self._open_bytes(raw) / GIB / declared
-            if raw <= self._base:
-                return
-            self._learn(raw, previous, before, now, live, declared, settling=settling, limit=limit)
+                    self._base -= int(fall)
+        live = list(self._open.values())
+        # Memory still rising beyond what the records still inside their lead-time horizon can explain (each at most its own
+        # reservation, spread over its horizon) comes from records that should have landed by now: they are still landing, however early they said
+        # ``land()``. The horizon then follows the youngest of them (it has as long to go as it has been going).
+        base = {pool: self._base_horizon(pool) for pool in self._leads}
+        overdue = [v for v in live if now - v.admitted_at >= base[v.pool] and v.admitted_at <= before]
+        span = now - before
+        explained = sum(
+            self._ratio.value * v.declared_gb * min(1.0, span / base[v.pool]) for v in live if now - v.admitted_at < base[v.pool]
+        ) * GIB
+        rising = (
+            previous is not None and bool(limit) and bool(overdue) and now > before
+            and (raw - previous) / self._workers - explained > FLAT_FRACTION * limit
+        )
+        by_overdue = min(now - v.admitted_at for v in overdue) if rising else 0.0
+        # And, with nothing admitted since the previous reading, whatever rise there is belongs to the records there are: the oldest
+        # of them has been rising that long.
+        alone = (
+            previous is not None and bool(limit) and bool(live) and now > before and all(v.admitted_at <= before for v in live)
+            and raw - previous > FLAT_FRACTION * limit
+        )
+        self._rising_age = max(by_overdue, max(now - v.admitted_at for v in live) if alone else 0.0)
+        self._extra, self._extra_gb = 0.0, sum(v.declared_gb for v in live)
+        if previous is not None and live and now > before and raw > previous:
+            mean_age = sum(now - v.admitted_at for v in live) / len(live)
+            # This worker's share of the cgroup's rise: its outstanding is charged against its share of the room.
+            self._extra = (raw - previous) / self._workers / (now - before) * min(EXTENSION_MAX_SECONDS, EXTENSION_SHARE * mean_age)
+        declared = sum(v.declared_gb for v in live)
+        if declared <= 0:
+            self._base = raw  # nothing of ours is in the reading: all of it is the others'
+            self._holding = 0.0
+            return
+        if self._base is None:
+            self._base = max(0, raw - int(declared * GIB))
+            return
+        self._holding = self._open_bytes(raw) / GIB / declared
+        if raw <= self._base:
+            return
+        self._learn(raw, previous, before, now, live, declared, settling=settling, limit=limit)
 
     def _net_releases(self, fall: float) -> float:
         """Nets a fall of the reading against this process's releases and returns what is left of it."""
@@ -397,7 +413,7 @@ class ReservationLedger:
         """Reservations at the time of the reading the room comes from; a record admitted after it counts whole."""
         own = self._ratio.value
         ratio = own if ratio is None else min(own, max(MIN_COMMITTED_RATIO, ratio))
-        ref, before, fresh, held_gb, horizons = self._read_at, 0.0, 0.0, 0.0, self._horizons()
+        ref, before, fresh, held_gb, horizons = self._read_at, 0.0, 0.0, 0.0, self._saved_horizons
         for v in self._open.values():
             if v.admitted_at >= ref:
                 fresh += ratio * v.declared_gb
@@ -409,8 +425,8 @@ class ReservationLedger:
         return max(before * GIB, self._extra * still_held * ratio / own) + fresh * GIB
 
     def _holds_bytes(self, now: float) -> int:
-        self._holds = [(t, b) for t, b in self._holds if now - t < RELIEF_HOLD_SECONDS]
-        return sum(b for _, b in self._holds)
+        """The bytes held as freed by others at *now*: read-only, so an admission check cannot change what a reading restores."""
+        return sum(b for t, b in self._holds if now - t < RELIEF_HOLD_SECONDS)
 
 
 def committed_declared_gb() -> dict[Pool, float]:

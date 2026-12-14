@@ -21,6 +21,7 @@ from app.services.resource_governor.gate import AdmissionGate
 from app.services.resource_governor.memory_ratio import RatioTracker
 from app.services.resource_governor.models import Limits, Pool, ResourceSnapshot
 from app.services.resource_governor.registry import LimitRegistry
+from tests.support.eventually import until
 
 GIB = 1024 ** 3
 LIMIT = 6.5
@@ -29,8 +30,8 @@ DECLARED = {HEAVY: 0.15, LIGHT: 0.02}
 HORIZON = 2 * LEDGER_LEAD_PRIOR_S  # until five records have landed: 90 s
 
 
-def _snap(used_gib: float) -> ResourceSnapshot:
-    used = int(used_gib * GIB)
+def _snap(used_gib: float | None) -> ResourceSnapshot:
+    used = None if used_gib is None else int(used_gib * GIB)  # None: a probe that could not read the working set
     return ResourceSnapshot(
         cpu_quota=4.0, cpu_utilisation=0.1, cpu_throttled_ratio=0.0, cpu_pressure=0.0, mem_limit_bytes=int(LIMIT * GIB),
         mem_working_set_bytes=used, mem_working_set_raw_bytes=used, source="test",
@@ -277,20 +278,37 @@ def test_a_governor_that_never_admitted_an_index_record_holds_nothing() -> None:
 
 
 # -- the gate -------------------------------------------------------------------------------------------------------------
-def _gate(ledger: ReservationLedger, limit: int = 8, floor: int = 2) -> AdmissionGate:
-    return AdmissionGate(HEAVY, LimitRegistry(Limits(values=dict.fromkeys(Pool, limit))), committed=ledger, floor=floor)
+class _Clock:
+    """One clock for a gate and the readings fed to its ledger."""
+
+    def __init__(self) -> None:
+        self.t = 0.0
+
+    def __call__(self) -> float:
+        return self.t
+
+
+def _gate(ledger: ReservationLedger, limit: int = 8, floor: int = 2, clock: _Clock | None = None) -> AdmissionGate:
+    kw = {} if clock is None else {"clock": clock}
+    return AdmissionGate(HEAVY, LimitRegistry(Limits(values=dict.fromkeys(Pool, limit))), committed=ledger, floor=floor, **kw)
 
 
 @pytest.mark.asyncio
 async def test_the_gate_never_refuses_below_its_floor_and_then_refuses_with_head_block_memory() -> None:
     ledger = _ledger(first=LINE * LIMIT - 0.2)
-    gate = _gate(ledger)
+    clock = _Clock()
+    gate = _gate(ledger, clock=clock)
     assert await gate.acquire(timeout=0) is not None
     assert await gate.acquire(timeout=0) is not None  # the floor
     waiter = asyncio.ensure_future(gate.acquire(timeout=5))
-    await asyncio.sleep(0.01)
-    assert gate.head_block == "memory"
-    ledger.observe(_snap(1.0), 1.0)
+    assert await until(lambda: gate.head_block == "memory")
+    assert not waiter.done()
+    ledger.observe(_snap(1.0), 1.0)  # memory another process held is gone: room opens, and the fall is held for RELIEF_HOLD_SECONDS
+    clock.t = 1.0
+    gate.wake()
+    assert await until(lambda: gate.head_block == "memory")
+    assert not waiter.done()  # still inside the hold: the gate refuses (it did not, on a clock far past the reading's)
+    clock.t = 1.0 + RELIEF_HOLD_SECONDS + 1.0
     gate.wake()
     assert await asyncio.wait_for(waiter, 3) is not None
 
@@ -369,16 +387,26 @@ def test_the_build_time_reading_counts_from_the_governors_clock() -> None:
 
 @pytest.mark.asyncio
 async def test_an_index_permit_cannot_be_released_without_the_permit_it_was_granted() -> None:
-    """The ledger keys a reservation by its permit: a release that does not name it would leave the reservation (and the memory counted for
-    it) until it ages out, so the gate refuses it. A pool that reserves nothing (a parse pool) still releases by count."""
-    gate = _gate(_ledger())
-    permit = await gate.acquire()
-    assert permit is not None
-    with pytest.raises(TypeError):
-        gate.release()
-    assert gate.in_use == 0  # the slot is back before the error: a caller's cleanup is not stuck
-    assert ledger_of(gate).outstanding_bytes(0.0) > 0  # the reservation stays until it ages out: the error is for the caller's author
-    gate.release(permit=permit)  # (the permit was spent: nothing more is returned)
+    """The ledger keys a reservation by its permit: a release that does not name it is refused before anything changes (no slot returned, no
+    completion counted, the reservation kept), so a retry with the right permit returns the slot once. A pool that reserves nothing (a parse
+    pool) still releases by count."""
+    ledger = _ledger()
+    gate = _gate(ledger)
+    first, second = await gate.acquire(), await gate.acquire()
+    assert first is not None and second is not None
+    held = ledger.outstanding_bytes(0.0)
+    other = await _gate(_ledger()).acquire()
+    for given in (None, other):  # no permit, then another gate's
+        with pytest.raises(TypeError):
+            gate.release(permit=given)
+        assert gate.in_use == 2  # the second holder is still counted
+        assert ledger.outstanding_bytes(0.0) == held  # and both reservations are kept
+        assert gate.drain_demand().completions == 0
+    gate.release(permit=first)
+    assert gate.in_use == 1
+    assert ledger.outstanding_bytes(0.0) < held
+    gate.release(permit=second)
+    assert gate.in_use == 0 and ledger._open == {}
     parse = AdmissionGate(Pool.LIGHT_PARSE, LimitRegistry(Limits(values=dict.fromkeys(Pool, 3))), committed=_ledger())
     assert await parse.acquire() is not None
     parse.release()
@@ -544,7 +572,7 @@ def _a_pool_turning_over_every_sample(samples: int, *, ramp: bool) -> list[float
     """Six records at 6x declared, one released and one replacement admitted every sample; each release's bytes stay in the reading
     for three samples. *ramp*: a record's memory rises linearly to 6x over the 90 s horizon, else it holds 6x from its admission."""
     ledger = _ledger(first=1.0)
-    admitted = {key: 0.0 for key in range(1, 7)}
+    admitted = dict.fromkeys(range(1, 7), 0.0)
     for key in admitted:
         ledger.reserve(HEAVY, key, 0.0)
     ledger._sized = True
@@ -605,3 +633,62 @@ def test_a_rise_the_records_admitted_since_can_explain_is_not_given_back_to_the_
     ledger.observe(_snap(3.9), 11.0)  # it may be theirs, as much as it may be the others' taking memory back
     assert ledger._holds_bytes(11.0) == pytest.approx(1.1 * GIB, abs=2)
     assert ledger._base == 3 * GIB
+
+
+# -- review round: bounded history, blind readings, saved horizons, read-only admission -----------------------------------------
+def test_a_release_before_the_first_reading_is_not_kept_and_blind_readings_keep_the_history_bounded() -> None:
+    from app.services.resource_governor.committed_memory import MAX_RELEASED_KEPT
+
+    ledger = ReservationLedger(DECLARED)
+    ledger.reserve(HEAVY, 0, 0.0)
+    ledger.settle(HEAVY, 0, 1.0, released=True)  # no reading yet: nothing to excuse
+    assert ledger._released == []
+    ledger.observe(_snap(3.0), 2.0)
+    for key in range(1, MAX_RELEASED_KEPT + 500):  # the probe goes blind and records keep completing
+        ledger.reserve(HEAVY, key, 3.0)
+        ledger.settle(HEAVY, key, 3.0, released=True)
+        ledger.observe(_snap(None), 3.0)
+    assert len(ledger._released) == MAX_RELEASED_KEPT
+
+
+def test_a_blind_reading_does_not_forget_an_open_record_past_the_leak_age() -> None:
+    from app.services.resource_governor.committed_memory import LEAK_SECONDS
+
+    ledger = _ledger(first=LINE * LIMIT - 0.5)
+    ledger.reserve(HEAVY, 1, 0.0)
+    ledger.observe(_snap(None), LEAK_SECONDS + 1.0)
+    assert (HEAVY, 1) in ledger._open  # still held: nothing confirmed it gone
+    assert ledger.outstanding_bytes() > 0
+    assert not ledger.admits(HEAVY, LEAK_SECONDS + 1.0)  # and still charged against the room the last reading left
+    ledger.observe(_snap(LINE * LIMIT - 0.5), LEAK_SECONDS + 2.0)  # a reading confirms it: the leak is dropped
+    assert (HEAVY, 1) not in ledger._open
+
+
+def test_a_lead_sample_that_lands_between_readings_does_not_shorten_an_older_records_horizon() -> None:
+    ledger = _ledger()
+    ledger.reserve(HEAVY, 1, 0.0)
+    ledger.observe(_snap(3.0), 20.0)
+    before = ledger.outstanding_bytes()
+    for key in range(10, 16):  # records admitted after the reading land in 1 s: the lead meter now says "short"
+        ledger.reserve(HEAVY, key, 20.0)
+        ledger.settle(HEAVY, key, 21.0)
+        ledger.settle(HEAVY, key, 21.0, released=True)  # and leave: only the older record is open
+    assert ledger.outstanding_bytes() == before  # its charge is what the last reading set
+    ledger.observe(_snap(3.0), 25.0)  # the next reading applies the new horizon
+    assert ledger._saved_horizons[HEAVY] < HORIZON
+
+
+def test_an_admission_check_after_the_hold_expired_does_not_change_what_the_next_reading_restores() -> None:
+    def run(*, check: bool) -> int | None:
+        ledger = _ledger(first=5.0)
+        _with_a_record_ever(ledger)
+        ledger.observe(_snap(2.0), 10.0)  # another process frees 3 GiB: held, and taken off the base
+        base = ledger._base
+        assert base is not None and ledger._holds_bytes(10.0) > 0
+        late = 10.0 + RELIEF_HOLD_SECONDS + 5.0
+        if check:
+            ledger.admits(HEAVY, late)
+        ledger.observe(_snap(5.0), late)  # it comes back after the hold
+        return ledger._base
+
+    assert run(check=True) == run(check=False)

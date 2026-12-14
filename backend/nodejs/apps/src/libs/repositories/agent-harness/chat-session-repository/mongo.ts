@@ -19,6 +19,7 @@ import {
 import { accountedOf, ownedSessionKey } from '../history-source/mongo';
 import { readByOthers } from '../../../../modules/enterprise_search/utils/earlier-turns';
 import type { TurnRole } from '../../../../modules/agent-harness/domain/session-roles';
+import { getConversationRepository } from '../../conversation';
 
 const hasValidIds = (scope: SessionExecutionScope): boolean =>
   [scope.sessionId, scope.orgId, scope.actorId].every((value) =>
@@ -29,6 +30,16 @@ const sessionKind = (scope: SessionExecutionScope): Record<string, unknown> =>
   scope.agentKey !== undefined && scope.agentKey.length > 0
     ? { agentKey: scope.agentKey, sessionType: 'agent' }
     : { sessionType: 'chat' };
+
+/** An answer, or an error in its place, is in the session: an unpinned one's loop is chosen (`SessionPlacement.unanswered`). */
+const answered = async (scope: SessionExecutionScope): Promise<boolean> =>
+  (
+    await getConversationRepository().listMessages(scope.sessionId, {
+      orgId: scope.orgId,
+      limit: 1,
+      messageTypes: ['bot_response', 'error'],
+    })
+  ).length > 0;
 
 export class HarnessChatSessionRepository implements ChatSessionRepository<Tx> {
   async findExecutionBinding(
@@ -68,9 +79,12 @@ export class HarnessChatSessionRepository implements ChatSessionRepository<Tx> {
       .select('+sessionType +harnessVersion userId title')
       .lean();
     if (session === null) return null;
+    const owner = String(session.userId) === scope.actorId;
     return {
-      audience: String(session.userId) === scope.actorId ? 'owner' : 'shared',
-      ...(typeof session.title === 'string' ? { title: session.title } : {}),
+      audience: owner ? 'owner' : 'shared',
+      ...(owner && typeof session.title === 'string'
+        ? { title: session.title }
+        : {}),
     };
   }
 
@@ -96,6 +110,9 @@ export class HarnessChatSessionRepository implements ChatSessionRepository<Tx> {
       inProject,
       ...(inProject ? { projectId: String(session.projectId) } : {}),
       durable: session.harnessVersion === 'durable-v1',
+      ...(session.harnessVersion !== undefined || (await answered(scope))
+        ? {}
+        : { unanswered: true }),
     };
   }
 
