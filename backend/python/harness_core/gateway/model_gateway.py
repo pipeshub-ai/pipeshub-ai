@@ -363,7 +363,7 @@ class ModelGateway:
         loop run's own calls take; unset, no limit.
         ``cut_calls``: how long a cut call's bound stays held and the output rate a model is estimated at before
         one of its calls finished here (WP-66, ``cut_calls``).
-        ``usage``: where each call is also recorded and checked beyond the run's ledger account (an edition's
+        ``usage``: where each call is also recorded and checked beyond the run's ledger account (a build's
         usage record and balances); unset, nowhere."""
         self._verifier = verifier
         self._grants = grants
@@ -554,7 +554,7 @@ class ModelGateway:
         completion_id = self._ids.new_id(wire.id_prefix)
         token = trace.token
         assert token is not None
-        metered = _metered(subject, grant, granted, resolved, completion_id, estimate, trace)
+        metered = _metered(account, grant, granted, resolved, completion_id, estimate, trace)
         await self._admit_usage(metered, log)
         try:
             slot = await self._slot(
@@ -1286,7 +1286,7 @@ class _StreamEnd:
 
 
 def _metered(
-    subject: _Subject,
+    account: RunAccountRef,
     grant: RunModelGrant,
     granted: GrantedModel,
     resolved: ResolvedRoute,
@@ -1295,9 +1295,10 @@ def _metered(
     trace: _Trace,
 ) -> GatewayCall:
     metering = resolved.metering
+    org_id, run_id = dataclasses.astuple(account)
     return GatewayCall(
-        org_id=subject.tenant,
-        run_id=subject.run_key,
+        org_id=org_id,
+        run_id=run_id,
         session_id=trace.run.scope if trace.run is not None else "",
         actor_id=grant.actor,
         completion_id=completion_id,

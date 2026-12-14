@@ -118,7 +118,7 @@ async def test_pa1_by_key_and_name() -> None:
 
 async def test_a_resolved_route_tells_a_usage_hook_its_configured_entry_without_the_key() -> None:
     """What the gateway's usage hook reads of a route (``GatewayCall.metering``): the provider and model as configured,
-    and the entry's other fields (an edition's marks on it), never the key."""
+    and the entry's other fields (marks a build adds to it), never the key."""
     document = copy.deepcopy(AI_MODELS)
     document["llm"][0]["_mark"] = "kept"
     access = ConfiguredModelAccess(FakeConfig(document), transports=Builds())  # type: ignore[arg-type]

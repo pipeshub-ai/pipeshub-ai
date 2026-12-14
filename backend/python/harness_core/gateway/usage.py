@@ -37,7 +37,7 @@ class GatewayCall:
     provider: str
     # The gateway's estimate of the prompt, in tokens.
     prompt_tokens: int
-    # The grant's other string fields, for an edition's own use (``RunModelGrant.carried``).
+    # The grant's other string fields, for a build's own use (``RunModelGrant.carried``).
     carried: tuple[tuple[str, str], ...] = ()
     # The route's configured entry without its secrets (``ResolvedRoute.metering``); empty: the route has none.
     metering: Mapping[str, object] = field(default_factory=dict[str, object])
