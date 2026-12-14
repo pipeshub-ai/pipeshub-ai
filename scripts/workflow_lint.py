@@ -19,8 +19,8 @@ the job can then do with its token, its secrets and the text it reads:
               (a non-blank reason) and its file is signed off by content (the SHA-256 of its bytes) in
               .github/workflow-trust-pins.json; an entry with no reason, whose workflow is not pinned, or that excuses
               nothing, fails. scripts/test_workflow_trust.py checks privileged workflows against its
-              PINNED_PRIVILEGED_WORKFLOWS map (same digest): the workflow must be in that map too, as a literal entry
-              or through a pins file that test loads into it.
+              PINNED_PRIVILEGED_WORKFLOWS map (same digest), so the workflow must be in that map too: here a literal
+              entry in that test (a copy of this repository may also load pins into the map from a file).
 - WF-TESTPATH every test file a `run:` step names exists under the repository root or a literal
               `working-directory` / `cd` target of that step; a removed test cannot leave a job pointing at it.
 - WF-OWNERS   .github/CODEOWNERS names an owner for the paths that change what CI, releases and installs trust.
@@ -48,8 +48,8 @@ EXCEPTIONS = Path("contracts/supply-chain/workflow-exceptions.json")
 #: A copy of this repository may add exceptions of its own in a file of the same name here (as scripts/supply_chain.py does).
 EXTRA_EXCEPTIONS = Path("contracts/supply-chain/extra/workflow-exceptions.json")
 #: The workflows whose privileged trigger has had a security sign-off by content. scripts/test_workflow_trust.py checks the
-#: same digests in its PINNED_PRIVILEGED_WORKFLOWS map; a privileged workflow must be in that map too (a literal entry, or a
-#: pins file that test loads into it).
+#: same digests in its PINNED_PRIVILEGED_WORKFLOWS map, so a privileged workflow must be in that map too: here a literal entry
+#: in that test (a copy of this repository may also load pins into the map from a file).
 TRUST_PINS = Path(".github/workflow-trust-pins.json")
 #: The job an exception for a whole workflow (its trigger) names.
 WHOLE_WORKFLOW = "*"
