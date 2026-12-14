@@ -1711,7 +1711,8 @@ export function MessageList({
             )}
             */}
             {isLast && !pair.isStreaming && <FollowupChips citationMaps={pair.citationMaps} />}
-            {isLast && !pair.isStreaming && pair.answerChoices && (
+            {/* A hidden answer's choices would say what it said. */}
+            {isLast && !pair.isStreaming && !pair.answerHidden && pair.answerChoices && (
               <AnswerChoicesSlot block={pair.answerChoices} citationMaps={pair.citationMaps} />
             )}
             <BuiltinResultRows rows={builtinRows} rowKey={builtinRowKey} afterPairs={index + 1} last={isLast} />

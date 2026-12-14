@@ -249,6 +249,19 @@ describe('FU-6: suggested next steps', () => {
     expect(getFollowups).not.toHaveBeenCalled();
   });
 
+  it('no answer choices under a hidden answer: they would say what it said', async () => {
+    const choices = { id: 'blk-1', label: 'Pick another', options: [{ id: 'o1' }, { id: 'o2' }] };
+    thread.messages[3] = {
+      ...thread.messages[3]!,
+      metadata: { custom: { answerHidden: { redacted: true, reason: 'no_longer_accessible' }, answerChoices: choices } },
+    };
+    openConversation();
+    renderChat();
+    await screen.findAllByRole('article');
+    await Promise.resolve();
+    expect(screen.queryByTestId('answer-choices')).toBeNull();
+  });
+
   it('CTL-5: shown whatever an older Labs page stored for the retired switch', async () => {
     useFeatureFlagsStore.setState({ flags: { ENABLE_FOLLOWUP_SUGGESTIONS: false, ENABLE_AGENT_ACTIVITY_PANEL: false } });
     openConversation();
