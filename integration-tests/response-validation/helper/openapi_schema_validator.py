@@ -143,6 +143,9 @@ def _closed_objects(node: Any, path: tuple[Any, ...] = ()) -> list[tuple[Any, ..
 
 def _at(node: Any, path: tuple[Any, ...]) -> Any:
     for step in path:
+        if isinstance(node, list) and isinstance(step, str):
+            # A pointer token is a string; in a list it is an index, as referencing reads it. A dict key "0" stays a key.
+            step = int(step) if step.isdigit() else None
         if (isinstance(node, dict) and step in node) or (
             isinstance(node, list) and isinstance(step, int) and step < len(node)
         ):

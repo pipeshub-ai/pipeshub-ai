@@ -227,9 +227,25 @@ def test_a_reference_cycle_is_not_closed(tmp_path: Path, schemas: str, ok: bool)
             "Closed: {type: object, additionalProperties: false}",
             True,
         ),
+        (
+            "{$ref: '#/components/schemas/Wrapper/allOf/0', additionalProperties: false}",
+            "Wrapper: {allOf: [{type: object, additionalProperties: false}]}",
+            True,
+        ),
+        (
+            "{$ref: '#/components/schemas/Wrapper/allOf/0', additionalProperties: false}",
+            "Wrapper: {allOf: [{type: object}]}",
+            False,
+        ),
+        (
+            "{$ref: '#/components/schemas/Wrapper/allOf/x', additionalProperties: false}",
+            "Wrapper: {allOf: [{type: object, additionalProperties: false}]}",
+            False,
+        ),
     ],
     ids=["beside_a_ref_to_an_open_schema", "beside_a_ref_to_the_root", "beside_a_ref_to_another_file",
-         "beside_a_root_ref_reached_by_a_decoded_pointer", "beside_a_ref_to_a_closed_schema"],
+         "beside_a_root_ref_reached_by_a_decoded_pointer", "beside_a_ref_to_a_closed_schema",
+         "beside_a_ref_to_a_closed_list_item", "beside_a_ref_to_an_open_list_item", "beside_a_non_numeric_list_token"],
 )
 def test_keywords_beside_a_reference_do_not_close_it(tmp_path: Path, agent: str, schemas: str, ok: bool) -> None:
     """Draft 7 ignores keywords beside ``$ref``: only the schema the chain ends at decides, and a reference the check
