@@ -370,26 +370,74 @@ def test_a_worker_runs_in_the_context_of_the_call_that_asked_for_the_commit(repo
 def test_the_epoch_a_call_asked_for_is_returned_even_when_another_commit_queued_a_later_one(repo, monkeypatch):
     put(repo, **{"a.py": "a = 1\n"})
     real, real_build = store.Repo._attach, store.Repo._build_epoch
-    done, queued = {"b": False}, threading.Event()
+    done = {"b": False}
+    release = threading.Event()
+
+    def build(self, db, epoch, *args, **kwargs):
+        if self.dir != repo.dir:
+            return real_build(self, db, epoch, *args, **kwargs)  # a worker of another test's repository is not this test's to hold
+        assert release.wait(30)  # the worker takes no snapshot until the other commit has queued: a snapshot taken after the second upload would
+        return real_build(self, db, epoch, *args, **kwargs)  # make that commit join epoch 1 (correctly), which is not what this test is about
 
     def attach(self, epoch, on_published):
         real(self, epoch, on_published)
-        if not done["b"]:
+        if not done["b"] and self.dir == repo.dir:  # another repository's commit is not the one this test races
             done["b"] = True
             put(repo, **{"b.py": "b = 1\n"})
             repo.request_commit()  # another commit queues the next epoch before this call reads its status
-            queued.set()
+            release.set()
 
-    def build(self, db, epoch):
-        # The first build snapshots after the second commit is queued: a snapshot that already held b.py would rightly let that commit join it.
-        assert queued.wait(30)
-        return real_build(self, db, epoch)
-
-    monkeypatch.setattr(store.Repo, "_attach", attach)
     monkeypatch.setattr(store.Repo, "_build_epoch", build)
+    monkeypatch.setattr(store.Repo, "_attach", attach)
+    other = store.Repo("org9", "user9", "other-key-0009", base=repo.dir.parents[2])
+    other.save_meta(name="other")
+    put(other, **{"z.py": "z = 1\n"})
+    other.commit()  # another repository's commit goes through the same hooks first: it must not use up the one this test races
     status = repo.request_commit()
     assert status["requestedEpoch"] == 1 and status["epoch"] >= 2  # the status is the latest; the call waits for its own
     assert repo.wait_commit(status["requestedEpoch"], 60)
+
+
+def test_a_commit_requested_after_the_build_took_a_snapshot_that_holds_its_upload_joins_that_build(repo, monkeypatch):
+    """The other order of the test above: the snapshot lands between the second upload and the second request, so that build already holds what the
+    second commit would publish and the commit joins it (the same epoch back) instead of queueing another."""
+    put(repo, **{"a.py": "a = 1\n"})
+    real, real_epoch, real_build = store.Repo._attach, store.Repo._build_epoch, store.Repo._build_generation
+    gate, reached, hold = threading.Event(), threading.Event(), threading.Event()
+    joined: list[int] = []
+
+    def build_epoch(self, db, epoch, *args, **kwargs):
+        if self.dir == repo.dir:  # a worker of another test's repository is neither held nor counted
+            assert gate.wait(30)
+        return real_epoch(self, db, epoch, *args, **kwargs)
+
+    def build_generation(self, db, progress=None):
+        if self.dir == repo.dir:
+            reached.set()
+            assert hold.wait(30)
+        return real_build(self, db, progress)
+
+    other = store.Repo("org9", "user9", "other-key-0009", base=repo.dir.parents[2])
+    other.save_meta(name="other")
+    put(other, **{"z.py": "z = 1\n"})
+
+    def attach(self, epoch, on_published):
+        real(self, epoch, on_published)
+        if not joined and self.dir == repo.dir:
+            joined.append(0)
+            put(repo, **{"b.py": "b = 1\n"})
+            other.commit()  # another repository's worker runs the hooks too (a worker left by an earlier test would): it must not satisfy the wait below
+            gate.set()  # the worker takes its snapshot now, and it holds b.py
+            assert reached.wait(30)
+            joined[0] = repo.request_commit()["requestedEpoch"]
+            hold.set()
+
+    monkeypatch.setattr(store.Repo, "_build_epoch", build_epoch)
+    monkeypatch.setattr(store.Repo, "_build_generation", build_generation)
+    monkeypatch.setattr(store.Repo, "_attach", attach)
+    status = repo.request_commit()
+    assert status["requestedEpoch"] == 1 and joined == [1]  # the second commit asked for no new epoch
+    assert repo.wait_commit(1, 60) and (repo.current_tree() / "b.py").exists()  # and its upload is published by the build it joined
 
 
 def test_a_replacement_repository_does_not_join_or_inherit_the_failure_of_the_worker_of_the_one_it_replaced(repo, monkeypatch, tmp_path):

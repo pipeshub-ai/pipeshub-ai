@@ -534,8 +534,10 @@ class InMemoryGraph:
         ]
         return before - len(self.edges[collection])
 
-    async def get_edges_from_node(self, node_id: str, edge_collection: str, transaction: str | None = None) -> list[dict]:
-        self._enter("get_edges_from_node", node_id, edge_collection)
+    async def get_edges_from_node(
+        self, node_id: str, edge_collection: str, transaction: str | None = None, *, raise_on_error: bool = False,
+    ) -> list[dict]:
+        self._enter("get_edges_from_node", node_id, edge_collection, **({"raise_on_error": True} if raise_on_error else {}))
         return copy.deepcopy(self.edges_from(edge_collection, node_id))
 
     async def get_edges_to_node(

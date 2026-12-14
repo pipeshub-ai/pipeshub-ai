@@ -28,7 +28,6 @@ from fastapi.responses import StreamingResponse
 
 from app.config.configuration_service import ConfigurationService
 from app.config.constants.arangodb import Connectors
-from app.config.constants.http_status_code import HttpStatusCode
 from app.connectors.core.base.connector.connector_service import (
     BaseConnector,
     IncompleteSyncError,
@@ -97,7 +96,7 @@ from .models import GitlabLiterals
 from .projects import ProjectsSync
 from .removed_projects import RemovedProjects
 from .repos import ReposSync
-from .runtime import RuntimeHelper
+from .runtime import RuntimeHelper, is_rate_limited
 from .scope import ScopeHelper
 from .streaming import StreamingHelper
 from .users import UsersSync
@@ -382,6 +381,8 @@ class GitLabConnector(BaseConnector):
                 logger=self.logger,
                 config_service=self.config_service,
                 connector_instance_id=self.connector_id,
+                # The runtime waits a rate limit out off the worker thread (RuntimeHelper.call_with_auth_retry).
+                obey_rate_limit=False,
             )
             self.data_source = GitLabDataSource(self.external_client, base_url=self._gitlab_base_url)
             await self._resolve_creator_identity()
@@ -600,9 +601,10 @@ class GitLabConnector(BaseConnector):
         is an answer, not a gap. Anything else, or a listing cut off part-way, left part of
         the source unread."""
         partial = bool(getattr(response, "data", None))
-        if getattr(response, "status_code", None) == HttpStatusCode.TOO_MANY_REQUESTS.value:
+        limited = is_rate_limited(response)
+        if limited:
             self.run_state.rate_limited = True
-        if getattr(response, "status_code", None) in (403, 404) and not partial:
+        if getattr(response, "status_code", None) in (403, 404) and not partial and not limited:
             self.logger.warning("GitLab refused %s: %s", what, getattr(response, "error", None))
             return
         self.note_sync_problem(f"{what}: {getattr(response, 'error', None)}")

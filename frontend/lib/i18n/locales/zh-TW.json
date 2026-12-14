@@ -425,8 +425,7 @@
     "inboxUnread": "收件匣，{{count}} 則未讀",
     "inboxTooltip": "收件匣：發生了什麼，以及需要你處理的事",
     "home": "首頁",
-    "needsYou": "待你處理",
-    "jobs": "任務",
+    "tasks": "任務",
     "jobsWorkingAria_other": "{{count}} 項任務進行中"
   },
   "artifacts": {
@@ -506,7 +505,8 @@
       "titleAgent": "{{name}} 與你共用了一個代理程式聊天",
       "body": "你現在可以開啟「{{chat}}」。",
       "bodyNoTitle": "你現在可以在「{{place}}」中開啟它。",
-      "someone": "一位同事"
+      "someone": "一位同事",
+      "open": "開啟對話"
     },
     "loadFailed": "載入通知失敗",
     "updateFailed": "無法更新通知",
@@ -5741,6 +5741,7 @@
         "createTitle": "新增技能",
         "reviewTitle": "審核並編輯候選項目",
         "bodyHint": "撰寫代理程式使用此技能時要遵循的指示。可使用 Markdown 標題、清單與程式碼區塊。",
+        "bodySourceMode": "以 Markdown 原始碼顯示：此文字包含編輯器會變更的格式（例如表格、圖片、工作清單或 HTML）。將依原樣儲存。",
         "uploading": "正在上傳 {{percent}}%",
         "creating": "正在建立…",
         "closeWhileSaving": "正在儲存技能，完成後即可關閉。",
@@ -9060,8 +9061,8 @@
       "label": "費用",
       "spent": "已花費 {{spent}}",
       "spentOf": "已花費 {{spent}}，上限 {{cap}}",
-      "tokens": "{{tokens}} 個權杖",
-      "tokensOf": "{{tokens}} / {{cap}} 個權杖",
+      "tokens": "{{tokens}} 個權杖（快取的輸入以較低比例計算）",
+      "tokensOf": "{{tokens}} / {{cap}} 個權杖（快取的輸入以較低比例計算）",
       "exhausted": "預算已用完"
     },
     "child": {

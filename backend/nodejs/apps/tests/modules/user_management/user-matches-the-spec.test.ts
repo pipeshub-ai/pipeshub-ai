@@ -39,8 +39,18 @@ function overlayFiles(dir = join(__dirname, '..', '..', '..', 'src')): string[] 
  * The user schemas of the spec the build publishes: the shared file plus the
  * fields an edition's overlay adds to them. An edition that extends the stored
  * user (and declares the fields in its overlay) is held to the same rule.
+ *
+ * Read once per file: the spec is megabytes of YAML, and parsing it (with a
+ * walk of src for overlays) for every schema checked ran one test past its
+ * timeout on a busy CI worker.
  */
+let readSchemas: Record<string, SpecSchema> | undefined
 function schemas(): Record<string, SpecSchema> {
+  readSchemas ??= loadSchemas()
+  return readSchemas
+}
+
+function loadSchemas(): Record<string, SpecSchema> {
   const spec = yaml.load(readFileSync(SPEC, 'utf8')) as Spec
   const merged = spec.components?.schemas ?? {}
   for (const file of overlayFiles()) {

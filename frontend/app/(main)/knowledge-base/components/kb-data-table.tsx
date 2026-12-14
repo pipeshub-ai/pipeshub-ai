@@ -272,7 +272,12 @@ export function KbDataTable({
     return viewMode === 'grid' ? (
       <KbGridSkeleton label={t('kb.sourcePreparing')} />
     ) : (
-      <RecordsLoadingTable label={t('kb.sourcePreparing')} showSourceColumn={showSourceColumn} isMobile={isMobile} />
+      <RecordsLoadingTable
+        label={t('kb.sourcePreparing')}
+        showSourceColumn={showSourceColumn}
+        showAuthorColumn={isAllRecords}
+        isMobile={isMobile}
+      />
     );
   }
 
@@ -297,6 +302,7 @@ export function KbDataTable({
         <RecordsLoadingTable
           label={t('common.loading', { defaultValue: 'Loading' })}
           showSourceColumn={false}
+          showAuthorColumn={false}
           isMobile={isMobile}
         />
       );
@@ -483,6 +489,7 @@ export function KbDataTable({
           selectedItems={activeSelectedItems}
           allSelected={!showSkeleton && allSelected}
           showSourceColumn={showSourceColumn}
+          showAuthorColumn={isAllRecords}
           showCheckbox={showCheckbox}
           extraColumns={extraColumns}
           sort={isAllRecords ? allRecordsSort : sort}
@@ -527,10 +534,12 @@ export function KbDataTable({
 function RecordsLoadingTable({
   label,
   showSourceColumn,
+  showAuthorColumn,
   isMobile,
 }: {
   label: string;
   showSourceColumn: boolean;
+  showAuthorColumn: boolean;
   isMobile: boolean;
 }) {
   const { t } = useTranslation();
@@ -558,7 +567,7 @@ function RecordsLoadingTable({
         <TableHeaderCell label={t('table.fileName')} flex={1} />
         <TableHeaderCell label={t('table.status')} width={kbCol('status')} minWidth={kbColMin('status')} align="center" />
         {showSourceColumn && <TableHeaderCell label={t('table.source')} width={kbCol('source')} minWidth={kbColMin('source')} align="center" />}
-        {!isMobile && <TableHeaderCell label={t('table.author')} width={kbCol('author')} minWidth={kbColMin('author')} />}
+        {!isMobile && showAuthorColumn && <TableHeaderCell label={t('table.author')} width={kbCol('author')} minWidth={kbColMin('author')} />}
         {!isMobile && <TableHeaderCell label={t('table.size')} width={kbCol('size')} minWidth={kbColMin('size')} align="center" />}
         {!isMobile && <TableHeaderCell label={t('table.created')} width={kbCol('created')} minWidth={kbColMin('created')} align="center" />}
         {!isMobile && <TableHeaderCell label={t('table.updated')} width={kbCol('updated')} minWidth={kbColMin('updated')} align="center" />}
@@ -573,9 +582,9 @@ function RecordsLoadingTable({
             { barWidth: 0.62 },
             { width: kbCol('status'), minWidth: kbColMin('status'), barWidth: 0.45, align: 'center' as const },
             ...(showSourceColumn ? [{ width: kbCol('source'), minWidth: kbColMin('source'), barWidth: 0.45, align: 'center' as const }] : []),
+            ...(!isMobile && showAuthorColumn ? [{ width: kbCol('author'), minWidth: kbColMin('author'), barWidth: 0.6 }] : []),
             ...(!isMobile
               ? [
-                  { width: kbCol('author'), minWidth: kbColMin('author'), barWidth: 0.6 },
                   { width: kbCol('size'), minWidth: kbColMin('size'), barWidth: 0.55, align: 'center' as const },
                   { width: kbCol('created'), minWidth: kbColMin('created'), barWidth: 0.7, align: 'center' as const },
                   { width: kbCol('updated'), minWidth: kbColMin('updated'), barWidth: 0.7, align: 'center' as const },

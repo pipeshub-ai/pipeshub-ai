@@ -66,4 +66,21 @@ describe('a Compare branch of a chat others wrote in while it was shared', () =>
       `User selections:\n${WITHHELD}`,
     ])
   })
+
+  it("names Dana as the author of her own questions and answers in the branch, and nobody on Bob's", async () => {
+    const { appended, repo } = fakeRepo()
+    const source = { _id: SOURCE, orgId: ORG, userId: DANA, initiator: DANA, title: 't', modelInfo: {} }
+    await createCompareBranch(source as never, { _id: 'q', seq: 10 }, DANA, ORG, null, repo as never)
+    expect(appended.map((r) => r.authorUserId)).to.deep.equal([
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      DANA,
+      DANA,
+      DANA,
+      undefined,
+    ])
+  })
 })
