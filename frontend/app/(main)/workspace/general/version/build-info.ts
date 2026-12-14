@@ -33,7 +33,11 @@ export const shortCommit = (commitId: string): string => commitId.slice(0, 10);
  * not show it: both draw nothing. A build never changes while the page is open, so it is read once.
  */
 export function useBuildInfo(): BuildInfoView | null | undefined {
-  const isAdmin = useEnterprisePrompt();
+  return useBuildInfoFor(useEnterprisePrompt());
+}
+
+/** `useBuildInfo` for a caller that already knows whether the user is an admin (the settings sidebar does). */
+export function useBuildInfoFor(isAdmin: boolean): BuildInfoView | null | undefined {
   const { data, error } = useSWR(isAdmin ? KEY : null, fetchBuildInfo, {
     revalidateOnFocus: false,
     revalidateIfStale: false,

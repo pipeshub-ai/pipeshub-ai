@@ -5,7 +5,7 @@ import { Box, Code, Flex, IconButton, Text, Tooltip } from '@radix-ui/themes';
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
 import { SettingsRow, SettingsSection } from '@/app/(main)/workspace/components';
 import { useToastStore } from '@/lib/store/toast-store';
-import { shortCommit, useBuildInfo } from './build-info';
+import { shortCommit, useBuildInfo, useBuildInfoFor } from './build-info';
 
 /** The version and commit this install runs, on General settings, for an admin to quote to support. */
 export function WorkspaceVersionSection() {
@@ -62,9 +62,9 @@ export function WorkspaceVersionSection() {
 }
 
 /** One muted line at the foot of the settings sidebar: the edition and version, then the commit. */
-export function SidebarVersionLine() {
+export function SidebarVersionLine({ isAdmin }: { isAdmin: boolean }) {
   const { t } = useTranslation();
-  const info = useBuildInfo();
+  const info = useBuildInfoFor(isAdmin);
   if (!info) return null;
   return (
     <Flex direction="column" px="3" pt="2" pb="1" data-testid="sidebar-version-line">

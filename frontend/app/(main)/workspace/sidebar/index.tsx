@@ -406,7 +406,7 @@ export default function WorkspaceSidebar() {
         </Flex>
 
         {/* The version and commit this install runs, for admins (nothing for anyone else). */}
-        {!isPersonalScope && <SidebarVersionLine />}
+        {!isPersonalScope && <SidebarVersionLine isAdmin={isAdmin === true} />}
       </Flex>
     </SidebarBase>
   );

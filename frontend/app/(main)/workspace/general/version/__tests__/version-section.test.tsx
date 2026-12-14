@@ -98,8 +98,14 @@ describe('WorkspaceVersionSection', () => {
 
 describe('SidebarVersionLine', () => {
   it('shows the edition, version and short commit in one muted line', async () => {
-    renderFresh(<SidebarVersionLine />);
+    renderFresh(<SidebarVersionLine isAdmin />);
     expect(await screen.findByText(`${V.product.enterprise} 1.4.0`)).toBeTruthy();
     expect(screen.getByText('e95035cfd1')).toBeTruthy();
+  });
+
+  it('asks nothing for someone the sidebar knows is not an admin', () => {
+    const { container } = renderFresh(<SidebarVersionLine isAdmin={false} />);
+    expect(container.textContent).toBe('');
+    expect(get).not.toHaveBeenCalled();
   });
 });
