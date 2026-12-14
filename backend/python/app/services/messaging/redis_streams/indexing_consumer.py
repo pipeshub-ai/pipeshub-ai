@@ -4346,6 +4346,7 @@ class IndexingRedisStreamsConsumer(IMessagingConsumer):
         """
         record_claim_held = False
         suspect_held = False
+        attempt_token = ""
         attempt_started = False
         abandoned = False
         parsing_held = False
@@ -4479,8 +4480,8 @@ class IndexingRedisStreamsConsumer(IMessagingConsumer):
         try:
             # Taken before any permit, so suspects queue here without holding
             # one; one that will be given up on below does not need it.
-            unfinished = await concurrency.unfinished_attempts(self, record_lock_id)
-            if 0 < unfinished < concurrency.MAX_UNFINISHED_ATTEMPTS:
+            suspect_score = await concurrency.unfinished_score(self, record_lock_id)
+            if 0 < suspect_score < concurrency.UNFINISHED_LIMIT:
                 self._suspects_waiting += 1
                 try:
                     await self._suspects.acquire()
@@ -4551,14 +4552,19 @@ class IndexingRedisStreamsConsumer(IMessagingConsumer):
 
             # Counted only now that the record is ours: a crash while it waited
             # for a permit or for its lease was not its doing.
-            unfinished = await concurrency.start_attempt(self, record_lock_id)
+            # What a crash charges it is settled when the next process meets the attempt: by who this process was running
+            # when it died, not by who was running when this record started.
+            attempt_token = concurrency.new_attempt_token()
+            unfinished = await concurrency.start_charged_attempt(self, record_lock_id, attempt_token)
             attempt_started = True
-            if unfinished >= concurrency.MAX_UNFINISHED_ATTEMPTS:
+            if unfinished >= concurrency.UNFINISHED_LIMIT:
                 timing.note(reason="unfinished_attempts")
+                # Before this attempt was counted: the unfinished attempts the record really had, not the score divided into units.
+                earlier = max(1, await concurrency.unfinished_attempts(self, record_lock_id) - 1)
                 await give_up(
-                    f"{unfinished} earlier attempts never finished; it is likely "
+                    f"{earlier} earlier attempts never finished; it is likely "
                     "taking the indexing service down",
-                    unfinished,
+                    earlier,
                 )
                 return False
 
@@ -4988,8 +4994,8 @@ class IndexingRedisStreamsConsumer(IMessagingConsumer):
                 # Any exit this process lives through finishes the attempt; only
                 # a crash leaves it counted.
                 if attempt_started:
-                    await concurrency.finish_attempt(
-                        self, record_lock_id, settled=indexing_complete or abandoned
+                    await concurrency.finish_charged_attempt(
+                        self, record_lock_id, settled=indexing_complete or abandoned, token=attempt_token
                     )
                 # Leases lost to the renewal deadline are gone from Redis
                 # already; releasing them is doomed traffic against a Redis that
