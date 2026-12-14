@@ -1897,6 +1897,13 @@ echo "== --reconfigure reads .env values with quotes as Compose reads them (--pr
     (set -e; . "$work/.env") >/dev/null 2>&1 && pass "the rewritten .env sources cleanly (${q})" || fail "the rewritten .env sources cleanly (${q})"
     check_exact "APP_MEMORY_LIMIT reads back the same (${q})" "$(reads APP_MEMORY_LIMIT)" "12 G"
     check_exact "PIPESHUB_COMPOSE_OVERRIDES reads back the same (${q})" "$(reads PIPESHUB_COMPOSE_OVERRIDES)" "my extra.yml"
+    # A leading space is part of the value (the file is found with it), so it is written back, not trimmed.
+    printf 'services: {}\n' >"$work/ extra.yml"
+    printf '%s\n' "IMAGE_TAG=0.6.0-slim" "SECRET_KEY=abcdefghijklmnopqrstuvwxyz0123456789" "DATA_STORE=neo4j" \
+      "NEO4J_PASSWORD=n" "MONGO_PASSWORD=m" "COMPOSE_PROFILES=graph-neo4j" "PIPESHUB_COMPOSE_OVERRIDES=${q} extra.yml${q}" >"$work/.env"
+    out="$(reconfigure)"; rc=$?
+    check_exact "--reconfigure with a ${q}-quoted leading space exits 0" "$rc" "0"
+    check_exact "the leading space reads back exactly (${q})" "$(reads PIPESHUB_COMPOSE_OVERRIDES)" " extra.yml"
     # SECRET_KEY_PREVIOUS=${q}${q} is no rotation under way: a hardened install moves the weak key there and makes a new one.
     for mode in --reconfigure --upgrade; do
       printf '%s\n' "IMAGE_TAG=0.6.0-slim" "SECRET_KEY=your_random_encryption_secret_key" "SECRET_KEY_PREVIOUS=${q}${q}" \

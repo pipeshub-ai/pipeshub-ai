@@ -749,10 +749,17 @@ sourceable_env_value() {
   if [[ "$v" =~ ^[A-Za-z0-9_.:/@%+=,-]*$ ]]; then printf '%s' "$v"; else printf "'%s'" "$v"; fi
 }
 
-# What follows KEY= in .env for a value read without its quotes, so that `. .env` and Compose read it back the same.
-# Dies, naming the key and never the value, when sourceable_env_value has no such form for it. args: key value
-env_line_value() {
-  sourceable_env_value "$2" || die "${1} cannot be written to ${ENV_FILE} so that Compose and the installer read it alike: it has a quote, \$, backtick, ' #' or trailing backslash. Change it and run again."
+# What follows KEY= in .env for a value read without its quotes, so that `. .env` and Compose read it back the same:
+# a plain value as it is, anything else (a space at either end too) in single quotes, unchanged. Dies, naming the key
+# and never the value, for one with a quote, $ or backtick, or an odd number of trailing backslashes (sourceable_env_value).
+env_line_value() { # args: key value
+  local v="$2" trailing
+  if [[ "$v" =~ ^[A-Za-z0-9_.:/@%+=,-]*$ ]]; then printf '%s' "$v"; return 0; fi
+  trailing="${v##*[!\\]}"
+  if [[ "$v" == *[\'\"\$\`]* ]] || (( ${#trailing} % 2 != 0 )); then
+    die "${1} cannot be written to ${ENV_FILE} so that Compose and the installer read it alike: it has a quote, \$, backtick or trailing backslash. Change it and run again."
+  fi
+  printf "'%s'" "$v"
 }
 
 
