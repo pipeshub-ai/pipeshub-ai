@@ -56,8 +56,8 @@ class DoclingUnavailableError(IndexingError):
 class DoclingNotServing(DoclingUnavailableError, RequeueWithoutAttempt):
     """Docling never received the file (a refused or timed-out connection, an open circuit, load shed before any work).
 
-    The record waits for Docling: the consumer hands it back every ``HANDBACK_DELAY_S`` without counting an attempt,
-    until the delivery backstop gives up on it. A failure after the file reached Docling stays a counted
+    The record waits for Docling: the record handler turns it into a ``DependencyUnavailableRequeue`` (``dependency_outage``): no attempt
+    is counted, and the wait is bounded by the time since the outage began, as for the parsing service. A failure after the file reached Docling stays a counted
     ``DoclingUnavailableError``, since the file may have caused it (a PDF that brings Docling down).
     """
 

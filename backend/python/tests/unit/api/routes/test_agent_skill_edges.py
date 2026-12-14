@@ -56,6 +56,92 @@ async def test_a_disabled_or_deprecated_skill_is_not_newly_linked() -> None:
     assert await _linked(docs, "user-a-key", ["off", "old", "legacy"]) == ["legacy"]
 
 
+async def test_a_save_keeps_the_skills_the_agent_already_has_whatever_their_status_or_owner() -> None:
+    """Saving an agent kept only active skills it could link anew: a disabled one lost its link for good."""
+    docs = {
+        "org-1_off": {**_doc("off"), "status": "disabled", "generation": "g-off"},
+        "org-1_old": {**_doc("old"), "status": "deprecated", "generation": "g-old"},
+        "org-1_theirs": {**_doc("theirs", created_by="user-b-key"), "generation": "g-theirs"},
+        "org-1_new-off": {**_doc("new-off"), "status": "disabled"},
+    }
+    provider = _provider(docs)
+    provider.batch_create_edges = AsyncMock(return_value=True)
+    with bind(_caller_in("org-1")):
+        linked = await _create_skill_edges(
+            "agent-1", ["off", "old", "theirs", "new-off"], "user-a-key", provider, _LOG,
+            already_linked={n: {"toGeneration": f"g-{n}", "createdAtTimestamp": 10} for n in ("off", "old", "theirs")},
+        )
+    assert linked == ["off", "old", "theirs"], "a name the agent did not have is still checked"
+    (edges, _collection), _kwargs = provider.batch_create_edges.await_args
+    assert [e["_to"] for e in edges] == ["agentSkills/org-1_off", "agentSkills/org-1_old", "agentSkills/org-1_theirs"]
+    assert {e["createdAtTimestamp"] for e in edges} == {10}, "a link kept keeps when it was made"
+    assert [e["toGeneration"] for e in edges] == ["g-off", "g-old", "g-theirs"]
+
+
+async def test_a_skill_created_again_under_a_kept_name_is_checked_as_a_new_one() -> None:
+    """The agent's skill was deleted and a co-worker made a private one of that name: it is not theirs to share."""
+    docs = {"org-1_theirs": {**_doc("theirs", created_by="user-b-key"), "generation": "g-2", "createdAtTimestamp": 5}}
+    provider = _provider(docs)
+    provider.batch_create_edges = AsyncMock(return_value=True)
+    with bind(_caller_in("org-1")):
+        linked = await _create_skill_edges(
+            "agent-1", ["theirs"], "user-a-key", provider, _LOG,
+            already_linked={"theirs": {"toGeneration": "g-1", "createdAtTimestamp": 10}},
+        )
+    assert linked == [], "another creation, whatever the clocks say"
+
+
+@pytest.mark.parametrize(
+    ("earlier", "kept"),
+    [
+        ({"generation": "g-1", "createdAtTimestamp": 0}, True),
+        ({"generation": None, "createdAtTimestamp": 0}, False),
+        ({"generation": None, "createdAtTimestamp": 10, "createdBy": "user-b-key"}, True),
+        ({"generation": None, "createdAtTimestamp": 10, "createdBy": "user-c-key"}, False),
+        (None, False),
+    ],
+    ids=["same-creation", "another-creation", "first-generation-on-an-edit", "another-author", "not-read"],
+)
+async def test_a_link_from_before_generations_is_kept_only_while_one_creation_held_the_name(earlier: dict | None, kept: bool) -> None:
+    """A link with no generation is kept only when the creation read before the link was read is the one there now.
+    The link's time is not compared: one stamped far later than the creation, by a clock that is ahead, is checked.
+    A skill from before generations that got its first on an edit between the reads (same time and author) is the
+    same creation, kept though switched off."""
+    docs = {
+        "org-1_theirs": {
+            **_doc("theirs", created_by="user-b-key"), "status": "disabled", "generation": "g-1", "createdAtTimestamp": 10,
+        },
+    }
+    provider = _provider(docs)
+    provider.batch_create_edges = AsyncMock(return_value=True)
+    with bind(_caller_in("org-1")):
+        linked = await _create_skill_edges(
+            "agent-1", ["theirs"], "user-a-key", provider, _LOG,
+            already_linked={"theirs": {"createdAtTimestamp": 10**15}},
+            earlier_creations={} if earlier is None else {"theirs": earlier},
+        )
+    assert linked == (["theirs"] if kept else [])
+
+
+async def test_a_skill_created_again_while_the_save_reads_its_links_is_checked_as_a_new_one() -> None:
+    """The owner deleted the skill and a co-worker created a private one of its name between the save's reads: the
+    name's creation read before the links differs from the one read after, so the old link keeps nothing."""
+    from app.modules.agents.service.builders import _skill_creations
+
+    docs = {"org-1_theirs": {**_doc("theirs"), "generation": "g-1"}}
+    provider = _provider(docs)
+    with bind(_caller_in("org-1")):
+        earlier = await _skill_creations(["theirs"], "user-a-key", provider)
+        docs["org-1_theirs"] = {**_doc("theirs", created_by="user-b-key"), "generation": "g-2"}
+        provider.batch_create_edges = AsyncMock(return_value=True)
+        linked = await _create_skill_edges(
+            "agent-1", ["theirs"], "user-a-key", provider, _LOG,
+            already_linked={"theirs": {"createdAtTimestamp": 10**15}}, earlier_creations=earlier,
+        )
+    assert earlier == {"theirs": {"generation": "g-1", "createdAtTimestamp": 0, "createdBy": "user-a-key"}}
+    assert linked == []
+
+
 async def test_skills_are_linked_as_they_stand_in_the_bound_org_inside_the_agents_write() -> None:
     docs = {"org-1_mine": _doc("mine"), "org-2_mine": {**_doc("mine"), "orgId": "org-2"}}
     provider = _provider(docs)
@@ -63,7 +149,8 @@ async def test_skills_are_linked_as_they_stand_in_the_bound_org_inside_the_agent
     with bind(_caller_in("org-2")):
         linked = await _create_skill_edges("agent-1", ["mine"], "user-a-key", provider, _LOG, transaction="tx-1")
     assert linked == ["mine"]
-    assert [(c.args[0], c.kwargs.get("transaction")) for c in provider.get_document.await_args_list] == [("org-2_mine", "tx-1")]
+    # Every read (the creation behind the name, then its status) is the bound org's, inside the agent's write.
+    assert {(c.args[0], c.kwargs.get("transaction")) for c in provider.get_document.await_args_list} == {("org-2_mine", "tx-1")}
     (edges, _collection), kwargs = provider.batch_create_edges.await_args
     assert [e["_to"] for e in edges] == ["agentSkills/org-2_mine"] and kwargs["transaction"] == "tx-1"
     assert await _linked(docs, "user-a-key", ["mine"], org="org-3") == []
@@ -98,7 +185,7 @@ _ENTRY = {
 
 def _provider(docs: dict[str, dict]) -> MagicMock:
     provider = MagicMock()
-    provider.get_document = AsyncMock(side_effect=lambda key, _collection, transaction=None: docs.get(key))
+    provider.get_document = AsyncMock(side_effect=lambda key, _collection, transaction=None, **_kw: docs.get(key))
     provider.get_user_team_roles = AsyncMock(return_value=[{"teamId": "team-1", "role": "READER"}])
     return provider
 

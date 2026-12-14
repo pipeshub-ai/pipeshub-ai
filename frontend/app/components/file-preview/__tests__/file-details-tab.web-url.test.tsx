@@ -14,14 +14,14 @@ function sourceLink(container: HTMLElement): Element | null {
   return container.querySelector(`a[href="${WEB_URL}"]`);
 }
 
-function details(hideWeburl: boolean): RecordDetailsResponse {
+function details(hideWeburl: boolean, webUrl: string = WEB_URL): RecordDetailsResponse {
   return {
     record: {
       id: 'rec-1',
       recordName: 'INC-2031: Synchronised billing retries',
       recordType: 'TICKET',
       origin: 'CONNECTOR',
-      webUrl: WEB_URL,
+      webUrl,
       hideWeburl,
     },
     knowledgeBase: null,
@@ -43,6 +43,19 @@ describe('FileDetailsTab web URL', () => {
     const { container } = render(<Theme><FileDetailsTab recordDetails={details(true)} /></Theme>);
     expect(sourceLink(container)).toBeNull();
   });
+});
+
+describe('FileDetailsTab web URL scheme', () => {
+  it.each(['javascript:alert(1)', ' JavaScript:alert(1)', 'data:text/html,<b>x</b>', 'vbscript:msgbox(1)'])(
+    'shows no link for %j',
+    (webUrl) => {
+      const { container } = render(<Theme><FileDetailsTab recordDetails={details(false, webUrl)} /></Theme>);
+      const unsafe = Array.from(container.querySelectorAll('a'))
+        .map((a) => a.getAttribute('href') ?? '')
+        .filter((h) => !/^(https?:|\/)/i.test(h));
+      expect(unsafe).toEqual([]);
+    },
+  );
 });
 
 describe('FileDetailsTab graph link', () => {

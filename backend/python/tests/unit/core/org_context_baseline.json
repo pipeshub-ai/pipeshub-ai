@@ -222,6 +222,7 @@
   "app/modules/pipeline/stages/entities_io.py": 1,
   "app/modules/record_metadata/schemas.py": 3,
   "app/modules/retrieval/people_filter.py": 2,
+  "app/modules/retrieval/people_lookup.py": 1,
   "app/modules/transformers/entity_vectorstore.py": 1,
   "app/modules/transformers/graphdb.py": 4,
   "app/modules/transformers/sink_orchestrator.py": 5,
