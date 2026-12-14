@@ -51,9 +51,10 @@
 #
 # Security profile (ADR-OPS-07): PIPESHUB_HARDENED=true adopts the hardened
 # defaults (stores refuse anonymous clients, a weak SECRET_KEY is refused, the
-# CSP is enforced, ...). Unset is the compatibility profile: an .env from a
-# release without them keeps working as before, with a warning in the log for
-# each fallback. install.sh writes true on a fresh install.
+# CSP is enforced, ...). Unset is the compatibility (open) profile: an .env from
+# a release without them keeps working as before, with a warning in the log for
+# each fallback. install.sh writes true on a fresh install, and --upgrade offers
+# to switch. Internal routes refuse public callers on either profile.
 #
 # Requires Docker Compose v2.20+ for `required: false` on depends_on.
 
@@ -267,6 +268,7 @@ services:
       - APP_PORT=${APP_PORT:-3000}
       # Overrides the OAuth issuer that MCP clients sign in through; empty keeps the address worked out above.
       - OAUTH_ISSUER=${OAUTH_ISSUER:-}
+      # Blank is deny on either profile: the services in this container call /internal/ routes over loopback.
       - INTERNAL_ROUTES_PUBLIC_ACCESS=${INTERNAL_ROUTES_PUBLIC_ACCESS:-}
       - INTERNAL_ROUTES_TRUSTED_CIDRS=${INTERNAL_ROUTES_TRUSTED_CIDRS:-}
       # Blank follows PIPESHUB_HARDENED; warn starts with an open bundled store, as Redis and MongoDB below do.
