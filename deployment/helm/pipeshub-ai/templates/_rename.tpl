@@ -23,24 +23,27 @@ produces. It prints the fullnames the installed resources carry when they differ
 {{/*
 The installed resources of this release, read live. lookup returns nothing under `helm template`, a client-side dry run
 or a GitOps controller that renders without the cluster, so there the check is a no-op and those renders pass; it
-guards `helm upgrade` against a live cluster. It reads the app Deployment and the chart's own store StatefulSets,
-matched by the release's own annotation, so another release in the namespace is never mistaken for this one.
+guards `helm upgrade` against a live cluster (client dry-runs are not checked; `--dry-run=server` is). It reads the app
+Deployment (its pod template carries app.kubernetes.io/component=main; the Deployment's own labels carry no component and
+its selector is immutable, so the pod template is the label to match) and the chart's own store StatefulSets (component
+kafka, zookeeper, neo4j or qdrant). Each is matched by the release's own annotation, so another release in the namespace
+is never mistaken for this one. Roles come from labels, not name suffixes, so a release whose name ends in a store name
+is not misread.
 */}}
 {{- define "pipeshub-ai.renameCheck" -}}
 {{- if and .Release.IsUpgrade (not (.Values.allowRename | default false)) -}}
 {{- $found := list -}}
 {{- $roles := list "kafka" "zookeeper" "neo4j" "qdrant" -}}
 {{- range (lookup "apps/v1" "Deployment" .Release.Namespace "").items | default list -}}
-{{- if and (eq (dig "metadata" "annotations" "meta.helm.sh/release-name" "" .) $.Release.Name) (eq (dig "metadata" "labels" "app.kubernetes.io/component" "" .) "app") -}}
+{{- if and (eq (dig "metadata" "annotations" "meta.helm.sh/release-name" "" .) $.Release.Name) (eq (dig "spec" "template" "metadata" "labels" "app.kubernetes.io/component" "" .) "main") -}}
 {{- $found = append $found (dict "name" .metadata.name "role" "app") -}}
 {{- end -}}
 {{- end -}}
 {{- range (lookup "apps/v1" "StatefulSet" .Release.Namespace "").items | default list -}}
 {{- $sts := . -}}
-{{- if eq (dig "metadata" "annotations" "meta.helm.sh/release-name" "" $sts) $.Release.Name -}}
-{{- range $roles -}}
-{{- if hasSuffix (printf "-%s" .) $sts.metadata.name -}}{{- $found = append $found (dict "name" $sts.metadata.name "role" .) -}}{{- end -}}
-{{- end -}}
+{{- $role := dig "metadata" "labels" "app.kubernetes.io/component" "" $sts -}}
+{{- if and (eq (dig "metadata" "annotations" "meta.helm.sh/release-name" "" $sts) $.Release.Name) (has $role $roles) -}}
+{{- $found = append $found (dict "name" $sts.metadata.name "role" $role) -}}
 {{- end -}}
 {{- end -}}
 {{- include "pipeshub-ai.renameCheck.fail" (dict "olds" (include "pipeshub-ai.renameCheck.olds" (dict "found" $found "fullname" (include "pipeshub-ai.fullname" .))) "fullname" (include "pipeshub-ai.fullname" .) "release" .Release.Name) -}}

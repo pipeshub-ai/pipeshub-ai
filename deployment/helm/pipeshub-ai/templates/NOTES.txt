@@ -6,6 +6,13 @@ To learn more about the release, try:
 
   $ helm get all {{ .Release.Name }}
 
+{{- if .Values.allowRename }}
+
+The release-rename guard is OFF (allowRename=true). Helm keeps this value with the
+release, so a later "helm upgrade --reuse-values" stays unguarded and could rename
+the stores' StatefulSets and PVCs without warning. When the rename is done, run
+"helm upgrade --reuse-values --set allowRename=false" to turn the guard back on.
+{{- end }}
 {{- if and .Values.podDisruptionBudget.enabled (le (int (ternary .Values.autoscaling.minReplicas .Values.replicaCount (not (empty .Values.autoscaling.enabled)))) 1) }}
 
 The application can run as a single replica (its minimum is one), and then its
