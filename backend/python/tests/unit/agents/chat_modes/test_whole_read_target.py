@@ -474,6 +474,9 @@ _EH = {"a": "Employee Handbook", "b": "Employee Handbook 2024 Benefits Addendum"
     ("Summarize the Employee Handbook and the 2024 benefits addendum.", _EH),
     ("Summarize the Employee Handbook and the addendum.", _EH),
     ("Summarize the handbook and the addendum.", _EH),
+    # One of the longer title's own words beside the shorter one does not join them into one document.
+    ("Summarize the Employee Handbook 2024 and the benefits addendum.", _EH),
+    ("Summarize the employee handbook benefits and the addendum.", _EH),
 ])
 def test_a_contained_title_asked_for_beside_the_target_is_a_second_document(
     request_text: str, titles: dict[str, str], order: str,

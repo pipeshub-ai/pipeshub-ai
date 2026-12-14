@@ -899,9 +899,9 @@ def _visible_words(title: str) -> set[str]:
 def _contained_title_joined(request: str, target: set[str], contained: set[str]) -> bool:
     """Whether the request asks for a title whose words all sit in the target's ("Employee Handbook" in "Employee
     Handbook 2024 Benefits Addendum") as a document of its own: split at a joiner, one side holds every word of it the
-    request uses and none of the target's own words, and the other side has one of those own words ("the Employee
-    Handbook and the addendum"). Not when the far side only repeats some of its words ("…, especially the
-    results")."""
+    request uses, and the other side has one of the target's own words that side lacks ("the Employee Handbook 2024
+    and the benefits addendum"). Not when the far side only repeats words of the near side ("…, especially the
+    results", "…Addendum and its 2024 updates")."""
     own = target - contained
     pieces = _quarters([p if _JOINER_MARK_RE.fullmatch(p) or p in _JOINERS else _word(p) for p in _request_pieces(request)])
     used = contained & set(pieces)
@@ -912,7 +912,7 @@ def _contained_title_joined(request: str, target: set[str], contained: set[str])
             continue
         left, right = set(pieces[:i]), set(pieces[i + 1:])
         for near, far in ((left, right), (right, left)):
-            if used <= near and not own & near and own & far:
+            if used <= near and (own & far) - near:
                 return True
     return False
 
