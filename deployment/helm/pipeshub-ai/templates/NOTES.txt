@@ -204,6 +204,11 @@ one.
   For container isolation:
     --set config.sandboxMode=broker --set sandbox.dind.enabled=true
 
+{{- else if eq $path "off" }}
+
+Code execution is off (config.sandboxMode=off): the code tools are not offered
+and no Docker daemon runs.
+
 {{- else if eq $path "e2b" }}
 
 run_code executes OFF-CLUSTER on E2B. Nothing runs on this pod. Set E2B_API_KEY
@@ -257,7 +262,7 @@ pods can run). Set sandbox.capacity.maxTotal to override.
 
 {{- end }}
 
-{{- if .Values.sandbox.dind.enabled }}
+{{- if and .Values.sandbox.dind.enabled (ne $path "off") }}
 
 -- The `dind` sidecar is PRIVILEGED --
 
