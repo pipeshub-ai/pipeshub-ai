@@ -12,7 +12,7 @@ import { WorkspaceSidebarItem } from './sidebar-item';
 import { SectionHeader } from './section-header';
 import { CollapsibleSection } from './collapsible-section';
 import { SidebarHeaderActions } from '@/app/(main)/chat/sidebar/header';
-import { useUserStore, selectIsAdmin } from '@/lib/store/user-store';
+import { useUserStore, selectIsAdmin, selectRefreshedIsAdmin } from '@/lib/store/user-store';
 import {
   useFeatureFlagsStore,
   selectMcpEnabled,
@@ -153,6 +153,8 @@ export default function WorkspaceSidebar() {
   const rawPathname = usePathname();
   const { t } = useTranslation();
   const isAdmin = useUserStore(selectIsAdmin);
+  // The version line asks the server only once this session's profile load confirms the role.
+  const refreshedIsAdmin = useUserStore(selectRefreshedIsAdmin);
   const openSupport = useSupportDialogStore((s) => s.open);
   const openFeedback = useFeedbackDialogStore((s) => s.open);
   const mcpEnabled = useFeatureFlagsStore(selectMcpEnabled);
@@ -406,7 +408,7 @@ export default function WorkspaceSidebar() {
         </Flex>
 
         {/* The version and commit this install runs, for admins (nothing for anyone else). */}
-        {!isPersonalScope && <SidebarVersionLine isAdmin={isAdmin === true} />}
+        {!isPersonalScope && <SidebarVersionLine isAdmin={refreshedIsAdmin === true} />}
       </Flex>
     </SidebarBase>
   );

@@ -4,6 +4,8 @@ import { AuthMiddleware } from '../../../libs/middlewares/auth.middleware';
 import { NotFoundError } from '../../../libs/errors/http.errors';
 import { BuildInfo, getBuildInfo } from '../../../libs/utils/build-info.utils';
 import { userAdminCheck } from '../../user_management/middlewares/userAdminCheck';
+import { requireScopes } from '../../../libs/middlewares/require-scopes.middleware';
+import { OAuthScopeNames } from '../../../libs/enums/oauth-scopes.enum';
 import { BUILD_EDITION, buildInfoOffered } from '../../../edition';
 
 export interface BuildInfoView extends BuildInfo {
@@ -24,7 +26,8 @@ const DEFAULT_DEPS: BuildInfoRouterDeps = {
 
 /**
  * `GET /api/v1/build-info`: the version and commit this image was built from (`APP_VERSION` and `GIT_COMMIT`), for an
- * org admin. Where the edition does not offer it, it answers 404, as a route that is not there.
+ * org admin; an OAuth token or PAT also needs `config:read`, as `GET /health` asks before it shows the same build.
+ * Where the edition does not offer it, it answers 404, as a route that is not there.
  */
 export function createBuildInfoRouter(
   container: Container,
@@ -35,6 +38,7 @@ export function createBuildInfoRouter(
   router.get(
     '/',
     authMiddleware.authenticate.bind(authMiddleware),
+    requireScopes(OAuthScopeNames.CONFIG_READ),
     userAdminCheck,
     (_req: Request, res: Response, next: NextFunction) => {
       if (!deps.offered()) {

@@ -41,9 +41,10 @@ export function WorkspaceVersionSection() {
               <Text size="2">
                 <Text color="gray">{t('workspace.general.version.commit')}</Text>{' '}
                 {info.commitId ? (
-                  <Tooltip content={info.commitId}>
-                    <Code variant="ghost">{shortCommit(info.commitId)}</Code>
-                  </Tooltip>
+                  // The whole commit, as text people can select (with the keyboard too) if copying fails.
+                  <Code variant="ghost" style={{ wordBreak: 'break-all', userSelect: 'all' }}>
+                    {info.commitId}
+                  </Code>
                 ) : (
                   <Text color="gray">{t('workspace.general.version.notSet')}</Text>
                 )}

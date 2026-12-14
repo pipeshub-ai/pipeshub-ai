@@ -32792,13 +32792,17 @@ paths:
         - Health
       summary: The version and commit this install runs
       description: |
-        The version and commit the image was built from (the `APP_VERSION` and `GIT_COMMIT` build
-        arguments), and the edition, as admins see them in Workspace > General. Either value is
-        `null` when the image was built without it. For an org admin only. A build can choose not to
-        offer it; there it answers `404`, as a route that is not there.
+        The version and commit this install runs, and the edition, as admins see them in Workspace >
+        General. In a Docker image they are the `APP_VERSION` and `GIT_COMMIT` build arguments. A
+        source install without those variables reads `build-info.json` (written by `npm run build`),
+        then git (the latest `v*` tag and `HEAD`). Either value is `null` when none of these gives it.
+        For an org admin only; an OAuth access token also needs `config:read`. A build can choose
+        not to offer it; there it answers `404`, as a route that is not there.
       operationId: getBuildInfo
       security:
         - bearerAuth: []
+        - oauth2:
+            - config:read
       responses:
         '200':
           description: The build this install runs
@@ -32831,7 +32835,10 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
         '403':
-          description: The caller is not an admin of this organization.
+          description: |
+            The caller is not an admin of this organization.
+
+            Also returned when the bearer token is an OAuth access token without the `config:read` scope (`HTTP_FORBIDDEN`, "Insufficient scope. Required: config:read"), checked right after authentication; session tokens are never scope-checked.
           content:
             application/json:
               schema:

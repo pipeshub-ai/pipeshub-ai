@@ -56,12 +56,12 @@ afterEach(() => {
 });
 
 describe('WorkspaceVersionSection', () => {
-  it('shows an admin the edition, the version and the short commit', async () => {
+  it('shows an admin the edition, the version and the whole commit, as selectable text', async () => {
     renderFresh(<WorkspaceVersionSection />);
     expect(await screen.findAllByText(V.title)).toHaveLength(2); // the section title and the row's label
     expect(screen.getByText(V.product.enterprise)).toBeTruthy();
     expect(screen.getByText('1.4.0')).toBeTruthy();
-    expect(screen.getByText('e95035cfd1')).toBeTruthy();
+    expect(screen.getByText(FULL)).toBeTruthy();
     expect(get).toHaveBeenCalledWith('/api/v1/build-info', { suppressErrorToast: true });
   });
 

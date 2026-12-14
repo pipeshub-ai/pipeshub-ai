@@ -37,11 +37,19 @@ function fakeRes() {
 }
 
 describe('GET /api/v1/build-info', () => {
-  it('is a GET that signs the caller in and requires an org admin before it answers', () => {
+  it('is a GET that signs the caller in, requires config:read of a token, then an org admin', async () => {
     const { methods, handlers } = routeOf();
     expect(methods.get).to.equal(true);
-    expect(handlers).to.have.length(3);
-    expect(handlers[1]).to.equal(userAdminCheck);
+    expect(handlers).to.have.length(4);
+    expect(handlers[2]).to.equal(userAdminCheck);
+    expect((handlers[1] as any).requiredScopes).to.deep.equal(['config:read']);
+    const run = (user: Record<string, unknown>) =>
+      new Promise<unknown>((resolve) =>
+        handlers[1]!({ user } as any, {} as Response, resolve as NextFunction),
+      );
+    expect(await run({ isOAuth: true, oauthScopes: ['kb:read'] }), 'a token without config:read').to.be.an('error');
+    expect(await run({ isOAuth: true, oauthScopes: ['config:read'] }), 'a token with config:read').to.equal(undefined);
+    expect(await run({ isOAuth: false }), 'a session token').to.equal(undefined);
   });
 
   it('answers the edition, version and commit the image was built with, uncached', () => {
@@ -52,7 +60,7 @@ describe('GET /api/v1/build-info', () => {
     });
     const res = fakeRes();
     const next = sinon.stub();
-    handlers[2]!({} as Request, res, next);
+    handlers[3]!({} as Request, res, next);
     expect(next.called).to.equal(false);
     expect(res.status.calledWith(200)).to.equal(true);
     expect(res.json.firstCall.args[0]).to.deep.equal({
@@ -70,7 +78,7 @@ describe('GET /api/v1/build-info', () => {
       build: () => ({ version: null, commitId: 'abc1234' }),
     });
     const res = fakeRes();
-    handlers[2]!({} as Request, res, sinon.stub());
+    handlers[3]!({} as Request, res, sinon.stub());
     expect(res.json.firstCall.args[0]).to.include({ version: null, commitId: 'abc1234' });
   });
 
@@ -82,7 +90,7 @@ describe('GET /api/v1/build-info', () => {
     });
     const res = fakeRes();
     const next = sinon.stub();
-    handlers[2]!({} as Request, res, next);
+    handlers[3]!({} as Request, res, next);
     expect(next.firstCall.args[0]).to.be.instanceOf(NotFoundError);
     expect(res.json.called).to.equal(false);
   });
