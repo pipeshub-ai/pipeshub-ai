@@ -29,7 +29,7 @@ distribution packages, aggregated in the image under their own licences.
 | python-pptx | 1.0.2 | MIT |
 | scipy | 1.18.1 | BSD-3-Clause |
 | reportlab | 4.5.1 | BSD-3-Clause (its GPL DarkGarden font and unlicensed Type 1 fonts removed; Bitstream Vera fonts kept) |
-| pypdf | 6.19.0 | BSD-3-Clause |
+| pypdf | 6.21.4 | BSD-3-Clause |
 | pdfplumber | 0.11.10 | MIT |
 | pdfminer.six | 20260107 | MIT |
 | pypdfium2 | 5.14.0 | Apache-2.0 OR BSD-3-Clause |
@@ -47,7 +47,7 @@ distribution packages, aggregated in the image under their own licences.
 | lxml | 6.1.3 | BSD-3-Clause |
 | MarkupSafe | 3.0.4 | BSD-3-Clause |
 | packaging | 26.3 | Apache-2.0 OR BSD-2-Clause |
-| pillow | 12.3.0 | MIT-CMU (HPND) |
+| pillow | 13.0.0 | MIT-CMU (HPND) |
 | pyparsing | 3.3.3 | MIT |
 | python-dateutil | 2.9.0.post0 | Apache-2.0 AND BSD-3-Clause |
 | six | 1.17.0 | MIT |
@@ -95,10 +95,9 @@ and simdutf under Apache-2.0 OR MIT). npm itself is not installed.
 | pdf-lib | 1.17.1 | MIT |
 
 Their dependencies (`node/package-lock.json`, every one in `components.json`) are under MIT, ISC, BSD-2-Clause,
-BSD-3-Clause, Apache-2.0, BlueOak-1.0.0 or Unlicense, with these exceptions: jszip is dual licensed MIT OR
-GPL-3.0-or-later and is used under MIT; pako is MIT AND Zlib; buffers 0.1.1 (through exceljs's unzipper)
-declares no licence (approved as found, `scripts/engines/licence_allowlist.json`); png-js 2.0.0 names no licence in
-its package.json and ships the MIT License. pdfkit carries Adobe's metrics of the 14 standard PDF fonts
+BSD-3-Clause, Apache-2.0 or BlueOak-1.0.0, with these exceptions: jszip is dual licensed MIT OR
+GPL-3.0-or-later and is used under MIT; pako is MIT AND Zlib; png-js 2.0.0 names no licence in its package.json
+and ships the MIT License. pdfkit carries Adobe's metrics of the 14 standard PDF fonts
 (`pdfkit/js/data/*.afm`, APAFML).
 
 Whether shipping this image is distribution under these licences, and the D29 decision on weak-copyleft

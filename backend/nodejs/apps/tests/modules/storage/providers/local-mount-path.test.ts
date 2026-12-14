@@ -18,6 +18,8 @@ interface MountPathCase {
   home: string
   mountName: string
   expected: string | null
+  /** What the refusal names; the folder setting when absent. */
+  error?: string
 }
 
 // The query service's storage search reads the same table (test_storage_search_mount_root.py).
@@ -40,7 +42,7 @@ describe('localMountPath', () => {
       const env: NodeJS.ProcessEnv = c.env === null ? {} : { [LOCAL_STORAGE_DIR_ENV]: c.env }
       const resolve = () => localMountPath(c.mountName, env, c.platform, () => c.home)
       if (c.expected === null) {
-        expect(resolve).to.throw(StorageConfigurationError, LOCAL_STORAGE_DIR_ENV)
+        expect(resolve).to.throw(StorageConfigurationError, c.error ?? LOCAL_STORAGE_DIR_ENV)
       } else {
         expect(resolve()).to.equal(c.expected)
       }
@@ -98,6 +100,28 @@ describe('localMountPath', () => {
     it('is a configuration error when the folder is relative', () => {
       process.env[LOCAL_STORAGE_DIR_ENV] = 'local-storage'
       expect(adapter).to.throw(StorageConfigurationError, LOCAL_STORAGE_DIR_ENV)
+    })
+
+    // A stored mount name from before the rule: the adapter refuses to start rather than write somewhere else.
+    for (const mountName of ['..', '../outside', '/tmp/outside', 'a/b', 'a\\b', 'C:x', 'x'.repeat(256), 'a\u0000b']) {
+      for (const folder of ['/data/pipeshub/local-storage', undefined]) {
+        it(`refuses the mount name ${JSON.stringify(mountName)} with the folder ${folder ? 'set' : 'unset'}`, () => {
+          if (folder) process.env[LOCAL_STORAGE_DIR_ENV] = folder
+          else delete process.env[LOCAL_STORAGE_DIR_ENV]
+          sinon.stub(os, 'homedir').returns('/home/user')
+          expect(() => new LocalStorageAdapter({ mountName, baseUrl: 'http://localhost:3000' } as any)).to.throw(
+            StorageConfigurationError,
+            'mountName in the storage settings',
+          )
+        })
+      }
+    }
+
+    it('keeps a normal mount name', () => {
+      process.env[LOCAL_STORAGE_DIR_ENV] = '/data/pipeshub/local-storage'
+      expect(
+        (new LocalStorageAdapter({ mountName: 'Team Files', baseUrl: 'http://localhost:3000' } as any) as any).mountPath,
+      ).to.equal('/data/pipeshub/local-storage/Team Files')
     })
   })
 })

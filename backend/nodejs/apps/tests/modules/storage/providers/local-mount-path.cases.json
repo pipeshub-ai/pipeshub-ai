@@ -1,5 +1,5 @@
 {
-  "about": "Where local storage keeps a mount's files. Read by providers/local-mount-path.test.ts (localMountPath, Node) and by backend/python/tests/unit/agents/actions/test_storage_search_mount_root.py (_resolve_mount_root, the query service), so the two cannot drift. env null is unset; expected null is refused.",
+  "about": "Where local storage keeps a mount's files. Read by providers/local-mount-path.test.ts (localMountPath, Node) and by backend/python/tests/unit/agents/actions/test_storage_search_mount_root.py (_resolve_mount_root, the query service), so the two cannot drift. env null is unset; expected null is refused (as a stored name opened on the case's platform: the space and trailing-dot rule applies on win32 only; a new save is held to it everywhere), for the reason named by error (default: the folder setting).",
   "cases": [
     {
       "name": "unset on Linux: under the home folder",
@@ -123,11 +123,11 @@
     },
     {
       "name": "U+3000 behind is part of the folder name, not stripped",
-      "env": "/data/x　",
+      "env": "/data/x\u3000",
       "platform": "linux",
       "home": "/home/user",
       "mountName": "PipesHub",
-      "expected": "/data/x　/PipesHub"
+      "expected": "/data/x\u3000/PipesHub"
     },
     {
       "name": "a leading // names one /",
@@ -138,38 +138,6 @@
       "expected": "/data/x/PipesHub"
     },
     {
-      "name": "a mount name that starts with / is a folder inside, not an absolute path",
-      "env": "/data/x",
-      "platform": "linux",
-      "home": "/home/user",
-      "mountName": "/abs",
-      "expected": "/data/x/abs"
-    },
-    {
-      "name": "the same without the folder set, on Linux",
-      "env": null,
-      "platform": "linux",
-      "home": "/home/user",
-      "mountName": "/abs",
-      "expected": "/home/user/.local/abs"
-    },
-    {
-      "name": "the same on macOS",
-      "env": null,
-      "platform": "darwin",
-      "home": "/Users/me",
-      "mountName": "/abs",
-      "expected": "/Users/me/Library/abs"
-    },
-    {
-      "name": "the same on Windows",
-      "env": null,
-      "platform": "win32",
-      "home": "/Users/me",
-      "mountName": "/abs",
-      "expected": "/Users/me/AppData/abs"
-    },
-    {
       "name": "a home folder written with a trailing slash",
       "env": null,
       "platform": "linux",
@@ -178,76 +146,431 @@
       "expected": "/home/user/.local/PipesHub"
     },
     {
-      "name": "a mount name of just / is the folder itself, with the trailing slash",
-      "env": "/data",
+      "name": "a mount name of 255 bytes is kept",
+      "env": "/data/x",
       "platform": "linux",
       "home": "/home/user",
-      "mountName": "/",
-      "expected": "/data/"
+      "mountName": "mmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmm",
+      "expected": "/data/x/mmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmm"
     },
     {
-      "name": "the same without the folder set",
+      "name": "a mount name of 255 bytes beyond ASCII is kept",
+      "env": "/data/x",
+      "platform": "linux",
+      "home": "/home/user",
+      "mountName": "éééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééa",
+      "expected": "/data/x/éééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééa"
+    },
+    {
+      "name": "a name that starts with a dot is kept",
+      "env": "/data/x",
+      "platform": "linux",
+      "home": "/home/user",
+      "mountName": ".hidden",
+      "expected": "/data/x/.hidden"
+    },
+    {
+      "name": "a dot inside a name is kept",
+      "env": "/data/x",
+      "platform": "linux",
+      "home": "/home/user",
+      "mountName": "a.b",
+      "expected": "/data/x/a.b"
+    },
+    {
+      "name": "a mount name with a space and letters beyond ASCII is kept",
+      "env": "/data/x",
+      "platform": "linux",
+      "home": "/home/user",
+      "mountName": "My Mount ünï",
+      "expected": "/data/x/My Mount ünï"
+    },
+    {
+      "name": "a mount name of 256 bytes: refused",
+      "env": "/data/x",
+      "platform": "linux",
+      "home": "/home/user",
+      "mountName": "mmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmm",
+      "expected": null,
+      "error": "mount name"
+    },
+    {
+      "name": "a mount name of 256 bytes beyond ASCII: refused",
+      "env": "/data/x",
+      "platform": "linux",
+      "home": "/home/user",
+      "mountName": "éééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééé",
+      "expected": null,
+      "error": "mount name"
+    },
+    {
+      "name": "an empty mount name: refused",
+      "env": "/data/x",
+      "platform": "linux",
+      "home": "/home/user",
+      "mountName": "",
+      "expected": null,
+      "error": "mount name"
+    },
+    {
+      "name": "an empty mount name without the folder set: refused",
       "env": null,
       "platform": "linux",
       "home": "/home/user",
-      "mountName": "/",
-      "expected": "/home/user/.local/"
+      "mountName": "",
+      "expected": null,
+      "error": "mount name"
     },
     {
-      "name": "a mount name ending in / keeps the slash",
-      "env": "/data",
+      "name": "a mount name of . : refused",
+      "env": "/data/x",
+      "platform": "linux",
+      "home": "/home/user",
+      "mountName": ".",
+      "expected": null,
+      "error": "mount name"
+    },
+    {
+      "name": "a mount name of .. : refused",
+      "env": "/data/x",
+      "platform": "linux",
+      "home": "/home/user",
+      "mountName": "..",
+      "expected": null,
+      "error": "mount name"
+    },
+    {
+      "name": "a mount name of .. without the folder set: refused",
+      "env": null,
+      "platform": "linux",
+      "home": "/home/user",
+      "mountName": "..",
+      "expected": null,
+      "error": "mount name"
+    },
+    {
+      "name": "a mount name that climbs out: refused",
+      "env": "/data/x",
+      "platform": "linux",
+      "home": "/home/user",
+      "mountName": "../x",
+      "expected": null,
+      "error": "mount name"
+    },
+    {
+      "name": "a mount name that climbs out without the folder set: refused",
+      "env": null,
+      "platform": "linux",
+      "home": "/home/user",
+      "mountName": "../outside",
+      "expected": null,
+      "error": "mount name"
+    },
+    {
+      "name": "an absolute mount name: refused",
+      "env": "/data/x",
+      "platform": "linux",
+      "home": "/home/user",
+      "mountName": "/tmp/x",
+      "expected": null,
+      "error": "mount name"
+    },
+    {
+      "name": "an absolute mount name without the folder set: refused",
+      "env": null,
+      "platform": "linux",
+      "home": "/home/user",
+      "mountName": "/tmp/x",
+      "expected": null,
+      "error": "mount name"
+    },
+    {
+      "name": "an absolute mount name on macOS: refused",
+      "env": null,
+      "platform": "darwin",
+      "home": "/Users/me",
+      "mountName": "/abs",
+      "expected": null,
+      "error": "mount name"
+    },
+    {
+      "name": "an absolute mount name on Windows: refused",
+      "env": null,
+      "platform": "win32",
+      "home": "/Users/me",
+      "mountName": "/abs",
+      "expected": null,
+      "error": "mount name"
+    },
+    {
+      "name": "a mount name of just /: refused",
+      "env": "/data/x",
+      "platform": "linux",
+      "home": "/home/user",
+      "mountName": "/",
+      "expected": null,
+      "error": "mount name"
+    },
+    {
+      "name": "a mount name ending in /: refused",
+      "env": "/data/x",
       "platform": "linux",
       "home": "/home/user",
       "mountName": "x/",
-      "expected": "/data/x/"
+      "expected": null,
+      "error": "mount name"
     },
     {
-      "name": "a mount name of // is one trailing slash",
-      "env": "/data",
+      "name": "a mount name of two folders: refused",
+      "env": "/data/x",
       "platform": "linux",
       "home": "/home/user",
-      "mountName": "//",
-      "expected": "/data/"
+      "mountName": "a/b",
+      "expected": null,
+      "error": "mount name"
     },
     {
-      "name": "a mount name of ./ keeps the slash",
-      "env": "/data",
+      "name": "a mount name with a backslash: refused",
+      "env": "/data/x",
       "platform": "linux",
       "home": "/home/user",
-      "mountName": "./",
-      "expected": "/data/"
+      "mountName": "a\\b",
+      "expected": null,
+      "error": "mount name"
     },
     {
-      "name": "a mount name with a doubled slash inside is one slash",
-      "env": "/data",
-      "platform": "linux",
-      "home": "/home/user",
-      "mountName": "x//y",
-      "expected": "/data/x/y"
+      "name": "a mount name with a backslash on Windows: refused",
+      "env": null,
+      "platform": "win32",
+      "home": "/Users/me",
+      "mountName": "a\\b",
+      "expected": null,
+      "error": "mount name"
     },
     {
-      "name": "a mount name that climbs out and ends in / keeps the slash",
-      "env": "/data/a",
+      "name": "a mount name with a Windows drive: refused",
+      "env": "/data/x",
       "platform": "linux",
       "home": "/home/user",
-      "mountName": "../",
-      "expected": "/data/"
+      "mountName": "C:x",
+      "expected": null,
+      "error": "mount name"
     },
     {
-      "name": "an empty mount name is the folder, slash only if the folder has one",
-      "env": "/data/",
-      "platform": "linux",
-      "home": "/home/user",
-      "mountName": "",
-      "expected": "/data/"
+      "name": "a mount name of a Windows drive alone on Windows: refused",
+      "env": null,
+      "platform": "win32",
+      "home": "/Users/me",
+      "mountName": "C:",
+      "expected": null,
+      "error": "mount name"
     },
     {
-      "name": "an empty mount name, folder without a slash",
-      "env": "/data",
+      "name": "a mount name with a NUL: refused",
+      "env": "/data/x",
       "platform": "linux",
       "home": "/home/user",
-      "mountName": "",
-      "expected": "/data"
+      "mountName": "a\u0000b",
+      "expected": null,
+      "error": "mount name"
+    },
+    {
+      "name": "a mount name with a control character: refused",
+      "env": "/data/x",
+      "platform": "linux",
+      "home": "/home/user",
+      "mountName": "a\u001fb",
+      "expected": null,
+      "error": "mount name"
+    },
+    {
+      "name": "a mount name with U+0085: refused",
+      "env": "/data/x",
+      "platform": "linux",
+      "home": "/home/user",
+      "mountName": "ab",
+      "expected": null,
+      "error": "mount name"
+    },
+    {
+      "name": "a mount name with DEL: refused",
+      "env": "/data/x",
+      "platform": "linux",
+      "home": "/home/user",
+      "mountName": "ab",
+      "expected": null,
+      "error": "mount name"
+    },
+    {
+      "name": "a bad mount name is refused before a relative folder is",
+      "env": "local-storage",
+      "platform": "linux",
+      "home": "/home/user",
+      "mountName": "..",
+      "expected": null,
+      "error": "mount name"
+    },
+    {
+      "name": "a name Windows reads as .. (trailing dot and space dropped): stored, kept on Linux",
+      "env": "/data/x",
+      "platform": "linux",
+      "home": "/home/user",
+      "mountName": ".. .",
+      "expected": "/data/x/.. ."
+    },
+    {
+      "name": "a name Windows reads as .. (trailing dot and space dropped): refused on Windows",
+      "env": "/data/x",
+      "platform": "win32",
+      "home": "/home/user",
+      "mountName": ".. .",
+      "expected": null,
+      "error": "mount name"
+    },
+    {
+      "name": "a name of dots only: stored, kept on Linux",
+      "env": "/data/x",
+      "platform": "linux",
+      "home": "/home/user",
+      "mountName": "...",
+      "expected": "/data/x/..."
+    },
+    {
+      "name": "a name of dots only: refused on Windows",
+      "env": "/data/x",
+      "platform": "win32",
+      "home": "/home/user",
+      "mountName": "...",
+      "expected": null,
+      "error": "mount name"
+    },
+    {
+      "name": "a name of a space only: stored, kept on Linux",
+      "env": "/data/x",
+      "platform": "linux",
+      "home": "/home/user",
+      "mountName": " ",
+      "expected": "/data/x/ "
+    },
+    {
+      "name": "a name of a space only: refused on Windows",
+      "env": "/data/x",
+      "platform": "win32",
+      "home": "/home/user",
+      "mountName": " ",
+      "expected": null,
+      "error": "mount name"
+    },
+    {
+      "name": "a name ending in a dot: stored, kept on Linux",
+      "env": "/data/x",
+      "platform": "linux",
+      "home": "/home/user",
+      "mountName": "a.",
+      "expected": "/data/x/a."
+    },
+    {
+      "name": "a name ending in a dot: refused on Windows",
+      "env": "/data/x",
+      "platform": "win32",
+      "home": "/home/user",
+      "mountName": "a.",
+      "expected": null,
+      "error": "mount name"
+    },
+    {
+      "name": "a name ending in a space: stored, kept on Linux",
+      "env": "/data/x",
+      "platform": "linux",
+      "home": "/home/user",
+      "mountName": "a ",
+      "expected": "/data/x/a "
+    },
+    {
+      "name": "a name ending in a space: refused on Windows",
+      "env": "/data/x",
+      "platform": "win32",
+      "home": "/home/user",
+      "mountName": "a ",
+      "expected": null,
+      "error": "mount name"
+    },
+    {
+      "name": "a name starting with a space: stored, kept on Linux",
+      "env": "/data/x",
+      "platform": "linux",
+      "home": "/home/user",
+      "mountName": " a",
+      "expected": "/data/x/ a"
+    },
+    {
+      "name": "a name starting with a space: refused on Windows",
+      "env": "/data/x",
+      "platform": "win32",
+      "home": "/home/user",
+      "mountName": " a",
+      "expected": null,
+      "error": "mount name"
+    },
+    {
+      "name": "a name of two dots and a space: stored, kept on Linux",
+      "env": "/data/x",
+      "platform": "linux",
+      "home": "/home/user",
+      "mountName": ".. ",
+      "expected": "/data/x/.. "
+    },
+    {
+      "name": "a name of two dots and a space: refused on Windows",
+      "env": "/data/x",
+      "platform": "win32",
+      "home": "/home/user",
+      "mountName": ".. ",
+      "expected": null,
+      "error": "mount name"
+    },
+    {
+      "name": "a name ending in a no-break space: stored, kept on Linux",
+      "env": "/data/x",
+      "platform": "linux",
+      "home": "/home/user",
+      "mountName": "a\u00a0",
+      "expected": "/data/x/a\u00a0"
+    },
+    {
+      "name": "a name ending in a no-break space: refused on Windows",
+      "env": "/data/x",
+      "platform": "win32",
+      "home": "/home/user",
+      "mountName": "a\u00a0",
+      "expected": null,
+      "error": "mount name"
+    },
+    {
+      "name": "a name starting with an ideographic space: stored, kept on Linux",
+      "env": "/data/x",
+      "platform": "linux",
+      "home": "/home/user",
+      "mountName": "\u3000a",
+      "expected": "/data/x/\u3000a"
+    },
+    {
+      "name": "a name starting with an ideographic space: refused on Windows",
+      "env": "/data/x",
+      "platform": "win32",
+      "home": "/home/user",
+      "mountName": "\u3000a",
+      "expected": null,
+      "error": "mount name"
+    },
+    {
+      "name": "a lone surrogate: refused",
+      "env": "/data/x",
+      "platform": "linux",
+      "home": "/home/user",
+      "mountName": "a\ud800",
+      "expected": null,
+      "error": "mount name"
     }
   ]
 }

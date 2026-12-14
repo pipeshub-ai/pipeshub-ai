@@ -2,6 +2,9 @@ import 'reflect-metadata'
 import { expect } from 'chai'
 import sinon from 'sinon'
 import nock from 'nock'
+import crypto from 'node:crypto'
+import { embeddingServerKey } from '../../../../src/libs/encryptor/secret-key-ring'
+import { envGuard } from '../../../helpers/env-guard'
 import * as cmConfig from '../../../../src/modules/configuration_manager/config/config'
 import * as encryptorModule from '../../../../src/libs/encryptor/encryptor'
 import { CONFIG_SECRET_PLACEHOLDER } from '../../../../src/modules/configuration_manager/utils/maskConfigSecrets'
@@ -9012,6 +9015,42 @@ describe('ConfigurationManager Controller', () => {
       expect(res.status.calledWith(202)).to.be.true
       expect(res.json.calledWith(sinon.match({ status: 'downloading' }))).to.be.true
       expect(next.called).to.be.false
+    })
+
+    describe('with a SECRET_KEY', () => {
+      const env = envGuard()
+      const secret = crypto.createHash('sha256').update('embedding key test').digest('hex')
+      beforeEach(() => {
+        env.snapshot()
+        // Only this key: a key file or a rotation key would put another secret in the ring.
+        for (const name of ['SECRET_KEY_FILE', 'SECRET_KEY_PREVIOUS', 'SECRET_KEY_PREVIOUS_FILE', 'SECRET_KEY_NEXT', 'SECRET_KEY_NEXT_FILE', 'SECRET_KEY_KDF']) {
+          delete process.env[name]
+        }
+        process.env.SECRET_KEY = secret
+      })
+      afterEach(() => env.restore())
+
+      it('should send the embedding server the key derived from SECRET_KEY', async () => {
+        const scope = nock('http://localhost:8002')
+          .matchHeader('authorization', `Bearer ${embeddingServerKey(secret)}`)
+          .post('/prepare-model')
+          .reply(202, { model: 'BAAI/bge-m3', status: 'downloading', progress: 0 })
+
+        const res = createMockResponse()
+        await prepareEmbeddingModel()(createMockRequest({ body: { model: 'BAAI/bge-m3' } }), res, createMockNext())
+
+        expect(scope.isDone()).to.be.true
+        expect(res.status.calledWith(202)).to.be.true
+      })
+
+      it('should answer a refusal of that key as a 502, never as the admin being signed out', async () => {
+        nock('http://localhost:8002').post('/prepare-model').reply(401, { detail: 'Missing or invalid credentials' })
+
+        const next = createMockNext()
+        await prepareEmbeddingModel()(createMockRequest({ body: { model: 'BAAI/bge-m3' } }), createMockResponse(), next)
+
+        expect(next.firstCall.args[0].statusCode).to.equal(502)
+      })
     })
 
     it('should pass trustRemoteCode through to the embedding server', async () => {

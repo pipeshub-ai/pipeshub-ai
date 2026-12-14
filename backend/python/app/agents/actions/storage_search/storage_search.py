@@ -523,15 +523,11 @@ _FOLDER_BLANKS = " \t\n\r\v\f"
 
 
 def _join_mount(base: str, mount_name: str) -> str:
-    """``path.join(base, mount_name)`` as Node does it: one normalised path, a leading ``/`` of the mount name is not
-    an absolute path (``os.path.join`` would drop ``base`` for it), a leading ``//`` is one ``/`` and a trailing ``/``
-    stays."""
-    tail = mount_name.lstrip("/")
-    joined = os.path.normpath(os.path.join(base, tail))
+    """``path.join(base, mount_name)`` as Node does it for a valid mount name: one normalised path, and a leading
+    ``//`` is one ``/`` (``os.path.normpath`` keeps two)."""
+    joined = os.path.normpath(os.path.join(base, mount_name))
     if joined.startswith("//"):
         joined = "/" + joined.lstrip("/")
-    if (mount_name or base).endswith("/") and not joined.endswith("/"):
-        joined += "/"
     return joined
 
 
@@ -539,23 +535,31 @@ def _resolve_mount_root(mount_name: str) -> str:
     """Return the storage mount root, as ``localMountPath`` in local-storage.provider.ts resolves it.
 
     With PIPESHUB_LOCAL_STORAGE_DIR set (the Helm chart points it at the data volume) the root is
-    ``<dir>/<mount_name>``; unset or blank (ASCII whitespace only), it is under the home directory, by OS. A relative
-    folder raises ValueError, as Node refuses it. The Node test cases in
-    nodejs/apps/tests/modules/storage/providers/local-mount-path.cases.json pin that both agree.
+    ``<dir>/<mount_name>``; unset or blank (ASCII whitespace only), it is under the home directory, by OS. A mount
+    name that is not one folder name, or a relative folder, raises ValueError, as Node refuses them. The Node test
+    cases in nodejs/apps/tests/modules/storage/providers/local-mount-path.cases.json pin that both agree.
     """
+    if not _is_valid_mount_name(mount_name, platform.system()):
+        raise ValueError(_INVALID_MOUNT_NAME)
     configured = os.environ.get(LOCAL_STORAGE_DIR_ENV, "").strip(_FOLDER_BLANKS)
     if configured:
         if not os.path.isabs(configured):
             raise ValueError(f"{LOCAL_STORAGE_DIR_ENV} must be an absolute path")
-        return _join_mount(configured, mount_name)
-    home = os.path.expanduser("~")
-    system = platform.system()
-    if system == "Darwin":
-        return _join_mount(os.path.join(home, "Library"), mount_name)
-    if system == "Windows":
-        return _join_mount(os.path.join(home, "AppData"), mount_name)
-    # Linux and everything else
-    return _join_mount(os.path.join(home, ".local"), mount_name)
+        base = configured
+    else:
+        home = os.path.expanduser("~")
+        system = platform.system()
+        if system == "Darwin":
+            base = os.path.join(home, "Library")
+        elif system == "Windows":
+            base = os.path.join(home, "AppData")
+        else:  # Linux and everything else
+            base = os.path.join(home, ".local")
+    root = _join_mount(base, mount_name)
+    # Defense in depth: the root is exactly the named folder inside the base folder, never anywhere else.
+    if os.path.relpath(root, base) != mount_name:
+        raise ValueError(_INVALID_MOUNT_NAME)
+    return root
 
 
 def is_local_storage(storage_cfg: dict | None) -> bool:
@@ -567,6 +571,52 @@ def is_local_storage(storage_cfg: dict | None) -> bool:
     """
     storage_type = (storage_cfg or {}).get("storageType", "local")
     return storage_type in ("local", "LOCAL")
+
+
+# The most a local filesystem holds in one folder name (NAME_MAX), in UTF-8 bytes, as Node's local-mount-name.ts.
+LOCAL_MOUNT_NAME_MAX_BYTES = 255
+_LOCAL_MOUNT_NAME_RULE = (
+    f"A mount name is one folder name of at most {LOCAL_MOUNT_NAME_MAX_BYTES} bytes: no /, \\ or :, no control "
+    "characters, not starting with a space and not ending with a space or a dot."
+)
+_INVALID_MOUNT_NAME = (
+    f"The local storage mount name (mountName in the storage settings) is not valid. {_LOCAL_MOUNT_NAME_RULE} "
+    "Save the storage settings again with a valid mount name, then upload again the files you need: files stored "
+    "under the old name stay in their old folder and cannot be opened under the new name."
+)
+# The same characters Node refuses (isValidLocalMountName): separators, a Windows drive or stream mark, control
+# characters and lone surrogates.
+_FORBIDDEN_IN_MOUNT_NAME = re.compile("[/\\\\:\x00-\x1f\x7f-\x9f\ud800-\udfff]")
+# Windows drops trailing dots and spaces from a folder name, and a space at either end makes two names look the same.
+# A new name is held to this everywhere; a stored one only where it opens on Windows.
+_SPACE = "[ \u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000\ufeff]"
+_BAD_MOUNT_NAME_ENDS = re.compile(f"^{_SPACE}|(?:{_SPACE}|\\.)\\Z")
+
+
+def _stored_mount_name(storage_cfg: dict | None) -> object:
+    """The mount name as Node saves and reads it: inside the ``local`` JSON string (a top-level ``mountName`` is not
+    read, as Node does not). A missing, blank or unreadable one is ``PipesHub``, as Node reads it."""
+    local = (storage_cfg or {}).get("local")
+    if isinstance(local, str):
+        try:
+            local = json_mod.loads(local)
+        except ValueError:
+            local = None
+    nested = local.get("mountName") if isinstance(local, dict) else None
+    return nested or "PipesHub"
+
+
+def _is_valid_mount_name(mount_name: object, stored_on: str | None = None) -> bool:
+    """The same rule as Node's ``isValidLocalMountName``: one folder name, so the mount stays inside its folder.
+    Without ``stored_on`` it is a new name and every rule applies; with it (``platform.system()``), a stored name about
+    to be opened there, where the space and trailing-dot rule applies only on Windows."""
+    return (
+        isinstance(mount_name, str)
+        and mount_name not in ("", ".", "..")
+        and _FORBIDDEN_IN_MOUNT_NAME.search(mount_name) is None
+        and ((stored_on is not None and stored_on != "Windows") or _BAD_MOUNT_NAME_ENDS.search(mount_name) is None)
+        and len(mount_name.encode("utf-8")) <= LOCAL_MOUNT_NAME_MAX_BYTES
+    )
 
 
 def _split_pipeline_stages(command: str) -> list[str]:
@@ -2176,8 +2226,8 @@ async def sweep_orphan_views_at_startup(config_service: Any, graph_provider: IGr
     async def find_root(_org_id: str) -> None:
         storage_cfg = await config_service.get_config(config_node_constants.STORAGE.value)
         if is_local_storage(storage_cfg):
-            mount = str((storage_cfg or {}).get("mountName") or "PipesHub")
-            if mount in (".", "..") or re.search(r"[/\\:]", mount):  # ":" is a Windows drive
+            mount = _stored_mount_name(storage_cfg)
+            if not _is_valid_mount_name(mount, platform.system()):
                 logger.warning("[storage_pattern_match] record views not swept: the mount name is not a directory name")
                 return
             roots.add(_resolve_mount_root(mount))
@@ -2330,7 +2380,7 @@ class StoragePatternMatch:
                 "Use retrieval.search_internal_knowledge for cloud storage environments."
             )
 
-        mount_name = (storage_cfg or {}).get("mountName", "PipesHub")
+        mount_name = _stored_mount_name(storage_cfg)
         try:
             mount_root = _resolve_mount_root(mount_name)
         except ValueError as exc:

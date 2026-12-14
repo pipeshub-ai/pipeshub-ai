@@ -35,7 +35,7 @@ def test_the_same_folder_as_node(case, monkeypatch) -> None:
     monkeypatch.setenv("HOME", case["home"])
     with patch("platform.system", return_value=SYSTEM[case["platform"]]):
         if case["expected"] is None:
-            with pytest.raises(ValueError, match=ss.LOCAL_STORAGE_DIR_ENV):
+            with pytest.raises(ValueError, match=case.get("error", ss.LOCAL_STORAGE_DIR_ENV)):
                 ss._resolve_mount_root(case["mountName"])
         else:
             assert ss._resolve_mount_root(case["mountName"]) == case["expected"]

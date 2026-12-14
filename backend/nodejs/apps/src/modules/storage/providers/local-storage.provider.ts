@@ -28,6 +28,11 @@ import { vendorFailure } from './vendor-failure';
 import { LocalStorageConfig } from '../config/storage.config';
 import { localEtagOf, type ObjectStat } from '../utils/storage-fingerprint';
 import { withDeadline } from '../utils/call-deadline';
+import { markClientSafe } from '../../../libs/errors/reader-friendly';
+import {
+  INVALID_LOCAL_MOUNT_NAME,
+  isValidLocalMountName,
+} from '../utils/local-mount-name';
 
 /** A local read's fs failure as a StorageError: its text (an absolute path) becomes vendorText, never a log line. */
 const readFailure = (message: string, error: unknown): StorageError =>
@@ -125,7 +130,8 @@ const FOLDER_BLANKS = /^[ \t\n\r\v\f]+|[ \t\n\r\v\f]+$/g;
 /**
  * The folder a local storage mount keeps its files in. With PIPESHUB_LOCAL_STORAGE_DIR set (the Helm chart sets it
  * to a folder on the data volume, because HOME there is an emptyDir and its files would go with the pod) it is
- * `<dir>/<mountName>`; unset or blank, it is under the home directory, by OS. The query service's storage search
+ * `<dir>/<mountName>`; unset or blank, it is under the home directory, by OS. A mount name that is not one folder
+ * name (isValidLocalMountName) is refused. The query service's storage search
  * (`_resolve_mount_root` in storage_search.py) reads the same files and resolves the same path; both are pinned by
  * tests/modules/storage/providers/local-mount-path.cases.json. A relative folder is refused: the services that read
  * it run from different working directories.
@@ -136,23 +142,40 @@ export function localMountPath(
   platform: NodeJS.Platform = process.platform,
   homeDir: () => string = () => os.homedir(),
 ): string {
+  if (!isValidLocalMountName(mountName, platform)) {
+    throw markClientSafe(
+      new StorageConfigurationError(INVALID_LOCAL_MOUNT_NAME),
+    );
+  }
   const dir = (env[LOCAL_STORAGE_DIR_ENV] ?? '').replace(FOLDER_BLANKS, '');
+  let base: string;
   if (dir !== '') {
     if (!path.isAbsolute(dir)) {
       throw new StorageConfigurationError(
         `${LOCAL_STORAGE_DIR_ENV} must be an absolute path`,
       );
     }
-    return path.join(dir, mountName);
+    base = dir;
+  } else {
+    switch (platform) {
+      case 'darwin':
+        base = path.join(homeDir(), 'Library');
+        break;
+      case 'win32':
+        base = path.join(homeDir(), 'AppData');
+        break;
+      default: // Linux and others
+        base = path.join(homeDir(), '.local');
+    }
   }
-  switch (platform) {
-    case 'darwin':
-      return path.join(homeDir(), 'Library', mountName);
-    case 'win32':
-      return path.join(homeDir(), 'AppData', mountName);
-    default: // Linux and others
-      return path.join(homeDir(), '.local', mountName);
+  const mountPath = path.join(base, mountName);
+  // Defense in depth: the mount is exactly the named folder inside the base folder, never anywhere else.
+  if (path.relative(base, mountPath) !== mountName) {
+    throw markClientSafe(
+      new StorageConfigurationError(INVALID_LOCAL_MOUNT_NAME),
+    );
   }
+  return mountPath;
 }
 
 @injectable()
@@ -182,6 +205,12 @@ class LocalStorageAdapter implements StorageServiceInterface {
               baseUrl: !baseUrl,
             },
           },
+        );
+      }
+
+      if (!isValidLocalMountName(mountName, process.platform)) {
+        throw markClientSafe(
+          new StorageConfigurationError(INVALID_LOCAL_MOUNT_NAME),
         );
       }
 

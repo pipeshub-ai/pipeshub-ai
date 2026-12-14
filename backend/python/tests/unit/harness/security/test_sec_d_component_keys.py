@@ -211,7 +211,7 @@ def test_the_socket_proxy_and_each_caller_share_a_generated_token(path: Path) ->
 
 def test_the_installer_and_the_lane_generate_the_legacy_proxy_token() -> None:
     install = INSTALL.read_text(encoding="utf-8")
-    assert 'DOCKER_PROXY_TOKEN="$(get_existing_val DOCKER_PROXY_TOKEN "$(gen_secret 32)")"' in install
+    assert 'DOCKER_PROXY_TOKEN="$(existing_or_new DOCKER_PROXY_TOKEN "$(gen_secret 32)")"' in install
     assert "\nDOCKER_PROXY_TOKEN=${DOCKER_PROXY_TOKEN}\n" in install
     assert "DOCKER_PROXY_TOKEN=$(rand 32)" in (REPO / "deployment" / "e2e" / "run.sh").read_text(encoding="utf-8")
 
@@ -219,7 +219,7 @@ def test_the_installer_and_the_lane_generate_the_legacy_proxy_token() -> None:
 def test_the_installer_and_the_lane_generate_and_keep_the_brokers_proxy_token() -> None:
     """R38IDENT-FU-1: the broker's credential at the proxy is generated, kept once set, and healed into an older .env."""
     install = INSTALL.read_text(encoding="utf-8")
-    assert 'DOCKER_PROXY_BROKER_TOKEN="$(get_existing_val DOCKER_PROXY_BROKER_TOKEN "$(gen_secret 32)")"' in install
+    assert 'DOCKER_PROXY_BROKER_TOKEN="$(existing_or_new DOCKER_PROXY_BROKER_TOKEN "$(gen_secret 32)")"' in install
     assert "\nDOCKER_PROXY_BROKER_TOKEN=${DOCKER_PROXY_BROKER_TOKEN}\n" in install
     assert '"DOCKER_PROXY_BROKER_TOKEN 32"' in install
     lane = (REPO / "deployment" / "e2e" / "run.sh").read_text(encoding="utf-8")
