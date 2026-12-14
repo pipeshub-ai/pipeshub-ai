@@ -34,7 +34,7 @@ from harness_core.engines.isolation import (
     parse_gvisor_release,
 )
 from harness_core.ids import RandomIds
-from harness_core.sandbox.errors import IsolationUnavailable
+from harness_core.sandbox.errors import BrokerUnavailable, IsolationUnavailable
 from harness_core.sandbox.failover import FailoverSandboxBroker, SandboxProvider
 from harness_core.sandbox.ports import broker_gvisor_release
 from harness_core.sandbox.provider import BrokerSandboxProvider, SandboxProviderKind
@@ -347,4 +347,38 @@ async def test_gv15_adoption_removes_a_gvisor_sandbox_started_on_an_affected_rel
     assert await broker._adopt("k", None) is None  # type: ignore[arg-type]
     assert farewells == [("sbx-old", "c-old", "claude", "runsc_release_changed")]
     assert api.removed == ["c-old"]
+    assert not broker.holds("sbx-old")
+
+
+async def test_gv15_a_stale_sandbox_s_copied_in_changes_are_copied_out_before_it_is_removed() -> None:
+    """Without volume subpaths a writable mount lives in the sandbox until it is copied back: removing it for its
+    release copies it out first, and when that copy fails the sandbox is kept and the acquire fails."""
+    broker, api = await _gvisor_broker([], FIXED)
+    broker._copy_override = True
+    steps: list[str] = []
+
+    async def _copy_out(sandbox: Any, source: str, target: str) -> None:  # noqa: ANN401
+        steps.append(f"copy {source}->{target}")
+
+    async def _farewell(*_: Any, **__: Any) -> None:  # noqa: ANN401
+        steps.append("farewell")
+
+    broker._copy_out = _copy_out  # type: ignore[method-assign]
+    broker._farewell = _farewell  # type: ignore[method-assign]
+    mount = dataclasses.make_dataclass("Mount", ["source", "target", "read_only"])("vol-ws", "/workspace", False)
+    spec = type("Spec", (), {"mounts": (mount,)})()
+    api.listed = [_running(broker, RuntimeMode.GVISOR, "20261109.0", **{broker._labels.key: "k"})]
+    assert await broker._adopt("k", spec) is None  # type: ignore[arg-type]
+    assert steps == ["copy vol-ws->/workspace", "farewell"]
+    assert api.removed == ["c-old"]
+
+    async def _copy_fails(*_: Any, **__: Any) -> None:  # noqa: ANN401
+        raise OSError("daemon gone")
+
+    broker._copy_out = _copy_fails  # type: ignore[method-assign]
+    steps.clear()
+    api.removed.clear()
+    with pytest.raises(BrokerUnavailable):
+        await broker._adopt("k", spec)  # type: ignore[arg-type]
+    assert api.removed == [] and steps == []
     assert not broker.holds("sbx-old")

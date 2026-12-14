@@ -1163,6 +1163,15 @@ class DockerSandboxBroker:
                 continue
             if not self._on_current_runsc(cast("dict[str, str]", info.get("Labels") or {})):
                 self._log.info("sandbox.runsc_release_changed", sandboxId=sandbox_id, keyDigest=key)
+                stale = _Sandbox(sandbox_id, info["Id"], spec, self._copied_mounts(spec))
+                try:
+                    await self._copy_back(stale)
+                except Exception as exc:
+                    # Its changes exist only in the container: keep it, and refuse it and a fresh sandbox alike.
+                    self._log.error(
+                        "sandbox.copy_out_failed", exc=exc, sandboxId=sandbox_id, errorType=type(exc).__name__, kept=True
+                    )
+                    raise BrokerUnavailable(f"sandbox {sandbox_id} is kept: its changes could not be copied out") from exc
                 # A kept sign-in goes with the container: its farewell runs first, as for any removal the broker makes.
                 await self._farewell(sandbox_id, cast("str", info["Id"]), labels, reason="runsc_release_changed")
                 await self._remove(sandbox_id, info["Id"])
@@ -1175,15 +1184,15 @@ class DockerSandboxBroker:
             fence = int(labels.get(self._labels.fence, "0") or 0)
             holder = labels.get(self._labels.holder, "")
             entry = self.ledger.record(key, sandbox_id, LeaseRef(holder, fence))
-            copied = (
-                tuple((m.source, m.target) for m in spec.mounts if m.source is not None) if self._copy_mounts else ()
-            )
-            self._sandboxes[sandbox_id] = _Sandbox(sandbox_id, info["Id"], spec, copied, binaries)
+            self._sandboxes[sandbox_id] = _Sandbox(sandbox_id, info["Id"], spec, self._copied_mounts(spec), binaries)
             if self._egress is not None and spec.egress.needs_proxy:
                 await self._egress.reattach(sandbox_id, spec)
             self._log.info("sandbox.adopted", sandboxId=sandbox_id, keyDigest=key)
             return entry
         return None
+
+    def _copied_mounts(self, spec: SandboxSpec) -> tuple[tuple[str, str], ...]:
+        return tuple((m.source, m.target) for m in spec.mounts if m.source is not None) if self._copy_mounts else ()
 
     async def _bound_warm(self, key: str) -> list[tuple[dict[str, Any], dict[str, str]]]:
         """Warm-bound sandboxes of ``key``: their container, with the run's labels from the binding marker."""
