@@ -813,7 +813,9 @@ def _quarters(words: list[str], *, keep: bool = False) -> list[str]:
     i = 0
     while i < len(words):
         if words[i] in _QUARTER_OF and i + 1 < len(words) and words[i + 1] == "quarter":
-            out.extend(["q" + _QUARTER_OF[words[i]], *(words[i:i + 2] if keep else ())])
+            # Also how it was written: "Third Quarter Results" beside "Q3 Results Board Pack" is still named.
+            quarter = "q" + _QUARTER_OF[words[i]]
+            out.extend([quarter, f"spelled-{quarter}", *(words[i:i + 2] if keep else ())])
             i += 2
             continue
         out.append(words[i])

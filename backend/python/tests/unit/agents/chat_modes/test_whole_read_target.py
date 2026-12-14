@@ -419,6 +419,14 @@ def test_a_quarter_outweighs_one_title_word_but_not_two(
     assert _whole_read_target(request_text, _order(order), titles) == expected
 
 
+def test_a_spelled_quarter_still_names_its_title_beside_one_written_short() -> None:
+    # "Third Quarter" and "Q3" share the quarter; how each is written still tells the two titles apart, so two named
+    # as two get no read, and one named alone is read.
+    titles = {"a": "Third Quarter Results", "b": "Q3 Results Board Pack"}
+    assert _whole_read_target("Summarize Third Quarter Results and Q3 Results Board Pack.", _order("9A1B"), titles) is None
+    assert _whole_read_target("Summarize Q3 Results Board Pack.", _order("9A1B"), titles) == "b"
+
+
 def test_a_short_quarter_in_the_title_matches_the_spelled_request() -> None:
     titles = {"a": "Board Pack Q2", "b": "Board Pack Q4"}
     assert _named_records("Summarize the second quarter board pack", titles) == {"a"}
