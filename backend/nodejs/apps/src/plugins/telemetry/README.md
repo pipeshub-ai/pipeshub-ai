@@ -88,7 +88,7 @@ push it receives twice once.
   replica may have rotated it), then the install registers again. If the id is
   held by someone else, the legacy endpoints are used for a day and a warning
   is logged.
-- `USAGE_TELEMETRY_EDITION=ee` reports the edition as `ee`; anything else is `oss`.
+- `USAGE_TELEMETRY_EDITION=extended` reports the edition as `extended`; anything else is `oss`.
 
 **What v3 does not carry.** v3 sends nothing the legacy endpoints did not
 send, and less: only what the usage contract names, and nothing that says who.

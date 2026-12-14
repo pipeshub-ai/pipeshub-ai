@@ -110,7 +110,7 @@ class TestMode:
     def test_edition(self, monkeypatch) -> None:
         monkeypatch.delenv("USAGE_TELEMETRY_EDITION", raising=False)
         assert edition() == "oss"
-        for raw, expected in ((" EE ", "ee"), ("ee", "ee"), ("other", "oss"), ("", "oss")):
+        for raw, expected in ((" EXTENDED ", "extended"), ("extended", "extended"), ("other", "oss"), ("", "oss")):
             monkeypatch.setenv("USAGE_TELEMETRY_EDITION", raw)
             assert edition() == expected
 

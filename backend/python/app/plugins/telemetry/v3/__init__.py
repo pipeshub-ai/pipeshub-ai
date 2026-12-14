@@ -20,7 +20,7 @@ v3 is opt-in because it sends less (see the list below): it leaves out the
 organisation, the domain and the operational metrics, and giving those up is
 for whoever runs the install to decide. Set it the same as the Node service.
 
-``USAGE_TELEMETRY_EDITION`` is the edition a v3 push reports: ``ee`` when it is
+``USAGE_TELEMETRY_EDITION`` is the edition a v3 push reports: ``extended`` when it is
 exactly that (any case), ``oss`` otherwise.
 
 Neither setting widens what is sent: ``TELEMETRY_COLLECTION_FLAG`` and the install's
@@ -62,5 +62,5 @@ INSTALL_SECRET_FIELD = "installSecret"
 
 
 def edition() -> str:
-    """The edition a push reports: ``ee`` when ``USAGE_TELEMETRY_EDITION`` says so, else ``oss``."""
-    return "ee" if os.getenv(EDITION_ENV, "").strip().lower() == "ee" else "oss"
+    """The edition a push reports: ``extended`` when ``USAGE_TELEMETRY_EDITION`` says so, else ``oss``."""
+    return "extended" if os.getenv(EDITION_ENV, "").strip().lower() == "extended" else "oss"

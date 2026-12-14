@@ -194,7 +194,7 @@ class UsageV3Sender:
         self._events = events
         self._logger = logger
         self._clock = clock
-        self._edition = edition if edition in ("oss", "ee") else edition_from_env()
+        self._edition = edition if edition in ("oss", "extended") else edition_from_env()
 
         self._tracker = DeltaTracker()
         self._sequence = {"metrics": 0, "events": 0}

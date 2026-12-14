@@ -50,11 +50,11 @@ export function usageContractMode(
   return value === 'v3' || value === 'auto' ? value : 'legacy';
 }
 
-/** `ee` when the build says so, otherwise `oss`. */
+/** `extended` when the build says so, otherwise `oss`. */
 export function usageEdition(
   raw: string | undefined = process.env[USAGE_TELEMETRY_EDITION],
-): 'oss' | 'ee' {
-  return (raw ?? '').trim().toLowerCase() === 'ee' ? 'ee' : 'oss';
+): 'oss' | 'extended' {
+  return (raw ?? '').trim().toLowerCase() === 'extended' ? 'extended' : 'oss';
 }
 
 /** What an HTTP answer looked like; `undefined` from `post` means there was none. */
@@ -109,7 +109,7 @@ export interface UsageV3SenderOptions {
   events: EventSource;
   now?: () => number;
   processId?: string;
-  edition?: 'oss' | 'ee';
+  edition?: 'oss' | 'extended';
 }
 
 /** Which endpoints carry this interval. `none`: nothing is sent now; everything is kept. */
@@ -163,7 +163,7 @@ export class UsageV3Sender {
   private readonly secrets: SecretStore;
   private readonly logger: V3Logger;
   private readonly now: () => number;
-  private readonly edition: 'oss' | 'ee';
+  private readonly edition: 'oss' | 'extended';
   private readonly tracker = new DeltaTracker();
   private readonly sequence: Record<Kind, number> = { metrics: 0, events: 0 };
 

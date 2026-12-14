@@ -163,7 +163,7 @@ describe('usage telemetry v3: sender', () => {
     it('reports the open-source edition unless the build says otherwise', () => {
       expect(usageEdition(undefined)).to.equal('oss');
       expect(usageEdition('whatever')).to.equal('oss');
-      expect(usageEdition(' EE ')).to.equal('ee');
+      expect(usageEdition(' EXTENDED ')).to.equal('extended');
     });
 
     it('puts the v3 endpoints next to the configured legacy one', () => {
