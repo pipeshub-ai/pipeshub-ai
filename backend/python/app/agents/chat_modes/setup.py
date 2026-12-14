@@ -888,8 +888,9 @@ def _joined(request: str, first: set[str], second: set[str]) -> bool:
 def _whole_read_target(request: str, records: list[str], titles: Mapping[str, str] | None = None) -> str | None:
     """The one record a whole-document request is about, judged on the passages the retrieval returned
     (``records``: their record ids, most relevant first), before the evidence budget or the read cut them: the first
-    passage's record, when it holds at least 60 % of them and no other record more than half as many, and the
-    request compares nothing. A request that names (by title, ``titles``) another record of the retrieval gets no
+    passage's record, when the request names it (and no other record more strongly) or, unnamed, when it holds at
+    least 60 % of them and no other record more than half as many; and the request compares nothing. A request that
+    names (by title, ``titles``) another record of the retrieval gets no
     read when it does not name the first, names the other more strongly (more of its own title words), or joins
     them as two ("the plan and the report", "Harbourline, then Tidewatch"), whatever each matched; "the leave
     section of the employee handbook" beside a "Leave Policy" is one document. A named record the read goes ahead
@@ -907,6 +908,11 @@ def _whole_read_target(request: str, records: list[str], titles: Mapping[str, st
         if _joined(request, named[top], words):
             # Two documents named as two ("the policy and the handbook"), however many title words each matched.
             return None
+    if top in named:
+        # The request names the first passage's record by a title word of its own and no other record more strongly:
+        # it is the document asked about, however the retrieval split its passages (a named neighbour keeps its best
+        # passage beside the read, `_read_turn_order`).
+        return top
     counts = sorted((records.count(r) for r in set(records) if r != top), reverse=True)
     held = records.count(top)
     if held < _TARGET_SHARE * len(records) or (counts and 2 * counts[0] > held):

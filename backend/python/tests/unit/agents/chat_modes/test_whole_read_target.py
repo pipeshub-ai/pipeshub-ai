@@ -384,6 +384,19 @@ def test_a_short_quarter_names_the_title_that_spells_it_out(request_text: str) -
     assert _whole_read_target(request_text, _order("9A1B"), titles) == "a"
 
 
+def test_a_named_first_record_is_read_whatever_share_the_retrieval_gave_it() -> None:
+    # Live: "Summarize Asana Q3 report" ranked the press release first, but gave it 5 of 16 passages and the SOC
+    # report 11. "Q3" names the press release and "report" the SOC report, one word each: the ranking breaks the tie.
+    titles = {"a": QUARTER_PRESS, "b": SOC_REPORT}
+    live = ["a"] + ["b"] * 11 + ["a"] * 4
+    assert _whole_read_target("Summarize Asana Q3 report", live, titles) == "a"
+    # Unnamed, the same split still has no single clear target.
+    assert _whole_read_target("Summarize the document", live, titles) is None
+    # Named more strongly elsewhere, or joined to another document: still no read.
+    assert _whole_read_target("Summarize the SOC 3 report", live, titles) is None
+    assert _whole_read_target("Summarize the Q3 results and the SOC report", live, titles) is None
+
+
 def test_a_short_quarter_in_the_title_matches_the_spelled_request() -> None:
     titles = {"a": "Board Pack Q2", "b": "Board Pack Q4"}
     assert _named_records("Summarize the second quarter board pack", titles) == {"a"}

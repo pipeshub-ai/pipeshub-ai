@@ -960,8 +960,9 @@ class TestRealSizedPassages:
     @pytest.mark.parametrize("words", [70, 180])
     @pytest.mark.parametrize(("query", "order"), [
         ("List all actions in the management action plan and all findings in the internal audit report.", "AABABB"),
-        ("Summarize the management action plan.", "ABAB"),
-        ("Summarize the management action plan.", "AB"),
+        # A split no title word decides: unnamed, half the passages are not one document.
+        ("Summarize the document.", "ABAB"),
+        ("Summarize the document.", "AB"),
         ("Contrast the management action plan with the internal audit report.", "AAAAB"),
         ("Which is better, the management action plan or the internal audit report?", "AAAAB"),
         ("Summarize how the management action plan relates to the internal audit report.", "AAAAB"),
@@ -973,6 +974,17 @@ class TestRealSizedPassages:
         model = _Model()
         await _turn({"query": query, "chatMode": "internal_search"}, model, prefetch=_sized_prefetch(order, words))
         assert WHOLE_READ_NOTE not in _humans(model.calls[0])[-1] and _RecordingGate.asked == []
+
+    @pytest.mark.parametrize("order", ["ABAB", "AB", "ABBBB"])
+    async def test_a_named_document_is_read_whatever_the_split(self, order: str) -> None:
+        # The request names the plan and it is ranked first: it is read, and the audit report keeps its best passage.
+        from app.agents.chat_modes.setup import WHOLE_READ_NOTE
+
+        model = _Model()
+        await _turn({"query": self.SUMMARY, "chatMode": "internal_search"}, model, prefetch=_sized_prefetch(order, 180))
+        human = _humans(model.calls[0])[-1]
+        assert WHOLE_READ_NOTE in human and _RecordingGate.asked == [["rec-plan-0009"]]
+        assert "Finding" in human.split(WHOLE_READ_NOTE)[0], "the audit report's best passage stays beside the read"
 
     async def test_a_clear_single_target_with_large_passages_is_read_beside_a_passage(self) -> None:
         from app.agents.chat_modes.setup import WHOLE_READ_NOTE
@@ -1091,8 +1103,9 @@ class TestServerReadKeepsTheOtherRecords:
         assert "B" not in _shown_records(human) and _RecordingGate.asked == [["rec-plan-0009"]]
 
     async def test_a_whole_document_turn_without_a_read_keeps_the_ordinary_evidence(self) -> None:
-        # 60 % A but B more than half of A: no target. The evidence is what a pinpoint question gets, not shrunk.
-        whole, _ = await self._human(self.SUMMARY, "AABAB", 180)
+        # 60 % A but B more than half of A, and no title named: no target. The evidence is what a pinpoint question
+        # gets, not shrunk.
+        whole, _ = await self._human("Summarize the document.", "AABAB", 180)
         pinpoint, _ = await self._human("Who owns action 3 in the management action plan?", "AABAB", 180)
         assert _RecordingGate.asked == []
         assert _shown_records(whole) == _shown_records(pinpoint) and len(_shown_records(whole)) >= 3
@@ -1100,7 +1113,8 @@ class TestServerReadKeepsTheOtherRecords:
     async def test_the_target_is_judged_on_the_whole_retrieval_not_its_first_passages(self) -> None:
         from app.agents.chat_modes.setup import WHOLE_READ_NOTE
 
-        human, _ = await self._human(self.SUMMARY, "AABBBBBB")
+        # Unnamed: the first passage's record holds two of eight passages, so it is not the target.
+        human, _ = await self._human("Summarize the document.", "AABBBBBB")
         assert WHOLE_READ_NOTE not in human and _RecordingGate.asked == []
 
     @pytest.mark.parametrize("words", [70, 180, 260])
