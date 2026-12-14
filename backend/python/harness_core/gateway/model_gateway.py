@@ -98,6 +98,7 @@ if TYPE_CHECKING:
         AsyncIterator,
         Awaitable,
         Callable,
+        Coroutine,
         Iterable,
         Mapping,
     )
@@ -857,14 +858,14 @@ class ModelGateway:
         except asyncio.CancelledError:
             # ADR-GW-01 D2: the caller left (the server cancels its handler): a cut call, charged its estimate.
             with contextlib.suppress(Exception):
-                await asyncio.shield(self._settle(call, None, "", status="interrupted"))
+                await self._kept(self._settle(call, None, "", status="interrupted"))
             raise
         except Exception as exc:
             failed = classify_provider_failure(exc)
             await self._release(call, status=failed.code, upstream={**upstream_fields(exc), "phase": "open"})
             raise failed from exc
         text = response.message.text
-        await asyncio.shield(
+        await self._kept(
             self._settle(
                 call, response.usage, text, status="ok", answer=text, model=response.model,
                 cut=response.message.cut is not None,
@@ -898,7 +899,7 @@ class ModelGateway:
             # (a model still thinking, the e2e model's hold), which bills it, so it is a cut call like one cut later.
             _give_back(call)
             with contextlib.suppress(Exception):
-                await asyncio.shield(self._settle(call, None, "", status="interrupted"))
+                await self._kept(self._settle(call, None, "", status="interrupted"))
             raise
         except BaseException as exc:
             _give_back(call)
@@ -919,7 +920,7 @@ class ModelGateway:
                 with contextlib.suppress(Exception):
                     await aclose()
             with contextlib.suppress(Exception):
-                await asyncio.shield(self._settle(call, None, "", status="interrupted"))
+                await self._kept(self._settle(call, None, "", status="interrupted"))
 
         return self._chunks(call, events, first, end), unread
 
@@ -948,7 +949,7 @@ class ModelGateway:
                     # The gateway's own output bound ended it: the provider was cut off, not finished.
                     cut = event.response.message.cut is not None
                     with contextlib.suppress(Exception):
-                        await asyncio.shield(self._settle(call, usage, "".join(streamed), status=status, cut=cut))
+                        await self._kept(self._settle(call, usage, "".join(streamed), status=status, cut=cut))
                 elif isinstance(event, (TextDeltaEvent, ThinkingDeltaEvent)):
                     streamed.append(event.delta)
                     call.progress.last_at = self._clock.now()
@@ -970,7 +971,7 @@ class ModelGateway:
             _give_back(call)
             if not settled:
                 with contextlib.suppress(Exception):
-                    await asyncio.shield(self._settle(call, usage, "".join(streamed), status=status))
+                    await self._kept(self._settle(call, usage, "".join(streamed), status=status))
 
     async def _settle[R: WireRequest](
         self,
@@ -1194,8 +1195,16 @@ class ModelGateway:
             )
         return usage
 
+    async def _kept(self, work: Coroutine[object, object, None]) -> None:
+        """``work`` (a call's settling) runs to its end even when the caller leaves, and a graceful stop waits for it
+        (``reconciled``)."""
+        task = asyncio.get_running_loop().create_task(work)
+        self._reconciling.add(task)
+        task.add_done_callback(self._reconciling.discard)
+        await asyncio.shield(task)
+
     async def reconciled(self) -> None:
-        """Waits for the usage lookups under way (tests, and a graceful stop)."""
+        """Waits for the calls still settling and the usage lookups under way (tests, and a graceful stop)."""
         while pending := [task for task in self._reconciling if not task.done()]:
             _ = await asyncio.gather(*pending, return_exceptions=True)
 

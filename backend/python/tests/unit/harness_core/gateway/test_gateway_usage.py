@@ -233,3 +233,30 @@ async def test_a_cut_call_the_ledger_did_not_keep_is_recorded_at_what_the_provid
 
     assert [(kind, extra) for kind, _, extra in usage.seen if kind != "admit"] == [("record", (billed, False))]
     assert settled == []
+
+
+async def test_a_stop_waits_for_a_call_still_settling_after_its_caller_left() -> None:
+    usage = _Recording()
+    rig = GatewayRig(usage=usage)
+    rig.transport.events = [reply_events("x", usage=TokenUsage(input_tokens=5, output_tokens=2))]
+    committing, release_commit = asyncio.Event(), asyncio.Event()
+    commit = rig.gateway._budget.commit  # pyright: ignore[reportPrivateUsage]
+
+    async def slow_commit(*args: Any, **kwargs: Any) -> Any:  # noqa: ANN401
+        committing.set()
+        await release_commit.wait()
+        return await commit(*args, **kwargs)
+
+    rig.gateway._budget.commit = slow_commit  # type: ignore[method-assign]  # pyright: ignore[reportPrivateUsage]
+    caller = asyncio.create_task(rig.gateway.chat(rig.token(rig.pin()), {}, _body()))
+    await committing.wait()
+    _ = caller.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await caller
+
+    stopping = asyncio.create_task(rig.gateway.reconciled())
+    await asyncio.sleep(0)
+    assert not stopping.done(), "the settling call is waited for"
+    release_commit.set()
+    await stopping
+    assert [kind for kind, _, _ in usage.seen] == ["admit", "record"]
