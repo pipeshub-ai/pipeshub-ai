@@ -378,6 +378,15 @@ class TestTriggersAndOwners(LintCase):
         self.pins(self.PRT_SHA256.upper())
         self.assertEqual(self.findings(), [])
 
+    def test_sec_d_12_a_trigger_exception_without_a_reason_does_not_excuse(self) -> None:
+        self.workflow(self.PRT, "prt.yml")
+        self.pins(self.PRT_SHA256)
+        for reason in ("", "   ", None):
+            with self.subTest(reason=reason):
+                self.write("contracts/supply-chain/workflow-exceptions.json", json.dumps({"exceptions": [
+                    {"rule": "WF-TRIGGER", "workflow": "prt.yml", "job": "*", "reason": reason}]}))
+                self.assertIn("no reason", self.assertOnly("WF-TRIGGER")[0].message)
+
     def test_sec_d_12_a_copys_own_exceptions_file_is_read(self) -> None:
         self.workflow(self.PRT, "prt.yml")
         self.write("contracts/supply-chain/extra/workflow-exceptions.json", self.EXCUSE)
