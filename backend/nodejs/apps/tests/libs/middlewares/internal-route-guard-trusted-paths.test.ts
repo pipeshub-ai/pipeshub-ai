@@ -9,6 +9,7 @@ import {
   parseTrustedCidrs,
   parseTrustedPaths,
 } from '../../../src/libs/middlewares/internal-route-guard.middleware';
+import { assertNotLogged } from '../../helpers/mock-logger';
 
 const PAID = '/api/v1/document/internal/paid-results/';
 
@@ -207,7 +208,7 @@ describe('internal-route-guard: the refusal line logs the path as pathForLog sho
     const [, meta] = r.logger.warn.firstCall.args;
     expect(meta.reason).to.equal('path_not_trusted');
     expect(meta.path).to.equal('/api/v1/users/internal/[not an id]');
-    expect(JSON.stringify(r.logger.warn.args)).to.not.include('alice');
+    assertNotLogged(r.logger, 'alice@example.test', 'alice');
   });
   it('an untrusted peer path keeps its id segments', () => {
     const r = run('log', '/api/v1/users/internal/0123456789abcdef01234567', {

@@ -1529,7 +1529,7 @@ multicast. The service ignores a value it refuses and the pod would fall back to
 {{- if or (not (regexMatch "^\\[[0-9a-fA-F:.]+\\]$" $host)) (not $v6) -}}{{- $bad = "its IPv6 host is malformed" -}}
 {{- else if or (regexMatch "^(fe[89ab]|ff)" $v6) (eq $v6 "0000:0000:0000:0000:0000:0000:0000:0000") (hasPrefix "0000:0000:0000:0000:0000:ffff:" $v6) (eq $v6 "fd00:0ec2:0000:0000:0000:0000:0000:0254") -}}{{- $bad = "its host is a link-local, unspecified, multicast, mapped or metadata address" -}}{{- end -}}
 {{- else if not $bad -}}
-{{- if not (regexMatch "^[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?(\\.[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?)*\\.?$" $host) -}}{{- $bad = "its host is not a valid name or address" -}}
+{{- if or (not (regexMatch "^[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?(\\.[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?)*\\.?$" $host)) (gt (len $host) 253) -}}{{- $bad = "its host is not a valid name or address" -}}
 {{- else if regexMatch "^(0|[1-9][0-9]{0,2})(\\.(0|[1-9][0-9]{0,2})){3}$" $host -}}
 {{- $o := splitList "." $host -}}
 {{- if or (gt (atoi (index $o 0)) 255) (gt (atoi (index $o 1)) 255) (gt (atoi (index $o 2)) 255) (gt (atoi (index $o 3)) 255) -}}{{- $bad = "its IPv4 host has an octet above 255" -}}

@@ -369,3 +369,4 @@ async def test_an_unreachable_storage_does_not_feed_the_downstream_brake(monkeyp
     finally:
         set_default_downstream_feedback(None)
         call_failures.reset()  # the in-process count is process-wide; leave it as found
+        await blob_storage_module.close_shared_session()  # presign opened the loop's pooled session; no fixture closes it

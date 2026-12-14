@@ -55,6 +55,16 @@ class ParsingNodeEndpoint(unittest.TestCase):
             err = render_error(*ON, *sets("parsing.nodeEndpoint=" + bad))
             self.assertIn("parsing.nodeEndpoint", err, bad)
 
+    def test_a_host_name_longer_than_253_characters_is_refused(self) -> None:
+        # The service refuses a name over 253 characters (configuration_service.py) and would ignore the override.
+        labels = ["a" * 63, "b" * 63, "c" * 63]
+        too_long, longest = ".".join([*labels, "d" * 62]), ".".join([*labels, "d" * 61])
+        self.assertEqual((len(too_long), len(longest)), (254, 253))
+        err = render_error(*ON, *sets(f"parsing.nodeEndpoint=http://{too_long}:3001"))
+        self.assertIn("parsing.nodeEndpoint", err)
+        _, env = parsing_pod(*ON, *sets(f"parsing.nodeEndpoint=http://{longest}:3001"))
+        self.assertEqual(env["PIPESHUB_NODE_ENDPOINT"], f"http://{longest}:3001")
+
     def test_ordinary_custom_node_endpoints_render(self) -> None:
         for good in ("http://rel-pipeshub-ai:3001", "https://node.internal:8443", "http://10.96.28.158:3001", "https://node.internal", "http://[fd00::5]:3001", "http://svc-1a:3001/", "http://[2001:db8::1]:3001", "http://[FD00:0:0:0:0:0:0:5]", "http://[64:ff9b::10.0.0.5]:3001"):
             _, env = parsing_pod(*ON, *sets("parsing.nodeEndpoint=" + good))
