@@ -10,6 +10,7 @@ import { logoutAndRedirect, useAuthStore, notificationExtension } from '@/config
 import { useNotificationStore } from './store';
 import { NotificationsApi, type NotificationListItem } from './api';
 import { isCatchUpPrimed, noteSeen, resetCatchUp, takeMissed } from './catch-up';
+import { popUpChatShared } from './chat-shared';
 
 /**
  * On every (re)connect: the counts, the open panel's list, and the unread notices pushed while the socket was down,
@@ -86,6 +87,7 @@ export function useNotificationSocket(): void {
       if (payload._id) {
         noteSeen(payload);
         addNotification(payload);
+        popUpChatShared(payload);
       }
     };
 

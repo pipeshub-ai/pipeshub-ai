@@ -41,6 +41,8 @@ export interface SharedMember {
   role: ShareRole;
   isOwner: boolean;
   isCurrentUser: boolean;
+  /** Nobody can change or remove this member here (a collection's creator): the row has no role menu. */
+  isLocked?: boolean;
 }
 
 /** An item selected in the search input (before submission) */

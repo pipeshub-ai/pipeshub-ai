@@ -324,6 +324,25 @@ def note_shown(*, records: Iterable[str] = (), vrids: Iterable[str] = (), nodes:
     _guarded(lambda ledger: ledger.shown(records=records, vrids=vrids, nodes=nodes, call_id=_tool_call.get()))
 
 
+#: The request state's ids a listing named outside the citation state (``note_named``).
+NAMED_STATE_KEY = "label_named_ids"
+
+
+def note_named(
+    state: dict[str, Any] | None, *, records: Iterable[str] = (), nodes: Iterable[str] = ()
+) -> None:
+    """``note_shown`` for a listing that names records and containers by name alone: kept in the request's state too,
+    where the agent harness journals them with the call's citations, so its run's label names them as this one does."""
+    records, nodes = list(records), list(nodes)
+    note_shown(records=records, nodes=nodes)
+    if state is None:
+        return
+    named = state.get(NAMED_STATE_KEY)
+    if not isinstance(named, set):
+        named = state[NAMED_STATE_KEY] = set()
+    named.update(i for i in (*records, *nodes) if i)
+
+
 def note_personal() -> None:
     _guarded(lambda ledger: ledger.personal(call_id=_tool_call.get()))
 
