@@ -1561,6 +1561,7 @@
         "backend/python/tests/unit/harness/test_r11_meter_interactions.py",
         "backend/python/tests/unit/harness/test_wp61_live_class.py",
         "backend/python/tests/unit/harness/test_wp61_provider_gate_scope.py",
+        "backend/python/tests/unit/harness/test_model_gateway_usage_port.py",
         "backend/python/tests/unit/harness/test_wp56_shared_key_fairness.py",
         "backend/python/tests/unit/harness_core/gateway/test_wp56_parallel_fallback.py",
         "backend/python/tests/unit/harness_core/gateway/test_wp66_honest_meter.py",

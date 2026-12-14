@@ -436,7 +436,12 @@ class ModelGateway:
                     )
                 return ChatCompletion(await self._complete(call))
             except ProviderCallFailed as failed:
-                moved = await self._fall_back(call, failed, trace)
+                try:
+                    moved = await self._fall_back(call, failed, trace)
+                except HarnessRefusal as refused:
+                    self._refusal(trace, refused)
+                    self._end_refused(trace, refused)
+                    raise
                 if moved is None:
                     raise
                 call = moved
@@ -594,6 +599,10 @@ class ModelGateway:
             await self._usage.admit(metered)
         except HarnessRefusal:
             raise
+        except asyncio.CancelledError:
+            # The caller left while the check ran: what it may already hold goes back.
+            await self._usage_released(metered, log)
+            raise
         except Exception as exc:
             log.warning("model_gateway.usage_check_failed", errorType=type(exc).__name__)
 
@@ -601,7 +610,7 @@ class ModelGateway:
         if metered is None:
             return
         try:
-            await self._usage.release(metered)
+            await asyncio.shield(self._usage.release(metered))
         except Exception as exc:
             log.warning("model_gateway.usage_release_failed", errorType=type(exc).__name__)
 
@@ -609,7 +618,7 @@ class ModelGateway:
         if call.metered is None:
             return
         try:
-            await self._usage.record(call.metered, usage, estimated=estimated)
+            await asyncio.shield(self._usage.record(call.metered, usage, estimated=estimated))
         except Exception as exc:
             call.log.warning("model_gateway.usage_record_failed", errorType=type(exc).__name__)
 
@@ -1036,13 +1045,12 @@ class ModelGateway:
                 model_role=call.granted.role,
             ),
         )
-        # shortcut: a cut call is recorded at the estimate it is charged; the later reconcile corrects only the
-        # ledger. Record the reconciled usage too if cut calls turn out to be common.
-        await self._usage_recorded(call, usage, estimated=estimated)
+        # The provider served the call whatever the run's ledger kept, so the usage hook records it either way; a cut
+        # call the provider can be asked about is recorded once its reconcile has the provider's own counts.
+        if settled is None or hold is None or not self._reconcile_later(call, usage):
+            await self._usage_recorded(call, usage, estimated=estimated)
         if settled is None:
             return
-        if hold is not None:
-            self._reconcile_later(call)
         call.log.info(
             "model_gateway.call",
             routeId=call.granted.route.route_id,
@@ -1126,27 +1134,43 @@ class ModelGateway:
             took = (self._clock.now() - call.progress.opened_at).total_seconds()
             self._rates.observe(call.resolved.pricing_model, usage.output_tokens, took)
 
-    def _reconcile_later[R: WireRequest](self, call: _Call[R]) -> None:
+    def _reconcile_later[R: WireRequest](self, call: _Call[R], estimate: TokenUsage) -> bool:
         """Asks the provider once, shortly after the cut, what it billed, when it kept the response and the transport
-        that made the call can look it up; otherwise the hold goes after its time and the estimate stands."""
+        that made the call can look it up; otherwise the hold goes after its time and the estimate stands. True: the
+        reconcile records the call's usage (``estimate`` when the provider cannot say)."""
         receipt, transport = call.progress.receipt, call.resolved.transport
         if receipt.response_id is None or not receipt.stored or not isinstance(transport, UsageLookup):
-            return
-        task = asyncio.get_running_loop().create_task(self._reconcile(call, transport, receipt.response_id))
+            return False
+        task = asyncio.get_running_loop().create_task(self._reconcile(call, transport, receipt.response_id, estimate))
         self._reconciling.add(task)
         task.add_done_callback(self._reconciling.discard)
+        return True
 
-    async def _reconcile[R: WireRequest](self, call: _Call[R], lookup: UsageLookup, response_id: str) -> None:
+    async def _reconcile[R: WireRequest](
+        self, call: _Call[R], lookup: UsageLookup, response_id: str, estimate: TokenUsage
+    ) -> None:
+        recorded, estimated = estimate, True
+        try:
+            recorded, estimated = await self._reconciled_usage(call, lookup, response_id), False
+        except _NoReport:
+            pass
+        finally:
+            await self._usage_recorded(call, recorded, estimated=estimated)
+
+    async def _reconciled_usage[R: WireRequest](
+        self, call: _Call[R], lookup: UsageLookup, response_id: str
+    ) -> TokenUsage:
+        """What the provider billed, settled on the ledger in place of the estimate; ``_NoReport`` if it cannot say."""
         # Only the transport that made the call is asked: its credentials, account and region are the call's own.
         await asyncio.sleep(self._cut.reconcile_delay_s)
         try:
             usage = await asyncio.wait_for(lookup.reported_usage(response_id), self._cut.lookup_timeout_s)
         except Exception as exc:
             call.log.warning("model_gateway.reconcile_failed", errorType=type(exc).__name__)
-            return
+            raise _NoReport from exc
         if usage is None or reported_nothing(usage):
             call.log.info("model_gateway.reconcile_unavailable", routeId=call.granted.route.route_id)
-            return
+            raise _NoReport
         pricing = call.resolved.pricing_model
         amount = usage_spend(usage, pricing, charges_usd=call.charges_usd)
         used = ledger_usage(usage, input_estimate=call.input_estimate, streamed="", model=pricing)
@@ -1163,6 +1187,7 @@ class ModelGateway:
                 costMicroUsd=amount.usd_micros,
                 spentMicroUsd=settled.remaining.committed.usd_micros,
             )
+        return usage
 
     async def reconciled(self) -> None:
         """Waits for the usage lookups under way (tests, and a graceful stop)."""
@@ -1246,6 +1271,10 @@ class ModelGateway:
         if resolved.access.charges_usd and not priced(resolved.pricing_model) and resolved.pricing_model not in self._unpriced:
             self._unpriced.add(resolved.pricing_model)
             log.info("model_gateway.default_pricing", pricingModel=resolved.pricing_model)
+
+
+class _NoReport(Exception):
+    """The provider could not say what it billed a cut call."""
 
 
 @dataclass(slots=True)

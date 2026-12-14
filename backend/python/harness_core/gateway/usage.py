@@ -57,7 +57,9 @@ class GatewayUsage:
         del call
 
     async def record(self, call: GatewayCall, usage: TokenUsage, *, estimated: bool) -> None:
-        """The call was committed with ``usage``: the provider's counts, or the gateway's estimate. Never raises."""
+        """The call was served, once per admitted call: ``usage`` is the provider's counts, or the gateway's estimate.
+        Recorded whether or not the run's ledger kept the charge (the provider served it either way); a cut call the
+        provider can be asked about is recorded after that lookup, at what it billed when it says. Never raises."""
         del call, usage, estimated
 
     async def release(self, call: GatewayCall) -> None:

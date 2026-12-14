@@ -4,18 +4,21 @@ the gateway, so this is where a build records and checks an engine's model spend
 
 from __future__ import annotations
 
+import asyncio
 from typing import Any
 
 import pytest
 
-from harness_core.access.types import ENGINE_MODEL_ID, RunBudget
+from harness_core.access.types import ENGINE_MODEL_ID, PinnedRoute, RunBudget
 from harness_core.budget.errors import BudgetExhausted
 from harness_core.budget.types import Amount, RunAccountRef
+from harness_core.gateway.cut_calls import CutCalls
 from harness_core.gateway.model_gateway import (
     ChatStream,
     ProviderCallFailed,
     refusal_status,
 )
+from harness_core.gateway.refusal_reports import InMemoryRefusalSink
 from harness_core.gateway.usage import (
     NO_GATEWAY_USAGE,
     GatewayCall,
@@ -24,7 +27,15 @@ from harness_core.gateway.usage import (
 )
 from harness_core.kernel.core.exceptions import TransportError
 from harness_core.kernel.core.responses import TokenUsage
-from harness_core.testing.model_gateway import GatewayRig, body_of, reply_events
+from harness_core.kernel.core.streaming import TextDeltaEvent
+from harness_core.testing.model_gateway import (
+    GatewayRig,
+    RecordedTransport,
+    StoringTransport,
+    body_of,
+    org_key_route,
+    reply_events,
+)
 
 ACCOUNT = RunAccountRef("org-1", "run-1")
 
@@ -123,3 +134,75 @@ async def test_a_call_the_runs_budget_refuses_releases_what_the_hook_admitted() 
 
 def test_the_default_hook_does_nothing() -> None:
     assert type(NO_GATEWAY_USAGE) is GatewayUsage
+
+
+async def test_a_caller_that_leaves_during_the_check_releases_what_it_held() -> None:
+    usage = _Recording(refuse=asyncio.CancelledError())
+    rig = GatewayRig(usage=usage)
+    with pytest.raises(asyncio.CancelledError):
+        await rig.gateway.chat(rig.token(rig.pin()), {}, _body())
+    assert [kind for kind, _, _ in usage.seen] == ["admit", "release"]
+    assert rig.transport.calls == []
+
+
+async def test_a_refusal_on_the_fallback_route_is_reported_to_the_run() -> None:
+    primary = PinnedRoute("openai", "gpt-x", config_key="key-1", config_model="gpt-x")
+    on = frozenset({"5xx", "timeout", "429_exhausted"})
+    alternate = PinnedRoute("anthropic", "claude-x", config_model="claude-x", by_name=True, on=on)
+    sink = InMemoryRefusalSink()
+    usage = _Recording()
+    rig = GatewayRig(usage=usage, refusal_sink=sink)
+    rig.gateway._fallback = True  # pyright: ignore[reportPrivateUsage]
+    binding = rig.pin(routes=(primary, alternate))
+    rig.resolver.add("org-1", primary, org_key_route(primary, RecordedTransport(fail=TransportError("503", status_code=503))))
+    rig.resolver.add("org-1", alternate, org_key_route(alternate, RecordedTransport([reply_events("never")])))
+
+    async def refuse_the_second(call: GatewayCall) -> None:
+        usage.seen.append(("admit", call, None))
+        if len([kind for kind, _, _ in usage.seen if kind == "admit"]) == 2:
+            raise UsageRefused("nothing left to spend")
+
+    usage.admit = refuse_the_second  # type: ignore[method-assign]
+    with pytest.raises(UsageRefused):
+        await rig.gateway.chat(rig.token(binding), {}, _body())
+    await rig.refusals.drain()
+    assert [r.report.reason for r in sink.records] == ["usage_refused"]
+    assert [kind for kind, _, _ in usage.seen] == ["admit", "release", "admit"]
+
+
+async def test_a_call_the_ledger_did_not_keep_is_still_recorded_once() -> None:
+    """The provider served it, so what it cost is recorded whatever the run's own ledger kept."""
+    usage = _Recording()
+    rig = GatewayRig(usage=usage)
+    reported = TokenUsage(input_tokens=5, output_tokens=2)
+    rig.transport.events = [reply_events("x", usage=reported)]
+
+    async def commit_lost(*_args: object, **_kwargs: object) -> object:
+        raise ConnectionError("ledger unreachable")
+
+    rig.gateway._budget.commit = commit_lost  # type: ignore[method-assign]  # pyright: ignore[reportPrivateUsage]
+    _ = await rig.gateway.chat(rig.token(rig.pin()), {}, _body())
+    assert [(kind, extra) for kind, _, extra in usage.seen if kind != "admit"] == [("record", (reported, False))]
+
+
+@pytest.mark.parametrize("provider_says", [True, False])
+async def test_a_cut_call_is_recorded_once_at_what_the_provider_billed_or_else_the_estimate(provider_says: bool) -> None:
+    usage = _Recording()
+    rig = GatewayRig(usage=usage, cut_calls=CutCalls(reconcile_delay_s=0, lookup_timeout_s=0.05))
+    provider = StoringTransport(credential="org-1-key", events=[TextDeltaEvent(delta="partial " * 20), reply_events("never")])
+    billed = TokenUsage(input_tokens=40, output_tokens=1_234)
+    if provider_says:
+        provider.billed["resp_1"] = billed
+    outcome = await rig.gateway.chat(rig.token(rig.pin(transport=provider)), {}, _body(stream=True))
+    assert isinstance(outcome, ChatStream)
+    _ = await anext(outcome.chunks)
+    await outcome.chunks.aclose()  # pyright: ignore[reportAttributeAccessIssue]
+    assert [kind for kind, _, _ in usage.seen] == ["admit"], "not before the provider is asked"
+
+    await rig.gateway.reconciled()
+    [(kind, _, (recorded, estimated))] = [entry for entry in usage.seen if entry[0] != "admit"]
+    assert kind == "record"
+    if provider_says:
+        assert (recorded, estimated) == (billed, False)
+    else:
+        assert estimated and recorded.input_tokens > 0  # the gateway's own estimate of the prompt
