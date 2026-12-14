@@ -799,6 +799,7 @@ def _word(raw: str) -> str:
     return raw[:-1] if len(raw) > 3 and raw.endswith("s") and raw[:-1].isalpha() else raw
 
 
+_QUARTER_WORD_RE: Final = re.compile(r"q[1-4]")
 # Every way of writing a quarter is one word, "q1" to "q4": "Q3", "third quarter" and "3rd quarter" name the same
 # quarter, and no other quarter. An ordinal is a quarter only before "quarter" ("the 3rd report" is not one). A title
 # keeps its own words as well, so a request that says only "quarter" still names the one title that has the word.
@@ -885,34 +886,45 @@ def _joined(request: str, first: set[str], second: set[str]) -> bool:
     return False
 
 
+def _naming_strength(words: set[str]) -> int:
+    """How strongly title words name a record: one each, a quarter three (it pins one period exactly, as no single
+    word of a title does: "Q3" against "Third Quarter … 2023")."""
+    return sum(3 if _QUARTER_WORD_RE.fullmatch(word) else 1 for word in words)
+
+
 def _whole_read_target(request: str, records: list[str], titles: Mapping[str, str] | None = None) -> str | None:
     """The one record a whole-document request is about, judged on the passages the retrieval returned
-    (``records``: their record ids, most relevant first), before the evidence budget or the read cut them: the first
-    passage's record, when the request names it (and no other record more strongly) or, unnamed, when it holds at
-    least 60 % of them and no other record more than half as many; and the request compares nothing. A request that
-    names (by title, ``titles``) another record of the retrieval gets no
-    read when it does not name the first, names the other more strongly (more of its own title words), or joins
-    them as two ("the plan and the report", "Harbourline, then Tidewatch"), whatever each matched; "the leave
-    section of the employee handbook" beside a "Leave Policy" is one document. A named record the read goes ahead
-    beside keeps its best passage (`_read_turn_order`). None: no single clear target, and the model keeps the fetch
-    tool."""
+    (``records``: their record ids, most relevant first), before the evidence budget or the read cut them, when the
+    request compares nothing.
+
+    Named (by title words no other retrieved title has, ``titles``): the record named most strongly
+    (`_naming_strength`), however the retrieval split the passages; a record the first passage is not from must be
+    named by two more words than the first passage's record (a quarter counts three), and records named equally are
+    told apart only by the first passage's being one of them. Two records joined as two ("the plan and the
+    report", "Harbourline, then Tidewatch") get no read, whatever each matched; "the leave section of the employee
+    handbook" beside a "Leave Policy" is one document. A named record the read goes ahead beside keeps its best
+    passage (`_read_turn_order`).
+
+    Unnamed: the first passage's record, when it holds at least 60 % of the passages and no other record more than
+    half as many. None: no single clear target, and the model keeps the fetch tool."""
     if not records or _MULTI_TARGET_RE.search(request):
         return None
     top = records[0]
     named = _name_matches(request, titles or {})
-    for other, words in named.items():
-        if other == top:
-            continue
-        if top not in named or len(words) > len(named[top]):
+    if named:
+        strongest = max(_naming_strength(words) for words in named.values())
+        leaders = [record for record, words in named.items() if _naming_strength(words) == strongest]
+        if len(leaders) > 1 and top not in leaders:
+            return None  # named equally, and the ranking does not lead with either
+        target = top if top in leaders else leaders[0]
+        if target != top and strongest - _naming_strength(named.get(top, set())) < 2:
+            # Off the record the ranking leads with only by a clear margin: one word ("report"), or one more than the
+            # first record's, is not enough ("the travel policy (यात्रा नीति)" names an English and a Hindi title).
             return None
-        if _joined(request, named[top], words):
+        if any(_joined(request, named[target], words) for other, words in named.items() if other != target):
             # Two documents named as two ("the policy and the handbook"), however many title words each matched.
             return None
-    if top in named:
-        # The request names the first passage's record by a title word of its own and no other record more strongly:
-        # it is the document asked about, however the retrieval split its passages (a named neighbour keeps its best
-        # passage beside the read, `_read_turn_order`).
-        return top
+        return target
     counts = sorted((records.count(r) for r in set(records) if r != top), reverse=True)
     held = records.count(top)
     if held < _TARGET_SHARE * len(records) or (counts and 2 * counts[0] > held):

@@ -146,8 +146,8 @@ def test_a_request_joining_two_retrieved_titles_has_no_target(request_text: str,
      {"a": "Onboarding Checklist", "b": "Client FAQ", "c": "Onboarding Plan"}, "a"),
     # Named more strongly than the target: two documents, or the other one.
     ("Summarize Harbourline and the Tidewatch notes.", TITLES, None),
-    # Not naming the target at all, but a neighbour.
-    ("Summarize the Tidewatch programme notes.", TITLES, None),
+    # Not naming the first record at all, but a neighbour, by three words of its own: the neighbour is read.
+    ("Summarize the Tidewatch programme notes.", TITLES, "b"),
 ])
 def test_how_strongly_and_how_a_neighbour_is_named_decides(
     request_text: str, titles: dict[str, str], expected: str | None,
@@ -155,13 +155,15 @@ def test_how_strongly_and_how_a_neighbour_is_named_decides(
     assert _whole_read_target(request_text, _order("7A2B1C"), titles) == expected
     if expected:
         named = _named_records(request_text, titles)
-        ordered, lead = _read_turn_order(_units("aaaaaaabbc"), "a", 1, named)
+        ordered, lead = _read_turn_order(_units("aaaaaaabbc"), expected, 1, named)
         assert {u["metadata"]["recordId"] for u in ordered[:lead]} >= named, "a named record stays beside the read"
 
 
-def test_a_request_naming_another_record_than_the_top_has_no_target() -> None:
-    assert _whole_read_target("Summarize the Tidewatch programme notes.", _order("7A1B"), TITLES) is None
+def test_a_record_other_than_the_top_is_read_only_when_named_by_a_clear_margin() -> None:
+    assert _whole_read_target("Summarize the Tidewatch programme notes.", _order("7A1B"), TITLES) == "b"
     assert _whole_read_target("Summarize the Harbourline services overview.", _order("7A1B"), TITLES) == "a"
+    # One word of its own is not enough to move the read off the record the ranking leads with.
+    assert _whole_read_target("Summarize the programme.", _order("7A1B"), TITLES) is None
 
 
 def _compares(request_text: str) -> bool:
@@ -390,10 +392,13 @@ def test_a_named_first_record_is_read_whatever_share_the_retrieval_gave_it() -> 
     titles = {"a": QUARTER_PRESS, "b": SOC_REPORT}
     live = ["a"] + ["b"] * 11 + ["a"] * 4
     assert _whole_read_target("Summarize Asana Q3 report", live, titles) == "a"
+    # Live again, the SOC report's passage ranked first: the quarter (three) still outweighs "report" (one).
+    assert _whole_read_target("Summarize Asana Q3 report", ["b", "a"] + ["b"] * 7, titles) == "a"
     # Unnamed, the same split still has no single clear target.
     assert _whole_read_target("Summarize the document", live, titles) is None
-    # Named more strongly elsewhere, or joined to another document: still no read.
-    assert _whole_read_target("Summarize the SOC 3 report", live, titles) is None
+    # The SOC report named by three words of its own is read, wherever it ranks.
+    assert _whole_read_target("Summarize the SOC 3 report", live, titles) == "b"
+    # Joined to another document: no read.
     assert _whole_read_target("Summarize the Q3 results and the SOC report", live, titles) is None
 
 
