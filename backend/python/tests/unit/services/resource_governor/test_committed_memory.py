@@ -484,6 +484,42 @@ def test_a_higher_cost_is_learned_while_records_are_released_every_sample(releas
     assert ledger.ratio == pytest.approx(6.0, rel=0.05)
 
 
+def _released_every_sample_with_the_bytes_draining(stays_for: int) -> tuple[ReservationLedger, float, float]:
+    """Eight records at 6x declared, one released every sample; each released record's bytes stay in the reading for *stays_for*
+    samples before they leave. Returns the ledger, the time and the reading after the last release has drained."""
+    ledger = _sized_at(6.0, records=8, base=1.0)
+    held = DECLARED[HEAVY] * 6.0
+    live, t, draining = 8, 90.0, []
+    for _ in range(6):
+        t += 15.0
+        ledger.settle(HEAVY, live, t - 1.0, released=True)
+        live -= 1
+        draining = [n - 1 for n in draining if n > 1] + [stays_for]
+        raw = 1.0 + live * held + len(draining) * held
+        ledger.observe(_snap(raw), t)
+    for _ in range(stays_for):
+        t += 15.0
+        draining = [n - 1 for n in draining if n > 1]
+        raw = 1.0 + live * held + len(draining) * held
+        ledger.observe(_snap(raw), t)
+    return ledger, t, raw
+
+
+@pytest.mark.parametrize("stays_for", [1, 2, 3])
+def test_bytes_of_a_released_record_still_in_the_reading_do_not_raise_the_ratio(stays_for: int) -> None:
+    ledger, _, _ = _released_every_sample_with_the_bytes_draining(stays_for)
+    assert ledger.ratio == pytest.approx(6.0, rel=0.05)
+
+
+@pytest.mark.parametrize("stays_for", [1, 2, 3])
+def test_a_fall_another_process_makes_after_released_bytes_drained_is_still_held(stays_for: int) -> None:
+    ledger, t, raw = _released_every_sample_with_the_bytes_draining(stays_for)
+    base = ledger._base
+    ledger.observe(_snap(raw - 1.0), t + 15.0)  # another process lets 1 GiB go: no release of this process explains it
+    assert ledger._holds_bytes(t + 15.0) == pytest.approx(1.0 * GIB, rel=0.02)
+    assert base - ledger._base == pytest.approx(1.0 * GIB, rel=0.02)
+
+
 def test_memory_another_process_freed_and_took_back_is_not_read_as_the_records() -> None:
     ledger = _sized_at(2.0, records=2, base=4.0)
     held = 4.0 + 2 * DECLARED[HEAVY] * 2.0

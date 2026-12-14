@@ -286,10 +286,17 @@ class ReservationLedger:
             if self._base is None:
                 self._base = max(0, raw - int(declared * GIB))
                 return
-            self._holding = max(0.0, raw - self._base) / GIB / self._workers / declared
+            self._holding = self._open_bytes(raw) / GIB / declared
             if raw <= self._base:
                 return
             self._learn(raw, previous, before, now, live, declared, settling=settling, limit=limit)
+
+    def _open_bytes(self, raw: int) -> float:
+        """This worker's share of the reading above the base, less the bytes of its released records that may still be in it (their
+        credit no fall has netted yet, while their settle window is open): what the open records hold. A released record has left the open
+        set, so its bytes counted here would price the open records, and the next release's credit, above what they hold."""
+        draining = sum(e[1] for e in self._released if self._readings - e[0] <= RELEASE_SETTLE_READINGS)
+        return max(0.0, (raw - (self._base or 0)) / self._workers - draining)
 
     def _take_back(self, rise: int) -> int:
         """Memory is back: what came back is in the reading again, so it is no longer held a second time. Returns the bytes taken back."""
@@ -321,7 +328,7 @@ class ReservationLedger:
 
     def _learn(self, raw: int, previous: int | None, before: float, now: float, live: list[_Open], declared: float, *, settling: bool, limit: int | None) -> None:
         workers = self._workers
-        above = (raw - (self._base or 0)) / GIB / workers
+        above = self._open_bytes(raw) / GIB
         if not self._sized and previous is not None and limit and now > before:
             # The first cohort: until a reading has seen its memory stop rising nothing has been sized. A record still rising is
             # taken to end at LINDY_FACTOR x what its rate gives over its age.
