@@ -108,6 +108,14 @@ class AccessCheckDeadline extends Error {
   }
 }
 
+/** The query service answered that the check is unavailable (503): it ran out of its own budget, or its graph failed. */
+class AccessCheckUnavailable extends Error {
+  constructor() {
+    super('record access returned 503');
+    this.name = 'AccessCheckUnavailable';
+  }
+}
+
 const isTimeout = (error: unknown): boolean => {
   const name = (error as { name?: unknown } | null)?.name;
   return (
@@ -376,6 +384,7 @@ const askAccess = async (
           },
     timeoutMs: left,
   }).execute();
+  if (response.statusCode === 503) throw new AccessCheckUnavailable();
   if (response.statusCode !== 200) {
     throw new Error(`record access returned ${String(response.statusCode)}`);
   }
@@ -674,7 +683,9 @@ const askReadable = async (
     // A timeout is seen in the turn of the event loop its timer fired in: this is how late it fired.
     outcome = isTimeout(error)
       ? timeoutOutcome(leftAtSend, Date.now() - deadline)
-      : 'failed';
+      : error instanceof AccessCheckUnavailable
+        ? 'unavailable'
+        : 'failed';
     if (display) {
       logger.info('Viewer provenance read skipped', { outcome });
       return giveUp();

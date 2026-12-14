@@ -8,7 +8,9 @@
  * hide the sourced answers of every other organization served by this process.
  *
  * It opens when at least half of 20 or more checks in the last 10 s failed, or after 5 timeouts
- * in a row. Once it has been open 15 s it lets one check through, and that check closes it or
+ * in a row; a service that answers it could not check in time (`unavailable`) counts as a timeout.
+ * That is how a slow service ends a check whose budget ends before the caller's deadline.
+ * Once it has been open 15 s it lets one check through, and that check closes it or
  * keeps it open another 15 s.
  *
  * It must not take a busy process for a slow service: a burst of reads can keep this process's
@@ -17,8 +19,11 @@
  * other is `busy`, which still fails its own read closed and counts neither way.
  */
 
-/** How a check that went out ended. `busy`: it timed out for this process's own reasons. */
-export type CheckOutcome = 'ok' | 'failed' | 'timeout' | 'busy';
+/**
+ * How a check that went out ended. `busy`: it timed out for this process's own reasons. `unavailable`: the service
+ * answered that it could not check, which counts like a timeout.
+ */
+export type CheckOutcome = 'ok' | 'failed' | 'timeout' | 'unavailable' | 'busy';
 
 /** What a request needs left of its read's deadline as it goes out, for its timeout to count. */
 export const MIN_LEFT_AT_SEND_MS = 250;
@@ -113,7 +118,10 @@ export class CircuitBreaker {
     const since = now - this.opts.windowMs;
     this.outcomes = this.outcomes.filter((o) => o.at > since);
     this.outcomes.push({ at: now, failed: outcome !== 'ok' });
-    this.timeouts = outcome === 'timeout' ? this.timeouts + 1 : 0;
+    this.timeouts =
+      outcome === 'timeout' || outcome === 'unavailable'
+        ? this.timeouts + 1
+        : 0;
     const failed = this.outcomes.filter((o) => o.failed).length;
     const failing =
       this.outcomes.length >= this.opts.minChecks &&

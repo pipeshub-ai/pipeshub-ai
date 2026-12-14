@@ -10,6 +10,7 @@ import {
 import { accessCheckBreakers } from '../../../../src/modules/enterprise_search/utils/access-check-breaker'
 import { DEFAULT_CHECK_TIMEOUT_MS } from '../../../../src/modules/enterprise_search/services/conversation/privacy/visibility'
 import { registerUpstreams } from '../../../../src/libs/http/upstream-call'
+import { AIServiceCommand } from '../../../../src/libs/commands/ai_service/ai.service.command'
 import { registerAppUpstreams } from '../../../../src/modules/tokens_manager/config/config'
 
 /**
@@ -143,6 +144,29 @@ describe('the access check breaker, a slow service and a busy process', () => {
     expect(theirs.failed, "another organization's read is not hidden by it").to.equal(false)
     expect([...theirs.ids]).to.deep.equal(['b1'])
     expect(accessCheckBreakers.for(OTHER.orgId).isClosed()).to.equal(true)
+  })
+
+  it('opens after five answers that the check is unavailable (503), as for five timeouts: the service ran out of its own budget', async () => {
+    const execute = sinon.stub(AIServiceCommand.prototype, 'execute').resolves({ statusCode: 503, data: {}, msg: '' } as any)
+    const config = { aiBackend: 'http://127.0.0.1:1', jwtSecret: 'test-jwt-secret', scopedJwtSecret: 'test-scoped-secret' } as any
+    for (let i = 0; i < 5; i++) {
+      const read = await readableRecordIds(config, VIEWER, [`u${i}`], [], undefined, DEADLINE_MS)
+      expect(read.failed, 'each read fails closed').to.equal(true)
+    }
+    expect(accessCheckBreakers.for(VIEWER.orgId).isClosed(), 'five unavailable answers in a row open it').to.equal(false)
+    const asked = execute.callCount
+
+    expect((await readableRecordIds(config, VIEWER, ['u9'], [], undefined, DEADLINE_MS)).failed).to.equal(true)
+    expect(execute.callCount, 'an open breaker asks nothing').to.equal(asked)
+  })
+
+  it("stays shut after five refusals of one reader (403): a reader's own state never closes the organization's checks", async () => {
+    sinon.stub(AIServiceCommand.prototype, 'execute').resolves({ statusCode: 403, data: {}, msg: '' } as any)
+    const config = { aiBackend: 'http://127.0.0.1:1', jwtSecret: 'test-jwt-secret', scopedJwtSecret: 'test-scoped-secret' } as any
+    for (let i = 0; i < 5; i++) {
+      expect((await readableRecordIds(config, VIEWER, [`f${i}`], [], undefined, DEADLINE_MS)).failed).to.equal(true)
+    }
+    expect(accessCheckBreakers.for(VIEWER.orgId).isClosed()).to.equal(true)
   })
 
   it("waits for a check the service answers inside its own 5 s budget, past the read's former 2.5 s", async () => {
