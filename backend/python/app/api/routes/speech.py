@@ -94,7 +94,8 @@ async def get_logger(request: Request) -> Any:
 
 
 class SpeakRequest(BaseModel):
-    text: str = Field(..., description="UTF-8 text to synthesize.")
+    # Optional here so a missing or null text gets the route's own 400, the same as an empty one, not a 422.
+    text: str | None = Field(default=None, description="UTF-8 text to synthesize.")
     voice: str | None = None
     format: str | None = None
     speed: float | None = None

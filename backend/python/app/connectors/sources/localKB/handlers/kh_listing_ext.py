@@ -66,7 +66,7 @@ class KnowledgeHubListing(Protocol):
         ...
 
     async def admits(self, items: Sequence[Any]) -> frozenset[str]:
-        """The ids among the listing's own rows (below-app named nodes) that pass the scope. Read only when ``active``."""
+        """The ids among the rows that pass the scope. Read only when ``active``."""
         ...
 
     def unavailable(self) -> HTTPException:

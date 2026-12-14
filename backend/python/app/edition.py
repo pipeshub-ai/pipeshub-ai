@@ -121,10 +121,13 @@ async def kv_copy_prepare(store: "PostgresKeyValueStore[bytes]", key: str, value
     bound to the org ``kv_key_org`` names. This build's store admits every entry the login may write, so it does nothing."""
 
 
-async def save_config_record(config_service: "ConfigurationService", key: str, value: object) -> bool:
+async def save_config_record(
+    config_service: "ConfigurationService", key: str, value: object, *, keep_in_cache: bool = False,
+) -> bool:
     """Saves a config record with no lifetime that is written again whenever it changes (a person's or an instance's
-    tool rules, ``app.agents.agent_loop.tool_approvals``). ``True`` once it is stored. Here ``set_config`` replaces it."""
-    return bool(await config_service.set_config(key, value, keep_in_cache=False))
+    tool rules, ``app.agents.agent_loop.tool_approvals``). ``True`` once it is stored. Here ``set_config`` replaces it.
+    ``keep_in_cache``: see ``ConfigurationService.get_config``."""
+    return bool(await config_service.set_config(key, value, keep_in_cache=keep_in_cache))
 
 
 def extra_embed_call_sites() -> tuple[tuple[str, str, str, str | None], ...]:
