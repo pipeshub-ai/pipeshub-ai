@@ -1440,7 +1440,9 @@ class EntityEventService(BaseEventService):
             error_class.log_failure(self.logger, "entity_event.step_failed", e, step="read_manual_indexing")
             if messaging_env.stranded_record_republish_after_seconds > 0:
                 return 0
-            manual = False
+            manual, unread = False, True
+        else:
+            unread = False
         if manual:
             released = await self._release_records_parked_while_off(connector_id)
             self.logger.info(
@@ -1457,6 +1459,10 @@ class EntityEventService(BaseEventService):
                 event_type, payload = record_event(
                     record, record_key=key, connector_id=connector_id
                 )
+                if unread:
+                    # Sent as automatic because the mode could not be read: the handler indexes it rather than
+                    # holding it for a manual index it reads later, which would leave it QUEUED with no event.
+                    payload["indexingModeUnread"] = True
                 messages.append(
                     (key, {"eventType": event_type, "timestamp": now, "payload": payload})
                 )

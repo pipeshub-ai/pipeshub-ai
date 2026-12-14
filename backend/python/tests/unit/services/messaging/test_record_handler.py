@@ -3054,7 +3054,9 @@ class TestConnectorActiveCheck:
         assert len(events) == 2
         gp.update_node.assert_awaited()
 
-    async def _run_on_active_connector(self, record_fields: dict, connector_config: object = None) -> MagicMock:
+    async def _run_on_active_connector(
+        self, record_fields: dict, connector_config: object = None, payload_fields: dict | None = None,
+    ) -> MagicMock:
         handler = _make_handler()
         # The connector's saved config; an exception is a failed read.
         handler.config_service.get_config = AsyncMock(
@@ -3081,7 +3083,7 @@ class TestConnectorActiveCheck:
             {"event": "indexing_complete", "data": {"record_id": "r1"}},
         ]))
         payload = {"recordId": "r1", "orgId": "org-1", "mimeType": "application/pdf", "extension": "pdf",
-                   "signedUrl": "https://example.com/file.pdf"}
+                   "signedUrl": "https://example.com/file.pdf", **(payload_fields or {})}
         with patch.object(handler, "_download_from_signed_url", new_callable=AsyncMock, return_value=b"file content"):
             events = await _collect_events(handler, EventTypes.NEW_RECORD.value, payload)
         assert [e.event for e in events] == ["parsing_complete", "indexing_complete"]
@@ -3125,6 +3127,19 @@ class TestConnectorActiveCheck:
                 {"indexingStatus": ProgressStatus.AUTO_INDEX_OFF.value, "reason": CONNECTOR_OFF},
                 RuntimeError("config store down"),
             )
+        on_event.assert_called_once()
+
+    @pytest.mark.asyncio
+    async def test_an_event_the_turn_on_sent_on_an_unread_mode_is_indexed_even_when_the_mode_now_reads_manual(self) -> None:
+        # The turn-on could not read the mode (sweep off) and sent it as automatic, then marks it QUEUED: held for a
+        # manual index here, it would stay QUEUED with no event left to send it.
+        manual = {"filters": {"indexing": {"values": {"enable_manual_sync": {
+            "key": "enable_manual_sync", "type": "boolean", "operator": "is", "value": True,
+        }}}}}
+        on_event = await self._run_on_active_connector(
+            {"indexingStatus": ProgressStatus.AUTO_INDEX_OFF.value, "reason": CONNECTOR_OFF}, manual,
+            payload_fields={"indexingModeUnread": True},
+        )
         on_event.assert_called_once()
 
     @pytest.mark.asyncio

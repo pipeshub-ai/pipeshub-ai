@@ -472,4 +472,6 @@ async def test_with_the_sweep_off_an_unreadable_indexing_mode_requeues_as_before
 
     assert await svc._requeue_records_parked_while_off(CONNECTOR_ID) == 1
 
-    assert len(producer.sent) == 1
+    [(_, message)] = producer.sent
+    # Marked, so a handler that reads the mode as manual still indexes it rather than leaving it QUEUED.
+    assert message["payload"]["indexingModeUnread"] is True

@@ -1886,13 +1886,15 @@ class RecordEventHandler(BaseEventService):
             record_group_id,
         )
 
-    async def _parked_while_off_on_manual(self, record: dict) -> bool:
+    async def _parked_while_off_on_manual(self, record: dict, payload: dict) -> bool:
         """Whether a record parked while its connector was off belongs to a connector with manual indexing on. Unknown
         is not "auto" while the stranded sweep can send the record again once the mode reads; with the sweep off nothing
-        would (the turn-on re-queue marks the record QUEUED after it publishes), so it is indexed as before."""
+        would (the turn-on re-queue marks the record QUEUED after it publishes), so it is indexed as before. An event the
+        turn-on sent because it could not read the mode (sweep off) is indexed too: held now, it would stay QUEUED."""
         connector_id = gating_connector_id(record)
         if (
-            record.get("reason") != CONNECTOR_OFF or connector_id is None
+            payload.get("indexingModeUnread") is True
+            or record.get("reason") != CONNECTOR_OFF or connector_id is None
             or record.get("indexingStatus") != ProgressStatus.AUTO_INDEX_OFF.value
         ):
             return False
@@ -3408,7 +3410,7 @@ class RecordEventHandler(BaseEventService):
             if (
                 not parse_now and not asked_for and record.get("recordType") not in FIELDS_ONLY_RECORD_TYPES
                 and auto_indexing_turned_off(
-                    event_type, payload, record, held_for_manual=await self._parked_while_off_on_manual(record),
+                    event_type, payload, record, held_for_manual=await self._parked_while_off_on_manual(record, payload),
                 )
             ):
                 self.logger.debug("Skipping indexing for record %s: automatic indexing was turned off after it was queued", record_id)

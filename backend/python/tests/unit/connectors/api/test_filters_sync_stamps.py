@@ -5,7 +5,10 @@ from unittest.mock import AsyncMock, patch
 
 import pytest
 
-from app.connectors.api.router import update_connector_instance_filters_sync_config
+from app.connectors.api.router import (
+    update_connector_instance_config,
+    update_connector_instance_filters_sync_config,
+)
 from app.connectors.core.constants import ConnectorStateKeys
 from app.connectors.core.registry.code_indexing_flags import indexing_filters_changed
 from tests.unit.connectors.api.test_router_config_response_hides_tokens import (
@@ -28,9 +31,12 @@ def _route_checks() -> Iterator[None]:
         yield
 
 
-async def _save(body: dict) -> dict:
+async def _save(body: dict, *, full_config: bool = False) -> dict:
     request = _request(_config_service(), body)
-    await update_connector_instance_filters_sync_config("conn1", request, AsyncMock())
+    if full_config:
+        await update_connector_instance_config("conn1", request)
+    else:
+        await update_connector_instance_filters_sync_config("conn1", request, AsyncMock())
     calls = request.app.state.connector_registry.update_connector_instance.await_args_list
     updates = dict(calls[-1].kwargs["updates"])
     # The full sync is owed in its own write, made before the filters are saved.
@@ -61,6 +67,22 @@ async def test_an_unchanged_save_stamps_nothing() -> None:
     updates = await _save({"sync": {"selectedStrategy": "SCHEDULED"}})
     assert ConnectorStateKeys.PENDING_FULL_SYNC not in updates
     assert ConnectorStateKeys.SCOPE_CHANGED_AT not in updates
+    assert ConnectorStateKeys.INDEXING_FILTERS_CHANGED_AT not in updates
+
+
+async def test_the_full_config_save_stamps_an_indexing_filter_change_like_the_filters_route() -> None:
+    updates = await _save(
+        {"filters": {"indexing": {"values": {"pdfs": {"operator": "is", "value": False, "type": "boolean"}}}}}, full_config=True,
+    )
+    assert updates[ConnectorStateKeys.PENDING_FULL_SYNC] is True
+    assert updates[ConnectorStateKeys.INDEXING_FILTERS_CHANGED_AT] == updates["updatedAtTimestamp"]
+
+
+async def test_the_full_config_save_stamps_nothing_when_the_indexing_filters_are_unchanged() -> None:
+    updates = await _save({"filters": {"indexing": {"values": {}}}}, full_config=True)
+    assert ConnectorStateKeys.PENDING_FULL_SYNC not in updates
+    assert ConnectorStateKeys.INDEXING_FILTERS_CHANGED_AT not in updates
+    updates = await _save({"sync": {"selectedStrategy": "SCHEDULED"}}, full_config=True)
     assert ConnectorStateKeys.INDEXING_FILTERS_CHANGED_AT not in updates
 
 

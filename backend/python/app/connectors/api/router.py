@@ -7424,7 +7424,12 @@ async def update_connector_instance_config(
             new_config["oauth"] = None
 
         # This route saves filters too: the same rule as the filters route decides whether the next sync is a full one.
-        full_sync_owed = isinstance(body.get("filters"), dict) and code_filters_need_full_sync(existing_config, new_config)
+        saves_filters = isinstance(body.get("filters"), dict)
+        # An indexing change applies to records already synced only when they are synced again, as on the filters route.
+        indexing_changed = saves_filters and indexing_filters_changed(
+            ((existing_config or {}).get("filters") or {}).get("indexing"), (new_config.get("filters") or {}).get("indexing")
+        )
+        full_sync_owed = saves_filters and (code_filters_need_full_sync(existing_config, new_config) or indexing_changed)
         if full_sync_owed:
             await _owe_full_sync(connector_registry, connector_id, user_id, org_id, is_admin, logger)
         # Save configuration
@@ -7467,6 +7472,9 @@ async def update_connector_instance_config(
             }
         if full_sync_owed:
             updates[ConnectorStateKeys.PENDING_FULL_SYNC] = True  # Again, after the save: see _owe_full_sync.
+        if indexing_changed:
+            # The next full sync de-indexes what the new indexing filters leave out.
+            updates[ConnectorStateKeys.INDEXING_FILTERS_CHANGED_AT] = updates["updatedAtTimestamp"]
         updated_instance = await connector_registry.update_connector_instance(
             connector_id=connector_id,
             updates=updates,

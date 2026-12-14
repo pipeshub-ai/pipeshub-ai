@@ -118,6 +118,7 @@ WRITERS: dict[tuple[str, str, str], int] = {
     ('events/processor.py', 'subscript', 'reason'): 1,
     ('indexing_main.py', 'dict', 'CONNECTOR_OFF'): 3,
     ('indexing_main.py', 'dict', 'CONNECTOR_REMOVED'): 1,
+    ('indexing_main.py', 'dict', 'None'): 1,  # the stranded sweep releases a manual connector's parked records (clears CONNECTOR_OFF)
     ('indexing_main.py', 'dict', 'RECOVERY_REQUEUED'): 2,
     ('indexing_main.py', 'dict', 'RECOVERY_RETRY'): 1,
     ('indexing_main.py', 'subscript', 'refresh_intent.REFRESH_EXPIRED_REASON'): 1,
