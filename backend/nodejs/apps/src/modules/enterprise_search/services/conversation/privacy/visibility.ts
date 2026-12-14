@@ -365,9 +365,9 @@ export interface VisibilityDeps {
    */
   labelRule(orgId: string): Promise<boolean>;
   /**
-   * Whether another person's answer whose label is missing or incomplete is hidden from a reader (the default). When
-   * not, it passes the per-record view as an answer from before labels does: shown while the reader can open every
-   * record it cited and read. An incomplete label that names someone else's personal sign-in still hides it.
+   * Whether another person's answer is judged by its label (the default). When not, it passes the per-record view as an
+   * answer from before labels does, whatever its label says it used or built on: shown while the reader can open every
+   * record it cited and read. A stale or unknown-version label still hides it.
    */
   strictLabels(orgId: string): Promise<boolean>;
   /**
@@ -1385,12 +1385,6 @@ const HIDDEN_BY_STATE: Record<Exclude<LabelState, 'ok'>, HiddenReason> = {
 const listOf = <T>(value: unknown): T[] =>
   Array.isArray(value) ? (value as T[]) : [];
 
-/** Whether a stored label, complete or not, names someone other than `userId` whose personal sign-in reached its run. */
-const namesOthersPersonal = (label: unknown, userId: string): boolean => {
-  const direct = isPlain(label) && isPlain(label.direct) ? label.direct : {};
-  return listOf<unknown>(direct.personal).some((p) => p !== userId);
-};
-
 /** An asker's part of a fold as the direct sources of a label of theirs, to judge as one (`Judge.direct`). */
 const asLabel = (part: AskerPart): AnswerProvenance =>
   ({
@@ -1458,8 +1452,8 @@ interface JudgeOptions {
    * to their model as it is.
    */
   forModel?: boolean;
-  /** Another person's answer whose own label is missing or incomplete passes to the per-record view (`strictLabels`). */
-  perRecordUnlabelled?: boolean;
+  /** Another person's answer passes to the per-record view, whatever its label says (`strictLabels`). */
+  perRecordOthers?: boolean;
 }
 
 /**
@@ -2447,6 +2441,17 @@ class Judge {
         : 'parent';
     }
     const { label, state } = versionAt(row, ver, own);
+    // With group chats off, another person's answer reads as before group chats: by the per-record view (the records
+    // it cited and read), never by what its label says it used or built on. What a turn's model is given keeps the label.
+    if (
+      !isAsker &&
+      own &&
+      this.opts.perRecordOthers === true &&
+      this.opts.forModel !== true &&
+      state !== 'stale' &&
+      state !== 'unknown_version'
+    )
+      return 'pass';
     if (state === 'legacy') {
       if (isAsker) return 'pass';
       // Before labels: the per-record view for those who could already read the chat, and only for its own text.
@@ -2457,15 +2462,6 @@ class Judge {
         : 'label_missing';
     }
     if (state !== 'ok' || !label) {
-      if (
-        !isAsker &&
-        own &&
-        this.opts.perRecordUnlabelled === true &&
-        this.opts.forModel !== true &&
-        (state === 'missing' || state === 'incomplete') &&
-        !namesOthersPersonal(row.provenance, reader.userId)
-      )
-        return 'pass';
       if (!isAsker) return HIDDEN_BY_STATE[state === 'ok' ? 'missing' : state];
       // As an earlier answer, for their own model: what it read is not confirmed, as a record whose check failed.
       return own || this.opts.forModel !== true ? 'pass' : 'sources';
@@ -4723,12 +4719,12 @@ async function judgeRows(
       ? await deps.switchAt(reader.orgId).catch(() => 0)
       : undefined;
   // A failed read of it keeps the stricter rule.
-  const perRecordUnlabelled = !(await deps
+  const perRecordOthers = !(await deps
     .strictLabels(reader.orgId)
     .catch(() => true));
   const judge = new Judge(reader, deps, {
     switchAt,
-    perRecordUnlabelled,
+    perRecordOthers,
     appConfig: opts.appConfig,
     usableAgents: opts.usableAgents,
     session,
@@ -4753,7 +4749,7 @@ async function judgeRows(
             switchAt ?? null,
             rowDigest(row, judge.askerOf(row)),
             // Kept to the end, so a verdict of the strict rule keeps its key.
-            ...(perRecordUnlabelled ? ['per_record_unlabelled'] : []),
+            ...(perRecordOthers ? ['per_record_others'] : []),
           ]),
         });
   const stored =
@@ -4819,9 +4815,14 @@ async function judgeRows(
         verdict = { verdict: 'consented', validUntil: verdict.validUntil };
       }
       if (verdict.verdict === 'visible' && verdict.basis === undefined) {
+        const asker = judge.askerOf(row);
         verdict = {
           ...verdict,
-          basis: basisOf(row, judge.askerOf(row), reader),
+          // Not by its label, so the per-record view still reads it (`unlabelledAnswers`).
+          basis:
+            perRecordOthers && asker !== reader.userId
+              ? 'before_labels'
+              : basisOf(row, asker, reader),
         };
       }
       out.set(id, verdict);
