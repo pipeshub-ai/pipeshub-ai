@@ -104,7 +104,11 @@ from app.harness.labels import (
     inherited_label,
     spec_pins_history,
 )
-from app.harness.memories import recalled_event_for, source_free
+from app.harness.memories import (
+    memory_unavailable_notice,
+    recalled_event_for,
+    source_free,
+)
 from app.harness.quarantine import bind_summarizer
 from app.harness.repositories import (
     REPOSITORY_FETCH,
@@ -1075,6 +1079,7 @@ class PipesHubEngineAssembler:
             log=log,
             label=lambda: sessions.answer_label(claim.run_id),
             recalled=recalled_event_for(memory.shown, memory.chars, truncated=memory.truncated),
+            memory_notice=memory_unavailable_notice() if memory_unchecked_after_admission(run, memory) else None,
             mounted=mounted.labels,
             answer=EngineAnswer(env.context, lambda: cited.read, fetched_repositories),
             commands=commands,
@@ -1281,6 +1286,12 @@ async def engine_memory(run: RunContext, claim: NodeClaim, log: HarnessLog) -> R
         truncated=rendered.truncated,
     )
     return rendered
+
+
+def memory_unchecked_after_admission(run: RunContext, rendered: RenderedMemories) -> bool:
+    """Whether an engine run's memory, checked at admission, could not be read when the run started: the person is
+    told as on the loop path (Node already told them for a run pinned unavailable at admission)."""
+    return run.memory is not None and not run.memory.unavailable and rendered.text == UNAVAILABLE_NOTE
 
 
 def _pins(claim: NodeClaim) -> tuple[SkillPin, ...]:

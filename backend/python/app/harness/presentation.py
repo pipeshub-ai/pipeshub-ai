@@ -41,6 +41,7 @@ from app.harness.grounding import GROUNDING_CARD_KEY
 from app.harness.labels import label_wire, own_work
 from app.harness.memories import (
     RECALLED_EVENT,
+    memory_unavailable_notice,
     memory_unchecked_after_admission,
     recalled_data,
 )
@@ -265,7 +266,7 @@ class PipesHubPresenter:
         # Memory that could not be checked once the run had started: the person is told, as Node tells them when it
         # could not check it at admission.
         if memory_unchecked_after_admission(slots):
-            events.append(self._event(NOTICE, {"code": "memory_unavailable"}))
+            events.append(memory_unavailable_notice())
         unavailable = slots.get(PRE_RUN_SLOT_PREFIX + UNAVAILABLE_STEP)
         for entry in unavailable if isinstance(unavailable, list) else []:
             if isinstance(entry, dict):

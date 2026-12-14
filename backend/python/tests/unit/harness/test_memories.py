@@ -313,3 +313,28 @@ def test_b3_the_person_is_told_when_memory_fails_after_admission_and_not_twice_w
     assert notices(after) == [{"code": "memory_unavailable"}]
     assert notices({**after, "atAdmission": True}) == []
     assert notices({"text": "", "entries": [], "chars": 0, "truncated": False}) == []
+
+
+async def test_b3_an_engine_run_whose_recall_fails_after_admission_tells_the_person_once() -> None:
+    """The same notice as the loop path, from the same builder, journaled once with the engine's first turn; none
+    for a run pinned unavailable at admission (Node told the person) or a run whose memory was read."""
+    from app.harness.engines.durable import memory_unchecked_after_admission
+    from app.harness.memories import memory_unavailable_notice
+
+    down = InMemoryMemorySource([PREF])
+    down.down = True
+    checked = cast("Any", _run(MemoryPinRef(recalled=("mem_pref",))))
+    failed = await engine_memory(checked, cast("Any", SimpleNamespace(memories=down)), LOG)
+    assert memory_unchecked_after_admission(checked, failed)
+    read = await engine_memory(checked, cast("Any", SimpleNamespace(memories=InMemoryMemorySource([PREF]))), LOG)
+    assert not memory_unchecked_after_admission(checked, read)
+    at_admission = cast("Any", _run(MemoryPinRef(unavailable=True)))
+    assert not memory_unchecked_after_admission(
+        at_admission, await engine_memory(at_admission, cast("Any", SimpleNamespace(memories=None)), LOG)
+    )
+    notice = memory_unavailable_notice()
+    assert notice.type == "x.pipeshub.run.notice" and notice.data == {"code": "memory_unavailable"}
+    counter = iter(range(100))
+    stamp = ProgressStamp(task_id="t", turn_id="turn-1", allocate=lambda: next(counter))
+    started = PipesHubEngineRunPresenter(memory_notice=notice).started(stamp, "do it")
+    assert [e.data for e in started if e.type == "x.pipeshub.run.notice"] == [{"code": "memory_unavailable"}]

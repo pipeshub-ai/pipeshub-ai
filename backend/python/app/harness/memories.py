@@ -39,6 +39,7 @@ if TYPE_CHECKING:
 
 LOGGER = "app.harness.memories"
 RECALLED_EVENT = "x.pipeshub.memory.recalled"
+RUN_NOTICE = "x.pipeshub.run.notice"
 _PATH = "/memories"
 
 
@@ -208,6 +209,15 @@ def memory_unchecked_after_admission(slots: Mapping[str, JsonValue]) -> bool:
     return isinstance(slot, dict) and slot.get("unavailable") is True and slot.get("atAdmission") is not True
 
 
+def memory_unavailable_notice() -> NewEvent:
+    """The notice that the run's memory could not be checked after its admission (``x.pipeshub.run.notice``), the
+    same for a loop run and an engine run; Node writes it when it could not check at admission."""
+    data: dict[str, JsonValue] = {"code": "memory_unavailable"}
+    model = EVENT_MODELS[RUN_NOTICE]
+    _ = validate_contract(cast("type[BaseModel]", model.model_fields["data"].annotation), data)
+    return NewEvent(RUN_NOTICE, data, critical=False)
+
+
 def recalled_event_for(memories: Sequence[RecalledMemory], chars: int, *, truncated: bool) -> NewEvent | None:
     """The event for a run given memories outside the pre-run (an engine run's first turn), schema-checked."""
     if not memories:
@@ -230,6 +240,7 @@ def source_free(memories: Sequence[RecalledMemory]) -> list[RecalledMemory]:
 __all__ = [
     "RECALLED_EVENT",
     "NodeMemorySource",
+    "memory_unavailable_notice",
     "memory_unchecked_after_admission",
     "recalled_data",
     "recalled_event_for",
