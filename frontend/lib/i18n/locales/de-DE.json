@@ -190,6 +190,7 @@
     "sandboxWait": "Warten auf eine freie Sandbox…",
     "engineVersionWait": "Pausiert: wartet auf eine kompatible Version der Coding-Engine…",
     "storeWait": "Der Dateispeicher antwortet nicht; die Aufgabe geht weiter, sobald er wieder da ist…",
+    "capabilityWait": "Warten, bis eine verbundene App oder ein Tool dieses Agenten wieder verfügbar ist…",
     "remoteImageBlocked": "Externes Bild nicht geladen",
     "remoteImageFrom": "von {{host}}",
     "remoteImageLoad": "Bild laden",
@@ -407,8 +408,7 @@
     "inboxUnread": "Posteingang, {{count}} ungelesen",
     "inboxTooltip": "Posteingang: was passiert ist und was Ihre Aufmerksamkeit braucht",
     "home": "Startseite",
-    "needsYou": "Braucht dich",
-    "jobs": "Jobs",
+    "tasks": "Aufgaben",
     "jobsWorkingAria_one": "{{count}} Job läuft",
     "jobsWorkingAria_other": "{{count}} Jobs laufen"
   },
@@ -489,7 +489,8 @@
       "titleAgent": "{{name}} hat einen Agenten-Chat mit Ihnen geteilt",
       "body": "Sie können „{{chat}}“ jetzt öffnen.",
       "bodyNoTitle": "Sie können ihn jetzt unter „{{place}}“ öffnen.",
-      "someone": "Ein Kollege"
+      "someone": "Ein Kollege",
+      "open": "Chat öffnen"
     },
     "loadFailed": "Benachrichtigungen konnten nicht geladen werden",
     "updateFailed": "Benachrichtigung konnte nicht aktualisiert werden",
@@ -6375,6 +6376,7 @@
         "createTitle": "Neuer Skill",
         "reviewTitle": "Vorschlag prüfen und bearbeiten",
         "bodyHint": "Beschreiben Sie die Anweisungen, die der Agent bei der Verwendung dieses Skills befolgen soll. Verwenden Sie Markdown-Überschriften, Listen und Codeblöcke.",
+        "bodySourceMode": "Als Markdown-Quelltext angezeigt: Dieser Text enthält Formatierungen, die der Editor ändern würde (z. B. eine Tabelle, ein Bild, eine Aufgabenliste oder HTML). Er wird genau so gespeichert, wie er geschrieben ist.",
         "uploading": "Wird hochgeladen: {{percent}} %",
         "creating": "Wird erstellt…",
         "closeWhileSaving": "Der Skill wird gespeichert. Sie können dies schließen, sobald es fertig ist.",
@@ -9123,8 +9125,8 @@
       "label": "Kosten",
       "spent": "{{spent}} ausgegeben",
       "spentOf": "{{spent}} von {{cap}} ausgegeben",
-      "tokens": "{{tokens}} Tokens",
-      "tokensOf": "{{tokens}} von {{cap}} Tokens",
+      "tokens": "{{tokens}} Tokens (zwischengespeicherte Eingabe zählt weniger)",
+      "tokensOf": "{{tokens}} von {{cap}} Tokens (zwischengespeicherte Eingabe zählt weniger)",
       "exhausted": "Budget aufgebraucht"
     },
     "child": {

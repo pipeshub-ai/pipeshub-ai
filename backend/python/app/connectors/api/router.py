@@ -4429,11 +4429,14 @@ def _app_org(doc: dict[str, Any] | None, fallback_org_id: str | None) -> str | N
 async def _connector_schedule_state(
     connector_id: str,
     graph_provider: IGraphDBProvider,
-    config_service: ConfigurationService,
+    config_for_org: Callable[[str | None], Any],
     fallback_org_id: str | None,
     logger: logging.Logger,
 ) -> dict[str, Any]:
     """What decides one connector's schedule, for a caller that must not read a gap as "sync is off".
+
+    ``config_for_org`` gives the settings store as the connector's own org sees it: the caller is a
+    cross-org service whose token names no real org.
 
     ``missing``: no such connector. ``deleting``: it is being deleted. ``unreadable``: its settings
     could not be read, so the caller keeps the schedule it has and asks again later.
@@ -4454,17 +4457,18 @@ async def _connector_schedule_state(
         except Exception as e:
             log_failure(logger, "connector.route.failed", e, include_error_text=False, op="schedule_state_org", connector_id=connector_id)
             return {"connectorId": connector_id, "unreadable": True}
+    org_id = org_id or fallback_org_id
     item: dict[str, Any] = {
         "connectorId": connector_id,
         "type": doc.get("type"),
-        "orgId": org_id or fallback_org_id,
+        "orgId": org_id,
         "ownerUserId": doc.get("createdBy"),
         "isActive": bool(doc.get("isActive")),
         "deleting": doc.get("status") == APP_STATUS_DELETING,
     }
     try:
         # Raising, and uncached: a store error otherwise reads as no settings, which removes the schedule.
-        config = await config_service.get_config(
+        config = await config_for_org(org_id).get_config(
             _get_config_path_for_instance(connector_id), use_cache=False, raise_on_error=True,
         )
     except Exception as e:
@@ -4595,7 +4599,10 @@ async def get_all_scheduled_connector_instances_internal(
     container = request.app.container
     logger = container.logger()
     graph_provider = request.app.state.graph_provider
-    config_service = container.config_service()
+
+    def config_for_org(org_id: str | None) -> Any:  # noqa: ANN401
+        # Settings are stored per org; the caller's token names none, so each connector is read in its own.
+        return resolve_config_service(container, org_id)
 
     try:
         if isinstance(connector_ids, str):
@@ -4607,7 +4614,7 @@ async def get_all_scheduled_connector_instances_internal(
                 # Only for app docs written before orgId was stored on them.
                 fallback_org_id = (organisation[0].get("_key") or organisation[0].get("id")) if organisation else None
                 items = [
-                    await _connector_schedule_state(cid, graph_provider, config_service, fallback_org_id, logger)
+                    await _connector_schedule_state(cid, graph_provider, config_for_org, fallback_org_id, logger)
                     for cid in ids
                 ]
             return {"success": True, "items": items, "hasMore": False}
@@ -4625,15 +4632,16 @@ async def get_all_scheduled_connector_instances_internal(
         config_batch_size = _INTERNAL_ALL_SCHEDULED_BATCH_SIZE
         for batch_start in range(0, len(candidates), config_batch_size):
             batch = candidates[batch_start:batch_start + config_batch_size]
+            orgs = [c["orgId"] for c in batch]
             sync_blocks = await asyncio.gather(
                 *(
                     _fetch_connector_sync_block(
-                        c["connectorId"], config_service, logger,
+                        c["connectorId"], config_for_org(org), logger,
                     )
-                    for c in batch
+                    for c, org in zip(batch, orgs)
                 ),
             )
-            for candidate, (sync, read_failed) in zip(batch, sync_blocks):
+            for candidate, org, (sync, read_failed) in zip(batch, orgs, sync_blocks):
                 cid = candidate["connectorId"]
                 if read_failed:
                     partial = True
@@ -4654,7 +4662,7 @@ async def get_all_scheduled_connector_instances_internal(
                 items.append({
                     "connectorId": candidate["connectorId"],
                     "type": candidate["connectorType"],
-                    "orgId": candidate["orgId"],
+                    "orgId": org,
                     "ownerUserId": candidate["createdBy"],
                     "isActive": True,
                     "sync": sync,

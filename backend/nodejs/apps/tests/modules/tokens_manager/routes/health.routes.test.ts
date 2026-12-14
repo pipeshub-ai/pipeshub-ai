@@ -1289,6 +1289,25 @@ describe('tokens_manager/routes/health.routes', () => {
       expect(jsonArg.deployment).to.have.property('redisMode')
     })
 
+    it('reports the security profile the process runs, compatibility or hardened', async () => {
+      const saved = process.env.PIPESHUB_HARDENED
+      const axiosModule = require('axios')
+      sinon.stub(axiosModule, 'get').resolves({ status: 200 })
+      const handler = findHandler('/', 'get')
+      try {
+        for (const [value, expected] of [['true', 'hardened'], ['false', 'compatibility'], [undefined, 'compatibility']] as const) {
+          if (value === undefined) delete process.env.PIPESHUB_HARDENED
+          else process.env.PIPESHUB_HARDENED = value
+          const res = mockRes()
+          await handler({}, res, sinon.stub())
+          expect(res.json.firstCall.args[0].deployment.securityProfile, String(value)).to.equal(expected)
+        }
+      } finally {
+        if (saved === undefined) delete process.env.PIPESHUB_HARDENED
+        else process.env.PIPESHUB_HARDENED = saved
+      }
+    })
+
     it('passes an unexpected top-level exception to the error middleware', async () => {
       const handler = findHandler('/', 'get')
       const res = mockRes()
