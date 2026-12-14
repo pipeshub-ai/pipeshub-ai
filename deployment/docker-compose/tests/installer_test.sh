@@ -1111,6 +1111,30 @@ check_exact "the sudo re-exec list covers every setting the installer reads" "$(
 check "the guard finds settings without the PIPESHUB_ prefix" "$_read" "HEALTH_WAIT_SECS"
 check "the sudo re-exec keeps an exported monitoring password" "$_kept" "PG_MONITOR_PASSWORD"
 
+# A saved PIPESHUB_COMPOSE_OVERRIDES or PIPESHUB_IMAGE in quotes reaches Compose and Docker without them (recording docker).
+(
+  work="$TMP_ROOT/quoted-overrides"; mkdir -p "$work/bin"
+  cp "$INNER_INSTALLER" "$work/install.sh"
+  cp "$COMPOSE_DIR/docker-compose.yml" "$COMPOSE_DIR/docker-compose.postgres-docstore.yml" "$COMPOSE_DIR/env.template" "$work/"
+  printf '#!/usr/bin/env bash\necho "docker $*" >>"$DOCKER_LOG"\nexit 0\n' >"$work/bin/docker"; chmod +x "$work/bin/docker"
+  run_logged() { : >"$work/docker.log"; (cd "$work" && env -u PIPESHUB_IMAGE -u PIPESHUB_COMPOSE_OVERRIDES -u PIPESHUB_IMAGE_CAPABILITIES \
+    PATH="$work/bin:$PATH" DOCKER_LOG="$work/docker.log" bash ./install.sh "$@" </dev/null >"$work/out.txt" 2>&1); }
+  for q in '"' "'"; do
+    printf 'COMPOSE_PROJECT_NAME=testproj\nPIPESHUB_COMPOSE_OVERRIDES=%sdocker-compose.postgres-docstore.yml%s\nCOMPOSE_PROFILES=graph-neo4j\n' "$q" "$q" >"$work/.env"
+    run_logged --stop; rc=$?
+    check_exact "--stop with a ${q}-quoted PIPESHUB_COMPOSE_OVERRIDES exits 0" "$rc" "0"
+    log="$(grep ' compose ' "$work/docker.log")"
+    check "the override reaches Compose as -f <file> (${q})" "$log" " -f docker-compose.postgres-docstore.yml -p testproj down"
+    [[ -n "$log" && "$log" != *"$q"* ]] && pass "with no quote characters (${q})" || fail "with no quote characters (${q})"
+    printf '%s\n' "IMAGE_TAG=0.6.0-slim" "SECRET_KEY=abcdefghijklmnopqrstuvwxyz0123456789" "DATA_STORE=neo4j" "NEO4J_PASSWORD=n" \
+      "MONGO_PASSWORD=m" "COMPOSE_PROFILES=graph-neo4j" "COMPOSE_PROJECT_NAME=testproj" \
+      "PIPESHUB_IMAGE=${q}registry.internal:5000/pipeshubai/pipeshub-ai${q}" >"$work/.env"
+    run_logged --upgrade --print-env-only; rc=$?
+    check_exact "--upgrade with a ${q}-quoted PIPESHUB_IMAGE exits 0" "$rc" "0"
+    check "the app image is read without quotes (${q})" "$(cat "$work/docker.log")" " registry.internal:5000/pipeshubai/pipeshub-ai:0.6.0-slim "
+  done
+)
+
 # --uninstall keeps the PostgreSQL volume unless --delete-postgres is given, also with --yes (checked with a recording docker).
 (
   work="$TMP_ROOT/uninstall-pg"; mkdir -p "$work/bin"
@@ -1175,7 +1199,7 @@ check "app image repository defaults to pipeshubai/pipeshub-ai" "$inner" 'APP_IM
 check "compose app image follows PIPESHUB_IMAGE" "$(cat "$REPO_ROOT/deployment/docker-compose/docker-compose.yml")" 'image: ${PIPESHUB_APP_PINNED:-${PIPESHUB_IMAGE:-pipeshubai/pipeshub-ai}:${IMAGE_TAG:-latest}}'
 check "extra compose files are read from PIPESHUB_COMPOSE_OVERRIDES" "$inner" 'read -r -a _compose_overrides <<< "$PIPESHUB_COMPOSE_OVERRIDES"'
 check "image and overrides are saved in .env" "$inner" 'printf '"'"'PIPESHUB_COMPOSE_OVERRIDES=%s\n'"'"' "$PIPESHUB_COMPOSE_OVERRIDES" >> "$ENV_FILE"'
-check "later runs read the saved image" "$inner" 'PIPESHUB_IMAGE="${PIPESHUB_IMAGE:-$(_saved_env_val PIPESHUB_IMAGE)}"'
+check "later runs read the saved image" "$inner" 'PIPESHUB_IMAGE="${PIPESHUB_IMAGE:-$(_unquote "$(_saved_env_val PIPESHUB_IMAGE)")}"'
 check "an extra env file may not repeat an installer key" "$inner" 'which the installer already writes'
 if grep -Eq -- 'docker compose .*-f "\$COMPOSE_FILE"|^ *-f "\$COMPOSE_FILE" \\$' "$INNER_INSTALLER"; then
   fail "every compose call passes the override files too"
