@@ -32786,6 +32786,62 @@ security:
   - bearerAuth: []
   - oauth2: []
 paths:
+  /build-info:
+    get:
+      tags:
+        - Health
+      summary: The version and commit this install runs
+      description: |
+        The version and commit the image was built from (the `APP_VERSION` and `GIT_COMMIT` build
+        arguments), and the edition, as admins see them in Workspace > General. Either value is
+        `null` when the image was built without it. For an org admin only. A build can choose not to
+        offer it; there it answers `404`, as a route that is not there.
+      operationId: getBuildInfo
+      security:
+        - bearerAuth: []
+      responses:
+        '200':
+          description: The build this install runs
+          headers:
+            Cache-Control:
+              schema:
+                type: string
+                example: no-store
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [edition, version, commitId]
+                properties:
+                  edition:
+                    type: string
+                    enum: [community, enterprise]
+                  version:
+                    type: string
+                    nullable: true
+                    example: 1.4.0
+                  commitId:
+                    type: string
+                    nullable: true
+                    example: e95035cfd1
+        '401':
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '403':
+          description: The caller is not an admin of this organization.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '404':
+          description: This build does not offer it.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
   /health:
     get:
       tags:

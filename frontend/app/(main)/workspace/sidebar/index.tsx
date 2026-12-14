@@ -6,6 +6,7 @@ import { useTranslation } from 'react-i18next';
 import { Badge, Box, Flex, Text } from '@radix-ui/themes';
 import { SidebarBase } from '@/app/components/sidebar';
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
+import { SidebarVersionLine } from '@/app/(main)/workspace/general/version/version-section';
 import { ICON_SIZE_DEFAULT } from '@/app/components/sidebar';
 import { WorkspaceSidebarItem } from './sidebar-item';
 import { SectionHeader } from './section-header';
@@ -403,6 +404,9 @@ export default function WorkspaceSidebar() {
             onClick={openFeedback}
           />
         </Flex>
+
+        {/* The version and commit this install runs, for admins (nothing for anyone else). */}
+        {!isPersonalScope && <SidebarVersionLine />}
       </Flex>
     </SidebarBase>
   );
