@@ -37,12 +37,17 @@ const BYPASSES: Record<string, string> = {
   dynamic_import: `export const f = async () => (await import(${D})).recallCandidates;`,
   barrel_reexport: `import { memoryPin as p } from './barrel';\nexport const f = p;`,
   local_alias: `import { recallableFor } from ${D};\nconst check = recallableFor;\nexport const f = check;`,
+  element_access: `import * as m from ${D};\nexport const f = () => m['memoryPin'](undefined, true);`,
+  wildcard_reexport: `export * from ${D};`,
+  namespace_reexport: `export * as memory from ${D};`,
 };
 
 /** What a store may take from the memory domain: types and data, never a rule. */
 const ALLOWED: Record<string, string> = {
   type_import: `import type { MemoryPin, MemoryEntry } from ${D};\nexport type T = [MemoryPin, MemoryEntry];`,
   ordering: `import { newestFirst, MEMORY_SCOPES } from ${D};\nexport const f = [newestFirst, MEMORY_SCOPES];`,
+  element_access_data: `import * as m from ${D};\nexport const f = m['MEMORY_SCOPES'];`,
+  type_reexport: `export type * from ${D};`,
 };
 
 const fixtures = (): Record<string, string> => ({
