@@ -30,6 +30,7 @@ from app.agents.actions.knowledge_graph.ops.scope import search_scope
 from app.agents.actions.knowledge_graph.views import CITE_NOTE
 from app.agents.agent_loop.knowledge_graph_policy import knowledge_graph_policy_in
 from app.agents.agent_loop.protocol.run_usage import llm_usage_reporter
+from app.models.work_state import StateCategory
 from app.modules.agents.privacy.ledger import note_shown
 from app.modules.agents.qna.chat_state import remember_record_ids
 from app.modules.pipeline.first_use import classify_on_first_use_later
@@ -38,6 +39,7 @@ from app.modules.retrieval.entity_permissions import EntityAccessError
 from app.modules.retrieval.provenance import graph_record_refs, note_retrieved_by
 from app.modules.retrieval.record_fields import (
     FIELDS,
+    LIST_FIELDS,
     PERSON_EDGES,
     ROLE_EDGES,
     FieldKind,
@@ -54,12 +56,15 @@ from app.modules.retrieval.record_query.engine import (
 from app.modules.retrieval.record_query.evaluate import (
     CLASSIFICATION_FAILED,
     NOT_CLASSIFIED,
+    STATE_CATEGORY,
 )
+from app.modules.retrieval.record_query.extensions import registry
 from app.modules.retrieval.record_query.judge import Candidate, JudgeOutcome, Verdict
 from app.modules.retrieval.record_query.model import (
     AllOf,
     Condition,
     EntityCondition,
+    ExtensionCondition,
     FieldCondition,
     LinkCondition,
     MentionCondition,
@@ -90,6 +95,9 @@ logger = logging.getLogger(__name__)
 
 NOT_ENABLED_MSG = "find_records is not enabled for this request."
 LOOKUP_FAILED_MSG = "The record query failed - try again, or narrow it. This is not an empty result."
+# The same whether nothing matches or nothing that matches is readable: the
+# visibility rule forbids telling those apart.
+NO_MATCHES_MSG = "No records you can open match these conditions."
 # An empty listing by the caller reads like a lookup that missed them: these say it did not.
 CALLER_HOLDS_OTHER_MSG = "You hold a role on {n} records you can open; none of them meets these conditions."
 CALLER_HOLDS_NONE_MSG = "You hold no role on any record you can open, so no listing by you can find records."
@@ -127,8 +135,14 @@ MENTIONS_NOTE = (
 # Share of matched plus unclassified records above which the answer is said to be mostly unknown.
 _UNKNOWN_DOMINATES = 0.5
 # Row facts a citation quotes (row_view names), in this order.
-_CITED_FACTS = ("type", "source", "status", "priority", "created", "updated", "resolved", "amount", "outcome",
+_CITED_FACTS = ("type", "item_type", "source", "status", "state_category", "priority", "created", "updated", "resolved",
+                "releases", "points", "health", "progress", "target_date", "completed", "amount", "outcome",
                 "close_date")
+LIST_GROUP_NOTE = "a record with several values counts under each"
+NO_STATE_CATEGORY_NOTE = (
+    "the source maps this status to no category, so no category counts them (never guessed); "
+    "filter them by source_status."
+)
 
 
 def field_guide() -> str:
@@ -138,6 +152,30 @@ def field_guide() -> str:
         if f.store is not Store.EDGE:  # people, organisations and links have their own conditions
             by_kind.setdefault(f.kind.value, []).append(f.name)
     return "; ".join(f"{kind}: {', '.join(names)}" for kind, names in by_kind.items())
+
+
+def work_guide() -> str:
+    """What the model needs to ask about tickets, projects, releases and iterations, from the registry."""
+    return (
+        "record_type TICKET is an issue, ticket, task or story from a tracker or help desk; "
+        "item_type is the type the source stores (EPIC, FEATURE, STORY, ...). state_category is the source's "
+        f"status mapped to one category: {', '.join(c.value for c in StateCategory)}. {', '.join(LIST_FIELDS)} "
+        "hold several values: \"in\" matches any. PROJECT, RELEASE and ITERATION records carry project_status, "
+        "health, progress (0-1), start_date, target_date, completed."
+    )
+
+
+def added_conditions_text() -> str:
+    """The conditions extensions added, as the where description lists them."""
+    return "".join(f"{ext.description}, " for ext in registry().conditions.values())
+
+
+def aggregate_ops() -> list[str]:
+    return ["count", "sum", "min", "max", "avg", *registry().aggregates]
+
+
+def added_aggregates_text() -> str:
+    return "".join(f" {ext.description}" for ext in registry().aggregates.values())
 
 
 def _resolve_ids(query: RecordQuery, state: ChatState) -> None:
@@ -154,6 +192,9 @@ def _resolve_ids(query: RecordQuery, state: ChatState) -> None:
             cond.linked_to.ids = [shortener.resolve(i) for i in cond.linked_to.ids]
         elif isinstance(cond, EntityCondition):
             cond.entity.id = shortener.resolve(cond.entity.id)
+        elif isinstance(cond, ExtensionCondition):
+            ext = registry().conditions[cond.name]
+            cond.value = ext.with_record_ids(cond.value, [shortener.resolve(i) for i in ext.record_ids(cond.value)])
 
 
 def _errors(exc: ValidationError) -> str:
@@ -251,7 +292,7 @@ async def execute_find_records(
     judged = None
     if shown and judge_module.JUDGE_ENABLED:
         try:
-            judged = await _judge(state, query, people, shown, passages, qid)
+            judged = await _judge(state, query, people, shown, passages, qid, context.app_names)
         except Exception as exc:  # the judge is advisory: its failure never fails the call
             logger.warning("record query %s judge: did not run (%s)", qid, type(exc).__name__)
             judged = JudgeOutcome(error=type(exc).__name__)
@@ -259,7 +300,7 @@ async def execute_find_records(
         shown = [r for r in shown if judged.of(str(r.get("_key"))) is not Verdict.CONTRADICTS]
     # Each row is cited for the facts it shows, as navigate and list_files cite
     # theirs; totals and groups are computed, not quoted, so they get none.
-    possible = [row_view(r) for r in shown]
+    possible = [row_view(r, context.app_names) for r in shown]
     if possible:
         remember_record_ids(state, [r["record_id"] for r in possible],
                             names={r["record_id"]: r.get("title") or "" for r in possible})
@@ -298,7 +339,7 @@ async def _caller_note(
 def _names_by_id(conditions: list[Any]) -> bool:
     """Whether the caller named a person, organisation, entity or linked record
     by id; a person given by name is resolved later, and only to someone shown."""
-    by_id = (OrganizationCondition, EntityCondition, LinkCondition)
+    by_id = (OrganizationCondition, EntityCondition, LinkCondition, ExtensionCondition)
     return any((isinstance(c, PersonCondition) and c.person.ids) or isinstance(c, by_id) for c in conditions)
 
 
@@ -373,7 +414,7 @@ def _judge_conditions(query: RecordQuery, people: Mapping[str, str], names: Mapp
 
 async def _judge(
     state: ChatState, query: RecordQuery, people: Mapping[str, str], shown: list[dict[str, Any]],
-    passages: Mapping[str, list[str]], correlation_id: str,
+    passages: Mapping[str, list[str]], correlation_id: str, app_names: Mapping[str, str] | None = None,
 ) -> JudgeOutcome:
     """The judge over ``shown``, possible matches the access check admitted:
     only their own passages from the user's search are sent."""
@@ -384,7 +425,7 @@ async def _judge(
         key = str(row.get("_key") or "")
         own = passages.get(_passage_key(key)) or passages.get(
             _passage_key(virtual_id=str(row.get("virtualRecordId") or ""))) or []
-        known = {k: v for k, v in row_view(row).items() if k != "record_id"}
+        known = {k: v for k, v in row_view(row, app_names).items() if k != "record_id"}
         candidates.append(Candidate(key, known, judge_module.bounded_passages(own)))
 
     async def model() -> Any:  # noqa: ANN401
@@ -511,7 +552,8 @@ def _number(value: float) -> str:
 
 def row_facts(row: dict[str, Any]) -> str:
     """What a row states about its record, as its citation quotes it."""
-    facts = [f"{name} {row[name]}" for name in _CITED_FACTS if row.get(name) not in (None, "")]
+    facts = [f"{name} {', '.join(map(str, v)) if isinstance(v := row[name], list) else v}"
+             for name in _CITED_FACTS if row.get(name) not in (None, "", [])]
     return " · ".join(facts)
 
 
@@ -538,7 +580,8 @@ def render(
     """Totals first, then what was computed, then a page of rows to cite."""
     cite_refs = cite_refs or {}
     total = f"at least {result.total}" if result.approximate else str(result.total)
-    lines = [f"Total: {total} matching records you can open" + (
+    lines = [NO_MATCHES_MSG] if not result.total and not result.approximate else []
+    lines += [f"Total: {total} matching records you can open" + (
         _APPROXIMATE_NOTE[result.stopped or "limit"] if result.approximate else " (exact)"
     )]
     if scope_note:
@@ -554,20 +597,34 @@ def render(
         lines.append(MENTIONS_NOTE)
     # A stopped scan saw only part of the matches: every figure from it is partial, not just the total.
     kind = "approximate" if result.approximate else "exact"
+    lines += result.notes
+    added = registry().aggregates.get(query.aggregate.op)
     if query.aggregate.op != "count":
         op, name = query.aggregate.op, query.aggregate.field
         if result.value is not None:
             lines.append(f"{op} of {name}: {_number(result.value)} ({kind})")
         if result.value_missing:
             lines.append(f"Not in the {op}: {result.value_missing} matching records do not carry {name}.")
+    if added is not None and result.extension_value is not None and result.total:
+        lines += added.render(result.extension_value, kind, grouped=False)
     if result.groups or result.unassigned:
         by = query.group_by
         label = by.field or by.month or ("organization" if by.organization else (by.person_role or "person"))
-        lines.append(f"Groups by {label} (top {len(result.groups)}, {kind} counts):")
+        several = f", {LIST_GROUP_NOTE}" if by.field in LIST_FIELDS else ""
+        lines.append(f"Groups by {label} (top {len(result.groups)}, {kind} counts{several}):")
         lines += [f"- {g.label}: {'at least ' if result.approximate else ''}{g.count}"
                   + (f", {query.aggregate.op} {_number(g.value)}" if g.value is not None else "") + f" ({kind})"
+                  + "".join(f", {line}" for line in (added.render(g.extension_value, kind, grouped=True)
+                                                     if added is not None and g.extension_value is not None else []))
                   for g in [*result.groups, *result.unassigned]]
     lacking = {name: n for name, n in result.unknown.items() if name not in (NOT_CLASSIFIED, CLASSIFICATION_FAILED)}
+    if result.no_state_category:
+        lines.append("No state category: " + ", ".join(
+            f"{n} records with status '{status}'" for status, n in result.no_state_category.items())
+            + f": {NO_STATE_CATEGORY_NOTE}")
+        # Said above by status; what is left lacks a state category because it is no ticket, project or pull request.
+        lacking[STATE_CATEGORY] = lacking.get(STATE_CATEGORY, 0) - result.no_state_category_unjudged
+        lacking = {name: n for name, n in lacking.items() if n > 0}
     if lacking:
         lines.append("Not counted, because the record does not carry the field: " + ", ".join(
             f"{n} lack {name}" for name, n in lacking.items()))
@@ -671,4 +728,5 @@ def value_fields() -> list[str]:
     return [f.name for f in FIELDS.values() if f.kind in (FieldKind.VALUE, FieldKind.TEXT)]
 
 
-__all__ = ["MENTIONS_CONDITION_TEXT", "execute_find_records", "field_guide", "render", "roles_guide", "value_fields"]
+__all__ = ["MENTIONS_CONDITION_TEXT", "NO_MATCHES_MSG", "added_aggregates_text", "added_conditions_text",
+           "aggregate_ops", "execute_find_records", "field_guide", "render", "roles_guide", "value_fields"]

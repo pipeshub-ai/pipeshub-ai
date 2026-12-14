@@ -21,6 +21,8 @@ from typing import Any
 import pytest
 import yaml
 
+from tests.support import edition_defaults
+
 REPO = Path(__file__).resolve().parents[6]
 COMPOSE_DIR = REPO / "deployment" / "docker-compose"
 E2E_DIR = REPO / "deployment" / "e2e"
@@ -41,7 +43,7 @@ SHIPPED = ("docker-compose.yml", "docker-compose.monitoring.yml", "docker-compos
            # PIPESHUB_COMPOSE_OVERRIDES.
            "docker-compose.postgres-only.yml", "docker-compose.postgres-backup.yml",
            # Main's own MongoDB login for the API (#6416): listed in PIPESHUB_COMPOSE_OVERRIDES.
-           "docker-compose.mongo-app-user.yml")
+           "docker-compose.mongo-app-user.yml", *edition_defaults.shipped_compose_files_extra())
 # Contributor builds and legacy layouts: never what install.sh or the docs start for an install.
 # docker-compose.sandbox-legacy.yml belongs to the legacy Docker proxy (R38-EGRESS). They may not weaken a service the
 # base file hardens (test_no_compose_file_opens_a_hole), but they are not held to the full baseline. The integration
@@ -483,14 +485,25 @@ def test_a_weakened_helm_container_is_caught() -> None:
 # The stacks CI's integration, e2e, SDK and perf jobs run; never shipped to an install.
 INTEGRATION_FILES = ("integration/docker-compose.integration.arango.yml", "integration/docker-compose.integration.neo4j.yml",
                      "integration/docker-compose.integration.bookstack-sim.yml",
+                     "integration/docker-compose.integration.box-sim.yml",
+                     "integration/docker-compose.integration.google-sim.yml",
                      "integration/docker-compose.integration.graph-db.yml",
                      "integration/docker-compose.integration.kv.yml", "integration/docker-compose.integration.messaging.yml",
                      "integration/docker-compose.integration.redis-cluster.yml",
                      "integration/docker-compose.integration.salesforce-sim.yml",
                      "integration/docker-compose.integration.servicenow-sim.yml",
                      "integration/docker-compose.integration.sharepoint-sim.yml",
+                     "integration/docker-compose.integration.slack-sim.yml",
                      "integration/docker-compose.integration.vector-db.yml",
                      "integration/docker-compose.integration.zammad-sim.yml",
+                     "integration/docker-compose.integration.drupal-wiki-sim.yml",
+                     "integration/docker-compose.integration.github-teams-sim.yml",
+                     "integration/docker-compose.integration.gitlab-sim.yml",
+                     "integration/docker-compose.integration.linear-sim.yml",
+                     "integration/docker-compose.integration.zoom-sim.yml",
+                     "integration/docker-compose.integration.zendesk-sim.yml",
+                     "integration/docker-compose.integration.fake-ai.yml",
+                     "integration/docker-compose.integration.parsing.yml",
                      # Main's cost-class benchmark stack, started only by integration-tests/perf.
                      "integration/docker-compose.bench.yml")
 # Compose files one directory down: the beta and hot-reload layouts, the test-only overlays the shell suites
@@ -845,3 +858,41 @@ def test_the_base_files_capabilities_let_the_init_stop_the_service(service: str)
     assert (code, "forwarding signal" in logs) == (0, False), logs
     code, logs = _stop_exit(caps - {"KILL"})
     assert code == 1 and "Unexpected error when forwarding signal" in logs, logs
+
+
+MODEL_SERVER = REPO / "deployment" / "model-server" / "docker-compose.yml"
+
+
+def _llama_services() -> dict[str, dict[str, Any]]:
+    services = {f"model-server/{name}": svc for name, svc in _services(MODEL_SERVER).items()}
+    services["local-llm"] = _services(COMPOSE_DIR / "docker-compose.yml")["local-llm"]
+    return services
+
+
+@pytest.mark.parametrize("name", ["local-llm", "model-server/llama-cpu", "model-server/llama-gpu"])
+def test_the_model_server_adds_back_no_capability_and_asks_for_no_priority(name: str) -> None:
+    """The server runs as its own non-root user, which holds no capability: every one stays dropped, and it asks for
+    no process priority it could not raise."""
+    svc = _llama_services()[name]
+    assert [str(c).upper() for c in svc.get("cap_drop") or []] == ["ALL"]
+    assert _cap_set(svc) == set()
+    command = " ".join(str(arg) for arg in svc.get("command") or [])
+    assert "--prio" not in command
+
+
+@pytest.mark.parametrize("name", ["local-llm", "model-server/llama-cpu", "model-server/llama-gpu"])
+def test_the_model_servers_weights_stay_in_memory(name: str) -> None:
+    """Every token reads all the weights, so one page of them on swap stalls the answer (0.2 tokens/s). They load
+    into anonymous memory (-lm none), and the server gets no swap: memory + swap equals its memory limit."""
+    svc = _llama_services()[name]
+    command = " ".join(str(arg) for arg in svc.get("command") or [])
+    assert "-lm none" in command
+    assert svc.get("memswap_limit") is not None
+    assert str(svc["memswap_limit"]) == str(_limits(svc)["memory"])
+
+
+def test_on_one_box_the_local_model_server_outweighs_the_other_services() -> None:
+    """The same-host server keeps chat ahead with a CPU weight; the standalone package, alone on its machine, has none."""
+    services = _llama_services()
+    assert services["local-llm"].get("cpu_shares") == 4096
+    assert all("cpu_shares" not in svc for name, svc in services.items() if name.startswith("model-server/"))

@@ -151,6 +151,11 @@ export class PgSessionStoreEraser implements SessionStoreEraser {
         `/* pipeshub:harness.erase_run_events */ DELETE FROM harness.run_events WHERE org_id = $1 AND session_id = $2`,
         [orgId, sessionId],
       );
+      await k.query(
+        `/* pipeshub:harness.erase_journal_record_refs */ DELETE FROM harness.journal_record_refs
+          WHERE org_id = $1 AND session_id = $2`,
+        [orgId, sessionId],
+      );
       const receipts = await k.query(
         `/* pipeshub:harness.erase_command_receipts */ DELETE FROM harness.command_receipts
           WHERE org_id = $1 AND run_id = ANY($2::text[])`,

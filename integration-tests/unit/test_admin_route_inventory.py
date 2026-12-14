@@ -39,6 +39,8 @@ from helper.admin_route_table import (
     PYTHON_CONDITIONAL_ADMIN,
     PYTHON_CONDITIONAL_ADMIN_UNIT_ONLY,
     PYTHON_LIVE_ACCESS_ONLY,
+    NODE_REFUSAL_MESSAGE,
+    SWITCHED_OFF,
 )
 from helper.admin_routes import (
     NODE_SRC,
@@ -284,6 +286,18 @@ def test_a_router_handed_through_a_switch_is_found_at_its_prefix(tmp_path: Path)
         this.app.use('/api/v1/twice', wrap(other(createNestedRouter(container))));
     """)
     assert router_mounts(tmp_path) == {"createSwitchedRouter": {"/api/v1/switched"}}
+
+
+def test_a_router_built_on_first_use_is_found_at_its_prefix(tmp_path: Path) -> None:
+    _write(tmp_path, "boot.ts", """
+        export function mountRoutes(app, container) {
+          app.use(
+            '/api/v1/lazy',
+            lazy(() => createLazyRouter(container)),
+          );
+        }
+    """)
+    assert router_mounts(tmp_path) == {"createLazyRouter": {"/api/v1/lazy"}}
 
 
 def _conditional_rows() -> dict[str, ConditionalRoute]:
@@ -615,3 +629,18 @@ def test_the_unit_test_check_finds_only_tests_that_are_there(tmp_path: Path) -> 
         _UNIT_TESTS + "test_gone.py::test_top", "integration-tests/unit/test_x.py::test_top",
     ):
         assert _unit_test_problem(node_id, tmp_path) is not None, node_id
+
+
+def test_an_admin_probe_of_the_sso_settings_skips_while_sso_is_not_licensed() -> None:
+    """requireSamlAvailable answers the admin 403 after the admin check on a stack
+    whose licence leaves SSO out; that is the feature being off, not a refusal."""
+    rows = [r for r in NODE_ADMIN_ROUTES if r.path.endswith("/authConfig/sso")]
+    assert {r.method for r in rows} == {"GET", "POST"}
+    source = (NODE_SRC / "ee/modules/auth/routes/saml.routes.ts").read_text(encoding="utf-8")
+    not_available = re.search(r"SAML_NOT_AVAILABLE =\s*'([^']+)'", source)
+    assert not_available, "SAML_NOT_AVAILABLE is no longer a plain string in saml.routes.ts"
+    body = '{"error":{"message":"%s"}}' % not_available.group(1)
+    for row in rows:
+        assert any(rule.applies(row, 403, body) for rule in SWITCHED_OFF)
+        # The admin check's own refusal still fails the probe.
+        assert not any(rule.applies(row, 403, NODE_REFUSAL_MESSAGE) for rule in SWITCHED_OFF)

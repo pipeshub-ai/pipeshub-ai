@@ -6,6 +6,7 @@ import { eventBuffer } from '../../../../src/libs/services/telemetry/event-buffe
 import { metricsBackend } from '../../../../src/libs/services/telemetry/metrics-backend'
 import { makeOrgContext, runWithOrgContext } from '../../../../src/libs/context/orgContext'
 import { captureLogRecords, inRequestContext, newRequestId, recordsOf } from '../../../helpers/log-capture'
+import * as userAdminService from '../../../../src/modules/user_management/services/user-admin.service'
 
 describe('PatController', () => {
   let controller: PatController
@@ -20,7 +21,7 @@ describe('PatController', () => {
       createToken: sinon.stub(),
       listTokens: sinon.stub(),
       revokeToken: sinon.stub(),
-      getDefaultScopes: sinon.stub(),
+      getAllowedScopes: sinon.stub(),
       listAllTokens: sinon.stub(),
       adminRevokeToken: sinon.stub(),
     }
@@ -37,6 +38,7 @@ describe('PatController', () => {
     }
     mockRes = { json: sinon.stub(), status: sinon.stub().returnsThis() }
     mockNext = sinon.stub()
+    sinon.stub(userAdminService, 'isUserOrgAdmin').resolves(false)
   })
 
   afterEach(() => {
@@ -261,20 +263,38 @@ describe('PatController', () => {
   })
 
   describe('listScopes', () => {
-    it('returns scope definitions for the org MCP scope set', async () => {
-      mockPatService.getDefaultScopes.resolves(['kb:read'])
+    const listScopes = () =>
+      runWithOrgContext(
+        makeOrgContext({ orgId: 'org-1', userId: 'user-1', kind: 'user', source: 'jwt' }),
+        () => controller.listScopes(mockReq, mockRes, mockNext),
+      )
+
+    it("returns scope definitions for a member's allowed set, without offline_access", async () => {
+      mockPatService.getAllowedScopes.resolves(['openid', 'offline_access', 'kb:read'])
       const defs = [{ name: 'kb:read', description: 'd', category: 'c', requiresUserConsent: true }]
       mockScopeValidatorService.getScopeDefinitions.returns(defs)
 
-      await controller.listScopes(mockReq, mockRes, mockNext)
+      await listScopes()
 
-      expect(mockScopeValidatorService.getScopeDefinitions.calledWith(['kb:read'])).to.be.true
+      expect((userAdminService.isUserOrgAdmin as sinon.SinonStub).calledWith('user-1', 'org-1')).to.be.true
+      expect(mockPatService.getAllowedScopes.calledOnceWith(false)).to.be.true
+      expect(mockScopeValidatorService.getScopeDefinitions.calledWith(['openid', 'kb:read'])).to.be.true
       expect(mockRes.json.calledWith({ scopes: defs })).to.be.true
     })
 
+    it("asks for an org admin's set when the stored role is admin", async () => {
+      ;(userAdminService.isUserOrgAdmin as sinon.SinonStub).resolves(true)
+      mockPatService.getAllowedScopes.resolves(['org:admin'])
+
+      await listScopes()
+
+      expect(mockPatService.getAllowedScopes.calledOnceWith(true)).to.be.true
+      expect(mockScopeValidatorService.getScopeDefinitions.calledWith(['org:admin'])).to.be.true
+    })
+
     it('calls next on service error', async () => {
-      mockPatService.getDefaultScopes.rejects(new Error('fail'))
-      await controller.listScopes(mockReq, mockRes, mockNext)
+      mockPatService.getAllowedScopes.rejects(new Error('fail'))
+      await listScopes()
       expect(mockNext.calledOnce).to.be.true
     })
   })

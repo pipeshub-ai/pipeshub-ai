@@ -235,9 +235,17 @@ def spawn_detached(coro: Coroutine[Any, Any, Any], *, name: str | None = None) -
     return asyncio.get_running_loop().create_task(coro, name=name, context=context)
 
 
-def spawn_in_request(coro: Coroutine[Any, Any, Any], *, name: str | None = None) -> asyncio.Task:
-    """Start request-scoped child work, explicitly keeping the caller's context."""
-    return asyncio.get_running_loop().create_task(coro, name=name, context=contextvars.copy_context())
+def spawn_in_request(
+    coro: Coroutine[Any, Any, Any], *, name: str | None = None, context: contextvars.Context | None = None,
+) -> asyncio.Task:
+    """Start request-scoped child work, explicitly keeping the caller's context.
+
+    ``context`` is the request's own context captured earlier (an object that works for one request but is driven from other
+    tasks, such as a per-record buffer flushed when another record needs its memory): the task runs in a copy of it instead of
+    the caller's. The default is a copy of the caller's.
+    """
+    run_in = context.copy() if context is not None else contextvars.copy_context()
+    return asyncio.get_running_loop().create_task(coro, name=name, context=run_in)
 
 
 # --- shadow / enforce -------------------------------------------------------
@@ -315,6 +323,14 @@ def org_optional[F: Callable[..., object]](fn: F) -> F:
     return fn
 
 
+def system_unscoped[F: Callable[..., object]](fn: F) -> F:
+    """Mark a method whose ``org_id`` may be None to ask for every org's rows (and of none), from inside :func:`system` only: the store
+    decides what an unscoped read means (a store that keeps every row under an org refuses it). An explicit org is checked as for any
+    method, and a call outside a system scope with no org is refused as before."""
+    fn._system_unscoped = True  # type: ignore[attr-defined]
+    return fn
+
+
 def instrument_org_methods(cls: type) -> None:
     """Wrap the coroutine methods `cls` defines that take an `org_id` argument with :func:`ambient_org`."""
     for name, fn in list(vars(cls).items()):
@@ -327,10 +343,23 @@ def instrument_org_methods(cls: type) -> None:
 
         def make(fn: Callable = fn, idx: int = idx, site: str = f"{cls.__name__}.{name}") -> Callable:
             optional = getattr(fn, "_org_optional", False)
+            unscoped = getattr(fn, "_system_unscoped", False)
 
             @functools.wraps(fn)
             async def wrapper(*args: object, **kwargs: object) -> object:
                 explicit = kwargs["org_id"] if "org_id" in kwargs else (args[idx] if len(args) > idx else None)
+                if unscoped and not explicit:
+                    # An unscoped read is the system scope's alone: from a scope bound to an org (whose None would read the ambient org on
+                    # most methods, and every org's rows on this one) or from none, it is refused.
+                    ctx = _ctx.get()
+                    if explicit is None and ctx is not None and ctx.kind == "system":
+                        return await fn(*args, **kwargs)
+                    VIOLATIONS.inc("unscoped", site)
+                    if enforcing():
+                        raise MissingOrgContext(f"{site}: an unscoped read is allowed inside system(...) only")
+                    if log_once(f"org_context:unscoped:{site}"):
+                        _logger.warning("org_context_unscoped site=%s caller=%s", site, _caller(2))
+                    return await fn(*args, **kwargs)
                 if explicit or not optional:  # an optional filter of None or "" reads nothing of another org
                     ambient_org(explicit, site=site, caller=functools.partial(_caller, 3))
                 return await fn(*args, **kwargs)

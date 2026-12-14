@@ -206,6 +206,10 @@ for (const bin of PG_BINS.length ? PG_BINS : ['none']) {
           stack.admin(async (c) => {
             await c.query('UPDATE oauth.apps SET owner_format = NULL WHERE id = $1', [id]);
           }),
+        setRawKnowledgeLimit: (id, limit) =>
+          stack.admin(async (c) => {
+            await c.query('UPDATE oauth.apps SET knowledge_limit = $2::jsonb WHERE id = $1', [id, JSON.stringify(limit)]);
+          }),
       });
     });
 

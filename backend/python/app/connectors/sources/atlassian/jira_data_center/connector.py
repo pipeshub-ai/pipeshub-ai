@@ -81,6 +81,7 @@ from app.connectors.core.registry.filters import (
     load_connector_filters,
 )
 from app.connectors.core.sync.full_sync_coverage import FullSyncCoverage
+from app.connectors.core.work_periods import is_work_period, stream_work_period
 from app.connectors.sources.atlassian.core.apps import JiraDataCenterApp
 from app.connectors.sources.atlassian.core.html_utils import (
     has_unknown_macro_placeholder,
@@ -115,6 +116,19 @@ from app.connectors.sources.atlassian.core.read_outcome import (
     JiraReadError,
     StoredAccessReadError,
     is_inconclusive_status,
+)
+from app.connectors.sources.atlassian.jira.work_fields import (
+    WORK_SYSTEM_FIELDS,
+    WorkFieldIds,
+    stored_work_ticket,
+    with_stored_work_fields,
+    work_field_ids,
+    work_fields_of,
+)
+from app.connectors.sources.atlassian.jira.work_periods import (
+    SprintsSeen,
+    save_project_work_periods,
+    version_periods,
 )
 from app.connectors.utils.record_ids import new_record_id
 from app.connectors.utils.value_mapper import ValueMapper, map_relationship_type
@@ -198,6 +212,9 @@ ISSUE_SEARCH_FIELDS: list[str] = [
     "issuelinks",
     # When the issue was resolved, and when it is due: shown with its status.
     "resolutiondate", "duedate",
+    # State category, releases and areas (work_fields_of); the sprint and story point fields have
+    # per-site ids and are added from _work_field_ids.
+    *WORK_SYSTEM_FIELDS,
 ]
 
 DC_EPIC_LINK_FIELD_NAME = "Epic Link"
@@ -213,6 +230,8 @@ ANCESTOR_STUB_FIELDS: list[str] = [
     "summary", "status", "priority", "issuetype",
     "project", "parent", "created", "updated",
     "creator", "reporter", "assignee", "resolutiondate", "duedate", "security",
+    # Tells a cancelled ancestor from a done one.
+    "resolution",
 ]
 # Fields read from a story's parent to decide whether the story may be filed under it.
 PARENT_LEVEL_FIELDS: list[str] = ["security", "project"]
@@ -591,6 +610,12 @@ class JiraDataCenterConnector(JiraDataCenterPermissionsMixin, BaseConnector):
         # Hierarchy link field ids: None = before init, "" = not found, else customfield id
         self._epic_link_field_id: str | None = None
         self._parent_link_field_id: str | None = None
+        # This site's sprint and story point field ids, read with the hierarchy fields at init
+        # and again at the start of each run so a field created since is picked up; a failed
+        # read keeps the last good ids. None until a read succeeds: tickets then keep the
+        # sprints and points stored.
+        self._work_field_ids: WorkFieldIds | None = None
+        self._sprints_seen = SprintsSeen()
         # Issue key -> numeric id; cleared at start of each project sync
         self._issue_key_to_id_cache: dict[str, str] = {}
         # The same cache the other way round, so a parent's key is found without scanning it.
@@ -864,7 +889,7 @@ class JiraDataCenterConnector(JiraDataCenterPermissionsMixin, BaseConnector):
 
             if self.created_by:
                 try:
-                    creator = await self.data_entities_processor.get_user_by_user_id(self.created_by)
+                    creator = await self.data_entities_processor.get_user_by_user_id(self.created_by, org_id=self.data_entities_processor.org_id)
                     if creator and getattr(creator, "email", None):
                         self.creator_email = creator.email
                 except Exception as e:
@@ -1112,6 +1137,7 @@ class JiraDataCenterConnector(JiraDataCenterPermissionsMixin, BaseConnector):
             await self._stop_if_signed_out()
             own_email, own_key = await self._read_own_account()
             await self._read_server_version()
+            await self._discover_work_field_ids()
 
             # Load sync and indexing filters (loaded in run_sync to ensure latest values)
             self.sync_filters, self.indexing_filters = await load_connector_filters(
@@ -1577,8 +1603,8 @@ class JiraDataCenterConnector(JiraDataCenterPermissionsMixin, BaseConnector):
 
                 if response.status != HttpStatusCode.OK.value:
                     self.logger.warning(
-                        "⚠️ Failed to fetch DC auditing events (HTTP %s): %s",
-                        response.status, response.text(),
+                        "Failed to fetch DC auditing events (HTTP %s)",
+                        response.status,
                     )
                     return None
 
@@ -1937,7 +1963,7 @@ class JiraDataCenterConnector(JiraDataCenterPermissionsMixin, BaseConnector):
                             ),
                         )
                     return users
-                raise Exception(f"Failed to fetch users via /user/list: {response.text()}")
+                raise Exception(f"Failed to fetch users via /user/list: HTTP {response.status}")
 
             payload = self._safe_json_parse(response, "users list")
             if payload is None:
@@ -2016,7 +2042,7 @@ class JiraDataCenterConnector(JiraDataCenterPermissionsMixin, BaseConnector):
                             ),
                         )
                     return users
-                raise Exception(f"Failed to fetch users: {response.text()}")
+                raise Exception(f"Failed to fetch users: HTTP {response.status}")
 
             users_batch = self._safe_json_parse(response, "users fetch")
             if users_batch is None:
@@ -2417,9 +2443,9 @@ class JiraDataCenterConnector(JiraDataCenterPermissionsMixin, BaseConnector):
 
                 if response.status != HttpStatusCode.OK.value:
                     self.logger.warning(
-                        "⚠️ Failed to fetch members for group %s: %s",
+                        "Failed to fetch members for group %s: HTTP %s",
                         group_name,
-                        response.text()[:500],
+                        response.status,
                     )
                     self._note_unread(response.status, ("user_group", group_id))
                     return None
@@ -2480,7 +2506,7 @@ class JiraDataCenterConnector(JiraDataCenterPermissionsMixin, BaseConnector):
             expand=["description", "url", "issueTypes", "lead"],
         )
         if response.status != HttpStatusCode.OK.value:
-            raise Exception(f"Failed to fetch projects: {response.text()}")
+            raise Exception(f"Failed to fetch projects: HTTP {response.status}")
         raw = self._safe_json_parse(response, "project list DC")
         if raw is None:
             raise Exception("Failed to parse project list response")
@@ -2614,6 +2640,7 @@ class JiraDataCenterConnector(JiraDataCenterPermissionsMixin, BaseConnector):
         self._skipped_holders_logged = set()
         self._parent_levels = {}
         self._scheme_members = {}
+        self._sprints_seen.clear()
 
         for project, _ in projects:
             try:
@@ -2634,6 +2661,7 @@ class JiraDataCenterConnector(JiraDataCenterPermissionsMixin, BaseConnector):
                 continue
             finally:
                 self._retry_given_up = False
+            await self._sync_project_work_periods(project)
 
         await self._warn_unreadable_security()
 
@@ -2651,6 +2679,38 @@ class JiraDataCenterConnector(JiraDataCenterPermissionsMixin, BaseConnector):
         """Custom fields named by level holders (reporter-like fields), which the grants read."""
         context = self._issue_security.get(project_id)
         return list(context.custom_field_ids) if context else []
+
+    async def _read_project_versions(self, project: RecordGroup) -> list[Any] | None:
+        """Every version of the project from one unpaged call; None when the read failed."""
+        async def _read() -> HTTPResponse:
+            datasource = await self._get_fresh_datasource()
+            return await datasource.get_project_versions_v2(projectIdOrKey=project.external_group_id)
+
+        try:
+            response = await call_with_retry(
+                _read, logger=self.logger, label=f"versions of {project.short_name}", max_attempts=3,
+            )
+        except Exception as e:
+            self.logger.warning("Could not read the versions of project %s (%s)", project.short_name, type(e).__name__)
+            return None
+        if response.status != HttpStatusCode.OK.value:
+            self.logger.warning(
+                "Could not read the versions of project %s (HTTP %s)", project.short_name, response.status,
+            )
+            return None
+        return self._safe_json_parse(response, "GET /project/{id}/versions")
+
+    async def _sync_project_work_periods(self, project: RecordGroup) -> None:
+        """The project's versions and the sprints its issues named this run, as records."""
+        await save_project_work_periods(
+            self.data_entities_processor, self.issues_sync_point, self.logger,
+            connector_name=self.connector_name, connector_id=self.connector_id,
+            project_id=project.external_group_id, project_key=project.short_name,
+            versions=version_periods(
+                await self._read_project_versions(project), project_key=project.short_name, site_url=self.site_url,
+            ),
+            sprints=self._sprints_seen.pop(project.external_group_id),
+        )
 
     async def _sync_project_issues(
         self,
@@ -3174,13 +3234,13 @@ class JiraDataCenterConnector(JiraDataCenterPermissionsMixin, BaseConnector):
         # Build final JQL (ORDER BY required for consistent pagination)
         # Add id ASC as secondary sort for stable ordering when timestamps are equal
         jql = " AND ".join(jql_conditions) + " ORDER BY updated ASC, id ASC"
-        self.logger.info(f"🔍 JQL Query for {project_key}: {jql}")
+        self.logger.info("JQL query for %s: %d characters", project_key, len(jql))
 
         page_count = 0
         start_at = 0
         # Track last issue updated timestamp for resume (starts with resume_from_timestamp if resuming)
         last_issue_updated = resume_from_timestamp
-        search_fields = self._get_issue_search_fields() + self._issue_security_fields(project_id)
+        search_fields = list(dict.fromkeys(self._get_issue_search_fields() + self._issue_security_fields(project_id)))
 
         while True:
             page_count += 1
@@ -3195,7 +3255,7 @@ class JiraDataCenterConnector(JiraDataCenterPermissionsMixin, BaseConnector):
                 )
 
                 if response.status != HttpStatusCode.OK.value:
-                    raise JiraReadError(response.status, f"Failed to fetch issues: {response.text()}")
+                    raise JiraReadError(response.status, f"Failed to fetch issues: HTTP {response.status}")
 
                 issues_batch_response = self._safe_json_parse(response, f"issues fetch for {project_key}")
                 if issues_batch_response is None:
@@ -3426,6 +3486,7 @@ class JiraDataCenterConnector(JiraDataCenterPermissionsMixin, BaseConnector):
                 return
             fields_list = self._safe_json_parse(response, "hierarchy link field discovery")
             if isinstance(fields_list, list):
+                self._note_work_field_ids(fields_list)
                 for field in fields_list:
                     if not isinstance(field, dict):
                         continue
@@ -3467,8 +3528,34 @@ class JiraDataCenterConnector(JiraDataCenterPermissionsMixin, BaseConnector):
         except Exception as e:
             self.logger.warning("Hierarchy link field discovery failed: %s", e)
 
+    async def _discover_work_field_ids(self) -> None:
+        """Read the sprint and story point fields again: once per run, not per issue."""
+        try:
+            datasource = await self._get_fresh_datasource()
+            response = await datasource.get_fields_v2()
+            if response.status != HttpStatusCode.OK.value:
+                self.logger.warning(
+                    "Could not read the Jira field list (HTTP %s); sprints and story points use the last ids read",
+                    response.status,
+                )
+                return
+            fields_list = self._safe_json_parse(response, "work field discovery")
+            if isinstance(fields_list, list):
+                self._note_work_field_ids(fields_list)
+        except Exception as e:
+            self.logger.warning("Could not read the Jira field list; sprints and story points use the last ids read: %s", e)
+
+    def _note_work_field_ids(self, fields_list: list[Any]) -> None:
+        self._work_field_ids = work_field_ids(fields_list)
+        self.logger.info(
+            "Jira work fields: sprint %s, story points %s",
+            list(self._work_field_ids.sprint) or "none", list(self._work_field_ids.story_points) or "none",
+        )
+
     def _get_issue_search_fields(self) -> list[str]:
         fields = list(ISSUE_SEARCH_FIELDS)
+        if self._work_field_ids:
+            fields.extend(self._work_field_ids.custom_fields())
         if self._epic_link_field_id:
             fields.append(self._epic_link_field_id)
         if self._parent_link_field_id:
@@ -3890,6 +3977,7 @@ class JiraDataCenterConnector(JiraDataCenterPermissionsMixin, BaseConnector):
             source_status=issue_data.get("source_status"),
             resolved_at=issue_data.get("resolved_at"),
             due_date=issue_data.get("due_date"),
+            state_category=issue_data["work_fields"]["state_category"],
             type=issue_data["issue_type"],
             creator_email=issue_data["creator_email"],
             creator_name=issue_data["creator_name"],
@@ -4020,6 +4108,7 @@ class JiraDataCenterConnector(JiraDataCenterPermissionsMixin, BaseConnector):
             "updated_at": updated_at,
             "resolved_at": resolved_at,
             "due_date": due_date,
+            "work_fields": work_fields_of(fields, self._work_field_ids),
         }
 
     def _held_issue_attempts(self) -> dict[str, int]:
@@ -4472,6 +4561,8 @@ class JiraDataCenterConnector(JiraDataCenterPermissionsMixin, BaseConnector):
         level_users = self._users_with_usernames(user_by_account_id)  # once per batch, not per issue
 
         for issue in issues:
+            if isinstance(issue, dict):
+                self._sprints_seen.note(project_id, issue.get("fields"), self._work_field_ids)
             # A pass for a change of the project's access reads it anyway: skipped, it would keep the old grants.
             if not stored_only and isinstance(issue, dict) and self._is_given_up_issue(issue):
                 skipped_unchanged_count += 1
@@ -4564,6 +4655,10 @@ class JiraDataCenterConnector(JiraDataCenterPermissionsMixin, BaseConnector):
                     parent_record_id = parent_external_id
                     parent_record_type = RecordType.TICKET
 
+                stored_ticket = await stored_work_ticket(
+                    self.data_entities_processor, self.connector_id, existing_record, issue_data["work_fields"],
+                )
+
                 # Every ticket is a root node
                 issue_record = TicketRecord(
                     id=record_id,
@@ -4573,6 +4668,7 @@ class JiraDataCenterConnector(JiraDataCenterPermissionsMixin, BaseConnector):
                     source_status=issue_data.get("source_status"),
                     resolved_at=issue_data.get("resolved_at"),
                     due_date=issue_data.get("due_date"),
+                    **with_stored_work_fields(issue_data["work_fields"], stored_ticket),
                     type=issue_type,
                     creator_email=creator_email,
                     creator_name=creator_name,
@@ -5350,8 +5446,8 @@ class JiraDataCenterConnector(JiraDataCenterPermissionsMixin, BaseConnector):
         )
         if response.status != HttpStatusCode.OK.value:
             self.logger.warning(
-                "Failed to fetch issue %s for streaming: HTTP %s — %s",
-                issue_id, response.status, response.text(),
+                "Failed to fetch issue %s for streaming: HTTP %s",
+                issue_id, response.status,
             )
             raise map_source_status(response.status, connector=self.display_name)
 
@@ -5542,12 +5638,11 @@ class JiraDataCenterConnector(JiraDataCenterPermissionsMixin, BaseConnector):
             if content_response.status != HttpStatusCode.OK.value:
                 self.logger.warning(
                     "Failed to fetch attachment content for inline media: "
-                    "attachment_id=%s issue_id=%s filename=%s status=%s response=%s",
+                    "attachment_id=%s issue_id=%s filename=%s status=%s",
                     attachment_id,
                     issue_id,
                     filename,
                     content_response.status,
-                    content_response.text()[:500],
                 )
                 return None
 
@@ -5918,6 +6013,9 @@ class JiraDataCenterConnector(JiraDataCenterPermissionsMixin, BaseConnector):
         Stream record content (issue, comment, or attachment).
         """
         try:
+            if is_work_period(record) and not record.is_placeholder:
+                return await stream_work_period(self.data_entities_processor, record)
+
             if not self.data_source:
                 await self.init()
 
@@ -5957,7 +6055,6 @@ class JiraDataCenterConnector(JiraDataCenterPermissionsMixin, BaseConnector):
                 )
 
                 if response.status != HttpStatusCode.OK.value:
-                    error_body = response.text()
                     if response.status == HttpStatusCode.NOT_FOUND.value:
                         self.logger.warning(
                             f"Attachment {attachment_id} not found at source "
@@ -5966,12 +6063,11 @@ class JiraDataCenterConnector(JiraDataCenterPermissionsMixin, BaseConnector):
                     else:
                         self.logger.error(
                             "Failed to fetch Jira attachment content for stream_record: "
-                            "attachment_id=%s record_id=%s filename=%s status=%s response=%s",
+                            "attachment_id=%s record_id=%s filename=%s status=%s",
                             attachment_id,
                             record.id,
                             filename,
                             response.status,
-                            error_body[:500],
                         )
                     raise map_source_status(response.status, connector=self.display_name)
 
@@ -6041,6 +6137,7 @@ class JiraDataCenterConnector(JiraDataCenterPermissionsMixin, BaseConnector):
             # Ensure external clients are initialized
             if not self.data_source:
                 raise Exception("DataSource not initialized. Call init() first.")
+            await self._discover_work_field_ids()
 
             # Resolve emails against the synced user directory once: an issue read rarely carries them,
             # and a level's user holders are named by key.
@@ -6123,6 +6220,9 @@ class JiraDataCenterConnector(JiraDataCenterPermissionsMixin, BaseConnector):
                 return await self._check_and_fetch_updated_issue(record, synced_users, security_by_project)
             elif record.record_type == RecordType.FILE:
                 return await self._check_and_fetch_updated_attachment(record)
+            elif is_work_period(record):
+                # Refreshed by every sync from the versions and issues it reads; its content is what is stored.
+                return None
             else:
                 self.logger.warning(f"Unsupported record type for reindex: {record.record_type}")
                 return None
@@ -6249,6 +6349,7 @@ class JiraDataCenterConnector(JiraDataCenterPermissionsMixin, BaseConnector):
                 source_status=issue_data.get("source_status"),
                 resolved_at=issue_data.get("resolved_at"),
                 due_date=issue_data.get("due_date"),
+                **with_stored_work_fields(issue_data["work_fields"], record),
                 type=issue_data.get("issue_type"),
                 creator_email=issue_data["creator_email"],
                 creator_name=issue_data["creator_name"],

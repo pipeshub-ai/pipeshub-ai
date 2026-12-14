@@ -553,7 +553,11 @@ class EntityEventService(BaseEventService):
                 written = bool(await self._handle_user_added(user_payload, bootstrap=True))
             finally:
                 await notify_principals_changed(org_id)  # as process_event does for a userAdded
-            self.logger.info("Wrote the graph user of %s ahead of its userAdded event (written=%s)", user_id, written)
+            if written:
+                self.logger.info("Wrote the graph user ahead of its userAdded event", extra={"target_user_id": user_id})
+            else:
+                self.logger.info("Wrote no graph user ahead of its userAdded event: it exists, or was left to the event",
+                                 extra={"target_user_id": user_id})
             return written
         except Exception as e:
             error_class.log_failure(self.logger, "entity_event.step_failed", e, step="ensure_user")
@@ -572,7 +576,9 @@ class EntityEventService(BaseEventService):
             # The login user first, whatever its key (an address that changed must not leave it beside a new one);
             # then a connector's user of this address, which has no userId yet. raise_on_error: the providers
             # answer None to a failed read too, and "nobody" here would mint a second user for someone who is there.
-            by_user_id = await self.graph_provider.get_user_by_user_id(payload["userId"], raise_on_error=True)
+            by_user_id = await self.graph_provider.get_user_by_user_id(
+                payload["userId"], org_id=org_id, raise_on_error=True
+            )
             user_key = (by_user_id.get("id") or by_user_id.get("_key")) if by_user_id else None
             if not user_key:
                 existing_user = await self.graph_provider.get_user_by_email(
@@ -669,6 +675,10 @@ class EntityEventService(BaseEventService):
                 [edge_data],
                 CollectionNames.BELONGS_TO.value,
             )
+
+            # A restored user gets back the source accounts its address holds, as a new one gets those already synced. With its key, as
+            # on an address change: a user re-added under a new address must lose the directory links of its old one.
+            await self._relink_source_accounts(org_id, payload["email"], user_key=user_data["id"])
 
             # Adopt anything this email already accumulated as an external
             # collaborator. Never fatal: the account itself is what this event is for, and
@@ -794,8 +804,9 @@ class EntityEventService(BaseEventService):
             self.logger.debug("Processing user updated event for user %s", payload.get("userId"))
             # raise_on_error: the providers answer None to a failed read too, and
             # "not found" would hide the outage from the classifier.
+            org_id = payload["orgId"]
             existing_user = await self.graph_provider.get_user_by_user_id(
-                payload["userId"], raise_on_error=True
+                payload["userId"], org_id=org_id, raise_on_error=True
             )
 
             if not existing_user:
@@ -806,7 +817,7 @@ class EntityEventService(BaseEventService):
             user_data = {
                 "id": user_id,
                 "userId": payload["userId"],
-                "orgId": payload["orgId"],
+                "orgId": org_id,
                 "email": payload["email"],
                 "fullName": payload.get("fullName", ""),
                 "firstName": payload.get("firstName", ""),
@@ -857,6 +868,11 @@ class EntityEventService(BaseEventService):
             await self.graph_provider.batch_upsert_nodes(
                 [user_data], CollectionNames.USERS.value
             )
+            new_email = payload.get("email")
+            if new_email:
+                # the source accounts at an old address are not this user's any more; the ones at this one may be. Run even when the
+                # stored address already matches: a redelivery after a failed move finds it stored, and the move is idempotent.
+                await self._relink_source_accounts(org_id, new_email, user_key=user_id)
 
             # A node written before the field existed carries no `isActive`,
             # and the permission reads filter on `isActive == true`, so such a
@@ -889,7 +905,7 @@ class EntityEventService(BaseEventService):
         # The user the event names, by its userId first: the address may belong to a user added since (another userId, and
         # events of two users are not ordered). Then a user of the event's org with this address, never a group, a person,
         # another org's user or one that carries another userId. raise_on_error: a failed read must not read as "no such user".
-        by_user_id = await self.graph_provider.get_user_by_user_id(user_id, raise_on_error=True) if user_id else None
+        by_user_id = await self.graph_provider.get_user_by_user_id(user_id, org_id=org_id, raise_on_error=True) if user_id else None
         if by_user_id:      # a userId is one account, of one org (as userAdded resolves it)
             return by_user_id.get("id") or by_user_id.get("_key"), by_user_id.get("email") or payload["email"]
         existing_user = await self.graph_provider.get_user_by_email(payload["email"], raise_on_error=True, org_id=org_id)
@@ -920,24 +936,38 @@ class EntityEventService(BaseEventService):
             await self.graph_provider.batch_upsert_nodes(
                 [user_data], CollectionNames.USERS.value
             )
-            # At once, not after the cleanup below: until it moves, a scope read before the delete is still served.
+            # At once, before any awaited cleanup: until it moves, a scope read before the delete is still served.
             await notify_principals_changed(org_id)
+            await self._unlink_source_accounts(existing_user_id)
+            await notify_principals_changed(org_id)      # again, for what the unlink changed
             self.logger.info("Soft-deleted graph user %s", existing_user_id)
+            # A failed skill erasure (its files' storage unreachable) must not keep the user's credentials: the
+            # cleanup below runs first, and the failure is raised after it, so the event is redelivered.
+            skills_failed: Exception | None = None
             # A suspended user may come back with their skills; an heir takes them over (_after_user_deactivated).
             if payload.get("reason") != "suspend" and not _heir_of(payload):
-                # Skills may be stamped under the graph key (REST) or the user id (run time).
-                erased, reassigned = await erase_skill_author(
-                    self.graph_provider, org_id, [existing_user_id, payload.get("userId")],
-                )
-                self.logger.info(
-                    "Skills of deleted graph user %s: erased=%s, passed to the org=%s", existing_user_id, erased, reassigned
-                )
+                try:
+                    # Skills may be stamped under the graph key (REST) or the user id (run time).
+                    erased, reassigned = await erase_skill_author(
+                        self.graph_provider, org_id, [existing_user_id, payload.get("userId")],
+                    )
+                    self.logger.info(
+                        "Skills of deleted graph user %s: erased=%s, passed to the org=%s",
+                        existing_user_id, erased, reassigned,
+                    )
+                except Exception as e:
+                    error_class.log_failure(
+                        self.logger, "entity_event.step_failed", e, step="erase_skill_author", target_user_id=user_id,
+                    )
+                    skills_failed = e
             if payload.get("userId"):
                 await self._remove_mcp_data("user", payload["orgId"], payload["userId"])
                 await self._remove_personal_toolsets("user", payload["orgId"], payload["userId"])
                 await self._remove_api_toolset_data(payload["orgId"], payload["userId"])
                 await self._remove_personal_oauth_apps(org_id, user_id)
             await self._after_user_deactivated(payload, existing_user_id)
+            if skills_failed is not None:
+                raise skills_failed
             return True
 
         except SchemaValidationError:
@@ -945,6 +975,42 @@ class EntityEventService(BaseEventService):
         except Exception as e:
             error_class.log_failure(self.logger, "entity_event.failed", e, target_user_id=payload.get("userId"))
             raise
+
+    async def _unlink_source_accounts(self, user_key: str) -> None:
+        """A deleted user reads nothing through the source accounts it was linked to. The accounts stay (they are the connector's and hold
+        its grants): a restore links them again (``_relink_source_accounts``). A failed delete raises, so the event is redelivered."""
+        async with self.graph_data_store.transaction() as tx_store:
+            await tx_store.delete_edges_between_collections(
+                user_key, CollectionNames.USERS.value, CollectionNames.AUTHENTICATED_AS.value, CollectionNames.SOURCE_ACCOUNTS.value,
+            )
+
+    async def _relink_source_accounts(self, org_id: str, email: str, user_key: str | None = None) -> None:
+        """Link the user with this address to the source accounts that hold it, in every connector that keeps its accounts in the graph
+        (the same rule as a user sync: one live account per connector, or none). With ``user_key`` (an address change), the connectors
+        the user is linked in now are relinked too, so a link made for its old address goes. A connector with the setting off is not
+        touched."""
+        from app.connectors.core.base.data_processor.source_accounts import (
+            SourceAccountGraph,
+            graph_mode_key,
+        )
+
+        address = email.lower()
+        found = await self.graph_provider.get_nodes_by_filters(
+            CollectionNames.SOURCE_ACCOUNTS.value, {"email": address, "orgId": org_id}, raise_on_error=True,
+        )
+        connectors = {a.get("connectorId") for a in found if a.get("connectorId")}
+        if user_key:
+            linked = await self.graph_provider.get_edges_from_node(
+                f"{CollectionNames.USERS.value}/{user_key}", CollectionNames.AUTHENTICATED_AS.value, raise_on_error=True,
+            )
+            connectors |= {e.get("connectorId") for e in linked if e.get("via") == "directory" and e.get("connectorId")}
+        config = self.app_container.config_service()
+        for connector_id in sorted(connectors):
+            mode = await config.get_config(graph_mode_key(connector_id), use_cache=False)
+            if not (isinstance(mode, dict) and mode.get("enabled") is True):
+                continue
+            async with self.graph_data_store.transaction() as tx_store:
+                await SourceAccountGraph(connector_id, org_id, self.logger).relink(tx_store, [address])
 
     async def _after_user_deactivated(self, payload: dict, user_key: str) -> None:
         """What a delete or a suspend adds to the deactivation (``reason``; an event without one, from an older sender
@@ -967,7 +1033,7 @@ class EntityEventService(BaseEventService):
         self.logger.info("Deleted user %s: %d per-user connection(s) removed", user_key, removed)
         heir = _heir_of(payload)
         if heir:
-            heir_doc = await self.graph_provider.get_user_by_user_id(heir, raise_on_error=True) or {}
+            heir_doc = await self.graph_provider.get_user_by_user_id(heir, org_id=org_id, raise_on_error=True) or {}
             heir_key = str(heir_doc.get("id") or heir_doc.get("_key") or "")
             config_service = self.app_container.config_service()
 

@@ -317,7 +317,7 @@ async def test_a_kv_that_cannot_read_the_epoch_stops_the_batch_before_anything_i
     async def down(self, collection):  # noqa: ANN202
         raise ConnectionError("kv down")
 
-    monkeypatch.setattr(CollectionEpochs, "current", down)
+    monkeypatch.setattr(CollectionEpochs, "current_with_model", down)  # the one read of the pointer
     with pytest.raises(PrecisionUnreadable):
         await world.guard.capture(C)
 

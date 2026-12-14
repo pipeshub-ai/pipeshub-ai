@@ -790,6 +790,21 @@ class TestUserDeleted:
         assert user_data["id"] == "user-key-1"
 
     @pytest.mark.asyncio
+    async def test_cached_access_moves_before_the_source_accounts_are_unlinked(self) -> None:
+        graph_provider = AsyncMock()
+        graph_provider.get_user_by_email = AsyncMock(return_value=MagicMock(id="user-key-1", user_id=None))
+        svc = _make_entity_service(graph_provider=graph_provider)
+        order: list[str] = []
+        svc._unlink_source_accounts = AsyncMock(side_effect=lambda _key: order.append("unlink"))
+
+        async def notified(_org: str, **_people: object) -> None:
+            order.append("notify")
+
+        with patch("app.services.messaging.kafka.handlers.entity.notify_principals_changed", AsyncMock(side_effect=notified)):
+            assert await svc.process_event("userDeleted", {"orgId": "org-1", "email": "alice@test.com"}) is True
+        assert order[:2] == ["notify", "unlink"], "a stalled unlink must not keep access cached from before the delete"
+
+    @pytest.mark.asyncio
     async def test_a_late_delete_finds_its_user_by_user_id_not_the_new_holder_of_the_address(self) -> None:
         """u-old was deleted after u-new took the address. Its late userDeleted deactivates u-old, never u-new."""
         graph_provider = AsyncMock()
@@ -819,6 +834,24 @@ class TestUserDeleted:
         svc = _make_entity_service(graph_provider=graph_provider)
         assert await svc.process_event("userDeleted", {"orgId": "org-1", "userId": "u-old", "email": "alice@test.com"}) is False
         graph_provider.batch_upsert_nodes.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    async def test_a_failed_skill_erasure_still_removes_the_credentials_and_then_raises(self) -> None:
+        graph_provider = AsyncMock()
+        graph_provider.get_user_by_user_id = AsyncMock(return_value={"id": "key-1", "orgId": "org-1", "email": "a@b.com"})
+        svc = _make_entity_service(graph_provider=graph_provider)
+        steps = ("_remove_mcp_data", "_remove_personal_toolsets", "_remove_api_toolset_data", "_remove_personal_oauth_apps")
+        cleanup = {name: AsyncMock() for name in steps}
+        for name, step in cleanup.items():
+            setattr(svc, name, step)
+        down = RuntimeError("skill file storage unreachable")
+        with (
+            patch("app.services.messaging.kafka.handlers.entity.erase_skill_author", AsyncMock(side_effect=down)),
+            pytest.raises(RuntimeError, match="unreachable"),
+        ):
+            await svc.process_event("userDeleted", {"orgId": "org-1", "userId": "u-1", "email": "a@b.com"})
+        for step in cleanup.values():
+            step.assert_awaited_once()
 
     @pytest.mark.asyncio
     async def test_user_not_found_returns_false(self):

@@ -221,12 +221,12 @@ CLASSIFICATION: dict[str, str] = {
     "update_node": _U, "batch_update_nodes": _U, "update_node_fields_if_match": _U, "write_attempt_start": _U, "update_node_if_unchanged": _U,
     "update_node_fields_if": _U, "update_nodes_fields_if_match": _U, "set_record_properties": _U, "update_nodes_if": _U,
     "update_agent": _U, "update_agent_template": _U, "update_knowledge_base": _U,
-    "update_sync_point_if": _U, "stage_state_compare_and_set": _U, "add_taxonomy_aliases": _U,
+    "update_sync_point_if": _U, "stage_state_compare_and_set": _U, "settle_owed_copy": _U, "add_taxonomy_aliases": _U,
     "add_named_entity_aliases": _U, "replace_named_entity_values": _U, "apply_verified_user_email": _U,
     # ---- node replace (SET n = $node, full validation)
     "update_node_if_match": _R,
     # ---- targeted raw writes of one schema'd field
-    "compare_and_set_indexing_status": _T, "transition_unsupported": _T, "compare_and_set_record_fields": _T, "stamp_external_org_parents": _T,
+    "compare_and_set_indexing_status": _T, "transition_unsupported": _T, "mark_waiting_records": _T, "compare_and_set_record_fields": _T, "stamp_external_org_parents": _T,
     "update_indexing_status_for_record_ids": _T, "update_record_fields_for_ids": _T, "reset_indexing_status_for_connector": _T,
     "batch_update_connector_status": _T, "update_drive_sync_state": _T, "update_user_sync_state": _T,
     "update_queued_duplicates_status": _T, "claim_push_record": _T, "retag_push_record": _T,
@@ -234,7 +234,7 @@ CLASSIFICATION: dict[str, str] = {
     # ---- edges
     "batch_create_edges": _E, "create_edges_if_absent": _E, "batch_create_entity_relations": _E, "replace_record_entity_relations": _E,
     "batch_upsert_node_relations": _E, "batch_create_user_app_edges": _E, "update_edge": _E,
-    "upsert_authenticated_as": _E, "ensure_app_membership": _E, "ensure_taxonomy_hierarchy_edge": _E,
+    "upsert_authenticated_as": _E, "set_directory_link": _E, "ensure_app_membership": _E, "ensure_taxonomy_hierarchy_edge": _E,
     "ensure_team_app_edge": _E, "create_record_relation": _E, "create_record_group_relation": _E,
     "create_record_groups_relation": _E, "create_inherit_permissions_relation_record_group": _E,
     "create_kb_permissions": _E, "batch_upsert_record_permissions": _E, "replace_edges_to": _E,
@@ -243,7 +243,7 @@ CLASSIFICATION: dict[str, str] = {
     "copy_named_entity_mentions": _E, "add_user_to_all_team": _E, "ensure_all_team_with_users": _E,
     "move_taxonomy_edges": _E, "migrate_legacy_relation_edge": _E, "split_link_edges": _E,
     # ---- exempt
-    "execute_query": "passthrough", "ensure_schema": "ddl", "ensure_record_group_walk_index": "ddl", "ensure_pipeline_schema": "ddl",
+    "execute_query": "passthrough", "ensure_schema": "ddl", "ensure_record_group_walk_index": "ddl", "ensure_pipeline_schema": "ddl", "ensure_record_change_index": "ddl",
     "is_trash_walk_index_ready": "ddl",
     # a property set and removed on existing edges: a lock, nothing kept
     "lock_external_app_memberships": _I,
@@ -255,7 +255,7 @@ CLASSIFICATION: dict[str, str] = {
 
 # Names filled in below from the first run of the classification test (deletes and maintenance).
 CLASSIFICATION.update(dict.fromkeys(("delete_node_if_match", "batch_delete_edges", "delete_record_entity_relations", "delete_all_edges_for_node", "delete_all_team_permissions", "delete_edge", "delete_edges_between_collections", "delete_edges_by_relationship_types", "delete_edges_by_source_keys", "delete_edges_from", "delete_edges_to", "delete_edges_to_groups", "delete_edges_touching_nodes", "delete_kb_hub_app", "delete_nodes", "delete_nodes_and_edges", "delete_parent_child_edge_to_record", "delete_records_and_relations", "delete_records_recursive", "delete_single_record", "delete_team_member_edges", "hard_delete_agent", "hard_delete_all_agents", "reap_stale_external_app_relations", "remove_authenticated_as", "remove_listed_authenticator_links", "remove_kb_permission", "remove_nodes_by_field", "remove_sync_point", "remove_unlinked_user_access_to_connector", "remove_user_access_to_connector", "remove_user_access_to_record", "stage_states_delete_for_virtual_records", "stage_states_delete_unheld_revisions", "delete_agent", "delete_agent_template", "delete_blocks_by_connector_id", "delete_blocks_for_records", "delete_connector_instance", "delete_connector_sync_edges", "delete_dangling_named_entity_mentions", "delete_dangling_named_entity_values", "delete_inherit_permissions_relation_record_group", "delete_orphan_named_entities", "delete_record", "delete_record_by_external_id", "delete_sync_points_by_connector_id", "purge_trash_kept_record_groups", "purge_trashed_records", "drop_redundant_group_edges", "remove_dangling_team_edges", "delete_orphan_nodes", "delete_org_data_page", "remove_grants_on_records_owned_by"), _D))
-CLASSIFICATION.update(dict.fromkeys(("backfill_app_org_ids", "backfill_block_name_folded", "backfill_code_path_scope", "backfill_hierarchy", "backfill_indexed_copy_flags", "heal_taxonomy_alias_nodes", "migrate_legacy_kb_to_app", "migrate_person_to_user", "normalize_folder_mime_types", "restore_records", "soft_delete_records", "stamp_kh_listing_state", "stamp_kh_children_order", "kh_scope_forget", "kh_scope_mark_changed", "kh_scope_mark_stale", "kh_scope_reset_syncing", "kh_scope_restamp_stale", "kh_scope_stamp", "kh_scope_sync_ended", "clear_named_entity_persist_retry", "clear_orphan_named_entity_marks", "mark_orphan_named_entities", "schedule_named_entity_persist_retry", "schedule_named_entity_reextract", "schedule_named_entity_reproject", "migrate_agent_hub_knowledge", "name_knowledge_hub_parents", "reindex_record_group_records", "reindex_single_record", "unlink_nodes_missed_by_full_sync", "reset_stuck_purges", "backfill_trash_timestamps", "delete_nodes_if", "delete_unlinked_taxonomy_nodes", "delete_edges_of_nodes", "delete_dangling_edges", "backfill_role_carriers"), _I))
+CLASSIFICATION.update(dict.fromkeys(("backfill_app_org_ids", "backfill_block_name_folded", "backfill_code_path_scope", "backfill_hierarchy", "backfill_indexed_copy_flags", "heal_taxonomy_alias_nodes", "remove_orphan_owed_markers", "set_owed_due_time", "settle_owed_copy", "stage_state_followers_cas", "migrate_legacy_kb_to_app", "migrate_person_to_user", "normalize_folder_mime_types", "restore_records", "soft_delete_records", "stamp_kh_listing_state", "stamp_kh_children_order", "kh_scope_forget", "kh_scope_mark_changed", "kh_scope_mark_stale", "kh_scope_reset_syncing", "kh_scope_restamp_stale", "kh_scope_stamp", "kh_scope_sync_ended", "clear_named_entity_persist_retry", "clear_orphan_named_entity_marks", "mark_orphan_named_entities", "schedule_named_entity_persist_retry", "schedule_named_entity_reextract", "schedule_named_entity_reproject", "migrate_agent_hub_knowledge", "name_knowledge_hub_parents", "reindex_record_group_records", "reindex_single_record", "unlink_nodes_missed_by_full_sync", "reset_stuck_purges", "backfill_trash_timestamps", "delete_nodes_if", "delete_unlinked_taxonomy_nodes", "delete_edges_of_nodes", "delete_dangling_edges", "backfill_role_carriers"), _I))
 
 # Names a method must start with to count as a write when its body holds no Cypher write keyword
 # (it delegates to another method). A write method that matches neither is missed: keep this list wide.
@@ -665,6 +665,14 @@ async def test_transition_unsupported_accepts_the_statuses_it_moves_to(status: s
     assert len(_writes(p)) == 1
 
 
+async def test_mark_waiting_records_validates_the_queue_time_it_writes() -> None:
+    p = _provider()
+    await p.mark_waiting_records("org-1", [("r1", 1700000000000.0)])
+    assert len(_writes(p)) == 1
+    q = _provider()
+    await _rejected(q, q.mark_waiting_records("org-1", [("r1", "not a number")]))  # type: ignore[list-item]
+
+
 async def test_transition_unsupported_rejects_a_bogus_status() -> None:
     p = _provider()
     await _rejected(p, p.transition_unsupported(["r1"], BOGUS))
@@ -1006,7 +1014,7 @@ async def test_switch_values_other_than_off_keep_validation_on(monkeypatch: pyte
 COVERED = (
     set(NODE_DRIVERS) | set(EDGE_DRIVERS)
     | {
-        "set_record_properties", "compare_and_set_indexing_status", "transition_unsupported", "compare_and_set_record_fields",
+        "set_record_properties", "compare_and_set_indexing_status", "transition_unsupported", "mark_waiting_records", "compare_and_set_record_fields",
         "update_indexing_status_for_record_ids", "update_record_fields_for_ids", "reset_indexing_status_for_connector",
         "batch_update_connector_status", "update_drive_sync_state", "update_user_sync_state", "update_edge",
         "create_organization_if_absent", "clone_agent_template",
@@ -1046,12 +1054,13 @@ COVERAGE_GAPS: dict[str, str] = {
         (("update_agent", "update_agent_template", "update_knowledge_base"),
          "multi-statement, permission-checked; delegates to update_node / ensure_nodes"),
         (("stage_state_create", "stage_state_compare_and_set"), "stage-state fixture; own schema"),
+        (("settle_owed_copy",), "the follower settle's fields are statuses and timestamps; driven against real stores in test_duplicate_promotion_before_enrichment_real_backends.py"),
         (("create_taxonomy_node_if_absent", "create_named_entities_if_absent", "add_taxonomy_aliases",
           "add_named_entity_aliases", "replace_named_entity_values", "apply_verified_user_email"),
          "taxonomy / entity helpers, multi-statement"),
         (("update_queued_duplicates_status", "claim_push_record", "retag_push_record", "record_purge_failure",
           "increment_node_field", "take_back_kept_record_group"), "values are computed by the provider, not supplied"),
-        (("batch_create_user_app_edges", "upsert_authenticated_as", "ensure_app_membership",
+        (("batch_create_user_app_edges", "upsert_authenticated_as", "set_directory_link", "ensure_app_membership",
           "ensure_taxonomy_hierarchy_edge", "ensure_team_app_edge", "create_record_relation",
           "create_record_group_relation", "create_record_groups_relation",
           "create_inherit_permissions_relation_record_group", "create_kb_permissions",

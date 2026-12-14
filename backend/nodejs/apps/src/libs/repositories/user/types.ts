@@ -283,6 +283,8 @@ export interface UserRepository {
   serviceAccountIdsAmong(orgId: string, ids: string[]): Promise<string[]>;
   getServiceAccount(orgId: string, id: string): Promise<UserDto | null>;
   countActiveAdmins(orgId: string, tx?: Tx): Promise<number>;
+  /** Accounts not removed, invited ones too; service accounts only when `withServiceAccounts`. */
+  countLive(orgId: string, withServiceAccounts: boolean): Promise<number>;
 
   // --- address checks
   existsLiveEmail(email: string): Promise<boolean>;
@@ -328,6 +330,19 @@ export interface UserRepository {
       deleteData?: boolean;
     },
   ): Promise<UserDto | null>;
+  /**
+   * One organisation's accounts removed at or after `since` (when: the row's last change), `limit` per page in id order after the
+   * cursor `after` (null for the first page); `next` is the cursor for the page after, null at the end. Reads that organisation only.
+   */
+  listRemovedSincePage(
+    orgId: string,
+    since: Date,
+    after: string | null,
+    limit: number,
+  ): Promise<{
+    rows: Array<{ id: string; removedAt: Date }>;
+    next: string | null;
+  }>;
   /**
    * Brings removed accounts at these addresses back as members, clearing `deletedAt` and `purge`; returns every live
    * account at them, restored now or already live. An account whose erasure has started stays removed.
@@ -398,8 +413,15 @@ export interface UserRepository {
     ids: string[],
     disabled: boolean,
   ): Promise<number>;
-  /** Moves the account to this address; null when it does not exist. */
-  changeEmail(id: string, email: string): Promise<UserDto | null>;
+  /**
+   * Moves the account to this address; null when it does not exist, and with `onlyLive` when it is removed at the
+   * moment of the write (a removal that lands first wins).
+   */
+  changeEmail(
+    id: string,
+    email: string,
+    extra?: { onlyLive?: boolean },
+  ): Promise<UserDto | null>;
   /** Rewrites an address without validation of ownership (token-verified UPN fix). */
   correctEmail(id: string, email: string): Promise<void>;
 

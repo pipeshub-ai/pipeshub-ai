@@ -49,7 +49,7 @@ test.describe('Connect a data source (Web connector)', () => {
 
     // Authenticate step: the Web connector needs no credentials, only a name.
     await expect(page.getByText('No authentication required for this connector')).toBeVisible();
-    await page.getByPlaceholder('e.g. Production Slack').fill(instanceName);
+    await page.getByPlaceholder(/^e\.g\. Production /).fill(instanceName);
     await page.getByRole('button', { name: 'Next' }).click();
 
     // Next creates the instance; keep its id so teardown can remove it.

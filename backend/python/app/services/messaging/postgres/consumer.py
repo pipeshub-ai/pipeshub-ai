@@ -60,6 +60,7 @@ from app.services.messaging.config import (
 )
 from app.services.messaging.consumer_concurrency import (
     RELEASE_TIMEOUT_S,
+    ParseAdmissionTimeout,
     ProgressRequeue,
     RequeueWithoutAttempt,
     backstop_give_up_reason,
@@ -79,6 +80,7 @@ from app.services.messaging.message_log import bound_message
 from app.services.messaging.postgres.queue import Delivery, PgQueue
 from app.services.messaging.storage_protocol import tagged
 from app.services.pg_runtime import QUEUE_CHANNEL, PgListener, listen_dsn
+from app.services.resource_governor.signals import LeaseWaitMeter
 from app.utils import error_class
 from app.utils import indexing_timing as timing
 from app.utils.logging_fields import log_fields, log_once
@@ -229,6 +231,7 @@ class PgMessagingConsumer(IMessagingConsumer):
         self.governor = None  # no resource governor (see the module docstring); consumer_concurrency reads it and falls back to MAX_CONCURRENT_INDEXING
         self.concurrency_manager = concurrency_manager  # cluster-wide cap on records indexing at once, across worker processes
         self._leases: set[tuple[str, str]] = set()
+        self.lease_meter = LeaseWaitMeter()  # how long a delivery waits for its cluster slot (this broker has no admission backlog to hold one)
         # A delivery's record lease -> the task driving it, and the record leases the manager reported lost: the driver is cancelled
         # when its lease is not renewed, so a delivery whose lease lapsed stops writing (as on the other indexing consumers).
         self._lease_tasks: dict[tuple[str, str], asyncio.Task] = {}
@@ -590,13 +593,19 @@ class PgMessagingConsumer(IMessagingConsumer):
             self.logger.debug("%s handed back without counting an attempt (%d so far, retry in %.1fs): %s", d.message_id, n, delay, e)
             if self.stage_admission is not None and e.pauses_consumer and not isinstance(e, ProgressRequeue):
                 self._paused_until = max(self._paused_until, time.monotonic() + delay)     # stop claiming until the stage can run
-            if e.counts_toward_backstop and n > _handback_limit():
-                if e.give_up_label:
-                    # A hand-back that names itself (a same-bytes update whose skip cannot finish) is given up on here,
-                    # with the reason the other brokers use, so what handles an abandoned message can tell it apart.
-                    self._handbacks.pop(key, None)
+            # A hand-back that bounds itself by a start carried in the message cannot here (the row's value is not rewritten): this broker's
+            # own limit bounds it instead.
+            if (e.counts_toward_backstop or bool(e.requeue_payload)) and n > _handback_limit():
+                if e.give_up_label or isinstance(e, ParseAdmissionTimeout):
+                    # A hand-back that names itself (a same-bytes update whose skip cannot finish), or a record that never got
+                    # a parse slot, is given up on here with the reason the other brokers use, so what handles an abandoned
+                    # message can tell it apart (a busy server, not a failing file).
                     timing.note(reason="backstop")
-                    await self._abandon(d, await self._parse_for_sink(d), backstop_give_up_reason(e, n, _handback_limit()))
+                    await self._abandon(
+                        d, await self._parse_for_sink(d), backstop_give_up_reason(e, n, _handback_limit()),
+                        user_reason=getattr(e, "give_up_user_reason", None),
+                    )
+                    self._handbacks.pop(key, None)  # only once the message is settled: a failed settle keeps its count
                     return "failed"
                 # handed back for ever (a lease that is never freed): charged as a failure, so the delivery limit ends it
                 with _queue_write("nack_failed"):
@@ -870,14 +879,16 @@ class PgMessagingConsumer(IMessagingConsumer):
             return None
 
     async def _abandon(
-        self, d: Delivery, parsed: StreamMessage | None, reason: str, *, claim_first: bool = False
+        self, d: Delivery, parsed: StreamMessage | None, reason: str, *, claim_first: bool = False, user_reason: str | None = None
     ) -> None:
         if claim_first:
             if not await self.queue.dead(self.config.group_id, d, reason):
                 self._handback_log["claim_lost"] = self._handback_log.get("claim_lost", 0) + 1
                 self.logger.info("Claim on %s was lost before it was dead-lettered; it belongs to another consumer", d.message_id)
                 return
-            await notify_abandoned(self.disposition_sink, self.logger, parsed, reason=reason, attempts=d.attempts)
+            await notify_abandoned(
+                self.disposition_sink, self.logger, parsed, reason=reason, attempts=d.attempts, user_reason=user_reason
+            )
             self.logger.warning("Dead-lettered %s (%s): %s", d.message_id, describe_message(parsed), reason)
             return
         await notify_abandoned(
@@ -886,6 +897,7 @@ class PgMessagingConsumer(IMessagingConsumer):
             parsed,
             reason=reason,
             attempts=d.attempts,
+            user_reason=user_reason,
         )
         with _queue_write("dead_letter_failed"):
             dead = await self.queue.dead(self.config.group_id, d, reason)
@@ -1169,11 +1181,20 @@ class PgMessagingConsumer(IMessagingConsumer):
         elif self.priority_lane is not None:    # the priority topic's own pool, so the backlog's claims cannot hold it up
             pool, limit = self.priority_lane.index_lease_pool, self.priority_lane.index_lease_limit
         slot = (pool, f"{self.config.client_id}:{uuid.uuid4().hex}")
-        while self.running:
-            if await self.concurrency_manager.try_acquire(slot[0], slot[1], limit, self._visibility_s):
-                self._leases.add(slot)
-                return slot
-            await asyncio.sleep(0.5)
+        waiting: int | None = None  # the lease meter's token once the first try has not been granted
+        try:
+            while self.running:
+                if await self.concurrency_manager.try_acquire(slot[0], slot[1], limit, self._visibility_s):
+                    self._leases.add(slot)
+                    if waiting is None:
+                        self.lease_meter.immediate(pool)
+                    return slot
+                if waiting is None:
+                    waiting = self.lease_meter.entered(pool)
+                await asyncio.sleep(0.5)
+        finally:
+            if waiting is not None:
+                self.lease_meter.left(waiting)  # granted, stopped or cancelled: the wait is over
         raise asyncio.CancelledError  # stopping: stop() gives the claim back, it is handed out again
 
     async def _take_record_lease(self, parsed: StreamMessage, fallback_key: str) -> tuple[str, str] | None:

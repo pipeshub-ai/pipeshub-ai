@@ -458,6 +458,13 @@ describe('ExpandableUserQuery on touch', () => {
     expect(screen.getByRole('button', { name: 'Copy' }).parentElement?.className).toContain('rt-r-gap-2');
   });
 
+  it("puts an extension's actions (a room's Reply) first, next to the question, before Copy and Edit", () => {
+    renderQuery({ question: 'Q?', messageId: 'm1', onEdit: vi.fn(), extraActions: h('button', { type: 'button' }, 'Reply') });
+    const group = screen.getByTestId('user-query-inline-actions');
+    expect(group.firstElementChild?.textContent).toBe('Reply');
+    expect(Array.from(group.querySelectorAll('button')).map((b) => b.getAttribute('aria-label') ?? b.textContent)[0]).toBe('Reply');
+  });
+
   it('keeps Copy hidden until hover on desktop', () => {
     renderQuery({ question: 'How do I reset my password?' });
     expect(screen.getByRole('button', { name: 'Copy' }).style.opacity).toBe('0');

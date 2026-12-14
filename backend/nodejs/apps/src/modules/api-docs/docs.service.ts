@@ -219,7 +219,17 @@ export class ApiDocsService {
           });
         }
       }
-      this.mergedSpec = withSpecFragments(spec);
+      const merged = withSpecFragments(spec);
+      // The docs are public; service-to-service routes are not part of the API.
+      // Last, because the spec fragments add some of them.
+      this.mergedSpec = {
+        ...merged,
+        paths: Object.fromEntries(
+          Object.entries((merged.paths ?? {}) as SpecNode).filter(
+            ([p]) => !p.split('/').includes('internal'),
+          ),
+        ),
+      };
       this.logger.info('Merged OpenAPI spec loaded successfully');
     } catch (error) {
       this.logger.warn('Failed to load merged OpenAPI spec', {

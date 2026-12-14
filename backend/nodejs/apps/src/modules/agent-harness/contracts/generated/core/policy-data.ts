@@ -622,6 +622,40 @@ export const POLICY_DIMENSIONS = deepFreeze<PolicyDimensions>({
       "description": "Seconds the run may be active; its deadline and an engine profile's limits.maxWallS narrow it; null is unbounded."
     },
     {
+      "path": "aiMode.locality",
+      "kind": "ceiling",
+      "order": {
+        "kind": "rank-raise",
+        "ranks": [
+          [
+            "any"
+          ],
+          [
+            "local_only"
+          ]
+        ]
+      },
+      "exposure": [
+        "deployment",
+        "org",
+        "live"
+      ],
+      "description": "Where the run's model calls may go: any, or local_only (endpoints declared local) when the org's AI mode is Private. Folded from the stored AI mode, never stored in a layer; an org that stores no mode has no row, so its pins keep their bytes. The live layer carries the org's current mode, so a run admitted under cloud is narrowed to local_only when its org turns Private, and one admitted Private never widens."
+    },
+    {
+      "path": "aiMode.builtAgents",
+      "kind": "ceiling",
+      "order": {
+        "kind": "bool-and"
+      },
+      "exposure": [
+        "deployment",
+        "org",
+        "live"
+      ],
+      "description": "Whether the run may use built agents under the org's AI mode: only if both the pinned mode and the org's current mode allow them. Folded from the stored AI mode like aiMode.locality."
+    },
+    {
       "path": "rollout.ENABLE_AGENT_HARNESS",
       "kind": "ceiling",
       "order": {

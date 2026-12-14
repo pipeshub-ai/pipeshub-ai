@@ -27,6 +27,10 @@ pytestmark = [pytest.mark.integration, pytest.mark.arango_only]
 
 logger = logging.getLogger("permission-role-plan-count-it")
 ARANGO_DB = "permission_plan_it"
+# The planner's time grows with the plan's node count, and faster with how deep the subqueries nest: the permitted-records
+# statement planned in 31 of its 33 ms (about 7 ms on Neo4j) at 223 nodes. Now 193 at most (person refs); a new loop or a
+# second copy of the walk adds tens.
+MAX_PLAN_NODES = 200
 # One plan today; a single new pair of interchangeable loops would make two. The 2^n blow-up is what fails.
 MAX_PLANS = 2
 
@@ -45,7 +49,7 @@ async def provider() -> AsyncIterator[ArangoHTTPProvider]:
             await disconnect()
 
 
-async def _plans_created(provider: ArangoHTTPProvider, query: str, bind_vars: dict[str, Any]) -> int:
+async def _explain(provider: ArangoHTTPProvider, query: str, bind_vars: dict[str, Any]) -> dict[str, Any]:
     client = provider.http_client
     session = await client._get_session()
     used = {k: v for k, v in bind_vars.items() if f"@{k}" in query}
@@ -53,7 +57,11 @@ async def _plans_created(provider: ArangoHTTPProvider, query: str, bind_vars: di
                             json={"query": query, "bindVars": used}) as resp:
         body = await resp.json()
     assert resp.status == 200, body
-    return body["stats"]["plansCreated"]
+    return body
+
+
+async def _plans_created(provider: ArangoHTTPProvider, query: str, bind_vars: dict[str, Any]) -> int:
+    return (await _explain(provider, query, bind_vars))["stats"]["plansCreated"]
 
 
 _BINDS = {
@@ -77,3 +85,20 @@ async def test_a_role_subquery_plans_once(provider: ArangoHTTPProvider, node_typ
     query = (f"LET u = DOCUMENT(@users_col, @user_key) FOR n IN {collection} LIMIT 1 "
              f"{provider._get_permission_role_aql(node_type, 'n', 'u')} RETURN permission_role")
     assert await _plans_created(provider, query, _BINDS) <= MAX_PLANS
+
+
+@pytest.mark.parametrize("entity_type", [EntityType.RECORD.value, EntityType.DEPARTMENT.value, EntityType.PERSON.value])
+@pytest.mark.parametrize("variant", [{}, {"by_key": True}, {"listed": True}], ids=["window", "by-key", "listed"])
+async def test_the_permitted_records_statement_stays_small_for_the_planner(
+    provider: ArangoHTTPProvider, entity_type: str, variant: dict[str, bool],
+) -> None:
+    """The role subquery is planned once, beside the rows an app grant admits and not inside a second subquery, with one loop for
+    group and role grants: planning was most of the statement's time."""
+    if entity_type == EntityType.RECORD.value and variant:
+        pytest.skip("a record ref has one window")
+    try:
+        query = provider._permitted_entity_records_aql(entity_type, filter_record_types=False, **variant)
+    except TypeError:
+        pytest.skip("this entity type has no such variant")
+    nodes = (await _explain(provider, query, _BINDS))["plan"]["nodes"]
+    assert len(nodes) <= MAX_PLAN_NODES, f"{len(nodes)} plan nodes"

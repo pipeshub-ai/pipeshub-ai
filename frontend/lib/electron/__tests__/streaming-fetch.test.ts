@@ -68,6 +68,17 @@ describe('streamingFetch (Electron bridge)', () => {
     expect(new TextDecoder().decode(init.body as Uint8Array)).toContain(`--${boundary}`);
   });
 
+  it('rejects an already aborted request with AbortError and never hands it to the bridge', async () => {
+    const streamFetch = installBridge();
+    const controller = new AbortController();
+    controller.abort();
+
+    await expect(
+      streamingFetch('http://api/ai-mode', { method: 'PUT', body: '{}', signal: controller.signal }),
+    ).rejects.toMatchObject({ name: 'AbortError' });
+    expect(streamFetch).not.toHaveBeenCalled();
+  });
+
   it('passes string bodies through unchanged', async () => {
     const streamFetch = installBridge();
 

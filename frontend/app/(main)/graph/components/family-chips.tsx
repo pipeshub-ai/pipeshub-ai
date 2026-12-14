@@ -1,8 +1,7 @@
 'use client';
 
-import { Button, Flex, Text } from '@radix-ui/themes';
+import { Badge, Button, Flex } from '@radix-ui/themes';
 import { useTranslation } from 'react-i18next';
-import { KIND_COLOUR } from '../engine/colours';
 import { FAMILIES, FAMILY_HUE, familyLabelKey, type Family } from '../model/families';
 import type { Group } from '../model/graph-model';
 
@@ -12,6 +11,8 @@ export interface FamilyChipsProps {
   /** The centre's groups: what each chip counts. */
   groups: readonly Group[];
   disabled?: boolean;
+  /** A phone: one row that scrolls sideways, smaller chips. */
+  compact?: boolean;
   onToggle: (family: Family) => void;
 }
 
@@ -22,57 +23,44 @@ export function familyCount(groups: readonly Group[], family: Family): { n: numb
   return { n: mine.reduce((sum, g) => sum + g.total, 0), exact: mine.every((g) => g.exact) };
 }
 
-const swatch = (hue: string, dashed = false) => (
-  <span
-    aria-hidden="true"
-    style={{ display: 'inline-block', width: 18, borderTop: `3px ${dashed ? 'dashed' : 'solid'} var(--${hue}-10)`, verticalAlign: 'middle' }}
-  />
-);
-
-const dot = (colour: string, square = false) => (
-  <span aria-hidden="true" style={{ display: 'inline-block', width: 10, height: 10, borderRadius: square ? 3 : '50%', border: `2px solid ${colour}`, marginRight: 4 }} />
+const swatch = (hue: string) => (
+  <span aria-hidden="true" style={{ display: 'inline-block', width: 16, flex: 'none', borderTop: `3px solid var(--${hue}-10)` }} />
 );
 
 /**
- * The legend is the filter: one chip per kind of link, in the colour its lines are drawn in, with how many the
- * centre has. Pressing a chip shows or hides that kind; the last one shown cannot be hidden.
+ * The legend is the filter: one toggle chip per kind of link, with a line swatch in the colour its lines are drawn in
+ * and how many the centre has. Pressing a chip shows or hides that kind; the last one shown cannot be hidden.
  */
-export function FamilyChips({ enabled, groups, disabled = false, onToggle }: FamilyChipsProps) {
+export function FamilyChips({ enabled, groups, disabled = false, compact = false, onToggle }: FamilyChipsProps) {
   const { t, i18n } = useTranslation();
   const fmt = (n: number) => n.toLocaleString(i18n.language);
   return (
-    <Flex gap="2" align="center" wrap="wrap" role="group" aria-label={t('graph.ui.familiesLabel')}>
+    <Flex gap="1" align="center" wrap={compact ? 'nowrap' : 'wrap'} role="group" aria-label={t('graph.ui.familiesLabel')} style={compact ? { maxWidth: '100%', overflowX: 'auto', flexShrink: 0, paddingBottom: 2 } : undefined}>
       {FAMILIES.map((family) => {
         const on = enabled.includes(family);
         const count = on ? familyCount(groups, family) : null;
         return (
           <Button
             key={family}
-            size="2"
+            size={compact ? '1' : '2'}
             variant={on ? 'soft' : 'outline'}
             color="gray"
             highContrast={on}
             aria-pressed={on}
             disabled={disabled || (on && enabled.length === 1)}
             onClick={() => onToggle(family)}
-            style={{ borderRadius: 999 }}
+            style={{ gap: 'var(--space-2)' }}
           >
             {swatch(on ? FAMILY_HUE[family] : 'gray')}
             {t(familyLabelKey(family))}
             {count ? (
-              <Text size="1" color="gray" style={{ fontVariantNumeric: 'tabular-nums' }}>
+              <Badge size="1" variant="soft" color="gray" style={{ fontVariantNumeric: 'tabular-nums' }}>
                 {count.exact ? fmt(count.n) : t('graph.ui.countAtLeast', { n: fmt(count.n) })}
-              </Text>
+              </Badge>
             ) : null}
           </Button>
         );
       })}
-      <Flex gap="3" align="center" wrap="wrap" ml="1">
-        <Text size="1" color="gray">{dot(KIND_COLOUR.class, true)}{t('graph.ui.legend.classes')}</Text>
-        <Text size="1" color="gray">{dot(KIND_COLOUR.function)}{t('graph.ui.legend.functions')}</Text>
-        <Text size="1" color="gray">{swatch('gray', true)} {t('graph.ui.legendInferred')}</Text>
-        <Text size="1" color="gray">{t('graph.ui.disclosure')}</Text>
-      </Flex>
     </Flex>
   );
 }

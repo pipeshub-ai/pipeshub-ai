@@ -8,6 +8,7 @@ import * as conversationArtifacts from '../../../../src/modules/artifacts/servic
 import { FakeAIBackend, FakeQuery, InMemoryChatStore, oid } from './chat-test-harness'
 import { Users } from '../../../../src/modules/user_management/schema/users.schema'
 import { invokeRoute, RouteOutcome } from '../helpers/route-invoker'
+import { inRequestOrg } from '../../../helpers/request-org-context'
 import { buildRouters, Env } from '../helpers/conversation-world'
 import { CONVERSATION_ROUTES, ConversationRoute, urlOf } from '../helpers/conversation-routes'
 import { updateAgentFeedback, updateFeedback } from '../../../../src/modules/enterprise_search/controller/es_controller'
@@ -470,7 +471,8 @@ describe('feedback reloads its conversation by the route\'s kind, whatever the g
     let status: number | undefined
     let error: { statusCode?: number } | undefined
     const res = { status: (code: number) => ((status = code), res), json: () => res } as never
-    await handler(req, res, ((e?: { statusCode?: number }) => {
+    // Behind the auth middleware, in the caller's org.
+    await inRequestOrg(handler)(req, res, ((e?: { statusCode?: number }) => {
       error = e
     }) as never)
     return { status, error }

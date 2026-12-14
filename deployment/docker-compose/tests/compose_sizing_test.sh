@@ -41,7 +41,7 @@ neo = {e.split("=", 1)[0]: e.split("=", 1)[1] for e in
         else [f"{k}={v}" for k, v in c["neo4j"]["environment"].items()])} \
       if isinstance(c["neo4j"]["environment"], list) else c["neo4j"]["environment"]
 for k in ("NEO4J_server_memory_heap_initial__size", "NEO4J_server_memory_heap_max__size",
-          "NEO4J_server_memory_pagecache_size"):
+          "NEO4J_server_memory_pagecache_size", "NEO4J_db_tx__log_rotation_retention__policy"):
     print(k, neo.get(k) or "-")
 n = c["neo4j"]
 print("neo4j entrypoint", " ".join(n.get("entrypoint", [])), "|", " ".join(n.get("command", [])))
@@ -66,6 +66,7 @@ for f in docker-compose.yml docker-compose.build.neo4j.yml; do
   want="NEO4J_server_memory_heap_initial__size -
 NEO4J_server_memory_heap_max__size -
 NEO4J_server_memory_pagecache_size -
+NEO4J_db_tx__log_rotation_retention__policy 2 files
 neo4j entrypoint tini -g -- /pipeshub/memory-entrypoint.sh | neo4j
 neo4j wrapper mounted True
 neo4j limit $((4*GiB)) reservation $((2*GiB))
@@ -84,6 +85,7 @@ qdrant limit $(( $( [[ $f == docker-compose.yml ]] && echo 6 || echo 4 ) *GiB)) 
   want="NEO4J_server_memory_heap_initial__size 256M
 NEO4J_server_memory_heap_max__size 1536M
 NEO4J_server_memory_pagecache_size 128M
+NEO4J_db_tx__log_rotation_retention__policy 2 files
 neo4j entrypoint tini -g -- /pipeshub/memory-entrypoint.sh | neo4j
 neo4j wrapper mounted True
 neo4j limit $((2304*MiB)) reservation $GiB

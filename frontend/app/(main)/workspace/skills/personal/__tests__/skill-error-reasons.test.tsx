@@ -382,9 +382,10 @@ describe('import dialog', () => {
           sourceLabel: 'npm: pdf-helper',
         },
       },
-      [`POST ${BASE}/import/finalize`]: {
-        status: 409,
-        data: { error: { code: 'HTTP_CONFLICT', message: 'Skill name is unavailable', requestId: 'req-8' } },
+      // A 409 is said in the dialog itself (a taken name, a changed source); any other refusal is a toast.
+      [`POST ${BASE}/import/npm/save`]: {
+        status: 403,
+        data: { error: { code: 'HTTP_FORBIDDEN', message: 'Skill imports are turned off', requestId: 'req-8' } },
       },
     });
     renderInTheme(<SkillImportDialog />);
@@ -398,7 +399,7 @@ describe('import dialog', () => {
         {
           variant: 'error',
           title: 'Failed to import skill',
-          description: 'Skill name is unavailable. Reference: req-8',
+          description: 'Skill imports are turned off. Reference: req-8',
           action: undefined,
         },
       ]),

@@ -215,7 +215,7 @@ class RealMapTest(unittest.TestCase):
         self.assertEqual(sel.reasons, ["shared: backend/nodejs/apps/src/modules/agent-harness/composition.ts"])
 
     def test_a_worker_change_selects_the_worker_suites_of_the_real_map(self):
-        comps = json.loads(at.COMPONENTS.read_text())["components"]
+        comps = at.load_components()["components"]
         sel = at.select(["backend/python/app/harness/worker/claimer.py"], comps, at.walk())
         self.assertFalse(sel.everything, sel.reasons)
         self.assertIn("WRK", sel.components)
@@ -311,6 +311,18 @@ class RunTest(unittest.TestCase):
         self.assertEqual(self.calls, [])
         self.assertTrue(again["ok"])
         self.assertTrue(again["reused"])
+
+    def test_a_summary_for_another_selection_at_the_same_sha_is_rerun_not_reused(self) -> None:
+        at.run(self.selection(), self.out, {"sha": "abc123"}, runner=self.runner(), root=self.root)
+        self.calls.clear()
+        wider = at.Selection(python=["tests/cohesion", "tests/unit/gone.py"],
+                             scripts=["scripts/test_x.py", "scripts/test_y.py"])
+        again = at.run(wider, self.out, {"sha": "abc123"}, runner=self.runner(failures=1), root=self.root)
+        self.assertNotEqual(self.calls, [])
+        self.assertNotIn("reused", again)
+        self.assertFalse(again["ok"])
+        self.assertEqual(json.loads((self.out / "summary.json").read_text())["selection"]["scripts"],
+                         ["scripts/test_x.py", "scripts/test_y.py"])
 
     def test_force_reruns(self):
         at.run(self.selection(), self.out, {"sha": "abc123"}, runner=self.runner(), root=self.root)

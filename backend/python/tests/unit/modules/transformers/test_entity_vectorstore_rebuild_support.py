@@ -264,6 +264,7 @@ def _init_store(
     db.create_collection = AsyncMock()
     db.delete_collection = AsyncMock()
     db.create_index = AsyncMock()
+    db.existing_payload_indexes = AsyncMock(return_value=frozenset())  # none yet: every index is created
     db.filter_collection = AsyncMock(return_value={})
     db.scroll = AsyncMock(return_value=ScrollResult(points=[]))
     config = embedding_config_service(*([embedding_config] if embedding_config else []))

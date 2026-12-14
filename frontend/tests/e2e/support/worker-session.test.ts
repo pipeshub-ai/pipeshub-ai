@@ -4,6 +4,7 @@ import { fileURLToPath } from 'node:url';
 
 import { describe, expect, it } from 'vitest';
 
+import { specSets } from './spec-sets';
 import { hasSessionCookie, isSharedSignIn, WorkerSession, workerState, type SessionState } from './worker-session';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
@@ -94,9 +95,12 @@ describe('R46-LANE worker sessions (ADR-WEB-02 D9)', () => {
   });
 
   it('R46LANE-6 no spec takes `test` from @playwright/test, which would start it on the shared, stale state', () => {
-    // perf/ serves every API and its own sign-in (no saved state), so it may use Playwright's own test.
+    // perf/ and the served-UI journeys serve every API and their own sign-in (no saved state), so they may use
+    // Playwright's own test.
+    const servedUi = specSets(E2E).servedUi;
     const bypassing = filesUnder(E2E)
       .filter((file) => !file.includes(`${path.sep}perf${path.sep}`))
+      .filter((file) => !servedUi.some((re) => re.test(file)))
       .filter((file) => /import\s*\{[^}]*\btest\b[^}]*\}\s*from\s*'@playwright\/test'/.test(readFileSync(file, 'utf-8')))
       .map((file) => path.relative(E2E, file));
     expect(bypassing).toEqual([]);

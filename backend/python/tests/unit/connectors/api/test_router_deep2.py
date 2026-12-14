@@ -195,7 +195,7 @@ class TestHandleOAuthCallbackDeep:
         with patch(_SETTINGS_PATH_PATCH, new_callable=AsyncMock, return_value="/settings/connectors"), \
              patch("app.connectors.api.router.resolve_oauth_base_url", new_callable=AsyncMock, return_value="https://app.example.com"), \
              patch(_BETA_PATCH, new_callable=AsyncMock), \
-             patch(_BUILD_FLOW_PATCH, new_callable=AsyncMock, return_value={"clientId": "cid"}), \
+             patch(_BUILD_FLOW_PATCH, new_callable=AsyncMock, return_value={"clientId": "cid", "clientSecret": "cs"}), \
              patch(_OAUTH_CONFIG_PATCH, return_value=MagicMock()), \
              patch(_OAUTH_PROVIDER_PATCH, return_value=mock_oauth_provider), \
              patch(_TIMESTAMP_PATCH, return_value=1000), \
@@ -250,7 +250,7 @@ class TestHandleOAuthCallbackDeep:
         with patch(_SETTINGS_PATH_PATCH, new_callable=AsyncMock, return_value="/settings/connectors"), \
              patch("app.connectors.api.router.resolve_oauth_base_url", new_callable=AsyncMock, return_value="https://app.example.com"), \
              patch(_BETA_PATCH, new_callable=AsyncMock), \
-             patch(_BUILD_FLOW_PATCH, new_callable=AsyncMock, return_value={"clientId": "cid"}), \
+             patch(_BUILD_FLOW_PATCH, new_callable=AsyncMock, return_value={"clientId": "cid", "clientSecret": "cs"}), \
              patch(_OAUTH_CONFIG_PATCH, return_value=MagicMock()), \
              patch(_OAUTH_PROVIDER_PATCH, return_value=mock_oauth_provider), \
              patch(_TIMESTAMP_PATCH, return_value=1000), \
@@ -296,7 +296,7 @@ class TestHandleOAuthCallbackDeep:
 
         with patch(_SETTINGS_PATH_PATCH, new_callable=AsyncMock, return_value="/settings/connectors"), \
              patch(_BETA_PATCH, new_callable=AsyncMock), \
-             patch(_BUILD_FLOW_PATCH, new_callable=AsyncMock, return_value={"clientId": "cid"}), \
+             patch(_BUILD_FLOW_PATCH, new_callable=AsyncMock, return_value={"clientId": "cid", "clientSecret": "cs"}), \
              patch(_OAUTH_CONFIG_PATCH, return_value=MagicMock()), \
              patch(_OAUTH_PROVIDER_PATCH, return_value=mock_oauth_provider), \
              patch(_TIMESTAMP_PATCH, return_value=1000), \
@@ -339,7 +339,7 @@ class TestHandleOAuthCallbackDeep:
         get_refresh = MagicMock(side_effect=RuntimeError("startup error"))
         with patch(_SETTINGS_PATH_PATCH, new_callable=AsyncMock, return_value="/settings/connectors"), \
              patch(_BETA_PATCH, new_callable=AsyncMock), \
-             patch(_BUILD_FLOW_PATCH, new_callable=AsyncMock, return_value={"clientId": "cid"}), \
+             patch(_BUILD_FLOW_PATCH, new_callable=AsyncMock, return_value={"clientId": "cid", "clientSecret": "cs"}), \
              patch(_OAUTH_CONFIG_PATCH, return_value=MagicMock()), \
              patch(_OAUTH_PROVIDER_PATCH, return_value=mock_oauth_provider), \
              patch(_TIMESTAMP_PATCH, return_value=1000), \
@@ -382,7 +382,7 @@ class TestHandleOAuthCallbackDeep:
 
         with patch(_SETTINGS_PATH_PATCH, new_callable=AsyncMock, return_value="/settings"), \
              patch(_BETA_PATCH, new_callable=AsyncMock), \
-             patch(_BUILD_FLOW_PATCH, new_callable=AsyncMock, return_value={"clientId": "cid"}), \
+             patch(_BUILD_FLOW_PATCH, new_callable=AsyncMock, return_value={"clientId": "cid", "clientSecret": "cs"}), \
              patch(_OAUTH_CONFIG_PATCH, return_value=MagicMock()), \
              patch(_OAUTH_PROVIDER_PATCH, return_value=mock_oauth_provider), \
              patch(_TIMESTAMP_PATCH, return_value=1000):
@@ -423,7 +423,7 @@ class TestHandleOAuthCallbackDeep:
 
         with patch(_SETTINGS_PATH_PATCH, new_callable=AsyncMock, return_value="/settings"), \
              patch(_BETA_PATCH, new_callable=AsyncMock), \
-             patch(_BUILD_FLOW_PATCH, new_callable=AsyncMock, return_value={"clientId": "cid"}), \
+             patch(_BUILD_FLOW_PATCH, new_callable=AsyncMock, return_value={"clientId": "cid", "clientSecret": "cs"}), \
              patch(_OAUTH_CONFIG_PATCH, return_value=MagicMock()), \
              patch(_OAUTH_PROVIDER_PATCH, return_value=mock_oauth_provider), \
              patch(_TIMESTAMP_PATCH, return_value=1000):

@@ -53,12 +53,12 @@ import time
 import uuid
 import weakref
 from collections import Counter, OrderedDict
-from collections.abc import Awaitable, Callable
-from dataclasses import dataclass
+from collections.abc import AsyncIterator, Awaitable, Callable, Iterable, Iterator
+from dataclasses import dataclass, replace
 from enum import Enum
 from typing import TYPE_CHECKING, Any
 
-from app.config.constants.ai_models import DEFAULT_EMBEDDING_MODEL
+from app.config.constants.ai_models import fallback_embedding_model
 from app.config.constants.arangodb import QdrantCollectionNames
 from app.config.constants.service import config_node_constants
 from app.core import org_context
@@ -67,6 +67,7 @@ from app.exceptions.indexing_exceptions import (
     EmbeddingModelUnavailableError,
     VectorStoreError,
 )
+from app.models.entities import ENTITY_FACET_FIELDS
 from app.modules.indexing.embed_resume import POINT_PRECISION
 from app.services.llm_gateway.embedding_gateway import get_embedding_gateway
 from app.services.messaging.precision_flip import PrecisionFlip
@@ -88,12 +89,12 @@ from app.services.vector_db.models import (
     ScrollWindowExceededError,
     SearchResult,
     VectorPoint,
+    VectorWriteNotCompleted,
 )
 from app.services.vector_db.precision_guard import (
     UNCONFIRMED_WRITE,
     PrecisionGuard,
     PrecisionUnreadable,
-    run_despite_cancellation,
 )
 from app.services.vector_db.rebuild_state import (
     RebuildJobLock,
@@ -162,6 +163,7 @@ class EntityWriteOutcome:
     """What one ``upsert_entities_batch`` call did, one count per entity."""
 
     written: int = 0
+    # The vector was kept: only membership or facet fields were written.
     membership_only: int = 0
     unchanged: int = 0
     skipped: int = 0
@@ -177,6 +179,17 @@ class EntitySearchPass:
     record_group_ids: frozenset[str] = frozenset()
     connector_ids: frozenset[str] = frozenset()
     org_wide: bool = False
+
+
+@dataclass(frozen=True)
+class EntityFacetRequest:
+    """One extra request of every pass: points of ``entity_type`` whose facet
+    fields (``EntityRecord.facets``) hold one of the values given for each, of
+    ``connector_ids`` when given. No facets is every point of the type."""
+
+    entity_type: str
+    facets: tuple[tuple[str, tuple[str, ...]], ...] = ()
+    connector_ids: frozenset[str] | None = None
 
 
 @dataclass(frozen=True)
@@ -217,6 +230,9 @@ _STAMP_FIELD = "indexStamp"
 # stale read would otherwise drop a collection another had just recreated and
 # written to. Long enough for one drop and create; a holder that dies frees it.
 _RECREATE_LOCK_SECONDS = 120
+# Entity writes are batches of at most 64 points, about 1 MB at 3,072 dimensions, yet the WAL of a 32 MB collection
+# took 66.6 MB of a 117.5 MB entities collection (3,350 points). Fixed when the collection is created.
+_WAL_CAPACITY_MB = 8
 # Finding the model a collection was written with pages past points that
 # predate the field, which scroll first on OpenSearch and Redis.
 _MODEL_PROBE_PAGE = 500
@@ -229,7 +245,7 @@ def _recreate_lock_key(collection: str) -> str:
 
 _STRING_METADATA_FIELDS = (
     "entityId", "entityType", "orgId", "name", "canonicalName", "domain", "typeCategory", "level",
-    "kind",
+    "kind", *ENTITY_FACET_FIELDS,
     EMBEDDING_MODEL_FIELD,
 )
 
@@ -301,6 +317,22 @@ def _type_groups(
     return split
 
 
+def _facet_must(request: EntityFacetRequest) -> dict[str, Any]:
+    must: dict[str, Any] = {f"metadata.{facet}": list(values) for facet, values in request.facets}
+    if request.connector_ids is not None:
+        must[CONNECTOR_IDS_FIELD] = sorted(request.connector_ids)
+    return must
+
+
+class EntityPassHits(list[dict[str, Any]]):
+    """One pass's hits. ``full_facet_requests``: the positions in ``facet_requests`` whose request returned as many
+    hits as it asked for, so points of its filter may rank below what came back."""
+
+    def __init__(self, hits: Iterable[dict[str, Any]] = (), *, full_facet_requests: frozenset[int] = frozenset()) -> None:
+        super().__init__(hits)
+        self.full_facet_requests = full_facet_requests
+
+
 def _interleave(groups: list[list[dict[str, Any]]]) -> list[dict[str, Any]]:
     """Alternate the groups' hits, first group first, each in its own order."""
     merged: list[dict[str, Any]] = []
@@ -357,6 +389,10 @@ class EntityVectorStore:
         # One payload-index ensure per collection at a time, keyed with the drops this store has made (see _ensure_payload_indexes).
         self._index_ensures: dict[tuple[str, int, asyncio.AbstractEventLoop], asyncio.Task[None]] = {}
         self._drops = 0
+        # A new collection's index placement ({"memory": tier} or {"on_disk": True}), kept with the drop count it was
+        # made under until every index exists. Recorded before the collection exists, so every create for it, from
+        # whichever ensure (the creator's, a bare one that started first, an init retry), carries it.
+        self._pending_placement: dict[str, tuple[int, dict[str, Any]]] = {}
         # ``embedding_config_hash`` of the config the model was built from.
         self._config_hash: str | None = None
         self._config_read_at: float | None = None
@@ -382,6 +418,10 @@ class EntityVectorStore:
         self._entity_locks: "weakref.WeakValueDictionary[tuple[int, str], asyncio.Lock]" = (
             weakref.WeakValueDictionary()
         )
+        # Entity keys a delete holds or awaits the locks of, or a write awaits the confirmation of its precision for, and
+        # a count bumped as each starts and ends; see ``_delete_locks`` and ``_may_remove``.
+        self._deleting: Counter[str] = Counter()
+        self._delete_turns = 0
 
     # ------------------------------------------------------------------
     # Initialisation (lazy, and again when the embedding config changes)
@@ -738,7 +778,7 @@ class EntityVectorStore:
         if not embedding_configs:
             self._dense_embeddings = await build_embeddings(self.config_service, None)
             self._embedding_entry = None
-            self._model_id = f"default:{DEFAULT_EMBEDDING_MODEL}"
+            self._model_id = f"default:{fallback_embedding_model()}"
         else:
             config = next(
                 (c for c in embedding_configs if c.get("isDefault")), embedding_configs[0]
@@ -936,15 +976,19 @@ class EntityVectorStore:
     async def _create_collection(self, name: str) -> None:
         guard = self._guard()
         absent_at = CollectionPinStore(self.config_service, self.logger).now()
+        config = replace(
+            new_collection_config(self._embedding_size, enable_sparse=self._capabilities.supports_sparse_vectors),
+            wal_capacity_mb=_WAL_CAPACITY_MB,
+        )
+        # The configured tier wins; without one, keyword indexes are memory-mapped, as the records collections' are.
+        tier = config.tiers.payload_indexes
+        self._pending_placement[name] = (self._drops, {"memory": tier.value} if tier is not None else {"on_disk": True})
         try:
-            await self.vector_db_service.create_collection(
-                collection_name=name,
-                config=new_collection_config(
-                    self._embedding_size, enable_sparse=self._capabilities.supports_sparse_vectors
-                ),
-            )
+            await self.vector_db_service.create_collection(collection_name=name, config=config)
         except Exception:
-            # Another replica created it first: fine at this dimension.
+            # Another replica created it first: fine at this dimension. Its indexes are that replica's to place, so
+            # this one's placement is dropped (re-sent with it after a failed read, one would move).
+            self._pending_placement.pop(name, None)
             info = await self.vector_db_service.get_collection_info(name)
             if not (info.exists and info.dense_dimension == self._embedding_size):
                 raise
@@ -954,19 +998,27 @@ class EntityVectorStore:
         await guard.replace_stale_for_writer(name, getattr(self._dense_embeddings, "model", None), absent_at)
         await self._ensure_payload_indexes(name)
 
+    def _placement(self, name: str, drops: int) -> dict[str, Any] | None:
+        pending = self._pending_placement.get(name)
+        return pending[1] if pending is not None and pending[0] == drops else None
+
     async def _ensure_payload_indexes(self, name: str) -> None:
         """Create the payload indexes the collection lacks; one run per collection at a time.
 
         Only the missing ones: creating an index that is there is an update on Qdrant that takes the collection's
         segment locks, and this ran for all of them on every start. A provider that cannot read its schema gets every
         create, which is idempotent on every provider. Callers that arrive during a run wait for it; a drop made by
-        this store starts a new key, so nobody joins the run of a collection that is gone."""
+        this store starts a new key, so nobody joins the run of a collection that is gone. A new collection's indexes
+        get its pending placement; an existing collection's keep theirs, since re-sending one with other params
+        moves or rebuilds it."""
         key = (name, self._drops, asyncio.get_running_loop())  # a task is awaited only on its own loop
         ensures = self._index_ensures
         running = ensures.get(key)
         if running is None:
             # Collection-level work shared by every caller: no one request's context (org, unit of work) goes with it.
-            running = spawn_detached(self._create_missing_payload_indexes(name), name="entity-index-ensure")
+            running = spawn_detached(
+                self._create_missing_payload_indexes(name), name="entity-index-ensure"
+            )
             ensures[key] = running
 
             def forget(done: "asyncio.Future[None]") -> None:
@@ -990,10 +1042,12 @@ class EntityVectorStore:
             # The guard counts points by this tag; Redis cannot filter a field its index does not have.
             (EMBED_PRECISION_FIELD, {"type": "keyword"}),
             (EMBED_EPOCH_FIELD, {"type": "keyword"}),
+            *((f"metadata.{facet}", {"type": "keyword"}) for facet in ENTITY_FACET_FIELDS),
             (CONNECTOR_IDS_FIELD, {"type": "keyword"}),
             (RECORD_GROUP_IDS_FIELD, {"type": "keyword"}),
         ]
         present: frozenset[str] = frozenset()
+        drops, complete = self._drops, True
         try:
             read = await self.vector_db_service.existing_payload_indexes(name, dict(wanted))
             present = frozenset(read) if isinstance(read, (set, frozenset)) else frozenset()
@@ -1002,23 +1056,36 @@ class EntityVectorStore:
                 # Out of reach: every create after it would wait out the same timeout. Raised so the caller does not record the setup as done.
                 self.logger.warning("The entity indexes of %s could not be read, the store is unavailable: %s", name, e)
                 raise
+            if self._placement(name, drops) is None:
+                # An existing collection: re-sending an index that is there without its placement moves it (Qdrant
+                # applies an on_disk-only change), so nothing is sent; the next initialization tries again.
+                self.logger.warning("Could not read the entity indexes of %s, leaving them for the next start: %s", name, e)
+                return
             self.logger.warning("Could not read the entity indexes of %s, creating them all: %s", name, e)
         for field, schema in wanted:
             if field in present:
                 continue
+            if self._drops != drops:
+                # The collection this run read was dropped and replaced meanwhile: its creator ensures the new one.
+                return
+            # Read per create: a creator that records the placement after this run started still places the rest.
+            placement = self._placement(name, drops)
             try:
                 await self.vector_db_service.create_index(
                     collection_name=name,
                     field_name=field,
-                    field_schema=schema,
+                    field_schema={**schema, **placement} if placement else schema,
                 )
             except Exception as e:
+                complete = False
                 # Redis reports a refused index instead of hiding it; the entity
                 # index keeps working without it, as it did before.
                 self.logger.warning("Failed to create entity index %s on %s: %s", field, name, e)
                 if store_unavailable(self.vector_db_service, e) is not None:
                     # Raised, not returned: an ensure that stopped early is not a success, so initialization fails and retries.
                     raise
+        if complete and self._pending_placement.get(name, (None,))[0] == drops:
+            self._pending_placement.pop(name, None)
 
     async def _collection_mismatch(self, name: str, info: VectorCollectionInfo) -> str | None:
         """Why the existing collection cannot serve this model, or None.
@@ -1209,10 +1276,13 @@ class EntityVectorStore:
 
         Embedding happens before the entities' locks are taken (see
         ``_entity_lock``), so records sharing a popular entity do not wait on
-        each other's embedding call. Under the locks the state is read again
-        and membership is merged against that read, so two concurrent
-        batches cannot drop each other's update; a point whose content
-        changed between the two reads is embedded there.
+        each other's embedding call. A point the unlocked first read finds
+        already current is counted unchanged there, without its lock, unless
+        a delete or the rollback of an unconfirmed write may remove it unseen
+        (see ``_delete_locks``). Every other
+        point is read again under the locks and its membership merged against
+        that read, so two concurrent batches cannot drop each other's update;
+        a point whose content changed between the two reads is embedded there.
 
         ``merge_membership=False`` writes ``entity.connector_ids``/
         ``record_group_ids`` as-is instead of unioning with what is already
@@ -1321,6 +1391,7 @@ class EntityVectorStore:
         # Read and embed without the locks. A failed read in merge mode skips
         # the batch: merging against an assumed-empty state would drop every
         # other writer's membership.
+        turn = self._delete_turns
         try:
             early = await self._fetch_existing_states(collection, named, fence)
         except _MembershipReadError as exc:
@@ -1328,6 +1399,19 @@ class EntityVectorStore:
                 raise
             self.logger.warning("Entity state read failed; rewriting %d points in full: %s", len(named), exc)
             early = {}
+        # A point the unlocked read finds already current is settled here, not under its lock. The record-group point is in
+        # every file's batch, so with the lock the files of one repo queued on it through each other's whole write.
+        # Not while a delete or an unconfirmed write's rollback may remove the point unseen: see ``_delete_locks``.
+        undisturbed = turn == self._delete_turns
+        current = {self._key_of(e) for e in named if undisturbed
+                   and not self._deleting[self._entity_key(e.org_id, e.entity_type.value, e.entity_id)]
+                   and self._already_current(
+                       early.get(self._key_of(e)), e, fingerprint, pinned, merge_membership=merge_membership)}
+        outcome.unchanged += len(current)
+        settled.update(current)
+        named = [e for e in named if self._key_of(e) not in current]
+        if not named:
+            return
         vectors = await self._embed_changed(named, early, fingerprint, pinned)
 
         async with contextlib.AsyncExitStack() as locks:
@@ -1358,18 +1442,26 @@ class EntityVectorStore:
                 else:
                     connector_ids = self._union_ids([], entity.connector_ids)
                     record_group_ids = self._union_ids([], entity.record_group_ids)
-                if existing is not None and self._same_content(existing, entity, fingerprint, pinned):
-                    if (
+                facets = self._facets_to_add(existing, entity, fingerprint, pinned) if existing is not None else None
+                if facets is not None:
+                    membership_moved = (
                         list(existing["connectorIds"]) != connector_ids
                         or list(existing["recordGroupIds"]) != record_group_ids
+                    )
+                    if not self._already_current(
+                        existing, entity, fingerprint, pinned, merge_membership=merge_membership,
                     ):
                         self._raise_if_model_changed(generation)
                         # The stored vector is still right; only the arrays
-                        # move. Written by id: a search-based update cannot
-                        # see a point the index has not refreshed yet.
+                        # or facets move. Written by id: a search-based update
+                        # cannot see a point the index has not refreshed yet.
                         await self.vector_db_service.update_payload_by_ids(
                             collection, [self._stored_id(point_id, fence)],
-                            {CONNECTOR_IDS_FIELD: connector_ids, RECORD_GROUP_IDS_FIELD: record_group_ids},
+                            {
+                                **({CONNECTOR_IDS_FIELD: connector_ids, RECORD_GROUP_IDS_FIELD: record_group_ids}
+                                   if membership_moved else {}),
+                                **{f"metadata.{facet}": value for facet, value in facets.items()},
+                            },
                             org_id=entity.org_id,
                         )
                         outcome.membership_only += 1
@@ -1420,8 +1512,20 @@ class EntityVectorStore:
                     },
                 ))
             await self._raise_if_config_moved(config_hash)
-            await self.vector_db_service.upsert_points(collection_name=collection, points=points)
-            await self._confirm_precision_after_write(collection, batch_org, witnessed, [e for e, _, _ in pending], fence)
+            # Visible before its precision is confirmed: another batch must not settle it unlocked, as a failed
+            # confirmation deletes it (``_upsert_batch``'s skip waits on the lock instead and reads after the rollback).
+            rollback_keys = sorted({self._entity_key(e.org_id, e.entity_type.value, e.entity_id)
+                                    for e, _, _ in pending if witnessed.get(self._key_of(e))})
+            with self._may_remove(rollback_keys):
+                try:
+                    await self.vector_db_service.upsert_points(collection_name=collection, points=points)
+                except VectorWriteNotCompleted:
+                    # The store may still apply the write after the pin moves: it is as unconfirmed as a cancelled one.
+                    await self._note_unsettled(collection, batch_org, witnessed, [e for e, _, _ in pending], fence)
+                    raise
+                await self._confirm_precision_after_write(
+                    collection, batch_org, witnessed, [e for e, _, _ in pending], fence,
+                )
             outcome.written += len(points)
             settled.update(
                 self._point_id(e.org_id, e.entity_type.value, e.entity_id) for e, _, _ in pending
@@ -1440,7 +1544,8 @@ class EntityVectorStore:
         epoch again: an entity point is shared, so it is never removed on a guess. The error is raised either way.
         """
         guard = self._guard()
-        for precision in {w[0] for w in witnessed.values() if w is not None}:
+        precisions = self._batch_precisions(witnessed)
+        for i, precision in enumerate(precisions):
             extras = self._written_extras(org, precision, witnessed, written)
             try:
                 await guard.confirm_after_write(collection, org, precision, fence)
@@ -1454,12 +1559,24 @@ class EntityVectorStore:
                     raise
                 raise settled from exc
             except asyncio.CancelledError:
-                for extra in extras:
-                    try:
-                        await run_despite_cancellation(guard.note_debt(collection, org, precision, fence, extra))
-                    except BaseException:
-                        self.logger.error("Could not record the %s entity points of a cancelled batch (org %s) as debt", precision, org, exc_info=True)
+                # This precision and the ones not confirmed yet: their points are written, so all of them are unconfirmed.
+                await self._note_unsettled(collection, org, witnessed, written, fence, precisions[i:], cancelled=True)
                 raise
+
+    async def _note_unsettled(
+        self, collection: str, org: str, witnessed: dict[str, tuple[str, bool] | None], written: list[EntityRecord],
+        fence: Fence, precisions: list[str] | None = None, *, cancelled: bool = False,
+    ) -> None:
+        """Leave a debt entry for every precision (or those of *precisions*) of a batch whose write may still land unconfirmed.
+        Raises only a cancellation that arrives while they are written (see ``PrecisionGuard.note_debts``)."""
+        if precisions is None:
+            precisions = self._batch_precisions(witnessed)
+        entries = [(p, extra) for p in precisions for extra in self._written_extras(org, p, witnessed, written)]
+        await self._guard().note_debts(collection, org, entries, fence, cancelled=cancelled)
+
+    @staticmethod
+    def _batch_precisions(witnessed: dict[str, tuple[str, bool] | None]) -> list[str]:
+        return sorted({w[0] for w in witnessed.values() if w is not None})
 
     def _written_extras(
         self, org: str, precision: str, witnessed: dict[str, tuple[str, bool] | None], written: list[EntityRecord],
@@ -1484,9 +1601,9 @@ class EntityVectorStore:
         not already match (per ``states``)."""
         changed = [
             e for e in entities
-            if not self._same_content(
+            if self._facets_to_add(
                 states.get(self._point_id(e.org_id, e.entity_type.value, e.entity_id)) or {}, e, fingerprint, precision,
-            )
+            ) is None
         ]
         return await self._embed_entities(changed) if changed else {}
 
@@ -1606,6 +1723,42 @@ class EntityVectorStore:
             self._entity_locks[lock_map_key] = lock
         return lock
 
+    @contextlib.asynccontextmanager
+    async def _delete_locks(self, keys: list[str]) -> AsyncIterator[None]:
+        """Hold the entities' locks (``keys`` sorted) for a delete that judges them by a read made under the locks.
+
+        Such a delete relies on an upsert that its read missed waiting on the lock and rewriting the point after it.
+        ``_upsert_batch`` settles a point its unlocked read finds current without the lock, so it does that only when
+        no delete of the entity was held or awaited at the read's end and no delete of any entity started or ended
+        during the read (one turn counter for the store). The same holds for a write awaiting its precision
+        confirmation, whose rollback deletes its points (``_may_remove``). A
+        delete starting later reads after the upsert began, so it sees the record that the upsert writes for.
+
+        A delete *starting* during the read matters because of the connector-cleanup strip of a shared point
+        (``_strip_or_delete``): it never asks the graph, so it can strip the point after the read took it even though the
+        upsert's record exists. Keep the turn counter; a snapshot of ``_deleting`` at the read's start would miss it.
+        """
+        with self._may_remove(keys):
+            async with contextlib.AsyncExitStack() as locks:
+                for key in keys:
+                    await locks.enter_async_context(self._entity_lock(key))
+                yield
+
+    @contextlib.contextmanager
+    def _may_remove(self, keys: list[str]) -> Iterator[None]:
+        """Mark the entities' points as ones that may be removed unseen until the block ends: a delete's, or a write's
+        whose precision a rollback may still remove (``_confirm_precision_after_write``). See ``_delete_locks``."""
+        self._delete_turns += 1
+        self._deleting.update(keys)
+        try:
+            yield
+        finally:
+            self._deleting.subtract(keys)
+            for key in keys:
+                if self._deleting[key] <= 0:
+                    del self._deleting[key]
+            self._delete_turns += 1
+
     async def _retrieve(self, collection: str, org_id: str, ids: list[str]) -> list[VectorPoint]:
         """A read by id, which names no org itself: it takes the one bound for the
         call (a job such as the rebuild has none; a bound other org is refused)."""
@@ -1625,8 +1778,10 @@ class EntityVectorStore:
         first-ever write. A lookup *failure* raises ``_MembershipReadError``:
         the point ID is deterministic, so upserting against an assumed-empty
         state would replace the stored membership with only what this caller
-        knows about. Caller must hold the entities' locks (``_entity_lock``)
-        across this read and the eventual write.
+        knows about. A read that a write follows must be made under the
+        entities' locks (``_entity_lock``), held until the write; the unlocked
+        first read of ``_upsert_batch`` only chooses what to embed and which
+        points are already current.
         """
         ids = [
             self._point_id(e.org_id, e.entity_type.value, e.entity_id) for e in entities
@@ -1682,6 +1837,47 @@ class EntityVectorStore:
             and metadata == entity.to_vector_payload()
         )
 
+    @classmethod
+    def _facets_to_add(
+        cls, existing: dict[str, Any], entity: EntityRecord, fingerprint: str, precision: str | None = None,
+    ) -> dict[str, str] | None:
+        """The facet fields to write when the stored point differs from
+        ``entity`` in nothing but facets it lacks or holds another value of
+        (none when it differs in nothing); None when it must be rewritten. A
+        point written before facets existed thus gets them without being
+        re-embedded."""
+        if cls._same_content(existing, entity, fingerprint, precision):
+            return {}
+        if not existing.get("exists") or existing.get("page_content") != entity.embedding_text:
+            return None
+        stored = dict(existing.get("metadata") or {})
+        stored_precision = stored.pop(POINT_PRECISION, None)
+        if precision and stored_precision in (FP32, INT8) and stored_precision != precision:
+            return None
+        stored.pop(POINT_EPOCH, None)
+        if stored.pop(EMBEDDING_MODEL_FIELD, None) != fingerprint:
+            return None
+        wanted = entity.to_vector_payload()
+        stored_facets = {f: stored.pop(f) for f in ENTITY_FACET_FIELDS if f in stored}
+        wanted_facets = {f: wanted.pop(f) for f in ENTITY_FACET_FIELDS if f in wanted}
+        # A facet the entity no longer has cannot be removed by a merge.
+        if stored != wanted or not set(stored_facets) <= set(wanted_facets):
+            return None
+        return {f: v for f, v in wanted_facets.items() if stored_facets.get(f) != v}
+
+    @classmethod
+    def _already_current(
+        cls, existing: dict[str, Any] | None, entity: EntityRecord, fingerprint: str, precision: str | None,
+        *, merge_membership: bool,
+    ) -> bool:
+        """True when the stored point is what the write would leave: same content, model and precision, and the
+        membership it would write (the union with what is stored when merging, the entity's own otherwise)."""
+        if not existing or cls._facets_to_add(existing, entity, fingerprint, precision) != {}:
+            return False
+        base = existing if merge_membership else {"connectorIds": [], "recordGroupIds": []}
+        return (list(existing["connectorIds"]) == cls._union_ids(base["connectorIds"], entity.connector_ids)
+                and list(existing["recordGroupIds"]) == cls._union_ids(base["recordGroupIds"], entity.record_group_ids))
+
     @staticmethod
     def _union_ids(existing: list[str], new: list[str]) -> list[str]:
         """Dedup, order-preserving union."""
@@ -1692,6 +1888,34 @@ class EntityVectorStore:
                 seen.add(value)
                 merged.append(value)
         return merged
+
+    async def update_entity_facets(
+        self, org_id: str, entity_type: str, facets_by_id: dict[str, dict[str, str]],
+    ) -> int:
+        """Write facet fields onto existing points of ``entity_type``, by entity
+        id, leaving their text, vector and membership alone; ids with no point
+        are skipped. One write per distinct set of facets. Returns the writes
+        made (0 when the org has no collection). Raises on a vector DB failure."""
+        wanted = {entity_id: facets for entity_id, facets in facets_by_id.items() if entity_id and facets}
+        if not org_id or not wanted:
+            return 0
+        collection = await self.existing_collection(org_id)
+        if collection is None:
+            return 0
+        # Under the ids the points are stored under: a collection reset before facets existed holds its points under
+        # ids made for the reset's token (``Fence.point_id``), and a write by logical id would miss every one of them
+        # without an error. A reset after this read rewrites every point with its facets.
+        fence = await self._guard().capture(collection)
+        by_facets: dict[tuple[tuple[str, str], ...], list[str]] = {}
+        for entity_id, facets in wanted.items():
+            by_facets.setdefault(tuple(sorted(facets.items())), []).append(
+                self._stored_id(self._point_id(org_id, entity_type, entity_id), fence),
+            )
+        for facets, point_ids in by_facets.items():
+            await self.vector_db_service.update_payload_by_ids(
+                collection, point_ids, {f"metadata.{facet}": value for facet, value in facets}, org_id=org_id,
+            )
+        return len(by_facets)
 
     # ------------------------------------------------------------------
     # Public API — delete
@@ -1770,9 +1994,7 @@ class EntityVectorStore:
         if not org_id or not wanted or not await self.collection_exists():
             return
         gone: dict[str, list[str]] = {}
-        async with contextlib.AsyncExitStack() as locks:
-            for key in sorted({self._entity_key(org_id, t, i) for t, i in wanted}):
-                await locks.enter_async_context(self._entity_lock(key))
+        async with self._delete_locks(sorted({self._entity_key(org_id, t, i) for t, i in wanted})):
             unreached = await unreached_lookup([{"id": i, "type": t} for t, i in wanted])
             # Only what was asked for: a lookup can never widen the delete.
             for entity_type, entity_id in sorted(set(unreached) & set(wanted)):
@@ -2061,9 +2283,9 @@ class EntityVectorStore:
         refs = [ref for ref in refs if ref[0] not in handled]
         if not refs:
             return _Page.ALREADY_DONE
-        async with contextlib.AsyncExitStack() as locks:
-            for key in sorted({self._entity_key(org_id, entity_type, entity_id) for _, entity_type, entity_id in refs}):
-                await locks.enter_async_context(self._entity_lock(key))
+        async with self._delete_locks(
+            sorted({self._entity_key(org_id, entity_type, entity_id) for _, entity_type, entity_id in refs})
+        ):
             fresh = {
                 point.id: point.payload or {}
                 for point in await self._retrieve(collection, org_id, [point_id for point_id, _, _ in refs])
@@ -2204,6 +2426,7 @@ class EntityVectorStore:
         entity_types: list[str] | None = None,
         kinds: list[str] | None = None,
         include_named: bool = True,
+        facet_requests: list[EntityFacetRequest] | None = None,
         top_k: int = 10,
         score_threshold: float = _CONFIDENCE_THRESHOLD,
     ) -> list[list[dict[str, Any]]]:
@@ -2231,15 +2454,21 @@ class EntityVectorStore:
         only on ties; fused scores are ranks within each request, so the
         result stays roughly alternating.
 
+        ``facet_requests`` add one request each per pass, after the type
+        requests; with no ``entity_types`` they are the only requests. Each
+        pass's list is an ``EntityPassHits`` naming the facet requests that
+        came back full.
+
         Each hit is ``{entityId, entityType, name, canonicalName, kind, score,
-        connectorIds, recordGroupIds}``; aliases are a matching aid and are
-        not returned (KG-17).
+        connectorIds, recordGroupIds}`` plus the point's facet fields
+        (``recordType``, ``itemType``, ``groupType``) it has; aliases are a
+        matching aid and are not returned (KG-17).
 
         Raises on a vector DB failure so callers can tell it apart from "no
         match".
         """
         await self._ensure_initialized()
-        results: list[list[dict[str, Any]]] = [[] for _ in passes]
+        results: list[list[dict[str, Any]]] = [EntityPassHits() for _ in passes]
         if not query.strip() or not org_id or not passes:
             return results
         searchable = [
@@ -2257,7 +2486,16 @@ class EntityVectorStore:
         from app.services.vector_db.models import FusionMethod, HybridSearchRequest
 
         dense_vec, sparse_vec = await self._query_vectors(query)
-        groups = _type_groups(entity_types, by_kind=bool(kinds), include_named=include_named)
+        groups: list[tuple[Any, Any, dict[str, Any]]] = [
+            (must, must_not, {})
+            for must, must_not in (
+                _type_groups(entity_types, by_kind=bool(kinds), include_named=include_named)
+                if entity_types or not facet_requests else []
+            )
+        ]
+        groups.extend((request.entity_type, None, _facet_must(request)) for request in facet_requests or ())
+        limit = max(1, -(-top_k // len(groups)))
+        facet_start = len(groups) - len(facet_requests or ())
         requests = []
         for index in searchable:
             scope = passes[index]
@@ -2266,8 +2504,8 @@ class EntityVectorStore:
                 should[RECORD_GROUP_IDS_FIELD] = sorted(scope.record_group_ids)
             if scope.connector_ids:
                 should[CONNECTOR_IDS_FIELD] = sorted(scope.connector_ids)
-            for must_types, must_not_types in groups:
-                must: dict[str, Any] = {"metadata.orgId": org_id}
+            for must_types, must_not_types, facet_must in groups:
+                must: dict[str, Any] = {"metadata.orgId": org_id, **facet_must}
                 if must_types is not None:
                     must["metadata.entityType"] = must_types  # list → "any of" filter
                 if kinds and must_types == ["named_entity"]:
@@ -2280,7 +2518,7 @@ class EntityVectorStore:
                     sparse_query=sparse_vec,
                     text_query=query,
                     filter=await self.vector_db_service.filter_collection(**filter_kwargs),
-                    limit=max(1, -(-top_k // len(groups))),
+                    limit=limit,
                     fusion_method=FusionMethod.RRF,
                     with_payload=True,
                 ))
@@ -2301,7 +2539,12 @@ class EntityVectorStore:
                 [self._search_hit(hit) for hit in hits if hit.score >= score_threshold]
                 for hits in batch[position * len(groups):(position + 1) * len(groups)]
             ]
-            results[index] = _interleave(per_group)[:top_k]
+            # Counted after the score floor: a point below the last one returned scores no higher, so a request cut by
+            # the floor left nothing above it unreturned.
+            full = frozenset(
+                i - facet_start for i in range(facet_start, len(groups)) if len(per_group[i]) >= limit
+            )
+            results[index] = EntityPassHits(_interleave(per_group)[:top_k], full_facet_requests=full)
         return results
 
     async def dense_similarities(self, query: str, texts: list[str]) -> list[float]:
@@ -2332,6 +2575,7 @@ class EntityVectorStore:
             "name": meta.get("name", hit.payload.get("page_content", "")),
             "canonicalName": meta.get("canonicalName"),
             "kind": meta.get("kind"),
+            **{facet: meta[facet] for facet in ENTITY_FACET_FIELDS if meta.get(facet)},
             "score": round(hit.score, 4),
             "connectorIds": hit.payload.get(CONNECTOR_IDS_FIELD) or [],
             "recordGroupIds": hit.payload.get(RECORD_GROUP_IDS_FIELD) or [],

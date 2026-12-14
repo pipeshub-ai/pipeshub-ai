@@ -78,6 +78,7 @@ from app.harness.engines.instructions import (
     engine_answer_language,
     engine_task_instructions,
     engine_time_line,
+    org_instructions,
 )
 from app.harness.engines.org_references import attempt_references
 from app.harness.engines.presenter import PipesHubEngineRunPresenter, SessionRevisions
@@ -101,6 +102,7 @@ from app.harness.labels import (
     inherited_fields,
     inherited_grants,
     inherited_label,
+    spec_pins_history,
 )
 from app.harness.memories import recalled_event_for, source_free
 from app.harness.quarantine import bind_summarizer
@@ -894,6 +896,7 @@ class PipesHubEngineAssembler:
             tool_names={effect.tool_id: name for name, effect in granted.items()},
             inherited=inherited_label(claim.spec),
             inherited_fields=inherited_fields(claim.spec),
+            pinned_run=claim.run_id if spec_pins_history(claim.spec) else None,
         )
         ledger = GrantingLedger(sessions, inherited_grants(claim.spec, enabled=conversation_grants))
 
@@ -1100,7 +1103,12 @@ class PipesHubEngineAssembler:
             idempotent={effect.tool_id: effect.idempotent for effect in served.values()},
             skills=mounted.pins,
             instructions=gated_instructions(
-                with_memory(engine_task_instructions(claim.spec.run_kind) + mounted_skills_instructions(mounted), memory),
+                with_memory(
+                    engine_task_instructions(claim.spec.run_kind)
+                    + mounted_skills_instructions(mounted)
+                    + org_instructions(env.context.custom_instructions),
+                    memory,
+                ),
                 claim.spec,
             ),
             workspaces=workspaces,

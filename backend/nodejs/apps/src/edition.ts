@@ -16,8 +16,11 @@ export const TELEMETRY_DEFAULT_ENABLED = true;
  */
 export const VECTOR_STORE_REBUILD_AVAILABLE = true;
 
-/** Sign-in methods this edition does not offer; saved policies that name them are rewritten. */
-export const REMOVED_SIGN_IN_METHODS: readonly string[] = ['samlSso', 'oauth'];
+/**
+ * Sign-in methods this edition does not offer; saved policies that name them are rewritten. SAML is offered while the
+ * licence covers it (the edition boot's `signInGate`), so a saved SAML policy is kept.
+ */
+export const REMOVED_SIGN_IN_METHODS: readonly string[] = ['oauth'];
 
 /** Sign-in methods this edition offers under another name. */
 export const RENAMED_SIGN_IN_METHODS: Readonly<Record<string, string>> = {
@@ -127,6 +130,12 @@ export const EDITION_DOCSTORE_COVERAGE: EditionDocstoreCoverage = {
 };
 
 /**
+ * Mounts this build adds whose `/internal` sub-path is service-only, beyond INTERNAL_ROUTE_NAMESPACES
+ * (libs/middlewares/internal-route-guard.middleware.ts). `:id` stands for one path segment.
+ */
+export const EDITION_INTERNAL_ROUTE_NAMESPACES: readonly string[] = [];
+
+/**
  * Throws to refuse, at start-up, a combination of settings this build does not
  * run. Each Node entry point calls it right after `applyStoreUmbrella()`, before
  * it opens a store or listens; it lives here, import-free, so the Slack bot can
@@ -170,3 +179,17 @@ export const METRICS_CONSENT_DEFAULT = true;
 
 /** Whether recording waits for the admin's Data Collection switch as well as the flag. */
 export const COLLECTION_NEEDS_CONSENT: boolean = false;
+
+/**
+ * Guards that run on `POST /ai-mode/preview` and `PUT /ai-mode` after the admin check, before the body is read. This
+ * build adds none.
+ */
+export const aiModeWriteGuards: import('express').RequestHandler[] = [];
+
+/**
+ * Reasons this edition refuses every AI mode card for an org, beside the model checks (`SETTINGS_LOCKED` shows the
+ * card as locked and refuses a save with `AI_MODE_SETTINGS_LOCKED`). This build has none.
+ */
+export function aiModeCardBlockers(_orgId: string): Promise<string[]> {
+  return Promise.resolve([]);
+}
