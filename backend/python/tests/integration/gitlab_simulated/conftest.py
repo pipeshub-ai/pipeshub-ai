@@ -1,6 +1,6 @@
 """One simulated GitLab per test, synced into each integration graph store.
 
-Needs the graph stack from deployment/docker-compose/docker-compose.integration.graph-db.yml
+Needs the graph stack from deployment/docker-compose/integration/docker-compose.integration.graph-db.yml
 (see tests/integration/real_graph.py); without it every test here skips.
 """
 
@@ -15,7 +15,7 @@ import pytest
 logging.getLogger("neo4j").setLevel(logging.ERROR)
 logging.getLogger("neo4j.notifications").setLevel(logging.ERROR)
 logging.getLogger("urllib3").setLevel(logging.ERROR)
-os.environ.setdefault("SECRET_KEY", "gitlab-sim-test-secret-key-0123456789abcdef")
+os.environ.setdefault("SECRET_KEY", "9c202e6eab4b7496ecebd9bf06e3bc12ccf5af7ec58935180a7e9aa1fa2c81f0")
 
 from tests.integration.gitlab_simulated.glsim.model import Behaviour  # noqa: E402
 from tests.integration.gitlab_simulated.helpers import allow_the_simulator  # noqa: E402
@@ -29,15 +29,27 @@ def pytest_collection_modifyitems(items) -> None:
             item.add_marker(pytest.mark.timeout(900))
 
 
+def pytest_generate_tests(metafunc: pytest.Metafunc) -> None:
+    """``BOTH_TRASH_MODES = True`` in a module runs each of its tests with the trash off and on (the default of a world is
+    ``GITLAB_SIM_TRASH``: off unless set)."""
+    if "trash" in metafunc.fixturenames and getattr(metafunc.module, "BOTH_TRASH_MODES", False):
+        metafunc.parametrize("trash", [False, True], ids=["trash-off", "trash-on"])
+
+
+@pytest.fixture
+def trash(request) -> bool | None:
+    return None
+
+
 @pytest.fixture(params=["neo4j", "arango"])
-async def world(request, monkeypatch) -> AsyncIterator[World]:
+async def world(request, monkeypatch, trash) -> AsyncIterator[World]:
     allow_the_simulator(monkeypatch)
     marker = request.node.get_closest_marker("behaviour")
     behaviour = Behaviour(**marker.kwargs) if marker else Behaviour()
     personal = request.node.get_closest_marker("personal") is not None
     # Nothing is wiped: each test's people live on a domain of their own.
     domain = f"acme-{uuid.uuid4().hex[:8]}.example"
-    w = await World.create(request.param, monkeypatch, behaviour=behaviour, personal=personal, domain=domain)
+    w = await World.create(request.param, monkeypatch, behaviour=behaviour, personal=personal, domain=domain, soft_delete=trash)
     yield w
     gaps = list(dict.fromkeys(w.gl.gaps))
     await w.destroy()

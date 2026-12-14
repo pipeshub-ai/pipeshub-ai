@@ -18,6 +18,7 @@ from app.services.messaging.config import RedisStreamsConfig, StreamMessage
 from app.services.messaging.redis_streams.consumer import RedisStreamsConsumer
 from app.utils.logger import log_record_fields
 from app.utils.structured_logging import DefaultLoggingProvider
+from tests.support.log_capture import assert_not_logged
 
 LOGGER = "test.p8.redis_consumer"
 TOPIC = "entity-events"
@@ -48,8 +49,11 @@ class _Inbox:
     def __init__(self, fresh: bool) -> None:
         self.fresh = fresh
 
-    async def claim(self, topic: str, event_id: str, org_id: str) -> bool:
-        return self.fresh
+    async def seen(self, consumer: str, ctx) -> bool:
+        return not self.fresh
+
+    async def record(self, consumer: str, ctx) -> None:
+        return None
 
 
 @pytest.fixture(autouse=True)
@@ -61,14 +65,14 @@ def _env(monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture) -> I
     async def keys() -> tuple[bytes, ...]:
         return (KEY,)
 
-    envelope.configure(keys, _Inbox(fresh=True))
+    envelope.configure(keys)
     yield
     envelope.configure(None)
 
 
-def _consumer(handler=None, retry_manager=None) -> RedisStreamsConsumer:
+def _consumer(handler=None, retry_manager=None, inbox=None) -> RedisStreamsConsumer:
     config = RedisStreamsConfig(host="localhost", port=6379, client_id="c", group_id="g", topics=[TOPIC])
-    c = RedisStreamsConsumer(logging.getLogger(LOGGER), config, retry_manager=retry_manager)
+    c = RedisStreamsConsumer(logging.getLogger(LOGGER), config, retry_manager=retry_manager, inbox=inbox)
     c.redis = AsyncMock()
     c.redis.xpending_range = AsyncMock(return_value=[])
     c.cleanup = AsyncMock()
@@ -153,9 +157,8 @@ class TestNewReads:
         assert len(verified) == 2 and all(log_record_fields(r)["org_id"] == "org_a" for r in verified)
 
     async def test_duplicate_envelope(self, caplog) -> None:
-        envelope.configure(envelope._keys, _Inbox(fresh=False))
         handler = _handler()
-        await _deliver(_consumer(handler), ("1-0", _signed()))
+        await _deliver(_consumer(handler, inbox=_Inbox(fresh=False)), ("1-0", _signed()))
         assert _row(_one_end(caplog)) == ("skipped", "ack", "duplicate", 1, logging.INFO)
         assert handler.calls == []
 
@@ -171,9 +174,22 @@ class TestNewReads:
         assert end["size_bytes"] == len(value)
         assert all(SEEDED not in r.getMessage() for r in caplog.records)
 
-    async def test_not_an_object_is_retried_as_before(self, caplog) -> None:
-        await _deliver(_consumer(_handler()), ("1-0", {"value": "[1, 2]"}))
-        assert _row(_one_end(caplog)) == ("failure", "retry", "unparseable", 1, logging.WARNING)
+    # A list encoded twice decodes to a list too.
+    @pytest.mark.parametrize("value", ["[1, 2]", "[]", "42", "0", "true", "false", json.dumps("[1]"), json.dumps([SEEDED])])
+    async def test_json_that_is_not_an_object_is_dead_lettered_on_the_first_delivery(self, caplog, value) -> None:
+        tracker, handler = _Tracker(), _handler()
+        c = _consumer(handler, retry_manager=tracker)
+        await _deliver(c, ("1-0", {"value": value}))
+        end = _one_end(caplog)
+        assert _row(end) == ("failure", "dead_letter", "unparseable", 1, logging.ERROR)
+        assert end["size_bytes"] == len(value) and "error_class" not in end
+        c.redis.xack.assert_awaited_once_with(TOPIC, "g", "1-0")
+        assert tracker.counts == {} and handler.calls == []
+        assert_not_logged(caplog.records, SEEDED)
+
+    async def test_no_handler_is_reported_before_the_shape_of_the_value(self, caplog) -> None:
+        await _deliver(_consumer(None, _Tracker()), ("1-0", {"value": "[1, 2]"}))
+        assert _row(_one_end(caplog)) == ("failure", "dead_letter", "no_handler", 1, logging.ERROR)
 
     async def test_rejected_envelope_shows_the_claimed_org_and_its_code(self, caplog) -> None:
         body = envelope.sign(KEY, TOPIC, {"orgId": "org_a"}, CTX, event_type="orgUpdated")
@@ -229,8 +245,7 @@ class TestNewReads:
         c.redis.xack.assert_not_awaited()
 
     async def test_duplicate_whose_ack_fails_is_a_retry(self, caplog) -> None:
-        envelope.configure(envelope._keys, _Inbox(fresh=False))
-        c = _consumer(_handler())
+        c = _consumer(_handler(), inbox=_Inbox(fresh=False))
         c.redis.xack = AsyncMock(side_effect=ConnectionError("redis down"))
         await _deliver(c, ("1-0", _signed()))
         end = _one_end(caplog)

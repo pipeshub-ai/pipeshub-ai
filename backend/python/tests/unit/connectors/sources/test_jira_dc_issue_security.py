@@ -8,7 +8,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 
 from app.config.constants.arangodb import AccessRule
-from app.connectors.sources.atlassian.core.jira_issue_security import (
+from app.ee.permission_sync.jira_issue_security import (
     IssueSecurityContext,
     SchemeKnowledge,
     apply_issue_access,
@@ -28,6 +28,7 @@ from app.models.permission import EntityType, Permission, PermissionType
 
 def _connector(cls=JiraDataCenterConnector) -> JiraDataCenterConnector:
     dep = MagicMock()
+    dep.skips_permission_writes = AsyncMock(return_value=False)
     dep.org_id = "org"
     dep.on_new_records = AsyncMock()
     dep.on_record_content_update = AsyncMock()
@@ -333,7 +334,7 @@ async def _roles_at(points: _KeptSyncPoints, now_ms: int, *, roles: dict | None)
     connector.issues_sync_point = points
     connector.notify = AsyncMock()
     connector._app_roles_forbidden, connector._app_roles_mapping = roles is None, roles or {}
-    with patch("app.connectors.sources.atlassian.jira_data_center.connector.get_epoch_timestamp_in_ms",
+    with patch("app.ee.permission_sync.jira_data_center.get_epoch_timestamp_in_ms",
                return_value=now_ms):
         await connector._read_level_roles()
     return connector
@@ -966,6 +967,28 @@ class TestSecuredSubtasks:
         """Jira gives a sub-task its parent's level, so a null is a payload behind it, never read wider than the parent."""
         assert (await self._placed("7")).parent_external_record_id == "1"
 
+
+
+class TestGroupsAreKeyedByName:
+    """Data Center names a group by its name alone (``/groups/picker`` lists ``name``, ``html`` and ``labels``; members
+    are read by ``groupname``). A picker row that also carries an id equal to another group's name must not put its
+    members under that other group."""
+
+    async def test_a_group_whose_id_is_another_groups_name_does_not_take_its_members(self) -> None:
+        c = _connector()
+        c.data_source = MagicMock()
+        ds = MagicMock()
+        ds.groups_picker_get_v2 = AsyncMock(return_value=MagicMock(status=200, json=MagicMock(return_value={
+            "groups": [{"name": "beta"}, {"name": "alpha", "groupId": "beta"}], "total": 2})))
+        c._get_fresh_datasource = AsyncMock(return_value=ds)
+        alice, bob = _user("alice-key", "alice@x.com"), _user("bob-key", "bob@x.com")
+        c._fetch_group_members = AsyncMock(side_effect=lambda _gid, name: {"beta": ["bob-key"], "alpha": ["alice-key"]}[name])
+        c.data_entities_processor.on_new_user_groups = AsyncMock()
+        result = await c._sync_user_groups([alice, bob])
+        assert result.members == {"beta": [bob], "alpha": [alice]}
+        written = {g.source_user_group_id: m for (g, m), in (call.args[0] for call in
+                                                           c.data_entities_processor.on_new_user_groups.await_args_list)}
+        assert written == {"beta": [bob], "alpha": [alice]}
 
 
 class TestStoredNoLevelIssuesHealOnce:

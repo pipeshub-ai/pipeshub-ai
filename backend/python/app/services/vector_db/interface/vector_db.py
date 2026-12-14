@@ -1,7 +1,10 @@
+import contextlib
+import contextvars
+import functools
 import json
 from abc import ABC, abstractmethod
-from collections.abc import Mapping, Sequence
-from typing import Dict, List, Optional, Union
+from collections.abc import Awaitable, Callable, Iterator, Mapping, Sequence
+from typing import TYPE_CHECKING, Any, Dict, List, Optional, Union
 
 from app.services.vector_db.errors import VectorsNotFetchable
 from app.services.vector_db.models import (
@@ -18,7 +21,20 @@ from app.services.vector_db.models import (
     VectorDBHealth,
     VectorDBMemoryReport,
     VectorPoint,
+    WireCosts,
 )
+from harness_core.deadline import bounded_read
+
+if TYPE_CHECKING:
+    from app.services.vector_db.record_index import RecordIndex
+
+
+_STRONG_READS: contextvars.ContextVar[bool] = contextvars.ContextVar("pipeshub_vector_strong_reads", default=False)
+
+
+def strong_reads_active() -> bool:
+    """Whether the calling task is inside ``IVectorDBService.strong_reads()``."""
+    return _STRONG_READS.get()
 
 
 class IVectorDBService(ABC):
@@ -40,6 +56,15 @@ class IVectorDBService(ABC):
     lexical leg.  Indexing and retrieval paths branch on these flags so the
     *call-site code never hard-codes provider names*.
     """
+
+    def __init_subclass__(cls, **kwargs: Any) -> None:  # noqa: ANN401
+        """Every backend's run-path reads are bounded by a tool call's remaining time (ERR-UX), so the next backend
+        gets the bound without code of its own."""
+        super().__init_subclass__(**kwargs)
+        for name in _RUN_PATH_READS:
+            method = cls.__dict__.get(name)
+            if method is not None:
+                setattr(cls, name, _bounded(method))
 
     # ------------------------------------------------------------------
     # Lifecycle
@@ -93,6 +118,44 @@ class IVectorDBService(ABC):
         None when the provider cannot estimate it. Concrete so providers that
         manage their own memory (OpenSearch, Redis) need not implement it.
         """
+        return None
+
+    def wire_costs(self) -> WireCosts:
+        """The per-store constants of a flush's wire bytes (``vector_budget.wire_bytes``), each an upper bound.
+
+        The default is the largest of every store's, so a store that does not override it is still bounded; every
+        store overrides it, and a contract test fails one that does not.
+        """
+        return WireCosts(per_point=320, dense_per_dim=25, sparse_per_nnz=36, payload_factor=1.25, per_key=24, text_escaped=True, per_flush=16_384)
+
+    async def prepare_points(self, points: Sequence[VectorPoint]) -> Sequence[Any]:
+        """Build what ``upsert_points`` sends, off the event loop and outside any governed call.
+
+        The writer calls this before it takes a lane permit and passes the result as ``upsert_points(points=...)``.
+        The default is the identity: a store with nothing to build up front receives the points as they are.
+
+        What a store builds here is about as large as the request it makes (``vector_budget.wire_take`` bounds it), and it is held
+        until the upsert returns. The caller holds that many bytes of ``vector_budget.wire_slots()`` from before this call to the
+        end of the upsert, so a built flush is on the gate while it exists.
+        """
+        return points
+
+    @contextlib.contextmanager
+    def strong_reads(self) -> Iterator[None]:
+        """Within the block, id reads that decide whether a write is complete ask a replicated store for its strongest answer.
+
+        Set only in the task that checks a write, never inside a flush; a store without replicas ignores it.
+        """
+        token = _STRONG_READS.set(True)
+        try:
+            yield
+        finally:
+            _STRONG_READS.reset(token)
+
+    def record_index(self) -> "RecordIndex | None":
+        """The provider's record index (``app.services.vector_db.record_index``), or None when it cannot answer
+        filters and counts exactly; record queries then keep the graph path. Concrete so providers without one
+        need not implement it."""
         return None
 
     def transient_search_error(self, error: BaseException) -> SearchFailureKind | None:
@@ -160,9 +223,9 @@ class IVectorDBService(ABC):
         """Return normalised, provider-neutral collection metadata."""
         raise NotImplementedError
 
-    async def org_holds_points(self) -> bool:
-        """For providers with ``spaces_per_org``: whether the calling org holds any point (of any collection, deleted-but-kept rows
-        included). A read only; an org that holds none can change its embedding model."""
+    async def org_holds_points(self, except_collection: str | None = None) -> bool:
+        """For providers with ``spaces_per_org``: whether the calling org holds any point (of any collection but ``except_collection``,
+        deleted-but-kept rows included). A read only; an org that holds none can change its embedding model."""
         raise NotImplementedError
 
     async def org_space_accepts(self, identity: str | None, dimension: int, current_identity: str | None = None) -> bool:
@@ -205,6 +268,17 @@ class IVectorDBService(ABC):
         field_schema: dict,
     ) -> None:
         raise NotImplementedError
+
+    async def existing_payload_indexes(
+        self, collection_name: str, fields: Mapping[str, dict]
+    ) -> frozenset[str] | None:
+        """Which of ``fields`` (name → the schema ``create_index`` takes) the collection already indexes as asked.
+
+        None when the provider cannot tell, and the caller then creates every field. Creating an index that is
+        there is not free on every store (on Qdrant it is a write that waits behind the optimizer), so a provider
+        that can read its schema answers here. Concrete so a provider that cannot still starts.
+        """
+        return None
 
     # ------------------------------------------------------------------
     # Filter construction
@@ -361,6 +435,7 @@ class IVectorDBService(ABC):
         org_id: str,
     ) -> None:
         """Merge ``payload`` into the points of ``org_id`` with these ids, by id.
+        A ``metadata.<key>`` key sets that one key of the point's metadata.
 
         Ids that belong to another org are left alone, as if they did not exist; a
         missing or blank ``org_id`` raises ``OrgRequired``.
@@ -462,3 +537,15 @@ class IVectorDBService(ABC):
         mapped files and expose an explicit warmup API (e.g. OpenSearch).
         """
 
+
+
+# The reads a run's knowledge tool makes; writes (indexing) are never on a tool call's path.
+_RUN_PATH_READS = ("get_collection", "scroll", "retrieve_points", "query_nearest_points")
+
+
+def _bounded(method: Callable[..., Awaitable[Any]]) -> Callable[..., Awaitable[Any]]:
+    @functools.wraps(method)
+    async def read(self: IVectorDBService, *args: Any, **kwargs: Any) -> Any:  # noqa: ANN401
+        return await bounded_read("vector", method(self, *args, **kwargs))
+
+    return read

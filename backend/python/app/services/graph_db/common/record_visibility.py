@@ -25,8 +25,15 @@ def aql_live_record(var: str) -> str:
 
 
 def cypher_live_record(var: str) -> str:
-    # `<> true` alone is null for a node without the property, and WHERE drops null.
-    return f"({var}.isDeleted IS NULL OR {var}.isDeleted = false)"
+    # `<> true` alone is null for a node without the property, and WHERE drops null. A stored value that is not a
+    # boolean is live, as in AQL and SQL. Spelled as equalities: with `coalesce(...) <> true` the planner stops seeking
+    # the (externalParentId, connectorId) index for a parent's children (tests/integration/test_parent_lookup_index_e2e.py).
+    return f"({var}.isDeleted IS NULL OR {var}.isDeleted = false OR NOT {var}.isDeleted IN [true, false])"
+
+
+def sql_live_record(alias: str) -> str:
+    """For a ``graph.nodes`` row. A json compare, not a cast: a stored value that is not a boolean is live, as in AQL."""
+    return f"coalesce({alias}.doc->'isDeleted', 'null'::jsonb) <> 'true'::jsonb"
 
 
 # Set when indexing completes and cleared only when the record turns out empty, so
@@ -91,6 +98,35 @@ def cypher_record_visibility(var: str, visibility: RecordVisibility) -> str:
     return "true"
 
 
+def cypher_record_visibility_flat(var: str, visibility: RecordVisibility) -> str:
+    """``cypher_record_visibility`` without an OR: the same records, in a form that keeps a seek in index order.
+
+    ``isDeleted IS NULL OR isDeleted = false`` is planned as two seeks and a ``Union``/``Distinct`` when the store holds
+    no deleted record, and the result is then sorted whole before the limit; one comparison of a ``coalesce`` is one seek. It is ``<> true``,
+    not ``= false``: a stored value that is not a boolean is live (as in ``cypher_live_record``), and ``= false`` would drop it.
+    """
+    visibility = RecordVisibility(visibility)
+    if visibility is RecordVisibility.LIVE:
+        return f"coalesce({var}.isDeleted, false) <> true"
+    return cypher_record_visibility(var, visibility)
+
+
+def aql_placeholder_filter(var: str, *, is_placeholder: bool | None) -> str:
+    """``AND`` term selecting ``var`` by its placeholder flag: True keeps only stubs, False everything that is not one, None no term.
+
+    Only the boolean true is a placeholder: a missing property, a null and any stored value that is not a boolean are not, on every backend."""
+    if is_placeholder is None:
+        return ""
+    return f"AND {var}.isPlaceholder {'==' if is_placeholder else '!='} true"
+
+
+def cypher_placeholder_filter(var: str, *, is_placeholder: bool | None) -> str:
+    """Cypher form of :func:`aql_placeholder_filter`. ``<> true``, not ``= false``: a stored value that is not a boolean is no placeholder."""
+    if is_placeholder is None:
+        return ""
+    return f"AND coalesce({var}.isPlaceholder, false) {'=' if is_placeholder else '<>'} true"
+
+
 def is_live_record(record: object) -> bool:
     """The Python form of the predicate, for a stored document or a ``Record``."""
     if isinstance(record, Mapping):
@@ -104,3 +140,47 @@ def matches_visibility(record: object, visibility: RecordVisibility) -> bool:
         return True
     live = is_live_record(record)
     return live if visibility is RecordVisibility.LIVE else not live
+
+
+# The virtual record a record is indexing into while it replaces its indexed copy. The record keeps serving the copy under
+# ``virtualRecordId`` until the new set commits; until then the pending vrid is held by the record so that no sweep or delete
+# removes the set while it is written. Only a record that is running (IN_PROGRESS or QUEUED) holds it: any other status releases it.
+PENDING_VIRTUAL_RECORD_ID = "pendingVirtualRecordId"
+# NOT_STARTED too: a connector save mid-run stores it, and a record edited faster than it indexes must still commit.
+PENDING_HOLDING_STATUSES = (ProgressStatus.IN_PROGRESS.value, ProgressStatus.QUEUED.value, ProgressStatus.NOT_STARTED.value)
+
+
+def aql_holds_vrid(var: str, vrid_expr: str) -> str:
+    """AQL: ``var`` holds the virtual record ``vrid_expr`` (a bind variable or a correlated variable): it names it, or is running into it.
+
+    The ``!= null`` guard is what lets the optimizer use the sparse index on the pending field for a correlated or batch form."""
+    statuses = ", ".join(f'"{s}"' for s in PENDING_HOLDING_STATUSES)
+    return (
+        f"({var}.virtualRecordId == {vrid_expr} OR ({var}.{PENDING_VIRTUAL_RECORD_ID} != null "
+        f"AND {var}.{PENDING_VIRTUAL_RECORD_ID} == {vrid_expr} AND {var}.indexingStatus IN [{statuses}]))"
+    )
+
+
+def cypher_holds_vrid(var: str, vrid_expr: str) -> str:
+    """Cypher form of :func:`aql_holds_vrid`."""
+    statuses = ", ".join(f"'{s}'" for s in PENDING_HOLDING_STATUSES)
+    return (
+        f"({var}.virtualRecordId = {vrid_expr} OR ({var}.{PENDING_VIRTUAL_RECORD_ID} = {vrid_expr} "
+        f"AND {var}.indexingStatus IN [{statuses}]))"
+    )
+
+
+def sql_holds_vrid(alias: str, vrid_expr: str) -> str:
+    """SQL form (``graph.nodes`` rows). Repeats the partial-index predicate so the planner can use it."""
+    statuses = ", ".join(f"'{s}'" for s in PENDING_HOLDING_STATUSES)
+    return (
+        f"({alias}.doc->>'virtualRecordId' = {vrid_expr} OR ({alias}.doc ? '{PENDING_VIRTUAL_RECORD_ID}' "
+        f"AND {alias}.doc->>'{PENDING_VIRTUAL_RECORD_ID}' = {vrid_expr} AND {alias}.doc->>'indexingStatus' IN ({statuses})))"
+    )
+
+
+def holds_vrid(record: Mapping[str, object], vrid: str) -> bool:
+    """The Python form, for a stored document."""
+    if record.get("virtualRecordId") == vrid:
+        return True
+    return record.get(PENDING_VIRTUAL_RECORD_ID) == vrid and record.get("indexingStatus") in PENDING_HOLDING_STATUSES

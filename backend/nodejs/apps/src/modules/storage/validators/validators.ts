@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import {
+  CONNECTOR_DOCUMENT_PAGE_MAX,
   CONNECTOR_VRID_PAGE_MAX,
   MAX_SIGNED_URL_TTL_SECONDS,
   RELOCATE_MAX_MOVES,
@@ -7,12 +8,15 @@ import {
   ARTIFACT_MAX_FILES_PER_CALL,
   PAID_RESULT_LIST_PAGE,
   PAID_RESULT_MAX_FILES_PER_CALL,
+  PAID_RESULT_PURGE_BATCH_MAX,
 } from '../constants/constants';
 import {
   isPaidResultListPrefix,
   isPaidResultPath,
   isPaidResultManifestPath,
   isPaidResultObjectPath,
+  isPaidResultMarkerPath,
+  ETAG_VALUE,
   RECORD_ID,
 } from '../utils/paid-results';
 import { messageWhenPresent } from '../../../libs/utils/validation.utils';
@@ -254,6 +258,24 @@ export const ConnectorVirtualRecordsSchema = z.object({
   headers: Headers,
 });
 
+export const ConnectorDocumentsSchema = z.object({
+  params: z.object({
+    connectorId: connectorIdSchema,
+  }),
+  query: z.object({
+    after: z.string().regex(OBJECT_ID_REGEX, 'Not a document id').optional(),
+    limit: z.coerce
+      .number()
+      .check(integerCheck())
+      .min(1)
+      .max(CONNECTOR_DOCUMENT_PAGE_MAX)
+      .optional(),
+    // The folder the documents were uploaded to, as the uploader named it (below the org's root).
+    path: treePath.optional(),
+  }),
+  headers: Headers,
+});
+
 // Ids are not checked for shape: one that is not an ObjectId cannot exist, and is answered missing.
 export const MissingDocumentsSchema = z.object({
   headers: Headers,
@@ -263,6 +285,44 @@ export const MissingDocumentsSchema = z.object({
       .min(1)
       .max(MAX_MISSING_DOCUMENT_IDS),
   }),
+});
+
+export const UPLOADS_PAGE_SCAN_MAX = 2000;
+const epochMs = z.coerce.number().check(integerCheck()).min(0);
+
+// Only knowledge-base areas can be listed: the route answers with ids of rows the caller did not name.
+export const UploadsPageSchema = z.object({
+  query: z
+    .object({
+      prefix: z
+        .string()
+        .max(512)
+        .regex(
+          /^PipesHub\/KnowledgeBase\/([^/]+\/)*$/,
+          'Not a knowledge base folder',
+        )
+        .refine(
+          (p) => !p.split('/').includes('..'),
+          'Not a knowledge base folder',
+        ),
+      createdAfter: epochMs,
+      createdBefore: epochMs,
+      afterPath: z.string().max(2048).optional(),
+      afterId: z
+        .string()
+        .regex(OBJECT_ID_REGEX, 'Not a document id')
+        .optional(),
+      scan: z.coerce
+        .number()
+        .check(integerCheck())
+        .min(1)
+        .max(UPLOADS_PAGE_SCAN_MAX)
+        .optional(),
+    })
+    .refine((q) => (q.afterPath === undefined) === (q.afterId === undefined), {
+      message: 'afterPath and afterId go together',
+    }),
+  headers: Headers,
 });
 
 export const DocumentIdParamsWithVersion = z.object({
@@ -408,6 +468,16 @@ const paidResultPathSchema = z
   .string()
   .refine(isPaidResultPath, 'Not a file the paid-result cache can hold');
 
+// Readable like a result; the signed-URL modes that write refuse it (see the mode check below).
+const paidResultReadablePathSchema = z
+  .string()
+  .refine(
+    (p) => isPaidResultPath(p) || isPaidResultMarkerPath(p),
+    'Not a file the paid-result cache can hold',
+  );
+
+const etagSchema = z.string().regex(ETAG_VALUE, 'Not an ETag');
+
 const uniqueItems = (items: string[]): boolean =>
   new Set(items).size === items.length;
 
@@ -420,18 +490,24 @@ export const PresignPaidResultsSchema = z.object({
       .array(
         z
           .object({
-            path: paidResultPathSchema,
+            path: paidResultReadablePathSchema,
             // `replace` is for a writer's own manifest, which it rewrites as it goes; `refresh` overwrites one
-            // result object (a refresh run's, or one found unreadable). `put` never overwrites.
-            mode: z.enum(['put', 'get', 'replace', 'refresh']),
+            // result object (a refresh run's, or one found unreadable); `bump` replaces one result object only
+            // while its ETag is `etag` (a reuse refreshing the version). `put` never overwrites.
+            mode: z.enum(['put', 'get', 'replace', 'refresh', 'bump']),
+            etag: etagSchema.optional(),
           })
           .refine(
             (f) =>
               f.mode === 'replace'
-                ? isPaidResultManifestPath(f.path)
+                ? isPaidResultManifestPath(f.path) && f.etag === undefined
                 : f.mode === 'refresh'
-                  ? isPaidResultObjectPath(f.path)
-                  : true,
+                  ? isPaidResultObjectPath(f.path) && f.etag === undefined
+                  : f.mode === 'bump'
+                    ? isPaidResultObjectPath(f.path) && f.etag !== undefined
+                    : f.mode === 'get'
+                      ? f.etag === undefined
+                      : isPaidResultPath(f.path) && f.etag === undefined,
             { message: 'This mode does not apply to this path' },
           ),
       )
@@ -448,7 +524,7 @@ export const PaidResultFileParams = z.object({
   headers: Headers,
   params: z.object({
     recordId: paidResultRecordIdSchema,
-    0: paidResultPathSchema,
+    0: paidResultReadablePathSchema,
   }),
 });
 
@@ -480,9 +556,42 @@ export const DeletePaidResultsSchema = z.object({
   }),
 });
 
+// A delete by version has a route of its own: a storage replica that does not know it answers 404, where one that
+// merely ignored an `etags` field of the plain route would delete without the guard.
+export const DeleteIfMatchPaidResultsSchema = z.object({
+  headers: Headers,
+  params: z.object({ recordId: paidResultRecordIdSchema }),
+  body: z.object({
+    orgId: z.string().optional(),
+    items: z
+      .array(z.object({ path: paidResultPathSchema, etag: etagSchema }))
+      .min(1)
+      .max(PAID_RESULT_LIST_PAGE)
+      .refine((items) => uniqueItems(items.map((i) => i.path)), {
+        message: 'Each path may appear only once',
+      }),
+  }),
+});
+
 export const PurgeCutoffPaidResultsSchema = z.object({
   headers: Headers,
   params: z.object({ recordId: paidResultRecordIdSchema }),
+});
+
+// The org is the token's: a body that names one (or any other field) is refused, not ignored.
+export const PurgeBatchPaidResultsSchema = z.object({
+  headers: Headers,
+  body: z
+    .object({
+      recordIds: z
+        .array(paidResultRecordIdSchema)
+        .min(1)
+        .max(PAID_RESULT_PURGE_BATCH_MAX)
+        .refine(uniqueItems, {
+          message: 'Each record id may appear only once',
+        }),
+    })
+    .strict(),
 });
 
 export const PurgePaidResultsSchema = z.object({

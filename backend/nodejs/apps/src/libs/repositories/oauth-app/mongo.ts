@@ -18,6 +18,7 @@ import {
   type NewOAuthApp,
   type OAuthAppDto,
   type OAuthAppPatch,
+  type OAuthAppRetentionRow,
   type OAuthAppRepository,
   type OrgAppListQuery,
   type OwnedAppListQuery,
@@ -26,6 +27,16 @@ import {
 
 const oid = (id: string): Types.ObjectId => new Types.ObjectId(id);
 const ID_FIELDS = new Set(['tokenIdentityUserId', 'deletedBy']);
+
+/** Not an internal client: the per-org personal-token and service-token apps, the first-party device app. */
+const notInternalClient = (): Record<string, unknown> => ({
+  clientId: {
+    $nin: [FIRST_PARTY_DEVICE_CLIENT_ID],
+    $not: new RegExp(
+      `^(?:${PAT_APP_CLIENT_ID_PREFIX}|${SERVICE_TOKEN_APP_CLIENT_ID_PREFIX})`,
+    ),
+  },
+});
 
 /**
  * The apps a person manages in Developer Settings (index `{orgId, createdBy, isDeleted, createdAt}`); without a
@@ -38,12 +49,7 @@ const ownedFilter = (
   orgId: oid(orgId),
   isDeleted: false,
   ...(userId !== undefined && { createdBy: oid(userId) }),
-  clientId: {
-    $nin: [FIRST_PARTY_DEVICE_CLIENT_ID],
-    $not: new RegExp(
-      `^(?:${PAT_APP_CLIENT_ID_PREFIX}|${SERVICE_TOKEN_APP_CLIENT_ID_PREFIX})`,
-    ),
-  },
+  ...notInternalClient(),
   isDynamic: { $ne: true },
 });
 
@@ -157,8 +163,37 @@ export class MongoOAuthAppRepository implements OAuthAppRepository {
       target[key] =
         ID_FIELDS.has(key) && typeof value === 'string' ? oid(value) : value;
     }
+    const over: Record<string, unknown> = {};
     if (opts && 'overKnowledgeLimit' in opts) {
-      app.$where = storedKnowledgeLimitFilter(opts.overKnowledgeLimit);
+      Object.assign(over, storedKnowledgeLimitFilter(opts.overKnowledgeLimit));
+    }
+    const exactGrants = opts?.overAllowedGrantTypes;
+    const hasGrant = opts?.overClientCredentials;
+    if (exactGrants !== undefined && hasGrant !== undefined) {
+      over.allowedGrantTypes = {
+        $eq: exactGrants,
+        ...(hasGrant
+          ? { $all: [OAuthGrantType.CLIENT_CREDENTIALS] }
+          : { $ne: OAuthGrantType.CLIENT_CREDENTIALS }),
+      };
+    } else if (exactGrants !== undefined) {
+      over.allowedGrantTypes = exactGrants;
+    } else if (hasGrant !== undefined) {
+      over.allowedGrantTypes = hasGrant
+        ? OAuthGrantType.CLIENT_CREDENTIALS
+        : { $ne: OAuthGrantType.CLIENT_CREDENTIALS };
+    }
+    if (opts?.overAllowedScopes !== undefined) {
+      over.allowedScopes = opts.overAllowedScopes;
+    }
+    if (opts?.overTokenIdentityUserId !== undefined) {
+      over.tokenIdentityUserId =
+        opts.overTokenIdentityUserId === null
+          ? null
+          : oid(opts.overTokenIdentityUserId);
+    }
+    if (Object.keys(over).length > 0) {
+      app.$where = over;
     }
     try {
       await app.save();
@@ -234,27 +269,41 @@ export class MongoOAuthAppRepository implements OAuthAppRepository {
       ownerFormat: null,
       $or: [{ isDynamic: true }, { clientId: FIRST_PARTY_DEVICE_CLIENT_ID }],
     })
-      .select('_id isDynamic')
-      .lean<{ _id: Types.ObjectId; isDynamic?: boolean }[]>();
-    const disowned = {
-      createdBy: oid(NO_APP_CREATOR),
-      ownerFormat: APP_OWNER_FORMAT,
-    };
+      .select('_id')
+      .lean<{ _id: Types.ObjectId }[]>();
     // The marker goes in the same write as every change it certifies: a write that fails leaves the
     // app unmarked, so the next run repairs it.
-    const dynamic = apps.filter((a) => a.isDynamic === true).map((a) => a._id);
-    const device = apps.filter((a) => a.isDynamic !== true).map((a) => a._id);
-    if (dynamic.length > 0) {
+    if (apps.length > 0) {
       await OAuthApp.updateMany(
-        { _id: { $in: dynamic } },
-        { $set: { ...disowned, orgId: oid(dynamicClientOrgId) } },
+        { _id: { $in: apps.map((a) => a._id) } },
+        {
+          $set: {
+            createdBy: oid(NO_APP_CREATOR),
+            ownerFormat: APP_OWNER_FORMAT,
+            orgId: oid(dynamicClientOrgId),
+          },
+        },
       );
     }
-    if (device.length > 0) {
-      await OAuthApp.updateMany({ _id: { $in: device } }, { $set: disowned });
-    }
+    if (dynamicClientOrgId === orgId) return apps.length;
+    // A device app an earlier release already marked still sits in `orgId`; it moves without counting twice. One an older
+    // process stored after the find above is unmarked, so the same write marks it: once moved, a later run would not see it.
+    const { modifiedCount } = await OAuthApp.updateMany(
+      {
+        orgId: oid(orgId),
+        clientId: FIRST_PARTY_DEVICE_CLIENT_ID,
+        _id: { $nin: apps.map((a) => a._id) },
+      },
+      {
+        $set: {
+          createdBy: oid(NO_APP_CREATOR),
+          ownerFormat: APP_OWNER_FORMAT,
+          orgId: oid(dynamicClientOrgId),
+        },
+      },
+    );
     // Each app once, as PostgreSQL's one UPDATE counts.
-    return apps.length;
+    return apps.length + modifiedCount;
   }
 
   async setDynamicGrant(
@@ -298,13 +347,15 @@ export class MongoOAuthAppRepository implements OAuthAppRepository {
   async softDeleteActingAsCreator(
     orgId: string,
     userId: string,
-    deletedBy: string,
+    deletedBy: string | null,
   ): Promise<void> {
     await OAuthApp.updateMany(actingAsCreatorFilter(orgId, userId), {
       $set: {
         isDeleted: true,
         status: OAuthAppStatus.REVOKED,
-        deletedBy: oid(deletedBy),
+        deletedBy: deletedBy === null ? null : oid(deletedBy),
+        deletedAt: Date.now(),
+        clientSecretEncrypted: '',
       },
     });
   }
@@ -318,5 +369,80 @@ export class MongoOAuthAppRepository implements OAuthAppRepository {
       { orgId: oid(orgId), createdBy: oid(fromUserId), isDeleted: false },
       { $set: { createdBy: oid(toUserId) } },
     );
+  }
+
+  async listClientSecrets(
+    orgId: string,
+  ): Promise<Array<{ id: string; clientSecretEncrypted: string }>> {
+    const apps = await OAuthApp.find({
+      orgId: oid(orgId),
+      clientSecretEncrypted: { $ne: '' },
+    })
+      .select('clientSecretEncrypted')
+      .sort({ _id: 1 })
+      .lean()
+      .exec();
+    return apps.map((app) => ({
+      id: String(app._id),
+      clientSecretEncrypted: app.clientSecretEncrypted,
+    }));
+  }
+
+  async replaceClientSecret(
+    orgId: string,
+    id: string,
+    expected: string,
+    next: string,
+  ): Promise<boolean> {
+    if (!Types.ObjectId.isValid(id)) return false;
+    const result = await OAuthApp.updateOne(
+      { _id: oid(id), orgId: oid(orgId), clientSecretEncrypted: expected },
+      { $set: { clientSecretEncrypted: next } },
+    );
+    return result.modifiedCount === 1;
+  }
+
+  async pageForRetention(
+    orgId: string,
+    q: { after?: string; limit: number },
+  ): Promise<OAuthAppRetentionRow[]> {
+    if (q.after !== undefined && !Types.ObjectId.isValid(q.after)) return [];
+    const apps = await OAuthApp.find({
+      orgId: oid(orgId),
+      ...(q.after !== undefined ? { _id: { $gt: oid(q.after) } } : {}),
+    })
+      .select('_id clientId isDeleted isDynamic deletedAt createdAt updatedAt')
+      .sort({ _id: 1 })
+      .limit(q.limit)
+      .lean<
+        {
+          _id: Types.ObjectId;
+          clientId: string;
+          isDeleted?: boolean;
+          isDynamic?: boolean;
+          deletedAt?: number;
+          createdAt: Date;
+          updatedAt: Date;
+        }[]
+      >()
+      .exec();
+    return apps.map((a) => ({
+      id: String(a._id),
+      clientId: a.clientId,
+      isDeleted: a.isDeleted === true,
+      isDynamic: a.isDynamic === true,
+      ...(typeof a.deletedAt === 'number' && { deletedAt: a.deletedAt }),
+      createdAt: a.createdAt,
+      updatedAt: a.updatedAt,
+    }));
+  }
+
+  async hardDelete(orgId: string, id: string): Promise<boolean> {
+    if (!Types.ObjectId.isValid(id)) return false;
+    const { deletedCount } = await OAuthApp.deleteOne({
+      _id: oid(id),
+      orgId: oid(orgId),
+    });
+    return deletedCount === 1;
   }
 }

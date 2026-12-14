@@ -39,6 +39,8 @@ class Topic(str, Enum):
     SYNC_EVENTS = "sync-events"
     HEALTH_CHECK = "health-check"
     NOTIFICATION = "notification"
+    AGENT_RUN_EVENTS = "agent-run-events"
+    CONTROL_PLANE_EVENTS = "control-plane-events"
 
 
 REQUIRED_TOPICS: list[str] = [t.value for t in Topic]
@@ -102,6 +104,13 @@ class PipelineEventData(BaseModel):
     pages: int | None = None
     scanned: bool | None = None
     cells: int | None = None
+    # What shapes the record's memory reservation (shape_estimate): the reader that parses it (START_DOWNLOAD:
+    # the gate's; START_PARSING: the dispatch's), whether its body is a spool file, and the whole-file density
+    # counted over it (None for a binary reader, an unscanned file, or a scan that failed: ``scan_reason``).
+    reader: str | None = None
+    spooled: bool = False
+    density: float | None = None
+    scan_reason: str | None = None
 
 
 class PipelineEvent(BaseModel):
@@ -285,12 +294,27 @@ class MessagingEnvConfig:
 
     @property
     def shutdown_task_timeout(self) -> float:
-        return _env_seconds("SHUTDOWN_TASK_TIMEOUT", 240.0)
+        """How long a stopping indexing consumer lets its in-flight records finish before it releases them.
+
+        The drain and the release (``RELEASE_TIMEOUT_S``) must end inside the process monitor's drain wait, so
+        every cut-short attempt is finished before Node stops, and that wait plus Node's inside the container's
+        stop grace (compose: 20 + 10 s in a 40 s wait, plus Node's 20 s in a 60 s grace). The rest of the teardown
+        (the lease renewer's stop, up to 10 s, then the lifespan) can run past the wait: indexing may exit about
+        41 s after the stop, and the connector's drain is then cut short, not the attempts. A deployment with a
+        longer grace may raise it: the monitor's wait follows it (Helm: 240 s in a 300 s grace).
+        """
+        return _env_seconds("SHUTDOWN_TASK_TIMEOUT", 20.0)
 
     @property
     def max_delivery_attempts(self) -> int:
         """Max times a message can be delivered before being dead-lettered (ACK-ed and discarded)."""
         return _env_int("MAX_DELIVERY_ATTEMPTS", 3)
+
+    @property
+    def parse_drain_requeue_limit(self) -> int:
+        """How many times one record revision may be handed back, without spending an attempt, because the parsing
+        service stopped while it parsed the file. Past it the cut counts as any other failed attempt."""
+        return max(0, _env_int("PARSE_DRAIN_REQUEUE_LIMIT", 3))
 
     @property
     def message_batch_size_simple(self) -> int:
@@ -496,12 +520,12 @@ class MessagingEnvConfig:
     def record_deferral_fields_write(self) -> bool:
         """Whether a record handed back for a model provider's rate limit is given ``deferredUntilMs`` and ``rateLimitedSinceMs``.
 
-        Off (the default) in the release that adds the fields: a process on an older record schema re-applies it at start and
-        refuses a write of a field it does not know, so the fields are accepted by the schema first and written one release
-        later. With it off a rate-limited record is not handed back; it is retried and failed on its delivery attempts, as
-        before. The next release turns it on by default.
+        On by default. A process on an older record schema re-applies it at start and refuses a write of a field it does not
+        know, so a rolling upgrade or a rollback past this release sets it to false. With it off a rate-limited record is not
+        handed back (it is retried and failed on its delivery attempts), and a provider refusal is bounded by the delivery
+        backstop only.
         """
-        return os.getenv("RECORD_DEFERRAL_FIELDS_WRITE", "false").strip().lower() in {"1", "true", "yes", "on"}
+        return os.getenv("RECORD_DEFERRAL_FIELDS_WRITE", "true").strip().lower() in {"1", "true", "yes", "on"}
 
     @property
     def rate_limit_max_wait_seconds(self) -> float:
@@ -889,13 +913,12 @@ class RedisStreamsConfig(RedisConfig):
     client_id: str = "pipeshub"
     group_id: str = "default_group"
     topics: list[str] = Field(default_factory=list)
-    ephemeral_group: bool = Field(
+    broadcast: bool = Field(
         default=False,
         description=(
-            "Group belongs to one process and is disposable: created at the stream tail "
-            "instead of the head (so a fresh group does not replay retained history) and "
-            "destroyed on shutdown (so groups do not accumulate, since Redis never "
-            "expires them). Used for broadcast consumers, where every process needs its "
-            "own group to receive every message."
+            "Every process that subscribes sees every message (a consumer group would "
+            "hand each message to one member). The subscriber reads from the stream's "
+            "tail with a position of its own and joins no group, so a process that dies "
+            "leaves nothing on the server: Redis never expires a group."
         ),
     )

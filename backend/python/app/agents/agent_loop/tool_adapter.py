@@ -16,10 +16,11 @@ from typing import TYPE_CHECKING, Any
 from app.agent_loop_lib.tools.base import (
     _PYTHON_TYPES,
     ParameterType,
+    Tag,
     Tool,
     ToolOutput,
     ToolParameter,
-    _fuzzy_match_enum,
+    fuzzy_match_enum,
 )
 from app.agent_loop_lib.tools.decorators import (
     accepted_argument_names,
@@ -28,6 +29,7 @@ from app.agent_loop_lib.tools.decorators import (
     required_argument_names,
 )
 from app.agent_loop_lib.tools.errors import ToolValidationError
+from app.agents.agent_loop.public_error import PUBLIC_ERROR_KEY
 from app.modules.agents.context.tool_descriptions import _extract_parameters_from_schema
 from app.modules.agents.context.tool_result_extractor import ToolResultExtractor
 from app.modules.agents.qna.helpers import clean_tool_result
@@ -440,7 +442,23 @@ def _to_tool_output(result: Any) -> ToolOutput:  # noqa: ANN401
         _, content = content
     if success:
         return ToolOutput(success=True, data=content)
+    if (reason := _public_reason(result)) is not None:
+        return ToolOutput(success=False, error=_stringify(content), error_code="invalid_call", public_reason=reason)
     return ToolOutput(success=False, error=_stringify(content))
+
+
+def _public_reason(result: Any) -> str | None:  # noqa: ANN401
+    """The error of a result the tool marked with ``public_error`` (read before cleaning drops the ``_`` key)."""
+    if isinstance(result, tuple) and len(result) == 2:
+        result = result[1]
+    if isinstance(result, str):
+        try:
+            result = json.loads(result)
+        except ValueError:
+            return None
+    if isinstance(result, dict) and result.get(PUBLIC_ERROR_KEY) is True and isinstance(result.get("error"), str):
+        return result["error"]
+    return None
 
 
 def _stringify(payload: Any) -> str:  # noqa: ANN401
@@ -575,7 +593,7 @@ def _checked_value(
             value = coerced
 
     if enum_is_authoritative and param.enum is not None and value not in param.enum:
-        matched = _fuzzy_match_enum(value, param.enum)
+        matched = fuzzy_match_enum(value, param.enum)
         if matched is None:
             raise ToolValidationError(f"argument '{param.name}' must be one of {param.enum}, got {value!r}")
         value = matched
@@ -688,11 +706,16 @@ class PipesHubStructuredToolAdapter(Tool):
         app_name: str,
         tool_name: str,
         *,
+        effect: Tag | None = None,
+        sink: Tag | None = None,
+        provider: Tag | None = None,
+        flow: tuple[Tag, ...] = (),
         short_description: str | None = None,
     ) -> None:
         self._structured_tool = structured_tool
         self._app_name = app_name
         self._tool_name = tool_name
+        self._tags = [*(tag for tag in (effect, sink, provider) if tag is not None), *flow]
         self._short_description = short_description
 
     @property
@@ -722,6 +745,10 @@ class PipesHubStructuredToolAdapter(Tool):
     @property
     def path(self) -> str:
         return f"/dynamic/{self._app_name}/{self._tool_name}"
+
+    @property
+    def tags(self) -> list[Tag]:
+        return list(self._tags)
 
     @property
     def parameters(self) -> list[ToolParameter]:

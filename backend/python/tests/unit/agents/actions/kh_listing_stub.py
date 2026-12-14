@@ -41,6 +41,10 @@ def _passes(row: dict[str, Any], filters: dict[str, Any]) -> bool:
     record_types = filters.get("record_types")
     if record_types and row.get("recordType") not in record_types:
         return False
+    author_ids = filters.get("author_ids")
+    # As the stores read it: a record (no App, group or folder) with an author edge to one of the ids.
+    if author_ids and not (row["nodeType"] == "record" and set(row.get("authorIds") or ()) & set(author_ids)):
+        return False
     node_types = filters.get("node_types")
     return not node_types or row["nodeType"] in node_types
 

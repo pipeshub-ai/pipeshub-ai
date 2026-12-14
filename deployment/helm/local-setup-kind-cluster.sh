@@ -10,6 +10,8 @@ RELEASE_NAME="${RELEASE_NAME:-pipeshub-ai}"
 NAMESPACE="${NAMESPACE:-pipeshub-local}"
 SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 CHART_DIR="${SCRIPT_DIR}/pipeshub-ai"
+# shellcheck source=scripts/wait-for-release.sh
+source "${SCRIPT_DIR}/scripts/wait-for-release.sh"
 
 # Customization knobs (all overridable from the environment):
 #   APP_IMAGE      Full image ref to deploy. Defaults to pipeshubai/pipeshub-ai:latest.
@@ -48,7 +50,9 @@ if ! command -v kind >/dev/null 2>&1; then
       exit 1
     fi
   else
-    curl -Lo ./kind https://kind.sigs.k8s.io/dl/v0.20.0/kind-linux-amd64
+    curl -fsSLo ./kind https://kind.sigs.k8s.io/dl/v0.20.0/kind-linux-amd64
+    echo "513a7213d6d3332dd9ef27c24dab35e5ef10a04fa27274fe1c14d8a246493ded  ./kind" | sha256sum -c - \
+      || { rm -f ./kind; echo "Error: kind failed its pinned checksum; nothing was installed."; exit 1; }
     chmod +x ./kind
     sudo mv ./kind /usr/local/bin/kind
   fi
@@ -65,7 +69,9 @@ if ! command -v kubectl >/dev/null 2>&1; then
       exit 1
     fi
   else
-    curl -Lo kubectl https://dl.k8s.io/release/v1.28.0/bin/linux/amd64/kubectl
+    curl -fsSLo kubectl https://dl.k8s.io/release/v1.28.0/bin/linux/amd64/kubectl
+    echo "4717660fd1466ec72d59000bb1d9f5cdc91fac31d491043ca62b34398e0799ce  kubectl" | sha256sum -c - \
+      || { rm -f kubectl; echo "Error: kubectl failed its pinned checksum; nothing was installed."; exit 1; }
     chmod +x kubectl
     sudo mv kubectl /usr/local/bin/
   fi
@@ -312,12 +318,7 @@ helm upgrade --install "${RELEASE_NAME}" "${CHART_DIR}" \
   --set replicaCount=0
 
 echo "Waiting for infrastructure services to become ready..."
-kubectl rollout status deployment/"${RELEASE_NAME}"-mongodb -n "${NAMESPACE}" --timeout=15m
-kubectl rollout status statefulset/"${RELEASE_NAME}"-redis-master -n "${NAMESPACE}" --timeout=15m
-kubectl rollout status statefulset/"${RELEASE_NAME}"-kafka -n "${NAMESPACE}" --timeout=15m
-kubectl rollout status statefulset/"${RELEASE_NAME}"-zookeeper -n "${NAMESPACE}" --timeout=15m
-kubectl rollout status statefulset/"${RELEASE_NAME}"-neo4j -n "${NAMESPACE}" --timeout=15m
-kubectl rollout status statefulset/"${RELEASE_NAME}"-qdrant -n "${NAMESPACE}" --timeout=15m
+wait_for_release_infra "${RELEASE_NAME}" "${NAMESPACE}" 15m
 
 echo "Infrastructure is ready. Deploying app (replicas = 1)..."
 kubectl delete pod -n "${NAMESPACE}" -l "app.kubernetes.io/instance=${RELEASE_NAME},app.kubernetes.io/component=main" --ignore-not-found >/dev/null 2>&1 || true

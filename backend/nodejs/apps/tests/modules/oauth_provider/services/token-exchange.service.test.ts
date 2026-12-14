@@ -7,9 +7,12 @@ import {
   DELEGATED_TOKEN_LIFETIME_SECONDS,
   ACCESS_TOKEN_TYPE,
 } from '../../../../src/modules/oauth_provider/services/token-exchange.service';
+import { setOrgRepository } from '../../../../src/libs/repositories/org';
 import { Users } from '../../../../src/modules/user_management/schema/users.schema';
 import { OAuthApp } from '../../../../src/modules/oauth_provider/schema/oauth.app.schema';
 import { SERVICE_TOKEN_PREFIX } from '../../../../src/modules/oauth_provider/constants/constants';
+import { InvalidTokenError } from '../../../../src/libs/errors/oauth.errors';
+import { createSnakeCaseLogKeyGuard } from '../../../helpers/mock-logger';
 
 const orgId = new mongoose.Types.ObjectId().toString();
 const serviceAccountId = new mongoose.Types.ObjectId().toString();
@@ -31,6 +34,9 @@ function servicePayload(overrides: Record<string, unknown> = {}) {
   };
 }
 
+// Every logger a test builds, for the snake_case check after it.
+const madeLoggers: Record<'info' | 'debug' | 'warn' | 'error', sinon.SinonStub>[] = [];
+
 function makeService(
   overrides: {
     payload?: Record<string, unknown> | null;
@@ -46,6 +52,7 @@ function makeService(
     warn: sinon.stub(),
     error: sinon.stub(),
   };
+  madeLoggers.push(logger);
   const tokens = {
     verifyAccessToken:
       overrides.payload === null
@@ -59,6 +66,7 @@ function makeService(
       expiresIn: DELEGATED_TOKEN_LIFETIME_SECONDS,
       scope: 'kb:read semantic:write',
     }),
+    revokeToken: sinon.stub().resolves(true),
   };
   const delegations = {
     resolveSubject: sinon.stub().resolves(
@@ -91,8 +99,8 @@ function makeService(
     .returns({ exec: async () => ({ clientId: `svc-system:${orgId}` }) } as any);
 
   return {
-    // Built as the Enterprise edition does. The exchange logic is shared
-    // between editions; only whether it is offered differs, and that has its
+    // Built with the exchange offered. The exchange logic is the same
+    // either way; only whether it is offered differs, and that has its
     // own test.
     service: new TokenExchangeService(
       logger as any,
@@ -100,6 +108,7 @@ function makeService(
       delegations as any,
       true,
     ),
+    logger,
     tokens,
     delegations,
   };
@@ -125,7 +134,12 @@ async function expectRefusal(
 }
 
 describe('TokenExchangeService', () => {
-  afterEach(() => sinon.restore());
+  const snakeCaseKeys = createSnakeCaseLogKeyGuard();
+  after(() => snakeCaseKeys.report());
+  afterEach(function () {
+    snakeCaseKeys.check(this, ...madeLoggers.splice(0));
+    sinon.restore();
+  });
 
   describe('what may be exchanged', () => {
     it('issues a token that speaks as the person, not the service account', async () => {
@@ -153,6 +167,77 @@ describe('TokenExchangeService', () => {
 
       const opts = tokens.generateTokens.firstCall.args[7];
       expect(opts.actorUserId).to.equal(serviceAccountId);
+    });
+
+    it("keeps the service token's limit on the delegated token, so exchanging cannot shed it", async () => {
+      const limit = { apps: ['a'], recordGroups: [], records: [] };
+      const { service, tokens } = makeService({ payload: servicePayload({ knowledgeLimit: limit }) });
+      await service.exchange({
+        subjectToken: 'phsvc_abc',
+        requestedSubject: 'person@example.com',
+      });
+
+      expect(tokens.generateTokens.firstCall.args[7].knowledgeLimit).to.deep.equal(limit);
+    });
+
+    it('revokes the issued token and refuses when the limit changed during the exchange', async () => {
+      const limit = { apps: ['a'], recordGroups: [], records: [] };
+      const { service, tokens } = makeService({ payload: servicePayload() });
+      // Read again once the row is written: narrowed meanwhile.
+      tokens.verifyAccessToken.onSecondCall().resolves(servicePayload({ knowledgeLimit: limit }));
+
+      await expectRefusal(
+        () => service.exchange({ subjectToken: 'phsvc_abc', requestedSubject: 'person@example.com' }),
+        { oauthError: 'invalid_grant', contains: 'Exchange it again' },
+      );
+      expect(tokens.revokeToken.calledOnce).to.equal(true);
+      expect(tokens.revokeToken.firstCall.args[0]).to.equal('header.payload.signature');
+      expect(tokens.verifyAccessToken.secondCall.calledAfter(tokens.generateTokens.firstCall)).to.equal(true);
+    });
+
+    it('revokes the issued token and passes on a store failure in the second read', async () => {
+      const { service, tokens } = makeService({ payload: servicePayload() });
+      const outage = new Error('store unavailable');
+      tokens.verifyAccessToken.onSecondCall().rejects(outage);
+
+      const err = await expectRefusal(
+        () => service.exchange({ subjectToken: 'phsvc_abc', requestedSubject: 'person@example.com' }),
+        {},
+      );
+
+      expect(err).to.equal(outage);
+      expect(tokens.revokeToken.calledOnce).to.equal(true);
+    });
+
+    it('refuses with invalid_grant when the service token was revoked meanwhile', async () => {
+      const { service, tokens } = makeService({ payload: servicePayload() });
+      tokens.verifyAccessToken.onSecondCall().rejects(new InvalidTokenError('Token has been revoked'));
+
+      await expectRefusal(
+        () => service.exchange({ subjectToken: 'phsvc_abc', requestedSubject: 'person@example.com' }),
+        { oauthError: 'invalid_grant' },
+      );
+      expect(tokens.revokeToken.calledOnce).to.equal(true);
+    });
+
+    it('keeps the issued token when the limit is unchanged or only widened', async () => {
+      const limit = { apps: ['a'], recordGroups: [], records: [] };
+      const { service, tokens } = makeService({ payload: servicePayload({ knowledgeLimit: limit }) });
+      tokens.verifyAccessToken.onSecondCall().resolves(servicePayload());
+
+      await service.exchange({ subjectToken: 'phsvc_abc', requestedSubject: 'person@example.com' });
+
+      expect(tokens.revokeToken.called).to.equal(false);
+    });
+
+    it('leaves the delegated token unlimited when the service token is', async () => {
+      const { service, tokens } = makeService();
+      await service.exchange({
+        subjectToken: 'phsvc_abc',
+        requestedSubject: 'person@example.com',
+      });
+
+      expect(tokens.generateTokens.firstCall.args[7].knowledgeLimit).to.equal(undefined);
     });
 
     it('gives the token minutes, not days', async () => {
@@ -223,6 +308,20 @@ describe('TokenExchangeService', () => {
           }),
         { oauthError: 'invalid_grant', contains: 'disabled' },
       );
+    });
+
+    it('refuses a token whose organisation was removed, and mints nothing', async () => {
+      setOrgRepository({ isActive: async () => false } as never);
+      try {
+        const { service, tokens } = makeService();
+        await expectRefusal(
+          () => service.exchange({ subjectToken: 'phsvc_abc', requestedSubject: 'person@example.com' }),
+          { oauthError: 'invalid_grant', contains: 'subject token is not valid' },
+        );
+        expect(tokens.generateTokens.called).to.equal(false);
+      } finally {
+        setOrgRepository();
+      }
     });
 
     it('refuses a token whose service account is gone', async () => {
@@ -432,6 +531,27 @@ describe('TokenExchangeService', () => {
   });
 
   describe('what the delegated token may do', () => {
+    // The person is the token's target, as on the same request's `OAuth tokens generated` line (docs/logging.md).
+    it('logs the issued token with the person as target_user_id', async () => {
+      const { service, logger } = makeService();
+      await service.exchange({
+        subjectToken: 'phsvc_abc',
+        requestedSubject: 'person@example.com',
+      });
+      expect(logger.info.args).to.deep.equal([
+        [
+          'Delegated token issued',
+          {
+            org_id: orgId,
+            service_account_id: serviceAccountId,
+            target_user_id: subjectId,
+            scopes: ['kb:read', 'semantic:write'],
+            expires_in: DELEGATED_TOKEN_LIFETIME_SECONDS,
+          },
+        ],
+      ]);
+    });
+
     it('defaults to the service token’s own scopes', async () => {
       const { service, tokens } = makeService();
       await service.exchange({

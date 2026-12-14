@@ -1,5 +1,6 @@
 'use client';
 
+import { MailSkeleton } from '@/app/(main)/workspace/components/settings-skeletons';
 import React, { useState, useEffect, useCallback } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useRouter } from 'next/navigation';
@@ -16,8 +17,8 @@ import {
   Tooltip,
 } from '@radix-ui/themes';
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
-import { LottieLoader } from '@/app/components/ui/lottie-loader';
 import { useToastStore } from '@/lib/store/toast-store';
+import { toastApiFailure } from '@/lib/api';
 import { useUserStore, selectIsAdmin, selectIsProfileInitialized } from '@/lib/store/user-store';
 import { SmtpApi } from './api';
 import { SmtpConfigurePanel } from './components/smtp-configure-panel';
@@ -112,8 +113,8 @@ export default function MailPage() {
           variant: 'success',
           title: enabled ? t('workspace.mail.toasts.turnedOn') : t('workspace.mail.toasts.turnedOff'),
         });
-      } catch {
-        addToast({ variant: 'error', title: t('workspace.mail.toasts.actionFailed') });
+      } catch (err: unknown) {
+        toastApiFailure(err, t('workspace.mail.toasts.actionFailed'));
         setTurnOffOpen(false);
         await refreshSmtpConfig();
       } finally {
@@ -131,8 +132,8 @@ export default function MailPage() {
       setIsConfigured(false);
       setDeleteOpen(false);
       addToast({ variant: 'success', title: t('workspace.mail.toasts.deleted') });
-    } catch {
-      addToast({ variant: 'error', title: t('workspace.mail.toasts.actionFailed') });
+    } catch (err: unknown) {
+      toastApiFailure(err, t('workspace.mail.toasts.actionFailed'));
       setDeleteOpen(false);
       await refreshSmtpConfig();
     } finally {
@@ -148,9 +149,7 @@ export default function MailPage() {
   // ── Loading state ─────────────────────────────────────────
   if (isLoading) {
     return (
-      <Flex align="center" justify="center" style={{ height: '100%', width: '100%' }}>
-        <LottieLoader variant="loader" size={48} showLabel />
-      </Flex>
+      <MailSkeleton />
     );
   }
 
@@ -164,7 +163,7 @@ export default function MailPage() {
             <Heading size="5" weight="medium" style={{ color: 'var(--slate-12)' }}>
               {t('workspace.mail.title')}
             </Heading>
-            <Text size="2" style={{ color: 'var(--slate-10)', marginTop: 'var(--space-1)', display: 'block' }}>
+            <Text size="2" style={{ color: 'var(--slate-11)', marginTop: 'var(--space-1)', display: 'block' }}>
               {t('workspace.mail.subtitle')}
             </Text>
           </Box>
@@ -200,7 +199,7 @@ export default function MailPage() {
             </Text>
             <Text
               size="1"
-              style={{ color: 'var(--slate-10)', display: 'block', marginTop: 2, fontWeight: 300 }}
+              style={{ color: 'var(--slate-11)', display: 'block', marginTop: 2, fontWeight: 300 }}
             >
               {t('workspace.mail.serverConfigDescription')}
             </Text>
@@ -248,7 +247,7 @@ export default function MailPage() {
                   <Text
                     size="1"
                     style={{
-                      color: 'var(--slate-10)',
+                      color: 'var(--slate-11)',
                       display: 'block',
                       marginTop: 2,
                       fontWeight: 300,
@@ -301,7 +300,7 @@ export default function MailPage() {
                   onClick={() => setPanelOpen(true)}
                   style={{ cursor: 'pointer', flexShrink: 0 }}
                 >
-                  <MaterialIcon name="settings" size={18} color="var(--slate-10)" />
+                  <MaterialIcon name="settings" size={18} color="var(--slate-11)" />
                 </IconButton>
 
                 {canManage && (

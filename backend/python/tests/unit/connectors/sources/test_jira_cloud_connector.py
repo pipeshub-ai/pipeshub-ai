@@ -41,7 +41,7 @@ import httpx
 import pytest
 from fastapi import HTTPException
 
-from app.connectors.sources.atlassian.core.jira_issue_security import IssueSecurityContext, SchemeKnowledge
+from app.ee.permission_sync.jira_issue_security import IssueSecurityContext, SchemeKnowledge
 from app.config.constants.arangodb import Connectors, MimeTypes, OriginTypes, ProgressStatus, RecordRelations
 from app.config.constants.http_status_code import HttpStatusCode
 from app.connectors.sources.atlassian.jira_cloud.connector import (
@@ -49,11 +49,13 @@ from app.connectors.sources.atlassian.jira_cloud.connector import (
     BATCH_PROCESSING_SIZE,
     DEFAULT_MAX_RESULTS,
     GROUP_MEMBER_PAGE_SIZE,
-    GROUP_PAGE_SIZE,
     ISSUE_SEARCH_FIELDS,
     USER_PAGE_SIZE,
     IncompleteSyncError,
     JiraConnector,
+)
+from app.ee.permission_sync.jira_cloud import (
+    GROUP_PAGE_SIZE,
 )
 from app.models.entities import (
     AppRole,
@@ -68,6 +70,7 @@ from app.models.entities import (
 from app.models.permission import EntityType, Permission, PermissionType
 from app.services.graph_db.common.record_visibility import RecordVisibility
 from app.services.notification.types import NotificationSeverity, NotificationType
+from app.utils.api_call import ApiCallError
 
 
 # ===========================================================================
@@ -89,6 +92,7 @@ def _make_mock_deps():
     dep.on_new_user_groups = AsyncMock()
     dep.on_new_records = AsyncMock()
     dep.on_new_record_groups = AsyncMock()
+    dep.skips_permission_writes = AsyncMock(return_value=False)
     dep.on_record_deleted = AsyncMock()
     dep.on_record_content_update = AsyncMock()
     dep.on_records_deleted_cascade = AsyncMock(return_value={
@@ -106,6 +110,9 @@ def _make_mock_deps():
     ])
     dep.get_all_app_users = AsyncMock(return_value=[])
     dep.get_record_by_external_id = AsyncMock(return_value=None)
+    # Read when the field list is unknown, to keep the sprints and points stored: a stored ticket reads back
+    # (an untyped stand-in, so nothing is kept). None would mean a stored ticket that cannot be built.
+    dep.get_typed_record_by_external_id = AsyncMock(return_value=MagicMock())
     dep.get_record_by_issue_key = AsyncMock(return_value=None)
     dep.get_records_by_parent = AsyncMock(return_value=[])
     dep.delete_records_and_relations = AsyncMock()
@@ -529,7 +536,7 @@ class TestGetProjectOptions:
         mock_ds.search_projects = AsyncMock(return_value=_make_mock_response(500))
         connector._get_fresh_datasource = AsyncMock(return_value=mock_ds)
 
-        with pytest.raises(RuntimeError, match="Failed to fetch"):
+        with pytest.raises(ApiCallError, match="Failed to fetch projects: HTTP 500"):
             await connector._get_project_options(page=1, limit=10, search=None)
 
     @pytest.mark.asyncio
@@ -539,7 +546,7 @@ class TestGetProjectOptions:
         mock_ds.search_projects = AsyncMock(return_value=None)
         connector._get_fresh_datasource = AsyncMock(return_value=mock_ds)
 
-        with pytest.raises(RuntimeError, match="Failed to fetch"):
+        with pytest.raises(ApiCallError, match="Failed to fetch projects: HTTP No response"):
             await connector._get_project_options(page=1, limit=10, search=None)
 
     @pytest.mark.asyncio
@@ -551,7 +558,7 @@ class TestGetProjectOptions:
         mock_ds.search_projects = AsyncMock(return_value=resp)
         connector._get_fresh_datasource = AsyncMock(return_value=mock_ds)
 
-        with pytest.raises(RuntimeError, match="Failed to fetch"):
+        with pytest.raises(RuntimeError, match="Failed to parse project search response"):
             await connector._get_project_options(page=1, limit=10, search=None)
 
     @pytest.mark.asyncio
@@ -752,6 +759,60 @@ class TestRunSync:
         await connector._keep_stored_records("proj-id-1")
 
         processor.note_kept_records.assert_called_once_with(connector.connector_id, ["r-live", "r-deleted"])
+
+    @pytest.mark.asyncio
+    async def test_keeping_a_whole_project_reads_no_comment_files(self) -> None:
+        """A comment's files are in the project's record group, so keeping the whole project already covers them."""
+        connector = _make_connector()
+        comment = MagicMock(id="r-comment", external_record_id="c1", record_type=RecordType.COMMENT)
+        processor = connector.data_entities_processor
+        processor.note_kept_record_group = AsyncMock()
+        processor.note_kept_records = MagicMock()
+        processor.get_records_in_record_group = AsyncMock(return_value=[comment])
+        processor.get_records_by_parent = AsyncMock(return_value=[])
+
+        await connector._keep_stored_records("proj-id-1")
+
+        processor.get_records_by_parent.assert_not_awaited()
+        processor.note_kept_records.assert_called_once_with(connector.connector_id, ["r-comment"])
+
+    @pytest.mark.asyncio
+    async def test_keeping_some_issues_keeps_them_their_files_and_comments_only(self) -> None:
+        connector = _make_connector()
+
+        def stored(rid: str, ext: str, kind: RecordType, parent: str | None = None) -> MagicMock:
+            return MagicMock(id=rid, external_record_id=ext, record_type=kind, parent_external_record_id=parent)
+
+        rows = [stored(f"r{n:04d}", f"x{n}", RecordType.TICKET) for n in range(1500)]
+        rows[5] = stored("r0005", "attachment_1", RecordType.FILE, "1")
+        rows[6] = stored("r0006", "2", RecordType.TICKET, "1")
+        rows[7] = stored("r0007", "attachment_3", RecordType.FILE, "3")
+        rows[1200] = stored("r1200", "1", RecordType.TICKET)
+        rows[1300] = stored("r1300", "c1", RecordType.COMMENT, "1")
+        rows[1499] = stored("r1499", "attachment_9", RecordType.FILE, "1")
+        after_keys: list[str | None] = []
+
+        async def scan(connector_id, group_id, limit, after_key=None, *, visibility=RecordVisibility.LIVE) -> list[MagicMock]:
+            after_keys.append(after_key)
+            return [r for r in rows if after_key is None or r.id > after_key][:limit]
+
+        processor = connector.data_entities_processor
+        processor.note_kept_record_group = AsyncMock()
+        processor.note_kept_records = MagicMock()
+        processor.get_records_in_record_group = scan
+        processor.get_records_by_parent = AsyncMock(return_value=[MagicMock(id="r-comment-file")])
+
+        await connector._keep_stored_records("proj", {"1"})
+
+        assert after_keys == [None, "r0999"]
+        kept = {rid for c in processor.note_kept_records.call_args_list for rid in c.args[1]}
+        assert kept == {"r0005", "r1200", "r1300", "r1499", "r-comment-file"}, (
+            "a sub-task is written when still in Jira; other issues' files are not kept"
+        )
+        processor.get_records_by_parent.assert_awaited_once_with(
+            connector.connector_id, "c1", RecordType.FILE.value, visibility=RecordVisibility.ALL,
+        )  # a soft-deleted file under a kept comment is kept with it
+        processor.note_kept_record_group.assert_awaited_once_with(connector.connector_id, "proj")
 
     @pytest.mark.asyncio
     async def test_run_sync_error_raises(self):

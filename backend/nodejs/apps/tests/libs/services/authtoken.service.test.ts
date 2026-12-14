@@ -5,7 +5,7 @@ import jwt from 'jsonwebtoken';
 import { AuthTokenService } from '../../../src/libs/services/authtoken.service';
 import { UnauthorizedError } from '../../../src/libs/errors/http.errors';
 import { Logger } from '../../../src/libs/services/logger.service';
-import { TokenScopes } from '../../../src/libs/enums/token-scopes.enum';
+import { TokenScopes, USER_ACTION_TOKEN_SCOPES } from '../../../src/libs/enums/token-scopes.enum';
 import { deriveUserActionSecret } from '../../../src/libs/utils/jwtKeys';
 import {
   fetchConfigJwtGenerator,
@@ -149,13 +149,42 @@ describe('AuthTokenService', () => {
     });
   });
 
+  describe('verifyUserActionToken', () => {
+    const scope = 'limited:only';
+
+    it('accepts a token signed with the user-action key that holds the scope', async () => {
+      const token = jwt.sign({ userId: 'user1', scopes: [scope] }, deriveUserActionSecret(scopedJwtSecret));
+      expect((await service.verifyUserActionToken(token, scope)).userId).to.equal('user1');
+    });
+
+    it('refuses one signed with the scoped secret, which a service holds, whatever its scope', async () => {
+      const token = service.generateScopedToken({ userId: 'user1', scopes: [scope] });
+      try {
+        await service.verifyUserActionToken(token, scope);
+        expect.fail('Should have thrown');
+      } catch (error) {
+        expect(error).to.be.instanceOf(UnauthorizedError);
+      }
+    });
+
+    it('refuses a genuine token without the scope', async () => {
+      const token = jwt.sign({ userId: 'user1', scopes: ['other:scope'] }, deriveUserActionSecret(scopedJwtSecret));
+      try {
+        await service.verifyUserActionToken(token, scope);
+        expect.fail('Should have thrown');
+      } catch (error) {
+        expect((error as UnauthorizedError).message).to.equal('Invalid scope');
+      }
+    });
+  });
+
   describe('verifyScopedToken', () => {
     it('should verify a valid scoped token with matching scope', async () => {
-      const payload = { userId: 'user1', scopes: ['token:refresh', 'send:mail'] };
+      const payload = { userId: 'user1', scopes: [TokenScopes.FETCH_CONFIG, 'send:mail'] };
       const token = service.generateScopedToken(payload);
-      const decoded = await service.verifyScopedToken(token, 'token:refresh');
+      const decoded = await service.verifyScopedToken(token, TokenScopes.FETCH_CONFIG);
       expect(decoded.userId).to.equal('user1');
-      expect(decoded.scopes).to.include('token:refresh');
+      expect(decoded.scopes).to.include(TokenScopes.FETCH_CONFIG);
     });
 
     it('should throw UnauthorizedError for non-matching scope', async () => {
@@ -174,7 +203,7 @@ describe('AuthTokenService', () => {
       const payload = { userId: 'user1' }; // no scopes field
       const token = service.generateScopedToken(payload);
       try {
-        await service.verifyScopedToken(token, 'token:refresh');
+        await service.verifyScopedToken(token, TokenScopes.FETCH_CONFIG);
         expect.fail('Should have thrown');
       } catch (error) {
         expect(error).to.be.instanceOf(UnauthorizedError);
@@ -212,6 +241,51 @@ describe('AuthTokenService', () => {
         expect(error).to.be.instanceOf(UnauthorizedError);
       }
     });
+
+    it('requires the configured audience when one is supplied', async () => {
+      const token = service.generateScopedToken({
+        scopes: ['agent-run:claim'],
+        aud: 'pipeshub-agent-harness',
+      });
+      const decoded = await service.verifyScopedToken(
+        token,
+        'agent-run:claim',
+        'pipeshub-agent-harness',
+      );
+      expect(decoded.aud).to.equal('pipeshub-agent-harness');
+
+      try {
+        await service.verifyScopedToken(token, 'agent-run:claim', 'another-service');
+        expect.fail('Should have thrown');
+      } catch (error) {
+        expect(error).to.be.instanceOf(UnauthorizedError);
+      }
+    });
+
+    // The internal conversation routes (the Slack bot's) take only a scoped
+    // service token. A service account's OAuth token never passes them: not
+    // when signed as the OAuth service signs it, and not even signed with the
+    // scoped secret, because its grant is a `scope` string, not `scopes`.
+    it("refuses a service account's OAuth token on the internal conversation routes", async () => {
+      const claims = {
+        userId: 'the-service-account',
+        orgId: 'org1',
+        client_id: 'svc-system:org1',
+        tokenType: 'oauth',
+        scope: 'conversation:chat conversation:create',
+      };
+      for (const secret of [jwtSecret, scopedJwtSecret]) {
+        try {
+          await service.verifyScopedToken(
+            jwt.sign(claims, secret),
+            TokenScopes.CONVERSATION_CREATE,
+          );
+          expect.fail('Should have thrown');
+        } catch (error) {
+          expect(error).to.be.instanceOf(UnauthorizedError);
+        }
+      }
+    });
   });
   // User-held tokens are signed with a key derived from the scoped secret so
   // services holding only the raw secret cannot accept them.
@@ -234,11 +308,71 @@ describe('AuthTokenService', () => {
       expect(decoded.userId).to.equal('user1');
     });
 
-    it('should accept a legacy raw-key token for a user-action scope', async () => {
+    it('should accept a derived-key token of every user-action scope', async () => {
+      for (const scope of USER_ACTION_TOKEN_SCOPES) {
+        const token = jwt.sign({ userId: 'user1', scopes: [scope] }, userActionSecret, {
+          expiresIn: '1h',
+        });
+        const decoded = await service.verifyScopedToken(token, scope);
+        expect(decoded.userId, scope).to.equal('user1');
+      }
+    });
+
+    it('should reject a raw-key token of every user-action scope', async () => {
+      for (const scope of USER_ACTION_TOKEN_SCOPES) {
+        const token = jwt.sign({ userId: 'user1', scopes: [scope] }, scopedJwtSecret, {
+          expiresIn: '1h',
+        });
+        await expectRejected(token, scope, 'Invalid token');
+      }
+    });
+
+    it('should reject a raw-key password-reset token even when it names a session', async () => {
+      const token = jwt.sign(
+        { userId: 'user1', scopes: [TokenScopes.PASSWORD_RESET], sid: 's1', jti: 't1' },
+        scopedJwtSecret,
+        { expiresIn: '1h' },
+      );
+      await expectRejected(token, TokenScopes.PASSWORD_RESET, 'Invalid token');
+    });
+
+    it('should reject a raw-key refresh token that names no session', async () => {
+      const token = service.generateScopedToken({
+        userId: 'user1',
+        orgId: 'org1',
+        sst: Date.now(),
+        scopes: [TokenScopes.TOKEN_REFRESH],
+      });
+      await expectRejected(token, TokenScopes.TOKEN_REFRESH, 'Invalid token');
+    });
+
+    it('should reject a raw-key refresh token that names half a session', async () => {
+      for (const half of [{ sid: 's1' }, { jti: 't1' }, { sid: '', jti: 't1' }, { sid: 's1', jti: 1 }]) {
+        const token = service.generateScopedToken({
+          userId: 'user1',
+          scopes: [TokenScopes.TOKEN_REFRESH],
+          ...half,
+        });
+        await expectRejected(token, TokenScopes.TOKEN_REFRESH, 'Invalid token');
+      }
+    });
+
+    it('should reject a raw-key refresh token even when it names a session', async () => {
       const token = service.generateScopedToken({
         userId: 'user1',
         scopes: [TokenScopes.TOKEN_REFRESH],
+        sid: 's1',
+        jti: 't1',
       });
+      await expectRejected(token, TokenScopes.TOKEN_REFRESH, 'Invalid token');
+    });
+
+    it('should still accept a derived-key refresh token that names no session', async () => {
+      const token = jwt.sign(
+        { userId: 'user1', orgId: 'org1', sst: Date.now(), scopes: [TokenScopes.TOKEN_REFRESH] },
+        userActionSecret,
+        { expiresIn: '1h' },
+      );
       const decoded = await service.verifyScopedToken(token, TokenScopes.TOKEN_REFRESH);
       expect(decoded.userId).to.equal('user1');
     });
@@ -289,14 +423,14 @@ describe('AuthTokenService', () => {
       }
     });
 
-    it('should give the expiry, not the signature mismatch, as the cause for an expired legacy token', async () => {
+    it('should give the signature mismatch as the cause for an expired raw-key refresh token', async () => {
       const token = service.generateScopedToken(
-        { userId: 'user1', scopes: [TokenScopes.TOKEN_REFRESH] },
+        { userId: 'user1', scopes: [TokenScopes.TOKEN_REFRESH], sid: 's1', jti: 't1' },
         '-1s',
       );
       const error = await rejection(token);
       expect(error).to.be.instanceOf(UnauthorizedError);
-      expect(error.cause).to.be.instanceOf(jwt.TokenExpiredError);
+      expect((error.cause as Error).message).to.equal('invalid signature');
     });
   });
 

@@ -91,7 +91,7 @@ function UploadItemRow({ item }: UploadItemRowProps) {
             }}
             aria-hidden
           >
-            <MaterialIcon name="error" size={16} color="var(--red-9)" />
+            <MaterialIcon name="error" size={16} color="var(--red-11)" />
           </Box>
         );
       default:
@@ -153,7 +153,7 @@ function UploadItemRow({ item }: UploadItemRowProps) {
           }}
         >
           {item.type === 'folder' ? (
-            <MaterialIcon name="folder" size={16} color="var(--accent-9)" />
+            <MaterialIcon name="folder" size={16} color="var(--accent-11)" />
           ) : (
             <FileIcon filename={item.name} size={16} />
           )}
@@ -187,12 +187,12 @@ function UploadItemRow({ item }: UploadItemRowProps) {
                   {reason}
                 </Text>
               ))}
-              <Text size="1" style={{ color: 'var(--slate-9)' }}>
+              <Text size="1" style={{ color: 'var(--slate-11)' }}>
                 {formatSize(item.size)}
               </Text>
             </Flex>
           ) : (
-            <Text size="1" style={{ color: 'var(--slate-9)' }}>
+            <Text size="1" style={{ color: 'var(--slate-11)' }}>
               {formatSize(item.size)}
             </Text>
           )}
@@ -249,9 +249,14 @@ function SessionCard({ group, filter }: { group: SessionGroup; filter: TrackerTa
     <Box
       style={{
         border: '1px solid var(--olive-3)',
+        // The header carries the top edge, so it stays visible when the header sticks.
+        borderTop: 'none',
         borderRadius: 'var(--radius-2)',
-        background: 'var(--olive-1)',
-        overflow: 'hidden',
+        // Clear, so the tray's frost shows through between the rows.
+        background: 'transparent',
+        // clip (not hidden) keeps the rounded corners without making the card a scroll
+        // container, so the header can stay stuck to the tray's scroll area.
+        overflow: 'clip',
       }}
     >
       {/* Session header */}
@@ -259,7 +264,7 @@ function SessionCard({ group, filter }: { group: SessionGroup; filter: TrackerTa
         align="center"
         justify="between"
         gap="2"
-        style={{ padding: '8px 10px', background: 'var(--olive-2)' }}
+        style={{ padding: '8px 10px', background: 'var(--olive-2)', borderTop: '1px solid var(--olive-3)', position: 'sticky', top: 0, zIndex: 1 }}
       >
         <Flex direction="column" gap="0" style={{ minWidth: 0, flex: 1 }}>
           <Text
@@ -275,7 +280,7 @@ function SessionCard({ group, filter }: { group: SessionGroup; filter: TrackerTa
           >
             {label}
           </Text>
-          <Text size="1" style={{ color: 'var(--slate-9)' }}>
+          <Text size="1" style={{ color: 'var(--slate-11)' }}>
             {completed}/{total}
             {failed > 0 ? ` · ${t('uploadProgress.tab_failed', { defaultValue: 'Failed' })}: ${failed}` : ''}
             {inFlight > 0 ? ` · ${inFlight} ${t('uploadProgress.status.uploading', { defaultValue: 'uploading' })}` : ''}
@@ -364,6 +369,27 @@ export function UploadProgressTracker() {
     return () => window.removeEventListener('beforeunload', handler);
   }, [hasActiveUploads]);
 
+  // Keep the body mounted through the collapse transition, then drop it (a huge list costs nothing while closed).
+  const [bodyMounted, setBodyMounted] = useState(!isCollapsed);
+  const [bodyOpen, setBodyOpen] = useState(!isCollapsed);
+  useEffect(() => {
+    if (!isCollapsed) {
+      setBodyMounted(true);
+      // Both frames are cancelled on cleanup, so a pending open cannot reverse a collapse.
+      let inner = 0;
+      const outer = requestAnimationFrame(() => {
+        inner = requestAnimationFrame(() => setBodyOpen(true));
+      });
+      return () => {
+        cancelAnimationFrame(outer);
+        cancelAnimationFrame(inner);
+      };
+    }
+    setBodyOpen(false);
+    const timer = setTimeout(() => setBodyMounted(false), 260);
+    return () => clearTimeout(timer);
+  }, [isCollapsed]);
+
   if (!isVisible || items.length === 0) {
     return null;
   }
@@ -372,6 +398,21 @@ export function UploadProgressTracker() {
     <>
       {/* Spinner animation keyframes */}
       <style jsx global>{`
+        @keyframes upload-tray-in {
+          from {
+            opacity: 0;
+            transform: translateY(8px);
+          }
+          to {
+            opacity: 1;
+            transform: none;
+          }
+        }
+        @media (prefers-reduced-motion: reduce) {
+          [data-testid='upload-progress-tracker'] {
+            animation: none !important;
+          }
+        }
         @keyframes spin {
           from {
             transform: rotate(0deg);
@@ -389,12 +430,15 @@ export function UploadProgressTracker() {
           bottom: '24px',
           right: '24px',
           width: 'min(360px, calc(100vw - 32px))',
-          background: 'var(--olive-2)',
+          background: 'var(--frost-bg-strong)',
+          backdropFilter: 'var(--frost-filter)',
+          WebkitBackdropFilter: 'var(--frost-filter)',
           border: '1px solid var(--olive-3)',
           borderRadius: 'var(--radius-2)',
           overflow: 'hidden',
           zIndex: 1000,
           padding: 'var(--space-4)',
+          animation: 'upload-tray-in 240ms ease both',
         }}
       >
         {/* Header */}
@@ -402,7 +446,9 @@ export function UploadProgressTracker() {
           align="center"
           justify="between"
           style={{
-            paddingBottom: 'var(--space-4)',
+            // No gap or divider while closed: the header is the whole tray.
+            paddingBottom: isCollapsed ? 0 : 'var(--space-4)',
+            transition: 'padding-bottom 240ms ease',
           }}
         >
           <Flex direction="column" gap="1">
@@ -419,7 +465,7 @@ export function UploadProgressTracker() {
                     total: totalCount,
                   })}
             </Text>
-            <Text size="1" style={{ color: 'var(--slate-9)' }}>
+            <Text size="1" style={{ color: 'var(--slate-11)' }}>
               {failedCount > 0
                 ? t('uploadProgress.uploadedAndFailedSize', {
                     uploaded: formatSize(completedBytes),
@@ -430,26 +476,40 @@ export function UploadProgressTracker() {
           </Flex>
           <Flex align="center" gap="4">
             <IconButton
+              aria-label={isCollapsed ? t('common.expand') : t('common.collapse')}
               variant="ghost"
               color="gray"
               size="1"
               onClick={() => setCollapsed(!isCollapsed)}
             >
-              <MaterialIcon
-                name={isCollapsed ? 'expand_less' : 'expand_more'}
-                size={16}
-                color="var(--slate-10)"
-              />
+              <span
+                style={{
+                  display: 'inline-flex',
+                  transition: 'transform 240ms ease',
+                  transform: isCollapsed ? 'rotate(180deg)' : 'none',
+                }}
+              >
+                <MaterialIcon name="expand_more" size={16} color="var(--slate-11)" />
+              </span>
             </IconButton>
-            <IconButton variant="ghost" color="gray" size="1" onClick={clearAll}>
-              <MaterialIcon name="close" size={16} color="var(--slate-10)" />
+            <IconButton aria-label={t('common.clearAll')} variant="ghost" color="gray" size="1" onClick={clearAll}>
+              <MaterialIcon name="close" size={16} color="var(--slate-11)" />
             </IconButton>
           </Flex>
         </Flex>
+        <Box
+          style={{
+            display: 'grid',
+            gridTemplateRows: bodyOpen ? '1fr' : '0fr',
+            opacity: bodyOpen ? 1 : 0,
+            transition: 'grid-template-rows 240ms ease, opacity 200ms ease',
+          }}
+        >
+        <Box style={{ minHeight: 0, overflow: 'hidden' }}>
         <Box style={{ height: '1px', background: 'var(--olive-3)' }} />
 
         {/* Filter tabs — view all, only completed, or only failed. */}
-        {!isCollapsed && (
+        {bodyMounted && (
           <Flex gap="1" style={{ paddingTop: 'var(--space-3)' }}>
             {TRACKER_TABS.map((tab) => {
               const isActive = activeTab === tab;
@@ -492,7 +552,7 @@ export function UploadProgressTracker() {
         )}
 
         {/* Content - stacked session cards */}
-        {!isCollapsed && (
+        {bodyMounted && (
           <Box
             className="no-scrollbar"
             style={{
@@ -501,7 +561,8 @@ export function UploadProgressTracker() {
               // by scrolling within it.
               maxHeight: 'min(360px, 45vh)',
               overflowY: 'auto',
-              paddingTop: 'var(--space-4)',
+              // Margin, not padding: sticky headers stick inside the padding, so padding would let rows show above them.
+              marginTop: 'var(--space-4)',
             }}
           >
             <Flex direction="column" gap="3">
@@ -509,7 +570,7 @@ export function UploadProgressTracker() {
                 <Text
                   size="1"
                   style={{
-                    color: 'var(--slate-9)',
+                    color: 'var(--slate-11)',
                     textAlign: 'center',
                     padding: 'var(--space-4) 0',
                   }}
@@ -524,6 +585,8 @@ export function UploadProgressTracker() {
             </Flex>
           </Box>
         )}
+        </Box>
+        </Box>
       </Box>
     </>
   );

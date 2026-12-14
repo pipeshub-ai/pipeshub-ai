@@ -83,6 +83,10 @@ class OutlookRecordsDb(FakeRecordsDb):
         self.deleted_external: list[str] = []
         self.deleted_record_groups: list[str] = []
         self.withdrawn: list[str] = []
+        self.kept_records: list[str] = []
+        self.kept_record_groups: list[str] = []
+        self.child_group_reads: list[str] = []
+        self.fail_child_group_reads = False
 
     async def get_all_app_users(self, connector_id: str, **_: object) -> list[Any]:
         return list(self.app_users)
@@ -100,6 +104,25 @@ class OutlookRecordsDb(FakeRecordsDb):
         self.records.pop(external_id, None)
         for key in [k for k, r in self.records.items() if r.parent_external_record_id == external_id]:
             self.records.pop(key)
+
+    def note_kept_records(self, connector_id: str, record_ids: list[str]) -> None:
+        self.kept_records.extend(record_ids)
+
+    async def note_kept_record_group(self, connector_id: str, external_group_id: str) -> None:
+        self.kept_record_groups.append(external_group_id)
+
+    async def get_nodes_by_filters(
+        self, collection: str, filters: dict[str, Any], return_fields: list[str] | None = None, *, raise_on_error: bool = False,
+    ) -> list[dict[str, Any]]:
+        """Only the child folder lookup: record groups by parentExternalGroupId."""
+        assert collection == CollectionNames.RECORD_GROUPS.value and set(filters) == {"connectorId", "parentExternalGroupId"}
+        parent = filters["parentExternalGroupId"]
+        self.child_group_reads.append(parent)
+        if self.fail_child_group_reads:
+            if raise_on_error:
+                raise RuntimeError("database unavailable")
+            return []
+        return [{"externalGroupId": g.external_group_id} for g in self.record_groups.values() if g.parent_external_group_id == parent]
 
     def full_sync_running(self, connector_id: str) -> bool:
         # run_full_sync installs begin_full_sync_run on the instance for the run's length.
@@ -428,11 +451,13 @@ class TestMailDelta:
         mailbox_id = "mailbox:u-ana"
         assert db.record_groups[mailbox_id].permission_model == PermissionModel.RECORD_GROUP_LEVEL
         assert db.record_groups[mailbox_id].inherit_permissions is False
-        assert [(p.email, p.type) for p in db.record_group_permissions[mailbox_id]] == [(ANA, PermissionType.OWNER)]
+        assert [(p.email, p.external_id, p.type) for p in db.record_group_permissions[mailbox_id]] == [
+            (ANA, "u-ana", PermissionType.OWNER)]
         assert db.record_groups[INBOX].parent_external_group_id == mailbox_id
         assert db.record_groups[INBOX].permission_model == PermissionModel.RECORD_GROUP_LEVEL
-        assert db.record_groups[INBOX].inherit_permissions is True
-        assert db.record_group_permissions[INBOX] == []
+        # A folder inherits nothing (its parent folder's readers may not read it) and carries the mailbox's grant.
+        assert db.record_groups[INBOX].inherit_permissions is False
+        assert [(p.email, p.type) for p in db.record_group_permissions[INBOX]] == [(ANA, PermissionType.OWNER)]
         assert api.calls("GET", "/v1.0/users/u-bo/mailFolders") == [], "only users active in PipesHub are synced"
 
     async def test_next_sync_uses_the_saved_link_and_applies_deletes_edits_and_moves(

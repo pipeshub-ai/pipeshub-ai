@@ -26,8 +26,10 @@
 #   HEALTH_WAIT_SECS       installer health deadline (default: 600 slim/eval, 720 full)
 #   PIPESHUB_SMOKE_KEEP=1  leave the stack running (skip uninstall)
 #   PIPESHUB_EXPECT_VERSION, PIPESHUB_EXPECT_COMMIT
-#                          when set, /api/v1/health must report this build
+#                          when set, the app container must carry this build (the
+#                          build Node reports; /api/v1/health shows it to an admin only)
 #   PUBLISHED_HUB_SMOKE_DIAG  directory to copy logs/health.json on failure
+#   PIPESHUB_SMOKE_FOOTPRINT=1  measure memory (footprint.py); eval fails over budget
 # ==============================================================================
 set -euo pipefail
 
@@ -39,6 +41,25 @@ LOG_PREFIX="published_hub_smoke"
 EXPECTED_IMAGE_PREFIX="pipeshubai/pipeshub-ai"
 
 die() { echo "${LOG_PREFIX}: $*" >&2; exit 1; }
+
+# The files a real install puts beside docker-compose.yml. The root install.sh (the `curl | bash` path) downloads exactly the set its own
+# ``compose_download_files`` names; this run stands in for it, so it stages that same set, read from install.sh itself rather than copied
+# from it: a file the compose file needs that install.sh does not download is then missing here too and fails the smoke as it would fail an
+# install. Nothing beyond the set is staged.
+# Usage: stage_install_downloads ROOT_INSTALLER SOURCE_DIR COMPOSE_FILE DEST_DIR
+stage_install_downloads() {
+  local root_installer="$1" src="$2" compose="$3" dest="$4" fn rel
+  fn="$(sed -n '/^compose_download_files() {/,/^}/p' "$root_installer")"
+  [[ -n "$fn" ]] || { echo "${LOG_PREFIX:-smoke}: $root_installer has no compose_download_files" >&2; return 1; }
+  eval "$fn"
+  while IFS= read -r rel; do
+    [[ -n "$rel" ]] || continue
+    case "$rel" in /* | ../* | */../* | *..) echo "${LOG_PREFIX:-smoke}: $rel leaves the install directory" >&2; return 1 ;; esac
+    [[ -e "$src/$rel" ]] || { echo "${LOG_PREFIX:-smoke}: install.sh downloads $rel, which is not beside the compose file" >&2; return 1; }
+    mkdir -p "$dest/$(dirname "$rel")" && cp -R "$src/$rel" "$dest/$rel" || return 1
+  done < <(compose_download_files "$compose")
+}
+
 
 if [[ ! -f "$INNER_INSTALLER" || ! -f "$COMPOSE_FILE_SRC" ]]; then
   die "missing installer or docker-compose.yml"
@@ -151,7 +172,10 @@ trap cleanup EXIT
 
 cp "$COMPOSE_FILE_SRC" "$WORK/docker-compose.yml"
 cp "$INNER_INSTALLER" "$WORK/install.sh"
+# the compose file names ./seccomp/qdrant-io-uring.json (the profile that lets Qdrant use io_uring): it must sit beside it
+[[ -d "$COMPOSE_DIR/seccomp" ]] && cp -R "$COMPOSE_DIR/seccomp" "$WORK/seccomp"
 chmod +x "$WORK/install.sh"
+stage_install_downloads "$(cd "$COMPOSE_DIR/../.." && pwd)/install.sh" "$COMPOSE_DIR" "$COMPOSE_FILE_SRC" "$WORK" || exit 1
 
 echo "${LOG_PREFIX}: deploy=${DEPLOY_TYPE} graph=${GRAPH_DB:-default} project=${PROJECT} port=${PORT} image=${EXPECTED_IMAGE_PREFIX}:${IMAGE_TAG}"
 echo "${LOG_PREFIX}: workdir=${WORK}"
@@ -264,9 +288,12 @@ then
 fi
 
 if [[ -n "${PIPESHUB_EXPECT_VERSION:-}" || -n "${PIPESHUB_EXPECT_COMMIT:-}" ]]; then
-  BUILD_URL="http://localhost:${PORT}/api/v1/health"
-  if ! curl --connect-timeout 10 --max-time 30 -sf "$BUILD_URL" -o "$WORK/build.json"; then
-    die "host cannot reach ${BUILD_URL}"
+  # R41OPS-FU-8: the unauthenticated health answer no longer names the build. Node reads it from these two
+  # variables in a container (build-info.utils.ts), so they are what the image reports.
+  BUILD_URL="the app container's APP_VERSION and GIT_COMMIT"
+  if ! docker exec "$APP_ID" sh -c 'printf "{\"build\":{\"version\":\"%s\",\"commitId\":\"%s\"}}" "${APP_VERSION:-}" "${GIT_COMMIT:-}"' \
+    > "$WORK/build.json"; then
+    die "cannot read ${BUILD_URL}"
   fi
   if ! python3 - "$WORK/build.json" "${PIPESHUB_EXPECT_VERSION:-}" "${PIPESHUB_EXPECT_COMMIT:-}" <<'PY'
 import json, sys
@@ -292,6 +319,21 @@ UI_CODE="$(curl --connect-timeout 10 --max-time 30 -s -o /dev/null -w '%{http_co
   "http://localhost:${PORT}/" || echo fail)"
 if [[ "$UI_CODE" != "200" ]]; then
   die "UI returned HTTP ${UI_CODE} (expected 200)"
+fi
+
+# S1 (P0.9): the shipped eval profile must fit its laptop memory budget.
+if [[ "${PIPESHUB_SMOKE_FOOTPRINT:-}" == "1" ]]; then
+  sleep "${FOOTPRINT_SETTLE_SECS:-60}"
+  python3 "$SCRIPT_DIR/footprint.py" measure --project "$PROJECT" \
+    --label "${DEPLOY_TYPE}-smoke" --out "$WORK/footprint.json"
+  if [[ -n "$DIAG_DIR" ]]; then
+    mkdir -p "$DIAG_DIR"
+    cp "$WORK/footprint.json" "$DIAG_DIR/"
+  fi
+  if [[ "$DEPLOY_TYPE" == "eval" ]]; then
+    python3 "$SCRIPT_DIR/footprint.py" check "$WORK/footprint.json" \
+      || die "eval profile is over its memory budget"
+  fi
 fi
 
 echo "${LOG_PREFIX}: ok (deploy=${DEPLOY_TYPE} graph=${DATA_STORE} image=${GOT_IMAGE} UI 200, core services healthy)"

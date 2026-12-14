@@ -8,7 +8,6 @@ import re
 from dataclasses import dataclass, field
 from collections import defaultdict
 from datetime import datetime, timezone
-from enum import Enum
 from logging import Logger
 from typing import (
     Any,
@@ -36,11 +35,18 @@ from app.config.constants.arangodb import (
 from app.config.constants.http_status_code import HttpStatusCode
 from app.connectors.core.constants import IconPaths
 from app.connectors.core.base.connector.connector_service import BaseConnector, ConnectorInitError
+from app.connectors.core.base.connector.failure_notices import (
+    SyncIncompleteError,
+    SyncRunState,
+    notify_init_failed,
+    reports_failed_sync,
+)
 from app.connectors.core.base.data_processor.data_source_entities_processor import (
     DataSourceEntitiesProcessor,
 )
 from app.connectors.core.base.data_store.data_store import DataStoreProvider
 from app.connectors.core.base.error.stream_errors import (
+    is_source_outage,
     raise_for_stream_fetch,
     to_stream_error,
 )
@@ -72,19 +78,20 @@ from app.connectors.core.registry.filters import (
     SyncFilterKey,
     load_connector_filters,
 )
-from app.connectors.sources.zammad.access import GroupReaders, RoleAccess, UserAccess, is_external
 from app.connectors.sources.zammad.common.apps import ZammadApp
 from app.connectors.sources.zammad.kb_access import (
     ARCHIVED,
     DRAFT,
     INTERNAL,
     PUBLISHED,
-    CategoryAccess,
     answer_changed_at,
     answer_state,
 )
+from app.connectors.sources.zammad.read_outcome import ReadOutcome, read_failure
 from app.connectors.utils.record_ids import new_record_id
 from app.connectors.utils.value_mapper import ValueMapper
+from app.ee.permission_sync.zammad import ZammadPermissionsMixin
+from app.ee.permission_sync.zammad_access import GroupReaders, RoleAccess, UserAccess, is_external
 from app.models.blocks import (
     Block,
     BlockGroup,
@@ -97,7 +104,6 @@ from app.models.blocks import (
     GroupType,
 )
 from app.models.entities import (
-    AppRole,
     AppUser,
     AppUserGroup,
     FileRecord,
@@ -224,7 +230,7 @@ class ZammadReadError(Exception):
         self.burst = burst
 
 
-class ZammadSyncIncompleteError(Exception):
+class ZammadSyncIncompleteError(SyncIncompleteError):
     """Part of a sync could not be read or written; raised once the rest has run.
 
     Everything that was read is written first, and nothing is removed on the
@@ -236,38 +242,6 @@ class ZammadSyncIncompleteError(Exception):
     def __init__(self, parts: list[str]) -> None:
         super().__init__("Zammad sync incomplete: " + "; ".join(parts))
         self.parts = parts
-
-
-class ReadOutcome(Enum):
-    """How far a read of who belongs where got, which decides what may be written from it."""
-
-    COMPLETE = "complete"
-    # Stopped for a reason that passes (no answer, a timeout, a rate limit, a server
-    # error): replacing stored members with what was read would take access from
-    # everyone not read, so what is stored stays until a sync reads it all.
-    INTERRUPTED = "interrupted"
-    # Zammad refused it (401, 403 and other 4xx), which repeats every sync until the
-    # token or Zammad is changed. Keeping stored members would keep access no one can
-    # check, so the write goes ahead without what couldn't be read: access fails closed.
-    REFUSED = "refused"
-
-
-# Client errors that pass with time, unlike the rest of 4xx.
-RETRYABLE_CLIENT_ERRORS = frozenset({408, HttpStatusCode.TOO_MANY_REQUESTS.value})
-
-
-def read_failure(status_code: int | None) -> ReadOutcome:
-    """The outcome of a read Zammad answered with ``status_code`` instead of the data.
-
-    No status means no answer at all (a network error, or a body that wasn't JSON).
-    """
-    if (
-        isinstance(status_code, int)
-        and HttpStatusCode.BAD_REQUEST.value <= status_code < HttpStatusCode.INTERNAL_SERVER_ERROR.value
-        and status_code not in RETRYABLE_CLIENT_ERRORS
-    ):
-        return ReadOutcome.REFUSED
-    return ReadOutcome.INTERRUPTED
 
 
 # Zammad link type to RecordRelations mapping
@@ -367,7 +341,7 @@ ZAMMAD_LINK_OBJECT_MAP: Dict[str, RecordType] = {
         ))
     )\
     .build_decorator()
-class ZammadConnector(BaseConnector):
+class ZammadConnector(ZammadPermissionsMixin, BaseConnector):
     """
     Zammad connector for syncing tickets, articles, knowledge base, and users from Zammad
     """
@@ -444,6 +418,74 @@ class ZammadConnector(BaseConnector):
         self._synced_group_ids: set[str] | None = None
         # Zammad before 6.5 has no only_total_count; then reconciliation lists every held ticket.
         self._ticket_count_unsupported = False
+        self.run_state = SyncRunState()
+        if self.resilience is not None:
+            # A part left unread by a rate limit is read by the next run: nobody has anything to fix.
+            self.resilience.on_throttle_outlasted = self._note_rate_limited
+
+    def _note_rate_limited(self) -> None:
+        self.run_state.rate_limited = True
+
+    async def on_background_init_failed(self, error: Optional[Exception]) -> None:
+        await notify_init_failed(self, "Zammad", error)
+
+    def _token_in_use(self) -> object:
+        get_client = getattr(self.external_client, "get_client", None)
+        return getattr(get_client(), "token", None) if callable(get_client) else None
+
+    async def _still_holds(self, token: object) -> bool:
+        """Whether ``token`` is still the one stored. A token saved while a request was refused only reaches
+        the client on the next read of the config, so the client alone cannot tell."""
+        try:
+            await self._get_fresh_datasource()
+        except Exception as e:
+            self.logger.warning("Could not read the stored Zammad access token: %s", type(e).__name__)
+            return False
+        return self._token_in_use() == token
+
+    async def _stop_if_signed_out(self) -> bool:
+        """Raise when Zammad no longer accepts the access token: nothing written after that could be trusted.
+        True when Zammad confirmed it accepts the token the last read used, False when that could not be
+        checked. Asked with the token stored now, so one saved during the run is the one checked."""
+        read_with = self._token_in_use()
+        try:
+            datasource = await self._get_fresh_datasource()
+            checked_with = self._token_in_use()
+            me = await datasource.get_current_user()
+        except Exception as e:
+            self.logger.warning("Could not check whether Zammad still accepts the access token: %s", e)
+            return False
+        if me.status_code == HttpStatusCode.UNAUTHORIZED.value and not await self._still_holds(checked_with):
+            # Refused the token stored when the check started; the one saved since is still untried.
+            self.logger.warning(
+                "Zammad: the access token was replaced while it was checked; members stay as stored until the "
+                "next sync reads them with the new one"
+            )
+            return False
+        if me.status_code == HttpStatusCode.UNAUTHORIZED.value:
+            self.logger.error(
+                "Zammad rejected the access token (HTTP 401: %s). It was revoked, expired or is wrong, or API token "
+                "access is turned off. The sync stops until the token is replaced.", me.error or me.message,
+            )
+            raise self.run_state.reject(
+                "Zammad no longer accepts this connector's access token. Syncing stopped and nothing was removed. "
+                "Create a new token in Zammad and save it in the connector's settings, and check that API token "
+                "access is turned on (Admin > System > API)."
+            )
+        if getattr(me, "success", False) is True:
+            if self._token_in_use() != read_with:
+                # The new token works, which says nothing about the read the old one was refused.
+                self.logger.warning(
+                    "Zammad: the access token was replaced during the sync; members stay as stored until the "
+                    "next sync reads them with the new one"
+                )
+                return False
+            return True
+        self.logger.warning(
+            "Could not check whether Zammad still accepts the access token (HTTP %s: %s)",
+            me.status_code, me.error or me.message,
+        )
+        return False
 
     async def init(self) -> bool:
         """
@@ -572,6 +614,7 @@ class ZammadConnector(BaseConnector):
 
     # ==================== MAIN SYNC ORCHESTRATION ====================
 
+    @reports_failed_sync("Zammad")
     async def run_sync(self) -> None:
         """Main sync orchestration method"""
         self.logger.info(f"🔄 Starting Zammad sync for connector {self.connector_id}")
@@ -581,6 +624,7 @@ class ZammadConnector(BaseConnector):
             if not self.external_client:
                 await self.init()
 
+            # Fails early when the connector's config or token is missing.
             await self._get_fresh_datasource()
 
             # Load filters
@@ -602,20 +646,34 @@ class ZammadConnector(BaseConnector):
             roles_data, roles_read = await self._fetch_roles()
             if roles_read is not ReadOutcome.COMPLETE:
                 self._incomplete.append(f"the role list ({roles_read.value})")
+            # Refused to a dead token is not refused to this account. Until Zammad says which it is,
+            # the refusal could be either, so members stay as stored.
+            sign_in_unconfirmed = False
+            if roles_read is ReadOutcome.REFUSED:
+                sign_in_unconfirmed = not await self._stop_if_signed_out()
             roles = {int(r["id"]): RoleAccess.from_role(r) for r in roles_data if str(r.get("id", "")).isdigit()}
 
             # Step 2: Fetch and sync users
             self.logger.info("👤 Step 2: Syncing users...")
             users, user_email_map = await self._fetch_users(roles if roles_read is ReadOutcome.COMPLETE else None)
+            if self._users_read is ReadOutcome.REFUSED:
+                sign_in_unconfirmed = not await self._stop_if_signed_out() or sign_in_unconfirmed
+            if sign_in_unconfirmed:
+                self._incomplete.append("the check that Zammad still accepts the access token")
             if users:
                 await self.data_entities_processor.on_new_app_users(users)
                 self.logger.info(f"✅ Synced {len(users)} users")
             if self._users_read is not ReadOutcome.COMPLETE:
                 self._incomplete.append(f"the user list ({self._users_read.value})")
+            if ReadOutcome.REFUSED in (self._users_read, roles_read):
+                self.run_state.note(
+                    "Zammad refused the list of users or roles, so access is not up to date. Give the connector's "
+                    "token the ticket.agent and admin.role permissions."
+                )
             # Group and role members are built from the user and role lists, and
             # writing them replaces what is stored: from a list cut short, everyone
             # not on it would lose access through every group and role.
-            keep_members = ReadOutcome.INTERRUPTED in (self._users_read, roles_read)
+            keep_members = ReadOutcome.INTERRUPTED in (self._users_read, roles_read) or sign_in_unconfirmed
             readers = GroupReaders(self._user_access, roles)
 
             # Step 3: Fetch and sync groups (creates BOTH RecordGroups AND UserGroups)
@@ -655,6 +713,7 @@ class ZammadConnector(BaseConnector):
             await self._sync_knowledge_bases()
 
             if self._incomplete:
+                await self._stop_if_signed_out()
                 # Everything readable has been written; the run still must not count as a success.
                 raise ZammadSyncIncompleteError(self._incomplete)
             self.logger.info(f"✅ Zammad sync completed for connector {self.connector_id}")
@@ -868,6 +927,10 @@ class ZammadConnector(BaseConnector):
                     # Zammad before 6.5 lists groups to admin.group only.
                     hint = "; before Zammad 6.5 the token needs the admin.group permission"
                 self._incomplete.append(f"the group list ({outcome.value}{hint})")
+                if response.status_code == HttpStatusCode.FORBIDDEN.value:
+                    self.run_state.note(
+                        "Zammad refused the list of groups. Give the connector's token the admin.group permission."
+                    )
                 self.logger.warning(
                     f"Failed to fetch groups from Zammad (page {page}, HTTP {response.status_code}){hint}"
                 )
@@ -959,90 +1022,6 @@ class ZammadConnector(BaseConnector):
             source_created_at=created_at if created_at else None,
             source_updated_at=updated_at if updated_at else None,
         )
-
-    async def _fetch_roles(self) -> tuple[list[dict[str, Any]], ReadOutcome]:
-        """Every role, with its permission names (``expand``), and how far the read got."""
-        datasource = await self._get_fresh_datasource()
-        roles: list[dict[str, Any]] = []
-        page = 1
-        per_page = 100
-        while True:
-            response = await datasource.list_roles(page=page, per_page=per_page, expand=True)
-            if not response.success:
-                outcome = read_failure(response.status_code)
-                hint = ""
-                if response.status_code == HttpStatusCode.FORBIDDEN.value:
-                    # Zammad before 6.5 lists roles to admin.role only.
-                    hint = "; before Zammad 6.5 the token needs the admin.role permission"
-                self.logger.warning(
-                    f"Failed to read Zammad roles (page {page}, HTTP {response.status_code}){hint}: "
-                    f"{response.error or response.message}"
-                )
-                return roles, outcome
-            data = response.data
-            if not data:
-                return roles, ReadOutcome.COMPLETE
-            if not isinstance(data, list) or not all(isinstance(r, dict) for r in data):
-                self.logger.warning(f"Zammad answered the role list (page {page}) with something that is not a list of roles")
-                return roles, ReadOutcome.INTERRUPTED
-            if any(r.get("permission_ids") and not isinstance(r.get("permissions"), list) for r in data):
-                # Without the names nobody would count as an agent, and every member list would be emptied.
-                self.logger.warning("Zammad listed roles without their permission names (expand); members stay as stored")
-                return roles, ReadOutcome.INTERRUPTED
-            roles.extend(data)
-            if len(data) < per_page:
-                return roles, ReadOutcome.COMPLETE
-            page += 1
-
-    async def _sync_roles(
-        self,
-        roles_data: list[dict[str, Any]],
-        user_email_map: Dict[str, AppUser]
-    ) -> None:
-        """Write the roles as AppRoles with their members.
-
-        An inactive role is written with no members: Zammad grants nothing
-        through it, so nobody keeps knowledge-base access through it.
-        """
-        app_roles: list[tuple[AppRole, list[AppUser]]] = []
-        for role_data in roles_data:
-            role_id = role_data.get("id")
-            if not role_id:
-                continue
-
-            role_name = role_data.get("name", f"Role {role_id}")
-            active = role_data.get("active", True) is not False
-
-            # Parse timestamps
-            created_at = self._parse_zammad_datetime(role_data.get("created_at", ""))
-            updated_at = self._parse_zammad_datetime(role_data.get("updated_at", ""))
-
-            # Get users assigned to this role by checking user_id_to_data mapping
-            role_users: list[AppUser] = []
-            if active:
-                for user_data in self._user_id_to_data.values():
-                    if role_id in user_data.get("role_ids", []):
-                        email = user_data.get("email")
-                        if email and email in user_email_map:
-                            role_users.append(user_email_map[email])
-
-            app_role = AppRole(
-                id=str(uuid4()),
-                org_id=self.data_entities_processor.org_id,
-                source_role_id=str(role_id),
-                connector_id=self.connector_id,
-                app_name=Connectors.ZAMMAD,
-                name=role_name,
-                source_created_at=created_at if created_at else None,
-                source_updated_at=updated_at if updated_at else None,
-            )
-            app_roles.append((app_role, role_users))
-
-        if app_roles:
-            await self.data_entities_processor.on_new_app_roles(app_roles)
-            self.logger.info(f"✅ Synced {len(app_roles)} roles")
-        else:
-            self.logger.info("No roles found")
 
     # ==================== TICKET SYNCING ====================
 
@@ -1379,10 +1358,11 @@ class ZammadConnector(BaseConnector):
             if ticket_key in written and written[ticket_key] == updated_at:
                 continue
             version = f"{ticket_key}@{updated_at}"
+            kept: set[str] = set()
             try:
-                records = await self._ticket_records(ticket_data)
+                records = await self._ticket_records(ticket_data, kept)
                 batch_records.extend(records)
-                self._written_attachments[ticket_key] = {
+                self._written_attachments[ticket_key] = kept | {
                     r.external_record_id for r, _ in records if isinstance(r, FileRecord)
                 }
                 written[ticket_key] = updated_at
@@ -1499,15 +1479,20 @@ class ZammadConnector(BaseConnector):
             "burst_next_id": burst.next_id if burst else 0,
         })
 
-    async def _ticket_records(self, ticket_data: dict[str, Any]) -> list[tuple[Record, list[Permission]]]:
-        """A ticket and its attachments, ready for ``on_new_records``; raises if its articles can't be read."""
+    async def _ticket_records(
+        self, ticket_data: dict[str, Any], kept: set[str] | None = None,
+    ) -> list[tuple[Record, list[Permission]]]:
+        """A ticket and its attachments, ready for ``on_new_records``; raises if its articles can't be read.
+
+        The external ids of attachments kept as stored (their build failed) are added to ``kept``.
+        """
         ticket_record = await self._transform_ticket_to_ticket_record(ticket_data)
         if not ticket_record:
             return []
         if self.indexing_filters and not self.indexing_filters.is_enabled(IndexingFilterKey.TICKETS):
             ticket_record.indexing_status = ProgressStatus.AUTO_INDEX_OFF.value
         # Records inherit permissions from the group's RecordGroup.
-        return [(ticket_record, []), *await self._fetch_ticket_attachments(ticket_data, ticket_record)]
+        return [(ticket_record, []), *await self._fetch_ticket_attachments(ticket_data, ticket_record, kept)]
 
     @staticmethod
     def _ticket_id_of(record: Record) -> str | None:
@@ -1670,13 +1655,16 @@ class ZammadConnector(BaseConnector):
         only when Zammad says it is gone or an applied filter leaves it out; a
         ticket now in another synced group is written there. One now in a group
         that isn't synced (inactive or nameless) has no RecordGroup to sit in
-        and no sync that would reach it again, so it is removed too. Returns
-        False when a read or a delete failed and the next sync must try again.
+        and no sync that would reach it again, so it is removed too. A ticket
+        kept as stored is noted kept, so the unlink after a full sync leaves it
+        alone. Returns False when a read or a delete failed and the next sync
+        must try again.
         """
         read, ticket = await self._read_back_ticket(ticket_id)
         if not read:
             return False
         if ticket is not None and ticket.get("group_id") is None:
+            self.data_entities_processor.note_kept_records(self.connector_id, record_ids)
             return True
         if ticket is None or not self._is_group_allowed_by_filter(str(ticket["group_id"])) \
                 or not self._passes_date_filters(ticket):
@@ -1689,6 +1677,7 @@ class ZammadConnector(BaseConnector):
                 record_ids, f"{reason}; it is in group {ticket['group_id']}, which is not synced"
             )
         if f"group_{ticket['group_id']}" == held_in_group:
+            self.data_entities_processor.note_kept_records(self.connector_id, record_ids)
             return True
         await self.data_entities_processor.on_new_records(await self._ticket_records(ticket))
         return True
@@ -1873,7 +1862,8 @@ class ZammadConnector(BaseConnector):
     async def _fetch_ticket_attachments(
         self,
         ticket_data: Dict[str, Any],
-        ticket_record: TicketRecord
+        ticket_record: TicketRecord,
+        kept: set[str] | None = None,
     ) -> List[Tuple[Record, List[Permission]]]:
         """
         Fetch attachments for a ticket from its articles.
@@ -1881,6 +1871,7 @@ class ZammadConnector(BaseConnector):
         Args:
             ticket_data: Raw ticket data
             ticket_record: Parent TicketRecord
+            kept: Gets the external ids of attachments whose build failed and that are kept as stored
 
         Returns:
             List of (FileRecord, permissions) tuples
@@ -1915,12 +1906,12 @@ class ZammadConnector(BaseConnector):
             article_attachments = article.get("attachments") or []
 
             for attachment in article_attachments:
+                attachment_id = attachment.get("id") if isinstance(attachment, dict) else None
+                if not attachment_id:
+                    continue
+                # Ticket attachment external_record_id format: {ticket_id}_{article_id}_{attachment_id}
+                external_record_id = f"{ticket_id}_{article_id}_{attachment_id}"
                 try:
-                    attachment_id = attachment.get("id") if isinstance(attachment, dict) else None
-                    if not attachment_id:
-                        continue
-                    # Ticket attachment external_record_id format: {ticket_id}_{article_id}_{attachment_id}
-                    external_record_id = f"{ticket_id}_{article_id}_{attachment_id}"
                     file_record = await self._transform_attachment_to_file_record(
                         attachment_data=attachment,
                         external_record_id=external_record_id,
@@ -1928,11 +1919,26 @@ class ZammadConnector(BaseConnector):
                         parent_record_type=RecordType.TICKET,
                         indexing_filter_key=IndexingFilterKey.ISSUE_ATTACHMENTS
                     )
-                    if file_record:
-                        # FileRecords inherit permissions from parent
-                        attachments.append((file_record, []))
                 except Exception as e:
-                    self.logger.warning(f"Failed to process attachment: {e}")
+                    # A full sync resets the read-failure counts, so failing the ticket here
+                    # would leave every full sync incomplete while the build keeps failing.
+                    # The stored attachment is kept instead, and goes in ``kept`` so it is not
+                    # deleted as gone from the ticket; only a failed lookup fails the ticket.
+                    stored = await self.data_entities_processor.get_record_by_external_id(
+                        self.connector_id, external_record_id, raise_on_error=True
+                    )
+                    if stored is not None:
+                        self.data_entities_processor.note_kept_records(self.connector_id, [stored.id])
+                        if kept is not None:
+                            kept.add(external_record_id)
+                    self.logger.warning(
+                        f"Ticket {ticket_id} attachment {attachment_id} could not be built, "
+                        f"so {'its stored record is kept' if stored else 'it is not written'}: {e}"
+                    )
+                    continue
+                if file_record:
+                    # FileRecords inherit permissions from parent
+                    attachments.append((file_record, []))
 
         return attachments
 
@@ -1993,16 +1999,18 @@ class ZammadConnector(BaseConnector):
             return attachments
 
         for attachment in answer_attachments:
+            if not isinstance(attachment, dict):
+                continue
+            attachment_id = attachment.get("id")
+            if not attachment_id:
+                continue
+            # KB answer attachment external_record_id format: kb_answer_{answer_id}_attachment_{attachment_id}
+            external_record_id = f"kb_answer_{answer_id}_attachment_{attachment_id}"
+            # Use the same inherit_permissions value as the parent answer
+            # PUBLIC/ARCHIVED/DRAFT: inherit_permissions=False (explicit permissions)
+            # INTERNAL: inherit_permissions=True (inherits from category)
+            answer_inherit_permissions = answer_record.inherit_permissions if hasattr(answer_record, 'inherit_permissions') else False
             try:
-                attachment_id = attachment.get("id")
-                if not attachment_id:
-                    continue
-                # KB answer attachment external_record_id format: kb_answer_{answer_id}_attachment_{attachment_id}
-                external_record_id = f"kb_answer_{answer_id}_attachment_{attachment_id}"
-                # Use the same inherit_permissions value as the parent answer
-                # PUBLIC/ARCHIVED/DRAFT: inherit_permissions=False (explicit permissions)
-                # INTERNAL: inherit_permissions=True (inherits from category)
-                answer_inherit_permissions = answer_record.inherit_permissions if hasattr(answer_record, 'inherit_permissions') else False
                 file_record = await self._transform_attachment_to_file_record(
                     attachment_data=attachment,
                     external_record_id=external_record_id,
@@ -2011,14 +2019,26 @@ class ZammadConnector(BaseConnector):
                     indexing_filter_key=IndexingFilterKey.KNOWLEDGE_BASE,
                     inherit_permissions=answer_inherit_permissions
                 )
-                if file_record:
-                    # Pass the same permissions as the parent answer
-                    # For PUBLIC: ORG permission, inherit_permissions=False
-                    # For ARCHIVED/DRAFT: Editor role permissions, inherit_permissions=False
-                    # For INTERNAL: Empty list, inherit_permissions=True will handle category inheritance
-                    attachments.append((file_record, answer_permissions))
             except Exception as e:
-                self.logger.warning(f"Failed to process KB answer attachment: {e}")
+                # KB answers have no give-up limit, so failing the answer here would leave every
+                # sync incomplete while the build keeps failing. The stored attachment is kept
+                # instead; only a failed lookup of it fails the answer, which raises from here.
+                stored = await self.data_entities_processor.get_record_by_external_id(
+                    self.connector_id, external_record_id, raise_on_error=True
+                )
+                if stored is not None:
+                    self.data_entities_processor.note_kept_records(self.connector_id, [stored.id])
+                self.logger.warning(
+                    f"KB answer {answer_id} attachment {attachment_id} could not be built, "
+                    f"so {'its stored record is kept' if stored else 'it is not written'}: {e}"
+                )
+                continue
+            if file_record:
+                # Pass the same permissions as the parent answer
+                # For PUBLIC: ORG permission, inherit_permissions=False
+                # For ARCHIVED/DRAFT: Editor role permissions, inherit_permissions=False
+                # For INTERNAL: Empty list, inherit_permissions=True will handle category inheritance
+                attachments.append((file_record, answer_permissions))
 
         return attachments
 
@@ -2480,7 +2500,7 @@ class ZammadConnector(BaseConnector):
         visible to the token), and, if it is a draft or archived (granted to the
         category's editor roles by name), when those roles changed. An answer
         held but no longer listed is read back, and removed only when Zammad says
-        it is gone or not visible to the token.
+        it is gone (404).
         """
         last_sync_time = await self._get_kb_sync_checkpoint()
         datasource = await self._get_fresh_datasource()
@@ -2615,13 +2635,16 @@ class ZammadConnector(BaseConnector):
 
         The answer is read back: only 404 (deleted) removes it, with its
         attachments. A 403 keeps it: Zammad does not say it is gone, only that
-        the token may not see it. Any other answer keeps it and marks the sync
-        incomplete, so the next one tries again.
+        the token may not see it. An answer kept on a 200 or a 403 is noted kept,
+        with its category, so the unlink after a full sync leaves it alone. Any
+        other answer keeps it and marks the sync incomplete, so the next one
+        tries again.
         """
         if not answer_ids:
             return
         datasource = await self._get_fresh_datasource()
         removed = 0
+        noted_categories: set[str] = set()
         for answer_id in answer_ids:
             try:
                 response = await datasource.get_kb_answer(id=int(answer_id), kb_id=kb_id)
@@ -2629,13 +2652,19 @@ class ZammadConnector(BaseConnector):
                 self._incomplete.append(f"the check of knowledge base answer {answer_id}")
                 self.logger.warning(f"Could not read back KB answer {answer_id}: {e}")
                 continue
-            if response.success:
-                # Listed nowhere yet readable: keep it; it is written when the listing has it again.
-                continue
-            if response.status_code == HttpStatusCode.FORBIDDEN.value:
+            forbidden = response.status_code == HttpStatusCode.FORBIDDEN.value
+            if forbidden:
                 self.logger.warning(
                     f"KB answer {answer_id} is no longer listed and the token may not read it; keeping it"
                 )
+            if response.success or forbidden:
+                # Listed nowhere yet readable, or hidden from the token: kept as stored until
+                # the listing has it again.
+                try:
+                    await self._note_kb_answer_kept(answer_id, noted_categories)
+                except Exception as e:
+                    self._incomplete.append(f"the check of knowledge base answer {answer_id}")
+                    self.logger.warning(f"Could not note KB answer {answer_id} kept: {e}")
                 continue
             if response.status_code != HttpStatusCode.NOT_FOUND.value:
                 self._incomplete.append(f"the check of knowledge base answer {answer_id}")
@@ -2660,6 +2689,27 @@ class ZammadConnector(BaseConnector):
                 self._incomplete.append(f"the removal of knowledge base answer {answer_id}")
         if removed:
             self.logger.info(f"🗑️ Removed {removed} KB answer(s) no longer in Zammad")
+
+    async def _note_kb_answer_kept(self, answer_id: str, noted_categories: set[str]) -> None:
+        """Note a held answer, its attachments and its category kept for a full sync in progress.
+
+        The category is noted too: an internal answer inherits its access from it,
+        and a category the token no longer lists would otherwise lose its grants.
+        """
+        external_id = f"kb_answer_{answer_id}"
+        record = await self.data_entities_processor.get_record_by_external_id(self.connector_id, external_id)
+        if record is None:
+            return
+        children = await self.data_entities_processor.get_records_by_parent(
+            self.connector_id, external_id, visibility=RecordVisibility.ALL,
+        )
+        self.data_entities_processor.note_kept_records(
+            self.connector_id, [child.id for child in children] + [record.id]
+        )
+        category_id = record.external_record_group_id
+        if category_id and category_id not in noted_categories:
+            await self.data_entities_processor.note_kept_record_group(self.connector_id, category_id)
+            noted_categories.add(category_id)
 
     async def _read_kb_listing(self, datasource: ZammadDataSource) -> dict[str, Any]:
         """Every knowledge base, category and answer Zammad lists, keyed by asset type.
@@ -2807,47 +2857,9 @@ class ZammadConnector(BaseConnector):
                 else:
                     parent_external_group_id = None
 
-                # Effective access per role: the category's (inherited) rows, and the
-                # default of every role without a row. Only the permissions endpoint
-                # says which roles hold knowledge_base.editor / .reader, so it is read
-                # for every category; the listing's permissions_effective has rows only.
-                editor_role_ids: List[int] = []
-                reader_role_ids: List[int] = []
-                # False when the category's permissions couldn't be read for a reason
-                # that passes: saving it would replace its stored grants with none.
-                permissions_read = True
-                try:
-                    perm_response = await datasource.get_kb_category_permissions(
-                        kb_id=kb_id,
-                        cat_id=cat_id
-                    )
-                except Exception as e:
-                    perm_response = None
-                    self.logger.warning(f"Failed to fetch permissions for category {cat_id}: {e}")
-                perm_data = perm_response.data if perm_response else None
-                if perm_response and perm_response.success and isinstance(perm_data, dict):
-                    access = CategoryAccess.from_permissions_response(perm_data)
-                    editor_role_ids = list(access.editor_role_ids)
-                    reader_role_ids = list(access.reader_role_ids)
-                elif (
-                    perm_response is None
-                    or perm_response.success
-                    or read_failure(perm_response.status_code) is ReadOutcome.INTERRUPTED
-                ):
-                    permissions_read = False
-                    self._incomplete.append(f"the permissions of knowledge base category {cat_id}")
-                    self.logger.warning(
-                        f"Could not read the permissions of KB category {cat_id}; it and its "
-                        "archived and draft answers keep their stored access this sync"
-                    )
-                else:
-                    # Refused (only editors may read them), or gone (404): saved with no
-                    # role grants, so nobody keeps access through it that Zammad can't confirm.
-                    self.logger.warning(
-                        f"Zammad refused the permissions of KB category {cat_id} "
-                        f"(HTTP {perm_response.status_code}); saving it with no role grants. "
-                        "The token needs knowledge_base.editor for internal and draft answers to be shared"
-                    )
+                editor_role_ids, reader_role_ids, permissions_read = await self._kb_category_access(
+                    datasource, kb_id, cat_id
+                )
 
                 # Store permissions and KB ID for answer processing
                 category_permissions_map[cat_id] = {
@@ -3009,19 +3021,19 @@ class ZammadConnector(BaseConnector):
                         # revision, same inheritance) would keep its organisation-wide grant.
                         needs_permission_update = existing_record is not None
 
-                        batch_records.append((answer_record, permissions, needs_permission_update))
-                        total_synced += 1
-
-                        # Fetch attachments for the answer
+                        # Built before the answer is queued: when the stored record of an
+                        # attachment that fails to build can't be looked up, the answer fails
+                        # and is not written, so the next sync reads it again.
                         attachment_records = await self._fetch_kb_answer_attachments(
                             answer_data=answer_data,
                             answer_record=answer_record,
                             answer_permissions=permissions
                         )
-                        if attachment_records:
-                            # Attachments also need permission update if parent does
-                            for att_record, att_perms in attachment_records:
-                                batch_records.append((att_record, att_perms, needs_permission_update))
+                        batch_records.append((answer_record, permissions, needs_permission_update))
+                        total_synced += 1
+                        # Attachments also need permission update if parent does
+                        for att_record, att_perms in attachment_records:
+                            batch_records.append((att_record, att_perms, needs_permission_update))
 
                 except Exception as e:
                     self.logger.warning(f"Failed to process KB answer {answer_id}: {e}", exc_info=True)
@@ -3535,14 +3547,7 @@ class ZammadConnector(BaseConnector):
                 try:
                     # Fetch category permissions to get editor role IDs
                     datasource = await self._get_fresh_datasource()
-                    perm_response = await datasource.get_kb_category_permissions(
-                        kb_id=kb_id,
-                        cat_id=category_id
-                    )
-                    if perm_response.success and isinstance(perm_response.data, dict):
-                        editor_role_ids = list(
-                            CategoryAccess.from_permissions_response(perm_response.data).editor_role_ids
-                        )
+                    editor_role_ids = await self._kb_category_editor_role_ids(datasource, kb_id, category_id)
                 except Exception as e:
                     self.logger.debug(f"Failed to fetch category permissions for category {category_id}: {e}")
 
@@ -4108,6 +4113,8 @@ class ZammadConnector(BaseConnector):
             datasource = await self._get_fresh_datasource()
             me = await datasource.get_current_user()
         except Exception as e:
+            if is_source_outage(e):
+                raise
             self.logger.error(f"❌ Connection test failed: {e}", exc_info=True)
             return False
         if me.status_code in (HttpStatusCode.UNAUTHORIZED.value, HttpStatusCode.FORBIDDEN.value):
@@ -4422,14 +4429,7 @@ class ZammadConnector(BaseConnector):
             # Fetch category permissions for visibility-based permission handling
             if category_id:
                 try:
-                    perm_response = await datasource.get_kb_category_permissions(
-                        kb_id=kb_id,
-                        cat_id=category_id
-                    )
-                    if perm_response.success and isinstance(perm_response.data, dict):
-                        editor_role_ids = list(
-                            CategoryAccess.from_permissions_response(perm_response.data).editor_role_ids
-                        )
+                    editor_role_ids = await self._kb_category_editor_role_ids(datasource, kb_id, category_id)
                 except Exception as e:
                     self.logger.warning(f"Failed to fetch category permissions for reindexing: {e}")
 

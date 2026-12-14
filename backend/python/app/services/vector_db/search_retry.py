@@ -15,6 +15,10 @@ first attempt is cut off early enough to leave room for one
 (``_first_attempt_seconds``). A healthy search answers in well under a second;
 one still running near the budget is the store failing, not a slow answer.
 
+An indexing search (``traffic.VectorLane.INDEXING``) is not retried after a
+timeout: the record can wait for its next attempt, and asking again only adds
+to the load that slowed the store.
+
 A request with a deadline of its own (``app/utils/request_deadline``) cuts the
 budget further, so a search fails here early enough to answer its caller: with
 results from the collections that did answer, or a clear error, rather than
@@ -28,8 +32,12 @@ import os
 import time
 from typing import TYPE_CHECKING
 
+from app.core.db.errors import TooManyConnections
+from app.modules.retrieval import degraded_notice
 from app.services.vector_db.models import SearchFailureKind
+from app.services.vector_db.traffic import VectorLane, lane_of, transient_failure_kind
 from app.telemetry.modules.vector_search_metrics import record_search_retry
+from app.utils.error_class import OUR_BUGS, retry_later
 from app.utils.request_deadline import seconds_left
 from app.utils.retry import retry_async
 from app.utils.stage_timer import span
@@ -97,13 +105,27 @@ def classify_search_error(
 ) -> SearchFailureKind | None:
     if isinstance(error, VectorSearchUnavailableError):
         return error.kind
-    if isinstance(error, TimeoutError):
-        return SearchFailureKind.TIMEOUT
-    if isinstance(error, ConnectionError):
-        return SearchFailureKind.UNAVAILABLE
-    kind = service.transient_search_error(error)
-    # A mocked service answers with a mock; only a real verdict counts.
-    return kind if isinstance(kind, SearchFailureKind) else None
+    return transient_failure_kind(service, error)
+
+
+def store_unavailable(service: "IVectorDBService", error: BaseException) -> SearchFailureKind | None:
+    """Whether ``error``, or one it was raised from, is a store timing out or out of reach rather than a fault of ours.
+
+    The vector client's own errors are read by the provider (``transient_search_error``) on any call, not only a search:
+    a gRPC deadline on a payload write is the same outage. Anything else (the graph, a socket) is read by ``retry_later``.
+    The walk stops at a programming error, so a bug raised while handling an outage is still a bug.
+    """
+    seen: set[int] = set()
+    link: BaseException | None = error
+    while link is not None and id(link) not in seen:
+        seen.add(id(link))
+        if isinstance(link, OUR_BUGS):
+            return None
+        kind = classify_search_error(service, link)
+        if kind is not None:
+            return kind
+        link = link.__cause__ or (None if link.__suppress_context__ else link.__context__)
+    return SearchFailureKind.UNAVAILABLE if retry_later(error) else None
 
 
 async def query_nearest_points_with_retry(
@@ -153,12 +175,25 @@ async def _query_with_retry(
     async def _attempt() -> list[list["SearchResult"]]:
         nonlocal attempts
         attempts += 1
-        call = service.query_nearest_points(collection_name=collection_name, requests=requests)
         until = started + _first_attempt_seconds(budget) if attempts == 1 else deadline
-        return await asyncio.wait_for(call, timeout=max(0.0, until - time.monotonic()))
+        # an attempt that is cut off or fails says nothing about the answer: only the one that answered reports what its store noted
+        with degraded_notice.held() as noted:
+            call = service.query_nearest_points(collection_name=collection_name, requests=requests)
+            results = await asyncio.wait_for(call, timeout=max(0.0, until - time.monotonic()))
+        for reason in noted:
+            degraded_notice.note(reason)
+        return results
 
     def _should_retry(error: Exception) -> bool:
-        if classify_search_error(service, error) is None:
+        # A full PostgreSQL (53300) is unavailable but not retried: another attempt forks a backend on it. Other connection
+        # losses are retried, as a read search can always run again.
+        kind = classify_search_error(service, error)
+        if kind is None or isinstance(error, TooManyConnections):
+            return False
+        # An indexing search can wait for the record's next attempt; asking a store that just timed out again only
+        # adds to the load that slowed it, and the governor is already narrowing indexing for it.
+        if kind is SearchFailureKind.TIMEOUT and lane_of(service) is VectorLane.INDEXING:
+            record_search_retry(_provider_name(service), "skipped_indexing")
             return False
         if deadline - time.monotonic() < MIN_RETRY_SECONDS:
             record_search_retry(_provider_name(service), "skipped_budget")

@@ -6,6 +6,7 @@
  */
 import { expect } from 'chai';
 import { createHash } from 'crypto';
+import { ConflictError } from '../../../src/libs/errors/http.errors';
 import { UniqueConstraintError } from '../../../src/libs/repositories/errors';
 import type { IdentityLookup } from '../../../src/libs/repositories/identity-lookup';
 import {
@@ -153,6 +154,20 @@ export function describeOAuthTokenContract(fx: OAuthTokenFixture): void {
       expect(JSON.parse(JSON.stringify(found))).to.have.all.keys('_id', 'orgId', 'userId', 'clientId', 'scopes', 'expiresAt');
     });
 
+    it('resolveToken carries the token\'s stored knowledge limit, as last set', async () => {
+      const user = fx.newId();
+      const client = uniq('pat');
+      const limit = { apps: ['app-1'], recordGroups: ['rg-1'], records: [] };
+      const input = access({ userId: user, clientId: client, knowledgeLimit: limit });
+      const dto = await tokens.issueAccess(input);
+      expect((await lookup.resolveToken(input.tokenHash))?.knowledgeLimit).to.deep.equal(limit);
+      const narrower = { apps: [], recordGroups: [], records: ['rec-1'] };
+      await tokens.setAccessKnowledgeLimit(dto._id, client, user, narrower);
+      expect((await lookup.resolveToken(input.tokenHash))?.knowledgeLimit).to.deep.equal(narrower);
+      await tokens.setAccessKnowledgeLimit(dto._id, client, user, null);
+      expect(await lookup.resolveToken(input.tokenHash)).to.not.have.property('knowledgeLimit');
+    });
+
     it('resolveToken does not find an unknown or revoked token, and takes the hash as a value', async () => {
       const input = access();
       await tokens.issueAccess(input);
@@ -206,6 +221,21 @@ export function describeOAuthTokenContract(fx: OAuthTokenFixture): void {
       expect(again?.revokedAt).to.be.instanceOf(Date);
       expect(again?.revokedReason).to.equal('rotated');
       expect(await tokens.findRefreshByHash(sha('nope'))).to.equal(null);
+    });
+  });
+
+  describe('access token by hash', () => {
+    it('findAccessByHash returns the row whether or not it is revoked, and nothing for an unknown hash', async () => {
+      const h = sha(uniq('at'));
+      const at = await tokens.issueAccess({ tokenHash: h, clientId: 'c', userId: fx.newId(), orgId: ORG, scopes: ['a'], expiresAt: future() });
+      expect((await tokens.findAccessByHash(h))?._id).to.equal(at._id);
+      expect(await tokens.revokeAccessByHash(h, 'c')).to.equal(true);
+      const again = await tokens.findAccessByHash(h);
+      expect(again?._id).to.equal(at._id);
+      expect(again?.clientId).to.equal('c');
+      expect(again?.isRevoked).to.equal(true);
+      expect(again?.revokedAt).to.be.instanceOf(Date);
+      expect(await tokens.findAccessByHash(sha('nope'))).to.equal(null);
     });
   });
 
@@ -372,6 +402,35 @@ export function describeOAuthTokenContract(fx: OAuthTokenFixture): void {
       const row = await fx.rawAccess(t._id);
       expect(row).to.include({ isRevoked: true, revokedReason: 'because' });
       expect(String(row?.revokedBy)).to.equal(admin);
+    });
+
+    it('setAccessKnowledgeLimit changes a live token of that client and user only; null removes the limit', async () => {
+      const user = fx.newId();
+      const client = uniq('pat');
+      const limit = { apps: ['app-1'], recordGroups: [], records: [] };
+      const t = await tokens.issueAccess(access({ userId: user, clientId: client }));
+      expect(await tokens.setAccessKnowledgeLimit('not-an-id', client, user, limit)).to.equal(null);
+      expect(await tokens.setAccessKnowledgeLimit(t._id, client, fx.newId(), limit)).to.equal(null);
+      expect(await tokens.setAccessKnowledgeLimit(t._id, 'other-client', user, limit)).to.equal(null);
+      const limited = await tokens.setAccessKnowledgeLimit(t._id, client, user, limit);
+      expect(limited?._id).to.equal(t._id);
+      expect(limited?.knowledgeLimit).to.deep.equal(limit);
+      expect((await tokens.listLiveAccessForUser(client, user, 10))[0]?.knowledgeLimit).to.deep.equal(limit);
+      const everything = await tokens.setAccessKnowledgeLimit(t._id, client, user, null);
+      expect(everything).to.not.equal(null);
+      expect(everything).to.not.have.property('knowledgeLimit');
+    });
+
+    it('setAccessKnowledgeLimit leaves a revoked or expired token alone', async () => {
+      const user = fx.newId();
+      const client = uniq('pat');
+      const limit = { apps: ['app-1'], recordGroups: [], records: [] };
+      const revoked = await tokens.issueAccess(access({ userId: user, clientId: client }));
+      await tokens.revokeAccessById(revoked._id, client, user, user);
+      expect(await tokens.setAccessKnowledgeLimit(revoked._id, client, user, limit)).to.equal(null);
+      const expired = await tokens.issueAccess(access({ userId: user, clientId: client, expiresAt: past() }));
+      expect(await tokens.setAccessKnowledgeLimit(expired._id, client, user, limit)).to.equal(null);
+      expect(await fx.rawAccess(expired._id)).to.not.have.property('knowledgeLimit');
     });
 
     it('revokeAccessByIdForClient revokes any user\'s token of that client (administrator)', async () => {
@@ -729,6 +788,46 @@ export function describeOAuthTokenContract(fx: OAuthTokenFixture): void {
       expect(await tokens.claimApprovedDevice(p!._id)).to.equal(null);
       expect(await tokens.claimApprovedDevice(dn!._id)).to.equal(null);
       expect(await tokens.claimApprovedDevice(ex!._id)).to.equal(null);
+    });
+
+    it('an approval is refused once the request is decided: approved by another person, or denied', async () => {
+      const approve = (id: string, user: string) =>
+        tokens.decideDevice(id, { status: OAuthDeviceCodeStatus.APPROVED, userId: user, orgId: ORG });
+      const refusal = (p: Promise<unknown>): Promise<unknown> => p.then(() => undefined, (e: unknown) => e);
+      const [first, second] = [fx.newId(), fx.newId()];
+      const d = device();
+      await tokens.createDevice(d);
+      const row = (await tokens.findDeviceByUserCode(d.userCode))!;
+      await approve(row._id, first);
+      await approve(row._id, first); // the same person confirming again
+      expect(await refusal(approve(row._id, second)), 'another person').to.be.instanceOf(ConflictError);
+      expect(await tokens.findDeviceByUserCode(d.userCode)).to.include({ status: OAuthDeviceCodeStatus.APPROVED, userId: first });
+      const denied = device();
+      await tokens.createDevice(denied);
+      const dn = (await tokens.findDeviceByUserCode(denied.userCode))!;
+      await tokens.decideDevice(dn._id, { status: OAuthDeviceCodeStatus.DENIED });
+      expect(await refusal(approve(dn._id, first)), 'after a denial').to.be.instanceOf(ConflictError);
+      expect((await tokens.findDeviceByUserCode(denied.userCode))?.status).to.equal(OAuthDeviceCodeStatus.DENIED);
+    });
+
+    it('a denial leaves an approved request approved, and is refused with ConflictError', async () => {
+      const user = fx.newId();
+      const d = device();
+      await tokens.createDevice(d);
+      const row = (await tokens.findDeviceByUserCode(d.userCode))!;
+      await tokens.decideDevice(row._id, { status: OAuthDeviceCodeStatus.APPROVED, userId: user, orgId: ORG });
+      const refused = await tokens.decideDevice(row._id, { status: OAuthDeviceCodeStatus.DENIED }).then(() => undefined, (e: unknown) => e);
+      expect(refused).to.be.instanceOf(ConflictError);
+      expect(await tokens.findDeviceByUserCode(d.userCode)).to.include({ status: OAuthDeviceCodeStatus.APPROVED, userId: user });
+    });
+
+    it('a denial of a pending request, and a repeated denial, both stand', async () => {
+      const d = device();
+      await tokens.createDevice(d);
+      const row = (await tokens.findDeviceByUserCode(d.userCode))!;
+      await tokens.decideDevice(row._id, { status: OAuthDeviceCodeStatus.DENIED });
+      await tokens.decideDevice(row._id, { status: OAuthDeviceCodeStatus.DENIED });
+      expect((await tokens.findDeviceByUserCode(d.userCode))?.status).to.equal(OAuthDeviceCodeStatus.DENIED);
     });
   });
 }

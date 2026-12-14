@@ -17,6 +17,7 @@ from __future__ import annotations
 import asyncio
 import base64
 import json
+import math
 import mimetypes
 import uuid
 from collections.abc import AsyncGenerator
@@ -48,14 +49,18 @@ from app.modules.code_graph.synced_commit import record_synced_commit
 from app.modules.parsers.code_parser.file_role import (
     FileRole,
     classify_file_role,
+    is_sensitive_path,
 )
 from app.modules.parsers.code_parser.gitattributes import (
     LinguistExclusions,
     parse_linguist_exclusions,
 )
 from app.modules.parsers.code_parser.lang_config import detect_language
-from app.modules.parsers.code_parser.path_policy import PathPolicy
-from app.sources.client.gitlab.gitlab import _resolve_max_retry_after_seconds
+from app.modules.parsers.code_parser.path_policy import (
+    EXCLUDE_MEANING_VERSION,
+    PathPolicy,
+    exclude_meaning_stale,
+)
 
 from .constants import (
     _GITLAB_BACKFILL_CONCURRENCY,
@@ -65,6 +70,7 @@ from .constants import (
     PREVIEW_RENDERABLE_EXTENSIONS,
 )
 from .models import GitlabLiterals, RecordUpdate
+from .runtime import is_rate_limited
 
 if TYPE_CHECKING:
     from app.connectors.sources.gitlab.connector import GitLabConnector
@@ -111,13 +117,34 @@ class ReposSync:
         return code_branch(self.c.sync_filters) or "HEAD"
 
     async def run(
-        self, project_id: int, project_path: str, default_branch: str
+        self, project_id: int, project_path: str, default_branch: str | None
     ) -> None:
         """Sync code repository using incremental compare when a checkpoint exists,
         falling back to a full sync when the compare fails."""
         c = self.c
+        # An unreadable Exclude entry stops the project before anything is read, not just before anything is written.
+        self._policy = PathPolicy(exclude_globs=code_exclude_globs(c.sync_filters))
+        for pattern, why in self._policy.legacy_patterns:
+            self.logger.warning(
+                "Exclude path %r for project %s is not matched exactly as git would (%s); it keeps its old meaning.",
+                pattern, project_path, why,
+            )
+        if self._policy.invalid_patterns:
+            # Ignoring an entry the admin wrote would index what was excluded: nothing is read or written until it is fixed.
+            c.note_sync_problem(
+                f"code of project {project_path}: Exclude path "
+                + "; ".join(f"{pattern!r} ({why})" for pattern, why in self._policy.invalid_patterns)
+                + " cannot be read; existing records kept"
+            )
+            await self._keep_stored_code(project_id, project_path)
+            return
         chosen_branch = code_branch(c.sync_filters)
         branch = chosen_branch or default_branch
+        if branch is None:
+            # GitLab names no default branch only for an empty repository: no code is left,
+            # so nothing is written and the runner unlinks what was stored.
+            self.logger.info("Project %s (%s) has an empty repository; no code to sync", project_id, project_path)
+            return
         branch_res = await c.runtime.ds_call(
             c.data_source.get_branch, project_id=project_id, branch=branch,
         )
@@ -133,8 +160,14 @@ class ReposSync:
                     f"code of project {project_path}: branch {chosen_branch!r} chosen in the "
                     "connector's filters does not exist; existing records kept"
                 )
+            elif getattr(branch_res, "status_code", None) == HttpStatusCode.NOT_FOUND.value:
+                # Renamed or removed since the listing named it: the code is not known to be gone.
+                self.logger.warning(
+                    "Default branch %s of project %s (%s) not found; its code stays as stored",
+                    branch, project_id, project_path,
+                )
+                await self._keep_stored_code(project_id, project_path)
             else:
-                # 404: an empty repository has no branch yet.
                 c.note_failed_read(f"branch {branch} of project {project_path}", branch_res)
             return
 
@@ -144,6 +177,7 @@ class ReposSync:
                 "No commit SHA on branch %s for project %s (%s)",
                 branch, project_id, project_path,
             )
+            await self._keep_stored_code(project_id, project_path)
             return
         # A chosen branch is walked at its head commit and its records pinned to it, so
         # content streams from that branch; the default branch keeps walking HEAD.
@@ -171,6 +205,11 @@ class ReposSync:
                 "Project %s path is %s, code was synced as %s; walking the whole tree",
                 project_id, project_path, last_path,
             )
+            last_sha = None
+        exclude_globs = code_exclude_globs(c.sync_filters)
+        if last_sha is not None and exclude_globs and exclude_meaning_stale(exclude_globs, await self._get_exclude_meaning(project_id)):
+            # Saved Exclude entries are read differently than when this project was last synced: only a walk removes what they now exclude.
+            self.logger.info("Exclude Paths of project %s are read differently now; walking the whole tree", project_id)
             last_sha = None
         if last_sha is None:
             self.logger.info("No code-repo checkpoint for project %s; running full sync", project_id)
@@ -260,6 +299,19 @@ class ReposSync:
         except Exception:
             return None, None, None
 
+    async def _get_exclude_meaning(self, project_id: int) -> object:
+        """The Exclude-meaning version the project's code was last synced under (None for a checkpoint written before it was kept)."""
+        from app.config.constants.arangodb import Connectors
+        from app.connectors.core.base.sync_point.sync_point import (
+            generate_record_sync_point_key,
+        )
+        try:
+            key = generate_record_sync_point_key(Connectors.GITLAB.value, f"{project_id}-code-repository", "")
+            data = await self.c.record_sync_point.read_sync_point(key)
+            return (data or {}).get("exclude_meaning")
+        except Exception:
+            return None
+
     async def _update_code_repo_checkpoint(
         self, project_id: int, commit_sha: str, project_path: str, branch: str,
     ) -> None:
@@ -272,7 +324,10 @@ class ReposSync:
             Connectors.GITLAB.value, f"{project_id}-code-repository", ""
         )
         await self.c.record_sync_point.update_sync_point(
-            key, {GitlabLiterals.LAST_COMMIT_SHA.value: commit_sha, "project_path": project_path, "branch": branch}
+            key, {
+                GitlabLiterals.LAST_COMMIT_SHA.value: commit_sha, "project_path": project_path, "branch": branch,
+                "exclude_meaning": EXCLUDE_MEANING_VERSION,
+            }
         )
         await self._record_synced_commit(project_id, commit_sha)
 
@@ -312,7 +367,7 @@ class ReposSync:
             while pending is not None:
                 kind, page_trees, page_blobs, page_info = await pending
                 pending = None
-                if kind == "abort":
+                if kind in ("abort", "limited"):
                     return False
                 if kind == "empty":
                     break
@@ -362,6 +417,25 @@ class ReposSync:
         if all_ok:
             all_ok = await self._remove_unwalked(project_id, seen)
         return all_ok
+
+    async def _keep_stored_code(self, project_id: int, project_path: str) -> None:
+        """Note the project's stored files and folders kept for this run, so the unlink after
+        a full sync leaves them alone; a lookup that fails makes the run incomplete instead."""
+        c = self.c
+        try:
+            async with c.data_store_provider.transaction() as tx_store:
+                nodes = await tx_store.get_nodes_by_filters(
+                    collection=CollectionNames.RECORDS.value,
+                    filters={"connectorId": c.connector_id, "externalGroupId": f"{project_id}-code-repository"},
+                    return_fields=["_key"],
+                    raise_on_error=True,
+                )
+        except Exception as e:
+            self.logger.error("Could not read the stored code of project %s to keep it: %s", project_id, e)
+            c.note_sync_problem(f"code of project {project_path}: stored code could not be kept: {e}")
+            return
+        record_ids = [rid for n in nodes if (rid := n.get("id") or n.get("_key"))]
+        c.data_entities_processor.note_kept_records(c.connector_id, record_ids)
 
     async def _remove_unwalked(self, project_id: int, seen: set[str]) -> bool:
         """After a complete walk, remove the stored files and folders it did not meet:
@@ -428,24 +502,24 @@ class ReposSync:
     ) -> tuple[str, list[dict[str, Any]], list[dict[str, Any]], dict[str, Any]]:
         """Fetch one ``paginatedTree`` page. Returns ``(kind, trees, blobs, page_info)``.
 
-        ``kind`` is ``"data"``, ``"empty"`` (nothing left to walk — empty repo,
-        archived, missing scope, or a page past the end) or ``"abort"`` (the
-        caller must not advance the checkpoint).
+        ``kind`` is ``"data"``, ``"empty"`` (nothing left to walk), ``"abort"``
+        (the caller must not advance the checkpoint) or ``"limited"`` (a rate limit
+        outlasted the runtime's wait; the caller must not advance the checkpoint
+        either). A missing tree aborts, and a page with no entries that says more
+        follow is retried like a failed one.
 
         Transport failures are retried ``_GITLAB_TREE_PAGE_MAX_ATTEMPTS`` times
         with exponential backoff before aborting: one transiently slow page must
         not throw away an otherwise-successful walk of a huge repository. A
         GraphQL ``errors`` payload aborts immediately — that is a permissions or
-        query-shape problem a retry cannot change.
+        query-shape problem a retry cannot change. A rate limit is not retried
+        here: the runtime has already waited as long as GitLab asked, the same
+        page each time (``RuntimeHelper.call_with_auth_retry``).
         """
         last_error: str | None = None
-        wait_asked: float | None = None
         for attempt in range(1, _GITLAB_TREE_PAGE_MAX_ATTEMPTS + 1):
             if attempt > 1:
                 delay = _GITLAB_TREE_PAGE_RETRY_BACKOFF_SECONDS * (2 ** (attempt - 2))
-                if isinstance(wait_asked, (int, float)) and wait_asked > 0:
-                    # A rate limit says when it lifts; retrying sooner only spends attempts.
-                    delay = max(delay, min(wait_asked, _resolve_max_retry_after_seconds(self.logger)))
                 self.logger.warning(
                     "Retrying repository entries page for project %s "
                     "(attempt %s/%s, cursor=%r) in %.0fs: %s",
@@ -453,9 +527,12 @@ class ReposSync:
                     after_cursor, delay, last_error,
                 )
                 await asyncio.sleep(delay)
-            kind, trees, blobs, page_info, last_error, wait_asked = await self._fetch_entries_page_once(
+            kind, trees, blobs, page_info, last_error = await self._fetch_entries_page_once(
                 project_path, project_id, after_cursor, walk_ref
             )
+            if kind == "limited":
+                self.logger.warning("gitlab.repo_walk.rate_limited", extra={"project_id": project_id})
+                return kind, [], [], {}
             if kind != "retry":
                 return kind, trees, blobs, page_info
 
@@ -468,10 +545,10 @@ class ReposSync:
 
     async def _fetch_entries_page_once(
         self, project_path: str, project_id: int, after_cursor: str, walk_ref: str = "HEAD",
-    ) -> tuple[str, list[dict[str, Any]], list[dict[str, Any]], dict[str, Any], str | None, float | None]:
+    ) -> tuple[str, list[dict[str, Any]], list[dict[str, Any]], dict[str, Any], str | None]:
         """One attempt at a ``paginatedTree`` page.
 
-        Returns ``(kind, trees, blobs, page_info, error, retry_after)`` where ``kind`` adds
+        Returns ``(kind, trees, blobs, page_info, error)`` where ``kind`` adds
         ``"retry"`` (transient transport failure) to the caller-facing kinds.
         """
         c = self.c
@@ -482,38 +559,47 @@ class ReposSync:
                 project_id=project_path, ref=walk_ref, after_cursor=after_cursor,
             )
         except Exception as e:
-            return "retry", empty, empty, {}, f"{type(e).__name__}: {e}", None
+            return "retry", empty, empty, {}, f"{type(e).__name__}: {e}"
+        if is_rate_limited(res):
+            return "limited", empty, empty, {}, res.error
         if not res.success or not res.data:
-            return "retry", empty, empty, {}, res.error or "empty response body", res.retry_after
+            return "retry", empty, empty, {}, res.error or "empty response body"
         try:
             data: dict[str, Any] = json.loads(res.data)
         except json.JSONDecodeError as e:
             # A truncated body is a transport problem, not a semantic one.
-            return "retry", empty, empty, {}, f"malformed JSON: {e}", None
+            return "retry", empty, empty, {}, f"malformed JSON: {e}"
         if "errors" in data:
             self.logger.error(
                 "GraphQL errors for project %s: %s", project_id, json.dumps(data["errors"])
             )
-            return "abort", empty, empty, {}, None, None
+            return "abort", empty, empty, {}, None
 
-        project = (data.get("data") or {}).get("project") or {}
-        paginated_tree = (project.get("repository") or {}).get("paginatedTree") or {}
-        if not paginated_tree:
-            self.logger.info(
-                "No repository tree for project %s (empty repo, missing scope, or archived)", project_id
+        project = (data.get("data") or {}).get("project")
+        repository = (project or {}).get("repository")
+        paginated_tree = (repository or {}).get("paginatedTree")
+        if paginated_tree is None:
+            # An empty repository never reaches the walk, so a missing tree cannot vouch
+            # that the stored code is gone.
+            self.logger.error(
+                "GitLab returned no repository tree for project %s although its branch has a commit",
+                project_id,
             )
-            return "empty", empty, empty, {}, None, None
+            return "abort", empty, empty, {}, None
         nodes = paginated_tree.get("nodes") or []
         page_info = paginated_tree.get("pageInfo") or {}
         if not nodes:
-            return "empty", empty, empty, page_info, None, None
+            # More pages are promised, with or without a cursor: the walk cannot end here.
+            if page_info.get("hasNextPage"):
+                return "retry", empty, empty, {}, "page carried no entries although more follow"
+            return "empty", empty, empty, page_info, None
         entry: dict[str, Any] = nodes[0]
         trees = (entry.get("trees") or {}).get("nodes") or []
         blobs = (entry.get("blobs") or {}).get("nodes") or []
         if walk_ref != "HEAD":
             trees = [self._as_head_entry(n, project_path, walk_ref, "tree") for n in trees]
             blobs = [self._as_head_entry(n, project_path, walk_ref, "blob") for n in blobs]
-        return "data", trees, blobs, page_info, None, None
+        return "data", trees, blobs, page_info, None
 
     def _as_head_entry(
         self, node: dict[str, Any], project_path: str, walk_ref: str, kind: str,
@@ -1130,6 +1216,8 @@ class ReposSync:
                 connector=c.display_name,
                 status=file_res.status_code,
                 message=file_res.error,
+                # A rate limit the runtime would not wait out for a stream: the indexer holds until then.
+                retry_after=_retry_after_header(file_res),
             )
         content_b64 = getattr(file_res.data, "content", None)
         if content_b64 is None:
@@ -1331,6 +1419,14 @@ class ReposSync:
 # Module-level static helpers
 # ------------------------------------------------------------------
 
+def _retry_after_header(response: object) -> int | None:
+    """Whole seconds to send as ``Retry-After`` for a rate-limited answer, else None."""
+    wait = getattr(response, "retry_after", None)
+    if isinstance(wait, bool) or not isinstance(wait, (int, float)) or not is_rate_limited(response):
+        return None
+    return max(1, math.ceil(wait))
+
+
 def _branch_head_commit_sha(branch_data: Any) -> str | None:
     """Extract commit id from a python-gitlab branch or REST dict."""
     commit = getattr(branch_data, "commit", None)
@@ -1470,8 +1566,11 @@ def _classify_compare_diffs(
     seen_modify: set[str] = set()
     seen_rename_old: set[str] = set()
 
+    # A credential file's delete always goes through: its record may predate the rule that now excludes it.
     def _add_delete(path: str) -> None:
-        if path and path not in seen_delete and not _should_skip_dotfile_repo_path(path, policy):
+        if path and path not in seen_delete and (
+            is_sensitive_path(path) or not _should_skip_dotfile_repo_path(path, policy)
+        ):
             deletes.append(path)
             seen_delete.add(path)
 
@@ -1481,6 +1580,9 @@ def _classify_compare_diffs(
             seen_add.add(path)
 
     def _add_modify(path: str) -> None:
+        if is_sensitive_path(path):
+            _add_delete(path)  # the stored record holds the old content, secret included
+            return
         if path and path not in seen_modify and not _should_skip_dotfile_repo_path(path, policy):
             modifies.append(path)
             seen_modify.add(path)
@@ -1502,6 +1604,7 @@ def _classify_compare_diffs(
                 _add_delete(effective_old)
                 continue
             if _should_skip_dotfile_repo_path(effective_old, policy):
+                _add_delete(effective_old)
                 _add_add(effective_new)
                 continue
             if effective_old and effective_old not in seen_rename_old:

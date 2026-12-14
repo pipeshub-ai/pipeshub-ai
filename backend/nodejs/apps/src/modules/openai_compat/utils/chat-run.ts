@@ -11,6 +11,8 @@ import {
   Json,
 } from './openai-format';
 import { ChatModel } from './chat-models';
+import { upstreamFetch } from '../../../libs/http/upstream-call';
+import { injectRequestHeaders } from '../../../libs/context/request-context';
 
 export interface ChatRunRequest {
   /** `appConfig.esBackend`: this Node API's own origin. */
@@ -31,10 +33,15 @@ export interface ChatRunRequest {
 }
 
 export class ChatRunError extends Error {
+  /**
+   * @param fromAnswer true when this repeats an HTTP answer of our own API: that request already logged the failure under the
+   * same request id, so the OpenAI route adds no line of its own.
+   */
   constructor(
     message: string,
     public readonly status: number,
     public readonly code: string,
+    public readonly fromAnswer = false,
   ) {
     super(message);
   }
@@ -110,18 +117,42 @@ function answerFromConversation(
   conversation: Json,
   conversationId: string | null,
   frontendUrl: string,
+  runId: string,
 ): ChatAnswer {
   const messages = Array.isArray(conversation.messages)
     ? conversation.messages.filter(isJson)
     : [];
-  const bot = [...messages]
-    .reverse()
-    .find((m) => m.messageType === 'bot_response');
-  const text = asString(bot?.content);
+  // A failed turn stores an `error` row, so the `bot_response` before it belongs to an earlier turn. The frame
+  // carries the whole conversation: the row stamped with this run's id is its answer, and when no row names the
+  // run (a run id the rows do not carry), the newest answer row is.
+  const answers = messages
+    .filter(
+      (m) => m.messageType === 'bot_response' || m.messageType === 'error',
+    )
+    .reverse();
+  const bot =
+    (runId !== ''
+      ? answers.find((m) => asString(m.runId) === runId)
+      : undefined) ?? answers[0];
+  if (bot === undefined) {
+    throw new ChatRunError(
+      'The chat stream ended without an answer',
+      502,
+      'server_error',
+    );
+  }
+  if (bot.messageType === 'error') {
+    throw new ChatRunError(
+      asString(bot.content) || 'The chat run failed',
+      502,
+      asString(bot.errorCode) || 'server_error',
+    );
+  }
+  const text = asString(bot.content);
   return {
     conversationId: conversationId ?? asString(conversation._id),
     text,
-    annotations: citationsToAnnotations(bot?.citations, text, frontendUrl),
+    annotations: citationsToAnnotations(bot.citations, text, frontendUrl),
   };
 }
 
@@ -134,6 +165,7 @@ export async function answerFromFrames(
   onFrame?: () => void,
 ): Promise<ChatAnswer> {
   let conversationId = knownConversationId;
+  let runId = '';
   if (conversationId !== null) onConversation?.(conversationId);
   for await (const frame of frames) {
     onFrame?.();
@@ -141,7 +173,9 @@ export async function answerFromFrames(
     // Sub-agent runs carry `parentRunId`; only the root run's frames end the turn.
     if (!isJson(data) || asString(data.parentRunId) !== '') continue;
     const type = asString(data.type) || frame.event;
-    if (
+    if (type === 'RUN_STARTED' && runId === '') {
+      runId = asString(data.runId);
+    } else if (
       type === 'CUSTOM' &&
       data.name === 'conversation_created' &&
       conversationId === null
@@ -166,6 +200,7 @@ export async function answerFromFrames(
         data.result.conversation,
         conversationId,
         frontendUrl,
+        runId,
       );
     }
   }
@@ -183,13 +218,14 @@ export async function runChat(req: ChatRunRequest): Promise<ChatAnswer> {
       ? `/api/v1/conversations/${encodeURIComponent(req.conversationId)}/messages/stream`
       : '/api/v1/conversations/stream';
   const { model } = req;
-  const response = await fetch(`${base}${path}`, {
+  // Through upstreamFetch: the inner request carries this request's id, and the call gets its line.
+  const response = await upstreamFetch(`${base}${path}`, {
     method: 'POST',
-    headers: {
+    headers: injectRequestHeaders({
       Authorization: req.authorization,
       'Content-Type': 'application/json',
       Accept: 'text/event-stream',
-    },
+    }),
     body: JSON.stringify({
       query: req.query,
       // The dashboard's default mode: the assistant searches the caller's knowledge and uses tools.
@@ -221,6 +257,8 @@ export async function runChat(req: ChatRunRequest): Promise<ChatAnswer> {
       status === 404 && path !== '/api/v1/conversations/stream'
         ? 'previous_response_not_found'
         : codeForStatus(status),
+      // A 2xx with no body was answered, but not as a failure: nothing else logs it.
+      !response.ok,
     );
   }
   return answerFromFrames(

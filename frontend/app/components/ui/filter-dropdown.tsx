@@ -2,11 +2,12 @@
 
 import { useTranslation } from 'react-i18next';
 
-import React, { useState, useMemo, useRef, useCallback, useEffect } from 'react';
+import React, { useState, useMemo, useRef, useCallback, useEffect, useId } from 'react';
 import { Flex, Box, Text, Badge, Button, Popover, Checkbox, RadioGroup, TextField } from '@radix-ui/themes';
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
 import { Spinner } from '@/app/components/ui/spinner';
 import { useIsMobile } from '@/lib/hooks/use-is-mobile';
+import { MOBILE_SHEET_Z_INDEX } from '@/app/components/ui/mobile-bottom-sheet';
 
 /**
  * Option item for the filter dropdown
@@ -22,6 +23,10 @@ export interface FilterOption {
   iconColor?: string;
   /** Optional custom icon element (takes priority over icon string) */
   customIcon?: React.ReactNode;
+  /** A section heading shown above the first option of a run with this group (multi-select only). */
+  group?: string;
+  /** One line under that heading. */
+  groupNote?: string;
 }
 
 /**
@@ -42,8 +47,11 @@ export interface FilterDropdownProps {
   searchable?: boolean;
   /** Disable the filter dropdown (default: false) */
   disabled?: boolean;
-  /** Plural label shown in the applied state chip, e.g. "Types", "Statuses" */
-  pluralLabel?: string;
+  /**
+   * Label beside the count once two or more values are set, e.g. "Types". A function gets the count, so each
+   * locale can word its own plural.
+   */
+  pluralLabel?: string | ((count: number) => string);
   /**
    * Async search callback. When provided, search is server-side:
    * the component calls this instead of filtering `options` locally.
@@ -61,6 +69,8 @@ export interface FilterDropdownProps {
   hasMore?: boolean;
   /** Optional server-provided message for an empty result set. */
   emptyMessage?: string;
+  /** A line under the options, such as that only the first page of matches is listed. */
+  listNote?: string;
   /**
    * First page / non-append fetch in progress (server-side `onSearch` / `onPopoverOpenChange`).
    * Avoids flashing “No results” before options arrive; optional banner when only prior selections exist.
@@ -140,6 +150,7 @@ export function FilterDropdown({
   isLoadingMore = false,
   hasMore = false,
   emptyMessage,
+  listNote,
   isLoadingOptions = false,
   portalContainer,
   onPopoverOpenChange,
@@ -163,8 +174,14 @@ export function FilterDropdown({
   const hasSelection = selectedValues.length > 0;
   const isSingleSelect = selectionMode === 'single';
   const isServerSearch = !!onSearch;
-  const selectionVerb = isSingleSelect ? t('filterDropdown.is') : t('filterDropdown.isAnyOf');
-  const pluralLabel = pluralLabelProp ?? label;
+  // One value names itself ("Author is Priya Shah"); the count and a plural only from two values on.
+  const onlyValue = selectedValues.length === 1 ? selectedValues[0] : null;
+  const onlyOption = onlyValue !== null ? options.find((o) => o.value === onlyValue) : undefined;
+  const selectionVerb = isSingleSelect || onlyValue !== null ? t('filterDropdown.is') : t('filterDropdown.isAnyOf');
+  const pluralLabel =
+    typeof pluralLabelProp === 'function' ? pluralLabelProp(selectedValues.length) : (pluralLabelProp ?? label);
+  const unsetTriggerRef = useRef<HTMLButtonElement>(null);
+  const focusTriggerAfterClear = useRef(false);
 
   // Remember labels at selection time so chips stay human-readable after paginated refetch
   useEffect(() => {
@@ -204,6 +221,17 @@ export function FilterDropdown({
       option.label.toLowerCase().includes(lowerQuery)
     );
   }, [options, searchQuery, isServerSearch]);
+
+  const groupIdBase = useId();
+  /** The ids of the heading (and note) above option `i`'s run of its group, for `aria-describedby`. */
+  const groupDescription = (i: number): string | undefined => {
+    const group = filteredOptions[i]?.group;
+    if (!group) return undefined;
+    let start = i;
+    while (start > 0 && filteredOptions[start - 1].group === group) start -= 1;
+    const head = `${groupIdBase}-${start}`;
+    return filteredOptions[start].groupNote ? `${head} ${head}-note` : head;
+  };
 
   // Debounced search for server-side mode
   const handleSearchChange = useCallback(
@@ -254,6 +282,18 @@ export function FilterDropdown({
     e.stopPropagation();
     onSelectionChange([]);
   };
+
+  // The ✕ goes away with the value, so focus moves to the chip it leaves behind rather than to the page.
+  const clearFromChip = (e: React.MouseEvent) => {
+    focusTriggerAfterClear.current = true;
+    clearSelection(e);
+  };
+  useEffect(() => {
+    if (!hasSelection && focusTriggerAfterClear.current) {
+      focusTriggerAfterClear.current = false;
+      unsetTriggerRef.current?.focus();
+    }
+  }, [hasSelection]);
 
   const clearSelectionButton = () => (
     <Button
@@ -365,7 +405,22 @@ export function FilterDropdown({
       ) : hasSelection ? (
         <Flex align="center" style={{ flexShrink: 0 }}>
           <Popover.Trigger>
-            <div className="touch-hit" style={{ display: 'inline-flex', alignItems: 'center', cursor: 'pointer' }}>
+            {/* A real button: keyboard reachable, and aria-haspopup / aria-expanded are allowed on it. */}
+            <button
+              type="button"
+              className="touch-hit"
+              style={{
+                display: 'inline-flex',
+                alignItems: 'center',
+                cursor: 'pointer',
+                padding: 0,
+                margin: 0,
+                border: 'none',
+                background: 'none',
+                font: 'inherit',
+                color: 'inherit',
+              }}
+            >
               <Flex
                 align="center"
                 gap="1"
@@ -412,36 +467,65 @@ export function FilterDropdown({
                   boxSizing: 'border-box',
                 }}
               >
-                <Flex
-                  align="center"
-                  justify="center"
-                  style={{
-                    minWidth: 16,
-                    height: 16,
-                    padding: '0 5px',
-                    borderRadius: 'var(--radius-2)',
-                    backgroundColor: 'var(--accent-a3)',
-                  }}
-                >
-                  <Text size="1" weight="medium" style={{ color: 'var(--accent-a11)', lineHeight: '16px' }}>
-                    {selectedValues.length}
-                  </Text>
-                </Flex>
-                <Text size="1" weight="medium" style={{ color: 'var(--neutral-11)', lineHeight: '18px', whiteSpace: 'nowrap' }}>
-                  {pluralLabel}
-                </Text>
+                {onlyValue !== null ? (
+                  <>
+                    {onlyOption?.customIcon}
+                    <Text
+                      size="1"
+                      weight="medium"
+                      style={{
+                        color: 'var(--neutral-11)',
+                        lineHeight: '18px',
+                        whiteSpace: 'nowrap',
+                        maxWidth: 180,
+                        overflow: 'hidden',
+                        textOverflow: 'ellipsis',
+                      }}
+                    >
+                      {optionLabelByValue.get(onlyValue) ?? onlyValue}
+                    </Text>
+                  </>
+                ) : (
+                  <>
+                    <Flex
+                      align="center"
+                      justify="center"
+                      style={{
+                        minWidth: 16,
+                        height: 16,
+                        padding: '0 5px',
+                        borderRadius: 'var(--radius-2)',
+                        backgroundColor: 'var(--accent-a3)',
+                      }}
+                    >
+                      <Text size="1" weight="medium" style={{ color: 'var(--accent-a11)', lineHeight: '16px' }}>
+                        {selectedValues.length}
+                      </Text>
+                    </Flex>
+                    <Text size="1" weight="medium" style={{ color: 'var(--neutral-11)', lineHeight: '18px', whiteSpace: 'nowrap' }}>
+                      {pluralLabel}
+                    </Text>
+                  </>
+                )}
               </Flex>
-            </div>
+            </button>
           </Popover.Trigger>
-          <Flex
-            align="center"
-            justify="center"
-            role="button"
+          {/* A real button, so Tab reaches it and Enter or Space clear the filter. */}
+          <button
+            type="button"
+            className="touch-size"
             aria-label={t('filterDropdown.clear', { label, defaultValue: 'Clear {{label}} filter' })}
-            onClick={clearSelection}
+            onClick={clearFromChip}
             style={{
+              display: 'inline-flex',
+              alignItems: 'center',
+              justifyContent: 'center',
               width: 28,
               height: 28,
+              padding: 0,
+              margin: 0,
+              font: 'inherit',
+              color: 'inherit',
               backgroundColor: 'var(--gray-a3)',
               border: '1px solid var(--gray-a7)',
               borderRadius: '0 var(--radius-2) var(--radius-2) 0',
@@ -451,11 +535,12 @@ export function FilterDropdown({
             }}
           >
             <MaterialIcon name="close" size={14} color="var(--neutral-11)" />
-          </Flex>
+          </button>
         </Flex>
       ) : (
         <Popover.Trigger>
           <Button
+            ref={unsetTriggerRef}
             className="touch-hit"
             variant="outline"
             size="1"
@@ -503,6 +588,11 @@ export function FilterDropdown({
           borderRadius: 'var(--radius-1)',
           boxShadow:
             '0 12px 32px -16px var(--slate-a5, rgba(217, 237, 254, 0.15)), 0 12px 60px 0 var(--black-a3, rgba(0, 0, 0, 0.15))',
+          // On a phone the list may open from inside a bottom sheet: it stacks above it, or it opens unreachable behind it.
+          // It is opaque there: the frost would show the sheet's own text through the options.
+          ...(isMobile
+            ? { zIndex: MOBILE_SHEET_Z_INDEX + 1, backgroundColor: 'var(--color-panel-solid)', backdropFilter: 'none', WebkitBackdropFilter: 'none' }
+            : {}),
           ...popoverContentStyle,
         }}
       >
@@ -516,7 +606,7 @@ export function FilterDropdown({
               onChange={(e) => handleSearchChange(e.target.value)}
             >
               <TextField.Slot>
-                <MaterialIcon name="search" size={14} color="var(--slate-9)" />
+                <MaterialIcon name="search" size={14} color="var(--slate-11)" />
               </TextField.Slot>
             </TextField.Root>
           </Box>
@@ -582,6 +672,7 @@ export function FilterDropdown({
                 >
                   <RadioGroup.Item
                     value={option.value}
+                    aria-label={option.label}
                     onClick={(e) => e.stopPropagation()}
                     style={{ cursor: 'pointer', flexShrink: 0 }}
                   />
@@ -601,9 +692,21 @@ export function FilterDropdown({
               ))}
             </RadioGroup.Root>
           ) : (
-            filteredOptions.map((option) => (
+            filteredOptions.map((option, i) => (
+              <React.Fragment key={option.value}>
+              {option.group && option.group !== filteredOptions[i - 1]?.group && (
+                <Box role="presentation" style={{ padding: 'var(--space-2) var(--space-2) var(--space-1)' }}>
+                  <Text id={`${groupIdBase}-${i}`} as="p" size="1" weight="medium" color="gray">
+                    {option.group}
+                  </Text>
+                  {option.groupNote && (
+                    <Text id={`${groupIdBase}-${i}-note`} as="p" size="1" color="gray">
+                      {option.groupNote}
+                    </Text>
+                  )}
+                </Box>
+              )}
               <Flex
-                key={option.value}
                 align="center"
                 gap="2"
                 onClick={() => selectOption(option.value)}
@@ -619,6 +722,9 @@ export function FilterDropdown({
               >
                 <Checkbox
                   size="1"
+                  aria-label={option.label}
+                  // A grouped option's heading and note are read with it: the checkboxes alone cannot tell the groups apart.
+                  aria-describedby={groupDescription(i)}
                   checked={selectedValues.includes(option.value)}
                   onCheckedChange={() => selectOption(option.value)}
                   onClick={(e) => e.stopPropagation()}
@@ -637,20 +743,34 @@ export function FilterDropdown({
                   {option.label}
                 </Text>
               </Flex>
+              </React.Fragment>
             ))
           )}
           {isLoadingMore && (
             <Flex align="center" justify="center" gap="2" style={{ padding: '8px' }}>
               <Spinner size={12} />
-              <Text size="1" style={{ color: 'var(--slate-9)' }}>
+              <Text size="1" style={{ color: 'var(--slate-11)' }}>
                 {t('filterDropdown.loadingMore')}
               </Text>
             </Flex>
           )}
           {filteredOptions.length === 0 && !isLoadingMore && !isLoadingOptions && (
-            <Text size="2" style={{ color: 'var(--slate-9)', padding: '8px' }}>
-              {emptyMessage || t('message.noResults')}
+            <Text size="2" style={{ color: 'var(--slate-11)', padding: '8px' }}>
+              {hasMore && onLoadMore ? t('filterDropdown.nothingYet') : emptyMessage || t('message.noResults')}
             </Text>
+          )}
+          {listNote && filteredOptions.length > 0 && !isLoadingOptions && (
+            <Text as="p" size="1" style={{ color: 'var(--slate-11)', padding: 'var(--space-1) var(--space-2)' }}>
+              {listNote}
+            </Text>
+          )}
+          {/* Always offered while more remain: a list that does not scroll (empty or short) never fires the scroll handler. */}
+          {hasMore && onLoadMore && !isLoadingMore && !isLoadingOptions && (
+            <Flex justify="center" style={{ padding: '0 8px 8px' }}>
+              <Button size="1" variant="soft" className="touch-hit" onClick={onLoadMore}>
+                {t('filterDropdown.loadMore')}
+              </Button>
+            </Flex>
           )}
         </Flex>
       </Popover.Content>

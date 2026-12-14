@@ -98,6 +98,53 @@ dl "$base_url/docker-compose.yml" "$DEST/docker-compose.yml" \
   || err "Failed to download docker-compose.yml (ref: $REF). Set PIPESHUB_REF to a valid tag/branch and retry."
 dl "$base_url/install.sh" "$DEST/install.sh" \
   || err "Failed to download install.sh (ref: $REF). Set PIPESHUB_REF to a valid tag/branch and retry."
+# Files beside docker-compose.yml that Compose reads when it creates a container (Qdrant's seccomp profile, Neo4j's wrapper), as the
+# compose file of $REF names them: this script runs from main, and a release before the profile names none.
+# (``compose_download_files`` is read by deployment/docker-compose/tests/published_hub_smoke.sh, which stages exactly this set.)
+compose_download_files() { # args: the compose file -> the paths beside it to download, one per line
+  { grep -oE 'seccomp=\./[A-Za-z0-9_./-]+' "$1" | sed 's|^seccomp=\./||'
+    # Neo4j's memory wrapper, which docker-compose.yml bind-mounts as the container's entrypoint (a missing source is created as a directory).
+    grep -oE '^[[:space:]]*-[[:space:]]+\./neo4j/[A-Za-z0-9_./-]+:' "$1" | sed -E 's|^[[:space:]]*-[[:space:]]+\./||; s|:$||'
+  } | sort -u
+}
+while IFS= read -r _file; do
+  [[ -n "$_file" ]] || continue
+  mkdir -p "$DEST/$(dirname "$_file")" || err "Cannot create $DEST/$(dirname "$_file")"
+  dl "$base_url/$_file" "$DEST/$_file" \
+    || err "Failed to download $_file, which docker-compose.yml needs (ref: $REF). Set PIPESHUB_REF to a valid tag/branch and retry."
+  # A downloaded file has no execute bit, and the Neo4j container runs its wrapper directly as its entrypoint.
+  case "$_file" in neo4j/*) chmod +x "$DEST/$_file" || err "Cannot make $DEST/$_file executable" ;; esac
+done < <(compose_download_files "$DEST/docker-compose.yml")
+# Helper scripts the installer of $REF runs from its scripts/ directory (the local model's download for --ai-mode cpu),
+# from the same ref; a release whose installer names none downloads none.
+installer_download_files() { # args: the installer -> the scripts it runs beside it, one per line
+  grep -oE '/scripts/[A-Za-z0-9_.-]+\.sh' "$1" | sed 's|^/||' | sort -u
+}
+# Every released copy of each helper, as "path sha256" (append a line when a helper changes; never remove one, since an
+# older release's installer downloads its own copy). The installer runs a helper (the model download checks the
+# model's checksum), so a downloaded helper that is none of these is never made executable or run.
+HELPER_SHA256S="
+scripts/local-ai-model.sh 6a060f21fb1b9a6b47a41f0010b06a099b0c7fe66eef74cce219b8bdcd713b82
+scripts/local-ai-model.sh 43658905de27380bf9055a63adbee996f2f0848169c6e9fffe03cd347258fd23
+scripts/local-ai-model.sh 42bc9aa5e0815fffcf825f129d08938ad6f3eba4b8181da495a69bdbc4d45ab2
+scripts/local-ai-model.sh 24fac88a3fcb5f3958499fb220c16c39fb31464a0efc931f601134b6db6d95db
+scripts/local-ai-model.sh 90af47570c9a73edb1b5db794f47dc83f25439db01e564f321b3c63700756144
+"
+sha256_of() {
+  if command -v sha256sum >/dev/null 2>&1; then sha256sum "$1" | cut -d' ' -f1
+  elif command -v shasum >/dev/null 2>&1; then shasum -a 256 "$1" | cut -d' ' -f1
+  else return 1; fi
+}
+while IFS= read -r _file; do
+  [[ -n "$_file" ]] || continue
+  mkdir -p "$DEST/$(dirname "$_file")" || err "Cannot create $DEST/$(dirname "$_file")"
+  dl "$base_url/$_file" "$DEST/$_file" \
+    || err "Failed to download $_file, which install.sh needs (ref: $REF). Set PIPESHUB_REF to a valid tag/branch and retry."
+  _sum="$(sha256_of "$DEST/$_file")" || err "Need sha256sum or shasum to check $_file before running it."
+  printf '%s\n' "$HELPER_SHA256S" | grep -qxF "$_file $_sum" \
+    || err "$_file from $REF is not a copy this script knows (sha256 $_sum), so it was not run. Install from a release, or from a checkout of the repository (./install.sh there)."
+  chmod +x "$DEST/$_file"
+done < <(installer_download_files "$DEST/install.sh")
 chmod +x "$DEST/install.sh"
 
 note "Launching installer..."

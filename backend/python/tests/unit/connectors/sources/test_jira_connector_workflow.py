@@ -57,6 +57,7 @@ def _make_mock_deps():
     data_entities_processor.on_new_user_groups = AsyncMock()
     data_entities_processor.on_new_records = AsyncMock()
     data_entities_processor.on_new_record_groups = AsyncMock()
+    data_entities_processor.skips_permission_writes = AsyncMock(return_value=False)
     data_entities_processor.on_record_deleted = AsyncMock()
     data_entities_processor.on_records_deleted_cascade = AsyncMock(return_value={
         "success": True, "deleted_records": [], "failed_records": [],
@@ -262,7 +263,7 @@ class TestJiraGroupSync:
 
         result = await connector._sync_user_groups(users)
         assert "g1" in result
-        assert "jira-software-users" in result
+        assert "jira-software-users" not in result  # by id only: a name resolves through _group_ids_by_name
         assert result["g1"] == users  # membership resolved from accountId
         dep.on_new_user_groups.assert_called_once()
 

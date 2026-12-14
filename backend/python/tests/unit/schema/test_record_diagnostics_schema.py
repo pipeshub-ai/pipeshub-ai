@@ -2,8 +2,8 @@
 
 `firstQueuedAt`, `failedAt`, `indexingAttempts` and `pageCount` are legal on every
 store (the Arango schema is strict, and Neo4j and PostgreSQL validate against the
-same registry) and are never returned by the record endpoint. Nothing writes them
-yet, so a record without them must stay valid everywhere.
+same registry) and are never returned by the record endpoint. The parse and the page limit write
+``pageCount``; nothing else writes them yet, so a record without them must stay valid everywhere.
 """
 
 from __future__ import annotations
@@ -20,6 +20,7 @@ from app.models.entities import Record
 from app.schema.arango.documents import record_schema
 from app.schema.node_validator import NodeSchemaValidator, SchemaValidationError
 from app.services.graph_db.common.utils import INTERNAL_RECORD_FIELDS, api_record
+from tests.support.edition_defaults import record_diagnostic_exemptions_extra
 from tests.unit.models.test_entities import _record_kwargs
 
 RECORDS = CollectionNames.RECORDS.value
@@ -154,16 +155,20 @@ _ALLOWED = {
     _APP / "services" / "graph_db" / "common" / "utils.py",
     _APP / "models" / "entities.py",
     _APP / "modules" / "indexing" / "record_diagnostics.py",
+    _APP / "services" / "graph_db" / "interface" / "graph_db_provider.py",  # REVISION_BOUND_FIELDS names pageCount
     _APP / "modules" / "indexing" / "parse_now_marker.py",
     _APP / "modules" / "transformers" / "sink_orchestrator.py",
     _APP / "events" / "events.py",
     _APP / "events" / "processor.py",
-    _APP / "api" / "routes" / "chatbot.py",
+    _APP / "services" / "chat_attachments" / "uploads.py",  # the chat-attachment record (attachment_record_doc)
     _APP / "services" / "messaging" / "kafka" / "handlers" / "record.py",
     _APP / "connectors" / "core" / "base" / "data_processor" / "data_source_entities_processor.py",
     _APP / "services" / "graph_db" / "arango" / "arango_http_provider.py",
     _APP / "services" / "graph_db" / "neo4j" / "neo4j_provider.py",
     _APP / "services" / "graph_db" / "postgres" / "trash.py",
+    # The page limit records the page count it took, and the start-up audit reads it back.
+    _APP / "modules" / "indexing" / "page_limit.py",
+    _APP / "modules" / "indexing" / "pdf_page_limit_audit.py",
 }
 _ENTITY_ATTRIBUTES = {"first_queued_at", "indexing_attempts"}
 #: The stored names and the entity names, in any string: a dict key, a subscript, a keyword
@@ -214,10 +219,11 @@ def test_only_the_listed_files_write_the_fields() -> None:
 def test_no_node_code_names_the_fields_yet() -> None:
     names = re.compile(r"\b(?:firstQueuedAt|failedAt|indexingAttempts|pageCount)\b")
     allowed = {"internal-record-fields.ts"}
+    exempt = record_diagnostic_exemptions_extra()
     offenders = {
         str(path.relative_to(_NODE_SRC)): [n for n, line in enumerate(path.read_text(encoding="utf-8-sig").splitlines(), 1) if names.search(line)]
         for path in _NODE_SRC.rglob("*.ts")
-        if path.name not in allowed
+        if path.name not in allowed and path.relative_to(_NODE_SRC).as_posix() not in exempt
     }
     offenders = {name: lines for name, lines in offenders.items() if lines}
     assert offenders == {}, "these files name a record processing diagnostic: " + repr(offenders)

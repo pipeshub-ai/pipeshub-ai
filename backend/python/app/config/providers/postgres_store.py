@@ -9,10 +9,14 @@ import asyncio
 import json
 import time
 import uuid
-from collections.abc import Callable
+from collections.abc import Callable, Collection
 from typing import Any, Generic, TypeVar
 
-from app.config.key_value_store import KeyValueStore
+import asyncpg
+
+from app import edition
+from app.config.key_value_store import KeyValueStore, decode_for_compare
+from app.core.db import notify
 from app.services.pg_runtime import KV_CHANNEL, PgListener, RuntimeDb, listen_dsn
 from app.utils.logger import create_logger
 
@@ -40,6 +44,11 @@ _UPDATE_PRESENT = """/* pipeshub:kv.update */
 UPDATE platform.kv_entries SET value = $2, updated_at = now(),
   expires_at = CASE WHEN $3::double precision IS NULL THEN NULL ELSE now() + make_interval(secs => $3::double precision) END
 WHERE key = $1 AND (expires_at IS NULL OR expires_at > now()) RETURNING true"""
+# Under READ COMMITTED a concurrent writer makes this UPDATE wait and then re-check its WHERE on the row it committed
+# (https://www.postgresql.org/docs/17/transaction-iso.html#XACT-READ-COMMITTED), so the value test and the write are one step.
+_SET_IF_UNCHANGED = """/* pipeshub:kv.cas */
+UPDATE platform.kv_entries SET value = $3, expires_at = NULL, updated_at = now()
+WHERE key = $1 AND value = $2 AND (expires_at IS NULL OR expires_at > now()) RETURNING true"""
 _GET = """/* pipeshub:kv.get */
 SELECT value FROM platform.kv_entries WHERE key = $1 AND (expires_at IS NULL OR expires_at > now())"""
 _DELETE = """/* pipeshub:kv.delete */
@@ -47,11 +56,15 @@ DELETE FROM platform.kv_entries WHERE key = $1 RETURNING (expires_at IS NULL OR 
 _RANGE = """/* pipeshub:kv.range */
 SELECT key FROM platform.kv_entries WHERE key >= $1 AND ($2::text IS NULL OR key < $2) AND (expires_at IS NULL OR expires_at > now())
 ORDER BY key"""
+# The expiry test on the outer scan too: it is leakproof, so it runs before the row policies, and a live row the purge passes over is
+# never judged by them (in PG_KV_ACCESS=shadow each one would be logged as an access outside the role's prefixes).
 _PURGE = """/* pipeshub:kv.purge */
-DELETE FROM platform.kv_entries WHERE key IN (SELECT key FROM platform.kv_entries WHERE expires_at <= now() LIMIT 1000 FOR UPDATE SKIP LOCKED)"""
-_NOTIFY = (
-    "/* pipeshub:kv.notify */ SELECT pg_notify('pipeshub_kv_changed', $1)"  # KV_CHANNEL
-)
+DELETE FROM platform.kv_entries WHERE expires_at <= now()
+AND key IN (SELECT key FROM platform.kv_entries WHERE expires_at <= now() LIMIT 1000 FOR UPDATE SKIP LOCKED)"""
+
+
+class _RolledBack(Exception):
+    """Ends the unit of :meth:`PostgresKeyValueStore.may_write` so its write is never committed."""
 
 
 def _prefix_end(prefix: str) -> str | None:
@@ -104,10 +117,10 @@ class PostgresKeyValueStore(KeyValueStore[T], Generic[T]):
             delay = min(delay * 2, 10)
         return False
 
-    async def _write(self, sql: str, *args: Any) -> Any:  # noqa: ANN401
+    async def _write(self, sql: str, key: str, *args: Any) -> Any:  # noqa: ANN401
         db = await self._rt.db()
-        async with db.runtime_uow(write=True) as tx:
-            res = await tx.fetchval(sql, *args)
+        async with db.runtime_uow(write=True, org=edition.kv_key_binds_org(key)) as tx:
+            res = await tx.fetchval(sql, key, *args)
         if time.monotonic() - self._last_purge > _PURGE_EVERY_S:
             self._last_purge = time.monotonic()
             try:  # housekeeping after the write has committed: a failure here must not fail the caller's write
@@ -149,7 +162,7 @@ class PostgresKeyValueStore(KeyValueStore[T], Generic[T]):
     async def get_key(self, key: str, *, raise_on_error: bool = False) -> T | None:
         try:
             db = await self._rt.db()
-            async with db.runtime_uow() as tx:
+            async with db.runtime_uow(org=edition.kv_key_binds_org(key)) as tx:
                 data = await tx.fetchval(_GET, key)
         except Exception as e:
             raise ConnectionError(f"Failed to get key: {e}") from e
@@ -165,6 +178,29 @@ class PostgresKeyValueStore(KeyValueStore[T], Generic[T]):
                 raise
             return None
 
+    async def compare_and_set(self, key: str, expected: T | None, new: T) -> bool:
+        try:
+            db = await self._rt.db()
+            async with db.runtime_uow(org=edition.kv_key_binds_org(key)) as tx:
+                raw = await tx.fetchval(_GET, key)
+        except Exception as e:
+            raise ConnectionError(f"Failed to read key for compare-and-set: {e}") from e
+        raw = None if raw is None else bytes(raw)
+        current = decode_for_compare(self.deserializer, raw) if raw else None
+        if current != expected:
+            return False
+        data = self.serializer(new)
+        try:
+            if raw is None:
+                swapped = await self._write(_INSERT_ABSENT, key, data, None)
+            else:
+                swapped = await self._write(_SET_IF_UNCHANGED, key, raw, data)
+        except Exception as e:
+            raise ConnectionError(f"Failed to compare-and-set key: {e}") from e
+        if swapped:
+            await self._notify_watchers(key, new)
+        return bool(swapped)
+
     async def delete_key(self, key: str) -> bool:
         try:
             live = await self._write(_DELETE, key)
@@ -174,10 +210,25 @@ class PostgresKeyValueStore(KeyValueStore[T], Generic[T]):
             await self._notify_watchers(key, None)
         return bool(live)
 
+    async def may_write(self, key: str, value: bytes | None = None) -> bool:
+        """Whether this login may write ``value`` to ``key``: asked by a write of it that is always rolled back. With no value the
+        entry's stored value is written back (empty when there is none), so a check on the value refuses no key that is kept as it is."""
+        db = await self._rt.db()
+        try:
+            async with db.runtime_uow(write=True, org=edition.kv_key_binds_org(key)) as tx:
+                if value is None:
+                    value = await tx.fetchval(_GET, key) or b""
+                await tx.fetchval(_UPSERT, key, value, None)
+                raise _RolledBack
+        except _RolledBack:
+            return True
+        except asyncpg.InsufficientPrivilegeError:
+            return False
+
     async def _keys(self, prefix: str) -> list[str]:
         try:
             db = await self._rt.db()
-            async with db.runtime_uow() as tx:
+            async with db.runtime_uow(org=edition.kv_key_binds_org(prefix)) as tx:
                 return [
                     r["key"]
                     for r in await tx.fetch(_RANGE, prefix, _prefix_end(prefix))
@@ -219,7 +270,9 @@ class PostgresKeyValueStore(KeyValueStore[T], Generic[T]):
         else:
             self._watchers.pop(key, None)
 
-    async def subscribe_changes(self, callback: Callable[[str], None]) -> Any | None:  # noqa: ANN401
+    async def subscribe_changes(
+        self, callback: Callable[[str], None], *, keys: Collection[str] | None = None
+    ) -> Any | None:  # noqa: ANN401
         dsn = listen_dsn(self._rt.cfg)
         if dsn is None:
             logger.warning(
@@ -244,7 +297,7 @@ class PostgresKeyValueStore(KeyValueStore[T], Generic[T]):
         try:
             db = await self._rt.db()
             async with db.runtime_uow(write=True) as tx:
-                await tx.execute(_NOTIFY, payload)
+                await notify(tx, KV_CHANNEL, payload)
         except Exception as e:
             logger.error("Failed to publish change for %s: %s", key, e)
 

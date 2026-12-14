@@ -5,19 +5,21 @@
  */
 import React from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { act, cleanup, fireEvent, render } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { Theme } from '@radix-ui/themes';
 import '@/lib/__tests__/test-i18n';
 
 const upload = vi.hoisted(() => ({ uploadFiles: vi.fn() }));
 const projectApi = vi.hoisted(() => ({ ensureKnowledgeBase: vi.fn() }));
 const hubApi = vi.hoisted(() => ({ getNodeChildren: vi.fn() }));
+const kbApi = vi.hoisted(() => ({ deleteRecord: vi.fn() }));
 vi.mock('../../hooks/use-kb-stream-upload', () => ({ useKbStreamUpload: () => upload }));
 vi.mock('@/chat/project-api', () => ({ ProjectApi: projectApi }));
-vi.mock('@/knowledge-base/api', () => ({ KnowledgeHubApi: hubApi, KnowledgeBaseApi: {} }));
+vi.mock('@/knowledge-base/api', () => ({ KnowledgeHubApi: hubApi, KnowledgeBaseApi: kbApi }));
 vi.mock('@/app/components/ui/MaterialIcon', () => ({ MaterialIcon: () => null }));
 
 import { FilesCard } from '../files-card';
+import { useToastStore } from '@/lib/store/toast-store';
 
 function chooseFile(container: HTMLElement) {
   const input = container.querySelector('input[type="file"]') as HTMLInputElement;
@@ -55,5 +57,33 @@ describe('the project Files card after an upload', () => {
 
     expect(projectApi.ensureKnowledgeBase).not.toHaveBeenCalled();
     expect(hubApi.getNodeChildren).not.toHaveBeenCalled();
+  });
+});
+
+describe('removing a file the server refuses to remove', () => {
+  it("says the removal failed and why: the delete is quiet, so this toast is the only one", async () => {
+    useToastStore.getState().clearAll();
+    hubApi.getNodeChildren.mockResolvedValue({ items: [{ id: 'rec-1', name: 'plan.pdf' }] });
+    // What apiClient rejects with for the quiet delete.
+    kbApi.deleteRecord.mockRejectedValue({
+      type: 'AUTHORIZATION_ERROR',
+      statusCode: 403,
+      message: 'Only the project owner can remove its files',
+      requestId: 'req-2',
+    });
+    render(
+      <Theme>
+        <FilesCard projectId="p1" linkedKnowledgeBaseId="kb-1" canEdit onKbCreated={vi.fn()} />
+      </Theme>,
+    );
+    fireEvent.click(await screen.findByRole('button', { name: 'Remove file' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Delete' }));
+
+    await waitFor(() =>
+      expect(useToastStore.getState().toasts.map((t) => [t.variant, t.title, t.description])).toEqual([
+        ['error', "Couldn't remove the file", 'Only the project owner can remove its files. Reference: req-2'],
+      ]),
+    );
+    expect(screen.getByText('plan.pdf')).toBeTruthy();
   });
 });

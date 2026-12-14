@@ -25,9 +25,18 @@ from urllib.parse import parse_qs, urlparse
 
 import httpx
 
+from app.connectors.core.base.connector.source_user_listing import Presence
+from app.connectors.core.base.data_processor.data_source_entities_processor import (
+    AuthenticatorLink,
+    AuthenticatorLinkResult,
+)
 from app.models.entities import MessageRecord, Record, RecordGroup
 from app.models.permission import EntityType
-from app.services.graph_db.common.record_visibility import is_live_record
+from app.services.graph_db.common.record_visibility import (
+    RecordVisibility,
+    is_live_record,
+    matches_visibility,
+)
 
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator, Callable
@@ -107,6 +116,8 @@ class SlackWorkspace:
     calls: list[SlackCall] = field(default_factory=list)
     downloads_seen: list[httpx.Request] = field(default_factory=list)
     hooks: list[tuple[str, Callable[[dict[str, str]], None]]] = field(default_factory=list)
+    # Set as Slack sets it when a plan limit hides part of a channel's history.
+    history_limited: bool = False
     _faults: list[_Fault] = field(default_factory=list)
 
     # ── building the workspace ────────────────────────────────────────────
@@ -155,6 +166,34 @@ class SlackWorkspace:
         parent["reply_count"] = len(thread)
         parent["latest_reply"] = max(m["ts"] for m in thread)
         return msg
+
+    def delete(self, cid: str, ts: str, *, thread_ts: Optional[str] = None) -> None:
+        """Delete a message as Slack does: history and replies omit it, and a parent that
+        still has replies is listed as a tombstone. A deleted reply lowers its parent's count."""
+        if thread_ts:
+            thread = self.replies[(cid, thread_ts)]
+            thread[:] = [m for m in thread if m["ts"] != ts]
+            parent = next(m for m in self.history[cid] if m["ts"] == thread_ts)
+            parent["reply_count"] = len(thread)
+            if thread:
+                parent["latest_reply"] = max(m["ts"] for m in thread)
+            else:
+                for key in ("reply_count", "latest_reply"):
+                    parent.pop(key, None)
+            if not thread and parent.get("subtype") == "tombstone":
+                self.history[cid].remove(parent)
+            return
+        msg = next(m for m in self.history[cid] if m["ts"] == ts)
+        if self.replies.get((cid, ts)):
+            msg.clear()
+            msg.update({
+                "type": "message", "subtype": "tombstone", "ts": ts, "thread_ts": ts, "user": "USLACKBOT",
+                "text": "This message was deleted.", "hidden": True,
+                "reply_count": len(self.replies[(cid, ts)]),
+                "latest_reply": max(m["ts"] for m in self.replies[(cid, ts)]),
+            })
+            return
+        self.history[cid].remove(msg)
 
     def add_file(
         self, fid: str, name: str, content: bytes = b"file-bytes", *,
@@ -360,7 +399,10 @@ class SlackWorkspace:
             key=lambda m: float(m["ts"]), reverse=True,
         )
         page, nxt = self._page("conversations.history", msgs, params)
-        return {"ok": True, "messages": page, "has_more": bool(nxt), "response_metadata": {"next_cursor": nxt}}
+        reply = {"ok": True, "messages": page, "has_more": bool(nxt), "response_metadata": {"next_cursor": nxt}}
+        if self.history_limited:
+            reply["is_limited"] = True
+        return reply
 
     def _api_conversations_replies(self, params: dict[str, str]) -> dict[str, Any]:
         cid, thread_ts = params.get("channel", ""), params.get("ts", "")
@@ -414,6 +456,9 @@ class FakeSlackStore:
     are implemented.
     """
 
+    async def skips_permission_writes(self, connector_id: str | None) -> bool:
+        return False  # licensed: the licence gate has its own tests
+
     def __init__(
         self, org_id: str = "org-1", creator_email: Optional[str] = None, authenticator_email: str | None = None,
     ) -> None:
@@ -423,6 +468,7 @@ class FakeSlackStore:
         self.authenticator_email = authenticator_email
         # (email, source user id) per link the connector asked for, and how often it unlinked.
         self.links: list[tuple[str | None, str | None]] = []
+        self.stored_link: tuple[str | None, str | None] | None = None
         self.unlinks = 0
         # Lowercased emails holding the membership an external collaborator gets on the app.
         # A member's own comes from on_new_app_users.
@@ -438,6 +484,15 @@ class FakeSlackStore:
         self.record_batches: list[list[Record]] = []
         self.content_updates: list[Record] = []
         self.reindexed: list[Record] = []
+        # External ids of the records the connector deleted.
+        self.deleted: list[str] = []
+        # Records the processor leaves unwritten (a schema rejection, a record in the trash):
+        # ``on_new_records`` neither stores them nor returns them among the saved ones.
+        self.leaves_unwritten: Callable[[Record], bool] = lambda record: False
+        # Whether a full sync of the connector is in progress, as the processor tracks it.
+        self.full_sync_in_progress = False
+        # The authenticators a listing showed, as the processor's listed-authenticators marker keeps them.
+        self.listed_authenticators: set[str] = set()
 
     async def on_new_app_users(self, users: list[Any]) -> None:
         for user in users:
@@ -457,11 +512,41 @@ class FakeSlackStore:
 
     async def link_authenticator_to_source_user(
         self, connector_id: str, created_by: str, email: str, source_user_id: str, app_name: object,
-    ) -> None:
+        *, presence: Presence, listing: object = None,
+    ) -> AuthenticatorLinkResult:
+        """The real processor's rule: an authenticator the listing shows PRESENT is never linked and loses an
+        existing link; only one proved ABSENT is linked."""
+        if listing is not None:
+            # As the processor: what the listing shows about the authenticator it resolves decides.
+            presence = listing.presence(self.authenticator_email)
+        creator = (self.authenticator_email or "").strip().lower()
+        if creator and (presence is Presence.PRESENT or creator in self.listed_authenticators):
+            # Recorded as listed, as the processor's marker: never linked again, whatever later listings show.
+            self.listed_authenticators.add(creator)
+            had, self.stored_link = self.stored_link, None
+            return AuthenticatorLinkResult(AuthenticatorLink.UNLINKED if had else AuthenticatorLink.UNCHANGED)
+        if not email or not source_user_id:
+            return AuthenticatorLinkResult(AuthenticatorLink.UNCHANGED)
+        if creator and email.strip().lower() == creator:
+            # Their own account: nothing to link, and a link to another account goes.
+            had, self.stored_link = self.stored_link, None
+            return AuthenticatorLinkResult(AuthenticatorLink.UNLINKED if had else AuthenticatorLink.UNCHANGED)
+        if presence is not Presence.ABSENT:
+            return AuthenticatorLinkResult(AuthenticatorLink.UNCHANGED)
         self.links.append((email, source_user_id))
+        self.stored_link = (email, source_user_id)
+        return AuthenticatorLinkResult(AuthenticatorLink.UNCHANGED)
+
+    async def authenticator_has_source_account(self, connector_id: str, created_by: str | None) -> bool:
+        """TRANSITIONAL, as the processor's: a stored source user with the authenticator's email."""
+        creator = (self.authenticator_email or "").strip().lower()
+        return bool(creator) and creator in {
+            (u.email or "").strip().lower() for u in self.app_users.values() if getattr(u, "source_user_id", None)
+        }
 
     async def unlink_authenticator(self, connector_id: str) -> None:
         self.unlinks += 1
+        self.stored_link = None
 
     async def on_external_app_users(self, emails: list[str], connector_id: str) -> None:
         """Create-only, as the processor's: a member keeps the edge the user sync gave them."""
@@ -502,13 +587,18 @@ class FakeSlackStore:
     async def get_record_group_by_external_id(self, connector_id: str, external_id: str) -> Optional[RecordGroup]:
         return self.record_groups.get(external_id)
 
-    async def on_new_records(self, records_with_permissions: list[tuple[Record, list[Any]]]) -> None:
+    async def on_new_records(self, records_with_permissions: list[tuple[Record, list[Any]]]) -> list[Record]:
         self.record_batches.append([rec for rec, _ in records_with_permissions])
+        saved: list[Record] = []
         for record, _ in records_with_permissions:
+            if self.leaves_unwritten(record):
+                continue
             existing = self.records.get(record.external_record_id)
             if existing:
                 record.id = existing.id
             self.records[record.external_record_id] = record
+            saved.append(record)
+        return saved
 
     async def get_record_by_external_id(self, connector_id: str, external_record_id: str) -> Optional[Record]:
         """A base Record, as both graph stores rebuild it: no subclass fields."""
@@ -517,6 +607,21 @@ class FakeSlackStore:
 
     async def get_record_by_weburl(self, weburl: str) -> Optional[Record]:
         return None
+
+    async def get_slack_message_records_in_span(
+        self, connector_id: str, external_group_id: str, start_ms: int, end_ms: int,
+    ) -> list[Record]:
+        """Base records, as the graph stores answer it, oldest first."""
+        found = sorted(
+            (
+                r for r in self.records.values()
+                if r.record_type.value == "MESSAGE" and r.external_record_group_id == external_group_id
+                and is_live_record(r) and r.source_created_at is not None and r.source_updated_at is not None
+                and start_ms <= r.source_created_at and r.source_updated_at <= end_ms
+            ),
+            key=lambda r: (r.source_created_at, r.id),
+        )
+        return [Record.model_validate(r.model_dump(include=set(Record.model_fields))) for r in found]
 
     async def get_records_by_parent(
         self, connector_id: str, parent_external_record_id: str, record_type: Optional[str] = None,
@@ -527,6 +632,45 @@ class FakeSlackStore:
             and (record_type is None or r.record_type.value == record_type)
             and is_live_record(r)
         ]
+
+    def full_sync_running(self, connector_id: str) -> bool:
+        return self.full_sync_in_progress
+
+    async def get_records_in_record_group(
+        self, connector_id: str, external_group_id: str, limit: int, after_key: str | None = None,
+        *, visibility: RecordVisibility = RecordVisibility.LIVE,
+    ) -> list[Record]:
+        group = self.record_groups.get(external_group_id)
+        if group is None:
+            return []
+        return await self.get_records_by_status(
+            connector_id, None, limit=limit, record_group_id=group.id, after_key=after_key, visibility=visibility,
+        )
+
+    async def get_records_by_status(
+        self, connector_id: str, status_filters: list[str] | None, limit: int | None = None, offset: int = 0,
+        record_group_id: str | None = None, is_placeholder: bool | None = None, after_key: str | None = None,
+        exclude_statuses: list[str] | None = None, visibility: RecordVisibility = RecordVisibility.LIVE,
+    ) -> list[Record]:
+        """Ordered by id and paged by ``after_key``, as the graph stores answer it."""
+        found = sorted(
+            (
+                r for r in self.records.values()
+                if (record_group_id is None or r.record_group_id == record_group_id)
+                and (status_filters is None or r.indexing_status in status_filters)
+                and r.indexing_status not in (exclude_statuses or [])
+                and (is_placeholder is None or r.is_placeholder == is_placeholder)
+                and (after_key is None or r.id > after_key)
+                and matches_visibility(r, visibility)
+            ),
+            key=lambda r: r.id,
+        )[offset:]
+        return found if limit is None else found[:limit]
+
+    async def on_record_deleted(self, record_id: str) -> bool:
+        self.deleted.extend(k for k, r in self.records.items() if r.id == record_id)
+        self.records = {k: r for k, r in self.records.items() if r.id != record_id}
+        return False
 
     async def on_record_content_update(self, record: Record) -> None:
         self.content_updates.append(record)
@@ -613,10 +757,23 @@ class FakeConfigService:
             return copy.deepcopy(self.config)
         return copy.deepcopy(self.others.get(path, default))
 
-    async def set_config(self, path: str, value: Any) -> bool:  # noqa: ANN401 - any etcd value
+    async def set_config(self, path: str, value: Any, **_: object) -> bool:  # noqa: ANN401 - any etcd value
         if path == self.path:
             self.config = copy.deepcopy(value)
             self.writes.append(copy.deepcopy(value))
         else:
             self.others[path] = copy.deepcopy(value)
         return True
+
+    async def delete_config(self, path: str) -> bool:
+        """False for a key that was not set, as the store answers."""
+        return self.others.pop(path, None) is not None
+
+    async def create_config_if_absent(self, path: str, value: Any, **_: object) -> bool:  # noqa: ANN401
+        if path == self.path or path in self.others:
+            return False
+        self.others[path] = copy.deepcopy(value)
+        return True
+
+    async def list_keys_in_directory(self, directory: str) -> list[str]:
+        return [k for k in (self.path, *self.others) if k.startswith(directory)]

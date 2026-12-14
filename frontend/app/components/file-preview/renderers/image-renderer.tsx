@@ -57,7 +57,7 @@ export function ImageRenderer({ fileUrl, fileName, citations, activeCitationId, 
   if (!fileUrl || fileUrl.trim() === '') {
     return (
       <Flex direction="column" align="center" justify="center" gap="3" style={{ height: '100%', padding: 'var(--space-6)' }}>
-        <span className="material-icons-outlined" style={{ fontSize: '48px', color: 'var(--slate-9)' }}>
+        <span className="material-icons-outlined" style={{ fontSize: '48px', color: 'var(--slate-11)' }}>
           image
         </span>
         <Text size="3" weight="medium" color="gray">
@@ -70,7 +70,7 @@ export function ImageRenderer({ fileUrl, fileName, citations, activeCitationId, 
   if (error) {
     return (
       <Flex direction="column" align="center" justify="center" gap="3" style={{ height: '100%', padding: 'var(--space-6)' }}>
-        <span className="material-icons-outlined" style={{ fontSize: '48px', color: 'var(--red-9)' }}>
+        <span className="material-icons-outlined" style={{ fontSize: '48px', color: 'var(--red-11)' }}>
           broken_image
         </span>
         <Text size="3" weight="medium" color="red">
@@ -87,9 +87,10 @@ export function ImageRenderer({ fileUrl, fileName, citations, activeCitationId, 
   // image height can exceed that so the parent overflow:auto region scrolls for tall images.
   return (
     <Flex
-      align="center"
-      justify="center"
       style={{
+        // 'safe' keeps the top and left of an oversized image reachable by scrolling.
+        alignItems: 'safe center',
+        justifyContent: 'safe center',
         width: '100%',
         minWidth: 0,
         minHeight: '100%',
@@ -103,7 +104,9 @@ export function ImageRenderer({ fileUrl, fileName, citations, activeCitationId, 
         style={{
           position: 'relative',
           width: 'max-content',
-          maxWidth: '100%',
+          flexShrink: 0,
+          // --preview-zoom lets the record page's zoom enlarge an image that was shrunk to fit.
+          maxWidth: 'calc(100% * var(--preview-zoom, 1))',
           borderRadius: 'var(--radius-3)',
           overflow: 'hidden',
           backgroundColor: isDark ? 'var(--slate-3)' : 'white',

@@ -115,15 +115,11 @@ class TestSubcategoryChainThreeLevels:
         assert tx_store.batch_upsert_nodes.await_count >= 4
         tx_store.batch_update_nodes.assert_awaited_once()
 
-        # Verify batch_create_edges was called for:
-        # 1. category -> record (BELONGS_TO_CATEGORY)
-        # 2. sub1 -> record (BELONGS_TO_CATEGORY)
-        # 3. sub1 -> category (INTER_CATEGORY_RELATIONS) hierarchy
-        # 4. sub2 -> record (BELONGS_TO_CATEGORY)
-        # 5. sub2 -> sub1 (INTER_CATEGORY_RELATIONS) hierarchy
-        # 6. sub3 -> record (BELONGS_TO_CATEGORY)
-        # 7. sub3 -> sub2 (INTER_CATEGORY_RELATIONS) hierarchy
-        assert tx_store.batch_create_edges.await_count >= 4
+        # One INTER_CATEGORY_RELATIONS write of the three hierarchy edges (sub1 -> category, sub2 -> sub1, sub3 -> sub2),
+        # then one BELONGS_TO_CATEGORY write of the record's four edges.
+        edges = {call.args[1]: call.args[0] for call in tx_store.batch_create_edges.await_args_list}
+        assert len(edges[CollectionNames.INTER_CATEGORY_RELATIONS.value]) == 3
+        assert len(edges[CollectionNames.BELONGS_TO_CATEGORY.value]) == 4
 
     @pytest.mark.asyncio
     async def test_sub2_not_created_when_sub1_missing(self):

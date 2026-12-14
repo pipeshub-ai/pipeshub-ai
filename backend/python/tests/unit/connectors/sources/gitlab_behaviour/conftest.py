@@ -28,15 +28,17 @@ from gitlab_store_fakes import (
 from gitlab_world import CONFIG_PATH, CONNECTOR_ID
 
 import app.connectors.sources.gitlab.repos as repos_module
+import app.connectors.sources.gitlab.runtime as runtime_module
 import app.sources.client.gitlab.gitlab as gitlab_client_module
 from app.connectors.core.base.token_service.startup_service import startup_service
+from app.connectors.core.sync.run_context import reset_run_sync_id, set_run_sync_id
 from app.connectors.sources.gitlab.connector import (
     GitLabConnector,
     GitLabSyncIncompleteError,
 )
 
 if TYPE_CHECKING:
-    from collections.abc import AsyncIterator
+    from collections.abc import AsyncIterator, Iterator
 
 
 
@@ -143,8 +145,8 @@ def fake_network(monkeypatch: pytest.MonkeyPatch, gitlab: FakeGitLab) -> None:
     """Every ``requests`` session python-gitlab is given talks to the fake GitLab."""
     real_secure_session = gitlab_client_module._secure_session
 
-    def secure_session(logger: logging.Logger | None = None):  # noqa: ANN202
-        session = real_secure_session(logger)
+    def secure_session(logger: logging.Logger | None = None, *, allow_private: bool | None = None):  # noqa: ANN202
+        session = real_secure_session(logger, allow_private=allow_private)
         session.mount("https://", gitlab.requests_adapter())
         session.mount("http://", gitlab.requests_adapter())
         return session
@@ -162,6 +164,44 @@ def sdk_sleeps(monkeypatch: pytest.MonkeyPatch) -> list[float]:
     return slept
 
 
+class _RateWaitClock:
+    """``asyncio`` and ``time`` for the runtime module: a rate-limit wait is recorded and moves a fake
+    monotonic clock by its length, so the connector's hold on new calls ends as it would have."""
+
+    def __init__(self) -> None:
+        self.waits: list[float] = []
+        self.now = 1_000.0
+
+    async def sleep(self, delay: float, *_: object) -> None:
+        self.waits.append(delay)
+        self.now += delay
+
+    def monotonic(self) -> float:
+        return self.now
+
+    def __getattr__(self, name: str) -> object:
+        return getattr(asyncio, name)
+
+
+@pytest.fixture(autouse=True)
+def rate_waits(monkeypatch: pytest.MonkeyPatch) -> list[float]:
+    """The runtime's rate-limit waits (on the event loop, not in python-gitlab), recorded instead of waited out."""
+    clock = _RateWaitClock()
+    monkeypatch.setattr(runtime_module, "asyncio", clock)
+    monkeypatch.setattr(runtime_module, "time", SimpleNamespace(monotonic=clock.monotonic, time=time.time))
+    return clock.waits
+
+
+@pytest.fixture
+def sync_run() -> Iterator[None]:
+    """Run inside a sync run's id, as ``sync_runner`` binds it in production: a rate limit is waited out longer."""
+    token = set_run_sync_id("behaviour-run")
+    try:
+        yield
+    finally:
+        reset_run_sync_id(token)
+
+
 @pytest.fixture(autouse=True)
 def repo_backoff(monkeypatch: pytest.MonkeyPatch) -> list[float]:
     slept: list[float] = []
@@ -174,3 +214,25 @@ def token_refresher(monkeypatch: pytest.MonkeyPatch, gitlab: FakeGitLab, harness
     refresher = FakeTokenRefresher(harness.config, CONFIG_PATH, gitlab, new_token="token-2")
     monkeypatch.setattr(startup_service, "_token_refresh_service", refresher)
     return refresher
+
+
+@pytest.fixture(autouse=True)
+def no_deletion_check_pace(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The deletion check's own pace (a second or so on gitlab.com) is real time the fake GitLab does not need."""
+    from app.connectors.sources.gitlab import deleted_work_items as deletions
+
+    monkeypatch.setattr(deletions, "DELETION_PACE_GITLAB_COM_S", 0.0)
+    monkeypatch.setattr(deletions, "DELETION_PACE_OTHER_S", 0.0)
+    deletions._PACERS.clear()
+
+
+@pytest.fixture
+def deletion_clock(monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
+    """The deletion check's wall clock, moved forward by ``advance(seconds)``: a 404 removes an item only when a second
+    one comes at least 15 minutes after it, and these syncs run back to back."""
+    from app.connectors.sources.gitlab import deleted_work_items as deletions
+
+    clock = SimpleNamespace(offset_ms=0)
+    clock.advance = lambda seconds: setattr(clock, "offset_ms", clock.offset_ms + int(seconds * 1000))
+    monkeypatch.setattr(deletions.SYSTEM_CLOCK, "now_ms", lambda: int(time.time() * 1000) + clock.offset_ms)
+    return clock

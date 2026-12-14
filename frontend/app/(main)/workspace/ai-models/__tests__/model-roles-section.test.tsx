@@ -21,6 +21,7 @@ import { ModelRolesSection } from '../components/model-roles-section';
 import type { ConfiguredModel } from '../types';
 import { clearSessionCache } from '@/lib/api/session-cache';
 import { revalidateSwrNamespace, SWR_NS } from '@/lib/api/swr-cache';
+import { refusal } from '../../__tests__/refusal';
 
 const MODELS = {
   llm: [
@@ -78,6 +79,18 @@ describe('ModelRolesSection cache', () => {
     expect(api.updateRoles).toHaveBeenCalledWith({ indexing: { modelType: 'llm', modelKey: 'k2' } });
     expect(screen.getByRole('combobox').textContent).toContain('Mini');
     expect(api.getRoles).toHaveBeenCalledTimes(1);
+  });
+
+  it("a refused save says why under the section's title", async () => {
+    api.updateRoles.mockRejectedValue(refusal(400, 'Mini cannot index: it has no embedding support'));
+    await renderSection();
+
+    await pickIndexingModel('Mini');
+
+    expect(toast.error).toHaveBeenCalledWith('workspace.aiModels.roles.toastSaveError', {
+      description: 'Mini cannot index: it has no embedding support. Reference: req-e9e',
+      showCloseButton: true,
+    });
   });
 
   it('a model change made on another tab refreshes the roles when the section is shown again', async () => {

@@ -3,6 +3,12 @@ import { describe, it, expect, vi, afterEach, beforeEach } from 'vitest';
 import { screen, fireEvent, cleanup, waitFor } from '@testing-library/react';
 import '@/lib/__tests__/test-i18n';
 
+// These tests are about other behaviour; group permissions grant everything.
+vi.mock('@/config', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/config')>()),
+  useUserPermission: () => true,
+}));
+
 const reindexKnowledgeBase = vi.fn();
 const getCollectionStats = vi.fn();
 vi.mock('../../api', () => ({
@@ -19,6 +25,7 @@ vi.mock('@/app/(main)/workspace/components/workspace-right-panel', () => ({
 }));
 
 import { CollectionStatsPanel } from '../collection-stats-panel';
+import { setAdminRefusals } from '@/lib/api/admin-refusals';
 import { useKnowledgeBaseStore } from '../../store';
 import type { ConnectorStatsResponse, ExtractionStatusCounts } from '../../../workspace/connectors/types';
 import {
@@ -99,6 +106,19 @@ describe('CollectionStatsPanel: entity extraction retry', () => {
     fireEvent.click(await screen.findByRole('button', { name: /Retry failed entity extraction \(3\)/ }));
 
     await waitFor(() => expect(toastTitles()).toContain('Failed to retry entity extraction'));
+  });
+
+  it('says a refusal only an admin can lift in the server words', async () => {
+    const said = 'Ask an admin to lift this, then reindex.';
+    setAdminRefusals({ isRunCode: () => false, isRefusedCall: ({ statusCode }) => statusCode === 402 });
+    reindexKnowledgeBase.mockRejectedValue({ statusCode: 402, message: said });
+    openWith(stats({ COMPLETED: 5 }, { FAILED: 3 }));
+    await openEnrichment();
+
+    fireEvent.click(await screen.findByRole('button', { name: /Retry failed entity extraction \(3\)/ }));
+
+    await waitFor(() => expect(toastTitles()).toContain(said));
+    setAdminRefusals(undefined);
   });
 
   it('keeps the classification retry disabled while the entity retry runs', async () => {

@@ -26,12 +26,8 @@ from app.modules.retrieval.selection_scope import SelectionScope
 from app.modules.retrieval.title_hits import UnindexedMatch
 from app.services.graph_db.interface.graph_db_provider import STRICT_SCOPE_FILTER_KEY
 from app.utils.not_indexed import not_indexed_note
-from tests.support.provider_errors import (
-    MARK,
-    assert_text_free,
-    failure_line,
-    openai_error,
-)
+from tests.support.log_capture import assert_text_free, failure_line
+from tests.support.provider_errors import MARK, SENTINELS, openai_error
 
 ROUTE = "app.api.routes.search"
 
@@ -109,7 +105,7 @@ class TestTheAdditiveField:
         assert body.pop("unindexedMatches") == [{
             "recordId": "r2", "recordName": "Quarterly planning", "connector": "Confluence",
             "connectorId": "conf-1", "recordType": "FILE", "indexingStatus": "QUEUED",
-            "note": not_indexed_note("QUEUED"),
+            "note": not_indexed_note("QUEUED", listing=True),
         }]
         assert body == plain
         assert "unindexedMatches" not in plain
@@ -188,9 +184,10 @@ class TestWhenTheLookupRuns:
         {"timeline": "created", "createdAfter": "2026-01-01"},
         {"filters": {"entityFilters": {"people": ["p1"]}}},
         {"filters": {"topics": ["pricing"]}},
+        {"filters": {"people": [{"roles": ["author"], "self": True}]}},
     ])
     async def test_no_lookup_when_dates_or_entities_narrow_the_search(self, body: dict) -> None:
-        """Names are not dated or tagged, so a lookup would list records outside the search."""
+        """Names are not dated, tagged or held to people, so a lookup would list records outside the search."""
         _, response, lookup = await _search(_content(), [_match()], **body)
         lookup.assert_not_awaited()
         assert "unindexedMatches" not in response
@@ -206,6 +203,32 @@ class TestWhenTheLookupRuns:
                 retrieval_service=retrieval, graph_provider=MagicMock(),
             )
         lookup.assert_not_awaited()
+        assert "unindexedMatches" not in json.loads(response.body)
+
+
+class TestAFailedSearchStopsTheLookup:
+    @pytest.mark.asyncio
+    async def test_an_error_answer_cancels_the_title_lookup(self) -> None:
+        import asyncio
+
+        cancelled = asyncio.Event()
+
+        async def hanging(*_a: object, **_k: object) -> list[UnindexedMatch]:
+            await asyncio.sleep(60)
+            cancelled.set()  # reached only if the lookup ran to its end
+            return [_match()]
+
+        failed = {"searchResults": [], "records": [], "status": "error", "status_code": 500, "message": "down"}
+        retrieval = MagicMock()
+        retrieval.search_with_filters = AsyncMock(return_value=failed)
+        with patch(f"{ROUTE}._unindexed_matches", hanging):
+            response = await asyncio.wait_for(search(
+                request=_request(), body=SearchQuery(query="q", rewriteQuery=False),
+                retrieval_service=retrieval, graph_provider=MagicMock(),
+            ), timeout=5)
+        await asyncio.sleep(0)
+        # Answered at once: the 60 s lookup was stopped (cancelled before or while it ran), never awaited.
+        assert not cancelled.is_set()
         assert "unindexedMatches" not in json.loads(response.body)
 
 
@@ -312,8 +335,8 @@ async def test_a_failed_name_lookup_is_one_text_free_line(caplog: pytest.LogCapt
         )
 
     assert found is None
-    failure_line(caplog.records, "title_lookup.failed", error_class, level)
+    failure_line(caplog.records, "title_lookup.failed", error_class, level, *SENTINELS)
     if level == logging.ERROR:
         (line,) = [r for r in caplog.records if r.getMessage() == "title_lookup.failed"]
         assert "Traceback" in line.exc_text and "KeyError: <message omitted>" in line.exc_text
-    assert_text_free(caplog.records)
+    assert_text_free(caplog.records, *SENTINELS)

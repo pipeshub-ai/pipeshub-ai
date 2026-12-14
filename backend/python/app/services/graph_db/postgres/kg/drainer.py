@@ -11,15 +11,16 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import json
 import logging
 import time
 from dataclasses import dataclass
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 from app.core.org_context import OrgContext, bind
 from app.services.graph_db.postgres.kg.locks import LOCK_CLASS
 from app.services.graph_db.postgres.kg.model import CODE_EPOCH, COLL_CODE
-from app.services.graph_db.postgres.kg.project import decode, project
+from app.services.graph_db.postgres.kg.project import decode, grant_only, project
 from app.services.graph_db.postgres.kg.writers import KgWriter
 from app.telemetry.backend import METRICS_BACKEND
 
@@ -61,20 +62,22 @@ async def drain(db: KernelDB, org: str, *, limit: int = 25000) -> int:
         # by one of them, and a caller that does not get it takes nothing (its rows are still in the log and it looks again).
         if not await tx.fetchval("/* pipeshub:kg.drain_lock */ SELECT pg_try_advisory_xact_lock($1::int, hashtext($2))", LOCK_CLASS, f"{org}|drain"):
             return 0
-        rows = await tx.fetch(r"""/* pipeshub:kg.drain_read */ SELECT id, ends FROM (
-            SELECT id, ends, sum(cardinality(ends)) OVER (ORDER BY txid, id) AS run FROM (
-              SELECT id, txid, ends FROM kg.graph_changes WHERE org_id = $1 AND txid <> pg_current_xact_id() AND NOT (ends @> ARRAY['3:@demote']::text[]) AND NOT EXISTS (SELECT 1 FROM unnest(ends) AS e WHERE e IS NULL OR e !~ '^[1-8]:[\s\S]+$' OR length(e) > 258) ORDER BY txid, id LIMIT 1000) q) r
+        rows = await tx.fetch(r"""/* pipeshub:kg.drain_read */ SELECT id, ends, grant_only FROM (
+            SELECT id, ends, grant_only, sum(cardinality(ends)) OVER (ORDER BY txid, id) AS run FROM (
+              SELECT id, txid, ends, grant_only FROM kg.graph_changes WHERE org_id = $1 AND txid <> pg_current_xact_id() AND NOT (ends @> ARRAY['3:@demote']::text[]) AND NOT EXISTS (SELECT 1 FROM unnest(ends) AS e WHERE e IS NULL OR e !~ '^[1-8]:[\s\S]+$' OR length(e) > 258) ORDER BY txid, id LIMIT 1000) q) r
             WHERE run - cardinality(ends) < $2 ORDER BY id""", org, limit)
         if not rows:
             return 0
         # The rows behind this page, as they are now: a row whose nodes this projection re-derives from the graph is satisfied by it (it was committed, with its graph change,
         # before the projection reads), so it is acknowledged with the page instead of projecting the same nodes again later. A group that appears pulls all its members in
         # (expansion), which in a bulk import is most of the log.
-        ahead = await tx.fetch(r"""/* pipeshub:kg.drain_ahead */ SELECT id, ends FROM kg.graph_changes WHERE org_id = $1 AND txid <> pg_current_xact_id() AND NOT (id = ANY($2::bigint[])) AND NOT (ends @> ARRAY['3:@demote']::text[]) AND NOT EXISTS (SELECT 1 FROM unnest(ends) AS e WHERE e IS NULL OR e !~ '^[1-8]:[\s\S]+$' OR length(e) > 258)
+        ahead = await tx.fetch(r"""/* pipeshub:kg.drain_ahead */ SELECT id, ends, grant_only FROM kg.graph_changes WHERE org_id = $1 AND txid <> pg_current_xact_id() AND NOT (id = ANY($2::bigint[])) AND NOT (ends @> ARRAY['3:@demote']::text[]) AND NOT EXISTS (SELECT 1 FROM unnest(ends) AS e WHERE e IS NULL OR e !~ '^[1-8]:[\s\S]+$' OR length(e) > 258)
             ORDER BY id LIMIT $3""", org, [r["id"] for r in rows], AHEAD)
-        st = await project(tx, org, decode(rows))
+        st = await project(tx, org, decode(rows), grant_only=grant_only(rows))
         covered = {(COLL_CODE[k[0]], k[1]) for k in st.keys}
-        done = [r["id"] for r in rows] + [r["id"] for r in ahead if all(_code_key(e) in covered for e in r["ends"])]
+        # a node restamped alone satisfies a row of a grant change on it, never another change of it (that one restamps what is below the node, when its own page comes)
+        deep = covered - {(COLL_CODE[k[0]], k[1]) for k in st.shallow}
+        done = [r["id"] for r in rows] + [r["id"] for r in ahead if all(_code_key(e) in (covered if r["grant_only"] else deep) for e in r["ends"])]
         await KgWriter(tx).changes_delete(done)
         return sum(len(r["ends"]) for r in rows)
     return await db.run(go, write=True)
@@ -127,44 +130,85 @@ async def purge_quarantined(db: KernelDB, org: str) -> int:
         return await db.run(go, write=True)
 
 
+async def fenced(tx: Tx, org: str, app_id: str) -> set[str]:
+    """The kinds (``app``, ``rows``) of the restamp jobs queued for the connector that hide what they will restamp."""
+    return {r["kind"] for r in await tx.fetch("""/* pipeshub:kg.app_fenced */ SELECT DISTINCT q.kind FROM kg.restamp_queue q JOIN kg.node_keys k ON k.org_id = q.org_id AND k.sk = q.app_sk
+        WHERE q.org_id = $1 AND k.coll = 1 AND k.id = $2 AND q.fenced""", org, app_id)}
+
+
 async def is_current(tx: Tx, org: str, app_id: str) -> bool:
     """May a reader trust kg for this connector? Its copy is verified (``shadow`` or ``enforce``), no row of the log is unreadable, and no change is waiting that can alter it: none logged
     for it or for the org as a whole (edges, principals), and none logged for another connector while either of the two links records across connectors (``cross_app``: a record's
     parent or group belongs to the other, so a change there reaches this one). A pending connector kg has never seen may link anything, so it is not current either. A node that changed
-    connector is logged under both, so neither is current. A connector with a queued restamp job that hides (``fenced``) is not current until the job is done: the stamps of what the change reached are outdated and hidden, and a connector
-    answered from them would be wrong for those records. The marks on single records are the reader's own predicate as well (restamp.HIDDEN); the connector-level check is the stricter one."""
-    st = await tx.fetchrow("""/* pipeshub:kg.current_mode */ SELECT s.mode, s.cross_app FROM kg.projection_state s JOIN kg.node_keys k ON k.org_id = s.org_id AND k.sk = s.app_sk
-        WHERE s.org_id = $1 AND k.coll = 1 AND k.id = $2""", org, app_id)
-    if st is None or st["mode"] not in ("shadow", "enforce"):
-        return False
-    if await tx.fetchval("""/* pipeshub:kg.app_fenced */ SELECT EXISTS (SELECT 1 FROM kg.restamp_queue q JOIN kg.node_keys k ON k.org_id = q.org_id AND k.sk = q.app_sk
-            WHERE q.org_id = $1 AND k.coll = 1 AND k.id = $2 AND q.fenced)""", org, app_id):
-        return False                                  # a restamp job hides what the connector's stamps no longer say
-    if await tx.fetchval(r"/* pipeshub:kg.poison_any */ SELECT EXISTS (SELECT 1 FROM kg.graph_changes WHERE org_id = $1 AND EXISTS (SELECT 1 FROM unnest(ends) AS e WHERE e IS NULL OR e !~ '^[1-8]:[\s\S]+$' OR length(e) > 258))", org):
-        return False                                  # a row that cannot be read may name anything
-    pending = [r["app_id"] for r in await tx.fetch("/* pipeshub:kg.pending_apps */ SELECT DISTINCT app_id FROM kg.graph_changes WHERE org_id = $1", org)]
-    if any(a in (app_id, "") for a in pending):
-        return False
-    if not pending:
-        return True
-    if st["cross_app"]:
-        return False
-    linked = {r["id"] for r in await tx.fetch("""/* pipeshub:kg.cross_apps */ SELECT k.id FROM kg.projection_state s JOIN kg.node_keys k ON k.org_id = s.org_id AND k.sk = s.app_sk
-        WHERE s.org_id = $1 AND k.coll = 1 AND s.cross_app AND k.id = ANY($2::text[])""", org, pending)}
-    known = {r["id"] for r in await tx.fetch("""/* pipeshub:kg.known_apps */ SELECT k.id FROM kg.projection_state s JOIN kg.node_keys k ON k.org_id = s.org_id AND k.sk = s.app_sk
-        WHERE s.org_id = $1 AND k.coll = 1 AND k.id = ANY($2::text[])""", org, pending)}
-    return not linked and known >= set(pending)
+    connector is logged under both, so neither is current. A connector hidden whole by a restamp job (kind ``app``) is not current until the job is done. A ``rows`` job does not
+    take the connector off: it marks every row whose stamp the change outdated, and every reader takes a marked row to the walk (``fence_job``, restamp.HIDDEN), so the rest of
+    the connector is answered from stamps that are up to date."""
+    return app_id in await current_apps(tx, org, [app_id])
+
+
+# Everything :func:`current_apps` and :func:`serving_apps` ask, in one statement: per connector its state and whether a restamp job hides it whole, and for the org the
+# principals' copy, whether a row of the log cannot be read, the connectors the log is waiting on, and which of those kg knows and which link across connectors. Read
+# together they are one state of kg in any unit (five to seven statements read at read committed could each see another).
+STATE = r"""/* pipeshub:kg.serving_state */ WITH a AS MATERIALIZED (SELECT k.id, k.sk, s.mode, s.cross_app, s.code_epoch, s.verified_at FROM kg.projection_state s
+        JOIN kg.node_keys k ON k.org_id = s.org_id AND k.sk = s.app_sk WHERE s.org_id = $1 AND k.coll = 1 AND k.id = ANY($2::text[])),
+    pend AS MATERIALIZED (SELECT DISTINCT app_id FROM kg.graph_changes WHERE org_id = $1),
+    seen AS MATERIALIZED (SELECT k.id, s.cross_app FROM pend JOIN kg.node_keys k ON k.org_id = $1 AND k.coll = 1 AND k.id = pend.app_id
+        JOIN kg.projection_state s ON s.org_id = k.org_id AND s.app_sk = k.sk)
+SELECT (SELECT coalesce(json_agg(json_build_object('id', a.id, 'mode', a.mode, 'cross', a.cross_app, 'epoch', a.code_epoch, 'verified', a.verified_at IS NOT NULL,
+            'fenced', EXISTS (SELECT 1 FROM kg.restamp_queue q WHERE q.org_id = $1 AND q.app_sk = a.sk AND q.kind = 'app' AND q.fenced))), '[]')::text FROM a) AS apps,
+    (SELECT p.backfill_cursor FROM kg.projection_state p WHERE p.org_id = $1 AND p.app_sk = 0) AS principals,
+    EXISTS (SELECT 1 FROM kg.graph_changes WHERE org_id = $1 AND EXISTS (SELECT 1 FROM unnest(ends) AS e WHERE e IS NULL OR e !~ '^[1-8]:[\s\S]+$' OR length(e) > 258)) AS poison,
+    ARRAY(SELECT app_id FROM pend) AS pending, ARRAY(SELECT id FROM seen) AS known, ARRAY(SELECT id FROM seen WHERE cross_app) AS linked"""
+
+
+async def _state(tx: Tx, org: str, app_ids: list[str]) -> tuple[dict[str, dict[str, Any]], Any]:
+    row = await tx.fetchrow(STATE, org, sorted(set(app_ids)))
+    return {a["id"]: a for a in json.loads(row["apps"])}, row
+
+
+def _current(apps: dict[str, dict[str, Any]], row: Any) -> set[str]:  # noqa: ANN401
+    states = {a: x["cross"] for a, x in apps.items() if x["mode"] in ("shadow", "enforce") and not x["fenced"]}      # a restamp job of kind ``app`` hides the connector whole
+    if not states or row["poison"]:                   # a row of the log that cannot be read may name anything
+        return set()
+    pending = list(row["pending"])
+    if "" in pending:
+        return set()
+    states = {a: x for a, x in states.items() if a not in pending}
+    if not pending or not states:
+        return set(states)
+    if set(row["linked"]) or not set(row["known"]) >= set(pending):
+        return set()
+    return {a for a, cross in states.items() if not cross}
+
+
+async def current_apps(tx: Tx, org: str, app_ids: list[str]) -> set[str]:
+    """Of ``app_ids``, the connectors :func:`is_current` holds current, read once for all of them (:data:`STATE`)."""
+    return _current(*await _state(tx, org, app_ids))
 
 
 async def serves(tx: Tx, org: str, app_id: str) -> bool:
     """May a reader answer from kg for this connector? The stricter question, for the readers: :func:`is_current`, and the connector is in ``enforce`` (``shadow`` only compares), it was
     verified by this code (``code_epoch`` is the code's, ``verified_at`` is set), and the org's principals are copied (their pseudo-connector, ``app_sk`` 0, has finished its copy:
     the closure of every user is part of every answer). Anything else is the walk."""
-    if not await is_current(tx, org, app_id):
-        return False
-    row = await tx.fetchrow("""/* pipeshub:kg.serves */ SELECT s.mode, s.code_epoch, s.verified_at, (SELECT p.backfill_cursor FROM kg.projection_state p WHERE p.org_id = s.org_id AND p.app_sk = 0) AS principals
-        FROM kg.projection_state s JOIN kg.node_keys k ON k.org_id = s.org_id AND k.sk = s.app_sk WHERE s.org_id = $1 AND k.coll = 1 AND k.id = $2""", org, app_id)
-    return bool(row and row["mode"] == "enforce" and row["code_epoch"] == CODE_EPOCH and row["verified_at"] is not None and row["principals"] == "done")
+    return app_id in await serving_apps(tx, org, [app_id])
+
+
+async def serving_apps(tx: Tx, org: str, app_ids: list[str]) -> set[str]:
+    """Of ``app_ids``, the connectors :func:`serves` holds, read once for all of them (:func:`current_apps`, then their states in one statement). In a snapshot unit
+    (``Tx.snapshot``) each connector's answer is read once and kept on the unit: a page asks it of every reader it runs, and inside one snapshot it cannot change.
+    A unit that reads at each statement (read committed) asks every time."""
+    memo = tx.kg_served if getattr(tx, "snapshot", False) else None
+    ask = sorted(set(app_ids) if memo is None else set(app_ids) - set(memo))
+    got = await _serving(tx, org, ask) if ask else set()
+    if memo is None:
+        return got
+    memo.update({a: a in got for a in ask})
+    return {a for a in app_ids if memo[a]}
+
+
+async def _serving(tx: Tx, org: str, app_ids: list[str]) -> set[str]:
+    apps, row = await _state(tx, org, app_ids)
+    return {a for a in _current(apps, row) if apps[a]["mode"] == "enforce" and apps[a]["epoch"] == CODE_EPOCH and apps[a]["verified"] and row["principals"] == "done"}
 
 
 async def drain_or_retry(db: KernelDB, org: str, *, page: int = PAGE, stop: asyncio.Event | None = None) -> int:

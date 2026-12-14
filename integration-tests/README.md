@@ -52,10 +52,8 @@ Run against `https://test.pipeshub.com` and remote Neo4j Aura:
 
 ```bash
 cd integration-tests
-python -m venv .venv
+uv sync --locked            # .venv from uv.lock, every file hash-checked; fails if uv.lock is stale
 source .venv/bin/activate   # Windows: .venv\Scripts\activate
-pip install uv
-uv pip install -e ".[dev]"    # or: uv pip install -e .
 ```
 
 1. Set **`.env`** to choose the environment: `PIPESHUB_TEST_ENV=prod` (or `local` for local backend).
@@ -198,13 +196,11 @@ cd integration-tests
 ### 2. Create virtualenv and install deps
 
 ```bash
-python -m venv .venv
+uv sync --locked            # .venv from uv.lock, every file hash-checked; fails if uv.lock is stale
 source .venv/bin/activate   # Windows: .venv\Scripts\activate
-pip install uv
-uv pip install -e ".[dev]"
 ```
 
-(`.[dev]` is optional if your project doesn’t define dev extras; `uv pip install -e .` is enough.)
+uv comes from `backend/python/requirements/install.sh tools` (hash-pinned) or your own install.
 
 ### 3. Create env files
 
@@ -281,11 +277,11 @@ pytest -m "integration and not slow" -v             # exclude slow
 
 **How CI splits this suite.** The nightly run does not run the whole suite in one
 job: `.github/workflows/integration-tests.yml` divides the connector suites across
-five shards (`CONN_SHARD_1` … `CONN_SHARD_5`), and a sixth `core` shard runs
-everything those five do not name, plus the browser tests. A seventh `demo` shard
+six shards (`CONN_SHARD_1` … `CONN_SHARD_6`), and a seventh `core` shard runs
+everything those six do not name, plus the browser tests. An eighth `demo` shard
 runs only the Acme Corp demo questions (`-m demo`) on a stack nothing else has
 indexed into, because the demo's answers are prompted differently once a
-workspace has data of its own; `core` leaves the `demo` marker out. An eighth
+workspace has data of its own; `core` leaves the `demo` marker out. A ninth
 `ai_agents` shard runs `ai_agents/` (AI model settings, Agent Builder agents
 calling tools, MCP, and the agent harness's skills, coding tool and artifacts)
 against a real model. Every test there costs model calls, so that shard runs on

@@ -12,13 +12,18 @@
  * request via a shared `refreshPromise`.
  */
 
-import { useAuthStore, logoutAndRedirect, readStoredRefreshToken } from '@/config';
+import { useAuthStore, logoutAndRedirect } from '@/config';
 import { onSessionEnd, captureSession } from '@/lib/api/session-cache';
+import {
+  REFRESH_TOKEN_ENDPOINT,
+  accountOfToken,
+  requestAccessToken,
+  signedInMark,
+} from '@/lib/auth/session-credential';
+import { nextRetryDelayMs, REFRESH_MAX_TOTAL_WAIT_MS, setSessionReconnecting } from '@/lib/api/refresh-retry';
 
-import { getApiBaseUrl } from '@/lib/utils/api-base-url';
-
-/** Endpoint that issues a new access token from a valid refresh token. */
-export const REFRESH_TOKEN_ENDPOINT = '/api/v1/userAccount/refresh/token';
+/** Endpoint that issues a new access token from the session's refresh token. */
+export { REFRESH_TOKEN_ENDPOINT };
 
 /**
  * Default expiry buffer (seconds). A token expiring within this window is
@@ -64,11 +69,29 @@ export function isTokenExpired(
   return exp < nowSeconds + bufferSeconds;
 }
 
+/**
+ * What one refresh found: a new token, a session the server refused, no answer, or a token for
+ * another account than this page's (someone else signed in to this browser meanwhile).
+ */
+export type RefreshAnswer = 'refreshed' | 'refused' | 'unreachable' | 'account-changed';
+
+/**
+ * Both tokens name an account and the accounts differ. Unknown on either side is not a change.
+ * Callers run it on the very token they are about to send, read in the same step.
+ */
+export function accountChanged(before: string | null | undefined, after: string | null | undefined): boolean {
+  const a = accountOfToken(before);
+  const b = accountOfToken(after);
+  return a !== null && b !== null && a !== b;
+}
+
 // ── Shared in-memory refresh lock ────────────────────────────────────────
 // `refreshPromise` is the single in-flight refresh; concurrent callers
 // (timer + axios interceptors) all await the same promise, so the network
 // call to /refresh/token is never duplicated within a tab.
-let refreshPromise: Promise<boolean> | null = null;
+let refreshPromise: Promise<RefreshAnswer> | null = null;
+
+const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
 
 /** True while a refresh network call is in flight. Used by the axios response interceptor. */
 export function isRefreshInProgress(): boolean {
@@ -76,61 +99,72 @@ export function isRefreshInProgress(): boolean {
 }
 
 /**
- * Refresh the access token using the stored refresh token.
+ * Get a new access token from the session's refresh token (the web app's
+ * HttpOnly cookie, the desktop's keychain; ADR-WEB-02).
  *
- * Returns `true` when the auth store has been updated with a fresh access
- * token, `false` on any failure (no refresh token, network error, non-2xx
- * response, or response missing `accessToken`/`token`). Callers are
- * responsible for handling the failure path (typically `logoutAndRedirect`).
+ * Returns `'refreshed'` when the auth store holds a fresh access token;
+ * `'refused'` when the server refused the session (or it ended while the
+ * refresh was out); `'unreachable'` when the server gave no verdict for the
+ * whole retry cycle (network failure, 5xx, 408, 429, or a throw before it
+ * answered), so the session may still be good. Callers own the failure path
+ * (`refreshOrSignOut`).
+ *
+ * An answer that is known to be temporary is retried with capped, jittered
+ * backoff that honours `Retry-After`, for at most `REFRESH_MAX_TOTAL_WAIT_MS`;
+ * then the cycle ends `'unreachable'` and the "Reconnecting…" notice shows. Any
+ * final answer ends it at once.
  *
  * Concurrent calls collapse onto the same in-flight promise.
  */
-export async function refreshAccessToken(): Promise<boolean> {
+export async function refreshAccessToken(): Promise<RefreshAnswer> {
   if (refreshPromise) {
     return refreshPromise;
   }
 
   const current = captureSession();
-  const storedRefreshToken = readStoredRefreshToken();
-  const promise = (async () => {
+  const mark = signedInMark();
+  // Signed out while the refresh was out, here or in another tab this one has not heard
+  // from yet: storing the token would sign the last user back in.
+  const over = () => !current() || signedInMark() !== mark;
+  const tokenBefore = useAuthStore.getState().accessToken;
+  const promise = (async (): Promise<RefreshAnswer> => {
+    const startedAt = Date.now();
     try {
-      const refreshToken = useAuthStore.getState().refreshToken ?? storedRefreshToken;
-
-      if (!refreshToken) {
-        console.log('No refresh token available');
-        return false;
+      // shortcut: each tab keeps its own backoff (the session lock only serialises attempts), so N open tabs
+      // make up to N attempts per window during an outage; share the backoff across tabs if that load matters.
+      for (let attempt = 0; ; attempt += 1) {
+        const answer = await requestAccessToken();
+        if (over()) return 'refused';
+        if (answer.outcome === 'issued') {
+          // Another account's token: storing it would hand this page, its caches and its open requests to
+          // them. The page reloads instead, as when another tab signs in as someone else.
+          if (accountChanged(tokenBefore, answer.accessToken)) {
+            setSessionReconnecting(false);
+            window.location.assign('/chat/');
+            return 'account-changed';
+          }
+          useAuthStore.getState().setAccessToken(answer.accessToken);
+          setSessionReconnecting(false);
+          return 'refreshed';
+        }
+        if (answer.outcome === 'refused') {
+          console.log('Token refresh failed:', answer.outcome);
+          setSessionReconnecting(false);
+          return 'refused';
+        }
+        const wait = nextRetryDelayMs(attempt, answer.retryAfterMs);
+        if (Date.now() - startedAt + wait > REFRESH_MAX_TOTAL_WAIT_MS) {
+          console.log('Token refresh failed:', answer.outcome);
+          setSessionReconnecting(true);
+          return 'unreachable';
+        }
+        await sleep(wait);
+        if (over()) return 'refused';
       }
-
-      // Bypass axios so the request interceptor doesn't recurse into refresh.
-      const response = await fetch(`${getApiBaseUrl()}${REFRESH_TOKEN_ENDPOINT}`, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${refreshToken}`,
-        },
-      });
-
-      if (!response.ok) {
-        console.log('Token refresh request failed:', response.status);
-        return false;
-      }
-
-      const data = await response.json();
-      const newAccessToken: string | undefined = data.accessToken;
-
-      // Signed out while the refresh was out, here or in another tab this one has not heard
-      // from yet: storing the token would sign the last user back in, in every tab.
-      if (!current() || readStoredRefreshToken() !== storedRefreshToken) return false;
-
-      if (newAccessToken) {
-        useAuthStore.getState().setTokens(newAccessToken, refreshToken);
-        return true;
-      }
-
-      return false;
     } catch (error) {
       console.error('Error refreshing token:', error);
-      return false;
+      // The server never answered (for example the cross-tab lock was aborted): no verdict.
+      return 'unreachable';
     }
   })();
 
@@ -147,16 +181,34 @@ onSessionEnd(() => {
   refreshPromise = null;
 });
 
-export type RefreshOutcome = 'refreshed' | 'signed-out' | 'session-ended';
+/**
+ * The one verdict every caller acts on. `refreshed`: the store's token may be used for the caller's
+ * request. `account-changed`: it may not (it is another account's, or the request was made as another
+ * account); the caller drops the request without sending it.
+ */
+export type RefreshOutcome = 'refreshed' | 'unreachable' | 'signed-out' | 'session-ended' | 'account-changed';
+
+/** The refresh ended this session (or it had ended already): the request must be dropped. */
+export const sessionOver = (outcome: RefreshOutcome): boolean =>
+  outcome === 'signed-out' || outcome === 'session-ended';
 
 /**
- * Refreshes the access token. On failure it signs out, unless the session that
+ * Refreshes the access token. On a refusal it signs out, unless the session that
  * asked has already ended: then signing out again would sign out the next person.
+ * With no answer for the whole retry cycle (`'unreachable'`) it keeps the session:
+ * the caller fails only what needed the token, and the "Reconnecting…" notice shows.
+ * `madeWith` is the token the caller's request was made with, when it has one.
  */
-export async function refreshOrSignOut(): Promise<RefreshOutcome> {
+export async function refreshOrSignOut(madeWith?: string | null): Promise<RefreshOutcome> {
   const current = captureSession();
-  if (await refreshAccessToken()) return 'refreshed';
+  const answer = await refreshAccessToken();
+  if (answer === 'account-changed') return 'account-changed';
+  if (answer === 'refreshed') {
+    return accountChanged(madeWith, useAuthStore.getState().accessToken) ? 'account-changed' : 'refreshed';
+  }
   if (!current()) return 'session-ended';
+  // No answer is no verdict: the session may still be good, so it is kept.
+  if (answer === 'unreachable') return 'unreachable';
   logoutAndRedirect();
   return 'signed-out';
 }

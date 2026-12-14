@@ -11,7 +11,6 @@ import {
   Select,
   Tabs,
   Text,
-  TextArea,
   TextField,
 } from '@radix-ui/themes';
 import { useTranslation } from 'react-i18next';
@@ -21,16 +20,22 @@ import {
   KnowledgeLimitChoice,
   isKnowledgeLimitValid,
   knowledgeLimitForApi,
+  sameKnowledgeLimit,
   selectionFromLimit,
   type KnowledgeLimitValue,
 } from '@/app/components/knowledge-limit';
+import { ClientCredentialsKnowledgeLimitField, clientCredentialsKnowledgeLimit } from '@/config';
 import { LoadingButton } from '@/app/components/ui/loading-button';
 import {
   DestructiveTypedConfirmationDialog,
   FormField,
+  FormFieldTextArea,
+  FormFieldTextField,
   WorkspaceRightPanel,
 } from '../../../components';
 import { useToastStore } from '@/lib/store/toast-store';
+import { toastApiFailure } from '@/lib/api/error-toast';
+import { loadFailureText } from '@/app/(main)/workspace/components/load-failure-text';
 import { useUserStore, selectIsAdmin } from '@/lib/store/user-store';
 import { Oauth2Api } from '../api';
 import { ServiceAccountsApi } from '../../../service-accounts/api';
@@ -38,6 +43,7 @@ import type { OAuthClient, OAuthGrantTypeValue, OAuthScopeItem } from '../types'
 import {
   isValidHttpUrl,
   isValidOAuthRedirectUri,
+  redirectUriProblemMessage,
 } from '../redirect-uri-validation';
 
 const GRANT_OPTIONS: { value: OAuthGrantTypeValue; labelKey: string }[] = [
@@ -358,10 +364,10 @@ export function ManageOAuthApplicationPanel({
             .filter((a) => !a.isDisabled)
             .map((a) => ({ id: a.id, fullName: a.fullName, email: a.email }))
         );
-      } catch {
+      } catch (err: unknown) {
         if (cancelled) return;
         setServiceAccountsError(
-          t('workspace.oauth2.create.serviceAccountLoadError')
+          loadFailureText(t('workspace.oauth2.create.serviceAccountLoadError'), err)
         );
       }
     })();
@@ -392,11 +398,8 @@ export function ManageOAuthApplicationPanel({
         title: t('workspace.oauth2.manageApplication.identityBound'),
       });
       onSaved?.();
-    } catch {
-      addToast({
-        variant: 'error',
-        title: t('workspace.oauth2.manageApplication.identityBindFailed'),
-      });
+    } catch (err: unknown) {
+      toastApiFailure(err, t('workspace.oauth2.manageApplication.identityBindFailed'));
     } finally {
       setBindingIdentity(false);
     }
@@ -487,9 +490,9 @@ export function ManageOAuthApplicationPanel({
         );
         setScopesByCategory(scopesData.scopes ?? {});
         setScopesError(null);
-      } catch {
+      } catch (err: unknown) {
         if (!cancelled) {
-          setDetailError(t('workspace.oauth2.manageApplication.loadError'));
+          setDetailError(loadFailureText(t('workspace.oauth2.manageApplication.loadError'), err));
           setDetail(null);
           setBaseline(null);
         }
@@ -528,6 +531,7 @@ export function ManageOAuthApplicationPanel({
           duration: 2500,
         });
       } catch {
+        // eslint-disable-next-line api-errors/no-toast-without-error -- a clipboard write failed in the browser, not an API call
         addToast({
           variant: 'error',
           title: t('workspace.oauth2.manageApplication.copyErrorTitle'),
@@ -601,8 +605,9 @@ export function ManageOAuthApplicationPanel({
       const uris = redirectUris.map((u) => u.trim()).filter(Boolean);
       if (uris.length === 0) {
         errors.redirectUris = t('workspace.oauth2.create.errorRedirectRequired');
-      } else if (uris.some((u) => !isValidOAuthRedirectUri(u))) {
-        errors.redirectUris = t('workspace.oauth2.create.errorRedirectInvalid');
+      } else {
+        const problem = redirectUriProblemMessage(uris, t);
+        if (problem) errors.redirectUris = problem;
       }
     }
 
@@ -648,7 +653,17 @@ export function ManageOAuthApplicationPanel({
   const scopesRequirementMet =
     totalScopeCount === 0 || selectedScopes.size > 0;
 
-  const limitValid = isKnowledgeLimitValid(knowledgeLimit);
+  const usesClientCredentials = grantTypes.has('client_credentials');
+  const limitProblem = usesClientCredentials
+    ? clientCredentialsKnowledgeLimit.problem(knowledgeLimit, {
+        limit: detail?.knowledgeLimit,
+        hadClientCredentials:
+          !!detail && parseGrantTypesFromDetail(detail.allowedGrantTypes).has('client_credentials'),
+      })
+    : isKnowledgeLimitValid(knowledgeLimit)
+      ? null
+      : 'knowledgeLimit.pickOne';
+  const limitValid = limitProblem === null;
 
   const formStructurallyValid = baseGeneralValid && scopesRequirementMet && limitValid;
 
@@ -666,8 +681,8 @@ export function ManageOAuthApplicationPanel({
       if (baseGeneralValid && !scopesRequirementMet) {
         return t('workspace.oauth2.create.errorScopeRequired');
       }
-      if (baseGeneralValid && !limitValid) {
-        return t('knowledgeLimit.pickOne');
+      if (baseGeneralValid && limitProblem) {
+        return t(limitProblem);
       }
       return t('workspace.oauth2.manageApplication.saveDisabledInvalid');
     }
@@ -683,7 +698,7 @@ export function ManageOAuthApplicationPanel({
     formStructurallyValid,
     baseGeneralValid,
     scopesRequirementMet,
-    limitValid,
+    limitProblem,
     isDirty,
     t,
   ]);
@@ -703,6 +718,7 @@ export function ManageOAuthApplicationPanel({
       const redirectUrisClean = usesAuthorizationCode
         ? redirectUris.map((u) => u.trim()).filter(Boolean)
         : [];
+      const limitToSend = knowledgeLimitForApi(knowledgeLimit);
       const payload = {
         name: name.trim(),
         description: description.trim() || undefined,
@@ -714,7 +730,11 @@ export function ManageOAuthApplicationPanel({
         privacyPolicyUrl: optionalUrlOrEmpty(privacyPolicyUrl),
         termsOfServiceUrl: optionalUrlOrEmpty(termsOfServiceUrl),
         isConfidential: detail.isConfidential ?? true,
-        knowledgeLimit: knowledgeLimitForApi(knowledgeLimit) ?? null,
+        // Left out when unchanged: a stored limit the API would now refuse
+        // (one naming nothing) must not stop an edit to another field.
+        ...(!sameKnowledgeLimit(limitToSend, detail.knowledgeLimit) && {
+          knowledgeLimit: limitToSend ?? null,
+        }),
       };
 
       await Oauth2Api.updateOAuthClient(clientId, payload);
@@ -747,12 +767,8 @@ export function ManageOAuthApplicationPanel({
       });
       onSaved?.();
       onOpenChange(false);
-    } catch {
-      addToast({
-        variant: 'error',
-        title: t('workspace.oauth2.manageApplication.saveErrorTitle'),
-        duration: 5000,
-      });
+    } catch (err: unknown) {
+      toastApiFailure(err, t('workspace.oauth2.manageApplication.saveErrorTitle'));
     } finally {
       setIsSaving(false);
     }
@@ -790,12 +806,8 @@ export function ManageOAuthApplicationPanel({
         description: res.message,
         duration: 6000,
       });
-    } catch {
-      addToast({
-        variant: 'error',
-        title: t('workspace.oauth2.manageApplication.regenerateErrorTitle'),
-        duration: 5000,
-      });
+    } catch (err: unknown) {
+      toastApiFailure(err, t('workspace.oauth2.manageApplication.regenerateErrorTitle'));
     } finally {
       setRegeneratingSecret(false);
     }
@@ -814,12 +826,8 @@ export function ManageOAuthApplicationPanel({
         duration: 5000,
       });
       onSaved?.();
-    } catch {
-      addToast({
-        variant: 'error',
-        title: t('workspace.oauth2.manageApplication.revokeErrorTitle'),
-        duration: 5000,
-      });
+    } catch (err: unknown) {
+      toastApiFailure(err, t('workspace.oauth2.manageApplication.revokeErrorTitle'));
     } finally {
       setIsRevokingTokens(false);
     }
@@ -839,12 +847,8 @@ export function ManageOAuthApplicationPanel({
       });
       onOpenChange(false);
       onSaved?.();
-    } catch {
-      addToast({
-        variant: 'error',
-        title: t('workspace.oauth2.manageApplication.deleteErrorTitle'),
-        duration: 5000,
-      });
+    } catch (err: unknown) {
+      toastApiFailure(err, t('workspace.oauth2.manageApplication.deleteErrorTitle'));
     } finally {
       setIsDeletingApp(false);
     }
@@ -863,12 +867,8 @@ export function ManageOAuthApplicationPanel({
         duration: 5000,
       });
       onSaved?.();
-    } catch {
-      addToast({
-        variant: 'error',
-        title: t('workspace.oauth2.manageApplication.activateErrorTitle'),
-        duration: 5000,
-      });
+    } catch (err: unknown) {
+      toastApiFailure(err, t('workspace.oauth2.manageApplication.activateErrorTitle'));
     } finally {
       setStatusActionLoading(false);
     }
@@ -888,12 +888,8 @@ export function ManageOAuthApplicationPanel({
         duration: 5000,
       });
       onSaved?.();
-    } catch {
-      addToast({
-        variant: 'error',
-        title: t('workspace.oauth2.manageApplication.suspendErrorTitle'),
-        duration: 5000,
-      });
+    } catch (err: unknown) {
+      toastApiFailure(err, t('workspace.oauth2.manageApplication.suspendErrorTitle'));
     } finally {
       setStatusActionLoading(false);
     }
@@ -1010,8 +1006,8 @@ export function ManageOAuthApplicationPanel({
                     );
                     setScopesByCategory(scopesData.scopes ?? {});
                   })
-                  .catch(() => {
-                    setDetailError(t('workspace.oauth2.manageApplication.loadError'));
+                  .catch((err: unknown) => {
+                    setDetailError(loadFailureText(t('workspace.oauth2.manageApplication.loadError'), err));
                   })
                   .finally(() => setDetailLoading(false));
               }}
@@ -1131,7 +1127,7 @@ export function ManageOAuthApplicationPanel({
                       required
                       error={generalErrors.name}
                     >
-                      <TextField.Root
+                      <FormFieldTextField
                         size="2"
                         placeholder={t('workspace.oauth2.create.appNamePlaceholder')}
                         value={name}
@@ -1144,7 +1140,7 @@ export function ManageOAuthApplicationPanel({
                         label={t('workspace.oauth2.create.descriptionLabel')}
                         optional
                       >
-                        <TextArea
+                        <FormFieldTextArea
                           size="2"
                           rows={2}
                           placeholder={t(
@@ -1390,7 +1386,7 @@ export function ManageOAuthApplicationPanel({
                         label={t('workspace.oauth2.create.homepageLabel')}
                         optional
                       >
-                        <TextField.Root
+                        <FormFieldTextField
                           size="2"
                           type="url"
                           placeholder={t('workspace.oauth2.create.urlPlaceholder')}
@@ -1403,7 +1399,7 @@ export function ManageOAuthApplicationPanel({
                         label={t('workspace.oauth2.create.privacyLabel')}
                         optional
                       >
-                        <TextField.Root
+                        <FormFieldTextField
                           size="2"
                           type="url"
                           placeholder={t('workspace.oauth2.create.urlPlaceholder')}
@@ -1416,7 +1412,7 @@ export function ManageOAuthApplicationPanel({
                         label={t('workspace.oauth2.create.termsLabel')}
                         optional
                       >
-                        <TextField.Root
+                        <FormFieldTextField
                           size="2"
                           type="url"
                           placeholder={t('workspace.oauth2.create.urlPlaceholder')}
@@ -1485,8 +1481,8 @@ export function ManageOAuthApplicationPanel({
                           setScopesLoading(true);
                           void Oauth2Api.getScopes()
                             .then((data) => setScopesByCategory(data.scopes ?? {}))
-                            .catch(() =>
-                              setScopesError(t('workspace.oauth2.create.scopesLoadError'))
+                            .catch((err: unknown) =>
+                              setScopesError(loadFailureText(t('workspace.oauth2.create.scopesLoadError'), err))
                             )
                             .finally(() => setScopesLoading(false));
                         }}
@@ -1577,7 +1573,7 @@ export function ManageOAuthApplicationPanel({
                                     {scope.description}
                                   </Text>
                                   {scope.requiresUserConsent && (
-                                    <Text size="1" style={{ color: 'var(--slate-10)' }}>
+                                    <Text size="1" style={{ color: 'var(--slate-11)' }}>
                                       {t('workspace.oauth2.create.requiresConsent')}
                                     </Text>
                                   )}
@@ -1595,13 +1591,23 @@ export function ManageOAuthApplicationPanel({
             <Tabs.Content value="granular">
               <fieldset disabled={!isCreator} style={EDITABLE_FIELDSET_STYLE}>
                 <Box style={CARD_STYLE}>
-                  <KnowledgeLimitChoice
-                    appName={name.trim() || t('knowledgeLimit.app.thisApp')}
-                    value={knowledgeLimit}
-                    onChange={setKnowledgeLimit}
-                    idPrefix="oauth-app-manage"
-                    forApp
-                  />
+                  {usesClientCredentials ? (
+                    <ClientCredentialsKnowledgeLimitField
+                      appName={name.trim() || t('knowledgeLimit.app.thisApp')}
+                      value={knowledgeLimit}
+                      onChange={setKnowledgeLimit}
+                      idPrefix="oauth-app-manage"
+                      serviceAccountId={tokenIdentityUserId || undefined}
+                    />
+                  ) : (
+                    <KnowledgeLimitChoice
+                      appName={name.trim() || t('knowledgeLimit.app.thisApp')}
+                      value={knowledgeLimit}
+                      onChange={setKnowledgeLimit}
+                      idPrefix="oauth-app-manage"
+                      forApp
+                    />
+                  )}
                 </Box>
               </fieldset>
             </Tabs.Content>

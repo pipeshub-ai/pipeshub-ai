@@ -34,7 +34,8 @@ class Pool(StrEnum):
 class LimitRule(StrEnum):
     """Which rule last set, or held, a pool's adaptive limit (policy._next_pool_limit).
 
-    Read-only observability: nothing in the control law reads it back.
+    Read-only observability, except that ``policy.growth_hold`` names the rules under which the record-concurrency controller
+    holds an index pool's growth with the policy.
     """
 
     START = "start"
@@ -49,10 +50,13 @@ class LimitRule(StrEnum):
     GROW_BAND = "grow_band"
     CONFIRMING = "confirming"
     DOWNSTREAM_HOLDOFF = "downstream_holdoff"
+    HOST_YIELD = "host_yield"
+    YIELD_HOLDOFF = "yield_holdoff"
     LATENCY_HOLD = "latency_hold"
     NO_DEMAND = "no_demand"
     RESOURCE_DELTA = "resource_delta"
     GROW = "grow"
+    RECORD_CONTROL = "record_control"
     AT_CEILING = "at_ceiling"
     COLLAPSED = "collapsed"
 
@@ -275,6 +279,9 @@ class PoolState:
     healthy_streak: int = 0
     cooldown_until: float = 0.0
     in_slow_start: bool = True
+    # A pool that began narrow because the container was already full (policy.start_state): its growth stays linear until a
+    # sample really shrinks it. A hold at its floor, where nothing is shrunk, does not re-arm slow start.
+    linear_start: bool = False
     slow_start_step: int = 1
     prev_grow_mem_pressure: float | None = None
     prev_grow_cpu_utilisation: float | None = None
@@ -287,6 +294,13 @@ class PoolState:
     hold_ewma: float | None = None
     hold_baseline: float | None = None
     downstream_holdoff: int = 0
+    # Heavy parse and the index pools: how many samples without the code
+    # sandbox's yield signal growth still has to wait for after it shrank them.
+    yield_holdoff: int = 0
+    # The holdoff the last yield set, and when it last ran out: a yield that
+    # comes back soon after growth resumed makes heavy parse's next one longer.
+    yield_holdoff_set: int = 0
+    yield_released_at: float | None = None
     # Observability only (see LimitRule): the rule that produced or held the
     # current limit, since when (the controller clock), what started each
     # cooldown that is still open (``(cause, expiry)`` pairs, one per cause, so

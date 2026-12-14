@@ -1,6 +1,13 @@
 import { Request, Response } from 'express';
 
 import { AppConfig } from '../../tokens_manager/config/config';
+import { Logger } from '../../../libs/services/logger.service';
+import { markRequestError } from '../../../libs/middlewares/access-log.middleware';
+import { classifyError } from '../../../libs/utils/error-class';
+import { safeCode } from '../../enterprise_search/utils/chat-stream-run';
+import { networkCode } from '../../../libs/http/upstream-call';
+import { AuthenticatedUserRequest } from '../../../libs/middlewares/types';
+import { getConversationRepository } from '../../../libs/repositories/conversation';
 import {
   ChatModel,
   chatModelsFrom,
@@ -24,6 +31,7 @@ import {
   newChatCompletionId,
   newMessageItemId,
   newResponseId,
+  newUnstoredResponseId,
   openAIError,
   recordIdFromFileId,
   responseAnswerEvents,
@@ -34,6 +42,8 @@ import {
 } from '../utils/openai-format';
 
 type Handler = (req: Request, res: Response) => Promise<void>;
+
+const logger = Logger.getInstance({ service: 'OpenAICompat' });
 
 const KEEPALIVE_MS = 10_000;
 
@@ -58,7 +68,54 @@ export function sendError(
   res.status(status).json(openAIError(message, code, type, param));
 }
 
+// A connection our API dropped after it started answering (undici's `terminated`), as opposed to one it never took.
+const DISCONNECT_CODES = new Set(['UND_ERR_SOCKET', 'ECONNRESET', 'EPIPE']);
+
+/**
+ * These routes answer their own failures in the OpenAI shape, so the error middleware never sees them. This says on the
+ * request's lines why it failed: the access line's class, our own bug once at ERROR with its stack, and every other
+ * failure no HTTP answer stands behind once at WARNING, whatever its status: an empty upload result, a 204 with no body, a
+ * stream with no answer, a RUN_ERROR frame, and our API unreachable, slow or dropping the connection midway. An answered failure of our
+ * own API was logged by that request, which shares this request's id; a client that went away is `cancelled`, no line.
+ */
+export function noteRunFailure(res: Response, error: unknown): void {
+  const errorClass =
+    error instanceof ChatRunError
+      ? classifyError(error.status)
+      : classifyError(error);
+  markRequestError(res, errorClass);
+  if (errorClass === 'internal' && !(error instanceof ChatRunError)) {
+    logger.error('openai_compat.request.failed', {
+      error_class: errorClass,
+      error_type: error instanceof Error ? error.name : typeof error,
+      outcome: 'failure',
+      error,
+    });
+  } else if (!(error instanceof ChatRunError)) {
+    if (errorClass === 'cancelled') return;
+    // Codes only, never the message: the class, and the connection's own code (`UND_ERR_SOCKET`, `ECONNREFUSED`).
+    const network = networkCode(error);
+    logger.warn('openai_compat.request.failed', {
+      error_class: errorClass,
+      code:
+        network && DISCONNECT_CODES.has(network)
+          ? 'upstream_disconnected'
+          : errorClass,
+      network_code: network,
+      outcome: 'failure',
+    });
+  } else if (!error.fromAnswer) {
+    // A snake_case code only: the message, and a code in free text, can carry the AI service's words.
+    logger.warn('openai_compat.request.failed', {
+      error_class: errorClass,
+      code: safeCode(error.code),
+      outcome: 'failure',
+    });
+  }
+}
+
 export function sendRunError(res: Response, error: unknown): void {
+  noteRunFailure(res, error);
   if (error instanceof ChatRunError) {
     const param =
       error.code === 'model_not_found'
@@ -186,6 +243,41 @@ export const retrieveModel =
     }
   };
 
+/**
+ * `store: false`: the run's conversation is deleted at once and purged on the janitor's next pass. A failure is retried
+ * once, then the chat stays an ordinary stored one: the answer is never failed for it.
+ */
+export async function forgetConversation(
+  req: Request,
+  conversationId: string | null,
+): Promise<void> {
+  const user = (req as AuthenticatedUserRequest).user;
+  if (!conversationId || !user?.orgId || !user.userId) return;
+  for (let attempt = 1; ; attempt += 1) {
+    try {
+      const marked = await getConversationRepository().markEphemeral(
+        String(user.orgId),
+        conversationId,
+        String(user.userId),
+      );
+      if (!marked)
+        logger.warn('openai_compat.store_false.failed', {
+          code: 'conversation_not_found',
+          outcome: 'failure',
+        });
+      return;
+    } catch (error) {
+      if (attempt === 2) {
+        logger.warn('openai_compat.store_false.failed', {
+          error_type: error instanceof Error ? error.name : typeof error,
+          outcome: 'failure',
+        });
+        return;
+      }
+    }
+  }
+}
+
 const FILE_ONLY_QUERY = 'Use the attached files.';
 
 /**
@@ -284,8 +376,10 @@ export const createChatCompletion =
     const model = chatModel.id;
     const stream = body.stream === true;
     const id = newChatCompletionId();
+    const store = body.store !== false;
     const controller = abortOnClose(res);
     let keepalive: (() => void) | null = null;
+    let conversationId: string | null = null;
 
     try {
       const answer = await runChat({
@@ -297,7 +391,8 @@ export const createChatCompletion =
         query,
         signal: controller.signal,
         onFrame: () => keepalive?.(),
-        onConversation: () => {
+        onConversation: (conversation) => {
+          conversationId = conversation;
           if (!stream) return;
           keepalive = openStream(res);
           writeData(
@@ -306,6 +401,7 @@ export const createChatCompletion =
           );
         },
       });
+      conversationId ??= answer.conversationId;
       if (!stream) {
         res.status(200).json(chatCompletion(id, model, answer));
         return;
@@ -322,10 +418,13 @@ export const createChatCompletion =
       if (!res.headersSent) {
         sendRunError(res, error);
       } else if (!res.writableEnded) {
+        noteRunFailure(res, error);
         const { code, message } = runErrorParts(error);
         writeData(res, openAIError(message, code, 'server_error'));
         res.end();
       }
+    } finally {
+      if (!store) await forgetConversation(req, conversationId);
     }
   };
 
@@ -334,6 +433,17 @@ export const createResponse =
   async (req, res) => {
     const body = requestBody(req);
     const previousResponseId = asString(body.previous_response_id) || null;
+    const store = body.store !== false;
+    if (!store && previousResponseId !== null) {
+      sendError(
+        res,
+        400,
+        'previous_response_id requires store',
+        'invalid_request',
+        'previous_response_id',
+      );
+      return;
+    }
     const conversationId =
       previousResponseId === null
         ? null
@@ -390,6 +500,7 @@ export const createResponse =
     const extra = { instructions, previousResponseId };
     const controller = abortOnClose(res);
     let responseId = '';
+    let runConversationId: string | null = null;
     let sequence = 0;
     let keepalive: (() => void) | null = null;
     const emit = (event: Json): void => {
@@ -410,7 +521,8 @@ export const createResponse =
         signal: controller.signal,
         onFrame: () => keepalive?.(),
         onConversation: (id) => {
-          responseId = newResponseId(id);
+          runConversationId = id;
+          responseId = store ? newResponseId(id) : newUnstoredResponseId();
           if (!stream) return;
           keepalive = openStream(res);
           const response = responseObject(
@@ -425,7 +537,11 @@ export const createResponse =
           emit({ type: 'response.in_progress', response });
         },
       });
-      if (responseId === '') responseId = newResponseId(answer.conversationId);
+      runConversationId ??= answer.conversationId;
+      if (responseId === '')
+        responseId = store
+          ? newResponseId(answer.conversationId)
+          : newUnstoredResponseId();
       const done = responseObject(
         responseId,
         model,
@@ -445,6 +561,7 @@ export const createResponse =
       if (!res.headersSent) {
         sendRunError(res, error);
       } else if (!res.writableEnded) {
+        noteRunFailure(res, error);
         emit({
           type: 'response.failed',
           response: responseObject(responseId, model, createdAt, 'failed', [], {
@@ -454,5 +571,7 @@ export const createResponse =
         });
         res.end();
       }
+    } finally {
+      if (!store) await forgetConversation(req, runConversationId);
     }
   };

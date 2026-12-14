@@ -12,6 +12,7 @@ import contextlib
 import contextvars
 import logging
 import math
+import re
 import time
 from collections.abc import Iterator, Mapping
 from contextlib import contextmanager
@@ -22,7 +23,7 @@ CONTEXT_FIELDS: tuple[str, ...] = ("org_id", "user_id", "ctx_kind", "ctx_source"
 
 LOG_FIELD_NAMES: frozenset[str] = frozenset({
     "conversation_id", "agent_id", "run_id", "parent_run_id", "agent_run_id", "attempt", "connector_id", "connector_type",
-    "record_id", "kb_id", "tool", "tool_call_id", "mcp_server_id", "toolset_id", "job",
+    "record_id", "kb_id", "tool", "tool_call_id", "mcp_server_id", "toolset_id", "job", "template_id",
     "refresh_kind", "trigger", "provider", "scheduled_by", "owner_id", "topic", "message_id", "event_type",
     # The user a step acts on, never an email (docs/logging.md, "Personal data"): a PipesHub user id, or an opaque provider id.
     "target_user_id", "source_user_id",
@@ -41,6 +42,22 @@ RESERVED_RECORD_ATTRS: frozenset[str] = (
 )
 """Record attributes that are not fields: the standard ones, the record factory's, uvicorn's
 ``color_message``, the EE provider's ``organization_id_hash`` and ``event_name``."""
+
+# Node's isShownId (logger.service.ts): one rule for an id on a line, in both services.
+_SHOWN_ID = re.compile(r"[A-Za-z0-9._:-]{1,128}")
+NOT_AN_ID = "[not an id]"
+
+
+def is_shown_id(value: object) -> bool:
+    """Whether ``value`` is shaped like an id, so it may be written to a log line as it is."""
+    return isinstance(value, str) and _SHOWN_ID.fullmatch(value) is not None
+
+
+def shown_id(value: object) -> str:
+    """``value`` for a log message when it is shaped like an id, else ``[not an id]`` as Node writes it: a value taken
+    from a request (an email or text typed into a path) never lands in the logs."""
+    return value if is_shown_id(value) else NOT_AN_ID  # type: ignore[return-value]
+
 
 _EMPTY: Mapping[str, object] = MappingProxyType({})
 _bound: contextvars.ContextVar[Mapping[str, object]] = contextvars.ContextVar("log_fields", default=_EMPTY)

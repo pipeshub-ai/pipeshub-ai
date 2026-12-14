@@ -1,16 +1,17 @@
 'use client';
 
+import { WebSearchSkeleton } from '@/app/(main)/workspace/components/settings-skeletons';
 import { useTranslation } from 'react-i18next';
-import React, { useState, useEffect, useCallback, useMemo } from 'react';
+import React, { useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import { useRouter } from 'next/navigation';
-import { Box, Callout, Flex, Text, Heading, Button, IconButton } from '@radix-ui/themes';
+import { Box, Callout, Flex, Text, Heading, Button, IconButton, Switch } from '@radix-ui/themes';
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
-import { LottieLoader } from '@/app/components/ui/lottie-loader';
 import { SettingsSaveBar } from '../components/settings-save-bar';
 import { ConfirmationDialog } from '../components/confirmation-dialog';
 import { useUserStore, selectIsAdmin, selectIsProfileInitialized } from '@/lib/store/user-store';
 import { ServiceGate } from '@/app/components/ui/service-gate';
 import { useToastStore } from '@/lib/store/toast-store';
+import { toastApiFailure } from '@/lib/api/error-toast';
 import { WebSearchApi } from './api';
 import { WebSearchProviderRow, ConfigurePanel, SendImagesRow } from './components';
 import {
@@ -60,8 +61,14 @@ export default function WebSearchPage() {
   const [configuredProviders, setConfiguredProviders] = useState<ConfiguredWebSearchProvider[]>([]);
   const [inherited, setInherited] = useState(false);
   const [isSetUp, setIsSetUp] = useState<boolean | undefined>(undefined);
+  const [enabled, setEnabled] = useState(true);
+  const [isTogglingEnabled, setIsTogglingEnabled] = useState(false);
+  // Moves when the switch is changed and again when that settles: a read begun before it holds the old value.
+  const enabledRevision = useRef(0);
 
   const [isLoading, setIsLoading] = useState(true);
+  // Only a failed first read (or retry): a failed background reload keeps the rows already shown.
+  const [loadFailed, setLoadFailed] = useState(false);
   const [settingDefaultType, setSettingDefaultType] = useState<WebSearchProviderType | null>(null);
 
   // Configure panel
@@ -80,14 +87,10 @@ export default function WebSearchPage() {
     [addToast],
   );
   const onImageSettingsFailed = useCallback(
-    (error: unknown) =>
-      addToast({
-        variant: 'error',
-        title: t('workspace.webSearch.toasts.updateError'),
-        description: (error instanceof Error && error.message) || t('message.tryAgain'),
-        duration: 5000,
-      }),
-    [addToast, t],
+    (error: unknown) => {
+      toastApiFailure(error, t('workspace.webSearch.toasts.updateError'));
+    },
+    [t],
   );
   const imageSettings = useImageSettings({
     save: WebSearchApi.updateSettings,
@@ -115,28 +118,54 @@ export default function WebSearchPage() {
     async (showLoading = true) => {
       if (showLoading) setIsLoading(true);
       const loadStartedAt = beginLoad();
+      const enabledAt = enabledRevision.current;
       try {
         const config = await WebSearchApi.getConfig();
+        setLoadFailed(false);
         setConfiguredProviders(config.providers);
         setInherited(config?.inherited ?? false);
-        setIsSetUp(config.configured);
+        if (enabledRevision.current === enabledAt) {
+          setIsSetUp(config.configured);
+          setEnabled(config.enabled !== false);
+        }
         applyLoaded(config.settings, loadStartedAt);
         // Chat reads the same setting to decide whether its web search switch can be turned on.
         revalidateSwrNamespace(SWR_NS.webSearchConfig);
 
-      } catch (err) {
-        const message = err instanceof Error ? err.message : 'Please try again.';
-        addToast({
-          variant: 'error',
-          title: 'Failed to load web search settings',
-          description: message,
-          duration: 5000,
-        });
+      } catch {
+        // The API client's toast already gives the reason.
+        if (showLoading) setLoadFailed(true);
+        // Whether it is set up is unknown now: do not keep the answer read while web search was off.
+        setIsSetUp(undefined);
       } finally {
         if (showLoading) setIsLoading(false);
       }
     },
-    [addToast, beginLoad, applyLoaded],
+    [beginLoad, applyLoaded],
+  );
+
+  const handleEnabledToggle = useCallback(
+    async (next: boolean) => {
+      setIsTogglingEnabled(true);
+      enabledRevision.current += 1;
+      try {
+        await WebSearchApi.setEnabled(next);
+        setEnabled(next);
+        // `configured` (chat's switch, the "not set up" notice) depends on the flag, so read it again.
+        await loadData(false);
+        addToast({
+          variant: 'success',
+          title: t(next ? 'workspace.webSearch.toasts.enabled' : 'workspace.webSearch.toasts.disabled'),
+          duration: 3000,
+        });
+      } catch (error) {
+        onImageSettingsFailed(error);
+      } finally {
+        enabledRevision.current += 1;
+        setIsTogglingEnabled(false);
+      }
+    },
+    [loadData, addToast, t, onImageSettingsFailed],
   );
 
   // ── Handlers: images on fetched pages ─────────────────────
@@ -226,7 +255,7 @@ export default function WebSearchPage() {
         } else {
           addToast({
             variant: 'error',
-            title: `Configure ${label} first`,
+            title: t('workspace.webSearch.toasts.configureFirst', { provider: label }),
             duration: 4000,
           });
           return;
@@ -243,19 +272,13 @@ export default function WebSearchPage() {
             : { variant: 'success', title: `${label} is now the default`, duration: 3000 },
         );
         await loadData(false);
-      } catch (err) {
-        const message = err instanceof Error ? err.message : 'Please try again.';
-        addToast({
-          variant: 'error',
-          title: 'Failed to set default provider',
-          description: message,
-          duration: 5000,
-        });
+      } catch (err: unknown) {
+        toastApiFailure(err, t('workspace.webSearch.toasts.setDefaultError'));
       } finally {
         setSettingDefaultType(null);
       }
     },
-    [providerMap, addToast, loadData],
+    [providerMap, addToast, loadData, t],
   );
 
   const handleRowDelete = useCallback(async (configured: ConfiguredWebSearchProvider) => {
@@ -289,18 +312,12 @@ export default function WebSearchPage() {
       setDeleteTarget(null);
       setDeleteUsageAgents([]);
       await loadData(false);
-    } catch (err) {
-      const message = err instanceof Error ? err.message : 'Please try again.';
-      addToast({
-        variant: 'error',
-        title: 'Failed to delete provider',
-        description: message,
-        duration: 5000,
-      });
+    } catch (err: unknown) {
+      toastApiFailure(err, t('workspace.webSearch.toasts.deleteError'));
     } finally {
       setIsDeleting(false);
     }
-  }, [deleteTarget, addToast, loadData]);
+  }, [deleteTarget, addToast, loadData, t]);
 
   // ── Panel data ────────────────────────────────────────────
   const panelMeta = panelProvider
@@ -316,9 +333,7 @@ export default function WebSearchPage() {
   // ── Loading state ─────────────────────────────────────────
   if (isLoading) {
     return (
-      <Flex align="center" justify="center" style={{ height: '100%', width: '100%' }}>
-        <LottieLoader variant="loader" size={48} showLabel label={t('workspace.webSearch.loading')} />
-      </Flex>
+      <WebSearchSkeleton label={t('workspace.webSearch.loading')} />
     );
   }
 
@@ -333,7 +348,7 @@ export default function WebSearchPage() {
             <Heading size="5" weight="medium" style={{ color: 'var(--slate-12)' }}>
               {t('workspace.webSearch.heading')}
             </Heading>
-            <Text size="2" style={{ color: 'var(--slate-10)', marginTop: 'var(--space-1)', display: 'block' }}>
+            <Text size="2" style={{ color: 'var(--slate-11)', marginTop: 'var(--space-1)', display: 'block' }}>
              {t('workspace.webSearch.subtitle')}
             </Text>
           </Box>
@@ -354,7 +369,51 @@ export default function WebSearchPage() {
           </Button>
         </Flex>
 
-        {isSetUp === false && (
+        {/* ── Enable toggle: off keeps every configured provider ── */}
+        <Flex
+          align="center"
+          gap="3"
+          style={{
+            border: '1px solid var(--olive-3)',
+            borderRadius: 'var(--radius-1)',
+            background: 'var(--olive-2)',
+            padding: '14px 16px',
+            marginBottom: 'var(--space-4)',
+          }}
+        >
+          <Box style={{ flex: 1, minWidth: 0 }}>
+            <Text as="label" htmlFor="web-search-enabled" size="3" weight="medium" style={{ color: 'var(--slate-12)', display: 'block' }}>
+              {t('workspace.webSearch.enabledTitle')}
+            </Text>
+            <Text size="1" style={{ color: 'var(--slate-11)', display: 'block', marginTop: 2, fontWeight: 300 }}>
+              {t('workspace.webSearch.enabledDescription')}
+            </Text>
+          </Box>
+          <Flex align="center" style={{ flexShrink: 0, minHeight: 44 }}>
+            <Switch
+              id="web-search-enabled"
+              color="jade"
+              size="2"
+              checked={enabled}
+              disabled={isTogglingEnabled || inherited || !imageSettings.hasLoaded}
+              onCheckedChange={handleEnabledToggle}
+            />
+          </Flex>
+        </Flex>
+
+        {!enabled && (
+          <Callout.Root color="amber" size="1" role="status" style={{ marginBottom: 'var(--space-4)' }}>
+            <Callout.Icon>
+              <MaterialIcon name="info" size={16} color="var(--amber-11)" />
+            </Callout.Icon>
+            <Callout.Text>
+              <Text weight="medium">{t('workspace.webSearch.disabledNotice.title')}</Text>{' '}
+              {t('workspace.webSearch.disabledNotice.description')}
+            </Callout.Text>
+          </Callout.Root>
+        )}
+
+        {enabled && isSetUp === false && (
           <Callout.Root color="amber" size="1" role="status" style={{ marginBottom: 'var(--space-4)' }}>
             <Callout.Icon>
               <MaterialIcon name="info" size={16} color="var(--amber-11)" />
@@ -374,6 +433,8 @@ export default function WebSearchPage() {
             borderRadius: 'var(--radius-1)',
             background: 'var(--olive-2)',
             marginBottom: 'var(--space-5)',
+            // Off keeps the providers but they are not used: show them as inactive.
+            opacity: enabled ? 1 : 0.55,
           }}
         >
           <Flex
@@ -387,7 +448,7 @@ export default function WebSearchPage() {
               </Text>
               <Text
                 size="1"
-                style={{ color: 'var(--slate-10)', display: 'block', marginTop: 2, fontWeight: 300 }}
+                style={{ color: 'var(--slate-11)', display: 'block', marginTop: 2, fontWeight: 300 }}
               >
                 Configure any providers you want, then pick one as the default
               </Text>
@@ -399,10 +460,24 @@ export default function WebSearchPage() {
 
           {isLoading ? (
             <Flex align="center" justify="center" style={{ padding: '40px 0' }}>
-              <Text size="2" style={{ color: 'var(--slate-10)' }}>
+              <Text size="2" style={{ color: 'var(--slate-11)' }}>
                 Loading web search settings…
               </Text>
             </Flex>
+          ) : loadFailed ? (
+            <Box style={{ padding: '12px 14px' }}>
+              <Callout.Root color="red" size="1" role="alert">
+                <Callout.Icon>
+                  <MaterialIcon name="error_outline" size={16} color="var(--red-11)" />
+                </Callout.Icon>
+                <Callout.Text>
+                  {t('workspace.webSearch.loadError')}{' '}
+                  <Button variant="ghost" size="1" onClick={() => loadData()} style={{ cursor: 'pointer' }}>
+                    {t('action.tryAgain')}
+                  </Button>
+                </Callout.Text>
+              </Callout.Root>
+            </Box>
           ) : (
             <Flex direction="column" gap="2" style={{ padding: '12px 14px' }}>
               {WEB_SEARCH_PROVIDER_META.map((meta) => {
@@ -441,7 +516,7 @@ export default function WebSearchPage() {
             <Text size="3" weight="medium" style={{ color: 'var(--slate-12)', display: 'block' }}>
               {t('workspace.webSearch.imageSettingsTitle')}
             </Text>
-            <Text size="1" style={{ color: 'var(--slate-10)', display: 'block', marginTop: 2, fontWeight: 300 }}>
+            <Text size="1" style={{ color: 'var(--slate-11)', display: 'block', marginTop: 2, fontWeight: 300 }}>
               {t('workspace.webSearch.imageSettingsDescription')}
             </Text>
           </Box>
@@ -511,7 +586,7 @@ export default function WebSearchPage() {
         message={
           <Flex direction="column" gap="2">
             {isCheckingUsage && (
-              <Text size="2" style={{ color: 'var(--slate-10)', fontStyle: 'italic' }}>
+              <Text size="2" style={{ color: 'var(--slate-11)', fontStyle: 'italic' }}>
                 Checking agent usage…
               </Text>
             )}
@@ -535,7 +610,7 @@ export default function WebSearchPage() {
                     <Text key={agent._key} size="1" style={{ color: 'var(--slate-12)' }}>
                       • <Text weight="medium" size="1">{agent.name}</Text>
                       {agent.creatorName && (
-                        <Text size="1" style={{ color: 'var(--slate-10)' }}>
+                        <Text size="1" style={{ color: 'var(--slate-11)' }}>
                           {' '}(created by {agent.creatorName})
                         </Text>
                       )}

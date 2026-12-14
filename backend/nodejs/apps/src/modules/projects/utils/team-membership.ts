@@ -70,7 +70,8 @@ async function fetchCallerTeamIds(
     const teamIds: string[] = [];
     for (let page = 1; page <= TEAM_MEMBERSHIP_MAX_PAGES; page += 1) {
       const commandOptions: AICommandOptions = {
-        uri: `${appConfig.connectorBackend}/api/v1/entity/user/teams?page=${String(page)}&limit=${String(TEAM_MEMBERSHIP_PAGE_SIZE)}`,
+        // membersOnly: an administrator otherwise gets every team in the org, not only the ones they are in.
+        uri: `${appConfig.connectorBackend}/api/v1/entity/user/teams?page=${String(page)}&limit=${String(TEAM_MEMBERSHIP_PAGE_SIZE)}&membersOnly=true`,
         method: HttpMethod.GET,
         headers: {
           ...(req.headers as Record<string, string>),
@@ -82,7 +83,7 @@ async function fetchCallerTeamIds(
       ).execute();
       if (response.statusCode !== HTTP_STATUS.OK || !response.data) {
         logger.warn('Team lookup for project access did not succeed', {
-          statusCode: response.statusCode,
+          status: response.statusCode,
           page,
         });
         return teamIds;
@@ -102,7 +103,7 @@ async function fetchCallerTeamIds(
     return teamIds;
   } catch (error) {
     logger.warn('Failed to resolve caller team memberships for project access', {
-      error: error instanceof Error ? error.message : String(error),
+      error,
     });
     return [];
   }

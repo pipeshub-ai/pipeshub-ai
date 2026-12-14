@@ -1,5 +1,5 @@
 import { isAxiosError } from 'axios';
-import { isProcessedError } from '@/lib/api/api-error';
+import { getUserFacingErrorMessage, isProcessedError } from '@/lib/api/api-error';
 import { revalidateSwrNamespace, SWR_NS } from '@/lib/api/swr-cache';
 import { ConnectorsApi } from '../api';
 import { CONNECTOR_INSTANCE_STATUS } from '../constants';
@@ -50,9 +50,14 @@ async function alreadyRemoved(connectorId: string, error: unknown): Promise<bool
   }
 }
 
+export interface FailedSampleAccount extends SampleAccount {
+  /** Why the server refused to delete it, when it said so in words a person can read. */
+  reason?: string;
+}
+
 export interface RemoveDemoDataResult {
   /** Sample accounts that could not be deleted; the demo data itself is gone. */
-  failedAccounts: SampleAccount[];
+  failedAccounts: FailedSampleAccount[];
 }
 
 /**
@@ -78,12 +83,13 @@ export async function removeDemoData(
   // A connector that was already gone skips the delete call's own refresh,
   // and the cached list would bring the demo back.
   revalidateSwrNamespace(SWR_NS.teamConnectorLists);
-  const failedAccounts: SampleAccount[] = [];
+  const failedAccounts: FailedSampleAccount[] = [];
   for (const account of accounts) {
     try {
       await UsersApi.deleteUser(account.userId);
-    } catch {
-      failedAccounts.push(account);
+    } catch (error) {
+      const reason = isProcessedError(error) ? getUserFacingErrorMessage(error, '') : '';
+      failedAccounts.push(reason ? { ...account, reason } : account);
     }
   }
   return { failedAccounts };

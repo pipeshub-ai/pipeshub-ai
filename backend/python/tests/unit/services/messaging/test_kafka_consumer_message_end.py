@@ -18,6 +18,7 @@ from app.services.messaging.kafka.config.kafka_config import KafkaConsumerConfig
 from app.services.messaging.kafka.consumer.consumer import KafkaMessagingConsumer
 from app.utils.logger import log_record_fields
 from app.utils.structured_logging import DefaultLoggingProvider
+from tests.support.log_capture import assert_not_logged
 
 LOGGER = "test.p8.kafka_consumer"
 TOPIC = "entity-events"
@@ -46,8 +47,11 @@ class _Inbox:
     def __init__(self, fresh: bool) -> None:
         self.fresh = fresh
 
-    async def claim(self, topic: str, event_id: str, org_id: str) -> bool:
-        return self.fresh
+    async def seen(self, consumer: str, ctx) -> bool:
+        return not self.fresh
+
+    async def record(self, consumer: str, ctx) -> None:
+        return None
 
 
 @pytest.fixture(autouse=True)
@@ -59,17 +63,17 @@ def _env(monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture) -> I
     async def keys() -> tuple[bytes, ...]:
         return (KEY,)
 
-    envelope.configure(keys, _Inbox(fresh=True))
+    envelope.configure(keys)
     yield
     envelope.configure(None)
 
 
-def _consumer(handler=None, retry_manager=None) -> KafkaMessagingConsumer:
+def _consumer(handler=None, retry_manager=None, inbox=None) -> KafkaMessagingConsumer:
     config = KafkaConsumerConfig(
         topics=[TOPIC], client_id="c", group_id="g", auto_offset_reset="earliest",
         enable_auto_commit=False, bootstrap_servers=["localhost:9092"],
     )
-    c = KafkaMessagingConsumer(logging.getLogger(LOGGER), config, retry_manager=retry_manager)
+    c = KafkaMessagingConsumer(logging.getLogger(LOGGER), config, retry_manager=retry_manager, inbox=inbox)
     c.consumer = MagicMock()
     c.consumer.commit = AsyncMock()
     c.cleanup = AsyncMock()
@@ -158,8 +162,7 @@ class TestDeliveries:
         assert len(handler.calls) == 1
 
     async def test_duplicate_envelope(self, caplog) -> None:
-        envelope.configure(envelope._keys, _Inbox(fresh=False))
-        await _deliver(_consumer(_handler()), _record(_signed()))
+        await _deliver(_consumer(_handler(), inbox=_Inbox(fresh=False)), _record(_signed()))
         assert _row(_one_end(caplog)) == ("skipped", "ack", "duplicate", 1, logging.INFO)
 
     async def test_not_json_is_dropped_without_its_value(self, caplog) -> None:
@@ -176,6 +179,36 @@ class TestDeliveries:
         end = _one_end(caplog)
         assert _row(end) == ("failure", "dead_letter", "unparseable", 1, logging.ERROR)
         assert all("SEEDED" not in r.getMessage() for r in caplog.records)
+
+    # With a tracker: without one every failure is committed as dead_letter, retryable or not.
+    @pytest.mark.parametrize(
+        "value",
+        [b"null", b"[1, 2]", b"[]", b"42", b"0", b"true", b"false", json.dumps("[1]").encode(), json.dumps([SEEDED]).encode()],
+    )
+    async def test_json_that_is_not_an_object_is_dead_lettered_on_the_first_delivery(self, caplog, value) -> None:
+        tracker, handler = _Tracker(), _handler()
+        c = _consumer(handler, tracker)
+        await _deliver(c, _record(value))
+        end = _one_end(caplog)
+        assert _row(end) == ("failure", "dead_letter", "unparseable", 1, logging.ERROR)
+        assert end["size_bytes"] == len(value) and "error_class" not in end
+        c.consumer.commit.assert_awaited_once_with({TP: 8})
+        assert tracker.counts == {} and handler.calls == []
+        assert_not_logged(caplog.records, SEEDED)
+
+    async def test_an_empty_object_is_dead_lettered_on_the_first_delivery(self, caplog) -> None:
+        tracker, handler = _Tracker(), _handler()
+        c = _consumer(handler, tracker)
+        await _deliver(c, _record(b"{}"))
+        end = _one_end(caplog)
+        assert _row(end) == ("failure", "dead_letter", "unparseable", 1, logging.ERROR)
+        assert end["error_type"] == "ValidationError"
+        c.consumer.commit.assert_awaited_once_with({TP: 8})
+        assert tracker.counts == {} and handler.calls == []
+
+    async def test_no_handler_with_a_falsy_message_is_reported_as_no_handler(self, caplog) -> None:
+        await _deliver(_consumer(None, _Tracker()), _record(b"[]"))
+        assert _row(_one_end(caplog)) == ("failure", "retry", "no_handler", 1, logging.WARNING)
 
     async def test_rejected_envelope(self, caplog) -> None:
         body = envelope.sign(KEY, TOPIC, {"orgId": "org_a"}, CTX, event_type="orgUpdated")

@@ -6,63 +6,95 @@ indexing and query services can share a single in-process model load.
 
 from __future__ import annotations
 
-import app.utils.runtime_threads  # noqa: E402 - must precede all ML library imports
-
 import asyncio
 import base64
 import contextlib
 import copy
 import ctypes
+import functools
 import gc
+import hmac
 import math
 import os
 import struct
 import threading
 import time
 from collections import deque
-from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from enum import StrEnum
+from pathlib import Path
 from typing import TYPE_CHECKING, Annotated, Any
 
 import uvicorn
 from fastapi import FastAPI, Header, HTTPException, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
+import app.utils.runtime_threads  # noqa: E402 - must precede all ML library imports
+from app.ai_mode.contract import InvalidAiModeEnv
+from app.ai_mode.prefetch import (
+    PREFETCH_COMMAND,
+    missing_model_message,
+    pinned_revision,
+)
 from app.api.middlewares.body_limit import BodyLimitMiddleware
 from app.api.validation_errors import input_free_422
 from app.capacity.admission import parse_class, reserve_or_adopt
-from app.capacity.member_budget import AdmissionTimeout
 from app.capacity.budget_policy import EMBED_WEIGHT, QUERY_EMBED_WEIGHT, Demand, Family
+from app.capacity.member_budget import AdmissionTimeout
 from app.config.configuration_service import ConfigurationService
 from app.config.constants.ai_models import (
-    DEFAULT_EMBEDDING_MODEL,
     EMBEDDING_PRIORITY_QUERY,
     EMBEDDING_SERVER_PORT,
+    LOCAL_EMBEDDING_PROVIDERS,
     TOKENIZE_MAX_CHARS,
     TOKENIZE_MAX_ITEMS,
+    embedder_in_use,
+    fallback_embedding_model,
 )
 from app.config.constants.service import config_node_constants
 from app.config.providers.encrypted_store import EncryptedKeyValueStore
 from app.core.org_context import spawn_detached
 from app.edition import check_runtime_settings
-from app.services.resource_governor.probe import effective_cpu_count, effective_cpu_source
+from app.modules.reranker.local_model import (
+    CPU_RERANKER_MODEL,
+    MAX_RERANK_DOCUMENTS,
+    RERANKABLE_MODELS,
+    LocalReranker,
+)
+from app.modules.reranker.wire_formats import RERANKER_STATE_HEADER
+from app.services.resource_governor.probe import (
+    effective_cpu_count,
+    effective_cpu_source,
+)
 from app.telemetry.setup import setup_telemetry
-from app.utils.env_utils import bind_host, bind_port, env_positive_int
+from app.utils.embedding_precision import (
+    INT8,
+    QUANTIZER_VERSION,
+    PrecisionDecision,
+    PrecisionSelector,
+    model_cache_state_path,
+    openvino_runtime_requested,
+    requested_runtime,
+)
+from app.utils.encryption.secret_key_ring import deployment_embedding_server_key
+from app.utils.env_utils import bind_host, bind_port, env_positive_int, hf_hub_offline
+from app.utils.gc_startup import freeze_startup_heap
 from app.utils.logger import create_logger, install_log_redaction
 from app.utils.process_hardening import mark_process_non_dumpable
 from app.utils.time_conversion import get_epoch_timestamp_in_ms
+from harness_core.logs import HarnessLog
 
 # Stop at load on a store setting this edition does not run.
 check_runtime_settings()
 
 if TYPE_CHECKING:
-    from collections.abc import AsyncIterator, Awaitable, Callable
+    from collections.abc import AsyncGenerator, AsyncIterator, Awaitable, Callable
 
     from sentence_transformers import SentenceTransformer
+    from starlette.types import ASGIApp, Receive, Scope, Send
     from transformers import PreTrainedTokenizerBase
 
 logger = create_logger("embedding_service")
@@ -84,6 +116,16 @@ def _omp_threads_per_encode() -> int:
     """Threads one encode uses, from OMP_NUM_THREADS; 2 unless it is a positive integer."""
     raw = (os.getenv("OMP_NUM_THREADS") or "").strip()
     return int(raw) if raw.isdecimal() and int(raw) > 0 else 2
+
+
+def _openvino_threads() -> int:
+    """Threads the OpenVINO embedder runs one encode on: ``EMBEDDING_SERVER_THREADS``, else as torch does. Encodes on
+    the one compiled model wait for each other, so this, not the encode slots, is what spreads an encode over cores.
+    Never more than the CPUs this process may use (affinity, cgroup quota): a value sized to the host oversubscribes a
+    pinned or capped container."""
+    raw = (os.getenv("EMBEDDING_SERVER_THREADS") or "").strip()
+    wanted = int(raw) if raw.isdecimal() and int(raw) > 0 else _omp_threads_per_encode()
+    return min(wanted, effective_cpu_count())
 
 
 def _planned_slots() -> int | None:
@@ -135,6 +177,10 @@ MAX_CONCURRENT_EMBEDDINGS = (
     if _ENV_MAX_CONCURRENT_EMBEDDINGS
     else _default_max_concurrent_embeddings()
 )
+# Tokens per input for a model run on OpenVINO (the CPU runtime): shorter chunks embed 1.4-1.9x faster on a CPU.
+# Unset keeps the model's own limit.
+_ENV_CPU_MAX_SEQ_LENGTH = (os.getenv("EMBEDDING_SERVER_MAX_SEQ_LENGTH") or "").strip()
+CPU_MAX_SEQ_LENGTH: int | None = int(_ENV_CPU_MAX_SEQ_LENGTH) if _ENV_CPU_MAX_SEQ_LENGTH else None
 MAX_EMBEDDING_REQUEST_BYTES = env_positive_int("EMBEDDING_SERVER_MAX_REQUEST_BYTES", 16 * 1024 * 1024)
 MAX_EMBEDDING_INPUTS = env_positive_int("EMBEDDING_SERVER_MAX_INPUTS", 2048)
 
@@ -157,7 +203,23 @@ if QUERY_RESERVED_SLOTS < 0:
 # next request loads it again (a cold load takes a few seconds for bge-large on
 # a warm disk cache). 0 keeps every loaded model for the life of the process.
 _ENV_MODEL_IDLE_SECONDS = (os.getenv("EMBEDDING_SERVER_MODEL_IDLE_SECONDS") or "").strip()
-MODEL_IDLE_SECONDS = float(_ENV_MODEL_IDLE_SECONDS) if _ENV_MODEL_IDLE_SECONDS else 900.0
+
+
+def default_model_idle_seconds(ai_mode: str | None) -> float:
+    """An install held to a Private mode embeds every chat question here, and a CPU reload takes close to a minute,
+    so its models stay loaded; otherwise idle models are dropped after 15 minutes."""
+    return 0.0 if (ai_mode or "").strip() not in ("", "cloud") else 900.0
+
+
+MODEL_IDLE_SECONDS = (
+    float(_ENV_MODEL_IDLE_SECONDS) if _ENV_MODEL_IDLE_SECONDS
+    else default_model_idle_seconds(os.getenv("PIPESHUB_AI_MODE"))
+)
+# Kept loaded by that default, only the model used last stays for good: any other (one the organisation moved off, or
+# the fallback warmed before an embedding model was saved) is dropped after the usual 15 idle minutes.
+OTHER_MODEL_IDLE_SECONDS: float | None = (
+    900.0 if not _ENV_MODEL_IDLE_SECONDS and MODEL_IDLE_SECONDS == 0 else None
+)
 if MODEL_IDLE_SECONDS < 0:
     raise ValueError(
         f"EMBEDDING_SERVER_MODEL_IDLE_SECONDS must be at least 0, got {MODEL_IDLE_SECONDS}"
@@ -165,7 +227,7 @@ if MODEL_IDLE_SECONDS < 0:
 
 # Providers whose embeddings are computed by this server. Every other provider
 # calls a remote API (or a separate server) and never touches the local model.
-_LOCAL_EMBEDDING_PROVIDERS = frozenset({"default", "huggingFace", "sentenceTransformers"})
+_LOCAL_EMBEDDING_PROVIDERS = LOCAL_EMBEDDING_PROVIDERS
 
 # Bound any Hub HTTP call so a slow/blocked network can never hang model load
 # indefinitely. huggingface_hub reads this on import, so set it before the
@@ -393,6 +455,14 @@ class ModelListItem(BaseModel):
     max_seq_length: int | None = None
     # Tokens the model adds to every input from its default prompt; they count against max_seq_length.
     prompt_tokens: int = 0
+    # How the loaded weights are stored (fp32 or int8-w) and why; None until the model is loaded.
+    precision: str | None = None
+    quantizer_version: str | None = None
+    precision_reason: str | None = None
+    precision_intent: str | None = None
+    precision_fallback: bool | None = None
+    # What the next load will use, once a decision exists (the decision is taken once per process).
+    precision_next: str | None = None
 
 
 class ModelListResponse(BaseModel):
@@ -403,6 +473,25 @@ class ModelListResponse(BaseModel):
 class PrepareModelRequest(BaseModel):
     model: str
     trust_remote_code: bool = False
+
+
+class RerankRequest(BaseModel):
+    """The Cohere/Jina rerank request shape."""
+
+    model: str
+    query: str = Field(min_length=1)
+    documents: list[str] = Field(min_length=1, max_length=MAX_RERANK_DOCUMENTS)
+    top_n: int | None = Field(default=None, ge=1)
+
+
+class RerankResult(BaseModel):
+    index: int
+    relevance_score: float
+
+
+class RerankResponse(BaseModel):
+    model: str
+    results: list[RerankResult]
 
 
 class EncodePriority(StrEnum):
@@ -647,6 +736,17 @@ class EncodeGate:
             self.release(priority, token)
 
 
+def _stamp_precision(model: object, decision: PrecisionDecision) -> None:
+    """Keep the decision on the model object itself, so the response header names the weights that encoded.
+
+    Looking the precision up by name after the encode would race a reload that decides again.
+    """
+    try:
+        model._pipeshub_precision = decision  # type: ignore[attr-defined]
+    except Exception:
+        logger.debug("could not record the precision on %s", type(model).__name__, exc_info=True)
+
+
 def release_memory() -> None:
     """Hand freed model memory back to the OS (a dropped model is not enough).
 
@@ -690,9 +790,11 @@ class ModelManager:
         max_concurrency: int = MAX_CONCURRENT_EMBEDDINGS,
         query_reserved_slots: int = QUERY_RESERVED_SLOTS,
         idle_seconds: float = MODEL_IDLE_SECONDS,
+        other_idle_seconds: float | None = OTHER_MODEL_IDLE_SECONDS,
     ) -> None:
         self._device = device
         self._idle_seconds = idle_seconds
+        self._other_idle_seconds = other_idle_seconds
         # Requests that hold a model right now, and when each model was last
         # released. Both are touched only on the event loop, so a check and the
         # change that follows it cannot interleave with another coroutine.
@@ -710,6 +812,7 @@ class ModelManager:
         self._download_status: dict[str, DownloadStatus] = {}
         self._download_status_lock = threading.Lock()
         self._prepare_tasks: dict[str, asyncio.Task] = {}
+        self._precisions: dict[str, PrecisionDecision] = {}
 
     @staticmethod
     def _cache_key(model_name: str) -> str:
@@ -720,6 +823,76 @@ class ModelManager:
 
     def list_loaded_models(self) -> list[str]:
         return list(self._models)
+
+    def precision_of(self, model_name: str) -> PrecisionDecision | None:
+        return self._precisions.get(self._cache_key(model_name))
+
+    def _load_with_precision(self, load: Any, model_name: str) -> tuple[Any, PrecisionDecision]:  # noqa: ANN401
+        """Load with *load*, then back its linear layers with the int8 file when the decision says so.
+
+        Runs on a worker thread. The fp32 model is built first (its weights are
+        mapped, not read), and the linear layers are swapped only once the int8
+        file is verified and mapped. On any failure the model stays fp32, the
+        reason is reported, and the saved decision is left alone so int8 is
+        tried again on the next start.
+        """
+        decision = precision_selector.decide(self._device)
+        model = load()
+        if decision.precision != INT8:
+            _stamp_precision(model, decision)
+            return model, decision
+        if openvino_runtime_requested():
+            return self._attach_openvino(model, model_name, decision)
+        try:
+            from app.utils.int8_file import (
+                Int8FileError,
+                apply_int8_file,
+                eligible_linears,
+                ensure_int8_file,
+                source_keys,
+            )
+
+            root = getattr(model[0], "auto_model", model)
+
+            def key_map_for(file_keys: set[str]) -> dict[str, str]:
+                return source_keys(list(eligible_linears(root)), file_keys)
+
+            from huggingface_hub import hf_hub_download
+            from huggingface_hub.constants import HF_HUB_CACHE
+
+            # Only the one weights file is needed; a whole-snapshot lookup fails when an unrelated file is not cached.
+            snapshot = Path(hf_hub_download(model_name, "model.safetensors", local_files_only=True)).parent
+            path = ensure_int8_file(model_name, snapshot, key_map_for, Path(HF_HUB_CACHE) / "int8-weights")
+            if apply_int8_file(root, path) == 0:
+                raise Int8FileError("the model has no linear layers to convert")
+        except Exception as exc:
+            logger.exception("Backing the embedding model with int8 weights failed")
+            decision = precision_selector.downgrade_for_boot(f"{type(exc).__name__}: {exc}")
+            _stamp_precision(model, decision)
+            return model, decision
+        release_memory()
+        _stamp_precision(model, decision)
+        return model, decision
+
+    def _attach_openvino(self, model: Any, model_name: str, decision: PrecisionDecision) -> tuple[Any, PrecisionDecision]:  # noqa: ANN401
+        """Run the model's transformer on OpenVINO with int8 weights; on failure fp32 for this boot, as for torch int8."""
+        from huggingface_hub.constants import HF_HUB_CACHE
+
+        from app.services.openvino.encoder import OpenVinoUnavailable, attach_openvino
+
+        try:
+            attach_openvino(model, model_name, Path(HF_HUB_CACHE) / "openvino", threads=_openvino_threads())
+        except OpenVinoUnavailable as exc:
+            logger.error("embedding.openvino_unavailable", extra={"error_class": type(exc).__name__})
+            decision = precision_selector.downgrade_for_boot(type(exc).__name__)
+            _stamp_precision(model, decision)
+            return model, decision
+        if CPU_MAX_SEQ_LENGTH is not None:
+            # The window indexing chunks to: it reads the model's limit from /v1/models.
+            model.max_seq_length = min(model.max_seq_length or CPU_MAX_SEQ_LENGTH, CPU_MAX_SEQ_LENGTH)
+        release_memory()
+        _stamp_precision(model, decision)
+        return model, decision
 
     @staticmethod
     def _default_prompt(model: object) -> str:
@@ -931,24 +1104,31 @@ class ModelManager:
         Runs on the event loop without awaiting, so it cannot interleave with a
         request taking or releasing a lease.
         """
-        if self._idle_seconds <= 0:
+        idle = self._other_idle_seconds or self._idle_seconds
+        if idle <= 0:
             return []
         now = time.monotonic() if now is None else now
+        kept = (
+            max(self._models, key=lambda k: self._last_used.get(k, 0.0), default=None)
+            if self._other_idle_seconds else None
+        )
         dropped = [
             key
             for key in self._models
             if key not in self._in_use
-            and now - self._last_used.get(key, 0.0) >= self._idle_seconds
+            and key != kept
+            and now - self._last_used.get(key, 0.0) >= idle
         ]
         for key in dropped:
             del self._models[key]
             self._last_used.pop(key, None)
             self._locks.pop(key, None)
             self._counters.pop(key, None)
+            self._precisions.pop(key, None)
         return dropped
 
     async def run_idle_reaper(self) -> None:
-        interval = max(1.0, min(60.0, self._idle_seconds / 4))
+        interval = max(1.0, min(60.0, (self._other_idle_seconds or self._idle_seconds) / 4))
         while True:
             await asyncio.sleep(interval)
             dropped = self.reap_idle()
@@ -999,6 +1179,8 @@ class ModelManager:
                 }
                 if trust_remote_code:
                     load_kwargs["trust_remote_code"] = True
+                if revision := pinned_revision(model_name):
+                    load_kwargs["revision"] = revision
 
                 # Prefer cached weights: loading with local_files_only avoids the
                 # Hub round-trip that can hang for a long time on a slow/blocked
@@ -1015,7 +1197,16 @@ class ModelManager:
                         status.progress = 100.0
                         status.updated_at = time.time()
                     return model
-                except Exception:
+                except Exception as local_exc:
+                    if hf_hub_offline():
+                        # Never a download attempt: on an air-gapped host it can only fail, after a timeout.
+                        logger.error("ai_mode.model_missing", extra={"model": model_name, "fetch_command": PREFETCH_COMMAND})
+                        message = missing_model_message(model_name)
+                        with self._download_status_lock:
+                            status.status = "failed"
+                            status.error = message
+                            status.updated_at = time.time()
+                        raise RuntimeError(message) from local_exc
                     logger.info(
                         "Model '%s' not found in local cache; downloading from Hub",
                         model_name,
@@ -1029,19 +1220,6 @@ class ModelManager:
                             model_name, status, self._download_status_lock
                         )
                     except Exception as download_exc:
-                        offline = os.environ.get("HF_HUB_OFFLINE", "").strip().lower() in {
-                            "1",
-                            "true",
-                            "yes",
-                        }
-                        if offline:
-                            err = RuntimeError(
-                                "HuggingFace offline mode is on (HF_HUB_OFFLINE=1), so "
-                                f"'{model_name}' cannot be downloaded. Set HF_HUB_OFFLINE=0 "
-                                "to allow the download, or use a model already in the image."
-                            )
-                            err.__cause__ = download_exc
-                            download_exc = err
                         with self._download_status_lock:
                             status.status = "failed"
                             status.error = str(download_exc)
@@ -1062,7 +1240,7 @@ class ModelManager:
                         status.updated_at = time.time()
                     return model
 
-            model = await asyncio.to_thread(_load)
+            model, precision = await asyncio.to_thread(self._load_with_precision, _load, model_name)
             # Best effort: a model that can embed must load even if its counting
             # tokenizer cannot be prepared; the first count tries again.
             try:
@@ -1076,6 +1254,7 @@ class ModelManager:
                     exc_info=True,
                 )
             self._models[cache_key] = model
+            self._precisions[cache_key] = precision
             self._last_used[cache_key] = time.monotonic()
             logger.info("Embedding model '%s' loaded", model_name)
             return model
@@ -1146,8 +1325,12 @@ class ModelManager:
         priority: EncodePriority = EncodePriority.BULK,
         should_stop: Callable[[], Awaitable[bool]] | None = None,
         parse_class: str | None = None,
+        witness: dict[str, Any] | None = None,
     ) -> list[list[float]]:
         """Embed ``texts``.
+
+        ``witness``, when given, receives the precision decision of the model object that
+        did the encoding (key ``decision``), for the response header.
 
         ``should_stop`` (for a request: whether the client has gone) is asked
         once the slot is held and again before the vectors are returned. A
@@ -1181,6 +1364,8 @@ class ModelManager:
                     convert_to_numpy=True,
                     show_progress_bar=False,
                 )
+                if witness is not None:
+                    witness["decision"] = getattr(model, "_pipeshub_precision", None)
                 return embeddings.tolist()
 
             cls = embed_class(priority, parse_class)
@@ -1221,6 +1406,11 @@ class ModelManager:
             return vectors
 
 
+# An invalid runtime setting stops the server at start, not at the first encode.
+requested_runtime()
+precision_selector = PrecisionSelector(
+    state_path=model_cache_state_path, quantizer_version=QUANTIZER_VERSION,
+)
 model_manager = ModelManager()
 
 
@@ -1270,34 +1460,62 @@ async def _local_model_in_use(config_service: ConfigurationService | None) -> bo
     except Exception as exc:
         logger.warning("Could not read AI model settings; skipping warm-up: %s", exc)
         return False
-    configs = ai_models.get("embedding") if isinstance(ai_models, dict) else None
-    if not configs:
-        return True
-    entries = [c for c in configs if isinstance(c, dict)]
-    if not entries:
-        return True
-    chosen = next((c for c in entries if c.get("isDefault")), entries[0])
-    return chosen.get("provider") in _LOCAL_EMBEDDING_PROVIDERS
+    return embedder_in_use(ai_models)[0] in _LOCAL_EMBEDDING_PROVIDERS
+
+
+async def _saved_local_model(config_service: ConfigurationService | None) -> str | None:
+    """The model this server runs for the saved embedding entry (the built-in, huggingFace or sentenceTransformers
+    provider), or the fallback when none is saved: the one to warm, never a model the install does not use. None for a
+    hosted provider or when the settings cannot be read."""
+    try:
+        ai_models = await config_service.get_config(config_node_constants.AI_MODELS.value, use_cache=False)  # type: ignore[union-attr]
+    except Exception:
+        return None
+    provider, model = embedder_in_use(ai_models)
+    return model if provider in _LOCAL_EMBEDDING_PROVIDERS else None
+
+
+async def _warm_local_reranker() -> None:
+    """Loads and warms the reranker before the server listens when the install's AI mode reranks with it, so the
+    first chat after a start is reranked. A model that fails to load leaves the reranker unavailable, not the server
+    down: a call then fails as it would have without the warm-up."""
+    from app.ai_mode.contract import env_deployment_floor, load_contract
+    from app.modules.reranker.factory import CPU_RERANKER_CLASS
+
+    try:
+        floor = env_deployment_floor()
+        if floor is None or load_contract().policy(floor).reranker_class != CPU_RERANKER_CLASS:
+            return
+        await local_reranker.warm(CPU_RERANKER_MODEL)
+        logger.info("reranker.warm", extra={"model": CPU_RERANKER_MODEL, "runtime": local_reranker.runtime})
+    except Exception as exc:
+        logger.error("reranker.warmup_failed", extra={"model": CPU_RERANKER_MODEL, "error_class": type(exc).__name__})
 
 
 @asynccontextmanager
 async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     mark_process_non_dumpable()
     install_log_redaction()
+    # What the imports built lives as long as the process: frozen out of the cyclic collector, so no generation-2 collection
+    # walks it again (up to 700 ms each on the imported app). Frozen before anything starts, so no work in flight is kept for good.
+    _ = freeze_startup_heap(HarnessLog(logger))
     app.state.model_manager = model_manager
     configure_default_executor(asyncio.get_running_loop(), MAX_CONCURRENT_EMBEDDINGS, QUERY_RESERVED_SLOTS)
     logger.info(
         "Starting embedding server (max_concurrency=%d, "
-        "slots reserved for search queries=%d, model idle unload=%ss)",
+        "slots reserved for search queries=%d, model idle unload=%ss, other models=%ss)",
         MAX_CONCURRENT_EMBEDDINGS,
         min(QUERY_RESERVED_SLOTS, MAX_CONCURRENT_EMBEDDINGS - 1),
         MODEL_IDLE_SECONDS or "off",
+        OTHER_MODEL_IDLE_SECONDS or MODEL_IDLE_SECONDS or "off",
     )
     logger.info(
         "Security policy: allow_remote_code=%s, allowed_models=%s",
         ALLOW_REMOTE_CODE,
         sorted(ALLOWED_MODELS) if ALLOWED_MODELS is not None else "unrestricted",
     )
+    if _server_key() is None:
+        logger.error("embedding_server.no_secret_key: every route but /health refuses calls until SECRET_KEY is set")
 
     config_service: ConfigurationService | None = None
     try:
@@ -1308,9 +1526,11 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     except Exception as exc:
         logger.warning("Failed to create configuration service: %s", exc)
 
+    # Alongside the embedding model's warm-up; uvicorn binds the port only after both.
+    reranker_warm = spawn_detached(_warm_local_reranker(), name="reranker-warm")
     if await _local_model_in_use(config_service):
         try:
-            await model_manager.warmup(DEFAULT_EMBEDDING_MODEL)
+            await model_manager.warmup(await _saved_local_model(config_service) or fallback_embedding_model())
             logger.info("Default embedding model ready")
         except Exception as exc:
             logger.error(
@@ -1323,8 +1543,10 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
             "configured (it loads on the first request that needs it)"
         )
 
+    await reranker_warm
+
     reaper: asyncio.Task | None = None
-    if MODEL_IDLE_SECONDS > 0:
+    if MODEL_IDLE_SECONDS > 0 or OTHER_MODEL_IDLE_SECONDS:
         reaper = spawn_detached(model_manager.run_idle_reaper(), name="embedding-idle-reaper")
 
     if config_service is not None:
@@ -1354,23 +1576,76 @@ from app.utils.request_context import set_service_suffix
 
 set_service_suffix("-es")
 
+
+async def _invalid_ai_mode_env(request: Request, exc: InvalidAiModeEnv) -> JSONResponse:
+    """A deployment floor that names no mode: no model is named or served for it, and the answer says why."""
+    logger.error("embedding_server.invalid_ai_mode_env", extra={"reason_code": exc.reason_code})
+    return JSONResponse(
+        status_code=503,
+        content={"status": "unhealthy", "error": str(exc), "reason_code": exc.reason_code,
+                 "timestamp": get_epoch_timestamp_in_ms()},
+    )
+
+
 app = FastAPI(
     title="Embedding Server API",
     description="OpenAI-compatible API for local dense embedding models",
     version="1.0.0",
     lifespan=lifespan,
-    exception_handlers={RequestValidationError: input_free_422},
+    exception_handlers={RequestValidationError: input_free_422, InvalidAiModeEnv: _invalid_ai_mode_env},
 )
 
 # Size caps: refuse before the body is buffered. The indexing client sends at
 # most ~100k characters per request; the item cap matches the OpenAI limit.
-app.add_middleware(BodyLimitMiddleware, limits={"/v1/embeddings": MAX_EMBEDDING_REQUEST_BYTES})
+app.add_middleware(
+    BodyLimitMiddleware,
+    limits={"/v1/embeddings": MAX_EMBEDDING_REQUEST_BYTES, "/v1/rerank": MAX_EMBEDDING_REQUEST_BYTES},
+)
+
+_server_key = functools.cache(deployment_embedding_server_key)
+
+
+class ServerKeyMiddleware:
+    """Every route but ``/health`` takes the bearer key its callers derive from ``SECRET_KEY``. Raw ASGI, so a call
+    without it is refused before its body is read, and a route added later is covered without opting in."""
+
+    def __init__(self, app: ASGIApp) -> None:
+        self.app = app
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if scope.get("type") == "http" and scope.get("path") != "/health":
+            expected = _server_key()
+            sent = [value for name, value in scope.get("headers") or [] if name.lower() == b"authorization"]
+            if expected is None or len(sent) != 1 or not hmac.compare_digest(sent[0], f"Bearer {expected}".encode()):
+                await JSONResponse(
+                    {"detail": "Missing or invalid credentials"}, status_code=401, headers={"WWW-Authenticate": "Bearer"},
+                )(scope, receive, send)
+                return
+        await self.app(scope, receive, send)
+
+
+app.add_middleware(ServerKeyMiddleware)
 
 # Trace context — outermost.
 app.add_middleware(RequestContextMiddleware)
 
 # Telemetry: metrics middleware + pusher (started/stopped in lifespan).
 telemetry = setup_telemetry(app, service_name="embedding_service")
+
+
+PRECISION_HEADER = "X-Embedding-Precision"
+PRECISION_FALLBACK_HEADER = "X-Embedding-Precision-Fallback"
+
+
+def _precision_fields(decision: PrecisionDecision | None) -> dict[str, Any]:
+    known = isinstance(decision, PrecisionDecision)
+    return {
+        "precision": decision.precision if known else None,
+        "quantizer_version": decision.quantizer_version if known else None,
+        "precision_reason": decision.reason if known else None,
+        "precision_intent": decision.intent if known else None,
+        "precision_fallback": decision.fallback if known else None,
+    }
 
 
 @app.get("/health")
@@ -1385,16 +1660,20 @@ async def health_check() -> JSONResponse:
             content={
                 "status": status,
                 "loaded_models": loaded,
-                "default_model": DEFAULT_EMBEDDING_MODEL,
+                "default_model": fallback_embedding_model(),
+                **_precision_fields(precision_selector.decision),
                 "cpu": {
                     "effective_cpus": effective_cpu_count(),
                     "source": effective_cpu_source(),
                     "max_concurrent_embeddings": MAX_CONCURRENT_EMBEDDINGS,
                 },
                 "encode_gate": model_manager.encode_gate_stats(),
+                "reranker": {"model": CPU_RERANKER_MODEL, "state": local_reranker.state(CPU_RERANKER_MODEL)},
                 "timestamp": get_epoch_timestamp_in_ms(),
             },
         )
+    except InvalidAiModeEnv:
+        raise
     except Exception:
         logger.exception("Health check failed")
         return JSONResponse(
@@ -1407,6 +1686,15 @@ async def health_check() -> JSONResponse:
         )
 
 
+def _next_precision() -> str | None:
+    decision = precision_selector.decision
+    return decision.precision if isinstance(decision, PrecisionDecision) else None
+
+
+def _intent_of_decision() -> str:
+    return precision_selector.intent(getattr(model_manager, "_device", "cpu"))
+
+
 @app.get("/v1/models")
 async def list_models() -> ModelListResponse:
     created = int(time.time())
@@ -1414,12 +1702,17 @@ async def list_models() -> ModelListResponse:
         ModelListItem(
             id=name, created=created, max_seq_length=model_manager.max_seq_length(name),
             prompt_tokens=model_manager.prompt_tokens(name),
+            precision_next=_next_precision(),
+            **_precision_fields(model_manager.precision_of(name)),
         )
         for name in model_manager.list_loaded_models()
     ]
     if not models:
         models.append(
-            ModelListItem(id=DEFAULT_EMBEDDING_MODEL, created=created)
+            ModelListItem(
+                id=fallback_embedding_model(), created=created,
+                precision_intent=_intent_of_decision(), precision_next=_next_precision(),
+            )
         )
     return ModelListResponse(data=models)
 
@@ -1479,6 +1772,16 @@ async def download_progress(model_name: str) -> JSONResponse:
     )
 
 
+def _precision_headers(decision: object) -> dict[str, str]:
+    """Which weights computed these vectors: absent when the model reports none (a plain fp32 load of an older build)."""
+    if not isinstance(decision, PrecisionDecision):
+        return {}
+    headers = {PRECISION_HEADER: decision.precision}
+    if decision.fallback:
+        headers[PRECISION_FALLBACK_HEADER] = "1"
+    return headers
+
+
 @app.post("/v1/embeddings")
 async def create_embeddings(
     request: EmbeddingRequest,
@@ -1503,6 +1806,7 @@ async def create_embeddings(
 
     texts = _normalize_input(request.input)
     encoding_format = request.encoding_format or "float"
+    witness: dict[str, Any] = {}
 
     try:
         vectors = await model_manager.encode(
@@ -1512,6 +1816,7 @@ async def create_embeddings(
             priority=EncodePriority.from_header(x_embedding_priority),
             should_stop=http_request.is_disconnected,
             **({"parse_class": x_parse_class} if x_parse_class is not None else {}),
+            witness=witness,
         )
     except EncodeAbandoned:
         # Nobody is reading this; 499 is the conventional "client closed request".
@@ -1528,7 +1833,8 @@ async def create_embeddings(
         logger.exception("Embedding failed for model=%s", request.model)
         raise HTTPException(
             status_code=500,
-            detail=f"Failed to generate embeddings: {exc}",
+            # Not the exception text: it can quote the input. logger.exception above keeps it.
+            detail="Failed to generate embeddings",
         ) from exc
 
     token_estimate = sum(max(1, len(t.split()) * 4 // 3) for t in texts)
@@ -1539,13 +1845,47 @@ async def create_embeddings(
         )
         for i, vec in enumerate(vectors)
     ]
-    return EmbeddingResponse(
-        data=data,
-        model=request.model,
-        usage=EmbeddingUsage(
-            prompt_tokens=token_estimate,
-            total_tokens=token_estimate,
-        ),
+    return JSONResponse(
+        EmbeddingResponse(
+            data=data,
+            model=request.model,
+            usage=EmbeddingUsage(
+                prompt_tokens=token_estimate,
+                total_tokens=token_estimate,
+            ),
+        ).model_dump(),
+        headers=_precision_headers(witness.get("decision")),
+    )
+
+
+local_reranker = LocalReranker()
+
+
+@app.post("/v1/rerank")
+async def rerank(request: RerankRequest) -> RerankResponse:
+    """Scores each document against the query with a local cross-encoder; most relevant first."""
+    if ALLOWED_MODELS is not None and request.model not in ALLOWED_MODELS:
+        raise HTTPException(status_code=403, detail="This model is not in the server's allowed model list.")
+    if request.model in RERANKABLE_MODELS and local_reranker.state(request.model) in ("loading", "not_loaded"):
+        # A load takes seconds, more than the caller's rerank time: answer now and load in the background. After a
+        # failed load the call below tries again and fails as before.
+        local_reranker.start_loading(request.model)
+        raise HTTPException(
+            status_code=503, detail="The reranker is loading.", headers={RERANKER_STATE_HEADER: "loading"},
+        )
+    try:
+        scores = await local_reranker.scores(request.model, request.query, request.documents)
+    except ValueError:
+        raise HTTPException(status_code=404, detail="This server does not run that reranker.") from None
+    except Exception as exc:
+        # No exception text: it can quote the documents.
+        logger.error("rerank.failed", extra={"error_class": type(exc).__name__, "documents": len(request.documents)})
+        raise HTTPException(status_code=500, detail="Reranking failed.") from None
+    order = sorted(range(len(scores)), key=lambda i: scores[i], reverse=True)
+    if request.top_n is not None:
+        order = order[: request.top_n]
+    return RerankResponse(
+        model=request.model, results=[RerankResult(index=i, relevance_score=scores[i]) for i in order],
     )
 
 
@@ -1576,7 +1916,8 @@ def run(
     port: int | None = None,
     reload: bool = False,
 ) -> None:
-    host = host or bind_host()
+    # Only processes in this container call the embedding server, and every call is model work for whoever reaches it.
+    host = host or bind_host("127.0.0.1")
     resolved_port = port if port is not None else bind_port(EMBEDDING_SERVER_PORT, "EMBEDDING_SERVER_PORT")
     uvicorn.run(
         "app.embedding_main:app",

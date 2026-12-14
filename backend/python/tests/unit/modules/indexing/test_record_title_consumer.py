@@ -411,6 +411,51 @@ class TestFailures:
         await _feed(writer, _msg("r2"))
         assert [e.entity_id for e in store.written()] == ["r1", "r2"]
 
+    async def test_a_precision_flip_puts_the_batch_back_without_counting_an_attempt(self, monkeypatch) -> None:
+        from app.services.messaging.precision_flip import PrecisionFlip
+
+        waits = AsyncMock()
+        monkeypatch.setattr("app.modules.indexing.record_title_consumer.asyncio.sleep", waits)
+        graph, store = FakeGraph(), FakeStore()
+        graph.records = {"r1": _record(), "r2": _record()}
+        store.upsert_errors = [PrecisionFlip("the entity index holds int8-w")]
+        writer = _writer(graph, store)
+        await writer.handle(_msg("r1"))
+        await writer.handle(_msg("r2"))
+        assert await writer.flush() is False
+        assert store.upserts == [] and set(writer._pending) == {(ORG, "r1"), (ORG, "r2")}  # nothing dropped, none given up
+        waits.assert_awaited()  # the idle flush loop does not spin on it
+        await _feed(writer)  # the next flush writes them
+        assert sorted(e.entity_id for e in store.written()) == ["r1", "r2"]
+
+    async def test_a_flip_at_shutdown_puts_the_accepted_events_back_on_the_topic_without_an_attempt(self, monkeypatch) -> None:
+        from app.services.messaging.precision_flip import PrecisionFlip
+
+        monkeypatch.setattr("app.modules.indexing.record_title_consumer.asyncio.sleep", AsyncMock())
+        graph, store = FakeGraph(), FakeStore()
+        graph.records = {"r1": _record()}
+        store.upsert_errors = [PrecisionFlip("the entity index holds int8-w")]
+        requeue = AsyncMock(return_value=True)
+        writer = _writer(graph, store, requeue=requeue)
+        await writer.handle(_msg("r1"))
+        await writer.aclose()
+        requeue.assert_awaited_once()
+        (messages,) = requeue.await_args.args
+        assert [m["payload"]["recordId"] for m in messages] == ["r1"]
+        assert all(m["payload"].get("attempt", 0) == 0 for m in messages)  # no attempt counted
+        assert writer._pending == {}
+
+    async def test_a_shutdown_that_cannot_requeue_says_so(self, monkeypatch) -> None:
+        from app.services.messaging.precision_flip import PrecisionFlip
+
+        monkeypatch.setattr("app.modules.indexing.record_title_consumer.asyncio.sleep", AsyncMock())
+        graph, store = FakeGraph(), FakeStore()
+        graph.records = {"r1": _record()}
+        store.upsert_errors = [PrecisionFlip("held")]
+        writer = _writer(graph, store, requeue=AsyncMock(side_effect=RuntimeError("broker gone")))
+        await writer.handle(_msg("r1"))
+        await writer.aclose()  # does not raise
+
     async def test_an_unreadable_graph_is_retried_not_taken_for_missing(self) -> None:
         graph, store = FakeGraph(), FakeStore()
         graph.records = {"r1": _record()}
@@ -683,3 +728,45 @@ class TestFullBatchInsideAnOrgContext:
 def test_module_exposes_the_group_and_client_names() -> None:
     assert mod.CONSUMER_GROUP == "record_title_group"
     assert mod.CONSUMER_CLIENT == "record_title_client"
+
+
+class _GraphWithTickets(FakeGraph):
+    def __init__(self) -> None:
+        super().__init__()
+        self.tickets: dict[str, dict[str, Any]] = {}
+
+    async def get_nodes_by_field_in(
+        self, collection: str, field_name: str, field_values: list[Any],
+        return_fields: list[str] | None = None, transaction: str | None = None,
+        *, raise_on_error: bool = False,
+    ) -> list[dict]:
+        if collection == "tickets":
+            self.reads.append((collection, list(field_values)))
+            return [dict(self.tickets[v], id=v) for v in field_values if v in self.tickets]
+        return await super().get_nodes_by_field_in(
+            collection, field_name, field_values, return_fields, transaction, raise_on_error=raise_on_error,
+        )
+
+
+class TestFacets:
+    async def test_the_point_carries_the_stored_record_type_and_the_tickets_item_type(self) -> None:
+        graph, store = _GraphWithTickets(), FakeStore()
+        graph.records["p1"] = {**_record("Atlas"), "recordType": "PROJECT"}
+        graph.records["t1"] = {**_record("Atlas epic"), "recordType": "TICKET"}
+        graph.tickets["t1"] = {"type": "Epic"}
+
+        await _feed(_writer(graph, store), _msg("p1"), _msg("t1"))
+
+        facets = {e.entity_id: e.facets for e in store.written()}
+        assert facets == {"p1": {"recordType": "PROJECT"}, "t1": {"recordType": "TICKET", "itemType": "EPIC"}}
+        # Only tickets are looked up for an item type.
+        assert ("tickets", ["t1"]) in graph.reads
+
+    async def test_no_ticket_lookup_without_a_ticket(self) -> None:
+        graph, store = _GraphWithTickets(), FakeStore()
+        graph.records["f1"] = {**_record("Q3 plan"), "recordType": "FILE"}
+
+        await _feed(_writer(graph, store), _msg("f1"))
+
+        assert [c for c, _ in graph.reads] == ["records", "apps"]
+        assert store.written()[0].facets == {"recordType": "FILE"}

@@ -12,6 +12,7 @@ from app.services.llm_gateway.fleet_breaker import (
     TRIAL_LEASE_MS,
     TRIAL_MAX_MS,
     FleetBreaker,
+    FleetBreakerUnavailable,
 )
 from app.services.llm_gateway.fleet_redis import FleetRedis
 from tests.support.spend_world import SimClock
@@ -256,6 +257,34 @@ async def test_concurrent_admissions_grant_one_trial(fleet: FleetRedis, sim_cloc
     assert sum(1 for g in grants if g.code == TRIAL) == 1
 
 
+class _TimesOut:
+    """The fleet's client, whose first ``fails`` evals time out (a worker loop stalled past the op timeout)."""
+
+    def __init__(self, client: object, fails: int) -> None:
+        self._client, self.fails, self.calls = client, fails, 0
+
+    async def eval(self, *args: object) -> object:
+        self.calls += 1
+        if self.calls <= self.fails:
+            raise TimeoutError
+        return await self._client.eval(*args)
+
+
+async def test_admit_reads_again_once_when_a_read_times_out(fleet: FleetRedis) -> None:
+    flaky = _TimesOut(fleet.client(), fails=1)
+    br = FleetBreaker(FleetRedis(lambda: flaky, fleet.namespace, clock_ms=fleet.clock_ms))
+    assert (await br.admit(PK, S, "j")).code == ALLOW
+    assert flaky.calls == 2
+
+
+async def test_admit_still_pauses_when_the_second_read_fails_too(fleet: FleetRedis) -> None:
+    flaky = _TimesOut(fleet.client(), fails=2)
+    br = FleetBreaker(FleetRedis(lambda: flaky, fleet.namespace, clock_ms=fleet.clock_ms))
+    with pytest.raises(FleetBreakerUnavailable):
+        await br.admit(PK, S, "j")
+    assert flaky.calls == 2
+
+
 # ---- the key digest -----------------------------------------------------------------------------------------
 
 
@@ -390,6 +419,7 @@ async def test_a_slow_redis_does_not_serialise_a_renewal_round() -> None:
     loop = asyncio.get_running_loop()
     started = loop.time()
     assert await renewer.renew_once(_SlowRenewals(0.1)) == 40  # type: ignore[arg-type]
+    # wall-clock-ok: 40 renewals of 0.1 s at concurrency 16 take about 0.3 s; one after another they take 4 s
     assert loop.time() - started < 1.0
 
 
@@ -403,6 +433,7 @@ async def test_a_round_ends_at_its_deadline_and_keeps_the_leases_it_did_not_reac
     loop = asyncio.get_running_loop()
     started = loop.time()
     assert await renewer.renew_once(slow) == 1  # type: ignore[arg-type]
+    # wall-clock-ok: a hang guard: the stuck renewal never answers, the renewer must not wait for it
     assert loop.time() - started < 1.0
     assert slow.renewed == ["fast"]
     assert renewer.held == 2, "a lease the round did not reach is renewed next round, not dropped"

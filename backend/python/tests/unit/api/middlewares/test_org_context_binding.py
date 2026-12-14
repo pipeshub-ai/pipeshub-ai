@@ -30,6 +30,8 @@ _after_response: list[str] = []
 
 class _ConfigService:
     async def get_config(self, key, **kwargs) -> dict[str, str]:
+        if key == auth_module.REPLAY_STATE_KEY:  # Node's session-end records are complete: its answers may be reused
+            return {"state": "done", "at": 1, "instance": "node-1"}
         return {"jwtSecret": JWT_SECRET, "scopedJwtSecret": SCOPED_SECRET}
 
 
@@ -101,7 +103,7 @@ def _node_confirms_sessions() -> Iterator[None]:
 
 def _auth(claims: dict, secret: str = JWT_SECRET) -> dict:
     now = int(time.time())
-    return {"Authorization": "Bearer " + jwt.encode({"iat": now, "exp": now + 3600, **claims}, secret, algorithm="HS256")}
+    return {"Authorization": "Bearer " + jwt.encode({"iat": now, "sst": now * 1000, "exp": now + 3600, **claims}, secret, algorithm="HS256")}
 
 
 _SESSION = {"userId": "user-a", "orgId": "org_a", "role": "member"}

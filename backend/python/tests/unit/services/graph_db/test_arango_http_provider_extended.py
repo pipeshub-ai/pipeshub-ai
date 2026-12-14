@@ -22,6 +22,7 @@ from app.services.graph_db.arango.arango_http_provider import (
     ArangoHTTPProvider,
 )
 from app.services.graph_db.interface.graph_db_provider import AccessCheck
+from tests.support.edition_defaults import refused_record_group_reindex_code
 
 
 def _grant_asked(user_key, org_id, *, node_ids=(), **_kwargs) -> "AccessCheck":
@@ -101,7 +102,7 @@ class TestEnsureSchemaExtended:
 
     @pytest.mark.asyncio
     async def test_ensure_schema_collection_creation_fails_continues(self, connected_provider):
-        """If a collection creation fails, schema continues."""
+        """If a collection creation fails, schema continues; the apps collection among them is reported."""
         client = connected_provider.http_client
         client.has_collection = AsyncMock(return_value=False)
         client.create_collection = AsyncMock(return_value=False)
@@ -110,7 +111,9 @@ class TestEnsureSchemaExtended:
         connected_provider.batch_upsert_nodes = AsyncMock(return_value=True)
 
         result = await connected_provider.ensure_schema()
-        assert result is True
+        assert result is False
+        assert client.create_collection.await_count > 1      # every collection was still tried
+        connected_provider.execute_query.assert_awaited()     # and the departments seed still ran
 
     @pytest.mark.asyncio
     async def test_ensure_schema_graph_creation_no_valid_definitions(self, connected_provider):
@@ -402,6 +405,22 @@ class TestGetUserConnectorInstances:
 
 
 class TestGetFilteredConnectorInstances:
+    @pytest.fixture(autouse=True)
+    def _team_keys(self, connected_provider) -> None:
+        # A member's list with no scope reads the team keys to hide limited connectors; a test that cares sets its own.
+        connected_provider._get_user_accessible_team_app_keys = AsyncMock(return_value=[])
+
+    @pytest.mark.asyncio
+    async def test_no_scope_hides_a_limited_team_connector_the_limit_does_not_admit(self, connected_provider) -> None:
+        connected_provider._get_user_accessible_team_app_keys = AsyncMock(return_value=["mine"])
+        connected_provider.execute_query = AsyncMock(side_effect=[[1], [{"_key": "mine"}]])
+        await connected_provider.get_filtered_connector_instances(
+            collection="apps", edge_collection="orgAppRelation", org_id="org1", user_id="user1")
+        query, bind_vars = connected_provider.execute_query.await_args_list[0].args[0], \
+            connected_provider.execute_query.await_args_list[0].kwargs["bind_vars"]
+        assert "doc.scope != @team_scope OR doc.accessLimit == null OR doc._key IN @accessible_team_keys" in query
+        assert bind_vars["accessible_team_keys"] == ["mine"]
+
     @pytest.mark.asyncio
     async def test_basic_no_filters(self, connected_provider):
         connected_provider.execute_query = AsyncMock(side_effect=[
@@ -480,7 +499,7 @@ class TestGetFilteredConnectorInstances:
         assert total == 2
         assert len(docs) == 2
         connected_provider._get_user_accessible_team_app_keys.assert_awaited_once_with(
-            "user1", None
+            "user1", "org1", None
         )
 
     @pytest.mark.asyncio
@@ -720,7 +739,7 @@ class TestGetUserAccessibleTeamAppKeys:
     async def test_returns_keys_for_known_user(self, connected_provider):
         """Happy path: returns a list of _key strings for a user with team app edges."""
         connected_provider.execute_query = AsyncMock(return_value=["key1", "key2", "key3"])
-        result = await connected_provider._get_user_accessible_team_app_keys("user123")
+        result = await connected_provider._get_user_accessible_team_app_keys("user123", "org1")
         assert result == ["key1", "key2", "key3"]
         connected_provider.execute_query.assert_awaited_once()
 
@@ -729,14 +748,14 @@ class TestGetUserAccessibleTeamAppKeys:
         """When no user doc is found, the AQL FILTER user_doc != null stops execution
         and execute_query returns an empty list (no results)."""
         connected_provider.execute_query = AsyncMock(return_value=[])
-        result = await connected_provider._get_user_accessible_team_app_keys("unknown_user")
+        result = await connected_provider._get_user_accessible_team_app_keys("unknown_user", "org1")
         assert result == []
 
     @pytest.mark.asyncio
     async def test_returns_empty_list_when_no_team_edges(self, connected_provider):
         """User exists but has no team app edges — UNION_DISTINCT returns empty."""
         connected_provider.execute_query = AsyncMock(return_value=[])
-        result = await connected_provider._get_user_accessible_team_app_keys("user_no_edges")
+        result = await connected_provider._get_user_accessible_team_app_keys("user_no_edges", "org1")
         assert result == []
 
     @pytest.mark.asyncio
@@ -744,14 +763,14 @@ class TestGetUserAccessibleTeamAppKeys:
         """DB errors are NOT swallowed: they propagate to the caller."""
         connected_provider.execute_query = AsyncMock(side_effect=RuntimeError("ArangoDB down"))
         with pytest.raises(RuntimeError, match="ArangoDB down"):
-            await connected_provider._get_user_accessible_team_app_keys("user1")
+            await connected_provider._get_user_accessible_team_app_keys("user1", "org1")
 
     @pytest.mark.asyncio
     async def test_with_transaction(self, connected_provider):
         """transaction parameter is forwarded to execute_query."""
         connected_provider.execute_query = AsyncMock(return_value=["k1"])
         result = await connected_provider._get_user_accessible_team_app_keys(
-            "user1", transaction="txn-abc"
+            "user1", "org1", transaction="txn-abc"
         )
         assert result == ["k1"]
         _, kwargs = connected_provider.execute_query.call_args
@@ -825,6 +844,9 @@ class TestReindexRecordGroupRecords:
     @pytest.mark.asyncio
     async def test_no_connector_id(self, connected_provider):
         connected_provider.get_document = AsyncMock(return_value={"id": "rg1"})
+        # A caller who may reach the group, so the answer is about the group's own state whichever is checked first.
+        connected_provider.get_user_by_user_id = AsyncMock(return_value={"id": "u1", "_key": "u1"})
+        connected_provider.check_access = AsyncMock(side_effect=_grant_asked)
         result = await connected_provider.reindex_record_group_records(
             "rg1", depth=5, user_id="user1", org_id="org1"
         )
@@ -858,7 +880,7 @@ class TestReindexRecordGroupRecords:
             "rg1", depth=5, user_id="user1", org_id="org1"
         )
         assert result["success"] is False
-        assert result["code"] == 403
+        assert result["code"] == refused_record_group_reindex_code()
 
     @pytest.mark.asyncio
     async def test_exception(self, connected_provider):
@@ -1152,14 +1174,14 @@ class TestBatchUpsertNodes:
     @pytest.mark.asyncio
     async def test_with_errors(self, connected_provider):
         connected_provider.http_client.batch_insert_documents = AsyncMock(return_value={"errors": 2})
-        result = await connected_provider.batch_upsert_nodes([{"id": "k1"}], "records")
+        result = await connected_provider.batch_upsert_nodes([{"id": "k1"}], "files")
         assert result is False
 
     @pytest.mark.asyncio
     async def test_exception(self, connected_provider):
         connected_provider.http_client.batch_insert_documents = AsyncMock(side_effect=Exception("fail"))
         with pytest.raises(Exception, match="fail"):
-            await connected_provider.batch_upsert_nodes([{"id": "k1"}], "records")
+            await connected_provider.batch_upsert_nodes([{"id": "k1"}], "files")
 
 
 class TestDeleteNodes:

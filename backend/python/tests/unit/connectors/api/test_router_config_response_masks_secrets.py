@@ -56,7 +56,7 @@ def _stored_config(auth_type: str = "API_TOKEN") -> dict[str, Any]:
     auth: dict[str, Any] = {
         "connectorScope": "personal",
         "authType": auth_type,
-        "baseUrl": "https://jira.example.com",
+        "baseUrl": "https://acme.atlassian.net",
     }
     if auth_type == "API_TOKEN":
         auth.update(apiToken=_STORED_API_TOKEN, tokenSecret=_STORED_TOKEN_SECRET, serviceAccountJson="")
@@ -141,7 +141,7 @@ def _saved(config_service: AsyncMock, path: str = _CONFIG_PATH) -> dict[str, Any
 def _assert_secrets_masked(auth: dict[str, Any]) -> None:
     assert auth["apiToken"] == REDACTED_PLACEHOLDER
     assert auth["tokenSecret"] == REDACTED_PLACEHOLDER
-    assert auth["baseUrl"] == "https://jira.example.com"
+    assert auth["baseUrl"] == "https://acme.atlassian.net"
     assert auth["serviceAccountJson"] == ""
     serialized = json.dumps(auth)
     assert _STORED_API_TOKEN not in serialized
@@ -172,7 +172,7 @@ async def test_config_read_masks_client_secret_stored_in_oauth_connector_auth() 
 
 _Save = Callable[[MagicMock], Awaitable[dict[str, Any]]]
 _SAVES: list[tuple[str, _Save, dict[str, Any]]] = [
-    ("auth", lambda request: update_connector_instance_auth_config("conn1", request, AsyncMock()), {"auth": {"baseUrl": "https://jira.example.com"}}),
+    ("auth", lambda request: update_connector_instance_auth_config("conn1", request, AsyncMock()), {"auth": {"baseUrl": "https://acme.atlassian.net"}}),
     ("config", lambda request: update_connector_instance_config("conn1", request), {"sync": {"selectedStrategy": "SCHEDULED"}}),
     ("filters-sync", lambda request: update_connector_instance_filters_sync_config("conn1", request, AsyncMock()), {"sync": {"selectedStrategy": "SCHEDULED"}}),
 ]
@@ -192,14 +192,14 @@ async def test_each_save_answers_with_secrets_masked(route: str, save: _Save, bo
 
 async def test_auth_save_that_sends_the_mask_keeps_the_stored_secrets() -> None:
     config_service = _config_service()
-    body = {"auth": {"apiToken": REDACTED_PLACEHOLDER, "tokenSecret": REDACTED_PLACEHOLDER, "baseUrl": "https://new.example.com"}}
+    body = {"auth": {"apiToken": REDACTED_PLACEHOLDER, "tokenSecret": REDACTED_PLACEHOLDER, "baseUrl": "https://new.atlassian.net"}}
 
     result = await update_connector_instance_auth_config("conn1", _request(config_service, body), AsyncMock())
 
     saved_auth = _saved(config_service)["auth"]
     assert saved_auth["apiToken"] == _STORED_API_TOKEN
     assert saved_auth["tokenSecret"] == _STORED_TOKEN_SECRET
-    assert saved_auth["baseUrl"] == "https://new.example.com"
+    assert saved_auth["baseUrl"] == "https://new.atlassian.net"
     assert result["config"]["auth"]["apiToken"] == REDACTED_PLACEHOLDER
 
 
@@ -219,7 +219,7 @@ async def test_config_save_that_sends_the_mask_keeps_the_secret_and_the_connecto
     config_service = _config_service()
     request = _request(
         config_service,
-        {"auth": {"apiToken": REDACTED_PLACEHOLDER, "baseUrl": "https://jira.example.com"}, "sync": {"selectedStrategy": "SCHEDULED"}},
+        {"auth": {"apiToken": REDACTED_PLACEHOLDER, "baseUrl": "https://acme.atlassian.net"}, "sync": {"selectedStrategy": "SCHEDULED"}},
     )
 
     result = await update_connector_instance_config("conn1", request)
@@ -252,10 +252,11 @@ async def test_config_save_with_a_new_secret_replaces_the_stored_one() -> None:
 async def test_oauth_auth_save_that_sends_the_mask_keeps_the_oauth_apps_secret() -> None:
     config_service = _config_service("OAUTH")
     body = {"auth": {"clientId": "stored-client-id", "clientSecret": REDACTED_PLACEHOLDER, "oauthConfigId": "app-1"}}
+    # A team connector: an admin changes an org app only there.
     request = _request(config_service, body, role="admin")
 
     with (
-        patch(f"{_ROUTER}.get_validated_connector_instance", new_callable=AsyncMock, return_value=_instance("OAUTH")),
+        patch(f"{_ROUTER}.get_validated_connector_instance", new_callable=AsyncMock, return_value={**_instance("OAUTH"), "scope": "team"}),
         patch(f"{_ROUTER}._get_oauth_field_names_from_registry", return_value=["clientId", "clientSecret"]),
         patch(f"{_ROUTER}._get_oauth_config_path", return_value=_OAUTH_APPS_PATH),
         patch(f"{_ROUTER}._update_oauth_infrastructure_fields", new_callable=AsyncMock),

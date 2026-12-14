@@ -4,6 +4,7 @@ import io
 import json
 import logging
 import threading
+from concurrent.futures import ThreadPoolExecutor
 from typing import Coroutine, List, Optional, Tuple
 
 from box_sdk_gen.managers.files import UpdateFileByIdParent
@@ -20,6 +21,7 @@ from app.connectors.core.constants import IconPaths
 from app.connectors.core.registry.connector_builder import CommonFields
 from app.connectors.core.registry.tool_builder import (
     ToolDefinition,
+    ToolProvider,
     ToolsetBuilder,
     ToolsetCategory,
 )
@@ -76,7 +78,7 @@ tools: List[ToolDefinition] = [
 
 
 # Register Box toolset
-@ToolsetBuilder("Box")\
+@ToolsetBuilder("Box", provider=ToolProvider.CONNECTOR)\
     .in_group("Storage")\
     .with_description("Box integration for file storage and management")\
     .with_category(ToolsetCategory.APP)\
@@ -122,7 +124,9 @@ class Box:
         Args:
             client: An initialized `BoxClient` instance
         """
-        self.client = BoxDataSource(client)
+        # Box's SDK blocks a thread per call; these threads are the toolset's own.
+        self._executor = ThreadPoolExecutor(max_workers=4, thread_name_prefix="box-toolset")
+        self.client = BoxDataSource(client, self._executor)
         # Dedicated background event loop for running coroutines from sync context
         self._bg_loop = asyncio.new_event_loop()
         self._bg_loop_thread = threading.Thread(
@@ -150,6 +154,8 @@ class Box:
                 self._bg_loop_thread.join()
             if getattr(self, "_bg_loop", None) is not None:
                 self._bg_loop.close()
+            if getattr(self, "_executor", None) is not None:
+                self._executor.shutdown(wait=False, cancel_futures=True)
         except Exception as exc:
             logger.warning(f"Box shutdown encountered an issue: {exc}")
 
@@ -183,7 +189,7 @@ class Box:
                 description="The ID of the file to retrieve"
             )
         ],
-        tags=[Tag(key="category", value="storage"), Tag(key="type", value="read")],
+        tags=[Tag(key="category", value="storage"), Tag(key="type", value="read"), Tag(key="effect", value="read")],
     )
     async def get_file(self, file_id: str) -> Tuple[bool, str]:
         """Get file information by ID from Box."""
@@ -219,7 +225,7 @@ class Box:
                 required=False
             )
         ],
-        tags=[Tag(key="category", value="storage"), Tag(key="type", value="update")],
+        tags=[Tag(key="category", value="storage"), Tag(key="type", value="update"), Tag(key="effect", value="write")],
     )
     async def update_file(
         self,
@@ -257,7 +263,7 @@ class Box:
                 description="The ID of the file to delete"
             )
         ],
-        tags=[Tag(key="category", value="storage"), Tag(key="type", value="delete")],
+        tags=[Tag(key="category", value="storage"), Tag(key="type", value="delete"), Tag(key="effect", value="write")],
     )
     async def delete_file(self, file_id: str) -> Tuple[bool, str]:
         """Delete a file from Box."""
@@ -297,7 +303,7 @@ class Box:
                 required=False
             )
         ],
-        tags=[Tag(key="category", value="storage"), Tag(key="type", value="write")],
+        tags=[Tag(key="category", value="storage"), Tag(key="type", value="write"), Tag(key="effect", value="write")],
     )
     async def upload_file(
         self,
@@ -384,7 +390,7 @@ class Box:
                 required=False
             )
         ],
-        tags=[Tag(key="category", value="storage"), Tag(key="type", value="read")],
+        tags=[Tag(key="category", value="storage"), Tag(key="type", value="read"), Tag(key="effect", value="read")],
     )
     async def search_content(
         self,

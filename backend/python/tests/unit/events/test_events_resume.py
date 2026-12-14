@@ -14,6 +14,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 
 from app.config.constants.arangodb import MimeTypes, ProgressStatus
+from app.events.processor import Checkpoint
 from app.models.blocks import BlocksContainer
 from app.modules.indexing.embed_resume import (
     DELIVERY_ID_KEY,
@@ -69,10 +70,9 @@ def _setup(
     gp.get_document.return_value = base
     gp.get_records_by_virtual_record_id = AsyncMock(return_value=["rec-1"])
     processor.process_delimited_document = MagicMock(side_effect=_mock_processor_gen)
-    processor.load_checkpoint = AsyncMock(return_value=(BlocksContainer(), None))
+    processor.load_checkpoint = AsyncMock(return_value=Checkpoint(BlocksContainer(), None))
     processor.resume_from_checkpoint = MagicMock(side_effect=_mock_processor_gen)
-    ep._spawn_abandoned_vrid_cleanup = MagicMock()
-    ep._rewrite_or_delete_vrid_vectors = AsyncMock()
+    ep._release_abandoned_vrid = AsyncMock()
     ep._check_duplicate_by_md5 = AsyncMock(return_value=DedupDecision())
     ep.stage_ingress = None
     event = _make_event_payload(mime_type=mime, event_type=event_type, virtual_record_id=VRID, buffer=CONTENT)
@@ -107,8 +107,7 @@ class TestResume:
 
         await _drain(ep.on_event(event))
 
-        ep._spawn_abandoned_vrid_cleanup.assert_not_called()
-        ep._rewrite_or_delete_vrid_vectors.assert_not_awaited()
+        ep._release_abandoned_vrid.assert_not_awaited()
         assert not any("virtualRecordId" in call.args[2] for call in gp.update_node.await_args_list)
         assert current_attempt().vrid == VRID
 
@@ -143,8 +142,11 @@ class TestNoResume:
             ({}, {"force": True}),                                 # a user's reindex
             ({}, {"delivery_id": None}),                           # a consumer that gave no identity
             (dict.fromkeys(EMBED_FIELDS), {}),                 # no marker: a COMPLETED record queued again
+            ({"pushOrigin": True}, {}),                            # pushed values live only in the downloaded bytes
+            ({"externalRevisionId": "pb1:" + "a" * 64 + ":" + "b" * 16}, {}),  # a push before the flag existed
         ],
-        ids=["other-event", "other-rev", "no-digest", "other-vrid", "forced", "no-identity", "no-marker"],
+        ids=["other-event", "other-rev", "no-digest", "other-vrid", "forced", "no-identity", "no-marker",
+             "push-origin", "push-revision"],
     )
     async def test_the_event_is_processed_in_full(self, node: dict[str, Any], kwargs: dict[str, Any]) -> None:
         # Kills: reuse decided from status, from the doc, or ignoring any of the five conditions.
@@ -158,13 +160,14 @@ class TestNoResume:
         assert current_attempt() is None or not current_attempt().resume
 
     async def test_an_update_of_a_record_with_a_stale_marker_gets_a_new_vrid_and_cleans_the_old(self) -> None:
-        # The interrupted run's points are removed the way an abandoned vrid's are.
-        ep, _processor, _gp, event = _setup({"embedDeliveryId": "d0"}, event_type="updateRecord")
+        # The interrupted run's points are removed the way an abandoned vrid's are. PPTX is not reconciled block by block,
+        # so its update moves to a new vrid (a reconciled type keeps its vrid and diffs against it instead).
+        ep, processor, _gp, event = _setup({"embedDeliveryId": "d0"}, mime=MimeTypes.PPTX.value, event_type="updateRecord")
+        processor.process_pptx_document = MagicMock(side_effect=_mock_processor_gen)
 
         await _drain(ep.on_event(event))
 
-        ep._spawn_abandoned_vrid_cleanup.assert_called_once_with("org-1", VRID)
-        ep._rewrite_or_delete_vrid_vectors.assert_awaited_once_with(VRID)
+        ep._release_abandoned_vrid.assert_awaited_once_with("org-1", VRID)
 
     async def test_a_missing_or_damaged_checkpoint_falls_back_to_the_full_path(self) -> None:
         ep, processor, _gp, event = _setup()
@@ -204,8 +207,7 @@ class TestTwinFoundWhileResuming:
 
         writes = [call.args[2] for call in gp.update_node.await_args_list]
         assert dict.fromkeys(EMBED_FIELDS) in writes
-        ep._spawn_abandoned_vrid_cleanup.assert_called_once_with("org-1", VRID)
-        ep._rewrite_or_delete_vrid_vectors.assert_awaited_once_with(VRID)
+        ep._release_abandoned_vrid.assert_awaited_once_with("org-1", VRID)
         processor.resume_from_checkpoint.assert_not_called()
 
 

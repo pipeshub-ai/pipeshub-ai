@@ -23,11 +23,14 @@ from app.modules.named_entities.extractor import (
 from app.modules.named_entities.graph_writer import (
     NamedEntityGraphWriter,
     PersistRetrySupersededError,
+    mention_snapshot,
 )
 from app.modules.named_entities.merge import anchor_year_less_dates
 from app.modules.named_entities.normalizers.dates import NormalizationContext
 from app.modules.named_entities.resolution import NamedEntityResolver
+from app.services.messaging.precision_flip import PrecisionFlip
 from app.telemetry.modules.named_entity_metrics import observe_stage, record_run
+from app.utils.time_conversion import get_epoch_timestamp_in_ms
 
 _MODEL_GAVE_UP = frozenset({"no_progress", "budget_turns", "budget_tokens", "timeout"})
 
@@ -129,6 +132,10 @@ def _model_gave_nothing(extraction: NamedEntityExtraction) -> bool:
     return extraction.stats.accepted == 0 and extraction.termination_reason in _MODEL_GAVE_UP
 
 
+class EntityIndexWriteFailed(Exception):
+    """Some entity points of the record were not written to the vector index."""
+
+
 async def persist_named_entities(
     ctx: TransformContext,
     extraction: NamedEntityExtraction,
@@ -139,11 +146,13 @@ async def persist_named_entities(
     enabled: bool,
     llm: BaseChatModel | None = None,
     retry_due: int | None = None,
+    snapshot_out: dict | None = None,
 ) -> str:
     """Write the record's entities. Returns ``written``, ``kept`` (the last good
     entities stay), ``disabled``, ``superseded`` (a retry found a newer write
     already in place) or ``failed``: a failed write is the caller's to retry.
-    ``retry_due`` marks a retry's write: it lands only while that retry is pending."""
+    ``retry_due`` marks a retry's write: it lands only while that retry is pending. With ``snapshot_out``,
+    the mentions written are also filed there (``mention_snapshot``) for the stage output."""
     record = ctx.record
     writer = NamedEntityGraphWriter(graph_provider, graph_data_store, logger)
     if not enabled:
@@ -181,11 +190,23 @@ async def persist_named_entities(
                     year_less, sum(1 for e in entities if getattr(e.value, "ambiguous", False)),
                 )
         resolved = await resolver.resolve(record.org_id, entities)
-        embeddable = await writer.write(record.org_id, record.id, resolved, retry_due=retry_due)
+        embeddable = await writer.write(
+            record.org_id, record.id, resolved, retry_due=retry_due,
+            connector_id=getattr(record, "connector_id", None), record_group_id=getattr(record, "record_group_id", None),
+        )
+        if snapshot_out is not None:
+            snapshot_out.update(mention_snapshot(record.org_id, resolved, get_epoch_timestamp_in_ms()))
         if entity_vector_store and embeddable:
-            await entity_vector_store.upsert_entities_batch(embeddable)
+            from app.modules.transformers.entity_vectorstore import EntityWriteOutcome
+
+            written = await entity_vector_store.upsert_entities_batch(embeddable)
+            if isinstance(written, EntityWriteOutcome) and written.failed:
+                # Entities that did not reach the index are not a finished write: the caller retries it.
+                raise EntityIndexWriteFailed(f"{written.failed} of {len(embeddable)} entity points were not written")
     except PersistRetrySupersededError:
         outcome = result = "superseded"
+    except PrecisionFlip:
+        raise  # the index holds another weight precision: the stage waits, it did not fail
     except Exception as exc:
         outcome = result = "failed"
         logger.warning(

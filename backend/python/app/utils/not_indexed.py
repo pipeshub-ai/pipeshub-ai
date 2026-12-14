@@ -13,11 +13,14 @@ record the caller may not see.
 from __future__ import annotations
 
 from datetime import datetime, timezone
-from typing import Any
+from typing import Any, Final
 
 from app.config.constants.arangodb import ProgressStatus
 from app.models.entities import resolve_weburl
 from app.models.source_dates import RecordDates
+
+# The typed answer of a knowledge read whose records exist, may be read, and are still being indexed (KN-09).
+INDEX_NOT_READY: Final = "index_not_ready"
 
 # Statuses whose record should become readable without anyone acting on it.
 _PENDING = frozenset({
@@ -26,10 +29,20 @@ _PENDING = frozenset({
     ProgressStatus.IN_PROGRESS.value,
 })
 
+# Statuses whose content a read parses on request (``ParseNow``, ``app/modules/pipeline/parse_now.py``, uses this set).
+READABLE_ON_REQUEST = frozenset({
+    *_PENDING,
+    ProgressStatus.AUTO_INDEX_OFF.value,
+    ProgressStatus.FAILED.value,
+})
+
 _WHY = {
     ProgressStatus.AUTO_INDEX_OFF.value:
         "automatic indexing is off for it, so it stays unindexed until someone indexes it",
     "FOLDER": "it is a folder, with no readable content of its own",
+    "CHAT_CONTENT":
+        "it was attached to or made in a chat and is read from that chat; it is never indexed, "
+        "so asking again will not change this",
     ProgressStatus.PAUSED.value: "indexing of its source is paused",
     ProgressStatus.FAILED.value: "indexing it failed",
     ProgressStatus.PASSWORD_PROTECTED.value:
@@ -46,18 +59,57 @@ def is_not_indexed(status: str | None) -> bool:
     return bool(status) and status != ProgressStatus.COMPLETED.value
 
 
+def is_index_pending(status: str | None) -> bool:
+    """True while indexing will make the record readable without anyone acting on it."""
+    return status in _PENDING
+
+
+def is_readable_on_request(status: str | None) -> bool:
+    """True when reading the record by id parses its content now, though it is not indexed."""
+    return status in READABLE_ON_REQUEST
+
+
+def index_not_ready_line(name: str | None) -> str:
+    """The plain line for a readable record that is still being indexed (KN-09)."""
+    return (
+        f"{name or 'This record'} is still being indexed, so its contents cannot be searched yet; "
+        "try again in a few minutes."
+    )
+
+
 _PREPARING = {
     "waiting": "it is being prepared for reading and was not ready in time, so asking again shortly should work",
     "deferred": "this call could only prepare a few records at once, so asking for it again should work",
 }
 
 
-def not_indexed_note(status: str | None, preparing: str | None = None) -> str:
-    """One paragraph telling the model the record exists but cannot be read.
+def not_indexed_note(
+    status: str | None, *, preparing: str | None = None, name: str | None = None, listing: bool = False,
+) -> str:
+    """One paragraph telling the model the record exists but cannot be read; a pending one leads with the plain
+    line the person can be told (KN-09).
 
     ``preparing`` is set when the record is being parsed for this read: ``waiting``
-    (not ready in time) or ``deferred`` (not started: the call asked for too many)."""
+    (not ready in time) or ``deferred`` (not started: the call asked for too many).
+    Both are keyword-only: each is an optional string, and a name taken for a
+    ``preparing`` state would drop the line silently.
+
+    ``listing`` is set where the record is only found or listed (search, lookup, navigate), not read. There a
+    record whose content a read parses on request is described as readable: told "cannot be read", the model
+    answered from the name or from memory instead of reading it."""
     shown = status or "unknown"
+    if listing and preparing is None and shown in READABLE_ON_REQUEST:
+        why = _WHY.get(shown) if shown not in _PENDING else None
+        return "\n".join([
+            # KN-09: the plain line the person can be told still leads; search cannot see it yet.
+            *([index_not_ready_line(name)] if shown in _PENDING else []),
+            f"Not indexed: this record exists, but its content is not indexed yet (status: {shown})"
+            + (f"; {why}." if why else "."),
+            "Search cannot find its text, but its content can be read now: read this record by its "
+            "ID (knowledgegraph__fetch_record, or pipeshub_get_record_content over MCP) before "
+            "answering from it. The first read prepares the content and can take up to a minute. "
+            "If that read returns no content, use its name, link and dates.",
+        ])
     if preparing in _PREPARING:
         return (
             f"Content being prepared: this record exists, and its content is not indexed yet (status: {shown}); "
@@ -67,6 +119,7 @@ def not_indexed_note(status: str | None, preparing: str | None = None) -> str:
         )
     why = "it is waiting to be indexed, so asking again shortly may work" if shown in _PENDING else _WHY.get(shown)
     lines = [
+        *([index_not_ready_line(name)] if shown in _PENDING else []),
         f"Not indexed: this record exists, but its content is not indexed yet (status: {shown})"
         + (f"; {why}." if why else "."),
         "Search cannot find its text and its content cannot be read, so a search that misses it "

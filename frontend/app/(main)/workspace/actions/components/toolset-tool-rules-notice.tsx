@@ -2,7 +2,7 @@
 
 import { useTranslation } from 'react-i18next';
 import { Button, Dialog, Flex, Text } from '@radix-ui/themes';
-import { EnterpriseFeatureNotice } from '@/app/components/ui/enterprise-badge';
+import { EnterpriseFeatureNotice } from '@/config';
 
 interface ToolsetToolRulesNoticeProps {
   open: boolean;
@@ -28,7 +28,7 @@ export function ToolsetToolRulesNotice({ open, onOpenChange, instanceName, conta
           <Text size="2" style={{ color: 'var(--gray-11)' }}>
             {t('workspace.actions.toolRules.defaults')}
           </Text>
-          <EnterpriseFeatureNotice
+          <EnterpriseFeatureNotice availableIn="enterprise"
             title={t('workspace.actions.toolRules.enterpriseTitle')}
             description={t('workspace.actions.toolRules.enterpriseDescription')}
           />

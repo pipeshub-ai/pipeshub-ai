@@ -7,14 +7,32 @@
                                                       asked for it (kg.analyze_requests; db/lib/kg_stats.py); needs PG_JOBS_URL
 
     python -m db.maintain fold [--watch [SECONDS]]    fold the point-count and term-frequency deltas of every org (collection_stats, lexical_df), one transaction
-                                                      per org; needs PG_JOBS_URL. --watch repeats (default 30 s)
+                                                      per org, then fill the term bounds an upgrade left missing (lexical_bound_pending, up to 200
+                                                      per transaction and 20,000 per org per pass); needs PG_JOBS_URL. --watch repeats (default 30 s)
     python -m db.maintain recount [<org>]             recompute the point counts and term frequencies from the live rows (every org, or one); needs PG_JOBS_URL
     python -m db.maintain group-gc                    delete the membership of groups that have no point (every org); needs PG_JOBS_URL
+    python -m db.maintain collection-purge [--dry-run]
+                                                      delete the rows of the collections marked deleting (a rebuild, a retired strategy) more than
+                                                      PG_COLLECTION_PURGE_GRACE_S ago (default 3600, at least 600), org by org, then their catalog rows;
+                                                      in safe mode the points are tombstoned and the catalog row waits for the nightly. --dry-run
+                                                      counts the points per org and changes nothing. Needs PG_JOBS_URL
+    python -m db.maintain upkeep [--watch [SECONDS]]  collection-purge, then group-gc; with --watch every SECONDS (default 3600), and once a
+                                                      UTC day from PG_NIGHTLY_HOUR_UTC (default 3) the nightly (only its purge and tombstone drop
+                                                      without PG_MIGRATE_URL, which the index rebuilds need). Run it wherever `placement --watch`
+                                                      runs. Needs PG_JOBS_URL
     python -m db.maintain build-indexes               the vector indexes of every points leaf for every embedding space, sized to the leaf
     python -m db.maintain nightly [--all]             HNSW safe mode (pgvector before 0.8.4): delete the points of tombstoned rows, rebuild the vector
                                                       index of each leaf that had tombstones (--all: of every leaf) and vacuum it, drop the
                                                       tombstones; also indexes the leaves that lack an index. With the mode off only the delete and the drop run. One
                                                       nightly at a time (a second one exits 6, busy). Needs PG_JOBS_URL
+    python -m db.maintain monthly [--drop] [--split-default] [--notifications-days N] [--mail-log-days N]
+                                                      the month partitions of platform.notifications and platform.mail_log (db/lib/partitions.py): create
+                                                      the previous month and the next three, then drop the months that ended N days ago (default 30 and 90)
+                                                      when they are empty; a month that still holds rows is listed, and dropped only with --drop.
+                                                      --split-default moves the rows of the DEFAULT partition into month partitions (one transaction that
+                                                      locks the table; refused above MAINTAIN_SPLIT_DEFAULT_MAX_ROWS rows, default 1,000,000). Exits 6 when a
+                                                      month is blocked by rows in the DEFAULT partition or a split was refused. `placement --watch` runs the
+                                                      create and the empty drops once a day (MAINTAIN_NOTIFICATIONS_DAYS, MAINTAIN_MAIL_LOG_DAYS)
 
 Every job is per organisation, idempotent and resumable; none runs unless it is invoked. A pass is bounded (batches per org), so rerun a job that reports more to do. Exit codes of a one-shot placement run: 0 every request placed (or none pending), 1 a request failed (it is retried by the next run), 2
 configuration, 3 lock wait timed out, 5 a request was refused by the placement rules. The other jobs: 0 done, 1 failed, 2 configuration, 3
@@ -24,13 +42,14 @@ import os
 import sys
 import time
 from collections.abc import Callable
+from datetime import date, datetime, timezone
 from typing import TypeVar
 
 import psycopg
 from sqlalchemy import Connection, create_engine
 from sqlalchemy.exc import InterfaceError, OperationalError
 
-from db.lib import fold, kg_stats, placement, upkeep
+from db.lib import fold, kg_stats, partitions, placement, upkeep
 from db.migrate import (
     EXIT_CONFIG,
     EXIT_FAILED,
@@ -45,8 +64,14 @@ from db.migrate import (
 T = TypeVar("T")
 EXIT_REFUSED = 5
 EXIT_PARTIAL = 6                # a job finished but some orgs or leaves failed; the next run resumes
-USAGE = ("usage: python -m db.maintain placement [--watch [SECONDS]] | analyze | fold [--watch [SECONDS]] | recount [<org>] | build-indexes | group-gc | nightly [--all]\n"
-         "placement, analyze, fold, recount, group-gc and nightly need PG_JOBS_URL (the jobs role, direct address); placement, analyze, build-indexes and nightly also PG_MIGRATE_URL")
+MONTHLY_EVERY_S = 24 * 3600
+MONTHLY_RETRY_S = 3600
+UPKEEP_EVERY_S = 3600.0
+NIGHTLY_HOUR_UTC = 3
+USAGE = ("usage: python -m db.maintain placement [--watch [SECONDS]] | analyze | fold [--watch [SECONDS]] | recount [<org>] | build-indexes | group-gc | nightly [--all]"
+         " | monthly [--drop] [--split-default] [--notifications-days N] [--mail-log-days N] | collection-purge [--dry-run] | upkeep [--watch [SECONDS]]\n"
+         "placement, analyze, fold, recount, group-gc, nightly, collection-purge and upkeep need PG_JOBS_URL (the jobs role, direct address); placement, analyze,"
+         " build-indexes, nightly and monthly also PG_MIGRATE_URL")
 
 
 def _interval(args: list[str], default: float) -> float:
@@ -101,9 +126,9 @@ def _analyze_pass(url: str) -> list[str]:
         return done
 
 
-def _owner_pass(url: str, work: Callable[[Connection], T]) -> T:
+def _owner_pass(url: str, work: Callable[[Connection], T], wait_s: float | None = None) -> T:
     """Run ``work(owner)`` as the owner role under the migrate lock."""
-    with locked(url):
+    with locked(url, wait_s):
         engine = create_engine(url, isolation_level="AUTOCOMMIT")
         try:
             with engine.connect() as conn:
@@ -133,9 +158,72 @@ def _summary(done: list[str], failed: list[str], refused: list[str]) -> str:
             + (f"; refused: {', '.join(refused)}" if refused else ""))
 
 
+def _monthly(owner: Connection, keep_days: dict[str, int], *, drop_with_rows: bool = False, split_max: int | None = None) -> bool:
+    """Create the coming month partitions, optionally split the DEFAULT partitions, and drop the months past ``keep_days`` (only the empty ones unless
+    ``drop_with_rows``). Logs every step; returns True when something was blocked, refused or failed."""
+    bad = False
+    for table in partitions.TABLES:
+        if not partitions.exists(owner, table):
+            continue
+        try:
+            if split_max is not None:
+                moved_to, rows = partitions.split_default(owner, table, max_rows=split_max)
+                if rows > split_max:
+                    bad = True
+                    log(f"{table}: DEFAULT partition holds {rows} rows, above MAINTAIN_SPLIT_DEFAULT_MAX_ROWS ({split_max}): not split")
+                elif rows:
+                    log(f"{table}: {rows} rows moved from the DEFAULT partition into {', '.join(moved_to)}")
+            created, blocked = partitions.ensure_months(owner, table)
+            if created:
+                log(f"{table}: month partitions created: {', '.join(created)}")
+            if blocked:
+                bad = True
+                log(f"{table}: blocked (rows of the month are in the DEFAULT partition, or a table of that name is not attached): {', '.join(blocked)}; "
+                    "run `python -m db.maintain monthly --split-default`")
+            due = partitions.past_retention(owner, table, keep_days[table])
+            dropped, kept = partitions.drop_months(owner, due, with_rows=drop_with_rows)
+            if dropped:
+                log(f"{table}: month partitions dropped (older than {keep_days[table]} days): {', '.join(dropped)}")
+            if kept:
+                log(f"{table}: past retention but holding rows, kept (drop them with --drop): {', '.join(kept)}")
+        except Exception as exc:                    # the other table still runs; the next pass retries
+            bad = True
+            log(f"{table}: monthly pass failed: {_first_line(exc)}")
+    return bad
+
+
+def _monthly_argv(args: list[str]) -> tuple[bool, bool, dict[str, int]]:
+    drop = split = False
+    keep = dict(partitions.KEEP_DAYS)
+    flags = {"--notifications-days": "notifications", "--mail-log-days": "mail_log"}
+    i = 0
+    while i < len(args):
+        a = args[i]
+        if a == "--drop" and not drop:
+            drop = True
+        elif a == "--split-default" and not split:
+            split = True
+        elif a in flags and i + 1 < len(args) and args[i + 1].isdigit() and int(args[i + 1]) >= 1:
+            keep[flags[a]] = int(args[i + 1])
+            i += 1
+        else:
+            raise RunnerError(EXIT_CONFIG, USAGE)
+        i += 1
+    return drop, split, keep
+
+
 def _watch(url: str, interval: float) -> None:
     log(f"placement worker running (every {interval:g}s)")
+    keep_days = partitions.keep_days_from_env()
+    next_monthly = time.monotonic()
     while True:
+        if time.monotonic() >= next_monthly:            # only the steps that move no row and drop no row that exists
+            next_monthly = time.monotonic() + MONTHLY_EVERY_S
+            try:                                        # a short lock wait: placement requests queue behind this pass
+                _owner_pass(url, lambda owner: _monthly(owner, keep_days), wait_s=5.0)
+            except Exception as exc:                    # the database is away or a deployment holds the lock: tried again in an hour
+                next_monthly = time.monotonic() + MONTHLY_RETRY_S
+                log(f"monthly pass failed: {_first_line(exc)}")
         full = False
         try:
             done, failed, refused = _placement_pass(url)
@@ -153,16 +241,20 @@ def _watch(url: str, interval: float) -> None:
             time.sleep(interval)
 
 
-def _fold_pass() -> tuple[dict[str, int], dict[str, str]]:
+def _fold_pass() -> tuple[dict[str, int], dict[str, str], tuple[dict[str, int], dict[str, str], int]]:
+    """Fold the deltas, then fill the term bounds that are missing (after an upgrade, or a delta without one)."""
     with psycopg.connect(_jobs_url(), autocommit=True) as jobs:
-        return fold.run(jobs)
+        return (*fold.run(jobs), fold.fill_bounds(jobs))
 
 
-def _fold_log(folded: dict[str, int], failed: dict[str, str]) -> int:
+def _fold_log(folded: dict[str, int], failed: dict[str, str], bounds: tuple[dict[str, int], dict[str, str], int]) -> int:
     """Log the result of a fold pass; the exit code (6 when any org failed)."""
     if folded or failed:
         log(f"point counts folded for {len(folded)} org(s), {sum(folded.values())} deltas" + _failed_line(failed))
-    return EXIT_PARTIAL if failed else 0
+    filled, bad, pending = bounds
+    if filled or bad:
+        log(f"term bounds filled: {sum(filled.values())} in {len(filled)} org(s), {pending} collection(s) still pending" + _failed_line(bad))
+    return EXIT_PARTIAL if failed or bad else 0
 
 
 def _fold_watch(interval: float) -> None:
@@ -191,7 +283,7 @@ def _nightly(url: str, *, every_leaf: bool) -> int:
                 return EXIT_PARTIAL
         except upkeep.PoolerError as exc:
             raise RunnerError(EXIT_CONFIG, str(exc)) from exc
-        safe = placement.parse_version(jobs.execute("SELECT extversion FROM pg_extension WHERE extname = 'vector'").fetchone()[0]) < placement.SAFE_BELOW
+        safe = _safe_mode(jobs)
 
         def options(conn: Connection) -> list[str]:
             nonlocal bad
@@ -234,6 +326,90 @@ def _nightly(url: str, *, every_leaf: bool) -> int:
     return EXIT_PARTIAL if bad else 0
 
 
+def _safe_mode(jobs: psycopg.Connection) -> bool:
+    return placement.parse_version(jobs.execute("SELECT extversion FROM pg_extension WHERE extname = 'vector'").fetchone()[0]) < placement.SAFE_BELOW
+
+
+def _collection_purge(*, dry_run: bool = False) -> int:
+    """One collection-purge pass, logged; the exit code (6 when an org failed or was busy)."""
+    with psycopg.connect(_jobs_url(), autocommit=True) as jobs:
+        done, failed, removed = upkeep.collection_purge(jobs, safe_mode=_safe_mode(jobs), dry_run=dry_run)
+    for cid, rows in done.items():
+        if rows or dry_run:
+            log(f"collection {cid}: {'points to delete' if dry_run else 'rows deleted'}: " + (", ".join(f"{org} {n}" for org, n in rows.items()) or "none"))
+    if removed:
+        log(f"collections removed from the catalog: {', '.join(map(str, removed))}")
+    if failed:
+        log("collection purge" + _failed_line(failed))
+    return EXIT_PARTIAL if failed else 0
+
+
+def _group_gc() -> int:
+    with psycopg.connect(_jobs_url(), autocommit=True) as jobs:
+        done, failed = upkeep.group_gc(jobs)
+    log(f"groups collected: {sum(done.values())} in {len(done)} org(s)" + _failed_line(failed))
+    return EXIT_PARTIAL if failed else 0
+
+
+def _tombstones_only() -> int:
+    """The part of the nightly that needs no owner step: delete the points of tombstoned rows, and drop the tombstones when safe mode is
+    off (with it on they stay until the leaf's index is rebuilt, which needs PG_MIGRATE_URL)."""
+    with psycopg.connect(_jobs_url(), autocommit=True, **KEEPALIVES) as jobs:
+        safe = _safe_mode(jobs)
+        purged, failed = upkeep.purge_tombstones(jobs)
+        log(f"safe mode {'on' if safe else 'off'}; points purged: {sum(purged.values())} in {len(purged)} org(s)" + _failed_line(failed))
+        if not safe:
+            dropped, more = upkeep.drop_tombstones(jobs)
+            failed |= more
+            log(f"tombstones dropped: {sum(dropped.values())} in {len(dropped)} org(s)" + _failed_line(more))
+    return EXIT_PARTIAL if failed else 0
+
+
+def nightly_hour() -> int:
+    raw = os.environ.get("PG_NIGHTLY_HOUR_UTC", "").strip()
+    if not raw:
+        return NIGHTLY_HOUR_UTC
+    if not raw.isdigit() or int(raw) > 23:
+        raise ValueError(f"PG_NIGHTLY_HOUR_UTC must be an hour from 0 to 23, got {raw!r}")
+    return int(raw)
+
+
+def _nightly_due(now: datetime, hour: int, last: date | None) -> bool:
+    """Once a UTC day, at the first pass from ``hour`` on."""
+    return now.hour >= hour and last != now.date()
+
+
+def _upkeep_pass(hour: int, last_nightly: date | None, now: datetime) -> date | None:
+    """collection-purge, group-gc and, when due, the nightly. A failed step is logged and retried by the next pass; returns the day of the
+    last nightly that ran."""
+    for name, job in (("collection purge", _collection_purge), ("group-gc", _group_gc)):
+        try:
+            job()
+        except (RunnerError, psycopg.Error, OperationalError, InterfaceError, OSError) as exc:
+            log(f"{name} pass failed: {_first_line(exc)}")
+    if not _nightly_due(now, hour, last_nightly):
+        return last_nightly
+    try:
+        if os.environ.get("PG_MIGRATE_URL", "").strip():
+            _nightly(migrate_url(), every_leaf=False)
+        else:
+            log("nightly without PG_MIGRATE_URL: tombstoned points purged only; rebuilding the indexes of safe mode needs the migrate credential")
+            _tombstones_only()
+        return now.date()
+    except (RunnerError, psycopg.Error, OperationalError, InterfaceError, OSError) as exc:
+        log(f"nightly failed (retried next pass): {_first_line(exc)}")
+        return last_nightly
+
+
+def _upkeep_watch(interval: float) -> None:
+    hour = nightly_hour()
+    log(f"upkeep worker running (every {interval:g}s; nightly from {hour:02d}:00 UTC)")
+    last: date | None = None
+    while True:
+        last = _upkeep_pass(hour, last, datetime.now(timezone.utc))
+        time.sleep(interval)
+
+
 def main(argv: list[str]) -> int:
     try:
         cmd = argv[0] if argv else ""
@@ -245,28 +421,45 @@ def main(argv: list[str]) -> int:
         if cmd in ("placement", "analyze"):        # a malformed interval never fixes itself: exit 2 here, not a failure on every pass
             try:
                 kg_stats.every_s()
+                partitions.keep_days_from_env()
             except ValueError as exc:
                 raise RunnerError(EXIT_CONFIG, str(exc)) from exc
         if cmd == "recount" and len(argv) in (1, 2):
             if len(argv) == 2 and not placement.is_org_id(argv[1]):
                 raise RunnerError(EXIT_CONFIG, USAGE)
-            busy = 0
+            busy = failed = 0
             with psycopg.connect(_jobs_url(), autocommit=True) as jobs:
                 for org in argv[1:] or fold.orgs_to_recount(jobs):
-                    done = fold.recount_org(jobs, org)
+                    try:
+                        done = fold.recount_org(jobs, org)
+                    except psycopg.Error as exc:       # a held org (25006) or a database error: reported, the next run retries it
+                        failed += 1
+                        log(f"org {org}: failed: {_first_line(exc)}")
+                        continue
                     busy += done is None
                     log(f"org {org}: " + ("busy (a fold or recount holds it; run again)" if done is None else ", ".join(f"collection {c} space {s}: {n}" for c, s, n in done) or "no points"))
-            return EXIT_PARTIAL if busy else 0
+            return EXIT_PARTIAL if busy or failed else 0
         if cmd == "fold" and (len(argv) == 1 or (len(argv) in (2, 3) and argv[1] == "--watch")):
             if len(argv) == 1:
                 return _fold_log(*_fold_pass())
             _fold_watch(_interval(argv[2:], 30.0))
             return 0
         if cmd == "group-gc" and len(argv) == 1:
-            with psycopg.connect(_jobs_url(), autocommit=True) as jobs:
-                done, failed = upkeep.group_gc(jobs)
-            log(f"groups collected: {sum(done.values())} in {len(done)} org(s)" + _failed_line(failed))
-            return EXIT_PARTIAL if failed else 0
+            return _group_gc()
+        if cmd in ("collection-purge", "upkeep"):        # a bad setting never fixes itself: exit 2 here, not a failure on every pass
+            try:
+                upkeep.collection_grace_s()
+                nightly_hour()
+            except ValueError as exc:
+                raise RunnerError(EXIT_CONFIG, str(exc)) from exc
+        if cmd == "collection-purge" and argv[1:] in ([], ["--dry-run"]):
+            return _collection_purge(dry_run=len(argv) == 2)
+        if cmd == "upkeep" and (len(argv) == 1 or (len(argv) in (2, 3) and argv[1] == "--watch")):
+            _jobs_url()
+            if len(argv) == 1:
+                return max(_collection_purge(), _group_gc())
+            _upkeep_watch(_interval(argv[2:], UPKEEP_EVERY_S))
+            return 0
         if cmd == "nightly" and (len(argv) == 1 or argv[1:] == ["--all"]):
             return _nightly(migrate_url(), every_leaf=len(argv) == 2)
         if cmd == "analyze" and len(argv) == 1:
@@ -275,6 +468,14 @@ def main(argv: list[str]) -> int:
         if cmd == "build-indexes" and len(argv) == 1:
             log(f"indexes ensured: {', '.join(_build_indexes(migrate_url())) or 'none'}")
             return 0
+        if cmd == "monthly":
+            drop, split, keep = _monthly_argv(argv[1:])
+            try:
+                split_max = partitions.split_max_rows() if split else None
+            except ValueError as exc:
+                raise RunnerError(EXIT_CONFIG, str(exc)) from exc
+            bad = _owner_pass(migrate_url(), lambda owner: _monthly(owner, keep, drop_with_rows=drop, split_max=split_max))
+            return EXIT_PARTIAL if bad else 0
         if not (cmd == "placement" and (len(argv) == 1 or (len(argv) in (2, 3) and argv[1] == "--watch"))):
             raise RunnerError(EXIT_CONFIG, USAGE)
         url = migrate_url()

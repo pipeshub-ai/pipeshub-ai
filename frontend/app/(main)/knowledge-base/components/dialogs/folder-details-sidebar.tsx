@@ -4,14 +4,18 @@ import { useIsMobile } from '@/lib/hooks/use-is-mobile';
 import { sidePanelFrame } from '@/app/components/ui/responsive';
 import { Box, Flex, Text, IconButton, Dialog, VisuallyHidden } from '@radix-ui/themes';
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
-import { FolderIcon } from '@/app/components/ui';
-import type { KnowledgeHubApiResponse } from '../../types';
+import { KbNodeNameIcon } from '../../utils/kb-node-name-icon';
+import type { NodeType } from '../../types';
+import type { KnowledgeHubApiResponse, KnowledgeHubNode } from '../../types';
 import { isKbCollectionsHubApp } from '../../utils/all-records-transformer';
+import { useTranslation } from 'react-i18next';
 
 interface FolderDetailsSidebarProps {
   open: boolean;
   onOpenChange: (open: boolean) => void;
   tableData: KnowledgeHubApiResponse | null;
+  /** Show this item (a row's Details) instead of the folder being viewed. */
+  node?: KnowledgeHubNode | null;
 }
 
 interface DetailRowProps {
@@ -39,7 +43,7 @@ function DetailRow({ label, value }: DetailRowProps) {
         gap: 'var(--space-2)',
       }}
     >
-      <Text size="1" weight="medium" style={{ color: 'var(--slate-10)' }}>
+      <Text size="1" weight="medium" style={{ color: 'var(--slate-11)' }}>
         {label}
       </Text>
       <Text size="3" weight="medium" style={{ color: 'var(--slate-12)' }}>
@@ -66,19 +70,26 @@ function formatTimestamp(timestamp: number | undefined): string | undefined {
   return `${pad(date.getMonth() + 1)}/${pad(date.getDate())}/${date.getFullYear()}, ${pad(date.getHours())}:${pad(date.getMinutes())}:${pad(date.getSeconds())}`;
 }
 
-export function FolderDetailsSidebar({ open, onOpenChange, tableData }: FolderDetailsSidebarProps) {
+export function FolderDetailsSidebar({ open, onOpenChange, tableData, node }: FolderDetailsSidebarProps) {
+  const { t } = useTranslation();
   const isMobile = useIsMobile();
-  const currentNode = tableData?.currentNode;
+  // A row's own details, or else the folder being viewed
+  const currentNode = node ?? tableData?.currentNode;
   const breadcrumbs = tableData?.breadcrumbs;
-  const permissions = tableData?.permissions;
-  const counts = tableData?.counts;
+  const permissions = node ? { role: node.permission?.role } : tableData?.permissions;
+  const counts = node ? undefined : tableData?.counts;
 
-  const originName = breadcrumbs && breadcrumbs.length > 0 ? breadcrumbs[0].name : undefined;
+  const originName = node
+    ? node.connector || node.origin
+    : breadcrumbs && breadcrumbs.length > 0 ? breadcrumbs[0].name : undefined;
+  // The root app's subType names the connector ("Confluence", "KB"), which picks the same icon as the hub rows.
+  const rootApp = breadcrumbs?.[0]?.nodeType === 'app' ? breadcrumbs[0] : undefined;
   const totalItems = counts?.total != null ? counts.total.toString() : undefined;
 
   return (
     <Dialog.Root open={open} onOpenChange={onOpenChange}>
       <Dialog.Content
+        className="side-panel-slide"
         style={{
           ...sidePanelFrame(isMobile),
           padding: 0,
@@ -92,11 +103,10 @@ export function FolderDetailsSidebar({ open, onOpenChange, tableData }: FolderDe
           display: 'flex',
           flexDirection: 'column',
           transform: 'none',
-          animation: 'slideInFromRight 0.2s ease-out',
         }}
       >
         <VisuallyHidden>
-          <Dialog.Title>{currentNode?.name || 'Folder Details'}</Dialog.Title>
+          <Dialog.Title>{currentNode?.name || t('dialog.folderDetails')}</Dialog.Title>
         </VisuallyHidden>
 
         {/* Header */}
@@ -109,7 +119,14 @@ export function FolderDetailsSidebar({ open, onOpenChange, tableData }: FolderDe
           }}
         >
           <Flex align="center" gap="2" style={{ flex: 1, minWidth: 0 }}>
-            <FolderIcon variant="default" size={24} color="var(--emerald-11)" />
+            <KbNodeNameIcon
+              isKnowledgeHub
+              nodeType={(currentNode?.nodeType || 'folder') as NodeType}
+              connector={node ? node.connector : rootApp?.subType}
+              subType={currentNode?.subType}
+              name={currentNode?.name}
+              size={24}
+            />
             <Text
               size="2"
               weight="medium"
@@ -126,6 +143,7 @@ export function FolderDetailsSidebar({ open, onOpenChange, tableData }: FolderDe
 
           <Flex align="center" gap="1">
             <IconButton
+              aria-label={t('common.close')}
               variant="ghost"
               // Radix ghost buttons pull out by their padding; keep the header's own inset
               style={{ margin: 0 }}
@@ -174,7 +192,7 @@ export function FolderDetailsSidebar({ open, onOpenChange, tableData }: FolderDe
                   <DetailRow label="Origin" value={originName} />
                   <DetailRow label="Indexing Status" value={currentNode.indexingStatus} />
                   <DetailRow label="Total items" value={totalItems} />
-                  <DetailRow label="Version" value={currentNode.version?.toString()} />
+                  <DetailRow label="Version" value={'version' in currentNode ? currentNode.version?.toString() : undefined} />
                   <DetailRow label="Created At" value={formatTimestamp(currentNode.createdAt)} />
                   <DetailRow label="Updated At" value={formatTimestamp(currentNode.updatedAt)} />
                   <DetailRow label="Permissions" value={permissions?.role} />

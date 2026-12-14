@@ -4,6 +4,8 @@ import { desktopAuthorizeParams } from '@/lib/electron';
 import type {
   McpAuthenticatePayload,
   McpCatalogResponse,
+  McpCategory,
+  McpPopularServer,
   McpInstancesResponse,
   McpLogoResponse,
   McpLogosResponse,
@@ -21,15 +23,22 @@ import type {
   McpToolRules,
   McpToolsResponse,
 } from './types';
+import { observeMcpDeployment } from './hub/deployment';
 
 const BASE_URL = '/api/v1/mcp-servers';
 
 export const McpServersApi = {
   // ── Catalog (read-only, in-memory templates) ──
 
-  async getCatalog(params?: { page?: number; limit?: number; search?: string }): Promise<McpCatalogResponse> {
+  async getCatalog(params?: { page?: number; limit?: number; search?: string; category?: McpCategory }): Promise<McpCatalogResponse> {
     const { data } = await apiClient.get(`${BASE_URL}/catalog`, { params });
     return data;
+  },
+
+  /** The organization's servers people signed in to, most used first (counts only). */
+  async getPopular(limit = 6): Promise<McpPopularServer[]> {
+    const { data } = await apiClient.get<{ servers: McpPopularServer[] }>(`${BASE_URL}/popular`, { params: { limit } });
+    return data.servers ?? [];
   },
 
   async getCatalogTemplate(typeId: string): Promise<McpServerTemplate> {
@@ -46,7 +55,8 @@ export const McpServersApi = {
   },
 
   async createInstance(payload: McpServerInstancePayload): Promise<McpServerInstance> {
-    const { data } = await apiClient.post(`${BASE_URL}/instances`, payload);
+    // The form shows the reason itself (on a field, or in one toast), so the global toast stays off.
+    const { data } = await apiClient.post(`${BASE_URL}/instances`, payload, { suppressErrorToast: true });
     return data;
   },
 
@@ -59,7 +69,9 @@ export const McpServersApi = {
     instanceId: string,
     payload: McpServerInstancePayload,
   ): Promise<McpServerInstance & { credentialsReset?: boolean }> {
-    const { data } = await apiClient.put(`${BASE_URL}/instances/${encodeURIComponent(instanceId)}`, payload);
+    const { data } = await apiClient.put(`${BASE_URL}/instances/${encodeURIComponent(instanceId)}`, payload, {
+      suppressErrorToast: true,
+    });
     return data;
   },
 
@@ -160,8 +172,10 @@ export const McpServersApi = {
 
   // ── Discovery / consumption ──
 
-  async getMyMcpServers(includeTools = true): Promise<McpMyServersResponse> {
-    const { data } = await apiClient.get(`${BASE_URL}/my-mcp-servers`, { params: { includeTools } });
+  /** `quiet`: the caller says what failed itself, so the API client raises no toast. */
+  async getMyMcpServers(includeTools = true, { quiet = false }: { quiet?: boolean } = {}): Promise<McpMyServersResponse> {
+    const { data } = await apiClient.get(`${BASE_URL}/my-mcp-servers`, { params: { includeTools }, suppressErrorToast: quiet });
+    observeMcpDeployment(data);
     return data;
   },
 

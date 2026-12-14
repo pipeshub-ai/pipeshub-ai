@@ -16,6 +16,12 @@ vi.mock('@/config', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@/config')>()),
   PermissionLockIcon: () => <span data-testid="permission-lock" />,
 }));
+// These tests are about other behaviour; group permissions grant everything. Mocked at the
+// collection hook because @/config imports these views itself, so a partial @/config mock misses them.
+vi.mock('../hooks/use-collection-group-permissions', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../hooks/use-collection-group-permissions')>()),
+  useCollectionGroupPermissions: () => ({ canEdit: true, canDelete: true, canManageSync: true }),
+}));
 vi.mock('@/lib/hooks/use-can-hover', () => ({ useCanHover: () => env.canHover }));
 
 beforeAll(installBrowserShims);
@@ -79,7 +85,7 @@ describe('collections layout below desktop', () => {
     env.mobile = true;
     env.belowDesktop = true;
     const { container } = renderInTheme(
-      <Header pageViewMode="collections" onFind={() => {}} onRefresh={() => {}} onShare={() => {}} onRecentlyDeletedClick={() => {}} onUpload={() => {}} />,
+      <Header pageViewMode="collections" onFind={() => {}} onRefresh={() => {}} onShare={() => {}} onUpload={() => {}} />,
     );
     expect(screen.getByRole('button', { name: 'Find' })).toBeTruthy();
     expect(screen.getByRole('button', { name: 'Share collection' })).toBeTruthy();

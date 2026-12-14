@@ -29,21 +29,33 @@ from app.services.base_client import (
     BaseServiceClient,
     ServiceBackpressureError,
     ServiceCallError,
+    ServiceUnavailableError,
+    earlier_attempt_delivered,
 )
+from app.services.docling.client import DoclingNotServing, DoclingUnavailableError
 from app.services.messaging.backpressure import get_default_backpressure_coordinator
 from app.services.messaging.config import messaging_env
+from app.services.paid_cache.orphan import RecordGone, RecordHandBack, current_guard
 from app.services.paid_cache.run import current_run
 from app.services.parsing.interface import (
+    AI_SETTINGS_UNAVAILABLE_REASON,
+    DOCLING_UNAVAILABLE_REASON,
+    DRAIN_MARK_HEADER,
+    STORED_ROWS_PART,
     ParseErrorCode,
     ParseResult,
     ParserProvider,
 )
 from app.services.parsing.remote_concurrency import remote_parse_concurrency
+from app.services.parsing.wait_reason import note_parsing_capacity_wait
 from app.utils.converters.caption_map import apply_caption_map
+from app.utils.llm import LLMUnavailableError
+from app.utils.table_row_memory import encode_stored_tables, previous_row_texts
+from app.utils.user_errors import WAITING_FOR_PARSING_CAPACITY
 
 if TYPE_CHECKING:
-    from app.services.messaging.backpressure import BackpressureCoordinator
     from app.modules.parsers.pdf.docling_processor import DoclingProcessor
+    from app.services.messaging.backpressure import BackpressureCoordinator
 
 logger = logging.getLogger(__name__)
 
@@ -78,15 +90,40 @@ class ParsingClientError(Exception):
         code: ParseErrorCode,
         message: str,
         details: dict[str, Any] | None = None,
+        *,
+        queued_reason: str | None = None,
+        waits_for_service: bool = False,
+        earlier_delivered: bool = False,
     ) -> None:
         super().__init__(message)
         self.code = code
         self.message = message
         self.details: dict[str, Any] = details or {}
+        # True only for a refusal that used nothing of the record (the service was busy, or could not read its settings, before
+        # any work): the record waits for the service instead of being charged an attempt. Absent means counted.
+        self.waits_for_service = waits_for_service
+        # An earlier answer of the same call reached the service (read by ``parse`` when it sends the call again after a 410).
+        self.earlier_delivered = earlier_delivered
+        # What the record waits for once it is queued again (``user_errors.retry_reason`` reads it); None keeps the
+        # generic retry text.
+        self.queued_reason = queued_reason
 
 
 MAX_PARSE_READ_TIMEOUT_SECONDS = 2400.0  # Docling's own PDF budget
 PARSE_SHARE_OF_RECORD_BUDGET = 0.8
+
+
+async def _stored_rows_part(record_name: str) -> tuple[str, bytes, str] | None:
+    """The stored version's table rows this delivery offered, as a part of the parse request, so the parsing service keeps an
+    unchanged row's text as indexing does. ``None`` when none were offered (not an update) or they are too large to send."""
+    tables = await previous_row_texts()
+    if not tables:
+        return None
+    raw = encode_stored_tables(tables)
+    if raw is None:
+        logger.warning("Parse of %s: the stored version's table rows are too large to send; its tables are described again", record_name)
+        return None
+    return ("stored_rows.json", raw, "application/json")
 
 
 class ParsingClient(BaseServiceClient):
@@ -128,6 +165,8 @@ class ParsingClient(BaseServiceClient):
         # Docling-backed providers defer block construction to keep the Parsing
         # service stateless; this client completes that phase locally on demand.
         self._docling_processor: DoclingProcessor | None = None
+        # A wait on the service's 429 shows on the record being parsed (a no-op where no record is bound).
+        self.on_backpressure = lambda _wait: note_parsing_capacity_wait()
 
     def _get_docling_processor(self) -> DoclingProcessor:
         if self._docling_processor is None:
@@ -150,7 +189,56 @@ class ParsingClient(BaseServiceClient):
         skip_table_enrichment: bool = False,
         file_path: str | None = None,
     ) -> ParseResult:
-        """Parse *file_content* by calling the Parsing Service.
+        """Parse *file_content* by calling the Parsing Service. A 410 (``RECORD_GONE``: the service saw the record's delete
+        marker change) is never taken at its word: the record is read first (``orphan.DeliveryGuard.confirm_gone``). Gone:
+        ``RecordGone``. Live: the parse is sent again with the markers just read, at most twice (the third request disables
+        the service's stop). The read fails: ``RecordHandBack`` (the delivery is handed back; no drain, no immediate re-parse).
+        """
+        guard = current_guard()
+        earlier_delivered = False
+        while True:
+            try:
+                return await self._parse_once(
+                    file_content, record_name, mime_type, extension, org_id, provider,
+                    skip_table_enrichment=skip_table_enrichment, file_path=file_path,
+                    extra_fields=guard.request_fields() if guard is not None else {},
+                    earlier_delivered=earlier_delivered,
+                )
+            except ParsingClientError as exc:
+                if exc.code != ParseErrorCode.RECORD_GONE or guard is None:
+                    raise
+                earlier_delivered = earlier_delivered or exc.earlier_delivered
+                backend = None
+                if guard.backend_of is not None:
+                    try:
+                        backend = await guard.backend_of()
+                    except Exception:
+                        backend = None
+                verdict = await guard.confirm_gone(backend)
+                if verdict == "live":
+                    continue
+                if verdict == "gone":
+                    raise RecordGone(guard.record_id, "the parsing service refused its parse") from exc
+                raise RecordHandBack(
+                    f"{guard.record_id}: the parsing service refused a deleted record and the record could not be read",
+                    delay_s=15.0,
+                ) from exc
+
+    async def _parse_once(
+        self,
+        file_content: bytes,
+        record_name: str,
+        mime_type: str,
+        extension: str,
+        org_id: str | None,
+        provider: ParserProvider | None,
+        *,
+        skip_table_enrichment: bool,
+        file_path: str | None,
+        extra_fields: dict[str, str],
+        earlier_delivered: bool = False,
+    ) -> ParseResult:
+        """One request to the Parsing Service.
 
         Returns a :class:`ParseResult` on success.
         Raises :class:`ParsingClientError` on expected failures, including
@@ -159,10 +247,7 @@ class ParsingClient(BaseServiceClient):
         — this is retryable, unlike the other error codes.
         Raises :class:`ServiceCallError` on connection / retry exhaustion.
         """
-        if not extension:
-            extension = file_types.extension_for_mime(mime_type)
-            if not extension and "." in record_name:
-                extension = record_name.rsplit(".", 1)[-1]
+        extension = file_types.service_extension(mime_type, extension, record_name)
 
         form_data: dict[str, str] = {
             "record_name": record_name,
@@ -176,6 +261,7 @@ class ParsingClient(BaseServiceClient):
             form_data["provider"] = provider.value
         if file_path:
             form_data["file_path"] = file_path
+        form_data.update(extra_fields)
         # The record budget this call waits under: the service bounds its stage (and its late writes) by it.
         form_data["record_budget_s"] = str(messaging_env.record_processing_timeout_for(extension, mime_type))
         run = current_run()
@@ -186,10 +272,14 @@ class ParsingClient(BaseServiceClient):
             form_data["refresh_token"] = run.refresh_token
 
         record_budget = messaging_env.record_processing_timeout_for(extension, mime_type)
+        files = {"file": (record_name, file_content, mime_type or "application/octet-stream")}
+        stored_rows = await _stored_rows_part(record_name)
+        if stored_rows is not None:
+            files[STORED_ROWS_PART] = stored_rows
         try:
             response = await self._post_multipart(
                 "/api/v1/parse",
-                files={"file": (record_name, file_content, mime_type or "application/octet-stream")},
+                files=files,
                 data=form_data,
                 operation="parse",
                 budget_seconds=record_budget,
@@ -205,12 +295,26 @@ class ParsingClient(BaseServiceClient):
                     record_budget * PARSE_SHARE_OF_RECORD_BUDGET,
                 ),
                 org_id=org_id,
+                # A parse the service cut by stopping is sent again once, to a pod that is not stopping. Each send opens
+                # its own connection (HTTP/1.1, which allows the header), so a re-send within the call is not pinned to
+                # the pod that has just refused or is stopping.
+                extra_headers={"Connection": "close"},
+                resend_when_marked=DRAIN_MARK_HEADER,
             )
+        except ServiceUnavailableError as exc:
+            if earlier_delivered:
+                exc.delivered = True  # an earlier answer of this call (before a 410 re-send) reached the service: not "nothing was sent"
+            raise
         except ServiceBackpressureError as exc:
+            if earlier_delivered:
+                exc.delivered = True  # carried on the cause the classifier follows
+            # The service stayed busy for longer than this call waits: the record is still waiting for a parsing slot.
             raise ParsingClientError(
                 code=ParseErrorCode.PARSE_BACKPRESSURE,
                 message=str(exc),
                 details={"retry_after": exc.retry_after},
+                queued_reason=WAITING_FOR_PARSING_CAPACITY,
+                waits_for_service=exc.delivered is False and not earlier_delivered,
             ) from exc
 
         body = response.json()
@@ -222,16 +326,42 @@ class ParsingClient(BaseServiceClient):
                 code = ParseErrorCode(code_str)
             except ValueError:
                 code = ParseErrorCode.PARSE_FAILED
+            details = error.get("details") or {}
+            if code == ParseErrorCode.PARSE_BACKPRESSURE and details.get("reason") == DOCLING_UNAVAILABLE_REASON:
+                message = error.get("message", "Docling is not serving")
+                if earlier_attempt_delivered(response):
+                    # An earlier answer of this call (a 5xx) may have been Docling failing on the file: counted.
+                    raise DoclingUnavailableError(message)
+                # The service's Docling never received the file: wait for it, as the in-process path does.
+                raise DoclingNotServing(message)
+            if code == ParseErrorCode.PARSE_BACKPRESSURE and details.get("sent") is False and not earlier_attempt_delivered(response):
+                # The model provider refused before any request left (its circuit is open): carried as the cause, so the
+                # record waits for it without an attempt (``provider_refusal_wait``), as in process. After an earlier 5xx
+                # of this call (which may have sent the file's model calls) it stays counted, like Docling's answer.
+                message = error.get("message", "The model provider could not serve")
+                raise ParsingClientError(code=code, message=message, details=details) from LLMUnavailableError(
+                    message, sent=False, retry_after=details.get("retry_after")
+                )
+            if code == ParseErrorCode.PARSE_BACKPRESSURE and details.get("reason") == AI_SETTINGS_UNAVAILABLE_REASON:
+                # The service deferred before it did any work (it could not read the workspace's AI settings): not the
+                # record's doing, unless an earlier answer of this call (a 5xx) may have been the file failing it.
+                raise ParsingClientError(
+                    code=code,
+                    message=error.get("message", "Parsing deferred"),
+                    details=details,
+                    waits_for_service=not earlier_delivered and not earlier_attempt_delivered(response),
+                )
             if code == ParseErrorCode.PASSWORD_REQUIRED:
                 # The typed error the legacy pipeline raises for the same file.
                 raise PasswordProtectedError(
                     error.get("message", "The file is password-protected"),
-                    details=error.get("details", {}),
+                    details=details,
                 )
             raise ParsingClientError(
                 code=code,
                 message=error.get("message", "Parsing failed"),
-                details=error.get("details", {}),
+                details=details,
+                earlier_delivered=earlier_attempt_delivered(response),
             )
 
         try:

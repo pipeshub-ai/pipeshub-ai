@@ -172,3 +172,98 @@ async def test_a_failing_purge_does_not_fail_the_write(runtime, uid) -> None:
         assert await store.create_key(key, {"v": 1}) is True
     assert await store.get_key(key) == {"v": 1}
     await store.delete_key(key)
+
+
+async def test_compare_and_set_semantics(make_store) -> None:
+    s, k = make_store(), make_store.p + "cas"
+    assert await s.compare_and_set(k, None, {"n": 1}) is True
+    assert await s.compare_and_set(k, None, {"n": 2}) is False  # present: not absent
+    assert await s.compare_and_set(k, {"n": 0}, {"n": 2}) is False  # stale
+    assert await s.get_key(k) == {"n": 1}
+    assert await s.compare_and_set(k, {"n": 1}, {"n": 2}) is True
+    assert await s.get_key(k) == {"n": 2}
+    assert await s.compare_and_set(make_store.p + "absent", {"n": 1}, {"n": 2}) is False
+
+
+async def test_compare_and_set_treats_an_expired_key_as_absent_and_writes_no_ttl(make_store) -> None:
+    s, k = make_store(), make_store.p + "cas-ttl"
+    await s.create_key(k, "old", ttl=1)
+    assert await s.compare_and_set(k, "old", "new") is True
+    await asyncio.sleep(1.3)
+    assert await s.get_key(k) == "new"  # the swap dropped the TTL, as an overwrite does
+    await s.create_key(k, "dead", ttl=1)
+    await asyncio.sleep(1.3)
+    assert await s.compare_and_set(k, "dead", "x") is False
+    assert await s.compare_and_set(k, None, "fresh") is True
+    assert await s.get_key(k) == "fresh"
+
+
+@pytest.mark.parametrize("expected", [{"accounts": []}, None], ids=["present", "absent"])
+async def test_concurrent_compare_and_set_has_exactly_one_winner(make_store, expected) -> None:
+    """Eight writers that read the same value swap at once, from separate store instances, as separate processes do."""
+    k = make_store.p + "cas-race"
+    if expected is not None:
+        await make_store().create_key(k, expected)
+    writers = [make_store() for _ in range(8)]
+    results = await asyncio.gather(
+        *(w.compare_and_set(k, expected, {"accounts": [i]}) for i, w in enumerate(writers))
+    )
+    assert results.count(True) == 1, results
+    assert await make_store().get_key(k) == {"accounts": [results.index(True)]}
+
+
+async def test_an_org_delete_removes_its_mcp_toolset_and_api_toolset_keys_and_no_other_orgs(make_store, uid) -> None:
+    """What the org purge's KV step (``remove_org_kv``: MCP data, personal toolsets, API toolsets) leaves: none of the
+    org's keys, every key of another org."""
+    import logging
+    from types import SimpleNamespace
+
+    from app.agents.constants.mcp_server_constants import (
+        get_mcp_instance_path,
+        get_mcp_user_instance_path,
+    )
+    from app.agents.constants.toolset_constants import get_toolset_user_instance_path
+    from app.agents.openapi.models import (
+        ApiToolsetInstance,
+        AuthScheme,
+        AuthType,
+        CompiledOperation,
+    )
+    from app.agents.openapi.store import ApiToolsetStore
+    from app.config.configuration_service import ConfigurationService
+    from app.services.messaging.kafka.handlers.entity import EntityEventService
+
+    def api_instance(instance_id: str, org_id: str) -> ApiToolsetInstance:
+        return ApiToolsetInstance(
+            id=instance_id, org_id=org_id, created_by="a", name=instance_id, spec_title="T", openapi_version="3.1.0",
+            spec_hash="h", base_url="https://api.acme.test", timeout_seconds=10, created_at=1, updated_at=1,
+            auth_scheme=AuthScheme(name="k", type=AuthType.API_KEY, location="header", param_name="K"),
+            operations=[CompiledOperation(tool_name="t", method="GET", path="/t", input_schema={})],
+        )
+
+    log = logging.getLogger("kv-org-delete")
+    config = ConfigurationService(log, make_store())
+    keys: dict[str, list[str]] = {}
+    for org in (f"oa{uid}", f"ob{uid}"):
+        mcp_org, mcp_own, tool_own, api = (f"{k}-{org}" for k in ("mcp", "mcpp", "tool", "api"))
+        written = {
+            get_mcp_instance_path(mcp_org): {"_id": mcp_org, "orgId": org, "scope": "org", "createdBy": "u1"},
+            get_mcp_user_instance_path(org, "u1", mcp_own): {"_id": mcp_own, "orgId": org, "scope": "personal", "createdBy": "u1"},
+            get_toolset_user_instance_path(org, "u1", tool_own): {"_id": tool_own, "orgId": org, "scope": "personal",
+                                                                    "createdBy": "u1"},
+        }
+        for key, value in written.items():
+            assert await config.set_config(key, value)
+        await ApiToolsetStore(config).save_instance(api_instance(api, org))
+        keys[org] = [*written, f"/services/api-toolsets/instances/{api}"]
+
+    handler = object.__new__(EntityEventService)
+    handler.logger, handler.app_container = log, SimpleNamespace(config_service=lambda: config)
+    a = f"oa{uid}"
+    await handler._remove_mcp_data("org", a)
+    await handler._remove_personal_toolsets("org", a)
+    await handler._remove_api_toolset_data(a)
+
+    left = {org: [k for k in ks if await config.get_config(k, default=None, use_cache=False) is not None] for org, ks in keys.items()}
+    assert left[a] == [], f"keys of the deleted org remain: {left[a]}"
+    assert left[f"ob{uid}"] == keys[f"ob{uid}"], "another org's keys went"

@@ -24,6 +24,9 @@ import pytest
 
 from app.services.vector_db.sparse_embeddings import SparseEmbedder
 
+# Loads the model from the Hub on a cold cache (and skips when it cannot), so it may dial (the harness's network guard).
+pytestmark = pytest.mark.network
+
 _GOLDEN = json.loads((Path(__file__).parent / "golden" / "bm25_golden.json").read_text(encoding="utf-8"))
 # Under the 30 s pytest-timeout, so a dead Hub skips (or fails) here, not by timeout.
 _LOAD_TIMEOUT_S = 10
@@ -79,3 +82,22 @@ async def test_query_vectors_match_golden(embedder: SparseEmbedder) -> None:
 def test_golden_corpus_shape() -> None:
     assert len(_GOLDEN["docs"]) >= 30 and len(_GOLDEN["queries"]) >= 10
     assert sum(1 for v in _GOLDEN["doc_vectors"] if v["indices"]) >= 25
+
+
+@pytest.mark.asyncio
+async def test_a_private_mode_embeds_nfc_text_and_matches_its_golden(
+    embedder: SparseEmbedder, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A Private mode puts documents and queries in NFC first (``bm25_form``): a word in two Unicode forms (U+095B
+    against ज + nukta, a combining accent against a precomposed one) is one token. Cloud is the golden above,
+    unchanged."""
+    await _ready(embedder)
+    private = _GOLDEN["private"]
+    monkeypatch.setenv("PIPESHUB_AI_MODE", "cpu")
+
+    got = [_as_dict(v) for v in await embedder.embed_documents(private["docs"])]
+    queries = [_as_dict(await embedder.embed_query(q)) for q in private["queries"]]
+
+    assert got == private["doc_vectors"], _MSG
+    assert queries == private["query_vectors"], _MSG
+    assert queries[0] == queries[1] and queries[2] == queries[3]

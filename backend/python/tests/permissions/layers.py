@@ -8,12 +8,16 @@ under different id prefixes, so a whole corpus costs one load per backend.
 from __future__ import annotations
 
 import itertools
-from collections.abc import Awaitable, Callable, Iterable
+import uuid
+from collections.abc import Awaitable, Callable, Iterable, Iterator
+from contextlib import contextmanager
 from typing import TYPE_CHECKING
 
 import aiohttp
 from neo4j import AsyncGraphDatabase
 
+from app.core import org_context
+from app.core.org_context import OrgContext, for_org
 from tests.integration.graph_permissions.loaders import (
     EDGE_TARGETS,
     NODE_TARGETS,
@@ -22,12 +26,18 @@ from tests.integration.graph_permissions.loaders import (
     load_into_neo4j,
 )
 
-from .graph import Graph, Namespace, compile_world
+from .graph import VARIANTS, Graph, Namespace, compile_world
+
+# Several processes (pytest-xdist workers, two runs) may share a store: a prefix carries this process's token, so no release deletes another's.
+_RUN = uuid.uuid4().hex[:6]
 
 if TYPE_CHECKING:
+    from contextlib import AbstractContextManager
+
     from .model import World
 
 KNOWN_RULES = (None, "OPEN", "STRICT", "RESTRICTED", "PARENT_AND_GRANT")
+KNOWN_LIMITS = (None, "CREATOR", "ORG")  # App.accessLimit as Arango's app schema takes it; it refuses any other value
 # The permission-type values Arango's edge schema accepts (schema/arango/edges.py); ANYONE is not one of them.
 ARANGO_GRANT_TYPES = {None, "USER", "GROUP", "DOMAIN", "TEAM", "ORG", "ROLE", "ORGANIZATION"}
 LoadFn = Callable[[list, list], Awaitable[None]]
@@ -35,15 +45,32 @@ UnloadFn = Callable[[list[str]], Awaitable[None]]
 
 
 def arango_graph(graph: Graph) -> Graph:
-    """The graph as Arango stores it: also without a node whose accessRule is unknown, and without a
-    permission edge whose type its edge schema rejects."""
+    """The graph as Arango stores it: also without a node whose accessRule is unknown, an app whose accessLimit its schema
+    refuses, and a permission edge whose type its edge schema rejects."""
     nodes, edges = arango_shape(graph["nodes"], graph["edges"])
-    bad = {n["id"] for n in nodes if n["props"].get("accessRule") not in KNOWN_RULES}
+    bad = {n["id"] for n in nodes if n["props"].get("accessRule") not in KNOWN_RULES
+           or (n["kind"] == "App" and n["props"].get("accessLimit") not in KNOWN_LIMITS)}
     return {
         "nodes": [n for n in nodes if n["id"] not in bad],
         "edges": [e for e in edges if e["from"] not in bad and e["to"] not in bad
                   and not (e["type"] == "PERMISSION" and e["props"].get("type") not in ARANGO_GRANT_TYPES)],
     }
+
+
+def world_org(ns: Namespace) -> AbstractContextManager[OrgContext]:
+    """The world's org bound, as the request of one of its viewers binds it: every provider call of the layers runs inside it."""
+    return for_org(ns.org, job="permission-conformance")
+
+
+@contextmanager
+def as_org(org_id: str) -> Iterator[OrgContext]:
+    """Another org's own job, for a probe that it cannot read this org's data: its org bound in place of the test's."""
+    token = org_context.push(None)
+    try:
+        with for_org(org_id, job="permission-conformance") as ctx:
+            yield ctx
+    finally:
+        org_context.pop(token)
 
 
 def _same(graph: Graph) -> Graph:
@@ -53,8 +80,9 @@ def _same(graph: Graph) -> Graph:
 class GraphCheckLayer:
     """`check_access` of a live provider (Neo4j or Arango) as an access layer."""
 
-    def __init__(self, name: str, provider: object, load: LoadFn, unload: UnloadFn, narrow: bool) -> None:
-        self.name = name
+    def __init__(self, name: str, provider: object, load: LoadFn, unload: UnloadFn, narrow: bool, *, variant: str = "") -> None:
+        self.name = f"{name}+{variant}" if variant else name
+        self._variant = variant
         self._provider = provider
         self._load = load
         self._unload = unload
@@ -63,6 +91,8 @@ class GraphCheckLayer:
         self._counter = itertools.count()  # never reused, so a released prefix cannot collide with a later load
 
     def shape(self, graph: Graph) -> Graph:
+        """The graph as this store keeps it, in the layer's ``variant`` (`graph.VARIANTS`)."""
+        graph = VARIANTS[self._variant](graph)
         return arango_graph(graph) if self._narrow else _same(graph)
 
     def _compiled(self, world: World) -> Graph:
@@ -72,7 +102,8 @@ class GraphCheckLayer:
         """Load every not yet loaded world in one batch."""
         fresh = [w for w in dict.fromkeys(worlds) if w not in self._prefix]
         for w in fresh:
-            self._prefix[w] = f"w{next(self._counter)}"
+            # the layers of one store share it in a module: a prefix of each variant's own keeps the copies of a world apart
+            self._prefix[w] = f"{self._variant[:2] or 'w'}{_RUN}{next(self._counter)}"
         nodes = [n for w in fresh for n in self._compiled(w)["nodes"]]
         edges = [e for w in fresh for e in self._compiled(w)["edges"]]
         if nodes:
@@ -95,8 +126,9 @@ class GraphCheckLayer:
 
     async def admitted(self, world: World, viewer: str, node_ids: list[str]) -> set[str]:
         ns = await self._ns(world)
-        found = await self._provider.check_access(  # type: ignore[attr-defined]
-            ns.id(viewer), ns.org, node_ids=[ns.id(n) for n in node_ids])
+        with world_org(ns):
+            found = await self._provider.check_access(  # type: ignore[attr-defined]
+                ns.id(viewer), ns.org, node_ids=[ns.id(n) for n in node_ids])
         # A placeholder stub is navigable, not readable content: check_access lists it among the reachable ids but not as access
         return {ns.local(n) for n in found.node_ids if n not in found.placeholder_ids}
 
@@ -105,13 +137,14 @@ class GraphCheckLayer:
     ) -> dict[str, str | None]:
         ns = await self._ns(world)
         stored = [ns.id(v) for v in vrids]
-        found = await self._provider.check_access(  # type: ignore[attr-defined]
-            ns.id(viewer), ns.org, virtual_record_ids=stored, indexed_only=indexed_only)
+        with world_org(ns):
+            found = await self._provider.check_access(  # type: ignore[attr-defined]
+                ns.id(viewer), ns.org, virtual_record_ids=stored, indexed_only=indexed_only)
         by_vrid = found.records_by_vrid
         return {v: (None if by_vrid.get(s) is None else ns.local(by_vrid[s])) for v, s in zip(vrids, stored, strict=True)}
 
 
-def neo4j_layer(provider: object, settings: dict) -> GraphCheckLayer:
+def neo4j_layer(provider: object, settings: dict, *, variant: str = "") -> GraphCheckLayer:
     async def load(nodes: list, edges: list) -> None:
         await load_into_neo4j(settings, nodes, edges)
 
@@ -124,10 +157,10 @@ def neo4j_layer(provider: object, settings: dict) -> GraphCheckLayer:
         finally:
             await driver.close()
 
-    return GraphCheckLayer("neo4j", provider, load, unload, narrow=False)
+    return GraphCheckLayer("neo4j", provider, load, unload, narrow=False, variant=variant)
 
 
-def arango_layer(provider: object, settings: dict) -> GraphCheckLayer:
+def arango_layer(provider: object, settings: dict, *, variant: str = "") -> GraphCheckLayer:
     async def load(nodes: list, edges: list) -> None:
         await load_into_arango(settings, nodes, edges)
 
@@ -144,4 +177,4 @@ def arango_layer(provider: object, settings: dict) -> GraphCheckLayer:
                     if resp.status not in (200, 201, 404):  # 404: the edge collection was never created
                         raise RuntimeError(f"unload from {collection} failed: {resp.status} {await resp.text()}")
 
-    return GraphCheckLayer("arango", provider, load, unload, narrow=True)
+    return GraphCheckLayer("arango", provider, load, unload, narrow=True, variant=variant)

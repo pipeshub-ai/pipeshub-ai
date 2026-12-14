@@ -15,6 +15,7 @@ import math
 import os
 import statistics
 from dataclasses import replace
+from types import MappingProxyType
 from typing import TYPE_CHECKING, NamedTuple
 
 from app.modules.parsers.excel.limits import excel_document_memory_bytes
@@ -35,6 +36,7 @@ _logger = logging.getLogger(__name__)
 
 if TYPE_CHECKING:
     from collections.abc import Mapping
+    from collections.abc import Set as AbstractSet
 
     from app.services.resource_governor.feedback import FeedbackWindow
 
@@ -239,8 +241,8 @@ INDEX_LIGHT_WORKING_SET_GB = _env_float(
 # response is fewer records in flight -- CPU and memory here say nothing
 # about it. A hard symptom (throttle, exhausted pool, unreachable service)
 # halves the pool, the same response as a memory incident; a few timeouts
-# in one sample take a quarter off, one alone is more likely a pathological
-# document than a stalled dependency. Growth then waits for
+# in one sample take a quarter off (at least one), one alone is more likely
+# a pathological document than a stalled dependency. Growth then waits for
 # DOWNSTREAM_GROW_CONFIRM_SAMPLES clean samples, which at the 15s interval
 # outlasts the Neo4j pool-acquisition timeout, so it cannot resume before a
 # stall would have shown up. A pool whose mean hold time has climbed to
@@ -250,6 +252,24 @@ DOWNSTREAM_TIMEOUT_SHRINK_THRESHOLD = 2
 DOWNSTREAM_TIMEOUT_SHRINK_FACTOR = 0.75
 DOWNSTREAM_GROW_CONFIRM_SAMPLES = 2
 DOWNSTREAM_LATENCY_HOLD_FACTOR = 2.0
+# While code sandbox runs wait for memory this container shares, heavy parse
+# loses one slot and the index pools a quarter per sample, down to their
+# pressure floor. Growth then waits YIELD_GROW_CONFIRM_SAMPLES samples without
+# the signal and resumes linearly, so indexing creeps back instead of doubling
+# into the memory the runs are waiting for.
+YIELD_INDEX_SHRINK_FACTOR = DOWNSTREAM_TIMEOUT_SHRINK_FACTOR
+YIELD_GROW_CONFIRM_SAMPLES = 4
+# One heavy parse slot is a whole working set (1.5 GiB by default), so on a
+# small host regrowing it is often what sends the next run back to waiting.
+# A yield that returns within YIELD_REPEAT_WINDOW_SAMPLES of heavy parse's
+# holdoff running out doubles its next holdoff, up to
+# YIELD_HEAVY_MAX_HOLDOFF_SAMPLES; a yield after a longer quiet spell starts
+# from YIELD_GROW_CONFIRM_SAMPLES again. The index pools are cheap per permit
+# and keep the short holdoff.
+YIELD_REPEAT_WINDOW_SAMPLES = 16
+YIELD_HEAVY_MAX_HOLDOFF_SAMPLES = 64
+# Light parse is cheap; braking it would only queue cheap records.
+YIELD_POOLS = frozenset({Pool.HEAVY_PARSE, Pool.INDEX_HEAVY, Pool.INDEX_LIGHT})
 HOLD_EWMA_ALPHA = 0.3
 HOLD_BASELINE_DRIFT = 0.05
 
@@ -735,6 +755,86 @@ def warm_start_limits(ceilings: Ceilings) -> Limits:
     })
 
 
+def start_limits(
+    snap: ResourceSnapshot,
+    ceilings: Ceilings,
+    worker_count: int = 1,
+    heavy_working_set_gb: float | None = None,
+) -> Limits:
+    """Where a process's pools begin, from the reading it takes at start.
+
+    A start below ``MEM_SOFT`` (or one whose pressure is unknown) is exactly
+    ``warm_start_limits``: the half-ceiling start of the index pools is
+    deliberate, so the pipeline fills at once. A start that already reads
+    ``MEM_SOFT`` or more (a restart into a container another service has
+    filled, or one that was just killed for memory) must not commit that width
+    before the first sample: a limit only bounds new admissions, so work
+    admitted at the warm width is never recalled. There the index pools begin
+    at ``pressure_floor`` and the parse pools at what free memory can hold
+    now. Growth from there is the ordinary growth, which needs pressure under
+    ``MEM_SOFT``.
+    """
+    warm = warm_start_limits(ceilings)
+    pressure = snap.mem_pressure_raw
+    if pressure is None or pressure < MEM_SOFT:
+        return warm
+    values: dict[Pool, int] = {}
+    for pool in Pool:
+        start = warm.get(pool)
+        if _is_index_pool(pool):
+            start = min(start, pressure_floor(pool, ceiling_for(pool, ceilings), worker_count))
+        else:
+            start = min(start, _target_for(pool, snap, ceilings, worker_count, heavy_working_set_gb))
+        values[pool] = start if warm.get(pool) == 0 else max(1, start)  # a pool with no room at all (ceiling 0) stays 0
+    return Limits(values=values)
+
+
+def start_state(start: Limits, warm: Limits) -> ControllerState:
+    """The pools' state at start: a pool that began below its warm width (a hot start) grows by the linear step, not by slow start.
+
+    Slow start doubles (1, 2, 4, ...) and is sized for a pool that has just been shrunk with its records' memory already
+    landed. A pool that began narrow because the container was already full has admitted too little yet for its growth to have
+    been measured: doubling from 2 passes the width the container can hold before the records it admitted show in the memory
+    reading. It widens one step per sample, as a pool does after slow start, until the policy shrinks it and re-arms slow
+    start. A pool at its warm width starts as it always did.
+    """
+    return ControllerState(pools={
+        pool: PoolState(in_slow_start=False, linear_start=True) if start.get(pool) < warm.get(pool) else PoolState() for pool in Pool
+    })
+
+
+def startup_brake(
+    current: Limits,
+    snap: ResourceSnapshot,
+    ceilings: Ceilings,
+    now: float,
+    interval: float,
+    worker_count: int = 1,
+    heavy_working_set_gb: float | None = None,
+) -> Limits:
+    """What the memory rules alone would shrink each pool to, for the looks the governor takes before its first full
+    sample.
+
+    Each pool goes through ``_next_pool_limit`` itself, so the figure is the one a full sample would shrink it to (the
+    same rules and steps), with nothing else in play: no demand, no feedback, no CPU reading (a reading over a third of an
+    interval says little) and no host yield, and no pool is raised. Only the limits come back. The caller holds them
+    down until the first full sample and then decides from the limits it had before the looks (see
+    ``ResourceGovernor._startup_brake_once``), so the looks change no state and the full sample decides exactly as it
+    would have without them, with one exception: a memory incident reported for the heavy-parse pool in between discards
+    that pool's saved limit (newer evidence wins). Otherwise no pool is ever wider than today's loop would have left it,
+    and a pool a look shrank is never grown from a lower base than the policy itself has.
+    """
+    sterile = replace(snap, cpu_utilisation=None, cpu_throttled_ratio=None, cpu_pressure=None)
+    state = ControllerState.initial()
+    return Limits(values={
+        pool: min(current.get(pool), _next_pool_limit(
+            pool, current.get(pool), sterile, ceilings, state.get(pool), PoolDemand.empty(), now, interval, None,
+            worker_count, heavy_working_set_gb, host_yield=False, may_raise=False,
+        )[0])
+        for pool in Pool
+    })
+
+
 def ceiling_for(pool: Pool, ceilings: Ceilings) -> int:
     return {
         Pool.HEAVY_PARSE: ceilings.heavy,
@@ -782,6 +882,25 @@ def _target_for(
         return int(_clamp(bound, pressure_floor(pool, ceiling, worker_count), ceiling))
 
     raise AssertionError(f"unhandled pool {pool!r}")  # exhaustive over Pool StrEnum
+
+
+def memory_target(
+    pool: Pool, snap: ResourceSnapshot, ceilings: Ceilings, worker_count: int = 1, heavy_working_set_gb: float | None = None,
+) -> int:
+    """The most records *pool* may hold by the memory rules right now (the value the policy's growth ramps toward)."""
+    return _target_for(pool, snap, ceilings, worker_count, heavy_working_set_gb)
+
+
+#: The rules under which the policy itself holds an index pool's growth for a reason that outlives a sample; the record-concurrency
+#: controller holds with it, under the rule's name.
+GROW_HOLD_RULES = frozenset({
+    LimitRule.CONFIRMING, LimitRule.DOWNSTREAM_HOLDOFF, LimitRule.LATENCY_HOLD, LimitRule.YIELD_HOLDOFF, LimitRule.PRESSURE_UNKNOWN,
+})
+
+
+def growth_hold(rule: LimitRule) -> str | None:
+    """The reason the policy holds growth after a sample that ended in *rule*, or ``None`` when it does not hold."""
+    return rule.value if rule in GROW_HOLD_RULES else None
 
 
 def _growth_step(
@@ -873,6 +992,7 @@ _SHRINK_CAUSE: dict[LimitRule, str] = {
     LimitRule.MEM_TARGET: "memory",
     LimitRule.CPU: "cpu",
     LimitRule.DOWNSTREAM: "downstream",
+    LimitRule.HOST_YIELD: "host_yield",
 }
 # Hold rules that say nothing once the pool sits at its ceiling.
 _GROWTH_HOLDS = frozenset(
@@ -1030,6 +1150,17 @@ def _latency_hold(state: PoolState) -> bool:
     return state.hold_ewma > DOWNSTREAM_LATENCY_HOLD_FACTOR * state.hold_baseline
 
 
+# A reporter only one index tier calls. Docling parses PDF-route records, which classify heavy unless their extension
+# and mime disagree: narrowing the light pool for its outage takes no load off it and only queues Jira/Slack records.
+# Every other reporter is called by both tiers.
+SERVICE_POOL: Mapping[str, Pool] = MappingProxyType({"DoclingService": Pool.INDEX_HEAVY})
+
+
+def _feedback_for(pool: Pool, feedback: FeedbackWindow) -> FeedbackWindow:
+    """What *pool* is braked by: the window minus the services only the other tier calls."""
+    return feedback.without({name for name, owner in SERVICE_POOL.items() if owner is not pool})
+
+
 def _downstream_shrink_target(
     current: int, floor: int, feedback: FeedbackWindow
 ) -> tuple[int | None, bool]:
@@ -1037,8 +1168,35 @@ def _downstream_shrink_target(
     if feedback.incident:
         return min(current, max(floor, current // 2)), True
     if feedback.timeout_count >= DOWNSTREAM_TIMEOUT_SHRINK_THRESHOLD:
-        return min(current, max(floor, math.ceil(current * DOWNSTREAM_TIMEOUT_SHRINK_FACTOR))), False
+        return min(current, max(floor, _scaled_shrink(current, DOWNSTREAM_TIMEOUT_SHRINK_FACTOR))), False
     return None, False
+
+
+def _scaled_shrink(current: int, factor: float) -> int:
+    """``current`` scaled by *factor*, at least one lower: a pool of 3 would otherwise stay at ceil(3 x 0.75) = 3."""
+    return min(current - 1, math.ceil(current * factor))
+
+
+def _yield_shrink_target(pool: Pool, current: int, floor: int) -> int:
+    step_to = (
+        _scaled_shrink(current, YIELD_INDEX_SHRINK_FACTOR) if _is_index_pool(pool) else current - COUNT_POOL_STEP
+    )
+    return min(current, max(floor, step_to))
+
+
+def _yield_holdoff(pool: Pool, state: PoolState, now: float, interval: float) -> int:
+    """The growth holdoff a yielding sample sets for *pool*."""
+    last = state.yield_holdoff_set
+    if pool is not Pool.HEAVY_PARSE or not last:
+        return YIELD_GROW_CONFIRM_SAMPLES
+    if state.yield_holdoff > 0:
+        # The same episode, or a yield back before growth resumed: indexing
+        # did not grow into it, so it is no reason to hold longer.
+        return last
+    released = state.yield_released_at
+    if released is not None and now - released <= YIELD_REPEAT_WINDOW_SAMPLES * interval:
+        return min(2 * last, YIELD_HEAVY_MAX_HOLDOFF_SAMPLES)
+    return YIELD_GROW_CONFIRM_SAMPLES
 
 
 def _next_pool_limit(
@@ -1053,6 +1211,10 @@ def _next_pool_limit(
     feedback: FeedbackWindow | None = None,
     worker_count: int = 1,
     heavy_working_set_gb: float | None = None,
+    *,
+    host_yield: bool = False,
+    may_raise: bool = True,
+    throttles_handled: bool = False,
 ) -> tuple[int, PoolState]:
     ceiling = ceiling_for(pool, ceilings)
     floor = pressure_floor(pool, ceiling, worker_count)
@@ -1078,7 +1240,9 @@ def _next_pool_limit(
     # The downstream brake is for the index pools: they are what fans out to
     # the services that reported, and the parse pools sit *behind* an index
     # permit, so narrowing index alone is what reduces the load.
-    downstream = feedback if _is_index_pool(pool) and feedback is not None else None
+    downstream = _feedback_for(pool, feedback) if _is_index_pool(pool) and feedback is not None else None
+    if throttles_handled and downstream is not None:
+        downstream = downstream.without_throttles()  # another controller reacts to this pool's throttles
     # The holdoff is judged on its value *entering* this sample, so a clean
     # window counts toward growth only from the next sample on: two clean
     # samples means two full intervals with no symptoms before the pool grows.
@@ -1087,6 +1251,14 @@ def _next_pool_limit(
         state = _track_hold_time(state, demand)
         if downstream is None or downstream.is_empty:
             state = replace(state, downstream_holdoff=max(0, downstream_holdoff - 1))
+    # Judged on its value entering the sample, like the downstream holdoff.
+    yield_holdoff = state.yield_holdoff
+    yielding = host_yield and pool in YIELD_POOLS
+    if not host_yield and yield_holdoff:
+        state = replace(
+            state, yield_holdoff=yield_holdoff - 1,
+            yield_released_at=now if yield_holdoff == 1 else state.yield_released_at,
+        )
 
     # Collect every shrink rule that applies this sample and take the
     # tightest. Each rule ends in ``min(current, ...)``: the floor is a lower
@@ -1130,6 +1302,9 @@ def _next_pool_limit(
         walked = max(target, current - _target_shrink_step(pool, current, target))
         candidates.append((walked, LimitRule.MEM_TARGET))
 
+    if yielding:
+        candidates.append((_yield_shrink_target(pool, current, floor), LimitRule.HOST_YIELD))
+
     if candidates:
         shrink_to, binding = min(candidates, key=lambda c: c[0])
         # An incident cooldown is assigned outright rather than max()'d: it is
@@ -1140,8 +1315,19 @@ def _next_pool_limit(
             else max(state.cooldown_until, now + SHRINK_COOLDOWN_SECONDS)
         )
         next_state = _reset_for_shrink(state, cooldown_until=cooldown_until)
+        if state.linear_start and shrink_to >= current:
+            # A hold at the floor shrinks nothing, so it must not re-arm slow start for a pool that began narrow: after
+            # relief it would double (2, 3, 5, 8) and out-run the records it admitted, whose memory has not landed yet.
+            next_state = replace(next_state, in_slow_start=False, slow_start_step=state.slow_start_step)
+        elif state.linear_start:
+            next_state = replace(next_state, linear_start=False)  # a real shrink: slow start is re-armed as always
         if downstream_shrink:
             next_state = replace(next_state, downstream_holdoff=DOWNSTREAM_GROW_CONFIRM_SAMPLES)
+        if yielding:
+            holdoff = _yield_holdoff(pool, state, now, interval)
+            next_state = replace(
+                next_state, yield_holdoff=holdoff, yield_holdoff_set=holdoff, in_slow_start=False,
+            )
         # Every rule that fired starts a cooldown of its own: an incident-class rule runs the longer window.
         # The binding rule is listed last, so it is the one named when windows end together.
         fired = [rule for _, rule in candidates if rule is not binding] + [binding]
@@ -1180,14 +1366,18 @@ def _next_pool_limit(
         DEMAND_UTILISATION_THRESHOLD if cpu_bound else LIGHT_DEMAND_UTILISATION_THRESHOLD
     )
     downstream_hold = _is_index_pool(pool) and (downstream_holdoff > 0 or _latency_hold(state))
+    grow_hold = downstream_hold or yield_holdoff > 0
     if pressure < grow_threshold and not cooling_down:
         healthy_streak = state.healthy_streak + 1
         if (
             healthy_streak >= confirm_samples
-            and not downstream_hold
+            and not grow_hold
             and demand.has_demand(current, interval, threshold=demand_threshold)
         ):
             next_state = replace(state, healthy_streak=healthy_streak)
+            if not may_raise:
+                # The record-concurrency controller raises this pool; the policy keeps its brakes, cooldowns and holds.
+                return current, _with_rule(next_state, LimitRule.RECORD_CONTROL, now, limit=current, ceiling=ceiling)
             grow_step, grow_state = _growth_step(pool, ceiling, next_state, snap)
             if grow_step <= 0:
                 # Large resource impact from the last grow — hold this
@@ -1205,6 +1395,8 @@ def _next_pool_limit(
             held = LimitRule.CONFIRMING
         elif downstream_hold:
             held = LimitRule.DOWNSTREAM_HOLDOFF if downstream_holdoff > 0 else LimitRule.LATENCY_HOLD
+        elif yield_holdoff > 0:
+            held = LimitRule.YIELD_HOLDOFF
         else:
             held = LimitRule.NO_DEMAND
         return current, _with_rule(
@@ -1232,16 +1424,31 @@ def next_limits(
     feedback: FeedbackWindow | None = None,
     worker_count: int = 1,
     heavy_working_set_gb: float | None = None,
+    *,
+    host_yield: bool = False,
+    record_controlled: AbstractSet[Pool] = frozenset(),
+    throttles_handled: AbstractSet[Pool] = frozenset(),
 ) -> tuple[Limits, ControllerState]:
     """Advance every pool's limit by at most one step toward its target.
 
     ``feedback`` is what downstream services reported since the last sample
     (``DownstreamFeedback.drain``); it only ever shrinks or holds the index
-    pools. ``worker_count`` is how many processes share the cgroup's free
+    pools. ``host_yield`` says code sandbox runs are waiting for memory this
+    container shares: heavy parse and the index pools shrink toward their
+    pressure floor and hold growth for a while after it clears (heavy parse
+    longer each time the yield soon comes back).
+    ``worker_count`` is how many processes share the cgroup's free
     memory, and ``ceilings`` must be one process's share of the budget. Pure
     and deterministic given its inputs — the caller supplies ``now`` and the
     sampled ``demand`` so this can be exercised in tests without a clock or
     a running event loop.
+
+    ``throttles_handled`` names the pools whose throttles another controller reacts to (the record tick stepped them since the last
+    sample): their downstream window loses its throttles, so one throttle is answered once. Exhausted pools and unavailable
+    services still halve them.
+
+    ``record_controlled`` names the pools some other controller raises (the record-concurrency controller owns the index pools it has
+    signals for): they keep every shrink, cooldown and hold but never grow here.
     """
     new_values: dict[Pool, int] = {}
     new_states: dict[Pool, PoolState] = {}
@@ -1250,6 +1457,7 @@ def next_limits(
         new_limit, new_state = _next_pool_limit(
             pool, current.get(pool), snap, ceilings, state.get(pool), pool_demand, now, interval,
             feedback=feedback, worker_count=worker_count, heavy_working_set_gb=heavy_working_set_gb,
+            host_yield=host_yield, may_raise=pool not in record_controlled, throttles_handled=pool in throttles_handled,
         )
         new_values[pool] = new_limit
         new_states[pool] = new_state

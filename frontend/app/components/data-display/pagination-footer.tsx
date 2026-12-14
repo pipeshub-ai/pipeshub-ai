@@ -52,7 +52,7 @@ export function PaginationFooter({
         flexShrink: 0,
       }}
     >
-      <Text size="1" style={{ color: 'var(--slate-10)' }}>
+      <Text size="1" style={{ color: 'var(--slate-11)' }}>
         {t(pagination.totalCapped ? 'common.pagination.showingAtLeast' : 'common.pagination.showing', { start, end, total: totalCount })}
       </Text>
       <Flex gap="2" align="center">
@@ -79,7 +79,7 @@ export function PaginationFooter({
         {onLimitChange && !isMobile && (
           <DropdownMenu.Root>
             <DropdownMenu.Trigger>
-              <Button variant="soft" size="1" color="gray">
+              <Button variant="soft" size="1" color="gray" style={{ marginLeft: 'var(--space-2)' }}>
                 {limit}
                 <MaterialIcon name="expand_less" size={16} />
               </Button>

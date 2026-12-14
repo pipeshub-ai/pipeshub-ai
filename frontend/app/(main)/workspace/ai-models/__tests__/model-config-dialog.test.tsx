@@ -457,6 +457,147 @@ function configuredModel(overrides: Partial<ConfiguredModel> = {}): ConfiguredMo
   };
 }
 
+/** Listing only needs the endpoint here, but the form asks for an API key as well. */
+function endpointProvider(apiKeyRequired: boolean) {
+  return {
+    ...MANUAL_PROVIDER,
+    providerId: 'openAICompatible',
+    name: 'OpenAI Compatible',
+    discovery: { mode: 'list', requiredFields: ['endpoint'] },
+    fields: {
+      text_generation: [
+        field('endpoint', { fieldType: 'URL', required: true, placeholder: 'Endpoint' }),
+        ...MANUAL_PROVIDER.fields.text_generation.map((f) =>
+          f.name === 'apiKey' ? { ...f, required: apiKeyRequired } : f,
+        ),
+      ],
+    },
+  } as unknown as AIModelProvider;
+}
+
+describe('ModelConfigDialog listing models from an endpoint', () => {
+  const settle = () => new Promise((done) => setTimeout(done, 700));
+  const type = (placeholder: string, value: string) =>
+    fireEvent.change(screen.getByPlaceholderText(placeholder), { target: { value } });
+
+  it('waits for the API key the form requires before listing', async () => {
+    api.discoverModels.mockResolvedValue({ success: true, supported: true, models: LISTED_MODELS });
+    renderDialog(vi.fn(), vi.fn(), { provider: endpointProvider(true) });
+
+    type('Endpoint', 'https://llm.example.com/v1');
+    await settle();
+    expect(api.discoverModels).not.toHaveBeenCalled();
+    expect(
+      screen.getByText('Fill in the connection details above to load the model list, or type a model name.'),
+    ).toBeTruthy();
+
+    type('API key', 'sk-1');
+    await waitFor(() => expect(api.discoverModels).toHaveBeenCalledTimes(1));
+    expect(api.discoverModels.mock.calls[0][0].configuration).toMatchObject({
+      endpoint: 'https://llm.example.com/v1',
+      apiKey: 'sk-1',
+    });
+    expect(await screen.findByText('2 models available. Search, or type any model name.')).toBeTruthy();
+  });
+
+  it('lists again with the corrected key and drops the list when the key is cleared', async () => {
+    api.discoverModels.mockResolvedValueOnce({
+      success: false,
+      supported: true,
+      models: [],
+      errorCode: 'auth_error',
+      message: 'The provider rejected these credentials.',
+    });
+    api.discoverModels.mockResolvedValue({ success: true, supported: true, models: LISTED_MODELS });
+    renderDialog(vi.fn(), vi.fn(), { provider: endpointProvider(true) });
+
+    type('Endpoint', 'https://llm.example.com/v1');
+    type('API key', 'sk-wrong');
+    expect(await screen.findByText(/The provider rejected these credentials/)).toBeTruthy();
+
+    type('API key', 'sk-right');
+    await waitFor(() => expect(api.discoverModels).toHaveBeenCalledTimes(2));
+    expect(api.discoverModels.mock.calls[1][0].configuration).toMatchObject({ apiKey: 'sk-right' });
+    expect(await screen.findByText('2 models available. Search, or type any model name.')).toBeTruthy();
+    expect(screen.queryByText(/The provider rejected these credentials/)).toBeNull();
+
+    type('API key', '');
+    expect(screen.queryByText('2 models available. Search, or type any model name.')).toBeNull();
+    await settle();
+    expect(api.discoverModels).toHaveBeenCalledTimes(2);
+  });
+
+  it('lists without an optional API key and lists again once one is added', async () => {
+    api.discoverModels.mockResolvedValue({ success: true, supported: true, models: LISTED_MODELS });
+    renderDialog(vi.fn(), vi.fn(), { provider: endpointProvider(false) });
+
+    type('Endpoint', 'http://localhost:1234/v1');
+    await waitFor(() => expect(api.discoverModels).toHaveBeenCalledTimes(1));
+    expect(api.discoverModels.mock.calls[0][0].configuration).not.toHaveProperty('apiKey');
+
+    type('API key', 'sk-1');
+    await waitFor(() => expect(api.discoverModels).toHaveBeenCalledTimes(2));
+    expect(api.discoverModels.mock.calls[1][0].configuration).toMatchObject({ apiKey: 'sk-1' });
+  });
+
+  it('lists a saved model from its stored key and again when the key is replaced', async () => {
+    api.discoverModels.mockResolvedValue({ success: true, supported: true, models: LISTED_MODELS });
+    renderDialog(vi.fn(), vi.fn(), {
+      mode: 'edit',
+      provider: endpointProvider(true),
+      editModel: configuredModel({
+        provider: 'openAICompatible',
+        configuredFields: ['endpoint', 'apiKey', 'model'],
+      }),
+    });
+    await waitFor(() => expect(api.discoverModels).toHaveBeenCalledTimes(1));
+    expect(api.discoverModels.mock.calls[0][0].configuration).not.toHaveProperty('apiKey');
+
+    const [, apiKey] = screen.getAllByPlaceholderText('Saved — leave blank to keep');
+    fireEvent.change(apiKey, { target: { value: 'sk-new' } });
+    await waitFor(() => expect(api.discoverModels).toHaveBeenCalledTimes(2));
+    expect(api.discoverModels.mock.calls[1][0].configuration).toMatchObject({ apiKey: 'sk-new' });
+  });
+
+  it('shows a fixed list without waiting for the API key, and does not reload it for the key', async () => {
+    api.discoverModels.mockResolvedValue({ success: true, supported: true, models: LISTED_MODELS });
+    renderDialog(vi.fn(), vi.fn(), {
+      provider: { ...MANUAL_PROVIDER, discovery: { mode: 'list', requiredFields: [] } } as unknown as AIModelProvider,
+    });
+    await waitFor(() => expect(api.discoverModels).toHaveBeenCalledTimes(1));
+
+    type('API key', 'sk-1');
+    await settle();
+    expect(api.discoverModels).toHaveBeenCalledTimes(1);
+  });
+
+  it('lists Bedrock models again when the secret key changes', async () => {
+    api.discoverModels.mockResolvedValue({ success: true, supported: true, models: LISTED_MODELS });
+    renderDialog(vi.fn(), vi.fn(), {
+      provider: {
+        ...MANUAL_PROVIDER,
+        providerId: 'bedrock',
+        discovery: { mode: 'list', requiredFields: ['region'] },
+        fields: {
+          text_generation: [
+            field('region', { required: true, placeholder: 'Region' }),
+            field('awsAccessKeyId', { placeholder: 'Access key' }),
+            field('awsAccessSecretKey', { fieldType: 'PASSWORD', placeholder: 'Secret key' }),
+            field('model', { required: true, placeholder: 'Model id' }),
+          ],
+        },
+      } as unknown as AIModelProvider,
+    });
+    type('Region', 'us-east-1');
+    type('Access key', 'AKIA1');
+    await waitFor(() => expect(api.discoverModels).toHaveBeenCalledTimes(1));
+
+    type('Secret key', 'shh');
+    await waitFor(() => expect(api.discoverModels).toHaveBeenCalledTimes(2));
+    expect(api.discoverModels.mock.calls[1][0].configuration).toMatchObject({ awsAccessSecretKey: 'shh' });
+  });
+});
+
 describe('ModelConfigDialog on edit with a model list', () => {
   it('loads the same model list from stored credentials and keeps the current model selected', async () => {
     api.discoverModels.mockResolvedValue({ success: true, supported: true, models: LISTED_MODELS });
@@ -655,4 +796,191 @@ describe('ModelConfigDialog while the model list is loading', () => {
 
     expect(screen.queryByRole('button', { name: 'Remove bge' })).toBeNull();
   });
+});
+
+// The provider's own per-minute limits for an embedding model (`configuration.rateLimit`).
+describe('ModelConfigDialog rate limit inputs', () => {
+  const REMOTE_EMBEDDING_PROVIDER = {
+    providerId: 'openAI',
+    name: 'OpenAI',
+    description: '',
+    capabilities: ['embedding'],
+    iconPath: '',
+    color: '#000',
+    discovery: { mode: 'manual', requiredFields: [] },
+    fields: {
+      embedding: [
+        field('apiKey', { fieldType: 'PASSWORD', required: true, placeholder: 'API key' }),
+        field('model', { required: true, placeholder: 'Model id' }),
+      ],
+    },
+  } as unknown as AIModelProvider;
+
+  const stored = (rateLimit?: unknown): ConfiguredModel => ({
+    modelKey: 'emb-1',
+    provider: 'openAI',
+    modelType: 'embedding',
+    isDefault: true,
+    configuration: { model: 'text-embedding-3-small', ...(rateLimit === undefined ? {} : { rateLimit }) },
+    configuredFields: ['apiKey', 'model'],
+  });
+
+  const renderEdit = (rateLimit?: unknown, provider: AIModelProvider = REMOTE_EMBEDDING_PROVIDER) =>
+    renderDialog(vi.fn(), vi.fn(), {
+      mode: 'edit',
+      provider,
+      capability: 'embedding',
+      editModel: stored(rateLimit),
+    });
+
+  const rpm = () => screen.getByLabelText('Requests per minute (RPM)') as HTMLInputElement;
+  const tpm = () => screen.getByLabelText('Tokens per minute (TPM)') as HTMLInputElement;
+  const type = (input: HTMLInputElement, text: string) => fireEvent.change(input, { target: { value: text } });
+  const update = async () => {
+    fireEvent.click(screen.getByRole('button', { name: 'Update model' }));
+    await waitFor(() => expect(api.updateProvider).toHaveBeenCalledTimes(1));
+    return (api.updateProvider.mock.calls[0][2] as { configuration: Record<string, unknown> }).configuration;
+  };
+
+  beforeEach(() => api.updateProvider.mockResolvedValue({}));
+
+  it('pre-fills both inputs from the stored limit', () => {
+    renderEdit({ requestsPerMinute: 3000, tokensPerMinute: 1000000 });
+    expect(rpm().value).toBe('3000');
+    expect(tpm().value).toBe('1000000');
+  });
+
+  it('leaves rateLimit out of the update when neither input was touched', async () => {
+    renderEdit({ requestsPerMinute: 3000, tokensPerMinute: 1000000 });
+    expect(await update()).not.toHaveProperty('rateLimit');
+  });
+
+  it('sends both keys when one input is touched', async () => {
+    renderEdit({ requestsPerMinute: 3000, tokensPerMinute: 1000000 });
+    type(rpm(), '5000');
+    expect((await update()).rateLimit).toEqual({ requestsPerMinute: 5000, tokensPerMinute: 1000000 });
+  });
+
+  it('sends null for a key that was emptied while the other stays', async () => {
+    renderEdit({ requestsPerMinute: 3000, tokensPerMinute: 1000000 });
+    type(tpm(), '');
+    expect((await update()).rateLimit).toEqual({ requestsPerMinute: 3000, tokensPerMinute: null });
+  });
+
+  it('sends null, which clears the limit, when both inputs are emptied', async () => {
+    renderEdit({ requestsPerMinute: 3000, tokensPerMinute: 1000000 });
+    type(rpm(), '');
+    type(tpm(), '');
+    expect((await update()).rateLimit).toBeNull();
+  });
+
+  it('sends a first limit on a model that had none', async () => {
+    renderEdit();
+    expect(rpm().value).toBe('');
+    type(tpm(), '2000000');
+    expect((await update()).rateLimit).toEqual({ requestsPerMinute: null, tokensPerMinute: 2000000 });
+  });
+
+  it.each([['fast'], [3000], [true], [[1, 2]], [{ requestsPerMinute: 'many', tokensPerMinute: 1.5 }]])(
+    'renders empty inputs for a malformed stored value (%j) and keeps it out of the update',
+    async (bad) => {
+      renderEdit(bad);
+      expect(rpm().value).toBe('');
+      expect(tpm().value).toBe('');
+      expect(await update()).not.toHaveProperty('rateLimit');
+    },
+  );
+
+  it('sends rateLimit shared with the connection when several models are added at once', async () => {
+    api.batchAddModels.mockImplementation(async (body: { models: { model: string }[] }, options: SSEStreamingOptions) => {
+      for (const item of body.models) options.onEvent({ event: 'progress', data: { model: item.model, status: 'healthy' } });
+      options.onEvent({ event: 'done', data: { connectionId: '7b7c4f62-2f5c-4c55-9a55-1f3f7c1d2f10', saved: 2, aborted: false } });
+    });
+    renderDialog(vi.fn(), vi.fn(), { provider: REMOTE_EMBEDDING_PROVIDER, capability: 'embedding' });
+    fireEvent.change(screen.getByPlaceholderText('API key'), { target: { value: 'sk-1' } });
+    addModelIds(['emb-a', 'emb-b']);
+    type(rpm(), '3000');
+    fireEvent.click(screen.getByRole('button', { name: 'Add model' }));
+    await waitFor(() => expect(api.batchAddModels).toHaveBeenCalledTimes(1));
+    expect(api.batchAddModels.mock.calls[0][0].configuration).toEqual({
+      apiKey: 'sk-1',
+      rateLimit: { requestsPerMinute: 3000, tokensPerMinute: null },
+    });
+  });
+
+  it('does not retry a failed model while the rate limit inputs hold something that is not a number', async () => {
+    api.batchAddModels.mockImplementationOnce(async (_body: unknown, options: SSEStreamingOptions) => {
+      options.onEvent({ event: 'progress', data: { model: 'emb-a', status: 'healthy' } });
+      options.onEvent({ event: 'progress', data: { model: 'emb-b', status: 'failed', message: 'not deployed' } });
+      options.onEvent({ event: 'done', data: { connectionId: '7b7c4f62-2f5c-4c55-9a55-1f3f7c1d2f10', saved: 1, aborted: false } });
+    });
+    renderDialog(vi.fn(), vi.fn(), { provider: REMOTE_EMBEDDING_PROVIDER, capability: 'embedding' });
+    fireEvent.change(screen.getByPlaceholderText('API key'), { target: { value: 'sk-1' } });
+    addModelIds(['emb-a', 'emb-b']);
+    type(rpm(), '3000');
+    fireEvent.click(screen.getByRole('button', { name: 'Add model' }));
+    await screen.findByText(/not deployed/);
+    type(rpm(), 'abc');
+    const retry = screen.getByRole('button', { name: 'Retry' }) as HTMLButtonElement;
+    expect(retry.disabled).toBe(true);
+    fireEvent.click(retry);
+    expect(api.batchAddModels).toHaveBeenCalledTimes(1); // the half-typed limit was not sent as "no limit"
+  });
+
+  it('sends rateLimit when adding one model, and leaves it out when untouched', async () => {
+    renderDialog(vi.fn(), vi.fn(), { provider: REMOTE_EMBEDDING_PROVIDER, capability: 'embedding' });
+    fireEvent.change(screen.getByPlaceholderText('API key'), { target: { value: 'sk-1' } });
+    addModelIds(['emb-a']);
+    fireEvent.click(screen.getByRole('button', { name: 'Add model' }));
+    await waitFor(() => expect(api.addProvider).toHaveBeenCalledTimes(1));
+    expect(api.addProvider.mock.calls[0][0].configuration).not.toHaveProperty('rateLimit');
+  });
+
+  it('does not render the inputs for a text model, or for a built-in embedding provider', () => {
+    renderDialog(vi.fn(), vi.fn(), { mode: 'edit', provider: MANUAL_PROVIDER, capability: 'text_generation', editModel: stored() });
+    expect(screen.queryByLabelText('Requests per minute (RPM)')).toBeNull();
+    cleanup();
+    renderEdit(undefined, LOCAL_EMBEDDING_PROVIDER);
+    expect(screen.queryByLabelText('Requests per minute (RPM)')).toBeNull();
+    expect(screen.queryByLabelText('Tokens per minute (TPM)')).toBeNull();
+  });
+
+  describe('a very low limit', () => {
+    it('shows a warning below 60 requests per minute, and saving still works', async () => {
+      renderEdit({ requestsPerMinute: 3000, tokensPerMinute: 1000000 });
+      expect(screen.queryByTestId('ai-model-rate-limit-warning')).toBeNull();
+      type(rpm(), '30');
+      expect(screen.getByTestId('ai-model-rate-limit-warning').textContent).toContain('Below 60 requests per minute');
+      expect((screen.getByRole('button', { name: 'Update model' }) as HTMLButtonElement).disabled).toBe(false);
+      expect((await update()).rateLimit).toEqual({ requestsPerMinute: 30, tokensPerMinute: 1000000 });
+    });
+
+    it('shows a warning below 10,000 tokens per minute naming the largest chunk, and saving still works', async () => {
+      renderEdit();
+      type(tpm(), '8000');
+      const warning = screen.getByTestId('ai-model-rate-limit-warning').textContent ?? '';
+      expect(warning).toContain('Below 10,000 tokens per minute');
+      // 60 seconds of 85% of 8000 tokens per minute = 6800
+      expect(warning).toContain('about 6,800 tokens');
+      expect(warning).toContain('60 seconds');
+      expect((await update()).rateLimit).toEqual({ requestsPerMinute: null, tokensPerMinute: 8000 });
+    });
+
+    it('shows no warning at the floor itself', () => {
+      renderEdit();
+      type(rpm(), '60');
+      type(tpm(), '10000');
+      expect(screen.queryByTestId('ai-model-rate-limit-warning')).toBeNull();
+    });
+  });
+
+  it.each([['0'], ['-5'], ['1.5'], ['abc'], ['1000000001'], ['1e3']])(
+    'refuses to save %s, and says why',
+    (text) => {
+      renderEdit();
+      type(rpm(), text);
+      expect(screen.getByRole('alert').textContent).toContain('Enter a whole number from 1 to 1,000,000,000');
+      expect((screen.getByRole('button', { name: 'Update model' }) as HTMLButtonElement).disabled).toBe(true);
+    },
+  );
 });

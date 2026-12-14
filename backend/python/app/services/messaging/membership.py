@@ -1,7 +1,7 @@
 """Which members of the indexing consumer groups follow the stored-write protocol.
 
 An indexing pod that writes the stored record by compare-and-set names its Kafka ``client_id`` and
-its Redis consumer with ``/sp3`` (``storage_protocol``). A live member without it is an older pod
+its Redis consumer with ``/sp4`` (``storage_protocol``). A live member without it is an older pod
 whose in-place writes do not invalidate a servable run first. This module finds such members and
 publishes the result, so that:
 
@@ -45,9 +45,18 @@ ENTRY_TTL_SECONDS = 300
 REDIS_IDLE_LIVE_MS = 10 * 60 * 1000
 #: How long an evaluated result is reused by a reader.
 READER_CACHE_SECONDS = 30.0
+# shortcut: the stream discovery walks the whole keyspace, about keyspace / COUNT calls, twice per cycle; near 4M keys at a
+# busy loop's ~3 ms per call that outlasts the check period again (the slow-check warning says so); then raise the count
+# or keep the replay set out of this keyspace.
+#: Keys per SCAN call of the stream discovery.
+STREAM_SCAN_COUNT = 1000
 
 #: Kafka's answer for a group that does not exist (no consumer has ever joined it).
 GROUP_ID_NOT_FOUND = 69
+
+# redis-py's per-command option (``redis.client.NEVER_DECODE``) for raw replies; spelled here so this module needs no
+# client import (only the connection providers import one).
+NEVER_DECODE = "NEVER_DECODE"
 
 _registered: dict[str, set[str]] = {}
 _expected: dict[str, set[str]] = {}
@@ -95,12 +104,17 @@ class MembershipResult:
     untagged: list[str] = field(default_factory=list)
     groups_checked: list[str] = field(default_factory=list)
     groups_expected: list[str] = field(default_factory=list)
+    #: Untagged members with idle consumers counted as live (``None``: not measured, which fails closed for the swap check).
+    untagged_any: list[str] | None = None
 
     def entry(self) -> dict[str, Any]:
-        return {
+        entry = {
             "checkedAt": self.checked_at, "untagged": self.untagged,
             "groupsChecked": self.groups_checked, "groupsExpected": self.groups_expected,
         }
+        if self.untagged_any is not None:
+            entry["untaggedAny"] = self.untagged_any
+        return entry
 
 
 @dataclass(frozen=True)
@@ -146,6 +160,21 @@ def evaluate(entries: list[Any], now_ms: int, stale_ms: int = STALE_AFTER_MS) ->
     return MembershipVerdict(True)
 
 
+def evaluate_strict(entries: list[Any], now_ms: int, stale_ms: int = STALE_AFTER_MS) -> MembershipVerdict:
+    """:func:`evaluate`, with idle consumers counted as live, for the checks that guard a deletion. An entry that did not
+    measure that (an older writer) proves nothing, so the verdict is stale."""
+    fresh = [
+        e for e in entries
+        if isinstance(e, dict) and isinstance(e.get("checkedAt"), (int, float)) and now_ms - e["checkedAt"] <= stale_ms
+    ]
+    if any(not isinstance(e.get("untaggedAny"), list) for e in fresh):
+        return MembershipVerdict(False, (), "stale")
+    any_untagged = sorted({n for e in fresh for n in _names(e.get("untaggedAny"))})
+    if any_untagged:
+        return MembershipVerdict(False, tuple(any_untagged), "untagged")
+    return evaluate(entries, now_ms, stale_ms)
+
+
 async def kafka_untagged(admin_factory: Callable[[], Any], groups: list[str]) -> list[str]:
     """Client ids of live members of *groups* without the tag.
 
@@ -179,9 +208,30 @@ async def kafka_untagged(admin_factory: Callable[[], Any], groups: list[str]) ->
     return sorted(set(names))
 
 
-async def redis_untagged(redis: Any, group_streams: dict[str, list[str]]) -> list[str]:  # noqa: ANN401
+async def redis_group_streams(redis: Any, groups: dict[str, list[str]]) -> dict[str, list[str]]:  # noqa: ANN401
+    """Each group's streams: its topics, and every ``<topic>.<n>`` lane stream of any lane count (an older pod may run
+    another), found by one scan over the stream keys. Matched by prefix, so a topic's own characters are never read as a
+    pattern. ``SCAN ... TYPE`` needs Redis 6.0: an older server refuses it, the check fails and nothing is published.
+
+    The names come back undecoded, whatever the client does: a key name may be any bytes, and an unrelated one that is not
+    UTF-8 must not fail every check. Only a name a group matches is decoded (strictly, so an unreadable lane fails it)."""
+    found = {group: set(topics) for group, topics in groups.items()}
+    prefixes = {group: [(topic.encode(), f"{topic}.".encode()) for topic in topics] for group, topics in groups.items()}
+    async for raw in redis.scan_iter(count=STREAM_SCAN_COUNT, _type="stream", **{NEVER_DECODE: True}):
+        key = raw if isinstance(raw, bytes) else str(raw).encode()
+        for group, names in prefixes.items():
+            if any(key == topic or key.startswith(lane) for topic, lane in names):
+                found[group].add(key.decode())
+    return {group: sorted(keys) for group, keys in found.items()}
+
+
+async def redis_untagged(
+    redis: Any, group_streams: dict[str, list[str]], *, idle_live_ms: int | None = REDIS_IDLE_LIVE_MS  # noqa: ANN401
+) -> list[str]:
     """Names of live consumers without the tag. A consumer is live when it has entries pending,
-    or was idle for less than ten minutes (a parked blocking read shows a small idle time)."""
+    or was idle for less than ten minutes (a parked blocking read shows a small idle time).
+    ``idle_live_ms=None`` counts every consumer of the group as live, however long it has been idle: an idle older
+    pod can still hold a sweep lease and run its sweeps."""
     names: set[str] = set()
     for group, streams in group_streams.items():
         for stream in streams:
@@ -199,7 +249,7 @@ async def redis_untagged(redis: Any, group_streams: dict[str, list[str]]) -> lis
                 idle = int(consumer.get("idle", consumer.get(b"idle", 0)))
                 if is_tagged(name):
                     continue
-                if pending > 0 or idle < REDIS_IDLE_LIVE_MS:
+                if pending > 0 or idle_live_ms is None or idle < idle_live_ms:
                     names.add(name)
     return sorted(names)
 
@@ -220,12 +270,14 @@ class MembershipPublisher:
         *,
         holder: str | None = None,
         is_leader: Callable[[], Awaitable[bool]] | None = None,
+        check_any: Callable[[dict[str, list[str]]], Awaitable[list[str]]] | None = None,
         now_ms: Callable[[], int] = lambda: int(time.time() * 1000),
         groups: Callable[[], dict[str, list[str]]] = groups_to_check,
         expected: Callable[[], dict[str, list[str]]] = expected_groups,
     ) -> None:
         self.logger = logger
         self._check = check
+        self._check_any = check_any
         self._put = put
         self.holder = holder or uuid4().hex[:12]
         self._is_leader = is_leader
@@ -250,7 +302,21 @@ class MembershipPublisher:
         except Exception as exc:
             self.logger.warning("Indexing membership check failed: %s: %s", type(exc).__name__, exc)
             return None
-        result = MembershipResult(started, sorted(set(untagged)), sorted(groups), expected)
+        untagged_any = None
+        if self._check_any is not None:
+            try:
+                untagged_any = sorted(set(await self._check_any(groups)))
+            except Exception as exc:
+                self.logger.warning("Indexing membership check (idle members included) failed: %s: %s", type(exc).__name__, exc)
+        took_ms = self._now_ms() - started
+        # Just before the next write the newest entry is about 2 x check + period old: past one period it is stale part of every cycle.
+        if took_ms > CHECK_PERIOD_SECONDS * 1000:
+            self.logger.warning(
+                "Indexing membership check took %.0fs, longer than its %.0fs period: readers find the result stale "
+                "(older than %.0fs) for part of every cycle, which holds artifact reads and pauses stored-record retention",
+                took_ms / 1000, CHECK_PERIOD_SECONDS, STALE_AFTER_MS / 1000,
+            )
+        result = MembershipResult(started, sorted(set(untagged)), sorted(groups), expected, untagged_any)
         await self._put(f"{MEMBERSHIP_DIRECTORY}{self.holder}", result.entry(), ENTRY_TTL_SECONDS)
         if result.untagged:
             self.logger.warning(
@@ -285,17 +351,25 @@ class MembershipReader:
         self._now_ms = now_ms
         self._monotonic = monotonic
         self._cached: tuple[float, MembershipVerdict] | None = None
+        self._strict = MembershipVerdict(False, (), "stale")
 
     async def verdict(self) -> MembershipVerdict:
         now = self._monotonic()
         if self._cached is not None and now - self._cached[0] < READER_CACHE_SECONDS:
             return self._cached[1]
         try:
-            verdict = evaluate(await self._read(), self._now_ms())
+            entries = await self._read()
+            verdict = evaluate(entries, self._now_ms())
+            self._strict = evaluate_strict(entries, self._now_ms())
         except Exception:
-            verdict = MembershipVerdict(False, (), "stale")
+            verdict = self._strict = MembershipVerdict(False, (), "stale")
         self._cached = (now, verdict)
         return verdict
+
+    async def strict_verdict(self) -> MembershipVerdict:
+        """The verdict with idle consumers counted as live (see :func:`evaluate_strict`), cached with :meth:`verdict`."""
+        await self.verdict()
+        return self._strict
 
 
 async def read_entries_from_config(config_service: Any) -> list[Any]:  # noqa: ANN401

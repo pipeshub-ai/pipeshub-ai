@@ -166,6 +166,32 @@ def record_property_projection(outcome: str) -> None:
     PROPERTY_PROJECTIONS.inc(outcome)
 
 
+# outcome: malformed (a pushed values member that does not convert), superseded (the run's bytes are not the
+# revision the record names now), unbound (the record names no pushed revision to compare with), unbound_input (the
+# run was not handed the downloaded bytes, so there is nothing to hash). Nothing is projected.
+PUSHED_PROPERTIES_REFUSED = METRICS_BACKEND.counter(
+    "pipeshub_pushed_properties_refused_total",
+    "Pushed property values an index run did not take, by reason",
+    ["outcome"],
+)
+
+
+def pushed_properties_refused(outcome: str) -> None:
+    PUSHED_PROPERTIES_REFUSED.inc(outcome)
+
+
+# outcome: skipped_live (the delete is for an earlier life of an id that is live again; its id-keyed steps were left).
+RECORD_DELETE_GUARD = METRICS_BACKEND.counter(
+    "pipeshub_record_delete_guard_total",
+    "deleteRecord events whose id-keyed cleanup was skipped because the record is live again",
+    ["outcome"],
+)
+
+
+def record_delete_guard(outcome: str) -> None:
+    RECORD_DELETE_GUARD.inc(outcome)
+
+
 PROPERTY_VALUES_DROPPED = METRICS_BACKEND.counter(
     "pipeshub_record_property_values_dropped_total",
     "Property values not projected because they do not fit their property's stored form",
@@ -175,3 +201,31 @@ PROPERTY_VALUES_DROPPED = METRICS_BACKEND.counter(
 
 def record_property_value_dropped() -> None:
     PROPERTY_VALUES_DROPPED.inc()
+
+
+# Records the property sweep looked at, by outcome: the projection's own (written, current, failed,
+# fenced_by_generation, superseded, content_changed, contention, no_stamp), or skipped_busy (a record being
+# indexed is left to that run) and error (an unexpected exception for that record).
+PROPERTY_SWEEP_ROWS = METRICS_BACKEND.counter(
+    "pipeshub_record_property_sweep_rows_total",
+    "Records the property projection sweep processed, by outcome",
+    ["outcome"],
+)
+
+
+def record_property_sweep_row(outcome: str) -> None:
+    PROPERTY_SWEEP_ROWS.inc(outcome)
+
+
+# kind: seek (records written since the watermark), walk (every stale record of a connector),
+# walk_index_unavailable (a walk run because the change index is absent or still building).
+# outcome: done, stopped (lease or epoch lost, or the flag turned off), not_leader, not_due, failed.
+PROPERTY_SWEEP_LAPS = METRICS_BACKEND.counter(
+    "pipeshub_record_property_sweep_laps_total",
+    "Property projection sweep laps over one scope, by kind and outcome",
+    ["kind", "outcome"],
+)
+
+
+def record_property_sweep_lap(kind: str, outcome: str) -> None:
+    PROPERTY_SWEEP_LAPS.inc(kind, outcome)

@@ -7,9 +7,10 @@
  * the request, and the repository is addressed only by an opaque key.
  */
 
+import { markRequestError } from '../../../libs/middlewares/access-log.middleware';
+import { classifyRequestError } from '../../../libs/utils/error-class';
 import { NextFunction, Response } from 'express';
 import { AuthenticatedUserRequest } from '../../../libs/middlewares/types';
-import { Logger } from '../../../libs/services/logger.service';
 import { UnauthorizedError } from '../../../libs/errors/http.errors';
 import { AppConfig } from '../../tokens_manager/config/config';
 import { HttpMethod } from '../../../libs/enums/http-methods.enum';
@@ -19,11 +20,39 @@ import {
   handleConnectorResponse,
 } from '../../tokens_manager/utils/connector.utils';
 
-const logger = Logger.getInstance({ service: 'LocalReposController' });
-
 const LOCAL_REPOS_BASE = '/api/v1/local-repos';
 // A batch of files is up to a few MiB of source; the mirror write is local disk.
 export const LOCAL_REPOS_PROXY_TIMEOUT_MS = 120_000;
+
+const REFUSAL_CODES: Record<number, string> = {
+  413: 'HTTP_PAYLOAD_TOO_LARGE',
+  503: 'HTTP_SERVICE_UNAVAILABLE',
+  507: 'HTTP_INSUFFICIENT_STORAGE',
+};
+
+/**
+ * A refusal of the connectors service that carries a machine code (`detail.reasonCode`: body_too_large, too_many_entries, batch_too_large,
+ * repository_busy, disk_full, ...) is passed on as it is, plus the envelope every other error of this API has, `error.reasonCode`, so a client
+ * reads one key whichever layer refused.
+ */
+export function withReasonCode(status: number, refusal: object): object {
+  const detail = (refusal as { detail?: unknown }).detail;
+  if (typeof detail !== 'object' || detail === null) return refusal;
+  const { reasonCode, message } = detail as {
+    reasonCode?: unknown;
+    message?: unknown;
+  };
+  if (typeof reasonCode !== 'string') return refusal;
+  return {
+    ...refusal,
+    error: {
+      code: REFUSAL_CODES[status] ?? `HTTP_${status}`,
+      message:
+        typeof message === 'string' ? message : 'The request was refused.',
+      reasonCode,
+    },
+  };
+}
 
 type HttpMethodValue = (typeof HttpMethod)[keyof typeof HttpMethod];
 
@@ -88,17 +117,26 @@ function proxy(
           },
         );
         // The connectors service answers a refusal with a body the client is meant to read ({ detail }; a quota refusal of an upload also says
-        // which files were stored). Passed on as it is, with its status: the generic error mapping would turn a 413 into a 500 and drop it.
+        // which files were stored). Passed on as it is, with its status: the generic error envelope would drop `stored` and `rejected`.
         const status = connectorResponse.statusCode;
         const refusal: unknown = connectorResponse.data;
         if (
           typeof status === 'number' &&
           status >= 400 &&
-          status < 500 &&
           typeof refusal === 'object' &&
-          refusal !== null
+          refusal !== null &&
+          // a client error, or a server refusal that names itself (repository_busy, disk_full): not an opaque failure of the service
+          (status < 500 || 'error' in withReasonCode(status, refusal))
         ) {
-          res.status(status).json(refusal);
+          // The service says when to come back (a busy repository: Retry-After); only a well-formed value is passed on.
+          const retryAfter =
+            connectorResponse.headers?.['retry-after'] ??
+            connectorResponse.headers?.['Retry-After'];
+          if (typeof retryAfter === 'string' && /^\d{1,9}$/.test(retryAfter)) {
+            res.setHeader('Retry-After', retryAfter);
+          }
+          markRequestError(res, classifyRequestError(undefined, status)); // this proxy answers the refusal itself: the access line says why it failed
+          res.status(status).json(withReasonCode(status, refusal));
           return;
         }
         handleConnectorResponse(
@@ -108,10 +146,6 @@ function proxy(
           `${action} failed`,
         );
       } catch (error: unknown) {
-        logger.error(`Error in local repositories proxy: ${action}`, {
-          error: error instanceof Error ? error.message : String(error),
-          userId: req.user?.userId as unknown,
-        });
         next(handleBackendError(error, action));
       }
     };

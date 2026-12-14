@@ -17,6 +17,8 @@ from app.utils.env_config import env_seconds
 if TYPE_CHECKING:
     from redis.asyncio import Redis
 
+    from app.services.redis.advisory import Outage
+
 LOCK_TTL_MS = 120_000
 
 _RENEW_LUA = "if redis.call('GET', KEYS[1]) == ARGV[1] then return redis.call('PEXPIRE', KEYS[1], ARGV[2]) end return 0"
@@ -166,6 +168,11 @@ def refresh_name(org_id: str, record_id: str, event_id: str) -> str:
     return f"pc:refresh:{{{org_id}:{record_id}}}:{event_id}"
 
 
+def refresh_done_name(org_id: str, record_id: str, event_id: str) -> str:
+    """The marker that a refresh run under ``event_id`` has ended (a second event of the same refresh is a no-op)."""
+    return f"pc:refreshdone:{{{org_id}:{record_id}}}:{event_id}"
+
+
 class LockBackend(Protocol):
     #: True when every replica sees this backend's locks and markers (Redis); False for one process's own.
     shared: bool
@@ -180,8 +187,9 @@ class LockBackend(Protocol):
 
     async def release(self, name: str, token: str) -> None: ...
 
-    async def mark(self, name: str, ttl_ms: int) -> None:
-        """Sets a marker that reads as set until it lapses."""
+    async def mark(self, name: str, ttl_ms: int, value: str = "1") -> None:
+        """Sets a marker that reads as set until it lapses. ``value`` is what ``marker_value`` reads back (a delete
+        stores its time in ms; a marker of an older release holds ``1``)."""
 
     async def mark_if_owned(self, name: str, ttl_ms: int, lock_name: str, token: str) -> bool:
         """Sets the marker only while ``token`` still holds ``lock_name``, in one atomic step; False when it does not."""
@@ -189,15 +197,25 @@ class LockBackend(Protocol):
     async def is_marked(self, name: str) -> bool:
         """Raises when unreachable: a caller that cannot tell must not assume the marker is absent."""
 
+    async def marker_value(self, name: str) -> str | None:
+        """The marker's value, None when it is not set. One single-key read. Raises when unreachable."""
+
 
 class RedisLocks:
     """Keys are ``<ns>:pc:...``, the namespace of the messaging client (``REDIS_KEY_NAMESPACE``), when it is set."""
 
     shared = True
 
-    def __init__(self, client: "Redis", key_namespace: str = "") -> None:
+    def __init__(
+        self, client: "Redis", key_namespace: str = "", *, advisory: "Redis | None" = None,
+        outage: "Outage | None" = None,
+    ) -> None:
         self._client = client
         self._prefix = f"{key_namespace}:" if key_namespace else ""
+        #: A client without retries and with short limits, for the reads that only help (``marker_value``): an existence
+        #: check goes on without a marker it cannot read, so it must not wait out the standard client's retries.
+        self._advisory = advisory
+        self._outage = outage
 
     def key_of(self, name: str) -> str:
         return f"{self._prefix}{name}"
@@ -215,8 +233,8 @@ class RedisLocks:
     async def release(self, name: str, token: str) -> None:
         await self._client.eval(_RELEASE_LUA, 1, self.key_of(name), token)  # type: ignore[misc]
 
-    async def mark(self, name: str, ttl_ms: int) -> None:
-        await self._client.set(self.key_of(name), "1", px=ttl_ms)
+    async def mark(self, name: str, ttl_ms: int, value: str = "1") -> None:
+        await self._client.set(self.key_of(name), value, px=ttl_ms)
 
     async def mark_if_owned(self, name: str, ttl_ms: int, lock_name: str, token: str) -> bool:
         return bool(await self._client.eval(  # type: ignore[misc]
@@ -225,6 +243,21 @@ class RedisLocks:
 
     async def is_marked(self, name: str) -> bool:
         return bool(await self._client.exists(self.key_of(name)))
+
+    async def marker_value(self, name: str) -> str | None:
+        if self._advisory is None or self._outage is None:
+            value = await self._client.get(self.key_of(name))
+        else:
+            self._outage.check()
+            try:
+                value = await self._advisory.get(self.key_of(name))
+            except Exception as exc:
+                self._outage.failed(exc)
+                raise
+            self._outage.ok()
+        if value is None:
+            return None
+        return value.decode() if isinstance(value, bytes) else str(value)
 
 
 class InProcessLocks:
@@ -237,6 +270,7 @@ class InProcessLocks:
 
     def __init__(self) -> None:
         self._held: dict[str, tuple[str, float]] = {}
+        self._values: dict[str, str] = {}
         self._clock = time.monotonic
         #: Event loops on several threads share one instance (the fallback of a Redis that cannot be reached).
         self._mutex = threading.Lock()
@@ -270,9 +304,10 @@ class InProcessLocks:
             if held is not None and held[0] == token:
                 del self._held[name]
 
-    async def mark(self, name: str, ttl_ms: int) -> None:
+    async def mark(self, name: str, ttl_ms: int, value: str = "1") -> None:
         with self._mutex:
             self._held[name] = ("marker", self._clock() + ttl_ms / 1000)
+            self._values[name] = value
 
     async def mark_if_owned(self, name: str, ttl_ms: int, lock_name: str, token: str) -> bool:
         with self._mutex:
@@ -286,6 +321,13 @@ class InProcessLocks:
         with self._mutex:
             held = self._held.get(name)
             return held is not None and held[1] > self._clock()
+
+    async def marker_value(self, name: str) -> str | None:
+        with self._mutex:
+            held = self._held.get(name)
+            if held is None or held[0] != "marker" or held[1] <= self._clock():
+                return None
+            return self._values.get(name, "1")
 
     def expire_all(self) -> None:
         """Test hook: every held lock lapses, as a dead holder's does (markers stay)."""

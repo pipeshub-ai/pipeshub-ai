@@ -116,14 +116,15 @@ async def test_the_org_user_read_lists_users_only_and_a_failure_is_no_users_unle
     graph: IGraphDBProvider, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     run = uuid.uuid4().hex[:10]
-    org_id, user, group = f"org-users-{run}", f"user-{run}", f"group-{run}"
+    org_id, user, group, off = f"org-users-{run}", f"user-{run}", f"group-{run}", f"off-{run}"
     try:
         assert await graph.batch_upsert_nodes(
             [{"id": org_id, "accountType": "enterprise", "isActive": True, "name": "org users", **STAMPS}],
             collection=CollectionNames.ORGS.value,
         )
         assert await graph.batch_upsert_nodes(
-            [{"id": user, "userId": user, "orgId": org_id, "email": f"{user}@example.com", "isActive": True, **STAMPS}],
+            [{"id": user, "userId": user, "orgId": org_id, "email": f"{user}@example.com", "isActive": True, **STAMPS},
+             {"id": off, "userId": off, "orgId": org_id, "email": f"{off}@example.com", "isActive": False, **STAMPS}],
             collection=CollectionNames.USERS.value,
         )
         assert await graph.batch_upsert_nodes(
@@ -134,10 +135,12 @@ async def test_the_org_user_read_lists_users_only_and_a_failure_is_no_users_unle
         assert await graph.batch_create_edges(
             [{"from_id": key, "from_collection": coll, "to_id": org_id, "to_collection": CollectionNames.ORGS.value,
               "entityType": "ORGANIZATION", **STAMPS}
-             for key, coll in ((user, CollectionNames.USERS.value), (group, CollectionNames.RECORD_GROUPS.value))],
+             for key, coll in ((user, CollectionNames.USERS.value), (off, CollectionNames.USERS.value),
+                               (group, CollectionNames.RECORD_GROUPS.value))],
             collection=CollectionNames.BELONGS_TO.value,
         )
-        assert {u.get("_key") or u.get("id") for u in await graph.get_users(org_id, active=False)} == {user}
+        assert {u.get("_key") or u.get("id") for u in await graph.get_users(org_id, active=False)} == {user, off}
+        assert {u.get("_key") or u.get("id") for u in await graph.get_users(org_id)} == {user}
 
         def down(*_a: object, **_k: object) -> object:
             raise RuntimeError("store down")
@@ -153,5 +156,5 @@ async def test_the_org_user_read_lists_users_only_and_a_failure_is_no_users_unle
     finally:
         with contextlib.suppress(Exception):
             await graph.delete_nodes_and_edges([group], CollectionNames.RECORD_GROUPS.value)
-            await graph.delete_nodes_and_edges([user], CollectionNames.USERS.value)
+            await graph.delete_nodes_and_edges([user, off], CollectionNames.USERS.value)
             await graph.delete_nodes_and_edges([org_id], CollectionNames.ORGS.value)

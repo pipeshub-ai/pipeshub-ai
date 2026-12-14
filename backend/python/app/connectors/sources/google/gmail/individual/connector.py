@@ -31,6 +31,7 @@ from app.connectors.core.base.connector.connector_service import (
 )
 from app.connectors.core.base.error.stream_errors import (
     connector_not_ready,
+    is_source_outage,
     map_source_status,
     not_downloadable,
     not_found_at_source,
@@ -77,18 +78,24 @@ from app.connectors.sources.google.common.datasource_refresh import (
     refresh_google_datasource_credentials,
 )
 from app.connectors.sources.google.common.gmail_call_policy import GmailCallPolicy
+from app.connectors.sources.google.common.gmail_drive_links import keep_placeholder
 from app.connectors.sources.google.common.gmail_endpoint import gmail_api_base_url
 from app.connectors.sources.google.common.gmail_errors import classify
 from app.connectors.sources.google.common.gmail_mailbox_sync import (
     GmailMailboxApi,
     GmailMailboxSync,
     MailboxWindow,
+    RecordsIncomplete,
 )
 from app.connectors.sources.google.common.gmail_message_parts import decode_body_data, find_message_part
 from app.connectors.sources.google.common.gmail_notices import GmailNotices
 from app.connectors.sources.google.common.gmail_sync_health import GmailSyncHealth
 from app.connectors.sources.google.common.gmail_received_date_query import (
     build_gmail_received_date_threads_query,
+)
+from app.connectors.sources.google.drive.utils.folder_filter_utils import (
+    http_error_summary,
+    sharing_refused,
 )
 from app.connectors.sources.google.gmail.talon_utils import quotations
 from app.connectors.sources.microsoft.common.msgraph_client import RecordUpdate
@@ -128,6 +135,13 @@ _GMAIL_DOWNLOAD_CHUNK_SIZE = 4 * 1024 * 1024
     .with_description("Sync emails and messages from Gmail")\
     .with_categories(["Email"])\
     .with_scopes([ConnectorScope.PERSONAL.value])\
+    .with_resilience_config(
+        # The vendor's quota is the org's shared budget (app.services.rate_budget.families), which this policy
+        # takes from; the rate is this process's own cap when that budget is unreachable. Retries stay the
+        # connector's own (max_retries 0), as before.
+        rate_limit=100,
+        max_retries=0,
+    )\
     .with_permission_model(PermissionModel.APP_LEVEL)\
     .with_auth([
         AuthBuilder.type(AuthType.OAUTH).oauth(
@@ -338,6 +352,7 @@ class GoogleGmailIndividualConnector(BaseConnector):
                 self.gmail_data_source = GoogleGmailDataSource(
                     self.gmail_client.get_client(),
                     executor=self._gmail_executor,
+                    resilience=self.resilience,
                 )
 
                 self.logger.info(
@@ -792,6 +807,7 @@ class GoogleGmailIndividualConnector(BaseConnector):
         attachment_info: Dict,
         parent_mail_permissions: List[Permission],
         external_record_group_id: str,
+        read_again: list[str] | None = None,
     ) -> Optional[RecordUpdate]:
         """
         Process a single Gmail attachment and create a FileRecord.
@@ -802,6 +818,8 @@ class GoogleGmailIndividualConnector(BaseConnector):
             attachment_info: Attachment metadata dict with attachmentId, driveFileId, filename, mimeType, size
             parent_mail_permissions: Permissions from parent mail (attachments inherit these)
             external_record_group_id: Mailbox group key from parent message labelIds (matches MailRecord)
+            read_again: Gets the Drive file id when Google did not answer for a linked file just now
+                (`keep_placeholder`): the message is to be read again on a later sync
 
         Returns:
             RecordUpdate object or None
@@ -824,6 +842,7 @@ class GoogleGmailIndividualConnector(BaseConnector):
                 return None
 
             # For Drive files, always fetch metadata from Drive API
+            drive_lookup_error: Exception | None = None
             if is_drive_file and drive_file_id:
                 try:
                     # Create Drive client for the user (individual connector)
@@ -844,14 +863,15 @@ class GoogleGmailIndividualConnector(BaseConnector):
                     # call, so run it off the event loop to avoid blocking other work.
                     metadata_request = drive_service.files().get(
                         fileId=drive_file_id,
-                        fields="id,name,mimeType,size"
+                        fields="id,name,mimeType,size",
+                        supportsAllDrives=True,
                     )
                     drive_data_source = GoogleDriveDataSource(
                         drive_service,
                         executor=self._gmail_executor,
                     )
                     file_metadata = await drive_data_source.execute(
-                        metadata_request.execute
+                        functools.partial(metadata_request.execute, num_retries=GOOGLE_HTTP_NUM_RETRIES)
                     )
 
                     if file_metadata:
@@ -869,16 +889,30 @@ class GoogleGmailIndividualConnector(BaseConnector):
                             f"Skipping the Google Drive file {drive_file_id} linked from message "
                             f"{message_id}: this Gmail connection is allowed to read mail but "
                             "not Google Drive, so the file can't be opened. The email itself "
-                            "is still indexed."
+                            f"is still indexed. ({http_error_summary(e)})"
                         )
                         return None
-                    self.logger.warning(
-                        f"⚠️ Failed to fetch Drive file metadata for {drive_file_id}: {str(e)}"
-                    )
-                    # Continue with existing values from attachment_info
+                    if sharing_refused(e):
+                        # A 404, or a 403 whose every reason is a permission refusal of this file: the
+                        # mailbox owner cannot open it, so it could never be downloaded or indexed. Any
+                        # other refusal (a quota, domainPolicy, no reason) keeps the record below.
+                        self.logger.info(
+                            f"Skipping the Google Drive file {drive_file_id} linked from message "
+                            f"{message_id}: the mailbox owner cannot open it. The email itself is "
+                            f"still indexed. ({http_error_summary(e)})"
+                        )
+                        return None
+                    drive_lookup_error = e
 
             # Check for existing record
             existing_record = await self._get_existing_record(stable_attachment_id)
+            if drive_lookup_error is not None and not keep_placeholder(
+                self.logger, drive_file_id, message_id, drive_lookup_error, existing_record, read_again
+            ):
+                if existing_record is not None:
+                    # Not written, so a full sync in progress would unlink it afterwards.
+                    self.data_entities_processor.note_kept_records(self.connector_id, [existing_record.id])
+                return None
             is_new = existing_record is None
             is_updated = False
             metadata_changed = False
@@ -958,6 +992,7 @@ class GoogleGmailIndividualConnector(BaseConnector):
         attachment_infos: List[Dict],
         parent_mail_permissions: List[Permission],
         external_record_group_id: str,
+        read_again: list[str] | None = None,
     ) -> AsyncGenerator[Optional[RecordUpdate], None]:
         """
         Process Gmail attachments and yield RecordUpdate objects.
@@ -978,6 +1013,7 @@ class GoogleGmailIndividualConnector(BaseConnector):
                     attach_info,
                     parent_mail_permissions,
                     external_record_group_id,
+                    read_again,
                 )
 
                 if attach_update:
@@ -1034,6 +1070,7 @@ class GoogleGmailIndividualConnector(BaseConnector):
     ) -> list[tuple[Record, list[Permission]]]:
         """A message's record followed by its attachments' records, with the indexing filters applied."""
         out: list[tuple[Record, list[Permission]]] = []
+        read_again: list[str] = []
         async for mail_update in self._process_gmail_message_generator([message], user_email, thread_id):
             if not mail_update or not mail_update.record:
                 continue
@@ -1047,9 +1084,12 @@ class GoogleGmailIndividualConnector(BaseConnector):
                     self._extract_attachment_infos(message),
                     mail_update.new_permissions or [],
                     mail_record.external_record_group_id,
+                    read_again,
                 )
                 if attach_update and attach_update.record
             ])
+        if read_again:
+            raise RecordsIncomplete(out)
         return out
 
     async def test_connection_and_access(self) -> bool:
@@ -1065,6 +1105,8 @@ class GoogleGmailIndividualConnector(BaseConnector):
             await policy.run(lambda: self.gmail_data_source.users_get_profile(userId="me"), "mailbox check")
             return True
         except Exception as e:
+            if is_source_outage(e):
+                raise
             self.logger.error(f"❌ Gmail connection test failed ({classify(e).value}): {e}")
             return False
 
@@ -1168,7 +1210,7 @@ class GoogleGmailIndividualConnector(BaseConnector):
                     # Download from Drive to temp file
                     with open(temp_file_path, "wb") as f:
                         request = drive_service.files().get_media(
-                            fileId=drive_file_id
+                            fileId=drive_file_id, supportsAllDrives=True
                         )
                         downloader = MediaIoBaseDownload(f, request, chunksize=_GMAIL_DOWNLOAD_CHUNK_SIZE)
 
@@ -1202,7 +1244,7 @@ class GoogleGmailIndividualConnector(BaseConnector):
                 total_bytes = 0
                 try:
                     request = drive_service.files().get_media(
-                        fileId=drive_file_id
+                        fileId=drive_file_id, supportsAllDrives=True
                     )
                     downloader = MediaIoBaseDownload(buffer, request, chunksize=_GMAIL_DOWNLOAD_CHUNK_SIZE)
                     done = False
@@ -1735,6 +1777,8 @@ class GoogleGmailIndividualConnector(BaseConnector):
         if self._sync_health.problems:
             self.last_sync_summary = self._sync_health.summary()
         await GmailNotices(self.notify, self._notification_title, workspace=False).report(self._sync_health)
+
+    full_sync_deletes_unseen = True
 
     def full_sync_coverage(self) -> FullSyncCoverage:
         return self._sync_health.coverage()

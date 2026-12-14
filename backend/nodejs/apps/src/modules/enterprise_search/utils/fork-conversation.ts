@@ -1,4 +1,5 @@
 import {
+  ConflictError,
   ForbiddenError,
   InternalServerError,
   NotFoundError,
@@ -6,23 +7,51 @@ import {
 import { Logger } from '../../../libs/services/logger.service';
 import { ProjectService } from '../../projects/services/project.service';
 import { CONVERSATION_STATUS } from '../constants/constants';
+import { FOREIGN_TURN_STUB } from '../../agent-harness/domain/session-audience';
 import { getConversationRepository } from '../../../libs/repositories/conversation';
 import type {
   ChatSessionDto,
+  EditionRowFilter,
+  MessageDto,
   MessageRow,
   NewMessage,
   SessionScope,
 } from '../../../libs/repositories/conversation/types';
 import type { ConversationRepository } from '../../../libs/repositories/conversation';
+import { partsWithoutToolResults } from '../../../libs/repositories/conversation/record-redaction';
 import { sessionOf } from '../../../libs/repositories/mongo';
 import type { Tx } from '../../../libs/repositories/uow';
-import type { IMessage, IMessagePart } from '../types/conversation.interfaces';
+import {
+  IMessage,
+  IMessagePart,
+  StoredId,
+  TurnSession,
+} from '../types/conversation.interfaces';
 import {
   ArtifactCopier,
   ArtifactCopyMap,
   collectArtifactRefs,
   pointMessageAtCopies,
 } from './fork-artifacts';
+import { detachCopiedRuns } from './copied-runs';
+import { messageActor, withoutOthersSteps } from './viewer-redaction';
+import { appliedFiltersFor } from '../../../libs/utils/applied-filters';
+import {
+  harnessVersionOf,
+  pinForkExecutor,
+} from '../../../libs/repositories/agent-harness/session-fields';
+import { appendMessages, asTurnSession } from './utils';
+import type { CallerIdentity } from '../../../libs/types/caller-identity';
+
+import {
+  answersACard,
+  idOf as idOfValue,
+  rowAuthorOf,
+  visibleRows,
+  withheldCardAnswer,
+  withoutQuote,
+  type ReaderRow,
+} from '../services/conversation/privacy/visibility';
 
 const logger = Logger.getInstance({ service: 'ForkConversation' });
 
@@ -43,6 +72,8 @@ const MESSAGE_COPY_OMIT = new Set([
   'authorUserId',
   // set by a store that projects per row; the copy is the caller's own
   'detailsHidden',
+  // A share is for the chat it was made in.
+  'consent',
 ]);
 
 export function buildForkTitle(
@@ -151,11 +182,88 @@ export function expirePendingApprovals(
   return settled.every((part, i) => part === parts[i]) ? parts : settled;
 }
 
+/**
+ * A collaborator's turn (SS2) as the fork keeps it: the stub "continue
+ * privately" writes. Their answer ran with their access, and the fork's own
+ * runs see its whole history, so the copy must not carry what the owner's
+ * runs in the original saw only as a stub.
+ */
+export function stubCollaboratorTurn(
+  message: IMessage,
+  forkerId: string,
+): IMessage {
+  // Persisted rows are read lean: a missing sender may be stored as null.
+  const sender: unknown = message.senderId;
+  if (sender === undefined || sender === null || idText(sender) === forkerId) {
+    return message;
+  }
+  return {
+    messageType: message.messageType,
+    content: FOREIGN_TURN_STUB,
+    contentFormat: 'MARKDOWN',
+    citations: [],
+    foreignTurn: true,
+  } as unknown as IMessage;
+}
+
+/**
+ * The copy of a message holds the people filter only when the forker is who sent it: the ids and names the
+ * sender chose are theirs (the rule a viewer is shown, `appliedFiltersFor`). `owner` is the source's initiator.
+ */
+export function withPeopleOfSenderOnly(
+  message: IMessage,
+  owner: string,
+  forkerId: string,
+): IMessage {
+  if (message.appliedFilters === undefined) return message;
+  const kept = appliedFiltersFor(
+    message.appliedFilters,
+    messageActor(message, owner),
+    forkerId,
+  );
+  return kept === message.appliedFilters
+    ? message
+    : { ...message, appliedFilters: kept };
+}
+
+/** A stored id as text: a string as is, an ObjectId as its hex. */
+const idText = (id: { toString(): string }): string => id.toString();
+
 function withExpiredApprovals(message: IMessage): IMessage {
   return Array.isArray(message.parts)
     ? { ...message, parts: expirePendingApprovals(message.parts) }
     : message;
 }
+
+/** The rows whose author is who wrote them (`rowAuthorOf`); every other row is whoever asked for it. */
+const WRITTEN_ROWS = new Set(['user_query', 'note']);
+
+/**
+ * The copy of a row that is `authorId`'s own keeps them as its author. The server reads a row with no author as the
+ * chat owner's, which the copier is; a client matching a card's answer to the person it was put to reads only the
+ * stored author, so an answer copied without one answers no card and the card opens again.
+ */
+function withOwnAuthor(
+  message: IMessage,
+  authorId: string | undefined,
+): IMessage {
+  return authorId !== undefined && WRITTEN_ROWS.has(message.messageType)
+    ? { ...message, authorUserId: authorId }
+    : message;
+}
+
+/** The forker's own row: theirs by its author or asker, and, for a turn named only by `senderId`, by its sender. */
+const isForkersOwn = (
+  row: ReaderRow,
+  ownerId: string,
+  userId: string,
+): boolean => {
+  const forker = idOfValue(userId);
+  return (
+    rowAuthorOf(row, ownerId) === forker &&
+    rowAuthorOf(row, idOfValue(row.senderId) ?? ownerId) === forker
+  );
+};
 
 export interface ForkSessionFields {
   sessionType: 'chat' | 'agent';
@@ -165,7 +273,7 @@ export interface ForkSessionFields {
 }
 
 export interface ForkChatSessionResult {
-  conversation: ChatSessionDto;
+  conversation: TurnSession;
   messageCount: number;
 }
 
@@ -174,21 +282,18 @@ export interface ForkChatSessionResult {
  * fork must not put a new chat into a project the caller lost access to.
  */
 export async function resolveForkProjectId(
-  source: ChatSessionDto,
+  source: { projectId?: { toString(): string } | null },
   orgId: string,
   userId: string,
 ): Promise<string | undefined> {
   if (!source.projectId) {
     return undefined;
   }
+  // A stored chat holds a driver id, a repository row a string.
+  const projectId = source.projectId.toString();
   try {
-    await ProjectService.assertAccess(
-      orgId,
-      userId,
-      source.projectId,
-      'viewer',
-    );
-    return source.projectId;
+    await ProjectService.assertAccess(orgId, userId, projectId, 'viewer');
+    return projectId;
   } catch (error) {
     if (error instanceof NotFoundError || error instanceof ForbiddenError) {
       return undefined;
@@ -230,16 +335,20 @@ export async function* messagesUpTo(
  */
 async function copyForkArtifacts(
   copyArtifacts: ArtifactCopier,
-  source: ChatSessionDto,
+  source: { _id: StoredId; orgId: StoredId },
   lastSeq: number,
   forkId: string,
+  rowFilter: EditionRowFilter,
 ): Promise<ArtifactCopyMap> {
-  const contents = await getConversationRepository().listArtifactMarkerContents(
-    source._id,
-    source.orgId,
-    lastSeq,
+  // Only the owner's own turns: a collaborator's artifacts are never copied (SS2).
+  const refs = collectArtifactRefs(
+    await getConversationRepository().listArtifactMarkerContents(
+      String(source._id),
+      String(source.orgId),
+      lastSeq,
+      rowFilter,
+    ),
   );
-  const refs = collectArtifactRefs(contents);
   if (refs.length === 0) {
     return new ArtifactCopyMap([]);
   }
@@ -254,6 +363,125 @@ async function copyForkArtifacts(
   return new ArtifactCopyMap(outcome.copies);
 }
 
+/** A copied message's citation link as the id it names; persisted links are Mixed, so it may name none. */
+function citationIdOf(link: unknown): string | null {
+  if (link === null || typeof link !== 'object') return null;
+  const id: unknown = (link as { citationId?: unknown }).citationId;
+  return id === undefined || id === null ? null : idText(id);
+}
+
+/** Deleted records a fork's copied citations name (already redacted), and whether a copied row may still hold their text. */
+interface ForkDeletedRecords {
+  records: Set<string>;
+  /** A row with no `sourcesRead` was copied with tool results before any deleted record was seen. */
+  unknownCopied: boolean;
+  /** The records rows copied with their tool results on an earlier page read (`sourcesRead`). */
+  readCopied: Set<string>;
+}
+
+const MARKED_CHANGED =
+  'A record this chat cites was deleted while the chat was being copied. Try again.';
+
+/**
+ * Each message's citations pointed at new citation documents of the fork's
+ * own: erasing either conversation deletes the citation documents its
+ * messages name, so a shared one would vanish from the other. A citation
+ * whose document is already gone is dropped, as "continue privately" does.
+ *
+ * A copied citation a redaction already marked is not found again by the deleted-record sweep, so the copied rows
+ * lose the tool results the redaction removed from the original (`redactRecordText`'s rule): a row that cites or
+ * read the record, and a row with no `sourcesRead`. The original's rows may have been read before the redaction
+ * reached them. A row with no `sourcesRead` copied on an earlier page cannot be cleared here, so the fork fails.
+ */
+async function withCopiedCitations(
+  messages: IMessage[],
+  orgId: string,
+  tx: Tx | undefined,
+  repo: ConversationRepository,
+  deleted: ForkDeletedRecords,
+): Promise<IMessage[]> {
+  const ids = [
+    ...new Set(
+      messages.flatMap((message) =>
+        (message.citations ?? []).flatMap((link) => {
+          const id = citationIdOf(link);
+          return id === null ? [] : [id];
+        }),
+      ),
+    ),
+  ];
+  const stored = ids.length === 0 ? [] : await repo.getCitations(ids, orgId);
+  const marked = new Set<string>();
+  for (const c of stored) {
+    const m = c.metadata as
+      { recordDeleted?: unknown; recordId?: unknown } | undefined;
+    if (m?.recordDeleted !== true) continue;
+    marked.add(idText(c._id));
+    if (typeof m.recordId === 'string') deleted.records.add(m.recordId);
+  }
+  // A row on an earlier page was copied with its tool results: its text can no longer be cleared here.
+  if (
+    (deleted.records.size > 0 && deleted.unknownCopied) ||
+    [...deleted.records].some((r) => deleted.readCopied.has(r))
+  ) {
+    throw new ConflictError(MARKED_CHANGED);
+  }
+  const cleared = messages.map((message) => {
+    // A stored row may hold null where the type says absent.
+    const unknownReads = (message.sourcesRead ?? null) === null;
+    const read = (message.sourcesRead as { recordIds?: unknown } | undefined)
+      ?.recordIds;
+    const clear =
+      (message.citations ?? []).some((link) => {
+        const id = citationIdOf(link);
+        return id !== null && marked.has(id);
+      }) ||
+      (Array.isArray(read) &&
+        read.some((r) => deleted.records.has(r as string))) ||
+      (unknownReads && deleted.records.size > 0);
+    const parts = partsWithoutToolResults(message.parts);
+    if (parts === null) return message;
+    if (clear) return { ...message, parts: parts as IMessage['parts'] };
+    if (unknownReads) deleted.unknownCopied = true;
+    if (Array.isArray(read)) {
+      for (const r of read)
+        if (typeof r === 'string') deleted.readCopied.add(r);
+    }
+    return message;
+  });
+  if (stored.length === 0) return cleared;
+  const created = await repo.createCitations(
+    stored.map(({ content, chunkIndex, citationType, metadata }) => ({
+      content,
+      chunkIndex,
+      citationType,
+      metadata,
+    })),
+    tx,
+  );
+  // createCitations answers in the order it was given.
+  const copyOf = new Map(
+    stored.flatMap((source, i) => {
+      const copy = created[i];
+      return copy === undefined ? [] : [[source._id, copy._id] as const];
+    }),
+  );
+  return cleared.map((message) =>
+    Array.isArray(message.citations) && message.citations.length > 0
+      ? {
+          ...message,
+          citations: message.citations.flatMap((link) => {
+            const id = citationIdOf(link);
+            const copy = id === null ? undefined : copyOf.get(id);
+            return copy === undefined
+              ? []
+              : [{ ...link, citationId: copy as never }];
+          }),
+        }
+      : message,
+  );
+}
+
 /** Artifacts copied for a fork before its chat is written. */
 export interface ForkArtifacts {
   forkId: string;
@@ -262,20 +490,25 @@ export interface ForkArtifacts {
 
 /**
  * Copies the artifacts a fork will show, filed under `forkId`, before the
- * fork's chat is written. Call it outside the unit of work: every version is
- * uploaded again, so it can outlive a database transaction, and a retried
- * unit would copy everything a second time.
+ * fork's chat is written. Call it outside any MongoDB transaction: every
+ * version is uploaded again, so it can outlive MongoDB's 60-second transaction
+ * limit, and `withTransaction` reruns its callback on a transient error, which
+ * would copy everything a second time.
  */
 export async function copyArtifactsForFork(
-  source: ChatSessionDto,
+  source: TurnSession,
   messageId: string,
   forkId: string,
   copyArtifacts: ArtifactCopier,
+  /** As `copySessionUpToMessage`'s: only the rows the fork will hold lend it artifacts. */
+  rowFilter: EditionRowFilter = {},
 ): Promise<ForkArtifacts> {
   const forkPoint = await getConversationRepository().findMessage(
-    source._id,
-    source.orgId,
+    String(source._id),
+    String(source.orgId),
     messageId,
+    undefined,
+    rowFilter,
   );
   if (!forkPoint) {
     throw new NotFoundError('Message not found');
@@ -285,50 +518,81 @@ export async function copyArtifactsForFork(
     source,
     forkPoint.seq,
     forkId,
+    rowFilter,
   );
   return { forkId, copies };
+}
+
+/** Rows with the label fields a copy keeps (`provenance`, `labelHistory`), which no ordinary read returns. */
+async function withLabelFields(
+  rows: MessageRow[],
+  orgId: string,
+  repo: ConversationRepository,
+): Promise<Array<Record<string, unknown>>> {
+  const labels = await repo.listMessageLabels(
+    orgId,
+    rows.map((r) => r.dto._id),
+  );
+  return rows.map(({ dto }) => {
+    const label = labels.get(dto._id);
+    return {
+      ...dto,
+      ...(label?.provenance != null && { provenance: label.provenance }),
+      ...(label?.labelHistory !== undefined && {
+        labelHistory: label.labelHistory,
+      }),
+    };
+  });
 }
 
 /**
  * Copy a chat session and every message up to `messageId` (inclusive) into a
  * new session owned by `userId`. The source is left unchanged. Share state is
- * not copied: the fork is private to the caller. Messages are copied in
- * batches so a long thread is never held in memory whole. Without a
- * transaction (a store that cannot give one), a failed copy hides what it
- * already wrote.
+ * not copied — the fork is private to the caller. The copy depends on nothing
+ * of the original's: its messages name none of the original's runs
+ * (`copied`), its citations are its own documents, a collaborator's turn is a
+ * stub, and a durable original gives a durable fork with a clean workspace.
+ * Messages are copied in batches so a long thread is never held in memory
+ * whole. Without a
+ * transaction, a failed copy removes what it already wrote.
  *
  * With `artifacts` (from `copyArtifactsForFork`), the fork is created under
  * the id they were filed under and its messages point at them, so editing in
  * one chat never changes the other.
  */
 export async function copySessionUpToMessage(
-  source: ChatSessionDto,
+  source: TurnSession,
   messageId: string,
   userId: string,
   orgId: string,
   fields: ForkSessionFields,
   tx?: Tx | null,
   artifacts?: ForkArtifacts,
-  repo: ConversationRepository = getConversationRepository(),
+  /** Narrows the rows copied, for a source whose readers do not all see every row. */
+  rowFilter: EditionRowFilter = {},
+  /** The forker's request, which checks of what they may use (an agent behind an answer) call out as. */
+  identity?: CallerIdentity,
 ): Promise<ForkChatSessionResult> {
+  const repo = getConversationRepository();
   const unit = tx ?? undefined;
-  const forkPoint = await repo.findMessage(source._id, orgId, messageId, unit);
+  const sourceId = String(source._id);
+  const forkPoint = await repo.findMessage(
+    sourceId,
+    orgId,
+    messageId,
+    unit,
+    rowFilter,
+  );
   if (!forkPoint) {
     throw new NotFoundError('Message not found');
   }
 
   // Counted before the session exists because its metadata is written once, at
   // creation, and the "forked from here" line is placed by this count.
-  let copiedCount = 0;
-  for await (const batch of messagesUpTo(
-    source._id,
-    orgId,
-    forkPoint.seq,
-    unit,
-    repo,
-  )) {
-    copiedCount += batch.length;
-  }
+  const copiedCount = await repo.countMessages(sourceId, orgId, {
+    rowFilter,
+    maxSeq: forkPoint.seq,
+  });
 
   const conversation = await repo.createSession(
     {
@@ -336,7 +600,11 @@ export async function copySessionUpToMessage(
       orgId,
       userId,
       initiator: userId,
-      title: await forkTitleFor(source, userId, orgId, repo),
+      title: await forkTitleFor(
+        { _id: sourceId, title: source.title, agentKey: source.agentKey },
+        userId,
+        orgId,
+      ),
       lastActivityAt: Date.now(),
       status: CONVERSATION_STATUS.COMPLETE,
       modelInfo: source.modelInfo,
@@ -350,51 +618,103 @@ export async function copySessionUpToMessage(
         projectVisibility: 'private' as const,
       }),
       metadata: {
-        forkedFromConversationId: source._id,
+        forkedFromConversationId: sourceId,
         forkedFromMessageId: messageId,
         forkedMessageCount: copiedCount,
       },
     },
     unit,
   );
+  const forkId = conversation._id;
+  // The fork keeps the original's executor; its first durable run imports the copied messages.
+  await pinForkExecutor(
+    forkId,
+    orgId,
+    await harnessVersionOf(sourceId, String(source.orgId), unit),
+    unit,
+  );
   const copies = artifacts?.copies ?? new ArtifactCopyMap([]);
 
   let messageCount = 0;
-  try {
-    for await (const batch of messagesUpTo(
-      source._id,
-      orgId,
-      forkPoint.seq,
-      unit,
-      repo,
-    )) {
-      await repo.appendMessages(
-        conversation._id,
-        orgId,
-        batch.map(
-          (row) =>
-            pointMessageAtCopies(
-              withExpiredApprovals(
-                stripMessageForCopy(
-                  row.dto as unknown as Record<string, unknown>,
+  const answered = new QuestionsWithAnswers(
+    idOfValue(source.initiator) ?? idOfValue(source.userId),
+    userId,
+  );
+  const ownerId = idOfValue(source.initiator) ?? idOfValue(source.userId) ?? '';
+  const deleted: ForkDeletedRecords = {
+    records: new Set(),
+    unknownCopied: false,
+    readCopied: new Set<string>(),
+  };
+  const append = async (rows: object[]): Promise<void> => {
+    if (rows.length === 0) return;
+    const copied = rows.map((row) =>
+      pointMessageAtCopies(
+        withExpiredApprovals(
+          withPeopleOfSenderOnly(
+            stubCollaboratorTurn(
+              withOwnAuthor(
+                detachCopiedRuns(
+                  stripMessageForCopy(
+                    row as unknown as Record<string, unknown>,
+                  ),
                 ),
+                isForkersOwn(row as ReaderRow, ownerId, userId)
+                  ? userId
+                  : undefined,
               ),
-              copies,
-            ) as unknown as NewMessage,
+              userId,
+            ),
+            ownerId,
+            userId,
+          ),
         ),
+        copies,
+      ),
+    );
+    await appendMessages(
+      forkId,
+      orgId,
+      await withCopiedCitations(copied, orgId, unit, repo, deleted),
+      unit,
+    );
+    messageCount += rows.length;
+  };
+  try {
+    let afterSeq: number | undefined;
+    for (;;) {
+      const page = await repo.listMessages(
+        sourceId,
+        {
+          orgId,
+          afterSeq,
+          maxSeq: forkPoint.seq,
+          limit: FORK_COPY_BATCH_SIZE,
+          rowFilter,
+        },
         unit,
       );
-      messageCount += batch.length;
+      if (page.length === 0) {
+        break;
+      }
+      // Each copy keeps its answer's label; the append binds it to the copy's own version and text.
+      const batch = await withLabelFields(page, orgId, repo);
+      const kept = answered.take(
+        await forkerMaySee(source, forkId, batch, userId, orgId, identity),
+      );
+      await append(kept);
+      afterSeq = page[page.length - 1]?.dto.seq;
     }
+    await append(answered.end());
   } catch (error) {
-    // Without a transaction (no replica set) nothing rolls back: remove the half-copied fork.
-    if (!sessionOf(unit)) {
-      await repo.discardSession(conversation._id, orgId);
+    // Without a transaction (a standalone MongoDB) nothing rolls back: the fork never existed to any reader, so it goes.
+    if (!unit || (unit.store === 'mongo' && !sessionOf(unit))) {
+      await repo.discardSession(forkId, orgId);
     }
     throw error;
   }
 
-  return { conversation, messageCount };
+  return { conversation: asTurnSession(conversation), messageCount };
 }
 
 export interface ForkOrigin {
@@ -502,10 +822,196 @@ export async function resolveForks(
   }
 }
 
-const copyOf = (row: MessageRow): NewMessage =>
-  withExpiredApprovals(
-    stripMessageForCopy(row.dto as unknown as Record<string, unknown>),
+/**
+ * The rows of a batch the forker may take into a chat of their own: what they may see whole now. An
+ * answer they see only because it was shared with them, or not at all, and a shared copy, stay behind: a share is for
+ * the chat it was made in. So does an answer that reached them only through such a share (one built on a shared
+ * answer's text): the rows are judged as the fork will read them, so the fork holds no answer that would only hide
+ * there. So does another person's answer from before labels that they read through the view they had of the chat then:
+ * that view is for the chat it was shared in. Another person's question keeps its words but not an
+ * answer it quotes.
+ */
+/** Another person's rows a fork leaves behind when they come from before labels: an answer, an error and a card. */
+const LEFT_BEHIND_BEFORE_LABELS = new Set([
+  'bot_response',
+  'error',
+  'tool_call',
+]);
+
+async function forkerMaySee<R extends object>(
+  source: TurnSession,
+  forkId: string,
+  batch: R[],
+  userId: string,
+  orgId: string,
+  identity?: CallerIdentity,
+): Promise<Array<ForkRow<R>>> {
+  // Without the forker's identity an agent behind their own answer cannot be checked, and the answer would stay behind.
+  const verdicts = await visibleRows(
+    { userId, orgId, member: true, ...(identity && { identity }) },
+    source,
+    batch,
+    { member: true, fresh: true, chatsRead: [forkId] },
+  );
+  const ownerId = idOfValue(source.initiator) ?? idOfValue(source.userId) ?? '';
+  return batch.flatMap((row) => {
+    const r = row as unknown as ReaderRow;
+    const judged = verdicts.get(String(r._id));
+    const mine = rowAuthorOf(r, ownerId) === idOfValue(userId);
+    if (
+      judged?.verdict !== 'visible' ||
+      (!mine &&
+        judged.basis === 'before_labels' &&
+        LEFT_BEHIND_BEFORE_LABELS.has(String(r.messageType))) ||
+      r.messageType === 'shared_answer'
+    ) {
+      return [];
+    }
+    // A collaborator's turn the harness stored names them by `senderId` alone: theirs, as the reader check reads it.
+    // Only the forker's own row goes as it is.
+    if (isForkersOwn(r, ownerId, userId)) return [{ stored: r, view: row }];
+    // Another person's answer to a card goes as the forker read it: that it was answered, never with what. Their
+    // run's steps are theirs: the fork is the forker's own chat, so no later read would cut them.
+    return [
+      {
+        stored: r,
+        view: withoutOthersSteps(
+          {
+            ...((judged.cardWithheld === true || answersACard(r)
+              ? withheldCardAnswer(withoutQuote(row))
+              : withoutQuote(row)) as Record<string, unknown>),
+          },
+          r.messageType as string | undefined,
+          r,
+        ) as unknown as R,
+      },
+    ];
+  });
+}
+
+/** A row a fork copies: as stored, and as it goes into the fork. */
+interface ForkRow<R extends object = object> {
+  stored: ReaderRow;
+  view: R;
+}
+
+/**
+ * Another person's question goes into a fork only with an answer of its turn: the fork is the forker's own chat, and a
+ * question alone there reads as one they asked and were never answered. The rows after it wait until its turn's answer
+ * is copied, and go in their order; the next question that opens a turn, or the
+ * end of the copy, leaves it behind, and the rest of what waited goes on.
+ */
+class QuestionsWithAnswers {
+  private waiting: ReaderRow | undefined;
+  private held: ForkRow[] = [];
+
+  constructor(
+    private readonly ownerId: string | undefined,
+    private readonly userId: string,
+  ) {}
+
+  /** The rows of `rows` that go now, in order, as they go into the fork. */
+  take(rows: readonly ForkRow[]): object[] {
+    const out: object[] = [];
+    for (const row of rows) {
+      const r = row.stored;
+      if (this.waiting !== undefined) {
+        if (opensTurn(r)) {
+          out.push(...this.end());
+        } else if (this.answersTurn(r)) {
+          out.push(...this.held.map((h) => h.view), row.view);
+          this.held = [];
+          this.waiting = undefined;
+          continue;
+        } else {
+          this.held.push(row);
+          continue;
+        }
+      }
+      if (opensTurn(r) && rowAuthorOf(r, this.ownerId) !== this.userId) {
+        this.waiting = r;
+        this.held = [row];
+        continue;
+      }
+      out.push(row.view);
+    }
+    return out;
+  }
+
+  /**
+   * An answer or failure of the waiting question's turn: one that names no question, or names it or a row that waits
+   * with it (a run carried on by an answer to its card names that answer).
+   */
+  private answersTurn(row: ReaderRow): boolean {
+    if (row.messageType !== 'bot_response' && row.messageType !== 'error')
+      return false;
+    const named = idOfValue(row.inReplyTo);
+    if (named === undefined) return true;
+    return this.held.some((h) => String(h.stored._id) === named);
+  }
+
+  /** What still waits, without the question no answer of its turn came for. */
+  end(): object[] {
+    const rest = this.held
+      .filter((h) => h.stored !== this.waiting)
+      .map((h) => h.view);
+    this.held = [];
+    this.waiting = undefined;
+    return rest;
+  }
+}
+
+/** A question that opens a turn: not the app's answer to a card, which carries one on. */
+const opensTurn = (row: ReaderRow): boolean =>
+  row.messageType === 'user_query' && !answersACard(row);
+
+/** `authorId`: the person the row is the own of, who stays its author in the copy (`withOwnAuthor`). */
+const copyOf = (row: MessageRow, authorId?: string): NewMessage =>
+  withOwnAuthor(
+    withExpiredApprovals(
+      stripMessageForCopy(row.dto as unknown as Record<string, unknown>),
+    ),
+    authorId,
   ) as unknown as NewMessage;
+
+/**
+ * A row of the caller's chat as its Compare branch copies it. The chat is theirs and shared with nobody now, but
+ * others may have written in it while it was: another person's answer to a card goes as they read it, that it was
+ * answered, never with what.
+ */
+const compareCopyOf =
+  (ownerId: string | undefined, userId: string) =>
+  (row: MessageRow): NewMessage => {
+    const dto = row.dto as unknown as ReaderRow;
+    // A collaborator's turn the harness stored names them by `senderId` alone: theirs, as the reader check reads it.
+    const asker = rowAuthorOf(dto, idOfValue(dto.senderId) ?? ownerId);
+    const theirs = asker !== userId;
+    // Their run's steps are theirs too: the branch is the caller's own, and its model reads the copy as history.
+    const shown = theirs
+      ? {
+          ...row,
+          dto: withoutOthersSteps(
+            {
+              ...(answersACard(dto) ? withheldCardAnswer(row.dto) : row.dto),
+            },
+            dto.messageType as string | undefined,
+            dto,
+          ) as unknown as typeof row.dto,
+        }
+      : row;
+    // The people another person filtered by are theirs: the copy would read as the caller's own filter.
+    return copyOf(
+      {
+        ...shown,
+        dto: withPeopleOfSenderOnly(
+          shown.dto as unknown as IMessage,
+          asker ?? '',
+          userId,
+        ) as unknown as typeof shown.dto,
+      },
+      theirs ? undefined : userId,
+    );
+  };
 
 export interface CompareBranchResult {
   conversation: ChatSessionDto;
@@ -561,7 +1067,12 @@ export async function createCompareBranch(
       await repo.appendMessages(
         conversation._id,
         orgId,
-        batch.map(copyOf),
+        batch.map(
+          compareCopyOf(
+            idOfValue(source.initiator) ?? idOfValue(source.userId),
+            userId,
+          ),
+        ),
         unit,
       );
       messageCount += batch.length;
@@ -574,6 +1085,57 @@ export async function createCompareBranch(
     throw error;
   }
   return { conversation, messageCount };
+}
+
+/**
+ * Run once a fork, a Compare branch or the turn a branch replaced is committed: rows copied from a thread may still hold
+ * tool results a redaction cleared from the thread after the copy read it. Each record the session's rows name (the
+ * record of a citation they link, or in `sourcesRead`) that a redaction was already requested for is redacted again,
+ * which clears the copies. A redaction records its request before it reads any row, so a copy committed before that
+ * request is found by its row passes, and one committed after it is found here: whichever commits last, no copy keeps
+ * the text. A failed read or redaction throws.
+ */
+export async function redactMarkedCitationRows(
+  sessionId: string,
+  orgId: string,
+  repo: ConversationRepository = getConversationRepository(),
+): Promise<void> {
+  const named = new Set<string>();
+  for (let skip = 0; ; skip += FORK_COPY_BATCH_SIZE) {
+    const rows = await repo.listMessages(sessionId, {
+      orgId,
+      skip,
+      limit: FORK_COPY_BATCH_SIZE,
+    });
+    const linked = [
+      ...new Set(
+        rows.flatMap((r) =>
+          (r.dto.citations ?? []).flatMap((link) => {
+            const id = citationIdOf(link);
+            return id === null ? [] : [id];
+          }),
+        ),
+      ),
+    ];
+    if (linked.length > 0) {
+      for (const c of await repo.getCitations(linked, orgId)) {
+        const recordId = (c.metadata as { recordId?: unknown } | undefined)
+          ?.recordId;
+        if (typeof recordId === 'string') named.add(recordId);
+      }
+    }
+    for (const r of rows) {
+      const ids = (r.dto.sourcesRead as { recordIds?: unknown } | undefined)
+        ?.recordIds;
+      if (Array.isArray(ids)) {
+        for (const id of ids) if (typeof id === 'string') named.add(id);
+      }
+    }
+    if (rows.length < FORK_COPY_BATCH_SIZE) break;
+  }
+  if (named.size === 0) return;
+  const requested = await repo.listRedactedRecordIds(orgId, [...named]);
+  if (requested.length > 0) await repo.redactRecordText(orgId, requested);
 }
 
 /**
@@ -622,6 +1184,52 @@ export async function copyBranchTurnArtifacts(
  * that thread. Truncating before appending makes a repeat after a failure
  * land in the same state.
  */
+/** Whether a row is the chat owner's: its question's or note's author, or whoever asked for it; a row with neither is the owner's. */
+const isOwnersRow = (row: MessageDto, ownerId: string): boolean => {
+  const { authorUserId, requestedBy } = row as MessageDto & {
+    authorUserId?: { toString(): string } | null;
+    requestedBy?: { toString(): string } | null;
+  };
+  const by =
+    row.messageType === 'user_query' || row.messageType === 'note'
+      ? authorUserId
+      : requestedBy;
+  return (by?.toString() ?? ownerId) === ownerId;
+};
+
+const SOMEONE_ELSES_TURN =
+  'Someone else has written in this chat since the compared question, so the other answer cannot replace it';
+
+/** Whether any row of `target` from position `keep` on is someone other than its owner's. */
+export async function othersWroteFrom(
+  target: ChatSessionDto,
+  keep: number,
+  repo: ConversationRepository = getConversationRepository(),
+): Promise<boolean> {
+  for (let skip = keep; ; skip += FORK_COPY_BATCH_SIZE) {
+    const rows = await repo.listMessages(target._id, {
+      orgId: target.orgId,
+      skip,
+      limit: FORK_COPY_BATCH_SIZE,
+    });
+    if (rows.some((r) => !isOwnersRow(r.dto, target.userId))) {
+      return true;
+    }
+    if (rows.length < FORK_COPY_BATCH_SIZE) return false;
+  }
+}
+
+/** Refuses a choice that would replace someone else's rows: a Compare branch only ever replaces its owner's. */
+export async function assertOnlyOwnersRowsFrom(
+  target: ChatSessionDto,
+  keep: number,
+  repo: ConversationRepository = getConversationRepository(),
+): Promise<void> {
+  if (await othersWroteFrom(target, keep, repo)) {
+    throw new ConflictError(SOMEONE_ELSES_TURN);
+  }
+}
+
 export async function replaceTurnWithBranch(
   target: ChatSessionDto,
   branch: ChatSessionDto,
@@ -639,6 +1247,10 @@ export async function replaceTurnWithBranch(
       { orgId, skip, limit: FORK_COPY_BATCH_SIZE },
       unit,
     );
+    // Read again in the transaction: a row someone wrote since the caller's check is never deleted.
+    if (rows.some((r) => !isOwnersRow(r.dto, target.userId))) {
+      throw new ConflictError(SOMEONE_ELSES_TURN);
+    }
     stale.push(...rows.map((r) => r.dto._id));
     if (rows.length < FORK_COPY_BATCH_SIZE) break;
   }
@@ -658,7 +1270,10 @@ export async function replaceTurnWithBranch(
         rows.map(
           (r) =>
             pointMessageAtCopies(
-              copyOf(r) as unknown as IMessage,
+              copyOf(
+                r,
+                isOwnersRow(r.dto, branch.userId) ? branch.userId : undefined,
+              ) as unknown as IMessage,
               copies,
             ) as unknown as NewMessage,
         ),

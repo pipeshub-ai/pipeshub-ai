@@ -6,8 +6,16 @@ from __future__ import annotations
 
 from unittest.mock import AsyncMock, MagicMock
 
+import pytest
+
 from app.services.graph_db.interface.graph_db_provider import AccessCheck
 from app.services.graph_db.neo4j.neo4j_provider import Neo4jProvider
+
+
+@pytest.fixture(autouse=True)
+def _legacy_browse(monkeypatch: pytest.MonkeyPatch) -> None:
+    # The undecided-children reads are the legacy browse's; split is the default (docs/knowledge-hub-browse.md).
+    monkeypatch.setenv("KH_BROWSE_MODE", "legacy")
 
 
 def _payload(undecided: list[str], probes: list | None = None) -> list[dict]:
@@ -22,6 +30,7 @@ def _provider(*answers: list[dict], admits: set[str]) -> Neo4jProvider:
     provider._kh_v3_chain_tops = AsyncMock(return_value={})
     provider._kh_v3_scoped_start_access = AsyncMock(return_value=(True, [], []))
     provider._kh_v3_app_declared_scope = AsyncMock(return_value=[])
+    provider._kh_v3_app_seeds = AsyncMock(return_value=[])
     provider._kh_v3_org_hides = AsyncMock(return_value=True)
     provider._kh_query = AsyncMock(side_effect=list(answers))
     provider.check_access = AsyncMock(side_effect=lambda _u, _o, node_ids=(), **_: AccessCheck(node_ids=frozenset(set(node_ids) & admits)))

@@ -27,6 +27,8 @@ from app.modules.parsers.parse_pool import (
 from app.modules.parsers.parse_pool_lanes import LanePool
 from app.services.resource_governor.kinds import SCALES, ParseKind
 from app.services.resource_governor.lanes import LaneBudget, plan_lanes
+from tests.support.app_tree import may_contain_name
+from tests.support.app_tree import sources as app_sources
 from tests.unit.lane_gauge import FakeClock, Mem
 from tests.unit.modules.parsers.lane_pool_support import StubHub, wait_for
 
@@ -201,6 +203,7 @@ def test_excel_batch_through_the_pool_is_not_throttled_by_spawn_allowance(
     started = time.monotonic()
     jobs = [submit(pool, quick, kind=ParseKind.EXCEL_LOAD, covered=True, size=MIB) for _ in range(20)]
     assert [j.future.result(timeout=15) for j in jobs] == [1] * 20
+    # wall-clock-ok: a throttled load waits out the 60 s warm-up window the budget is opened with; these take ms
     assert time.monotonic() - started < 10, "the loads waited for the spawn window"
     assert budget.stats()["spawns_in_window"] == 1, "only the layout worker's cold start is counted"
 
@@ -442,19 +445,32 @@ def _pool_calls_in(tree: ast.AST) -> list[ast.Call]:
     return calls
 
 
-@functools.cache
-def _pool_calls() -> list[tuple[str, int, ast.Call]]:
-    """Every pool call site under ``app``, parsed once for the tests below (about 2,000 files)."""
+def _pool_calls_under(root: Path) -> list[tuple[str, int, ast.Call]]:
     found = []
-    for path in APP.rglob("*.py"):
-        if path.name in ("parse_pool.py", "parse_pool_lanes.py"):
+    for path, text in app_sources(root):
+        # A call is a pool call only through a name bound to the parse_pool module or its functions, so the file names ``parse_pool``.
+        if path.name in ("parse_pool.py", "parse_pool_lanes.py") or not may_contain_name(text, "parse_pool"):
             continue
         try:
-            tree = ast.parse(path.read_text())
+            tree = ast.parse(text)
         except SyntaxError:
             continue
-        found.extend((str(path.relative_to(APP)), call.lineno, call) for call in _pool_calls_in(tree))
+        found.extend((str(path.relative_to(root)), call.lineno, call) for call in _pool_calls_in(tree))
     return found
+
+
+@functools.cache
+def _pool_calls() -> list[tuple[str, int, ast.Call]]:
+    """Every pool call site under ``app``, parsed once for the tests below."""
+    return _pool_calls_under(APP)
+
+
+def test_the_scan_finds_a_pool_call_in_a_planted_module(tmp_path: Path) -> None:
+    """The prefilter keeps a module that calls the pool, however it spells the name, and drops one that does not."""
+    (tmp_path / "planted.py").write_text("from app.modules.parsers import parse_pool as pp\npp.submit(f)\n")
+    (tmp_path / "fullwidth.py").write_text("from app.modules.parsers import parse_ｐool\nparse_ｐool.run_blocking(f)\n")
+    (tmp_path / "other.py").write_text("executor.submit(f)\n")
+    assert sorted((path, line) for path, line, _ in _pool_calls_under(tmp_path)) == [("fullwidth.py", 2), ("planted.py", 2)]
 
 
 @pytest.mark.parametrize(
@@ -694,7 +710,7 @@ def test_waiting_excel_loads_do_not_exhaust_the_default_executor(
     blocker = submit(pool, hold, release, kind=ParseKind.EXCEL_LOAD, covered=True, size=MIB)
     assert wait_for(lambda: pool.stats()["busy"] == 1)
 
-    async def scenario() -> float:
+    async def scenario() -> None:
         def load() -> object:
             job = _Job(quick, (), "xlsx", MIB, kind=ParseKind.EXCEL_LOAD, covered=True)
             pool.enqueue(job)
@@ -702,17 +718,16 @@ def test_waiting_excel_loads_do_not_exhaust_the_default_executor(
 
         waiting = [asyncio.create_task(asyncio.to_thread(load)) for _ in range(permits)]
         await asyncio.sleep(0.3)
-        started = time.monotonic()
+        # By order: the other work ran while every waiter still held its thread. With the executor exhausted it
+        # would wait for the release below, which comes only after it, and the 5 s guard would end it.
         assert await asyncio.wait_for(asyncio.to_thread(lambda: "other work"), 5) == "other work"
-        took = time.monotonic() - started
+        assert not any(w.done() for w in waiting)
         release.set()
         await asyncio.wait_for(asyncio.gather(*waiting), 30)
-        return took
 
-    took = asyncio.run(scenario())
+    asyncio.run(scenario())
     default_size = min(32, (os.cpu_count() or 1) + 4)
     assert permits < default_size, "waiters (one per heavy permit) fit in the loop's default executor"
-    assert took < 1.0
     blocker.future.result(timeout=10)
     governor.close()
 
@@ -738,6 +753,7 @@ def test_excel_wait_is_cancellable_and_bounded_by_the_record_deadline(
     with pytest.raises(ParseWorkerError) as raised:
         late.future.result(timeout=10)
     assert raised.value.cause == "unavailable"
+    # wall-clock-ok: unbounded, the wait lasts the load's own 240 s timeout; bounded, it ends at 0.4 s
     assert time.monotonic() - started < 5
     release.set()
     blocker.future.result(timeout=10)

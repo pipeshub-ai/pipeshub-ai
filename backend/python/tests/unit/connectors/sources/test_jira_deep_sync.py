@@ -18,7 +18,7 @@ from uuid import uuid4
 import pytest
 from fastapi import HTTPException
 
-from app.connectors.sources.atlassian.core.jira_issue_security import IssueSecurityContext, SchemeKnowledge
+from app.ee.permission_sync.jira_issue_security import IssueSecurityContext, SchemeKnowledge
 from app.config.constants.arangodb import Connectors, ProgressStatus
 from app.config.constants.http_status_code import HttpStatusCode
 from app.connectors.sources.atlassian.jira_cloud.connector import (
@@ -61,6 +61,7 @@ def _make_mock_deps():
     dep.on_new_user_groups = AsyncMock()
     dep.on_new_records = AsyncMock()
     dep.on_new_record_groups = AsyncMock()
+    dep.skips_permission_writes = AsyncMock(return_value=False)
     dep.on_new_app_roles = AsyncMock()
     dep.on_record_deleted = AsyncMock()
     dep.on_record_content_update = AsyncMock()
@@ -68,6 +69,9 @@ def _make_mock_deps():
         MagicMock(email="user@example.com"),
     ])
     dep.get_record_by_external_id = AsyncMock(return_value=None)
+    # Read when the field list is unknown, to keep the sprints and points stored: a stored ticket reads back
+    # (an untyped stand-in, so nothing is kept). None would mean a stored ticket that cannot be built.
+    dep.get_typed_record_by_external_id = AsyncMock(return_value=MagicMock())
     dep.get_record_by_issue_key = AsyncMock(return_value=None)
     dep.get_records_by_parent = AsyncMock(return_value=[])
     dep.on_records_deleted_cascade = AsyncMock(return_value={
@@ -1016,7 +1020,7 @@ class TestSyncUserGroups:
         result = await connector._sync_user_groups([user])
 
         assert "g1" in result
-        assert "devs" in result
+        assert "devs" not in result  # by id only: a name resolves through _group_ids_by_name
         connector.data_entities_processor.on_new_user_groups.assert_awaited_once()
 
     @pytest.mark.asyncio

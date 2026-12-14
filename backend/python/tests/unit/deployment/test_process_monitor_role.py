@@ -14,6 +14,9 @@ ALL_PYTHON = {
     "app.docling_main", "app.indexing_main",
 }
 PARSE_PYTHON = {"app.docling_main", "app.parsing_main"}
+# The agent harness worker and its model gateway start with the full application unless the operator turns the
+# harness off (AGENT_HARNESS_WORKER_ENABLED, ADR-OPS-06); a parsing replica never starts them.
+HARNESS_PYTHON = {"app.harness_main", "app.model_gateway_main"}
 
 
 def _run(tmp_path: pathlib.Path, env: dict[str, str], seconds: float = 5) -> tuple[int, set[str], bool, str]:
@@ -52,13 +55,19 @@ def _run(tmp_path: pathlib.Path, env: dict[str, str], seconds: float = 5) -> tup
 
 def test_default_role_runs_the_full_application(tmp_path: pathlib.Path) -> None:
     _, modules, node, _ = _run(tmp_path, {})
+    assert modules == ALL_PYTHON | HARNESS_PYTHON
+    assert node
+
+
+def test_default_role_with_the_harness_off_runs_what_it_always_did(tmp_path: pathlib.Path) -> None:
+    _, modules, node, _ = _run(tmp_path, {"AGENT_HARNESS_WORKER_ENABLED": "false"})
     assert modules == ALL_PYTHON
     assert node
 
 
 def test_all_with_parsing_service_flag_is_unchanged(tmp_path: pathlib.Path) -> None:
     _, modules, node, _ = _run(tmp_path, {"PIPESHUB_ROLE": "all", "USE_PARSING_SERVICE": "true"})
-    assert modules == ALL_PYTHON | {"app.parsing_main", "app.extraction_main"}
+    assert modules == ALL_PYTHON | HARNESS_PYTHON | {"app.parsing_main", "app.extraction_main"}
     assert node
 
 
@@ -78,7 +87,7 @@ def test_parsing_role_ignores_the_use_parsing_service_flag(tmp_path: pathlib.Pat
 def test_all_with_a_remote_parsing_url_runs_no_local_parsing_service(tmp_path: pathlib.Path) -> None:
     env = {"USE_PARSING_SERVICE": "true", "PARSING_SERVICE_URL": "http://rel-parsing:8092"}
     _, modules, node, _ = _run(tmp_path, env)
-    assert modules == ALL_PYTHON | {"app.extraction_main"}
+    assert modules == ALL_PYTHON | HARNESS_PYTHON | {"app.extraction_main"}
     assert node
 
 
@@ -190,3 +199,50 @@ def test_indexing_starts_once_a_remote_parsing_service_is_ready(tmp_path: pathli
     assert code == -1, out
     assert "app.indexing_main" in modules
     assert "http://rel-parsing:8092/health/ready" in (tmp_path / "curls").read_text()
+
+
+def _spawn_parsing_delay(tmp_path: pathlib.Path, role: str | None, delay: str | None) -> tuple[str, str]:
+    """Run only the script's spawn_parsing function against stubs; return (the delay the parsing process was given, its log)."""
+    text = SCRIPT.read_text()
+    start = text.index("spawn_parsing() {")
+    function = text[start:text.index("\n}\n", start) + 3]
+    out = tmp_path / "delay"
+    harness = (
+        'log() { echo "$*"; }\n'
+        "use_own_pg_login() { :; }\n"
+        'PARSING_PORT=8092\n'
+        f"cd() {{ :; }}\n{function}\nspawn_parsing; wait\n"
+    )
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir(exist_ok=True)
+    stub = bin_dir / "python"  # `exec python` runs a program, not a shell function
+    stub.write_text(f'#!/bin/bash\necho "${{PARSING_DRAIN_DELAY_SECONDS-unset}}" > {out}\n')
+    stub.chmod(0o755)
+    env = {"PATH": f"{bin_dir}:/usr/bin:/bin"}
+    if role is not None:
+        env["PIPESHUB_ROLE"] = role
+    if delay is not None:
+        env["PARSING_DRAIN_DELAY_SECONDS"] = delay
+    done = subprocess.run(["bash", "-c", harness], env=env, capture_output=True, text=True, timeout=20)
+    return out.read_text().strip(), done.stdout
+
+
+def test_parsing_role_passes_the_drain_delay_to_the_parsing_process(tmp_path: pathlib.Path) -> None:
+    delay, log = _spawn_parsing_delay(tmp_path, "parsing", "10")
+    assert delay == "10"
+    assert "is ignored" not in log
+
+
+def test_all_role_holds_the_drain_delay_at_zero_because_every_service_stops_together(tmp_path: pathlib.Path) -> None:
+    # Kills passing the delay through: Docling and the rest are stopped at the signal, so parses served during the delay
+    # would fail.
+    delay, log = _spawn_parsing_delay(tmp_path, None, "10")
+    assert delay == "0"
+    assert "PARSING_DRAIN_DELAY_SECONDS=10 is ignored" in log
+    assert _spawn_parsing_delay(tmp_path, "all", "10")[0] == "0"
+
+
+def test_all_role_without_a_delay_says_nothing(tmp_path: pathlib.Path) -> None:
+    delay, log = _spawn_parsing_delay(tmp_path, None, None)
+    assert delay == "0"
+    assert "is ignored" not in log

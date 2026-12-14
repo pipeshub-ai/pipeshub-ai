@@ -1,6 +1,11 @@
+import contextlib
 import ipaddress
 import logging
 import os
+import threading
+import time
+from collections.abc import Mapping
+from dataclasses import dataclass
 from typing import Any
 from urllib.parse import urljoin, urlparse
 
@@ -11,9 +16,10 @@ from gitlab import Gitlab
 from pydantic import BaseModel, Field  # type: ignore
 
 from app.config.configuration_service import ConfigurationService
+from app.services.base_client import parse_retry_after
 from app.sources.client.http.address_guard import AddressGuardAdapter
 from app.sources.client.iclient import IClient
-from app.utils.oauth_config import resolve_instance_url
+from app.utils.oauth_config import oauth_app_public_only, resolve_instance_url
 
 # Hard ceiling (seconds) on a single ``Retry-After`` wait inside python-gitlab.
 # python-gitlab's per-request rate-limit handling calls ``time.sleep(Retry-After)``
@@ -64,9 +70,66 @@ class GitLabResponse(BaseModel):
     status_code: int | None = None
     # Seconds GitLab asked the caller to wait (``Retry-After`` on a 429), when it said.
     retry_after: float | None = None
+    # ``RateLimit-Remaining`` and the seconds until ``RateLimit-Reset`` of the answer, when GitLab sent them.
+    rate_limit_remaining: int | None = None
+    rate_limit_reset_in: float | None = None
 
     def to_dict(self) -> dict[str, Any]:  # type: ignore
         return self.model_dump()
+
+
+@dataclass(frozen=True)
+class RateLimitSignal:
+    """What one GitLab answer said about its rate limit.
+
+    ``wait`` is set only when the answer refused the call for the limit: a 429, or a 403 that carries
+    ``Retry-After`` or ``RateLimit-Remaining: 0``. It is ``Retry-After``, else the time until ``RateLimit-Reset``,
+    else ``_UNKNOWN_RATE_LIMIT_WAIT_SECONDS``: a refusal that does not say when it lifts is still a rate limit, and
+    a caller reads ``wait`` to tell one from a plain 403.
+    """
+
+    wait: float | None
+    remaining: int | None
+    reset_in: float | None
+
+
+_UNKNOWN_RATE_LIMIT_WAIT_SECONDS = 60.0
+
+
+def read_rate_limit_headers(status: int | None, headers: Mapping[str, str], now: float | None = None) -> RateLimitSignal:
+    """Read GitLab's rate-limit headers (docs.gitlab.com/administration/settings/user_and_ip_rate_limits/)."""
+    now = time.time() if now is None else now
+    raw_remaining = headers.get("RateLimit-Remaining")
+    remaining = int(raw_remaining) if raw_remaining and raw_remaining.strip().isdigit() else None
+    reset_in: float | None = None
+    raw_reset = headers.get("RateLimit-Reset")
+    if raw_reset:
+        try:
+            reset_in = max(0.0, float(raw_reset) - now)
+        except ValueError:
+            reset_in = None
+    retry_after = parse_retry_after(headers.get("Retry-After"))
+    limited = status == 429 or (status == 403 and (retry_after is not None or remaining == 0))
+    wait: float | None = None
+    if limited:
+        wait = next((w for w in (retry_after, reset_in) if w is not None), _UNKNOWN_RATE_LIMIT_WAIT_SECONDS)
+    return RateLimitSignal(wait=wait, remaining=remaining, reset_in=reset_in)
+
+
+# The last rate-limit signal a REST answer carried, per worker thread. python-gitlab raises on a 429 without its
+# headers, so the session records them here and the connector's runtime reads them in the same thread after the call.
+_REST_SIGNAL = threading.local()
+
+
+def clear_rate_limit_signal() -> None:
+    _REST_SIGNAL.value = None
+
+
+def take_rate_limit_signal() -> RateLimitSignal | None:
+    """The signal of the last REST answer this thread received since the last clear, and clear it."""
+    signal = getattr(_REST_SIGNAL, "value", None)
+    _REST_SIGNAL.value = None
+    return signal
 
 
 def _is_loopback_host(host: str) -> bool:
@@ -157,7 +220,7 @@ class _TokenSafeSession(requests.Session):
         super().rebuild_auth(prepared_request, response)
 
 
-def _secure_session(logger: logging.Logger | None = None) -> requests.Session:
+def _secure_session(logger: logging.Logger | None = None, *, allow_private: bool | None = None) -> requests.Session:
     """A session that never carries the GitLab token off its server or onto plain http,
     and never reaches an address the deployment forbids (see ``AddressGuardAdapter``).
 
@@ -173,7 +236,7 @@ def _secure_session(logger: logging.Logger | None = None) -> requests.Session:
 
     session = _TokenSafeSession()
     session.hooks["response"].append(refuse_insecure_redirect)
-    guard = AddressGuardAdapter()
+    guard = AddressGuardAdapter(allow_private=allow_private)
     session.mount("http://", guard)
     session.mount("https://", guard)
     return session
@@ -192,8 +255,13 @@ class GitLabClientViaToken:
         auth_type: str = "OAUTH",
         max_retry_after_seconds: int | None = None,
         logger: logging.Logger | None = None,
+        *,
+        allow_private: bool | None = None,
     ) -> None:
         self.token = token
+        # False holds every call to public addresses (a person's own GitLab instance URL);
+        # None keeps the deployment's rule.
+        self.allow_private = allow_private
         self.url = url or "https://gitlab.com"
         self.timeout = timeout
         self.api_version = api_version
@@ -236,10 +304,28 @@ class GitLabClientViaToken:
         # existing config surface but ignore them at construction time.
 
         kwargs["per_page"] = _GITLAB_PER_PAGE
-        kwargs["session"] = _secure_session(self._logger)
+        kwargs["session"] = _secure_session(self._logger, allow_private=self.allow_private)
         self._sdk = gitlab.Gitlab(**kwargs)
         self._install_retry_after_cap(self._sdk)
+        if self.obey_rate_limit is False:
+            self._answer_rate_limits_at_once(self._sdk)
         return self._sdk
+
+    @staticmethod
+    def _answer_rate_limits_at_once(sdk: Gitlab) -> None:
+        """Make python-gitlab raise a 429 instead of sleeping it out in the calling thread.
+
+        python-gitlab sleeps ``Retry-After`` (or until ``RateLimit-Reset``, uncapped) up to ten times per request
+        inside the worker thread. A caller that runs it under a wall-clock budget then times out while the thread
+        keeps sleeping and holds a pool worker; the caller waits the limit out itself instead.
+        """
+        request = sdk.http_request
+
+        def http_request(*args: Any, **kwargs: Any) -> Any:  # noqa: ANN401 - python-gitlab's own signature
+            kwargs.setdefault("obey_rate_limit", False)
+            return request(*args, **kwargs)
+
+        sdk.http_request = http_request  # type: ignore[method-assign]
 
     def _install_retry_after_cap(self, sdk: Gitlab) -> None:
         """Bound the ``Retry-After`` header python-gitlab will sleep on.
@@ -254,6 +340,8 @@ class GitLabClientViaToken:
         on a misbehaving self-managed EE deployment.
         """
         cap = self.max_retry_after_seconds
+        # Only python-gitlab's own sleep needs the cap; a caller that waits itself gets what GitLab asked for.
+        capping = self.obey_rate_limit is not False
         logger = self._logger
         session = getattr(sdk, "session", None)
         if session is None or not hasattr(session, "send"):
@@ -268,8 +356,11 @@ class GitLabClientViaToken:
 
         def capped_send(request: Any, **kwargs: Any) -> Any:
             response = orig_send(request, **kwargs)
+            # Before the cap below rewrites Retry-After: the caller that waits wants what GitLab asked for.
+            with contextlib.suppress(Exception):
+                _REST_SIGNAL.value = read_rate_limit_headers(response.status_code, response.headers)
             try:
-                if response.status_code != 429:
+                if not capping or response.status_code != 429:
                     return response
                 raw = response.headers.get("Retry-After")
                 if raw is None:
@@ -361,6 +452,10 @@ class GitLabClient(IClient):
     def get_client(self) -> GitLabClientViaToken:
         return self.client
 
+    @property
+    def allow_private(self) -> bool | None:
+        return self.client.allow_private
+
     def get_sdk(self) -> Gitlab:
         return self.client.get_sdk()
 
@@ -382,11 +477,14 @@ class GitLabClient(IClient):
         logger: logging.Logger,
         config_service: ConfigurationService,
         connector_instance_id: str | None = None,
+        *,
+        obey_rate_limit: bool | None = None,
     ) -> "GitLabClient":
         """Build GitLabClient using configuration service
         Args:
             logger: Logger instance
             config_service: Configuration service instance
+            obey_rate_limit: False makes a REST call answer a 429 at once instead of python-gitlab sleeping it out
         Returns:
             GitLabClient instance
         """
@@ -416,6 +514,8 @@ class GitLabClient(IClient):
             logger=logger,
         )
         timeout = auth_config.get("timeout", 60)
+        # A person's own connector reaches public addresses only, unless an org app vouches for the host.
+        allow_private = False if await oauth_app_public_only(auth_config, config_service, logger) else None
 
         # Let python-gitlab retry transient 5xx (500/502/503/504/52x) with
         # exponential backoff. Without this, every transient GitLab blip
@@ -426,9 +526,8 @@ class GitLabClient(IClient):
         # ``Gitlab()`` constructor. ``max_retries`` and ``obey_rate_limit``
         # are per-request kwargs on ``http_request()`` and must NOT be passed
         # here — older versions forward unknown kwargs to the HTTP backend
-        # which rejects them with TypeError. python-gitlab's internal
-        # defaults (max_retries=10, obey_rate_limit=True per-request) are
-        # what we want anyway.
+        # which rejects them with TypeError. ``obey_rate_limit=False`` is
+        # applied per request by ``GitLabClientViaToken`` instead.
         if auth_type == "API_TOKEN":
             token = auth_config.get("token", "")
             if not token:
@@ -440,6 +539,8 @@ class GitLabClient(IClient):
                 retry_transient_errors=True,
                 auth_type="API_TOKEN",
                 logger=logger,
+                allow_private=allow_private,
+                obey_rate_limit=obey_rate_limit,
             )
             client.create_client()
         elif auth_type == "OAUTH":
@@ -457,6 +558,8 @@ class GitLabClient(IClient):
                 retry_transient_errors=True,
                 auth_type="OAUTH",
                 logger=logger,
+                allow_private=allow_private,
+                obey_rate_limit=obey_rate_limit,
             )
             client.create_client()
         else:

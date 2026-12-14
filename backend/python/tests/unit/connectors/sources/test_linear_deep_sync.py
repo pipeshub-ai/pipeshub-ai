@@ -28,7 +28,7 @@ from app.connectors.sources.linear.connector import (
     PROJECTS_CHECKPOINT_KEY,
     LinearConnector,
 )
-from app.connectors.sources.linear.team_access import WORKSPACE_MEMBERS_GROUP_ID
+from app.ee.permission_sync.linear_team_access import WORKSPACE_MEMBERS_GROUP_ID
 from app.models.entities import (
     AppUser,
     AppUserGroup,
@@ -100,6 +100,7 @@ def _use_memory_state(connector) -> None:
 def _make_connector():
     logger = MagicMock()
     dep = MagicMock()
+    dep.skips_permission_writes = AsyncMock(return_value=False)  # licensed
     dep.org_id = "org-1"
     dep.get_all_active_users = AsyncMock(return_value=[MagicMock(email="u@x.com")])
     dep.on_new_app_users = AsyncMock()
@@ -1052,6 +1053,7 @@ class TestFetchIssuesForTeamBatch:
     @pytest.mark.asyncio
     async def test_auth_error_on_resume_is_not_mistaken_for_a_bad_cursor(self) -> None:
         connector = _make_connector()
+        connector.config_service.get_config = AsyncMock(return_value={"auth": {"authType": "API_TOKEN"}})  # a key is not renewed
         connector.sync_filters = None
         connector.indexing_filters = None
         connector.issues_sync_point.store["team_issues_v2_t1"] = {

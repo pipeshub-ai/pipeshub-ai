@@ -5,7 +5,8 @@ from collections.abc import Awaitable, Callable
 import pytest
 
 from app.config.constants.arangodb import AccessRule, Connectors, OriginTypes
-from app.connectors.sources.atlassian.core.jira_issue_security import (
+from app.ee.permission_sync.jira_issue_security import (
+    LEVEL_MEMBERS_UNREAD,
     UNREADABLE_AUTH,
     UNREADABLE_KEEPS_STORED_ACCESS,
     UNREADABLE_NOT_LISTED,
@@ -25,7 +26,9 @@ from app.connectors.sources.atlassian.core.jira_issue_security import (
     classify_scheme_response,
     closed_level_groups,
     collect_paged_values,
+    level_grants,
     level_group_grants,
+    level_readers,
     level_reads_alike,
     levels_after_walk,
     plan_level_reread,
@@ -36,6 +39,7 @@ from app.connectors.sources.atlassian.core.jira_issue_security import (
     scheme_has_no_levels,
     unreadable_reason,
     unreadable_security_notices,
+    user_grant_key,
 )
 from app.models.entities import Record, RecordType
 from app.models.permission import EntityType
@@ -240,7 +244,7 @@ class TestIssueAccess:
         record = _record()
         permissions, skipped = apply_issue_access(
             record,
-            {"security": {"id": "20"}},
+            {"security": {"id": "20"}, "reporter": {"accountId": "acc-rep"}, "assignee": {"accountId": "acc-asg"}},
             is_subtask=False,
             project_key="PROJ",
             context=_present(members={
@@ -255,17 +259,19 @@ class TestIssueAccess:
                     {"type": "user", "user": {"accountId": "gone", "active": False, "emailAddress": "old@ex.com"}},
                 ],
             }),
-            user_by_account_id={"acc-1": type("U", (), {"email": "mia@ex.com"})()},
+            user_by_account_id={"acc-1": type("U", (), {"email": "mia@ex.com"})(),
+                                "acc-rep": type("U", (), {"email": "rep@ex.com"})(),
+                                "acc-asg": type("U", (), {"email": "asg@ex.com"})()},
             app_roles_mapping={"jira-software": [{"groupId": "sw-users"}]},
             reporter_email="rep@ex.com",
             assignee_email="asg@ex.com",
         )
         kinds = {(p.entity_type, p.external_id, p.email) for p in permissions}
         assert (EntityType.GROUP, "group-1", None) in kinds
-        assert (EntityType.USER, None, "mia@ex.com") in kinds
+        assert (EntityType.USER, "acc-1", "mia@ex.com") in kinds
         assert (EntityType.ROLE, "PROJ_100", None) in kinds
-        assert (EntityType.USER, None, "rep@ex.com") in kinds
-        assert (EntityType.USER, None, "asg@ex.com") in kinds
+        assert (EntityType.USER, "acc-rep", "rep@ex.com") in kinds
+        assert (EntityType.USER, "acc-asg", "asg@ex.com") in kinds
         assert (EntityType.ROLE, "PROJ_projectLead", None) in kinds
         assert (EntityType.GROUP, "sw-users", None) in kinds
         assert (EntityType.USER, None, "old@ex.com") not in kinds
@@ -647,6 +653,29 @@ class TestBrowseHoldersNamingPeoplePerIssue:
         }, user_by_account_id={"acc-7": type("U", (), {"email": "seven@ex.com"})()})
         assert grants == {(EntityType.USER, "rep@ex.com"), (EntityType.USER, "seven@ex.com"), (EntityType.GROUP, "g-9")}
 
+    def test_a_user_field_grant_names_its_account(self) -> None:
+        record = _record()
+        context = IssueSecurityContext(knowledge=SchemeKnowledge.NONE,
+                                       browse_holders=[{"type": "userCustomField", "parameter": "customfield_10"}])
+        grants, _ = apply_issue_access(
+            record, {"security": None, "customfield_10": [{"accountId": "acc-7"}]}, is_subtask=False,
+            project_key="PROJ", context=context, user_by_account_id={"acc-7": type("U", (), {"email": "seven@ex.com"})()},
+        )
+        assert [(p.external_id, p.email) for p in grants] == [("acc-7", "seven@ex.com")]
+
+    def test_two_accounts_sharing_an_address_are_each_granted(self) -> None:
+        """Data Center lets two live accounts share an address; which one holds it now is the processor's call."""
+        record = _record()
+        users = {"acc-a": type("U", (), {"email": "bo@ex.com"})(), "acc-b": type("U", (), {"email": "bo@ex.com"})()}
+        grants, _ = apply_issue_access(
+            record, {"security": {"id": "20"}}, is_subtask=False, project_key="PROJ", user_by_account_id=users,
+            context=_present(members={"20": [
+                {"type": "user", "parameter": "acc-a", "user": {"accountId": "acc-a", "active": True}},
+                {"type": "user", "parameter": "acc-b", "user": {"accountId": "acc-b", "active": True}},
+            ]}),
+        )
+        assert sorted(p.external_id for p in grants) == ["acc-a", "acc-b"]
+
     def test_a_deactivated_reporter_or_assignee_is_not_granted_whatever_their_email(self) -> None:
         gone = {"key": "k", "active": False, "emailAddress": "rep@ex.com"}
         # A person the payload names resolves through the directory, never by the payload's email.
@@ -988,6 +1017,29 @@ class TestPagingWithTotalOnly:
         assert values is None
 
 
+class TestOneGrantPerPerson:
+    def test_a_grant_naming_the_account_is_kept_over_an_address_only_one_seen_first(self) -> None:
+        """The reporter field names no account here, the user holder does: the named grant must stay, as the processor
+        refuses an address-only grant to a re-used address and the current holder would lose the issue."""
+        holders = [{"type": "reporter"},
+                   {"type": "user", "parameter": "acc-1", "user": {"accountId": "acc-1", "emailAddress": "ana@x.com"}}]
+        grants, unreadable, _ = level_grants(
+            holders, project_key="P", fields={"reporter": {"displayName": "Ana"}},
+            user_by_id={"acc-1": type("U", (), {"email": "ana@x.com"})()},
+            app_roles_mapping=None, reporter_email="ana@x.com", assignee_email=None,
+        )
+        assert not unreadable
+        assert [(p.external_id, p.email) for p in grants] == [("acc-1", "ana@x.com")]
+
+    def test_the_reporter_and_assignee_grants_name_their_accounts(self) -> None:
+        grants, _, _ = level_grants(
+            [{"type": "reporter"}, {"type": "assignee"}], project_key="P",
+            fields={"reporter": {"accountId": "acc-1"}, "assignee": {"key": "JIRAUSER2"}}, user_by_id={},
+            app_roles_mapping=None, reporter_email="rep@x.com", assignee_email="asg@x.com",
+        )
+        assert {(p.external_id, p.email) for p in grants} == {("acc-1", "rep@x.com"), ("JIRAUSER2", "asg@x.com")}
+
+
 class TestLevelGroups:
     """A leveled issue that is not a sub-task takes its access from its level's record group, which
     holds the holders that name the same people on every issue once; the issue holds the rest."""
@@ -1142,3 +1194,80 @@ class TestBrowseAndLevelNamedOnTheIssue:
         rec, grants = self._apply([{"type": "assignee"}], members={"7": [{"type": "group", "value": "g-1"}]},
                                   assignee_email="out@x.com")
         assert (rec.access_rule, grants) == (AccessRule.STRICT, [])
+
+
+class TestBrowseNamedAndInTheLevelThroughItsMembers:
+    """Jira shows a leveled issue to someone Browse names on it (its reporter) who is in the level through a group, a project
+    role or as project lead, without browsing the project. The sync reads those members (``level_readers``)."""
+
+    HOLDERS = (
+        {"type": "group", "value": "g-1"},
+        {"type": "projectRole", "parameter": "10002", "projectRole": {"id": "10002", "name": "Developers"}},
+        {"type": "projectLead"},
+    )
+
+    def _apply(self, holder: dict, readers: dict | None) -> tuple[Record, list, list]:
+        context = _present(members={"7": [holder]})
+        context.browse_holders = [{"type": "reporter"}]
+        context.level_readers = readers
+        rec = _record()
+        grants, skipped, settled = apply_issue_access_settled(
+            rec, {"security": {"id": "7"}}, is_subtask=False, project_key="JUNI", context=context, project_id="p-1",
+            reporter_email="in@x.com")
+        assert settled
+        return rec, grants, skipped
+
+    def test_a_member_of_the_level_named_by_browse_reads_it_alone(self) -> None:
+        for holder in self.HOLDERS:
+            rec, grants, skipped = self._apply(holder, {"7": frozenset({user_grant_key("in@x.com", None)})})
+            assert (rec.access_rule, [g.email for g in grants], skipped) == (AccessRule.OPEN, ["in@x.com"], []), holder
+
+    def test_someone_the_members_leave_out_needs_the_project(self) -> None:
+        rec, grants, skipped = self._apply(self.HOLDERS[0], {"7": frozenset({user_grant_key("other@x.com", None)})})
+        assert (rec.access_rule, grants, skipped) == (AccessRule.STRICT, [], [])
+
+    def test_members_not_read_are_reported_and_grant_nobody(self) -> None:
+        rec, grants, skipped = self._apply(self.HOLDERS[0], {"7": None})
+        assert (rec.access_rule, grants, skipped) == (AccessRule.STRICT, [], [LEVEL_MEMBERS_UNREAD])
+        rec, grants, skipped = self._apply(self.HOLDERS[0], None)  # not tracked (Data Center): as before
+        assert (rec.access_rule, grants, skipped) == (AccessRule.STRICT, [], [])
+
+    def test_level_readers_expand_groups_and_roles_and_fail_closed_on_an_unread_one(self) -> None:
+        def user(email: str, account: str) -> object:
+            return type("U", (), {"email": email, "source_user_id": account})()
+
+        grants, _ = level_group_grants([*self.HOLDERS, {"type": "user", "parameter": "acc-u",
+                                        "user": {"accountId": "acc-u", "emailAddress": "u@x.com"}}],
+                                       project_key="JUNI", user_by_id={"acc-u": user("u@x.com", "acc-u")}, app_roles_mapping={})
+        groups = {"g-1": [user("g@x.com", "acc-g")]}
+        roles = {"JUNI_10002": [user("", "acc-r")], "JUNI_projectLead": [user("lead@x.com", "acc-l")]}
+        assert level_readers(grants, groups, roles) == frozenset({
+            user_grant_key("u@x.com", None), user_grant_key("g@x.com", None), user_grant_key(None, "acc-r"),
+            user_grant_key("lead@x.com", None)})
+        assert level_readers(grants, {"g-1": None}, roles) is None
+        assert level_readers(grants, groups, {"JUNI_10002": []}) is None
+
+    def test_a_reader_alone_beside_a_grant_that_needs_the_project_stays_strict(self) -> None:
+        """Browse names the reporter, who is in the level's group, but not the assignee, whom the level names: the assignee's grant
+        needs the project, so the issue is STRICT and the reporter, who reads it alone in Jira, needs the project too (DELTA-18).
+        OPEN would admit the assignee without the project."""
+        context = _present(members={"7": [self.HOLDERS[0], {"type": "assignee"}]})
+        context.browse_holders = [{"type": "reporter"}]
+        context.level_readers = {"7": frozenset({user_grant_key("in@x.com", None)})}
+        rec = _record()
+        grants, skipped, settled = apply_issue_access_settled(
+            rec, {"security": {"id": "7"}}, is_subtask=False, project_key="JUNI", context=context, project_id="p-1",
+            reporter_email="in@x.com", assignee_email="asg@x.com")
+        assert (rec.access_rule, [g.email for g in grants], skipped, settled) == (AccessRule.STRICT, ["asg@x.com"], [], True)
+
+    def test_a_change_of_members_rereads_the_level_only_where_browse_names_people(self) -> None:
+        def digest(readers: frozenset, browse: list) -> str:
+            context = _present(members={"7": [self.HOLDERS[0]]})
+            context.browse_holders, context.level_readers = browse, {"7": readers}
+            return context.level_fingerprints({}, split=True)["7"]
+
+        a, b = frozenset({user_grant_key("a@x.com", None)}), frozenset({user_grant_key("b@x.com", None)})
+        reporter = [{"type": "reporter"}]
+        assert digest(a, reporter).split(".")[0] == digest(b, reporter).split(".")[0]
+        assert digest(a, reporter).split(".")[1] != digest(b, reporter).split(".")[1]
+        assert digest(a, []) == digest(b, [])

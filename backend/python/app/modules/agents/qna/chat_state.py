@@ -7,8 +7,16 @@ from langchain_core.messages import BaseMessage
 from typing_extensions import TypedDict
 
 from app.config.configuration_service import ConfigurationService
+from app.modules.agents.chat_extension import get_chat_extension
+from app.modules.agents.context.named_sources import PICKED_SOURCES_KEY
+from app.modules.agents.context.told_files import PICKED_FILES_KEY
+from app.modules.agents.privacy.ledger import note_shown
 from app.modules.code_graph.connectors import agent_knowledge_has_code_connector
 from app.modules.retrieval.retrieval_service import RetrievalService
+from app.modules.retrieval.turn_filters import (
+    TURN_TIME_RANGE_KEY,
+    TURN_TIME_RANGE_STATE_KEY,
+)
 from app.modules.transformers.blob_storage import BlobStorage
 from app.services.graph_db.interface.graph_db_provider import (
     SELECTION_FILTER_KEYS,
@@ -17,6 +25,7 @@ from app.services.graph_db.interface.graph_db_provider import (
 from app.utils.chat_helpers import CitationRefMapper
 from app.utils.execute_query import agent_knowledge_has_sql_connector
 from app.utils.fetch_slack_thread import agent_knowledge_has_slack_connector
+from harness_core.effects.flow import FlowRule
 
 # Default persona when the UI does not supply systemPrompt (keep in sync with API defaults).
 DEFAULT_AGENT_SYSTEM_PROMPT = "You are an enterprise questions answering expert"
@@ -90,21 +99,32 @@ class ChatState(TypedDict):
     # Who owns the artifacts this run makes. The caller, when a service-account
     # agent (running as user_id, its creator) is chatted with by a signed-in user.
     artifact_owner_user_id: str
+    # Whose grants knowledge reads (search, record reads, browsing) are checked under: a service-account agent's
+    # bound account, else its creator; otherwise user_id. Read it with ``knowledge_user_id_of``.
+    knowledge_user_id: str
+    # The agent record says it is a service-account agent: its actions use the agent's own connections.
+    service_agent: bool
     user_email: str
     send_user_info: bool
     conversation_id: str | None
+    acl_version: int | None
+    run_id: str | None
 
     # Enhanced features
     system_prompt: str | None  # User-defined system prompt
     instructions: str | None  # Agent-specific instructions for the LLM
     custom_instructions: str | None  # Org-level Chat Assistant / Universal Agent Mode instructions
+    response_language: str | None  # Labs answer language; global agent only
     project_instructions: str | None  # Author-set instructions from a linked Project (Node ProjectService)
+    project_id: str | None  # The project those instructions came from, which the answer's label names
     project_tools_selected: bool  # A project chat whose tools are the ones enabled on the project
     timezone: str | None  # User's timezone (e.g., "America/New_York")
     current_time: str | None  # Current time in user's timezone (ISO 8601)
+    locale: str | None  # G-52: the person's locale (BCP 47), which sets the answer's language
     apps: list[str] | None  # List of app IDs to search in (extracted from knowledge array)
     kb: list[str] | None  # List of KB app IDs to search in (extracted from knowledge array)
     agent_knowledge: list[dict[str, Any]] | None
+    picked_source_ids: list[str] | None  # The sources the request picked (`named_sources.picked_source_ids`)
     agent_skills: list[str] | None  # Names of skills explicitly assigned to this agent (AGENT_HAS_SKILL edges) — see AgentContext.agent_skills
     connector_configs: dict[str, Any] | None  # Per-connector sync/indexing filter values from etcd (route pre-fetch)
     has_knowledge: bool  # Whether the agent has real knowledge sources configured (excludes NO_KB_SELECTED sentinel)
@@ -135,6 +155,9 @@ class ChatState(TypedDict):
     api_toolset_tools: list[str] | None  # Attached API toolset operations, "<instanceId>:<toolName>"
     mcp_server_configs: dict[str, dict] | None  # SENSITIVE: {instanceId: {"instance": ..., "auth": ..., "ownerId": ...}}
     mcp_tool_load_failures: list[dict] | None  # Runtime discovery failures (soft-skip), populated by MCPToolProvider
+    # Attached toolsets/MCP servers the caller has not connected (`readiness.UnavailableTool` wire
+    # dicts, no credentials): left out of the run and offered to the model as stubs (`not_connected_tools`).
+    unavailable_tools: list[dict[str, Any]] | None
 
     # Planner-based execution fields
     execution_plan: dict[str, Any] | None  # Planned execution from planner node
@@ -182,6 +205,16 @@ class ChatState(TypedDict):
     # retrieval still uses the agent creator's userId in state (set in agent routes) for
     # graph ACL; user_info may still carry the real caller's name/email for LLM context.
     is_service_account: bool
+    # Whose stored connections the tools use (`{instanceId}/{owner}`): the user, or the
+    # service-account agent (SS2: a handle is never issued for anyone else's).
+    credential_owner: str | None
+    # The Agent Builder agent the turn runs as (its id); None for plain chat and Universal Agent Mode. Today's loop
+    # reads that agent's approval rules with it (FG2).
+    agent_key: str | None
+    # The conversation history's confidentiality label as Node joined it (FG2); None: unknown.
+    history_label: dict[str, Any] | None
+    # The turn's flow rules as Node resolved them (CPD-10, ``X-PipesHub-Resolved``); None: read per request.
+    resolved_flow_rules: tuple[FlowRule, ...] | None
 
     # Placeholder agent flag: when True, knowledge retrieval uses all configured connectors/KBs
     is_placeholder_agent: bool
@@ -208,6 +241,9 @@ class ChatState(TypedDict):
     # the keyword (grep) pattern match after its semantic results; None or
     # "full" waits for all of it. See `pattern_match_wait_budget`.
     keyword_search_budget: str | None
+    turn_time_range: dict[str, int] | None
+    # `ChatQuery.codeVectorScope`: "summary" searches a code file by its record-summary point alone. None or "units": every point.
+    code_vector_scope: str | None
     record_id_shortener: Any | None  # Lazily created by the first knowledge tool call, only when enabled above
     attachments: list[dict[str, Any]] | None  # User-uploaded attachment metadata from the client (recordId, virtualRecordId, mimeType, etc.)
     attachment_record_ids: list[str] | None  # The attachments' virtual record ids the user may read (set by chat modes; also in filters["kb"])
@@ -234,10 +270,14 @@ class ChatState(TypedDict):
     has_ui_client: bool  # True when the client can show and answer a question card; gates UI-only tools like ask_user_question
     # Per-tool approvals (`app/agents/agent_loop/tool_approvals.py`).
     client_name: str | None
-    agent_key: str | None
     is_assistant_chat: bool
     chat_streaming: bool
     tool_approval: dict[str, Any] | None
+    # A turn a schedule fired (`app.schedules.firing.scheduled_turn`): its asks wait for the person (ADR-SCH-02 D4).
+    schedule_firing: dict[str, Any] | None
+    # The request's own Authorization, for a tool that acts in Node as this person (`schedule_create`). Taken out
+    # of the state by `AgentContext.from_chat_state`, so it is never kept with it.
+    node_authorization: str | None
 
 def _build_tool_to_toolset_map(toolsets: list[dict[str, Any]]) -> dict[str, str]:
     """
@@ -438,10 +478,10 @@ def remember_record_ids(
     Within one call the first id counts as the most recent: tools put what
     matters first, so a cap on the list must keep the top of a long listing.
     """
-    if state is None:
-        return
     ordered = list(dict.fromkeys(rid for rid in record_ids if rid))
-    if not ordered:
+    # Every record the model is shown is in the answer's label, whatever the state.
+    note_shown(records=ordered)
+    if state is None or not ordered:
         return
     existing = state.get("known_record_ids")
     if isinstance(existing, set):
@@ -469,13 +509,17 @@ def remember_shown_results(
     the results are trimmed, so it can hold records the model never saw.
     """
     names: dict[str, str] = {}
+    vrids: list[str] = []
     for entry in results:
-        record = virtual_record_id_to_result.get(entry.get("virtual_record_id") or "")
+        vrid = entry.get("virtual_record_id") or ""
+        record = virtual_record_id_to_result.get(vrid)
         if not isinstance(record, dict):
             continue
+        vrids.append(vrid)
         rid = record.get("id") or record.get("_key")
         if rid and rid not in names:
             names[rid] = record.get("record_name") or record.get("recordName") or ""
+    note_shown(vrids=vrids)
     remember_record_ids(state, names, names=names)
 
 
@@ -554,9 +598,11 @@ def build_initial_state(chat_query: dict[str, Any], user_info: dict[str, Any], l
     # its own prompt section, never merged into system_prompt/instructions,
     # so it never touches a real Agent Builder agent's identity.
     project_instructions = chat_query.get("projectInstructions")
+    project_id = chat_query.get("projectId")
     project_tools_selected = bool(chat_query.get("projectToolsSelected"))
     timezone = chat_query.get("timezone")
     current_time = chat_query.get("currentTime")
+    locale = chat_query.get("locale")
     output_file_path = chat_query.get("outputFilePath")
 
     # Get toolsets and knowledge from the new graph-based format
@@ -604,6 +650,7 @@ def build_initial_state(chat_query: dict[str, Any], user_info: dict[str, Any], l
         "limit": chat_query.get("limit", 50),
         "messages": [],  # Will be populated in prepare_prompt_node
         "previous_conversations": chat_query.get("previous_conversations") or chat_query.get("previousConversations") or [],
+        **get_chat_extension().chat_state_fields(chat_query),
         "quick_mode": chat_query.get("quickMode", False),
         "filters": filters,
         "retrieval_mode": chat_query.get("retrievalMode", "HYBRID"),
@@ -631,9 +678,16 @@ def build_initial_state(chat_query: dict[str, Any], user_info: dict[str, Any], l
         "org_id": user_info.get("orgId", ""),
         "user_id": user_info.get("userId", ""),
         "artifact_owner_user_id": chat_query.get("artifact_owner_user_id") or user_info.get("userId", ""),
+        "knowledge_user_id": chat_query.get("knowledgeUserId") or user_info.get("userId", ""),
+        "service_agent": bool(chat_query.get("service_agent")),
         "user_email": user_info.get("userEmail", ""),
         "send_user_info": user_info.get("sendUserInfo", True),
         "conversation_id": chat_query.get("conversationId"),
+        "harness_run_id": chat_query.get("harnessRunId"),
+        "harness_checkpoint_store": chat_query.get("harnessCheckpointStore"),
+        "virtual_filesystem": chat_query.get("harnessVirtualFileSystem"),
+        "acl_version": chat_query.get("aclVersion"),
+        "run_id": chat_query.get("runId"),
         "llm": llm,
         "logger": logger,
         "retrieval_service": retrieval_service,
@@ -648,13 +702,18 @@ def build_initial_state(chat_query: dict[str, Any], user_info: dict[str, Any], l
         "system_prompt": system_prompt,
         "instructions": instructions,
         "custom_instructions": custom_instructions,
+        "response_language": chat_query.get("response_language"),
         "project_instructions": project_instructions,
+        "project_id": project_id,
         "project_tools_selected": project_tools_selected,
         "timezone": timezone,
         "current_time": current_time,
+        "locale": locale,
         "apps": apps,  # Extracted from knowledge connector IDs
         "kb": kb,
         "agent_knowledge": agent_knowledge,
+        PICKED_SOURCES_KEY: chat_query.get("pickedSourceIds"),
+        PICKED_FILES_KEY: chat_query.get("pickedFileIds"),
         "agent_skills": chat_query.get("skills"),
         "connector_configs": chat_query.get("connector_configs") or {},
         "has_knowledge": has_knowledge,
@@ -706,6 +765,7 @@ def build_initial_state(chat_query: dict[str, Any], user_info: dict[str, Any], l
         "mcp_servers": chat_query.get("mcpServers", []),
         "mcp_server_configs": chat_query.get("mcpServerConfigs", {}),
         "api_toolset_tools": chat_query.get("apiToolsetTools", []),
+        "unavailable_tools": chat_query.get("unavailableTools") or [],
         # Deliberately NOT pre-seeded here (unlike most other fields above) — same reason
         # `toolset_load_failures` isn't: `AgentContext.model_post_init()`'s `setdefault()`
         # only makes this dict and `context.mcp_tool_load_failures` the SAME list object
@@ -714,6 +774,9 @@ def build_initial_state(chat_query: dict[str, Any], user_info: dict[str, Any], l
 
         # Service account flag
         "is_service_account": bool(chat_query.get("is_service_account", False)),
+        "credential_owner": chat_query.get("credentialOwner"),
+        "history_label": chat_query.get("historyLabel"),
+        "resolved_flow_rules": chat_query.get("resolvedFlowRules"),
         "is_placeholder_agent": bool(
             chat_query.get("isPlaceholderAgent", False)
         ),
@@ -742,6 +805,12 @@ def build_initial_state(chat_query: dict[str, Any], user_info: dict[str, Any], l
         "keyword_search_budget": (
             chat_query.get("keyword_search_budget")
             or chat_query.get("keywordSearchBudget")
+        ),
+        # The turn's dates (``turn_filters``): every knowledge search of the turn stays inside them.
+        TURN_TIME_RANGE_STATE_KEY: chat_query.get(TURN_TIME_RANGE_KEY),
+        "code_vector_scope": (
+            chat_query.get("code_vector_scope")
+            or chat_query.get("codeVectorScope")
         ),
 
         # Attachments (uploaded images/PDFs from client)
@@ -773,4 +842,6 @@ def build_initial_state(chat_query: dict[str, Any], user_info: dict[str, Any], l
         "is_assistant_chat": bool(chat_query.get("isAssistantChat", False)),
         "chat_streaming": chat_query.get("chatStreaming", True) is not False,
         "tool_approval": chat_query.get("toolApproval"),
+        "schedule_firing": chat_query.get("scheduleFiring"),
+        "node_authorization": chat_query.get("nodeAuthorization"),
     }

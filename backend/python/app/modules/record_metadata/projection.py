@@ -17,8 +17,8 @@ rollback to an older version needs no rewrite of stored values.
 
 Known bound: a record counts as current while ``propsSrc >= stamp``, so a source stamp that goes
 *backwards* (a corrected clock, a fallback stamp later replaced by an older real source time) is not
-re-projected here, and the write fence would refuse it anyway. The sweep (9b) compares a content signal,
-not only the stamp, and converges such a record.
+re-projected here, and the write fence would refuse it anyway. The sweep selects on the same stamp, so it
+does not converge such a record either.
 
 One write (``project_properties``) is one conditional statement, so concurrent
 writers (two index runs, a re-index and a sweep, two pods with different cached
@@ -65,6 +65,13 @@ from app.telemetry.modules.record_storage_metrics import (
 PROJECTION_FLAG: Final = "RECORD_PROPERTY_PROJECTION"
 #: ``ctx.settings`` key: the ``RecordMetadata`` (or None for none) a caller that pushed a record's values hands to indexing.
 PROVIDED_PROPERTIES: Final = "provided_properties"
+#: ``TransformContext.settings`` key: the ``contentRev`` of the bytes the handed values came from. The run's content
+#: and values are of that revision whatever the record names by the time the sink reads it, so the sink stores them
+#: under it and projects the values only while the record still names it.
+DOWNLOADED_REV: Final = "downloaded_rev"
+#: ``TransformContext.settings`` key: the record's ``externalRevisionId`` when the handed values were accepted. A push moves it
+#: (not ``contentRev``) without the record lease, so the values are projected only by a write that finds it unchanged.
+PUSHED_REVISION_ID: Final = "pushed_revision_id"
 
 PROPS_SET: Final = "propsSet"
 PROPS_GEN: Final = "propsGen"
@@ -449,6 +456,7 @@ async def project_properties(
     record: Record,
     record_doc: dict[str, Any],
     provided: object = NOT_PROVIDED,
+    revision_id: str | None = None,
     logger: logging.Logger | None = None,
     enabled: Callable[[], bool] = projection_enabled,
     sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
@@ -458,7 +466,10 @@ async def project_properties(
 
     ``record_doc`` is the record document the caller read; ``record`` the in-memory snapshot the event
     carried (it can lag the document); ``provided`` the values the caller holds for a non-ticket record
-    (``RecordMetadata``, or None for "none"), ``NOT_PROVIDED`` when it holds nothing.
+    (``RecordMetadata``, or None for "none"), ``NOT_PROVIDED`` when it holds nothing. ``revision_id`` is the
+    ``externalRevisionId`` the record named when those values were accepted: the write holds only while the record still
+    names it, so a push that lands while the run is going on is never stamped with the older push's values. It is the
+    caller's, fixed for every attempt, never taken from a document read here.
     """
     log = logger or logging.getLogger(__name__)
     if not enabled():
@@ -507,6 +518,8 @@ async def project_properties(
         revision = doc.get("contentRev")
         if revision:
             conditions.append(Cond("contentRev", EQ, revision))
+        if revision_id:
+            conditions.append(Cond("externalRevisionId", EQ, revision_id))
         applied = await graph.set_record_properties(
             record_id,
             values=values,
@@ -529,6 +542,8 @@ async def project_properties(
         if isinstance(stored_src, (int, float)) and stored_src > stamp:
             return _done(SUPERSEDED, attempt)
         if revision and doc.get("contentRev") != revision:
+            return _done(CONTENT_CHANGED, attempt)
+        if revision_id and doc.get("externalRevisionId") != revision_id:
             return _done(CONTENT_CHANGED, attempt)
         log.debug("Projection of record %s lost a race on its counter (attempt %d)", record_id, attempt)
     return _done(CONTENTION, MAX_ATTEMPTS)

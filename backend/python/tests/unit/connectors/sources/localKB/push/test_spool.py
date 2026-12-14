@@ -167,7 +167,7 @@ def test_without_flock_a_run_goes_by_age_only(root, monkeypatch) -> None:
         (d / S.ALIVE).write_text("")
     age(str(old), S.UNLOCKABLE_AGE_S + 60)
     age(str(young), S.UNLOCKABLE_AGE_S - 60)
-    monkeypatch.setattr(S, "fcntl", None)
+    monkeypatch.setattr("app.utils.spool.fcntl", None)
     assert S.sweep(root) == 1 and not old.exists() and young.exists()
 
 

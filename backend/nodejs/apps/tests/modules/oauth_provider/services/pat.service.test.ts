@@ -9,7 +9,10 @@ import { DefaultMcpScopes } from '../../../../src/modules/oauth_provider/config/
 import { InvalidScopeError } from '../../../../src/libs/errors/oauth.errors'
 import { NotFoundError } from '../../../../src/libs/errors/http.errors'
 import { Users } from '../../../../src/modules/user_management/schema/users.schema'
-import { createMockLogger } from '../../../helpers/mock-logger'
+import { createMockLogger, createSnakeCaseLogKeyGuard } from '../../../helpers/mock-logger'
+import { Logger } from '../../../../src/libs/services/logger.service'
+import { captureLogRecords, inRequestContext, newRequestId, recordsOf } from '../../../helpers/log-capture'
+import * as userAdminService from '../../../../src/modules/user_management/services/user-admin.service'
 
 const SECONDS_PER_DAY = 86400
 
@@ -34,6 +37,7 @@ describe('PatService', () => {
     }
     mockConfigService = {
       getMcpScopes: sinon.stub().resolves(DefaultMcpScopes),
+      getMcpScopesVersion: sinon.stub().resolves(undefined),
     }
     mockOAuthTokenService = {
       generateTokens: sinon.stub().resolves({
@@ -57,9 +61,14 @@ describe('PatService', () => {
       mockOAuthTokenService,
       scopeValidatorService,
     )
+    sinon.stub(userAdminService, 'isUserOrgAdmin').resolves(false)
   })
 
-  afterEach(() => {
+  const snakeCaseKeys = createSnakeCaseLogKeyGuard()
+  after(() => snakeCaseKeys.report())
+
+  afterEach(function () {
+    snakeCaseKeys.check(this, mockLogger)
     sinon.restore()
   })
 
@@ -87,7 +96,7 @@ describe('PatService', () => {
       expect(scopesArg).to.deep.equal(DefaultMcpScopes)
     })
 
-    it('throws InvalidScopeError when a requested scope is not in the MCP scope set', async () => {
+    it('throws InvalidScopeError when a member requests an admin-only scope', async () => {
       sinon.stub(OAuthApp, 'findOne').resolves(existingApp)
 
       try {
@@ -184,6 +193,16 @@ describe('PatService', () => {
       expect(result.name).to.equal('my token')
     })
 
+    it("logs one INFO with the scopes and the expiry, never the token's name", async () => {
+      sinon.stub(OAuthApp, 'findOne').resolves(existingApp)
+
+      await service.createToken(orgId, userId, 'Test User', { name: 'n5a7-pat-label', expiryDays: 7 })
+
+      expect(mockLogger.info.args).to.deep.equal([
+        ['Personal access token created', { org_id: orgId, user_id: userId, scopes: DefaultMcpScopes, expiry_days: 7 }],
+      ])
+    })
+
     it('prefixes the returned access token with phpat_', async () => {
       sinon.stub(OAuthApp, 'findOne').resolves(existingApp)
 
@@ -191,6 +210,142 @@ describe('PatService', () => {
 
       expect(result.accessToken).to.equal('phpat_raw-token')
       expect(result.accessToken.startsWith('phpat_')).to.be.true
+    })
+
+    const asAdmin = () => (userAdminService.isUserOrgAdmin as sinon.SinonStub).resolves(true)
+    const mintedScopes = () => mockOAuthTokenService.generateTokens.firstCall.args[3]
+    const mint = async (scopes?: string[]) => {
+      sinon.stub(OAuthApp, 'findOne').resolves(existingApp)
+      await service.createToken(orgId, userId, 'Test User', { name: 't', scopes })
+      return mintedScopes()
+    }
+    const refusal = async (scopes: string[]) => {
+      try {
+        await mint(scopes)
+      } catch (error) {
+        expect(mockOAuthTokenService.generateTokens.called).to.be.false
+        return error
+      }
+      return expect.fail('Should have thrown')
+    }
+
+    it("reads the caller's role from the store", async () => {
+      await mint()
+      expect((userAdminService.isUserOrgAdmin as sinon.SinonStub).calledOnceWith(userId, orgId)).to.be.true
+    })
+
+    it('stores every scope any PAT may hold, admin-only ones included, on a new PAT app', async () => {
+      sinon.stub(OAuthApp, 'findOne').resolves(null)
+      const createStub = sinon.stub(OAuthApp, 'create').resolves(existingApp)
+
+      await service.createToken(orgId, userId, 'Test User', { name: 'my token' })
+
+      const stored = createStub.firstCall.args[0] as any
+      expect(stored.allowedScopes).to.include.members(['org:admin', 'agent:write', 'kb:read', 'openid'])
+    })
+
+    it('lets a member mint non-admin scopes outside the MCP set', async () => {
+      expect(await mint(['agent:write', 'conversation:read'])).to.deep.equal(['agent:write', 'conversation:read'])
+    })
+
+    it('lets a member still mint openid, profile, email and offline_access', async () => {
+      const oidc = ['openid', 'profile', 'email', 'offline_access', 'kb:read']
+      expect(await mint(oidc)).to.deep.equal(oidc)
+    })
+
+    it('lets an org admin mint admin-only scopes', async () => {
+      asAdmin()
+      expect(await mint(['org:admin', 'kb:read'])).to.deep.equal(['org:admin', 'kb:read'])
+    })
+
+    it('refuses a stock MCP scope the operator removed from MCP_SCOPES, even for an admin', async () => {
+      asAdmin()
+      mockConfigService.getMcpScopes.resolves(DefaultMcpScopes.filter((s) => s !== 'kb:write'))
+      expect(await refusal(['kb:write'])).to.be.instanceOf(InvalidScopeError)
+    })
+
+    it('leaves scopes outside the stock MCP set to the role when MCP_SCOPES is narrowed', async () => {
+      mockConfigService.getMcpScopes.resolves(['kb:read'])
+      expect(await mint(['agent:write'])).to.deep.equal(['agent:write'])
+    })
+
+    it('defaults to the same scopes as before for a member on the stock MCP_SCOPES', async () => {
+      expect(await mint()).to.deep.equal(DefaultMcpScopes)
+    })
+
+    it('defaults to MCP_SCOPES cut to what the role may hold', async () => {
+      mockConfigService.getMcpScopes.resolves(['kb:read', 'org:admin'])
+      expect(await mint()).to.deep.equal(['kb:read'])
+    })
+
+    it('refuses a no-scopes request when nothing in MCP_SCOPES is left for the role', async () => {
+      mockConfigService.getMcpScopes.resolves(['org:admin'])
+      expect(await refusal([])).to.be.instanceOf(InvalidScopeError)
+    })
+  })
+
+  describe('getAllowedScopes', () => {
+    it('gives a member every non-admin scope, OIDC ones included, on the stock MCP_SCOPES', async () => {
+      const scopes = await service.getAllowedScopes(false)
+
+      expect(scopes).to.include.members(['agent:write', 'conversation:read', 'kb:read', 'openid', 'offline_access'])
+      expect(scopes).to.not.include.any.members(['org:admin', 'user:delete', 'data_explorer:read'])
+    })
+
+    it('gives an org admin the admin-only scopes too', async () => {
+      expect(await service.getAllowedScopes(true)).to.include.members(['org:admin', 'user:delete'])
+    })
+
+    // The stock list an earlier release shipped (the env templates and every Compose file), before semantic:read and conversation:read were added.
+    const OLD_STOCK = [
+      'openid', 'profile', 'email', 'offline_access', 'semantic:write', 'conversation:write', 'conversation:chat', 'kb:read', 'kb:write',
+      'kb:upload', 'team:read', 'user:read', 'usergroup:read', 'config:read', 'agent:read', 'agent:execute', 'connector:read',
+      'connector:write', 'connector:sync', 'code:read', 'project:read', 'project:write', 'project:delete',
+    ]
+
+    it('an old line with no MCP_SCOPES_VERSION still gets the scopes added later', async () => {
+      mockConfigService.getMcpScopes.resolves(OLD_STOCK)
+      const scopes = await service.getAllowedScopes(false)
+
+      expect(scopes).to.include.members(['semantic:read', 'conversation:read', 'kb:write'])
+    })
+
+    it('a current-version line that omits the two new scopes keeps them removed', async () => {
+      mockConfigService.getMcpScopesVersion.resolves('2')
+      mockConfigService.getMcpScopes.resolves(OLD_STOCK)
+      const scopes = await service.getAllowedScopes(false)
+
+      expect(scopes).to.not.include.members(['semantic:read'])
+      expect(scopes).to.not.include('conversation:read')
+      expect(scopes).to.include('kb:write')
+    })
+
+    it('a version-1 removal is still honoured, and the later scopes are still granted', async () => {
+      mockConfigService.getMcpScopes.resolves(OLD_STOCK.filter((s) => s !== 'kb:write'))
+      const scopes = await service.getAllowedScopes(false)
+
+      expect(scopes).to.not.include('kb:write')
+      expect(scopes).to.include.members(['conversation:read', 'semantic:read'])
+    })
+
+    it('an unknown or future version fails closed: every stock scope missing from the line is removed, with one warning', async () => {
+      for (const version of ['3', 'abc', '2.5', '-1']) {
+        mockConfigService.getMcpScopesVersion.resolves(version)
+        mockConfigService.getMcpScopes.resolves(OLD_STOCK)
+        const scopes = await service.getAllowedScopes(false)
+
+        expect(scopes, version).to.not.include('conversation:read')
+        expect(scopes, version).to.include('kb:write')
+      }
+      expect(mockLogger.warn.callCount).to.equal(1)
+    })
+
+    it('drops only the stock scopes MCP_SCOPES leaves out', async () => {
+      mockConfigService.getMcpScopes.resolves(['kb:read', 'org:admin'])
+      const scopes = await service.getAllowedScopes(false)
+
+      expect(scopes).to.include.members(['kb:read', 'agent:write', 'conversation:read'])
+      expect(scopes).to.not.include.any.members(['kb:write', 'openid', 'org:admin'])
     })
   })
 
@@ -231,8 +386,8 @@ describe('PatService', () => {
       const tokens = await service.listTokens(orgId, userId)
 
       expect(tokens).to.have.lengthOf(2)
-      expect(tokens[0].name).to.equal('named token')
-      expect(tokens[1].name).to.equal('(unnamed token)')
+      expect(tokens[0]!.name).to.equal('named token')
+      expect(tokens[1]!.name).to.equal('(unnamed token)')
       expect(mockOAuthTokenService.listAccessTokensForUser.firstCall.args).to.deep.equal([
         patClientId,
         userId,
@@ -298,7 +453,9 @@ describe('PatService', () => {
         userId,
         'no longer needed',
       ])
-      expect(mockLogger.info.called).to.be.true
+      expect(mockLogger.info.args).to.deep.equal([
+        ['Personal access token revoked', { org_id: orgId, user_id: userId, pat_id: 'tok-1' }],
+      ])
     })
   })
 
@@ -439,8 +596,8 @@ describe('PatService', () => {
 
       const result = await service.listAllTokens(orgId)
 
-      expect(result.data[0].ownerDeleted).to.be.true
-      expect(result.data[0].ownerEmail).to.be.undefined
+      expect(result.data[0]!.ownerDeleted).to.be.true
+      expect(result.data[0]!.ownerEmail).to.be.undefined
     })
   })
 
@@ -480,7 +637,9 @@ describe('PatService', () => {
         userId,
         'departed employee',
       ])
-      expect(mockLogger.info.called).to.be.true
+      expect(mockLogger.info.args).to.deep.equal([
+        ['Personal access token revoked by admin', { org_id: orgId, user_id: userId, pat_id: 'tok-1' }],
+      ])
     })
   })
 
@@ -495,6 +654,114 @@ describe('PatService', () => {
 
       expect(mockOAuthTokenService.generateTokens.firstCall.args[7]).to.deep.include({ knowledgeLimit })
       expect(created.knowledgeLimit).to.deep.equal(knowledgeLimit)
+    })
+  })
+
+  describe('updateKnowledgeLimit', () => {
+    const tokenId = new Types.ObjectId().toString()
+    const stored = {
+      id: tokenId,
+      tokenType: 'access',
+      userId,
+      scopes: ['kb:read'],
+      createdAt: new Date('2026-01-01'),
+      expiresAt: new Date('2026-02-01'),
+      isRevoked: false,
+      name: 'ci',
+      lastUsedAt: undefined,
+    }
+
+    it('throws NotFoundError when the org has no PAT app yet', async () => {
+      sinon.stub(OAuthApp, 'findOne').resolves(null)
+      mockOAuthTokenService.setAccessTokenKnowledgeLimit = sinon.stub()
+
+      let caught: unknown
+      try {
+        await service.updateKnowledgeLimit(orgId, userId, tokenId, null)
+      } catch (e) {
+        caught = e
+      }
+      expect(caught).to.be.instanceOf(NotFoundError)
+      expect(mockOAuthTokenService.setAccessTokenKnowledgeLimit.called).to.be.false
+    })
+
+    it('throws NotFoundError when the caller has no such live token', async () => {
+      sinon.stub(OAuthApp, 'findOne').resolves({ clientId: patClientId } as any)
+      mockOAuthTokenService.setAccessTokenKnowledgeLimit = sinon.stub().resolves(null)
+
+      let caught: unknown
+      try {
+        await service.updateKnowledgeLimit(orgId, userId, tokenId, null)
+      } catch (e) {
+        caught = e
+      }
+      expect(caught).to.be.instanceOf(NotFoundError)
+    })
+
+    it("changes only the caller's own token under the org's PAT client and returns it", async () => {
+      sinon.stub(OAuthApp, 'findOne').resolves({ clientId: patClientId } as any)
+      const knowledgeLimit = { apps: [], recordGroups: ['rg-1'], records: [] }
+      mockOAuthTokenService.setAccessTokenKnowledgeLimit = sinon
+        .stub()
+        .resolves({ ...stored, knowledgeLimit })
+
+      const updated = await service.updateKnowledgeLimit(orgId, userId, tokenId, knowledgeLimit)
+
+      expect(mockOAuthTokenService.setAccessTokenKnowledgeLimit.firstCall.args).to.deep.equal([
+        tokenId,
+        patClientId,
+        userId,
+        knowledgeLimit,
+      ])
+      expect(updated).to.deep.equal({
+        id: tokenId,
+        name: 'ci',
+        scopes: ['kb:read'],
+        createdAt: stored.createdAt,
+        expiresAt: stored.expiresAt,
+        lastUsedAt: undefined,
+        knowledgeLimit,
+      })
+      expect(mockLogger.info.args).to.deep.equal([
+        [
+          'Personal access token knowledge limit changed',
+          { org_id: orgId, user_id: userId, pat_id: tokenId, limited: true, item_count: 1 },
+        ],
+      ])
+    })
+
+    it('removes the limit when given null, so the token sees everything its owner can', async () => {
+      sinon.stub(OAuthApp, 'findOne').resolves({ clientId: patClientId } as any)
+      mockOAuthTokenService.setAccessTokenKnowledgeLimit = sinon.stub().resolves({ ...stored })
+
+      const updated = await service.updateKnowledgeLimit(orgId, userId, tokenId, null)
+
+      expect(mockOAuthTokenService.setAccessTokenKnowledgeLimit.firstCall.args[3]).to.equal(null)
+      expect(updated.knowledgeLimit).to.equal(undefined)
+    })
+  })
+
+  describe('the log record (real Logger)', () => {
+    it('shows which token was revoked; a key with "token" in it was masked', async () => {
+      const records = captureLogRecords()
+      const logged = new PatService(
+        Logger.getInstance({ service: 'PatService' }),
+        mockEncryptionService,
+        mockConfigService,
+        mockOAuthTokenService,
+        scopeValidatorService,
+      )
+      sinon.stub(OAuthApp, 'findOne').resolves({ clientId: patClientId } as any)
+      const tokenId = new Types.ObjectId().toString()
+      const id = newRequestId('pat')
+
+      await inRequestContext(id, () => logged.revokeToken(orgId, userId, tokenId))
+
+      const [line, ...others] = recordsOf(records, id)
+      expect(line?.message).to.equal('Personal access token revoked')
+      expect(others).to.deep.equal([])
+      expect(line?.metadata.pat_id).to.equal(tokenId)
+      expect(JSON.stringify(line)).to.not.include('[REDACTED]')
     })
   })
 })

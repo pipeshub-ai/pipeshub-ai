@@ -350,7 +350,7 @@ class TestCreateEtcdStore:
     def test_missing_etcd_url_raises(self):
         """Missing ETCD_URL should raise ValueError."""
         env_vars = {
-            "SECRET_KEY": "test-secret",
+            "SECRET_KEY": "9caf06bb4436cdbfa20af9121a626bc1093c4f54b31c0fa937957856135345b6",
             "KV_STORE_TYPE": "etcd",
             # No ETCD_URL
         }
@@ -401,7 +401,7 @@ class TestCreateRedisStore:
             factory_cls.create_store.return_value = AsyncMock(client=MagicMock())
 
             mock_getenv.side_effect = lambda key, default=None: {
-                "SECRET_KEY": "secret",
+                "SECRET_KEY": "2bb80d537b1da3e38bd30361aa855686bde0eacd7162fef6a25fe97bf527a25b",
                 "KV_STORE_TYPE": "redis",
                 "REDIS_HOST": "redis-host",
                 "REDIS_PORT": "6380",
@@ -771,6 +771,28 @@ class TestCreateKeyUnencryptedVerification:
 
         result = await ekv.create_key(excluded_key, value)
         assert result is True
+
+
+class TestPrecisionVerdictIsPlain:
+    """The Node health route reads the precision verdict without decrypting it."""
+
+    @pytest.mark.asyncio
+    async def test_the_verdict_is_handed_to_the_store_as_the_dict(self) -> None:
+        from app.config.providers.encrypted_store import is_unencrypted_key
+        from app.services.messaging.precision_check import VERDICT_KEY
+
+        ekv, mock_store, mock_encryption = _build_store_simple(store_type="redis")
+        verdict = {"mismatch": True, "reasons": ["r"], "holds": ["fp32"], "at": 1}
+        mock_store.get_key = AsyncMock(side_effect=[None, verdict])
+        mock_store.create_key = AsyncMock(return_value=True)
+
+        assert await ekv.create_key(VERDICT_KEY, verdict, ttl=30) is True
+
+        assert is_unencrypted_key(VERDICT_KEY)
+        mock_encryption.encrypt.assert_not_called()
+        stored = mock_store.create_key.await_args.args[1]
+        assert stored == verdict
+        assert isinstance(stored, dict)
 
 
 # ============================================================================

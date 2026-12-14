@@ -4,16 +4,22 @@ import { act, cleanup, screen } from '@testing-library/react';
 import { installBrowserShims, renderInTheme } from '@/app/(main)/agents/agent-builder/__tests__/agent-builder-harness';
 
 const api = vi.hoisted(() => ({ get: vi.fn(), put: vi.fn(), delete: vi.fn() }));
-vi.mock('@/lib/api', () => ({ apiClient: api, streamSSERequest: vi.fn() }));
-vi.mock('@/config', () => ({ WorkspaceMenu: () => null }));
+vi.mock('@/lib/api', () => ({
+  apiClient: api,
+  sharedGet: (url: string) => api.get(url).then(({ data }: { data: unknown }) => data),
+  streamSSERequest: vi.fn(),
+}));
+vi.mock('@/config', () => ({ WorkspaceMenu: ({ trigger }: { trigger: React.ReactNode }) => <>{trigger}</> }));
 vi.mock('@/app/components/ui/MaterialIcon', () => ({ MaterialIcon: () => null }));
 // Radix only renders the <img> once it has loaded, which never happens in jsdom.
-vi.mock('@/app/components/ui/user-avatar', () => ({
+vi.mock('@/app/components/ui/user-avatar', async (importOriginal) => ({
+  ...(await importOriginal<object>()),
   UserAvatar: ({ src }: { src?: string | null }) => <span data-testid="org-logo" data-src={src ?? ''} />,
 }));
 
 import { ChatSidebarFooter } from '@/app/(main)/chat/sidebar/footer';
-import { MetricsApi, OrgApi } from '../api';
+import { OrgApi } from '../api';
+import { MetricsApi } from '../data-collection';
 import { updateOrgProfile } from '@/app/(main)/onboarding/api';
 import { clearSessionCache } from '@/lib/api/session-cache';
 
@@ -78,7 +84,7 @@ describe('org and logo cache (sidebar footer)', () => {
     (await renderFooter()).unmount();
     org = { ...org, shortName: 'Acme Labs' };
 
-    await OrgApi.updateOrg({ registeredName: 'Acme Inc', shortName: 'Acme Labs', contactEmail: '', permanentAddress: {}, dataCollectionConsent: false });
+    await OrgApi.updateOrg({ registeredName: 'Acme Inc', shortName: 'Acme Labs', contactEmail: '', permanentAddress: {} });
     await renderFooter();
 
     expect(screen.getByText('Acme Labs')).toBeTruthy();
@@ -91,7 +97,7 @@ describe('org and logo cache (sidebar footer)', () => {
     api.put.mockRejectedValueOnce(new Error('500'));
 
     await expect(
-      OrgApi.updateOrg({ registeredName: 'X', shortName: 'X', contactEmail: '', permanentAddress: {}, dataCollectionConsent: false }),
+      OrgApi.updateOrg({ registeredName: 'X', shortName: 'X', contactEmail: '', permanentAddress: {} }),
     ).rejects.toThrow('500');
     await renderFooter();
 

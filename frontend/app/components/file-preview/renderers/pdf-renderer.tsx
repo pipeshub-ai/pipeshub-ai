@@ -37,9 +37,39 @@ const PDF_WORKER_SRC = new URL('pdfjs-dist/build/pdf.worker.min.mjs', import.met
 type PdfJsViewer = {
   currentPageNumber: number;
   currentScaleValue: string;
+  currentScale?: number;
   pagesCount?: number;
   container?: HTMLElement;
 };
+
+/**
+ * PdfHighlighter with pdf.js's default text layer.
+ *
+ * react-pdf-highlighter 7 builds its PDFViewer with `textLayerMode: 2`, which pdf.js 4 reads as
+ * ENABLE_PERMISSIONS: the text layer then cancels every copy and puts nothing on the clipboard, so
+ * text could be selected but not copied. This is the library's `init` without that option.
+ */
+class CopyablePdfHighlighter extends PdfHighlighter<IHighlight> {
+  async init() {
+    const { pdfDocument } = this.props;
+    const pdfjs = await import('pdfjs-dist/web/pdf_viewer.mjs');
+    const eventBus = new pdfjs.EventBus();
+    const linkService = new pdfjs.PDFLinkService({ eventBus, externalLinkTarget: pdfjs.LinkTarget.BLANK });
+    if (!this.containerNodeRef.current) throw new Error('PdfHighlighter container is not mounted');
+    this.viewer =
+      this.viewer ||
+      new pdfjs.PDFViewer({
+        container: this.containerNodeRef.current,
+        eventBus,
+        removePageBorders: true,
+        linkService,
+      });
+    linkService.setDocument(pdfDocument);
+    linkService.setViewer(this.viewer);
+    this.viewer.setDocument(pdfDocument);
+    this.attachRef(eventBus);
+  }
+}
 
 function toValidPageNumber(value: unknown): number | null {
   const normalized =
@@ -157,7 +187,7 @@ export function PDFRenderer({
   onHighlightClick,
 }: PDFRendererProps) {
   const scrollViewerTo = useRef<(highlight: IHighlight) => void>(() => {});
-  const highlighterRef = useRef<PdfHighlighter<IHighlight> | null>(null);
+  const highlighterRef = useRef<CopyablePdfHighlighter | null>(null);
   // The pdf.js viewer, once PdfHighlighter has built it.
   const getPdfJsViewer = useCallback(
     () => highlighterRef.current?.viewer as PdfJsViewer | undefined,
@@ -411,7 +441,12 @@ export function PDFRenderer({
 
   // react-pdf-highlighter only applies `pdfScaleValue` on `pagesinit`; re-apply when
   // scale (or a new document) changes once the global pdf.js viewer is present.
-  const scale = pagination?.scale ?? 1;
+  // No scale yet (the person has not zoomed): fit the page to the panel, never above 100 %,
+  // so a phone shows the whole slide and a page that already fits stays as it was.
+  // shortcut: react-pdf-highlighter re-applies `page-width` on resize without the 100 % cap; cap it there if a wide panel complains.
+  const scale = pagination?.scale;
+  const scaleValue = scale === undefined ? 'page-width' : String(scale);
+  const onScaleChange = pagination?.onScaleChange;
   useEffect(() => {
     const viewer = getPdfJsViewer();
     if (!viewer) return;
@@ -423,11 +458,15 @@ export function PDFRenderer({
       if (!isLaidOut) return;
     }
     try {
-      viewer.currentScaleValue = String(scale);
+      viewer.currentScaleValue = scaleValue;
+      if (scale === undefined && typeof viewer.currentScale === 'number') {
+        if (viewer.currentScale > 1) viewer.currentScaleValue = '1';
+        onScaleChange?.(Math.round(viewer.currentScale * 100) / 100);
+      }
     } catch {
       // Ignore transient pdf.js layout errors while the viewer is mounting/unmounting.
     }
-  }, [scale, fileUrl, rangeTransport, getPdfJsViewer]);
+  }, [scale, scaleValue, fileUrl, rangeTransport, viewerReadyEpoch, onScaleChange, getPdfJsViewer]);
 
   // Scroll to a citation when activeCitationId changes or when highlights load.
   // If the viewer isn't ready yet (PDF still loading), park the scroll in
@@ -476,7 +515,7 @@ export function PDFRenderer({
           padding: 'var(--space-5)',
         }}
       >
-        <MaterialIcon name="description" size={48} color="var(--olive-9)" />
+        <MaterialIcon name="description" size={48} color="var(--olive-11)" />
         <Text size="2" color="gray" align="center">
           PDF file URL not available
         </Text>
@@ -532,7 +571,7 @@ export function PDFRenderer({
               padding: 'var(--space-5)',
             }}
           >
-            <MaterialIcon name="error_outline" size={48} color="var(--olive-9)" />
+            <MaterialIcon name="error_outline" size={48} color="var(--olive-11)" />
             <Text size="2" color="gray" align="center">
               Failed to load PDF file
             </Text>
@@ -548,7 +587,7 @@ export function PDFRenderer({
               numPages={pdfDocument.numPages}
               onReport={handleDocumentLoaded}
             />
-            <PdfHighlighter<IHighlight>
+            <CopyablePdfHighlighter
               ref={highlighterRef}
               pdfDocument={pdfDocument}
               enableAreaSelection={(event: MouseEvent) => event.altKey}
@@ -574,7 +613,7 @@ export function PDFRenderer({
                   }, 100);
                 }
               }}
-              pdfScaleValue={String(pagination?.scale ?? 1)}
+              pdfScaleValue={scaleValue}
               onSelectionFinished={() => null}
               highlightTransform={(
                 highlight,

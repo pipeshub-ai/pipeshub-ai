@@ -589,7 +589,7 @@ def test_one_indexing_process_is_checked_not_assumed(monkeypatch: pytest.MonkeyP
 
 def test_knee_scenario_wiring(tmp_path: Path) -> None:
     """The compose passes one indexing process to the app, and --knee-from writes CELL_CPUS and its confidence."""
-    compose = (_ROOT / "deployment/docker-compose/docker-compose.bench.yml").read_text()
+    compose = (_ROOT / "deployment/docker-compose/integration/docker-compose.bench.yml").read_text()
     assert "INDEXING_UVICORN_WORKERS=${BENCH_INDEXING_WORKERS:-1}" in compose
     files = []
     for tier, rpm in ((8, 10.0), (12, 14.8), (16, 19.0), (24, 20.0)):
@@ -709,7 +709,7 @@ def test_bench_compose_pins_every_container() -> None:
         Loader.add_constructor(tag, lambda ld, node: ld.construct_sequence(node, deep=True)
                                if isinstance(node, yaml.SequenceNode) else (
                                    ld.construct_mapping(node, deep=True) if isinstance(node, yaml.MappingNode) else None))
-    doc = yaml.load((_ROOT / "deployment/docker-compose/docker-compose.bench.yml").read_text(), Loader=Loader)
+    doc = yaml.load((_ROOT / "deployment/docker-compose/integration/docker-compose.bench.yml").read_text(), Loader=Loader)
     sets = []
     for name in ("pipeshub-ai", "neo4j", "qdrant", "redis", "mongodb", "fake-ai", "mailpit", "minio"):
         svc = doc["services"][name]
@@ -817,6 +817,13 @@ def test_fake_provider_returns_429_over_quota() -> None:
     assert statuses.count(200) >= 1
     assert statuses.count(429) >= 1
     assert all("Retry-After" in h for s, h in results if s == 429)
+
+
+def test_the_bench_requires_only_scopes_the_test_client_asks_for() -> None:
+    """A required scope the client never asks for is never refused, so the run would not stop on it at credentials."""
+    import local_auth
+
+    assert bc.REQUIRED_SCOPES - set(local_auth.TEST_CLIENT_SCOPES) == set()
 
 
 def test_refused_oauth_scopes_are_dropped_and_reported(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -1175,7 +1182,7 @@ def test_chaos_verdict_needs_the_kill_and_a_restart() -> None:
 def test_bench_compose_never_hands_the_app_to_docker_s_restart_policy() -> None:
     # Docker applies no restart policy to a container it was told to kill, so the chaos run kills the
     # indexing process and the app's process monitor restarts it; a policy would only hide a real crash.
-    compose = (_ROOT / "deployment/docker-compose/docker-compose.bench.yml").read_text()
+    compose = (_ROOT / "deployment/docker-compose/integration/docker-compose.bench.yml").read_text()
     app = compose.split("  neo4j:")[0]
     assert 'restart: "no"' in app and "BENCH_APP_RESTART" not in compose
 
@@ -1199,6 +1206,27 @@ def test_workflow_smoke_enforces_budgets_and_weekly_runs_the_fake_embedding_cont
     assert "BENCH_FAKE_AI_ARGS=\"--fake-embeddings\"" in weekly
     assert "extra=(--fake-embeddings --fake-ai-container" in weekly and '"${extra[@]}"' in weekly
     assert _weekly_legs()[0]["fake_embeddings"] is True  # the control is the first leg
+
+
+def test_workflow_makes_its_own_stack_secrets_and_needs_no_repository_secret_for_them() -> None:
+    """The stack's key and the admin login were repository secrets that were never set, so every night failed at the
+    stack start (SECRET_KEY empty). They are made fresh in the job and masked, as the e2e smoke does."""
+    text = (_ROOT / ".github/workflows/perf-costclass.yml").read_text()
+    for name in ("SECRET_KEY", "PIPESHUB_TEST_USER_EMAIL", "PIPESHUB_TEST_USER_PASSWORD"):
+        assert f"secrets.{name}" not in text, name
+    wf = yaml.safe_load(text)
+    job = wf["jobs"]["costclass"]
+    assert not {"SECRET_KEY", "PIPESHUB_TEST_USER_EMAIL", "PIPESHUB_TEST_USER_PASSWORD"} & set(job["env"])
+    steps = job["steps"]
+    make = next(i for i, st in enumerate(steps) if st.get("name") == "Make the stack's secrets")
+    run = steps[make]["run"]
+    assert "openssl rand" in run and '::add-mask::$key' in run and '::add-mask::$password' in run
+    assert '} >> "$GITHUB_ENV"' in run and 'echo "$key"' not in run and 'echo "$password"' not in run  # never to the log
+    first_use = next(i for i, st in enumerate(steps) if st.get("name") == "Start the stack (smoke and weekly)")
+    assert make < first_use
+    # Docker Hub is only for pull limits: the login is skipped when its secret is not set.
+    login = next(st for st in steps if st.get("name", "").startswith("Log in to Docker Hub"))
+    assert login["if"] == "env.DOCKERHUB_PULL_LOGIN == 'true'"
 
 
 # -- the fake provider and the product's log ---------------------------------------------------------
@@ -1269,7 +1297,7 @@ def test_variant_flags_that_changed_nothing_are_gone_and_the_ones_left_take_effe
     emb = bc.parse_args(["--scenario", "b05", "--label", "x", "--fake-embeddings", "--fake-ai-container", "f"])
     with pytest.raises(SystemExit, match="embeddings was not applied"):
         bc.check_stack(emb)
-    compose = (_ROOT / "deployment/docker-compose/docker-compose.bench.yml").read_text()
+    compose = (_ROOT / "deployment/docker-compose/integration/docker-compose.bench.yml").read_text()
     assert "BENCH_FAKE_AI_ARGS" in compose.split("command:")[1].split("\n")[0]
     stats = fake.Config(fake.argparse.Namespace(base_ms=2000.0, per_kb_ms=2.0, fake_embeddings=True, embedding_dim=8,
                                                 quota_concurrency=0, quota_rpm=0))
@@ -1473,7 +1501,7 @@ def test_workflow_is_valid_scheduled_and_wires_the_unit_tests() -> None:
     watched = re.compile(next(s for s in job["steps"] if s.get("id") == "scope")["env"]["WATCHED_PATHS"])
     for f in ("integration-tests/perf/salt.py", "integration-tests/perf/fake_ai/server.py", "integration-tests/perf/tiers.py",
               "integration-tests/perf/run_tiers_e2e.sh", "backend/python/tests/perf/parse_bench/corpus.py",
-              "deployment/docker-compose/docker-compose.bench.yml", "integration-tests/unit/test_perf_costclass.py",
+              "deployment/docker-compose/integration/docker-compose.bench.yml", "integration-tests/unit/test_perf_costclass.py",
               "integration-tests/helper/local_auth.py", "integration-tests/perf/stack.py", "integration-tests/perf/compare.py",
               ".github/workflows/perf-costclass.yml"):  # this test reads it, so a change to it must run it
         assert watched.search(f), f

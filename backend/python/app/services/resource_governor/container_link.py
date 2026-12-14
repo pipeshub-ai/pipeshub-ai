@@ -24,7 +24,12 @@ from app.services.resource_governor.models import (
     PoolDemand,
     PoolState,
 )
-from app.services.resource_governor.policy import next_limits, warm_start_limits
+from app.services.resource_governor.policy import (
+    next_limits,
+    start_limits,
+    start_state,
+    warm_start_limits,
+)
 
 if TYPE_CHECKING:
     from collections.abc import Mapping
@@ -35,7 +40,7 @@ if TYPE_CHECKING:
 
 _POOL_STATE_FIELDS = (
     "healthy_streak", "cooldown_until", "in_slow_start", "slow_start_step", "prev_grow_mem_pressure",
-    "prev_grow_cpu_utilisation", "hold_ewma", "hold_baseline", "downstream_holdoff",
+    "prev_grow_cpu_utilisation", "hold_ewma", "hold_baseline", "downstream_holdoff", "linear_start",
 )
 
 
@@ -57,7 +62,10 @@ def decode_state(raw: Mapping[str, Any] | None) -> tuple[Limits, ControllerState
         return None
     try:
         limits = Limits(values={p: int(raw["l"][p.value]) for p in Pool})
-        pools = {p: PoolState(**dict(zip(_POOL_STATE_FIELDS, raw["p"][p.value], strict=True))) for p in Pool}
+        # A ledger written before ``linear_start`` existed has one field fewer: it reads as not linear.
+        pools = {p: PoolState(**dict(zip(_POOL_STATE_FIELDS, raw["p"][p.value], strict=False))) for p in Pool}
+        if any(len(raw["p"][p.value]) not in (len(_POOL_STATE_FIELDS), len(_POOL_STATE_FIELDS) - 1) for p in Pool):
+            return None
     except (KeyError, TypeError, ValueError):
         return None
     return limits, ControllerState(pools=pools)
@@ -73,12 +81,21 @@ def _share(total: int, cells: int) -> int:
 
 class ContainerLink:
     def __init__(self, budget: MemberBudget, controller: ElectedController, fleet: Ceilings, cells: int,
-                 logger: logging.Logger | None = None) -> None:
+                 logger: logging.Logger | None = None, seed: tuple[Limits, ControllerState] | None = None) -> None:
         self.budget = budget
         self.controller = controller
         self.fleet = fleet
+        # Where an empty ledger starts: the hot start of the process that first reads it, else the warm start.
+        self._seed = seed
         self.cells = max(1, cells)
         self._logger = logger or logging.getLogger(__name__)
+        # Pools this process is bringing back up after a code sandbox yield:
+        # its own limit stays the bound until it reaches the shared one.
+        self._yield_recovering: set[Pool] = set()
+        # Index pools this process's own policy cut for a downstream symptom (with record control the shared ramp never hears of a
+        # throttle): they stay at the lower of the local and the shared limit until the local ramp has caught up with the shared one.
+        self._downstream_recovering: set[Pool] = set()
+        self.shared_limits: Limits | None = None  # the shared ramp's last allowance for this process, before any hold (the record tick's raises stay within it)
 
     def step(
         self,
@@ -101,7 +118,7 @@ class ContainerLink:
 
             def compute(raw: dict[str, Any] | None, summed: Mapping[str, tuple[float, int, int, int]]) -> dict[str, Any]:
                 resumed = decode_state(raw)
-                limits, state = resumed if resumed is not None else (warm_start_limits(self.fleet), ControllerState.initial())
+                limits, state = resumed if resumed is not None else (self._seed or (warm_start_limits(self.fleet), ControllerState.initial()))
                 container_demand = {
                     p: PoolDemand(permit_seconds=summed[p.value][0], blocked_acquires=summed[p.value][1],
                                   completions=summed[p.value][2], max_in_use=summed[p.value][3])
@@ -134,12 +151,35 @@ class ContainerLink:
         # A local memory incident (the heavy pool halved, with a cooldown) outlasts the shared ramp, which does not see
         # it: while a pool's cooldown runs, this process keeps the lower of its own and the shared limit.
         # The same for an index pool this process holds back to avoid growing into downstream latency: the shared ramp
-        # has its own, smoothed view of that and may lift the pool before the local hold ends.
+        # has its own, smoothed view of that and may lift the pool before the local hold ends. The same again for a
+        # pool this process holds back for code sandbox runs waiting for memory, which the shared ramp never hears of,
+        # until its own linear recovery after that hold catches up with the shared limit.
         def holding(p: Pool) -> bool:
             state = own[1].get(p)
-            return state.cooldown_until > now or (p in _INDEX_POOLS and state.rule in _HOLD_RULES)
+            return (
+                state.cooldown_until > now
+                or state.yield_holdoff > 0
+                or (p in _INDEX_POOLS and state.rule in _HOLD_RULES)
+            )
 
-        held = {p: min(limits.get(p), own[0].get(p)) for p in Pool if holding(p)}
+        for p in Pool:
+            state = own[1].get(p)
+            released = state.yield_released_at
+            if state.yield_holdoff > 0 or (released is not None and released >= now):
+                self._yield_recovering.add(p)
+            elif p in self._yield_recovering and own[0].get(p) >= limits.get(p):
+                self._yield_recovering.discard(p)
+        for p in _INDEX_POOLS:
+            if own[1].get(p).rule is LimitRule.DOWNSTREAM:
+                self._downstream_recovering.add(p)
+            elif p in self._downstream_recovering and own[0].get(p) >= limits.get(p):
+                self._downstream_recovering.discard(p)
+        self.shared_limits = limits  # before the holds below: what the shared ramp gives this process
+        held = {
+            p: min(limits.get(p), own[0].get(p))
+            for p in Pool
+            if holding(p) or p in self._yield_recovering or p in self._downstream_recovering
+        }
         if held:
             limits = Limits(values={p: held.get(p, limits.get(p)) for p in Pool})
         return limits, own[1]
@@ -175,7 +215,10 @@ class AutoInputs:
             return fleet
         return dataclasses.replace(fleet, heavy=max(1, self.heavy_cap))
 
-    def link(self, fleet: Ceilings, ceilings: Ceilings, logger: logging.Logger) -> ContainerLink | None:
+    def link(
+        self, fleet: Ceilings, ceilings: Ceilings, logger: logging.Logger, initial: ResourceSnapshot | None = None,
+        heavy_working_set_gb: float | None = None,
+    ) -> ContainerLink | None:
         if self.budget is None:
             return None
         from app.capacity.controller import ElectedController
@@ -185,7 +228,13 @@ class AutoInputs:
         # This service's own heavy cap stays on its own gates (``partition``, ``ceilings``).
         whole = self.plan_fleet or fleet
         cells = max(1, int(self.resolve_kwargs.get("cells", 1)))
-        return ContainerLink(self.budget, ElectedController(self.budget, self.tick_s), whole, cells, logger)
+        seed = None
+        if initial is not None:
+            start = start_limits(initial, whole, 1, heavy_working_set_gb)
+            warm = warm_start_limits(whole)
+            if start != warm:
+                seed = (start, start_state(start, warm))
+        return ContainerLink(self.budget, ElectedController(self.budget, self.tick_s), whole, cells, logger, seed)
 
 
 def auto_inputs(worker_count: int, tick_s: float = 5.0) -> AutoInputs | None:

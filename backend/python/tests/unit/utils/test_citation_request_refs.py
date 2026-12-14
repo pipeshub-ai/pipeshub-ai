@@ -5,7 +5,12 @@ from __future__ import annotations
 
 import re
 
-from app.utils.citations import rewrite_request_refs
+from app.utils.citations import (
+    EARLIER_TURN_REF,
+    carry_request_refs,
+    request_refs_in,
+    rewrite_request_refs,
+)
 
 _REF_TOKEN = re.compile(r"ref\d+")
 _MAP = {"ref1": "https://app/record/ONE/preview", "ref12": "https://app/record/TWELVE/preview"}
@@ -64,3 +69,49 @@ class TestRewriteRequestRefs:
         for text in ("https://example.com/redirect?next=https://ref1.xyz", "https://a.example/#https://ref1.xyz"):
             assert rewrite_request_refs(text, _MAP) == (text, 0, 0)
         assert rewrite_request_refs('see "https://ref1.xyz"', _MAP)[0] == f'see "{_MAP["ref1"]}"'
+
+
+class _Mint:
+    """A later request's refs: one per URL, numbered on from the ones it has."""
+
+    def __init__(self, *taken: str) -> None:
+        self.refs: dict[str, str] = {}
+        for url in taken:
+            self(url)
+
+    def __call__(self, url: str) -> str:
+        return self.refs.setdefault(url, f"ref{len(self.refs) + 1}")
+
+
+class TestCarryRequestRefs:
+    """`carry_request_refs`: a turn kept for the request that answers its card, put back there, keeps each ref pointing
+    at the source it stood for. That request numbers its own refs afresh: its ref1 is another source."""
+
+    def test_each_ref_becomes_this_requests_ref_for_its_url_written_as_it_was(self) -> None:
+        mint = _Mint("https://en.example/page#b1")
+        earlier = {"ref1": "https://app/record/R/preview#blockIndex=2", "ref2": "https://a.example/x"}
+        text = "[ref1] owner\n[3|ref2] b\nurl/Citation ID: https://ref2.xyz\n[source](ref1) and ref2.xyz, (ref1)."
+
+        out = carry_request_refs(text, earlier, mint)
+
+        assert out == "[ref2] owner\n[3|ref3] b\nurl/Citation ID: https://ref3.xyz\n[source](ref2) and ref3.xyz, (ref2)."
+        assert mint.refs == {"https://en.example/page#b1": "ref1", earlier["ref1"]: "ref2", earlier["ref2"]: "ref3"}
+
+    def test_a_ref_the_earlier_request_did_not_name_or_one_a_cap_cut_is_made_uncitable(self) -> None:
+        mint = _Mint()
+
+        out = carry_request_refs("see [ref7], https://ref8.xyz and [ref1… [truncated]", {"ref1": "https://a.example/x"}, mint)
+
+        assert out == f"see [{EARLIER_TURN_REF}], {EARLIER_TURN_REF} and [{EARLIER_TURN_REF}… [truncated]"
+        assert mint.refs == {}
+
+    def test_leaves_words_paths_and_ids_that_only_contain_ref_alone(self) -> None:
+        text = "xref12 https://git.example/ref12/x ref-12 refs refund ref12abc id=ref12 https://ref12.xyz/path"
+
+        assert carry_request_refs(text, {"ref12": "https://wrong.example"}, _Mint()) == text
+
+
+def test_the_refs_a_text_carries_not_counting_one_a_cap_cut() -> None:
+    text = "[ref1] a, https://ref2.xyz, [3|ref12] b, (ref2), ref4… cut, xref5, id=ref6"
+
+    assert request_refs_in(text) == {"ref1", "ref2", "ref12"}

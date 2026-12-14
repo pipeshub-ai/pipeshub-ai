@@ -11,6 +11,31 @@ class GraphQueryError(GraphDBError):
     normal, expected empty result, and callers act on it: safety gates report
     "nothing in flight", paging loops stop as if complete, and resets report a
     finished cleanup.
+
+    Raise it ``from`` the failure with a message of our own (ids, never the
+    cause's text): a driver's text can quote bound values, and every line that
+    formats this error prints its message.
+    """
+
+
+class GraphIndexNotReady(GraphQueryError):
+    """Raised by a background scan whose index is missing or still populating: the scan is skipped for this pass.
+
+    A hint the server cannot use is a notification, not an error, and the statement then runs on the planner's own plan, which on the scans that
+    name an index is a scan of the whole label. A background job gains nothing from that answer and costs the store a great deal, so it asks first
+    and skips (said once per index); a read that must answer keeps the unhinted twin (``_execute_hinted``)."""
+
+
+class GraphUnavailableError(GraphQueryError):
+    """The graph server answered that it cannot serve now (502/503/504: starting, recovering, or behind a proxy that
+    lost it). The read never ran, so it says nothing about the data asked for: the indexer retries the record."""
+
+
+class Neo4jUnavailableError(RuntimeError):
+    """The Neo4j client could not reach the server: no driver, or a rebuilt driver that still cannot connect.
+
+    A ``RuntimeError``, as these failures were before it existed, so every caller that catches one still does; not a
+    ``GraphDBError``, so no handler of those starts catching it. The indexer retries the record.
     """
 
 
@@ -31,8 +56,12 @@ class PermissionVerificationUnavailableError(Exception):
 
     Raise it ``from`` the failure with the default message, never ``str(exc)``:
     a driver's text (host, query, values) would travel in it to every log line
-    and tool result that prints this error. The cause keeps type and text.
+    and tool result that prints this error. The cause keeps type and text, and
+    its chain is logged without messages (``log_failure`` and any ``exc_info``
+    record), whether or not the graph client stamped the cause.
     """
+
+    log_hide_text = True
 
     def __init__(self, message: str = "The graph could not verify access.") -> None:
         super().__init__(message)
@@ -129,6 +158,27 @@ def is_out_of_memory(error: BaseException) -> bool:
             return True
         error = getattr(error, "__cause__", None)
     return False
+
+
+def listing_busy(error: BaseException) -> KnowledgeHubListingBusy | None:
+    """The listing's own busy refusal behind ``error``, however it was wrapped on the way up (``check_access`` wraps whatever stopped it,
+    a passed deadline too, in ``PermissionVerificationUnavailableError``), or None."""
+    seen: set[int] = set()
+
+    def find(error: BaseException | None) -> KnowledgeHubListingBusy | None:
+        # A group can sit anywhere along the chain (a check that ran several tasks), so its members are searched at every link.
+        while error is not None and id(error) not in seen:
+            seen.add(id(error))
+            if isinstance(error, KnowledgeHubListingBusy):
+                return error
+            if isinstance(error, BaseExceptionGroup):
+                for member in error.exceptions:
+                    if (busy := find(member)) is not None:
+                        return busy
+            error = getattr(error, "__cause__", None)
+        return None
+
+    return find(error)
 
 
 def is_graph_memory_refusal(exc: BaseException) -> bool:

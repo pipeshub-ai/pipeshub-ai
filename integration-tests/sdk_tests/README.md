@@ -7,7 +7,7 @@ folder, so the same run works on a laptop. It runs on pull requests and every ni
 | Run | SDK | Verdict when it fails |
 | --- | --- | --- |
 | Current | Generated from this checkout's spec | BLOCK |
-| Previous | The tags in `.github/sdk-test-matrix.yaml` | FLAG |
+| Previous | The latest GitHub release of each SDK (`find_released_sdks.sh`) | FLAG |
 
 The previous run starts only for the languages whose current run passed. The report
 goes to the job summary, a comment on the pull request, and Slack
@@ -30,7 +30,8 @@ merge, but a person must accept it:
 An approval covers the failures it was given for. If a later run fails other cases,
 the job removes `sdk-break-approved` and the status fails again. A later OK run removes
 both labels. A previous run that writes no results (a failed checkout or install) is
-also a FLAG. After an SDK release, change its tag in `.github/sdk-test-matrix.yaml`.
+also a FLAG. The previous run reads each SDK's latest release when it starts, so a new
+release is tested from the next run on; there is no tag to update.
 
 ## Where the tests live
 
@@ -80,7 +81,7 @@ The three suites run at the same time against one app.
 
 ## Run it locally
 
-Needs a running app, the Speakeasy CLI with `SPEAKEASY_API_KEY`, Node, Python and
+Needs a running app, the Speakeasy CLI with `SPEAKEASY_API_KEY`, Node, Python 3.12 and
 Go 1.24, and a checkout of `pipeshub-ai/open-api` at the `OPEN_API_REF` in the
 workflow. The Go SDK's `go.mod` can ask for a newer Go; with a newer Go installed,
 use `GOTOOLCHAIN=go1.24.9+auto`, as Speakeasy's staticcheck cannot read packages
@@ -92,6 +93,11 @@ an org, an OAuth app, AI models and a knowledge base.
 ```bash
 cd integration-tests/sdk_tests
 
+# 0. The helpers' packages, from their hashed lock (run_sdk_tests.sh installs the test tools from tests.lock).
+python3.12 -m venv /tmp/sdk-helpers
+/tmp/sdk-helpers/bin/pip install --require-hashes --no-deps --only-binary=:all: -r requirements/helpers.lock
+source /tmp/sdk-helpers/bin/activate
+
 # 1. Org, AI models and one indexed document.
 python provision_sdk_test_env.py
 
@@ -101,11 +107,12 @@ python provision_sdk_test_env.py
 # 3. Current run, then the previous run for the SDKs that passed. with_oauth_app.py
 #    gives each run an OAuth app and a session JWT (the PIPESHUB_* variables).
 ./with_oauth_app.py ./run_sdk_tests.sh current /tmp/sdk-work /tmp/sdk-reports
-./checkout_released_sdks.sh ../../.github/sdk-test-matrix.yaml /tmp/sdk-released
+./find_released_sdks.sh /tmp/sdk-reports/released-sdks.yaml
+./checkout_released_sdks.sh /tmp/sdk-reports/released-sdks.yaml /tmp/sdk-released
 ./with_oauth_app.py ./run_sdk_tests.sh previous /tmp/sdk-released /tmp/sdk-reports
 
 # 4. Verdict and report.
-python report.py /tmp/sdk-reports --out /tmp/sdk-reports/report --releases ../../.github/sdk-test-matrix.yaml
+python report.py /tmp/sdk-reports --out /tmp/sdk-reports/report --releases /tmp/sdk-reports/released-sdks.yaml
 ```
 
 `provision_sdk_test_env.py` documents the environment variables it reads.

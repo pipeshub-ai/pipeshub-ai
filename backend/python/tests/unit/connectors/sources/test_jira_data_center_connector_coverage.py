@@ -17,11 +17,13 @@ from app.config.constants.http_status_code import HttpStatusCode
 from app.connectors.core.base.connector.connector_service import ConnectorInitError
 from app.connectors.core.registry.filters import IndexingFilterKey, ListOperator, SyncFilterKey
 from app.models.blocks import ChildRecord, ChildType, GroupSubType
-from app.connectors.sources.atlassian.core.jira_issue_security import IssueSecurityContext, SchemeKnowledge
+from app.ee.permission_sync.jira_issue_security import IssueSecurityContext, SchemeKnowledge
 from app.connectors.sources.atlassian.jira_data_center.connector import (
+    JiraDataCenterConnector,
+)
+from app.ee.permission_sync.jira_data_center import (
     GroupMemberships,
     GroupPickerPage,
-    JiraDataCenterConnector,
     _normalize_jira_dc_group_row,
 )
 from app.models.entities import (
@@ -35,6 +37,12 @@ from app.models.entities import (
     TicketRecord,
 )
 from app.models.permission import EntityType, Permission, PermissionType
+from app.services.graph_db.common.record_visibility import RecordVisibility
+from app.utils.api_call import ApiCallError
+
+
+# A Jira error that names a person: a raised message must carry the status, not this.
+_PERSONAL_ERROR_BODY = '{"errorMessages":["User dana.reyes@acme.example does not have permission"]}'
 
 
 def _make_logger() -> logging.Logger:
@@ -52,11 +60,15 @@ def _make_connector() -> JiraDataCenterConnector:
     dep.on_new_user_groups = AsyncMock()
     dep.on_new_records = AsyncMock()
     dep.on_new_record_groups = AsyncMock()
+    dep.skips_permission_writes = AsyncMock(return_value=False)
     dep.on_record_deleted = AsyncMock()
     dep.on_new_app_roles = AsyncMock()
     dep.reindex_existing_records = AsyncMock()
     dep.get_all_active_users = AsyncMock(return_value=[])
     dep.get_all_app_users = AsyncMock(return_value=[])
+    # Read when the field list is unknown, to keep the sprints and points stored: a stored ticket reads back
+    # (an untyped stand-in, so nothing is kept). None would mean a stored ticket that cannot be built.
+    dep.get_typed_record_by_external_id = AsyncMock(return_value=MagicMock())
 
     dsp = MagicMock()
     cs = MagicMock()
@@ -202,8 +214,9 @@ async def test_get_project_options_bad_http():
     ds.list_projects_get_v2 = AsyncMock(return_value=bad)
 
     with patch.object(conn, "_get_fresh_datasource", new_callable=AsyncMock, return_value=ds):
-        with pytest.raises(RuntimeError, match="Failed to fetch project options"):
+        with pytest.raises(ApiCallError, match="Failed to fetch projects: HTTP 500") as raised:
             await conn._get_project_options(1, 10, None)
+    assert raised.value.status_code == 500
 
 
 @pytest.mark.asyncio
@@ -217,7 +230,7 @@ async def test_get_project_options_json_parse_none():
 
     with patch.object(conn, "_get_fresh_datasource", new_callable=AsyncMock, return_value=ds):
         with patch.object(conn, "_safe_json_parse", return_value=None):
-            with pytest.raises(RuntimeError, match="Failed to fetch project options"):
+            with pytest.raises(RuntimeError, match="Failed to parse project list response"):
                 await conn._get_project_options(1, 10, None)
 
 
@@ -232,7 +245,7 @@ async def test_get_project_options_unexpected_json_shape():
 
     with patch.object(conn, "_get_fresh_datasource", new_callable=AsyncMock, return_value=ds):
         with patch.object(conn, "_safe_json_parse", return_value={"not": "a list"}):
-            with pytest.raises(RuntimeError, match="Failed to fetch project options"):
+            with pytest.raises(RuntimeError, match="Unexpected project list shape"):
                 await conn._get_project_options(1, 10, None)
 
 
@@ -471,12 +484,11 @@ async def test_check_and_fetch_updated_record_unsupported_returns_none():
     "raw, expected",
     [
         ({}, None),
-        # On DC, name is the canonical group identifier; fall back to name
-        # as groupId when neither groupId nor id is exposed by the server.
+        # On DC, the name is the group's only identifier: an id in a row is not a second key.
         ({"name": "g"}, {"name": "g", "groupId": "g"}),
         ({"groupId": "1"}, None),
-        ({"name": "gn", "groupId": "gid"}, {"name": "gn", "groupId": "gid"}),
-        ({"name": "gn", "id": "i2"}, {"name": "gn", "groupId": "i2"}),
+        ({"name": "gn", "groupId": "gid"}, {"name": "gn", "groupId": "gn"}),
+        ({"name": "gn", "id": "i2"}, {"name": "gn", "groupId": "gn"}),
     ],
 )
 def test_normalize_jira_dc_group_row(raw, expected):
@@ -796,13 +808,15 @@ async def test_fetch_users_non_ok_raises():
     conn.data_source = MagicMock()
     bad = MagicMock()
     bad.status = 500
-    bad.text = MagicMock(return_value="err")
+    bad.text = MagicMock(return_value=_PERSONAL_ERROR_BODY)
     ds = MagicMock()
     ds.get_user_list_v2 = AsyncMock(return_value=_list_unavailable_resp())
     ds.get_user_search_v2 = AsyncMock(return_value=bad)
     with patch.object(conn, "_get_fresh_datasource", new_callable=AsyncMock, return_value=ds):
-        with pytest.raises(Exception, match="Failed to fetch users"):
+        with pytest.raises(Exception, match="Failed to fetch users: HTTP 500") as raised:
             await conn._fetch_users()
+    # The message reaches the sync log as {e}: the status, never the body.
+    assert "dana.reyes" not in str(raised.value)
 
 
 @pytest.mark.asyncio
@@ -1218,7 +1232,7 @@ async def test_sync_user_groups_batches_groups_and_maps_members():
         conn,
         "_fetch_groups",
         new_callable=AsyncMock,
-        return_value=GroupPickerPage([{"groupId": "g1", "name": "G1"}]),
+        return_value=GroupPickerPage([{"groupId": "G1", "name": "G1"}]),
     ):
         with patch.object(
             conn,
@@ -1228,8 +1242,7 @@ async def test_sync_user_groups_batches_groups_and_maps_members():
         ):
             mmap = (await conn._sync_user_groups([u])).members
     conn.data_entities_processor.on_new_user_groups.assert_awaited()
-    assert mmap["g1"][0].email == "member@example.com"
-    assert mmap["G1"] == mmap["g1"]
+    assert mmap == {"G1": [u]}  # by name, the only key a Data Center group has
 
 
 @pytest.mark.asyncio
@@ -1289,7 +1302,7 @@ async def test_sync_project_roles_user_and_group_actors():
                     "type": "atlassian-user-role-actor",
                     "actorUser": {"accountId": "u1", "emailAddress": "actor@example.com"},
                 },
-                {"type": "atlassian-group-role-actor", "groupId": "gx", "name": "GX"},
+                {"type": "atlassian-group-role-actor", "name": "GX"},
             ],
         }
     )
@@ -1303,7 +1316,7 @@ async def test_sync_project_roles_user_and_group_actors():
         await conn._sync_project_roles(
             ["P"],
             [u],
-            {"gx": gmember},
+            {"GX": gmember},
         )
     conn.data_entities_processor.on_new_app_roles.assert_awaited()
     args = conn.data_entities_processor.on_new_app_roles.call_args[0][0]
@@ -1425,12 +1438,13 @@ async def test_list_all_projects_dc_bad_http_and_parse_shape():
     conn.data_source = MagicMock()
     bad = MagicMock()
     bad.status = 500
-    bad.text = MagicMock(return_value="x")
+    bad.text = MagicMock(return_value=_PERSONAL_ERROR_BODY)
     ds = MagicMock()
     ds.list_projects_get_v2 = AsyncMock(return_value=bad)
     with patch.object(conn, "_get_fresh_datasource", new_callable=AsyncMock, return_value=ds):
-        with pytest.raises(Exception, match="Failed to fetch projects"):
+        with pytest.raises(Exception, match="Failed to fetch projects: HTTP 500") as raised:
             await conn._list_all_projects_dc()
+    assert "dana.reyes" not in str(raised.value)
 
     ok = MagicMock()
     ok.status = HttpStatusCode.OK.value
@@ -1612,6 +1626,54 @@ async def test_fetch_issue_attachments_swallows_inner_failure():
     fields = {"attachment": [{"id": "1", "filename": "f"}]}
     out = await conn._fetch_issue_attachments("10", "K-1", fields, [], "pid", RecordGroupType.PROJECT)
     assert out == []
+
+
+@pytest.mark.asyncio
+async def test_fetch_issue_attachments_failure_notes_the_issue_not_written() -> None:
+    conn = _make_connector()
+    conn.data_entities_processor.get_record_by_external_id = AsyncMock(side_effect=RuntimeError("db"))
+    fields = {"attachment": [{"id": "1", "filename": "f"}]}
+    assert await conn._fetch_issue_attachments("10", "K-1", fields, [], "pid", RecordGroupType.PROJECT) == []
+    assert conn._issues_not_written == {"10"}
+
+
+@pytest.mark.asyncio
+async def test_keep_stored_records_for_issues_keeps_them_and_their_files_only() -> None:
+    conn = _make_connector()
+
+    def stored(rid: str, ext: str, kind: RecordType, parent: str | None = None) -> MagicMock:
+        return MagicMock(id=rid, external_record_id=ext, record_type=kind, parent_external_record_id=parent)
+
+    rows = [stored(f"r{n:04d}", f"x{n}", RecordType.TICKET) for n in range(1500)]
+    rows[5] = stored("r0005", "1", RecordType.TICKET)
+    rows[6] = stored("r0006", "attachment_1", RecordType.FILE, "1")
+    rows[7] = stored("r0007", "2", RecordType.TICKET, "1")
+    rows[8] = stored("r0008", "attachment_3", RecordType.FILE, "3")
+    rows[1499] = stored("r1499", "attachment_9", RecordType.FILE, "1")
+    after_keys: list[str | None] = []
+
+    visibilities: list[RecordVisibility] = []
+
+    async def scan(
+        connector_id: str, group_id: str, limit: int, after_key: str | None = None,
+        *, visibility: RecordVisibility = RecordVisibility.LIVE,
+    ) -> list[MagicMock]:
+        after_keys.append(after_key)
+        visibilities.append(visibility)
+        return [r for r in rows if after_key is None or r.id > after_key][:limit]
+
+    processor = conn.data_entities_processor
+    processor.note_kept_record_group = AsyncMock()
+    processor.note_kept_records = MagicMock()
+    processor.get_records_in_record_group = scan
+
+    await conn._keep_stored_records("proj", {"1"})
+
+    assert after_keys == [None, "r0999"]
+    assert visibilities == [RecordVisibility.ALL] * 2, "soft-deleted ones too: a restored issue comes back with its edges"
+    kept = [rid for call in processor.note_kept_records.call_args_list for rid in call.args[1]]
+    assert kept == ["r0005", "r0006", "r1499"], "a sub-task is written when still in Jira; other issues' files are not kept"
+    processor.note_kept_record_group.assert_awaited_once_with("conn-dc-cov", "proj")
 
 
 def test_organize_issue_comments_to_threads_sorts():
@@ -2551,13 +2613,14 @@ async def test_fetch_issues_batched_search_error_raises():
     conn.data_source = MagicMock()
     bad = MagicMock()
     bad.status = 500
-    bad.text = MagicMock(return_value="err")
+    bad.text = MagicMock(return_value=_PERSONAL_ERROR_BODY)
     ds = MagicMock()
     ds.search_issues_post_v2 = AsyncMock(return_value=bad)
     with patch.object(conn, "_get_fresh_datasource", new_callable=AsyncMock, return_value=ds):
-        with pytest.raises(Exception, match="Failed to fetch issues"):
+        with pytest.raises(Exception, match="Failed to fetch issues: HTTP 500") as raised:
             async for _ in conn._fetch_issues_batched("P", "pid", [], None, None, False):
                 pass
+    assert "dana.reyes" not in str(raised.value)
 
 
 @pytest.mark.asyncio
@@ -4657,6 +4720,8 @@ class TestFallbackPermissionsForForbiddenSchemeDC:
     async def test_works_for_both_401_and_403(self):
         conn = _make_connector()
         conn.creator_email = "e@x.com"
+        # A 401 falls back only once Jira confirms the sign-in still works.
+        conn.data_source = MagicMock(get_current_user_v2=AsyncMock(return_value=_ok_resp({})))
         for status in (401, 403):
             result = await conn._fallback_permissions_for_forbidden_scheme("P", status, "grants")
             assert len(result) == 1
@@ -4673,7 +4738,7 @@ class TestFetchProjectPermissionScheme401403DC:
     @pytest.mark.asyncio
     async def test_scheme_401_returns_fallback_with_email(self):
         conn = _make_connector()
-        conn.data_source = MagicMock()
+        conn.data_source = MagicMock(get_current_user_v2=AsyncMock(return_value=_ok_resp({})))
         conn.creator_email = "admin@example.com"
         ds = MagicMock()
         ds.get_assigned_permission_scheme_v2 = AsyncMock(return_value=_err_resp(401, "Unauthorized"))
@@ -4733,7 +4798,7 @@ class TestFetchProjectPermissionScheme401403DC:
     @pytest.mark.asyncio
     async def test_grants_401_returns_fallback(self):
         conn = _make_connector()
-        conn.data_source = MagicMock()
+        conn.data_source = MagicMock(get_current_user_v2=AsyncMock(return_value=_ok_resp({})))
         conn.creator_email = "admin@example.com"
         ds = MagicMock()
         ds.get_assigned_permission_scheme_v2 = AsyncMock(return_value=_ok_resp({"id": 3}))

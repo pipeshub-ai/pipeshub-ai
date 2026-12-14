@@ -11,10 +11,16 @@ export const MAX_SIGNED_URL_TTL_SECONDS = 604800;
 export const STORAGE_WRITE_FAILED_MESSAGE =
   "We couldn't save this file right now. Please try again in a moment; if it keeps failing, ask your admin to check the storage settings.";
 
+// The most one in-place write of a document's bytes (PUT /internal/:documentId/buffer) takes.
+export const BUFFER_WRITE_MAX_BYTES = 100 * 1024 * 1024;
+
 // Shared-content handover after a connector delete (relocate + list routes).
 export const RELOCATE_MAX_MOVES = 100;
 export const CONNECTOR_VRID_PAGE_DEFAULT = 500;
 export const CONNECTOR_VRID_PAGE_MAX = 1000;
+// A connector's documents with their tags (the push orphan sweep reads these).
+export const CONNECTOR_DOCUMENT_PAGE_DEFAULT = 200;
+export const CONNECTOR_DOCUMENT_PAGE_MAX = 1000;
 // Upper bound on one missing-documents lookup, so one request is one bounded $in query.
 export const MAX_MISSING_DOCUMENT_IDS = 500;
 
@@ -34,5 +40,7 @@ export const ARTIFACT_RETIRING_HEARTBEAT_MS = 3 * 60 * 1000;
 // Paid-result cache: durable model outputs filed per (org, record) in the blob store.
 export const PAID_RESULT_URL_TTL_SECONDS = 15 * 60;
 export const PAID_RESULT_MAX_FILES_PER_CALL = 1000;
+/** The most record ids one batch purge may name (a bounded body and a bounded number of folder deletes per request). */
+export const PAID_RESULT_PURGE_BATCH_MAX = 100;
 export const PAID_RESULT_LIST_PAGE = 1000;
 export const PAID_RESULT_FILE_MAX_BYTES = 16 * 1024 * 1024;

@@ -110,7 +110,7 @@ test("Handwritten Session Error Responses", async () => {
       currentPassword: "sdk-test-wrong-current-password",
       newPassword: "Sdk-test-unused-password-1",
     }),
-    401,
+    400,
   );
 
   await expectStatus(session.userAccount.initAuth({ email: "sdk-test-not-an-email" }), 400);

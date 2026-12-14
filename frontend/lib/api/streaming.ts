@@ -32,6 +32,8 @@ import {
   CHAT_STREAM_ERROR_MESSAGES,
   STREAM_ERROR_MESSAGES,
   StreamError,
+  StreamIdleError,
+  sessionExpiredError,
   streamFailure,
   streamHttpError,
 } from './stream-errors';
@@ -39,11 +41,31 @@ import {
   isTokenExpired,
   isRefreshInProgress,
   refreshOrSignOut,
+  accountChanged,
+  sessionOver,
 } from './token-refresh';
 import { getApiBaseUrl } from '@/lib/utils/api-base-url';
 import { streamingFetch, isElectron } from '@/lib/electron';
 import { generateRequestId } from '@/lib/utils/request-id';
+import { uiLanguageHeader } from './ui-language';
+import { i18n } from '@/lib/i18n';
 import { busyMessage, parseRetryAfter } from './api-error';
+import { sessionUnavailableMessage } from './session-notice';
+
+/**
+ * WP-100: the revision of the durable stream's frames this app reads (`projection/frame-version.ts`): version 2 adds
+ * the typed outcome to a run's failure and pushes its spend. A server that does not know the header ignores it.
+ */
+export const FRAMES_HEADER = 'X-PipesHub-Frames';
+export const FRAMES_VERSION = '2';
+
+/**
+ * What every stream request says of this app: the person's PipesHub language (G-52, C20.53), which a run answers in
+ * unless they write in another, and the frames it reads (WP-100).
+ */
+export function streamClientHeaders(): Record<string, string> {
+  return { ...uiLanguageHeader(), [FRAMES_HEADER]: FRAMES_VERSION };
+}
 
 // Default to '' (same origin) rather than `undefined`, because template-string
 // concatenation like `${API_BASE_URL}${url}` would otherwise stringify
@@ -52,8 +74,6 @@ import { busyMessage, parseRetryAfter } from './api-error';
 // backend, so the API is always same-origin and an empty prefix is correct.
 // Override with `NEXT_PUBLIC_API_BASE_URL` at build time for split deployments.
 const API_BASE_URL = process.env.NEXT_PUBLIC_API_BASE_URL ?? '';
-
-const SESSION_EXPIRED_MESSAGE = STREAM_ERROR_MESSAGES.sessionExpired;
 
 /**
  * Error thrown when an upload fails at the HTTP layer — i.e. the request is
@@ -111,7 +131,7 @@ async function readUploadHttpError(response: Response): Promise<UploadHttpError>
   if (!message) {
     message = [429, 503, 504].includes(response.status)
       ? busyMessage(parseRetryAfter(retryAfter))
-      : "The upload didn't go through. Please try again, and if it keeps failing, contact your admin.";
+      : i18n.t('apiError.uploadFailed');
   }
   return new UploadHttpError({ status: response.status, message, code, retryAfter });
 }
@@ -128,7 +148,9 @@ async function readUploadHttpError(response: Response): Promise<UploadHttpError>
  *
  * Returns the token (possibly refreshed), or `{ sessionExpired: true }` when
  * the refresh failed (the person has been signed out) or the session ended
- * while it was out. Caller should `onError` and bail.
+ * while it was out. Caller should `onError` and bail. Throws an `AbortError`
+ * (a quiet stop) when the refresh handed over another account's token: the
+ * stream is never sent as them.
  */
 async function ensureFreshToken(): Promise<
   { token: string | null; sessionExpired: false } | { token: null; sessionExpired: true }
@@ -139,10 +161,20 @@ async function ensureFreshToken(): Promise<
   }
 
   if (isRefreshInProgress() || isTokenExpired(token)) {
-    if ((await refreshOrSignOut()) !== 'refreshed') {
+    const outcome = await refreshOrSignOut(token);
+    if (sessionOver(outcome)) {
       return { token: null, sessionExpired: true };
     }
-    token = useAuthStore.getState().accessToken;
+    // No answer keeps the token we have; one that has run out fails this stream, not the session.
+    if (outcome === 'unreachable' && isTokenExpired(token, 0)) throw new StreamError(sessionUnavailableMessage());
+    // Read and checked in one step: the store may have changed since refreshOrSignOut checked it.
+    const refreshed = useAuthStore.getState().accessToken;
+    if (outcome === 'account-changed' || accountChanged(token, refreshed)) {
+      const stop = new Error('The signed-in account changed.');
+      stop.name = 'AbortError';
+      throw stop;
+    }
+    token = refreshed;
   }
 
   return { token, sessionExpired: false };
@@ -173,7 +205,7 @@ export async function streamRequest(
   try {
     const { token, sessionExpired } = await ensureFreshToken();
     if (sessionExpired) {
-      onError(new Error(SESSION_EXPIRED_MESSAGE));
+      onError(sessionExpiredError());
       return;
     }
 
@@ -182,6 +214,7 @@ export async function streamRequest(
       headers: {
         'Content-Type': 'application/json',
         'x-request-id': generateRequestId(),
+        ...streamClientHeaders(),
         ...(token && { Authorization: `Bearer ${token}` }),
       },
       body: JSON.stringify(body),
@@ -244,6 +277,8 @@ export function createStreamController(): {
 export interface SSEEvent<T = unknown> {
   event: string;
   data: T;
+  /** The frame's `id:` line, when the server sent one (resume with `Last-Event-ID`). */
+  id?: string;
 }
 
 /**
@@ -252,7 +287,15 @@ export interface SSEEvent<T = unknown> {
 export interface SSEStreamingOptions<T = unknown> {
   onEvent: (event: SSEEvent<T>) => void;
   onError: (error: Error) => void;
+  /** Called once with the response of a successful request, before its body is read. */
+  onResponse?: (response: Response) => void;
   signal?: AbortSignal;
+  /** POST unless the route answers another method with a stream (`PUT /ai-mode`). */
+  method?: 'POST' | 'PUT';
+  /** Called for every chunk of the body, comments (`: keep-alive`) included: proof the stream is alive. */
+  onChunk?: () => void;
+  /** Called just before the request is handed to `fetch`: a failure before it means nothing was sent. */
+  onRequest?: () => void;
 }
 
 /**
@@ -271,7 +314,7 @@ function parseSSEBuffer(buffer: string): {
   const complete: SSEEvent[] = [];
   const lines = buffer.split('\n');
 
-  let currentEvent: { event?: string; data?: string } = {};
+  let currentEvent: { event?: string; data?: string; id?: string } = {};
   let i = 0;
   let lastCompleteLineIndex = -1;
 
@@ -287,6 +330,7 @@ function parseSSEBuffer(buffer: string): {
           complete.push({
             event: currentEvent.event || 'message',
             data: JSON.parse(currentEvent.data),
+            ...(currentEvent.id !== undefined ? { id: currentEvent.id } : {}),
           });
         } catch (e) {
           console.error('Failed to parse SSE data:', currentEvent.data, e);
@@ -312,6 +356,12 @@ function parseSSEBuffer(buffer: string): {
     if (field === 'data') {
       // A frame may carry several data lines; the SSE format joins them with a newline.
       currentEvent.data = currentEvent.data === undefined ? value : `${currentEvent.data}\n${value}`;
+      i++;
+      continue;
+    }
+
+    if (line.startsWith('id:')) {
+      currentEvent.id = line.substring(line.startsWith('id: ') ? 4 : 3).trim();
       i++;
       continue;
     }
@@ -348,20 +398,21 @@ export async function streamSSERequest<T = unknown>(
   body: Record<string, unknown>,
   options: SSEStreamingOptions<T>
 ): Promise<void> {
-  const { onEvent, onError, signal } = options;
+  const { onEvent, onError, onResponse, onChunk, onRequest, signal, method = 'POST' } = options;
 
   let responseStarted = false;
   try {
     const { token, sessionExpired } = await ensureFreshToken();
     if (sessionExpired) {
-      onError(new Error(SESSION_EXPIRED_MESSAGE));
+      onError(sessionExpiredError());
       return;
     }
 
     const requestInit: RequestInit = {
-      method: 'POST',
+      method,
       headers: {
         'x-request-id': generateRequestId(),
+        ...streamClientHeaders(),
         'Content-Type': 'application/json',
         'Accept': 'text/event-stream',
         'client-name': 'pipeshub-ai',
@@ -371,6 +422,7 @@ export async function streamSSERequest<T = unknown>(
       signal,
     };
 
+    onRequest?.();
     const response = isElectron()
       ? await streamingFetch(`${getApiBaseUrl()}${url}`, requestInit)
       : await fetch(`${API_BASE_URL}${url}`, requestInit);
@@ -379,6 +431,7 @@ export async function streamSSERequest<T = unknown>(
       throw await streamHttpError(response, CHAT_STREAM_ERROR_MESSAGES);
     }
     responseStarted = true;
+    onResponse?.(response);
 
     const reader = response.body?.getReader();
     if (!reader) {
@@ -391,6 +444,7 @@ export async function streamSSERequest<T = unknown>(
     while (true) {
       const { done, value } = await reader.read();
       if (done) break;
+      onChunk?.();
 
       buffer += decoder.decode(value, { stream: true });
 
@@ -428,6 +482,8 @@ export interface SSEGetOptions<T = unknown> {
   /** Extra request headers, e.g. `Last-Event-ID` for resume on reconnect. */
   headers?: Record<string, string>;
   signal?: AbortSignal;
+  /** The server accepted the stream (2xx), before any frame arrives. `streamSSEGet` only. */
+  onOpen?: () => void;
   /**
    * Abort the stream if no bytes arrive for this long ONCE STREAMING HAS BEGUN
    * (i.e. between SSE events, after the response headers arrive). The server
@@ -441,9 +497,41 @@ export interface SSEGetOptions<T = unknown> {
 
 const DEFAULT_UPLOAD_IDLE_TIMEOUT_MS = 60_000;
 
-/** Shown per file in the upload tracker when the server goes quiet mid-stream. */
-export const UPLOAD_STALLED_MESSAGE =
-  'PipesHub stopped responding before this upload finished. Please upload these files again.';
+/**
+ * An abort signal chained to the caller's, plus a timer that aborts it when no
+ * bytes arrive for `idleTimeoutMs`. Callers arm it only once streaming has begun.
+ */
+function idleWatchdog(signal: AbortSignal | undefined, idleTimeoutMs: number | undefined) {
+  const controller = new AbortController();
+  let timedOut = false;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const onExternalAbort = () => controller.abort();
+  if (signal) {
+    if (signal.aborted) controller.abort();
+    else signal.addEventListener('abort', onExternalAbort, { once: true });
+  }
+  const clear = () => {
+    if (timer) clearTimeout(timer);
+    timer = undefined;
+  };
+  return {
+    signal: controller.signal,
+    abort: () => controller.abort(),
+    timedOut: () => timedOut,
+    reset: () => {
+      if (idleTimeoutMs === undefined) return;
+      clear();
+      timer = setTimeout(() => {
+        timedOut = true;
+        controller.abort();
+      }, idleTimeoutMs);
+    },
+    dispose: () => {
+      clear();
+      if (signal) signal.removeEventListener('abort', onExternalAbort);
+    },
+  };
+}
 
 /**
  * POST a multipart upload and consume its Server-Sent Events response. The KB
@@ -465,14 +553,7 @@ export async function streamSSEUpload<T = unknown>(
     idleTimeoutMs = DEFAULT_UPLOAD_IDLE_TIMEOUT_MS,
   } = options;
 
-  // Own controller so we can abort on idle timeout; chained to any caller signal.
-  const controller = new AbortController();
-  let idleTimedOut = false;
-  const onExternalAbort = () => controller.abort();
-  if (signal) {
-    if (signal.aborted) controller.abort();
-    else signal.addEventListener('abort', onExternalAbort, { once: true });
-  }
+  const watchdog = idleWatchdog(signal, idleTimeoutMs);
 
   let responseStarted = false;
   let callbackFailed = false;
@@ -484,23 +565,11 @@ export async function streamSSEUpload<T = unknown>(
       throw callbackError;
     }
   };
-  let idleTimer: ReturnType<typeof setTimeout> | undefined;
-  const resetIdle = () => {
-    if (idleTimer) clearTimeout(idleTimer);
-    idleTimer = setTimeout(() => {
-      idleTimedOut = true;
-      controller.abort();
-    }, idleTimeoutMs);
-  };
-  const clearIdle = () => {
-    if (idleTimer) clearTimeout(idleTimer);
-    idleTimer = undefined;
-  };
 
   try {
     const { token, sessionExpired } = await ensureFreshToken();
     if (sessionExpired) {
-      onError(new Error(SESSION_EXPIRED_MESSAGE));
+      onError(sessionExpiredError());
       return;
     }
 
@@ -508,12 +577,13 @@ export async function streamSSEUpload<T = unknown>(
       method: 'POST',
       headers: {
         'x-request-id': generateRequestId(),
+        ...streamClientHeaders(),
         Accept: 'text/event-stream',
         ...(extraHeaders || {}),
         ...(token && { Authorization: `Bearer ${token}` }),
       },
       body: formData,
-      signal: controller.signal,
+      signal: watchdog.signal,
     };
 
     // Do NOT arm the idle watchdog here. Until the server emits its first SSE
@@ -545,7 +615,7 @@ export async function streamSSEUpload<T = unknown>(
     // from here the server heartbeats every ~15s, so silence beyond
     // `idleTimeoutMs` means the stream died. This bounds the headers->first-byte
     // gap and every inter-event gap, but never the upload itself.
-    resetIdle();
+    watchdog.reset();
 
     const decoder = new TextDecoder();
     let buffer = '';
@@ -553,7 +623,7 @@ export async function streamSSEUpload<T = unknown>(
     while (true) {
       const { done, value } = await reader.read();
       if (done) break;
-      resetIdle();
+      watchdog.reset();
       buffer += decoder.decode(value, { stream: true });
       const { complete, remaining } = parseSSEBuffer(buffer);
       for (const event of complete) {
@@ -571,7 +641,7 @@ export async function streamSSEUpload<T = unknown>(
     // The caller's own handler failed, not the connection: close the stream
     // and hand that error back as it is.
     if (callbackFailed) {
-      controller.abort();
+      watchdog.abort();
       onError(error instanceof Error ? error : new Error(String(error)));
       return;
     }
@@ -581,8 +651,9 @@ export async function streamSSEUpload<T = unknown>(
       onError(error);
       return;
     }
-    if (idleTimedOut) {
-      onError(new StreamError(UPLOAD_STALLED_MESSAGE));
+    if (watchdog.timedOut()) {
+      // Shown per file in the upload tracker.
+      onError(new StreamError(i18n.t('apiError.stream.uploadStalled')));
       return;
     }
     // External (caller) abort — silent, like the other streamers.
@@ -593,8 +664,7 @@ export async function streamSSEUpload<T = unknown>(
     // "Failed to fetch" / "network error" text.
     onError(streamFailure(error, responseStarted));
   } finally {
-    clearIdle();
-    if (signal) signal.removeEventListener('abort', onExternalAbort);
+    watchdog.dispose();
   }
 }
 
@@ -610,13 +680,14 @@ export async function streamSSEGet<T = unknown>(
   url: string,
   options: SSEGetOptions<T>,
 ): Promise<void> {
-  const { onEvent, onError, headers: extraHeaders, signal } = options;
+  const { onEvent, onError, onOpen, headers: extraHeaders, signal, idleTimeoutMs } = options;
+  const watchdog = idleWatchdog(signal, idleTimeoutMs);
 
   let responseStarted = false;
   try {
     const { token, sessionExpired } = await ensureFreshToken();
     if (sessionExpired) {
-      onError(new Error(SESSION_EXPIRED_MESSAGE));
+      onError(sessionExpiredError());
       return;
     }
 
@@ -624,11 +695,12 @@ export async function streamSSEGet<T = unknown>(
       method: 'GET',
       headers: {
         'x-request-id': generateRequestId(),
+        ...streamClientHeaders(),
         Accept: 'text/event-stream',
         ...(extraHeaders || {}),
         ...(token && { Authorization: `Bearer ${token}` }),
       },
-      signal,
+      signal: watchdog.signal,
     };
 
     const response = isElectron()
@@ -644,6 +716,8 @@ export async function streamSSEGet<T = unknown>(
     if (!reader) {
       throw new Error('No response body available for streaming');
     }
+    onOpen?.();
+    watchdog.reset();
 
     const decoder = new TextDecoder();
     let buffer = '';
@@ -651,6 +725,7 @@ export async function streamSSEGet<T = unknown>(
     while (true) {
       const { done, value } = await reader.read();
       if (done) break;
+      watchdog.reset();
       buffer += decoder.decode(value, { stream: true });
       const { complete, remaining } = parseSSEBuffer(buffer);
       for (const event of complete) {
@@ -665,9 +740,15 @@ export async function streamSSEGet<T = unknown>(
       onEvent(event as SSEEvent<T>);
     }
   } catch (error) {
+    if (watchdog.timedOut()) {
+      onError(new StreamIdleError(STREAM_ERROR_MESSAGES.interrupted));
+      return;
+    }
     if (error instanceof Error && error.name === 'AbortError') {
       return;
     }
     onError(streamFailure(error, responseStarted));
+  } finally {
+    watchdog.dispose();
   }
 }

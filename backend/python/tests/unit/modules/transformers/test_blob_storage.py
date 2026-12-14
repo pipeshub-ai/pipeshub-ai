@@ -2,6 +2,7 @@
 
 import base64
 import json
+import logging
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import aiohttp
@@ -15,7 +16,8 @@ from app.modules.transformers.blob_storage import (
     StorageDocumentNotFoundError,
     StorageLookupUnavailableError,
 )
-
+from app.utils.storage_move import MoveTreeError, MoveTreeSourceMissing
+from tests.support.log_capture import assert_not_logged, failure_line
 
 # ---------------------------------------------------------------------------
 # Helpers
@@ -707,7 +709,7 @@ class TestGetRecordFromStorage:
         record_data = {"id": "rec-1", "content": "hello"}
         mock_resp = AsyncMock()
         mock_resp.status = 200
-        mock_resp.json = AsyncMock(return_value={"record": record_data})
+        mock_resp.read = AsyncMock(return_value=json.dumps({"record": record_data}).encode())
         mock_resp.__aenter__ = AsyncMock(return_value=mock_resp)
         mock_resp.__aexit__ = AsyncMock(return_value=False)
 
@@ -1236,18 +1238,14 @@ class TestGetRecordFromStorageSignedUrl:
         # First response: signedUrl
         first_resp = AsyncMock()
         first_resp.status = 200
-        first_resp.json = AsyncMock(
-            return_value={"signedUrl": "https://s3.example.com/signed"}
-        )
+        first_resp.read = AsyncMock(return_value=json.dumps({"signedUrl": "https://s3.example.com/signed"}).encode())
         first_resp.__aenter__ = AsyncMock(return_value=first_resp)
         first_resp.__aexit__ = AsyncMock(return_value=False)
 
         # Second response: actual data from signed URL
         second_resp = AsyncMock()
         second_resp.status = 200
-        second_resp.json = AsyncMock(
-            return_value={"record": record_data, "isCompressed": False}
-        )
+        second_resp.read = AsyncMock(return_value=json.dumps({"record": record_data, "isCompressed": False}).encode())
         second_resp.__aenter__ = AsyncMock(return_value=second_resp)
         second_resp.__aexit__ = AsyncMock(return_value=False)
 
@@ -1291,9 +1289,7 @@ class TestGetRecordFromStorageSignedUrl:
 
         mock_resp = AsyncMock()
         mock_resp.status = 200
-        mock_resp.json = AsyncMock(
-            return_value={"record": b64_encoded, "isCompressed": True}
-        )
+        mock_resp.read = AsyncMock(return_value=json.dumps({"record": b64_encoded, "isCompressed": True}).encode())
         mock_resp.__aenter__ = AsyncMock(return_value=mock_resp)
         mock_resp.__aexit__ = AsyncMock(return_value=False)
 
@@ -1327,7 +1323,7 @@ class TestGetRecordFromStorageSignedUrl:
 
         mock_resp = AsyncMock()
         mock_resp.status = 200
-        mock_resp.json = AsyncMock(return_value={"unexpected": "data"})
+        mock_resp.read = AsyncMock(return_value=json.dumps({"unexpected": "data"}).encode())
         mock_resp.__aenter__ = AsyncMock(return_value=mock_resp)
         mock_resp.__aexit__ = AsyncMock(return_value=False)
 
@@ -2543,6 +2539,16 @@ class TestRelocateOnReindex:
         move.assert_not_awaited()
 
     @pytest.mark.asyncio
+    async def test_a_path_the_store_trimmed_is_not_moved(self) -> None:
+        # A name cut at 100 characters can end in a space; the document store keeps the path trimmed.
+        bs = self._bs(stored_at="org-1/PipesHub/records/conn/Team/report", computed="records/conn/Team/report ")
+        ctx = self._ctx()
+        with patch("app.modules.transformers.blob_storage.post_move_tree", new_callable=AsyncMock) as move:
+            await bs.apply(ctx)
+        move.assert_not_awaited()
+        assert ctx.settings["storage_path"] == "records/conn/Team/report"
+
+    @pytest.mark.asyncio
     async def test_a_failed_move_keeps_indexing_going(self) -> None:
         bs = self._bs()
         ctx = self._ctx()
@@ -2551,6 +2557,86 @@ class TestRelocateOnReindex:
             await bs.apply(ctx)
         assert ctx.settings["storage_path"] == "records/vr-1"
         bs._switch_mapping.assert_awaited_once()
+
+    # A title-shaped path: the relocation lines must carry ids, never these names.
+    TITLED = "records/conn/Platform Stability/[PP-682] A seat that went below zero"
+
+    LOGGER = "test.blob_storage.relocate"
+
+    def _logged_bs(self, caplog: pytest.LogCaptureFixture) -> BlobStorage:
+        bs = self._bs(computed=self.TITLED)
+        bs.logger = logging.getLogger(self.LOGGER)
+        caplog.set_level(logging.DEBUG, logger=self.LOGGER)
+        return bs
+
+    def _lines(self, caplog: pytest.LogCaptureFixture) -> list:
+        return [r for r in caplog.records if r.name == self.LOGGER]
+
+    def _relocate_lines(self, caplog: pytest.LogCaptureFixture) -> list:
+        return [r for r in self._lines(caplog) if r.getMessage().startswith("blob.relocate")]
+
+    def _warnings(self, caplog: pytest.LogCaptureFixture) -> list:
+        return [r for r in self._lines(caplog) if r.levelno >= logging.WARNING]
+
+    def _assert_no_names(self, caplog: pytest.LogCaptureFixture) -> None:
+        assert_not_logged(self._lines(caplog), "PP-682", "Platform Stability", "records/")
+
+    @pytest.mark.asyncio
+    async def test_nothing_at_the_source_with_the_copy_at_its_destination_is_a_success(
+        self, caplog: pytest.LogCaptureFixture,
+    ) -> None:
+        bs = self._logged_bs(caplog)
+        bs._get_current_document_path = AsyncMock(side_effect=[
+            "org-1/PipesHub/records/vr-1", f"org-1/PipesHub/{self.TITLED}",
+        ])
+        ctx = self._ctx()
+        with patch("app.modules.transformers.blob_storage.post_move_tree",
+                   new_callable=AsyncMock, side_effect=MoveTreeSourceMissing(404, "STORAGE_NOT_FOUND")):
+            await bs.apply(ctx)
+        assert ctx.settings["storage_path"] == self.TITLED
+        assert not self._warnings(caplog)
+        [line] = self._relocate_lines(caplog)
+        assert (line.levelno, line.outcome, line.reason) == (logging.DEBUG, "skipped", "nothing_at_source")
+        assert (line.virtual_record_id, line.record_id, line.document_id) == ("vr-1", "rec-1", "doc-1")
+        self._assert_no_names(caplog)
+
+    @pytest.mark.asyncio
+    async def test_nothing_at_the_source_and_none_at_the_destination_keeps_the_stored_path(
+        self, caplog: pytest.LogCaptureFixture,
+    ) -> None:
+        # The document was just written, so its content is readable by its stored URL; only its
+        # folder differs from the row. The record keeps the row's path and the write goes through.
+        bs = self._logged_bs(caplog)
+        ctx = self._ctx()
+        with patch("app.modules.transformers.blob_storage.post_move_tree",
+                   new_callable=AsyncMock, side_effect=MoveTreeSourceMissing(404, "STORAGE_NOT_FOUND")):
+            await bs.apply(ctx)
+        assert ctx.settings["storage_path"] == "records/vr-1"
+        bs._switch_mapping.assert_awaited_once()
+        assert not self._warnings(caplog)
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("outage", [
+        MoveTreeError(503, "SERVICE_UNAVAILABLE"),
+        aiohttp.ClientConnectionError("refused"),
+    ])
+    async def test_a_storage_outage_is_not_read_as_nothing_to_move(
+        self, outage: Exception, caplog: pytest.LogCaptureFixture,
+    ) -> None:
+        bs = self._logged_bs(caplog)
+        ctx = self._ctx()
+        with patch("app.modules.transformers.blob_storage.post_move_tree",
+                   new_callable=AsyncMock, side_effect=outage):
+            await bs.apply(ctx)
+        # Not moved: the record keeps the path its row has, and the row is not read again as if it moved.
+        assert ctx.settings["storage_path"] == "records/vr-1"
+        assert bs._get_current_document_path.await_count == 1
+        fields = failure_line(
+            self._lines(caplog), "blob.relocate.failed", "unavailable", logging.WARNING,
+            "PP-682", "Platform Stability", "records/",
+        )
+        assert (fields["virtual_record_id"], fields["record_id"], fields["document_id"]) == ("vr-1", "rec-1", "doc-1")
+        self._assert_no_names(caplog)
 
     @pytest.mark.asyncio
     async def test_never_moved_into_its_own_folder(self) -> None:

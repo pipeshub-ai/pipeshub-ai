@@ -29,6 +29,11 @@ from urllib.parse import parse_qs, unquote, urlsplit
 
 import httplib2
 
+from app.connectors.core.base.connector.source_user_listing import Presence
+from app.connectors.core.base.data_processor.data_source_entities_processor import (
+    AuthenticatorLink,
+    AuthenticatorLinkResult,
+)
 from app.models.entities import Record
 from app.models.permission import EntityType, PermissionType
 from app.services.graph_db.common.record_visibility import (
@@ -289,6 +294,9 @@ class FakeEntitiesProcessor:
     call fails loudly.
     """
 
+    async def skips_permission_writes(self, connector_id: str | None) -> bool:
+        return False  # licensed: the licence gate has its own tests
+
     def __init__(self, org_id: str = "org-1") -> None:
         self.org_id = org_id
         self.records: dict[str, Any] = {}
@@ -299,6 +307,7 @@ class FakeEntitiesProcessor:
         self.app_users: dict[str, Any] = {}
         self.user_groups: dict[str, tuple[Any, list[Any]]] = {}
         self.kept_user_groups: list[str] = []
+        self.kept_record_groups: list[str] = []
         self.external_app_users: set[str] = set()
         self.active_users: list[Any] = []
         self.deleted: list[str] = []
@@ -313,6 +322,11 @@ class FakeEntitiesProcessor:
         self.fail_permission_lookup = False
         self.fail_group_permission_lookup = False
         self.linked_authenticators: list[tuple[str, str, str, str]] = []
+        # The link now stored per connector: (created_by, source email, source user id); and who each creator is.
+        self.authenticator_links: dict[str, tuple[str, str, str]] = {}
+        # Per connector, the users (by id) a listing once named: the processor's listed-authenticators marker.
+        self.listed_authenticators: dict[str, set[str]] = {}
+        self.authenticator_emails: dict[str, str] = {}
         self.deleted_groups: list[str] = []
         # The record ids the running full sync wrote or noted kept; None when no full sync runs.
         self.full_sync_seen: set[str] | None = None
@@ -455,9 +469,47 @@ class FakeEntitiesProcessor:
         return True
 
     async def link_authenticator_to_source_user(
-        self, connector_id: str, created_by: str, email: str, source_user_id: str, app_name: object
-    ) -> None:
+        self, connector_id: str, created_by: str, email: str | None, source_user_id: str | None, app_name: object,
+        *, presence: Presence, listing: object = None,
+    ) -> AuthenticatorLinkResult:
+        """The real processor's rule: an authenticator the listing shows PRESENT, or the marker holds, is never
+        linked and loses an existing link; only one proved ABSENT is linked."""
+        if listing is not None:
+            # As the processor: what the listing shows about the authenticator it resolves decides.
+            presence = listing.presence(self.authenticator_emails.get(created_by))
+        creator = (self.authenticator_emails.get(created_by) or "").strip().lower()
+        # Keyed by the user, as the marker is: an email change does not make them unlisted.
+        remembered = self.listed_authenticators.setdefault(connector_id, set())
+        if creator and (presence is Presence.PRESENT or created_by in remembered):
+            if presence is Presence.PRESENT:
+                remembered.add(created_by)
+            had = self.authenticator_links.pop(connector_id, None)
+            return AuthenticatorLinkResult(AuthenticatorLink.UNLINKED if had else AuthenticatorLink.UNCHANGED)
+        if not email or not source_user_id:
+            return AuthenticatorLinkResult(AuthenticatorLink.UNCHANGED)
+        if creator == email.strip().lower():
+            had = self.authenticator_links.pop(connector_id, None)
+            return AuthenticatorLinkResult(AuthenticatorLink.UNLINKED if had else AuthenticatorLink.UNCHANGED)
+        if presence is not Presence.ABSENT:
+            return AuthenticatorLinkResult(AuthenticatorLink.UNCHANGED)
         self.linked_authenticators.append((connector_id, created_by, email, source_user_id))
+        before = self.authenticator_links.get(connector_id)
+        self.authenticator_links[connector_id] = (created_by, email, source_user_id)
+        if before == self.authenticator_links[connector_id] or not creator:
+            return AuthenticatorLinkResult(AuthenticatorLink.UNCHANGED)
+        return AuthenticatorLinkResult(AuthenticatorLink.LINKED, created_by, email)
+
+    async def get_app_authenticator_user(self, connector_id: str, created_by: str | None) -> dict[str, Any]:
+        email = self.authenticator_emails.get(created_by or "")
+        return {"_key": created_by, "email": email} if email else {}
+
+    async def authenticator_has_source_account(self, connector_id: str, created_by: str | None) -> bool:
+        """TRANSITIONAL, as the processor's: a stored source user of this connector with the authenticator's email."""
+        creator = (self.authenticator_emails.get(created_by) or "").strip().lower()
+        return bool(creator) and creator in {
+            (u.email or "").strip().lower() for u in self.app_users.values()
+            if getattr(u, "source_user_id", None) and getattr(u, "connector_id", connector_id) == connector_id
+        }
 
     async def get_placeholder_records(self, connector_id: str, *_: object, **__: object) -> list[Any]:
         return [r for r in self.records.values() if getattr(r, "is_placeholder", False)]
@@ -465,7 +517,7 @@ class FakeEntitiesProcessor:
     async def get_all_active_users(self) -> list[Any]:
         return list(self.active_users)
 
-    async def get_user_by_user_id(self, user_id: str) -> object | None:
+    async def get_user_by_user_id(self, user_id: str, **_: object) -> object | None:
         return next((u for u in self.active_users if getattr(u, "id", None) == user_id), None)
 
     async def get_users_with_permission_to_node(
@@ -688,6 +740,9 @@ class FakeEntitiesProcessor:
     def note_kept_user_groups(self, connector_id: str, groups: list[Any]) -> None:
         self.kept_user_groups.extend(g.source_user_group_id for g in groups)
 
+    async def note_kept_record_group(self, connector_id: str, external_group_id: str) -> None:
+        self.kept_record_groups.append(external_group_id)
+
     async def on_new_user_groups(self, groups: list[tuple[Any, list[Any]]], *, replace_members: bool = True) -> None:
         for group, members in groups:
             stored = self.user_groups.get(group.source_user_group_id)
@@ -799,12 +854,15 @@ class FakeConfigService:
         self.config = config
         self.shared_apps = shared_apps or {}
         self.writes: list[dict[str, Any]] = []
+        self.locks: dict[str, object] = {}
 
     async def get_config(self, path: str, default: object = None, **_: object) -> object:
         if path == f"/services/connectors/{self.connector_id}/config":
             return self.config
         if path.startswith("/services/oauth/"):
             return self.shared_apps.get(path.rsplit("/", 1)[-1], default)
+        if path in self.locks:
+            return copy.deepcopy(self.locks[path])
         return default
 
     async def set_config(self, path: str, value: dict[str, Any]) -> bool:
@@ -815,3 +873,13 @@ class FakeConfigService:
         self.config.clear()
         self.config.update(copy.deepcopy(written))
         return True
+
+    async def create_config_if_absent(self, path: str, value: object, **_: object) -> bool:
+        """The refresh lock: a key nobody else reads."""
+        if path in self.locks:
+            return False
+        self.locks[path] = copy.deepcopy(value)
+        return True
+
+    async def delete_config(self, path: str) -> bool:
+        return self.locks.pop(path, None) is not None
