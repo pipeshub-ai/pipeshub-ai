@@ -8,6 +8,9 @@ closes (``RunUsageScope.end``). A worker process that runs attempts starts it be
 stops it on shutdown (``stop``).
 
 This build's ``NO_RUN_USAGE`` does nothing: a run's spend is its ledger account's alone.
+
+An engine's own model calls reach the model gateway, a process of its own; a build records and checks those through
+``GatewayUsage`` (``harness_core.gateway.usage``), supplied the same way (``gateway_usage``).
 """
 
 from __future__ import annotations
@@ -15,6 +18,7 @@ from __future__ import annotations
 from typing import TYPE_CHECKING, Final
 
 from app import edition_services
+from harness_core.gateway.usage import NO_GATEWAY_USAGE, GatewayUsage
 
 if TYPE_CHECKING:
     from app.harness.assembly.context import RunContext
@@ -56,4 +60,9 @@ def run_usage() -> RunUsagePort:
     return edition_services.harness_edition().port(RunUsagePort, NO_RUN_USAGE)
 
 
-__all__ = ["NO_RUN_USAGE", "NO_RUN_USAGE_SCOPE", "RunUsagePort", "RunUsageScope", "run_usage"]
+def gateway_usage() -> GatewayUsage:
+    """The ``GatewayUsage`` supplied to the model gateway; ``NO_GATEWAY_USAGE`` in this build."""
+    return edition_services.harness_edition().port(GatewayUsage, NO_GATEWAY_USAGE)
+
+
+__all__ = ["NO_RUN_USAGE", "NO_RUN_USAGE_SCOPE", "RunUsagePort", "RunUsageScope", "gateway_usage", "run_usage"]

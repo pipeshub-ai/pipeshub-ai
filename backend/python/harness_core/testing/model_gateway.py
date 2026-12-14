@@ -72,6 +72,7 @@ if TYPE_CHECKING:
     from harness_core.access.types import Payer
     from harness_core.budget.ports import BudgetAccounts
     from harness_core.gateway.priority_gate import ProviderAdmission
+    from harness_core.gateway.usage import GatewayUsage
     from harness_core.kernel.core.messages import Message
     from harness_core.kernel.core.tool_schema import ToolChoice, ToolSchema
     from harness_core.priority import PriorityClass
@@ -275,6 +276,8 @@ class GatewayRig:
     wrap_resolver: Callable[[StaticModelAccessResolver], ModelAccessResolver] | None = None
     # WP-66: a cut call's hold and estimate; the usage lookup goes out at once here.
     cut_calls: CutCalls = field(default_factory=lambda: CutCalls(reconcile_delay_s=0))
+    # Where each call is also checked and recorded beyond the ledger (none: the ledger alone).
+    usage: GatewayUsage | None = None
     mint: TokenMint = field(init=False)
     gateway: ModelGateway = field(init=False)
     refusals: RefusalReporter = field(init=False)
@@ -298,6 +301,7 @@ class GatewayRig:
             classification=self.classification,
             gate=self.gate,
             cut_calls=self.cut_calls,
+            usage=self.usage,
         )
 
     def pin(

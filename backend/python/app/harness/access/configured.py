@@ -413,6 +413,7 @@ class ConfiguredModelAccess:
             pricing_model=model_name,
             secrets=SecretSet.of(api_key),
             admission_key=upstream_key(provider, _configuration(keyed)),
+            configured=public,
         )
         self._cache[key, model_name] = (digest, key_version, resolved)
         self._log.info(
@@ -480,6 +481,8 @@ class ConfiguredModelAccess:
             pricing_model=pricing_model,
             secrets=SecretSet.of(material),
             admission_key=upstream_key(provider, configuration),
+            # The account's material is its credential: only what names the model is kept.
+            configured={"provider": provider, "modelKey": account.account_id, "configuration": {"model": model_name}},
         )
         self._cache[account.account_id, model_name] = (provider, secret.version, resolved)
         self._log.info(

@@ -54,6 +54,7 @@ from harness_core.gateway.refusal_reports import (
     RefusalReporter,
     SecretHidden,
 )
+from harness_core.gateway.usage import NO_GATEWAY_USAGE, GatewayCall, GatewayUsage
 from harness_core.gateway.wire import WireCall, WireRequest
 from harness_core.kernel.core.exceptions import TransportError
 from harness_core.kernel.core.responses import TokenUsage
@@ -162,6 +163,10 @@ _QUOTA_HINTS = ("insufficient_quota", "exceeded your current quota", "credit bal
 # a gateway that dies mid-call holds it no longer than this.
 RESERVATION_TTL_S = 900
 _SETTLE_ATTEMPTS = 3
+# How long a deployment's usage hook may take to record one call, after the ledger is settled.
+_USAGE_RECORD_TIMEOUT_S = 10.0
+# How long a graceful stop gives a cancelled record to wind down before it is abandoned (``recorded``).
+_RECORD_CANCEL_GRACE_S = 1.0
 # Runs whose E3 spend this process already carried into the ledger (bounded).
 _LEGACY_READ_LIMIT = 10_000
 # How long a provider is taken to still hold a run's last prompt in its cache, when a call it cut short has no usage
@@ -274,10 +279,17 @@ class _Subject:
 
     tenant: str
     run_key: str
+    # The run's session (its conversation): what a call's usage is recorded against (``GatewayUsage``).
+    session: str = ""
+
+    def usage_call(self, actor: str | None, route: ResolvedRoute) -> GatewayCall:
+        """This run's call as ``GatewayUsage`` is asked and told of it: the org, the run, the session, in that order."""
+        org_id, run_id, session = dataclasses.astuple(self)
+        return GatewayCall(org_id, run_id, session, actor, route)
 
 
 def _subject(binding: RunAttemptBinding) -> _Subject:
-    return _Subject(binding.tenant, binding.run_id)
+    return _Subject(binding.tenant, binding.run_id, binding.scope)
 
 
 @dataclass(slots=True)
@@ -345,8 +357,11 @@ class ModelGateway:
         gate: ProviderAdmission | None = None,
         cut_calls: CutCalls | None = None,
         fallback: bool = False,
+        usage: GatewayUsage | None = None,
     ) -> None:
-        """``fallback``: a call whose provider is down (a 5xx, a timeout, no connection, before any output) moves to the
+        """``usage``: where each call is also checked before it is reserved and recorded once it ends, beyond the run's
+        ledger (``GatewayUsage``); unset, the ledger alone.
+        ``fallback``: a call whose provider is down (a 5xx, a timeout, no connection, before any output) moves to the
         next route the run's pin names for that failure (G-48, WP-100), by the kernel's own ``ModelPolicy``; the run's
         later calls go there at once and the move is reported for the run's journal (``model.fallback``). Off, as
         E3 shipped: a call is served on its route or fails.
@@ -382,7 +397,10 @@ class ModelGateway:
         self._cut = cut_calls or CutCalls()
         self._rates = OutputRates(self._cut.default_tps)
         self._reconciling: set[asyncio.Task[None]] = set()
+        # The usage records under way, also in ``_reconciling``: drained before the hook stops (``recorded``).
+        self._recording: set[asyncio.Task[None]] = set()
         self._fallback = fallback
+        self._usage = usage or NO_GATEWAY_USAGE
         # Per run: the index of the grant's route its calls were moved to.
         self._moved: dict[tuple[str, str], int] = {}
 
@@ -506,6 +524,7 @@ class ModelGateway:
             )
             if refused is not None:
                 raise refused
+        await self._usage.admit(subject.usage_call(grant.actor, resolved))
         span = trace.span or self._tracer.start(genai.CHAT, kind="client")
         span.rename(f"{genai.CHAT} {granted.route.model}")
         span.set(
@@ -608,6 +627,12 @@ class ModelGateway:
                 self._end_refused(trace, refused)
                 candidate = policy.next_route(candidate, trigger)
                 continue
+            except HarnessRefusal as refused:
+                # A budget refusal on the alternate route: reported and its span ended as on the first
+                # placement (``serve``), then raised. Never retried on another route.
+                self._refusal(trace, refused)
+                self._end_refused(trace, refused)
+                raise
             self._remember_move(call.subject, candidate.index)
             report = ModelFallbackReport.of(current.provider, current.model, candidate.provider, candidate.model, trigger)
             if report is not None and self._refusals is not None and trace.token is not None:
@@ -981,18 +1006,22 @@ class ModelGateway:
         used = ledger_usage(
             usage, input_estimate=call.input_estimate, streamed=streamed, model=pricing, streamed_tokens=produced
         )
-        settled = await self._settled(
-            call,
-            amount,
-            lambda: self._budget.commit(
-                call.reservation,
+        try:
+            settled = await self._settled(
+                call,
                 amount,
-                usage=used,
-                credential=call.credential,
-                hold=hold,
-                model_role=call.granted.role,
-            ),
-        )
+                lambda: self._budget.commit(
+                    call.reservation,
+                    amount,
+                    usage=used,
+                    credential=call.credential,
+                    hold=hold,
+                    model_role=call.granted.role,
+                ),
+            )
+        finally:
+            # shortcut: a cut call is recorded at its estimate; the provider's later report corrects the ledger only.
+            self._record_later(call, usage, estimated=estimated)
         if settled is None:
             return
         if hold is not None:
@@ -1025,6 +1054,27 @@ class ModelGateway:
                 tokens=settled.remaining.committed.tokens,
                 overshootMicroUsd=max(0, amount.usd_micros - call.reservation.granted.usd_micros),
             )
+
+    def _record_later[R: WireRequest](self, call: _Call[R], usage: TokenUsage, *, estimated: bool) -> None:
+        """Hands what the call used to the deployment's usage hook once the ledger is settled, off the response's path:
+        a slow, hung or failing hook never delays the charge, the answer or the provider slot. The no-op hook is
+        not scheduled at all. ``reconciled`` waits for these as for the usage lookups."""
+        if self._usage is NO_GATEWAY_USAGE:
+            return
+        task = asyncio.get_running_loop().create_task(self._record_usage(call, usage, estimated=estimated))
+        for tasks in (self._reconciling, self._recording):
+            tasks.add(task)
+            task.add_done_callback(tasks.discard)
+
+    async def _record_usage[R: WireRequest](self, call: _Call[R], usage: TokenUsage, *, estimated: bool) -> None:
+        # After the ledger is charged, bounded and never raising: the call stays charged whatever happens here.
+        try:
+            await asyncio.wait_for(
+                self._usage.record(call.subject.usage_call(call.grant.actor, call.resolved), usage, estimated=estimated),
+                _USAGE_RECORD_TIMEOUT_S,
+            )
+        except Exception as exc:
+            call.log.warning("model_gateway.usage_record_failed", errorType=type(exc).__name__)
 
     def _saw_prompt[R: WireRequest](self, call: _Call[R], usage: TokenUsage) -> None:
         if usage.cache_read_tokens <= 0:
@@ -1118,8 +1168,24 @@ class ModelGateway:
                 spentMicroUsd=settled.remaining.committed.usd_micros,
             )
 
+    async def recorded(self, timeout_s: float | None = None) -> None:
+        """Waits, at most ``timeout_s`` (the record deadline by default), for the usage records under way, so a graceful
+        stop keeps the record of an answer already returned: call it after the server stops taking calls and before
+        the usage hook stops. A record still running at the limit is cancelled and given ``_RECORD_CANCEL_GRACE_S``
+        to wind down; one whose cleanup outlasts that is abandoned, so the stop is never held past both."""
+        pending = {task for task in self._recording if not task.done()}
+        if not pending:
+            return
+        _, late = await asyncio.wait(pending, timeout=_USAGE_RECORD_TIMEOUT_S if timeout_s is None else timeout_s)
+        if not late:
+            return
+        for task in late:
+            _ = task.cancel()
+        _, abandoned = await asyncio.wait(late, timeout=_RECORD_CANCEL_GRACE_S)
+        self._log.warning("model_gateway.usage_records_dropped", count=len(late), abandoned=len(abandoned))
+
     async def reconciled(self) -> None:
-        """Waits for the usage lookups under way (tests, and a graceful stop)."""
+        """Waits for the usage lookups and usage records under way (tests, and a graceful stop)."""
         while pending := [task for task in self._reconciling if not task.done()]:
             _ = await asyncio.gather(*pending, return_exceptions=True)
 
