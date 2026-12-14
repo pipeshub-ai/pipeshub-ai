@@ -50,6 +50,7 @@ from app.modules.indexing.record_progress import (
     end_progress,
     new_progress,
 )
+from app.modules.pipeline.leases import holding_record_lease
 from app.services.messaging import record_budget
 from app.services.messaging.config import (
     IndexingEvent,
@@ -1078,6 +1079,12 @@ class PgMessagingConsumer(IMessagingConsumer):
                 begin_progress(progress)
                 gen = self.message_handler(parsed)  # type: ignore[misc]
                 complete = False
+                # This delivery holds the record's lease (``record_slot``): writes the handler makes through the pipeline's
+                # ``RecordLeases`` for this record run under it instead of waiting for a lease only this delivery could release.
+                # Set in the task that runs the handler, which is on the worker loop.
+                lease_scope = contextlib.ExitStack()
+                if record_slot is not None:
+                    lease_scope.enter_context(holding_record_lease(work_key(parsed.payload, fallback_key)))
                 try:
                     async for event in gen:
                         if event.event == IndexingEvent.INDEXING_COMPLETE:
@@ -1086,6 +1093,7 @@ class PgMessagingConsumer(IMessagingConsumer):
                     try:
                         await gen.aclose()
                     finally:
+                        lease_scope.close()  # after the handler's cleanup, which may still write the record
                         end_progress()
                         if asyncio.get_running_loop() is claim_loop:
                             # No worker loop: the caller's finally runs before a posted callback would, and would keep the leases.

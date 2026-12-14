@@ -55,7 +55,7 @@ GATE = 4  # heavy index slots
 CAP = 2  # ceil(GATE / 2): B's share while A is waiting
 HEAVY_RECORDS = 30
 # Well above the cap; the read-ahead ceiling stops a connector short of all 30.
-UNCAPPED_AT_LEAST = 4 * CAP
+UNCAPPED_AT_LEAST = 3 * CAP  # gate (4) + one queued task per permit (4), less the one A holds: 7
 
 _FAIR = FairSchedulerConfig(
     enabled=True,

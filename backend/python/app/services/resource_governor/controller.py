@@ -118,7 +118,7 @@ from app.services.resource_governor.yield_signal import YieldState
 
 if TYPE_CHECKING:
     import logging
-    from collections.abc import Awaitable, Callable, Iterator
+    from collections.abc import Awaitable, Callable, Iterator, Mapping
     from collections.abc import Set as AbstractSet
     from pathlib import Path
 
@@ -328,6 +328,8 @@ class ResourceGovernor:
         # Threads waiting on the shared heavy-parse slots (slot_wait()).
         self._slot_waiting = 0
         self._slot_wait_lock = threading.Lock()
+        # Readers of how long the oldest queued event has waited (see ``add_waiting_source``).
+        self._waiting_sources: list[Callable[[], Mapping[str, Any]]] = []
 
         # Records too big for the count limits reserve their memory here.
         self.memory_budget = MemoryBudget()
@@ -524,6 +526,28 @@ class ResourceGovernor:
         finally:
             with self._slot_wait_lock:
                 self._slot_waiting -= 1
+
+    def add_waiting_source(self, source: Callable[[], Mapping[str, Any]]) -> None:
+        """Register a reader of how long the oldest event this process owes work on has waited.
+
+        ``source`` returns ``{"oldest_not_started_s": seconds or None, ...}`` and must not block: it
+        is called from ``stats()``, which the health endpoint and the load signal read. Read-only:
+        nothing here changes a limit or an admission.
+        """
+        if source not in self._waiting_sources:
+            self._waiting_sources.append(source)
+
+    def _waiting_stats(self) -> dict[str, Any]:
+        """The ``waiting`` block of ``stats()``: the oldest of every source's age. Empty with no source."""
+        oldest: float | None = None
+        for source in list(self._waiting_sources):
+            try:
+                age = source().get("oldest_not_started_s")
+            except Exception:
+                continue  # a reader that fails shows nothing; it cannot fail the health read
+            if isinstance(age, (int, float)) and not isinstance(age, bool) and (oldest is None or age > oldest):
+                oldest = float(age)
+        return {"oldest_not_started_s": oldest}
 
     @property
     def heavy_working_set(self) -> HeavyWorkingSet:
@@ -1301,6 +1325,7 @@ class ResourceGovernor:
             },
             **({"capacity": self._container.stats()} if self._container is not None else {}),
             "records": self._record_stats(),
+            **({"waiting": self._waiting_stats()} if self._waiting_sources else {}),
         }
 
     def _record_stats(self) -> dict[str, Any]:
