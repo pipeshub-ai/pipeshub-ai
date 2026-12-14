@@ -226,8 +226,9 @@ class RenameNotes(unittest.TestCase):
             (chart / "templates" / "zz-test-notes.yaml").write_text(
                 "apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: zz-test-notes\n"
                 'data:\n  notes: {{ tpl (.Files.Get "zz-test-notes.txt") . | toJson }}\n', encoding="utf-8")
-            out = subprocess.run(["helm", "template", "ci", str(chart), "--show-only", "templates/zz-test-notes.yaml",
-                                  *BASE, *LOCAL, *args], capture_output=True, text=True, timeout=120, check=False)
+            # An explicit namespace: helm template otherwise takes the kube context's, and the NOTES command prints it.
+            out = subprocess.run(["helm", "template", "ci", str(chart), "--namespace", "default", "--show-only",
+                                  "templates/zz-test-notes.yaml", *BASE, *LOCAL, *args], capture_output=True, text=True, timeout=120, check=False)
             self.assertEqual(out.returncode, 0, out.stderr)
             return yaml.safe_load(out.stdout)["data"]["notes"]
 
