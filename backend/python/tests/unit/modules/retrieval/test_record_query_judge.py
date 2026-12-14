@@ -24,6 +24,7 @@ from app.services.model_identity.call_context import (
 )
 from app.services.model_identity.principal import service_principal
 from app.services.model_identity.workload import Workload
+from tests.support.eventually import until
 from tests.support.log_capture import assert_text_free
 from tests.support.provider_errors import SENTINELS, openai_error, with_cause
 
@@ -159,9 +160,13 @@ async def test_a_timeout_an_error_or_no_model_is_a_judge_that_did_not_run(
     assert not outcome.ran and outcome.error == error and outcome.of("r0") is Verdict.UNCLEAR
 
 
-class _SlowChat(FakeListChatModel):
+class _GatedChat(FakeListChatModel):
+    """Answers only once ``release`` is set."""
+
+    release: Any = None
+
     async def _agenerate(self, *args: Any, **kwargs: Any) -> Any:  # noqa: ANN401
-        await asyncio.sleep(0.2)
+        await self.release.wait()
         return await super()._agenerate(*args, **kwargs)
 
 
@@ -178,16 +183,15 @@ class _Ended(AsyncCallbackHandler):
 
 async def test_a_call_past_its_deadline_still_ends_so_its_usage_is_recorded() -> None:
     """The provider bills a call it was sent: the deadline stops the wait, and the call's end still reports its usage."""
-    ended, usage = _Ended(), []
+    ended, usage, release = _Ended(), [], asyncio.Event()
     outcome = await judge.judge(
-        _getter(_SlowChat(responses=[_reply()])), CONDITIONS, _cands(1),
+        _getter(_GatedChat(responses=[_reply()], release=release)), CONDITIONS, _cands(1),
         deadline_seconds=0.05, on_llm_usage=usage.append, callbacks=[ended],
     )
     assert not outcome.ran and outcome.error == "TimeoutError"
-    for _ in range(100):
-        if ended.seen and usage:
-            break
-        await asyncio.sleep(0.02)
+    assert not ended.seen and not usage and judge._LATE_CALLS  # still running past the deadline
+    release.set()  # the provider answers late
+    assert await until(lambda: bool(ended.seen and usage))
     assert ended.seen == ["end"] and len(usage) == 1 and not judge._LATE_CALLS
 
 
@@ -208,10 +212,7 @@ async def test_a_reply_that_lands_as_the_caller_is_cancelled_is_still_reported_o
     caller.cancel()
     with pytest.raises(asyncio.CancelledError):
         await caller
-    for _ in range(50):
-        if usage:
-            break
-        await asyncio.sleep(0.01)
+    assert await until(lambda: bool(usage))
     assert len(usage) == 1 and not judge._LATE_CALLS
 
 
