@@ -34,7 +34,7 @@ from harness_core.engines.isolation import (
     parse_gvisor_release,
 )
 from harness_core.ids import RandomIds
-from harness_core.sandbox.errors import BrokerUnavailable, IsolationUnavailable
+from harness_core.sandbox.errors import IsolationUnavailable, SandboxReleaseIncomplete
 from harness_core.sandbox.failover import FailoverSandboxBroker, SandboxProvider
 from harness_core.sandbox.ports import broker_gvisor_release
 from harness_core.sandbox.provider import BrokerSandboxProvider, SandboxProviderKind
@@ -378,7 +378,7 @@ async def test_gv15_a_stale_sandbox_s_copied_in_changes_are_copied_out_before_it
     broker._copy_out = _copy_fails  # type: ignore[method-assign]
     steps.clear()
     api.removed.clear()
-    with pytest.raises(BrokerUnavailable):
+    with pytest.raises(SandboxReleaseIncomplete):
         await broker._adopt("k", spec)  # type: ignore[arg-type]
     assert api.removed == [] and steps == []
     assert not broker.holds("sbx-old")

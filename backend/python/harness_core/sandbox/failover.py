@@ -25,6 +25,7 @@ from harness_core.sandbox.errors import (
     BrokerUnavailable,
     IsolationUnavailable,
     SandboxNotFound,
+    SandboxReleaseIncomplete,
 )
 from harness_core.sandbox.ports import ReportsGvisorRelease, close_broker
 from harness_core.sandbox.types import BrokerHealth, RuntimeMode
@@ -117,7 +118,7 @@ class FailoverSandboxBroker:
         for attempt in range(len(self._backoff) + 1):
             try:
                 return await provider.broker.acquire(spec, lease=lease, idempotency_key=key)
-            except BrokerUnavailable as exc:
+            except (BrokerUnavailable, SandboxReleaseIncomplete) as exc:
                 if attempt >= len(self._backoff):
                     raise
                 delay = self._backoff[attempt]

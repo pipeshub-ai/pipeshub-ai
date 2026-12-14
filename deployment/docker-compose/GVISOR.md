@@ -54,7 +54,9 @@ What to do on an existing install:
    stops with its release and what to do: upgrade it to 20261130.0 or later (the package manager, or
    [By hand](#by-hand) below), check `runsc --version`, then run `./install.sh` again so the new release is recorded.
    A running broker that still reports another release is first restarted with the refused one, so it starts no
-   engine on that `runsc` and labels no sandbox with a release it does not run.
+   engine on that `runsc` and labels no sandbox with a release it does not run. A broker whose image predates the
+   release floor (its `ai.pipeshub.capabilities` label lacks `gvisor-release-floor`) cannot do that, so it is stopped
+   instead: code execution and coding engines wait until `runsc` is upgraded and `./install.sh` is run again.
    To go on without engines meanwhile, `./install.sh --disable-engines`.
 3. After any change to `runsc` outside the installer, run `./install.sh` again: until then the broker reports the
    release recorded last. A Compose setup that does not use `install.sh` sets `SANDBOX_RUNSC_RELEASE` itself to what

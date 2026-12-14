@@ -1167,11 +1167,14 @@ class DockerSandboxBroker:
                 try:
                     await self._copy_back(stale)
                 except Exception as exc:
-                    # Its changes exist only in the container: keep it, and refuse it and a fresh sandbox alike.
+                    # Its changes exist only in the container: keep it, and refuse it and a fresh sandbox alike. Not an
+                    # outage, so no other provider starts one without them.
                     self._log.error(
                         "sandbox.copy_out_failed", exc=exc, sandboxId=sandbox_id, errorType=type(exc).__name__, kept=True
                     )
-                    raise BrokerUnavailable(f"sandbox {sandbox_id} is kept: its changes could not be copied out") from exc
+                    raise SandboxReleaseIncomplete(
+                        f"sandbox {sandbox_id} is kept: its persistent changes could not be copied out yet"
+                    ) from exc
                 # A kept sign-in goes with the container: its farewell runs first, as for any removal the broker makes.
                 await self._farewell(sandbox_id, cast("str", info["Id"]), labels, reason="runsc_release_changed")
                 await self._remove(sandbox_id, info["Id"])

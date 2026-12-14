@@ -558,7 +558,7 @@ agent_harness_requested() { # -> true|false
 # to it). An image without the label predates the sandbox broker: this installer then sets it up as the upstream
 # installer did (SANDBOX_MODE=docker, no broker), so a release image that is not published yet breaks nothing.
 APP_IMAGE_CAPABILITIES_LABEL="ai.pipeshub.capabilities"
-APP_IMAGE_CAPABILITIES_ALL="sandbox-broker,secret-key-file,agent-harness,engine-build-files,ai-mode,live-probes"
+APP_IMAGE_CAPABILITIES_ALL="sandbox-broker,secret-key-file,agent-harness,engine-build-files,ai-mode,live-probes,gvisor-release-floor"
 
 # -> the label's list; "none" when the image has no label; "unknown" when neither the local copy nor the registry can
 # be read (an image not pulled yet with no registry access, or no buildx): this release's own list is assumed then.
@@ -1648,23 +1648,6 @@ gvisor_engines_gate() { # args: engines_wanted(true|false) -> 0 to go on, 1 with
   return 1
 }
 
-# A refused release stops the run, but a broker started with another one would go on stamping the sandboxes it
-# starts on this runsc with that release, and adopt them once runsc is upgraded. So a running broker that reports
-# another release is first recreated, on the image it runs, with the refused one, which takes gVisor from engines.
-refuse_gvisor_engines() { # args: reason tail(what the run left as it was)
-  local image
-  engines_service_env sandbox-broker
-  if [[ -z "$ENGINES_CID" || "$(engines_env_get "$ENGINES_ENV" "$GVISOR_RELEASE_ENV")" == "${GVISOR_RUNSC_RELEASE:-}" ]]; then
-    die "Coding engines: $1.${2:+ $2}"
-  fi
-  persist_gvisor_release
-  image="$(docker inspect --format '{{.Image}}' "$ENGINES_CID" 2>/dev/null)" || image=""
-  if [[ -n "$image" ]] && PIPESHUB_APP_PINNED="$image" engines_compose up -d --no-deps sandbox-broker; then
-    die "Coding engines: $1. Only the sandbox broker was restarted, with ${GVISOR_RELEASE_ENV}=${GVISOR_RUNSC_RELEASE:-}, so it starts no engine on that gVisor."
-  fi
-  die "Coding engines: $1. The sandbox broker still reports another gVisor release and could not be restarted (output above): stop it (docker compose ${COMPOSE_FILES_SHOWN:-} -p ${PROJECT_NAME:-} stop sandbox-broker) until runsc is upgraded."
-}
-
 # Before anything is stopped (the Qdrant walk stops the app): a registered runsc
 # this run will not upgrade, at a release the engine floor refuses, stops the
 # run here, with the running stack untouched. One the installer upgrades in place
@@ -2026,6 +2009,30 @@ engines_env_get() { # args: env key
     [[ "$line" == "$2="* ]] && val="${line#*=}"
   done <<< "$1"
   printf '%s' "$val"
+}
+
+# A refused release stops the run, but a broker started with another one would go on stamping the sandboxes it
+# starts on this runsc with that release, and adopt them once runsc is upgraded. So a running broker that reports
+# another release is first recreated, on the image it runs, with the refused one, which takes gVisor from engines.
+# A broker whose image predates the release floor (no gvisor-release-floor capability) offers gVisor whatever the
+# release: it is stopped instead.
+refuse_gvisor_engines() { # args: reason tail(what the run left as it was)
+  local image caps
+  engines_service_env sandbox-broker
+  [[ -n "$ENGINES_CID" ]] || die "Coding engines: $1.${2:+ $2}"
+  caps="$(docker inspect --format "{{ index .Config.Labels \"${APP_IMAGE_CAPABILITIES_LABEL}\" }}" "$ENGINES_CID" 2>/dev/null)" || caps=""
+  if [[ ",${caps}," != *",gvisor-release-floor,"* ]]; then
+    engines_compose stop sandbox-broker \
+      || die "Coding engines: $1. The sandbox broker runs an image that does not check the gVisor release and could not be stopped (output above): stop it (docker compose ${COMPOSE_FILES_SHOWN:-} -p ${PROJECT_NAME:-} stop sandbox-broker) until runsc is upgraded."
+    die "Coding engines: $1. Only the sandbox broker was stopped: its image does not check the gVisor release. Code execution and coding engines wait until runsc is upgraded and this installer is run again."
+  fi
+  [[ "$(engines_env_get "$ENGINES_ENV" "$GVISOR_RELEASE_ENV")" != "${GVISOR_RUNSC_RELEASE:-}" ]] || die "Coding engines: $1.${2:+ $2}"
+  persist_gvisor_release
+  image="$(docker inspect --format '{{.Image}}' "$ENGINES_CID" 2>/dev/null)" || image=""
+  if [[ -n "$image" ]] && PIPESHUB_APP_PINNED="$image" engines_compose up -d --no-deps sandbox-broker; then
+    die "Coding engines: $1. Only the sandbox broker was restarted, with ${GVISOR_RELEASE_ENV}=${GVISOR_RUNSC_RELEASE:-}, so it starts no engine on that gVisor."
+  fi
+  die "Coding engines: $1. The sandbox broker still reports another gVisor release and could not be restarted (output above): stop it (docker compose ${COMPOSE_FILES_SHOWN:-} -p ${PROJECT_NAME:-} stop sandbox-broker) until runsc is upgraded."
 }
 
 # Whether SERVICE's running container was started with KEY at another value than VALUE (a missing KEY reads as empty).

@@ -269,7 +269,7 @@ LABEL ai.pipeshub.sandbox-plane.version="2"
 # the engine image build files under /app/engine-src, the Private AI modes (model calls held to local models), and the
 # shallow /health/live route of the parsing service (the chart probes liveness there only when the capability is listed).
 # release_tooling_test.sh keeps install.sh's list equal to this one.
-LABEL ai.pipeshub.capabilities="sandbox-broker,secret-key-file,agent-harness,engine-build-files,ai-mode,live-probes"
+LABEL ai.pipeshub.capabilities="sandbox-broker,secret-key-file,agent-harness,engine-build-files,ai-mode,live-probes,gvisor-release-floor"
 
 # Which build this image is; each service returns it from /health. Declared
 # last so a new commit rebuilds only these layers. With no build args the

@@ -337,6 +337,8 @@ case "$1" in
         if [[ "$cid" == c-sandbox-broker && -n "${BROKER_HEALTH:-}" ]]; then echo "$BROKER_HEALTH"; else echo healthy; fi ;;
       *Config.Image*) cat "$STATE/cimage.$cid" 2>/dev/null ;;
       *'{{.Image}}'*) echo "sha256:$cid" ;;
+      # BROKER_CAPS: the capabilities label of the running broker's image (default: one that checks the gVisor release).
+      *ai.pipeshub.capabilities*) [[ "$cid" != c-sandbox-broker ]] || echo "${BROKER_CAPS-sandbox-broker,gvisor-release-floor}" ;;
       *Config.Env*)
         # FAIL_INSPECT_FROM=<service>@<n>: reading that service's environment fails from the n-th time on.
         if [[ "${FAIL_INSPECT_FROM:-}" == "${cid#c-}@"* ]]; then
@@ -1197,6 +1199,17 @@ for args in "--enable-engines" "--upgrade --no-pull"; do
   eq "which .env records" "$(grep -c '^SANDBOX_RUNSC_RELEASE=20261109.0$' "$WORK/.env")" "1"
   contains "saying so" "$OUT" "Only the sandbox broker was restarted"
 done
+# A broker from before the release floor ignores SANDBOX_RUNSC_RELEASE: restarting it would not stop engines on gVisor.
+new_install runsc-pregate-broker repo
+printf 'PIPESHUB_ENGINES=on\nHARNESS_ENGINE_RUNS=true\n' >>"$WORK/.env"
+printf 'HARNESS_ENGINE_RUNS=true\nSANDBOX_MODE=broker\nAGENT_HARNESS_WORKER_ENABLED=true\n' >"$STATE/cenv.c-pipeshub-ai"
+printf 'HARNESS_ENGINE_IMAGE_REGISTRY=\n' >"$STATE/cenv.c-sandbox-broker"
+RUN_ENV=(RUNSC_RELEASE=20261109.0 PIPESHUB_GVISOR_BIN_DIR="$TMP_ROOT/installer-gvisor" BROKER_CAPS=sandbox-broker)
+run_install --enable-engines
+lacks "a broker image without gvisor-release-floor on 20261109.0: refused" "$RC" "0"
+contains "and the broker is stopped" "$(cat "$DOCKER_LOG")" "stop sandbox-broker"
+eq "not restarted" "$(ups)" ""
+contains "saying why" "$OUT" "Only the sandbox broker was stopped: its image does not check the gVisor release"
 RUN_ENV=()
 : >"$DOCKER_LOG"
 RUN_ENV=(RUNSC_RELEASE=20261109.0 PIPESHUB_GVISOR_BIN_DIR="$TMP_ROOT/installer-gvisor" PIPESHUB_ENGINES_WITHOUT_GVISOR=true)

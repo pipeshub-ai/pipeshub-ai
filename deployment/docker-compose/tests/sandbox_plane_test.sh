@@ -72,6 +72,7 @@ eval "$(grep '^GVISOR_RUNTIME_ARGS=' "$INSTALLER")"
 # The release floor: the block generate.sh writes from policy/release.json.
 eval "$(sed -n '/^# >>> generated from contracts\/harness\/core\/policy\/release.json/,/^# [<][<][<] generated/p' "$INSTALLER")"
 eval "$(grep '^GVISOR_BIN_DIR=' "$INSTALLER")"
+eval "$(grep '^APP_IMAGE_CAPABILITIES_LABEL=' "$INSTALLER")"
 GVISOR_SHA512=""
 eq "install.sh registers runsc with its syscall filter" "${GVISOR_RUNTIME_ARGS[*]:-}" "--oci-seccomp"
 
@@ -488,6 +489,7 @@ eq "a malformed release normalizes to nothing" "$(gvisor_release_normal 'release
     docker() {
       case "$*" in
         info*) printf '{"runc":{},"runsc":{"path":"%s","runtimeArgs":["--oci-seccomp"]}}' "$RUNSC_AT" ;;
+        inspect*capabilities*) echo "${BROKER_CAPS-sandbox-broker,gvisor-release-floor}" ;;
         inspect*) echo sha256:running ;;
       esac
     }
@@ -500,7 +502,32 @@ eq "a malformed release normalizes to nothing" "$(gvisor_release_normal 'release
   contains "which .env keeps" "$(cat "$ENV_FILE")" "SANDBOX_RUNSC_RELEASE=20261109.0"
   contains "saying only the broker was restarted" "$(cat "$LOG")" "Only the sandbox broker was restarted"
   printf 'HARNESS_ENGINE_RUNS=true\n' >"$ENV_FILE"; : >"$LOG"
-  ( BROKER_ENV="SANDBOX_RUNSC_RELEASE=20261109.0"; engines_compose() { echo compose >>"$LOG"; }; preflight_gvisor_engines ); rc=$?
+  (
+    BROKER_ENV="HARNESS_ENGINE_IMAGE_REGISTRY="
+    docker() {
+      case "$*" in
+        info*) printf '{"runc":{},"runsc":{"path":"%s","runtimeArgs":["--oci-seccomp"]}}' "$RUNSC_AT" ;;
+        inspect*capabilities*) echo sandbox-broker ;;
+      esac
+    }
+    engines_compose() { echo "compose $*" >>"$LOG"; }
+    preflight_gvisor_engines
+  ); rc=$?
+  eq "a broker whose image predates the release floor: the run stops" "$rc" "3"
+  contains "with the broker stopped, not restarted" "$(grep '^compose' "$LOG")" "compose stop sandbox-broker"
+  eq "and nothing started" "$(grep -c '^compose up' "$LOG")" "0"
+  : >"$LOG"
+  (
+    BROKER_ENV="SANDBOX_RUNSC_RELEASE=20261109.0"
+    docker() {
+      case "$*" in
+        info*) printf '{"runc":{},"runsc":{"path":"%s","runtimeArgs":["--oci-seccomp"]}}' "$RUNSC_AT" ;;
+        inspect*capabilities*) echo sandbox-broker,gvisor-release-floor ;;
+      esac
+    }
+    engines_compose() { echo compose >>"$LOG"; }
+    preflight_gvisor_engines
+  ); rc=$?
   eq "a broker that already reports the refused release: the run stops" "$rc" "3"
   eq "and the broker is left alone" "$(grep -c "^compose" "$LOG")" "0"
   RUNSC_AT="$OWN_AT"
