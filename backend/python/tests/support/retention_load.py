@@ -26,6 +26,7 @@ from app.services.messaging.redis_streams.retention import (
     run_retention_loop,
 )
 from app.services.redis.lease_outcome import LeaseOutcome
+from tests.support import it_backends
 
 log = logging.getLogger("retention-load")
 DB = 9
@@ -181,7 +182,10 @@ def main() -> None:
     p.add_argument("--no-retention", action="store_true")
     a = p.parse_args()
     scenario = Scenario(a.rate or [5000], a.idle_streams, a.seconds, a.interval, a.busy_ms, not a.no_retention)
-    result = asyncio.run(run(os.environ.get("REDIS_IT_HOST", "localhost"), int(os.environ.get("REDIS_IT_PORT", "6389")), scenario))
+    host = it_backends.configured("REDIS_IT_HOST")
+    if host is None:  # no default host: on a shared machine it would load whatever Redis answers there
+        p.error("set REDIS_IT_HOST (and REDIS_IT_PORT) to the Redis to load")
+    result = asyncio.run(run(host, int(os.environ.get("REDIS_IT_PORT", "6389")), scenario))
     print("t_s," + ",".join(result.lengths))
     n = scenario.seconds
     for t in range(0, n, max(1, n // 60)):
