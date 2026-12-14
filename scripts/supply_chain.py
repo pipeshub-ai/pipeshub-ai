@@ -757,8 +757,14 @@ _NPM_REBUILD = re.compile(r"\bnpm\s+rebuild\b(?P<names>[^&|;]*)")
 
 def check_install_scripts(repo: Path) -> list[Finding]:
     """SEC-SC-08: an image build or a CI job runs no npm install script but those named in install-scripts.json."""
-    path = repo / INSTALL_SCRIPTS
-    contract = json.loads(path.read_text(encoding="utf-8")) if path.exists() else {"packages": {}, "scriptedInstalls": []}
+    contract: dict = {"packages": {}, "scriptedInstalls": []}
+    # A build that adds files of its own lists their classification in a file of the same name under EXTRA_CONTRACTS.
+    for path in (repo / INSTALL_SCRIPTS, repo / EXTRA_CONTRACTS / INSTALL_SCRIPTS.name):
+        if path.exists():
+            part = json.loads(path.read_text(encoding="utf-8"))
+            for lock, pkgs in part.get("packages", {}).items():
+                contract["packages"].setdefault(lock, {}).update(pkgs)
+            contract["scriptedInstalls"] += part.get("scriptedInstalls", [])
     findings = []
     for rel, data in _node_locks(repo):
         scripted = {key.rsplit("node_modules/", 1)[-1] for key, pkg in data.get("packages", {}).items()

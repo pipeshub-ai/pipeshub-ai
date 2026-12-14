@@ -663,6 +663,20 @@ class TestSecSc08NoInstallScripts(SupplyChainCase):
         findings = self.assertOnly("NODE-SCRIPTS")
         self.assertEqual([f.path for f in findings], ["web/Dockerfile:3"])
 
+    def test_sec_sc_08_a_builds_extra_file_classifies_its_own_scripts_and_installs(self) -> None:
+        self.scripted()
+        self.fx.write("web/Dockerfile", f"FROM {BASE}\nRUN npm ci\n")
+        self.assertEqual({f.path.split(":")[0] for f in self.assertOnly("NODE-SCRIPTS")},
+                         {"frontend/package-lock.json", "web/Dockerfile"})
+        self.fx.write("contracts/supply-chain/extra/install-scripts.json", json.dumps({
+            "packages": {"frontend/package-lock.json": {"esbuild": {"run": "skip", "why": "prebuilt"}}},
+            "scriptedInstalls": [{"file": "web/Dockerfile", "command": "npm ci", "why": "test"}]}))
+        self.assertEqual(sc.run_checks(self.fx.root), [])
+        # An extra entry for a script that is gone leaves the list like a shared one.
+        self.fx.write("contracts/supply-chain/extra/install-scripts.json", json.dumps({
+            "packages": {"frontend/package-lock.json": {"gone": {"run": "skip", "why": "x"}}}}))
+        self.assertTrue(any("gone has no install script now" in f.message for f in sc.run_checks(self.fx.root)))
+
     def test_sec_sc_08_a_new_package_with_an_install_script_must_be_classified(self) -> None:
         self.scripted()
         self.assertIn("esbuild has an install script", self.assertOnly("NODE-SCRIPTS")[0].message)
