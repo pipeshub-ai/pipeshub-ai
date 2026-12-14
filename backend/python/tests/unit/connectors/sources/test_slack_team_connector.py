@@ -3255,6 +3255,21 @@ class TestProcessBurstSingleFileLink:
         recs, _ = await c._process_single({"ts": "1.0", "bot_id": "B", "user": "UB", "text": "x"}, ctx)
         assert len(recs) == 1
 
+    def test_pending_bot_parent_is_still_retried_under_manual_indexing(self) -> None:
+        from app.connectors.core.registry.filters import (
+            Filter,
+            FilterCollection,
+            FilterType,
+        )
+
+        c = _connector_pipeline_ready()
+        c.indexing_filters = FilterCollection(
+            filters=[
+                Filter(key="enable_manual_sync", value=True, type=FilterType.BOOLEAN, operator="is"),
+            ]
+        )
+        assert c._pending_parent_skipped("C1", "1.0", {"ts": "1.0", "bot_id": "B", "user": "UB"}) is False
+
     @pytest.mark.asyncio
     async def test_process_single_skips_bot_when_disabled_under_manual_indexing(self) -> None:
         from app.connectors.core.registry.filters import (
