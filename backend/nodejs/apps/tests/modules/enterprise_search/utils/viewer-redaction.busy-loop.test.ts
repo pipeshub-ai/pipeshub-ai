@@ -7,7 +7,8 @@ import {
   newReadable,
   readableRecordIds,
 } from '../../../../src/modules/enterprise_search/utils/viewer-redaction'
-import { accessCheckBreaker } from '../../../../src/modules/enterprise_search/utils/access-check-breaker'
+import { accessCheckBreakers } from '../../../../src/modules/enterprise_search/utils/access-check-breaker'
+import { DEFAULT_CHECK_TIMEOUT_MS } from '../../../../src/modules/enterprise_search/services/conversation/privacy/visibility'
 import { registerUpstreams } from '../../../../src/libs/http/upstream-call'
 import { registerAppUpstreams } from '../../../../src/modules/tokens_manager/config/config'
 
@@ -86,12 +87,12 @@ describe('the access check breaker, a slow service and a busy process', () => {
   afterEach(() => registerUpstreams({}))
   let service: QueryService | undefined
 
-  beforeEach(() => accessCheckBreaker.reset())
+  beforeEach(() => accessCheckBreakers.reset())
   afterEach(async () => {
     sinon.restore()
     await service?.close()
     service = undefined
-    accessCheckBreaker.reset()
+    accessCheckBreakers.reset()
   })
 
   it('opens for a slow service: five reads that had time, on a free event loop, then the next asks nothing', async () => {
@@ -109,12 +110,52 @@ describe('the access check breaker, a slow service and a busy process', () => {
       expect(read.failed, 'each read fails closed').to.equal(true)
       expect(read.ids.size).to.equal(0)
     }
-    expect(accessCheckBreaker.isClosed(), 'five timeouts in a row open it').to.equal(false)
+    expect(accessCheckBreakers.for(VIEWER.orgId).isClosed(), 'five timeouts in a row open it').to.equal(false)
 
     const next = await readableRecordIds(service.appConfig, VIEWER, ['r9'], [], undefined, DEADLINE_MS)
 
     expect(next.failed).to.equal(true)
     expect(service.askedIds(), 'an open breaker asks nothing').to.not.include('r9')
+  })
+
+  it("opens only for the organization whose checks time out: another organization's reads are still asked", async () => {
+    const slow = await queryService(2_000)
+    service = slow
+    const clock = sinon.useFakeTimers({ now: Date.now(), toFake: ['Date', 'setTimeout', 'clearTimeout'] })
+    for (let i = 0; i < 5; i++) {
+      const reading = readableRecordIds(slow.appConfig, VIEWER, [`r${i}`], [], undefined, DEADLINE_MS)
+      await Promise.race([slow.received(`r${i}`), reading])
+      await clock.tickAsync(DEADLINE_MS)
+      expect((await reading).failed).to.equal(true)
+    }
+    clock.restore()
+    await slow.close()
+    const healthy = await queryService(0)
+    service = healthy
+    const OTHER = { userId: 'dddddddddddddddddddddddd', orgId: 'eeeeeeeeeeeeeeeeeeeeeeee' }
+
+    const mine = await readableRecordIds(healthy.appConfig, VIEWER, ['a1'], [], undefined, DEADLINE_MS)
+    const theirs = await readableRecordIds(healthy.appConfig, OTHER, ['b1'], [], undefined, DEADLINE_MS)
+
+    expect(mine.failed, "the slow organization's read still fails closed").to.equal(true)
+    expect(mine.ids.size).to.equal(0)
+    expect(healthy.askedIds(), 'its open breaker asks nothing').to.not.include('a1')
+    expect(theirs.failed, "another organization's read is not hidden by it").to.equal(false)
+    expect([...theirs.ids]).to.deep.equal(['b1'])
+    expect(accessCheckBreakers.for(OTHER.orgId).isClosed()).to.equal(true)
+  })
+
+  it("waits for a check the service answers inside its own 5 s budget, past the read's former 2.5 s", async () => {
+    service = await queryService(3_000)
+    const clock = sinon.useFakeTimers({ now: Date.now(), toFake: ['Date', 'setTimeout', 'clearTimeout'] })
+    const reading = readableRecordIds(service.appConfig, VIEWER, ['r1'], [], undefined, DEFAULT_CHECK_TIMEOUT_MS)
+    await Promise.race([service.received('r1'), reading])
+    await clock.tickAsync(3_000)
+    const read = await reading
+
+    expect(DEFAULT_CHECK_TIMEOUT_MS, "longer than the service's own budget").to.be.greaterThan(5_000)
+    expect(read.failed, 'answered in time: nothing hidden as unconfirmed').to.equal(false)
+    expect([...read.ids]).to.deep.equal(['r1'])
   })
 
   it('stays shut when a busy event loop, not a healthy service, kept a burst of reads past their deadline', async () => {
@@ -146,6 +187,6 @@ describe('the access check breaker, a slow service and a busy process', () => {
       expect(read.failed, 'each read fails closed').to.equal(true)
     }
 
-    expect(accessCheckBreaker.allow()?.probe, 'shut: the next check goes out as usual').to.equal(false)
+    expect(accessCheckBreakers.for(VIEWER.orgId).allow()?.probe, 'shut: the next check goes out as usual').to.equal(false)
   })
 })

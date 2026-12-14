@@ -39,7 +39,7 @@ import { AIServiceCommand } from '../../../libs/commands/ai_service/ai.service.c
 import { Logger } from '../../../libs/services/logger.service';
 import { apiStoredRecords } from './internal-record-fields';
 import {
-  accessCheckBreaker,
+  accessCheckBreakers,
   CheckOutcome,
   timeoutOutcome,
 } from './access-check-breaker';
@@ -426,7 +426,7 @@ const askAccess = async (
  * time, asking only what `known` has not already settled (and adding the answer to
  * it), with the ids that are deleted said apart and how long the answers hold.
  * `timeoutMs` is one deadline for the whole read, never one per query. Fails closed:
- * an error, the deadline, or the breaker (`accessCheckBreaker`) leaves the new ones
+ * an error, the deadline, or the viewer's org's breaker (`accessCheckBreakers`) leaves the new ones
  * unknown, which nothing treats as readable.
  *
  * With `provenance`, this is a display pass, never a verdict: run only after the
@@ -560,8 +560,9 @@ const askReadable = async (
   );
   if (known.askNoOne === true || deadline <= Date.now()) return giveUp();
   const display = opts.provenance === true;
-  if (display && !accessCheckBreaker.isClosed()) return giveUp();
-  const ticket = display ? undefined : accessCheckBreaker.allow();
+  const breaker = accessCheckBreakers.for(viewer.orgId);
+  if (display && !breaker.isClosed()) return giveUp();
+  const ticket = display ? undefined : breaker.allow();
   if (!display && ticket === undefined) {
     logger.debug(
       'Viewer access check not asked while it keeps failing; redacting every source',
@@ -687,7 +688,7 @@ const askReadable = async (
     const change =
       ticket === undefined
         ? undefined
-        : accessCheckBreaker.record(ticket, outcome);
+        : breaker.record(ticket, outcome);
     if (change === 'opened') {
       logger.warn(
         'Viewer access check keeps failing; reads hide sourced answers without asking for 15 s',
@@ -1436,7 +1437,7 @@ const withoutOthersSteps = (
 const TURN_READ_ROWS = 50;
 const TURN_READ_STEPS = 10;
 /** How long a read that names no deadline of its own waits for the turns it reads: as long as a read's access check. */
-const TURN_READ_TIMEOUT_MS = 2_500;
+const TURN_READ_TIMEOUT_MS = 5_500;
 
 /** Rows of a chat before a place in it, newest first. */
 export type RowsBefore = (

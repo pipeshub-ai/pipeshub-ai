@@ -4,6 +4,9 @@
  * names a record is hidden as unconfirmed) instead of waiting out its deadline, and the service
  * gets room to recover.
  *
+ * There is one breaker per organization: checks for one organization that keep timing out must not
+ * hide the sourced answers of every other organization served by this process.
+ *
  * It opens when at least half of 20 or more checks in the last 10 s failed, or after 5 timeouts
  * in a row. Once it has been open 15 s it lets one check through, and that check closes it or
  * keeps it open another 15 s.
@@ -133,5 +136,25 @@ export class CircuitBreaker {
   }
 }
 
-/** The breaker of this process's viewer access checks. */
-export const accessCheckBreaker = new CircuitBreaker();
+/** One `CircuitBreaker` per organization, made on first use. */
+export class OrgBreakers {
+  private readonly byOrg = new Map<string, CircuitBreaker>();
+
+  for(orgId: string): CircuitBreaker {
+    let breaker = this.byOrg.get(orgId);
+    if (breaker === undefined) {
+      breaker = new CircuitBreaker();
+      this.byOrg.set(orgId, breaker);
+    }
+    return breaker;
+  }
+
+  /** Every organization's breaker closed, with nothing remembered. */
+  reset(): void {
+    for (const breaker of this.byOrg.values()) breaker.reset();
+    this.byOrg.clear();
+  }
+}
+
+/** The breakers of this process's viewer access checks, one per organization. */
+export const accessCheckBreakers = new OrgBreakers();
