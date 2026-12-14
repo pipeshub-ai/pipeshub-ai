@@ -18,13 +18,13 @@ vi.mock('@/lib/store/user-store', () => ({
 import { readSetupDone } from '../setup-status';
 import { SetupList } from '../setup-list';
 
-type Server = { llm?: unknown[]; embedding?: unknown[]; storage?: string | 400; smtp?: boolean; apps?: number; users?: number };
+type Server = { llm?: unknown[]; embedding?: unknown[]; storage?: string | 400; unconfirmed?: boolean; smtp?: boolean; apps?: number; users?: number };
 function serve(s: Server) {
   get.mockImplementation(async (url: string) => {
     if (url.endsWith('/ai-models')) return { data: { models: { llm: s.llm ?? [], embedding: s.embedding ?? [] } } };
     if (url.endsWith('/storageConfig')) {
       if (s.storage === 400) throw { type: 'VALIDATION_ERROR', message: 'no storage', statusCode: 400 };
-      return { data: { storageType: s.storage } };
+      return { data: { storageType: s.storage, confirmPending: s.unconfirmed } };
     }
     if (url.endsWith('/smtpConfig/status')) return { data: { configured: s.smtp ?? false } };
     if (url === '/api/v1/connectors') return { data: { connectors: Array.from({ length: s.apps ?? 0 }) } };
@@ -61,6 +61,11 @@ describe('readSetupDone', () => {
     expect(await readSetupDone()).toEqual({
       model: true, embeddings: false, storage: false, app: false, mail: true, invite: true,
     });
+  });
+
+  it('keeps storage open until an admin has saved it once', async () => {
+    serve({ storage: 'local', unconfirmed: true });
+    expect((await readSetupDone()).storage).toBe(false);
   });
 
   it('fails when a read fails for any other reason, so the list is not shown wrong', async () => {

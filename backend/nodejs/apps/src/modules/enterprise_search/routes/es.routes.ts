@@ -264,6 +264,7 @@ import {
   fillDefaultChatModel,
   requireChatModel,
 } from '../utils/default-chat-model';
+import { requireConfirmedStorage } from '../../configuration_manager/utils/require-confirmed-storage';
 import {
   expandChatCommand,
   expandViaSkillsService,
@@ -339,6 +340,11 @@ export function createConversationalRouter(container: Container): Router {
       CHAT_ATTACHMENT_MAX_REQUEST_BYTES + CHAT_ATTACHMENT_FIELDS_BYTES,
   });
   const turnRoleGuard = refuseNonOwnerTurns(createSessionRoles());
+  const storageGate = requireConfirmedStorage(
+    container.isBound('KeyValueStoreService')
+      ? container.get<KeyValueStoreService>('KeyValueStoreService')
+      : undefined,
+  );
   // R38AUTHZ-FU-2: a collaborator the org lets send turns reaches the harness, which admits their turn as them; one
   // the harness leaves to today's loop is refused there, since that loop serves only the conversation's owner.
   const collaboratorTurns = container.isBound('KeyValueStoreService')
@@ -452,6 +458,7 @@ export function createConversationalRouter(container: Container): Router {
     '/attachments/upload',
     authMiddleware.authenticate,
     requireScopes(OAuthScopeNames.CONVERSATION_CHAT),
+    storageGate,
     chatPdfUpload.array('files'),
     ValidationMiddleware.validate(attachmentUploadSchema),
     uploadChatAttachments(appConfig),
@@ -499,6 +506,7 @@ export function createConversationalRouter(container: Container): Router {
   router.post(
     '/internal/attachments/upload',
     authMiddleware.scopedTokenValidator(TokenScopes.CONVERSATION_CREATE),
+    storageGate,
     internalAttachmentUpload.array('files'),
     ValidationMiddleware.validate(attachmentUploadSchema),
     uploadChatAttachmentsInternal(appConfig),
@@ -1466,6 +1474,7 @@ export function createAgentConversationalRouter(container: Container): Router {
   router.post(
     '/:agentKey/conversations/internal/attachments/upload',
     authMiddleware.scopedTokenValidator(TokenScopes.CONVERSATION_CREATE),
+    requireConfirmedStorage(keyValueStoreService),
     agentAttachmentUpload.array('files'),
     ValidationMiddleware.validate(agentAttachmentUploadSchema),
     uploadChatAttachmentsInternal(appConfig, keyValueStoreService),
@@ -1482,6 +1491,7 @@ export function createAgentConversationalRouter(container: Container): Router {
     '/:agentKey/conversations/attachments/upload',
     authMiddleware.authenticate,
     requireScopes(OAuthScopeNames.AGENT_EXECUTE),
+    requireConfirmedStorage(keyValueStoreService),
     agentAttachmentUpload.array('files'),
     ValidationMiddleware.validate(agentAttachmentUploadSchema),
     uploadChatAttachments(appConfig),

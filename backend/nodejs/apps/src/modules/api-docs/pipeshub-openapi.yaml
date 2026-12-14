@@ -32589,9 +32589,9 @@ components:
   responses:
     SetupRequired:
       description: |
-        The organization has no chat model yet, so nothing was sent and no conversation was made. `code` is
-        `SETUP_REQUIRED` and `details.missing` names what an admin has to set up first (`llm`). Ask again once
-        a model is added under AI models.
+        Something the request needs is not set up yet, so nothing was done. `code` is `SETUP_REQUIRED` and
+        `details.missing` names what an admin has to set up first: `llm` (no chat model), `embedding` (no
+        embedding model chosen on a new install) or `storage` (the file storage was never confirmed). Ask again once it is done.
       content:
         application/json:
           schema:
@@ -52217,6 +52217,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+        '424':
+          $ref: '#/components/responses/SetupRequired'
         '500':
           description: |
             Internal server error while updating record, including storage refusing PipesHub's own
@@ -53696,6 +53698,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+        '424':
+          $ref: '#/components/responses/SetupRequired'
         '429':
           description: Too many upload requests, or too many concurrent uploads for this user
           content:
@@ -53941,6 +53945,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+        '424':
+          $ref: '#/components/responses/SetupRequired'
         '500':
           description: |
             Internal server error.
@@ -54056,6 +54062,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+        '424':
+          $ref: '#/components/responses/SetupRequired'
         '500':
           description: |
             Internal server error while reindexing the record.
@@ -54167,6 +54175,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+        '424':
+          $ref: '#/components/responses/SetupRequired'
         '500':
           description: |
             Internal server error while reindexing the record group.
@@ -56648,6 +56658,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+        '424':
+          $ref: '#/components/responses/SetupRequired'
         '503':
           description: |
             Presentations are being read for other uploads and this one could not start in time
@@ -56757,6 +56769,8 @@ paths:
         '401':
           description: The scoped token is missing, invalid, expired or not for `conversation:create`.
 
+        '424':
+          $ref: '#/components/responses/SetupRequired'
   /conversations/attachments/{recordId}:
     delete:
       tags:
@@ -65646,6 +65660,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+        '424':
+          $ref: '#/components/responses/SetupRequired'
         '503':
           description: |
             Presentations are being read for other uploads and this one could not start in time
@@ -65763,6 +65779,8 @@ paths:
         '401':
           description: The scoped token is missing, invalid, expired or not for `conversation:create`.
 
+        '424':
+          $ref: '#/components/responses/SetupRequired'
   /agents/{agentKey}/conversations/internal/soft-delete:
     post:
       tags:
@@ -69489,6 +69507,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+        '424':
+          $ref: '#/components/responses/SetupRequired'
         '500':
           $ref: '#/components/responses/BodyParserFailure'
         '503':
@@ -72104,6 +72124,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+        '424':
+          $ref: '#/components/responses/SetupRequired'
         '500':
           description: |
             The reindex event could not be published.
@@ -72215,6 +72237,8 @@ paths:
                 oneOf:
                   - $ref: '#/components/schemas/LocalFsDesktopRefusal'
                   - $ref: '#/components/schemas/ErrorResponse'
+        '424':
+          $ref: '#/components/responses/SetupRequired'
         '500':
           $ref: '#/components/responses/BodyParserFailure'
         '503':
@@ -73017,6 +73041,8 @@ paths:
                 oneOf:
                   - $ref: '#/components/schemas/LocalFsDesktopRefusal'
                   - $ref: '#/components/schemas/ErrorResponse'
+        '424':
+          $ref: '#/components/responses/SetupRequired'
         '429':
           description: The source rate-limited the connection test; nothing was turned on. Try again after
             `Retry-After` seconds when it is sent.
@@ -80214,6 +80240,8 @@ paths:
                 $ref: '#/components/schemas/LocalRepoRefusal'
         '422':
           description: The body names a field this API does not accept, or the name has markup, control or format characters
+        '424':
+          $ref: '#/components/responses/SetupRequired'
     get:
       tags:
         - Local Repositories
@@ -80476,6 +80504,8 @@ paths:
                       type: string
                   rejected:
                     $ref: '#/components/schemas/LocalRepoRejected'
+        '424':
+          $ref: '#/components/responses/SetupRequired'
         '503':
           description: Another request is changing this repository (`repository_busy`). Retry after `Retry-After`; nothing was stored.
           headers:
@@ -80554,6 +80584,8 @@ paths:
               schema:
                 $ref: '#/components/schemas/LocalRepoRefusal'
 
+        '424':
+          $ref: '#/components/responses/SetupRequired'
   # -------------------- Skills --------------------
   /api-toolsets/validate:
     post:
@@ -85709,6 +85741,9 @@ paths:
                   baseUrl:
                     type: string
                     description: Local only.
+                  confirmPending:
+                    type: boolean
+                    description: Local only. True until an admin saves the storage settings on a new install.
               example:
                 storageType: s3
                 useIamRole: false
@@ -103848,6 +103883,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+        '424':
+          $ref: '#/components/responses/SetupRequired'
         '500':
           description: |
             The job could not be started.

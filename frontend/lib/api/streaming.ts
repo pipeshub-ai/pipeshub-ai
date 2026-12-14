@@ -50,6 +50,8 @@ import { generateRequestId } from '@/lib/utils/request-id';
 import { uiLanguageHeader } from './ui-language';
 import { i18n } from '@/lib/i18n';
 import { busyMessage, parseRetryAfter } from './api-error';
+import { missingSetupOf } from './setup-required';
+import { useSetupRequiredStore } from '@/lib/store/setup-required-store';
 import { sessionUnavailableMessage } from './session-notice';
 
 /**
@@ -602,7 +604,14 @@ export async function streamSSEUpload<T = unknown>(
       // Rate limit / payload-too-large / 5xx arrive as a normal JSON response
       // (the rate limiter short-circuits before the SSE handler). Surface the
       // server's exact error so the user knows the real cause.
-      throw await readUploadHttpError(response);
+      const refused = await readUploadHttpError(response.clone());
+      // `fetch` skips the API client, so the setup card is opened here.
+      const missing = missingSetupOf(await response.json().then(
+        (body: { error?: unknown }) => body?.error,
+        () => null,
+      ));
+      if (missing) useSetupRequiredStore.getState().show(missing, null);
+      throw refused;
     }
 
     responseStarted = true;

@@ -468,7 +468,7 @@ export const getStorageConfig =
 
       const parsedConfig = parseKvObject(storageConfig) as Partial<
         Record<string, string>
-      >;
+      > & { confirmPending?: boolean };
       const userId =
         (_req as AuthenticatedUserRequest).user?.userId ?? null;
 
@@ -575,6 +575,7 @@ export const getStorageConfig =
           .json({
             storageType,
             ...(JSON.parse(localConfig || '{}') as object),
+            ...(parsedConfig.confirmPending ? { confirmPending: true } : {}),
           })
           .end();
         return;
