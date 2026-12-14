@@ -216,7 +216,7 @@ class TestThePackIndex:
         where = "/".join(("", "secret", "path"))  # not in this file's source, which the logged stack quotes
 
         def broken(roots: object) -> dict[str, bytes]:
-            raise RuntimeError(f"edition seam failed at {where}")
+            raise RuntimeError(f"pack reader failed at {where}")
 
         monkeypatch.setattr(bundled, "read_pack_files", broken)
         reader = skill_store(graph, ORG, "user-1")
