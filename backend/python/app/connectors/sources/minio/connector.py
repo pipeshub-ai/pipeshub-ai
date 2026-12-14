@@ -12,6 +12,7 @@ from urllib.parse import quote, urlparse
 
 from app.config.configuration_service import ConfigurationService
 from app.config.constants.arangodb import Connectors, PermissionModel
+from app.connectors.core.address_policy import public_only_for_scope
 from app.connectors.core.base.connector.connector_service import ConnectorInitError
 from app.connectors.core.base.data_processor.data_source_entities_processor import (
     DataSourceEntitiesProcessor,
@@ -265,7 +266,7 @@ class MinIOConnector(S3CompatibleBaseConnector):
         use_ssl = auth_config.get("useSsl", True)
         try:
             endpoint_url = resolve_endpoint_url(auth_config["endpointUrl"], use_ssl=use_ssl)
-            await check_endpoint_address(endpoint_url)
+            await check_endpoint_address(endpoint_url, public_only=self._public_only())
             base_console_url = self._parse_console_url(endpoint_url, auth_config.get("consoleUrl"), use_ssl=use_ssl)
         except ValueError as e:
             self.logger.error(f"MinIO connection settings refused: {e}")
@@ -281,6 +282,7 @@ class MinIOConnector(S3CompatibleBaseConnector):
                 logger=self.logger,
                 config_service=self.config_service,
                 connector_instance_id=self.connector_id,
+                public_only=self._public_only(),
             ))
             self.data_source = MinIODataSource(client)
 
@@ -295,12 +297,17 @@ class MinIOConnector(S3CompatibleBaseConnector):
             self.logger.error(f"Failed to initialize MinIO client: {e}", exc_info=True)
             return False
 
+    def _public_only(self) -> bool:
+        """A personal connector reaches public addresses only; a team one follows the deployment rule."""
+        return public_only_for_scope(self.scope)
+
     async def _build_data_source(self) -> MinIODataSource:
         """Build the MinIODataSource."""
         client = self._with_retry_budget(await MinIOClient.build_from_services(
             logger=self.logger,
             config_service=self.config_service,
             connector_instance_id=self.connector_id,
+            public_only=self._public_only(),
         ))
         return MinIODataSource(client)
 

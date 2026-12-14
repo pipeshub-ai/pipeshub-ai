@@ -216,9 +216,14 @@ def _route_through_proxy(request: ClientRequest, proxy: WebFetchProxy) -> None:
 
 
 async def _guard_request(
-    request: ClientRequest, handler: ClientHandlerType, *, allow_private: bool = False, public_https_only: bool = False,
+    request: ClientRequest,
+    handler: ClientHandlerType,
+    *,
+    allow_private: bool = False,
+    public_https_only: bool = False,
     via_proxy: bool = False,
     https_only: bool = False,
+    operator_hosts: bool = True,
 ) -> ClientResponse:
     """Runs for every request the session sends, redirects included. aiohttp connects to an IP
     literal without asking the resolver, so literals are checked here. With ``via_proxy``, each
@@ -236,19 +241,29 @@ async def _guard_request(
         if proxy is not None:
             # The proxy resolves the name, so the session's resolver never sees it: check it here.
             await _check_resolved_here(
-                parts.hostname, parts.port, allow_private=allow_private, allowed_hosts=not public_https_only,
+                parts.hostname, parts.port, allow_private=allow_private,
+                allowed_hosts=operator_hosts and not public_https_only,
             )
             _route_through_proxy(request, proxy)
         return await handler(request)
-    _check(parts.hostname, parts.hostname, allow_private=allow_private, allowed_hosts=not public_https_only)
+    _check(
+        parts.hostname,
+        parts.hostname,
+        allow_private=allow_private,
+        allowed_hosts=operator_hosts and not public_https_only,
+    )
     if proxy is not None:
         _route_through_proxy(request, proxy)
     return await handler(request)
 
 
 def guarded_session_kwargs(
-    *, allow_private: bool = False, public_https_only: bool = False, via_proxy: bool = False,
+    *,
+    allow_private: bool = False,
+    public_https_only: bool = False,
+    via_proxy: bool = False,
     https_only: bool = False,
+    operator_hosts: bool = True,
 ) -> dict[str, object]:
     """The ``aiohttp.ClientSession`` arguments that keep its requests, and the redirects it
     follows, on public addresses.
@@ -269,8 +284,12 @@ def guarded_session_kwargs(
 
     ``https_only`` holds every request, redirects included, to https and leaves the address rule
     as it is: for a session whose requests carry a secret, such as an OAuth client's.
+
+    ``operator_hosts=False`` ignores ``WEB_CONNECTOR_ALLOWED_HOSTS`` without also requiring https:
+    for a client that serves a personal connector, which reaches public addresses only.
     """
     allow_private = allow_private and not public_https_only
+    use_operator_hosts = operator_hosts and not public_https_only
     proxied = via_proxy and web_fetch_via_proxy_enabled()
     connector_kwargs: dict[str, object] = {}
     if proxied:
@@ -281,7 +300,7 @@ def guarded_session_kwargs(
         "connector": aiohttp.TCPConnector(
             resolver=GuardedResolver(
                 allow_private=allow_private,
-                allowed_hosts=not public_https_only,
+                allowed_hosts=use_operator_hosts,
                 proxy_hosts=proxy_hosts() if proxied else frozenset(),
             ),
             **connector_kwargs,  # type: ignore[arg-type]
@@ -293,17 +312,19 @@ def guarded_session_kwargs(
                 public_https_only=public_https_only,
                 via_proxy=proxied,
                 https_only=https_only,
+                operator_hosts=operator_hosts,
             ),
         ),
     }
 
 
 def create_guarded_session(
-    *, allow_private: bool = False, via_proxy: bool = False, **kwargs: object,
+    *, allow_private: bool = False, via_proxy: bool = False, operator_hosts: bool = True, **kwargs: object,
 ) -> aiohttp.ClientSession:
     """An aiohttp session built with ``guarded_session_kwargs``."""
     return aiohttp.ClientSession(
-        **guarded_session_kwargs(allow_private=allow_private, via_proxy=via_proxy), **kwargs,  # type: ignore[arg-type]
+        **guarded_session_kwargs(allow_private=allow_private, via_proxy=via_proxy, operator_hosts=operator_hosts),
+        **kwargs,  # type: ignore[arg-type]
     )
 
 

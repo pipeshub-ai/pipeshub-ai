@@ -527,3 +527,62 @@ class TestRequestsAdapterThroughAProxy:
             with pytest.raises(requests.ConnectionError):
                 adapter.send(requests.Request("POST", "https://gitlab.example/a").prepare(), proxies=self.PROXIES)
         assert tried == [_PUBLIC_IP]
+
+
+def _nxdomain(*_a: object, **_k: object) -> list:
+    raise socket.gaierror(socket.EAI_NONAME, "Name or service not known")
+
+
+class TestPublicOnlyThroughAProxy:
+    """A public-only client never hands a name to an environment proxy, even one listed in
+    PIPESHUB_PROXY_ALLOWED_HOSTS: the proxy's own lookup is not checked, so it could answer
+    with a private address. Such a client is always pinned to the address it checked."""
+
+    PROXY = {"https": "http://proxy.corp:3128", "http": "http://proxy.corp:3128"}
+
+    @pytest.fixture(autouse=True)
+    def _listed_behind_a_proxy(self, monkeypatch: pytest.MonkeyPatch) -> "Iterator[None]":
+        monkeypatch.setenv(url_guard.PROXY_ALLOWED_HOSTS_ENV, "*.example.com")
+        with patch.object(url_guard.urllib.request, "getproxies", return_value=self.PROXY):
+            yield
+
+    async def test_a_name_only_the_proxy_can_resolve_is_not_sent(self) -> None:
+        seen: list[httpx.Request] = []
+        with patch("socket.getaddrinfo", _nxdomain), pytest.raises(httpx.ConnectError):
+            await _client(seen).get("https://cloud.example.com/remote.php/dav")
+        assert seen == []
+
+    async def test_a_name_it_can_resolve_goes_to_the_checked_address(self) -> None:
+        seen: list[httpx.Request] = []
+        with patch("socket.getaddrinfo", _dns({"cloud.example.com": [_PUBLIC_IP]})):
+            await _client(seen).get("https://cloud.example.com/remote.php/dav")
+        assert seen[0].url.host == _PUBLIC_IP
+
+    async def test_the_deployment_rule_still_sends_a_listed_name_to_the_proxy(
+        self, monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        monkeypatch.delenv(PRIVATE_ADDRESS_SWITCH_ENV, raising=False)
+        seen: list[httpx.Request] = []
+        with patch("socket.getaddrinfo", _nxdomain):
+            await _client(seen, allow_private=None).get("https://cloud.example.com/remote.php/dav")
+        assert [r.url.host for r in seen] == ["cloud.example.com"]
+
+    async def test_a_public_only_http_client_does_not_send_the_name(self) -> None:
+        client = HTTPClient("token")
+        client.require_public_addresses()
+        with patch("socket.getaddrinfo", _nxdomain):
+            http = await client._ensure_client()
+        guard = http._transport._guard_for(httpx.Request("GET", "https://cloud.example.com/x"))
+        assert guard._pin is True
+
+    def test_a_public_only_requests_session_does_not_send_the_name(self) -> None:
+        session, sent = TestRequestsAdapter._session(allow_private=False)
+        with patch("socket.getaddrinfo", _nxdomain), pytest.raises(AddressNotAllowedError):
+            session.get("https://cloud.example.com/a", proxies=self.PROXY)
+        assert sent == []
+
+    def test_a_public_only_plain_http_request_names_the_address_to_the_proxy(self) -> None:
+        adapter = AddressGuardAdapter(allow_private=False)
+        adapter._attempt.address = __import__("ipaddress").ip_address(_PUBLIC_IP)
+        request = requests.Request("GET", "http://cloud.example.com/a").prepare()
+        assert adapter.request_url(request, self.PROXY) == f"http://{_PUBLIC_IP}/a"

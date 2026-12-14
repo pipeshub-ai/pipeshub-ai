@@ -120,7 +120,7 @@ class TestClientUsesTheResolvedEndpoint:
         config_service.get_config = AsyncMock(
             return_value={"auth": _keys(endpointUrl="10.0.0.5:9000", useSsl=False)}
         )
-        client = await MinIOClient.build_from_services(logging.getLogger("test.minio"), config_service, "minio-1")
+        client = await MinIOClient.build_from_services(logging.getLogger("test.minio"), config_service, "minio-1", public_only=False)
         assert client.get_endpoint_url() == "http://10.0.0.5:9000"
 
     @pytest.mark.asyncio
@@ -130,7 +130,7 @@ class TestClientUsesTheResolvedEndpoint:
         config_service = MagicMock()
         config_service.get_config = AsyncMock(return_value={"auth": _keys(endpointUrl="http://169.254.169.254")})
         with pytest.raises(ValueError, match="metadata"):
-            await MinIOClient.build_from_services(logging.getLogger("test.minio"), config_service, "minio-1")
+            await MinIOClient.build_from_services(logging.getLogger("test.minio"), config_service, "minio-1", public_only=False)
 
 
 class TestInitRefusesABadEndpoint:

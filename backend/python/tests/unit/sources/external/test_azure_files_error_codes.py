@@ -112,7 +112,7 @@ def _data_source(service: _Service) -> AzureFilesDataSource:
         return ShareServiceClient.from_connection_string(KEY_CONNECTION_STRING, transport=service, retry_total=0)
 
     config.create_async_share_service_client = create
-    return AzureFilesDataSource(AzureFilesClient(AzureFilesRESTClient(config)))
+    return AzureFilesDataSource(AzureFilesClient(AzureFilesRESTClient(config, public_only=False)))
 
 
 class TestErrorCodes:
@@ -200,7 +200,7 @@ class TestRetryAfter:
             )
 
         config.create_async_share_service_client = create
-        ds = AzureFilesDataSource(AzureFilesClient(AzureFilesRESTClient(config)))
+        ds = AzureFilesDataSource(AzureFilesClient(AzureFilesRESTClient(config, public_only=False)))
         response = await ds.list_directories_and_files("s", "", results_per_page=2)
         assert response.success is True
         assert len(service.requests) == 2

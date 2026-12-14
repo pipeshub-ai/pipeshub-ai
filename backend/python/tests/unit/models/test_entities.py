@@ -666,7 +666,7 @@ class TestTicketRecord:
         ) as mock_enrich:
             await rec.to_llm_context_with_live_fields(config_service=config_service, readable_issue_ids=check)
 
-        assert mock_enrich.await_args.args[2:] == (config_service, check)
+        assert mock_enrich.await_args.args[2:] == (config_service, check, None)
 
     @pytest.mark.asyncio
     async def test_to_llm_context_with_live_fields_falls_back_on_error(self):

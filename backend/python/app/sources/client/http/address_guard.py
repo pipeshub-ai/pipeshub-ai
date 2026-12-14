@@ -99,7 +99,8 @@ def check_url_allowed(url: str, *, allow_private: bool | None = None) -> None:
 
 class AddressGuardTransport(httpx.AsyncBaseTransport):
     """Checks and pins each origin with its own guard. ``allow_private`` defaults to the
-    deployment's setting, read when the transport is built."""
+    deployment's setting, read when the transport is built; ``False`` given explicitly asks
+    for public addresses only, and then no host goes to an environment proxy by name."""
 
     def __init__(
         self,
@@ -108,6 +109,7 @@ class AddressGuardTransport(httpx.AsyncBaseTransport):
         resilience: ResiliencePolicy | None = None,
         inner: httpx.AsyncBaseTransport | None = None,
     ) -> None:
+        self._public_only = allow_private is False
         self._allow_private = not private_addresses_blocked() if allow_private is None else allow_private
         self._resilience = resilience
         self._inner = inner
@@ -127,7 +129,7 @@ class AddressGuardTransport(httpx.AsyncBaseTransport):
                 if proxy:
                     inner = bracket_ipv6_through_proxy(inner)
             guard = self._by_origin[origin] = GuardedTransport(
-                str(request.url), allow_private=self._allow_private, inner=inner
+                str(request.url), allow_private=self._allow_private, inner=inner, public_only=self._public_only
             )
         return guard
 
@@ -182,11 +184,13 @@ class AddressGuardAdapter(HTTPAdapter):
     the one a request is being sent to is kept per thread while its connection pool is chosen. Behind an environment proxy the pin
     holds too: urllib3 tunnels to the pinned address and keeps the name for TLS, and a plain-http
     request names the address in the URL it hands the proxy. A host listed in
-    PIPESHUB_PROXY_ALLOWED_HOSTS goes to the proxy by name, checked but not pinned.
+    PIPESHUB_PROXY_ALLOWED_HOSTS goes to the proxy by name, checked but not pinned, unless
+    ``allow_private=False`` was given explicitly (public addresses only): then every host is pinned.
     """
 
     def __init__(self, *, allow_private: bool | None = None, **kwargs: Any) -> None:  # noqa: ANN401
         super().__init__(**kwargs)
+        self._public_only = allow_private is False
         self._allow_private = not private_addresses_blocked() if allow_private is None else allow_private
         self._pins: dict[tuple[str, str, int], tuple[float, PublicTarget]] = {}
         self._lock = threading.Lock()
@@ -205,7 +209,7 @@ class AddressGuardAdapter(HTTPAdapter):
     def send(self, request: PreparedRequest, *args: Any, **kwargs: Any) -> Response:  # noqa: ANN401
         url = request.url or ""
         host = urlsplit(url).hostname or ""
-        by_name = bool(select_proxy(url, kwargs.get("proxies") or {})) and proxy_sends_name(host)
+        by_name = self._sends_name(host) and bool(select_proxy(url, kwargs.get("proxies") or {}))
         pin = self._pin(url)
         if by_name or pin is None or time.monotonic() - pin[0] > _RESOLVE_TTL_SECONDS:
             try:
@@ -257,6 +261,11 @@ class AddressGuardAdapter(HTTPAdapter):
             return response
         raise last_error or requests.ConnectionError("no address to connect to", request=request)
 
+    def _sends_name(self, host: str) -> bool:
+        """Whether ``host`` goes to an environment proxy by name: never for a public-only client,
+        since the proxy's own lookup is not checked."""
+        return not self._public_only and proxy_sends_name(host)
+
     def _address(self) -> IPv4Address | IPv6Address | None:
         return getattr(self._attempt, "address", None)
 
@@ -269,7 +278,7 @@ class AddressGuardAdapter(HTTPAdapter):
         if address is None or not url.startswith("http://"):
             return url
         parts = urlsplit(url)
-        if parts.hostname is None or proxy_sends_name(parts.hostname):
+        if parts.hostname is None or self._sends_name(parts.hostname):
             return url
         literal = f"[{address}]" if address.version == 6 else str(address)
         netloc = literal if parts.port is None else f"{literal}:{parts.port}"

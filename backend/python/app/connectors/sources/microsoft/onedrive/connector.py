@@ -35,6 +35,7 @@ from app.config.constants.arangodb import (
     OriginTypes,
     ProgressStatus,
 )
+from app.connectors.core.address_policy import public_only_for_scope
 from app.connectors.core.base.source_metadata import (
     ItemMetadata,
     apply_source_metadata,
@@ -2557,6 +2558,7 @@ class OneDriveConnector(OneDrivePermissionsMixin, BaseConnector):
                 record_id=record.id,
                 file_name=record.record_name,
                 connector=self.display_name,
+                public_only=public_only_for_scope(self.scope),
             ),
             filename=record.record_name,
             mime_type=record.mime_type,
