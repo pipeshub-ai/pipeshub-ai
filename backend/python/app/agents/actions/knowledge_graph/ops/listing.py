@@ -480,6 +480,11 @@ async def plan_listing(
         if partial_ids and not query and not flatten:
             # A root listing names sources, and a partly shared one lies
             # outside its own bound: list what the bound names instead.
+            from app.modules.agents.privacy.ledger import NAMED_STATE_KEY
+
+            # The copy below shares this set, so what the listing names reaches the request state.
+            if not isinstance(state.get(NAMED_STATE_KEY), set):
+                state[NAMED_STATE_KEY] = set()
             listing = await list_selected_nodes(
                 {**state, "filters": _bound_as_selection(filters)}, graph_provider, user_id, org_id,
                 cursor=cursor,
