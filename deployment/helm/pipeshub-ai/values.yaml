@@ -753,8 +753,8 @@ config:
   # connectorPublicBackend: "https://pipeshub-connector.example.com"
   frontendPublicUrl: "" # Fill
   # frontendPublicUrl: "https://pipeshub.dyn.example.com"
-  # "log" records public requests to /internal/ routes; "deny" answers them with 404. Empty follows `hardened`:
-  # deny when it is on, log when it is off.
+  # "deny" answers public requests to /internal/ routes with 404; "log" records them and lets them through.
+  # Empty is deny, whatever `hardened` says.
   # A request is internal only from a loopback peer (or one in internalRoutesTrustedCidrs) with no
   # forwarded header. The chart runs its services in one pod, so they call over loopback and need
   # nothing; set the list before "deny" if services call across a network. A proxy or sidecar

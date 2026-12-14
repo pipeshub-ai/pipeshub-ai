@@ -1664,12 +1664,13 @@ echo "== SEC-D-08 / SEC-D-06: an .env from an older installer, reused (--print-e
     printf 'DEPLOY_TYPE=slim\nIMAGE_TAG=0.9.0\nSECRET_KEY=%s\nAPP_PORT=3000\nDATA_STORE=neo4j\nNEO4J_PASSWORD=n\nKV_STORE_TYPE=redis\nMESSAGE_BROKER=redis\nREDIS_PASSWORD=keep\nCOMPOSE_PROFILES=graph-neo4j\nSANDBOX_MODE=\n' \
       "$(head -c 48 /dev/urandom | od -An -tx1 | tr -d ' \n')" >"$work/.env"
     [[ "$case" == public ]] && echo "FRONTEND_PUBLIC_URL=https://pipeshub.example.com" >>"$work/.env"
-    # The hardened profile (opted in): an .env from before SEC-D-08 gets the rule a fresh install follows.
+    # The hardened profile (opted in): an .env from before SEC-D-08 published on every interface and keeps doing so (a
+    # public URL may live in the admin settings, not .env); only a fresh install binds 127.0.0.1.
     out="$(cd "$work" && PIPESHUB_HARDENED=true PATH="$nodocker:$PATH" bash ./install.sh --print-env-only </dev/null 2>&1)"
     env_now="$(cat "$work/.env")"
     if [[ "$case" == local ]]; then
-      check "an old .env with no public URL is closed to this machine" "$env_now" "APP_BIND_ADDRESS=127.0.0.1"
-      check "and the installer says how to open it again" "$out" "set APP_BIND_ADDRESS=0.0.0.0"
+      check "an old .env with no public URL keeps every interface, written down" "$env_now" "APP_BIND_ADDRESS=0.0.0.0"
+      check "and the summary says it was kept and how to close it" "$out" "127.0.0.1 keeps it on this machine"
     else
       check "an old .env with a public URL keeps every interface" "$env_now" "APP_BIND_ADDRESS=0.0.0.0"
     fi
@@ -1823,6 +1824,33 @@ echo "== Security profile: unit (ADR-OPS-07, R51-COMPAT) =="
   secure_secret_key true >/dev/null
   check "hardened moves the weak key to SECRET_KEY_PREVIOUS" "$SECRET_KEY_PREVIOUS" "your_random_encryption_secret_key"
   [[ "$SECRET_KEY" =~ ^[a-f0-9]{64}$ ]] && pass "and generates a random key" || fail "and generates a random key"
+
+  # An upgrade on the compatibility profile offers the hardened one; only a person at a terminal is asked.
+  eval "$(extract_fn offer_hardened_profile "$INNER_INSTALLER")"
+  BOLD="" RESET=""
+  FLAG_YES=false PIPESHUB_HARDENED_REQUESTED=""
+  offer_hardened_profile </dev/null >/dev/null && r=switch || r=keep
+  check_exact "a run nobody can answer keeps the profile" "$r" "keep"
+  FLAG_YES=true
+  offer_hardened_profile </dev/null >/dev/null && r=switch || r=keep
+  check_exact "--yes keeps the profile" "$r" "keep"
+  check "the upgrade asks only on the compatibility profile" "$(grep -c '\$FLAG_UPGRADE && \[\[ "\$_profile" == false \]\] && offer_hardened_profile; then _profile=true; fi' "$INNER_INSTALLER")" "1"
+  if command -v script >/dev/null 2>&1; then
+    offer="$TMP_ROOT/offer.sh"
+    {
+      extract_fn offer_hardened_profile "$INNER_INSTALLER"
+      printf 'info() { :; }\nBOLD="" RESET="" FLAG_YES=false PIPESHUB_HARDENED_REQUESTED="${REQ:-}"\n'
+      printf 'if offer_hardened_profile; then echo SWITCH; else echo KEEP; fi\n'
+    } >"$offer"
+    check "Enter at the prompt switches (default yes)" "$(printf '\n' | script -qec "bash '$offer'" /dev/null 2>&1)" "SWITCH"
+    check "y switches" "$(printf 'y\n' | script -qec "bash '$offer'" /dev/null 2>&1)" "SWITCH"
+    check "n keeps the profile" "$(printf 'n\n' | script -qec "bash '$offer'" /dev/null 2>&1)" "KEEP"
+    check "PIPESHUB_HARDENED=false given to the installer is not asked again" \
+      "$(printf '\n' | REQ=false script -qec "bash '$offer'" /dev/null 2>&1)" "KEEP"
+  fi
+  check "a hardened upgrade refuses a MongoDB user without its password before starting it" \
+    "$(grep -c '! mongo_auth_enforced "${PIPESHUB_HARDENED:-false}" || die "MongoDB already has a user' "$INNER_INSTALLER")" "1"
+  check "and an unreadable count is never read as a user" "$(grep -c 'if \[\[ ! "\$count" =~ \^\[0-9\]+\$ \]\]; then' "$INNER_INSTALLER")" "2"
 )
 
 # Compose and a sourced .env read X="" and X='' as empty and X="v" as v; the installer's decisions must read them alike.
@@ -2003,9 +2031,151 @@ print(a["ports"][0]["host_ip"], a["environment"]["PIPESHUB_HARDENED"], a["enviro
     && pass "and nothing else" || fail "and nothing else ($changed)"
   check "hardened" "$(val PIPESHUB_HARDENED)" "true"
   check "the weak key is retired to SECRET_KEY_PREVIOUS" "$(val SECRET_KEY_PREVIOUS)" "your_random_encryption_secret_key"
-  check "the app port binds this machine" "$(val APP_BIND_ADDRESS)" "127.0.0.1"
+  check "the app port stays on every interface, as it was, now written down" "$(val APP_BIND_ADDRESS)" "0.0.0.0"
+  check "and the summary says it was kept" "$out" "kept as before the hardened profile (APP_BIND_ADDRESS=0.0.0.0"
   check "the broker's profile starts for the move" "$(val COMPOSE_PROFILES)" "graph-neo4j,sandbox,sandbox-broker"
   check "code execution moves to the broker once it is healthy" "$out" "moving to the sandbox broker"
+  cp "$work/env.compat" "$work/.env"
+  out="$(cd "$work" && PIPESHUB_HARDENED=true PIPESHUB_BIND_ADDRESS=127.0.0.1 PATH="$nodocker:$PATH" bash ./install.sh --upgrade --print-env-only </dev/null 2>&1)"
+  check "PIPESHUB_BIND_ADDRESS still decides the bind when switching" "$(val APP_BIND_ADDRESS)" "127.0.0.1"
+  if [[ "$out" == *"kept as before the hardened profile"* ]]; then fail "and nothing is said to be kept"; else pass "and nothing is said to be kept"; fi
+
+  # MongoDB's volume holds the root user but .env has no MONGO_PASSWORD: the hardened MongoDB could not start. The switch
+  # stops before it writes .env or stops anything. The stub logs every docker call. RUNNING is what `docker ps -q` lists
+  # (running containers), ALL what `docker ps -aq` lists; COUNT is what mongosh answers (unset: mongosh fails).
+  mongobin="$work/mongobin"; mkdir -p "$mongobin"
+  cat >"$mongobin/docker" <<'STUB'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >>"$DOCKER_LOG"
+case "$1 $2" in
+  "volume inspect") [[ "$3" == *_mongodb_data && -z "${NOVOL:-}" ]] && exit 0; exit 1 ;;
+  "ps -q") [[ "$*" == *service=mongodb* ]] && printf '%s' "${RUNNING:-}"; exit 0 ;;
+  "ps -aq") [[ "$*" == *service=mongodb* ]] && printf '%s' "${ALL:-}"; exit 0 ;;
+  "inspect --format") printf 'PATH=/usr/bin\nMONGO_INITDB_ROOT_PASSWORD=%s\n' "${ROOTPW:-}"; exit 0 ;;
+esac
+[[ "$1" == compose && "$*" == *"--images mongodb"* ]] && { echo mongo:8; exit 0; }
+if [[ "$1" == exec && "$*" == *mongosh* ]]; then
+  [[ "$*" == *ping* ]] && exit 0
+  [[ -n "${COUNT+set}" ]] || exit 1
+  # Compose strips .env's quotes, so a quoted name (MONGO_USERNAME="admin") is a user no volume holds.
+  [[ "$*" == *'PXH_MONGO_USER="'* ]] && { echo 0; exit 0; }
+  echo "$COUNT"; exit 0
+fi
+exit 0
+STUB
+  chmod +x "$mongobin/docker"
+  cp "$work/env.compat" "$work/.env"; sed -i 's/^MONGO_PASSWORD=.*/MONGO_PASSWORD=/' "$work/.env"; cp "$work/.env" "$work/env.nomongo"
+  export DOCKER_LOG="$work/docker.log"
+  switch() { : >"$DOCKER_LOG"; rc=0; out="$(cd "$work" && PIPESHUB_HARDENED=true PATH="$mongobin:$PATH" bash ./install.sh --upgrade "$@" --print-env-only </dev/null 2>&1)" || rc=$?; }
+  launched() { grep -E '(^| )(stop|down|rm|run|up|start)( |$)' "$DOCKER_LOG" | tr '\n' ';'; }
+
+  export RUNNING=$'mongo-1\n' ALL=$'mongo-1\n' COUNT=1; switch
+  check "a MongoDB user without MONGO_PASSWORD stops the switch" "$rc:$out" "MongoDB already has a user 'admin' but MONGO_PASSWORD"
+  check "and says nothing was changed" "$out" "Nothing was changed"
+  diff -q "$work/env.nomongo" "$work/.env" >/dev/null && pass "and .env is as it was" || fail "and .env is as it was ($(diff "$work/env.nomongo" "$work/.env" | tr '\n' ' '))"
+  check_exact "and no container was stopped or started" "$(launched)" ""
+  [[ "$rc" -ne 0 ]] && pass "and it exits non-zero" || fail "and it exits non-zero"
+
+  # A new --version is saved only once the switch goes ahead: refused here, a later plain --upgrade must not pull it.
+  switch --version 9.9.9
+  check "--upgrade --version: a MongoDB user without MONGO_PASSWORD stops the switch" "$rc:$out" "MongoDB already has a user 'admin'"
+  cmp -s "$work/env.nomongo" "$work/.env" && pass "and .env is byte-identical, the new tag unsaved" \
+    || fail "and .env is byte-identical, the new tag unsaved ($(diff "$work/env.nomongo" "$work/.env" | tr '\n' ' '))"
+  check_exact "and no container was stopped or started" "$(launched)" ""
+
+  # A quoted MONGO_USERNAME is the user Compose starts MongoDB with, unquoted: the preflight asks for that user.
+  sed -i 's/^MONGO_USERNAME=.*/MONGO_USERNAME="admin"/' "$work/.env"; cp "$work/.env" "$work/env.quoted"; switch
+  check "a quoted MONGO_USERNAME whose user exists stops the switch" "$rc:$out" "MongoDB already has a user 'admin' but"
+  cmp -s "$work/env.quoted" "$work/.env" && pass "and .env is as it was" || fail "and .env is as it was"
+  check_exact "and no container was stopped or started" "$(launched)" ""
+  cp "$work/env.nomongo" "$work/.env"
+
+  # A read that fails is not "a user exists": no password advice (it would keep the root user from ever being added).
+  unset COUNT; switch
+  check "an unreadable MongoDB volume stops the switch" "$rc:$out" "Could not read the MongoDB volume"
+  [[ "$out" != *"Set that user's password"* && "$out" != *"as MONGO_PASSWORD"* ]] && pass "and gives no password advice" \
+    || fail "and gives no password advice"
+  diff -q "$work/env.nomongo" "$work/.env" >/dev/null && pass "and .env is as it was" || fail "and .env is as it was"
+  check_exact "and no container was stopped or started" "$(launched)" ""
+  [[ "$rc" -ne 0 ]] && pass "and it exits non-zero" || fail "and it exits non-zero"
+
+  # The newest container is stopped while an older one runs: the running one answers, and no probe opens the volume it holds.
+  export RUNNING=$'mongo-old\n' ALL=$'mongo-new\nmongo-old\n' COUNT=1; switch
+  check "the running MongoDB is the one asked" "$(grep mongosh "$DOCKER_LOG")" "exec -e PXH_MONGO_USER=admin mongo-old mongosh"
+  [[ "$(grep -c 'mongo-new' "$DOCKER_LOG")" == 0 ]] && pass "not the stopped newer one" || fail "not the stopped newer one"
+  check_exact "and no probe was started" "$(launched)" ""
+
+  # A MongoDB still running from a start that had MONGO_PASSWORD refuses the anonymous count, and has its root user: the
+  # operator is told to set the password, not to retry. The password is tested, never printed.
+  export RUNNING=$'mongo-1\n' ALL=$'mongo-1\n' ROOTPW=s3cret-root-pw; unset COUNT; switch
+  check "a running MongoDB with a root password is a user, not unreadable" "$rc:$out" "MongoDB already has a user 'admin'"
+  [[ "$out" != *"s3cret-root-pw"* ]] && pass "and its password is not printed" || fail "and its password is not printed"
+  diff -q "$work/env.nomongo" "$work/.env" >/dev/null && pass "and .env is as it was" || fail "and .env is as it was"
+  export ROOTPW=""
+
+  # --print-env-only starts no container: with none running, the check waits for the launch and says so.
+  export RUNNING="" ALL=$'mongo-1\n' COUNT=2; switch
+  check "print-only, nothing running: it switches (exit 0)" "$rc" "0"
+  check_exact "and starts no container" "$(launched)" ""
+  check "and says the check runs at launch" "$out" "checked when PipesHub is launched"
+  # A plain `docker compose up` would skip that check, and the hardened MongoDB would refuse to start.
+  check "and starts it with install.sh, which runs the check" "$out" "&& ./install.sh --upgrade"
+  check "saying why" "$out" "which docker compose up does not"
+  [[ "$out" != *" up -d"* ]] && pass "not with a plain docker compose up" || fail "not with a plain docker compose up"
+  check "hardened then" "$(val PIPESHUB_HARDENED)" "true"
+  cp "$work/env.nomongo" "$work/.env"
+
+  # A running MongoDB without a user answers none, and the switch goes ahead: its root user is still to be added, which
+  # only install.sh does, so that is what print-only tells the operator to run.
+  export RUNNING=$'mongo-1\n' ALL=$'mongo-1\n' COUNT=0; switch
+  check "print-only, a running MongoDB with no user: it switches (exit 0)" "$rc" "0"
+  check_exact "and starts no container" "$(launched)" ""
+  check "and starts it with install.sh, which adds the root user" "$out" "&& ./install.sh --upgrade"
+  [[ "$out" != *" up -d"* ]] && pass "not with a plain docker compose up" || fail "not with a plain docker compose up"
+  # The printed directory is quoted for the shell, so a path with a space can be pasted as it is.
+  cp "$work/env.nomongo" "$work/.env"; spaced="$TMP_ROOT/pipeshub dir"; ln -s "$work" "$spaced"
+  export RUNNING=""; : >"$DOCKER_LOG"; rc=0
+  out="$(cd "$spaced" && PIPESHUB_HARDENED=true PATH="$mongobin:$PATH" bash ./install.sh --upgrade --print-env-only </dev/null 2>&1)" || rc=$?
+  check "a directory with a space is printed quoted for the shell" "$rc:$out" "0:"
+  check "as cd $(printf '%q' "$spaced")" "$out" "cd $(printf '%q' "$spaced") && ./install.sh --upgrade"
+  rm -f "$spaced"
+  cp "$work/env.nomongo" "$work/.env"
+
+  # No MongoDB volume yet: a fresh data directory creates its root user from MONGO_PASSWORD, so print-only writes one
+  # into .env (32 hex characters, as the wizard does, never shown) and prints the usual compose command.
+  export NOVOL=1 RUNNING=""; switch
+  check "print-only, no MongoDB volume: it switches (exit 0)" "$rc" "0"
+  [[ "$(val MONGO_PASSWORD)" =~ ^[a-f0-9]{32}$ ]] && pass "and writes a MONGO_PASSWORD for the new volume" \
+    || fail "and writes a MONGO_PASSWORD for the new volume"
+  [[ "$out" != *"$(val MONGO_PASSWORD)"* ]] && pass "without printing it" || fail "without printing it"
+  check "and prints the compose command" "$out" " up -d"
+  [[ "$out" != *"&& ./install.sh --upgrade"* ]] && pass "not install.sh" || fail "not install.sh"
+  check_exact "and starts no container" "$(launched)" ""
+  unset NOVOL; cp "$work/env.nomongo" "$work/.env"
+
+  # STORE_AUTH_CHECK=warn starts MongoDB without a password: nothing is pending, so the compose command stays.
+  printf 'STORE_AUTH_CHECK="warn"\n' >>"$work/.env"
+  export RUNNING=$'mongo-1\n' COUNT=0; switch
+  check "print-only with STORE_AUTH_CHECK=warn prints the compose command" "$rc:$out" "0:"
+  check "as docker compose up" "$out" " up -d"
+  [[ "$out" != *"&& ./install.sh --upgrade"* ]] && pass "not install.sh" || fail "not install.sh"
+  check_exact "and writes no MONGO_PASSWORD" "$(val MONGO_PASSWORD)" ""
+  cp "$work/env.nomongo" "$work/.env"
+
+  # STORE_AUTH_CHECK=warn starts the hardened MongoDB without authentication (the compose entrypoint), so the switch warns
+  # and goes on, as the app and the container do.
+  printf 'STORE_AUTH_CHECK=warn\n' >>"$work/.env"; cp "$work/.env" "$work/env.warn"
+  export RUNNING=$'mongo-1\n' COUNT=1; switch
+  check "STORE_AUTH_CHECK=warn: a user without MONGO_PASSWORD does not stop the switch (exit 0)" "$rc" "0"
+  check "and says it starts without authentication" "$out" "STORE_AUTH_CHECK=warn starts it without"
+  check "hardened then" "$(val PIPESHUB_HARDENED)" "true"
+  cp "$work/env.warn" "$work/.env"; unset COUNT; switch
+  check "STORE_AUTH_CHECK=warn: an unreadable volume does not stop it either (exit 0)" "$rc" "0"
+  cp "$work/env.nomongo" "$work/.env"
+  export RUNNING=$'mongo-1\n' COUNT=1
+  rc=0; out="$(cd "$work" && PATH="$mongobin:$PATH" bash ./install.sh --upgrade --print-env-only </dev/null 2>&1)" || rc=$?
+  check "the compatibility profile is not stopped by it (exit 0)" "$rc" "0"
+  unset DOCKER_LOG RUNNING ALL COUNT
 
   # An .env this branch's installer wrote before the switch: it ran hardened, and keeps doing so.
   { upstream_env | grep -v '^SECRET_KEY='; echo "SECRET_KEY=$(rnd 32)"; echo "SANDBOX_MODE=broker"
@@ -2153,8 +2323,9 @@ STUB
 
 echo "== R50OFF-FU-2: an empty MONGO_PASSWORD on an existing volume gets a root user (mocked docker) =="
 (
-  for fn in get_existing_val persist_env_var gen_secret volume_exists mongo_container_ids mongo_probe_name \
-            stop_mongo_probe start_mongo_probe ensure_mongo_root_user; do
+  for fn in get_existing_val _unquote env_unquoted persist_env_var gen_secret generate_mongo_password volume_exists mongo_container_ids \
+            mongo_probe_name stop_mongo_probe start_mongo_probe mongo_user_count mongo_auth_enforced \
+            mongo_root_user_state ensure_mongo_root_user; do
     eval "$(extract_fn "$fn" "$INNER_INSTALLER")"
   done
   die() { printf 'x %s\n' "$*" >&2; exit 1; }
@@ -2165,7 +2336,7 @@ echo "== R50OFF-FU-2: an empty MONGO_PASSWORD on an existing volume gets a root 
   docker() {
     printf '%s\n' "$*" >>"$calls"
     case "$*" in
-      "volume inspect pxh-r51_mongodb_data") return 0 ;;
+      "volume inspect pxh-r51_mongodb_data") [[ -z "${NOVOL:-}" ]]; return ;;
       ps*) return 0 ;;
       *"config --images mongodb") echo mongo:8.0.17 ;;
       *countDocuments*) echo "$MOCK_USERS" ;;
@@ -2189,6 +2360,72 @@ echo "== R50OFF-FU-2: an empty MONGO_PASSWORD on an existing volume gets a root 
   check "a volume that already has the user is left without authentication" "$(cat "$ENV_FILE")" "MONGO_PASSWORD="
   [[ "$(grep -c createUser "$calls")" == 0 ]] && pass "and no user is created" || fail "and no user is created"
   check "and the operator is told" "$out" "keeps running without"
+
+  : >"$calls"; printf 'MONGO_PASSWORD=\nSTORE_AUTH_CHECK=warn\n' >"$ENV_FILE"; MOCK_USERS=1
+  out="$(PIPESHUB_HARDENED=true ensure_mongo_root_user 2>&1)"; rc=$?
+  check "hardened with STORE_AUTH_CHECK=warn: an existing user is warned about, not refused (rc 0)" "$rc:$out" "0:"
+  check "and the operator is told" "$out" "keeps running without"
+  printf 'MONGO_PASSWORD=\n' >"$ENV_FILE"
+  out="$(PIPESHUB_HARDENED=true ensure_mongo_root_user 2>&1)"; rc=$?
+  check "hardened without it: refused" "$rc:$out" "1:"; check "with the password advice" "$out" "x MongoDB already has a user"
+  MOCK_USERS=""; out="$(PIPESHUB_HARDENED=true ensure_mongo_root_user 2>&1)"; rc=$?
+  check "an unreadable count stops a hardened launch" "$rc:$out" "1:"; check "as unreadable, with no password advice" "$out" "x Could not read the users"
+
+  # Nothing running and a launch (not --print-env-only): a throwaway mongod reads the volume.
+  : >"$calls"; printf 'MONGO_PASSWORD=\n' >"$ENV_FILE"; MOCK_USERS=0; FLAG_PRINT_ENV_ONLY=false
+  check_exact "a launch reads the volume through a probe: no user" "$(mongo_root_user_state)" "none"
+  check "with a throwaway mongod" "$(cat "$calls")" "run -d --name pxh-r51-mongodb-rs-migrate"
+  MOCK_USERS=3; check_exact "a user" "$(mongo_root_user_state)" "user"
+  : >"$calls"; FLAG_PRINT_ENV_ONLY=true
+  check_exact "--print-env-only does not start one" "$(mongo_root_user_state)" "unchecked"
+  [[ "$(grep -c '^run ' "$calls")" == 0 ]] && pass "no container started" || fail "no container started"
+
+  # Compose reads .env's quotes away, so a quoted empty password (or STORE_AUTH_CHECK) is read as Compose reads it.
+  for empty in '""' "''"; do
+    FLAG_PRINT_ENV_ONLY=false; MOCK_USERS=0
+    : >"$calls"; printf 'MONGO_PASSWORD=%s\n' "$empty" >"$ENV_FILE"
+    check_exact "MONGO_PASSWORD=${empty} is no password to the preflight" "$(mongo_root_user_state)" "none"
+    check "and it reads the volume" "$(cat "$calls")" "countDocuments"
+    : >"$calls"; out="$(ensure_mongo_root_user 2>&1)"
+    [[ "$(grep '^MONGO_PASSWORD=' "$ENV_FILE" | cut -d= -f2)" =~ ^[a-f0-9]{48}$ ]] \
+      && pass "MONGO_PASSWORD=${empty}: the launch generates one, as for an absent password" \
+      || fail "MONGO_PASSWORD=${empty}: the launch generates one, as for an absent password"
+    check "and creates the root user" "$(cat "$calls")" "createUser"
+    printf 'MONGO_PASSWORD=%s\n' "$empty" >"$ENV_FILE"; MOCK_USERS=1
+    check_exact "MONGO_PASSWORD=${empty} with a user: the preflight sees the user" "$(mongo_root_user_state)" "user"
+    out="$(PIPESHUB_HARDENED=true ensure_mongo_root_user 2>&1)"; rc=$?
+    check "and a hardened launch refuses it, as for an absent password" "$rc:$out" "1:"
+    for q in '"warn"' "'warn'"; do
+      printf 'MONGO_PASSWORD=%s\nSTORE_AUTH_CHECK=%s\n' "$empty" "$q" >"$ENV_FILE"
+      if mongo_auth_enforced true; then fail "STORE_AUTH_CHECK=${q} is warn"; else pass "STORE_AUTH_CHECK=${q} is warn"; fi
+      out="$(PIPESHUB_HARDENED=true ensure_mongo_root_user 2>&1)"; rc=$?
+      check "and with it a hardened launch warns instead (rc 0)" "$rc:$out" "0:"
+    done
+  done
+  printf 'STORE_AUTH_CHECK="enforce"\n' >"$ENV_FILE"
+  mongo_auth_enforced true && pass "a quoted enforce still enforces" || fail "a quoted enforce still enforces"
+
+  # No volume yet, on the hardened profile: MongoDB's first start creates its root user from MONGO_PASSWORD, so the
+  # launch writes one (32 hex characters, never printed) before it starts MongoDB; with warn, or on the compatibility
+  # profile, MongoDB starts without one, as before.
+  export NOVOL=1
+  : >"$calls"; printf 'MONGO_PASSWORD=\nOTHER=1\n' >"$ENV_FILE"; MONGO_PASSWORD=""
+  out="$(PIPESHUB_HARDENED=true ensure_mongo_root_user 2>&1; echo "PW=$MONGO_PASSWORD")"; rc=$?
+  written="$(grep '^MONGO_PASSWORD=' "$ENV_FILE" | cut -d= -f2)"
+  [[ "$written" =~ ^[a-f0-9]{32}$ ]] && pass "no volume, hardened: the launch writes a MONGO_PASSWORD" \
+    || fail "no volume, hardened: the launch writes a MONGO_PASSWORD"
+  check "and Compose gets it from the shell" "$out" "PW=$written"
+  [[ "$(sed "s/PW=$written//" <<<"$out")" != *"$written"* ]] && pass "without printing it" || fail "without printing it"
+  [[ "$(grep -c '^run ' "$calls")" == 0 ]] && pass "and opens no volume" || fail "and opens no volume"
+  for setting in 'STORE_AUTH_CHECK=warn' "STORE_AUTH_CHECK='warn'"; do
+    printf 'MONGO_PASSWORD=\n%s\n' "$setting" >"$ENV_FILE"; MONGO_PASSWORD=""
+    PIPESHUB_HARDENED=true ensure_mongo_root_user >/dev/null 2>&1
+    check_exact "no volume, ${setting}: no password is written" "$(grep '^MONGO_PASSWORD=' "$ENV_FILE")" "MONGO_PASSWORD="
+  done
+  printf 'MONGO_PASSWORD=\n' >"$ENV_FILE"; MONGO_PASSWORD=""
+  PIPESHUB_HARDENED=false ensure_mongo_root_user >/dev/null 2>&1
+  check_exact "no volume, compatibility profile: no password is written" "$(grep '^MONGO_PASSWORD=' "$ENV_FILE")" "MONGO_PASSWORD="
+  unset NOVOL
 
   : >"$calls"; printf 'MONGO_PASSWORD=set\n' >"$ENV_FILE"
   ensure_mongo_root_user >/dev/null 2>&1

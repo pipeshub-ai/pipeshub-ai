@@ -30690,6 +30690,7 @@ components:
             - graphDbType
             - vectorDbType
             - redisMode
+            - securityProfile
           properties:
             kvStoreType:
               type: string
@@ -30711,6 +30712,15 @@ components:
               type: string
               description: Cache mode of the Node.js process, lower-cased. The `REDIS_MODE` environment variable when set; otherwise `postgres` when `KV_STORE_TYPE` and `MESSAGE_BROKER` are both `postgres`, else `standalone`
               example: standalone
+            securityProfile:
+              type: string
+              enum: [compatibility, hardened]
+              description: |
+                The security profile this process runs: `hardened` when `PIPESHUB_HARDENED` is `true`, `1`, `yes`
+                or `on` (any case, surrounding spaces ignored), else `compatibility` (the defaults of a release before
+                the profile; any other value reads so too, with a warning). Docker Compose installs switch with
+                `PIPESHUB_HARDENED=true ./install.sh --upgrade`.
+              example: hardened
         warnings:
           type: array
           items:

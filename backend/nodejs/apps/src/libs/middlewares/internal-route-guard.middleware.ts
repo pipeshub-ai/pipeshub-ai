@@ -1,35 +1,74 @@
 import { RequestHandler } from 'express';
 import { BlockList, isIP } from 'node:net';
+import { EDITION_INTERNAL_ROUTE_NAMESPACES } from '../../edition';
 import { Logger } from '../services/logger.service';
-import { hardenedProfile } from '../utils/security-profile';
 
 export type InternalRouteMode = 'log' | 'deny';
 
 /**
  * `deny` (any case, surrounding spaces ignored) enforces and `log` observes. An unset, blank or
- * unknown value follows the security profile: `deny` when it is hardened, `log` otherwise. An
- * unknown value is also warned about.
+ * unknown value is `deny` on either security profile; only an explicit `log` lets public calls
+ * through. An unknown value is also warned about.
  */
 export const resolveInternalRouteMode = (
   raw: string | undefined,
   logger?: Logger,
-  env: NodeJS.ProcessEnv = process.env,
 ): InternalRouteMode => {
   const mode = (raw ?? '').trim().toLowerCase();
   if (mode === 'deny') return 'deny';
   if (mode === 'log') return 'log';
   if (mode) {
-    logger?.warn(
-      'Unknown INTERNAL_ROUTES_PUBLIC_ACCESS value; following the security profile',
-      {
-        value: raw,
-      },
-    );
+    logger?.warn('Unknown INTERNAL_ROUTES_PUBLIC_ACCESS value; using deny', {
+      value: raw,
+    });
   }
-  return hardenedProfile(env) ? 'deny' : 'log';
+  return 'deny';
 };
 
-const INTERNAL_SEGMENT = /\/internal(\/|$)/i;
+/**
+ * Where the service-only routes live: an `/internal` segment straight after one of these mounts (`:id` stands for one
+ * segment). A public route whose id reads "internal" (a skill named so: /api/v1/skills/internal) is not one of them.
+ * tests/libs/middlewares/internal-route-namespaces.test.ts fails on a router with an /internal route mounted elsewhere.
+ */
+export const INTERNAL_ROUTE_NAMESPACES: readonly string[] = [
+  '/api/v1/agent-harness',
+  '/api/v1/agents/:id/conversations',
+  '/api/v1/configurationManager',
+  '/api/v1/connectors',
+  '/api/v1/control-plane',
+  '/api/v1/conversations',
+  '/api/v1/desktop',
+  '/api/v1/document',
+  '/api/v1/org',
+  '/api/v1/projects',
+  '/api/v1/userAccount',
+  '/api/v1/users',
+];
+
+/** Express matches paths without regard to case, so this does too. */
+export const internalPathPattern = (namespaces: readonly string[]): RegExp => {
+  const escape = (seg: string): string =>
+    seg.startsWith(':') ? '[^/]+' : seg.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const alternatives = namespaces.map((ns) =>
+    ns.split('/').map(escape).join('/'),
+  );
+  return new RegExp(`^(?:${alternatives.join('|')})/internal(?:/|$)`, 'i');
+};
+
+const INTERNAL_PATH = internalPathPattern([
+  ...INTERNAL_ROUTE_NAMESPACES,
+  ...EDITION_INTERNAL_ROUTE_NAMESPACES,
+]);
+
+/**
+ * Whether a request path is a service-only internal route (the guard's rule; the global rate limiter shares it).
+ * Read as Express 4 routes it: a mount matches with an optional trailing slash and strips it with the prefix
+ * (path-to-regexp 0.1 adds `\/?` to a non-strict path; router/index.js trim_prefix), so each mount boundary takes one
+ * more slash and /api/v1/users//internal/x reaches the users router's /internal/x. Runs of slashes are read as one,
+ * which covers any number of mount boundaries; case is ignored, as Express ignores it.
+ */
+export const isInternalRoutePath = (path: string): boolean =>
+  INTERNAL_PATH.test(path.replace(/\/{2,}/g, '/'));
 
 const loopback = new BlockList();
 loopback.addSubnet('127.0.0.0', 8, 'ipv4');
@@ -124,9 +163,10 @@ const MAX_TRACKED_PATHS = 500;
  * would not help, because the services' own calls are loopback without those headers too.
  *
  * shortcut: a private peer outside loopback and the trusted list counts as public, because a client
- * through a Docker published port appears as the gateway address. All-in-one and Compose
- * deployments call over loopback and need nothing; deployments where services call across a
- * network must list their ranges in INTERNAL_ROUTES_TRUSTED_CIDRS before setting `deny`.
+ * through a Docker published port appears as the gateway address. Compose and Helm run Node and the
+ * services that call it in one container or pod, so they call over loopback and need nothing; a
+ * deployment where services call across a network must list their ranges in
+ * INTERNAL_ROUTES_TRUSTED_CIDRS (or set `log` while it finds them).
  */
 export const createInternalRouteGuard = (
   logger: Logger,
@@ -148,7 +188,7 @@ export const createInternalRouteGuard = (
   };
 
   return (req, res, next) => {
-    if (!INTERNAL_SEGMENT.test(req.path)) {
+    if (!isInternalRoutePath(req.path)) {
       next();
       return;
     }
