@@ -55,6 +55,7 @@ def _connector(cls, problems: list[str], *, rate_limited: bool = False):  # noqa
     c.data_entities_processor = DataSourceEntitiesProcessor(_LOG, MagicMock(), MagicMock())
     c.repos = MagicMock()
     c.repos.cancel_timestamp_backfill = AsyncMock()
+    c.deletion_checks = MagicMock()
     c.runtime = MagicMock()
     c.runtime.refresh_token_if_needed = AsyncMock()
     c.users = MagicMock()

@@ -92,7 +92,10 @@ import {
   PreparedJournalAppend,
   PreparedJournalEvent,
 } from '../../../../modules/agent-harness/domain/journal';
-import type { RunSurface } from '../../../../modules/agent-harness/domain/admission';
+import {
+  earlierRunLabel,
+  type RunSurface,
+} from '../../../../modules/agent-harness/domain/admission';
 import {
   PinnedRunSpec,
   RunVia,
@@ -2245,10 +2248,14 @@ export class PgExecutionStore
               [run.orgId, run.sessionId, seen.visible],
             );
       return [
-        ...(latest === undefined ? [] : [parseTurnLabel(latest['label'])]),
+        ...(latest === undefined
+          ? []
+          : [earlierRunLabel(latest, parseTurnLabel(latest['label']))]),
         ...(seen?.visible ?? []).map((runId) => {
           const found = visible.find((document) => document['runId'] === runId);
-          return found === undefined ? null : parseTurnLabel(found['label']);
+          return found === undefined
+            ? null
+            : earlierRunLabel(found, parseTurnLabel(found['label']));
         }),
       ];
     });

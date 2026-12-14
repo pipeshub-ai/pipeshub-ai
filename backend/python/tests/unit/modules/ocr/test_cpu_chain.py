@@ -29,7 +29,11 @@ from app.modules.ocr.result import (
     line_of,
 )
 from app.modules.ocr.tesseract import DevanagariCheck
-from tests.support.log_capture import assert_not_logged
+from tests.support.log_capture import (
+    assert_event_absent,
+    assert_not_logged,
+    logged_line,
+)
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
@@ -651,6 +655,71 @@ def test_on_a_page_read_poorly_a_latin_line_only_as_confident_replaces_nothing()
     page, _ = merge_page(first, reread)
 
     assert page is first
+
+
+
+async def test_a_document_s_unread_pages_are_logged_once_with_their_reasons_and_counts_only(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """The engine-level line: pages past the memory budget, past the deadline and failed with no reason, as counts,
+    so a caller of ``recognize`` alone sees why pages were not read."""
+    import logging
+
+    class Partial(Engines):
+        async def run(self, fn, pdf, pages, timeout_s, *extra):  # noqa: ANN202
+            self.calls.append((fn.__name__.removesuffix("_pages"), list(pages)))
+            return OcrResult(
+                LATIN_ID, (_page(1, 0.95, text="secret"),), (2, 3, 4), ((2, "memory_limit"), (3, "timed_out")),
+            )
+
+    with caplog.at_level(logging.INFO, logger="app.modules.ocr.cpu_chain"):
+        await _chain(Partial()).recognize(b"%PDF", [1, 2, 3, 4], timeout_s=60)
+
+    line = logged_line(caplog.records, logging.WARNING, "ocr.engine_pages")
+    assert line.levelno == logging.WARNING
+    assert (line.pages, line.pages_read, line.page_reasons) == (4, 1, "memory_limit:1,not_read:1,timed_out:1")
+    assert_not_logged(caplog.records, "secret")
+
+
+async def test_a_page_the_renderer_refused_is_logged_as_a_loss(caplog: pytest.LogCaptureFixture) -> None:
+    """A page past the render process's memory limit got past the pre-flight: a warning, so it is seen."""
+    import logging
+
+    class Refused(Engines):
+        async def run(self, fn, pdf, pages, timeout_s, *extra):  # noqa: ANN202
+            self.calls.append((fn.__name__.removesuffix("_pages"), list(pages)))
+            return OcrResult(LATIN_ID, (_page(1, 0.95),), (2,), ((2, "image_too_large"),))
+
+    with caplog.at_level(logging.INFO, logger="app.modules.ocr.cpu_chain"):
+        await _chain(Refused()).recognize(b"%PDF", [1, 2], timeout_s=60)
+
+    line = logged_line(caplog.records, logging.WARNING, "ocr.engine_pages")
+    assert (line.levelno, line.page_reasons) == (logging.WARNING, "image_too_large:1")
+
+
+async def test_a_page_pdfium_could_not_read_is_logged_as_a_loss(caplog: pytest.LogCaptureFixture) -> None:
+    """A page the renderer named unreadable is as lost as one that failed with no reason: a warning, so it is seen."""
+    import logging
+
+    class Unreadable(Engines):
+        async def run(self, fn, pdf, pages, timeout_s, *extra):  # noqa: ANN202
+            self.calls.append((fn.__name__.removesuffix("_pages"), list(pages)))
+            return OcrResult(LATIN_ID, (_page(1, 0.95),), (2,), ((2, "unreadable_page"),))
+
+    with caplog.at_level(logging.INFO, logger="app.modules.ocr.cpu_chain"):
+        await _chain(Unreadable()).recognize(b"%PDF", [1, 2], timeout_s=60)
+
+    line = logged_line(caplog.records, logging.WARNING, "ocr.engine_pages")
+    assert line.page_reasons == "unreadable_page:1"  # type: ignore[attr-defined]
+
+
+async def test_a_document_read_whole_logs_no_page_line(caplog: pytest.LogCaptureFixture) -> None:
+    import logging
+
+    with caplog.at_level(logging.INFO, logger="app.modules.ocr.cpu_chain"):
+        await _chain(Engines()).recognize(b"%PDF", [1, 2], timeout_s=60)
+
+    assert_event_absent(caplog.records, "ocr.engine_pages")
 
 
 def _lines_page(number: int, lines: list[list[tuple[str, float]]]) -> OcrPage:

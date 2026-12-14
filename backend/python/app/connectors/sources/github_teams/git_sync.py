@@ -125,6 +125,7 @@ from app.connectors.sources.github_teams.models import (
     blob_external_id,
     path_from_external_id,
 )
+from app.connectors.sources.github_teams.prune_guard import FilterTally
 from app.core.org_context import spawn_detached, spawn_in_request
 from app.services.graph_db.common.record_visibility import RecordVisibility
 from app.utils.error_class import log_failure
@@ -954,9 +955,15 @@ class GitSync:
             folders: set[str] = set()
             code_on, tests_on = r._code_files_indexing_enabled(), r._test_files_indexing_enabled()
 
+            # The same guard the REST walk applies before a prune (an Include entry that selects nothing, filters that leave no file).
+            tally = FilterTally(r._policy)
+
             def keep_path(raw: bytes) -> bool:
                 # The policy sees the path as git has it (decoded bytes), not the stored, percent-encoded form.
-                return r._keeps_file(raw.decode("utf-8", "surrogateescape"))
+                path = raw.decode("utf-8", "surrogateescape")
+                if tally.active:
+                    tally.add((path,))
+                return r._keeps_file(path)
 
             # ls-tree, its parsing and the index writes run in a worker thread (``stream_listing``): the loop keeps running.
             batches = stream_listing(listing_repo, listing, index, keep_path, counts)
@@ -981,6 +988,10 @@ class GitSync:
                 counts.folders, counts.kept, counts.excluded, counts.gitlinks,
             )
 
+            why = tally.refusal(repo.full_name, head_sha)
+            if why is not None:
+                await r._refuse(repo, head_sha, why)
+                return False  # nothing is written for files nor pruned, and the checkpoint stays
             await self._evict_terminal(key, index)
             classified_at = time.monotonic()
             ok = await self._classify_and_persist(repo, head_sha, key, index, run, watchdog, code_on=code_on, tests_on=tests_on)

@@ -79,9 +79,13 @@ class TestArangoQuery:
         await p.get_permitted_entity_records([TOPIC_REF], "org1", "ukey", **KWARGS)
         query = p.execute_query.await_args.args[0]
         assert query.index("LIMIT @scan_cap") < query.index("SORT") < query.index("LIMIT @offset, @window")
-        assert "FOR needed IN (app_granted ? [] : [1])" in query
+        # The role subquery runs only for rows an app-level grant does not admit, and sits one subquery deep (planning time).
+        assert query.index("FILTER NOT (rec.connectorId IN @app_level_connector_ids)") < query.index("LET permission_role")
+        assert query.index('FILTER role != null AND role != ""') < query.index("LIMIT @limit", query.index("LET checked_hits"))
+        assert query.count("LET permission_role") == 1
+        assert "FOR needed IN" not in query
         assert "FOR a IN anyone" not in query  # "anyone" shares grant no access (#3691)
-        assert query.index("FILTER app_granted OR checked[0] == true") < query.index("LIMIT @limit")
+        assert "FOR hit IN APPEND(app_hits, checked_hits)" in query
 
     async def test_binds_and_server_timeout(self) -> None:
         p = _arango([])

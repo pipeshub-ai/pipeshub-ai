@@ -207,6 +207,7 @@
     "sandboxWait": "Waiting for a free sandbox…",
     "engineVersionWait": "Paused: waiting for a compatible coding engine version…",
     "storeWait": "File storage is not responding; the task will carry on once it is back…",
+    "capabilityWait": "Waiting for a connected app or tool this agent uses to become available…",
     "remoteImageBlocked": "External image not loaded",
     "remoteImageFrom": "from {{host}}",
     "remoteImageLoad": "Load image",
@@ -424,8 +425,7 @@
     "inboxUnread": "Inbox, {{count}} unread",
     "inboxTooltip": "Inbox: what happened, and what needs you",
     "home": "Home",
-    "needsYou": "Needs you",
-    "jobs": "Jobs",
+    "tasks": "Tasks",
     "jobsWorkingAria_one": "{{count}} job working",
     "jobsWorkingAria_other": "{{count}} jobs working"
   },
@@ -506,7 +506,8 @@
       "titleAgent": "{{name}} shared an agent chat with you",
       "body": "You can now open \"{{chat}}\".",
       "bodyNoTitle": "You can now open it from \"{{place}}\".",
-      "someone": "A colleague"
+      "someone": "A colleague",
+      "open": "Open chat"
     },
     "loadFailed": "Failed to load notifications",
     "updateFailed": "Could not update notification",
@@ -587,7 +588,10 @@
     "applyFilters": "Apply filters",
     "sort": "Sort",
     "sortAscending": "Ascending",
-    "sortDescending": "Descending"
+    "sortDescending": "Descending",
+    "otherMembers": "Other members",
+    "otherMembersNote": "Nothing recent by them is in what you can access here.",
+    "authorsMore": "Showing the first {{count}} people. Type a name to find others."
   },
   "form": {
     "leaveBlankToKeep": "Leave blank to keep the existing value.",
@@ -961,7 +965,8 @@
     "selectionActionsNoticeEnterprise": "Choosing which selected items are indexed first is part of the Enterprise Edition.",
     "uploadExtrasNotice": "Index these files first",
     "uploadExtrasNoticeEnterprise": "Choosing which uploads are indexed first is part of the Enterprise Edition.",
-    "replaceFileWrongType": "Pick a .{{extension}} file to replace this one."
+    "replaceFileWrongType": "Pick a .{{extension}} file to replace this one.",
+    "authorFilterEmptyHint": "Nothing by the chosen authors matches these filters. Choose other authors or clear the filters."
   },
   "connectorTypes": {
     "slack": "Slack",
@@ -2319,7 +2324,10 @@
       "clearedDescription": "Your next question is no longer limited by author.",
       "removeChip": "Remove {{name}}",
       "selectedCount_one": "{{count}} selected",
-      "selectedCount_other": "{{count}} selected"
+      "selectedCount_other": "{{count}} selected",
+      "groupOtherMembers": "Other members",
+      "otherMembersNote": "Nothing recent by them is in what you can access here.",
+      "peopleMore": "Showing the first {{count}} people. Type a name to find others."
     },
     "quickFilters": {
       "tab": "Quick filters",
@@ -4507,6 +4515,7 @@
         },
         "methodLabel": "Authentication method",
         "methodPlaceholder": "Select auth type...",
+        "instanceNamePlaceholder": "e.g. Production {{name}}",
         "credentialsHeading": "{{name}} credentials",
         "credentialsSubtext": "Enter your {{name}} authentication details",
         "oauthCreateHelperAdmin": "If saved OAuth apps exist, pick one above, or choose Create new OAuth app and enter client credentials below. Register this redirect/callback URL in your IdP first.",
@@ -5782,6 +5791,7 @@
         "createTitle": "New skill",
         "reviewTitle": "Review & edit candidate",
         "bodyHint": "Write the instructions the agent will follow when using this skill. Use markdown headings, lists, and code blocks.",
+        "bodySourceMode": "Shown as markdown source: this text has formatting the rich editor would change (such as a table, an image, a task list or HTML). It is saved exactly as written.",
         "uploading": "Uploading {{percent}}%",
         "creating": "Creating…",
         "closeWhileSaving": "The skill is being saved. You can close this once it's done.",
@@ -7878,6 +7888,7 @@
       "samlSignInFailedTitle": "Sign-in failed",
       "samlSignInFailedDescription": "SAML SSO could not complete. Please try again.",
       "samlAccountChangedDescription": "You signed in with a different account than the email you entered. Sign in with the matching account, or go back and enter that account's email.",
+      "samlIdpInitiatedUnavailableDescription": "Your organization signs in from the PipesHub sign-in page, not from your identity provider's app list. Start from the sign-in page.",
       "orgEmailVerifiedTitle": "Organization verified",
       "orgEmailVerifiedDescription": "Your organization is now active. Sign in to continue.",
       "orgEmailVerifyFailedTitle": "Verification failed",
@@ -8144,6 +8155,12 @@
       "openActions": "Open Actions",
       "refusedNotAllowed": "Only the person this task runs for can change what it sends. You can allow or deny it as asked.",
       "refusedNotOffered": "This request can't be edited. Allow or deny it as asked."
+    },
+    "notApprovable": {
+      "sharedSources": "This chat is shared, and this answer used sources not everyone here can open, so the action can't run here.",
+      "sharedAnswer": "This would pass on an answer someone shared only with you, so the action can't run here.",
+      "sharedSkill": "This chat is shared, and this answer used sources not everyone here can open, so the skill can't be saved here.",
+      "refused": "This action can't run from this chat. You can deny it."
     },
     "externalPolicy": {
       "why": "Your organization's policy system asked for a person to approve this. Nothing happens until you decide."
@@ -8772,10 +8789,6 @@
       "apps": "Start from an app",
       "none": "Nothing you can read matches.",
       "searchFailed": "Search could not be completed.",
-      "related": "Related",
-      "relatedLoading": "Looking up neighbours…",
-      "relatedFailed": "Neighbours could not be loaded.",
-      "relatedEmpty": "Nothing else you can read is one step away.",
       "open": "Open in graph",
       "group": {
         "in": "Links in",
@@ -8801,8 +8814,7 @@
         "team": "team",
         "group": "group",
         "role": "role"
-      },
-      "retry": "Try again"
+      }
     }
   },
   "accessNotice": {
@@ -9201,8 +9213,8 @@
       "label": "Cost",
       "spent": "Spent {{spent}}",
       "spentOf": "Spent {{spent}} of {{cap}}",
-      "tokens": "{{tokens}} tokens",
-      "tokensOf": "{{tokens}} of {{cap}} tokens",
+      "tokens": "{{tokens}} tokens (cached input counts less)",
+      "tokensOf": "{{tokens}} of {{cap}} tokens (cached input counts less)",
       "exhausted": "Budget used up"
     },
     "child": {
@@ -9766,6 +9778,7 @@
       "files_one": "Edited {{count}} file",
       "files_other": "Edited {{count}} files",
       "askedYou": "Asked you a question",
+      "askedName": "Asked {{name}} a question",
       "approvals_one": "{{count}} approval",
       "approvals_other": "{{count}} approvals",
       "costSoFar": "{{cost}} so far"

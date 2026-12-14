@@ -141,3 +141,20 @@ async def test_broad_prefix_at_scale(store: Store) -> None:
     """Bench (stress-nightly; PEOPLE_SCALE_SIZES sets the sizes, default 2,000 and 20,000 records)."""
     sizes = [int(n) for n in (os.environ.get("PEOPLE_SCALE_SIZES") or "2000 20000").split()]
     await cases.check_broad_prefix_at_scale(store, sizes)
+
+
+async def test_empty_name_lists_the_caller_alone(store: Store) -> None:
+    """The recent-authors scan is not served on PostgreSQL (``get_recent_record_keys`` raises
+    ``NotImplementedInPostgres``): an empty name answers the caller alone, never a 503."""
+    from app.modules.retrieval.entity_permissions import EntityAccessContext
+    from app.modules.retrieval.people_lookup import lookup_recent_people
+
+    context = EntityAccessContext(
+        org_id=uuid.uuid4().hex[:24], user_key="u1", app_level_app_ids=frozenset({"app-1"}),
+        record_level_app_ids=frozenset(), record_group_ids=frozenset(), app_names={},
+    )
+    caller = {"id": "u1", "name": "Ada", "isCurrentUser": True}
+    assert not store.provider.serves("get_recent_record_keys")
+    assert await lookup_recent_people(
+        store.provider, context, roles=("author",), limit=20, caller_nodes=[("users", "u1")], caller=caller,
+    ) == [caller]

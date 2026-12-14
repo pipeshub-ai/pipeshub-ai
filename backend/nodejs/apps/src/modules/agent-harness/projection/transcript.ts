@@ -629,6 +629,9 @@ const FAILURE_MESSAGES: Readonly<Record<string, string>> = {
   // WP-79: the worker's words name the server (USER_FACING_FAILURES); these stand in when a run carries none.
   mcp_tool_withdrawn:
     'A connected app no longer offers a tool this task was using, so the task stopped. Send your message again to continue without it.',
+  // The worker's words name the toolset (USER_FACING_FAILURES); these stand in when a run carries none.
+  toolset_misconfigured:
+    "An action this agent uses isn't set up, so this task did not start. Ask your admin to check it in Workspace → Actions.",
   // A pinned run whose model the org no longer configures (CPD-6): never continued on another model.
   model_no_longer_configured:
     'The AI model this conversation was using is no longer configured. Send your message again to continue on a current model.',
@@ -693,10 +696,13 @@ const USER_FACING_FAILURES: ReadonlySet<string> = new Set([
   // do (pick fewer items, wait for the source, ask the agent's owner) and differ for an agent's own limit.
   'selection_too_large',
   'selection_not_ready',
+  'code_vector_scope_not_ready',
   'selection_empty',
   'accessible_records_not_found',
   // WP-79: a tool its MCP server stopped offering mid-run; the worker's words name the server by its label.
   'mcp_tool_withdrawn',
+  // A granted toolset whose saved settings cannot build its client: the worker's words name it and who fixes what.
+  'toolset_misconfigured',
 ]);
 
 const markerText = (value: string): string => value.replace(/[[\](){}|]/g, '_');

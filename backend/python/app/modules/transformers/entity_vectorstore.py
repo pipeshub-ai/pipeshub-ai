@@ -89,12 +89,12 @@ from app.services.vector_db.models import (
     ScrollWindowExceededError,
     SearchResult,
     VectorPoint,
+    VectorWriteNotCompleted,
 )
 from app.services.vector_db.precision_guard import (
     UNCONFIRMED_WRITE,
     PrecisionGuard,
     PrecisionUnreadable,
-    run_despite_cancellation,
 )
 from app.services.vector_db.rebuild_state import (
     RebuildJobLock,
@@ -1517,7 +1517,12 @@ class EntityVectorStore:
             rollback_keys = sorted({self._entity_key(e.org_id, e.entity_type.value, e.entity_id)
                                     for e, _, _ in pending if witnessed.get(self._key_of(e))})
             with self._may_remove(rollback_keys):
-                await self.vector_db_service.upsert_points(collection_name=collection, points=points)
+                try:
+                    await self.vector_db_service.upsert_points(collection_name=collection, points=points)
+                except VectorWriteNotCompleted:
+                    # The store may still apply the write after the pin moves: it is as unconfirmed as a cancelled one.
+                    await self._note_unsettled(collection, batch_org, witnessed, [e for e, _, _ in pending], fence)
+                    raise
                 await self._confirm_precision_after_write(
                     collection, batch_org, witnessed, [e for e, _, _ in pending], fence,
                 )
@@ -1539,7 +1544,8 @@ class EntityVectorStore:
         epoch again: an entity point is shared, so it is never removed on a guess. The error is raised either way.
         """
         guard = self._guard()
-        for precision in {w[0] for w in witnessed.values() if w is not None}:
+        precisions = self._batch_precisions(witnessed)
+        for i, precision in enumerate(precisions):
             extras = self._written_extras(org, precision, witnessed, written)
             try:
                 await guard.confirm_after_write(collection, org, precision, fence)
@@ -1553,12 +1559,24 @@ class EntityVectorStore:
                     raise
                 raise settled from exc
             except asyncio.CancelledError:
-                for extra in extras:
-                    try:
-                        await run_despite_cancellation(guard.note_debt(collection, org, precision, fence, extra))
-                    except BaseException:
-                        self.logger.error("Could not record the %s entity points of a cancelled batch (org %s) as debt", precision, org, exc_info=True)
+                # This precision and the ones not confirmed yet: their points are written, so all of them are unconfirmed.
+                await self._note_unsettled(collection, org, witnessed, written, fence, precisions[i:], cancelled=True)
                 raise
+
+    async def _note_unsettled(
+        self, collection: str, org: str, witnessed: dict[str, tuple[str, bool] | None], written: list[EntityRecord],
+        fence: Fence, precisions: list[str] | None = None, *, cancelled: bool = False,
+    ) -> None:
+        """Leave a debt entry for every precision (or those of *precisions*) of a batch whose write may still land unconfirmed.
+        Raises only a cancellation that arrives while they are written (see ``PrecisionGuard.note_debts``)."""
+        if precisions is None:
+            precisions = self._batch_precisions(witnessed)
+        entries = [(p, extra) for p in precisions for extra in self._written_extras(org, p, witnessed, written)]
+        await self._guard().note_debts(collection, org, entries, fence, cancelled=cancelled)
+
+    @staticmethod
+    def _batch_precisions(witnessed: dict[str, tuple[str, bool] | None]) -> list[str]:
+        return sorted({w[0] for w in witnessed.values() if w is not None})
 
     def _written_extras(
         self, org: str, precision: str, witnessed: dict[str, tuple[str, bool] | None], written: list[EntityRecord],

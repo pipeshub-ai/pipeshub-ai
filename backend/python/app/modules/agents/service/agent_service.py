@@ -61,6 +61,7 @@ from app.modules.agents.service.builders import (
     _remove_toolsets,
     _resolve_mcp_attachments,
     _rollback_failed,
+    _skill_creations,
     _toolset_attachments_unreadable,
     sa_forces_org_sharing,
 )
@@ -1122,6 +1123,17 @@ class AgentService:
                     read=[CollectionNames.AGENT_SKILLS.value],
                     write=[CollectionNames.AGENT_HAS_SKILL.value],
                 )
+                async def read_links() -> list[dict]:
+                    return await graph_provider.get_edges_from_node(
+                        agent_full_id, CollectionNames.AGENT_HAS_SKILL.value, transaction=transaction_id, raise_on_error=True,
+                    )
+
+                linked = await read_links()
+                # A link without a generation is told by the creation read before the read that finds it (`_links_creation`).
+                legacy = [edge.get("skillName") for edge in linked if not edge.get("toGeneration") and edge.get("skillName")]
+                earlier = await _skill_creations(legacy, user_key, graph_provider, transaction=transaction_id) if legacy else {}
+                if legacy:
+                    linked = await read_links()
                 await graph_provider.delete_all_edges_for_node(
                     agent_full_id, CollectionNames.AGENT_HAS_SKILL.value, transaction=transaction_id,
                 )
@@ -1129,6 +1141,8 @@ class AgentService:
                     await _create_skill_edges(
                         agent_id, skill_names, user_key, graph_provider, logger,
                         transaction=transaction_id,
+                        already_linked={edge.get("skillName"): edge for edge in linked},
+                        earlier_creations=earlier,
                     )
                 await graph_provider.commit_transaction(transaction_id)
                 transaction_id = None

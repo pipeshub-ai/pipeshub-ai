@@ -115,6 +115,7 @@ from app.modules.pipeline.leases import LeaseLost, RecordBusy
 from app.modules.transformers import embed_admission
 from app.modules.transformers.code_units import (
     RESIDUE_UNIT_KIND,
+    SYMBOL_UNIT_KIND,
     _pieces,
     class_header_unit,
     code_units,
@@ -181,7 +182,6 @@ from app.services.vector_db.models import (
 from app.services.vector_db.precision_guard import (
     UNCONFIRMED_WRITE,
     PrecisionGuard,
-    run_despite_cancellation,
 )
 from app.services.vector_db.search_retry import store_unavailable
 from app.services.vector_db.sparse_embeddings import SparseEmbedder
@@ -196,6 +196,7 @@ from app.utils.aimodels import (
     INDEXING_SDK_RETRIES,
     EmbeddingProvider,
     _ambient_cloud_credentials_allowed,
+    configured_region,
     embedding_client_key,
     is_local_cpu_embedding_provider,
     rate_limit_of,
@@ -1722,6 +1723,7 @@ def _build_code_documents(
             "orgId": org_id,
             "isBlockGroup": False,
             "isBlock": unit.whole,
+            "unitKind": SYMBOL_UNIT_KIND,
         }
         if unit.sparse_extra:
             metadata[_SPARSE_EXTRA] = unit.sparse_extra
@@ -3210,9 +3212,7 @@ class VectorStore(Transformer):
             configuration.get("endpoint") if configuration else None
         )
         self.model_name = model_name
-        self.region_name = (
-            configuration.get("region") if configuration else None
-        )
+        self.region_name = configured_region(provider, configuration)
         from app.services.embeddings.multimodal.factory import configured_base_url
 
         self.base_url = configured_base_url(provider, configuration)
@@ -4606,17 +4606,14 @@ class VectorStore(Transformer):
         *, cancelled: bool = False,
     ) -> None:
         """Leave a debt entry for the points of a batch whose write may still land (it was cancelled, or the store
-        stopped waiting for it): the entry is settled later by reading the pin and the epoch again. Never raises."""
+        stopped waiting for it): the entry is settled later by reading the pin and the epoch again. Raises only a cancellation
+        that arrives while it is written (see ``PrecisionGuard.note_debts``)."""
         record_ids = sorted({d.metadata.get("virtualRecordId") for d in documents if d.metadata.get("virtualRecordId")})
         if not record_ids:
             return
-        try:
-            note = guard.note_debt(collection_name, _bound_org(), precision, fence, {"virtualRecordId": record_ids})
-            await (run_despite_cancellation(note) if cancelled else note)
-        except (BaseException if cancelled else Exception):
-            self.logger.error(
-                "Could not record the points of an unconfirmed batch in '%s' as debt", collection_name, exc_info=True,
-            )
+        await guard.note_debts(
+            collection_name, _bound_org(), [(precision, {"virtualRecordId": record_ids})], fence, cancelled=cancelled,
+        )
 
     async def _check_for_leaks(self, collection_name: str, org_id: str | None, virtual_record_id: str) -> None:
         """End of a record: no point of the record may carry the other precision's tag.

@@ -16,7 +16,9 @@ import asyncpg
 import app.core.db.uow as uow
 from app.core.org_context import OrgContext, bind
 from app.services.graph_db.postgres import kh_listing
+from app.services.graph_db.postgres.kg import backfill as bf
 from app.services.graph_db.postgres.kg import read as kg_read
+from app.services.graph_db.postgres.kg.drainer import drain_org
 from app.services.graph_db.postgres.provider import PostgresGraphProvider
 
 if TYPE_CHECKING:
@@ -128,3 +130,20 @@ def run_kg_analyze() -> None:
     ran = subprocess.run([os.environ.get("PG_TEST_MAINTAIN_PYTHON") or sys.executable, "-m", "db.maintain", "analyze"], cwd=Path(__file__).parents[5],
                          env=env, capture_output=True, text=True, timeout=300, check=False)
     assert ran.returncode == 0, ran.stdout + ran.stderr
+
+
+async def copy_kg_of_org(db: Any, org: str) -> None:  # noqa: ANN401
+    """What the bootstrap does first for each connector of ``org``: the log drained, the principals and every connector copied into kg (its ``backfill_cursor`` is ``done``). No stamps,
+    no verify, no promotion. Without it a connector that holds nodes is listed as "still being prepared" (``kh_listing.head``). A world with a value the projection refuses is left
+    uncopied (the bootstrap's flip does the same)."""
+    async def apps(tx: Any) -> list[str]:  # noqa: ANN401
+        return [r["id"] for r in await tx.fetch("SELECT id FROM graph.nodes WHERE org_id = $1 AND coll = 'apps' ORDER BY id", org)]
+    with bind(OrgContext(org, None, "job", "job:test", "t")):
+        ids = await db.run(apps)
+    try:
+        await drain_org(db, org)
+        await bf.backfill_scope(db, org, None)
+        for a in ids:
+            await bf.backfill_scope(db, org, a)
+    except asyncpg.exceptions.InvalidParameterValueError:
+        pass

@@ -38,6 +38,7 @@ import { forkTranscript } from '../../../src/modules/agent-harness/domain/sessio
 import type { HarnessRun } from '../../../src/modules/agent-harness/domain/execution'
 import { connectHarnessMongo, disconnectHarnessMongo, registerHarnessModels } from '../agent-harness/support/harness-mongo'
 import { behindGuard, realGuards } from './helpers/guarded-chat'
+import { asRequestUser } from '../../helpers/request-org-context'
 
 registerHarnessModels([Citation, AgentSessionForkModel] as unknown as Array<mongoose.Model<never>>)
 
@@ -183,9 +184,12 @@ describeIfMongo('FORKFIX: forked conversations never ask for another conversatio
       end: () => res,
     }
     const req = { params, body: {}, query: {}, headers: {}, user: { userId: String(userId), orgId: String(orgId) }, context: { requestId: 'r1' } }
-    await handler(req as never, res as never, ((e: { statusCode?: number }) => {
-      out.error = e
-    }) as never)
+    // As the auth middleware runs it: in the org of the signed-in user.
+    await asRequestUser({ userId: String(userId), orgId: String(orgId) }, () =>
+      handler(req as never, res as never, ((e: { statusCode?: number }) => {
+        out.error = e
+      }) as never),
+    )
     return out
   }
 

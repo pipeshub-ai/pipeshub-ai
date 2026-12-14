@@ -102,6 +102,7 @@ from app.harness.labels import (
     inherited_fields,
     inherited_grants,
     inherited_label,
+    spec_pins_history,
 )
 from app.harness.memories import recalled_event_for, source_free
 from app.harness.quarantine import bind_summarizer
@@ -692,7 +693,10 @@ class PipesHubEngineAssembler:
                 await citations.restore(await attempt.run_events())
                 memory = await engine_memory(run, claim, log)
                 mounted = await mounted_skills(
-                    _pins(claim) if self._engines.skill_bundles_for is not None else (),
+                    # The run's own narrowing (a room's run withholds the asker's own skills) holds for what it mounts too.
+                    tuple(p for p in _pins(claim) if p.name in tools.run.skills)
+                    if self._engines.skill_bundles_for is not None
+                    else (),
                     env.context.graph_provider,
                     claim,
                     log,
@@ -895,6 +899,7 @@ class PipesHubEngineAssembler:
             tool_names={effect.tool_id: name for name, effect in granted.items()},
             inherited=inherited_label(claim.spec),
             inherited_fields=inherited_fields(claim.spec),
+            pinned_run=claim.run_id if spec_pins_history(claim.spec) else None,
         )
         ledger = GrantingLedger(sessions, inherited_grants(claim.spec, enabled=conversation_grants))
 

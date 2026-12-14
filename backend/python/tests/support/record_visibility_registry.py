@@ -99,6 +99,7 @@ REGISTRY: dict[str, tuple[Rule, str]] = {
     "get_record_ids_matching": (Rule.LIVE, "callers list these records to users"),
     "record_filter_page": (Rule.LIVE, "a filtered search's candidates; the access check then decides what is shown"),
     "get_record_query_candidates": (Rule.LIVE, "record queries count and list these records to users"),
+    "get_recent_record_keys": (Rule.LIVE, "the empty-name people list reads the authors of these records, after the access check"),
     "get_record_query_rows": (Rule.LIVE, "record queries show these rows to users"),
     "get_records_for_named_entities": (Rule.LIVE, "entity filters and find_records_by_value list these records to users"),
     "filter_nodes_with_permission_role": (

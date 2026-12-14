@@ -401,6 +401,10 @@ class FakeConfig:
         self.values[key] = value
         return True
 
+    async def update_config(self, key, mutate, **kw) -> bool:
+        # edition.save_config_record's path in a build whose store refuses a set_config overwrite.
+        return await self.set_config(key, mutate(self.values.get(key)), **kw)
+
 
 bridge_cas_class(FakeConfig)
 

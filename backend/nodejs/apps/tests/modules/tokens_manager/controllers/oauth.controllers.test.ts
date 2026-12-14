@@ -193,5 +193,30 @@ describe('tokens_manager/controllers/oauth.controllers', () => {
       const handler = deleteOAuthConfig(mockAppConfig)
       expect(handler).to.be.a('function')
     })
+
+    for (const [query, suffix] of [
+      [{ force: 'true' }, '?force=true'],
+      [{ force: 'false' }, ''],
+      [{}, ''],
+    ] as const) {
+      it(`passes force on to the connector service only when it is true (${JSON.stringify(query)})`, async () => {
+        const execute = sinon.stub(connectorUtils, 'executeConnectorCommand').resolves({ statusCode: 200, data: {} })
+        sinon.stub(connectorUtils, 'handleConnectorResponse')
+        const req: any = {
+          user: { userId: 'user-1' },
+          query,
+          params: { connectorType: 'Linear', configId: 'app 1' },
+          headers: {},
+        }
+        const next = sinon.stub()
+
+        await deleteOAuthConfig(mockAppConfig)(req, { status: sinon.stub().returnsThis(), json: sinon.stub() } as any, next)
+
+        expect(next.called).to.be.false
+        expect(execute.firstCall.args[0]).to.equal(
+          `http://connector-backend:8088/api/v1/oauth/Linear/app%201${suffix}`,
+        )
+      })
+    }
   })
 })

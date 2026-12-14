@@ -420,9 +420,8 @@ class MariaDBClient:
         """Execute a SQL query and return raw columns and rows.
 
         ``timeout_s`` and ``max_rows`` bound the statement's time and the rows read (see ``execute_query``)."""
-        logger.debug(
-            f"🔧 [MariaDBClient.execute_query_raw] Executing query: {query[:200]}..."
-        )
+        # The statement's text can hold anything the user typed, so only its length is logged.
+        logger.debug(f"🔧 [MariaDBClient.execute_query_raw] Executing query (len={len(query)})")
 
         if not self.is_connected():
             await self.connect()
@@ -444,7 +443,7 @@ class MariaDBClient:
                             await cursor.close()
                             logger.debug(
                                 f"🔧 [MariaDBClient.execute_query_raw] Fetched {len(rows)} rows "
-                                f"with columns {columns}"
+                                f"and {len(columns)} columns"
                             )
                         else:
                             columns = []

@@ -3570,7 +3570,7 @@ class TestUploadRecordsPipeline:
     @pytest.mark.asyncio
     async def test_build_upload_file_records_skips_duplicate(self, service):
         service.graph_provider._fetch_existing_file_names_in_parent = AsyncMock(
-            return_value={("report.pdf", "application/pdf")}
+            return_value={("report.pdf", "application/pdf", "")}
         )
         service.graph_provider._normalize_name = lambda n: n
         service.graph_provider._normalized_name_variants_lower = lambda n: [n.lower()]
@@ -3652,7 +3652,7 @@ class TestUploadRecordsPipeline:
 
         stored: set = set()
 
-        async def existing_names(kb_id: str, parent_folder_id: str | None) -> set[tuple[str, str]]:
+        async def existing_names(kb_id: str, parent_folder_id: str | None) -> set[tuple[str, str, str]]:
             await asyncio.sleep(0)
             return set(stored)
 
@@ -3660,7 +3660,7 @@ class TestUploadRecordsPipeline:
             # The commit lands after the other upload has had a chance to read.
             await asyncio.sleep(0.01)
             for record, _ in entities:
-                stored.add((record.record_name.lower(), record.mime_type))
+                stored.add((record.record_name.lower(), record.mime_type, record.extension or ""))
 
         service.graph_provider._fetch_existing_file_names_in_parent = AsyncMock(side_effect=existing_names)
         service.processor_for_kb.return_value.on_new_records = AsyncMock(side_effect=write)

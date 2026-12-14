@@ -1,3 +1,5 @@
+import { notApprovableOf } from '../domain/not-approvable';
+import type { NotApprovableReason } from '../contracts/generated/core/enums';
 import {
   OPERATOR_REASONS,
   OPERATOR_SCOPE_KINDS,
@@ -356,6 +358,8 @@ export interface ApprovalReason {
   editable?: true;
   /** With `editable`: the tool's argument names in its schema's order, for the edit card (WP-56). */
   fieldOrder?: string[];
+  /** 8f: approving can't make the call run here, and why; the card offers no Allow. Never a source or a person. */
+  notApprovable?: NotApprovableReason;
 }
 
 /**
@@ -807,6 +811,7 @@ const OWN_REASON_FIELDS: ReadonlySet<string> = new Set([
   'editable',
   'fieldOrder',
   'ruleGrant',
+  'notApprovable',
 ]);
 
 /** The fields an edition's rule adds to a reason, as journaled; empty for a reason of this build's own rules. */
@@ -854,6 +859,7 @@ export function approvalReason(
     : [];
   const more = data['moreSources'];
   const label = safeText(record(data['destination'])['label']);
+  const notApprovable = notApprovableOf(data);
   const fieldOrder = Array.isArray(data['fieldOrder'])
     ? data['fieldOrder']
         .filter(
@@ -883,6 +889,7 @@ export function approvalReason(
     ...(data['editable'] === true && fieldOrder.length > 0
       ? { fieldOrder }
       : {}),
+    ...(notApprovable !== null ? { notApprovable } : {}),
     ...editionReasonFields(data),
   };
 }

@@ -14,13 +14,11 @@ import { UnauthorizedError } from '../../../../libs/errors/http.errors';
  * The SAML assertion lands in the user's browser, so tokens never travel in a
  * link or a script-readable cookie. A browser sign-in gets a short-lived
  * one-time code in an HttpOnly cookie, scoped to the exchange route, that only
- * that browser sends back; the redirect carries no code. A sign-in started on
- * the PipesHub login page also stores a PKCE challenge, so redeeming needs the
- * verifier from that tab as well. The desktop app's sign-in runs in the
- * system browser and gets its code by deep link, always with a PKCE challenge.
- * A code sent in a request body (not the cookie) is accepted only with a
- * verifier that matches its challenge. Every code is single-use and lasts
- * 120 s.
+ * that browser sends back; the redirect carries no code. The desktop app's
+ * sign-in runs in the system browser and gets its code by deep link. Every
+ * code is bound to the PKCE challenge saved when the sign-in started, so
+ * redeeming it, from the cookie or a request body, needs the verifier held by
+ * the client that started it. Every code is single-use and lasts 120 s.
  */
 
 const HANDOFF_TTL_SECONDS = 120;
@@ -37,7 +35,7 @@ export interface SamlDesktopTokens {
 }
 
 interface HandoffRecord extends SamlDesktopTokens {
-  codeChallenge?: string;
+  codeChallenge: string;
 }
 
 export function isValidDesktopState(value: unknown): value is string {
@@ -58,52 +56,40 @@ export class SamlDesktopHandoffService {
 
   async issue(
     tokens: SamlDesktopTokens,
-    codeChallenge?: string,
+    codeChallenge: string,
   ): Promise<string> {
+    if (!isValidCodeChallenge(codeChallenge)) {
+      throw new Error(
+        'A SAML sign-in code needs the PKCE challenge of the sign-in that started it',
+      );
+    }
     const code = randomBytes(32).toString('hex');
-    const record: HandoffRecord = { ...tokens };
-    if (codeChallenge) record.codeChallenge = codeChallenge;
+    const record: HandoffRecord = { ...tokens, codeChallenge };
     await this.redisService.set(`${KEY_PREFIX}${code}`, record, {
       ttl: HANDOFF_TTL_SECONDS,
     });
     return code;
   }
 
-  /**
-   * `fromCookie`: the code came in the HttpOnly cookie the callback set. A code
-   * from a request body must have been issued with a PKCE challenge and comes
-   * with its verifier.
-   */
+  /** The tokens for `code`, only with the verifier of the challenge it was issued with. */
   async redeem(
     code: string,
     codeVerifier?: string,
-    fromCookie = false,
   ): Promise<SamlDesktopTokens> {
-    if (!/^[0-9a-f]{64}$/.test(code)) {
+    // Refused before the take, so a code sent without a verifier burns nothing.
+    if (
+      !/^[0-9a-f]{64}$/.test(code) ||
+      !codeVerifier ||
+      !CODE_VERIFIER_PATTERN.test(codeVerifier)
+    ) {
       throw new UnauthorizedError('Invalid or expired sign-in code');
     }
-    // A code from outside the cookie is only good with its verifier; refused before the take, so it burns nothing.
-    if (!fromCookie && !codeVerifier) {
-      throw new UnauthorizedError('Invalid or expired sign-in code');
-    }
-    // One step: of two redeems of a code, only one gets its record. Taken before the verifier check, so a wrong guess burns a PKCE code.
+    // One step: of two redeems of a code, only one gets its record. Taken before the verifier check, so a wrong guess burns the code.
     const record = await this.redisService.take<HandoffRecord>(
       `${KEY_PREFIX}${code}`,
     );
-    if (!record) {
+    if (!record?.codeChallenge || s256(codeVerifier) !== record.codeChallenge) {
       throw new UnauthorizedError('Invalid or expired sign-in code');
-    }
-    if (!fromCookie && !record.codeChallenge) {
-      throw new UnauthorizedError('Invalid or expired sign-in code');
-    }
-    if (record.codeChallenge) {
-      if (
-        !codeVerifier ||
-        !CODE_VERIFIER_PATTERN.test(codeVerifier) ||
-        s256(codeVerifier) !== record.codeChallenge
-      ) {
-        throw new UnauthorizedError('Invalid or expired sign-in code');
-      }
     }
     return {
       accessToken: record.accessToken,

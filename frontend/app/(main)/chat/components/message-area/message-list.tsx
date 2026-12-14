@@ -1709,7 +1709,8 @@ export function MessageList({
               </Box>
             )}
             */}
-            {isLast && !pair.isStreaming && <FollowupChips />}
+            {/* A hidden answer's suggested follow-ups would say what it said. */}
+            {isLast && !pair.isStreaming && !pair.answerHidden && <FollowupChips />}
             <BuiltinResultRows rows={builtinRows} rowKey={builtinRowKey} afterPairs={index + 1} last={isLast} />
           </div>
         );

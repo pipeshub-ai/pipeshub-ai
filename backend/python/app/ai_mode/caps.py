@@ -12,6 +12,8 @@ from dataclasses import asdict, dataclass
 from typing import TYPE_CHECKING, Any, Final, Literal, Protocol, cast
 from urllib.parse import urlsplit
 
+from app import edition
+
 if TYPE_CHECKING:
     from app.ai_mode.contract import AiMode
 
@@ -155,7 +157,8 @@ class CapsStore:
         document["endpoints"] = endpoints
         document["version"] = 1
         try:
-            stored = bool(await self._config.update_config(ENDPOINT_CAPS_KEY, lambda _current: document))
+            # Kept in this process's cache: a store read that fails right after still answers these caps.
+            stored = await edition.save_config_record(self._config, ENDPOINT_CAPS_KEY, document, keep_in_cache=True)
         except ConnectionError:  # a write the store refused: kept in memory, as a False from the store was
             stored = False
         if stored and _unstored.get(key) is caps:

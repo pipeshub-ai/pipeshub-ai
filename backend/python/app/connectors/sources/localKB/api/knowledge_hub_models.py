@@ -3,7 +3,13 @@
 from enum import Enum
 from typing import Any, Dict, List, Optional
 
-from pydantic import BaseModel, Field, SerializerFunctionWrapHandler, model_serializer
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    SerializerFunctionWrapHandler,
+    model_serializer,
+)
 
 from app.services.graph_db.common.utils import KB_MAX_FOLDER_DEPTH
 
@@ -108,9 +114,7 @@ class NodeItem(BaseModel):
     author: Optional[PersonRef] = Field(None, description="Who wrote the record (record rows only)")
     lastModifiedBy: Optional[PersonRef] = Field(None, description="Who last changed the record (record rows only)")
 
-    class Config:
-        use_enum_values = True
-        exclude_none = True
+    model_config = ConfigDict(extra="allow", use_enum_values=True)
 
 class CurrentNode(BaseModel):
     """Response model for the current node being browsed"""
@@ -184,8 +188,7 @@ class AppliedFilters(BaseModel):
     sortBy: str = Field("name", description="Sort field")
     sortOrder: str = Field("asc", description="Sort order")
 
-    class Config:
-        exclude_none = True
+    model_config = ConfigDict(extra="allow")
 
     @model_serializer(mode="wrap")
     def _omit_unsent_author_ids(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
@@ -249,9 +252,7 @@ class KnowledgeHubNodesResponse(BaseModel):
     maxFolderDepth: int = Field(KB_MAX_FOLDER_DEPTH, description="Deepest a collection folder may be nested (a folder directly in the collection is depth 1)")
     typed_records: Optional[Dict[str, Any]] = Field(None, description="Typed Record instances keyed by record ID (only when include_typed_records is requested)")
 
-    class Config:
-        # Exclude None values from JSON response
-        exclude_none = True
+    model_config = ConfigDict(extra="allow")
 
 class KnowledgeHubErrorResponse(BaseModel):
     """Response model for errors"""

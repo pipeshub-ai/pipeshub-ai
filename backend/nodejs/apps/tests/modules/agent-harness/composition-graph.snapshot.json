@@ -3194,6 +3194,7 @@
     "isOrgAdmin": "function",
     "notices": {
      "class": "RepositoryInboxNotices",
+     "logger": "undefined",
      "repository": "function"
     },
     "preferences": {
@@ -5561,6 +5562,14 @@
      },
      "sessions": "fake:sessions"
     },
+    "erasures": {
+     "class": "MongoErasureJobStore",
+     "time": {
+      "class": "Object",
+      "expr": "function",
+      "read": "function"
+     }
+    },
     "inputs": {
      "class": "RunInputSeal",
      "cipher": {
@@ -5568,6 +5577,7 @@
       "keys": "OrgDataKeys"
      }
     },
+    "mayWatch": "function",
     "runs": {
      "class": "MongoExecutionStore",
      "approverNotices": "null",
@@ -12956,6 +12966,7 @@
     "isOrgAdmin": "function",
     "notices": {
      "class": "RepositoryInboxNotices",
+     "logger": "fake:logger",
      "repository": "function"
     },
     "preferences": {
@@ -16744,6 +16755,14 @@
      },
      "sessions": "fake:sessions"
     },
+    "erasures": {
+     "class": "MongoErasureJobStore",
+     "time": {
+      "class": "Object",
+      "expr": "function",
+      "read": "function"
+     }
+    },
     "inputs": {
      "class": "RunInputSeal",
      "cipher": {
@@ -16751,6 +16770,7 @@
       "keys": "OrgDataKeys"
      }
     },
+    "mayWatch": "function",
     "names": {
      "class": "Object",
      "agents": "null",

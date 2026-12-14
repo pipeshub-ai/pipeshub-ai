@@ -2343,6 +2343,38 @@ class TestGetGroupsWithPermissionToNode:
             await neo4j_provider.get_groups_with_permission_to_node("r1", "records", raise_on_error=True)
 
 
+class TestUsersWithPermissionToNodeStartOnALabel:
+    """The permission lookups find their start node by label, so Neo4j seeks it on the unique `id` index. Without a
+    label the planner read every node in the graph on each call (an AllNodesScan, about 1 s at 500k nodes)."""
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("method", ["get_users_with_permission_to_node", "get_first_user_with_permission_to_node"])
+    @pytest.mark.parametrize(("node_key", "collection", "label"), [
+        ("r1", "records", "Record"),
+        ("records/r1", "records", "Record"),
+        ("r1", "recordGroups", "RecordGroup"),
+        ("r1", "groups", "Group"),
+        ("records/r1", "permission", "Record"),
+    ])
+    async def test_the_start_node_is_matched_on_its_label(
+        self, neo4j_provider: Neo4jProvider, method: str, node_key: str, collection: str, label: str,
+    ) -> None:
+        neo4j_provider.client.execute_query = AsyncMock(return_value=[])
+        await getattr(neo4j_provider, method)(node_key, collection)
+        call = neo4j_provider.client.execute_query.call_args
+        assert f"MATCH (start:{label} {{id: $node_key}})" in call.args[0]
+        assert "WHERE start.id" not in call.args[0]
+        assert call.kwargs["parameters"] == {"node_key": "r1"}
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("method", ["get_users_with_permission_to_node", "get_first_user_with_permission_to_node"])
+    async def test_a_collection_with_no_node_label_still_finds_the_node(self, neo4j_provider: Neo4jProvider, method: str) -> None:
+        neo4j_provider.client.execute_query = AsyncMock(return_value=[])
+        await getattr(neo4j_provider, method)("r1")      # the default collection is the permission edge collection
+        query = neo4j_provider.client.execute_query.call_args.args[0]
+        assert "MATCH (start) WHERE start.id = $node_key" in query
+
+
 class TestUserAndOrganizationLookups:
     @pytest.mark.asyncio
     async def test_get_user_by_email_in_an_org_reads_only_that_orgs_users(self, neo4j_provider: Neo4jProvider) -> None:

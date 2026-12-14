@@ -73,6 +73,15 @@ class ModeConfig:
             listener(key)
         return True
 
+    async def update_config(self, key: str, mutate: Any, *, default: Any = None, **kwargs: Any) -> bool:  # noqa: ANN401
+        # edition.save_config_record replaces a record through update_config; it goes through set_config here, with the
+        # caller's options, so a test that refuses or watches set_config sees the save too.
+        from app.config.configuration_service import NO_CHANGE
+
+        current = self.values.get(key)
+        changed = mutate(default if current is None else current)
+        return True if changed is NO_CHANGE else await self.set_config(key, changed, **kwargs)
+
 
 bridge_cas_class(ModeConfig)
 

@@ -561,6 +561,19 @@ export class FileProcessorService implements IFileUploadService {
         return next();
       }
 
+      // Partial uploads report this per file in processBufferFiles.
+      if (
+        this.configuration.rejectEmptyFiles &&
+        !this.configuration.partialUpload &&
+        files.some((file) => file.size === 0)
+      ) {
+        return next(
+          new BadRequestError(
+            this.rejectionMessage(FileRejectionReason.EMPTY_FILE, null),
+          ),
+        );
+      }
+
       // The client's name and MIME type are not proof of what the bytes are.
       // Partial uploads report this per file in processBufferFiles.
       if (

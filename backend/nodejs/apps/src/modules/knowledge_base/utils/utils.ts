@@ -180,6 +180,12 @@ export const createPlaceholderDocument = async (
   // Tags the document so the KB delete's storage release finds it even when no record was made for it.
   kbId?: string,
 ): Promise<PlaceholderResult> => {
+  // Storage trims the name and fails on an empty one with a 500, which tells the user nothing.
+  if (!getFilenameWithoutExtension(documentName).trim()) {
+    throw new BadRequestError(
+      'The file name is blank. Rename the file and upload it again.',
+    );
+  }
   // Read inside the try, so a failed endpoint read is logged like a failed upload.
   let storageUrl = '';
   let created: { _id?: string; documentName?: string } | undefined;

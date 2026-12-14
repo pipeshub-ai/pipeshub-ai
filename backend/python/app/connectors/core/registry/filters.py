@@ -277,6 +277,9 @@ class SyncFilterKey(str, Enum):
     EXCLUDE_PATHS = "exclude_paths"
     # Code repositories: the branch whose files are synced; unset = default branch
     BRANCH = "branch"
+    # Code repositories: per-repository entries `owner/repo#id@revision[~ref]` and `owner/repo#id:spec`
+    PINNED_REVISIONS = "pinned_revisions"
+    INCLUDE_PATHS = "include_paths"
 
     # Content filters
     CONTENT_STATUS = "content_status"
@@ -1228,6 +1231,39 @@ def sync_filter_selection_problems(
                     f"Re-select the {display.lower()} to continue. The saved "
                     f"configuration uses an unsupported '{operator}' rule."
                 )
+    return problems
+
+
+def sync_filter_operator_problems(
+    schema_fields: list[dict[str, Any]],
+    sync_values: dict[str, Any],
+    stored_sync_values: object = None,
+) -> list[str]:
+    """Reasons to refuse a save: a sync filter whose rule is not one its field offers.
+
+    The sync reads such a filter as an error and stops, or ignores the rule. A rule
+    saved before keeps working as it did, so it never blocks a save that keeps it.
+    A select field's rule is judged by ``sync_filter_selection_problems``.
+    """
+    stored = stored_sync_values if isinstance(stored_sync_values, dict) else {}
+    problems: list[str] = []
+    for field in schema_fields:
+        name = field.get("name")
+        offered = field.get("operators")
+        entry = sync_values.get(name) if name else None
+        if not isinstance(entry, dict) or not isinstance(offered, list) or not offered:
+            continue
+        if field.get("filterType") == FilterType.SELECT.value:
+            continue
+        operator = entry.get("operator")
+        offered = [str(getattr(op, "value", op)) for op in offered]
+        if operator in (None, "") or operator in offered:
+            continue
+        saved = stored.get(name)
+        if isinstance(saved, dict) and saved.get("operator") == operator:
+            continue
+        display = str(field.get("displayName") or name)
+        problems.append(f"{display} does not offer the '{operator}' rule. Use one of: {', '.join(offered)}.")
     return problems
 
 
