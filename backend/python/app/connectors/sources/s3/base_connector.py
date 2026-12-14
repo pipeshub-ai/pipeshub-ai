@@ -479,6 +479,8 @@ class S3CompatibleBaseConnector(BaseConnector):
         # Buckets this run left for removal by the next one: the store named them NoSuchBucket for the first
         # time, or their removal did not finish.
         self._removal_pending: set[str] = set()
+        # Buckets named as refused whose other folders failed for another reason: not a run that only met refusals.
+        self._refused_among_failures: set[str] = set()
         # A folder that failed to list, as (reason, code), until its bucket's folders are all listed;
         # then a folder of a bucket with a readable folder, by "bucket/folder/", skipped on its own.
         self._prefix_problems: dict[tuple[str, str], tuple[str, str]] = {}
@@ -627,6 +629,7 @@ class S3CompatibleBaseConnector(BaseConnector):
         self._unlisted_buckets = {}
         self._failed_buckets = {}
         self._removal_pending = set()
+        self._refused_among_failures = set()
         self._prefix_problems = {}
         self._folder_problems = {}
         self._bucket_groups_written = set() if full else None
@@ -715,7 +718,9 @@ class S3CompatibleBaseConnector(BaseConnector):
         # Records are kept either way. With no bucket synced the run fails; with any bucket synced it ends partial.
         # A skipped folder next to a readable one is not a bucket problem, so it never fails the run.
         problems = {**self._unreadable_buckets, **self._unlisted_buckets, **self._failed_buckets}
-        refused_only = not (self._unlisted_buckets.keys() | self._failed_buckets.keys())
+        refused_only = not (
+            self._unlisted_buckets.keys() | self._failed_buckets.keys() | self._refused_among_failures | self._removal_pending
+        )
         if attempted and refused_only and all(b in self._unreadable_buckets for b in attempted):
             # Every bucket refused: each is skipped and named with its grant, as one refused bucket is. The run ends
             # with no bucket read; nothing is unlinked, and no full sync is owed, as one would read no more. The next
@@ -1028,6 +1033,8 @@ class S3CompatibleBaseConnector(BaseConnector):
             reason, code = min(failed.values(), key=lambda problem: problem[0] != "access_denied")
             target = self._unreadable_buckets if reason == "access_denied" else self._unlisted_buckets
             target.setdefault(bucket_name, code)
+            if any(other != "access_denied" for other, _ in failed.values()):
+                self._refused_among_failures.add(bucket_name)
             return
         for prefix, problem in failed.items():
             self._folder_problems[f"{bucket_name}/{prefix}"] = problem

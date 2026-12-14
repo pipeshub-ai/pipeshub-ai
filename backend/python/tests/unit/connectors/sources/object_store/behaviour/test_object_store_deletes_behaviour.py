@@ -406,20 +406,21 @@ class TestBucketDeletedAtTheSource:
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize("kind", ["s3", "minio"])
-    @pytest.mark.parametrize("other", [None, "refused"])
+    @pytest.mark.parametrize("other", [None, "refused", "readable"])
     async def test_a_deleted_bucket_that_was_the_only_one_still_leaves_after_full_syncs(
         self, connector, store, db, checkpoints, other, monkeypatch,
     ) -> None:
         # A full sync's prep deletes the sync points, the first NoSuchBucket with them. A failure that keeps
         # owing full syncs would clear it on every run, and the second answer in a row would never come.
-        # With "refused", no bucket syncs either: the other one is refused every time.
+        # With "refused", no bucket syncs either: the other one is refused every time. With "readable" the other
+        # one syncs, so the runs end partial and the one retry of an incomplete full sync is all that is owed.
         monkeypatch.setattr(sync_runner, "_INCOMPLETE_FULL_SYNC_RETRYING", set())
         store.put("a.txt")
         if other:
             connector.bucket_name = None
             connector.data_source.add_bucket("bucket-2").put("b.txt")
         await connector.run_sync()
-        if other:
+        if other == "refused":
             connector.data_source.denied.add("bucket-2")
         del connector.data_source.stores[BUCKET]
 
@@ -428,8 +429,11 @@ class TestBucketDeletedAtTheSource:
         while owed and full_syncs < 3:
             checkpoints.sync_points.clear()  # the full sync's prep
             graph = runner_graph()
-            with pytest.raises(IncompleteSyncError, match="sync failed"):
+            if other == "readable":
                 await run_full_sync_task(connector, graph)
+            else:
+                with pytest.raises(IncompleteSyncError, match="sync failed"):
+                    await run_full_sync_task(connector, graph)
             full_syncs += 1
             owed = bool(idle_write(graph).get(ConnectorStateKeys.PENDING_FULL_SYNC))
         assert not owed

@@ -6,7 +6,10 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 from botocore.exceptions import SSLError
 
-from app.connectors.core.base.connector.connector_service import ConnectorInitError
+from app.connectors.core.base.connector.connector_service import (
+    ConnectorInitError,
+    IncompleteSyncError,
+)
 from app.connectors.core.registry.filters import (
     Filter,
     FilterCollection,
@@ -529,21 +532,49 @@ class TestADeniedFolderNextToAReadableOne:
         line = logged_line(caplog.records, logging.WARNING, "connector.bucket_skipped")
         assert (line.bucket, line.reason, line.error_code) == ("a/closed/", "access_denied", "AccessDenied")
 
-    @pytest.mark.asyncio
-    async def test_a_refused_folder_names_the_bucket_whatever_the_folder_order(self, s3_connector, caplog) -> None:  # noqa: F811
-        source = self._source({"zeta/"})
+    @staticmethod
+    def _alpha_fails(source, failure) -> None:
         plain = source.list_objects_v2.side_effect
 
         async def listing(Bucket, Prefix=None, **kwargs) -> MagicMock:
             if Prefix == "alpha/":
-                return _make_response(False, error="SlowDown: reduce your request rate", status_code=503)
+                if failure == "throttled":
+                    return _make_response(False, error="SlowDown: reduce your request rate", status_code=503)
+                if failure == "truncated":  # a page that says more follows but gives no token
+                    return _make_response(True, data={"Contents": [], "IsTruncated": True})
+                return _make_response(False, error="NoSuchBucket: gone", status_code=404)
             return await plain(Bucket, Prefix=Prefix, **kwargs)
 
         source.list_objects_v2 = AsyncMock(side_effect=listing)
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("failure", ["throttled", "truncated"])
+    async def test_a_refused_folder_names_the_bucket_whatever_the_folder_order(
+        self, s3_connector, caplog, failure,  # noqa: F811
+    ) -> None:
+        source = self._source({"zeta/"})
+        self._alpha_fails(source, failure)
         _prepare_run(s3_connector, source, ["a"])
-        _two_folders(s3_connector, folders=("alpha/", "zeta/"))  # the throttled folder comes first
-        await self._run(s3_connector, ["a"], caplog)  # refused: skipped and named, the run is not failed
+        _two_folders(s3_connector, folders=("alpha/", "zeta/"))  # the failing folder comes first
+        # Named as refused, but the other folder failed for another reason: nothing was read, so the run fails.
+        with pytest.raises(RuntimeError, match=r"a \(AccessDenied\)") as failed:
+            await self._run(s3_connector, ["a"], caplog)
+        assert not isinstance(failed.value, IncompleteSyncError)
         assert s3_connector._unreadable_buckets == {"a": "AccessDenied"}
+        assert "a (AccessDenied)" in s3_connector.notify.await_args_list[0].kwargs["message"]
+
+    @pytest.mark.asyncio
+    async def test_a_refused_bucket_first_named_missing_in_another_folder_fails_as_incomplete(
+        self, s3_connector, caplog,  # noqa: F811
+    ) -> None:
+        # The first NoSuchBucket leaves the bucket for removal by the next run, so the run owes no full sync.
+        source = self._source({"zeta/"})
+        self._alpha_fails(source, "missing")
+        _prepare_run(s3_connector, source, ["a"])
+        _two_folders(s3_connector, folders=("alpha/", "zeta/"))
+        with pytest.raises(IncompleteSyncError, match="sync failed"):
+            await self._run(s3_connector, ["a"], caplog)
+        assert s3_connector._removal_pending == {"a"}
 
     @pytest.mark.asyncio
     async def test_a_bucket_that_failed_later_is_not_said_to_have_synced_its_other_folders(
@@ -820,5 +851,7 @@ class TestATruncatedPageWithoutAToken:
         source.list_objects_v2 = AsyncMock(side_effect=listing)
         _prepare_run(s3_connector, source, ["a"])
         _two_folders(s3_connector)
-        await TestADeniedFolderNextToAReadableOne()._run(s3_connector, ["a"], caplog)
+        # Named as refused; the truncated folder is not a refusal, so the run, which read nothing, fails.
+        with pytest.raises(RuntimeError, match="sync failed"):
+            await TestADeniedFolderNextToAReadableOne()._run(s3_connector, ["a"], caplog)
         assert "a" in s3_connector._unreadable_buckets and s3_connector._folder_problems == {}
