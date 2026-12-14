@@ -398,7 +398,7 @@ _INTERNAL_TEXT = re.compile(
     r"traceback|\bfile \"|\blocalhost\b|\.(?:internal|local|lan|svc|corp|intranet)\b"
     r"|\bfile \S+ (?:was not found|does not exist)"
     r"|(?<![\w/.:])(?:/[\w.-]+)*/[\w.-]*\.[a-z][a-z0-9]{0,5}(?![\w.-])"
-    r"|(?<![\w/.:])/(?:home|root|etc|var|tmp|usr|opt|srv|proc|run|mnt|Users)/|\b[a-z]:\\",
+    r"|(?<![\w/.:])/(?:home|root|etc|var|tmp|usr|opt|srv|proc|run|mnt|Users)/|\b[a-z]:[\\/](?!/)",
     re.IGNORECASE,
 )
 # Candidate IP literals, v4 or v6 (bracketed or with a port); `ipaddress` decides which are addresses.

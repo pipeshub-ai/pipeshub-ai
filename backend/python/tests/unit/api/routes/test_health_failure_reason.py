@@ -185,6 +185,7 @@ async def test_provider_text_naming_a_local_file_path_is_dropped() -> None:
         "cannot read /var/run/secrets/token",
         "cannot read /data/creds/sa.json",
         r"cannot open C:\keys\sa.json",
+        "cannot open C:/vault/sa.json",
     ):
         _, body = await _check(_openai_error(openai.InternalServerError, 500, leaked))
         assert "said:" not in body["message"], leaked

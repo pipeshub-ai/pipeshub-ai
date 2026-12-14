@@ -24,6 +24,7 @@ import re
 import socket
 from collections.abc import Iterable
 from typing import Any
+from urllib.parse import urlsplit
 
 import anyio
 import httpcore
@@ -242,8 +243,11 @@ def guard_httpx_client(client: httpx.Client | httpx.AsyncClient, endpoint: str |
             guard cannot be installed. Failing here beats calling the endpoint unguarded.
     """
     if not isinstance(client, (httpx.Client, httpx.AsyncClient)):
-        # Scheme, host and path only: a user name, password or token in the endpoint stays out of the log.
-        shown = redact_url(endpoint if _URL_SCHEME.match(endpoint) else f"http://{endpoint}") if endpoint else endpoint
+        # Host and port only, as the other lines here: user info, path, query and fragment can each carry a token.
+        shown = endpoint and (
+            urlsplit(redact_url(endpoint if _URL_SCHEME.match(endpoint) else f"http://{endpoint}")).netloc
+            or "<redacted-url>"
+        )
         logger.error("Cannot guard the connections of %s for model endpoint %r", type(client).__name__, shown)
         return
     client.follow_redirects = False
