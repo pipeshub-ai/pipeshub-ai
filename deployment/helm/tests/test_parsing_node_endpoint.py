@@ -170,6 +170,8 @@ class ParsingNodeEndpoint(unittest.TestCase):
             "inside the range": {"from": [{"ipBlock": {"cidr": "10.244.3.0/24"}}], "ports": [{"port": 3001}]},
             "every namespace": {"from": [{"namespaceSelector": {}}], "ports": [{"port": 3001}]},
             "every pod": {"from": [{"podSelector": {}}]},
+            "pods of an empty label map": {"from": [{"podSelector": {"matchLabels": {}}}], "ports": [{"port": 3001}]},
+            "namespaces of no expressions": {"from": [{"namespaceSelector": {"matchExpressions": []}}], "ports": [{"port": 3001}]},
             "unreadable block": {"from": [{"ipBlock": {"cidr": "junk"}}], "ports": [{"port": 3001}]},
         }
         for name, value in refused.items():
@@ -182,6 +184,7 @@ class ParsingNodeEndpoint(unittest.TestCase):
             "a range below": {"ports": [{"port": 8080, "endPort": 8090}]},
             "labelled namespaces": {"from": [{"namespaceSelector": {"matchLabels": {"team": "monitoring"}}}], "ports": [{"port": 3001}]},
             "labelled pods": {"from": [{"namespaceSelector": {}, "podSelector": {"matchLabels": {"app": "scraper"}}}]},
+            "pods by expression": {"from": [{"podSelector": {"matchExpressions": [{"key": "app", "operator": "In", "values": ["scraper"]}]}}], "ports": [{"port": 3001}]},
         }
         for name, value in rendered.items():
             with self.subTest(rendered=name):
@@ -189,7 +192,7 @@ class ParsingNodeEndpoint(unittest.TestCase):
         err = render_error("--set", "parsing.enabled=true", *sets(*self.DENY, "config.internalRoutesTrustedCidrs=fd00::/8", self.NP), *rule({"from": [{"ipBlock": {"cidr": "::/0"}}]}))
         self.assertIn(OPEN_RULE, err)
         # The ingress controllers are sources on 3001 too.
-        for peer in ({"namespaceSelector": {}}, {"ipBlock": {"cidr": "10.0.0.0/8"}}):
+        for peer in ({"namespaceSelector": {}}, {"namespaceSelector": {"matchLabels": {}}}, {"ipBlock": {"cidr": "10.0.0.0/8"}}):
             with self.subTest(controller=peer):
                 err = render_error(*trusted, "--set-json", "networkPolicy.ingressControllers=" + json.dumps([peer]))
                 self.assertIn("networkPolicy.ingressControllers[0]", err)

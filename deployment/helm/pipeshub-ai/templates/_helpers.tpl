@@ -1475,6 +1475,24 @@ A CIDR as its address bits and prefix ("0101.../16"), IPv4 or IPv6; "" when it i
 {{- end -}}
 
 {{/*
+"true" when a NetworkPolicy peer without an ipBlock selects every pod its selectors can reach: each selector it sets has no
+matchLabels entries and no matchExpressions ({} or {matchLabels: {}} match everything), and a peer that sets none is the
+same. A peer that names a label in either selector does not.
+*/}}
+{{- define "pipeshub-ai.peerSelectsAll" -}}
+{{- $all := true -}}
+{{- range $key := list "podSelector" "namespaceSelector" -}}
+{{- if hasKey $ $key -}}
+{{- $sel := get $ $key -}}
+{{- if and (kindIs "map" $sel) (or (not (empty (get $sel "matchLabels"))) (not (empty (get $sel "matchExpressions")))) -}}
+{{- $all = false -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
+{{- $all -}}
+{{- end -}}
+
+{{/*
 The first networkPolicy.ingress rule (as "networkPolicy.ingress[N]") that admits addresses of the trusted pod network on
 the app's port 3001, other than through a selector that names them. A trusted pod network is narrowed to the parsing pods
 only by the app's network policy, and such a rule would open it to every address in the range. The rule reaches 3001 when
@@ -1525,7 +1543,7 @@ are read the same way. Empty when there is none.
 {{- end -}}
 {{- end -}}
 {{- end -}}
-{{- else if and (empty .podSelector) (empty .namespaceSelector) -}}
+{{- else if eq (include "pipeshub-ai.peerSelectsAll" .) "true" -}}
 {{- $open = true -}}
 {{- end -}}
 {{- end -}}
@@ -1555,7 +1573,7 @@ are read the same way. Empty when there is none.
 {{- end -}}
 {{- end -}}
 {{- end -}}
-{{- else if and (empty $peer.podSelector) (empty $peer.namespaceSelector) -}}
+{{- else if eq (include "pipeshub-ai.peerSelectsAll" $peer) "true" -}}
 {{- $found = printf "networkPolicy.ingressControllers[%d]" $i -}}
 {{- end -}}
 {{- end -}}

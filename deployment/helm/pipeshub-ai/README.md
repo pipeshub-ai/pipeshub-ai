@@ -806,9 +806,11 @@ The chart refuses to render without one, and its error names what to set.
 (`10.244.0.0/16`) and k3s's (`10.42.0.0/16`); with `hardened=true`, as the install
 commands above use, it renders parsing as it is. The EKS presets set none: their
 `networkPolicy.ingress` rule admits every source on 3001 because the ALB targets pod
-IPs. On EKS, give that rule a `from` (an `ipBlock` of the ALB's subnets) and set
-`parsing.podCidrs` to the VPC CIDR (eksctl's default is `192.168.0.0/16`), or use
-`log` on a network you trust. Without parsing, `parsing.podCidrs` is not used.
+IPs. On EKS, set `parsing.podCidrs` to the subnets the pods take addresses from
+(not the whole VPC) and give that rule a `from` with an `ipBlock` of the ALB's
+subnets; the two must not overlap, or the chart refuses the render. When the ALB and
+the pods share subnets, deny mode cannot tell them apart: use `log` on a network you
+trust. Without parsing, `parsing.podCidrs` is not used.
 
 ### Upgrading: `parsing.enabled` needs a trusted pod network or `log`
 
