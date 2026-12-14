@@ -29,7 +29,8 @@ export function onThisHost(base: string): boolean {
   try {
     const name = new URL(base).hostname.toLowerCase();
     // `localhost.` is the fully qualified spelling of the same name; one trailing dot only.
-    const host = name.endsWith('.') && !name.endsWith('..') ? name.slice(0, -1) : name;
+    const host =
+      name.endsWith('.') && !name.endsWith('..') ? name.slice(0, -1) : name;
     return LOOPBACK_HOSTS.has(host) || /^127\.\d+\.\d+\.\d+$/.test(host);
   } catch {
     return false;
