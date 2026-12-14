@@ -307,6 +307,25 @@ export function ShareSidebar({
     }
   }, [isPaginatedMode, filteredMembers.length, paginated]);
 
+  // When people who already have access fill whole pages of users, no suggestions show and the next page loaded only
+  // once the reader scrolled past everyone with access. Load the next page on its own until the suggestions are full
+  // or the users run out. A page that added nobody (it failed, or came back empty) stops this, rather than walking
+  // every page.
+  const autoLoadedAt = useRef<number | null>(null);
+  const { isLoading: usersLoading, isLoadingMore: usersLoadingMore, hasMore: moreUsers, loadMore: loadMoreUsers, items: loadedUsers } = paginated;
+  useEffect(() => {
+    if (!isPaginatedMode || !canAdd) return;
+    if (usersLoading) {
+      autoLoadedAt.current = null;
+      return;
+    }
+    if (usersLoadingMore || !moreUsers) return;
+    if (filteredMembers.length >= SUGGESTED_MEMBERS_SHOWN) return;
+    if (autoLoadedAt.current === loadedUsers.length) return;
+    autoLoadedAt.current = loadedUsers.length;
+    loadMoreUsers();
+  }, [isPaginatedMode, canAdd, usersLoading, usersLoadingMore, moreUsers, filteredMembers.length, loadedUsers.length, loadMoreUsers]);
+
   // Handle raw email typed by user
   const handleEmailSubmit = useCallback(
     (email: string) => {
