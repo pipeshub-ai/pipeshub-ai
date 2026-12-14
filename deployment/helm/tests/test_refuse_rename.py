@@ -166,7 +166,11 @@ class RenameFilter(unittest.TestCase):
         self.assertRefused(self.upgrade("ph", self.ph[0], [], "--set", "fullnameOverride=renamed"))
 
     def test_rr_4_each_store_statefulset_alone_refuses(self) -> None:
-        for role in ("kafka", "zookeeper", "neo4j", "qdrant"):
+        # The local preset renders the stores the chart guards; the broker pair depends on the message broker in use.
+        roles = [r for r in ("kafka", "zookeeper", "neo4j", "qdrant")
+                 if any(s["metadata"]["labels"].get("app.kubernetes.io/component") == r for s in self.ph[1])]
+        self.assertTrue({"neo4j", "qdrant"} <= set(roles), roles)
+        for role in roles:
             with self.subTest(role=role):
                 one = [s for s in self.ph[1] if s["metadata"]["labels"].get("app.kubernetes.io/component") == role]
                 self.assertEqual(len(one), 1)
