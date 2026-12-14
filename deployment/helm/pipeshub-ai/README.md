@@ -136,7 +136,7 @@ want to point at a different Service or expose port 8088 (see below).
 
 ### Public exposure
 
-Only **port 3001** (UI + Node API) is exposed via the Ingress by default. Query (8000), indexing (8091), embedding (8002), and connector (8088) stay on the in-cluster `ClusterIP` Service because the Node API calls them directly inside the cluster. Docling (8081) listens on the pod's loopback only, and only for the pod's own services' parse token.
+Only **port 3001** (UI + Node API) is exposed via the Ingress by default. Query (8000), indexing (8091), and connector (8088) stay on the in-cluster `ClusterIP` Service because the Node API calls them directly inside the cluster. Docling (8081) and the embedding server (8002) listen on the pod's loopback only: Docling answers only the pod's own services' parse token, and the embedding server only the key they derive from `SECRET_KEY`.
 
 **When to expose 8088:** if you use OAuth-based connectors (Google, Microsoft, Slack, ...) or receive provider webhooks. Add a second ingress host *and* set `config.connectorPublicBackend` to that public URL so OAuth callbacks resolve correctly:
 

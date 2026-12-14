@@ -279,6 +279,9 @@ class PoolState:
     healthy_streak: int = 0
     cooldown_until: float = 0.0
     in_slow_start: bool = True
+    # A pool that began narrow because the container was already full (policy.start_state): its growth stays linear until a
+    # sample really shrinks it. A hold at its floor, where nothing is shrunk, does not re-arm slow start.
+    linear_start: bool = False
     slow_start_step: int = 1
     prev_grow_mem_pressure: float | None = None
     prev_grow_cpu_utilisation: float | None = None

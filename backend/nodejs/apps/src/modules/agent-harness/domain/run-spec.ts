@@ -591,10 +591,13 @@ function grantedTools(
     if (kept.length === 0 || !ID.test(server.instanceId)) continue;
     mcp.push(mcpPin(server, kept, bind));
   }
+  // The assistant's tool pickers never list web search: its Web search switch decides, as on today's loop
+  // (`agent.py` `_is_web_search_enabled(..., is_universal_agent=True)`).
   if (
     definition.webSearch !== null &&
     input.agentCapabilities?.webSearch !== false &&
-    webSearchRequested(input.tools)
+    (definition.agentKey === ASSISTANT_AGENT_DEFINITION_KEY ||
+      webSearchRequested(input.tools))
   ) {
     add(
       toolId(
@@ -690,9 +693,16 @@ function grantedKnowledge(
     definition.knowledge
       .filter((item) => item.isKb === isKb)
       .map((item) => item.connectorId);
+  // A collection may arrive under `apps` like any other app (the composer sends it there): move it to `kb`, the bucket
+  // it is checked against, as main's `resolve_agent_filters` does. Left in `apps`, it matched nothing.
+  const ownKb = new Set(own(true));
+  const collections = (apps ?? []).filter((id) => ownKb.has(id));
   const knowledge = {
-    apps: narrowed(own(false), apps),
-    kb: narrowed(own(true), kb),
+    apps: narrowed(own(false), apps?.filter((id) => !ownKb.has(id)) ?? null),
+    kb: narrowed(
+      own(true),
+      collections.length > 0 ? [...(kb ?? []), ...collections] : kb,
+    ),
     strictScope: true,
     ...selection,
   };

@@ -18,7 +18,7 @@ const strings = (locale: string) =>
 describe('composer filter copy (TS-I18N-02)', () => {
   it('exists in every locale', () => {
     const locales = readdirSync(LOCALES).filter((f) => f.endsWith('.json')).map((f) => f.replace('.json', ''));
-    expect(locales).toHaveLength(10);
+    expect(locales).toHaveLength(11);
     for (const locale of locales) expect(strings(locale).length, locale).toBeGreaterThan(15);
   });
 

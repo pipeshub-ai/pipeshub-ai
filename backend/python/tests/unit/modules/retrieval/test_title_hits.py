@@ -146,7 +146,7 @@ class TestUnindexedMatches:
         )
         assert [m.record_id for m in matches] == ["off", "low"]
         assert matches[0].connector == "Team KB"
-        assert matches[0].note == not_indexed_note(OFF)
+        assert matches[0].note == not_indexed_note(OFF, listing=True)
         assert "automatic indexing is off" in matches[0].note
 
     @pytest.mark.asyncio
@@ -196,7 +196,7 @@ class TestUnindexedMatches:
         (match,) = unindexed_matches([hit], _context())
         assert match.payload() == {
             "recordId": "r1", "recordName": "doc r1", "connector": "Team KB", "connectorId": KB,
-            "recordType": "FILE", "indexingStatus": OFF, "note": not_indexed_note(OFF),
+            "recordType": "FILE", "indexingStatus": OFF, "note": not_indexed_note(OFF, listing=True),
         }
 
 
