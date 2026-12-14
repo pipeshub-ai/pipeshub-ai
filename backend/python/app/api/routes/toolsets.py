@@ -614,6 +614,27 @@ def _refuse_unusable_settings(toolset_type: str, auth_type: str, settings: objec
         raise HTTPException(status_code=HttpStatusCode.BAD_REQUEST.value, detail=str(e)) from e  # user-written message, by the factory
 
 
+def _refuse_missing_settings(request: Request, toolset_type: str, auth_type: str, settings: object) -> None:
+    """Refuse an instance without a required setting that says which server to use (a Data Center base URL, a
+    database host): saved without it, the action exists and can never run. Credentials (usage AUTHENTICATE) are each
+    person's to add later, and OAuth apps carry their own settings, so neither is checked here."""
+    if (auth_type or "").upper() == "OAUTH" or not isinstance(settings, dict):
+        return
+    missing = [
+        str(field.get("displayName") or field["name"])
+        for field in _declared_schema_fields(request, toolset_type, auth_type)
+        if field.get("required") is True
+        and str(field.get("usage") or "").upper() == "CONFIGURE"
+        and field.get("defaultValue") in (None, "")
+        and not str(settings.get(field["name"]) or "").strip()
+    ]
+    if missing:
+        raise HTTPException(
+            status_code=HttpStatusCode.BAD_REQUEST.value,
+            detail=f"Missing required settings: {', '.join(missing)}.",
+        )
+
+
 def _refuse_unreachable_addresses(request: Request, toolset_type: str, auth_type: str, settings: object) -> None:
     """Refuse a server address that no call may reach: loopback, link-local, cloud metadata, a
     scheme other than http(s), and a private address while PIPESHUB_BLOCK_PRIVATE_ADDRESSES is on.
@@ -1552,6 +1573,7 @@ async def create_toolset_instance(
         )
 
     _refuse_unusable_settings(toolset_type, auth_type, auth_config)
+    _refuse_missing_settings(request, toolset_type, auth_type, auth_config)
     _refuse_unreachable_addresses(request, toolset_type, auth_type, auth_config)
 
     if await _scope_for_new_instance(body.get("scope"), user_context, request, config_service) == toolset_store.SCOPE_PERSONAL:

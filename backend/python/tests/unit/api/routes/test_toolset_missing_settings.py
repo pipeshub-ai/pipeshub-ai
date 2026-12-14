@@ -1,0 +1,36 @@
+"""A toolset instance without a required server setting (a Data Center base URL) is refused at create."""
+
+import pytest
+from fastapi import HTTPException
+
+from app.api.routes import toolsets
+
+DATA_CENTER_FIELDS = [
+    {"name": "baseUrl", "displayName": "Base URL", "fieldType": "URL", "required": True, "usage": "CONFIGURE"},
+    {"name": "apiToken", "displayName": "Personal Access Token", "required": True, "usage": "AUTHENTICATE"},
+]
+
+
+@pytest.fixture
+def fields(monkeypatch):
+    declared = list(DATA_CENTER_FIELDS)
+    monkeypatch.setattr(toolsets, "_declared_schema_fields", lambda _request, _type, _auth: declared)
+    return declared
+
+
+@pytest.mark.parametrize("settings", [{}, {"baseUrl": ""}, {"baseUrl": "   "}])
+def test_a_missing_base_url_is_refused(fields, settings) -> None:
+    with pytest.raises(HTTPException) as caught:
+        toolsets._refuse_missing_settings(None, "jiradatacenter", "API_TOKEN", settings)
+    assert caught.value.status_code == 400
+    assert caught.value.detail == "Missing required settings: Base URL."
+
+
+def test_a_base_url_without_credentials_is_kept(fields) -> None:
+    toolsets._refuse_missing_settings(None, "jiradatacenter", "API_TOKEN", {"baseUrl": "https://jira.example.com"})
+
+
+def test_oauth_and_defaulted_fields_are_not_checked(fields) -> None:
+    toolsets._refuse_missing_settings(None, "jiradatacenter", "OAUTH", {})
+    fields[0] = {**fields[0], "defaultValue": "https://jira.example.com"}
+    toolsets._refuse_missing_settings(None, "jiradatacenter", "API_TOKEN", {})
