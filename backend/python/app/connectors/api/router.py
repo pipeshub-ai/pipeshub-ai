@@ -1774,37 +1774,36 @@ def _strictly_readable(name: str, entry: dict[str, Any]) -> bool:
 
 
 def _normalize_filter_sections(filters: object) -> None:
-    """Store what a caller meant where the loaders would ignore it. Refusing the request instead would break callers
-    the server has always accepted.
+    """Store an indexing filter where the loaders read it. Refusing the request instead would break callers the server
+    has always accepted.
 
     The loaders skip a filter without ``operator`` or ``type`` (FilterCollection.from_dict; a strict loader refuses
     it), and every indexing filter is a boolean: one sent with a boolean value and neither gets ``boolean`` / ``is``,
-    so a manual-indexing switch saved that way takes effect. Every loader reads only ``filters.<section>.values``: a
-    filter beside ``values`` that the strict loader reads is moved into it (one already in ``values`` wins), so the
-    replaced section keeps it rather than dropping the saved filters, manual indexing among them. Any other stays where
-    it was sent and is ignored, as before: moved, it would stop a strict loader's sync. Runs after
-    ``_require_filter_sections_are_objects``.
+    so a manual-indexing switch saved that way takes effect. Every loader reads only ``filters.<section>.values``: an
+    indexing filter beside ``values`` that the strict loader reads is moved into it (one already in ``values`` wins),
+    so the replaced section keeps it rather than dropping the saved filters, manual indexing among them. Any other
+    stays where it was sent and is ignored, as before: moved, it would stop a strict loader's sync. Sync filters are
+    stored as sent: moved, one would change the sync scope (and owe a full sync) or meet validation it never met.
+    Runs after ``_require_filter_sections_are_objects``.
     """
     if not isinstance(filters, dict):
         return
-    for key in ("sync", "indexing"):
-        section = filters.get(key)
-        if not isinstance(section, dict):
-            continue
-        if key == "indexing":
-            beside = [entry for name, entry in section.items() if name != "values"]
-            for entry in [*beside, *(section.get("values") or {}).values()]:
-                if isinstance(entry, dict) and isinstance(entry.get("value"), bool) and entry.get("type", "boolean") == "boolean":
-                    entry.setdefault("type", "boolean")
-                    entry.setdefault("operator", "is")
-        misplaced = [
-            name for name, entry in section.items()
-            if name != "values" and isinstance(entry, dict) and _strictly_readable(name, entry)
-        ]
-        if misplaced:
-            values = section["values"] = section.get("values") or {}
-            for name in misplaced:
-                values.setdefault(name, section.pop(name))
+    section = filters.get("indexing")
+    if not isinstance(section, dict):
+        return
+    beside = [entry for name, entry in section.items() if name != "values"]
+    for entry in [*beside, *(section.get("values") or {}).values()]:
+        if isinstance(entry, dict) and isinstance(entry.get("value"), bool) and entry.get("type", "boolean") == "boolean":
+            entry.setdefault("type", "boolean")
+            entry.setdefault("operator", "is")
+    misplaced = [
+        name for name, entry in section.items()
+        if name != "values" and isinstance(entry, dict) and _strictly_readable(name, entry)
+    ]
+    if misplaced:
+        values = section["values"] = section.get("values") or {}
+        for name in misplaced:
+            values.setdefault(name, section.pop(name))
 
 
 def _saved_sync_values(config: object) -> dict[str, Any]:

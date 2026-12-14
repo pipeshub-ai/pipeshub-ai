@@ -60,17 +60,21 @@ def _normalized(filters: dict) -> dict:
 _MANUAL = {"key": "enable_manual_sync", "type": "boolean", "operator": "is", "value": True}
 
 
-def test_a_readable_filter_saved_beside_values_is_moved_into_values() -> None:
-    folders = {"operator": "in", "type": "multiselect", "value": ["a"]}
+def test_a_readable_indexing_filter_saved_beside_values_is_moved_into_values() -> None:
+    files = {"operator": "is", "type": "boolean", "value": False}
     filters = _normalized({
         # A boolean indexing filter gets its type and operator first, so it is readable and moved too.
-        "indexing": {"enable_manual_sync": {"value": True}},
-        "sync": {"values": {}, "folder_ids": dict(folders)},
+        "indexing": {"enable_manual_sync": {"value": True}, "files": dict(files)},
     })
     assert filters == {
-        "indexing": {"values": {"enable_manual_sync": {"type": "boolean", "operator": "is", "value": True}}},
-        "sync": {"values": {"folder_ids": folders}},
+        "indexing": {"values": {"enable_manual_sync": {"type": "boolean", "operator": "is", "value": True}, "files": files}},
     }
+
+
+def test_a_sync_filter_beside_values_is_stored_as_sent() -> None:
+    # Moved, a readable sync filter would change the sync scope (a full sync owed) or meet validation it never met.
+    sent = {"sync": {"values": {}, "folder_ids": {"operator": "in", "type": "multiselect", "value": ["a"]}}}
+    assert _normalized(copy.deepcopy(sent)) == sent
 
 
 @pytest.mark.parametrize("entry", [
@@ -78,9 +82,9 @@ def test_a_readable_filter_saved_beside_values_is_moved_into_values() -> None:
     {"type": "list", "operator": "", "value": ["123"]},  # values but no operator
     {"type": "multiselect", "operator": "no_such_operator", "value": ["123"]},  # an operator the model refuses
 ])
-def test_a_filter_beside_values_a_strict_load_refuses_stays_where_it_was_sent(entry: dict) -> None:
+def test_an_indexing_filter_beside_values_a_strict_load_refuses_stays_where_it_was_sent(entry: dict) -> None:
     # Moved, it would stop a strict loader's sync; left beside values it is ignored, as before.
-    sent = {"sync": {"values": {}, "folder_ids": entry}}
+    sent = {"indexing": {"values": {}, "folder_ids": entry}}
     assert _normalized(copy.deepcopy(sent)) == sent
 
 

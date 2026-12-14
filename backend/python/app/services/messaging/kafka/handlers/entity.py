@@ -71,6 +71,7 @@ from app.services.graph_db.departments import (
 )
 from app.services.graph_db.entity_index_queries import APP_STATUS_DELETING
 from app.services.graph_db.interface.graph_db_provider import IGraphDBProvider
+from app.services.messaging.config import messaging_env
 from app.services.paid_cache import access as paid_cache_access
 from app.services.paid_cache.repurge import schedule_org_repurge
 from app.services.principal_lifecycle.org_purge import OrgPurgeDeps, purge_org
@@ -1434,9 +1435,12 @@ class EntityEventService(BaseEventService):
         try:
             manual = await manual_indexing_on(self.app_container.config_service(), connector_id)
         except Exception as e:
-            # Unknown is not "auto": indexing what nobody asked for has a cost. The stranded-record sweep asks again later.
+            # Unknown is not "auto": indexing what nobody asked for has a cost. The stranded-record sweep asks again
+            # later; with the sweep off nothing would, so the records are re-queued as before.
             error_class.log_failure(self.logger, "entity_event.step_failed", e, step="read_manual_indexing")
-            return 0
+            if messaging_env.stranded_record_republish_after_seconds > 0:
+                return 0
+            manual = False
         if manual:
             released = await self._release_records_parked_while_off(connector_id)
             self.logger.info(

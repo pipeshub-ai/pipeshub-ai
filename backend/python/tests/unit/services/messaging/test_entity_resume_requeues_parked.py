@@ -446,7 +446,9 @@ async def test_manual_indexing_releases_parked_records_without_indexing_them() -
 
 
 @pytest.mark.asyncio
-async def test_nothing_is_requeued_when_the_indexing_mode_cannot_be_read() -> None:
+async def test_nothing_is_requeued_when_the_indexing_mode_cannot_be_read(monkeypatch: pytest.MonkeyPatch) -> None:
+    # The stranded-record sweep asks again once the mode reads.
+    monkeypatch.setenv("STRANDED_RECORD_REPUBLISH_AFTER_SECONDS", "3600")
     graph, producer = FakeGraph(), FakeProducer()
     svc = _service(graph, producer)
     svc.app_container.config_service.return_value.get_config = AsyncMock(side_effect=RuntimeError("down"))
@@ -457,3 +459,17 @@ async def test_nothing_is_requeued_when_the_indexing_mode_cannot_be_read() -> No
 
     assert producer.sent == []
     assert graph.records()["parked"]["reason"] == CONNECTOR_OFF
+
+
+async def test_with_the_sweep_off_an_unreadable_indexing_mode_requeues_as_before(monkeypatch: pytest.MonkeyPatch) -> None:
+    # Nothing would send the parked records again, so they are re-queued as they were before manual indexing was read.
+    monkeypatch.setenv("STRANDED_RECORD_REPUBLISH_AFTER_SECONDS", "0")
+    graph, producer = FakeGraph(), FakeProducer()
+    svc = _service(graph, producer)
+    svc.app_container.config_service.return_value.get_config = AsyncMock(side_effect=RuntimeError("down"))
+    _set_active(graph, True)
+    graph.records()["parked"] = _record("parked", ProgressStatus.AUTO_INDEX_OFF.value, reason=CONNECTOR_OFF)
+
+    assert await svc._requeue_records_parked_while_off(CONNECTOR_ID) == 1
+
+    assert len(producer.sent) == 1
