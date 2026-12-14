@@ -1150,6 +1150,17 @@ check "the sudo re-exec keeps an exported monitoring password" "$_kept" "PG_MONI
     check_exact "--upgrade with a ${q}-quoted PIPESHUB_IMAGE exits 0" "$rc" "0"
     check "the app image is read without quotes (${q})" "$(cat "$work/docker.log")" " registry.internal:5000/pipeshubai/pipeshub-ai:0.6.0-slim "
   done
+  # The command printed to start PipesHub, pasted into a shell, hands Compose an overrides path with a space as one file.
+  printf 'services: {}\n' >"$work/my extra.yml"
+  printf '%s\n' "IMAGE_TAG=0.6.0-slim" "SECRET_KEY=abcdefghijklmnopqrstuvwxyz0123456789" "DATA_STORE=neo4j" "NEO4J_PASSWORD=n" \
+    "MONGO_PASSWORD=m" "COMPOSE_PROFILES=graph-neo4j" "COMPOSE_PROJECT_NAME=testproj" "PIPESHUB_COMPOSE_OVERRIDES='my extra.yml'" >"$work/.env"
+  run_logged --upgrade --print-env-only; rc=$?
+  check_exact "--upgrade with an overrides path holding a space exits 0" "$rc" "0"
+  printed="$(grep -E '^ +docker compose .* up -d' "$work/out.txt" | head -1)"
+  printf '#!/usr/bin/env bash\nprintf "%%s\\n" "$@" >"$DOCKER_LOG"\n' >"$work/bin/docker"
+  (cd "$TMP_ROOT" && PATH="$work/bin:$PATH" DOCKER_LOG="$work/args.log" bash -c "$printed") \
+    && pass "the printed start command runs" || fail "the printed start command runs: $printed"
+  check_exact "it passes the overrides path as one argument" "$(grep -cFx 'my extra.yml' "$work/args.log" 2>/dev/null)" "1"
 )
 
 # --uninstall keeps the PostgreSQL volume unless --delete-postgres is given, also with --yes (checked with a recording docker).

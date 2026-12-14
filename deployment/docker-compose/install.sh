@@ -163,8 +163,9 @@ if [[ -n "${PIPESHUB_COMPOSE_OVERRIDES:-}" ]]; then
   done
 fi
 COMPOSE_FILES=("${BASE_COMPOSE_FILES[@]}")
-# The same files, as the hints print them for an operator to paste.
-COMPOSE_FILES_SHOWN="${BASE_COMPOSE_FILES[*]}"
+# The same files, as the hints print them for an operator to paste: each shell-quoted, so a path with a space stays one.
+COMPOSE_FILES_SHOWN="$(printf '%q ' "${BASE_COMPOSE_FILES[@]}")"
+COMPOSE_FILES_SHOWN="${COMPOSE_FILES_SHOWN% }"
 APP_IMAGE_REPO="${PIPESHUB_IMAGE:-pipeshubai/pipeshub-ai}"
 DEFAULT_PROJECT="pipeshub-ai"
 PROJECT_NAME="$DEFAULT_PROJECT"
@@ -1787,7 +1788,8 @@ engines_compose_files() {
   done
   (( ${#files[@]} > 0 )) || return 0
   COMPOSE_FILES=("${files[@]}")
-  COMPOSE_FILES_SHOWN="${files[*]}"
+  COMPOSE_FILES_SHOWN="$(printf '%q ' "${files[@]}")"
+  COMPOSE_FILES_SHOWN="${COMPOSE_FILES_SHOWN% }"
 }
 
 engines_compose() { docker compose "${COMPOSE_FILES[@]}" -p "$PROJECT_NAME" --env-file "$ENV_FILE" "$@"; }
