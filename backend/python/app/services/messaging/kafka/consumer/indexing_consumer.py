@@ -33,6 +33,7 @@ from app.modules.indexing.record_progress import (
     end_progress,
     new_progress,
 )
+from app.modules.pipeline.leases import run_holding_record_lease
 from app.services.messaging import consumer_concurrency as concurrency
 from app.services.messaging import record_budget
 from app.services.messaging.backpressure import BackpressureEpisode
@@ -3650,6 +3651,8 @@ class IndexingKafkaConsumer(IMessagingConsumer):
         message_id = f"{topic}-{partition}-{offset}"
 
         suspect_held = False
+        record_lease_id: str | None = None  # set once this task holds the record's lease; the handler task runs in its scope
+        attempt_token = ""
         attempt_started = False
         abandoned = False
         # Set once settlement starts: what it raises is already noted, so it propagates and is never settled again.
@@ -3741,8 +3744,8 @@ class IndexingKafkaConsumer(IMessagingConsumer):
         try:
             # Taken before any permit, so suspects queue here without holding
             # one; one that will be given up on below does not need it.
-            unfinished = await concurrency.unfinished_attempts(self, record_lock_id)
-            if 0 < unfinished < concurrency.MAX_UNFINISHED_ATTEMPTS:
+            suspect_score = await concurrency.unfinished_score(self, record_lock_id)
+            if 0 < suspect_score < concurrency.UNFINISHED_LIMIT:
                 self._suspects_waiting += 1
                 try:
                     await self._suspects.acquire()
@@ -3816,19 +3819,28 @@ class IndexingKafkaConsumer(IMessagingConsumer):
                         delay_s=messaging_env.record_lease_wait_seconds,
                     )
 
+                # From here the handler task runs as the holder of the record's lease: writes it makes through the pipeline's
+                # ``RecordLeases`` for this record run under it instead of waiting for it (see ``run_holding_record_lease``).
+                record_lease_id = str(record_lock_id)
+
             parsed_message.payload["_processing_started_at"] = int(time.time() * 1000)
             stamp_delivery_id(parsed_message.payload, stable_message_id, parsed_message.org_ctx)
 
             # Counted only now that the record is ours: a crash while it waited
             # for a permit or for its lease was not its doing.
-            unfinished = await concurrency.start_attempt(self, record_lock_id)
+            # What a crash charges it is settled when the next process meets the attempt: by who this process was running
+            # when it died, not by who was running when this record started.
+            attempt_token = concurrency.new_attempt_token()
+            unfinished = await concurrency.start_charged_attempt(self, record_lock_id, attempt_token)
             attempt_started = True
-            if unfinished >= concurrency.MAX_UNFINISHED_ATTEMPTS:
+            if unfinished >= concurrency.UNFINISHED_LIMIT:
                 timing.note(reason="unfinished_attempts")
+                # Before this attempt was counted: the unfinished attempts the record really had, not the score divided into units.
+                earlier = max(1, await concurrency.unfinished_attempts(self, record_lock_id) - 1)
                 await give_up(
-                    f"{unfinished} earlier attempts never finished; it is likely "
+                    f"{earlier} earlier attempts never finished; it is likely "
                     "taking the indexing service down",
-                    unfinished,
+                    earlier,
                 )
                 return False
 
@@ -4044,7 +4056,9 @@ class IndexingKafkaConsumer(IMessagingConsumer):
 
                 handler_task: asyncio.Task[None] | None = None
                 try:
-                    handler_task = asyncio.create_task(consume_handler_events())
+                    handler_task = asyncio.create_task(
+                        run_holding_record_lease(record_lease_id, consume_handler_events)
+                    )
                     if renewal_task is not None:
                         done, _pending = await asyncio.wait(
                             {handler_task, renewal_task},
@@ -4214,8 +4228,8 @@ class IndexingKafkaConsumer(IMessagingConsumer):
                 # Any exit this process lives through finishes the attempt; only
                 # a crash leaves it counted.
                 if attempt_started:
-                    await concurrency.finish_attempt(
-                        self, record_lock_id, settled=success or abandoned
+                    await concurrency.finish_charged_attempt(
+                        self, record_lock_id, settled=success or abandoned, token=attempt_token
                     )
                 # Leases lost to the renewal deadline are gone from Redis
                 # already; releasing them is doomed traffic against a Redis that

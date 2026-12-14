@@ -44,7 +44,18 @@
       "env": "PIPESHUB_ENGINES_WITHOUT_GVISOR",
       "isolationMin": "docker"
     },
-    "installGuide": "https://github.com/pipeshub-ai/pipeshub-ai/blob/main/deployment/docker-compose/GVISOR.md"
+    "installGuide": "https://github.com/pipeshub-ai/pipeshub-ai/blob/main/deployment/docker-compose/GVISOR.md",
+    "gvisor": {
+      "minRelease": "20261130.0",
+      "knownBad": [
+        {
+          "first": "20261019.0",
+          "last": "20261123.2",
+          "reference": "https://github.com/google/gvisor/releases/tag/release-20261130.0"
+        }
+      ],
+      "releaseEnv": "SANDBOX_RUNSC_RELEASE"
+    }
   },
   "children": {
     "maxPerRun": 16

@@ -46,12 +46,13 @@ export function useActivityRun(): DurableAgentRunHandle | null {
  * anyone's conversation (what their turn kept, ADR-MEM-03 D2), so the run this tab's own send started is given there too;
  * a run it only follows (the owner's, watched live) is not: that read is refused. `answer`: `runId` is the run id an
  * answer was saved with, which today's loop writes too; it names a harness run only in a conversation on the harness
- * (`durable`), or when it is the run this tab followed.
+ * (`durable`), or when it is the run this tab followed. `asked`: the viewer asked this turn, so its run is theirs in anyone's
+ * conversation (the server lets a run's actor read it): the one its answer names, or the one this tab's send started.
  */
 export function useMessageRun(
   runId: string | undefined,
   isLastMessage: boolean,
-  { ownTurn = false, answer = false }: { ownTurn?: boolean; answer?: boolean } = {},
+  { ownTurn = false, answer = false, asked = false }: { ownTurn?: boolean; answer?: boolean; asked?: boolean } = {},
 ): DurableAgentRunHandle | null {
   const convId = useChatStore((s) => (s.activeSlotId ? (s.slots[s.activeSlotId]?.convId ?? null) : null));
   const threadAgentId = useChatStore((s) => (s.activeSlotId ? (s.slots[s.activeSlotId]?.threadAgentId ?? null) : null));
@@ -67,9 +68,9 @@ export function useMessageRun(
   const id = runId !== undefined ? (harnessRun ? runId : null) : isLastMessage ? followed : null;
   return useMemo(
     () =>
-      current && id && convId && (isOwner !== false || (ownTurn && id === sent))
+      current && id && convId && (isOwner !== false || ((ownTurn || asked) && id === sent) || (asked && runId !== undefined))
         ? { ...(threadAgentId ? { agentId: threadAgentId } : {}), sessionId: convId, runId: id }
         : null,
-    [current, id, convId, isOwner, ownTurn, sent, threadAgentId],
+    [current, id, convId, isOwner, ownTurn, asked, runId, sent, threadAgentId],
   );
 }
