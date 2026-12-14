@@ -6,16 +6,16 @@ carry the label pipeshub.ai/workload=parsing, so other charts can select them by
 and nothing else.
 */ -}}
 {{- /*
-Deny mode: the guard on Node's /internal/ routes refuses every peer that is not loopback or listed, and a parsing pod is neither,
+Deny mode (anything but an explicit "log", as the guard reads it): the guard on Node's /internal/ routes refuses every peer that is not loopback or listed, and a parsing pod is neither,
 so its calls to the paid-result routes would be answered 404. The pod network is listed for the paid-result prefix only
 (config.internalRoutesTrustedPaths); the list is that wide only because a NetworkPolicy narrows it, so that is required too.
 */ -}}
-{{- if eq (.Values.config.internalRoutesPublicAccess | default "log" | lower | trim) "deny" }}
+{{- if ne (.Values.config.internalRoutesPublicAccess | default "" | lower | trim) "log" }}
 {{- if not (include "pipeshub-ai.internalRoutesTrustedCidrs" .) }}
-{{- fail "parsing.enabled with config.internalRoutesPublicAccess=deny needs config.internalRoutesTrustedCidrs: the parsing pods call the Node API's internal routes from their pod addresses, which the guard refuses unless the pod network is listed (the cluster's pod CIDR, not the Service CIDR). Set it, or keep \"log\"" }}
+{{- fail "parsing.enabled in deny mode (config.internalRoutesPublicAccess empty or deny) needs config.internalRoutesTrustedCidrs: the parsing pods call the Node API's internal routes from their pod addresses, which the guard refuses unless the pod network is listed (the cluster's pod CIDR, not the Service CIDR). Set it, or set config.internalRoutesPublicAccess=log" }}
 {{- end }}
 {{- if not (include "pipeshub-ai.networkPolicyEnabled" .) }}
-{{- fail "parsing.enabled with config.internalRoutesPublicAccess=deny and config.internalRoutesTrustedCidrs needs networkPolicy.enabled=true: the pod network is trusted for the paid-result routes, and only a NetworkPolicy (enforced by the cluster's CNI) keeps other pods, nodes and load balancers in that range out. Enable it, or keep \"log\" until the cluster's CNI enforces NetworkPolicy" }}
+{{- fail "parsing.enabled in deny mode (config.internalRoutesPublicAccess empty or deny) with config.internalRoutesTrustedCidrs needs networkPolicy.enabled=true: the pod network is trusted for the paid-result routes, and only a NetworkPolicy (enforced by the cluster's CNI) keeps other pods, nodes and load balancers in that range out. Enable it, or set config.internalRoutesPublicAccess=log until the cluster's CNI enforces NetworkPolicy" }}
 {{- end }}
 {{- end }}
 {{- $name := include "pipeshub-ai.parsingName" . }}

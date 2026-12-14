@@ -10,7 +10,7 @@ services:
     environment:
       - USE_PARSING_SERVICE=true
       - PARSING_SERVICE_URL=http://parsing:8092
-      # A peer in INTERNAL_ROUTES_TRUSTED_CIDRS (set it to this Compose network before INTERNAL_ROUTES_PUBLIC_ACCESS=deny)
+      # A peer in INTERNAL_ROUTES_TRUSTED_CIDRS (set it to this Compose network: deny, the default, refuses it otherwise)
       # reaches only these internal routes: the paid-result cache the parsing container calls.
       - INTERNAL_ROUTES_TRUSTED_PATHS=${INTERNAL_ROUTES_TRUSTED_PATHS:-/api/v1/document/internal/paid-results/}
       # Parses in flight per app process toward the parsing service; empty keeps the CPU-derived slots.

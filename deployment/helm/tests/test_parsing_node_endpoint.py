@@ -73,6 +73,17 @@ class ParsingNodeEndpoint(unittest.TestCase):
         err = render_error(*ON, *sets(*self.DENY, self.NP))
         self.assertIn("internalRoutesTrustedCidrs", err)
 
+    def test_an_unset_or_unknown_mode_is_deny_as_the_guard_reads_it(self) -> None:
+        # The Node guard reads an unset, blank or unknown INTERNAL_ROUTES_PUBLIC_ACCESS as deny, so the chart must too:
+        # otherwise it renders parsing pods whose paid-result calls the guard answers 404.
+        base = ("--set", "parsing.enabled=true")
+        for mode in ((), ("config.internalRoutesPublicAccess=",), ("config.internalRoutesPublicAccess=Deny",), ("config.internalRoutesPublicAccess=junk",)):
+            with self.subTest(mode=mode):
+                err = render_error(*base, *sets(*mode, self.NP))
+                self.assertIn("needs config.internalRoutesTrustedCidrs", err)
+        parsing_pod(*base, *sets("config.internalRoutesPublicAccess=LOG"))
+        parsing_pod(*base, *sets(self.CIDR, self.NP))
+
     def test_deny_mode_with_cidrs_needs_a_network_policy(self) -> None:
         err = render_error(*ON, *sets(*self.DENY, self.CIDR))
         self.assertIn("networkPolicy.enabled=true", err)

@@ -757,8 +757,8 @@ config:
   # Empty is deny, whatever `hardened` says.
   # A request is internal only from a loopback peer (or one in internalRoutesTrustedCidrs) with no
   # forwarded header. The chart runs its services in one pod, so they call over loopback and need
-  # nothing; set the list before "deny" if services call across a network (parsing pods do: see
-  # internalRoutesTrustedPaths and parsing.nodeEndpoint). A proxy or sidecar
+  # nothing; set the list if services call across a network (parsing pods do, so parsing.enabled needs it,
+  # or "log": see internalRoutesTrustedPaths and parsing.nodeEndpoint). A proxy or sidecar
   # that reaches the API over loopback must set X-Forwarded-For.
   internalRoutesPublicAccess: ""
   # Comma-separated CIDRs of peers treated as internal, e.g. "10.20.0.0/16,fd00::/8". Empty by default.
@@ -769,7 +769,7 @@ config:
   # the parsing pods call (/api/v1/document/internal/paid-results/); without it, nothing is set and a peer in
   # internalRoutesTrustedCidrs reaches every internal route, as before (the API warns about that at start).
   internalRoutesTrustedPaths: ""
-  # With parsing.enabled, "deny" and trusted CIDRs, networkPolicy.enabled must be on: the CIDR (the pod network) admits every
+  # With parsing.enabled, deny (empty or "deny") and trusted CIDRs, networkPolicy.enabled must be on: the CIDR (the pod network) admits every
   # pod, node and load-balancer address in it, and only a NetworkPolicy narrows that to the parsing pods. The cluster's CNI
   # must enforce NetworkPolicy (kindnet and flannel on their own do not; Calico, Cilium, the EKS and GKE policy engines
   # do). On a cluster that does not, keep "log".
