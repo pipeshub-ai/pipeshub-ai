@@ -194,12 +194,12 @@ describe('buildAgentChatUnusableMcpServers', () => {
       mcpServers: [
         server('exa'),
         server('github', { usableByViewer: false }),
-        server('notion', { usableByViewer: false, unusableReason: 'not_given_to_service_agent', displayName: 'Notion' }),
+        server('notion', { usableByViewer: false, unusableReason: 'example_reason', displayName: 'Notion' }),
       ],
     } as unknown as AgentDetail;
     expect(buildAgentChatUnusableMcpServers(agent)).toEqual([
       { instanceId: 'github', label: 'github' },
-      { instanceId: 'notion', label: 'Notion', reason: 'not_given_to_service_agent' },
+      { instanceId: 'notion', label: 'Notion', reason: 'example_reason' },
     ]);
     expect(buildAgentChatUnusableMcpServers(null)).toEqual([]);
   });

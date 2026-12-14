@@ -54,7 +54,7 @@ function TeamMcpServersPageContent() {
     [serverId, store.instances]
   );
 
-  // A link to one server's settings (the chat's "Give access"): `?serverId=<id>&tab=settings` opens them once.
+  // A link to one server's settings: `?serverId=<id>&tab=settings` opens them once, for someone who can edit it.
   const openSettings = searchParams.get('tab') === 'settings';
   const openedSettingsFor = useRef<string | null>(null);
   useEffect(() => {
