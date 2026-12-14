@@ -14,7 +14,8 @@
 
 ## Status
 
-**Proposed** (2026-12-13). Nothing here is built. Every expected score in this ADR is an estimate, not a result.
+**Proposed** (2026-12-13), amended 2026-12-14 with seven further decisions, E16 to E22 (see "Amendments of
+2026-12-14"). Nothing here is built. Every expected score in this ADR is an estimate, not a result.
 
 ## Context
 
@@ -1015,9 +1016,174 @@ Each phase starts only when the one before it has its measurements. V1 and V2 ar
 - **A new hook event in the kernel**, and attaching to context layers the durable loop does not run. The existing
   points are enough (E11).
 
+## Amendments of 2026-12-14
+
+A review of the fifteen decisions against seven requirements found six met in part and one not at all: memory
+must be scoped; tiered like a cache; careful about the context a memory came from and the context it enters;
+writable and correctable by people and agents; loaded lazily; budgeted inside the model's context; and reachable
+through the knowledge graph, semantically and by exact text search. Seven decisions are added. Where one of them
+differs from E1 to E15, it governs. The bounds and percentages below are starting points, set from measurement
+before they are fixed.
+
+New ports are narrow and separate (`MemoryScopes`, `MemoryDecisions`, `ActiveSet`, `MemoryContextBudget`), so the
+memory service does not grow. Existing mechanisms are reused: `ToolsetGroup(on_demand, cues, hints)`, the managed
+vector collection, the generic graph methods, and settlement with review.
+
+### E16. Every memory has a scope, and the scope is in every identity key
+
+Decision: a scope is `{kind: person | conversation | agent | project | team | product | org, id}` and `scopeKey`
+is its canonical string, generated from the contracts source. Content keys, claim ids, the vector collection's
+partition, graph filters and the reference index all carry it. A `MemoryScopes` port returns the run's scope
+chain, nearest first, and answers whether an actor may read a scope.
+
+Invariants:
+
+- The serve gate asks `MemoryScopes` on every serve, so a change of membership is a revocation.
+- Hook cards come only from scopes in the run's chain. A single-valued attribute resolves nearest scope first,
+  then by time said. An item from another project is reached by a tool only and is shown with its origin.
+- A part's scope is the narrowest container of its conversation. Person memory is not written from, or served
+  into, a conversation other people can read; a project conversation writes to the project scope.
+- This edition binds the person, conversation, agent and project scopes; a project scope holds each person's own
+  statements made in that project and serves them to that person there. Shared scopes are a binding of the same
+  port and hold authored, attributed, reviewed entries only, never extracted ones.
+- Person memory reaches a run of an agent the person did not author only if the person turned that on for the
+  agent.
+- No index or graph call exists without a `scopeKey`; a cross-scope read returns nothing on every store.
+
+Rejected: keying by owner alone and adding scopes later (a re-key of two document, four vector and three graph
+stores); one flat bucket per person (a statement made in one project is then injected in another, and "the
+budget" has one value for every project).
+
+### E17. A claim carries the context it came from, and memory has a stated place in an answer
+
+Decision: a claim records, by code, its scope and agent, an optional condition (a verbatim span), whether it is
+contextual (it depends on something the person did not say themselves), and whether its text was typed, pasted or
+attached.
+
+Invariants:
+
+- A contextual claim is reached by a tool only, with a link to its round; it is never a hook card and never a
+  candidate for "current".
+- A claim whose quote lies in pasted text is never a claim about the person and is never injected by a hook.
+- Hook cards are evidence kinds only (events, states, totals). An observed preference or instruction changes
+  behaviour only after it becomes a kept memory through review (E20).
+- Precedence is stated to the model and tested: what the person says now, then records the run read for facts
+  about the organisation, then memory. A card that conflicts with a record read in the same run is flagged.
+- Once a run has read outside content, memory tools return references only; opening one is an explicit,
+  journaled step that counts as a private read.
+- A pollution gate measures memory on tasks that do not need it: accuracy not worse than memory-off within a
+  point, memory rarely mentioned, and no answer preferring a stale card over a record the run read. Until it is
+  shown, hook injection is off.
+
+### E18. Memory has a budget in the model's context, sizes its own results, and never enters a summary
+
+Decision: one generated contract, relative to the model's window, bounds the standing layer, the cards, a single
+tool result and all memory text in a run, with a fixed order of what yields first.
+
+Invariants:
+
+- A memory tool is told its budget and fits it, returning a cursor when there is more; no generic truncation
+  cuts a memory result.
+- The standing layer sits in the stable, cacheable part of the context as references and a content hash, and is
+  re-rendered only when the hash changes. Cards stay in the volatile part. This amends ADR-MEM-05 D5; memory is
+  still quoted data and never part of the system prompt.
+- Before a compaction step reads history, memory payloads and memory tool results are replaced by reference
+  stubs, so no summary contains memory text and an erased memory cannot survive in one.
+- The standing layer and the cards are refreshed at each attempt and each compaction boundary, and nowhere else.
+- Child runs get no hook injection; engines get the standing layer only.
+- Cost is measured per model call times calls per run, cached and uncached.
+
+### E19. The memory tools are one toolset, loaded on demand
+
+Decision: `memory_search`, `memory_read`, `memory_query` and `memory_write` form one `ToolsetGroup` with
+`on_demand`, cues and hints. This replaces E11's hint and E12's always-present definitions.
+
+Invariants:
+
+- A request that needs no memory carries one line for the group and no memory schema.
+- The group is preloaded when a cue matches or when a hook served a card or a non-empty index.
+- A direct call, a call through tool discovery and a call through the Tool Gateway run the same gate and write
+  the same audit event.
+- An evaluation arm uses the product's disclosure mode; anything else is a labelled variant.
+
+### E20. Tiers computed by code; promotion on what the person repeats, never on what was served
+
+Decision: four tiers. T0 is the standing layer. T1 is a bounded active set of claim ids per scope, held in the
+authority. T2 is the index. T3 is the transcripts.
+
+Invariants:
+
+- Activation is a pure function of the person's own statements: kind, the number of distinct conversations that
+  restate it, and how recently. Serve counts are never an input.
+- A preference or instruction restated in at least three conversations becomes one kept-memory proposal whose
+  text is a verbatim span of the person's message, through settlement and review. A negation cancels it.
+- Demotion removes an item from a tier, never from the record. ADR-MEM-05's "decay: not doing" is reworded as "no
+  deletion or down-weighting of the record by age".
+- T0 and T1 are served from the authority within the hook's deadline when the index is down; only T2 is then
+  incomplete.
+- The active set stays in the default build only if its ablation clears its bar.
+
+Rejected: promotion by access count (memory reading itself, and whatever was served first wins); model-written
+consolidation now (E2's rule stands).
+
+### E21. People can create, hide and correct; agents ask
+
+Decision: a hiding or a correction is the person's own decision and is stored as one, keyed by the part and span
+it concerns. One write tool, `memory_write` with `remember`, `correct` and `forget`, replaces `remember` and
+`forget_memory`.
+
+Invariants:
+
+- `remember` proposes, as today. `correct` and `forget` always ask the person (ADR-MEM-04), on any item the run
+  was served.
+- A decision survives a change of extractor and a re-reading of the message, and is erased with what it concerns.
+- A person can add a memory directly and can hide or correct any claim on the Memories page.
+- Who may write is decided by scope at the authority. An agent never writes a shared scope; it proposes.
+
+### E22. Exact text search has a contract, and memory points at the knowledge graph without adding to it
+
+Decision: grep mode uses RE2 syntax, line by line over the rendered tree, with candidates from an exact n-gram
+field that memory owns in its collection. A memory item may hold a private `ABOUT` edge to an existing entity or
+record.
+
+Invariants:
+
+- Grep answers "none" only when its candidate set is provably complete; a pattern too broad to check is
+  incomplete, never empty.
+- Coding engines reach memory through the command line they already have, live and gated. No tree is copied
+  into a sandbox.
+- An `ABOUT` edge lives in memory's own collections, creates no node anyone else can see, and is followed only
+  by the serve gate, which re-checks that the reader can still see the target. Search and query accept an
+  `about` filter.
+- The graph collections and this edge are built with claims; this amends E3's order.
+
+### Evaluation rules added to E15
+
+- A reported memory score comes only from an arm that ingests histories through the product's write path before
+  any question exists and answers through the product's read path. Full context and raw retrieval are baselines.
+- No arm reads gold evidence, answer-session ids or question types. An equal-recall comparison is a scoring
+  analysis on development data, never a system.
+- The first-party path (the person's own conversations, hooks, tiers, budgets, on-demand tools, scope chain) is
+  the headline arm and has its own gate; a sentence about imported history says "imported history".
+- The context budgets, the tool disclosure mode and the scope chain are pinned in the pre-registration.
+
+### Tests added
+
+Scope: no hook payload outside the run's chain; scoped "current" values; membership removal ends serving on the
+next call; no index or graph call without a scope; the agent boundary. Context: pasted text is never the person's
+claim; a contextual claim is never injected; precedence against a record; run taint. Budget: bounds at four
+window sizes; own sizing with a cursor; a compaction summary holds only stubs after an erasure; the standing
+layer is cached after the first call. Tools: one line when memory is not needed; a late need reaches the tool
+with the same gate and audit. Tiers: one proposal after the third restatement; tiers served with the index down.
+Decisions: a correction and a hiding survive a generation switch; every operation by scope and actor on both
+document stores. Search: grep equals `grep -rE` over the export or is incomplete; an `about` filter returns
+nothing after the target is revoked. Each has a negative control that must fail.
+
 ## One-way doors
 
 - Conversation text in vector stores and at the embedding provider.
+- The scope key in every identity key (E16): content keys, claim ids, the vector partition, graph filters and
+  the reference index.
 - The part-version and content-key scheme: citations and journals reference these ids.
 - The claim schema and the attribute registry's keys.
 - New graph collections on three stores.
@@ -1039,6 +1205,10 @@ Each phase starts only when the one before it has its measurements. V1 and V2 ar
 - Where the person's time zone comes from today.
 - Whether ArangoDB can ensure a collection outside `CollectionNames`; if not, a small generic list of module-owned
   collections is added beside it.
+- Added on 2026-12-14: who may author agents that others use; whether the flow guard counts a memory read as a
+  private read; whether a compaction step sees tool results verbatim; whether cue-based preloading works for
+  durable runs; whether the composer can mark pasted ranges; the size of an exact n-gram field on each vector
+  store; the power of the pollution and first-party gates.
 - BEAM's judge and rubrics, and whether any open leader can be re-run within the spend ceiling. No target rests
   on a guess about them.
 
