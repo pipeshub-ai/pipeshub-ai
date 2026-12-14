@@ -176,6 +176,7 @@ import { hardenedProfile } from './libs/utils/security-profile';
 import { createCspReportRouter } from './libs/middlewares/csp-report';
 import { ApiDocsContainer } from './modules/api-docs/docs.container';
 import { createApiDocsRouter } from './modules/api-docs/docs.routes';
+import { sourceFontsFallback } from './modules/api-docs/source-fonts';
 import { CrawlingManagerContainer } from './modules/crawling_manager/container/cm_container';
 import createCrawlingManagerRouter from './modules/crawling_manager/routes/cm_routes';
 import { CrawlingSchedulerService } from './modules/crawling_manager/services/crawling_service';
@@ -701,6 +702,8 @@ export class Application {
           },
         }),
       );
+      const sourceFonts = sourceFontsFallback();
+      if (sourceFonts) this.app.use('/fonts', sourceFonts);
 
       // The SPA shell is HTML; serving it for a build asset that express.static
       // did not find breaks the page instead of failing the one request. Browsers
