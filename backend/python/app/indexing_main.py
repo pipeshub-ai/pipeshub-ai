@@ -2883,6 +2883,7 @@ async def _republish_stranded_records(
             # too: Neo4j uses a composite index only when every property in
             # it has one.
             after_key = ""
+            release = False
             while True:
                 try:
                     page = await graph_provider.get_documents_paginated(
@@ -2902,17 +2903,30 @@ async def _republish_stranded_records(
                     break
                 if after_key == "" and manual_indexing is not None:
                     try:
-                        manual = await manual_indexing(connector_id)
+                        release = await manual_indexing(connector_id)
                     except Exception as exc:
                         logger.warning("Stranded sweep: manual indexing of connector %s unreadable, its parked records skipped: %s", connector_id, type(exc).__name__)
-                        manual = True
-                    if manual:
                         break
                 # The org is not in the filter: a filter that is not a property of the index would sit in the keyset's ORDER BY
                 # (Neo4j reads index order only when it names the index's properties in sequence) and every page would sort the
                 # connector's matches. The connector is the org's already (``get_org_apps``); a row that names another org is dropped here.
                 mine = [row for row in page if org_of(row) == org_id]
-                if mine:
+                if release:
+                    # Manual indexing on, read after a turn-on that could not read it: the records are released as that
+                    # turn-on would have released them (the parked reason cleared, nothing sent), to wait for a manual index.
+                    if mine:
+                        try:
+                            await graph_provider.update_nodes_fields_if_match(
+                                CollectionNames.RECORDS.value,
+                                [
+                                    (key, {"reason": None}, _parked_while_off_filters(connector_id))
+                                    for row in mine if (key := row.get("_key") or row.get("id"))
+                                ],
+                            )
+                        except Exception as exc:
+                            logger.warning("Stranded sweep: releasing the parked records of manual connector %s failed: %s", connector_id, type(exc).__name__)
+                            break
+                elif mine:
                     yield mine
                 after_key = page[-1].get("_key") or page[-1].get("id")
                 if len(page) < page_size or not after_key:

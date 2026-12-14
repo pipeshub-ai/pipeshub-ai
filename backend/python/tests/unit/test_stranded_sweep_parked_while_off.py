@@ -434,7 +434,7 @@ async def test_a_parked_walk_whose_index_is_not_ready_is_skipped_for_the_pass_an
 
 
 @pytest.mark.asyncio
-async def test_the_sweep_leaves_parked_records_of_a_manual_indexing_connector_alone() -> None:
+async def test_the_sweep_sends_nothing_of_a_manual_indexing_connector_and_releases_its_parked_records() -> None:
     graph, producer = FakeGraph(), Producer()
     graph.records["r0"] = _parked("r0")
 
@@ -444,7 +444,11 @@ async def test_the_sweep_leaves_parked_records_of_a_manual_indexing_connector_al
     async def unreadable(connector_id: str) -> bool:
         raise RuntimeError("config store down")
 
-    assert await _sweep(graph, producer, manual) == 0
+    # Unreadable: left as they are, for a later pass.
     assert await _sweep(graph, producer, unreadable) == 0
+    assert graph.records["r0"]["reason"] == CONNECTOR_OFF
+    # Manual: released as the turn-on releases them (it could not read the mode), never sent.
+    assert await _sweep(graph, producer, manual) == 0
     assert producer.sent == []
     assert graph.records["r0"]["indexingStatus"] == ProgressStatus.AUTO_INDEX_OFF.value
+    assert graph.records["r0"]["reason"] is None
