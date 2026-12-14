@@ -40,6 +40,9 @@ EXTRA_MIGRATION_LOCATIONS: list[str] = []
 # Filter key -> what it lists (``apps``, ``recordGroups`` or ``records``); the family is the keys of one build. None here.
 EXTRA_BOUND_FILTER_KEYS: dict[str, str] = {}
 
+# Whether skills may be fetched from npm, GitHub, the skill catalog or a URL when SKILL_IMPORT_FROM_INTERNET is unset.
+SKILL_INTERNET_IMPORT_DEFAULT = True
+
 # Service-token scopes the knowledge hub's two browse routes admit, for a build whose Node server lists the hub as
 # another identity on an administrator's behalf. None here: those routes refuse every service token.
 KNOWLEDGE_HUB_BROWSE_SERVICE_SCOPES: tuple[str, ...] = ()
