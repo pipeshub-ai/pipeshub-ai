@@ -1394,7 +1394,8 @@ class LocalStorageAdapter implements StorageServiceInterface {
   private getFileUrl(filePath: string): string {
     // Build the full local filesystem path
     // The URL's rules follow the platform it names, whatever host runs this.
-    const join = process.platform === 'win32' ? path.win32.join : path.posix.join;
+    const join =
+      process.platform === 'win32' ? path.win32.join : path.posix.join;
     const fullPath = join(this.mountPath, filePath);
 
     // Backslashes are path separators only on Windows. On POSIX a backslash is a
