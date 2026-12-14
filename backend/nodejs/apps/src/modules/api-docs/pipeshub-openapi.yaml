@@ -30716,8 +30716,9 @@ components:
               type: string
               enum: [compatibility, hardened]
               description: |
-                The security profile this process runs: `hardened` when `PIPESHUB_HARDENED` is true, else
-                `compatibility` (the defaults of a release before the profile). Docker Compose installs switch with
+                The security profile this process runs: `hardened` when `PIPESHUB_HARDENED` is `true`, `1`, `yes`
+                or `on` (any case, surrounding spaces ignored), else `compatibility` (the defaults of a release before
+                the profile; any other value reads so too, with a warning). Docker Compose installs switch with
                 `PIPESHUB_HARDENED=true ./install.sh --upgrade`.
               example: hardened
         warnings:
