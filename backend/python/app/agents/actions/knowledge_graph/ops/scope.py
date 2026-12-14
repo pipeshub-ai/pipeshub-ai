@@ -610,9 +610,9 @@ async def list_selected_nodes(
     held = await ids_by_turn_people(state, graph_provider, org_id, [named.id for named in named_nodes])
     if held is not None:
         named_nodes = [named for named in named_nodes if named.id in held]
-    from app.modules.agents.privacy.ledger import note_shown
+    from app.modules.agents.privacy.ledger import note_named
 
-    note_shown(nodes=[named.id for named in named_nodes if named.id])
+    note_named(state, nodes=[named.id for named in named_nodes if named.id])
     for named in named_nodes:
         kind = _SELECTED_KINDS.get(named.key) or named.node_type
         alone = " (this item only, nothing under it)" if named.key == "recordsExact" else ""
