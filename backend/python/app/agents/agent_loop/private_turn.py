@@ -434,6 +434,9 @@ _NEEDS: Final = {"cpu": "a GPU AI mode", "gpu_small": "a larger model"}
 # The sections of the record a partial answer was read from, shown and in all, its title and its id
 # (`note_partial_coverage`).
 PARTIAL_COVERAGE_STATE_KEY: Final = "private_partial_coverage"
+# The records a fetch read from their first section to their last (`full_records_fetched` also holds a continuation
+# that reached the end, after a gap).
+WHOLE_RECORD_READS_STATE_KEY: Final = "private_whole_record_reads"
 
 
 def note_partial_coverage(
@@ -465,7 +468,7 @@ def partial_answer_note(context: AgentContext | Any) -> str:  # noqa: ANN401
     needs = _NEEDS.get(resolved.mode if resolved is not None else "", "a larger model")
     counts = state.get(PARTIAL_COVERAGE_STATE_KEY)
     # A record read whole since its count was taken is no longer the partial one: the note names no count.
-    read_since = len(counts or ()) > 3 and counts[3] and counts[3] in (state.get("full_records_fetched") or ())
+    read_since = len(counts or ()) > 3 and counts[3] and counts[3] in (state.get(WHOLE_RECORD_READS_STATE_KEY) or ())
     if counts and counts[1] > counts[0] and not read_since:
         title = counts[2] if len(counts) > 2 else ""
         if title:
@@ -505,7 +508,7 @@ async def seed_private_history(agent: Agent, context: AgentContext, profile: Cha
 __all__ = [
     "FETCH_SPENT_STATE_KEY", "HISTORY_TOKENS_STATE_KEY", "MESSAGE_BUDGET_STATE_KEY", "PARTIAL_ANSWER_NOTE",
     "PARTIAL_COVERAGE_STATE_KEY", "note_partial_coverage", "partial_answer_note",
-    "PARTIAL_EVIDENCE_STATE_KEY", "PARTIAL_READ_STATE_KEY", "PLACED_TOKENS_STATE_KEY", "PROFILE_STATE_KEY",
+    "PARTIAL_EVIDENCE_STATE_KEY", "PARTIAL_READ_STATE_KEY", "WHOLE_RECORD_READS_STATE_KEY", "PLACED_TOKENS_STATE_KEY", "PROFILE_STATE_KEY",
     "SHOWN_STATE_KEY", "WHOLE_READ_FALLBACK_STATE_KEY", "WHOLE_READ_HISTORY_STATE_KEY", "WHOLE_READ_SHARE",
     "WHOLE_READ_TARGET_STATE_KEY", "answered_from_part", "evidence_ref_of_records", "evidence_share",
     "fetch_chars_within", "fetch_text_within", "fetch_tokens_left", "fixed_tool_turn", "history_for_read", "note_fetch_spent",

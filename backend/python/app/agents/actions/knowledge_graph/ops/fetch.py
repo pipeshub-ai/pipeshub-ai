@@ -475,6 +475,7 @@ async def _execute_fetch_record(
     from app.agents.agent_loop.answer_rules import READ_RECORDS_IN_FULL_STATE_KEY
     from app.agents.agent_loop.private_turn import (
         PARTIAL_READ_STATE_KEY,
+        WHOLE_RECORD_READS_STATE_KEY,
         fetch_chars_within,
         fetch_text_within,
         fetch_tokens_left,
@@ -894,6 +895,9 @@ async def _execute_fetch_record(
             if complete:
                 context.full_records_fetched.add(rid)
                 context.tool_state.setdefault("full_records_fetched", set()).add(rid)
+                if start_block == 0:
+                    # Read from its first section to its last: a continuation that reaches the end does not count.
+                    context.tool_state.setdefault(WHOLE_RECORD_READS_STATE_KEY, set()).add(rid)
             if getattr(context, "include_retrieval_context", False):
                 # The record lands in `virtual_record_id_to_result` whole, but
                 # only the budgeted blocks reach the model; the ledger reports
