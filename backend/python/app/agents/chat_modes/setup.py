@@ -808,15 +808,12 @@ _QUARTER_OF: Final = {
 }
 
 
-def _quarters(words: list[str], *, keep: bool = False, spelled: bool = False) -> list[str]:
+def _quarters(words: list[str], *, keep: bool = False) -> list[str]:
     out: list[str] = []
     i = 0
     while i < len(words):
         if words[i] in _QUARTER_OF and i + 1 < len(words) and words[i + 1] == "quarter":
-            quarter = "q" + _QUARTER_OF[words[i]]
-            # With ``spelled``, also how it was written, for the join check only: "Third Quarter Results" beside "Q3
-            # Results Board Pack" is still a document of its own there, though "Q3" and "third quarter" name alike.
-            out.extend([quarter, *([f"spelled-{quarter}"] if spelled else ()), *(words[i:i + 2] if keep else ())])
+            out.extend(["q" + _QUARTER_OF[words[i]], *(words[i:i + 2] if keep else ())])
             i += 2
             continue
         out.append(words[i])
@@ -824,30 +821,29 @@ def _quarters(words: list[str], *, keep: bool = False, spelled: bool = False) ->
     return out
 
 
-def _word_list(text: str, *, keep: bool = False, spelled: bool = False) -> list[str]:
+def _word_list(text: str, *, keep: bool = False) -> list[str]:
     """``text``'s words in order, lower case, a file extension dropped, a plural ``s`` dropped, a quarter as one word
     (`_quarters`, with its own words too when ``keep``); one letter only when it is a digit."""
     raw = _TITLE_TOKEN_RE.findall(_FILE_EXTENSION_RE.sub("", text.strip()).casefold())
-    return _quarters([_word(w) for w in raw if len(w) > 1 or w.isdigit()], keep=keep, spelled=spelled)
+    return _quarters([_word(w) for w in raw if len(w) > 1 or w.isdigit()], keep=keep)
 
 
-def _words(text: str, *, keep: bool = False, spelled: bool = False) -> set[str]:
-    return set(_word_list(text, keep=keep, spelled=spelled))
+def _words(text: str, *, keep: bool = False) -> set[str]:
+    return set(_word_list(text, keep=keep))
 
 
-def _title_tokens(title: str, *, spelled: bool = False) -> set[str]:
+def _title_tokens(title: str) -> set[str]:
     """The words of a title that can name it: its words less function words, or all of them when it has no other
     ("Summary")."""
-    words = _words(title, keep=True, spelled=spelled)
+    words = _words(title, keep=True)
     return (words - _TITLE_STOP) or words
 
 
-def _name_matches(request: str, titles: Mapping[str, str], *, spelled: bool = False) -> dict[str, set[str]]:
+def _name_matches(request: str, titles: Mapping[str, str]) -> dict[str, set[str]]:
     """For each record of ``titles`` (record id to title) the request names, the words of its title the request uses
-    that no other title in the retrieval has. A word several titles share ("VBI", "Tidewatch") names none. With
-    ``spelled``, a quarter written out is also a word of its own (`_quarters`): the join check's view."""
-    asked = _words(request, spelled=spelled)
-    words = {record_id: _title_tokens(title, spelled=spelled) for record_id, title in titles.items()}
+    that no other title in the retrieval has. A word several titles share ("VBI", "Tidewatch") names none."""
+    asked = _words(request)
+    words = {record_id: _title_tokens(title) for record_id, title in titles.items()}
     owners: dict[str, int] = {}
     for title_words in words.values():
         for word in title_words:
@@ -870,11 +866,20 @@ _JOINERS: Final = frozenset({
 _JOINER_MARK_RE = re.compile(r"[,&+/;]")
 
 
+def _request_pieces(request: str) -> list[str]:
+    return regex.findall(r"\d+(?:\.\d+)+|[\p{L}\p{M}\p{N}\u200d]+|[,&+/;]", request.casefold())
+
+
+def _has_joiner(request: str) -> bool:
+    """Whether the request joins anything as two things asked for ("and", "or", a comma, ...)."""
+    return any(p in _JOINERS or _JOINER_MARK_RE.fullmatch(p) for p in _request_pieces(request))
+
+
 def _joined(request: str, first: set[str], second: set[str]) -> bool:
     """Whether the request joins a word of ``first`` and a word of ``second`` as two things ("the plan and the
     report"), not one inside the other's phrase ("the leave section of the employee handbook")."""
-    pieces = regex.findall(r"\d+(?:\.\d+)+|[\p{L}\p{M}\p{N}\u200d]+|[,&+/;]", request.casefold())
-    words = _quarters([p if _JOINER_MARK_RE.fullmatch(p) or p in _JOINERS else _word(p) for p in pieces], spelled=True)
+    pieces = _request_pieces(request)
+    words = _quarters([p if _JOINER_MARK_RE.fullmatch(p) or p in _JOINERS else _word(p) for p in pieces])
     # One pass: a word of one title, then a joiner, then a word of the other (in either order) is a join.
     seen_first = seen_second = first_then_joiner = second_then_joiner = False
     for word in words:
@@ -928,10 +933,11 @@ def _whole_read_target(request: str, records: list[str], titles: Mapping[str, st
             # than the first record's, is not enough ("the travel policy (यात्रा नीति)" names an English and a Hindi
             # title, "the Q3 earnings call transcript" a transcript and a quarter's press release).
             return None
-        # The join check also sees a quarter as written, so two titles told apart only that way are still two.
-        mentioned = _name_matches(request, titles or {}, spelled=True)
-        own = mentioned.get(target, named[target])
-        if any(_joined(request, own, words) for other, words in mentioned.items() if other != target):
+        if target != top and _has_joiner(request):
+            # Off the ranking only for a request about one thing: a title whose words all sit in another's ("Employee
+            # Handbook" in "Employee Handbook 2024 Benefits Addendum") is never named, so a join to it cannot be seen.
+            return None
+        if any(_joined(request, named[target], words) for other, words in named.items() if other != target):
             # Two documents named as two ("the policy and the handbook"), however many title words each matched.
             return None
         return target

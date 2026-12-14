@@ -422,11 +422,26 @@ def test_a_quarter_outweighs_one_title_word_but_not_two(
     assert _whole_read_target(request_text, _order(order), titles) == expected
 
 
-def test_a_spelled_quarter_still_names_its_title_beside_one_written_short() -> None:
-    # "Third Quarter" and "Q3" share the quarter; how each is written still tells the two titles apart, so two named
-    # as two get no read, and one named alone is read.
+@pytest.mark.parametrize(("request_text", "titles"), [
+    # The first record's title has no word of its own (its words all sit in the other's), so it is never named, and a
+    # join to it cannot be seen word by word: a request that joins anything does not move the read off the ranking.
+    ("Summarize Third Quarter Results and Q3 Results Board Pack.",
+     {"a": "Third Quarter Results", "b": "Q3 Results Board Pack"}),
+    ("Summarize Q3 Results and Third Quarter Results Board Pack.",
+     {"a": "Third Quarter Results", "b": "Q3 Results Board Pack"}),
+    ("Summarize Third Quarter Results and Third Quarter Results Board Pack.",
+     {"a": "Third Quarter Results", "b": "Third Quarter Results Board Pack"}),
+    ("Summarize the Employee Handbook and the Employee Handbook 2024 Benefits Addendum.",
+     {"a": "Employee Handbook", "b": "Employee Handbook 2024 Benefits Addendum"}),
+])
+def test_two_documents_asked_for_together_never_move_the_read_off_the_first(
+    request_text: str, titles: dict[str, str],
+) -> None:
+    assert _whole_read_target(request_text, _order("9A1B"), titles) is None
+
+
+def test_one_document_named_alone_moves_the_read_off_the_first() -> None:
     titles = {"a": "Third Quarter Results", "b": "Q3 Results Board Pack"}
-    assert _whole_read_target("Summarize Third Quarter Results and Q3 Results Board Pack.", _order("9A1B"), titles) is None
     assert _whole_read_target("Summarize Q3 Results Board Pack.", _order("9A1B"), titles) == "b"
 
 
