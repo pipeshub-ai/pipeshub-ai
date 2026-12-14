@@ -23,7 +23,11 @@ from app.api.validation_errors import input_free_422
 from app.capacity.kh_read import KNOB, kh_read_workers
 from app.core.db import refuse_writes
 from app.core.org_context import spawn_detached
-from app.edition_config import ensure_org_context, knowledge_hub_service_factory
+from app.edition_config import (
+    check_knowledge_hub_listing,
+    ensure_org_context,
+    knowledge_hub_service_factory,
+)
 from app.utils.logger import install_log_redaction
 from app.utils.request_context import set_service_suffix
 
@@ -114,6 +118,7 @@ async def health_check() -> JSONResponse:
     return JSONResponse(status_code=200, content={"status": "healthy", "timestamp": get_epoch_timestamp_in_ms()})
 
 
+check_knowledge_hub_listing()
 app.include_router(knowledge_hub_router)
 if knowledge_hub_service_factory is not None:
     app.dependency_overrides[get_knowledge_hub_service] = knowledge_hub_service_factory

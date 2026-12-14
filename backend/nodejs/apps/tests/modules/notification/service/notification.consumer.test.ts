@@ -795,7 +795,7 @@ describe('notification/service/notification.consumer', () => {
       };
       setNotificationRepository(repo as never);
       mongooseTouched = [
-        sinon.spy(mongoose.Model.prototype, 'validateSync'),
+        sinon.spy(mongoose.Model.prototype, 'validate'),
         sinon.spy(NotificationSchema.Notifications, 'insertMany'),
       ];
       sinon.stub(RecipientResolver, 'resolveNotificationRecipientUserIds').resolves([user]);

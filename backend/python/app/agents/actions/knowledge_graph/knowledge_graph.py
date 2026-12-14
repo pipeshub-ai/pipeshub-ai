@@ -919,8 +919,9 @@ class KnowledgeGraph:
             "  • Does not return every record that has the words — it is top-k by relevance.\n"
             "  • A record whose content is not indexed yet has no text to search. When its name "
             "matches the query it is listed after the content blocks, in a block of its own, "
-            "labelled 'content not indexed yet': use its name and link, and say its content "
-            "could not be read.\n\n"
+            "labelled 'content not indexed yet'. Unless its note says its content cannot be read, read "
+            "it with fetch_record before answering from it (the first read can take up to a minute); "
+            "use only its name and link when that read says it cannot be read.\n\n"
             "When to combine with other tools:\n"
             "  - Call navigate() on any returned Record ID to see its children, siblings, "
             "or linked records that search structurally cannot surface.\n"
@@ -1215,7 +1216,8 @@ class KnowledgeGraph:
             "organization entity.\n"
             "  - A 'record' result's entityId is a Record ID: pass it straight to "
             "fetch_record or navigate. A record result with a 'note' exists but its content is "
-            "not indexed yet: it cannot be read."
+            "not indexed yet: unless the note says its content cannot be read, read it with "
+            "fetch_record before answering from it."
         ),
         parameters=[
             ToolParameter(

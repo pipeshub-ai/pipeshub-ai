@@ -37,9 +37,11 @@ from app.connectors.core.base.data_store.graph_data_store import GraphDataStore
 from app.connectors.core.sync import sync_runner
 from app.connectors.sources.gitlab import deleted_work_items as deletions
 from app.connectors.sources.gitlab import repos as repos_module
+from app.connectors.sources.gitlab import runtime as runtime_module
 from app.connectors.sources.gitlab.connector import GitLabConnector
 from app.connectors.sources.gitlab_personal.connector import GitLabPersonalConnector
 from app.modules.parsers.code_parser.path_policy import PathPolicy
+from app.sources.client.gitlab import gitlab as gitlab_client_module
 from app.utils.time_conversion import get_epoch_timestamp_in_ms
 from tests.integration.gitlab_simulated.glsim import spec as gl_spec
 from tests.integration.gitlab_simulated.glsim.model import (
@@ -279,6 +281,11 @@ class World:
         aio = types.SimpleNamespace(**{n: getattr(asyncio, n) for n in dir(asyncio) if not n.startswith("__")})
         aio.sleep = _asleep
         monkeypatch.setattr(repos_module, "asyncio", aio)
+        # The runtime waits a rate limit out itself, on the same clock.
+        monkeypatch.setattr(runtime_module, "asyncio", aio)
+        monkeypatch.setattr(runtime_module, "time", types.SimpleNamespace(
+            monotonic=lambda: gl.clock.t, time=lambda: gl.clock.t))
+        monkeypatch.setattr(gitlab_client_module, "time", types.SimpleNamespace(time=lambda: gl.clock.t))
         monkeypatch.setattr(deletions.SYSTEM_CLOCK, "now_ms", lambda: int(time.time() * 1000) + world.check_offset_ms)
 
         original = gitlab.base.RESTObject.__getattr__

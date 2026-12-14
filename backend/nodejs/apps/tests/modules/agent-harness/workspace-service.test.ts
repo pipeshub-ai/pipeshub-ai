@@ -456,6 +456,48 @@ describe('P3.2 workspace service', () => {
       ).to.equal(true);
     });
 
+    it("a child seeds only its own session's skill bundles, once, at base revision 0", async () => {
+      const child = {
+        ...run('child-1', 's1'),
+        parent: { runId: 'run-a', invocationId: 't1.0', depth: 1 },
+      } as HarnessRun;
+      runs.set('org-1/child-1', child);
+      const digest = 'ab'.repeat(32);
+      const seed = (
+        workspaceId: string,
+        baseRevision = 0,
+        reason: 'seed' | 'autosave' = 'seed',
+      ) =>
+        service.commit(claims(child), workspaceId, {
+          baseRevision,
+          reason,
+          changes: { upserts: [file('SKILL.md', 'x')], deletes: [] },
+        });
+      expect((await seed(`ws:s1:skills:${digest}`)).revision).to.equal(1);
+      for (const [target, base, reason] of [
+        [`ws:s1:skills:${digest}`, 1, 'seed'],
+        [`ws:s1:skills:${'cd'.repeat(32)}`, 0, 'autosave'],
+        [`ws:s2:skills:${digest}`, 0, 'seed'],
+        ['ws:s1:skills:notahex', 0, 'seed'],
+        [`ws:s1:skills:${digest.toUpperCase()}`, 0, 'seed'],
+        [`ws:s1:skills:${digest}:x`, 0, 'seed'],
+        ['ws:s1', 0, 'seed'],
+        ['ws:s1:fork:child-2', 0, 'seed'],
+      ] as const) {
+        expect(
+          await workspaceCode(seed(target, base, reason)),
+          target,
+        ).to.equal('WORKSPACE_FORBIDDEN');
+      }
+      expect(
+        await workspaceCode(
+          service.acquireWriter(claims(child), `ws:s1:skills:${digest}`, {
+            ttlMs: 500,
+          }),
+        ),
+      ).to.equal('WORKSPACE_FORBIDDEN');
+    });
+
     it('CF-4/CF-5: a child’s fork is taken at the head once, then reused at its own revision', async () => {
       await commit(a, 'ws:s1', 0, file('a', '1'));
       expect(
