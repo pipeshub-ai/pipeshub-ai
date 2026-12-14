@@ -202,6 +202,12 @@ def recalled_data(slots: Mapping[str, JsonValue]) -> dict[str, JsonValue] | None
     }
 
 
+def memory_unchecked_after_admission(slots: Mapping[str, JsonValue]) -> bool:
+    """Whether the run's recall found memory unavailable after its admission had checked it (the person not told yet)."""
+    slot = slots.get(MEMORY_SLOT)
+    return isinstance(slot, dict) and slot.get("unavailable") is True and slot.get("atAdmission") is not True
+
+
 def recalled_event_for(memories: Sequence[RecalledMemory], chars: int, *, truncated: bool) -> NewEvent | None:
     """The event for a run given memories outside the pre-run (an engine run's first turn), schema-checked."""
     if not memories:
@@ -221,4 +227,11 @@ def source_free(memories: Sequence[RecalledMemory]) -> list[RecalledMemory]:
     return [m for m in memories if m.label.get("complete") is True and m.label.get("sources") == []]
 
 
-__all__ = ["RECALLED_EVENT", "NodeMemorySource", "recalled_data", "recalled_event_for", "source_free"]
+__all__ = [
+    "RECALLED_EVENT",
+    "NodeMemorySource",
+    "memory_unchecked_after_admission",
+    "recalled_data",
+    "recalled_event_for",
+    "source_free",
+]

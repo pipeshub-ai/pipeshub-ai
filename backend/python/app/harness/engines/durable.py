@@ -195,6 +195,7 @@ from harness_core.kernel.hooks.registry import HookRegistry
 from harness_core.knowledge.bulk_export import ShelfRelay
 from harness_core.logs import HarnessLog
 from harness_core.memories import (
+    UNAVAILABLE_NOTE,
     MemoryUnavailable,
     RenderedMemories,
     render_memories,
@@ -1258,14 +1259,17 @@ def own_login_of(claim: NodeClaim) -> PlanSignIn | None:
 
 async def engine_memory(run: RunContext, claim: NodeClaim, log: HarnessLog) -> RenderedMemories:
     """The memories an engine run is given (P7.3): its pinned ones derived from no record, rendered as the loop's
-    are, for its instructions. Nothing pinned, no route or an unavailable store: none."""
+    are, for its instructions. Nothing pinned or no route: none. Memory that could not be checked (at admission, or
+    the store now): the note that says so, never silence."""
+    if run.memory is not None and run.memory.unavailable:
+        return RenderedMemories(UNAVAILABLE_NOTE, (), truncated=False)
     if run.memory is None or not run.memory.recalled or claim.memories is None:
         return render_memories(())
     try:
         recalled = await claim.memories.recall()
     except MemoryUnavailable as exc:
         log.warning("memory.recall_unavailable", reason=MemoryUnavailable.reason_code, errorType=type(exc).__name__)
-        return render_memories(())
+        return RenderedMemories(UNAVAILABLE_NOTE, (), truncated=False)
     given = source_free(recalled)
     rendered = render_memories(given)
     log.info(

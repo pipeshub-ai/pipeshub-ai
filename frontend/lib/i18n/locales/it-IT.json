@@ -9363,6 +9363,7 @@
       "title": "Ricorda informazioni su di me",
       "description": "Attivo: gli agenti usano le tue memorie nelle tue chat e ne salvano di nuove. Disattivo: non fanno né l'una né l'altra cosa. Le memorie qui sotto restano finché non le elimini.",
       "unavailable": "Al momento non è possibile leggere la tua impostazione della memoria. Riprova tra poco.",
+      "unknownState": "Impossibile verificare ora",
       "failed": "La tua impostazione della memoria non è stata salvata. Riprova tra poco."
     },
     "filterLabel": "Mostra",
@@ -9893,6 +9894,7 @@
       "credentialMissingMcp": "{{item}} non è collegato al tuo account, quindi questa risposta non ha potuto usarlo. Collegalo in Server MCP, poi chiedi di nuovo.",
       "connectItem": "Collega {{item}}",
       "signinUnavailable": "Il tuo account Claude non può ancora essere usato su questo server, quindi questa attività è stata eseguita con l'account della tua organizzazione.",
+      "memoryUnavailable": "Non è stato possibile verificare la tua memoria, quindi questa risposta non ha usato né salvato ricordi.",
       "resumed": "Questa attività è stata interrotta (un server si è riavviato) ed è ripresa da dove si era fermata.",
       "dryRun": "Era una prova: nulla in questa risposta è stato effettivamente modificato, inviato o eliminato.",
       "verified": "Verificata: questa risposta ha superato i controlli.",

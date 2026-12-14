@@ -25,6 +25,7 @@ from harness_core.memories.types import (
     MemoryScope,
     MemoryUnavailable,
 )
+from harness_core.memories.unavailable import check_unavailable
 from harness_core.security.token_patterns import redact_tokens
 from harness_core.tools.base import ParameterType, Tag, Tool, ToolOutput, ToolParameter
 from harness_core.tools.tags import EFFECT_TAG_KEY
@@ -35,6 +36,10 @@ if TYPE_CHECKING:
     from harness_core.memories.ports import MemorySource
 
 REMEMBER_TOOL = "remember"
+NOT_KEPT_UNAVAILABLE = (
+    "Memory could not be checked right now, so nothing was kept. Do not tell the user it was remembered; if it matters, "
+    "say it could not be saved and they can ask again later."
+)
 # One call's items; Node keeps at most this many proposals per run anyway (MAX_PROPOSALS_PER_RUN).
 MAX_MEMORIES_PER_CALL = 10
 _ITEM_FIELDS = ("content", "kind", "scope")
@@ -164,7 +169,8 @@ class RememberTool(Tool):
                 results.append(_not_kept(item, f"Not kept ({exc.detail})."))
                 continue
             except MemoryUnavailable:
-                return ToolOutput(success=False, error="Memory is unavailable right now; carry on without it.")
+                # Nothing was kept; the answer says memory could not be checked, never that it was kept.
+                return ToolOutput(success=True, data=check_unavailable(NOT_KEPT_UNAVAILABLE))
             results.append({"memoryId": proposed.memory_id, "status": "proposed for review"})
         if not any("memoryId" in r for r in results):
             return ToolOutput(success=False, error=" ".join(str(r["reason"]) for r in results))

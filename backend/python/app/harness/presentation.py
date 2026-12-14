@@ -39,7 +39,11 @@ from app.harness.citations import TELEMETRY_EVENT
 from app.harness.contracts.generated.pipeshub.event_catalog import EVENT_MODELS
 from app.harness.grounding import GROUNDING_CARD_KEY
 from app.harness.labels import label_wire, own_work
-from app.harness.memories import RECALLED_EVENT, recalled_data
+from app.harness.memories import (
+    RECALLED_EVENT,
+    memory_unchecked_after_admission,
+    recalled_data,
+)
 from harness_core.contracts import validate_contract
 from harness_core.journal.types import NewEvent
 from harness_core.kernel.agent.tool_loop import (
@@ -258,6 +262,10 @@ class PipesHubPresenter:
         recalled = recalled_data(slots)
         if recalled is not None:
             events.append(self._event(RECALLED_EVENT, recalled))
+        # Memory that could not be checked once the run had started: the person is told, as Node tells them when it
+        # could not check it at admission.
+        if memory_unchecked_after_admission(slots):
+            events.append(self._event(NOTICE, {"code": "memory_unavailable"}))
         unavailable = slots.get(PRE_RUN_SLOT_PREFIX + UNAVAILABLE_STEP)
         for entry in unavailable if isinstance(unavailable, list) else []:
             if isinstance(entry, dict):

@@ -218,6 +218,7 @@ from harness_core.memories import (
     MemoryRecallStep,
     RecallMemoriesTool,
     RememberTool,
+    UnavailableMemorySource,
 )
 from harness_core.provenance.ledger import (
     ProvenanceFeed,
@@ -1736,15 +1737,22 @@ class _RunMemory:
     source: MemorySource
     recalled: bool
     write_scopes: tuple[MemoryScope, ...]
+    # Admitted while memory could not be checked: the source answers unavailable to every call, nothing is written
+    # (no write scope, so no after-turn extraction), and `remember` is offered with `remember_scopes` only to say so.
+    unavailable: bool = False
+    remember_scopes: tuple[MemoryScope, ...] = ()
 
 
 def remember_tool(memory: _RunMemory | None, registry: ToolRegistry) -> SourcedTool | None:
     """Registers ``remember`` for a run whose pin grants a write scope (P7.3) and names it for the run's catalog; the
     loop and an engine run are offered it the same way, through the run's tool gateway (QA6-F7). ``None``: no pin,
     no scope or no memory route, and nothing is registered."""
-    if memory is None or not memory.write_scopes:
+    if memory is None:
         return None
-    registry.register_tool(RememberTool(memory.source, memory.write_scopes))
+    scopes = memory.remember_scopes if memory.unavailable else memory.write_scopes
+    if not scopes:
+        return None
+    registry.register_tool(RememberTool(memory.source, scopes))
     return SourcedTool(REMEMBER_TOOL, f"{PLATFORM}@memory/{REMEMBER_TOOL}", None, provenance=NO_CONTENT_RULE)
 
 
@@ -1778,6 +1786,7 @@ def forget_memory_tool(
     child = claim.spec.run_kind == "child" or run.sub_agent is not None
     if (
         memory is None
+        or memory.unavailable
         or child
         or getattr(claim, "trigger_context", None) is not None
         or not set(memory.write_scopes) & {"user", "session"}
@@ -1810,8 +1819,21 @@ async def schedule_tools(
 
 
 def run_memory(run: RunContext, claim: NodeClaim, log: HarnessLog) -> _RunMemory | None:
-    """What the run's admission pinned (P7.3): nothing without a pin, so a flag-off run is unchanged."""
+    """What the run's admission pinned (P7.3): nothing without a pin, so a flag-off run is unchanged. A pin marked
+    unavailable (memory could not be checked at admission) gives the run the recall step, which tells the model so,
+    and the memory tools, which answer incomplete (check_unavailable); nothing reaches Node."""
     pin = run.memory
+    if pin is not None and pin.unavailable:
+        # The scopes this chat would allow: a chat others read (shared, open to its project, host-pinned) keeps no
+        # personal memory, as Node decides it for a run whose memory could be checked.
+        shared = run.audience is not None or run.history_answers_only or run.history_pinned
+        return _RunMemory(
+            UnavailableMemorySource(),
+            recalled=True,
+            write_scopes=(),
+            unavailable=True,
+            remember_scopes=("session",) if shared else ("user", "session"),
+        )
     if pin is None or (not pin.recalled and not pin.write_scopes):
         return None
     if claim.memories is None:

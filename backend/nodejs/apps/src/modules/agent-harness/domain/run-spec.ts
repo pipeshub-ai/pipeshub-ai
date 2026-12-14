@@ -2,7 +2,7 @@ import { resolveDeliverable } from './deliverable';
 import type { RunSurface } from './admission';
 import type { RunAudience } from './session-audience';
 import type { RunTrigger } from './schedules';
-import type { MemoryPin } from './memory';
+import { MEMORY_UNAVAILABLE_FEATURE, type MemoryPin } from './memory';
 import type { ResolvedRunConfig } from '../../control-plane';
 import {
   canonicalDigest,
@@ -988,7 +988,12 @@ export function resolveRunSpec(
       : (run.requires?.features ?? []).includes(ANSWERS_ONLY_HISTORY_FEATURE)
         ? { history: { earlierTurns: 'answers' as const } }
         : {}),
-    ...(subject.memory !== undefined && subject.memory !== null
+    // A run the sweeper relaxed off `memory_unavailable` (no live worker said it could tell the model, DUR2) is
+    // claimed by a worker that cannot: it gets no pin and runs with memory fully off, as its notice already says.
+    ...(subject.memory !== undefined &&
+    subject.memory !== null &&
+    (subject.memory.unavailable !== true ||
+      (run.requires?.features ?? []).includes(MEMORY_UNAVAILABLE_FEATURE))
       ? { memory: structuredClone(subject.memory) }
       : {}),
     // Only a run that hands work to an engine works on the repository; a code_task child inherits it.
