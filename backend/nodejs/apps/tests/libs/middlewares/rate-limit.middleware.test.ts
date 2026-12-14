@@ -1114,6 +1114,19 @@ describe('Rate Limit Middleware', () => {
       expect(seen[LIMIT]).to.equal(429)
     })
 
+    it('skips a verified service call on a service namespace only, not on a public route whose id reads internal', async () => {
+      const limiter = createGlobalRateLimiter(loggerStub as unknown as Logger, 1, SCOPED_SECRET)
+      const token = serviceToken([TokenScopes.FETCH_CONFIG])
+      const call = (path: string, ip: string) =>
+        lookup(undefined, { path, ip, socket: { remoteAddress: ip }, headers: { authorization: `Bearer ${token}` } })
+
+      const internal = await statuses(limiter, [1, 2, 3].map(() => call('/api/v1/users/internal/admin-users', '10.9.2.1')))
+      const publicRoute = await statuses(limiter, [1, 2].map(() => call('/api/v1/skills/internal', '10.9.2.2')))
+
+      expect(internal).to.deep.equal([200, 200, 200])
+      expect(publicRoute).to.deep.equal([200, 429])
+    })
+
     it('counts a lookup whose service token is forged, mis-scoped, expired or aimed elsewhere', async () => {
       const limiter = createGlobalRateLimiter(loggerStub as unknown as Logger, 1, SCOPED_SECRET)
       const expired = jwt.sign(

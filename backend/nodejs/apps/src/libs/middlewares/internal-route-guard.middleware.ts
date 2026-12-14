@@ -60,6 +60,10 @@ const INTERNAL_PATH = internalPathPattern([
   ...EDITION_INTERNAL_ROUTE_NAMESPACES,
 ]);
 
+/** Whether a request path is a service-only internal route (the guard's rule; the global rate limiter shares it). */
+export const isInternalRoutePath = (path: string): boolean =>
+  INTERNAL_PATH.test(path);
+
 const loopback = new BlockList();
 loopback.addSubnet('127.0.0.0', 8, 'ipv4');
 loopback.addAddress('::1', 'ipv6');
@@ -178,7 +182,7 @@ export const createInternalRouteGuard = (
   };
 
   return (req, res, next) => {
-    if (!INTERNAL_PATH.test(req.path)) {
+    if (!isInternalRoutePath(req.path)) {
       next();
       return;
     }
