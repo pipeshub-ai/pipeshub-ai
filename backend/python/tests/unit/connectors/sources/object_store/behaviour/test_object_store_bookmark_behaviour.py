@@ -14,7 +14,6 @@ from object_store_behaviour_fakes import (
     FakeObjectStore,
     FakeRecordsDb,
     make_connector,
-    sync_fails,
     sync_with_failed_listing,
 )
 
