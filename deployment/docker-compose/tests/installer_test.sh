@@ -2114,9 +2114,9 @@ STUB
 
 echo "== R50OFF-FU-2: an empty MONGO_PASSWORD on an existing volume gets a root user (mocked docker) =="
 (
-  for fn in get_existing_val persist_env_var gen_secret volume_exists mongo_container_ids mongo_probe_name \
-            stop_mongo_probe start_mongo_probe mongo_user_count mongo_auth_enforced mongo_root_user_state \
-            ensure_mongo_root_user; do
+  for fn in get_existing_val _unquote env_unquoted persist_env_var gen_secret volume_exists mongo_container_ids \
+            mongo_probe_name stop_mongo_probe start_mongo_probe mongo_user_count mongo_auth_enforced \
+            mongo_root_user_state ensure_mongo_root_user; do
     eval "$(extract_fn "$fn" "$INNER_INSTALLER")"
   done
   die() { printf 'x %s\n' "$*" >&2; exit 1; }
@@ -2170,6 +2170,31 @@ echo "== R50OFF-FU-2: an empty MONGO_PASSWORD on an existing volume gets a root 
   : >"$calls"; FLAG_PRINT_ENV_ONLY=true
   check_exact "--print-env-only does not start one" "$(mongo_root_user_state)" "unchecked"
   [[ "$(grep -c '^run ' "$calls")" == 0 ]] && pass "no container started" || fail "no container started"
+
+  # Compose reads .env's quotes away, so a quoted empty password (or STORE_AUTH_CHECK) is read as Compose reads it.
+  for empty in '""' "''"; do
+    FLAG_PRINT_ENV_ONLY=false; MOCK_USERS=0
+    : >"$calls"; printf 'MONGO_PASSWORD=%s\n' "$empty" >"$ENV_FILE"
+    check_exact "MONGO_PASSWORD=${empty} is no password to the preflight" "$(mongo_root_user_state)" "none"
+    check "and it reads the volume" "$(cat "$calls")" "countDocuments"
+    : >"$calls"; out="$(ensure_mongo_root_user 2>&1)"
+    [[ "$(grep '^MONGO_PASSWORD=' "$ENV_FILE" | cut -d= -f2)" =~ ^[a-f0-9]{48}$ ]] \
+      && pass "MONGO_PASSWORD=${empty}: the launch generates one, as for an absent password" \
+      || fail "MONGO_PASSWORD=${empty}: the launch generates one, as for an absent password"
+    check "and creates the root user" "$(cat "$calls")" "createUser"
+    printf 'MONGO_PASSWORD=%s\n' "$empty" >"$ENV_FILE"; MOCK_USERS=1
+    check_exact "MONGO_PASSWORD=${empty} with a user: the preflight sees the user" "$(mongo_root_user_state)" "user"
+    out="$(PIPESHUB_HARDENED=true ensure_mongo_root_user 2>&1)"; rc=$?
+    check "and a hardened launch refuses it, as for an absent password" "$rc:$out" "1:"
+    for q in '"warn"' "'warn'"; do
+      printf 'MONGO_PASSWORD=%s\nSTORE_AUTH_CHECK=%s\n' "$empty" "$q" >"$ENV_FILE"
+      if mongo_auth_enforced true; then fail "STORE_AUTH_CHECK=${q} is warn"; else pass "STORE_AUTH_CHECK=${q} is warn"; fi
+      out="$(PIPESHUB_HARDENED=true ensure_mongo_root_user 2>&1)"; rc=$?
+      check "and with it a hardened launch warns instead (rc 0)" "$rc:$out" "0:"
+    done
+  done
+  printf 'STORE_AUTH_CHECK="enforce"\n' >"$ENV_FILE"
+  mongo_auth_enforced true && pass "a quoted enforce still enforces" || fail "a quoted enforce still enforces"
 
   : >"$calls"; printf 'MONGO_PASSWORD=set\n' >"$ENV_FILE"
   ensure_mongo_root_user >/dev/null 2>&1

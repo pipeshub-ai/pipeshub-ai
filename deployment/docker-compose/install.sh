@@ -2745,7 +2745,7 @@ mongo_user_count() {
 mongo_root_user_state() {
   local volume="${PROJECT_NAME}_mongodb_data" user id image count=""
   user="$(env_unquoted MONGO_USERNAME admin)"
-  if [[ -n "$(get_existing_val MONGO_PASSWORD "")" || -n "${MONGO_URI:-}" ]] || ! volume_exists "$volume"; then
+  if [[ -n "$(env_unquoted MONGO_PASSWORD)" || -n "${MONGO_URI:-}" ]] || ! volume_exists "$volume"; then
     echo none; return 0
   fi
   id="$(docker ps -q --filter "label=com.docker.compose.project=${PROJECT_NAME}" \
@@ -2776,7 +2776,7 @@ mongo_root_user_state() {
 # unless STORE_AUTH_CHECK=warn. With warn it starts without authentication, so the installer warns and goes on too.
 mongo_auth_enforced() { # args: hardened(true|false)
   local check
-  check="$(printf '%s' "$(get_existing_val STORE_AUTH_CHECK "")" | tr '[:upper:]' '[:lower:]' | tr -d '[:space:]')"
+  check="$(printf '%s' "$(env_unquoted STORE_AUTH_CHECK)" | tr '[:upper:]' '[:lower:]' | tr -d '[:space:]')"
   [[ "$1" == true && "$check" != warn ]]
 }
 
@@ -5023,7 +5023,8 @@ JS
 ensure_mongo_root_user() {
   local volume="${PROJECT_NAME}_mongodb_data" image probe user password count
   local -a compose_cmd=(docker compose "${COMPOSE_FILES[@]}" -p "$PROJECT_NAME" --env-file "$ENV_FILE")
-  [[ -z "$(get_existing_val MONGO_PASSWORD "")" ]] || return 0
+  # Compose reads .env's quotes away: MONGO_PASSWORD="" is an empty password, as an absent one is.
+  [[ -z "$(env_unquoted MONGO_PASSWORD)" ]] || return 0
   [[ -z "${MONGO_URI:-}" ]] || return 0
   volume_exists "$volume" || return 0
   user="${MONGO_USERNAME:-admin}"
