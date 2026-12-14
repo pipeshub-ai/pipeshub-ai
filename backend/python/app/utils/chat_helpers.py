@@ -7,7 +7,7 @@ import logging
 import math
 import re
 from collections import defaultdict
-from collections.abc import Awaitable, Callable, Iterable, Mapping
+from collections.abc import Awaitable, Callable, Collection, Iterable, Mapping
 from dataclasses import dataclass
 from itertools import groupby
 from typing import TYPE_CHECKING, Any, Optional
@@ -2895,6 +2895,7 @@ async def enrich_virtual_record_id_to_result_with_fk_children(
     flattened_results: list[dict[str, Any]] | None = None,
     user_id: str = "",
     connection_sources: Mapping[str, Iterable[str]] | None = None,
+    withheld: Collection[str] = (),
     admit_ids: AdmitIds | None = None,
 ) -> None:
     """
@@ -2908,7 +2909,9 @@ async def enrich_virtual_record_id_to_result_with_fk_children(
     so the agent knows which related tables it can fetch via tools.
 
     Only tables the user may access are fetched or named, and for a connected
-    app with a limit (``connection_sources``), only those inside it.
+    app with a limit (``connection_sources``), only those inside it. A table whose
+    virtual record id is in ``withheld`` (what a review of the search left out) is
+    neither fetched nor named.
 
     Field naming conventions:
     - Graph DB (ArangoDB) returns camelCase: recordName, recordType, webUrl, hideWeburl, etc.
@@ -2993,6 +2996,18 @@ async def enrich_virtual_record_id_to_result_with_fk_children(
             # The related tables are extra context: name none, and the turn goes on.
             logger.warning("FK enrichment: limit check unavailable, naming no related table: %s", exc)
             allowed = set()
+    if withheld and allowed:
+        try:
+            vrid_of = await graph_provider.get_virtual_record_ids_for_record_ids(sorted(allowed))
+        except Exception as exc:
+            logger.warning(
+                "FK enrichment: could not tell the tables a review left out, naming no related table",
+                extra={"error_class": type(exc).__name__},
+            )
+            allowed = set()
+        else:
+            # Fail closed: a table is named only once its virtual record id is known and not withheld.
+            allowed = {rid for rid in allowed if vrid_of.get(rid) is not None and vrid_of[rid] not in withheld}
     if admit_ids is not None and allowed:
         try:
             allowed -= await _not_admitted(admit_ids, allowed)
@@ -3029,6 +3044,9 @@ async def enrich_virtual_record_id_to_result_with_fk_children(
         return
 
     record_id_to_vrid = await graph_provider.get_virtual_record_ids_for_record_ids(list(related_record_ids))
+    if withheld:
+        # Resolved again for the fetch: a table moved onto a withheld id since it was named adds nothing.
+        record_id_to_vrid = {rid: vrid for rid, vrid in record_id_to_vrid.items() if vrid not in withheld}
     logger.debug("FK enrichment: resolved %d record_ids to virtual_record_ids", len(record_id_to_vrid))
 
     # Build set of vrids already in flattened_results

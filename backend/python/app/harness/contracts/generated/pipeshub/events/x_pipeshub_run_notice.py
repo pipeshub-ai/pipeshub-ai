@@ -21,7 +21,7 @@ class PipeshubRunNoticeData(BaseModel):
         populate_by_name=True,
     )
     code: Annotated[
-        Literal['mcp_unavailable', 'account_missing', 'model_access', 'engine_profile', 'engine_unavailable', 'credential_missing', 'signin_unavailable', 'resumed', 'engine_retired', 'engine_continued', 'time_plan', 'ran_without_code_tools', 'engine_switched', 'mcp_tool_held'],
+        Literal['mcp_unavailable', 'account_missing', 'model_access', 'engine_profile', 'engine_unavailable', 'credential_missing', 'signin_unavailable', 'resumed', 'engine_retired', 'engine_continued', 'time_plan', 'ran_without_code_tools', 'engine_switched', 'mcp_tool_held', 'chosen_records_unavailable'],
         Field(description='What the notice says; the chat words it.'),
     ]
     item: Annotated[

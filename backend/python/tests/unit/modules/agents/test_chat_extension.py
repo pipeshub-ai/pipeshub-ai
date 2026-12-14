@@ -91,6 +91,12 @@ class TestAgentLoopHooks:
         prev = [{"role": "user_query", "content": "goal"}, {"role": "bot_response", "content": "Which?"}]
         assert EXT.resolve_resume(PREFIX, make_context(previous_conversations=prev)) == (None, PREFIX)
 
+    def test_an_approval_reply_carries_on_the_request_that_stopped(self) -> None:
+        prev = [{"role": "user_query", "content": "close the ticket"}, {"role": "bot_response", "content": "Approve?"}]
+        ctx = make_context(previous_conversations=prev)
+        assert EXT.resolve_resume("approved", ctx, approval_resume=True) == (None, "close the ticket")
+        assert EXT.resolve_resume("approved", ctx) == (None, "approved")
+
     def test_no_hooks_are_installed(self) -> None:
         hooks = MagicMock()
         EXT.install_run_hooks(hooks, make_context(), query="q", resume_answers=None)

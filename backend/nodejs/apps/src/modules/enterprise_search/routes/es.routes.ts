@@ -268,6 +268,14 @@ import {
   regenerateChatCommand,
   storedRegenerateCommand,
 } from '../utils/chat-command';
+import { answerChoiceTurn } from '../utils/answer-choice-turn';
+import type { SessionScope } from '../../../libs/repositories/conversation/types';
+
+/** An agent chat's scope: the agent named in the path. */
+const agentScopeOf = (req: AuthenticatedUserRequest): SessionScope => ({
+  kind: 'agent',
+  agentKey: req.params.agentKey ?? '',
+});
 import { pipeshubPromptCommands } from '../../agent-harness/application/pipeshub-prompt-commands';
 import type { SessionWorkspaceService } from '../../agent-harness/application/session-workspace-service';
 import { AGENT_HARNESS_SESSION_WORKSPACES } from '../../agent-harness/binders/tokens';
@@ -583,6 +591,7 @@ export function createConversationalRouter(container: Container): Router {
         extensions.requestFields('followUp'),
       ),
     ),
+    answerChoiceTurn(() => ({ kind: 'chat' })),
     turnRoleGuard,
     defaultChatModel,
     guards.authorize('send', 'chat'),
@@ -636,6 +645,7 @@ export function createConversationalRouter(container: Container): Router {
         extensions.requestFields('followUp'),
       ),
     ),
+    answerChoiceTurn(() => ({ kind: 'chat' })),
     harnessTurnRoleGuard,
     defaultChatModel,
     chatTurn,
@@ -1385,6 +1395,7 @@ export function createAgentConversationalRouter(container: Container): Router {
         extensions.requestFields('followUp'),
       ),
     ),
+    answerChoiceTurn(agentScopeOf),
     turnRoleGuard,
     guards.authorize('send', 'agent'),
     guards.runLease('agent'),
@@ -1402,6 +1413,7 @@ export function createAgentConversationalRouter(container: Container): Router {
         extensions.requestFields('followUp'),
       ),
     ),
+    answerChoiceTurn(agentScopeOf),
     turnRoleGuard,
     agentTurn,
     legacyAgentTurn,

@@ -11,6 +11,7 @@ import { AIServiceCommand } from '../../src/libs/commands/ai_service/ai.service.
 import { CHAT_SCENARIOS, DURABLE_SCENARIOS, STEERED_SCENARIOS } from './support/durable'
 import { PersistedRun, persistedRun } from './support/surfaces'
 import { behindGuard, realGuards } from '../modules/enterprise_search/helpers/guarded-chat'
+import { NO_RECORD_OPTIONS } from '../../src/libs/utils/card-options-access'
 
 /**
  * P1b T3 (MG-3, MG-3a): with the harness flag off, legacy reads a durable
@@ -108,7 +109,7 @@ describe('contract: flag off, legacy renders and continues every durable session
     it(`MG-3b/MG-3e ${scenario}: legacy continues with the run's turns in its history (web, Slack and MCP build it the same way)`, async () => {
       const persisted = await persistedRun(scenario)
       const got = await legacyGet(persisted)
-      const history = formatPreviousConversations(got.messages as unknown as IMessage[])
+      const history = formatPreviousConversations(got.messages as unknown as IMessage[], NO_RECORD_OPTIONS)
       const answers = got.messages.filter((m) => m['messageType'] === 'bot_response')
       expect(history[0]).to.deep.include({ role: 'user_query', content: persisted.journal.query })
       for (const answer of answers) {

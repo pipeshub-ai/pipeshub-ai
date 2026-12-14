@@ -151,6 +151,7 @@ const MESSAGE_COLS = `m.id, m.session_id, m.seq, m.message_type, m.content, m.co
  * is hashed over, who asked, the run that wrote it, and its share with whom it covers. Never returned to a client.
  */
 const LABEL_COLS = `m.id, m.session_id, m.seq, m.message_type, m.content, m.parts, m.label_ver, m.provenance, m.label_history,
+  m.harness->'answers' AS answers, m.harness->'openCardReply' AS open_card_reply,
   m.created_at, m.removed_at, m.requested_by, m.author_user_id, m.harness->>'runId' AS run_id, m.consent, m.consent_to`;
 interface LabelSqlRow {
   id: string;
@@ -169,6 +170,8 @@ interface LabelSqlRow {
   run_id: string | null;
   consent: unknown;
   consent_to: unknown[];
+  answers: unknown;
+  open_card_reply: unknown;
 }
 const labelRow = (r: LabelSqlRow, orgId: string): MessageLabelRow => ({
   _id: r.id,
@@ -188,6 +191,11 @@ const labelRow = (r: LabelSqlRow, orgId: string): MessageLabelRow => ({
   ...(r.run_id !== null && { runId: r.run_id }),
   ...(r.consent !== null && { consent: r.consent }),
   ...(r.consent_to.length > 0 && { consentTo: r.consent_to }),
+  ...(Array.isArray(r.answers) &&
+    r.answers.length > 0 && { answers: r.answers }),
+  ...(typeof r.open_card_reply === 'boolean' && {
+    openCardReply: r.open_card_reply,
+  }),
 });
 /** A removed row stays, emptied, as a marker that it changed; every read of a chat's rows skips it. */
 const LIVE_ROW = 'm.removed_at IS NULL';

@@ -187,10 +187,12 @@ class StageJobHandler:
         clock_ms: Callable[[], int] = _now_ms,
         on_headline_settled: HeadlineSettled | None = None,
         pause_judge: PauseJudge | None = None,
+        stage_enabled: Callable[[str, str], bool] | None = None,
         policy_for: Callable[[str], Awaitable[PipelinePolicy]] | None = None,
         followers: FollowerPublisher | None = None,
     ) -> None:
         super().__init__()
+        self._stage_enabled = stage_enabled or (lambda _stage, _org: True)
         # The org's policy now (its AI mode), read before each run: a job queued before the org went Private must not
         # reach the model. None runs every stage, as before.
         self._policy_for = policy_for
@@ -308,6 +310,10 @@ class StageJobHandler:
             ) from None
 
     async def _handle_job(self, job: StageJob, stage: Stage[Any]) -> None:
+        if not self._stage_enabled(job.stage, job.org_id):
+            # Turned off for this org after the job was queued: nothing is read or written for it.
+            self._count(job.stage, "skipped")
+            return
         io = self._io_for(job, Deadline(stage.budget_s))
         connector_deleting = getattr(io, "connector_deleting", None)
         if connector_deleting is not None and await connector_deleting(job):
@@ -749,12 +755,21 @@ class StageJobHandler:
                 return True
             if other.status is not ProgressStatus.FAILED:
                 return True
+            if not self._stage_enabled(other.stage, other.org_id):
+                # The sweep never selects FAILED, so the owed entry is the only way back once the stage is on again.
+                return False
             # Still owed means the redrive has not gone out (a refused publish, or a crash after the reset), so it is
             # sent even when this episode's reset was already done. A run that has since reached its cap on its own is
             # refused by the pre-run check before it sends, so a redrive here never buys it more sends.
             await self._pause.new_epoch(other.to_job(), episode)
             with for_org(other.org_id, job="stage_hold_redrive"):
-                await self._coordinator.redrive(other.to_job().view, other.stage, priority=other.priority, force=False)
+                sent = await self._coordinator.redrive(
+                    other.to_job().view, other.stage, priority=other.priority, force=False
+                )
+            if sent is None:
+                # Nothing went out (the stage was turned off meanwhile, or another run claimed it): owed while FAILED.
+                now = await self._states.get(key)
+                return now is None or now.status is not ProgressStatus.FAILED
             return True
         except Exception:
             self._logger.warning("could not redrive stage job %s after a provider hold; it is retried", key, exc_info=True)

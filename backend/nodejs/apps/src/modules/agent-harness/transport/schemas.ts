@@ -1153,6 +1153,20 @@ export const runCommandSchema = z
   })
   .strict();
 
+/** A card reply's option ids (the chat routes' `answers`, the same bounds). */
+export const cardAnswersInput = z
+  .array(
+    z
+      .object({
+        questionUuid: z.string().min(1).max(64),
+        optionIds: z.array(z.string().min(1).max(128)).max(8),
+        text: z.string().max(2000).optional(),
+      })
+      .strict(),
+  )
+  .min(1)
+  .max(12);
+
 /** What a run's input may carry; `admissionBodySchema` adds the admission fields. */
 export const runInputSchema = z
   .object({
@@ -1188,6 +1202,11 @@ export const runInputSchema = z
     includeRetrievalContext: z.boolean().optional(),
     /** How long each knowledge search waits for its keyword matches (the chat routes' field, one schema). */
     keywordSearchBudget: keywordSearchBudgetSchema.optional(),
+    /**
+     * A card reply's option ids (the chat routes' `answers`), carried beside the reply's text. Named apart from the
+     * admission field `answers` (the run whose question this answers). The worker checks them against the saved card.
+     */
+    cardAnswers: cardAnswersInput.optional(),
   })
   .strict();
 

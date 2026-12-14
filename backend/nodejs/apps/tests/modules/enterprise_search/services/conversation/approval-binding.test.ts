@@ -16,6 +16,7 @@ import {
 } from '../../../../../src/modules/enterprise_search/services/conversation/domain/errors'
 import { DefaultConversationGuards } from '../../../../../src/modules/enterprise_search/services/conversation/http/default-conversation-guards'
 import { formatPreviousConversations } from '../../../../../src/modules/enterprise_search/utils/utils'
+import { NO_RECORD_OPTIONS } from '../../../../../src/libs/utils/card-options-access'
 
 /**
  * An answer to an approval card is bound to the card it answers: an open card of the sender's own run in the chat the
@@ -241,14 +242,14 @@ describe('the history the AI backend checks a bound card row against', () => {
   })
 
   it('gives the model the card’s row, sealed with its id', () => {
-    const [, sent] = formatPreviousConversations([{ messageType: 'user_query', content: 'file it' }, stopped()] as never)
+    const [, sent] = formatPreviousConversations([{ messageType: 'user_query', content: 'file it' }, stopped()] as never, NO_RECORD_OPTIONS)
     expect(sent).to.include({ _ref: '650000000000000000000a01' })
     expect(sent).to.not.have.property('_withheld')
   })
 
   it('withholds it, unsealed and with none of its tool data, once its asker lost a source it used', () => {
     const hidden = { ...stopped(), content: '', answerHidden: { redacted: true, reason: 'no_longer_accessible' } }
-    const [, sent] = formatPreviousConversations([{ messageType: 'user_query', content: 'file it' }, hidden] as never)
+    const [, sent] = formatPreviousConversations([{ messageType: 'user_query', content: 'file it' }, hidden] as never, NO_RECORD_OPTIONS)
     expect(sent).to.deep.equal({ role: 'bot_response', content: '', _withheld: true })
   })
 })

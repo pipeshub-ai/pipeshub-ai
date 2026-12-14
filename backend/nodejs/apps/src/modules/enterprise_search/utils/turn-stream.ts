@@ -47,6 +47,7 @@ import {
   StreamedContentAccumulator,
   UpstreamAbortHandle,
 } from './stream-lifecycle';
+import { storedCardForm } from '../../../libs/utils/card-options-access';
 import {
   appendMessages,
   attachPopulatedCitations,
@@ -753,6 +754,8 @@ export class TurnStreamPump {
   private watchdog?: RunWatchdog;
   /** Cards this turn stored, for a turn-only final frame. */
   private readonly cards: TurnRow[] = [];
+  /** The question card the turn asked last, stamped on its answer as well as saved as its own row. */
+  private turnCard: unknown;
   /** Set once the answer's write committed: from then on the turn is never marked failed. */
   private saved?: { answer: Frame; citations: CitationDto[] };
   private live?: LiveAnswer;
@@ -1061,7 +1064,9 @@ export class TurnStreamPump {
         this.o.extension?.answer?.observe(parsed.name, parsed.value);
       }
       if (parsed?.name === 'ask_user_question' && value) {
-        this.persistToolCard('ask_user_question', value.toolData ?? value);
+        // Stored with no text taken from a record (`storedCardForm`).
+        this.turnCard = storedCardForm(value.toolData ?? value);
+        this.persistToolCard('ask_user_question', this.turnCard);
       } else if (typeof parsed?.name === 'string' && value) {
         const toolName = conversationExtensions().turns.toolCardFor(
           parsed.name,
@@ -1150,6 +1155,7 @@ export class TurnStreamPump {
         {
           modelInfo: this.o.modelInfo,
           run,
+          card: this.turnCard,
           agent: this.o.agent,
           frame: this.o.frame,
           ...(this.o.frame === 'turn' && { turnRows: this.turnRows() }),

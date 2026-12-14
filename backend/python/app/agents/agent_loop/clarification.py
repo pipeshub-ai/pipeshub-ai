@@ -87,6 +87,30 @@ async def emit_pre_run_clarification(
     return completion_data
 
 
+async def emit_supplied_pre_run_card(
+    context: "AgentContext",
+    user_intent: str,
+    questions: list[dict[str, Any]],
+    *,
+    event_sink: "EventSink",
+) -> dict[str, Any]:
+    """``emit_pre_run_clarification`` for a card the server builds: its options carry the ids and kinds the server
+    supplied (``supplied_question_payload``), so an answer names the option it picked whatever the labels say.
+    ``questions`` are already validated; the turn ends on the card as with any pre-run question."""
+    from app.agents.actions.internal_tools.intrim_tools import supplied_question_payload
+    from app.agents.agent_loop.parked_turn import with_expiry
+
+    tool_data = with_expiry(supplied_question_payload(user_intent, questions))
+    for evt in context.formatter.ask_user_question(context, status="success", tool_data=tool_data):
+        await event_sink.write(evt)
+    completion_data = await _emit_text_answer(
+        context, questions[0]["question"], "Clarification Needed", event_sink=event_sink,
+    )
+    context.tool_state["ask_user_question_emitted"] = True
+    log_event(logger, "clarification.asked", questions=len(questions))
+    return completion_data
+
+
 _ALREADY_ANSWERED = (
     "This question was already answered, maybe in another tab or window, so I haven't run it again. "
     "Reload the chat to see the reply."
@@ -122,4 +146,4 @@ async def _emit_text_answer(
     return completion_data
 
 
-__all__ = ["emit_already_answered", "emit_pre_run_clarification"]
+__all__ = ["emit_already_answered", "emit_pre_run_clarification", "emit_supplied_pre_run_card"]

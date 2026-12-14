@@ -4314,6 +4314,7 @@
         "on": "attivo",
         "off": "disattivato"
       },
+      "documentChoiceNotice": "Riconoscere versioni e copie dello stesso documento, e chiedere quale usare, fa parte dell'Enterprise Edition.",
       "durableNotice": {
         "title": "L'agent harness (Beta) è disponibile",
         "body": "Questo server può eseguire le chat degli agenti sull'agent harness. È in beta e disattivato per impostazione predefinita, quindi tutti nella tua organizzazione usano la chat classica finché un amministratore non attiva Agent harness in Labs. Attivarlo cambia ciò che le persone vedono:",
@@ -9910,6 +9911,7 @@
       "modelSwitched": "Il solito modello AI non rispondeva, quindi questa risposta è stata scritta con {{model}}.",
       "engineSwitched": "{{off}} è disattivato per la tua organizzazione, quindi il lavoro di programmazione di questa attività ha usato {{engine}}.",
       "sandboxQueued": "Questa attività ha atteso in coda una sandbox libera prima di essere eseguita.",
+      "chosenRecordsUnavailable": "Non è stato possibile caricare una scelta precedente per questa risposta.",
       "mcpUnused": {
         "signIn_one": "{{names}} non è stato usato per questa risposta: accedi prima.",
         "signIn_other": "{{names}} non sono stati usati per questa risposta: accedi prima.",
@@ -11685,6 +11687,9 @@
     "deniedTitle": "Nessun collegamento effettuato",
     "deniedLine": "Il collegamento è annullato. Puoi chiudere questa pagina.",
     "otherOrg": "Questo link è per un'altra organizzazione. Accedi all'account PipesHub dell'organizzazione il cui bot Slack l'ha inviato."
+  },
+  "answerChoices": {
+    "option": "Opzione {{number}}"
   },
   "search": {
     "provenance": {

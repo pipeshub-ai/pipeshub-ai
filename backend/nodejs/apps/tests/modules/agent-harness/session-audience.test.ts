@@ -16,6 +16,7 @@ import {
   historyTurns,
 } from '../../../src/modules/enterprise_search/utils/utils';
 import { IMessage } from '../../../src/modules/enterprise_search/types/conversation.interfaces';
+import { NO_RECORD_OPTIONS } from '../../../src/libs/utils/card-options-access';
 
 const STUBS = [
   { role: 'user_query', content: FOREIGN_TURN_STUB },
@@ -100,10 +101,10 @@ describe('SS2 AU-3, AU-5: history entries as a sender may see them', () => {
 
   it("a collaborator's message carries its sender into its history entries; the owner's carry none", () => {
     const sender = new Types.ObjectId();
-    expect(historyTurns({ messageType: 'user_query', content: 'q', senderId: sender } as IMessage)).to.deep.equal([
+    expect(historyTurns({ messageType: 'user_query', content: 'q', senderId: sender } as IMessage, NO_RECORD_OPTIONS)).to.deep.equal([
       { content: 'q', role: 'user_query', sender: `p_${String(sender)}` },
     ]);
-    expect(historyTurns({ messageType: 'user_query', content: 'q' } as IMessage)).to.deep.equal([
+    expect(historyTurns({ messageType: 'user_query', content: 'q' } as IMessage, NO_RECORD_OPTIONS)).to.deep.equal([
       { content: 'q', role: 'user_query' },
     ]);
   });
@@ -116,7 +117,7 @@ describe('SS2 AU-3, AU-5: history entries as a sender may see them', () => {
       { messageType: 'user_query', content: 'bob asks', senderId: sender },
       { messageType: 'bot_response', content: 'bob gets', senderId: sender },
     ] as IMessage[];
-    const history = formatPreviousConversations(messages);
+    const history = formatPreviousConversations(messages, NO_RECORD_OPTIONS);
     expect(history.map((turn) => turn.content)).to.deep.equal([
       'owner asks',
       'owner gets',

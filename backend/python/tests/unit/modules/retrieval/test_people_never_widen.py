@@ -105,7 +105,8 @@ async def test_combined_filters_never_widen(seed, retrieval_service, mock_graph_
         knowledge_search=rng.random() < 0.5,
     )
     allowed = set(ACCESSIBLE) & people
-    if tool:
+    # An empty list names no record: it narrows to nothing, never to everything.
+    if tool is not None:
         allowed &= set(tool)
     if entity is not None:
         allowed &= set(entity)

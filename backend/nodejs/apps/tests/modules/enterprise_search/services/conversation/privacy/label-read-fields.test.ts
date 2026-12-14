@@ -201,17 +201,24 @@ const replyingTo = (content: string, to: Row): Row => {
 }
 const onNote = replyingTo('Replied to the note.', note)
 const onCardAnswer = replyingTo('Replied to the answer of a card.', cardAnswer)
+// Answers to a card stored with no binding: the option ids picked, or words typed while the card was open.
+const unbound: Row = { ...cardAnswer }
+delete unbound.answersCard
+const pickedAnswer: Row = { ...unbound, _id: nextId(), content: 'Option 2', answers: [{ questionUuid: 'q-1', optionIds: ['o-2'] }] }
+const typedAnswer: Row = { ...unbound, _id: nextId(), content: 'Europe', openCardReply: true }
+const onPickedAnswer = replyingTo('Replied to a pick.', pickedAnswer)
+const onTypedAnswer = replyingTo('Replied to a typed answer.', typedAnswer)
 
 const STORED = [
   question, pub, fromR, ownMail, edited, builtOnR, beforeLabels, sharedR2, sharedWithBob, carols, failed, carolsUnchecked,
   onCarols, elsewhere, onElsewhere, regenerated, onOldVersion, liveCopy, removedCopy, onLiveCopy, onRemovedCopy, copy, reply,
   carolsPrivate, copied, takenOut, takenOutAgain, onTakenOut, onAgain, counting, onCounting, note, cardAnswer, onNote,
-  onCardAnswer,
+  onCardAnswer, pickedAnswer, typedAnswer, onPickedAnswer, onTypedAnswer,
 ]
 /** Earlier rows the check reads for itself; the page a read shows is the rest. */
 const READ_FOR_ITSELF = [
   fromR, carolsUnchecked, elsewhere, regenerated, liveCopy, removedCopy, carolsPrivate, copied, takenOut, takenOutAgain,
-  counting, note, cardAnswer,
+  counting, note, cardAnswer, pickedAnswer, typedAnswer,
 ]
 const PAGE = STORED.filter((r) => !READ_FOR_ITSELF.includes(r))
 

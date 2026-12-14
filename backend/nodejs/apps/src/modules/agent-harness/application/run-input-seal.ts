@@ -8,13 +8,17 @@ import { journalContentFailure } from './sealed-journal-store';
  * The input fields sealed together as JSON, by part: the person's content
  * besides the query (GAPS-1), the history admission read when it is kept
  * in the run document rather than by reference (GAPS2-1), and a job's task in
- * its parts (BGUI-10). Each later one is its own part so a row sealed before it
- * is never re-opened to add it.
+ * its parts (BGUI-10), a pick from a block of answer choices, whose question
+ * is the person's own, and a card reply's answers, whose typed text is too.
+ * Each later one is its own part so a row sealed before it is never re-opened
+ * to add it.
  */
 const FIELD_PARTS = {
   details: ['attachments', 'filters', 'appliedFilters', 'caller'],
   history: ['previousConversations'],
   task: ['task'],
+  choice: ['answerChoice'],
+  answers: ['cardAnswers'],
 } as const;
 type FieldPart = keyof typeof FIELD_PARTS;
 type Part = 'query' | FieldPart;
@@ -35,6 +39,8 @@ const SEALED = {
   details: 'detailsSealed',
   history: 'historySealed',
   task: 'taskSealed',
+  choice: 'choiceSealed',
+  answers: 'answersSealed',
 } as const satisfies Record<Part, string>;
 type SealedField = (typeof SEALED)[Part];
 const FIELD_PART_NAMES = Object.keys(FIELD_PARTS) as FieldPart[];
@@ -237,3 +243,9 @@ export class RunInputSeal {
 
 /** Passes runs through as they are: stores and services built without a data key. */
 export const UNSEALED_RUN_INPUT = new RunInputSeal(null);
+
+/** Whether a run's input carries a pick from a block of answer choices, in plaintext or sealed as the store keeps it. */
+export const carriesAnswerChoice = (
+  input: StoredQueryInput | null | undefined,
+): boolean =>
+  input?.answerChoice !== undefined || input?.[SEALED.choice] !== undefined;

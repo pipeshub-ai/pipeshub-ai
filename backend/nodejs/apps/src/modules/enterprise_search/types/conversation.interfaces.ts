@@ -284,6 +284,20 @@ export interface IUnavailableTool {
   needed?: boolean;
 }
 
+/** One answer of a card reply by id (`answers` on the add-message request): the question's `uuid` and the options picked. */
+export interface ICardAnswer {
+  questionUuid: string;
+  optionIds: string[];
+  text?: string;
+}
+
+/** A block of choices under an answer: the label to show and the options by id (`recordId` names a record the option stands for). */
+export interface IAnswerChoices {
+  id: string;
+  label: string;
+  options: { id: string; recordId?: string }[];
+}
+
 export interface IMessage {
   messageType: 'user_query' | 'bot_response' | 'error' | 'feedback' | 'system' | 'tool_call' | 'note';
   content: string;
@@ -304,6 +318,15 @@ export interface IMessage {
   attachments?: IChatAttachmentRef[];
   /** `user_query`: the /command `content` was expanded from (SLASH1); `content` is what was sent, or what was typed (`storedQuestion`). */
   command?: RunCommand;
+  /** `user_query` replying to a question card: the options it picked, by id, beside the `User selections:` text. */
+  answers?: ICardAnswer[];
+  /**
+   * Text typed after a card: whether it answered the card (true) or was a request of its own once the card had expired
+   * (false), decided when it was stored (`openCardReply`). Absent on any other message, and on one stored before.
+   */
+  openCardReply?: boolean;
+  /** `bot_response`: choices offered under the answer, as ids and a label (never shown to a reader who does not own the chat). */
+  answerChoices?: IAnswerChoices;
   // Reference data for follow-up queries (IDs from tool responses)
   referenceData?: IReferenceDataItem[];
   // Tool call data for tool_call messageType
@@ -695,6 +718,8 @@ export interface IAIResponse {
   truncatedBy?: string;
   /** With `truncatedBy` `budget`: which shared budget ran out (C9.06, WP-51), opaque here. */
   budgetScope?: string;
+  /** Choices offered under the answer by the AI service (ids and a label; checked before they are saved). */
+  answerChoices?: IAnswerChoices;
   /** WP-89: a durable run's settled outcome, worded by the web app; the answer is then only the prose. */
   runOutcome?: OutcomeView;
   /** ANSWER-CONTRACT-FU-2: a durable run's not-found fact, worded by the web app. */

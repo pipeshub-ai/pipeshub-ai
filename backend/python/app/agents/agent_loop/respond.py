@@ -69,6 +69,7 @@ from app.agent_loop_lib.transport.opik_tracing import (
     maybe_start_named_span,
     record_named_span_output,
 )
+from app.agents.agent_loop.answer_choices import offer_answer_choices
 from app.agents.agent_loop.error_classification import _USER_MESSAGES, classify_error, error_detail, model_failure_answer
 from app.agents.agent_loop import parked_turn
 from app.agents.agent_loop.hooks.ask_user_question import _ASK_USER_QUESTION_TOOL_NAMES
@@ -83,6 +84,11 @@ from app.agents.agent_loop.tool_approvals import PENDING_MESSAGE, RESUMING
 from app.models.citation_source import count_live_citations
 from app.modules.agents.privacy.sources_read import sources_read_of_state
 from app.modules.agents.qna.helpers import _tool_names_and_results_from_state
+from app.modules.retrieval.chosen_records import (
+    chosen_records_unavailable,
+    with_chosen_records_notice,
+)
+from app.modules.retrieval.retrieved_review import review_notice_due, with_review_notice
 from app.telemetry.event_buffer import record_event
 from app.telemetry.identity import domain_from_email
 from app.telemetry.modules.activity_metrics import record_service_activity
@@ -433,6 +439,14 @@ class AnswerFinalizer:
         ended_on_it = awaiting_approval and clean_output.strip() == str(pending_message).strip()
         if awaiting_approval and not ended_on_it:
             clean_output = f"{clean_output.rstrip()}\n\n{pending_message}"
+        # Chosen records that could not be loaded: nothing was filtered by them, and the answer says so.
+        notice_added = chosen_records_unavailable(state)
+        if notice_added:
+            clean_output = with_chosen_records_notice(clean_output, state)
+        # A strict request whose pre-run question check failed: the answer says so, once.
+        if review_notice_due(state):
+            clean_output = with_review_notice(clean_output, state)
+            notice_added = True
         self._attach_parts(completion_data, final_text=clean_output, append=ended_on_it)
 
         parts = completion_data.get("parts")
@@ -511,7 +525,7 @@ class AnswerFinalizer:
         # and leave `---\nConfidence: High` on screen (see agui-event-handler).
         for evt in self._context.formatter.answer_delta(
             self._context,
-            chunk=normalized if streamed_answer.strip() != agent_output.strip() else "",
+            chunk=normalized if notice_added or streamed_answer.strip() != agent_output.strip() else "",
             accumulated=normalized, citations=citations, confidence=confidence,
             raw_length=len(agent_output),
         ):
@@ -534,6 +548,12 @@ class AnswerFinalizer:
         if label is not None:
             # What this turn read, recorded on the answer so a later turn on today's loop decides from it (FG2).
             completion_data["label"] = label
+        if not awaiting_approval and not agent_needs_input:
+            choices = await offer_answer_choices(
+                self._context, normalized, [r for c in citations if isinstance(r := (c.get("metadata") or {}).get("recordId"), str) and r],
+            )
+            if choices is not None:
+                completion_data["answerChoices"] = choices
         state["response"] = normalized
         state["completion_data"] = completion_data
         await self._emit_ask_user_question_fallback(state, event_sink)

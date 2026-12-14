@@ -219,6 +219,8 @@ class GoalStep:
         self._tool_names = tool_names
         self._attachment_text = attachment_text
         self._log = log
+        #: The prefetch this attempt ran, for a step after this one in the same pre-run commit.
+        self.prefetched: Any = None
 
     async def run(self, input_text: str) -> JsonValue:
         from app.agents.agent_loop.router import select_loop_and_goal
@@ -248,6 +250,7 @@ class GoalStep:
             from app.harness.assembly.chat import shape_chat_goal
 
             prefetched = await shape_chat_goal(self._env.chat, context, goal, self._registry, self._log)
+            self.prefetched = prefetched
         slot: dict[str, JsonValue] = {
             "description": goal.description,
             **_request_fields(goal),

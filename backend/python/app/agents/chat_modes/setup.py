@@ -59,6 +59,7 @@ from app.agents.chat_modes.prefetch import (
     PrefetchResult,
     filter_notice_constraint,
     prefetch_retrieval,
+    review_notice_constraint,
     search_failure_constraint,
     search_incomplete_constraint,
 )
@@ -136,10 +137,11 @@ def with_mode_instructions(
     composition: bool = False,
     thorough: bool = False,
     entity_tools: bool = False,
+    sections: Mapping[str, str] | None = None,
 ) -> str:
     if policy.system_prompt_key == "internal_search":
         addendum = internal_search_instructions(
-            composition=composition, thorough=thorough, entity_tools=entity_tools,
+            composition=composition, thorough=thorough, entity_tools=entity_tools, sections=sections,
         )
     else:
         addendum = MODE_INSTRUCTIONS.get(policy.system_prompt_key, "")
@@ -158,6 +160,7 @@ def apply_mode_instructions(chat_state: dict[str, Any], policy: ChatModePolicy) 
     disagree within a request. Entity tools are granted exactly when
     `entity_tools_granted` says so (`factory._initial_entity_tool_grant`), from
     the knowledge-graph policy decided before this runs."""
+    from app import edition_services
     internal_search = policy.system_prompt_key == "internal_search"
     thorough = internal_search and thorough_retrieval_enabled()
     chat_state["instructions"] = with_mode_instructions(
@@ -165,6 +168,7 @@ def apply_mode_instructions(chat_state: dict[str, Any], policy: ChatModePolicy) 
         composition=internal_search and answer_composition_rules_enabled(),
         thorough=thorough,
         entity_tools=entity_tools_granted(chat_state),
+        sections=edition_services.search_prompt_sections(chat_state) if internal_search else None,
     )
     chat_state[READ_RECORDS_IN_FULL_STATE_KEY] = thorough
 
@@ -547,6 +551,7 @@ def start_prefetch(
             read_in_full=bool(context.tool_state.get(READ_RECORDS_IN_FULL_STATE_KEY)),
             time_range=query_info.get(TURN_TIME_RANGE_KEY),
             code_vector_scope=query_info.get("codeVectorScope"),
+            review_context=context.tool_state,
             # The turn's people: the graph context added to the hits names only what they admit.
             admit_ids=lambda ids: ids_by_turn_people(context.tool_state, graph_provider, context.org_id, ids),
         )
@@ -575,6 +580,8 @@ def apply_prefetch(
         goal.constraints.append(filter_notice_constraint(prefetch_result.filter_notice))
     elif prefetch_result is not None and prefetch_result.failure_notice:
         goal.constraints.append(search_failure_constraint(prefetch_result.failure_notice, can_search=True))
+    if prefetch_result is not None and prefetch_result.review_notice:
+        goal.constraints.append(review_notice_constraint(prefetch_result.review_notice))
     if prefetch_result is None or prefetch_result.is_empty:
         return
     context.tool_state["final_results"] = [

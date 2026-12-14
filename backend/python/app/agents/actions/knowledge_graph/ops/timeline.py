@@ -46,9 +46,11 @@ from __future__ import annotations
 
 import asyncio
 import calendar
+import dataclasses
 import json
 import logging
 import re
+import uuid
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from typing import TYPE_CHECKING, Any, cast
@@ -64,6 +66,7 @@ from app.agents.actions.knowledge_graph.ops.entity_records import (
 from app.agents.actions.knowledge_graph.ops.fetch import FETCH_RECORD_TOOL_NAME
 from app.agents.actions.knowledge_graph.ops.outside_dates import (
     OUTSIDE_DATES_SEARCH_LIMIT,
+    outside_bounds,
     outside_dates_for_model,
     outside_dates_pointer,
     pick_outside_dates,
@@ -106,6 +109,20 @@ from app.modules.agents.qna.chat_state import (
 )
 from app.modules.retrieval.entity_permissions import EntityAccessError
 from app.modules.retrieval.provenance import note_retrieved_by
+from app.modules.retrieval.retrieved_review import (
+    CallReview,
+    RetrievedResults,
+    ReviewAdmission,
+    ReviewDeadline,
+    dropped_result,
+    keep_items,
+    record_id_of,
+    requery_chosen,
+    review_call,
+    review_deadline,
+    reviewing,
+    vrids_of,
+)
 from app.modules.retrieval.source_diversity import plain_ranking
 from app.modules.retrieval.turn_filters import (
     TURN_TIME_RANGE_STATE_KEY,
@@ -592,6 +609,99 @@ async def _collect_searches(
     return _Collected([*hits, undated] if undated.results else hits, start_ms, end_ms)
 
 
+async def _review_timeline(
+    state: ChatState,
+    call_id: str,
+    admissions: list[Any],
+    collected: _Collected,
+    picked: list[Any],
+    deadline: ReviewDeadline,
+    *,
+    date_field: str,
+    span: dict[str, int],
+    narrowing: list[str] | None,
+    requery: Callable[[list[str]], Awaitable[tuple[list[dict[str, Any]], dict[str, Any]]]],
+) -> tuple[_Collected, list[Any], str | None, str | None]:
+    """``collected`` and the matches outside the dates (``picked``) after the review, before anything of them is
+    rendered or remembered: the records it keeps in every period and in the list, the copy it chose to cite and
+    the hits of the narrowed second search it asked for, filed by their record's date as the whole-span search's
+    are; a match outside the dates whose chosen copy is dated inside ``span`` moves into the timeline with its hits.
+    Returns them with the notice to show, and the notice standing for the whole call when a strict request's review
+    failed."""
+    buckets = collected.hits
+    records: dict[str, Any] = {}
+    for bucket in buckets:
+        for vrid, record in bucket.records.items():
+            records.setdefault(vrid, record)
+    cited = {vrid: rid for vrid, record in records.items() if (rid := record_id_of(record))}
+    review = await review_call(
+        state, call_id,
+        RetrievedResults(
+            ranked=vrids_of(hit for bucket in buckets for hit in bucket.results),
+            outside_dates=vrids_of(picked, key=lambda o: o.virtual_record_id),
+            admission=ReviewAdmission(admissions, cited), cited=cited,
+        ),
+        deadline,
+        records=records,
+    )
+    if review.dropped:
+        return collected, picked, None, dropped_result(review)
+    if review.keep is None and not review.cite_docs and not review.requery_vrids:
+        return collected, picked, None, None
+    again = await requery_chosen(state, call_id, review, requery, narrowing=narrowing)
+    # The copy either review chose is cited in every period that holds the record, not only where it was found.
+    chosen = {**review.cite_docs, **again.cited}
+    kept = [
+        dataclasses.replace(
+            bucket, results=keep_items(review, bucket.results),
+            records={vrid: chosen.get(vrid, record) for vrid, record in bucket.records.items() if review.keeps(vrid)},
+        )
+        for bucket in buckets
+    ]
+    # Copies of a record can carry different dates: a hit whose cited copy is dated outside its period is filed again.
+    moved_hits: list[dict[str, Any]] = []
+    moved_records: dict[str, Any] = {}
+    for bucket in kept:
+        for vrid, doc in chosen.items():
+            if vrid not in bucket.records:
+                continue
+            date, period = record_date_ms(doc, date_field), bucket.period
+            if (date is None and period is None) or (
+                date is not None and period is not None and period.start_ms <= date <= period.end_ms
+            ):
+                continue
+            moved_records[vrid] = bucket.records.pop(vrid)
+            moved_hits += [hit for hit in bucket.results if _hit_key(hit)[0] == vrid]
+            bucket.results = [hit for hit in bucket.results if _hit_key(hit)[0] != vrid]
+    kept = [bucket for bucket in kept if bucket.period is not None or bucket.results]
+    outside: list[Any] = []
+    for o in keep_items(review, picked, key=lambda o: o.virtual_record_id):
+        doc = chosen.get(o.virtual_record_id)
+        if doc is None:
+            outside.append(o)
+        elif outside_bounds(doc, span):
+            outside.append(dataclasses.replace(o, record=doc, record_id=record_id_of(doc) or o.record_id))
+        else:
+            moved_records[o.virtual_record_id] = doc
+            moved_hits += o.hits
+    picked = outside
+    if again.hits or moved_hits:
+        periodic = [b for b in kept if b.period is not None]
+        undated = next((b for b in kept if b.period is None), None) or _PeriodHits(None, [], {})
+        weights = {id(b): b.weight for b in kept}
+        had_undated = any(b is undated for b in kept)
+        _add_whole_span_hits(
+            periodic, undated,
+            {"searchResults": [*moved_hits, *again.hits], "virtual_to_record_map": {**again.records, **moved_records}},
+            date_field,
+        )
+        for bucket in (*periodic, undated):
+            bucket.weight += weights.get(id(bucket), 0)
+        if not had_undated and undated.results:
+            kept.append(undated)
+    return dataclasses.replace(collected, hits=kept), picked, again.notice, None
+
+
 async def execute_timeline_search(
     state: ChatState | None,
     query: str | None,
@@ -640,7 +750,10 @@ async def execute_timeline_search(
         if isinstance(scope, str):
             return scope
 
-        def searcher(filter_groups: dict[str, Any]) -> Any:  # noqa: ANN401
+        review_call_id = uuid.uuid4().hex
+        review_admissions: list[Any] | None = [] if reviewing(state) else None
+
+        def searcher(filter_groups: dict[str, Any], vrids: list[str] | None = None) -> Any:  # noqa: ANN401
             async def search(time_range: dict[str, int] | None, limit: int) -> dict[str, Any] | None:
                 return await retrieval_service.search_with_filters(
                     queries=[query],
@@ -649,10 +762,11 @@ async def execute_timeline_search(
                     limit=limit,
                     filter_groups=filter_groups,
                     time_range=intersect_time_ranges(turn_time_range, time_range),
-                    virtual_record_ids_from_tool=scope.virtual_record_ids,
+                    virtual_record_ids_from_tool=scope.virtual_record_ids if vrids is None else vrids,
                     caller_user_id=caller_user_id_of(state.get("user_info")),
                     people_self_user_id=token_user_id_of(state),
                     **({"code_vector_scope": code_scope} if (code_scope := state.get("code_vector_scope")) else {}),
+                    **({} if review_admissions is None else {"admission_sink": review_admissions}),
                 )
             return search
 
@@ -664,6 +778,7 @@ async def execute_timeline_search(
             # write-ups made outside the span (ops/outside_dates).
             outside_task = asyncio.create_task(quietly(search(None, OUTSIDE_DATES_SEARCH_LIMIT), log))
         collected = await _collect(search, start_ms, end_ms, date_field, log)
+        entities_dropped = False
         notes = [*([note] if note else []), *scope.notes]
         if with_entities and isinstance(collected, _Collected) and not any(h.results for h in collected.hits):
             # Entity filters are a hard AND at the graph layer; a missing edge
@@ -672,6 +787,7 @@ async def execute_timeline_search(
             retried = await _collect(unfiltered, start_ms, end_ms, date_field, log)
             if isinstance(retried, _Collected) and any(h.results for h in retried.hits):
                 collected = retried
+                entities_dropped = True
                 if net:
                     # The search without dates follows the results shown.
                     if outside_task is not None and not outside_task.done():
@@ -687,6 +803,7 @@ async def execute_timeline_search(
             return collected
         outside_text = ""
         outside_count = 0
+        picked: list[Any] = []
         if outside_task is not None and bounds:
             shown_virtual_ids, shown_record_ids = shown_ids(
                 [hit for h in collected.hits for hit in h.results],
@@ -696,6 +813,29 @@ async def execute_timeline_search(
                 await outside_task, bounds,
                 shown_virtual_ids=shown_virtual_ids, shown_record_ids=shown_record_ids,
             )
+        review_notice_text: str | None = None
+        if review_admissions is not None:
+            # Everything the call found is known now: the review answers by this moment plus its budget.
+            deadline = review_deadline(state)
+            after_key, before_key = _DATE_FIELDS[date_field][2:4]
+            span = {after_key: collected.start_ms, before_key: collected.end_ms}
+            requery_with_entities = with_entities and not entities_dropped
+
+            async def _requery(vrids: list[str]) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+                again = await searcher(scope.groups(with_entities=requery_with_entities), vrids)(span, SPAN_SEARCH_LIMIT)
+                if _failed(again, log) or again is None:
+                    raise RuntimeError("the narrowed search failed")
+                return list(again.get("searchResults") or []), dict(again.get("virtual_to_record_map") or {})
+
+            collected, picked, review_notice_text, dropped = await _review_timeline(
+                state, review_call_id, review_admissions, collected, picked, deadline,
+                date_field=date_field, span=span, narrowing=scope.virtual_record_ids, requery=_requery,
+            )
+            if dropped is not None:
+                return dropped
+            if review_notice_text and not any(h.results for h in collected.hits):
+                return dropped_result(CallReview(notice=review_notice_text))
+        if outside_task is not None and bounds:
             outside_text = outside_dates_for_model(state, picked, FETCH_RECORD_TOOL_NAME)
             outside_count = len(picked)
         if not any(h.results for h in collected.hits):
@@ -710,6 +850,8 @@ async def execute_timeline_search(
                 "date filters: a record's source date may fall outside this span."
             )
             return _json("success", " ".join([message, *notes]) + outside_text)
+        if review_notice_text:
+            notes.append(review_notice_text)
         if start_ms is None:
             notes.append(
                 f"No start was given, so this covers {_day(collected.start_ms)} on: a year before the "

@@ -4,7 +4,7 @@
 import { expect } from 'chai';
 import { randomUUID } from 'crypto';
 import { Types } from 'mongoose';
-import { HarnessNotFoundError, HarnessQuotaExceededError } from '../../../../../src/modules/agent-harness/domain/errors';
+import { HarnessConflictError, HarnessNotFoundError, HarnessQuotaExceededError } from '../../../../../src/modules/agent-harness/domain/errors';
 import { isRunKeyDigest } from '../../../../../src/modules/agent-harness/domain/run-key-digest';
 import { HarnessRun } from '../../../../../src/modules/agent-harness/domain/execution';
 import { HARNESS_ENABLED, KILL_SWITCH } from '../rollout';
@@ -20,6 +20,7 @@ import type { PolicyContext } from '../../../../../src/modules/agent-harness/app
 import type { AdmissionStep } from '../../../../../src/modules/agent-harness/application/admission/pipeline';
 import type { Heads } from '../../../../../src/modules/control-plane';
 import { aPin } from '../a-pin';
+import { RECORD_CHOICES_LABEL } from '../../../../../src/libs/utils/answer-choices';
 import type { CompactRequests } from '../../../../../src/modules/agent-harness/domain/compact-requests';
 import type { NextRunEraser } from '../../../../../src/modules/agent-harness/domain/next-runs';
 
@@ -134,8 +135,7 @@ export function describeAdmissionCases(
   });
 
   describe('follow-ups of a completed run (UX5)', () => {
-    const complete = async () => {
-      const { run } = await h.admit();
+    const finish = async (run: HarnessRun): Promise<HarnessRun> => {
       const claimed = await h.claim(run);
       await h.service.commit({
         commandId: 'complete-for-followups',
@@ -152,6 +152,7 @@ export function describeAdmissionCases(
       });
       return (await h.service.get(run.orgId, run.runId)) as HarnessRun;
     };
+    const complete = async () => finish((await h.admit()).run);
     const store = () => h.backend.executionStore;
 
     it('stores them once on the run document, leaving its revision alone', async () => {
@@ -187,6 +188,110 @@ export function describeAdmissionCases(
       expect(await store().storeFollowups(h.newTenant().orgId, done.runId, [{ text: 'Elsewhere' }])).to.equal(null);
       expect(await store().storeFollowups(done.orgId, 'no-such-run', [{ text: 'Nowhere' }])).to.equal(null);
       expect((await h.service.get(done.orgId, done.runId))?.followups).to.equal(undefined);
+    });
+
+    const block = {
+      kind: 'answer_choices' as const,
+      id: 'blk1',
+      // A block of records is kept under the fixed label (the extension's own text could quote a record's title).
+      label: RECORD_CHOICES_LABEL,
+      options: [{ id: 'o1', recordId: 'r1' }, { id: 'o2' }],
+    };
+
+    it('keeps a block of answer choices beside the questions, as ids and a label only', async () => {
+      const run = await complete();
+      const offered = [{ text: 'Compare with last quarter' }, block];
+      expect(await store().storeFollowups(run.orgId, run.runId, offered)).to.deep.equal({
+        outcome: 'stored',
+        followups: offered,
+      });
+      expect((await h.service.get(run.orgId, run.runId))?.followups).to.deep.equal(offered);
+    });
+
+    it('finds the block of a session by its id on a completed run of that session only', async () => {
+      const run = await complete();
+      await store().storeFollowups(run.orgId, run.runId, [block]);
+      const found = await store().findAnswerChoices(run.orgId, run.sessionId, 'blk1');
+      expect(found?.run.runId).to.equal(run.runId);
+      expect(found?.picked).to.equal(false);
+      expect(await store().findAnswerChoices(run.orgId, run.sessionId, 'other')).to.equal(null);
+      expect(await store().findAnswerChoices(run.orgId, 'another-session', 'blk1')).to.equal(null);
+      expect(await store().findAnswerChoices(h.newTenant().orgId, run.sessionId, 'blk1')).to.equal(null);
+    });
+
+    /** A turn that answers the question again from option o1 of block `blockId`, in `sessionId`. */
+    const pick = (sessionId: string, idempotencyKey: string = randomUUID(), blockId = 'blk1') => ({
+      sessionId,
+      idempotencyKey,
+      input: {
+        query: 'User selections:\n1. "Which?" -> o1',
+        recordIds: [],
+        filters: {},
+        attachments: [],
+        model: { chatMode: 'auto' },
+        answerChoice: { blockId, options: [{ id: 'o1', recordId: 'r1' }], question: 'contract query' },
+      },
+    });
+    const picked = async (run: HarnessRun, blockId = 'blk1') =>
+      (await store().findAnswerChoices(run.orgId, run.sessionId, blockId))?.picked;
+
+    it('marks the block picked in the admission of the turn that answers from it, and runs it once', async () => {
+      const run = await complete();
+      await store().storeFollowups(run.orgId, run.runId, [block]);
+      const first = await h.admit(pick(run.sessionId));
+      expect(first.created).to.equal(true);
+      expect(first.run.input?.answerChoice?.blockId).to.equal('blk1');
+      expect(await picked(run)).to.equal(true);
+      await finish(first.run);
+      expect(await conflictCode(h.admit(pick(run.sessionId)))).to.equal('INTERACTION_NOT_OPEN');
+    });
+
+    it('lets two turns that answer from one block at once run once', async () => {
+      const run = await complete();
+      await store().storeFollowups(run.orgId, run.runId, [block]);
+      const settled = await Promise.allSettled([h.admit(pick(run.sessionId)), h.admit(pick(run.sessionId))]);
+      expect(settled.filter((s) => s.status === 'fulfilled')).to.have.length(1);
+      const [refused] = settled.filter((s): s is PromiseRejectedResult => s.status === 'rejected');
+      expect(refused?.reason).to.be.instanceOf(HarnessConflictError);
+      expect((refused?.reason as HarnessConflictError).code).to.be.oneOf(['INTERACTION_NOT_OPEN', 'RUN_ACTIVE']);
+    });
+
+    it('replays a retried admission under the same key instead of refusing it as already picked', async () => {
+      const run = await complete();
+      await store().storeFollowups(run.orgId, run.runId, [block]);
+      const request = pick(run.sessionId, 'pick-retry');
+      const first = await h.admit(request);
+      const replay = await h.admit(request);
+      expect(replay.created).to.equal(false);
+      expect(replay.run.runId).to.equal(first.run.runId);
+    });
+
+    it('leaves the block unpicked when the admission is refused', async () => {
+      const run = await complete();
+      await store().storeFollowups(run.orgId, run.runId, [block]);
+      const active = await h.admit({ sessionId: run.sessionId });
+      expect(await conflictCode(h.admit(pick(run.sessionId)))).to.equal('RUN_ACTIVE');
+      expect(await picked(run)).to.equal(false);
+      await finish(active.run);
+      // A run id already in use: refused once the run is written, after the mark, inside the same admission.
+      const taken = await h.admit({ sessionId: run.sessionId });
+      await finish(taken.run);
+      expect(await conflictCode(h.admit(pick(run.sessionId), taken.run.runId))).to.be.oneOf([
+        'RUN_ID_CONFLICT',
+        'IDEMPOTENCY_CONFLICT',
+      ]);
+      expect(await picked(run)).to.equal(false);
+      expect((await h.admit(pick(run.sessionId))).created).to.equal(true);
+      expect(await picked(run)).to.equal(true);
+    });
+
+    it('refuses a pick from a block this session does not hold', async () => {
+      const run = await complete();
+      await store().storeFollowups(run.orgId, run.runId, [block]);
+      expect(await conflictCode(h.admit(pick(run.sessionId, randomUUID(), 'other')))).to.equal('INTERACTION_NOT_OPEN');
+      const elsewhere = await complete();
+      expect(await conflictCode(h.admit(pick(elsewhere.sessionId)))).to.equal('INTERACTION_NOT_OPEN');
+      expect(await picked(run)).to.equal(false);
     });
   });
 

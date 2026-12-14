@@ -31,6 +31,7 @@ from app.services.graph_db.interface.graph_db_provider import (
 from app.services.vector_db.const.const import (
     CONNECTOR_IDS_FIELD,
     RECORD_GROUP_IDS_FIELD,
+    ROOT_RECORD_GROUP_IDS_FIELD,
 )
 from app.utils.user_lookup import get_caller_user
 
@@ -160,6 +161,27 @@ class VectorNarrowing:
     #: record carries alike (``virtualRecordId``, or membership such as ``connectorIds``, written per virtual record). An alternative is a plain narrowing (no
     #: chunks, no alternatives of its own); its own flag and the whole narrowing's both mark the answer. Empty: one condition.
     alternatives: list[VectorNarrowing] = field(default_factory=list)
+
+
+@dataclass(frozen=True)
+class NarrowingScope:
+    """A vector narrowing on a field other than the virtual record id, as an access-check row scope: the cited copy itself
+    lies in one of ``values``. Stricter than the vector condition, which holds when any copy of the virtual record does, so
+    what it admits the search could also have matched. A field it cannot read on a row admits nothing."""
+
+    key: str
+    values: frozenset[str]
+
+    @property
+    def needs_ancestors(self) -> bool:
+        return self.key in (RECORD_GROUP_IDS_FIELD, ROOT_RECORD_GROUP_IDS_FIELD)
+
+    def admits(self, row: Mapping[str, Any]) -> bool:
+        if self.key == CONNECTOR_IDS_FIELD:
+            return row.get("connectorId") in self.values
+        if self.needs_ancestors:
+            return any(i in self.values for i in (*(row.get("groupIds") or ()), *(row.get("ancestorIds") or ())))
+        return False
 
 
 @dataclass(frozen=True)

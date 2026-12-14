@@ -155,6 +155,12 @@ INVENTORY: tuple[Capability, ...] = (
         f"FlowGuardedPolicy (UX1): {_NOT_PORTED_REF} 'legacy_flow_guard' (UX3)",
     ),
     Capability(
+        "answer_choice_guard", "hook", "different",
+        reason=f"today's loop notes per call whether a turn ran anything but reads; a durable run decides it from its "
+        f"journaled calls when it ends, and registers the guard only for a re-answer run (build_hooks): "
+        f"{_NOT_PORTED_REF} 'answer_choice_guard'",
+    ),
+    Capability(
         "post_turn_mw", "hook", "not_ported",
         reason="a caller-supplied POST_TURN guard (install_turn_guards(post_turn=)); the factory passes none, and "
         "the durable kernel does not dispatch POST_TURN",
@@ -172,6 +178,11 @@ INVENTORY: tuple[Capability, ...] = (
     Capability(
         "register_legacy_flow_guard", "registration", "different",
         reason="the flow guard's legacy form (UX3); the durable kernel applies FlowGuardedPolicy (UX1)",
+    ),
+    Capability(
+        "register_answer_choice_guard", "registration", "different",
+        reason="registered on every legacy run; the durable registry registers it only for a re-answer run "
+        "(build_hooks)",
     ),
     Capability("register_coding_sandbox_hooks", "registration", "ported", "build_hooks (agent-code, P5.11)"),
     Capability(

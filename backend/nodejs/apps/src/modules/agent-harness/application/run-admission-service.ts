@@ -2,6 +2,7 @@ import type { AdmissionQuotaCapsSource } from '../ports/admission-quota-caps';
 import { quotaCapsOfPin } from '../domain/admission-quotas';
 import { admittedGates, answerGates } from '../domain/run-gates';
 import type { AnsweredRun } from '../domain/answered-run';
+import type { ChosenRecordIdsSource } from '../domain/chosen-records';
 import type { RunPlacement } from '../ports/run-placement';
 import { randomUUID } from 'node:crypto';
 import { performance } from 'perf_hooks';
@@ -95,6 +96,7 @@ import type { GroupAccess } from '../ports/group-access';
 import { GroupAccessRouting } from './group-access';
 import { withOutputLocale } from '../domain/output-locale';
 import {
+  CARD_ANSWERS_FEATURE,
   KEYWORD_SEARCH_BUDGET_FEATURE,
   withoutGuardedFields,
 } from '../domain/worker-input';
@@ -198,14 +200,27 @@ function recordDecisions(
   );
   setOrClear(
     command,
+    'chosenRecords',
+    decided.chosenRecords !== undefined ? true : undefined,
+  );
+  setOrClear(
+    command,
     'notices',
     decided.notices?.length ? decided.notices : undefined,
   );
+  // What this admission read is what the claim pins; a request's own value is never kept.
+  const { chosenRecords: _sent, ...input } = command.input;
   command.input = withoutGuardedFields(
-    withOutputLocale(command.input, decided.outputLocale),
+    withOutputLocale(
+      decided.chosenRecords === undefined
+        ? input
+        : { ...input, chosenRecords: decided.chosenRecords },
+      decided.outputLocale,
+    ),
     (feature) =>
-      feature !== KEYWORD_SEARCH_BUDGET_FEATURE ||
-      decided.keywordSearchBudget === true,
+      (feature !== KEYWORD_SEARCH_BUDGET_FEATURE ||
+        decided.keywordSearchBudget === true) &&
+      (feature !== CARD_ANSWERS_FEATURE || decided.cardAnswers === true),
   );
 }
 
@@ -288,6 +303,11 @@ export interface RunAdmissionServiceOptions {
    * exist yet. Absent: required whenever the sandbox is proven.
    */
   workerFeatures?: Pick<WorkerFeatureAvailability, 'live' | 'metrics'>;
+  /**
+   * The configured source of the records chosen for a conversation: a turn whose conversation has some, while a live
+   * worker reads them, requires `chosen_records`, and its claim pins the set admission read. Absent: none, as before.
+   */
+  chosenRecordIds?: ChosenRecordIdsSource;
   /** Where an existing session sits (UX3): a project's turn routes to legacy. Absent: not checked. */
   sessions?: Pick<ChatSessionRepository, 'placement'>;
   /** Whether any worker was seen lately (UX3): absent, a turn is admitted whoever is there. */
@@ -389,6 +409,9 @@ export class RunAdmissionService {
         : {}),
       ...(options.workerFeatures !== undefined
         ? { workerFeatures: options.workerFeatures }
+        : {}),
+      ...(options.chosenRecordIds !== undefined
+        ? { chosenRecordIds: options.chosenRecordIds }
         : {}),
       ...(options.roles !== undefined ? { roles: options.roles } : {}),
       ...(options.memory !== undefined ? { memory: options.memory } : {}),

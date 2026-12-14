@@ -20,6 +20,7 @@ import { TurnRun } from './turn-run';
 import { ConversationTurnDeps } from './turn-deps';
 import type { MessageDto } from '../../../../../libs/repositories/conversation';
 import type { Tx } from '../../../../../libs/repositories/uow';
+import type { CardOptionAccess } from '../../../../../libs/utils/card-options-access';
 
 /** An id as a request or a stored row carries it. */
 type Id = { toString(): string } | string;
@@ -256,6 +257,8 @@ export interface TurnExtension {
     history: IMessage[];
     /** `history` as stored, before the filters that shaped it for the asker; absent, `history` is taken as stored. */
     storedHistory?: readonly IMessage[];
+    /** The card options naming a record the asker's model may see, from the check that filtered `history`. */
+    access: CardOptionAccess;
     gate: TurnGate;
   }): Promise<{
     previousConversations: Array<Record<string, unknown>>;
