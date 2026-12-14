@@ -792,7 +792,20 @@ export const redactRunConversationFor = async (
   return {
     ...(owner === viewer.userId
       ? conversation
-      : { ...withoutOwnerOnlyFields(conversation), sharedWith: undefined }),
+      : {
+          ...withoutOwnerOnlyFields(conversation),
+          sharedWith: undefined,
+          userId: undefined,
+          titleNamed: undefined,
+        }),
+    // The title as the watcher may read it, as a fetch gives it: one made from a turn before their "From now on" is not.
+    ...('title' in conversation && {
+      title: conversationExtensions().views.displayTitle(
+        conversation.title as string | undefined,
+        conversation,
+        userId,
+      ),
+    }),
     messages: await withShownProvenance(appConfig, viewer, rows, settled),
   };
 };
@@ -1890,6 +1903,8 @@ export const addComputedFields = <
     ...('title' in cleaned && {
       title: conversationExtensions().views.displayTitle(
         cleaned.title as string | undefined,
+        conversation,
+        userId,
       ),
     }),
     ...viewerAccess(conversation, userId),
@@ -2568,7 +2583,11 @@ export const buildConversationResponse = (
 
   return {
     id: conversation._id,
-    title: conversationExtensions().views.displayTitle(conversation.title),
+    title: conversationExtensions().views.displayTitle(
+      conversation.title,
+      conversation,
+      userId,
+    ),
     initiator: conversation.initiator,
     createdAt: conversation.createdAt,
     isShared: conversation.isShared,

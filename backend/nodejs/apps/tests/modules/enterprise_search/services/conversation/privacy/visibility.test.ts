@@ -276,6 +276,128 @@ describe('the reader check: who may see an answer', () => {
     })
   })
 
+  describe('with strict labels off (group chats off), another person\'s answer is left to the per-record view', () => {
+    // The per-record view as before labels: an answer is shown while the reader can open every record it cited.
+    const byCited = (who: string) => async <M extends object>(rows: M[]): Promise<M[]> =>
+      rows.map((m) => {
+        const cited = ((m as { cited?: string[] }).cited ?? [])
+        return cited.every((id) => (OPENS[who] ?? []).includes(id))
+          ? m
+          : ({ ...m, answerHidden: { redacted: true, reason: 'no_access' } } as M)
+      })
+    const viewOf = async (who: string, row: ReaderRow, strict: boolean) => {
+      const w = world([row])
+      w.deps.strictLabels = async () => strict
+      const view = await readerView(reader(who), session, [row], {
+        deps: w.deps, member: true, perRecordView: byCited(who), perRecordFor: unlabelledAnswers,
+      })
+      return { row: view.rows[0] as Record<string, unknown>, verdict: view.verdicts.get(String(row._id)) }
+    }
+    const cases: Array<[string, () => ReaderRow & Record<string, unknown>]> = [
+      ['no label', () => answer('R says revenue grew.', { cited: [R] }, null)],
+      ['an incomplete label', () => answer('R says revenue grew.', { cited: [R] }, { complete: false, incomplete: ['harness_label_incomplete'] })],
+    ]
+    for (const [what, make] of cases) {
+      it(`${what}: Carol, who can open R, sees it; Bob, who cannot, does not`, async () => {
+        const carol = await viewOf(CAROL, make(), false)
+        expect(carol.row.content).to.equal('R says revenue grew.')
+        expect(carol.verdict).to.include({ verdict: 'visible', basis: 'before_labels' })
+        const bob = await viewOf(BOB, make(), false)
+        expect(bob.row.answerHidden).to.deep.include({ redacted: true })
+        expect(bob.row.content).to.not.equal('R says revenue grew.')
+      })
+
+      it(`${what}: with strict labels on (group chats on), Carol still does not see it`, async () => {
+        const carol = await viewOf(CAROL, make(), true)
+        expect(carol.verdict).to.include({ verdict: 'hidden' })
+        expect(carol.row.content).to.not.equal('R says revenue grew.')
+      })
+    }
+
+    // A whole-chat share made after the answers, read only: Bob, who opens nothing, joined after they were written.
+    const sharedLater: ReaderSession = { _id: ROOM, orgId: ORG, userId: DANA, sharedWith: [{ userId: BOB, accessLevel: 'read', addedAt: T2 }] }
+    const chatView = async (rows: Array<ReaderRow & Record<string, unknown>>, strict: boolean) => {
+      const w = world(rows)
+      w.deps.strictLabels = async () => strict
+      const view = await readerView(reader(BOB), sharedLater, rows, {
+        deps: w.deps, member: true, perRecordView: byCited(BOB), perRecordFor: unlabelledAnswers,
+      })
+      return rows.map((row, i) => ({
+        content: (view.rows[i] as Record<string, unknown>).content,
+        hidden: (view.rows[i] as Record<string, unknown>).answerHidden,
+        verdict: view.verdicts.get(String(row._id)),
+      }))
+    }
+    // Every answer of an owner whose runs are all stamped with their own personal mark (a skill of theirs in the
+    // catalogue): one on a record Bob can't open, a file, the web, and "144".
+    const markedOwner = () => [
+      answer('R says revenue grew.', { cited: [R] }, { direct: { records: [R], personal: [DANA] } }),
+      answer('The code word is kestrel.', {}, { direct: { personal: [DANA] } }),
+      answer('About 390,000 people.', {}, { direct: { personal: [DANA] } }),
+      answer('144', {}, { direct: { personal: [DANA] } }),
+    ]
+    // A record answer first, then three that were given it whole.
+    const builtOnRecord = () => {
+      const first = answer('R says revenue grew.', { cited: [R] }, { direct: { records: [R] } })
+      const on = { parents: [{ id: first._id, ver: first.labelVer, mode: 'full' }] }
+      return [first, answer('The code word is kestrel.', {}, on), answer('5,895 metres.', {}, on), answer('169', {}, on)]
+    }
+
+    it("a complete label naming Dana's personal mark: Bob reads her answers that cite nothing he can't open", async () => {
+      const rows = markedOwner()
+      const seen = await chatView(rows, false)
+      for (const i of [1, 2, 3]) {
+        expect(seen[i]?.content).to.equal(rows[i]?.content)
+        expect(seen[i]?.verdict).to.include({ verdict: 'visible', basis: 'before_labels' })
+      }
+      // The answer on R is still the per-record view's: Bob can't open R, so its words never reach him.
+      expect(seen[0]?.hidden).to.deep.include({ redacted: true })
+      expect(seen[0]?.content).to.not.equal('R says revenue grew.')
+    })
+
+    it('later answers given an earlier record answer whole: Bob reads them; the record answer stays hidden', async () => {
+      const rows = builtOnRecord()
+      const seen = await chatView(rows, false)
+      for (const i of [1, 2, 3]) {
+        expect(seen[i]?.content).to.equal(rows[i]?.content)
+        expect(seen[i]?.verdict).to.include({ verdict: 'visible', basis: 'before_labels' })
+      }
+      expect(seen[0]?.hidden).to.deep.include({ redacted: true })
+      expect(seen[0]?.content).to.not.equal('R says revenue grew.')
+    })
+
+    it('with strict labels on (group chats on), both chats read as the labels say: nothing of them reaches Bob', async () => {
+      const marked = await chatView(markedOwner(), true)
+      for (const seen of marked) expect(seen.verdict).to.include({ verdict: 'hidden', reason: 'personal' })
+      const built = await chatView(builtOnRecord(), true)
+      expect(built[0]?.verdict).to.include({ verdict: 'hidden', reason: 'sources' })
+      for (const seen of built.slice(1)) expect(seen.verdict).to.include({ verdict: 'hidden', reason: 'parent' })
+      for (const seen of [...marked, ...built]) expect(['R says revenue grew.', '144', '169']).to.not.include(seen.content)
+    })
+
+    it("an incomplete label naming Dana's personal sign-in goes to the per-record view too", async () => {
+      const a = answer('From your tracker.', { cited: [R] }, { complete: false, incomplete: ['harness_label_incomplete'], direct: { personal: [DANA] } })
+      const carol = await viewOf(CAROL, a, false)
+      expect(carol.verdict).to.include({ verdict: 'visible', basis: 'before_labels' })
+      const bob = await viewOf(BOB, a, false)
+      expect(bob.row.content).to.not.equal('From your tracker.')
+    })
+
+    it('a stale label (text changed behind it) still hides it', async () => {
+      const a = answer('Original.', { cited: [R] }, {})
+      const carol = await viewOf(CAROL, { ...a, content: 'Changed by a write that bypassed the save.' }, false)
+      expect(carol.verdict).to.include({ verdict: 'hidden', reason: 'label_stale' })
+    })
+
+    it("Carol's model is not given it: what a turn's model reads keeps the strict rule", async () => {
+      const a = answer('R says revenue grew.', { cited: [R] }, null)
+      const w = world([a])
+      w.deps.strictLabels = async () => false
+      const rows = (await includableRows(reader(CAROL), session, [a], { deps: w.deps })) as Array<Record<string, unknown>>
+      expect(rows[0]).to.include({ content: '' })
+    })
+  })
+
   describe('every failed check hides', () => {
     it("a check that cannot answer hides Dana's answer from Carol as unchecked; Dana keeps her own, as the per-record view shows it", async () => {
       const a = answer('R says.', {}, { direct: { records: [R] } })
@@ -2124,6 +2246,18 @@ describe('the reader check: who may see an answer', () => {
       expect(consentedView(odd, { sharedText: (text) => text })).to.not.have.property('confidence')
     })
 
+    // Night test G4 (2026-12-12): a harness answer that ran code read nothing private, yet the others were told it used
+    // content they don't have access to. What is true of a label that can't be relied on is whose access made it.
+    it("an answer whose label is incomplete reads as made with its asker's access, never as content the reader lacks", () => {
+      const ran = answer('F(15) is 610.', {}, { complete: false, incomplete: ['harness_label_incomplete'] })
+      const shown = hiddenRowFor(ran, { verdict: 'hidden', reason: 'label_incomplete' }, { userId: CAROL })
+      expect(shown.content).to.equal("You can't see this answer. It was made with the access of the person who asked.")
+      expect(shown.answerHidden).to.include({ reason: 'personal' })
+      // A stop before its label was whole still says it was stopped.
+      const stopped = { ...ran, status: 'stopped' }
+      expect((hiddenRowFor(stopped, { verdict: 'hidden', reason: 'label_incomplete' }, { userId: CAROL }).answerHidden as { reason: string }).reason).to.equal('stopped')
+    })
+
     it("a person's own failed run hides from them as an answer does", () => {
       const failed = { ...answer('Error quoting R.'), messageType: 'error', errorCode: 'X' }
       const shown = hiddenRowFor(failed, { verdict: 'hidden', reason: 'sources' })
@@ -2295,15 +2429,19 @@ describe('the reader check: who may see an answer', () => {
       expect(await told(BOB, a, world([a]))).to.deep.equal({ content: 'The person who asked stopped this answer.', reason: 'stopped' })
     })
 
-    it("an earlier answer, or a label that can't be relied on, is never told apart from restricted records", async () => {
+    it("an earlier answer, or a missing label, is never told apart from restricted records", async () => {
       const own = answer('From your tracker.', {}, { direct: { personal: [DANA] } })
       const followUp = answer('144.', {}, { parents: [{ id: own._id, ver: own.labelVer, mode: 'full' }] })
-      const partial = answer('Partly labelled.', {}, { complete: false, incomplete: ['untagged_prompt_part:tool'] })
       const unlabelled = answer('No label.', {}, null)
-      const w = world([own, followUp, partial, unlabelled])
-      for (const row of [followUp, partial, unlabelled]) {
+      const w = world([own, followUp, unlabelled])
+      for (const row of [followUp, unlabelled]) {
         expect(await told(CAROL, row, w), String(row.content)).to.deep.equal({ content: U3, reason: 'no_access' })
       }
+    })
+
+    it("an incomplete label reads as made with its asker's access: it may have read nothing the reader lacks", async () => {
+      const partial = answer('Partly labelled.', {}, { complete: false, incomplete: ['untagged_prompt_part:tool'] })
+      expect((await told(CAROL, partial, world([partial]))).reason).to.equal('personal')
     })
 
     it('says one class only, the first that applies', async () => {
@@ -2356,9 +2494,9 @@ describe('the reader check: who may see an answer', () => {
         expect(JSON.stringify(view)).to.not.include('Two paragraphs')
       }
       expect(JSON.stringify(await viewOf(DANA, a, w))).to.include('Two paragraphs so far.')
-      // Not stopped, the same label keeps the note of any hidden answer.
+      // Not stopped, the same label says whose access made it.
       const b = answer('Partly labelled.', {}, { complete: false, incomplete: ['no_final_event'] })
-      expect(await viewOf(BOB, b, world([b]))).to.deep.include({ answerHidden: { redacted: true, reason: 'no_access' } })
+      expect(await viewOf(BOB, b, world([b]))).to.deep.include({ answerHidden: { redacted: true, reason: 'personal' } })
     })
 
     it('one stopped after its label came is judged by that label, as any answer', async () => {
