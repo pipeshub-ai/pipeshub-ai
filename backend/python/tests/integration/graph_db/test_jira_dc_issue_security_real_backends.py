@@ -24,6 +24,7 @@ from unittest.mock import AsyncMock, MagicMock
 import pytest
 
 from app.config.constants.arangodb import CollectionNames, Connectors
+from app.connectors.core.base.connector.source_user_listing import SourceUserListing
 from app.connectors.core.base.data_processor.data_source_entities_processor import (
     DataSourceEntitiesProcessor,
 )
@@ -731,10 +732,10 @@ def _reporter(label: str, updated: str, key: str, name: str) -> dict:
 
 async def test_an_address_given_to_a_new_account_takes_nothing_the_old_account_was_granted(world: dict[str, Any]) -> None:
     """dave reads PROJ-21, PROJ-23 and PROJ-24 only as their reporter. His Jira user is deactivated and a new user, named
-    on no issue, gets his address, on a user list cut short: the same PipesHub user stays linked through it, but those
-    issues (not read again, nothing on them changed) are no longer his, and an issue naming the old user read in that
-    run is not granted to him. An issue that names the new account, when read, is his again; two later syncs keep it.
-    Everyone else keeps what they read."""
+    on no issue, gets his address, on a user list cut short that shows the old user deactivated: the same PipesHub user
+    stays linked through it, but those issues (not read again, nothing on them changed) are no longer his, and an issue
+    naming the old user read in that run is not granted to him. An issue that names the new account, when read, is his
+    again; two later syncs keep it. Everyone else keeps what they read."""
     by_key = await _sync_browse_project(world, [{"type": "reporter"}])
     assert not await _mismatches(world, _browse_readers(), by_key)
     connector, processor, connector_id = world["connector"], world["processor"], world["connector_id"]
@@ -743,9 +744,10 @@ async def test_an_address_given_to_a_new_account_takes_nothing_the_old_account_w
     listed = [*(u for u in _users(world) if u.source_user_id != PEOPLE["dave"]), new_dave]
 
     connector._stored_app_users = await processor.get_all_app_users(connector_id)
-    # The user list was cut short: it showed the new account, not the old one.
+    # The user list was cut short: it showed the new account, and the old one deactivated.
     connector._user_read_unfinished = True
-    connector._seen_user_keys = connector._listed_user_keys = {u.source_user_id for u in listed}
+    connector._listed_user_keys = {u.source_user_id for u in listed}
+    connector._seen_user_keys = connector._listed_user_keys | {PEOPLE["dave"]}
     await connector._link_app_users(listed)  # what a sync and a link pass between syncs both do
     readers = {key: who - {"dave"} for key, who in _browse_readers().items()}
     assert not await _mismatches(world, readers, by_key)
@@ -768,6 +770,13 @@ async def test_an_address_given_to_a_new_account_takes_nothing_the_old_account_w
         await connector._withdraw_ineligible_app_users(listed)
         await connector._link_app_users(listed)
         assert not await _mismatches(world, readers, by_key)
+
+
+def _read_in_full(connector: JiraDataCenterConnector, listed: list[AppUser]) -> None:
+    """The state a user read in full through ``/user/list`` leaves, listing ``listed``."""
+    connector._listed_user_keys = connector._seen_user_keys = {u.source_user_id for u in listed}
+    connector._user_listing = SourceUserListing(includes_inactive=True)
+    connector._user_listing.finish()
 
 
 async def _add_dave_twin(world: dict[str, Any]) -> None:
@@ -877,6 +886,7 @@ async def test_a_user_already_linked_elsewhere_that_takes_an_address_reads_its_i
                     email=_email("dave", run), full_name="carol", is_active=True)
     listed = [*(u for u in _users(world) if u.source_user_id not in {PEOPLE["dave"], PEOPLE["carol"]}), moved]
     connector._stored_app_users = await processor.get_all_app_users(connector_id)
+    _read_in_full(connector, listed)
     await connector._link_app_users(listed)
     assert PEOPLE["carol"] in connector._newly_listed_user_keys
     saved = await connector.issues_sync_point.read_sync_point(PEOPLE_REREAD_KEY)
@@ -910,6 +920,7 @@ async def test_a_guest_whose_address_goes_to_a_new_account_loses_what_the_old_ac
                        org_id=org_id, email=gina.email, full_name="gina", is_active=True)
     listed = [*_users(world), new_gina]
     connector._stored_app_users = await processor.get_all_app_users(connector_id)
+    _read_in_full(connector, listed)
     await connector._link_app_users(listed)
 
     assert not await graph.filter_accessible_record_ids([by_key["PROJ-21"]], "JIRAUSER20001", org_id)

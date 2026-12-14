@@ -2392,11 +2392,13 @@ class JiraDataCenterConnector(JiraDataCenterPermissionsMixin, BaseConnector):
         (https://confluence.atlassian.com/adminjiraserver/create-edit-or-remove-a-user-938847025.html), and a new user
         gets a new key (https://confluence.atlassian.com/jirasoftware/jira-software-8-4-x-upgrade-notes-1044101987.html).
         That user's grants were written for the old account, and an issue naming it is not read again when nothing on
-        it changes, so they go first, by the user's node, and the old account stops counting as linked this run (on a
-        user list not read in full, ``_linked_not_read`` would resolve an issue naming it to the address). A failed
-        removal raises before anything is linked, and the next pass finds the old link and tries again. The link itself
-        is written by ``on_new_app_users`` as before. Groups, roles and projects are written again after this, and
-        issues naming the new account are read again because it is newly listed (``_note_newly_listed``)."""
+        it changes, so they go first, by the user's node, and the old account stops counting as linked this run. Since
+        two live users can share an address, this needs a complete user read (``_directory_read_complete``, listing not
+        cut) or a row showing the old account deactivated: on any other read the old account may only be unread, so
+        nothing is removed and it keeps its last complete state. A failed removal raises before anything is linked, and
+        the next pass finds the old link and tries again. The link itself is written by ``on_new_app_users`` as before.
+        Groups, roles and projects are written again after this, and issues naming the new account are read again
+        because it is newly listed (``_note_newly_listed``)."""
         listed: dict[str, list[AppUser]] = defaultdict(list)
         for user in jira_users:
             if user.email and user.source_user_id:
@@ -2410,9 +2412,12 @@ class JiraDataCenterConnector(JiraDataCenterPermissionsMixin, BaseConnector):
                 stored[link.email.lower()].append(link)
         # shortcut: an address held by two accounts on either side is left as it was, since the email upsert cannot
         # place two accounts on one address; revisit with links keyed by account.
+        complete = self._directory_read_complete() and self._user_listing is not None and not self._user_listing.is_cut
+        deactivated = self._seen_user_keys - self._listed_user_keys
         changes = [
             (stored[email][0], users[0]) for email, users in listed.items()
             if len(users) == 1 and len(stored.get(email, [])) == 1 and stored[email][0].source_user_id != users[0].source_user_id
+            and (complete or stored[email][0].source_user_id in deactivated)
         ]
         replaced = [old for old, _new in changes]
         # A new holder already linked at another address is not newly listed, yet its issues granted that address:

@@ -23,6 +23,7 @@ from app.connectors.sources.atlassian.jira_data_center.connector import (
 from app.connectors.sources.atlassian.jira_data_center_personal.connector import (
     JiraDataCenterPersonalConnector,
 )
+from app.connectors.core.base.connector.source_user_listing import SourceUserListing
 from app.exceptions.graph_db_exceptions import GraphQueryError
 from app.models.entities import AppUser, RecordType, TicketRecord
 from app.models.permission import EntityType, Permission, PermissionType
@@ -443,7 +444,8 @@ class TestAnAddressGivenToANewAccount:
     is left as it was."""
 
     @staticmethod
-    def _linking(stored: list[AppUser]) -> tuple[JiraDataCenterConnector, MagicMock]:
+    def _linking(stored: list[AppUser], listed: list[AppUser]) -> tuple[JiraDataCenterConnector, MagicMock]:
+        """A user read in full that listed ``listed``; a test of another read changes the read state."""
         c = _connector()
         calls = MagicMock()
         calls.attach_mock(AsyncMock(return_value=3), "remove")
@@ -451,12 +453,15 @@ class TestAnAddressGivenToANewAccount:
         c.data_entities_processor.remove_user_node_access_to_connector = calls.remove
         c.data_entities_processor.on_new_app_users = calls.link
         c._stored_app_users = stored
+        c._listed_user_keys = c._seen_user_keys = {u.source_user_id for u in listed}
+        c._user_listing = SourceUserListing(includes_inactive=True)
+        c._user_listing.finish()
         return c, calls
 
     async def test_the_old_accounts_grants_go_by_node_before_the_new_account_is_linked(self) -> None:
         near = [_linked(e, e, f"node-{e}") for e in ("dd@x.com", "d@x.co", "d@y.com")]
-        c, calls = self._linking([_linked("JIRAUSER10001", "D@x.com", "node-old"), *near])
         listed = [_linked("JIRAUSER10900", "d@x.com"), *near]
+        c, calls = self._linking([_linked("JIRAUSER10001", "D@x.com", "node-old"), *near], listed)
 
         await c._link_app_users(listed)
 
@@ -467,12 +472,12 @@ class TestAnAddressGivenToANewAccount:
         """A user with no org membership (a guest another connector wrote) is not among the stored org members, but
         their link changes hands the same way: it is read from the store's links, guests included."""
         member = _linked("m-key", "m@x.com", "node-m")
-        c, calls = self._linking([member])
+        listed = [member, _linked("JIRAUSER10900", "g@x.com")]
+        c, calls = self._linking([member], listed)
         c.data_entities_processor.get_app_user_links = AsyncMock(return_value=[
             SimpleNamespace(id="node-m", source_user_id="m-key", email="m@x.com"),
             SimpleNamespace(id="node-guest", source_user_id="JIRAUSER10001", email="g@x.com"),
         ])
-        listed = [member, _linked("JIRAUSER10900", "g@x.com")]
 
         await c._link_app_users(listed)
 
@@ -482,7 +487,7 @@ class TestAnAddressGivenToANewAccount:
     async def test_the_link_pass_between_syncs_strips_before_it_links(self) -> None:
         """The link pass reads the stored links itself, so an instance that ran no sync still strips first."""
         old, new = _linked("JIRAUSER10001", "d@x.com", "node-old"), _linked("JIRAUSER10900", "d@x.com")
-        c, calls = self._linking([])
+        c, calls = self._linking([], [new])
         c.data_source = MagicMock()
         c._read_server_version = AsyncMock()
 
@@ -499,17 +504,39 @@ class TestAnAddressGivenToANewAccount:
 
         assert calls.mock_calls == [call.remove("c", "node-old"), call.link([new])]
 
-    async def test_a_replaced_account_is_not_resolved_on_a_user_list_cut_short(self) -> None:
-        """A cut-short list shows the new account and not the old one: the old account must not count as a linked
-        account the list did not show, or an issue naming it would be granted to the address."""
+    @pytest.mark.parametrize("read", ["unfinished", "search_fallback", "listing_cut"])
+    async def test_a_read_not_complete_removes_nothing(self, read: str) -> None:
+        """Two live users can share an address, and a read not complete (stopped early, the capped search fallback,
+        an end Jira did not state) may just have left the old account out: it keeps its grants and its last state."""
         old, other = _linked("JIRAUSER10001", "d@x.com", "node-old"), _linked("o-key", "o@x.com", "node-o")
         new = _linked("JIRAUSER10900", "d@x.com")
-        c, _calls = self._linking([old, other])
-        c._user_read_unfinished = True
-        c._seen_user_keys = c._listed_user_keys = {"JIRAUSER10900"}
+        c, calls = self._linking([old, other], [new])
+        if read == "unfinished":
+            c._user_read_unfinished = True
+        elif read == "search_fallback":
+            c._user_bulk_incomplete = True
+        else:
+            c._user_listing.cut("the user list did not say it ended")
 
         await c._link_app_users([new])
 
+        assert calls.mock_calls == [call.link([new])]
+        assert c._stored_app_users == [old, other]
+        if read != "listing_cut":  # only a read not in full resolves the accounts it did not show
+            assert c._linked_not_read() == [old, other], "the old account keeps its last complete state"
+
+    async def test_a_cut_short_read_that_shows_the_old_account_deactivated_removes_its_grants(self) -> None:
+        """The old account's own row says it is deactivated: that is evidence on any read, and it no longer counts as
+        linked, so an issue naming it is not granted to the address."""
+        old, other = _linked("JIRAUSER10001", "d@x.com", "node-old"), _linked("o-key", "o@x.com", "node-o")
+        new = _linked("JIRAUSER10900", "d@x.com")
+        c, calls = self._linking([old, other], [new])
+        c._user_read_unfinished = True
+        c._seen_user_keys = {"JIRAUSER10900", "JIRAUSER10001"}
+
+        await c._link_app_users([new])
+
+        assert calls.mock_calls == [call.remove("c", "node-old"), call.link([new])]
         assert "JIRAUSER10001" not in c._grant_directory({"JIRAUSER10900": new})
         assert c._linked_not_read() == [other], "an account the list merely did not show keeps its state"
         grant = Permission(entity_type=EntityType.USER, external_id="JIRAUSER10001", type=PermissionType.READ)
@@ -529,9 +556,9 @@ class TestAnAddressGivenToANewAccount:
         """Jira does not keep emails unique, and the email upsert cannot place two accounts on one address: such an
         address removes nothing and every stored account keeps counting as linked, over several passes."""
         stored = [_linked(k, "d@x.com", f"node-{k}") for k in stored_keys]
-        c, calls = self._linking(list(stored))
-        c._user_read_unfinished = cut_short
         listed = [_linked(k, "d@x.com") for k in listed_keys]
+        c, calls = self._linking(list(stored), listed)
+        c._user_read_unfinished = cut_short
 
         for _ in range(3):
             c._stored_app_users = list(stored)
@@ -552,7 +579,7 @@ class TestAnAddressGivenToANewAccount:
         old address. B is queued for reread, saved before any grant is removed, and the queue already pending stays."""
         a, b_before = _linked("A", "x@x.com", "node-x"), _linked("B", "y@x.com", "node-y")
         b_now = _linked("B", "x@x.com")
-        c, calls = self._linking([a, b_before])
+        c, calls = self._linking([a, b_before], [b_now])
         self._queue(c, calls, {"accounts": json.dumps(["N"]), "generation": 4, "base": 0})
 
         await c._link_app_users([b_now])
@@ -565,7 +592,7 @@ class TestAnAddressGivenToANewAccount:
 
     async def test_a_failed_strip_leaves_the_new_holder_queued(self) -> None:
         a, b_before, b_now = _linked("A", "x@x.com", "node-x"), _linked("B", "y@x.com", "node-y"), _linked("B", "x@x.com")
-        c, calls = self._linking([a, b_before])
+        c, calls = self._linking([a, b_before], [b_now])
         self._queue(c, calls)
         calls.remove.side_effect = GraphQueryError("graph down")
 
@@ -577,17 +604,18 @@ class TestAnAddressGivenToANewAccount:
 
     async def test_a_new_account_is_not_queued_twice(self) -> None:
         """A new holder never linked is queued by ``_note_newly_listed`` already: no second admission."""
-        c, calls = self._linking([_linked("A", "x@x.com", "node-x")])
+        new = _linked("B", "x@x.com")
+        c, calls = self._linking([_linked("A", "x@x.com", "node-x")], [new])
         self._queue(c, calls)
 
-        await c._link_app_users([_linked("B", "x@x.com")])
+        await c._link_app_users([new])
 
         calls.save.assert_not_awaited()
         calls.remove.assert_awaited_once_with("c", "node-x")
 
     async def test_the_link_pass_queues_a_new_holder_already_linked_elsewhere(self) -> None:
         a, b_before, b_now = _linked("A", "x@x.com", "node-x"), _linked("B", "y@x.com", "node-y"), _linked("B", "x@x.com")
-        c, calls = self._linking([])
+        c, calls = self._linking([], [b_now])
         self._queue(c, calls)
         c.data_source = MagicMock()
         c._read_server_version = AsyncMock()
@@ -608,7 +636,7 @@ class TestAnAddressGivenToANewAccount:
 
     async def test_a_failed_removal_leaves_the_old_link_so_the_next_pass_tries_again(self) -> None:
         old, new = _linked("JIRAUSER10001", "d@x.com", "node-old"), _linked("JIRAUSER10900", "d@x.com")
-        c, calls = self._linking([old])
+        c, calls = self._linking([old], [new])
         calls.remove.side_effect = GraphQueryError("graph down")
 
         with pytest.raises(GraphQueryError):
@@ -624,7 +652,7 @@ class TestAnAddressGivenToANewAccount:
     async def test_a_later_pass_takes_nothing_once_the_link_names_the_new_account(self) -> None:
         """Jira still shows the old user deactivated, but the stored link names the new one: nothing is removed."""
         new = _linked("JIRAUSER10900", "d@x.com", "node-d")
-        c, calls = self._linking([new])
+        c, calls = self._linking([new], [new])
         c.data_entities_processor.withdraw_app_user_access = AsyncMock()
         c._licensed_keys = {"JIRAUSER10900"}
         c._listed_user_keys = {"JIRAUSER10900"}
