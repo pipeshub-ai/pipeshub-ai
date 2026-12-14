@@ -22,7 +22,7 @@ from object_store_behaviour_fakes import (
 
 from app.connectors.core.base.connector.connector_service import BaseConnector
 from app.services.notification.types import NotificationSeverity
-from tests.support.log_capture import assert_text_free
+from tests.support.log_capture import assert_text_free, logged_line
 
 DENIED = ["logs-1", "logs-2"]
 
@@ -294,8 +294,8 @@ async def test_listing_logs_carry_the_status_and_the_vendor_reason(caplog) -> No
 
     await sync_fails(connector.run_sync)
 
-    line = next(r for r in caplog.records if r.getMessage() == "connector.bucket_list_failed")
-    assert (line.levelno, line.status, line.error_code) == (logging.ERROR, 503, "SlowDown")
+    line = logged_line(caplog.records, logging.ERROR, "connector.bucket_list_failed")
+    assert (line.status, line.error_code) == (503, "SlowDown")
     assert_text_free(caplog.records, "Please reduce your request rate")
 
 

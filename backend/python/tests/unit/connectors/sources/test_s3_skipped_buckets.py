@@ -4,6 +4,7 @@ import logging
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
+from botocore.exceptions import SSLError
 
 from app.connectors.core.base.connector.connector_service import ConnectorInitError
 from app.connectors.core.registry.filters import (
@@ -19,7 +20,11 @@ from app.connectors.sources.s3.base_connector import (
     _scrubbed,
 )
 from app.services.notification.types import NotificationSeverity
-from tests.support.log_capture import assert_text_free, logged_line
+from app.sources.external.cloudflare_r2.cloudflare_r2 import (
+    _ssl_error_text as r2_ssl_error_text,
+)
+from app.sources.external.minio.minio import _unexpected_error_text as minio_error_text
+from tests.support.log_capture import assert_text_free, failure_line, logged_line
 from tests.unit.connectors.sources.test_s3_base_connector import (  # noqa: F401 - fixtures
     _make_response,
     mock_config_service,
@@ -142,8 +147,8 @@ class TestRunSkipsBuckets:
         assert s3_connector.notify.await_count == 1
         kw = s3_connector.notify.await_args.kwargs
         assert "b (AccessDenied)" in kw["message"]
-        warned = [r for r in caplog.records if r.getMessage() == "connector.bucket_skipped"]
-        assert len(warned) == 1 and warned[0].bucket == "b" and warned[0].error_code == "AccessDenied"
+        warned = logged_line(caplog.records, logging.WARNING, "connector.bucket_skipped")
+        assert warned.bucket == "b" and warned.error_code == "AccessDenied"
 
     @pytest.mark.asyncio
     async def test_notification_and_logs_carry_no_secrets_or_raw_errors(self, s3_connector, caplog) -> None:  # noqa: F811
@@ -229,10 +234,8 @@ class TestRound3:
         s3_connector.notify = AsyncMock()
         with caplog.at_level(logging.DEBUG):
             assert await s3_connector.test_connection_and_access() is True
-        lines = [r for r in caplog.records if r.getMessage() == "connector.bucket_skipped"]
-        assert len(lines) == 1
-        assert lines[0].levelno == logging.WARNING
-        assert (lines[0].bucket, lines[0].reason, lines[0].error_code) == ("gone", "not_found", "NoSuchBucket")
+        line = logged_line(caplog.records, logging.WARNING, "connector.bucket_skipped")
+        assert (line.bucket, line.reason, line.error_code) == ("gone", "not_found", "NoSuchBucket")
         message = s3_connector.notify.await_args.kwargs["message"]
         assert "gone (NoSuchBucket)" in message and "Check the name" in message
 
@@ -275,6 +278,60 @@ class TestRound3:
         await _run_buckets(s3_connector, names)
         message = s3_connector.notify.await_args.kwargs["message"]
         assert "b (NoSuchBucket)" in message and "records and group are removed" in message
+
+
+    @pytest.mark.asyncio
+    async def test_a_404_that_names_no_code_does_not_promise_a_removal(self, s3_connector) -> None:  # noqa: F811
+        # Only a NoSuchBucket the store names marks a bucket for removal; a bare 404 can come from a proxy.
+        names = ["a", "b"]
+        source = _source()
+        source.list_objects_v2 = AsyncMock(
+            side_effect=lambda Bucket, **_: _make_response(False, error="", status_code=404)
+            if Bucket == "b" else _make_response(True, data={})
+        )
+        _prepare_run(s3_connector, source, names)
+        await _run_buckets(s3_connector, names)
+        message = s3_connector.notify.await_args.kwargs["message"]
+        assert "b (NoSuchBucket)" in message and "records and group are removed" not in message
+
+    @pytest.mark.asyncio
+    async def test_unfiltered_setup_warns_of_a_refused_bucket_listed_before_a_readable_one(
+        self, s3_connector, caplog,  # noqa: F811
+    ) -> None:
+        s3_connector.data_source = _source(denied={"a"}, list_buckets_ok=True)
+        s3_connector.data_source.list_buckets = AsyncMock(
+            return_value=_make_response(True, data={"Buckets": [{"Name": "a"}, {"Name": "b"}]})
+        )
+        s3_connector.notify = AsyncMock()
+        with caplog.at_level(logging.WARNING):
+            assert await s3_connector.test_connection_and_access() is True
+        assert "a (AccessDenied)" in s3_connector.notify.await_args.kwargs["message"]
+        assert logged_line(caplog.records, logging.WARNING, "connector.bucket_skipped").bucket == "a"
+
+
+class TestConnectionAdvice:
+    """A store client's own advice for a connection it could not open has no HTTP status and no store code."""
+
+    @pytest.mark.parametrize(
+        ("error", "advice"),
+        [
+            (
+                lambda: minio_error_text(
+                    SSLError(endpoint_url="https://10.0.0.5:9000", error="[SSL: WRONG_VERSION_NUMBER] wrong version")
+                ),
+                "Use an http:// endpoint URL",
+            ),
+            (
+                lambda: r2_ssl_error_text(
+                    SSLError(endpoint_url="https://x.r2.cloudflarestorage.com", error="SSLV3_ALERT_HANDSHAKE_FAILURE")
+                ),
+                "check the Account ID",
+            ),
+        ],
+    )
+    def test_the_advice_is_shown_not_a_bare_error(self, error, advice) -> None:
+        shown = _reason(_make_response(False, error=error()))
+        assert advice in shown and shown != "(Error)"
 
 
 class TestCredentialText:
@@ -467,7 +524,7 @@ class TestTheErrorCodeIsKept:
         s3_connector.notify = AsyncMock()
         with caplog.at_level(logging.ERROR), pytest.raises(ConnectorInitError):
             await s3_connector.test_connection_and_access()
-        line = next(r for r in caplog.records if r.getMessage() == "connector.connection_test_failed")
+        line = logged_line(caplog.records, logging.ERROR, "connector.connection_test_failed")
         assert line.error_code == "AccessDenied"
 
     @pytest.mark.asyncio
@@ -479,7 +536,7 @@ class TestTheErrorCodeIsKept:
         s3_connector.notify = AsyncMock()
         with caplog.at_level(logging.ERROR), pytest.raises(ConnectorInitError):
             await s3_connector.test_connection_and_access()
-        line = next(r for r in caplog.records if r.getMessage() == "connector.connection_test_failed")
+        line = logged_line(caplog.records, logging.ERROR, "connector.connection_test_failed")
         assert line.error_code == "AccessDenied"
 
 
@@ -500,7 +557,7 @@ class TestErrorTextIsNeverLogged:
         s3_connector._sync_bucket = sync_bucket
         with caplog.at_level(logging.DEBUG):
             await _run_buckets(s3_connector, names)
-        assert any(r.getMessage() == "connector.bucket_sync_failed" for r in caplog.records)
+        failure_line(caplog.records, "connector.bucket_sync_failed", "internal", logging.ERROR)
         assert_text_free(caplog.records, SECRET, "internal.example", "arn:aws")
 
     @pytest.mark.asyncio
@@ -513,7 +570,7 @@ class TestErrorTextIsNeverLogged:
         s3_connector.notify = AsyncMock()
         with caplog.at_level(logging.DEBUG), pytest.raises(ConnectorInitError):
             await s3_connector.test_connection_and_access()
-        assert any(r.getMessage() == "connector.connection_test_failed" for r in caplog.records)
+        failure_line(caplog.records, "connector.connection_test_failed", "internal", logging.ERROR)
         assert_text_free(caplog.records, SECRET, "internal.example")
 
 

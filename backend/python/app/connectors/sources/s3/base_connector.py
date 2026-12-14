@@ -34,6 +34,7 @@ from app.config.constants.http_status_code import HttpStatusCode
 from app.connectors.core.base.connector.connector_service import (
     BaseConnector,
     ConnectorInitError,
+    IncompleteSyncError,
 )
 from app.connectors.core.base.data_processor.data_source_entities_processor import (
     DataSourceEntitiesProcessor,
@@ -292,7 +293,9 @@ def _response_code(response: object) -> str:
 
 _CREDENTIAL_CODES = {"InvalidAccessKeyId", "SignatureDoesNotMatch", "InvalidArgument", "InvalidClientTokenId"}
 # 403s that a bucket policy does not fix: the store's own sentence (scrubbed) says what to fix.
-_SHOWN_TEXT_CODES = _CREDENTIAL_CODES | {"RequestTimeTooSkewed", "ExpiredToken"}
+# A store client's own fixed advice for a connection it could not open (no HTTP status, no store code).
+_CONNECTION_ADVICE_CODES = {"HttpsNotServed", "TlsHandshakeRefused"}
+_SHOWN_TEXT_CODES = _CREDENTIAL_CODES | {"RequestTimeTooSkewed", "ExpiredToken"} | _CONNECTION_ADVICE_CODES
 # The only refusal a policy grant fixes; _response_code gives it to a 403 that names no code.
 _ACCESS_DENIED = "AccessDenied"
 
@@ -467,6 +470,9 @@ class S3CompatibleBaseConnector(BaseConnector):
         self._unreadable_buckets: dict[str, str] = {}
         self._unlisted_buckets: dict[str, str] = {}
         self._failed_buckets: dict[str, str] = {}
+        # Buckets this run left for removal by the next one: the store named them NoSuchBucket for the first
+        # time, or their removal did not finish.
+        self._removal_pending: set[str] = set()
         # A folder that failed to list, as (reason, code), until its bucket's folders are all listed;
         # then a folder of a bucket with a readable folder, by "bucket/folder/", skipped on its own.
         self._prefix_problems: dict[tuple[str, str], tuple[str, str]] = {}
@@ -613,6 +619,7 @@ class S3CompatibleBaseConnector(BaseConnector):
         self._unreadable_buckets = {}
         self._unlisted_buckets = {}
         self._failed_buckets = {}
+        self._removal_pending = set()
         self._prefix_problems = {}
         self._folder_problems = {}
         self._bucket_groups_written = set() if full else None
@@ -674,7 +681,7 @@ class S3CompatibleBaseConnector(BaseConnector):
                 + (
                     " A bucket the store still reports as missing (NoSuchBucket) on the next sync is treated as "
                     "deleted: its records and group are removed."
-                    if any(c in _NOT_FOUND_CODES for c in self._unlisted_buckets.values()) else ""
+                    if self._removal_pending & self._unlisted_buckets.keys() else ""
                 ),
             )
         if self._failed_buckets:
@@ -699,7 +706,13 @@ class S3CompatibleBaseConnector(BaseConnector):
         problems = {**self._unreadable_buckets, **self._unlisted_buckets, **self._failed_buckets}
         if attempted and all(b in problems for b in attempted):
             # Nothing was synced, so the run must not show as a success or a partial one.
-            raise RuntimeError(f"{self.connector_name.value} sync failed for bucket(s): {names(problems)}")
+            error = f"{self.connector_name.value} sync failed for bucket(s): {names(problems)}"
+            if problems.keys() <= self._removal_pending:
+                # Only buckets the next run removes. A failure that cuts a full sync short owes a full sync, whose
+                # prep clears the sync points and with them the first NoSuchBucket, so the bucket would never be
+                # removed. This failure owes none, and nothing of these buckets is unlinked: they are kept as stored.
+                raise IncompleteSyncError(error)
+            raise RuntimeError(error)
 
     def _paced(self) -> AbstractAsyncContextManager[None]:
         """One request's share of the declared rate limit, shared by every bucket of the connector."""
@@ -872,7 +885,9 @@ class S3CompatibleBaseConnector(BaseConnector):
             await self.notify(
                 type=NotificationType.CONNECTOR_SYNC_ERROR,
                 title=self._notification_title("Failed to list buckets"),
-                message=f"Failed to list buckets ({code}). Check the credentials. {self.list_grant_hint}",
+                # A grant fixes only a refusal; a wrong key, a skewed clock or a throttle is not one.
+                message=f"Failed to list buckets ({code}). Check the credentials."
+                + (f" {self.list_grant_hint}" if code == _ACCESS_DENIED else ""),
                 severity=NotificationSeverity.ERROR,
             )
             raise ConnectionError(f"Failed to list {self.connector_name} buckets ({code})")
@@ -944,10 +959,13 @@ class S3CompatibleBaseConnector(BaseConnector):
                 self._unlisted_buckets.pop(bucket_name, None)
                 for key in [k for k in self._prefix_problems if k[0] == bucket_name]:
                     del self._prefix_problems[key]
-                await remove_container(
+                if not await remove_container(
                     self.data_entities_processor, self.connector_id, bucket_name,
                     f"now that {bucket_name} no longer exists", self.logger,
-                )
+                ):
+                    # Still reported until it is gone; the next sync, told NoSuchBucket again, retries the removal.
+                    self._failed_buckets[bucket_name] = "RemovalFailed"
+                    self._removal_pending.add(bucket_name)
                 return
             listed |= prefix_listed
             complete = complete and prefix_complete
@@ -1295,6 +1313,7 @@ class S3CompatibleBaseConnector(BaseConnector):
             if sync_point and sync_point.get("no_such_bucket"):
                 raise _BucketGone(bucket_name)
             await self.record_sync_point.update_sync_point(sync_point_key, {"no_such_bucket": True})
+            self._removal_pending.add(bucket_name)
         if listing_failed:
             return listed, False
         checkpoint = listing_checkpoint(failed.checkpoint(max_timestamp), listing_started_at)
@@ -1683,21 +1702,24 @@ class S3CompatibleBaseConnector(BaseConnector):
                 if _response_code(response) == _ACCESS_DENIED else ""
             )
             return _AccessProblem(f"Could not list buckets {_reason(response)}.{hint}", _response_code(response))
-        problems = []
+        problems: dict[str, _AccessProblem] = {}
         for bucket in response.data["Buckets"]:
             name = bucket.get("Name")
             if not name or not name_passes_filter(self.sync_filters, "buckets", name):
                 continue
             problem, partial = await self._bucket_folders_problem(name, prefixes)
             if problem is None:
-                await self._warn_unreadable({}, partial)
+                # Stops at the first readable bucket: probing every bucket of a large account would make each
+                # connection test as slow as a listing of all of them. The sync reports the buckets not probed.
+                await self._warn_unreadable({b: getattr(p, "code", "Error") for b, p in problems.items()}, partial)
                 return None
-            problems.append(problem)
+            problems[name] = problem
         if not problems:
             return None
+        first = next(iter(problems.values()))
         return _AccessProblem(
-            f"{problems[0]} None of the {len(problems)} listed bucket(s) could be read.",
-            getattr(problems[0], "code", "Error"),
+            f"{first} None of the {len(problems)} listed bucket(s) could be read.",
+            getattr(first, "code", "Error"),
         )
 
     async def _warn_unreadable(self, buckets: dict[str, str], folders: dict[str, str]) -> None:
