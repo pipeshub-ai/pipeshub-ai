@@ -540,6 +540,48 @@ def test_a_fall_another_process_makes_after_released_bytes_drained_is_still_held
     assert 1.0 * GIB - short - 0.02 * GIB <= base - ledger._base <= 1.0 * GIB + 2
 
 
+def _a_pool_turning_over_every_sample(samples: int, *, ramp: bool) -> list[float]:
+    """Six records at 6x declared, one released and one replacement admitted every sample; each release's bytes stay in the reading
+    for three samples. *ramp*: a record's memory rises linearly to 6x over the 90 s horizon, else it holds 6x from its admission."""
+    ledger = _ledger(first=1.0)
+    admitted = {key: 0.0 for key in range(1, 7)}
+    for key in admitted:
+        ledger.reserve(HEAVY, key, 0.0)
+    ledger._sized = True
+    ledger._ratio.value = 6.0
+
+    def holds(age: float) -> float:
+        return DECLARED[HEAVY] * 6.0 * (min(1.0, age / HORIZON) if ramp else 1.0)
+
+    t, key, draining, ratios = 90.0, 7, [], []
+    ledger.observe(_snap(1.0 + sum(holds(t - a) for a in admitted.values())), t)
+    for _ in range(samples):
+        t += 15.0
+        oldest = min(admitted, key=admitted.get)
+        ledger.settle(HEAVY, oldest, t - 1.0, released=True)
+        gone = holds(t - 1.0 - admitted.pop(oldest))
+        ledger.reserve(HEAVY, key, t - 1.0)
+        admitted[key] = t - 1.0
+        key += 1
+        draining = [(n - 1, b) for n, b in draining if n > 1] + [(3, gone)]
+        ledger.observe(_snap(1.0 + sum(holds(t - a) for a in admitted.values()) + sum(b for _, b in draining)), t)
+        ratios.append(ledger.ratio)
+    return ratios
+
+
+def test_a_replacement_that_lands_over_its_horizon_does_not_raise_the_ratio() -> None:
+    assert max(_a_pool_turning_over_every_sample(16, ramp=True)) <= 6.0 * 1.01
+
+
+def test_a_replacement_that_holds_its_size_at_once_is_read_at_its_declared_size_not_the_cap() -> None:
+    """A record admitted since the last reading is taken to hold its declared size (``observed_ratio``, for the learner as for the record
+    tick): a replacement that already holds 6x reads one record's 5x too high over the five read, (5.4 - 0.15) / 0.75 = 7, not the cap.
+    This pins that bias at its value: a reader that learns what a fresh record holds should lower the expected 7.0 here."""
+    ratios = _a_pool_turning_over_every_sample(16, ramp=False)
+    assert max(ratios) == pytest.approx(7.0, rel=0.01)
+    assert max(ratios) < MAX_COMMITTED_RATIO
+
+
 def test_memory_another_process_freed_and_took_back_is_not_read_as_the_records() -> None:
     ledger = _sized_at(2.0, records=2, base=4.0)
     held = 4.0 + 2 * DECLARED[HEAVY] * 2.0

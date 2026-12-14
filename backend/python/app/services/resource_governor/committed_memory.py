@@ -381,12 +381,16 @@ class ReservationLedger:
                 self._turned = 0
             return
         self._turned = 0
-        seen = observed_ratio(above, declared, young)
-        if seen >= self._ratio.value:
+        # A record inside its lead-time horizon holds anything from its declared size to its full cost, so a reading gives a band, not a
+        # figure. Leaving out only the records admitted since the last reading (``observed_ratio``'s own unlanded, as the record tick passes
+        # them) reads part-landed records as landed and errs low; leaving out every record inside the horizon reads a replacement that has
+        # already landed as 1x and errs high. The ratio is raised only to the low end and lowered only towards the high end.
+        low = observed_ratio(above, declared, sum(v.declared_gb for v in live if v.admitted_at > before))
+        if low >= self._ratio.value:
             if not settling:
-                self._ratio.raise_to(seen)
+                self._ratio.raise_to(low)
         elif young <= 0.3 * declared:
-            self._ratio.lower_towards(seen)
+            self._ratio.lower_towards(observed_ratio(above, declared, young))
 
     # -- figures ----------------------------------------------------------------------------------------------------------
     def _outstanding(self, ratio: float | None = None) -> float:
