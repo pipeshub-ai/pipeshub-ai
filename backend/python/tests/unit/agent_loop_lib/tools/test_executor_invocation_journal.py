@@ -133,3 +133,30 @@ async def test_post_hook_cancellation_marks_started_invocation_unknown() -> None
 
     assert journal.result is None
     assert journal.interruptions == 1
+
+
+@pytest.mark.asyncio
+async def test_a_replayed_failure_keeps_its_code_and_public_reason() -> None:
+    """Recovery replays the stored result: a failure's card words come back with it, not as a blank."""
+
+    class _Refusing(_CountingTool):
+        async def execute(self, **kwargs: object) -> ToolOutput:
+            self.calls += 1
+            return ToolOutput(success=False, error="detail", error_code="invalid_call", public_reason="pattern is required")
+
+    class _AnyJournal(_Journal):
+        async def finish(self, invocation_id: str, *, result: dict[str, Any], success: bool) -> None:
+            self.result = result
+
+    tool = _Refusing()
+    registry = ToolRegistry()
+    registry.register_tool(tool)
+    executor = ToolExecutor(registry, HookRegistry(), invocation_journal=_AnyJournal())
+    call = ToolCall(id="call-1", name="count", arguments={"value": "raw"})
+
+    first = await executor.call_tool(call, scope=_scope())
+    second = await executor.call_tool(call, scope=_scope())
+
+    assert tool.calls == 1
+    assert second == first
+    assert (second.error_code, second.public_reason) == ("invalid_call", "pattern is required")

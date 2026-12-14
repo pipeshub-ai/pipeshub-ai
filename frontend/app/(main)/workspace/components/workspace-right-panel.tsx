@@ -72,7 +72,21 @@ interface WorkspaceRightPanelProps {
   style?: React.CSSProperties;
   /** Secondary (Cancel) button style — `ghost` for text-like actions */
   secondaryVariant?: 'outline' | 'ghost';
+
+  /**
+   * While set, the panel can't be closed (Escape, the backdrop, the header's close button and Cancel do nothing),
+   * e.g. while a save runs whose result the panel shows. The close buttons are disabled and say this as a tooltip.
+   */
+  closeBlockedReason?: string;
+
+  /**
+   * Opt-in: Tab and Shift+Tab cycle inside the panel instead of leaving it.
+   */
+  trapFocus?: boolean;
 }
+
+const FOCUSABLE =
+  'a[href], button:not([disabled]), input:not([disabled]):not([type="hidden"]), textarea:not([disabled]), select:not([disabled]), [tabindex]:not([tabindex="-1"]), [contenteditable="true"]';
 
 const TOAST_REGION_SELECTOR = '[data-ph-toast-region]';
 
@@ -186,6 +200,8 @@ export function WorkspaceRightPanel({
   primaryTooltip,
   style,
   secondaryVariant = 'outline',
+  closeBlockedReason,
+  trapFocus = false,
 }: WorkspaceRightPanelProps) {
   const isMobile = useIsMobile();
   const { t } = useTranslation();
@@ -199,8 +215,15 @@ export function WorkspaceRightPanel({
   const showPrimaryButtonTooltip = Boolean(
     (primaryDisabled || primaryLoading) && primaryButtonTooltipText
   );
-  const handleClose = () => onOpenChange(false);
-  const handleSecondaryClick = onSecondaryClick ?? handleClose;
+  const closeBlocked = Boolean(closeBlockedReason);
+  const handleClose = () => {
+    if (!closeBlocked) onOpenChange(false);
+  };
+  const handleSecondaryClick = () => {
+    if (closeBlocked) return;
+    (onSecondaryClick ?? handleClose)();
+  };
+  const secondaryDisabled = primaryLoading || closeBlocked;
   const titleId = useId();
   const panelRef = useRef<HTMLDivElement>(null);
   const [bodyPortalEl, setBodyPortalEl] = useState<HTMLElement | null>(null);
@@ -227,11 +250,30 @@ export function WorkspaceRightPanel({
     if (!open) return;
     const onKey = (e: KeyboardEvent) => {
       // A menu or dialog open on top handles its own Escape (Radix marks it handled).
-      if (e.key === 'Escape' && !e.defaultPrevented) onOpenChange(false);
+      if (e.key === 'Escape' && !e.defaultPrevented && !closeBlocked) onOpenChange(false);
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [open, onOpenChange]);
+  }, [open, onOpenChange, closeBlocked]);
+
+  // Tab from the last control goes to the first, Shift+Tab from the first (or the panel itself) to the last.
+  const keepTabInside = (e: React.KeyboardEvent<HTMLDivElement>) => {
+    if (!trapFocus || e.key !== 'Tab' || !panelRef.current) return;
+    const items = Array.from(panelRef.current.querySelectorAll<HTMLElement>(FOCUSABLE)).filter(
+      (el) => el.tabIndex >= 0 && !el.closest('[hidden], [aria-hidden="true"]'),
+    );
+    if (items.length === 0) return;
+    const first = items[0];
+    const last = items[items.length - 1];
+    const active = document.activeElement;
+    if (e.shiftKey && (active === first || active === panelRef.current)) {
+      e.preventDefault();
+      last.focus();
+    } else if (!e.shiftKey && active === last) {
+      e.preventDefault();
+      first.focus();
+    }
+  };
 
   // Focus moves into the drawer when it opens and back to what opened it when it closes, unless the person has
   // already put it somewhere else (a field inside that focused itself, or a click outside).
@@ -284,7 +326,7 @@ export function WorkspaceRightPanel({
         onPointerDown={(e) => {
           if (panelRef.current?.contains(e.target as Node)) return;
           if (isInsideToastRegion(e.target)) return;
-          onOpenChange(false);
+          handleClose();
         }}
         style={{
           position: 'fixed',
@@ -301,6 +343,7 @@ export function WorkspaceRightPanel({
         aria-modal="true"
         aria-labelledby={titleId}
         tabIndex={-1}
+        onKeyDown={keepTabInside}
         style={{
           ...sidePanelFrame(isMobile),
           padding: 0,
@@ -360,16 +403,19 @@ export function WorkspaceRightPanel({
 
           <Flex align="center" gap="2" style={{ flexShrink: 0 }}>
             {headerActions}
-            <IconButton
-              aria-label={t('common.close')}
-              variant="ghost"
-              color="gray"
-              size="2"
-              onClick={handleClose}
-              style={{ cursor: 'pointer', margin: 0 }}
-            >
-              <MaterialIcon name="close" size={18} color="var(--slate-11)" />
-            </IconButton>
+            <WhyDisabled reason={closeBlockedReason}>
+              <IconButton
+                aria-label={t('common.close')}
+                variant="ghost"
+                color="gray"
+                size="2"
+                onClick={handleClose}
+                disabled={closeBlocked}
+                style={{ cursor: closeBlocked ? 'not-allowed' : 'pointer', margin: 0 }}
+              >
+                <MaterialIcon name="close" size={18} color="var(--slate-11)" />
+              </IconButton>
+            </WhyDisabled>
           </Flex>
         </Flex>
 
@@ -401,22 +447,24 @@ export function WorkspaceRightPanel({
               flexShrink: 0,
             }}
           >
-            <Button
-              variant={secondaryVariant}
-              color="gray"
-              size="2"
-              onClick={handleSecondaryClick}
-              disabled={primaryLoading}
-              style={{ cursor: primaryLoading ? 'not-allowed' : 'pointer' }}
-            >
-              {/* Decorative: MaterialIcon renders its name as text, which a screen reader would read out */}
-              {secondaryIcon && (
-                <span aria-hidden style={{ display: 'inline-flex' }}>
-                  <MaterialIcon name={secondaryIcon} size={16} />
-                </span>
-              )}
-              {secondaryLabel}
-            </Button>
+            <WhyDisabled reason={closeBlockedReason}>
+              <Button
+                variant={secondaryVariant}
+                color="gray"
+                size="2"
+                onClick={handleSecondaryClick}
+                disabled={secondaryDisabled}
+                style={{ cursor: secondaryDisabled ? 'not-allowed' : 'pointer' }}
+              >
+                {/* Decorative: MaterialIcon renders its name as text, which a screen reader would read out */}
+                {secondaryIcon && (
+                  <span aria-hidden style={{ display: 'inline-flex' }}>
+                    <MaterialIcon name={secondaryIcon} size={16} />
+                  </span>
+                )}
+                {secondaryLabel}
+              </Button>
+            </WhyDisabled>
             {showPrimaryButtonTooltip && primaryButtonTooltipText ? (
               <Tooltip content={primaryButtonTooltipText}>
                 <span
@@ -460,6 +508,19 @@ export function WorkspaceRightPanel({
       </Box>
     </Theme>,
     document.body
+  );
+}
+
+/** A disabled control says why on hover and focus: the tooltip sits on a wrapper, since a disabled button gets no
+ * pointer events. Without a reason, the control as it is. */
+function WhyDisabled({ reason, children }: { reason?: string; children: React.ReactElement }) {
+  if (!reason) return children;
+  return (
+    <Tooltip content={reason}>
+      <span className="inline-flex" tabIndex={0}>
+        {children}
+      </span>
+    </Tooltip>
   );
 }
 

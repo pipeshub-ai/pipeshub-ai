@@ -1013,7 +1013,7 @@ class SnowflakeConnector(SyncLifecycleMixin, BaseConnector):
                 return
 
             creator_user = await self.data_entities_processor.get_user_by_user_id(
-                self.created_by
+                self.created_by, org_id=self.data_entities_processor.org_id
             )
             if not creator_user or not getattr(creator_user, "email", None):
                 self.logger.warning(

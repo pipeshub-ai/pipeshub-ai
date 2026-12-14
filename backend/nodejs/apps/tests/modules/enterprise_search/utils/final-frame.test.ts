@@ -5,13 +5,21 @@ import mongoose from 'mongoose'
 import Citation from '../../../../src/modules/enterprise_search/schema/citation.schema'
 import * as agui from '../../../../src/modules/enterprise_search/utils/agui'
 import { FakeQuery, InMemoryChatStore, oid, settle } from '../controller/chat-test-harness'
-import { AGENT_KEY, appConfig, finalAnswer, Flow, flows, ORG, OWNER, Run, RUN, seedConversation, startStream, StreamHandler } from '../controller/streaming-flows'
+import { AGENT_KEY, appConfig, finalAnswer, Flow, flows as requestFlows, ORG, OWNER, Run, RUN, seedConversation, startStream, StreamHandler } from '../controller/streaming-flows'
 import { configureVisibility, resetVisibility } from '../../../../src/modules/enterprise_search/services/conversation/privacy/visibility'
 import { labelContentHash } from '../../../../src/modules/enterprise_search/services/conversation/privacy/label'
 import { registerUpstreams } from '../../../../src/libs/http/upstream-call'
 import { registerAppUpstreams } from '../../../../src/modules/tokens_manager/config/config'
+import { asRequestUser } from '../../../helpers/request-org-context'
 
 type Row = Record<string, unknown>
+
+/** The owner's requests, as the auth middleware runs them: in the org of the signed-in owner. */
+const flows: Flow[] = requestFlows.map((f) => ({
+  ...f,
+  handler: (c) =>
+    ((req, res, next) => asRequestUser({ userId: String(OWNER), orgId: String(ORG) }, () => f.handler(c)(req, res, next))) as StreamHandler,
+}))
 
 const flow = (name: string): Flow => flows.find((f) => f.name === name) as Flow
 const sends = flows.filter((f) => !f.regenerate)

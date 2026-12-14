@@ -73,10 +73,16 @@ PARSE_POOL_ALLOWED = {
     # caller reaches them (test_parse_pool_dedicated, and test_off_pin_pool_branches for the shared pool).
     "class DedicatedPool", "DedicatedPool:Expr", "DedicatedPool.name", "DedicatedPool.workers",
     "_State.dedicated", "_dedicated_pool", "submit_dedicated",
+    # Which workers are running a job, for OCR admission: a set added to on send and emptied on reply or stop; the
+    # messages to the worker are the same (test_pipeline::test_a_worker_is_busy_from_its_job_to_its_reply).
+    "assign:_busy", "busy_worker_pids", "_Worker.send", "_Worker.receive", "_Worker.stop",
 }
 TABLE_DETECTOR_ALLOWED = {
     "_session",  # reads _threads()
     "_threads", "assign:_THREADS_EXPLICIT",  # new; _THREADS and its parsing are untouched
+    # The gate's picture-size rule and batched heron runs, unrelated to the lanes; pinned by test_table_detector.
+    "_gate_passes", "_gate", "assign:_GATE_PICTURE_MIN_AREA", "detect_layout_boxes", "detect_layout_boxes_batch",
+    "import:from app.utils.error_class import log_failure",  # the batch's failure lines, without the model's error text
 }
 
 

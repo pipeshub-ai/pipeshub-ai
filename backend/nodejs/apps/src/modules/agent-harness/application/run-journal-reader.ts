@@ -1,5 +1,8 @@
 import { bindOrgContext } from '../../../libs/context/orgContext';
-import { SessionErasedError } from '../domain/errors';
+import {
+  JournalPayloadMissingError,
+  SessionErasedError,
+} from '../domain/errors';
 import { StoreClock, systemStoreClock } from '../domain/execution';
 import { JournalEvent } from '../domain/journal';
 import { JournalStore } from '../ports/journal-store';
@@ -8,7 +11,7 @@ import {
   HarnessLogger,
   silentHarnessLogger,
 } from './harness-log';
-import { JournalService } from './journal-service';
+import { JournalService, PAYLOAD_REREADS } from './journal-service';
 
 export const RUN_JOURNAL_PAGE = 500;
 
@@ -44,6 +47,10 @@ interface HeldRun {
   /** The read that starts when `reading` ends, shared by whoever asked meanwhile. */
   next: Promise<void> | null;
   nextCovers: number;
+  /** Moves each time what is held is let go: a read that began before throws its page away and starts over. */
+  generation: number;
+  /** The highest `rev` of the events held: one above it means a redaction rewrote the run since. */
+  rev: number;
 }
 
 interface Follower {
@@ -151,6 +158,8 @@ export class RunJournalReader {
         touchedAt: this.clock.now(),
         reading: null,
         covers: 0,
+        generation: 0,
+        rev: 0,
         next: null,
         nextCovers: 0,
       };
@@ -265,6 +274,8 @@ export class RunJournalReader {
     // so a run erased since it was read is refused here, never served.
     let anchor = run.events[run.events.length - 1];
     let after = run.events[run.events.length - 2]?.seq ?? 0;
+    let generation = run.generation;
+    let missingRereads = 0;
     for (;;) {
       let page: JournalEvent[];
       try {
@@ -279,12 +290,32 @@ export class RunJournalReader {
         throw error;
       }
       const full = page.length === this.pageSize;
+      if (run.generation !== generation) {
+        // Let go of while this page was read (`forgetRuns`): the page may predate a rewrite.
+        anchor = undefined;
+        after = 0;
+        generation = run.generation;
+        continue;
+      }
+      // A deleted record's text left the run since what is held was read: its events were rewritten under the same
+      // seqs, and every event from the first rewritten one on carries a `rev` above any held (on any page of a read).
+      const rev = Math.max(0, ...page.map((event) => event.rev ?? 0));
+      if (run.events.length > 0 && rev > run.rev) {
+        this.release(run);
+        // What the run carries now: a restart that meets it again on a later page settles there.
+        run.rev = rev;
+        anchor = undefined;
+        after = 0;
+        generation = run.generation;
+        continue;
+      }
       if (anchor !== undefined) {
         if (page[0]?.seq !== anchor.seq) {
           // The last event held is not in the store (a journal restored in place): read the run again.
           this.release(run);
           anchor = undefined;
           after = 0;
+          generation = run.generation;
           continue;
         }
         after = anchor.seq;
@@ -293,15 +324,44 @@ export class RunJournalReader {
       }
       const last = page[page.length - 1];
       if (last !== undefined) {
-        const resolved = await this.journals.resolve(page);
+        let resolved: JournalEvent[];
+        try {
+          resolved = await this.journals.resolve(page);
+        } catch (error) {
+          // A redaction may have replaced the payload since the page was read: read the page again.
+          if (
+            !(error instanceof JournalPayloadMissingError) ||
+            ++missingRereads >= PAYLOAD_REREADS
+          )
+            throw error;
+          continue;
+        }
+        if (run.generation !== generation) {
+          anchor = undefined;
+          after = 0;
+          generation = run.generation;
+          continue;
+        }
         let bytes = 0;
         for (const event of resolved) bytes += freezeAndWeigh(event);
         run.events.push(...resolved);
+        run.rev = Math.max(run.rev, rev);
         run.bytes += bytes;
         if (this.isHeld(run)) this.bytes += bytes;
         after = last.seq;
       }
       if (!full) return;
+    }
+  }
+
+  /**
+   * A deleted record's text left these runs' events, rewritten in place under the same seqs: what is held of them is
+   * let go, so the next read takes them from the store again.
+   */
+  forgetRuns(orgId: string, runIds: readonly string[]): void {
+    for (const runId of runIds) {
+      const run = this.held.get(`${orgId}:${runId}`);
+      if (run !== undefined) this.release(run);
     }
   }
 
@@ -311,6 +371,8 @@ export class RunJournalReader {
 
   /** Lets go of every event held of `run`; a read in flight on it starts over. */
   private release(run: HeldRun): void {
+    run.generation += 1;
+    run.rev = 0;
     if (this.isHeld(run)) this.bytes -= run.bytes;
     run.events.length = 0;
     run.bytes = 0;

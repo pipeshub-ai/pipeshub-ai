@@ -168,8 +168,8 @@ class TestMembersAreRefused:
 # transport, a user's sign-in address or who is admin take an interactive user session. The
 # token that exercises these guards is an OAuth access token for an admin who consented to an
 # app with every scope a token can hold: user:write on a default install (config:write is never
-# granted to a token, scopes.config.ts RetiredTokenScopes), while a personal access token is
-# capped below it.
+# granted to a token, scopes.config.ts RetiredTokenScopes), which an admin's personal access token
+# can now hold too.
 _SESSION_ONLY_WRITES: tuple[tuple[str, str, dict[str, Any]], ...] = (
     ("POST", "/api/v1/configurationManager/authConfig/microsoft", {}),
     ("POST", "/api/v1/configurationManager/authConfig/google", {}),

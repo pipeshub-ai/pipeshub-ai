@@ -45,9 +45,10 @@ def _caller(request: Request) -> tuple[str, str]:
     return org_id, user_id
 
 
+# Node's PUT /knowledgeBase/demo-data/workspace (kb:write) reads the current state here first.
 @demo_data_router.get(
     "/status",
-    dependencies=[Depends(require_scopes(OAuthScopes.KB_READ))],
+    dependencies=[Depends(require_scopes(OAuthScopes.KB_READ, OAuthScopes.KB_WRITE))],
     response_model=DemoDataStatusResponse,
     response_model_by_alias=True,
 )

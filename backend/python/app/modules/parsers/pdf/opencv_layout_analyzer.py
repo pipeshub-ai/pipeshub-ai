@@ -110,6 +110,9 @@ _RASTER_WINDOW_PAGES = 16
 # (~1.5 MB each), so a wider window means fewer whole-document opens per render.
 MODEL_DPI = 72
 MODEL_RASTER_WINDOW_PAGES = 32
+# Pages per layout-model call: a batch gives the same boxes for ~10% less CPU a
+# page. A divisor of MODEL_RASTER_WINDOW_PAGES, so a batch stays in one window.
+MODEL_BATCH_PAGES = 4
 
 # A page carrying more vector primitives than this is a CAD/GIS drawing sheet
 # rather than a document page, and has no document layout to recover: the
@@ -1649,8 +1652,11 @@ def _extract_layout_regions(
         all_words=all_words,
     )
     if model_boxes:
+        pictures = model_boxes["picture"]
+        if model_boxes.get("gate_only"):
+            pictures = _gate_pictures_outside(pictures, image_regions, page_w, page_h)
         image_regions, table_regions = _prefer_model_pictures(
-            image_regions, table_regions, model_boxes["picture"], page_w, page_h,
+            image_regions, table_regions, pictures, page_w, page_h,
             table_boxes=model_boxes["table"],
         )
 
@@ -2910,11 +2916,39 @@ def _detect_model_boxes(
         # in-thread renders corrupt it for the life of the process. Without a
         # cache each page reopens the whole PDF in the worker, which is
         # quadratic in its length (a 1,216-page PDF: 205 s -> 656 s).
+        if raster_cache is not None and raster_cache._num_pages:
+            return _batched_model_boxes(int(getattr(page, "page_number", 1)), raster_cache)
         img, _ = _rasterize_page(page, MODEL_DPI, pdf_path=pdf_path, raster_cache=raster_cache)
         return detect_layout_boxes(img)
     except Exception as e:
         logger.warning("Page render for the table model failed, using rule-based tables: %s", e)
         return None
+
+
+# The current batch of model boxes for each document's model raster cache.
+_MODEL_BOXES: "weakref.WeakKeyDictionary[DocumentRasterCache, dict[int, Any]]" = weakref.WeakKeyDictionary()
+
+
+def _batched_model_boxes(page_number: int, raster_cache: DocumentRasterCache) -> Optional[dict[str, list[Any]]]:
+    """``page_number``'s model boxes, computed with the next MODEL_BATCH_PAGES - 1
+    pages in one model call. Pages are parsed in order, so the rest are used next;
+    a page that turns out not to need boxes (no words) costs its model run."""
+    from app.modules.parsers.pdf.table_detector import detect_layout_boxes_batch
+
+    batch = _MODEL_BOXES.setdefault(raster_cache, {})
+    if page_number not in batch:
+        numbers = range(page_number, min(page_number + MODEL_BATCH_PAGES - 1, raster_cache._num_pages) + 1)
+        imgs: list[Any] = []
+        for n in numbers:
+            try:
+                imgs.append(raster_cache.get(n)[0])
+            except Exception:
+                if n == page_number:
+                    raise
+                break  # a look-ahead page that fails to render ends the batch; it retries as its own page
+        batch.clear()
+        batch.update(zip(numbers, detect_layout_boxes_batch(imgs)))
+    return batch[page_number]
 
 
 def _prefer_model_tables(
@@ -2958,6 +2992,20 @@ def _prefer_model_tables(
         ))
     kept = [r for r in rule_tables if not any(_boxes_overlap(r.bbox, m.bbox) for m in model)]
     return kept + model
+
+
+def _gate_pictures_outside(
+    boxes: list[Any], images: list[LayoutRegion], page_w: float, page_h: float,
+) -> list[Any]:
+    """The gate's small picture boxes that do not overlap a rule-found image.
+
+    On a page heron skipped, an icon box inside a larger figure would replace the
+    figure in ``_prefer_model_pictures``; heron, which drew the whole figure, did
+    not run there."""
+    def inside(f: tuple[float, float, float, float]) -> bool:
+        bbox = (f[0] * page_w, f[1] * page_h, f[2] * page_w, f[3] * page_h)
+        return any(_boxes_overlap(bbox, r.bbox) for r in images)  # the test that removes r in _prefer_model_pictures
+    return [b for b in boxes if not inside(b[0])]
 
 
 def _prefer_model_pictures(

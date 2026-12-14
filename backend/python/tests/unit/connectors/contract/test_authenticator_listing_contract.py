@@ -748,6 +748,8 @@ class Salesforce(Source):
         return conn
 
     async def query(self, *, q: str, **_: object) -> SalesforceResponse:
+        if "FROM UserLogin" in q:          # the frozen users, read before the list: none here, and no page of the list is spent on them
+            return salesforce_fakes._sf_response(True, {"records": [], "done": True})
         return self._answer_lookup() if "WHERE Email" in q else await self.read()
 
     async def read(self, **_: object) -> SalesforceResponse:

@@ -62,6 +62,7 @@ from app.services.messaging.redis_streams.producer import RedisStreamsProducer
 from app.utils.api_call import ApiCallError
 from app.utils.time_conversion import get_epoch_timestamp_in_ms
 from tests.support import it_backends
+from tests.support.in_memory_config import InMemoryConfigService
 
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator
@@ -143,6 +144,10 @@ async def _connect_neo4j(monkeypatch: pytest.MonkeyPatch) -> IGraphDBProvider:
     provider = Neo4jProvider(logger, MagicMock())
     if not await asyncio.wait_for(provider.connect(), timeout=60):
         raise ConnectionError("Neo4jProvider.connect returned False")
+    # The sweep's page read is a recovery scan: it skips the pass while the index it seeks is missing or populating, so a fresh database has its
+    # schema made, and the indexes online, before the first sweep.
+    await provider.ensure_schema()
+    await provider.client.execute_query("CALL db.awaitIndexes(300)")
     return provider
 
 
@@ -200,7 +205,7 @@ async def env(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -
         try:
             await asyncio.wait_for(redis.ping(), timeout=10)
         except Exception as exc:
-            pytest.skip(f"Redis not available at {redis_host}:{REDIS_PORT}: {exc}")
+            it_backends.unavailable("REDIS_IT_HOST", exc)      # fails when the variable is set (the integration lane), skips when it is not
 
         suffix = uuid.uuid4().hex[:10]
         connector_id = f"jira-it-{suffix}"
@@ -227,6 +232,7 @@ async def _seeded_env(
             "type": "Jira",
             "appGroup": "Atlassian",
             "scope": "team",
+            "orgId": ORG_ID,      # an app that names no org and has no org link is nobody's: the sweep reads only the org's connectors (and the legacy ones it is handed)
             "isActive": True,
             "createdAtTimestamp": now,
             "updatedAtTimestamp": now,
@@ -238,7 +244,7 @@ async def _seeded_env(
     cleanup.push_async_callback(inner.cleanup)
     await inner.initialize()
     producer = _OneStreamProducer(inner, stream)
-    processor = DataSourceEntitiesProcessor(logger, GraphDataStore(logger, graph), MagicMock())
+    processor = DataSourceEntitiesProcessor(logger, GraphDataStore(logger, graph), InMemoryConfigService())
     processor.org_id = ORG_ID
     processor.messaging_producer = producer
 

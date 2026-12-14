@@ -114,6 +114,8 @@ class Mark:
     moved: bool = False
     # A regroup of what is under this folder began writing; a retry finishes it whatever the graph shows.
     regroup: bool = False
+    # A stored folder came back from the trash; a retry walks its subtree again whatever the graph shows.
+    restore: bool = False
     # Grantees a later event took the item from: not linked by an earlier grant on the same page (not stored).
     unshared: list[str] = field(default_factory=list, compare=False)
     # Removals read from the stream and not applied yet (a graph fault): [principal type, principal Box id], retried
@@ -138,7 +140,13 @@ class Mark:
         self.name = later.name or self.name
         self.moved = self.moved or later.moved
         self.regroup = self.regroup or later.regroup
-        self.revocations = self.revocations + [r for r in later.revocations if r not in self.revocations]
+        self.restore = self.restore or later.restore
+        # A later live accept by a user ends the removal still owed for them: retried, it would take access Box now
+        # gives. An invite is not access until accepted, a replayed accept is not ordered against a live removal, and a
+        # mark does not say whether a later group event granted or named only, so those keep it (fails closed).
+        regranted = later.shared_with if later.event_type == 'COLLABORATION_ACCEPT' and not later.replay else []
+        kept = [r for r in self.revocations if not (r[0] == 'USER' and r[1] in regranted)]
+        self.revocations = kept + [r for r in later.revocations if r not in kept]
         # A newer event is read again however often the older one failed.
         self.attempts = 0
 
@@ -148,7 +156,7 @@ class Mark:
             "actor": self.actor or "", "acl": self.acl, "narrowing": self.narrowing, "replay": self.replay,
             "event_type": self.event_type, "shared_with": self.shared_with, "groups": self.groups,
             "name": self.name or "", "attempts": self.attempts, "moved": self.moved,
-            "regroup": self.regroup, "revocations": self.revocations,
+            "regroup": self.regroup, "restore": self.restore, "revocations": self.revocations,
         }
 
     @classmethod
@@ -162,6 +170,7 @@ class Mark:
             [str(s) for s in value.get("shared_with") or []], [str(g) for g in value.get("groups") or []],
             value.get("name") or None, int(value.get("attempts") or 0), value.get("moved") is True,
             value.get("regroup") is True,
+            restore=value.get("restore") is True,
             revocations=[[str(a), str(b)] for a, b in (value.get("revocations") or [])],
         )
 
@@ -486,6 +495,10 @@ class EventReconciler:
         c = self.c
         processor = c.data_entities_processor
         kind = revocation.principal_type
+        if await c._copies_no_source_access():
+            # Unlicensed: no grant is removed now. The removal stays on its mark for a licensed run, since a full sync
+            # that Box refuses a collaborator read on keeps the stored grant.
+            return UNSURE
         try:
             if kind == 'GROUP':
                 group = await processor.get_user_group_by_external_id(
@@ -603,6 +616,9 @@ class EventReconciler:
             else:
                 settled = await self._settles(self._apply_item(mark))
             if settled:
+                if mark.revocations and await self.c._copies_no_source_access():
+                    # Unlicensed: the read wrote no grants, so the removal is still owed.
+                    continue
                 self.marks.pop(mark.key, None)
                 continue
             if mark.key in self._failed_this_run:
@@ -638,8 +654,10 @@ class EventReconciler:
 
     async def _apply_group(self, mark: Mark) -> None:
         """Read the group's members again and store them; a group Box answers 404 for is deleted with its members'
-        links."""
+        links. Unlicensed, no member is read: the stored members stay as they are."""
         c = self.c
+        if await c._copies_no_source_access():
+            return
         processor = c.data_entities_processor
         memberships: list[dict] = []
         offset, limit = 0, 1000
@@ -759,7 +777,12 @@ class EventReconciler:
             # Not stored: copied, restored or moved in. Its subtree is walked as its owner.
             await c._fetch_and_sync_folders_for_owner(owner, [mark.id])
         else:
+            # Restored from the trash: its children were trashed with it and come back with a walk of it. Set before the
+            # folder is written and kept with the mark, so a retry walks it again though the folder itself is live by then.
+            mark.restore = mark.restore or existing.is_deleted
             await self._reread_known_folder(owner, entry, existing, ds, mark=mark)
+            if mark.restore:
+                await c._fetch_and_sync_folders_for_owner(owner, [mark.id])
         if mark.shared_with:
             await self._link_shared_with(mark, entry)
 

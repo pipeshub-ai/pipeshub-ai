@@ -4,6 +4,16 @@ The GitHub connector reads a repository's file list and file contents over git s
 needed blobs by id) instead of one REST call per file. Per-file REST stays as the fallback: any failure of git, of its startup
 probe, or a repository git cannot list is served by REST, and a sync never fails because git was unavailable.
 
+At index time a file is read from the cache by its blob id. A file the cache does not hold (a chunk of blobs the sync could
+not fetch and left to REST, or an evicted one) is fetched from git by its id first; reads that miss at the same time share
+one fetch, which starts once no other miss has joined it for 25 ms (at most 150 ms). Each such fetch adds one pack to the cache until the next full sync of the
+repository evicts it; the next fetch counts that pack against `PIPESHUB_CONNECTOR_CACHE_MAX_BYTES`, and a fetch heartbeats its staging folder's owner file while it runs, so a replica sharing the volume does not sweep it. The cache repository has no refs: never consolidate its packs with a plain `git repack -a -d` (it
+deletes every object); use `--keep-unreachable`. Only when that fetch fails, is refused, or takes longer than 60 s does the read use REST. After a fetch fails or
+stalls at the host, reads of that repository use REST at once for 60 s, doubling with each further failure up to 30 minutes, and a
+fetch that succeeds ends the wait. These fetches are not counted in the measurements that choose between git and REST for
+a sync. A file found over the content limit only then is
+stored with content indexing off and the same reason a sync gives, not as a failure.
+
 ## Settings
 
 | Variable | Compose / Helm value | Default | Meaning |
@@ -27,3 +37,10 @@ probe, or a repository git cannot list is served by REST, and a sync never fails
 Per repository, the cache keeps the listing (the trees of the head, compacted every few syncs) and the blobs of files whose
 records are still waiting to be indexed; both are evicted as soon as they are not needed, and an idle repository's cache is
 removed after a multiple of the longest gap between two of its syncs. Deleting a connector removes its cache.
+
+File dates: when more than 100 files of a repository have no created/modified date yet (its first sync), the date backfill
+fetches the repository's commit history without file contents (`history.git`, commits and trees only) and reads the dates from
+it. For a repository the size of torvalds/linux that is a one-time download of about 1.8 GiB, about 2.2 GB on disk per
+repository per connector while the backfill runs, and about 2.2 GB of memory at the peak of the fetch. It is removed once every
+file is dated, and first when the cache runs short of space. When the disk budget or free memory cannot hold it, or git mode is
+off, the dates come from the GitHub API as before. Incremental syncs never fetch it: they date their changed files over the API.

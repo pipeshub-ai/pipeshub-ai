@@ -18,6 +18,7 @@ import re
 from typing import TYPE_CHECKING
 
 from app.services.graph_db.neo4j import neo4j_provider
+from tests.support import edition_defaults
 from tests.support.function_sources import functions_of_source, segment, split_lines
 from tests.unit.schema.test_writer_payload_audit import _AUDITED_CYPHER_WRITERS
 
@@ -38,6 +39,7 @@ KEPT_BY_CALLER = {
 
 # Writers that cannot change a stamp's inputs, and why.
 UNTOUCHED = {
+    "_backfill_parked_flag": "sets the parkedWhileOff flag of parked records: no name, stub flag or hierarchy edge",
     "_move_stub_edges_query": "a user stub's edges, to the user that replaces it",
     "_record_group_link_cypher": "the builder of link_record_to_group, whose statement keeps the tree state",
     "_replace_edges_to_cypher": "the builder of replace_edges_to, which refuses hierarchy and inherit edges",
@@ -58,6 +60,10 @@ UNTOUCHED = {
     "batch_update_team_member_roles": "permission edges' roles",
     "batch_upsert_people": "Person nodes",
     "claim_push_record": "a record's external id and version",
+    "remove_orphan_owed_markers": "a record's owed-enrichment markers",
+    "set_owed_due_time": "a record's owed-enrichment due time",
+    "settle_owed_copy": "a record's extraction outcome and owed-enrichment markers",
+    "stage_state_followers_cas": "a stage state's follower progress",
     "compare_and_set_indexing_status": "a record's indexing status and run fields",
     "create_organization_if_absent": "Organization nodes",
     "create_taxonomy_node_if_absent": "taxonomy nodes",
@@ -70,6 +76,7 @@ UNTOUCHED = {
     "hard_delete_agent": "an agent, its toolsets, MCP servers and their tools (none is a browse's child), and their lock flag",
     "reap_stale_external_app_relations": "user-app edges (their own flag, to lock them) and the people they stranded; neither is a browse's child",
     "lock_external_app_memberships": "the lock flag of user-app edges, set and removed; never a browse's child",
+    "_copy_relationships_of_type_fenced": "taxonomy edges of a record (and its id, set to itself to take the write lock); never a browse's child",
     "stash_external_memberships": "a note on permission edges (keptExternal); never a browse's child",
     "restore_external_memberships": "clears that note on permission edges; never a browse's child",
     "heal_taxonomy_alias_nodes": "taxonomy nodes",
@@ -82,6 +89,7 @@ UNTOUCHED = {
     "replace_record_entity_relations": "entity relation edges",
     "reset_indexing_status_for_connector": "records' indexing status and run fields",
     "retag_push_record": "a record's external revision",
+    "set_directory_link": "AUTHENTICATED_AS edges",
     "stage_state_compare_and_set": "StageState nodes",
     "stage_state_create": "StageState nodes",
     "stage_states_delete_unheld_revisions": "StageState nodes",
@@ -89,6 +97,7 @@ UNTOUCHED = {
     "store_page_token": "PageToken nodes",
     "take_back_kept_record_group": "a group's deleted-at-source flags",
     "transition_unsupported": "a record's indexing status and reason",
+    "mark_waiting_records": "a record's waiting label and queue time (the backfill)",
     "update_agent_permission": "permission edges' roles",
     "update_drive_sync_state": "a drive edge's sync state",
     "update_kb_permission": "permission edges' roles",
@@ -99,6 +108,7 @@ UNTOUCHED = {
     "upsert_person_by_email": "Person nodes",
     "upsert_person_by_source_key": "Person nodes",
     "upsert_sync_point": "SyncPoint nodes",
+    **edition_defaults.neo4j_untouched_writers_extra(),
 }
 
 
@@ -141,6 +151,12 @@ def test_no_writer_is_listed_as_untouched_once_it_keeps_the_stamps_or_is_gone() 
     sources = _sources()
     assert sorted(set(UNTOUCHED) & _keeping(sources)) == []
     assert sorted(set(UNTOUCHED) - set(_AUDITED_CYPHER_WRITERS)) == []
+
+
+def test_a_writer_this_build_lists_as_untouched_is_one_it_audited() -> None:
+    """An edition's writers enter the audited set through ``edition_defaults.neo4j_audited_writers_extra``; one it lists as
+    untouched must be among them, as an OSS one must be in the audited literal."""
+    assert sorted(set(edition_defaults.neo4j_untouched_writers_extra()) - edition_defaults.neo4j_audited_writers_extra()) == []
 
 
 def test_a_writer_that_stamps_apart_does_so_on_every_way_out() -> None:
@@ -220,6 +236,8 @@ _BOUND = re.compile(r"\((\w+):(?:Record|RecordGroup|\{[^}]*\})[^)]*\)|\[(\w+):(?
 # Public methods the scan flags whose result carries no whole document of those, and why.
 NO_DOCUMENT_HANDED_OUT = {
     "update_node": "returns whether a node was written",
+    "find_named_nodes": "returns named fields (id, names, email) of users and people; the subquery's node never leaves the statement",
+    "find_nodes_by_emails": "returns named fields (id, names, email) of users and people; the subquery's node never leaves the statement",
     "batch_update_nodes": "returns whether every node was written",
     "split_link_edges": "a migration: returns counts",
     "migrate_legacy_kb_to_app": "a migration: returns counts",
@@ -231,7 +249,7 @@ NO_DOCUMENT_HANDED_OUT = {
     "soft_delete_records": "returns the marked records' ids and counts",
     "stage_state_get": "StageState nodes",
     "stage_states_for_revision": "StageState nodes",
-    "stage_states_stale": "StageState nodes",
+    "stage_states_followers_due": "StageState nodes",
     "stage_states_delete_unheld_revisions": "StageState nodes",
     "migrate_person_to_user": "a migration of a person's edges: returns its mode and counts",
     "reap_stale_external_app_relations": "user-app edges: returns counts",

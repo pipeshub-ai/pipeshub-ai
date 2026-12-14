@@ -287,6 +287,9 @@ class RunDirs:
 #: A dead owner's directory younger than this stays: the held lock proves liveness, so the floor is short.
 RECORD_FLOOR_S: Final = 60.0
 RECORD_SWEEP_INTERVAL_S: Final = 300.0
+#: How soon a grant whose shrink could not be written is written again, by the sweep task, so an owner left idle does
+#: not keep the overstated figure (and the other runs' admissions waiting on it) until its next reservation.
+GRANT_RETRY_S: Final = 5.0
 RECORD_LEFTOVER_AGE_S: Final = 3600.0
 #: Worst case for a directory left by a crash: floor plus one sweep interval.
 RECORD_DEAD_DIR_BOUND_S: Final = RECORD_FLOOR_S + RECORD_SWEEP_INTERVAL_S
@@ -500,6 +503,8 @@ class RecordSpool(RunDirs):
         self._written_since_grant = 0
         self._grant_warned = False
         self._grant_unknown_warned = False
+        # The grant file overstates what this run holds: its last shrink could not be written.
+        self._grant_stale = False
         self._budget_lock = threading.Lock()
         self._sweeper: asyncio.Task[None] | None = None
         self._admission_fd: int | None = None
@@ -591,9 +596,19 @@ class RecordSpool(RunDirs):
                 with contextlib.suppress(OSError):
                     os.unlink(tmp)
                 raise
+            self._grant_stale = True
             if not self._grant_warned:
                 self._grant_warned = True
                 logger.warning("the indexing spool could not write its grant file (errno %s)", e.errno)
+            return
+        self._grant_stale = False
+
+    def retry_stale_grant(self) -> bool:
+        """Write the grant again if its last shrink could not be written; whether it is still stale."""
+        with self._budget_lock:
+            if self._grant_stale:
+                self._publish_grant()
+            return self._grant_stale
 
     def reserve(self, nbytes: int) -> None:
         """Take *nbytes* of the budget, or raise ``SpoolBudgetFull``. Also refuses when the volume's free space
@@ -722,14 +737,22 @@ class RecordSpool(RunDirs):
 
 
 async def _sweep_loop(spool: RecordSpool, interval_s: float) -> None:
+    loop = asyncio.get_running_loop()
+    next_sweep = loop.time()
     while True:
+        if loop.time() >= next_sweep:
+            try:
+                removed = await asyncio.to_thread(spool.sweep)
+                if removed:
+                    logger.info("the indexing spool sweep removed %d leftover entries", removed)
+            except Exception as e:  # the timer must outlive any one failure
+                logger.warning("the indexing spool sweep failed: %s", type(e).__name__)
+            next_sweep = loop.time() + interval_s * random.uniform(0.9, 1.1)
         try:
-            removed = await asyncio.to_thread(spool.sweep)
-            if removed:
-                logger.info("the indexing spool sweep removed %d leftover entries", removed)
-        except Exception as e:  # the timer must outlive any one failure
-            logger.warning("the indexing spool sweep failed: %s", type(e).__name__)
-        await asyncio.sleep(interval_s * random.uniform(0.9, 1.1))
+            await asyncio.to_thread(spool.retry_stale_grant)
+        except Exception as e:
+            logger.warning("the indexing spool grant retry failed: %s", type(e).__name__)
+        await asyncio.sleep(max(0.0, min(GRANT_RETRY_S, next_sweep - loop.time())))
 
 
 def lock_selftest(spool: RecordSpool, timeout_s: float = 20.0) -> bool:

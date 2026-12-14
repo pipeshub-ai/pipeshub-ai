@@ -180,7 +180,7 @@ NO_BUMP = {
     "agents/agent_purge.py::purge_agent": AGENT,
     "agents/agent_purge.py::purge_template": AGENT,
     "agents/knowledge_cleanup.py::_drop_one": AGENT,
-    "agents/agent_loop/skills/graph_store.py::erase_session_learned_skills": AGENT,
+    "agents/agent_loop/skills/graph_store.py::_erase_skill": AGENT,
     "agents/agent_loop/skills/graph_store.py::erase_skill_author": AGENT,
     "agents/agent_loop/skills/graph_store.py::transfer_skill_author": AGENT,
     "services/principal_lifecycle/user_transfer.py::_move_owner_edge": (
@@ -203,17 +203,18 @@ NO_BUMP = {
     "migrations/kb_apps_migration.py::_migrate_org":
         "one-off startup migration of legacy knowledge bases; a scope cached before it expires with its entry TTL",
     "scripts/connector_deletion_integration_test.py::run_deletion_test": "a manual test script, not run by a service",
-    "connectors/sources/bookstack/connector.py::_handle_user_upsert_event": SYNC,
-    "connectors/sources/bookstack/connector.py::_withdraw_user_roles": SYNC,
+    "ee/permission_sync/bookstack.py::_handle_user_upsert_event": SYNC,
+    "ee/permission_sync/bookstack.py::_withdraw_user_roles": SYNC,
+    "connectors/sources/microsoft/outlook/connector.py::_stop_unlisted_folders_inheriting": SYNC,
     "connectors/sources/notion/connector.py::_remove_departed_workspace_users": SYNC,
     "connectors/sources/notion/connector.py::remove_leavers": SYNC,
-    "connectors/sources/salesforce/connector.py::write_permissions": "connector writer: the sync bumps for the orgs it narrowed",
+    "ee/permission_sync/salesforce.py::write_permissions": "connector writer: the sync bumps for the orgs it narrowed",
     "migrations/nextcloud_user_app_edges_migration.py::migrate":
         "one-off startup repair of a connector's user edges; a scope cached before it expires with its entry TTL",
     "migrations/nextcloud_user_app_edges_migration.py::migrate_org":
         "one-off startup repair of a connector's user edges; a scope cached before it expires with its entry TTL",
     "modules/transformers/edge_reconciler.py::reconcile": "record enrichment edges (topics, entities), not permissions",
-    "modules/transformers/graphdb.py::_reconcile_edges": "record enrichment edges (topics, entities), not permissions",
+    "modules/transformers/graphdb.py::_apply_edges": "record enrichment edges (topics, entities), not permissions",
     **permission_edge_delete_exemptions_extra(),
 }
 
@@ -305,7 +306,7 @@ CREATE_NO_BUMP = {
     "services/artifact_registry/versioning.py::create": NEW_RECORD,
     "services/artifact_registry/versioning.py::create_from_existing_document": NEW_RECORD,
     "connectors/sources/localKB/handlers/kb_service.py::write_kb": HELPER,
-    "connectors/sources/salesforce/connector.py::write_permissions": SYNC,
+    "ee/permission_sync/salesforce.py::write_permissions": SYNC,
     **{f"connectors/core/base/data_processor/data_source_entities_processor.py::{f}": SYNC for f in (
         "_give_every_copy_all_stored_members", "_link_kb_record_to_app", "_write_permission_edges",
         "migrate_group_permissions_to_user", "upsert_permission_edge")},

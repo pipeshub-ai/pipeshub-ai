@@ -57,6 +57,7 @@ import {
 import { orgHarnessOn } from '../../agent-harness/config';
 import {
   ARTIFACT_FILE_MAX_BYTES,
+  BUFFER_WRITE_MAX_BYTES,
   PAID_RESULT_FILE_MAX_BYTES,
 } from '../constants/constants';
 
@@ -737,7 +738,7 @@ export function createStorageRouter(container: Container): Router {
       maxFilesAllowed: 1,
       isMultipleFilesAllowed: false,
       processingType: FileProcessingType.BUFFER,
-      maxFileSize: 1024 * 1024 * 100,
+      maxFileSize: BUFFER_WRITE_MAX_BYTES,
       strictFileUpload: true,
     }).getMiddleware,
     ValidationMiddleware.validate(DocumentIdParams),

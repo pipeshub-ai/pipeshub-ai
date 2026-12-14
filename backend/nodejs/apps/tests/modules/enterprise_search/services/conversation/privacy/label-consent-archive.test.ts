@@ -24,6 +24,12 @@ describe('a new version of an answer keeps the share of the version it replaces'
     expect(entry).to.not.have.property('consentTo');
   });
 
+  it('an answer saved without a lease archives with the run its steps name, so a file that run wrote still finds it', () => {
+    const parts = [{ type: 'text', runId: 'ai-run' }];
+    expect(archivedLabelHistory({ messageType: 'bot_response', labelVer: 'v1', provenance: label, parts })![0]).to.include({ runId: 'ai-run' });
+    expect(archivedLabelHistory({ messageType: 'bot_response', labelVer: 'v1', provenance: label, runId: 'stamped', parts })![0]).to.include({ runId: 'stamped' });
+  });
+
   it('an answer never shared archives as before', () => {
     const [entry] = archivedLabelHistory({ messageType: 'bot_response', labelVer: 'v1', provenance: label })!;
     expect(Object.keys(entry!).sort()).to.deep.equal(['provenance', 'ver']);

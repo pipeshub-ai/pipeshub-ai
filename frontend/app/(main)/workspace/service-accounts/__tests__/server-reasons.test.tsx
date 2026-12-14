@@ -15,7 +15,15 @@ installMemoryStorage();
 
 vi.mock('@/config', async () => {
   const auth = await vi.importActual<typeof import('@/lib/store/auth-store')>('@/lib/store/auth-store');
-  return { useAuthStore: auth.useAuthStore, logoutAndRedirect: vi.fn() };
+  const extras = await vi.importActual<
+    typeof import('@/app/(main)/workspace/service-accounts/components/service-token-extras')
+  >('@/app/(main)/workspace/service-accounts/components/service-token-extras');
+  return {
+    useAuthStore: auth.useAuthStore,
+    logoutAndRedirect: vi.fn(),
+    ServiceTokenMintExtras: extras.ServiceTokenMintExtras,
+    ServiceTokenRowExtras: extras.ServiceTokenRowExtras,
+  };
 });
 vi.mock('@/app/components/ui/MaterialIcon', () => ({ MaterialIcon: () => null }));
 

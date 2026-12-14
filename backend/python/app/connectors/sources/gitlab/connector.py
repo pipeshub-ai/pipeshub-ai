@@ -28,8 +28,10 @@ from fastapi.responses import StreamingResponse
 
 from app.config.configuration_service import ConfigurationService
 from app.config.constants.arangodb import Connectors
-from app.config.constants.http_status_code import HttpStatusCode
-from app.connectors.core.base.connector.connector_service import BaseConnector
+from app.connectors.core.base.connector.connector_service import (
+    BaseConnector,
+    IncompleteSyncError,
+)
 from app.connectors.core.base.connector.failure_notices import (
     SyncIncompleteError,
     SyncRunState,
@@ -74,6 +76,7 @@ from app.connectors.core.registry.filters import (
     load_connector_filters,
 )
 from app.connectors.core.constants import CONNECTOR_GITLAB_EMAIL_IDENTITY_INFO
+from app.connectors.core.sync.full_sync_coverage import FullSyncCoverage
 from app.connectors.sources.gitlab.common.apps import GitLabApp
 from app.models.entities import Record
 from app.sources.client.gitlab.gitlab import GitLabClient
@@ -84,7 +87,7 @@ from app.utils.oauth_config import resolve_instance_url
 from .attachments import AttachmentsHelper
 from .comments import CommentsHelper
 from .constants import GITLAB_CLOUD_URL
-from .deleted_work_items import ISSUES, MERGE_REQUESTS, DeletedWorkItems
+from .deleted_work_items import ISSUES, MERGE_REQUESTS, DeletedWorkItems, DeletionChecks
 from .filters import FiltersHelper
 from .issues import IssuesSync
 from .listing import UpdateOrderedListing
@@ -93,10 +96,11 @@ from .models import GitlabLiterals
 from .projects import ProjectsSync
 from .removed_projects import RemovedProjects
 from .repos import ReposSync
-from .runtime import RuntimeHelper
+from .runtime import RuntimeHelper, is_rate_limited
 from .scope import ScopeHelper
 from .streaming import StreamingHelper
 from .users import UsersSync
+from .work_periods import WorkPeriodsSync
 
 if TYPE_CHECKING:
     from app.connectors.core.base.connector.source_user_listing import SourceUserListing
@@ -105,9 +109,12 @@ if TYPE_CHECKING:
 _GITLAB_EXECUTOR_MAX_WORKERS = 8
 
 
-class GitLabSyncIncompleteError(SyncIncompleteError):
+class GitLabSyncIncompleteError(SyncIncompleteError, IncompleteSyncError):
     """Part of the source could not be read. Raised once the rest of the sync has run, so
-    the run is not reported as a success and a full sync unlinks nothing it did not see."""
+    the run is not reported as a success and a full sync unlinks nothing it did not see.
+    It is both the notice class (``SyncIncompleteError``) and the platform's "ran to the end,
+    not everything read" class (``IncompleteSyncError``): a failed full sync is retried in full
+    once, then incrementally, and its sync points are kept."""
 
 
 @(
@@ -339,6 +346,7 @@ class GitLabConnector(BaseConnector):
         self.projects = ProjectsSync(self)
         self.repos = ReposSync(self)
         self.issues = IssuesSync(self)
+        self.work_periods = WorkPeriodsSync(self)
         self.merge_requests = MergeRequestsSync(self)
         self.comments = CommentsHelper(self)
         self.attachments = AttachmentsHelper(self)
@@ -348,6 +356,7 @@ class GitLabConnector(BaseConnector):
         self.removed_projects = RemovedProjects(self)
         self.deleted_issues = DeletedWorkItems(self, ISSUES)
         self.deleted_merge_requests = DeletedWorkItems(self, MERGE_REQUESTS)
+        self.deletion_checks = DeletionChecks(self)
 
     def _create_runtime(self) -> RuntimeHelper:
         """EE override point: return EE RuntimeHelper for org-scoped token refresh."""
@@ -372,6 +381,8 @@ class GitLabConnector(BaseConnector):
                 logger=self.logger,
                 config_service=self.config_service,
                 connector_instance_id=self.connector_id,
+                # The runtime waits a rate limit out off the worker thread (RuntimeHelper.call_with_auth_retry).
+                obey_rate_limit=False,
             )
             self.data_source = GitLabDataSource(self.external_client, base_url=self._gitlab_base_url)
             await self._resolve_creator_identity()
@@ -489,6 +500,7 @@ class GitLabConnector(BaseConnector):
         try:
             await self.repos.cancel_timestamp_backfill()
             self.sync_problems = []
+            self.deletion_checks.clear()
             await self.runtime.refresh_token_if_needed()
             self.logger.info("Starting GitLab sync")
             self.sync_filters, self.indexing_filters = await load_connector_filters(
@@ -589,12 +601,19 @@ class GitLabConnector(BaseConnector):
         is an answer, not a gap. Anything else, or a listing cut off part-way, left part of
         the source unread."""
         partial = bool(getattr(response, "data", None))
-        if getattr(response, "status_code", None) == HttpStatusCode.TOO_MANY_REQUESTS.value:
+        limited = is_rate_limited(response)
+        if limited:
             self.run_state.rate_limited = True
-        if getattr(response, "status_code", None) in (403, 404) and not partial:
+        if getattr(response, "status_code", None) in (403, 404) and not partial and not limited:
             self.logger.warning("GitLab refused %s: %s", what, getattr(response, "error", None))
             return
         self.note_sync_problem(f"{what}: {getattr(response, 'error', None)}")
+
+    def full_sync_coverage(self) -> FullSyncCoverage:
+        """A full sync that could not read part of GitLab (``run_sync`` then raises
+        ``GitLabSyncIncompleteError``) is incomplete: nothing it did not see is unlinked, and
+        the platform owes one retry."""
+        return FullSyncCoverage(complete=not self.sync_problems)
 
     def raise_if_sync_incomplete(self) -> None:
         if self.sync_problems:

@@ -1353,58 +1353,6 @@ class TestAuthenticateRequestsMiddleware:
         mock_call_next.assert_awaited_once_with(mock_request)
         assert result is mock_response
 
-    async def test_excluded_path_drive_webhook(self):
-        """Drive webhook path is excluded from auth."""
-        from app.connectors_main import authenticate_requests, app
-
-        mock_request = MagicMock()
-        mock_request.url.path = "/drive/webhook"
-
-        mock_response = MagicMock(spec=JSONResponse)
-        mock_call_next = AsyncMock(return_value=mock_response)
-
-        mock_logger = MagicMock()
-        app.container = MagicMock()
-        app.container.logger.return_value = mock_logger
-
-        result = await authenticate_requests(mock_request, mock_call_next)
-        mock_call_next.assert_awaited_once_with(mock_request)
-        assert result is mock_response
-
-    async def test_excluded_path_gmail_webhook(self):
-        """Gmail webhook path is excluded from auth."""
-        from app.connectors_main import authenticate_requests, app
-
-        mock_request = MagicMock()
-        mock_request.url.path = "/gmail/webhook"
-
-        mock_response = MagicMock(spec=JSONResponse)
-        mock_call_next = AsyncMock(return_value=mock_response)
-
-        mock_logger = MagicMock()
-        app.container = MagicMock()
-        app.container.logger.return_value = mock_logger
-
-        result = await authenticate_requests(mock_request, mock_call_next)
-        mock_call_next.assert_awaited_once_with(mock_request)
-
-    async def test_excluded_path_admin_webhook(self):
-        """Admin webhook path is excluded from auth."""
-        from app.connectors_main import authenticate_requests, app
-
-        mock_request = MagicMock()
-        mock_request.url.path = "/admin/webhook"
-
-        mock_response = MagicMock(spec=JSONResponse)
-        mock_call_next = AsyncMock(return_value=mock_response)
-
-        mock_logger = MagicMock()
-        app.container = MagicMock()
-        app.container.logger.return_value = mock_logger
-
-        result = await authenticate_requests(mock_request, mock_call_next)
-        mock_call_next.assert_awaited_once_with(mock_request)
-
     async def test_auth_success(self):
         """Authenticated request is forwarded to call_next."""
         from app.connectors_main import authenticate_requests, app
@@ -1420,7 +1368,7 @@ class TestAuthenticateRequestsMiddleware:
         app.container = MagicMock()
         app.container.logger.return_value = mock_logger
 
-        with patch("app.connectors_main.authMiddleware", new_callable=AsyncMock, return_value=mock_authenticated_request):
+        with patch("app.api.middlewares.service_auth.authMiddleware", new_callable=AsyncMock, return_value=mock_authenticated_request):
             result = await authenticate_requests(mock_request, mock_call_next)
 
         mock_call_next.assert_awaited_once_with(mock_authenticated_request)
@@ -1442,8 +1390,8 @@ class TestAuthenticateRequestsMiddleware:
 
         refusal = HTTPException(status_code=401, detail="Unauthorized")
         with (
-            patch("app.connectors_main.authMiddleware", new_callable=AsyncMock, side_effect=refusal),
-            patch("app.connectors_main.mark_request_failure") as hand_over,
+            patch("app.api.middlewares.service_auth.authMiddleware", new_callable=AsyncMock, side_effect=refusal),
+            patch("app.api.middlewares.service_auth.mark_request_failure") as hand_over,
         ):
             result = await authenticate_requests(mock_request, mock_call_next)
 
@@ -1465,7 +1413,7 @@ class TestAuthenticateRequestsMiddleware:
         app.container = MagicMock()
         app.container.logger.return_value = mock_logger
 
-        with patch("app.connectors_main.authMiddleware", new_callable=AsyncMock, side_effect=RuntimeError("unexpected")):
+        with patch("app.api.middlewares.service_auth.authMiddleware", new_callable=AsyncMock, side_effect=RuntimeError("unexpected")):
             with pytest.raises(RuntimeError, match="unexpected"):
                 await authenticate_requests(mock_request, mock_call_next)
 
@@ -1484,7 +1432,7 @@ class TestAuthenticateRequestsMiddleware:
         app.container = MagicMock()
         app.container.logger.return_value = mock_logger
 
-        with patch("app.connectors_main.authMiddleware", new_callable=AsyncMock, return_value=mock_request) as mock_auth:
+        with patch("app.api.middlewares.service_auth.authMiddleware", new_callable=AsyncMock, return_value=mock_request) as mock_auth:
             await authenticate_requests(mock_request, mock_call_next)
 
         mock_auth.assert_awaited_once_with(mock_request)
@@ -1498,7 +1446,7 @@ class TestAuthenticateRequestsMiddleware:
         mock_call_next = AsyncMock(return_value=MagicMock(spec=JSONResponse))
         app.container = MagicMock()
 
-        with patch("app.connectors_main.authMiddleware", new_callable=AsyncMock, return_value=request) as mock_auth:
+        with patch("app.api.middlewares.service_auth.authMiddleware", new_callable=AsyncMock, return_value=request) as mock_auth:
             await authenticate_requests(request, mock_call_next)
 
         mock_auth.assert_awaited_once_with(request)
@@ -1511,7 +1459,7 @@ class TestAuthenticateRequestsMiddleware:
         mock_call_next = AsyncMock(return_value=MagicMock(spec=JSONResponse))
         app.container = MagicMock()
 
-        with patch("app.connectors_main.authMiddleware", new_callable=AsyncMock) as mock_auth:
+        with patch("app.api.middlewares.service_auth.authMiddleware", new_callable=AsyncMock) as mock_auth:
             await authenticate_requests(request, mock_call_next)
 
         mock_auth.assert_not_awaited()
@@ -1527,7 +1475,7 @@ class TestAuthenticateRequestsMiddleware:
         app.container = MagicMock()
         app.container.logger.return_value = mock_logger
 
-        with patch("app.connectors_main.authMiddleware", new_callable=AsyncMock, return_value=request):
+        with patch("app.api.middlewares.service_auth.authMiddleware", new_callable=AsyncMock, return_value=request):
             with pytest.raises(asyncio.CancelledError):
                 await authenticate_requests(request, mock_call_next)
 
@@ -1580,16 +1528,16 @@ class TestAuthenticateRequestsThroughStarlette:
         async def health() -> dict[str, str]:
             return {"status": "healthy"}
 
-        @mini.get("/drive/webhook")
-        async def webhook() -> None:
-            raise RuntimeError("webhook exploded")
+        @mini.get("/health/vector-db")
+        async def exempt_crash() -> None:
+            raise RuntimeError("exempt route exploded")
 
         caplog.set_level(logging.DEBUG, logger=self.LOGGER_NAME)
         caplog.set_level(logging.DEBUG, logger="app.api.middlewares.request_log")
         container = MagicMock()
         container.logger.return_value = logging.getLogger(self.LOGGER_NAME)
         with patch.object(cm.app, "container", container, create=True), patch(
-            "app.connectors_main.authMiddleware", new_callable=AsyncMock, side_effect=lambda request: request
+            "app.api.middlewares.service_auth.authMiddleware", new_callable=AsyncMock, side_effect=lambda request: request
         ) as auth:
             with TestClient(mini, raise_server_exceptions=True) as test_client:
                 yield test_client, auth, routes_run
@@ -1659,7 +1607,7 @@ class TestAuthenticateRequestsThroughStarlette:
     def test_excluded_path_crash_gets_the_same_body_and_one_line(self, client_and_auth: tuple[TestClient, AsyncMock, list[str]], caplog: pytest.LogCaptureFixture) -> None:
         client, auth, _ = client_and_auth
 
-        response = client.get("/drive/webhook")
+        response = client.get("/health/vector-db")
 
         assert response.status_code == 500
         assert response.json() == {"detail": "Internal server error"}
@@ -1918,15 +1866,13 @@ class TestExcludePaths:
         assert "/health" in EXCLUDE_PATHS
         assert "/health/graph-db" in EXCLUDE_PATHS
         assert "/health/vector-db" in EXCLUDE_PATHS
-        assert "/drive/webhook" in EXCLUDE_PATHS
-        assert "/gmail/webhook" in EXCLUDE_PATHS
-        assert "/admin/webhook" in EXCLUDE_PATHS
+        assert not [p for p in EXCLUDE_PATHS if "webhook" in p]
 
     def test_exclude_paths_length(self):
-        """EXCLUDE_PATHS has exactly 10 entries: six service paths and the four public connect-link routes."""
+        """EXCLUDE_PATHS has exactly 7 entries: three health paths and the four public connect-link routes."""
         from app.connectors_main import EXCLUDE_PATHS
 
-        assert len(EXCLUDE_PATHS) == 10
+        assert len(EXCLUDE_PATHS) == 7
 
 
 # ---------------------------------------------------------------------------

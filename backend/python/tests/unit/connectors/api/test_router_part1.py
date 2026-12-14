@@ -1141,7 +1141,10 @@ class TestGetRecordById:
     """Tests for get_record_by_id route handler."""
 
     async def test_success(self):
-        from app.connectors.api.router import get_record_by_id
+        from app.connectors.api.router import (
+            RECORD_FIELDS_ANSWERED_AS_NULL,
+            get_record_by_id,
+        )
 
         gp = AsyncMock()
         access = InMemoryRecordAccess().readable("user-1", "org-1", "rec-1")
@@ -1152,8 +1155,13 @@ class TestGetRecordById:
         request = _mock_request(container=container)
 
         result = await get_record_by_id("rec-1", request, gp)
+        details = await access.check_record_access_with_details("user-1", "org-1", "rec-1")
         # No revision on the record, so no stage states.
-        assert result == {**await access.check_record_access_with_details("user-1", "org-1", "rec-1"), "stageStates": []}
+        assert result == {
+            **details,
+            "record": {**dict.fromkeys(RECORD_FIELDS_ANSWERED_AS_NULL), **details["record"]},
+            "stageStates": [],
+        }
 
     async def test_the_record_leaves_out_internal_bookkeeping(self) -> None:
         """The response schema rejects fields it does not list, and these are

@@ -219,9 +219,11 @@ class JiraCloudPermissionsMixin:
                     "redirect_link": f"{self.site_url}/plugins/servlet/project-config/{project_key}/permissions",
                 },
             )
+            # the account id too, so the grant reaches that account's own node where the connector keeps one
             return [Permission(
                 entity_type=EntityType.USER,
                 email=jira_email,
+                external_id=self._authenticated_jira_account_id,
                 type=PermissionType.READ,
             )]
 
@@ -483,6 +485,7 @@ class JiraCloudPermissionsMixin:
                     grant_permissions.append(Permission(
                         entity_type=EntityType.USER,
                         email=jira_email,
+                        external_id=self._authenticated_jira_account_id,
                         type=PermissionType.READ,
                     ))
                     self.logger.info(
@@ -528,9 +531,11 @@ class JiraCloudPermissionsMixin:
                 resolved_email = user_email
 
             if resolved_email:
+                # The account id lets the processor tell a re-used address's new holder from the deleted account.
                 grant_permissions.append(Permission(
                     entity_type=EntityType.USER,
                     email=resolved_email,
+                    external_id=holder_param,
                     type=PermissionType.READ
                 ))
             else:
@@ -787,7 +792,7 @@ class JiraCloudPermissionsMixin:
                 )
 
                 if response.status != HttpStatusCode.OK.value:
-                    self.logger.error(f"Failed to fetch groups: {response.text()}")
+                    self.logger.error("Failed to fetch groups: HTTP %s", response.status)
                     fetch_failed = True
                     self._group_fetch_interrupted = response.status not in (
                         HttpStatusCode.UNAUTHORIZED.value, HttpStatusCode.FORBIDDEN.value,

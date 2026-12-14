@@ -18,6 +18,7 @@ import pytest
 from app.config.constants.arangodb import CollectionNames
 from app.models.entities import EntityType
 from app.modules.indexing import entity_index_rebuild as mod
+from app.modules.indexing.entity_facets import ENTITY_FACETS_MARKER, EntityFacetsState
 from app.modules.indexing.entity_index_rebuild import (
     ENTITY_INDEX_TAXONOMY_SOURCES,
     ENTITY_INDEX_VERSION,
@@ -78,13 +79,13 @@ class FakeGraph:
 
     async def get_entity_index_candidate(
         self, collection: str, marker: str, *, sweep_before: int | None = None,
-        transaction: str | None = None,
+        transaction: str | None = None, state_field: str = EntityIndexState.STATE,
     ) -> dict | None:
         for key in sorted(self.docs[collection]):
             doc = self.docs[collection][key]
             if collection == APPS and doc.get("status") == "DELETING":
                 continue
-            if doc.get(EntityIndexState.STATE) != marker:
+            if doc.get(state_field) != marker:
                 return dict(doc)
             if sweep_before is not None:
                 swept = doc.get(EntityIndexState.SWEPT_AT)
@@ -161,6 +162,16 @@ class FakeStore:
         self.stamp = ""
         self.stamp_reads = 0
         self.stale_checks: list[str] = []
+        self.facet_writes: list[tuple[str, str, dict[str, dict[str, str]]]] = []
+        self.facet_error: Exception | None = None
+
+    async def update_entity_facets(
+        self, org_id: str, entity_type: str, facets_by_id: dict[str, dict[str, str]],
+    ) -> int:
+        if self.facet_error:
+            raise self.facet_error
+        self.facet_writes.append((org_id, entity_type, {k: dict(v) for k, v in facets_by_id.items()}))
+        return len({tuple(sorted(v.items())) for v in facets_by_id.values()})
 
     async def recreate_stale_collection(self, org_id: str) -> None:
         self.stale_checks.append(org_id)
@@ -240,6 +251,7 @@ def _rebuilder(
     graph: FakeGraph, store: FakeStore, lock: FakeLock | None = None, *,
     page_size: int = 2, sweep_points_per_tick: int = 100,
     extra_swept_collections: dict[str, str] | None = None,
+    named_entities_enabled: AsyncMock | None = None,
 ) -> EntityIndexRebuilder:
     return EntityIndexRebuilder(
         logger=logging.getLogger("entity-index-test"),
@@ -250,6 +262,8 @@ def _rebuilder(
         sweep_points_per_tick=sweep_points_per_tick,
         now_ms=lambda: NOW,
         extra_swept_collections=extra_swept_collections or {},
+        # Off unless a test turns it on: not whatever HIGH_ACCURACY_MODE or a .env says.
+        named_entities_enabled=named_entities_enabled or AsyncMock(return_value=False),
     )
 
 
@@ -328,6 +342,13 @@ class TestMarker:
         assert fingerprint_of(entity_index_marker(FP, "s1", order="c")) == FP
         assert fingerprint_of(entity_index_marker(FP, order="c")) == FP
 
+    def test_named_entities_add_a_token_only_while_on(self) -> None:
+        """Off, the org marker is byte-identical to the one before named
+        entities joined the pass, so no finished org runs again."""
+        assert entity_index_marker(FP, "s1", version=ORG_PASS_VERSION) == f"v{ORG_PASS_VERSION}@s1:{FP}"
+        assert entity_index_marker(FP, "s1", version=ORG_PASS_VERSION, named=True) == f"v{ORG_PASS_VERSION}n@s1:{FP}"
+        assert fingerprint_of(entity_index_marker(FP, "s1", version=ORG_PASS_VERSION, named=True)) == FP
+
     def test_marker_carries_the_collection_stamp(self) -> None:
         assert entity_index_marker(FP, "s3fa9c21b7d0") == f"v{ENTITY_INDEX_VERSION}@s3fa9c21b7d0:{FP}"
         assert entity_index_marker(FP, "s1") != entity_index_marker(FP, "s2")
@@ -383,10 +404,11 @@ class TestConnectorPass:
         outcomes = await _run_until_idle(_rebuilder(graph, store))
 
         assert outcomes.count("connector") == 4
+        # The projection, then its facet backfill over the same pages.
         assert [c[:3] for c in graph.page_calls] == [
             (GROUPS, "app-1", None), (GROUPS, "app-1", "g2"),
             (RECORDS, "app-1", None), (RECORDS, "app-1", "r2"),
-        ]
+        ] * 2
         app = graph.docs[APPS]["app-1"]
         assert app[EntityIndexState.STATE] == MARKER
         assert app[EntityIndexState.PHASE] is None
@@ -1260,7 +1282,9 @@ class TestTheStampIsPartOfTheMarker:
     def _done(graph: FakeGraph, marker: str) -> None:
         # The org pass has its own version, so its marker differs from the app's.
         org_marker = marker.replace(f"v{ENTITY_INDEX_VERSION}", f"v{ORG_PASS_VERSION}", 1)
-        graph.docs[APPS]["app-1"] = _app(**{EntityIndexState.STATE: marker, EntityIndexState.TARGET: marker})
+        graph.docs[APPS]["app-1"] = _app(**{
+            EntityIndexState.STATE: marker, EntityIndexState.TARGET: marker, EntityFacetsState.STATE: ENTITY_FACETS_MARKER,
+        })
         graph.docs[ORGS]["org-1"] = _org(**{
             EntityIndexState.STATE: org_marker, EntityIndexState.TARGET: org_marker, EntityIndexState.SWEPT_AT: NOW,
         })

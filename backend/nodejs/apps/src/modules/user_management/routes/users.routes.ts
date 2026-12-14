@@ -52,6 +52,7 @@ import {
 } from '../../../libs/middlewares/require-session-auth.middleware';
 import { OAuthScopeNames } from '../../../libs/enums/oauth-scopes.enum';
 import { emailCheck } from '../../../libs/utils/zod-formats';
+import { addChatPanelRoutes } from './chat-panel.routes';
 
 const UserIdUrlParams = z.object({
   id: z.string().regex(/^[a-fA-F0-9]{24}$/, 'Invalid UserId'),
@@ -239,7 +240,7 @@ const getAllUsersQueryParams = z.object({
   page: z
     .string()
     .optional()
-    .refine((val) => val === undefined || /^\d+$/.test(val), {
+    .refine((val) => val === undefined || /^[1-9]\d*$/.test(val), {
       message: 'page must be a positive integer',
     }),
   limit: z
@@ -247,7 +248,8 @@ const getAllUsersQueryParams = z.object({
     .optional()
     .refine(
       (val) =>
-        val === undefined || (/^\d+$/.test(val) && parseInt(val, 10) <= 100),
+        val === undefined ||
+        (/^[1-9]\d*$/.test(val) && parseInt(val, 10) <= 100),
       {
         message: 'limit must be a positive integer no greater than 100',
       },
@@ -292,7 +294,7 @@ const listUsersGraphQueryParams = z.object({
   page: z
     .string()
     .optional()
-    .refine((val) => val === undefined || /^\d+$/.test(val), {
+    .refine((val) => val === undefined || /^[1-9]\d*$/.test(val), {
       message: 'page must be a positive integer',
     }),
   limit: z
@@ -300,7 +302,8 @@ const listUsersGraphQueryParams = z.object({
     .optional()
     .refine(
       (val) =>
-        val === undefined || (/^\d+$/.test(val) && parseInt(val, 10) <= 100),
+        val === undefined ||
+        (/^[1-9]\d*$/.test(val) && parseInt(val, 10) <= 100),
       {
         message: 'limit must be a positive integer no greater than 100',
       },
@@ -402,6 +405,9 @@ export function createUserRouter(container: Container) {
       }
     },
   );
+
+  // The caller's own chat context-panel choices; before the `/:id` routes.
+  addChatPanelRoutes(router, container);
 
   router.get(
     '/:id/email',

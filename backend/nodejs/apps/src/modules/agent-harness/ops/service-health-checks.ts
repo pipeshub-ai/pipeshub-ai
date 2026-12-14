@@ -14,7 +14,11 @@ export interface ServiceHealthView {
 export interface ServiceHealthCheck {
   /** The key under `services` (and `details`) in the health answer. */
   readonly name: string;
-  /** Whether the whole answer is unhealthy while this check is not ok. */
+  /**
+   * Whether the whole answer is unhealthy while this check is not ok. A check
+   * that is not critical is left out of GET /services and reported to an admin
+   * alone, by GET /services/extra.
+   */
   readonly critical: boolean;
   view(): ServiceHealthView;
 }

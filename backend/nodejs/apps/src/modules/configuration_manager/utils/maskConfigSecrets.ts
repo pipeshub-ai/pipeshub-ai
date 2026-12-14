@@ -76,6 +76,8 @@ export const AI_PUBLIC_CONFIG_KEYS = [
   'modelFriendlyName',
   'dimensions',
   'defaultReasoningEffort',
+  // A setting, not a secret: the provider's per-minute limits for an embedding model.
+  'rateLimit',
   // Settings only. The service API key stays out and shows up in `configuredFields`.
   'identityForwardingEnabled',
   'identityForwardingMode',
@@ -244,8 +246,16 @@ export function pickAiModelCredentials(
   return out;
 }
 
-/** Fields that choose where a model's credentials are sent. */
-export const AI_MODEL_DESTINATION_KEYS = ['endpoint', 'baseUrl'] as const;
+/**
+ * Fields that choose where a model's credentials are sent. `endpoint_url` is
+ * Bedrock's private runtime endpoint: requests signed with the saved AWS keys
+ * go there.
+ */
+export const AI_MODEL_DESTINATION_KEYS = [
+  'endpoint',
+  'baseUrl',
+  'endpoint_url',
+] as const;
 
 function normalizeDestination(value: unknown): string {
   const text = typeof value === 'string' ? value.trim() : '';

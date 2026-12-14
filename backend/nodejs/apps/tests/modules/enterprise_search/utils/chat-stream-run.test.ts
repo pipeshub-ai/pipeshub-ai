@@ -17,9 +17,11 @@ import {
 } from '../../../../src/libs/errors/http.errors'
 import * as errorClass from '../../../../src/libs/utils/error-class'
 import type { IAIResponse } from '../../../../src/modules/enterprise_search/types/conversation.interfaces'
+import { LeaseLostError } from '../../../../src/modules/enterprise_search/services/conversation/turn/run-lease'
 import {
   ChatStreamRun,
   logBadFrame,
+  safeCode,
   StreamEnd,
 } from '../../../../src/modules/enterprise_search/utils/chat-stream-run'
 
@@ -271,6 +273,14 @@ describe('ChatStreamRun', () => {
       })
     }
 
+    it('a run whose lease a removal or Stop cleared is INFO fenced, not an internal error (L6 P6)', () => {
+      const run = new ChatStreamRun(req, makeRes())
+      run.end({ kind: 'failed', error: new LeaseLostError('run-1') })
+      expect(onlyEnd().level).to.equal('info')
+      expect(onlyEnd().meta).to.include({ reason: 'fenced', outcome: 'partial' })
+      expect(onlyEnd().meta).to.not.have.property('error_class')
+    })
+
     it('a thrown non-error is ERROR internal_error without a type', () => {
       const run = new ChatStreamRun(req, makeRes())
       run.end({ kind: 'failed', error: 'boom' })
@@ -379,6 +389,20 @@ describe('ChatStreamRun', () => {
     it('logs a bad CUSTOM frame at DEBUG: it changes no outcome', () => {
       logBadFrame('CUSTOM', '{')
       expect(recs.map((r) => r.level)).to.deep.equal(['debug'])
+    })
+  })
+
+  describe('safeCode', () => {
+    it('logs an upper snake-case refusal code in lower case instead of losing it', () => {
+      expect(safeCode('AI_MODE_AGENTS_OFF')).to.equal('ai_mode_agents_off')
+      expect(safeCode('AI_MODE_PLACEMENT_REFUSED')).to.equal('ai_mode_placement_refused')
+      expect(safeCode('answer_cut_off_cpu')).to.equal('answer_cut_off_cpu')
+    })
+
+    it('never logs free text, mixed case or a sentence', () => {
+      for (const text of ['Ai_Mode', 'two words', 'sk-abc', 'http://x', 'A'.repeat(65), 42, undefined]) {
+        expect(safeCode(text)).to.equal('unknown_error')
+      }
     })
   })
 })

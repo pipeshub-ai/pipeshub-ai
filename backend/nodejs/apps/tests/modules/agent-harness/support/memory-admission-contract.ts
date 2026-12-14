@@ -309,6 +309,24 @@ export function describeMemoryAdmissionContract(
       expect(unrelated).to.not.include(role.memoryId);
     });
 
+    it("AD-3p: a turn whose host pinned its earlier turns (a group chat) gets no memory: none recalled, none written", async () => {
+      // Today's loop gives a group turn no memory; a run on the harness gives no more.
+      await setPolicy({ mode: 'user', review: 'auto' });
+      const first = await send(alice);
+      await cancel(first.run);
+      await seed({ ownerId: alice });
+      await seed({ ownerId: alice, scope: 'session', sessionId: first.sessionId });
+      await seed({ ownerId: bob, scope: 'session', sessionId: first.sessionId });
+      const pinned = await send(alice, {
+        sessionId: first.sessionId,
+        pinnedHistory: [{ role: 'user_query', content: 'an earlier question' }],
+      });
+      expect(await pinOf(pinned)).to.equal(null);
+      const claimed = await h.claim(pinned.run);
+      expect(claimed.requires?.features ?? []).to.not.include(GOVERNED_MEMORY_FEATURE);
+      expect(await memories.recallForRun(orgId, pinned.run.runId)).to.deep.equal([]);
+    });
+
     it('AD-3: two users in a shared conversation: neither is given the other\'s memories', async () => {
       await setPolicy({ mode: 'user', review: 'auto' });
       const first = await send(alice);

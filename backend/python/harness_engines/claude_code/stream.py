@@ -123,12 +123,12 @@ class ClaudeStream:
         await self._channel.write(message)
 
     async def close(self) -> None:
-        """Close stdin (Claude Code exits on EOF) and stop reading."""
-        await self._channel.close()
+        """Close stdin (Claude Code exits on EOF) and stop reading; the channel queues the one ``StreamEnd``."""
         for subtype, future in self._pending.values():
             if not future.done():
                 future.set_exception(ClaudeStreamEnded(f"closed before {subtype} was answered"))
         self._pending.clear()
+        await self._channel.close()
 
 
 __all__ = [

@@ -46,6 +46,7 @@ from app.config.constants.arangodb import (
 from app.config.constants.http_status_code import HttpStatusCode
 from app.utils.user_messages import action_failed, not_found
 from app.connectors.api.router import (
+    RECORD_FIELDS_ANSWERED_AS_NULL,
     _check_connector_not_locked,
     _check_oauth_name_conflict,
     _clean_schema_for_response,
@@ -732,7 +733,7 @@ class TestPrepareConnectorConfigGaps:
                 "config": {
                     "auth": {
                         "schemas": {"OAUTH": {"redirectUri": "callback"}},
-                        "oauthConfigs": {"OAUTH": {"authorizeUrl": "http://auth", "tokenUrl": "http://token", "scopes": ["read"]}},
+                        "oauthConfigs": {"OAUTH": {"authorizeUrl": "https://auth", "tokenUrl": "https://token", "scopes": ["read"]}},
                     }
                 }
             },
@@ -860,8 +861,8 @@ class TestGetConnectorInstanceConfigGaps:
         config_service = AsyncMock()
         config_service.get_config = AsyncMock(return_value={
             "auth": {
-                "authorizeUrl": "http://auth",
-                "tokenUrl": "http://token",
+                "authorizeUrl": "https://auth",
+                "tokenUrl": "https://token",
                 "scopes": ["read"],
                 "oauthConfigs": {"some": "data"},
                 "clientId": "abc",
@@ -1009,7 +1010,12 @@ class TestGetRecordByIdGaps:
 
         result = await get_record_by_id("rec-1", req, graph_provider=gp)
         # No revision on the record, so no stage states (main #3270).
-        assert result == {**await access.check_record_access_with_details("user-1", "org-1", "rec-1"), "stageStates": []}
+        expected = await access.check_record_access_with_details("user-1", "org-1", "rec-1")
+        assert result == {
+            **expected,
+            "record": {**dict.fromkeys(RECORD_FIELDS_ANSWERED_AS_NULL), **expected["record"]},
+            "stageStates": [],
+        }
 
 
 # ============================================================================
@@ -1022,8 +1028,8 @@ class TestCleanSchemaForResponse:
         schema = {
             "_oauth_configs": {"some": "data"},
             "auth": {
-                "authorizeUrl": "http://auth",
-                "tokenUrl": "http://token",
+                "authorizeUrl": "https://auth",
+                "tokenUrl": "https://token",
                 "scopes": ["read"],
                 "oauthConfigs": {"OAUTH": {}},
                 "schemas": {"OAUTH": {"redirectUri": "/callback"}},
@@ -2726,7 +2732,7 @@ class TestGetConnectorInstanceConfigAdditional:
         })
         config_service = MagicMock()
         config_service.get_config = AsyncMock(return_value={
-            "auth": {"clientId": "abc", "authorizeUrl": "http://auth"},
+            "auth": {"clientId": "abc", "authorizeUrl": "https://auth"},
             "sync": {"interval": 60},
             "filters": {},
             "credentials": "secret",
@@ -2863,7 +2869,7 @@ class TestGetConnectorSchemaSuccess:
         from app.connectors.api.router import get_connector_schema
         registry = AsyncMock()
         registry.get_connector_metadata = AsyncMock(return_value={
-            "config": {"auth": {"authorizeUrl": "http://auth"}, "sync": {}}
+            "config": {"auth": {"authorizeUrl": "https://auth"}, "sync": {}}
         })
         req = _mock_request(connector_registry=registry)
 
@@ -3028,7 +3034,7 @@ class TestBuildOAuthFlowConfig:
     @pytest.mark.asyncio
     async def test_direct_auth_config(self):
         from app.connectors.api.router import _build_oauth_flow_config
-        auth_config = {"authorizeUrl": "http://auth", "clientId": "abc"}
+        auth_config = {"authorizeUrl": "https://auth", "clientId": "abc"}
         result = await _build_oauth_flow_config(
             auth_config=auth_config,
             connector_type="SLACK",
@@ -3036,7 +3042,7 @@ class TestBuildOAuthFlowConfig:
             config_service=AsyncMock(),
             logger=logging.getLogger("test"),
         )
-        assert result["authorizeUrl"] == "http://auth"
+        assert result["authorizeUrl"] == "https://auth"
         assert result["clientId"] == "abc"
 
     @pytest.mark.asyncio
@@ -3060,8 +3066,8 @@ class TestBuildOAuthFlowConfig:
         from app.connectors.api.router import _build_oauth_flow_config
         config_service = AsyncMock()
         config_service.get_config = AsyncMock(return_value=[
-            {"_id": "oid-1", "orgId": "o1", "authorizeUrl": "http://auth",
-             "tokenUrl": "http://token", "config": {"clientId": "xyz"},
+            {"_id": "oid-1", "orgId": "o1", "authorizeUrl": "https://auth",
+             "tokenUrl": "https://token", "config": {"clientId": "xyz"},
              "scopes": {"team_sync": ["read"]}}
         ])
 
@@ -3072,7 +3078,7 @@ class TestBuildOAuthFlowConfig:
             config_service=config_service,
             logger=logging.getLogger("test"),
         )
-        assert result["authorizeUrl"] == "http://auth"
+        assert result["authorizeUrl"] == "https://auth"
         assert result["clientId"] == "xyz"
         assert result["scopes"] == ["read"]
 
@@ -3273,7 +3279,7 @@ class TestPrepareConnectorConfigOAuth:
                 "config": {
                     "auth": {
                         "schemas": {"OAUTH": {"redirectUri": "callback"}},
-                        "oauthConfigs": {"OAUTH": {"authorizeUrl": "http://auth", "tokenUrl": "http://token", "scopes": ["read"]}},
+                        "oauthConfigs": {"OAUTH": {"authorizeUrl": "https://auth", "tokenUrl": "https://token", "scopes": ["read"]}},
                     }
                 }
             },
@@ -3286,7 +3292,7 @@ class TestPrepareConnectorConfigOAuth:
             logger=logging.getLogger("test"),
         )
         assert "http://myapp.com" in result["auth"]["redirectUri"]
-        assert result["auth"]["authorizeUrl"] == "http://auth"
+        assert result["auth"]["authorizeUrl"] == "https://auth"
 
     @pytest.mark.asyncio
     async def test_non_oauth_keeps_all_fields(self):
@@ -3961,7 +3967,7 @@ class TestPrepareConnectorConfigGapsCoverage:
                 "config": {
                     "auth": {
                         "schemas": {"OAUTH": {"redirectUri": "callback"}},
-                        "oauthConfigs": {"OAUTH": {"authorizeUrl": "http://auth", "tokenUrl": "http://token", "scopes": ["read"]}},
+                        "oauthConfigs": {"OAUTH": {"authorizeUrl": "https://auth", "tokenUrl": "https://token", "scopes": ["read"]}},
                     }
                 }
             },
@@ -4089,8 +4095,8 @@ class TestGetConnectorInstanceConfigGapsCoverage:
         config_service = AsyncMock()
         config_service.get_config = AsyncMock(return_value={
             "auth": {
-                "authorizeUrl": "http://auth",
-                "tokenUrl": "http://token",
+                "authorizeUrl": "https://auth",
+                "tokenUrl": "https://token",
                 "scopes": ["read"],
                 "oauthConfigs": {"some": "data"},
                 "clientId": "abc",
@@ -4238,7 +4244,12 @@ class TestGetRecordByIdGapsCoverage:
 
         result = await get_record_by_id("rec-1", req, graph_provider=gp)
         # No revision on the record, so no stage states (main #3270).
-        assert result == {**await access.check_record_access_with_details("user-1", "org-1", "rec-1"), "stageStates": []}
+        expected = await access.check_record_access_with_details("user-1", "org-1", "rec-1")
+        assert result == {
+            **expected,
+            "record": {**dict.fromkeys(RECORD_FIELDS_ANSWERED_AS_NULL), **expected["record"]},
+            "stageStates": [],
+        }
 
 
 # ============================================================================
@@ -4251,8 +4262,8 @@ class TestCleanSchemaForResponseCoverage:
         schema = {
             "_oauth_configs": {"some": "data"},
             "auth": {
-                "authorizeUrl": "http://auth",
-                "tokenUrl": "http://token",
+                "authorizeUrl": "https://auth",
+                "tokenUrl": "https://token",
                 "scopes": ["read"],
                 "oauthConfigs": {"OAUTH": {}},
                 "schemas": {"OAUTH": {"redirectUri": "/callback"}},
@@ -5955,7 +5966,7 @@ class TestGetConnectorInstanceConfigAdditionalCoverage:
         })
         config_service = MagicMock()
         config_service.get_config = AsyncMock(return_value={
-            "auth": {"clientId": "abc", "authorizeUrl": "http://auth"},
+            "auth": {"clientId": "abc", "authorizeUrl": "https://auth"},
             "sync": {"interval": 60},
             "filters": {},
             "credentials": "secret",
@@ -6092,7 +6103,7 @@ class TestGetConnectorSchemaSuccessCoverage:
         from app.connectors.api.router import get_connector_schema
         registry = AsyncMock()
         registry.get_connector_metadata = AsyncMock(return_value={
-            "config": {"auth": {"authorizeUrl": "http://auth"}, "sync": {}}
+            "config": {"auth": {"authorizeUrl": "https://auth"}, "sync": {}}
         })
         req = _mock_request(connector_registry=registry)
 
@@ -6257,7 +6268,7 @@ class TestBuildOAuthFlowConfigCoverage:
     @pytest.mark.asyncio
     async def test_direct_auth_config(self):
         from app.connectors.api.router import _build_oauth_flow_config
-        auth_config = {"authorizeUrl": "http://auth", "clientId": "abc"}
+        auth_config = {"authorizeUrl": "https://auth", "clientId": "abc"}
         result = await _build_oauth_flow_config(
             auth_config=auth_config,
             connector_type="SLACK",
@@ -6265,7 +6276,7 @@ class TestBuildOAuthFlowConfigCoverage:
             config_service=AsyncMock(),
             logger=logging.getLogger("test"),
         )
-        assert result["authorizeUrl"] == "http://auth"
+        assert result["authorizeUrl"] == "https://auth"
         assert result["clientId"] == "abc"
 
     @pytest.mark.asyncio
@@ -6289,8 +6300,8 @@ class TestBuildOAuthFlowConfigCoverage:
         from app.connectors.api.router import _build_oauth_flow_config
         config_service = AsyncMock()
         config_service.get_config = AsyncMock(return_value=[
-            {"_id": "oid-1", "orgId": "o1", "authorizeUrl": "http://auth",
-             "tokenUrl": "http://token", "config": {"clientId": "xyz"},
+            {"_id": "oid-1", "orgId": "o1", "authorizeUrl": "https://auth",
+             "tokenUrl": "https://token", "config": {"clientId": "xyz"},
              "scopes": {"team_sync": ["read"]}}
         ])
 
@@ -6301,7 +6312,7 @@ class TestBuildOAuthFlowConfigCoverage:
             config_service=config_service,
             logger=logging.getLogger("test"),
         )
-        assert result["authorizeUrl"] == "http://auth"
+        assert result["authorizeUrl"] == "https://auth"
         assert result["clientId"] == "xyz"
         assert result["scopes"] == ["read"]
 
@@ -6502,7 +6513,7 @@ class TestPrepareConnectorConfigOAuthCoverage:
                 "config": {
                     "auth": {
                         "schemas": {"OAUTH": {"redirectUri": "callback"}},
-                        "oauthConfigs": {"OAUTH": {"authorizeUrl": "http://auth", "tokenUrl": "http://token", "scopes": ["read"]}},
+                        "oauthConfigs": {"OAUTH": {"authorizeUrl": "https://auth", "tokenUrl": "https://token", "scopes": ["read"]}},
                     }
                 }
             },
@@ -6515,7 +6526,7 @@ class TestPrepareConnectorConfigOAuthCoverage:
             logger=logging.getLogger("test"),
         )
         assert "http://myapp.com" in result["auth"]["redirectUri"]
-        assert result["auth"]["authorizeUrl"] == "http://auth"
+        assert result["auth"]["authorizeUrl"] == "https://auth"
 
     @pytest.mark.asyncio
     async def test_non_oauth_keeps_all_fields(self):

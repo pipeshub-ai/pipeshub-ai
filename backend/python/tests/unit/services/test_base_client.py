@@ -7,6 +7,7 @@ import json
 import logging
 import threading
 import time
+from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import httpx
@@ -593,3 +594,136 @@ async def test_an_open_circuit_sent_nothing() -> None:
     with pytest.raises(ServiceUnavailableError) as raised:
         await client._post_json("/test", {})
     assert raised.value.delivered is False
+
+
+# ---------------------------------------------------------------------------
+# A service that is stopping: the marked 503 (resend_when_marked)
+# ---------------------------------------------------------------------------
+
+from app.services.base_client import earlier_attempt_delivered  # noqa: E402
+from tests.support.scripted_http import Script, install, response  # noqa: E402
+
+MARK = "X-Draining"
+
+
+def _marked(retry_after: str | None = "1") -> httpx.Response:
+    headers = {MARK: "1"}
+    if retry_after is not None:
+        headers["Retry-After"] = retry_after
+    return response(503, headers)
+
+
+async def _send(client: _ConcreteClient, script: Script, *, mark: str | None = MARK, **kwargs: Any) -> httpx.Response:  # noqa: ANN401
+    if mark is not None:
+        kwargs["resend_when_marked"] = mark
+    with install(client, script):
+        return await client._request_with_retry("POST", "http://fake:9000/x", operation="op", **kwargs)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("retry_after", "waited"),
+    [("1", 1.0), (None, 1.0), ("abc", 1.0), ("-3", 1.0), ("30", 5.0), ("0", 0.0)],
+)
+async def test_a_drain_marked_answer_is_sent_again_once_and_not_counted(retry_after: str | None, waited: float) -> None:
+    client = _ConcreteClient(max_retries=2, retry_delay=0.0)
+    script = Script(_marked(retry_after), response(200, body={"ok": True}))
+    with patch("app.services.base_client.asyncio.sleep", new=AsyncMock()) as sleep:
+        result = await _send(client, script)
+    assert result.status_code == 200
+    assert len(script.requests) == 2
+    assert [call.args[0] for call in sleep.await_args_list] == [waited]
+    assert client.circuit_breaker._consecutive_failures == 0
+    # The service stopping took nothing: the re-sent request's answer does not say an earlier attempt was delivered.
+    assert earlier_attempt_delivered(result) is False
+
+
+@pytest.mark.asyncio
+async def test_a_second_drain_in_one_call_raises_drained() -> None:
+    client = _ConcreteClient(max_retries=2, retry_delay=0.0)
+    script = Script(_marked("0"), _marked("0"))
+    with patch("app.services.base_client.asyncio.sleep", new=AsyncMock()):
+        with pytest.raises(ServiceUnavailableError) as raised:
+            await _send(client, script)
+    assert len(script.requests) == 2
+    assert raised.value.drained is True and raised.value.delivered is False
+    assert raised.value.__cause__ is None
+    assert client.circuit_breaker._consecutive_failures == 0
+    from app.services.base_client import is_drained
+
+    assert is_drained(raised.value)
+
+
+@pytest.mark.asyncio
+async def test_an_unmarked_or_unasked_drain_answer_is_handled_as_before() -> None:
+    """A bare 503, the header with another value, the header on a 200, and a caller that did not opt in."""
+    for outcomes, mark in (
+        ((response(503), response(503)), MARK),
+        ((response(503, {MARK: "0"}), response(503, {MARK: "0"})), MARK),
+        ((_marked("0"), _marked("0")), None),
+    ):
+        client = _ConcreteClient(max_retries=2, retry_delay=0.0)
+        script = Script(*outcomes)
+        with pytest.raises(ServiceCallError) as raised:
+            await _send(client, script, mark=mark)
+        assert len(script.requests) == 2, "every 503 spends a transient attempt"
+        assert getattr(raised.value, "drained", None) is None
+        assert client.circuit_breaker._consecutive_failures == 1
+    client = _ConcreteClient(max_retries=2, retry_delay=0.0)
+    result = await _send(client, Script(response(200, {MARK: "1"})))
+    assert result.status_code == 200 and client.circuit_breaker._consecutive_failures == 0
+
+
+@pytest.mark.asyncio
+async def test_a_client_error_status_is_never_sent_again() -> None:
+    client = _ConcreteClient(max_retries=3, retry_delay=0.0)
+    script = Script(response(404))
+    result = await _send(client, script, mark=None)
+    assert result.status_code == 404 and len(script.requests) == 1
+    assert client.circuit_breaker._consecutive_failures == 0
+
+
+@pytest.mark.asyncio
+async def test_late_drops_on_one_service_leave_the_breaker_closed() -> None:
+    client = _ConcreteClient(max_retries=2, retry_delay=0.0)
+    for _ in range(6):
+        script = Script(httpx.RemoteProtocolError("Server disconnected without sending a response."))
+        with pytest.raises(ServiceCallError):
+            await _send(client, script, mark=None)
+        assert len(script.requests) == 1
+    assert client.circuit_breaker._state == CircuitState.CLOSED
+    healthy = await _send(client, Script(response(200)), mark=None)
+    assert healthy.status_code == 200
+
+
+@pytest.mark.asyncio
+async def test_is_drained_is_a_public_predicate_that_sees_through_wrappers() -> None:
+    from app.exceptions.indexing_exceptions import IndexingError
+    from app.services.base_client import is_drained
+    from app.services.parsing.client import ParsingClientError
+    from app.services.parsing.interface import ParseErrorCode
+
+    drained = ServiceUnavailableError("stopping", drained=True)
+    assert is_drained(drained)
+    for wrapper_type in (IndexingError, lambda text: ParsingClientError(ParseErrorCode.PARSE_FAILED, text)):
+        by_cause = wrapper_type("wrapped")
+        by_cause.__cause__ = drained  # set directly: no context, so only the cause chain can find it
+        assert is_drained(by_cause)
+        by_context = wrapper_type("wrapped")
+        by_context.__context__ = drained
+        assert is_drained(by_context)
+        two_deep = wrapper_type("outer")
+        two_deep.__cause__ = by_cause
+        assert is_drained(two_deep)
+    assert not is_drained(ServiceUnavailableError("down"))
+    assert not is_drained(ServiceUnavailableError("down", drained=False))
+    assert not is_drained(None)
+    assert not is_drained(ValueError("unrelated"))
+    # Error chains can contain cycles: the walk ends.
+    looped = ValueError("loop")
+    looped.__cause__ = looped
+    assert not is_drained(looped)
+    first, second = ValueError("a"), ValueError("b")
+    first.__cause__, second.__context__ = second, first
+    assert not is_drained(first)
+    assert is_drained(ServiceUnavailableError("x", drained=True))

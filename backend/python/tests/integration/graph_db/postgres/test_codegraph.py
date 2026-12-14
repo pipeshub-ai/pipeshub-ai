@@ -88,10 +88,12 @@ CALLS = [
     ("get_record_content_revs", (["r1"],)), ("stage_states_stale", (["PENDING"], 1, 10)), ("stage_states_delete_for_virtual_records", (["v"],)),
     ("get_switch_pointers", (None, 10)), ("get_revision_pointers", (None, 10)), ("stage_states_unheld_revisions", (["v"],)),
     ("stage_states_delete_unheld_revisions", ([("v", "1")],)),
+    ("stage_state_followers_cas", ("s",)), ("stage_states_followers_due", (1, 10)),
 ]
 SWEEPS = {"get_switch_pointers", "get_revision_pointers", "stage_states_stale", "stage_states_unheld_revisions", "stage_states_delete_unheld_revisions",
-          "backfill_block_name_folded", "backfill_code_path_scope", "code_path_scope_pending"}
-KWARGS = {"get_stage_states_with_records": {"limit": 10}, "get_record_content_revs": {"status_field": "s", "statuses": ["A"]},
+          "backfill_block_name_folded", "backfill_code_path_scope", "code_path_scope_pending", "stage_states_followers_due"}
+KWARGS = {"stage_state_followers_cas": {"expected_attempt": 1, "expected_after_key": None, "after_key": None, "clear_due": False},
+          "get_stage_states_with_records": {"limit": 10}, "get_record_content_revs": {"status_field": "s", "statuses": ["A"]},
           "stage_states_unheld_revisions": {"updated_before_ms": 1}, "stage_states_delete_unheld_revisions": {"updated_before_ms": 1}}
 
 
@@ -361,6 +363,20 @@ async def test_record_fields_are_written_only_while_the_record_holds_the_revisio
     assert got == {"r1": "1", "r2": "2"}                                                                      # a deleted record is not selected
     assert await p.get_record_content_revs(["r1", "r2"], status_field="indexingStatus", statuses=["COMPLETED", "QUEUED"], exclude_indexing_statuses=["COMPLETED"]) == {"r2": "2"}
     assert await p.get_record_content_revs(["r1"], status_field="indexingStatus", statuses=[]) == {}
+
+
+async def test_an_enrichment_reason_lands_only_on_a_searchable_record(pg_db) -> None:
+    p = bound(pg_db)
+    await p.batch_upsert_nodes([{"_key": "f", "contentRev": "1", "indexingStatus": "FAILED", "reason": "Access denied"},
+                                {"_key": "s", "contentRev": "1", "indexingStatus": "COMPLETED", "reason": "old"}], "records")
+    written = await p.compare_and_set_record_fields(["f", "s"], "1", {"extractionStatus": "FAILED"}, if_searchable={"reason": "No summary"})
+    assert sorted(written) == ["f", "s"]
+    failed, searchable = await p.get_document("f", "records"), await p.get_document("s", "records")
+    assert (failed["extractionStatus"], failed["reason"]) == ("FAILED", "Access denied")                # a failed index keeps why
+    assert (searchable["extractionStatus"], searchable["reason"]) == ("FAILED", "No summary")
+    await p.compare_and_set_record_fields(["f", "s"], "1", {"extractionStatus": "COMPLETED"}, if_searchable={"reason": None})
+    assert (await p.get_document("f", "records"))["reason"] == "Access denied"
+    assert (await p.get_document("s", "records")).get("reason") is None
 
 
 async def test_stage_states_by_revision_connector_age_and_what_no_record_holds(pg_db) -> None:
@@ -682,6 +698,26 @@ async def test_the_inactive_connector_sweep_changes_only_the_org_it_runs_under(p
         assert await _sweep_queued_records_for_inactive_connectors(graph_provider=provider, logger=logging.getLogger("cg"), page_size=50, org_id=orgs[0]) == 1
     assert (await bound(pg_db, orgs[0]).get_document(f"r-{tag}", "records"))["indexingStatus"] == "AUTO_INDEX_OFF"
     assert (await bound(pg_db, orgs[1]).get_document(f"r-{tag}", "records"))["indexingStatus"] == "QUEUED"
+
+
+async def test_the_inactive_connector_sweep_walks_an_inactive_connectors_rows_of_both_statuses_and_leaves_a_live_ones(pg_db) -> None:
+    from app.core.org_context import for_org
+    from app.indexing_main import _sweep_queued_records_for_inactive_connectors
+
+    org = new_org()
+    tag = uuid.uuid4().hex
+    p = bound(pg_db, org)
+    await p.batch_upsert_nodes([{"_key": f"dead-{tag}", "isActive": False, "orgId": org}, {"_key": f"live-{tag}", "isActive": True, "orgId": org}], "apps")
+    rows = [(f"q{i:03d}-{tag}", f"dead-{tag}", "QUEUED") for i in range(130)] + [(f"p-{tag}", f"dead-{tag}", "IN_PROGRESS"), (f"l-{tag}", f"live-{tag}", "QUEUED")]
+    await p.batch_upsert_nodes([
+        {"_key": k, "orgId": org, "connectorId": c, "origin": "CONNECTOR", "indexingStatus": st, **({"processingStartedAt": 1} if st == "IN_PROGRESS" else {})} for k, c, st in rows
+    ], "records")
+    provider = StandInProvider(logging.getLogger("cg"), pg_db)
+    with for_org(org, job="test.queued_sweep"):
+        assert await _sweep_queued_records_for_inactive_connectors(graph_provider=provider, logger=logging.getLogger("cg"), page_size=50, org_id=org) == 131
+    for key in (f"q000-{tag}", f"q129-{tag}", f"p-{tag}"):
+        assert (await p.get_document(key, "records"))["indexingStatus"] == "AUTO_INDEX_OFF"
+    assert (await p.get_document(f"l-{tag}", "records"))["indexingStatus"] == "QUEUED"
 
 
 async def test_a_pointer_page_that_ends_on_a_shared_virtual_record_id_holds_every_orgs_pointer_of_it(pg_db) -> None:

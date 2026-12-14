@@ -429,3 +429,52 @@ async def test_an_arango_delete_that_fails_partway_changes_nothing(graph) -> Non
     assert (await provider.get_document(key, SKILLS), await _edges_of(provider, key)) == before
     assert await provider.delete_node_if_match(key, SKILLS, {"generation": "g1"})
     assert await _edges_of(provider, key) == (0, 0)
+
+
+WAIT = "Waiting for parsing capacity. Indexing continues automatically."
+
+
+@pytest.mark.parametrize("stored", ["stored_null", "absent"])
+async def test_update_if_match_reason_null(graph, stored: str) -> None:
+    """A record whose reason is stored as null, or has none, matches ``reason: None``; the clear lets the next write match again."""
+    provider, run = graph
+    key = f"{run}-reason-{stored}"
+    node = {"id": key, "switchSeq": 1, "documentId": "seed", "indexingStatus": "IN_PROGRESS"}
+    if stored == "stored_null":
+        node["reason"] = None
+    assert await provider.create_node_if_absent(key, MAPPING, node)
+
+    write = ({"reason": WAIT}, {"indexingStatus": "IN_PROGRESS", "reason": None})
+    clear = ({"reason": None}, {"reason": WAIT, "indexingStatus": "IN_PROGRESS"})
+    assert await provider.update_node_fields_if_match(key, MAPPING, *write)
+    assert (await _stored(provider, key))["reason"] == WAIT
+    assert not await provider.update_node_fields_if_match(key, MAPPING, *write)  # a reason already there is never overwritten
+    assert await provider.update_node_fields_if_match(key, MAPPING, *clear)
+    assert (await _stored(provider, key)).get("reason") is None
+    assert await provider.update_node_fields_if_match(key, MAPPING, *write)
+
+
+async def test_update_if_match_reason_fenced_on_the_attempt(graph) -> None:
+    """The wait write holds only in the attempt whose ``processingStartedAt`` (an epoch-ms number) it names, so a write
+    from an earlier delivery that arrives late does not land on the next one's IN_PROGRESS record."""
+    provider, run = graph
+    key = f"{run}-reason-fence"
+    first, second = 1_796_646_808_937, 1_796_646_868_937
+    node = {"id": key, "switchSeq": 1, "documentId": "seed", "indexingStatus": "IN_PROGRESS", "processingStartedAt": first}
+    assert await provider.create_node_if_absent(key, MAPPING, node)
+
+    def write(started: int) -> tuple[dict, dict]:
+        return {"reason": WAIT}, {"indexingStatus": "IN_PROGRESS", "processingStartedAt": started, "reason": None}
+
+    def clear(started: int) -> tuple[dict, dict]:
+        return {"reason": None}, {"indexingStatus": "IN_PROGRESS", "processingStartedAt": started, "reason": WAIT}
+
+    assert await provider.update_node_fields_if_match(key, MAPPING, *write(first))
+    assert not await provider.update_node_fields_if_match(key, MAPPING, *clear(second))  # another attempt's clear
+    assert await provider.update_node_fields_if_match(key, MAPPING, *clear(first))
+
+    # The next delivery's attempt start: IN_PROGRESS again, with its own stamp.
+    assert await provider.update_node_fields_if_match(key, MAPPING, {"processingStartedAt": second}, {"processingStartedAt": first})
+    assert not await provider.update_node_fields_if_match(key, MAPPING, *write(first))  # the earlier delivery's late write
+    assert (await _stored(provider, key)).get("reason") is None
+    assert await provider.update_node_fields_if_match(key, MAPPING, *write(second))

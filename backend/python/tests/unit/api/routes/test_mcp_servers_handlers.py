@@ -960,7 +960,10 @@ class TestDiscoveryHandlers:
 
     @pytest.mark.asyncio
     async def test_get_instance_tools_ok(self) -> None:
-        request = _admin_request()
+        # A Refresh that works clears the token's refused mark.
+        config = MagicMock()
+        config.delete_config = AsyncMock(return_value=True)
+        request = _admin_request(config)
         tool = MCPToolInfo(name="search", namespaced_name="mcp_brave_search_search", description="Search")
         with (
             patch("app.api.routes.mcp_servers._get_org_instance", new=AsyncMock(return_value=_api_token_instance())),

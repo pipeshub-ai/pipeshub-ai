@@ -58,7 +58,7 @@ function pickFallback(fallback: UseFocusReturnOptions['fallback']): HTMLElement 
 }
 
 /** The element to return to: a menu item is swapped for its menu's trigger. */
-function resolveOpener(active: Element | null): HTMLElement | null {
+export function resolveOpener(active: Element | null): HTMLElement | null {
   if (!(active instanceof HTMLElement) || active === active.ownerDocument.body) return null;
   const menu = active.closest('[role="menu"]');
   const labelledBy = menu?.getAttribute('aria-labelledby');
