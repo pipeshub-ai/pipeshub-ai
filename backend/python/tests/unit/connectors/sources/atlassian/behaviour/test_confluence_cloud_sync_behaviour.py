@@ -3523,8 +3523,9 @@ class TestFullSyncUnlinksOnlyWhatIsGone:
 
 
 class TestRefusedSiteListing:
-    """A refused user, group or space list means the sign-in or the site's Confluence access is gone: the run
-    fails with a reconnect notice and removes nothing. A refusal of one space's content is that space's alone."""
+    """A refused user or space list, or a rejected sign-in on the group list, means the sign-in or the site's
+    Confluence access is gone: the run fails with a reconnect notice and removes nothing. A group list refused
+    with 403 or 404 only hides the groups, and a refusal of one space's content is that space's alone."""
 
     STORED_USER = AppUser(
         app_name=Connectors.CONFLUENCE, connector_id=CONNECTOR_ID, source_user_id="acc-ana",
@@ -3579,16 +3580,46 @@ class TestRefusedSiteListing:
         await drain_notifications(connector)
         assert connector._notification_service.sent == []
 
-    @pytest.mark.parametrize("path", [f"{V1}/search/user", f"{V1}/group"])
-    async def test_a_refused_user_or_group_list_fails_the_run(self, api, db, checkpoints, caplog, path) -> None:
-        api.on("GET", path, json_response(
-            {"statusCode": 403, "message": "Current user not permitted to use Confluence"}, status=403))
+    @pytest.mark.parametrize(("path", "status", "message"), [
+        (f"{V1}/search/user", 403, "Current user not permitted to use Confluence"),
+        (f"{V1}/group", 401, "Unauthorized"),
+    ])
+    async def test_a_refused_user_list_or_a_rejected_group_list_sign_in_fails_the_run(
+        self, api, db, checkpoints, caplog, path, status, message
+    ) -> None:
+        api.on("GET", path, json_response({"statusCode": status, "message": message}, status=status))
         listing = "user list" if path.endswith("/user") else "group list"
 
-        await self._refused(db, checkpoints, caplog, listing)
+        err = await self._refused(db, checkpoints, caplog, listing)
 
+        assert f"(HTTP {status})" in str(err)
+        assert self.renew.await_count == (1 if status == 401 else 0), "only a rejected sign-in is renewed first"
+        assert f"HTTP {status}, {status}: {message}" in caplog.text, "Atlassian's reason is logged"
+
+    @pytest.mark.parametrize("status", [403, 404])
+    async def test_a_refused_group_list_is_a_problem_and_the_run_goes_on(self, api, db, checkpoints, status) -> None:
+        api.on("GET", f"{V1}/group", {"results": [{"id": "g-eng", "name": "engineering"}, {"id": "g-old", "name": "old-team"}],
+                                     "_links": {"base": WIKI}})
+        api.on_suffix("GET", "/membersByGroupId", {"results": [], "_links": {"base": WIKI}})
+        await self._run(db, checkpoints)
+
+        def first_page_then_refused(request: httpx.Request) -> httpx.Response:
+            if AtlassianApiStub.query(request).get("start") == "0":
+                return json_response({"results": [{"id": "g-eng", "name": "engineering"}],
+                                      "_links": {"base": WIKI, "next": "/rest/api/group?start=1"}})
+            return json_response({"statusCode": status, "message": "Current user may not view groups"}, status=status)
+
+        api.on("GET", f"{V1}/group", first_page_then_refused)
+        api.on("GET", f"{V1}/group/g-old/membersByGroupId", json_response({"message": "gone"}, status=404))
+        connector, later = await self._run(db, checkpoints)  # not raised: the account still uses Confluence
+        await drain_notifications(connector)
+
+        later["_sync_spaces_content"].assert_awaited_once()
+        assert f"Couldn't read the Confluence group list (HTTP {status})" in connector._sync_problems
+        (note,) = connector._notification_service.sent
+        assert "finished with problems" in note["title"] and "reconnected" not in note["title"]
+        assert db.deleted_groups == [], "a group the incomplete list did not show is kept"
         self.renew.assert_not_awaited()
-        assert "HTTP 403, 403: Current user not permitted to use Confluence" in caplog.text, "Atlassian's reason is logged"
 
     @pytest.mark.parametrize("errors", [{"permission": "denied"}, "denied", [], ["denied"], None])
     async def test_an_unexpected_errors_shape_still_fails_the_run(self, api, db, checkpoints, caplog, errors) -> None:

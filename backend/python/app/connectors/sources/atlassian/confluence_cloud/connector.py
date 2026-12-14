@@ -226,9 +226,10 @@ FOLDER_EXPAND_PARAMS = (
 # Graph page size when looking for records the source no longer has
 RECORD_SCAN_PAGE_SIZE = 500
 
-# A whole-site listing (users, groups, spaces) returns only what the account may see, so Confluence
+# A whole-site listing (users, spaces) returns only what the account may see, so Confluence
 # refuses the listing itself only when the sign-in is rejected (401), the account has lost its
 # Confluence access (403), or no Confluence answers at the site (404). What the admin is told for each.
+# The group list is narrower: Atlassian documents its 403 as "may not view groups", so only its 401 is here.
 SITE_LISTING_REFUSALS = {
     HttpStatusCode.UNAUTHORIZED.value: (
         "Confluence rejected this connector's sign-in (HTTP 401). It may have been revoked or expired, or its app "
@@ -971,12 +972,16 @@ class ConfluenceConnector(ConfluenceCloudPermissionsMixin, BaseConnector):
         return sorted(set(AtlassianScope.get_confluence_read_access()) - granted)
 
     async def _read_site_listing(
-        self, listing: str, call: Callable[[ConfluenceDataSource], Awaitable[HTTPResponse | None]]
+        self,
+        listing: str,
+        call: Callable[[ConfluenceDataSource], Awaitable[HTTPResponse | None]],
+        refused: tuple[int, ...] = tuple(SITE_LISTING_REFUSALS),
     ) -> HTTPResponse | None:
         """One page of a whole-site listing (``listing``: "user list", "group list", "space list").
 
-        Raises ReconnectRequiredError when Confluence refuses the listing itself, before the caller
-        reads, saves or removes anything. Any other answer is the caller's to handle.
+        Raises ReconnectRequiredError when Confluence refuses the listing itself with a status in
+        ``refused``, before the caller reads, saves or removes anything. Any other answer is the
+        caller's to handle.
         """
         response = await call(await self._get_fresh_datasource())
         renewed = response is not None and response.status == HttpStatusCode.UNAUTHORIZED.value and (
@@ -984,7 +989,7 @@ class ConfluenceConnector(ConfluenceCloudPermissionsMixin, BaseConnector):
         )
         if renewed:
             response = await call(await self._get_fresh_datasource())
-        why = SITE_LISTING_REFUSALS.get(response.status) if response is not None else None
+        why = SITE_LISTING_REFUSALS.get(response.status) if response is not None and response.status in refused else None
         if why is None:
             return response
         self.logger.error(
