@@ -675,7 +675,9 @@ class TestSecSc08NoInstallScripts(SupplyChainCase):
         # An extra entry for a script that is gone leaves the list like a shared one.
         self.fx.write("contracts/supply-chain/extra/install-scripts.json", json.dumps({
             "packages": {"frontend/package-lock.json": {"gone": {"run": "skip", "why": "x"}}}}))
-        self.assertTrue(any("gone has no install script now" in f.message for f in sc.run_checks(self.fx.root)))
+        stale = [f for f in sc.run_checks(self.fx.root) if "gone has no install script now" in f.message]
+        # The stale entry is reported against the file that holds it, not the shared contract.
+        self.assertEqual([f.path for f in stale], ["contracts/supply-chain/extra/install-scripts.json"])
 
     def test_sec_sc_08_a_new_package_with_an_install_script_must_be_classified(self) -> None:
         self.scripted()
