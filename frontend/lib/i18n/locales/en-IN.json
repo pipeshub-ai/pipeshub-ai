@@ -3411,7 +3411,7 @@
         "errors": {
           "AI_MODE_NOT_AVAILABLE": "Private modes are not turned on for this deployment.",
           "AI_MODE_CONTRACT_MISMATCH": "The server's mode settings have changed. Reload the page and try again.",
-          "AI_MODE_BELOW_DEPLOYMENT_FLOOR": "This server was installed to require a Private mode, so Cloud models can't be chosen. Whoever runs the server can change it: on Docker Compose with ./install.sh --ai-mode cloud, otherwise by removing PIPESHUB_AI_MODE from the server's environment and restarting.",
+          "AI_MODE_BELOW_DEPLOYMENT_FLOOR": "This server was installed to require a Private mode, so Cloud models can't be chosen here. Only whoever runs the server can change it.",
           "AI_MODE_CARD_BLOCKED": "This mode can't be chosen yet.",
           "AI_MODE_SETTINGS_LOCKED": "AI model settings for this workspace are managed elsewhere and are read-only here.",
           "AI_MODE_DIFF_CHANGED": "The AI model settings changed since this preview. Review the updated changes and confirm again.",

@@ -3649,7 +3649,7 @@
         "errors": {
           "AI_MODE_NOT_AVAILABLE": "Soukromé režimy nejsou pro toto nasazení zapnuté.",
           "AI_MODE_CONTRACT_MISMATCH": "Nastavení režimů na serveru se změnilo. Načtěte stránku znovu a zkuste to znovu.",
-          "AI_MODE_BELOW_DEPLOYMENT_FLOOR": "Tento server byl nainstalován tak, aby vyžadoval soukromý režim, proto nelze zvolit Cloudové modely. Kdo server spravuje, to může změnit: v Docker Compose příkazem ./install.sh --ai-mode cloud, jinak odebráním PIPESHUB_AI_MODE z prostředí serveru a restartem.",
+          "AI_MODE_BELOW_DEPLOYMENT_FLOOR": "Tento server byl nainstalován tak, aby vyžadoval soukromý režim, proto zde nelze zvolit Cloudové modely. Změnit to může jen ten, kdo server spravuje.",
           "AI_MODE_CARD_BLOCKED": "Tento režim zatím nelze zvolit.",
           "AI_MODE_SETTINGS_LOCKED": "Nastavení modelů AI tohoto pracovního prostoru se spravuje jinde a zde je jen pro čtení.",
           "AI_MODE_DIFF_CHANGED": "Nastavení modelů AI se od tohoto náhledu změnilo. Zkontrolujte aktualizované změny a potvrďte znovu.",

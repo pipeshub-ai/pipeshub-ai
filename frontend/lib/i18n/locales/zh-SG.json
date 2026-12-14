@@ -3489,7 +3489,7 @@
         "errors": {
           "AI_MODE_NOT_AVAILABLE": "此部署未开启私有模式。",
           "AI_MODE_CONTRACT_MISMATCH": "服务器的模式设置已更改。请重新加载页面后再试。",
-          "AI_MODE_BELOW_DEPLOYMENT_FLOOR": "此服务器安装时要求使用私有模式，因此无法选择云端模型。运行该服务器的人可以更改：在 Docker Compose 上运行 ./install.sh --ai-mode cloud，否则从服务器环境中删除 PIPESHUB_AI_MODE 并重启。",
+          "AI_MODE_BELOW_DEPLOYMENT_FLOOR": "此服务器安装时要求使用私有模式，因此此处无法选择云端模型。只有运行该服务器的人可以更改。",
           "AI_MODE_CARD_BLOCKED": "暂时无法选择此模式。",
           "AI_MODE_SETTINGS_LOCKED": "此工作区的 AI 模型设置由其他地方管理，在这里为只读。",
           "AI_MODE_DIFF_CHANGED": "自此预览以来 AI 模型设置已更改。请查看更新后的更改并再次确认。",
