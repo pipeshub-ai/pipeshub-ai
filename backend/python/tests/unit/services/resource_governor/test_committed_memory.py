@@ -458,3 +458,52 @@ def test_a_worker_carries_on_its_share_of_the_cgroups_rise_not_the_whole_of_it()
         ledger.observe(_snap(3.0), 20.0)
         ledger.observe(_snap(3.6), 35.0)
     assert one._extra == pytest.approx(2 * two._extra)  # its outstanding is charged against its share of the room, so the rise it carries is its share too
+
+
+def _sized_at(ratio: float, records: int, base: float) -> ReservationLedger:
+    """A ledger past its first cohort at *ratio*, with *records* heavy records admitted at 0 s and the cgroup at *base* without them."""
+    ledger = _ledger(first=base)
+    for key in range(1, records + 1):
+        ledger.reserve(HEAVY, key, 0.0)
+    ledger._sized = True
+    ledger._ratio.value = ratio
+    ledger.observe(_snap(base + records * DECLARED[HEAVY] * ratio), 90.0)
+    return ledger
+
+
+@pytest.mark.parametrize("release_each_sample", [False, True])
+def test_a_higher_cost_is_learned_while_records_are_released_every_sample(release_each_sample) -> None:
+    ledger = _sized_at(1.5, records=6, base=1.0)
+    live, t = 6, 90.0
+    for _ in range(5):
+        t += 15.0
+        if release_each_sample:
+            ledger.settle(HEAVY, live, t - 1.0, released=True)
+            live -= 1
+        ledger.observe(_snap(1.0 + live * DECLARED[HEAVY] * 6.0), t)  # what each record holds has stepped up to 6x declared
+    assert ledger.ratio == pytest.approx(6.0, rel=0.05)
+
+
+def test_memory_another_process_freed_and_took_back_is_not_read_as_the_records() -> None:
+    ledger = _sized_at(2.0, records=2, base=4.0)
+    held = 4.0 + 2 * DECLARED[HEAVY] * 2.0
+    ledger.observe(_snap(held - 2.0), 105.0)  # another process lets 2 GiB go
+    assert ledger._holds_bytes(105.0) == int(2.0 * GIB)
+    ledger.observe(_snap(held), 120.0)  # and takes it back
+    assert ledger._holds_bytes(120.0) == 0
+    assert ledger._base == pytest.approx(4.0 * GIB, abs=2)
+    assert ledger.ratio == pytest.approx(2.0, rel=0.01)
+    ledger.observe(_snap(held), 135.0)
+    assert ledger.ratio == pytest.approx(2.0, rel=0.01)
+
+
+def test_a_rise_the_records_admitted_since_can_explain_is_not_given_back_to_the_others() -> None:
+    ledger = _ledger(first=5.0)
+    _with_a_record_ever(ledger)
+    ledger.observe(_snap(3.0), 10.0)  # another process lets 2 GiB go
+    assert ledger._base == 3 * GIB
+    for key in (1, 2):
+        ledger.reserve(HEAVY, key, 10.0)  # 0.9 GiB due from them at the prior ratio
+    ledger.observe(_snap(3.9), 11.0)  # it may be theirs, as much as it may be the others' taking memory back
+    assert ledger._holds_bytes(11.0) == pytest.approx(1.1 * GIB, abs=2)
+    assert ledger._base == 3 * GIB

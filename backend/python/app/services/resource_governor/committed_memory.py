@@ -20,7 +20,8 @@ figure (``outstanding_bytes``) instead of estimating it again.
   workers, and this worker's own outstanding records are charged against its share in full. The gate never refuses below its pool's
   pressure floor.
 * Memory another process freed (a fall of the reading no release of this process explains) is held for ``RELIEF_HOLD_SECONDS``
-  as if still in use, and dropped as it comes back.
+  as if still in use, and taken off the base (what the cgroup holds without this process's records). As it comes back the hold is dropped,
+  and the part of the rise this process's own records cannot explain goes back on the base.
 
 Admission is check-then-reserve under the gate's own event loop, so on one loop two records cannot both pass for the same room; gates on different
 loops can each pass before either reserves, which over-admits by at most one record per extra gate.
@@ -58,7 +59,9 @@ HORIZON_MAX_SECONDS = 240.0
 RELIEF_HOLD_SECONDS = 60.0
 #: A fall of the reading smaller than this share of the limit is noise, not another process letting go.
 RELIEF_MIN_FRACTION = 0.02
-#: After a record released its permit, its memory may still be on its way out of the reading for this many readings.
+#: After a record released its permit, its memory may still be on its way out of the reading for this many readings. A release while
+#: that window is open, or in the reading that closes it, does not open another: at least one reading in every RELEASE_SETTLE_READINGS + 1
+#: may raise the ratio, so a pool that releases a record every sample still learns a higher cost.
 RELEASE_SETTLE_READINGS = 3
 #: Own releases are netted out of a fall for this many readings.
 RELEASE_NET_READINGS = 6
@@ -145,8 +148,10 @@ class ReservationLedger:
         self._base: int | None = None  # what the cgroup held without this process's records, as far as known
         self._holds: list[tuple[float, int]] = []  # (seen_at, bytes freed by others)
         self._settling = 0
+        self._settled_through = 0  # the reading that closed the last settle window: a release before the next one opens none
         self._released: list[list[float]] = []  # [reading number, bytes still to leave] for each released record: a fall excuses each byte once
         self._readings = 0
+        self._holding = 0.0  # what the records held per declared byte at the last reading (the ratio's units): a release takes at least that
         self._turned = 0  # records released since the ratio was last read
         self._sized = False  # a reading has seen the first cohort's memory stop moving
         self._extra = 0.0  # bytes memory is still expected to rise by, from its rate at the last reading
@@ -176,8 +181,11 @@ class ReservationLedger:
                 return
             if released:
                 del self._open[(pool, key)]
-                self._settling = RELEASE_SETTLE_READINGS
-                self._released.append([self._readings, self._ratio.value * held.declared_gb * GIB])
+                if self._settling == 0 and self._readings > self._settled_through:
+                    self._settling = RELEASE_SETTLE_READINGS
+                # A ratio not yet learned up to what the records hold would excuse too little of the fall, and the rest would be held as
+                # others' memory and taken off the base.
+                self._released.append([self._readings, max(self._ratio.value, self._holding) * held.declared_gb * GIB])
                 self._turned += 1
             elif not held.landed:
                 held.landed = True
@@ -211,6 +219,8 @@ class ReservationLedger:
             before, self._now = self._read_at, now
             for key in [k for k, v in self._open.items() if now - v.admitted_at >= LEAK_SECONDS]:
                 del self._open[key]
+            # What this process's records could still add since the last reading (the cgroup's, every worker's): a rise up to it may be theirs.
+            ours_due = self._outstanding() * self._workers if self._room is not None else 0.0
             if raw is None or not limit:
                 # A reading without a working set (the probe could not read it) says nothing: the last room stays, with the time it was read at,
                 # so a pool whose limit has risen is not opened wide by a blind reading. Before the first reading there is no room (nothing refused).
@@ -221,8 +231,14 @@ class ReservationLedger:
             previous, self._last = self._last, raw
             settling, self._settling = self._settling > 0, max(0, self._settling - 1)
             self._readings += 1
+            if settling and self._settling == 0:
+                self._settled_through = self._readings
             if previous is not None and limit and self._ever_reserved:
-                self._take_back(raw - previous)
+                returned = self._take_back(raw - previous)
+                if self._base is not None:
+                    # The fall was taken off the base. Of what came back, only the part this process's own records cannot explain goes back on
+                    # it: a rise that may be theirs stays theirs, so the learned ratio errs high.
+                    self._base += int(min(returned, max(0.0, raw - previous - ours_due)))
                 self._released = [e for e in self._released if self._readings - e[0] <= RELEASE_NET_READINGS]
                 # The fall is first the memory this process released (each released byte excuses a fall once, whatever the readings it
                 # drains over); only what is left of it was freed by someone else.
@@ -265,24 +281,30 @@ class ReservationLedger:
             declared = sum(v.declared_gb for v in live)
             if declared <= 0:
                 self._base = raw  # nothing of ours is in the reading: all of it is the others'
+                self._holding = 0.0
                 return
             if self._base is None:
                 self._base = max(0, raw - int(declared * GIB))
                 return
+            self._holding = max(0.0, raw - self._base) / GIB / self._workers / declared
             if raw <= self._base:
                 return
             self._learn(raw, previous, before, now, live, declared, settling=settling, limit=limit)
 
-    def _take_back(self, rise: int) -> None:
-        """Memory is back: what came back is in the reading again, so it is no longer held a second time."""
+    def _take_back(self, rise: int) -> int:
+        """Memory is back: what came back is in the reading again, so it is no longer held a second time. Returns the bytes taken back."""
+        taken = 0
         while rise > 0 and self._holds:
             seen_at, held = self._holds[0]
             if held <= rise:
                 rise -= held
+                taken += held
                 self._holds.pop(0)
             else:
                 self._holds[0] = (seen_at, held - rise)
+                taken += rise
                 rise = 0
+        return taken
 
     def _horizons(self) -> dict[Pool, float]:
         """The landing horizon of every pool, read once (each reading sorts the lead meter's samples)."""
