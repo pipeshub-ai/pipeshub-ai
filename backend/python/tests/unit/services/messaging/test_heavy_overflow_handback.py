@@ -115,6 +115,38 @@ async def test_nothing_is_handed_back_without_a_peer_or_with_a_free_permit_or_wh
         assert consumer._scheduler.pending_count == 9
 
 
+@pytest.mark.parametrize("waiting", [ParseTier.HEAVY, CostClass.LARGE])
+async def test_buffered_heavy_goes_to_a_peer_while_spawned_tasks_wait_out_a_backoff_for_every_free_permit(
+    monkeypatch: pytest.MonkeyPatch, waiting: ParseTier | CostClass,
+) -> None:
+    """No permit is out, but two spawned tasks sleeping out a retry backoff (counted until ``admit()``) are in line for
+    both: the dispatch budget will not start the buffered entries for minutes, so a peer with room takes them."""
+    consumer = _consumer(peer_free=10)
+    consumer.governor._registry.set(Pool.INDEX_HEAVY, 2)
+    assert consumer.governor.gate(Pool.INDEX_HEAVY).in_use == 0
+    consumer.gate_waiters.add(waiting)
+    consumer.gate_waiters.add(waiting)
+    await _buffer_heavy(consumer, 4, age=module._HEAVY_SHED_AFTER_SECONDS + 1)
+    await consumer._IndexingRedisStreamsConsumer__shed_heavy_overflow()
+    assert consumer._requeue_message.await_count == 4
+    assert consumer._scheduler.pending_count == 0
+
+
+async def test_a_lane_task_already_admitted_does_not_hide_a_free_permit(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A priority lane keeps an admitted task in the waiter count until it ends (retained); it holds a permit, so it is
+    in ``in_use`` already. One task out of two permits leaves one free: nothing is handed back, one permit is offered."""
+    consumer = _consumer(peer_free=10)
+    consumer.governor._registry.set(Pool.INDEX_HEAVY, 2)
+    consumer.governor._registry.set(Pool.HEAVY_PARSE, 6)
+    monkeypatch.setattr(type(consumer.governor.gate(Pool.INDEX_HEAVY)), "in_use", property(lambda _self: 1))
+    consumer.gate_waiters.add(ParseTier.HEAVY)
+    consumer.gate_waiters.retain(ParseTier.HEAVY)
+    await _buffer_heavy(consumer, 4, age=module._HEAVY_SHED_AFTER_SECONDS + 1)
+    await consumer._IndexingRedisStreamsConsumer__shed_heavy_overflow()
+    assert consumer._requeue_message.await_count == 0
+    assert consumer._IndexingRedisStreamsConsumer__heavy_free_permits() == 1
+
+
 async def test_not_started_heavy_work_held_never_exceeds_the_heavy_limit(monkeypatch: pytest.MonkeyPatch) -> None:
     """Two tasks already queued at the gate use the whole allowance: every buffered heavy entry goes."""
     consumer = _consumer(peer_free=10)

@@ -1198,8 +1198,10 @@ class IndexingRedisStreamsConsumer(IMessagingConsumer):
     def _heavy_gate_waiters(self) -> int:
         """Tasks spawned but not yet admitted that will take an ``INDEX_HEAVY`` permit: heavy-format work waits under
         ``ParseTier.HEAVY``, or under its cost class with ``PARSE_ADMISSION=classes`` (every class routes to the heavy
-        pool, see ``effective_index_tier``)."""
-        return sum(self._get_gate_waiter_count(level) for level in (ParseTier.HEAVY, *CostClass))
+        pool, see ``effective_index_tier``). A task a priority lane keeps counted after ``admit()`` (retained) already
+        holds its permit, so it is in the gate's ``in_use`` and not counted here."""
+        counts, retained = self.gate_waiters.view()
+        return sum(counts.get(level, 0) - retained.get(level, 0) for level in (ParseTier.HEAVY, *CostClass))
 
     def _dispatch_budget(self) -> concurrency.DispatchBudget:
         """Room to spawn tasks this turn. Per tier only with a scheduler:
@@ -3728,13 +3730,14 @@ class IndexingRedisStreamsConsumer(IMessagingConsumer):
             return
         try:
             gate = governor.gate(Pool.INDEX_HEAVY)
-            if gate.in_use < gate.limit:
-                return  # a permit is free: what is buffered is about to run
+            waiting = self._heavy_gate_waiters()
+            if gate.in_use + waiting < gate.limit:
+                return  # a permit is free and no spawned task is in line for it: what is buffered is about to run
             peers = await self.__peer_heavy_room()
             room = sum(peers.values())
             if room <= 0:
                 return  # nobody can take it
-            allowed = max(0, gate.limit - self._heavy_gate_waiters())
+            allowed = max(0, gate.limit - waiting)
             kept = handing = 0
             wall = time.time()
 
