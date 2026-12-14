@@ -83,12 +83,17 @@ class RateLimitSignal:
     """What one GitLab answer said about its rate limit.
 
     ``wait`` is set only when the answer refused the call for the limit: a 429, or a 403 that carries
-    ``Retry-After`` or ``RateLimit-Remaining: 0``. It is ``Retry-After``, else the time until ``RateLimit-Reset``.
+    ``Retry-After`` or ``RateLimit-Remaining: 0``. It is ``Retry-After``, else the time until ``RateLimit-Reset``,
+    else ``_UNKNOWN_RATE_LIMIT_WAIT_SECONDS``: a refusal that does not say when it lifts is still a rate limit, and
+    a caller reads ``wait`` to tell one from a plain 403.
     """
 
     wait: float | None
     remaining: int | None
     reset_in: float | None
+
+
+_UNKNOWN_RATE_LIMIT_WAIT_SECONDS = 60.0
 
 
 def read_rate_limit_headers(status: int | None, headers: Mapping[str, str], now: float | None = None) -> RateLimitSignal:
@@ -105,7 +110,9 @@ def read_rate_limit_headers(status: int | None, headers: Mapping[str, str], now:
             reset_in = None
     retry_after = parse_retry_after(headers.get("Retry-After"))
     limited = status == 429 or (status == 403 and (retry_after is not None or remaining == 0))
-    wait = (retry_after if retry_after is not None else reset_in) if limited else None
+    wait: float | None = None
+    if limited:
+        wait = next((w for w in (retry_after, reset_in) if w is not None), _UNKNOWN_RATE_LIMIT_WAIT_SECONDS)
     return RateLimitSignal(wait=wait, remaining=remaining, reset_in=reset_in)
 
 

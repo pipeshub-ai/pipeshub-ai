@@ -108,8 +108,7 @@ _GITLAB_TREE_PAGE_RETRY_BACKOFF_SECONDS = 2.0
 # in all: an hour plus a minute. gitlab.com asks for anything from under a minute
 # to about 40 minutes (Retry-After 2452 s was seen on a merge request listing);
 # a capped retry inside that window is only refused again. Past this the call
-# returns the 429 and the sync keeps what it has (the repository walk keeps its
-# place for the next run).
+# returns the 429 and the sync keeps what it has; the next run tries again.
 _GITLAB_SYNC_RATE_LIMIT_MAX_WAIT_SECONDS = 3660.0
 # Outside a sync run (a record's content stream, a filter picker) someone waits on
 # the answer: a short wait, then the 429 goes back with its Retry-After.

@@ -225,8 +225,12 @@ class RuntimeHelper:
 
     def _note_rate_limit_headers(self, response: object) -> None:
         """Hold new calls until the window resets once an answer says it is nearly spent."""
-        remaining = _number(getattr(response, "rate_limit_remaining", None))
-        reset_in = _number(getattr(response, "rate_limit_reset_in", None))
+        self._note_window(
+            _number(getattr(response, "rate_limit_remaining", None)),
+            _number(getattr(response, "rate_limit_reset_in", None)),
+        )
+
+    def _note_window(self, remaining: float | None, reset_in: float | None) -> None:
         if remaining is None or reset_in is None or remaining > _GITLAB_RATE_LIMIT_RESERVE:
             return
         hold = min(reset_in + 1.0, _GITLAB_RATE_LIMIT_PACE_MAX_SECONDS)
@@ -675,20 +679,24 @@ class RuntimeHelper:
         items: list[Any] = []
 
         def _drain(it: Any, n: int) -> tuple[list[Any], bool, Exception | None, RateLimitSignal | None]:
+            # The signal is the last page's, refused or not: a page that says the window is nearly spent
+            # holds the next one.
             out: list[Any] = []
             clear_rate_limit_signal()
             for _ in range(n):
                 try:
                     out.append(next(it))
                 except StopIteration:
-                    return out, True, None, None
+                    return out, True, None, take_rate_limit_signal()
                 except Exception as e:
                     return out, True, e, take_rate_limit_signal()
-            return out, False, None, None
+            return out, False, None, take_rate_limit_signal()
 
         waits = _RateLimitWaits(self, progress_label)
         loop = asyncio.get_running_loop()
         while True:
+            # On the event loop, outside the batch's wall-clock budget: a hold is not GitLab being slow.
+            await waits.hold()
             try:
                 batch, done, err, signal = await asyncio.wait_for(
                     loop.run_in_executor(
@@ -711,6 +719,8 @@ class RuntimeHelper:
                 )
 
             items.extend(batch)
+            if signal is not None:
+                self._note_window(signal.remaining, signal.reset_in)
             if items:
                 self.logger.info("%s: fetched %s so far", progress_label, len(items))
             status = getattr(err, "response_code", None)

@@ -23,7 +23,7 @@ from __future__ import annotations
 
 import base64
 from typing import Any
-from unittest.mock import ANY, AsyncMock, MagicMock, call
+from unittest.mock import AsyncMock, MagicMock, call
 
 import pytest
 
@@ -776,7 +776,7 @@ class TestSyncRepoMainRouting:
         repos._sync_repo_full = AsyncMock(return_value=True)
 
         await repos.run(_PROJECT_ID, _PROJECT_PATH, "main")
-        repos._sync_repo_full.assert_called_once_with(_PROJECT_ID, _PROJECT_PATH, "HEAD", keep_place=ANY)
+        repos._sync_repo_full.assert_called_once_with(_PROJECT_ID, _PROJECT_PATH, "HEAD")
         repos._update_code_repo_checkpoint.assert_called_once_with(_PROJECT_ID, "sha-new", _PROJECT_PATH, "main")
 
     async def test_a_project_path_change_walks_the_whole_tree(self) -> None:
@@ -786,7 +786,7 @@ class TestSyncRepoMainRouting:
         repos._get_code_repo_checkpoint = AsyncMock(return_value=("same-sha", "acme/old-name", "main"))
 
         await repos.run(_PROJECT_ID, _PROJECT_PATH, "main")
-        repos._sync_repo_full.assert_called_once_with(_PROJECT_ID, _PROJECT_PATH, "HEAD", keep_place=ANY)
+        repos._sync_repo_full.assert_called_once_with(_PROJECT_ID, _PROJECT_PATH, "HEAD")
         repos._update_code_repo_checkpoint.assert_called_once_with(_PROJECT_ID, "same-sha", _PROJECT_PATH, "main")
 
     async def test_unchanged_head_skips_all_sync(self) -> None:

@@ -173,9 +173,6 @@ class TestCodeRepoCheckpoints:
         _key, data = c.record_sync_point.update_sync_point.call_args.args
         assert data == {
             "last_commit_sha": "new-sha", "project_path": "acme/project", "branch": "release/2.x", "exclude_meaning": EXCLUDE_MEANING_VERSION,
-            # A finished sync clears any place an unfinished first walk kept.
-            "walk_cursor": None, "walk_sha": None, "walk_branch": None, "walk_path": None,
-            "walk_exclude_meaning": None, "walk_excludes": None,
         }
 
 

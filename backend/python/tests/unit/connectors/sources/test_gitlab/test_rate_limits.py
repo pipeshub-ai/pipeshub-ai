@@ -1,4 +1,4 @@
-"""A GitLab sync waits out a rate limit and completes, and a walk cut short resumes where it stopped.
+"""A GitLab sync waits out a rate limit and completes.
 
 The HTTP is mocked at the transport, so the real data source, runtime and walk run: GraphQL through an
 ``httpx.MockTransport``, REST through python-gitlab over a scripted ``requests`` adapter. Waits go to a fake
@@ -21,10 +21,6 @@ from fastapi import HTTPException
 from gitlab.exceptions import GitlabListError
 from requests.structures import CaseInsensitiveDict
 
-from app.config.constants.arangodb import Connectors
-from app.connectors.core.base.sync_point.sync_point import (
-    generate_record_sync_point_key,
-)
 from app.connectors.core.sync.run_context import (
     SyncRunStats,
     bind_run_stats,
@@ -54,7 +50,6 @@ pytestmark = pytest.mark.anyio
 _PROJECT_ID = 42
 _PROJECT_PATH = "acme/big-repo"
 _HEAD = "a" * 40
-_NEW_HEAD = "b" * 40
 
 
 # ---------------------------------------------------------------------------
@@ -169,14 +164,13 @@ class SyncPoints:
 class World:
     """One connector over a mocked GitLab: real data source, runtime and walk; records and checkpoints stubbed."""
 
-    def __init__(self, server: TreeServer, fake_time: FakeTime, points: SyncPoints | None = None,
-                 head: str = _HEAD) -> None:
+    def __init__(self, server: TreeServer, fake_time: FakeTime) -> None:
         c = make_mock_connector()
-        c.record_sync_point = points or SyncPoints()
+        c.record_sync_point = SyncPoints()
         ds = GitLabDataSource(MagicMock())
         ds.token = "token"
         ds._http_client = httpx.AsyncClient(transport=httpx.MockTransport(server.handle))
-        ds.get_branch = MagicMock(return_value=GitLabResponse(success=True, data={"commit": {"id": head}}))
+        ds.get_branch = MagicMock(return_value=GitLabResponse(success=True, data={"commit": {"id": _HEAD}}))
         c.data_source = ds
         c.note_sync_problem = MagicMock()
         _runtime(c, fake_time)
@@ -193,7 +187,6 @@ class World:
         repos._keep_stored_code = AsyncMock()
         repos._load_linguist_exclusions = AsyncMock(return_value=LinguistExclusions())
         repos._record_synced_commit = AsyncMock()
-        repos._sync_repo_incremental = AsyncMock(return_value=True)
         self.c, self.repos, self.points = c, repos, c.record_sync_point
 
     async def sync(self) -> None:
@@ -265,95 +258,18 @@ class TestTheWalkWaitsOutTheLimit:
         assert world.written == _ALL_FILES
         assert _waits_near(fake_time.waits, 30)
 
-
-class TestARunCutShortResumes:
-    async def test_the_next_run_resumes_from_the_page_the_limit_stopped(
+    async def test_a_403_that_only_says_no_calls_remain_is_waited_out_too(
         self, fake_time: FakeTime, in_sync_run: SyncRunStats,
     ) -> None:
-        points = SyncPoints()
-        first = World(TreeServer({"c1": [{"Retry-After": "5000"}]}), fake_time, points)
-
-        await first.sync()
-
-        # Longer than a sync run waits: the run stops with what it wrote, and its place.
-        assert first.written == ["a.py", "b.py"]
-        first.c.note_sync_problem.assert_called_once()
-        assert first.c.run_state.rate_limited is True
-        place = points.only()
-        assert place["walk_cursor"] == "c1" and place["walk_sha"] == _HEAD
-        assert "last_commit_sha" not in place
-
-        server = TreeServer()
-        second = World(server, fake_time, points)
-        await second.sync()
-
-        # The walk reads on at the commit it started on, from the page it reached.
-        assert server.requests == [("c1", _HEAD), ("c2", _HEAD)]
-        assert second.written == ["c.py", "d.py", "e.py"]
-        second.c.note_sync_problem.assert_not_called()
-        # The first run's files are kept, not removed as unwalked.
-        second.repos._keep_stored_code.assert_awaited_once()
-        second.repos._remove_unwalked.assert_not_awaited()
-        done = points.only()
-        assert done["last_commit_sha"] == _HEAD
-        assert done["walk_cursor"] is None and done["walk_sha"] is None
-
-    async def test_a_resumed_walk_catches_up_with_commits_pushed_since(
-        self, fake_time: FakeTime, in_sync_run: SyncRunStats,
-    ) -> None:
-        points = SyncPoints()
-        await World(TreeServer({"c1": [{"Retry-After": "5000"}]}), fake_time, points).sync()
-        assert points.only()["walk_cursor"] == "c1"
-
-        server = TreeServer()
-        second = World(server, fake_time, points, head=_NEW_HEAD)
-        await second.sync()
-
-        # Read on at the commit the walk started on, then compare up to the new head.
-        assert server.requests == [("c1", _HEAD), ("c2", _HEAD)]
-        second.repos._sync_repo_incremental.assert_awaited_once_with(_PROJECT_ID, _PROJECT_PATH, _HEAD, _NEW_HEAD)
-        assert points.only()["last_commit_sha"] == _NEW_HEAD
-        second.c.note_sync_problem.assert_not_called()
-
-    async def test_a_place_the_tree_no_longer_answers_is_forgotten(
-        self, fake_time: FakeTime, in_sync_run: SyncRunStats,
-    ) -> None:
-        points = SyncPoints()
-        await World(TreeServer({"c1": [{"Retry-After": "5000"}]}), fake_time, points).sync()
-        assert points.only()["walk_cursor"] == "c1"
-
-        class Refusing(TreeServer):
-            def handle(self, request: httpx.Request) -> httpx.Response:
-                self.requests.append(("?", "?"))
-                return httpx.Response(200, json={"errors": [{"message": "invalid cursor"}]})
-
-        await World(Refusing(), fake_time, points).sync()
-        assert points.only()["walk_cursor"] is None
-
-        server = TreeServer()
-        await World(server, fake_time, points).sync()
-        assert server.requests[0] == ("", "HEAD")
-
-    async def test_a_walk_after_a_finished_sync_keeps_no_place(
-        self, fake_time: FakeTime, in_sync_run: SyncRunStats,
-    ) -> None:
-        """Only a first walk resumes: after a finished sync a walk owes the removal of what it does not meet,
-        which only a whole walk in one run can tell."""
-        points = SyncPoints()
-        world = World(TreeServer({"c1": [{"Retry-After": "5000"}]}), fake_time, points)
-        key = generate_record_sync_point_key(Connectors.GITLAB.value, f"{_PROJECT_ID}-code-repository", "")
-        await points.update_sync_point(key, {
-            "last_commit_sha": "c" * 40, "project_path": "acme/old-name", "branch": "main",
-        })
+        """No Retry-After and no RateLimit-Reset: still a rate limit (a minute), not a refusal that ends the walk."""
+        server = TreeServer({"c1": [{"RateLimit-Remaining": "0"}]}, status=403)
+        world = World(server, fake_time)
 
         await world.sync()
 
-        assert world.points.only().get("walk_cursor") is None
-
-
-# ---------------------------------------------------------------------------
-# Runtime: every call
-# ---------------------------------------------------------------------------
+        assert world.written == _ALL_FILES
+        assert _waits_near(fake_time.waits, 60)
+        world.c.note_sync_problem.assert_not_called()
 
 
 class TestEveryCallWaits:
@@ -560,6 +476,42 @@ class TestRestCalls:
         assert _waits_near(fake_time.waits, 60)   # no header: a minute
         assert c.run_state.rate_limited is False
 
+    async def test_a_page_that_says_the_window_is_nearly_spent_holds_the_next_page(
+        self, fake_time: FakeTime, in_sync_run: SyncRunStats,
+    ) -> None:
+        """A listing is paced like single calls: the next page waits for the window, instead of being refused."""
+        c = make_mock_connector()
+        runtime = _runtime(c, fake_time)
+        fetched_at: list[float] = []
+
+        class Pages:
+            def __init__(self) -> None:
+                self.items = list(range(4))
+
+            def __iter__(self) -> Pages:
+                return self
+
+            def __next__(self) -> int:
+                if not self.items:
+                    raise StopIteration
+                fetched_at.append(fake_time.now)
+                if len(self.items) == 3:
+                    # What the session records for a page answered with 3 calls left, reset in 30 s.
+                    gitlab_client._REST_SIGNAL.value = read_rate_limit_headers(
+                        200, {"RateLimit-Remaining": "3", "RateLimit-Reset": "1030"}, now=1000.0)
+                return self.items.pop(0)
+
+        runtime.ds_call = AsyncMock(return_value=GitLabResponse(success=True, data=Pages()))
+
+        try:
+            result = await runtime.paged_list(MagicMock(), progress_label="members", progress_every=2)
+        finally:
+            runtime.shutdown()
+
+        assert result.success is True and result.data == [0, 1, 2, 3]
+        assert fake_time.waits == [31.0]
+        assert fetched_at == [1000.0, 1000.0, 1031.0, 1031.0]
+
 
 class TestReadingTheHeaders:
     def test_retry_after_wins(self) -> None:
@@ -572,6 +524,9 @@ class TestReadingTheHeaders:
     def test_a_plain_403_is_not_a_rate_limit(self) -> None:
         assert read_rate_limit_headers(403, {}, now=1000.0).wait is None
         assert read_rate_limit_headers(403, {"RateLimit-Remaining": "0", "RateLimit-Reset": "1010"}, now=1000.0).wait == 10.0
+
+    def test_a_403_that_only_says_no_calls_remain_is_a_rate_limit_of_a_minute(self) -> None:
+        assert read_rate_limit_headers(403, {"RateLimit-Remaining": "0"}, now=1000.0).wait == 60.0
 
     def test_a_success_carries_the_remaining_calls(self) -> None:
         signal = read_rate_limit_headers(200, {"RateLimit-Remaining": "7", "RateLimit-Reset": "1030"}, now=1000.0)
