@@ -26,6 +26,7 @@ from unittest.mock import AsyncMock, MagicMock
 import pytest
 from aiokafka import TopicPartition
 
+from app.services.distributed.interface import ATTEMPT_UNIT
 from app.services.messaging import consumer_concurrency as concurrency
 from app.services.messaging.config import (
     IndexingEvent,
@@ -54,7 +55,7 @@ GATE = 4  # heavy index slots
 CAP = 2  # ceil(GATE / 2): B's share while A is waiting
 HEAVY_RECORDS = 30
 # Well above the cap; the read-ahead ceiling stops a connector short of all 30.
-UNCAPPED_AT_LEAST = 4 * CAP
+UNCAPPED_AT_LEAST = 3 * CAP  # gate (4) + one queued task per permit (4), less the one A holds: 7
 
 _FAIR = FairSchedulerConfig(
     enabled=True,
@@ -78,9 +79,9 @@ def _environment(monkeypatch) -> None:
 
     async def unfinished(_host, work_key: str) -> int:
         # Every record of connector A has an unfinished earlier attempt.
-        return 1 if work_key.startswith("a-") else 0
+        return ATTEMPT_UNIT if work_key.startswith("a-") else 0
 
-    monkeypatch.setattr(concurrency, "unfinished_attempts", unfinished)
+    monkeypatch.setattr(concurrency, "unfinished_score", unfinished)
 
 
 class _Run:

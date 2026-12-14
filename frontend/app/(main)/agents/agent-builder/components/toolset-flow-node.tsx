@@ -279,6 +279,7 @@ export function ToolsetFlowNode({
                     overflowX: 'hidden',
                     padding: 4,
                   }}
+                  className="nowheel nodrag keep-scrollbar"
                   onWheel={(e) => e.stopPropagation()}
                 >
                   <Flex direction="column" gap="1">
@@ -381,6 +382,7 @@ export function ToolsetFlowNode({
               border: FLOW_NODE_WELL.border,
               background: FLOW_NODE_WELL.background,
             }}
+            className="nowheel nodrag keep-scrollbar"
             onWheel={(e) => e.stopPropagation()}
             onPointerDown={(e) => e.stopPropagation()}
           >

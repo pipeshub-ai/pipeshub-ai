@@ -7,7 +7,8 @@ so a re-index of new content cannot land between its read and its write.
 
 import asyncio
 import contextlib
-from collections.abc import AsyncIterator, Awaitable, Callable, Sequence
+from collections.abc import AsyncIterator, Awaitable, Callable, Iterator, Sequence
+from contextvars import ContextVar
 from uuid import uuid4
 
 from app.core.org_context import spawn_in_request
@@ -20,6 +21,49 @@ _MIN_RENEW_S = 1.0
 # A confirm whose lease store errors is asked once more, after this pause.
 _CONFIRM_TRIES = 2
 _CONFIRM_RETRY_PAUSE_S = 0.2
+
+
+# The records whose lease the running task already holds, with the task that holds each: the record consumer's, for the length of
+# its handler. A write the handler makes through ``RecordLeases.hold`` for such a record runs under that lease; waiting for it would
+# be waiting for itself (the attach's inline settle did, for the follower deadline: 300 s). The map travels into the tasks this task
+# starts, but each entry names its owner and is honoured only in that task: a child task, which may outlive the event, still waits.
+_HELD_RECORDS: ContextVar["dict[str, asyncio.Task[object] | None]"] = ContextVar("held_record_leases", default={})
+
+
+def holds_record_lease(record_id: str) -> bool:
+    """Whether the current task is the one that holds ``record_id``'s lease (see ``holding_record_lease``)."""
+    held = _HELD_RECORDS.get()
+    if record_id not in held:
+        return False
+    try:
+        current = asyncio.current_task()
+    except RuntimeError:
+        current = None
+    return held[record_id] is current
+
+
+@contextlib.contextmanager
+def holding_record_lease(record_id: str) -> "Iterator[None]":
+    """Mark ``record_id``'s lease as held by the current task, until the body ends."""
+    try:
+        owner = asyncio.current_task()
+    except RuntimeError:
+        owner = None
+    token = _HELD_RECORDS.set({**_HELD_RECORDS.get(), record_id: owner})
+    try:
+        yield
+    finally:
+        _HELD_RECORDS.reset(token)
+
+
+async def run_holding_record_lease[T](record_id: str | None, body: "Callable[[], Awaitable[T]]") -> T:
+    """Run ``body`` in the current task as the holder of ``record_id``'s lease (no scope when ``record_id`` is None).
+
+    The consumers start their handler in a task of its own, so this is its entry point: the scope belongs to that task."""
+    if record_id is None:
+        return await body()
+    with holding_record_lease(record_id):
+        return await body()
 
 
 class RevisionSuperseded(Exception):
@@ -109,7 +153,9 @@ class RecordLeases:
         body writes nothing more.
         """
         manager = self._manager
-        if manager is None:
+        if manager is None or holds_record_lease(record_id):
+            # No lease store, or this task already holds the record's lease (its consumer does, for the whole event): the
+            # revision is still checked, and nothing waits for a lease that only this task could release.
             if not await still_current():
                 raise RevisionSuperseded(record_id)
             yield LeaseHandle(None, "", "", 0.0)
