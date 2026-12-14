@@ -121,6 +121,7 @@ column conversation.chat_messages.consent type=jsonb notnull=false identity= gen
 column conversation.chat_messages.consent_to type=jsonb notnull=true identity= generated= default='[]'::jsonb
 column conversation.chat_messages.content type=text notnull=true identity= generated= default=''::text
 column conversation.chat_messages.content_format type=text notnull=false identity= generated= default=-
+column conversation.chat_messages.content_rev type=integer notnull=false identity= generated= default=-
 column conversation.chat_messages.created_at type=timestamp with time zone notnull=true identity= generated= default=-
 column conversation.chat_messages.feedback type=jsonb notnull=true identity= generated= default='[]'::jsonb
 column conversation.chat_messages.follow_up_questions type=jsonb notnull=true identity= generated= default='[]'::jsonb
@@ -184,6 +185,7 @@ column conversation.chat_sessions.is_pinned type=boolean notnull=true identity= 
 column conversation.chat_sessions.is_shared type=boolean notnull=true identity= generated= default=false
 column conversation.chat_sessions.is_temporary type=boolean notnull=true identity= generated= default=false
 column conversation.chat_sessions.last_activity_at type=timestamp with time zone notnull=false identity= generated= default=-
+column conversation.chat_sessions.memory_on type=boolean notnull=false identity= generated= default=-
 column conversation.chat_sessions.metadata type=jsonb notnull=false identity= generated= default=-
 column conversation.chat_sessions.model_info type=jsonb notnull=true identity= generated= default='{"chatMode": "quick"}'::jsonb
 column conversation.chat_sessions.next_seq type=integer notnull=true identity= generated= default=0
@@ -236,6 +238,10 @@ column conversation.semantic_searches.share_link type=text notnull=false identit
 column conversation.semantic_searches.updated_at type=timestamp with time zone notnull=true identity= generated= default=-
 column conversation.semantic_searches.user_id type=conversation.oid24 notnull=true identity= generated= default=-
 column conversation.semantic_searches.version type=integer notnull=true identity= generated= default=0
+column conversation.session_members.access_level type=text notnull=false identity= generated= default=-
+column conversation.session_members.org_id type=text notnull=false identity= generated= default=-
+column conversation.session_members.session_id type=conversation.oid24 notnull=false identity= generated= default=-
+column conversation.session_members.user_id type=conversation.oid24 notnull=false identity= generated= default=-
 column graph.edges.coll type=text notnull=true identity= generated= default=-
 column graph.edges.doc type=jsonb notnull=true identity= generated= default='{}'::jsonb
 column graph.edges.ekey type=text notnull=true identity= generated= default=''::text
@@ -2033,6 +2039,7 @@ extension btree_gin schema=ext owner=pipeshub_owner
 extension pg_trgm schema=ext owner=<bootstrap-superuser>
 extension plpgsql schema=pg_catalog owner=<bootstrap-superuser>
 extension vector schema=ext owner=<bootstrap-superuser>
+func conversation.share_rows(text,text) owner=pipeshub_owner secdef=false leakproof=false volatility=s language=sql config=search_path=pg_catalog, pg_temp body=54d37e738e02e54c0bd176d47f3c958c ext=-
 func graph.blocks_by_name(text,text,text[],jsonb[],boolean,text,integer) owner=pipeshub_vetted_graph secdef=true leakproof=false volatility=s language=plpgsql config=search_path=pg_catalog, graph, pg_temp;standard_conforming_strings=on;plan_cache_mode=force_custom_plan body=9ae98ec8332b6d2fb92c06b85de10b02 ext=-
 func graph.blocks_by_record(text,text[],jsonb[],boolean,text,integer) owner=pipeshub_vetted_graph secdef=true leakproof=false volatility=s language=plpgsql config=search_path=pg_catalog, graph, pg_temp;standard_conforming_strings=on;plan_cache_mode=force_custom_plan body=f93dc1d6ae8f68dbb4802aaadd6b9825 ext=-
 func graph.code_files_by_path(text,text[],jsonb[],boolean,text,integer) owner=pipeshub_vetted_graph secdef=true leakproof=false volatility=s language=plpgsql config=search_path=pg_catalog, graph, pg_temp;standard_conforming_strings=on;plan_cache_mode=force_custom_plan body=03811e4b833c71b572c93e9ab629cfce ext=-
@@ -2213,6 +2220,8 @@ func retrieval.search_sparse(smallint,bigint[],real[],text[],text[],text[],text[
 func retrieval.sweep_purged_collections() owner=pipeshub_vetted_retrieval secdef=true leakproof=false volatility=v language=plpgsql config=search_path=pg_catalog, retrieval, pg_temp;standard_conforming_strings=on body=725126c563fc63490dc1e327c7fce78d ext=-
 func retrieval.vrid_held_elsewhere(text) owner=pipeshub_vetted_retrieval secdef=true leakproof=false volatility=v language=plpgsql config=search_path=pg_catalog, retrieval, pg_temp;standard_conforming_strings=on;plan_cache_mode=force_custom_plan body=5fe07c5cf707ea14417034c8fe0d83e3 ext=-
 func retrieval.vrid_orgs(text[]) owner=pipeshub_vetted_retrieval secdef=true leakproof=false volatility=v language=plpgsql config=search_path=pg_catalog, retrieval, pg_temp;standard_conforming_strings=on;plan_cache_mode=force_custom_plan body=053b81fdd72b9c2dc3be4dde01323756 ext=-
+funcacl conversation.share_rows(text,text) pipeshub_jobs EXECUTE
+funcacl conversation.share_rows(text,text) pipeshub_node EXECUTE
 funcacl graph.blocks_by_name(text,text,text[],jsonb[],boolean,text,integer) pipeshub_connectors EXECUTE
 funcacl graph.blocks_by_name(text,text,text[],jsonb[],boolean,text,integer) pipeshub_indexing EXECUTE
 funcacl graph.blocks_by_name(text,text,text[],jsonb[],boolean,text,integer) pipeshub_query EXECUTE
@@ -3799,6 +3808,7 @@ rel conversation.citations kind=r owner=pipeshub_owner rls=true force=true optio
 rel conversation.redacted_records kind=r owner=pipeshub_owner rls=true force=true options=- ext=-
 rel conversation.semantic_search_members kind=r owner=pipeshub_owner rls=true force=true options=- ext=-
 rel conversation.semantic_searches kind=r owner=pipeshub_owner rls=true force=true options=- ext=-
+rel conversation.session_members kind=v owner=pipeshub_owner rls=false force=false options=security_invoker=true ext=- def=10582eb612788e5ddc2973d5e8110bd1
 rel graph.edges kind=p owner=pipeshub_owner rls=true force=true options=- ext=-
 rel graph.nodes kind=p owner=pipeshub_owner rls=true force=true options=- ext=-
 rel graph.stats_apps kind=r owner=pipeshub_owner rls=true force=true options=autovacuum_analyze_scale_factor=0.02,autovacuum_analyze_threshold=200,autovacuum_vacuum_scale_factor=0.05 ext=-
@@ -4128,6 +4138,8 @@ relacl conversation.semantic_searches pipeshub_node INSERT grantable=false
 relacl conversation.semantic_searches pipeshub_node SELECT grantable=false
 relacl conversation.semantic_searches pipeshub_node UPDATE grantable=false
 relacl conversation.semantic_searches pipeshub_restore INSERT grantable=false
+relacl conversation.session_members pipeshub_jobs SELECT grantable=false
+relacl conversation.session_members pipeshub_node SELECT grantable=false
 relacl graph.edges pipeshub_backup SELECT grantable=false
 relacl graph.edges pipeshub_connectors DELETE grantable=false
 relacl graph.edges pipeshub_connectors INSERT grantable=false

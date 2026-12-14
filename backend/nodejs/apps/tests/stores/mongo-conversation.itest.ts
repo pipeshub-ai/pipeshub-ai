@@ -14,9 +14,14 @@ import { ChatSessionMessage } from '../../src/modules/enterprise_search/schema/c
 import { Conversation } from '../../src/modules/enterprise_search/schema/conversation.schema';
 import { AgentConversation } from '../../src/modules/enterprise_search/schema/agent.conversation.schema';
 import { MongoService } from '../../src/libs/services/mongo.service';
-import { MongoUnitOfWork } from '../../src/libs/repositories/mongo';
+import { MongoUnitOfWork, sessionOf } from '../../src/libs/repositories/mongo';
 import { MongoConversationRepository, UNLINK_BATCH } from '../../src/libs/repositories/conversation/mongo';
 import { describeConversationContract } from './contract/conversation.contract';
+import { describeConversationChangeContract } from './contract/conversation-changes.contract';
+import { OutboxEvent } from '../../src/libs/repositories/outbox/schema/outbox.schema';
+import { copySessionUpToMessage } from '../../src/modules/enterprise_search/utils/fork-conversation';
+import { setMessageFields } from '../../src/libs/repositories/conversation/row-writer/mongo';
+import type { ConversationChange } from '../../src/libs/repositories/conversation';
 import { CONVERSATION_ORG_ARGS, OrgLedger, inOrg, scoped } from './pg-store-harness';
 import {
   Fold,
@@ -72,6 +77,268 @@ describe('MongoConversationRepository against a real MongoDB', function () {
       );
       expect(matchedCount).to.be.greaterThan(0);
     },
+  });
+
+  describeConversationChangeContract({
+    repo: scoped(
+      new MongoConversationRepository(),
+      ledger,
+      CONVERSATION_ORG_ARGS,
+    ),
+    uow: new MongoUnitOfWork(rsAvailable),
+    transactional: rsAvailable,
+    newId: () => new mongoose.Types.ObjectId().toHexString(),
+    changeRowsOf: async (orgId, sessionId) =>
+      (
+        await OutboxEvent.find({
+          orderingKey: `conversation:${orgId}:${sessionId}`,
+        })
+          .sort({ createdAt: 1, _id: 1 })
+          .lean()
+      ).map(
+        (row) =>
+          (JSON.parse(row.value) as { payload: ConversationChange }).payload,
+      ),
+    breakChangeRows: () => {
+      const stub = sinon
+        .stub(OutboxEvent, 'insertMany')
+        .rejects(new Error('the outbox is down'));
+      return () => stub.restore();
+    },
+    betweenReads: async (read, write) => {
+      // The write lands right after the messages were read, so whatever is read of their sessions comes after it.
+      const find = ChatSessionMessage.find.bind(ChatSessionMessage);
+      let wrote = false;
+      const stub = sinon.stub(ChatSessionMessage, 'find').callsFake(((
+        ...args: Parameters<typeof ChatSessionMessage.find>
+      ) => {
+        const query = find(...args);
+        const exec = query.exec.bind(query);
+        query.exec = (async () => {
+          const rows = await exec();
+          if (!wrote) {
+            wrote = true;
+            stub.restore();
+            await write();
+          }
+          return rows;
+        }) as typeof query.exec;
+        return query;
+      }) as never);
+      try {
+        const out = await read();
+        expect(wrote, 'the write landed between the reads').to.equal(true);
+        return out;
+      } finally {
+        stub.restore();
+      }
+    },
+    shareAsEdition: async (orgId, sessionId, share) => {
+      await ChatSession.collection.updateOne(
+        {
+          _id: new mongoose.Types.ObjectId(sessionId),
+          orgId: new mongoose.Types.ObjectId(orgId),
+        },
+        {
+          $set: { isShared: true },
+          $push: {
+            sharedWith: {
+              $each: [
+                {
+                  principalType: 'user',
+                  userId: new mongoose.Types.ObjectId(share.userId),
+                  accessLevel: 'read',
+                },
+                {
+                  principalType: 'team',
+                  teamId: share.teamId,
+                  accessLevel: 'read',
+                },
+              ],
+            },
+          },
+        } as never,
+      );
+    },
+    rawMemoryOn: async (sessionId) =>
+      ((
+        await ChatSession.collection.findOne({
+          _id: new mongoose.Types.ObjectId(sessionId),
+        })
+      )?.['memoryOn'] as boolean | undefined) ?? null,
+    classicFork: async (sourceId, orgId, userId, messageId) => {
+      const source = await ChatSession.findById(sourceId).lean();
+      const out = await inOrg(orgId, () =>
+        copySessionUpToMessage(source as never, messageId, userId, orgId, {
+          sessionType: 'chat',
+        }),
+      );
+      return String(out.conversation._id);
+    },
+    countStatements: async (fn) => {
+      let statements = 0;
+      mongoose.set('debug', () => {
+        statements += 1;
+      });
+      try {
+        return { out: await fn(), statements };
+      } finally {
+        mongoose.set('debug', false);
+      }
+    },
+  });
+
+  it("the audience descriptor names an edition's team share rows, and a row with neither a person nor a team names nobody", async () => {
+    const repo = new MongoConversationRepository();
+    const org = new mongoose.Types.ObjectId().toHexString();
+    const user = new mongoose.Types.ObjectId().toHexString();
+    const bob = new mongoose.Types.ObjectId();
+    const s = await repo.openSession(
+      {
+        orgId: org,
+        userId: user,
+        initiator: user,
+        lastActivityAt: 1,
+        status: 'Complete',
+        sessionType: 'chat',
+      },
+      { messageType: 'user_query', content: 'q' },
+    );
+    // As an edition's sharing stores them, past this schema: a team row, a row naming nobody, a person.
+    await ChatSession.collection.updateOne(
+      { _id: new mongoose.Types.ObjectId(s._id) },
+      {
+        $set: {
+          isShared: true,
+          sharedWith: [
+            { principalType: 'team', teamId: 't2', accessLevel: 'read' },
+            { accessLevel: 'read' },
+            { teamId: 't1' },
+            { userId: bob, accessLevel: 'read' },
+          ],
+        },
+      },
+    );
+    const [row] = await repo.listMessages(s._id, { orgId: org });
+    const [v] = await inOrg(org, () =>
+      repo.currentPartVersions(org, [row!.dto._id]),
+    );
+    expect(v!.session.audience).to.deep.equal({
+      owner: user,
+      shareUsers: [bob.toHexString()],
+      shareTeams: ['t1', 't2'],
+    });
+  });
+
+  // Transactions need a replica set; the standalone job registers nothing here (it fails on a skip).
+  if (rsAvailable)
+    it("a copy whose transaction began before its source's memory switch was turned off retries and comes out off", async () => {
+      const repo = new MongoConversationRepository();
+      const org = new mongoose.Types.ObjectId().toHexString();
+      const user = new mongoose.Types.ObjectId().toHexString();
+      const base = {
+        orgId: org,
+        userId: user,
+        initiator: user,
+        lastActivityAt: 1,
+        status: 'Complete',
+        sessionType: 'chat',
+      } as const;
+      const source = await repo.createSession({ ...base, title: 'source' });
+      const copyId = new mongoose.Types.ObjectId().toHexString();
+      let attempts = 0;
+      await new MongoUnitOfWork(true).run(async (tx) => {
+        attempts += 1;
+        // The copy's snapshot starts here, with memory on.
+        await ChatSession.findOne(
+          { _id: source._id },
+          { _id: 1 },
+          { session: sessionOf(tx) },
+        ).lean();
+        if (attempts === 1) {
+          // Another person's request turns the switch off and commits while the copy's transaction is open.
+          expect(
+            await inOrg(org, () =>
+              repo.setMemoryOn(source._id, { orgId: org, userId: user }, false),
+            ),
+          ).to.equal(true);
+        }
+        await repo.createSession(
+          { ...base, id: copyId, title: 'copy', copyOf: source._id },
+          tx,
+        );
+      });
+      expect(attempts, 'the copy conflicted and retried').to.equal(2);
+      const raw = await ChatSession.collection.findOne({
+        _id: new mongoose.Types.ObjectId(copyId),
+      });
+      expect(raw?.memoryOn).to.equal(false);
+    });
+
+  it("an edition's text write through setMessageFields moves the revision and writes its row, for a path inside the text or an unset of it", async () => {
+    const repo = new MongoConversationRepository();
+    const org = new mongoose.Types.ObjectId().toHexString();
+    const user = new mongoose.Types.ObjectId().toHexString();
+    const s = await repo.openSession(
+      {
+        orgId: org,
+        userId: user,
+        initiator: user,
+        lastActivityAt: 1,
+        status: 'Complete',
+        sessionType: 'chat',
+      },
+      { messageType: 'user_query', content: 'q' },
+    );
+    const [a] = await repo.appendMessages(s._id, org, [
+      {
+        messageType: 'bot_response',
+        content: 'answer',
+        parts: [{ type: 'text', content: 'answer' }],
+      } as never,
+    ]);
+    const rev = async () =>
+      (await inOrg(org, () => repo.currentPartVersions(org, [a!._id])))[0]
+        ?.contentRev;
+    const rows = async () =>
+      (
+        await OutboxEvent.find({
+          orderingKey: `conversation:${org}:${s._id}`,
+          value: { $regex: 'messages.rewritten' },
+        }).lean()
+      ).length;
+    expect(
+      await inOrg(org, () =>
+        setMessageFields(
+          s._id,
+          org,
+          { _id: a!._id },
+          { 'parts.0.content': 'edited' },
+        ),
+      ),
+    ).to.equal(true);
+    expect([await rev(), await rows()]).to.deep.equal([1, 1]);
+    expect(
+      await inOrg(org, () =>
+        setMessageFields(
+          s._id,
+          org,
+          { _id: a!._id },
+          { status: 'stopped' },
+          null,
+          ['content'],
+        ),
+      ),
+    ).to.equal(true);
+    expect([await rev(), await rows()]).to.deep.equal([2, 2]);
+    expect(
+      await inOrg(org, () =>
+        setMessageFields(s._id, org, { _id: a!._id }, { status: 'stopped' }),
+      ),
+    ).to.equal(true);
+    expect([await rev(), await rows()], 'not a text write').to.deep.equal([
+      2, 2,
+    ]);
   });
 
   it('a quiet close of share asks moves neither the chat\'s rev nor the row\'s change stamp; a plain one moves both', async () => {

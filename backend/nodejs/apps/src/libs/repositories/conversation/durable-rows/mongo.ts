@@ -17,6 +17,7 @@ import { transactionWrites } from '../../agent-harness/transaction-writes/mongo'
 import { ConflictError } from '../../errors';
 import { sessionOf } from '../../mongo';
 import { messageOf } from '../row-writer/mongo';
+import { appendChanges } from '../change-rows/mongo';
 import type { Tx } from '../../uow';
 import {
   MAX_CONVERSATION_ERRORS,
@@ -216,6 +217,18 @@ export async function appendDurableRows(
   if (stored.length > 0) {
     await transactionWrites.insert(tx, ChatSessionMessage, stored, () =>
       ChatSessionMessage.insertMany(stored, { ordered: true, session: tx }),
+    );
+    // Queued with the rows: no round trip of its own where the server batches the transaction's writes.
+    await appendChanges(
+      [
+        {
+          orgId: String(before.orgId),
+          sessionId: String(before._id),
+          kind: 'messages.added',
+          messageIds: stored.map((row) => String(row._id)),
+        },
+      ],
+      tx,
     );
   }
   const sessionWrite = sessionWriteOf(write.state);

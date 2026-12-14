@@ -344,7 +344,9 @@ export class ConversationWriteAnalysis {
     }
     if (this.isWholeString(node)) {
       const text = this.constantText(node);
-      if (text !== undefined && SQL_WRITE.test(sqlText(text))) found('SQL write to a conversation table');
+      const write = text === undefined ? null : SQL_WRITE.exec(sqlText(text));
+      // The statement's head names its table, so a reader of the findings can tell which table it writes.
+      if (write !== null) found(`SQL write: ${write[0].replace(/\s+/g, ' ')}`);
     }
   }
 

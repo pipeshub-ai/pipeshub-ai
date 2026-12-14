@@ -9,6 +9,11 @@ import { expect } from 'chai';
 import { PgConversationRepository } from '../../src/libs/repositories/conversation/pg';
 import { PgSemanticSearchRepository } from '../../src/libs/repositories/semantic-search/pg';
 import { describeConversationContract } from './contract/conversation.contract';
+import { describeConversationChangeContract } from './contract/conversation-changes.contract';
+import sinon from 'sinon';
+import { Client } from 'pg';
+import { PgOutboxRepository } from '../../src/libs/repositories/outbox/pg';
+import type { ConversationChange } from '../../src/libs/repositories/conversation';
 import { describeSemanticSearchContract } from './contract/semantic-search.contract';
 import { CONVERSATION_ORG_ARGS, OrgLedger, PG_BINS, PgStack, haveStack, inOrg, newId, scoped, scopedUow, startPgStack } from './pg-store-harness';
 import { waitUntil } from './admin-delete-race';
@@ -55,6 +60,73 @@ for (const bin of PG_BINS.length ? PG_BINS : ['none']) {
             );
             return { rev: Number(rows[0]?.rev), changeRev: Number(rows[0]?.change_rev), updatedAt: rows[0]?.updated_at.getTime() };
           }),
+      });
+    });
+
+    describe('ConversationRepository change rows', () => {
+      describeConversationChangeContract({
+        repo: scoped(new PgConversationRepository(), ledger, CONVERSATION_ORG_ARGS),
+        uow: scopedUow(),
+        transactional: true,
+        newId,
+        changeRowsOf: (orgId, sessionId) =>
+          stack.admin(async (c) => {
+            const { rows } = await c.query<{ value: string }>(
+              'SELECT value FROM platform.outbox WHERE ordering_key = $1 ORDER BY created_at, id',
+              [`conversation:${orgId}:${sessionId}`],
+            );
+            return rows.map((row) => (JSON.parse(row.value) as { payload: ConversationChange }).payload);
+          }),
+        // As an edition binds the two share seams (conversation_0017) to share rows of its own: the defaults, plus the
+        // people and teams of a table this test keeps in place of the edition's.
+        shareAsEdition: (orgId, sessionId, share) =>
+          stack.admin(async (c) => {
+            await c.query(`CREATE TABLE IF NOT EXISTS conversation.test_edition_principals (
+              org_id text NOT NULL, session_id text NOT NULL, user_id text, team_id text)`);
+            await c.query('GRANT SELECT ON conversation.test_edition_principals TO pipeshub_node, pipeshub_jobs');
+            await c.query(`CREATE OR REPLACE FUNCTION conversation.share_rows(p_org text, p_session text) RETURNS jsonb
+              LANGUAGE sql STABLE SET search_path = pg_catalog, pg_temp AS $$
+                SELECT COALESCE(jsonb_agg(r ORDER BY n), '[]'::jsonb) FROM (
+                  SELECT jsonb_build_object('userId', m.user_id, 'accessLevel', m.access_level, '_id', m.entry_id) AS r, m.pos AS n
+                    FROM conversation.chat_session_members m WHERE m.org_id = p_org AND m.session_id = p_session
+                  UNION ALL
+                  SELECT jsonb_strip_nulls(jsonb_build_object('userId', t.user_id, 'teamId', t.team_id, 'accessLevel', 'read')), 1000000
+                    FROM conversation.test_edition_principals t WHERE t.org_id = p_org AND t.session_id = p_session) rows
+              $$`);
+            await c.query(`CREATE OR REPLACE VIEW conversation.session_members WITH (security_invoker = true) AS
+              SELECT m.org_id, m.session_id, m.user_id, m.access_level FROM conversation.chat_session_members m
+              UNION ALL
+              SELECT t.org_id, t.session_id::conversation.oid24, t.user_id::conversation.oid24, 'read'
+                FROM conversation.test_edition_principals t WHERE t.user_id IS NOT NULL`);
+            await c.query(
+              'INSERT INTO conversation.test_edition_principals (org_id, session_id, user_id, team_id) VALUES ($1, $2, $3, NULL), ($1, $2, NULL, $4)',
+              [orgId, sessionId, share.userId, share.teamId],
+            );
+          }),
+        rawMemoryOn: (sessionId) =>
+          stack.admin(
+            async (c) =>
+              (await c.query<{ memory_on: boolean | null }>('SELECT memory_on FROM conversation.chat_sessions WHERE id = $1', [sessionId]))
+                .rows[0]?.memory_on ?? null,
+          ),
+        // One statement: nothing can land between its reads.
+        betweenReads: async (read, write) => {
+          await write();
+          return read();
+        },
+        breakChangeRows: () => {
+          const stub = sinon.stub(PgOutboxRepository.prototype, 'appendMany').rejects(new Error('the outbox is down'));
+          return () => stub.restore();
+        },
+        countStatements: async (fn) => {
+          const spy = sinon.spy(Client.prototype, 'query');
+          try {
+            const out = await fn();
+            return { out, statements: spy.callCount };
+          } finally {
+            spy.restore();
+          }
+        },
       });
     });
 

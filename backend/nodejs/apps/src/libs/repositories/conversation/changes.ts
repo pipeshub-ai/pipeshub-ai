@@ -1,0 +1,118 @@
+/**
+ * Change rows: every repository write that changes a conversation's rows or who can read them appends one to the
+ * shared outbox in the write's own transaction, so the row exists exactly when the write committed. The outbox
+ * delivers a conversation's rows in the order they were written (`orderingKey`).
+ */
+import { BrokerTopic } from '../../types/messaging.types';
+import type { NewOutboxEvent } from '../outbox/types';
+import type { AudienceDescriptor, ConversationChange } from './types';
+
+export const CONVERSATION_CHANGES_TOPIC = BrokerTopic.CONVERSATION_CHANGES;
+
+/** The `eventType` of the envelope every PipesHub topic uses (`{eventType, payload}`). */
+export const CONVERSATION_CHANGED = 'conversation.changed';
+
+/** A change of many rows is split so that no single event grows past what a broker message comfortably holds. */
+export const MAX_IDS_PER_CHANGE = 500;
+
+/** The outbox rows of `changes`: one per change, or more when it names more rows than one holds. */
+export function changeEvents(
+  changes: readonly ConversationChange[],
+  now: Date = new Date(),
+): NewOutboxEvent[] {
+  const events: NewOutboxEvent[] = [];
+  for (const change of changes) {
+    const ids = [...new Set(change.messageIds)];
+    for (let at = 0; at === 0 || at < ids.length; at += MAX_IDS_PER_CHANGE) {
+      const payload = {
+        orgId: change.orgId,
+        sessionId: change.sessionId,
+        kind: change.kind,
+        messageIds: ids.slice(at, at + MAX_IDS_PER_CHANGE),
+      };
+      events.push({
+        topic: CONVERSATION_CHANGES_TOPIC,
+        // One partition per conversation, so its changes keep their order on the broker too.
+        key: change.sessionId,
+        orderingKey: `conversation:${change.orgId}:${change.sessionId}`,
+        value: JSON.stringify({ eventType: CONVERSATION_CHANGED, payload }),
+        headers: { eventType: CONVERSATION_CHANGED },
+        status: 'pending',
+        attempts: 0,
+        nextAttemptAt: now,
+      });
+    }
+  }
+  return events;
+}
+
+/** The changes of rows grouped by their conversation: one change per session. */
+export function changesOfRows(
+  orgId: string,
+  kind: ConversationChange['kind'],
+  rows: ReadonlyArray<{ sessionId: string; messageId: string }>,
+): ConversationChange[] {
+  const bySession = new Map<string, string[]>();
+  for (const row of rows) {
+    const ids = bySession.get(row.sessionId) ?? [];
+    ids.push(row.messageId);
+    bySession.set(row.sessionId, ids);
+  }
+  return [...bySession].map(([sessionId, messageIds]) => ({
+    orgId,
+    sessionId,
+    kind,
+    messageIds,
+  }));
+}
+
+/** One change of each of `sessionIds`, naming no row. */
+export const sessionChanges = (
+  orgId: string,
+  kind: ConversationChange['kind'],
+  sessionIds: readonly string[],
+): ConversationChange[] =>
+  [...new Set(sessionIds)].map((sessionId) => ({
+    orgId,
+    sessionId,
+    kind,
+    messageIds: [],
+  }));
+
+/** The audience descriptor of a session as the store keeps it. */
+export const audienceOf = (session: {
+  ownerId: string;
+  shareUserIds: readonly string[];
+  shareTeamIds?: readonly string[];
+  projectId: string | null;
+  projectVisibility?: string | null;
+}): AudienceDescriptor => ({
+  owner: session.ownerId,
+  shareUsers: [...new Set(session.shareUserIds)].sort(),
+  shareTeams: [...new Set(session.shareTeamIds ?? [])].sort(),
+  ...(session.projectId !== null && session.projectVisibility === 'project'
+    ? { openProject: session.projectId }
+    : {}),
+});
+
+/** Who a session is shared with and how, in a form two reads of it compare by. */
+export const sharingOf = (session: {
+  isShared?: boolean;
+  shareLink?: string;
+  /** An edition may keep team rows (`teamId`) and rows with neither; a stored row may even be null. */
+  sharedWith?: ReadonlyArray<{
+    userId?: { toString(): string } | null;
+    teamId?: string | null;
+    accessLevel?: string;
+  } | null>;
+}): string =>
+  JSON.stringify({
+    shared: session.isShared === true,
+    link: Boolean(session.shareLink),
+    members: (session.sharedWith ?? [])
+      .map(
+        (m) =>
+          `${m?.userId?.toString() ?? ''}|${m?.teamId ?? ''}|${m?.accessLevel ?? ''}`,
+      )
+      .sort(),
+  });

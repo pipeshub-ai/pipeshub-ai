@@ -90,6 +90,53 @@ export function describeOutboxContract(fx: OutboxFixture): void {
     });
   });
 
+  describe('appendMany', () => {
+    it('stores the events in one write, in the order given; none for an empty list', async () => {
+      await repo.appendMany([]);
+      expect(await fx.allRows()).to.deep.equal([]);
+      await repo.appendMany([ev({ key: 'a' }), ev({ key: 'b' }), ev({ key: 'c', headers: undefined })]);
+      const rows = await fx.allRows();
+      expect(rows.map((r) => r.key)).to.deep.equal(['a', 'b', 'c']);
+      expect(rows[2]).to.not.have.property('headers');
+    });
+
+    it('a rolled-back unit of work leaves none of them (replica set)', async () => {
+      let thrown = false;
+      try {
+        await fx.uow.run(async (tx) => {
+          await repo.appendMany([ev({ key: 'x' }), ev({ key: 'y' })], tx);
+          throw new Error('abort');
+        });
+      } catch {
+        thrown = true;
+      }
+      expect(thrown).to.equal(true);
+      expect((await fx.allRows()).length).to.equal(fx.transactional ? 0 : 2);
+    });
+  });
+
+  describe('eraseTopicForOrg', () => {
+    it("removes the org's events of one topic, delivered or not, in batches; never another topic's or another org's", async () => {
+      const [org, elsewhere] = [fx.newId(), fx.newId()];
+      const append = (orgId: string, key: string, topic: string) =>
+        (fx.appendIn ?? ((_o: string, e: NewOutboxEvent) => repo.append(e)))(
+          orgId,
+          ev({ key, topic, orderingKey: `conversation:${orgId}:s`, value: JSON.stringify({ eventType: key, payload: { orgId } }) }),
+        );
+      await append(org, 'sent', 'conversation-changes');
+      await append(org, 'pending', 'conversation-changes');
+      await append(org, 'other-topic', 'entity-events');
+      await append(elsewhere, 'theirs', 'conversation-changes');
+      const sent = (await fx.allRows()).find((row) => row.key === 'sent');
+      await fx.setRow(sent!._id, { status: 'published' });
+      expect(await repo.eraseTopicForOrg(org, 'conversation-changes', 1)).to.equal(1);
+      expect(await repo.eraseTopicForOrg(org, 'conversation-changes', 5)).to.equal(1);
+      expect(await repo.eraseTopicForOrg(org, 'conversation-changes', 5)).to.equal(0);
+      expect(await repo.eraseTopicForOrg(org, 'conversation-changes', 0)).to.equal(0);
+      expect((await fx.allRows()).map((row) => row.key).sort()).to.deep.equal(['other-topic', 'theirs']);
+    });
+  });
+
   describe('eraseDeliveredForOrg (WP114-FU-OUTBOX)', () => {
     it("removes the org's delivered events in batches, never one still on its way, nor another org's", async () => {
       const [org, elsewhere] = [fx.newId(), fx.newId()];

@@ -1,0 +1,224 @@
+import { expect } from 'chai';
+import { spawnSync } from 'child_process';
+import { join } from 'path';
+import type { CreateSite } from './support/conversation-create-analysis';
+
+/**
+ * A copy of a conversation takes the settings that follow its content from its source (today the memory switch: a
+ * copy of a conversation kept out of memory stays out of it). The rule lives in one place, the repository's
+ * `createSession({ copyOf })`. This test makes every function that creates a conversation through the repository
+ * say whether it copies one, and a copying function name its source on every create. It finds the creates with the
+ * TypeScript type checker, by the repository's symbol, as the write-seam test finds writes: an alias, `repo['createSession']`,
+ * `openSession`, and a bound or passed method are all seen. What each copy path then stores is pinned on every store by
+ * `stores/contract/conversation-changes.contract.ts` ("every path that copies a conversation…") and, for the harness
+ * fork, `modules/agent-harness/support/session-fork-contract.ts`. Conversations a listed writer creates by model (the
+ * MongoDB durable session at admission) are the write-seam test's to list.
+ */
+
+const APPS = join(__dirname, '..', '..', '..');
+const SRC = join(APPS, 'src');
+const FIX = join(SRC, '__copy_fixtures__');
+
+/** Functions that create a conversation as a copy of another: each create names its source (`copyOf`). */
+const COPIES: Readonly<Record<string, string>> = {
+  'modules/enterprise_search/utils/fork-conversation.ts::copySessionUpToMessage':
+    'the classic fork',
+  'modules/enterprise_search/utils/fork-conversation.ts::createCompareBranch':
+    'the Compare branch',
+  'libs/repositories/agent-harness/session-forks/mongo.ts::commit':
+    "the harness's private fork (continue privately), MongoDB",
+  'libs/repositories/agent-harness/session-forks/pg.ts::commit':
+    "the harness's private fork (continue privately), PostgreSQL",
+};
+
+/** Functions that create a new conversation, a copy of nothing: none of their creates names a source. */
+const NEW_CONVERSATIONS: Readonly<Record<string, string>> = {
+  'modules/enterprise_search/utils/non-streaming-chat.ts::openConversation':
+    "a chat's first turn",
+  'libs/repositories/agent-harness/chat-session-repository/pg.ts::createDurableSession':
+    "a durable chat's session at admission",
+};
+
+/** What the lists must say about the sites found: every function listed, copies naming their source, nothing stale. */
+export const copyPathProblems = (
+  found: ReadonlyMap<string, readonly CreateSite[]>,
+  copies: Readonly<Record<string, string>>,
+  fresh: Readonly<Record<string, string>>,
+): { problems: string[]; stale: string[] } => {
+  const problems: string[] = [];
+  const seen = new Set<string>();
+  for (const [path, sites] of found) {
+    for (const site of sites) {
+      const key = `${path}::${site.fn}`;
+      seen.add(key);
+      const where = `${key}:${String(site.line)} ${site.method}`;
+      if (site.use === 'untyped') {
+        problems.push(
+          `${where} is called on a value typed \`any\`: type it, so the check can see whether it copies`,
+        );
+      } else if (site.use === 'reference') {
+        problems.push(
+          `${where} is used without being called (bound, passed or stored): no one can tell whether it copies`,
+        );
+      } else if (copies[key] !== undefined) {
+        if (site.use !== 'named')
+          problems.push(
+            `${where} copies a conversation but its copyOf is ${site.use}`,
+          );
+      } else if (fresh[key] !== undefined) {
+        if (site.use === 'named')
+          problems.push(`${where} names a source: list it as a copy`);
+      } else {
+        problems.push(
+          `${where} creates a conversation and is not listed: does it copy one (then pass copyOf) or start one?`,
+        );
+      }
+    }
+  }
+  const stale = [...Object.keys(copies), ...Object.keys(fresh)].filter(
+    (key) => !seen.has(key),
+  );
+  return { problems, stale };
+};
+
+/** The bypasses QA found in a regex-based check, and more: each must be a problem. */
+const FIXTURES: Record<string, string> = {
+  b1_bound: `import { getConversationRepository } from '../libs/repositories/conversation';
+export const make = () => { const repo = getConversationRepository(); const create = repo.createSession.bind(repo); return create; };`,
+  b2_element_access: `import { getConversationRepository } from '../libs/repositories/conversation';
+export const make = (orgId: string) => getConversationRepository()['createSession']({ orgId } as never);`,
+  b3_open_session: `import { getConversationRepository } from '../libs/repositories/conversation';
+export const copier = (orgId: string) => getConversationRepository().openSession({ orgId } as never, {} as never);`,
+  b4_copy_of_undefined: `import { getConversationRepository } from '../libs/repositories/conversation';
+export const copier = (orgId: string) => getConversationRepository().createSession({ orgId, copyOf: undefined } as never);`,
+  b5_copy_in_new_module: `import { getConversationRepository } from '../libs/repositories/conversation';
+export const starter = (orgId: string) => getConversationRepository().createSession({ orgId } as never);
+export const sneakyCopy = (orgId: string, src: string) => getConversationRepository().createSession({ orgId, copyOf: src } as never);`,
+  b6_alias: `import { getConversationRepository, type ConversationRepository } from '../libs/repositories/conversation';
+const r: ConversationRepository = getConversationRepository();
+export const viaAlias = (orgId: string) => { const s = r; return s.createSession({ orgId } as never); };`,
+  b7_destructured: `import { getConversationRepository } from '../libs/repositories/conversation';
+export const make = (orgId: string) => { const repo = getConversationRepository(); const { createSession } = repo; return createSession.call(repo, { orgId } as never); };`,
+  b8_any_receiver: `import { getConversationRepository } from '../libs/repositories/conversation';
+export const make = (orgId: string) => { const repo: any = getConversationRepository(); return repo.createSession({ orgId, copyOf: 'x' }); };`,
+  ok_copy: `import { getConversationRepository } from '../libs/repositories/conversation';
+export const copier = (orgId: string, src: string) => getConversationRepository().createSession({ orgId, copyOf: src } as never);`,
+};
+/** Why each fixture must be caught. */
+const EXPECTED: Record<string, RegExp> = {
+  b1_bound: /used without being called/,
+  b2_element_access: /is not listed/,
+  b3_open_session: /openSession copies a conversation but its copyOf is absent/,
+  b4_copy_of_undefined: /copyOf is maybe-undefined/,
+  b5_copy_in_new_module: /sneakyCopy.*is not listed/,
+  b6_alias: /viaAlias.*is not listed/,
+  b7_destructured: /used without being called/,
+  b8_any_receiver: /typed `any`/,
+};
+const fixturePath = (name: string): string => `__copy_fixtures__/${name}.ts`;
+/** The fixtures' own lists: a copier and a starter, as a real module would be listed. */
+const FIXTURE_COPIES = Object.fromEntries(
+  ['b3_open_session', 'b4_copy_of_undefined', 'ok_copy'].map((name) => [
+    `${fixturePath(name)}::copier`,
+    'fixture',
+  ]),
+);
+const FIXTURE_NEW = {
+  [`${fixturePath('b5_copy_in_new_module')}::starter`]: 'fixture',
+};
+
+describe('every path that copies a conversation names its source', function () {
+  // One type-checked program of the source tree, in a process of its own (as the write-seam test runs it).
+  this.timeout(180_000);
+  let found = new Map<string, CreateSite[]>();
+  let fixtures = new Map<string, CreateSite[]>();
+
+  before(() => {
+    const run = spawnSync(
+      process.execPath,
+      [
+        '-r',
+        'ts-node/register',
+        join(__dirname, 'support', 'conversation-write-analysis.cli.ts'),
+      ],
+      {
+        cwd: APPS,
+        input: JSON.stringify({
+          src: SRC,
+          tsconfig: join(APPS, 'tsconfig.json'),
+          mode: 'creates',
+          extra: Object.fromEntries(
+            Object.entries(FIXTURES).map(([name, text]) => [
+              join(FIX, `${name}.ts`),
+              `${text}\nexport {};\n`,
+            ]),
+          ),
+        }),
+        env: {
+          ...process.env,
+          TS_NODE_PROJECT: join(APPS, 'tsconfig.test.json'),
+          TS_NODE_TRANSPILE_ONLY: 'true',
+        },
+        maxBuffer: 64 * 1024 * 1024,
+        encoding: 'utf8',
+      },
+    );
+    if (run.status !== 0)
+      throw new Error(
+        `the create analysis failed (${String(run.status)}): ${run.stderr.slice(0, 2000)}`,
+      );
+    const out = JSON.parse(run.stdout) as {
+      all: Array<[string, CreateSite[]]>;
+    };
+    found = new Map(
+      out.all.filter(([path]) => !path.startsWith('__copy_fixtures__/')),
+    );
+    fixtures = new Map(
+      out.all.filter(([path]) => path.startsWith('__copy_fixtures__/')),
+    );
+  });
+
+  it('every function that creates a conversation is listed as a copy naming its source, or as a new conversation', () => {
+    const { problems } = copyPathProblems(found, COPIES, NEW_CONVERSATIONS);
+    expect(
+      problems,
+      'list each in conversation-copy-paths.test.ts',
+    ).to.deep.equal([]);
+  });
+
+  it('the lists hold only functions that still create conversations', () => {
+    expect(
+      copyPathProblems(found, COPIES, NEW_CONVERSATIONS).stale,
+    ).to.deep.equal([]);
+  });
+
+  describe('the check itself (fixtures)', () => {
+    const only = (name: string) =>
+      new Map([[fixturePath(name), fixtures.get(fixturePath(name)) ?? []]]);
+    const problemsOf = (name: string) =>
+      copyPathProblems(only(name), FIXTURE_COPIES, FIXTURE_NEW).problems;
+
+    for (const name of [
+      'b1_bound',
+      'b2_element_access',
+      'b3_open_session',
+      'b4_copy_of_undefined',
+      'b5_copy_in_new_module',
+      'b6_alias',
+      'b7_destructured',
+      'b8_any_receiver',
+    ]) {
+      it(`catches ${name}`, () => {
+        expect(fixtures.get(fixturePath(name)), `${name} found no create`).to
+          .not.be.empty;
+        expect(problemsOf(name), FIXTURES[name]).to.not.be.empty;
+        // Caught for its own reason, not because the analysis could not read it.
+        expect(problemsOf(name).join('; '), name).to.match(EXPECTED[name]!);
+      });
+    }
+
+    it('a copier that names its source passes', () => {
+      expect(problemsOf('ok_copy')).to.deep.equal([]);
+    });
+  });
+});

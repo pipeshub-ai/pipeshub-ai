@@ -93,6 +93,8 @@ for (const bin of PG_BINS.length ? PG_BINS : ['none']) {
               repo.eraseDeliveredForOrg(orgId, limit),
             deleteAllForOrg: (orgId) => repo.deleteAllForOrg(orgId),
             countForOrg: (orgId) => repo.countForOrg(orgId),
+            appendMany: (events, tx) => inOrg(OUTBOX_ORG, () => repo.appendMany(events, tx)),
+            eraseTopicForOrg: (orgId, topic, limit) => repo.eraseTopicForOrg(orgId, topic, limit),
           },
           appendIn: (orgId, e) => inOrg(orgId, () => repo.append(e)),
           uow: {

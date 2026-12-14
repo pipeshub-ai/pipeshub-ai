@@ -27,6 +27,7 @@ import { sessionOf } from '../../mongo';
 import type { Tx } from '../../uow';
 import { orgOfCall } from '../mongo-org';
 import type { MessageDto, NewMessage } from '../types';
+import { appendChanges, inChangeUnit } from '../change-rows/mongo';
 
 type Session = ClientSession | null | undefined;
 
@@ -48,11 +49,49 @@ const labelConflict = (): ConflictError =>
 type StoredLabelRow = IChatSessionMessage & {
   _id: mongoose.Types.ObjectId;
   runId?: string;
+  contentRev?: number;
 };
 
+/** The fields that hold a row's text: a write of any of them, or of a path inside one, moves its `contentRev`. */
+const TEXT_FIELDS = ['content', 'parts'] as const;
+
+const isTextPath = (path: string): boolean =>
+  TEXT_FIELDS.some((field) => path === field || path.startsWith(`${field}.`));
+
+const writesText = (
+  fields: Record<string, unknown>,
+  unset: readonly string[] = [],
+): boolean => [...Object.keys(fields), ...unset].some(isTextPath);
+
+/** A row's text as one comparable value, keys in a fixed order, so the same text in another key order compares equal. */
+const canonical = (value: unknown): unknown =>
+  Array.isArray(value)
+    ? value.map(canonical)
+    : value !== null && typeof value === 'object' && !(value instanceof Date)
+      ? Object.fromEntries(
+          Object.keys(value)
+            .filter((key) => key !== '_id')
+            .sort()
+            .map((key) => [
+              key,
+              canonical((value as Record<string, unknown>)[key]),
+            ]),
+        )
+      : value;
+
+const textOf = (row: { content?: unknown; parts?: unknown }): string =>
+  JSON.stringify(
+    canonical({ content: row.content ?? '', parts: row.parts ?? [] }),
+  );
+
 /** A message row as it leaves the store: never with its label, which no caller returns to a client. */
-export const messageOf = (doc: unknown): MessageDto =>
-  withoutLabelFields(toPlain<MessageDto>(doc));
+export const messageOf = (doc: unknown): MessageDto => {
+  // The content revision is read by `currentPartVersions` alone; a write that hands the row back may carry it.
+  const { contentRev: _contentRev, ...row } = toPlain<
+    MessageDto & { contentRev?: number }
+  >(doc);
+  return withoutLabelFields(row);
+};
 
 /**
  * A write that archives a label is made only while the row is still as it was read: at the version read, and with no
@@ -78,7 +117,7 @@ const readWithLabel = async (
 ): Promise<StoredLabelRow | null> =>
   await ChatSessionMessage.findOne(
     filter,
-    '+provenance +labelHistory +consentTo',
+    '+provenance +labelHistory +consentTo +contentRev',
     { session: session ?? undefined, lean: true },
   );
 
@@ -225,6 +264,11 @@ export async function replaceRow(
         orgId: existing.orgId,
         seq: existing.seq,
         changeRev,
+        // The same text written again is the same version.
+        contentRev:
+          textOf(existing) === textOf(next)
+            ? (existing.contentRev ?? 0)
+            : (existing.contentRev ?? 0) + 1,
       },
       { returnDocument: 'after', session, runValidators: true },
     );
@@ -244,9 +288,58 @@ export async function replaceRow(
 /**
  * Changes some fields of one row of `sessionId` of `orgId` in place and gives it a fresh change stamp. `filter` names
  * the row; any other condition in it must still hold. False when no row matched; a removed row never does. `unset`
- * names fields the same write removes. The edition's own row writes use it with their own conditions.
+ * names fields the same write removes. The edition's own row writes use it with their own conditions; a write of the
+ * row's text also writes its change row, in the same transaction.
  */
 export const setMessageFields = async (
+  sessionId: { toString(): string } | string,
+  orgId: string,
+  filter: QueryFilter<IChatSessionMessageDocument>,
+  fields: Record<string, unknown>,
+  tx?: Tx | ClientSession | null,
+  unset: readonly string[] = [],
+): Promise<boolean> => {
+  if (!writesText(fields, unset))
+    return writeMessageFields(sessionId, orgId, filter, fields, tx, unset);
+  const write = async (
+    session: ClientSession | undefined,
+  ): Promise<boolean> => {
+    const row = await ChatSessionMessage.findOne(
+      { ...filter, sessionId: String(sessionId), orgId, ...NOT_REMOVED },
+      { _id: 1 },
+      { session },
+    ).lean();
+    if (!row) return false;
+    const written = await writeMessageFields(
+      sessionId,
+      orgId,
+      { ...filter, _id: row._id },
+      fields,
+      session,
+      unset,
+    );
+    if (written)
+      await appendChanges(
+        [
+          {
+            orgId,
+            sessionId: String(sessionId),
+            kind: 'messages.rewritten',
+            messageIds: [String(row._id)],
+          },
+        ],
+        session,
+      );
+    return written;
+  };
+  const session = sessionFrom(tx);
+  return session
+    ? write(session)
+    : inChangeUnit(undefined, (unit) => write(sessionOf(unit)));
+};
+
+/** `setMessageFields` without its change row: for a caller that writes the row's change itself (a retirement). */
+const writeMessageFields = async (
   sessionId: { toString(): string } | string,
   orgId: string,
   filter: QueryFilter<IChatSessionMessageDocument>,
@@ -260,6 +353,7 @@ export const setMessageFields = async (
     { ...filter, sessionId: String(sessionId), orgId, ...NOT_REMOVED },
     {
       $set: { ...fields, changeRev },
+      ...(writesText(fields, unset) && { $inc: { contentRev: 1 } }),
       ...(unset.length > 0 && {
         $unset: Object.fromEntries(unset.map((field) => [field, 1])),
       }),
@@ -287,17 +381,31 @@ export async function rewriteQuestion(
     },
   );
   if (changeRev === null) return null;
-  const updated = await ChatSessionMessage.findOneAndUpdate(
-    {
-      _id: messageId,
-      orgId,
-      sessionId,
-      messageType: 'user_query',
-      ...NOT_REMOVED,
-    },
-    { $set: { content, changeRev, ...(attachments ? { attachments } : {}) } },
+  const question: QueryFilter<IChatSessionMessageDocument> = {
+    _id: messageId,
+    orgId,
+    sessionId,
+    messageType: 'user_query',
+    ...NOT_REMOVED,
+  };
+  const $set: Record<string, unknown> = {
+    content,
+    changeRev,
+    ...(attachments ? { attachments } : {}),
+  };
+  // New text is a new version; the same text written again (with new files, say) keeps the one it has.
+  const rewritten = await ChatSessionMessage.findOneAndUpdate(
+    { ...question, content: { $ne: content } },
+    { $set, $inc: { contentRev: 1 } },
     { returnDocument: 'after', session },
   );
+  const updated: unknown =
+    rewritten ??
+    (await ChatSessionMessage.findOneAndUpdate(
+      { ...question, content },
+      { $set },
+      { returnDocument: 'after', session },
+    ));
   return updated ? messageOf(updated) : null;
 }
 
@@ -325,7 +433,7 @@ const retireRow = async (
     );
     const labelHistory = archivedLabelHistory(stored, removedAt);
     if (!labelHistory) {
-      return (await setMessageFields(
+      return (await writeMessageFields(
         scope.sessionId,
         scope.orgId,
         target,
@@ -335,7 +443,7 @@ const retireRow = async (
         ? cited
         : null;
     }
-    const retired = await setMessageFields(
+    const retired = await writeMessageFields(
       scope.sessionId,
       scope.orgId,
       { ...target, ...sameLabelVersion(stored) },
@@ -348,14 +456,14 @@ const retireRow = async (
   }
 };
 
-/** Removes rows of one session, each kept as an emptied, stamped marker; how many it removed, and the citations they named. */
+/** Removes rows of one session, each kept as an emptied, stamped marker; which it removed, and the citations they named. */
 export async function retireRows(
   sessionId: string,
   orgId: string,
   messageIds: readonly string[],
   removedBy: string | undefined,
   tx?: Tx,
-): Promise<{ retired: number; citationIds: string[] }> {
+): Promise<{ retired: number; citationIds: string[]; ids: string[] }> {
   const session = sessionOf(tx);
   const removedAt = new Date();
   const emptied = {
@@ -366,7 +474,7 @@ export async function retireRows(
     parts: [],
     citations: [],
   };
-  let retired = 0;
+  const ids: string[] = [];
   const citationIds: string[] = [];
   // A malformed id names no row.
   for (const id of messageIds.filter((m) => mongoose.isValidObjectId(m))) {
@@ -378,11 +486,11 @@ export async function retireRows(
       session,
     );
     if (cited) {
-      retired += 1;
+      ids.push(id);
       citationIds.push(...cited);
     }
   }
-  return { retired, citationIds };
+  return { retired: ids.length, citationIds, ids };
 }
 
 /**

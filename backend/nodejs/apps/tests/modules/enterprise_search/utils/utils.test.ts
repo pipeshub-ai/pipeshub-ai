@@ -4182,8 +4182,10 @@ describe('chatSessions helpers', () => {
       sessionId: String(sessionId),
       messageType: 'user_query',
       removedAt: { $exists: false },
+      // New text only: the same text written again keeps the row's content revision.
+      content: { $ne: 'Edited question' },
     })
-    expect(updateStub.firstCall.args[1]).to.deep.equal({ $set: { content: 'Edited question', changeRev: 7 } })
+    expect(updateStub.firstCall.args[1]).to.deep.equal({ $set: { content: 'Edited question', changeRev: 7 }, $inc: { contentRev: 1 } })
   })
 
   it('retireMessagesById only reaches rows of the conversation it was given', async () => {
@@ -4209,7 +4211,7 @@ describe('chatSessions helpers', () => {
     const sessionId = new mongoose.Types.ObjectId()
     const orgId = new mongoose.Types.ObjectId()
     await inOrg(orgId, () => updateUserQueryContent(new mongoose.Types.ObjectId(), 'Edited question', sessionId, orgId))
-    expect(updateStub.firstCall.args[1]).to.deep.equal({ $set: { content: 'Edited question', changeRev: 1 } })
+    expect(updateStub.firstCall.args[1]).to.deep.equal({ $set: { content: 'Edited question', changeRev: 1 }, $inc: { contentRev: 1 } })
   })
 
   it('updateUserQueryContent replaces the files, and clears them for an empty list', async () => {
@@ -4220,8 +4222,8 @@ describe('chatSessions helpers', () => {
     const files = [{ recordId: 'rec-1', recordName: 'a.pdf' }]
     await inOrg(orgId, () => updateUserQueryContent(new mongoose.Types.ObjectId(), 'Edited question', sessionId, orgId, null, files))
     await inOrg(orgId, () => updateUserQueryContent(new mongoose.Types.ObjectId(), 'Edited question', sessionId, orgId, null, []))
-    expect(updateStub.firstCall.args[1]).to.deep.equal({ $set: { content: 'Edited question', changeRev: 1, attachments: files } })
-    expect(updateStub.secondCall.args[1]).to.deep.equal({ $set: { content: 'Edited question', changeRev: 1, attachments: [] } })
+    expect(updateStub.firstCall.args[1]).to.deep.equal({ $set: { content: 'Edited question', changeRev: 1, attachments: files }, $inc: { contentRev: 1 } })
+    expect(updateStub.secondCall.args[1]).to.deep.equal({ $set: { content: 'Edited question', changeRev: 1, attachments: [] }, $inc: { contentRev: 1 } })
   })
 
   it('updateUserQueryContent returns null when the row is not a user_query', async () => {

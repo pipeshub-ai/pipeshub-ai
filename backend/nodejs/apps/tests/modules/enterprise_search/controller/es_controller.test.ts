@@ -4549,6 +4549,9 @@ describe('Enterprise Search Controller', () => {
         statusCode: 200,
         data: { deleted: true },
       } as any)
+      // the agent's chats, read for their change rows before they are marked deleted
+      restoreIfStubbed(ChatSession, 'find')
+      sinon.stub(ChatSession, 'find').returns({ lean: () => Promise.resolve([]) } as any)
       const updateMany = sinon.stub(ChatSession, 'updateMany').resolves({ modifiedCount: 1 } as any)
 
       const req = createMockRequest({

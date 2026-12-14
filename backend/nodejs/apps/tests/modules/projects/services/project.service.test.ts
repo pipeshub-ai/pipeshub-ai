@@ -890,6 +890,8 @@ describe('ProjectService', () => {
         new mongoose.Types.ObjectId().toString(),
       ];
       stubFind(ids);
+      // the chats a project's deletion marks deleted, read for their change rows
+      sinon.stub(ChatSession, 'find').returns({ lean: () => Promise.resolve([{ _id: new mongoose.Types.ObjectId() }]) } as never);
       const chats = sinon
         .stub(ChatSession, 'updateMany')
         .resolves({ modifiedCount: 1 } as any);

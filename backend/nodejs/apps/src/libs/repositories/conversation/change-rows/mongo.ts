@@ -1,0 +1,41 @@
+/**
+ * Change rows on MongoDB: appended to the shared outbox in the write's own transaction, queued with the transaction's
+ * other writes where the server batches them (`transactionWrites`).
+ */
+import type { ClientSession } from 'mongoose';
+import { OutboxEvent } from '../../outbox/schema/outbox.schema';
+import { transactionWrites } from '../../agent-harness/transaction-writes/mongo';
+import { MongoUnitOfWork, sessionOf } from '../../mongo';
+import { isReplicaSet } from '../../../utils/replica-set';
+import type { Tx } from '../../uow';
+import { changeEvents } from '../changes';
+import type { ConversationChange } from '../types';
+
+/** Appends the change rows in `session`'s transaction (none: on their own, as the write before them was). */
+export async function appendChanges(
+  changes: readonly ConversationChange[],
+  session: ClientSession | null | undefined,
+): Promise<void> {
+  const events = changeEvents(changes);
+  if (events.length === 0) return;
+  // One command for the whole write, however many conversations it changed.
+  await transactionWrites.insert(session ?? null, OutboxEvent, events, () =>
+    OutboxEvent.insertMany(events, {
+      ordered: true,
+      ...(session ? { session } : {}),
+    }),
+  );
+}
+
+/**
+ * Runs a write and its change rows in one transaction: the caller's, else one of its own on a replica set. A
+ * standalone server has no transactions, so there they are applied one after the other, as every other write there
+ * is; a crash between them loses the row, which the reconciliation of what the rows feed repairs.
+ */
+export async function inChangeUnit<T>(
+  tx: Tx | undefined,
+  fn: (tx: Tx | undefined) => Promise<T>,
+): Promise<T> {
+  if (sessionOf(tx) !== undefined || !isReplicaSet()) return fn(tx);
+  return new MongoUnitOfWork(true).run((own) => fn(own));
+}

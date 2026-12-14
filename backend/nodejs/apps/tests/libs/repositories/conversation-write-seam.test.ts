@@ -9,7 +9,10 @@ import { Conversation } from '../../../src/modules/enterprise_search/schema/conv
 import { AgentConversation } from '../../../src/modules/enterprise_search/schema/agent.conversation.schema';
 import { spawnSync } from 'child_process';
 import type { FileFindings } from './support/conversation-write-analysis';
+import { dutyProblems, functionsOf, outsideRowProblems } from './support/conversation-change-duties';
 import {
+  SEAM_WRITE_DUTIES,
+  type SeamWriteDuty,
   CONVERSATION_COLLECTIONS,
   CONVERSATION_MODEL_NAMES,
   READERS_OUTSIDE_THE_SEAM,
@@ -275,6 +278,63 @@ describe('conversation write seam', function () {
     expect(stale, 'remove these from conversation-stores.ts, or move a reader that now writes').to.deep.equal([]);
   });
 
+  describe('every write is followed by its change row', () => {
+    it('every function of the repository that writes conversations is listed with what it owes the change stream', () => {
+      const { unlisted, stale } = dutyProblems(found, SEAM_WRITE_DUTIES, sourceOf);
+      expect(
+        unlisted,
+        'List each in SEAM_WRITE_DUTIES (tests/libs/repositories/support/conversation-stores.ts): does it write its change rows, ' +
+          'does a caller, or why does it need none?',
+      ).to.deep.equal([]);
+      expect(stale, 'remove these from SEAM_WRITE_DUTIES: they no longer write').to.deep.equal([]);
+    });
+
+    it('a function listed as writing its change rows still calls one, on both stores', () => {
+      expect(dutyProblems(found, SEAM_WRITE_DUTIES, sourceOf).silent).to.deep.equal([]);
+    });
+
+    it('no module outside the repository writes message rows unless it is listed as doing so, with why', () => {
+      expect(outsideRowProblems(found, WRITERS_OUTSIDE_THE_SEAM)).to.deep.equal([]);
+    });
+
+    it('T-3c: the batched read returns descriptors and asks no projects or teams module, on both stores', () => {
+      for (const path of [`${SEAM}mongo.ts`, `${SEAM}pg.ts`]) {
+        const body = functionsOf(path, sourceOf(path) ?? '').find((f) => f.name === 'currentPartVersions')?.text;
+        expect(body, path).to.be.a('string');
+        expect(body, path).to.not.match(/\b(?:ProjectService|getProject\w*|Project\.|Team\w*|getTeam\w*|teams?Service)\b/);
+      }
+    });
+
+    describe('negative controls (independent of the real tree)', () => {
+      const write = { line: 3, what: 'insertMany on model (Model<IChatSessionMessageDocument>)' };
+      const path = `${SEAM}fixture.ts`;
+      const emitting = 'export async function add(): Promise<void> {\n  await write();\n  await appendChanges([], undefined);\n}\n';
+      const silentText = 'export async function add(): Promise<void> {\n  await write();\n  await other();\n}\n';
+      const tree = new Map<string, FileFindings>([[path, { references: [], writes: [write] }]]);
+      const duties: Record<string, SeamWriteDuty> = { [`${path}::add`]: { emits: true } };
+
+      it('a listed writer that calls its change row passes', () => {
+        expect(dutyProblems(tree, duties, () => emitting)).to.deep.equal({ unlisted: [], stale: [], silent: [] });
+      });
+      it('a writer that drops its change row is caught', () => {
+        expect(dutyProblems(tree, duties, () => silentText).silent).to.deep.equal([`${path}::add (by ${path}::add)`]);
+      });
+      it('a new writing function is caught until it is listed', () => {
+        expect(dutyProblems(tree, {}, () => emitting).unlisted).to.deep.equal([`${path}::add`]);
+      });
+      it('a caller named to write the change rows must write them', () => {
+        const byCaller = { [`${path}::add`]: { emittedBy: [`${path}::missing`] } };
+        expect(dutyProblems(tree, byCaller, () => emitting).silent).to.have.length(1);
+      });
+      it('a writer outside the seam that starts writing message rows is caught', () => {
+        const outside = new Map([['modules/x/rows.ts', { references: [], writes: [write] }]]);
+        const listed = { 'modules/x/rows.ts': { kind: 'repository' as const, why: 'x', changeRows: 'needs none for a reason' } };
+        expect(outsideRowProblems(outside, listed)).to.have.length(1);
+        expect(outsideRowProblems(outside, { 'modules/x/rows.ts': { ...listed['modules/x/rows.ts'], writesMessageRows: true } })).to.deep.equal([]);
+      });
+    });
+  });
+
   describe('the list check itself (negative controls, independent of the real tree)', () => {
     const write = { line: 1, what: 'updateOne on model' };
     const ref = { line: 1, what: 'import of a conversation model' };
@@ -283,7 +343,7 @@ describe('conversation write seam', function () {
       ['listed/writer.ts', { references: [ref], writes: [write] }],
       ['listed/reader.ts', { references: [ref], writes: [] }],
     ]);
-    const writers: Record<string, Writer> = { 'listed/writer.ts': { kind: 'repository', why: 'x' } };
+    const writers: Record<string, Writer> = { 'listed/writer.ts': { kind: 'repository', why: 'x', changeRows: 'x' } };
     const readers = { 'listed/reader.ts': 'x' };
     const none = (): undefined => undefined;
 
