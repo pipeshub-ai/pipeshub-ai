@@ -861,3 +861,40 @@ def _release_source() -> str:
     from app.services.messaging.retry_manager import _HDEL_IF_TOKEN_SCRIPT
 
     return _HDEL_IF_TOKEN_SCRIPT
+
+
+class TestAThirdCopyKeepsTheRunningMember:
+    """Three copies of one record in one process: the copy a finish hands the running member to finishes first, and the third still runs."""
+
+    @pytest.mark.parametrize("others", [0, 1])
+    async def test_the_third_copy_still_counts_as_running_and_the_crash_is_one(self, tracker, others: int) -> None:
+        for token in ("A", "B", "C"):
+            await tracker.start_charged_attempt("r", "E", token)
+        for i in range(others):
+            await tracker.start_charged_attempt(f"x{i}", "E", f"E-x{i}")
+        original, handed_to = tracker._script, ""
+
+        def script(source: str) -> object:
+            real = original(source)
+            if source != _release_source():
+                return real
+
+            async def call(*, keys: list, args: list) -> object:
+                nonlocal handed_to
+                if not handed_to and args[1] == "C":
+                    handed_to = args[2]
+                    await tracker.finish_charged_attempt("r", settled=False, epoch="E", token=handed_to)  # the survivor ends first
+                return await real(keys=keys, args=args)
+
+            return call
+
+        tracker._script = script
+        await tracker.finish_charged_attempt("r", settled=False, epoch="E", token="C")
+        tracker._script = original
+        assert handed_to in ("A", "B")
+        third = "B" if handed_to == "A" else "A"
+        running = tracker._build_key("E", prefix=RetryManager.EPOCH_RUNNING_KEY_PREFIX)
+        assert await tracker._client().hget(running, "r") == third.encode()  # the third copy still runs: the record stays in E's set
+        assert await tracker._client().hlen(running) == 1 + others
+        # E dies with the third copy running: one crash, by the company E kept
+        assert await tracker.unfinished_score("r") == attempt_charge(others, first=True)

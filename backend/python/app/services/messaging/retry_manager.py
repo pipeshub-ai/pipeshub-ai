@@ -530,19 +530,31 @@ class RetryManager(IRetryTracker):
         The count and the record's entries are updated by one script (``_FINISH_SCRIPT``). With a *token* the entry is taken back only while
         it is still this attempt's: a newer attempt of the same record in the same epoch (a delivery that started during this one's cleanup)
         has replaced it, and its entry and a count of one stand. A settled finish ends the record's crash history. The epoch's running set is
-        released for this attempt only, by a second script (pointing at a surviving attempt of the epoch while one is registered, checked again afterwards); a failure between the steps leaves a member that only expires.
+        released for this attempt only, by a second script (pointing at a surviving attempt of the epoch while one is registered, checked again
+        afterwards and handed on to another registered attempt when that one has finished); a failure between the steps leaves a member that only
+        expires.
         """
         _, survivor = await self._script(_FINISH_SCRIPT)(
             keys=[self._build_key(work_key, prefix=self.UNFINISHED_KEY_PREFIX), self._entries_key(work_key)],
             args=[epoch, token, 1 if settled else 0, self.ttl_seconds],
         )
         running_key = self._build_key(epoch, prefix=self.EPOCH_RUNNING_KEY_PREFIX)
-        survivor = _text(survivor)
-        await self._script(_HDEL_IF_TOKEN_SCRIPT)(keys=[running_key], args=[work_key, token or "", survivor])
-        if survivor and not await self._client().hexists(self._entries_key(work_key), "~" + survivor):
-            # The survivor finished between the two scripts, and its own release found another token and did nothing: the member now names an
-            # attempt that no longer runs. Take it back while it still names that one (a later attempt's token stays).
-            await self._script(_HDEL_IF_TOKEN_SCRIPT)(keys=[running_key], args=[work_key, survivor, ""])
+        held, survivor = token or "", _text(survivor)
+        # Hand the member on while it still names the attempt that held it. A survivor that finished between the steps (its own release found
+        # the member naming another token and did nothing) is replaced by another attempt of the epoch that is still registered, or, with none
+        # left, the member goes. Each pass needs the named survivor to have finished meanwhile, and stops once another writer changed the member.
+        while await self._script(_HDEL_IF_TOKEN_SCRIPT)(keys=[running_key], args=[work_key, held, survivor]) and survivor:
+            if await self._client().hexists(self._entries_key(work_key), "~" + survivor):
+                return
+            held, survivor = survivor, await self._registered_attempt(work_key, epoch)
+
+    async def _registered_attempt(self, work_key: str, epoch: str) -> str:
+        """A token of an attempt of *epoch* still registered for *work_key* (the same match as ``_FINISH_SCRIPT``'s survivor), or ''."""
+        for field, value in (await self._client().hgetall(self._entries_key(work_key))).items():
+            name = _text(field)
+            if name.startswith("~") and _text(value).endswith("|" + epoch):
+                return name[1:]
+        return ""
 
     async def _incr_with_ttl(self, key: str) -> int:
         """INCR *key* and (re)set its TTL atomically; returns the new count.
