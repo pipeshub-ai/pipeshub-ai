@@ -31,6 +31,7 @@ import time
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Protocol
 
+from app.core.org_context import spawn_detached
 from app.services.resource_governor.pod_footprint import (
     DOCLING_MODEL_BYTES,
     MIB,
@@ -335,7 +336,8 @@ class PodMemoryGuard:
         for that same reclaim: a new one would find no handle, return at once, and confirm nothing."""
         task = self._reclaim_task
         if task is None or task.done():
-            task = asyncio.ensure_future(self._reclaimer.reclaim())
+            # Detached: it may outlive the request that started it, and its threads are no request's work.
+            task = spawn_detached(self._reclaimer.reclaim(), name="pod-memory-reclaim")
             task.add_done_callback(_retrieve)
             self._reclaim_task = task
         try:
