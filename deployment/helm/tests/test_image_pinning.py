@@ -12,7 +12,7 @@ own registry can run it, and a re-pushed tag cannot change what a pod runs.
 - IMG-3: no values file a production install layers sets a `latest` tag.
 
 The code sandbox (config.sandboxMode):
-- SBX-1: "off" sends SANDBOX_MODE empty, so the service offers no code tools, and renders no Docker daemon, docker
+- SBX-1: "off" (also an unquoted `off` in a values file, which YAML reads as false) sends SANDBOX_MODE empty, so the service offers no code tools, and renders no Docker daemon, docker
   proxy or sandbox broker, even with sandbox.dind.enabled; NOTES says code execution is off.
 - SBX-2: config.sandboxPipIndexUrl and config.sandboxNpmRegistry reach the app as SANDBOX_PIP_INDEX_URL and
   SANDBOX_NPM_REGISTRY; empty, neither is set, so the app's defaults apply.
@@ -26,7 +26,9 @@ from __future__ import annotations
 import re
 import shutil
 import subprocess
+import tempfile
 import unittest
+from pathlib import Path
 from typing import Any
 
 import yaml
@@ -199,7 +201,21 @@ class CodeSandboxOff(unittest.TestCase):
 
     def test_sbx1_off_is_case_insensitive_and_the_notes_say_so(self) -> None:
         self.assertEqual(app_env(render(*RWX, "--set", "config.sandboxMode=OFF"))["SANDBOX_MODE"], "")
-        self.assertIn("Code execution is off", notes(*RWX, "--set", "config.sandboxMode=off"))
+        text = notes(*self.OFF)
+        self.assertIn("Code execution is off", text)
+        self.assertNotIn("PRIVILEGED", text)
+
+    def test_sbx1_an_unquoted_off_in_a_values_file_is_off(self) -> None:
+        # YAML 1.1 reads `off` as boolean false; --set keeps it a string, so only a values file shows this.
+        with tempfile.TemporaryDirectory() as tmp:
+            values = Path(tmp) / "off.yaml"
+            values.write_text("config:\n  sandboxMode: off\nsandbox:\n  dind:\n    enabled: true\n", encoding="utf-8")
+            for extra in ([], ["--set", "hardened=true"]):
+                with self.subTest(extra=extra):
+                    docs = render(*RWX, "-f", str(values), *extra)
+                    self.assertEqual(app_env(docs)["SANDBOX_MODE"], "")
+                    self.assertFalse({"dind", "docker-proxy"} & container_names(docs))
+                    self.assertFalse([d for d in docs if d["metadata"]["name"].endswith("sandbox-broker")])
 
     def test_sbx2_package_indexes_reach_the_app_only_when_set(self) -> None:
         env = app_env(render(*RWX, "--set", "config.sandboxMode=docker", "--set", "sandbox.dind.enabled=true",

@@ -543,7 +543,12 @@ Emitting the canonical spelling into the env var keeps both layers reading
 the same thing.
 */}}
 {{- define "pipeshub-ai.sandboxMode" -}}
-{{- $raw := .Values.config.sandboxMode | default "" | toString -}}
+{{- $value := .Values.config.sandboxMode -}}
+{{- /* YAML 1.1 reads an unquoted `sandboxMode: off` as boolean false, which `default` would treat as unset. */ -}}
+{{- if and (kindIs "bool" $value) (not $value) -}}
+{{- $value = "off" -}}
+{{- end -}}
+{{- $raw := $value | default "" | toString -}}
 {{- $mode := $raw | trim | lower -}}
 {{- $brokerImage := eq (include "pipeshub-ai.imageCan" (dict "root" . "cap" "sandbox-broker")) "true" -}}
 {{- if eq $mode "" -}}

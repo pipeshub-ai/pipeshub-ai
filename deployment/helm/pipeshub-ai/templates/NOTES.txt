@@ -262,7 +262,7 @@ pods can run). Set sandbox.capacity.maxTotal to override.
 
 {{- end }}
 
-{{- if .Values.sandbox.dind.enabled }}
+{{- if and .Values.sandbox.dind.enabled (ne $path "off") }}
 
 -- The `dind` sidecar is PRIVILEGED --
 
