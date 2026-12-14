@@ -611,7 +611,7 @@ class ModelGateway:
         if metered is None:
             return
         try:
-            await asyncio.shield(self._usage.release(metered))
+            await self._kept(self._usage.release(metered))
         except Exception as exc:
             log.warning("model_gateway.usage_release_failed", errorType=type(exc).__name__)
 
@@ -619,7 +619,7 @@ class ModelGateway:
         if call.metered is None:
             return
         try:
-            await asyncio.shield(self._usage.record(call.metered, usage, estimated=estimated))
+            await self._kept(self._usage.record(call.metered, usage, estimated=estimated))
         except Exception as exc:
             call.log.warning("model_gateway.usage_record_failed", errorType=type(exc).__name__)
 
@@ -1196,8 +1196,8 @@ class ModelGateway:
         return usage
 
     async def _kept(self, work: Coroutine[object, object, None]) -> None:
-        """``work`` (a call's settling) runs to its end even when the caller leaves, and a graceful stop waits for it
-        (``reconciled``)."""
+        """``work`` (a call's settling, or the usage hook's release or record) runs to its end even when the caller
+        leaves, and a graceful stop waits for it (``reconciled``)."""
         task = asyncio.get_running_loop().create_task(work)
         self._reconciling.add(task)
         task.add_done_callback(self._reconciling.discard)

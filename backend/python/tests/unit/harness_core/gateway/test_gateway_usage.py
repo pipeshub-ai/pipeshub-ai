@@ -260,3 +260,29 @@ async def test_a_stop_waits_for_a_call_still_settling_after_its_caller_left() ->
     release_commit.set()
     await stopping
     assert [kind for kind, _, _ in usage.seen] == ["admit", "record"]
+
+
+async def test_a_stop_waits_for_a_release_still_running_after_its_caller_left() -> None:
+    releasing, finish = asyncio.Event(), asyncio.Event()
+
+    class _SlowRelease(_Recording):
+        async def release(self, call: GatewayCall) -> None:
+            releasing.set()
+            await finish.wait()
+            await super().release(call)
+
+    usage = _SlowRelease()
+    rig = GatewayRig(usage=usage)
+    rig.transport.fail = TransportError("down", status_code=503)
+    caller = asyncio.create_task(rig.gateway.chat(rig.token(rig.pin()), {}, _body()))
+    await releasing.wait()
+    _ = caller.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await caller
+
+    stopping = asyncio.create_task(rig.gateway.reconciled())
+    await asyncio.sleep(0)
+    assert not stopping.done(), "the release is waited for"
+    finish.set()
+    await stopping
+    assert [kind for kind, _, _ in usage.seen] == ["admit", "release"]
