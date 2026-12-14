@@ -299,6 +299,7 @@ CREATE_NO_BUMP = {
     "api/routes/agent.py::create_agent_template": AGENT,
     "modules/agents/service/agent_service.py::_create_once": AGENT,
     "modules/agents/service/agent_service.py::update": AGENT,
+    "modules/agents/service/agent_service.py::share_with_org": AGENT,
     "modules/agents/service/agent_service.py::write_agent": AGENT,
     "services/chat_attachments/uploads.py::write_attachment_graph": NEW_RECORD,
     "api/routes/entity.py::write_team": HELPER,
