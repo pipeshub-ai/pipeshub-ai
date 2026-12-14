@@ -282,6 +282,8 @@ def to_stream_error(exc: BaseException, *, connector: str | None = None) -> HTTP
     if status is not None:
         if status == HttpStatusCode.FORBIDDEN.value and _is_rate_limit_403(exc):
             status = HttpStatusCode.TOO_MANY_REQUESTS.value
+        elif status == HttpStatusCode.BAD_REQUEST.value and _is_aws_throttling(exc):
+            status = HttpStatusCode.TOO_MANY_REQUESTS.value
         return map_source_status(status, connector=connector, retry_after=_extract_retry_after(exc))
 
     # Dropbox reports path failures through a tagged union on ApiError rather
@@ -471,6 +473,24 @@ def _is_rate_limit_403(exc: BaseException) -> bool:
         return False
     reasons = {d.get("reason") for d in details if isinstance(d, dict)}
     return bool(reasons & _RATE_LIMIT_403_REASONS)
+
+
+# AWS answers some throttling with 400 and one of these codes (STS's Throttling among them).
+_AWS_THROTTLING_CODES = frozenset({
+    "Throttling",
+    "ThrottlingException",
+    "ThrottledException",
+    "RequestThrottled",
+    "RequestThrottledException",
+    "RequestLimitExceeded",
+    "TooManyRequestsException",
+})
+
+
+def _is_aws_throttling(exc: BaseException) -> bool:
+    response = getattr(exc, "response", None)
+    error = response.get("Error") if isinstance(response, dict) else None
+    return isinstance(error, dict) and error.get("Code") in _AWS_THROTTLING_CODES
 
 
 # Mapped answers about the connection as a whole, which any route that calls the source can relay (403 is reworded).

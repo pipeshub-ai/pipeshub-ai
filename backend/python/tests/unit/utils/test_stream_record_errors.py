@@ -704,6 +704,27 @@ class TestIsSourceOutage:
         assert not is_source_outage(ApiCallError("listing spaces returned 401", status_code=401))
         assert not is_source_outage(ApiCallError("no response", status_code=None))
 
+    @pytest.mark.parametrize("code", ["Throttling", "ThrottlingException", "RequestLimitExceeded"])
+    def test_aws_throttling_answered_with_400_is_a_rate_limit(self, code: str) -> None:
+        from botocore.exceptions import ClientError
+
+        throttled = ClientError(
+            {"Error": {"Code": code, "Message": "Rate exceeded"}, "ResponseMetadata": {"HTTPStatusCode": 400}},
+            "AssumeRole",
+        )
+        assert is_source_outage(throttled)
+        assert to_stream_error(throttled, connector="S3").status_code == 429
+
+    def test_other_aws_400s_are_not_an_outage(self) -> None:
+        from botocore.exceptions import ClientError
+
+        invalid = ClientError(
+            {"Error": {"Code": "ValidationError", "Message": "bad"}, "ResponseMetadata": {"HTTPStatusCode": 400}},
+            "AssumeRole",
+        )
+        assert not is_source_outage(invalid)
+        assert to_stream_error(invalid, connector="S3").status_code == 422
+
     @pytest.mark.parametrize("source_status", [400, 401, 403, 404, 422])
     def test_a_refusal_or_an_item_answer_is_not_an_outage(self, source_status: int) -> None:
         assert not is_source_outage(_httpx_status(source_status))

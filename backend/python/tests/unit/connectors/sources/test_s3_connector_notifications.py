@@ -181,6 +181,27 @@ async def test_s3_iam_role_sts_outage_is_not_reported_as_a_role_problem(
     connector.notify.assert_not_called()
 
 
+@pytest.mark.asyncio
+async def test_s3_iam_role_sts_throttling_with_400_is_not_reported_as_a_role_problem(
+    mock_logger,
+    mock_data_entities_processor,
+    mock_data_store_provider,
+) -> None:
+    """STS throttles with HTTP 400 and code Throttling: a rate limit, not a trust-policy problem."""
+    from botocore.exceptions import ClientError
+
+    throttled = ClientError(
+        {"Error": {"Code": "Throttling", "Message": "Rate exceeded"}, "ResponseMetadata": {"HTTPStatusCode": 400}},
+        "AssumeRole",
+    )
+    connector, _, raised = await _role_connection_test(
+        throttled, mock_logger, mock_data_entities_processor, mock_data_store_provider
+    )
+
+    assert raised is throttled
+    connector.notify.assert_not_called()
+
+
 def test_s3_registry_keeps_access_key_default_and_offers_iam_role() -> None:
     # The create route auto-selects supportedAuthTypes[0] when no authType is sent.
     auth = S3Connector._connector_metadata["config"]["auth"]
