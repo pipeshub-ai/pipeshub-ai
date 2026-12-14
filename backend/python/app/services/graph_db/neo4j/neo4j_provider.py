@@ -12361,7 +12361,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
         collection_name, key = self._parse_arango_id(node_key)
         label = self._get_label(collection_name or collection)
         if label in self._PERMISSION_START_LABELS:
-            return f"MATCH (start:{label} {{id: $node_key}})", key or node_key
+            return f"MATCH (start:{label} {{id: $node_key}})", key or node_key  # vocabulary: closed (label is checked against _PERMISSION_START_LABELS on the line above, a set of four constant labels)
         return "MATCH (start) WHERE start.id = $node_key", key or node_key
 
     async def get_first_user_with_permission_to_node(
@@ -12374,7 +12374,8 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
         try:
             start, key = self._permission_start(node_key, collection)
             query = f"""
-            {start}
+            {start  # vocabulary: closed (from _permission_start: MATCH on one of the four constant labels in _PERMISSION_START_LABELS, or the unlabelled match)
+            }
             MATCH (start)-[:INHERIT_PERMISSIONS*0..8]->(ancestor)
             MATCH (u:User|SourceAccount)-[:PERMISSION]->(ancestor)
             WHERE NOT (u:SourceAccount AND coalesce(u.state, '') = 'withdrawn')      // a withdrawn account holds for nobody
@@ -12412,7 +12413,8 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
         try:
             start, key = self._permission_start(node_key, collection)
             query = f"""
-            {start}
+            {start  # vocabulary: closed (from _permission_start: MATCH on one of the four constant labels in _PERMISSION_START_LABELS, or the unlabelled match)
+            }
             MATCH (start)-[:INHERIT_PERMISSIONS*0..8]->(ancestor)
             MATCH (u:User|SourceAccount)-[:PERMISSION]->(ancestor)
             WHERE NOT (u:SourceAccount AND coalesce(u.state, '') = 'withdrawn')      // a withdrawn account holds for nobody
