@@ -206,3 +206,30 @@ async def test_a_cut_call_is_recorded_once_at_what_the_provider_billed_or_else_t
         assert (recorded, estimated) == (billed, False)
     else:
         assert estimated and recorded.input_tokens > 0  # the gateway's own estimate of the prompt
+
+
+async def test_a_cut_call_the_ledger_did_not_keep_is_recorded_at_what_the_provider_billed_and_never_settled() -> None:
+    usage = _Recording()
+    rig = GatewayRig(usage=usage, cut_calls=CutCalls(reconcile_delay_s=0, lookup_timeout_s=0.05))
+    provider = StoringTransport(credential="org-1-key", events=[TextDeltaEvent(delta="partial " * 20), reply_events("never")])
+    billed = TokenUsage(input_tokens=40, output_tokens=1_234)
+    provider.billed["resp_1"] = billed
+    settled: list[str] = []
+
+    async def commit_lost(*_args: object, **_kwargs: object) -> object:
+        raise ConnectionError("ledger unreachable")
+
+    async def reconcile(*_args: object, **_kwargs: object) -> object:
+        settled.append("reconcile")
+        raise AssertionError("a commit that was not kept is never reconciled")
+
+    rig.gateway._budget.commit = commit_lost  # type: ignore[method-assign]  # pyright: ignore[reportPrivateUsage]
+    rig.gateway._budget.reconcile = reconcile  # type: ignore[method-assign]  # pyright: ignore[reportPrivateUsage]
+    outcome = await rig.gateway.chat(rig.token(rig.pin(transport=provider)), {}, _body(stream=True))
+    assert isinstance(outcome, ChatStream)
+    _ = await anext(outcome.chunks)
+    await outcome.chunks.aclose()  # pyright: ignore[reportAttributeAccessIssue]
+    await rig.gateway.reconciled()
+
+    assert [(kind, extra) for kind, _, extra in usage.seen if kind != "admit"] == [("record", (billed, False))]
+    assert settled == []

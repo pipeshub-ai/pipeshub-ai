@@ -259,8 +259,9 @@ async def run_gateway(port: int | None = None) -> None:
     metering = run_usage()
     await metering.start(config_service)
     try:
+        gateway = await create_gateway(config_service, container=services, usage=metering.gateway_usage())
         server = ModelGatewayServer(
-            await create_gateway(config_service, container=services, usage=metering.gateway_usage()),
+            gateway,
             metrics=BackendGatewayMetrics(),
             # C9.04: what Node's control-plane metrics route scrapes, with the worker credential.
             exposition=worker_metrics_exposition(config_service),
@@ -284,6 +285,8 @@ async def run_gateway(port: int | None = None) -> None:
                 await pusher.stop()
         finally:
             await server.stop()
+            # The lookups of the calls the server cut while draining record their usage before the port stops.
+            await gateway.reconciled()
     finally:
         # Last: the calls the server drained have recorded their usage.
         await metering.stop()

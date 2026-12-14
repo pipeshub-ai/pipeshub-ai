@@ -1047,7 +1047,7 @@ class ModelGateway:
         )
         # The provider served the call whatever the run's ledger kept, so the usage hook records it either way; a cut
         # call the provider can be asked about is recorded once its reconcile has the provider's own counts.
-        if settled is None or hold is None or not self._reconcile_later(call, usage):
+        if hold is None or not self._reconcile_later(call, usage, ledger=settled is not None):
             await self._usage_recorded(call, usage, estimated=estimated)
         if settled is None:
             return
@@ -1134,31 +1134,34 @@ class ModelGateway:
             took = (self._clock.now() - call.progress.opened_at).total_seconds()
             self._rates.observe(call.resolved.pricing_model, usage.output_tokens, took)
 
-    def _reconcile_later[R: WireRequest](self, call: _Call[R], estimate: TokenUsage) -> bool:
+    def _reconcile_later[R: WireRequest](self, call: _Call[R], estimate: TokenUsage, *, ledger: bool = True) -> bool:
         """Asks the provider once, shortly after the cut, what it billed, when it kept the response and the transport
         that made the call can look it up; otherwise the hold goes after its time and the estimate stands. True: the
-        reconcile records the call's usage (``estimate`` when the provider cannot say)."""
+        reconcile records the call's usage (``estimate`` when the provider cannot say). ``ledger``: the commit was kept,
+        so the ledger is corrected too; a commit that was not is never settled by the reconcile."""
         receipt, transport = call.progress.receipt, call.resolved.transport
         if receipt.response_id is None or not receipt.stored or not isinstance(transport, UsageLookup):
             return False
-        task = asyncio.get_running_loop().create_task(self._reconcile(call, transport, receipt.response_id, estimate))
+        task = asyncio.get_running_loop().create_task(
+            self._reconcile(call, transport, receipt.response_id, estimate, ledger=ledger)
+        )
         self._reconciling.add(task)
         task.add_done_callback(self._reconciling.discard)
         return True
 
     async def _reconcile[R: WireRequest](
-        self, call: _Call[R], lookup: UsageLookup, response_id: str, estimate: TokenUsage
+        self, call: _Call[R], lookup: UsageLookup, response_id: str, estimate: TokenUsage, *, ledger: bool
     ) -> None:
         recorded, estimated = estimate, True
         try:
-            recorded, estimated = await self._reconciled_usage(call, lookup, response_id), False
+            recorded, estimated = await self._reconciled_usage(call, lookup, response_id, ledger=ledger), False
         except _NoReport:
             pass
         finally:
             await self._usage_recorded(call, recorded, estimated=estimated)
 
     async def _reconciled_usage[R: WireRequest](
-        self, call: _Call[R], lookup: UsageLookup, response_id: str
+        self, call: _Call[R], lookup: UsageLookup, response_id: str, *, ledger: bool
     ) -> TokenUsage:
         """What the provider billed, settled on the ledger in place of the estimate; ``_NoReport`` if it cannot say."""
         # Only the transport that made the call is asked: its credentials, account and region are the call's own.
@@ -1171,6 +1174,8 @@ class ModelGateway:
         if usage is None or reported_nothing(usage):
             call.log.info("model_gateway.reconcile_unavailable", routeId=call.granted.route.route_id)
             raise _NoReport
+        if not ledger:
+            return usage
         pricing = call.resolved.pricing_model
         amount = usage_spend(usage, pricing, charges_usd=call.charges_usd)
         used = ledger_usage(usage, input_estimate=call.input_estimate, streamed="", model=pricing)

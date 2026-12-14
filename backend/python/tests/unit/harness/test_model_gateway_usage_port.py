@@ -1,5 +1,6 @@
 """The model gateway process starts the run usage port and stops it on every exit, as the worker does: a startup step
-that fails, and a shutdown step that raises, still reach ``stop``."""
+that fails, and a shutdown step that raises, still reach ``stop``; and the usage lookups of calls cut while the server
+drained finish, and record, before it."""
 
 from __future__ import annotations
 
@@ -74,3 +75,47 @@ async def test_a_startup_step_that_fails_still_stops_the_usage_port(monkeypatch:
         await gateway_main.run_gateway(port=1)
     assert port.events == ["start", "stop"]
     assert services.shut
+
+
+async def test_on_stop_the_cut_calls_lookups_record_before_the_usage_port_stops(monkeypatch: pytest.MonkeyPatch) -> None:
+    port, services = _Port(), _Services()
+
+    class _Gateway:
+        async def reconciled(self) -> None:
+            port.events.append("reconciled")
+
+    class _Started(_Server):
+        async def start(self, **_kwargs: object) -> int:
+            return 1
+
+        async def stop(self) -> None:
+            port.events.append("server_stopped")
+
+    class _Pusher:
+        def __init__(self, *_args: object) -> None:
+            pass
+
+        async def start(self) -> None:
+            raise RuntimeError("telemetry down")  # a startup step after the bind: the shutdown path runs from here
+
+        async def stop(self) -> None:
+            pass
+
+    async def nothing(*_args: object, **_kwargs: object) -> None:
+        return None
+
+    async def gateway(*_args: object, **_kwargs: object) -> _Gateway:
+        return _Gateway()
+
+    monkeypatch.setattr(services_module, "HarnessServices", lambda: services)
+    monkeypatch.setattr(replay_set, "check_main_redis_eviction_policy", nothing)
+    monkeypatch.setattr(gateway_main, "preload_in_background", lambda: None)
+    monkeypatch.setattr(gateway_main, "run_usage", lambda: port)
+    monkeypatch.setattr(gateway_main, "create_gateway", gateway)
+    monkeypatch.setattr(gateway_main, "ModelGatewayServer", _Started)
+    monkeypatch.setattr(gateway_main, "MetricsPusher", _Pusher)
+    monkeypatch.setattr(gateway_main, "worker_metrics_exposition", lambda _cs: None)
+
+    with pytest.raises(RuntimeError):
+        await gateway_main.run_gateway(port=1)
+    assert port.events == ["start", "server_stopped", "reconciled", "stop"]
