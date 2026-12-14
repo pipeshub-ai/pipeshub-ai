@@ -770,7 +770,9 @@ config:
   # internalRoutesTrustedCidrs reaches every internal route, as before (the API warns about that at start).
   internalRoutesTrustedPaths: ""
   # With parsing.enabled, deny (empty or "deny") and trusted CIDRs (these or parsing.podCidrs), networkPolicy.enabled must be on: the CIDR (the pod network) admits every
-  # pod, node and load-balancer address in it, and only a NetworkPolicy narrows that to the parsing pods. The cluster's CNI
+  # pod, node and load-balancer address in it, and only a NetworkPolicy narrows that to the sources the app's policy admits
+  # on 3001 (the app and parsing pods, networkPolicy.ingressControllers, networkPolicy.ingress). A networkPolicy.ingress
+  # rule with no `from` on 3001 admits every source, so the chart refuses it with a trusted pod network. The cluster's CNI
   # must enforce NetworkPolicy (kindnet and flannel on their own do not; Calico, Cilium, the EKS and GKE policy engines
   # do). On a cluster that does not, keep "log".
 
@@ -1582,7 +1584,8 @@ parsing:
   # Service CIDR), e.g. "10.244.0.0/16". With parsing.enabled they are added to config.internalRoutesTrustedCidrs, so
   # the API's /internal/ guard admits the parsing pods' paid-result calls in deny mode; without parsing they are not
   # rendered. Deny mode with a trusted pod network also needs network policy on (networkPolicy.enabled or `hardened`)
-  # on a CNI that enforces it. The presets set it to their cluster's default pod network.
+  # on a CNI that enforces it, and no networkPolicy.ingress rule open to every source on 3001. values-local.yaml sets it;
+  # the EKS presets do not (their 3001 rule admits every source, for the ALB).
   podCidrs: ""
   # With network policy on (networkPolicy.enabled, or `hardened`) the parsing pods get a policy of their own:
   # ingress on `port` only from the application pods; egress to DNS, the key-value store they read their

@@ -9,14 +9,19 @@ and nothing else.
 Deny mode (anything but an explicit "log", as the guard reads it): the guard on Node's /internal/ routes refuses every peer that is not loopback or listed, and a parsing pod is neither,
 so its calls to the paid-result routes would be answered 404. The pod network (parsing.podCidrs, or
 config.internalRoutesTrustedCidrs) is listed for the paid-result prefix only (config.internalRoutesTrustedPaths); the list is
-that wide only because a NetworkPolicy narrows it, so that is required too. Both refusals end with the same remedy.
+that wide only because a NetworkPolicy narrows it, so that is required too, and no networkPolicy.ingress rule may admit every
+source on 3001. The policy narrows the range to the sources it admits on 3001: the app and parsing pods,
+networkPolicy.ingressControllers and networkPolicy.ingress (whose requests carry a forwarded header if they are proxies).
 */ -}}
 {{- if ne (.Values.config.internalRoutesPublicAccess | default "" | lower | trim) "log" }}
 {{- if not (include "pipeshub-ai.internalRoutesTrustedCidrs" .) }}
 {{- fail "parsing.enabled: the parsing pods call the API's /internal/ paid-result routes from their pod addresses, and with config.internalRoutesPublicAccess empty or deny the API refuses them unless their pod network is trusted (the cluster's pod CIDR, not the Service CIDR). Set one of: parsing.podCidrs=<the cluster's pod CIDR> with networkPolicy.enabled=true (or hardened=true), on a CNI that enforces NetworkPolicy; or config.internalRoutesPublicAccess=log, only on a network where every peer that can reach the API is trusted." }}
 {{- end }}
 {{- if not (include "pipeshub-ai.networkPolicyEnabled" .) }}
-{{- fail "parsing.enabled with a trusted pod network and config.internalRoutesPublicAccess empty or deny needs networkPolicy.enabled=true: the CIDR admits every pod, node and load balancer in that range, and only a NetworkPolicy, enforced by the cluster's CNI, narrows it to the parsing pods. Set one of: parsing.podCidrs=<the cluster's pod CIDR> with networkPolicy.enabled=true (or hardened=true), on a CNI that enforces NetworkPolicy; or config.internalRoutesPublicAccess=log, only on a network where every peer that can reach the API is trusted." }}
+{{- fail "parsing.enabled with a trusted pod network and config.internalRoutesPublicAccess empty or deny needs networkPolicy.enabled=true: the CIDR admits every pod, node and load balancer in that range, and only a NetworkPolicy, enforced by the cluster's CNI, narrows it to the sources the app's policy admits on 3001. Set one of: parsing.podCidrs=<the cluster's pod CIDR> with networkPolicy.enabled=true (or hardened=true), on a CNI that enforces NetworkPolicy; or config.internalRoutesPublicAccess=log, only on a network where every peer that can reach the API is trusted." }}
+{{- end }}
+{{- with include "pipeshub-ai.openAppIngressRule" . }}
+{{- fail (printf "parsing.enabled with a trusted pod network and config.internalRoutesPublicAccess empty or deny: %s admits every source on port 3001 (it has no `from`), so every address in the trusted range would reach the API's paid-result routes as a parsing pod. Give that rule a `from` (for a load balancer that targets pod IPs, an ipBlock of its subnets), or set config.internalRoutesPublicAccess=log, only on a network where every peer that can reach the API is trusted." .) }}
 {{- end }}
 {{- end }}
 {{- $name := include "pipeshub-ai.parsingName" . }}

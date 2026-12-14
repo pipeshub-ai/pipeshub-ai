@@ -61,10 +61,12 @@ tolerations:
 # Parsing in its own pods, off by default. Turn it on with
 #   parsing.enabled=true
 # (a file in PIPESHUB_EXTRA_VALUES, or helm --set). The parsing pods call the app's
-# paid-result routes, which trust them by podCidrs below behind network policy: a new
-# release from install.sh is hardened (network policy on), and cluster.yaml turns on the
-# VPC CNI's NetworkPolicy enforcement. A release on the compatibility profile needs
-# networkPolicy.enabled=true too, or config.internalRoutesPublicAccess=log. The pods run on the
+# paid-result routes, which the API refuses unless their pod network is trusted. This
+# preset trusts none: networkPolicy.ingress below admits every source on 3001 (the ALB
+# targets pod IPs), so a trusted VPC range would be open to every address in it, and the
+# chart refuses that. Either give that rule a `from` (an ipBlock of the ALB's subnets) and
+# set parsing.podCidrs to the VPC CIDR (eksctl's default is 192.168.0.0/16), or set
+# config.internalRoutesPublicAccess=log, only on a network you trust. The pods run on the
 # `parsing` node group in deployment/helm/aws/cluster.yaml, a c7i.2xlarge
 # (8 vCPU, 16 GiB; about 7.9 CPU and 14.5 GiB allocatable). Docling is CPU-bound.
 # Three pods of 2 CPU / 4 GiB requested fit one node, and each pod runs two
@@ -75,10 +77,6 @@ tolerations:
 # group's current node count, or the extra pods stay Pending.
 parsing:
   enabled: false
-  # The VPC CNI gives pods VPC addresses, and cluster.yaml keeps eksctl's default VPC
-  # CIDR. On a cluster in another VPC, set its CIDR (or the pod subnets'). Trusted only
-  # with parsing on.
-  podCidrs: "192.168.0.0/16"
   replicas: 2
   maxConcurrent: "2"
   clientConcurrency: "4"

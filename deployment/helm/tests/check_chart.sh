@@ -95,7 +95,7 @@ VARIANTS=(
   "eks|-f values-eks.yaml --set secretManagement.existingSecrets.enabled=true --set secretManagement.existingSecrets.appSecretName=pipeshub-ai-secrets --set config.frontendPublicUrl=https://pipeshub.example.com --set config.allowedOrigins=https://pipeshub.example.com ${INGRESS[*]}"
   "eks-hardened|--set hardened=true -f values-eks.yaml --set secretManagement.existingSecrets.enabled=true --set secretManagement.existingSecrets.appSecretName=pipeshub-ai-secrets --set config.frontendPublicUrl=https://pipeshub.example.com --set config.allowedOrigins=https://pipeshub.example.com ${INGRESS[*]}"
   "eks-single-az|--set hardened=true -f values-eks.yaml -f values-eks-single-az.yaml --set secretManagement.existingSecrets.enabled=true --set secretManagement.existingSecrets.appSecretName=pipeshub-ai-secrets --set config.frontendPublicUrl=https://pipeshub.example.com --set config.allowedOrigins=https://pipeshub.example.com ${INGRESS[*]} --set-string nodeSelector.topology\\.kubernetes\\.io/zone=us-east-1a --set-string mongodb.builtin.nodeSelector.topology\\.kubernetes\\.io/zone=us-east-1a --set-string redis.builtin.nodeSelector.topology\\.kubernetes\\.io/zone=us-east-1a --set-string qdrant.nodeSelector.topology\\.kubernetes\\.io/zone=us-east-1a --set-string neo4j.nodeSelector.topology\\.kubernetes\\.io/zone=us-east-1a --set redis.builtin.enabled=false --set redis.external.enabled=true --set redis.external.host=redis.example.internal --set redis.clientTls.enabled=true"
-  "eks-parsing|--set hardened=true -f values-eks.yaml --set parsing.enabled=true --set secretManagement.existingSecrets.enabled=true --set secretManagement.existingSecrets.appSecretName=pipeshub-ai-secrets --set config.frontendPublicUrl=https://pipeshub.example.com --set config.allowedOrigins=https://pipeshub.example.com ${INGRESS[*]}"
+  "eks-parsing|-f values-eks.yaml --set parsing.enabled=true --set config.internalRoutesPublicAccess=log --set secretManagement.existingSecrets.enabled=true --set secretManagement.existingSecrets.appSecretName=pipeshub-ai-secrets --set config.frontendPublicUrl=https://pipeshub.example.com --set config.allowedOrigins=https://pipeshub.example.com ${INGRESS[*]}"
   "eks-single-az-parsing|-f values-eks.yaml -f values-eks-single-az.yaml --set parsing.enabled=true --set config.internalRoutesPublicAccess=log --set secretManagement.existingSecrets.enabled=true --set secretManagement.existingSecrets.appSecretName=pipeshub-ai-secrets --set config.frontendPublicUrl=https://pipeshub.example.com --set config.allowedOrigins=https://pipeshub.example.com ${INGRESS[*]} --set redis.builtin.enabled=false --set redis.external.enabled=true --set redis.external.host=redis.example.internal --set redis.clientTls.enabled=true"
   "hardened-parsing|--set hardened=true --set parsing.enabled=true --set config.internalRoutesTrustedCidrs=10.244.0.0/16 --set sandbox.dind.enabled=true --set persistence.accessModes={ReadWriteMany}"
   "old-image-local|-f values-local.yaml --set hardened=false --set image.capabilities=none"
@@ -354,9 +354,6 @@ if [[ -f "$OUT/eks-parsing.yaml" ]]; then
   expect eks-parsing 'value: "2"' present 'name: PARSING_MAX_CONCURRENT'
   expect eks-parsing 'value: "4"' present 'name: PARSING_SERVICE_CONCURRENCY'
   expect eks-parsing 'HorizontalPodAutoscaler' absent 'name: ci-pipeshub-ai-parsing'
-  # The preset as install.sh gives it (hardened, deny): the pod network is trusted only with parsing on.
-  expect eks-parsing 'value: "192.168.0.0/16"' present 'name: INTERNAL_ROUTES_TRUSTED_CIDRS'
-  expect eks '192.168.0.0/16' absent
 fi
 if [[ -f "$OUT/eks-single-az.yaml" ]]; then
   expect eks-single-az 'alb.ingress.kubernetes.io/scheme: internal' present

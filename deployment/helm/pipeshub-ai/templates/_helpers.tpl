@@ -1437,6 +1437,31 @@ addresses below read this form, so an address the API or the service would drop 
 {{- end -}}
 
 {{/*
+The first networkPolicy.ingress rule (as "networkPolicy.ingress[N]") that admits every source on the app's port 3001: no
+`from` (or an empty one) and no `ports`, 3001 among them, or a ports entry with no port (every port). Empty when there is none. A trusted pod network is narrowed to
+the parsing pods only by the app's network policy, and such a rule would open it to every address in the range.
+*/}}
+{{- define "pipeshub-ai.openAppIngressRule" -}}
+{{- $found := "" -}}
+{{- range $i, $rule := (.Values.networkPolicy.ingress | default list) -}}
+{{- if and (not $found) (kindIs "map" $rule) (not $rule.from) -}}
+{{- $ports := list -}}
+{{- range ($rule.ports | default list) -}}
+{{- if and (kindIs "map" .) .port -}}
+{{- $ports = append $ports (toString .port) -}}
+{{- else -}}
+{{- $ports = append $ports "3001" -}}
+{{- end -}}
+{{- end -}}
+{{- if or (not $rule.ports) (has "3001" $ports) -}}
+{{- $found = printf "networkPolicy.ingress[%d]" $i -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
+{{- $found -}}
+{{- end -}}
+
+{{/*
 config.internalRoutesTrustedCidrs for the Node guard (INTERNAL_ROUTES_TRUSTED_CIDRS), plus parsing.podCidrs with
 parsing.enabled (the pod network the parsing pods call from; a preset can carry it without widening an install that runs
 no parsing pods). Each entry is checked by the rule the guard applies (parseTrustedCidrs): an address and a prefix length

@@ -794,17 +794,21 @@ is `log` (empty means `deny`). So `parsing.enabled=true` also needs one of:
 - `parsing.podCidrs` set to the cluster's pod CIDR (not the Service CIDR), with
   `networkPolicy.enabled=true` (or `hardened=true`) on a CNI that enforces
   NetworkPolicy. The API then trusts that network for the paid-result routes only,
-  and the network policy narrows it to the parsing pods.
+  and the network policy narrows it to the sources it admits on 3001: the app and
+  parsing pods, `networkPolicy.ingressControllers` and `networkPolicy.ingress`. A
+  `networkPolicy.ingress` rule with no `from` on 3001 admits every source, so the
+  chart refuses it alongside a trusted pod network.
 - `config.internalRoutesPublicAccess=log`, only on a network where every peer that
   can reach the API is trusted.
 
-The chart refuses to render without one, and its error names both. The presets set
-`parsing.podCidrs` to their cluster's default pod network: `values-local.yaml` to
-kind's and minikube's (`10.244.0.0/16`) and k3s's (`10.42.0.0/16`), `values-eks.yaml`
-to eksctl's default VPC (`192.168.0.0/16`, which the VPC CNI gives pods). With
-`hardened=true`, as the install commands above and `aws/install.sh` use for a new
-release, a preset renders parsing as it is. Without parsing, `parsing.podCidrs` is
-not used.
+The chart refuses to render without one, and its error names what to set.
+`values-local.yaml` sets `parsing.podCidrs` to kind's and minikube's pod CIDR
+(`10.244.0.0/16`) and k3s's (`10.42.0.0/16`); with `hardened=true`, as the install
+commands above use, it renders parsing as it is. The EKS presets set none: their
+`networkPolicy.ingress` rule admits every source on 3001 because the ALB targets pod
+IPs. On EKS, give that rule a `from` (an `ipBlock` of the ALB's subnets) and set
+`parsing.podCidrs` to the VPC CIDR (eksctl's default is `192.168.0.0/16`), or use
+`log` on a network you trust. Without parsing, `parsing.podCidrs` is not used.
 
 ### Upgrading: `parsing.enabled` needs a trusted pod network or `log`
 
@@ -820,9 +824,10 @@ helm upgrade $REL . -n $NS --reuse-values \
 helm upgrade $REL . -n $NS --reuse-values --set config.internalRoutesPublicAccess=log
 ```
 
-Releases on a preset with `hardened=true` need nothing new, unless the cluster's pod
-CIDR differs from the preset's: then set yours in `parsing.podCidrs`, or the parsing
-pods' calls are refused at run time.
+A `values-local.yaml` release with `hardened=true` needs nothing new, unless the
+cluster's pod CIDR differs from the preset's: then set yours in `parsing.podCidrs`, or
+the parsing pods' calls are refused at run time. An EKS preset release needs one of
+the choices above, as described for EKS.
 
 | Value | Default | Meaning |
 | --- | --- | --- |
