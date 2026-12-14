@@ -82,6 +82,8 @@ APPS_PINNED = {
     8: "18608a56d3e0530838d25f7d8bc2c76d73596ce7f6f08ae2207cae9f04cb26d3",  # 7 + syncProgress, syncRuns, lastSyncError, awaitingFirstSync, readyAtTimestamp
 }
 
+# The shared pins, before a build adds its own: only these go in schema_pins.ledger.
+SHARED_APPS_PINNED = dict(APPS_PINNED)
 APPS_PINNED.update(extra_app_schema_pins())
 
 
@@ -241,7 +243,8 @@ _SYNTHETIC_TABLES = {"records": {1: _H1, 2: _H2}, "apps": {1: _H3}}
 
 
 def test_the_pins_only_ever_append_to_the_ledger() -> None:
-    assert _pin_problems(_read_ledger(LEDGER.read_text()), _TABLES) == []
+    # A build's own pins live in its edition_defaults; the hash test above still checks the one it runs on.
+    assert _pin_problems(_read_ledger(LEDGER.read_text()), {**_TABLES, "apps": SHARED_APPS_PINNED}) == []
 
 
 def test_a_synthetic_ledger_agrees_with_its_pins() -> None:
