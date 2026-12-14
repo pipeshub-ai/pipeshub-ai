@@ -138,12 +138,18 @@ async def many_agents_saved_every_way(graph: IGraphDBProvider, org: str) -> None
         unexpected = [type(r).__name__ for r in results if isinstance(r, BaseException) and not isinstance(r, ConcurrentSaveError)]
         assert unexpected == []
         assert sum(isinstance(r, dict) for r in results) >= len(jobs) // 2
+        # Both shares of an agent may lose to its other saves and answer 409 (ArangoDB does not queue a writer).
+        shared = {key for (key, body), r in zip(jobs, results, strict=True) if body == {"shareWithOrg": True} and isinstance(r, dict)}
         for agent in created:
             agent_id = f"{AGENTS}/{agent.agent_key}"
             toolsets = await graph.get_edges_from_node(agent_id, C.AGENT_HAS_TOOLSET.value)
             assert len(toolsets) == 1
             assert len(await graph.get_edges_from_node(toolsets[0]["_to"], C.TOOLSET_HAS_TOOL.value)) == 2
             assert len(await graph.get_edges_from_node(agent_id, C.AGENT_HAS_KNOWLEDGE.value)) == 1
+            org_grants = [e for e in await graph.get_edges_to_node(agent_id, C.PERMISSION.value) if e.get("type") == "ORG"]
+            assert len(org_grants) == (1 if agent.agent_key in shared else 0)
+            # Shared once more on its own: the grant is kept, never doubled, and the access checks below need it.
+            await service.update(alice, agent.agent_key, AgentPatch.model_validate({"shareWithOrg": True}))
             org_grants = [e for e in await graph.get_edges_to_node(agent_id, C.PERMISSION.value) if e.get("type") == "ORG"]
             assert len(org_grants) == 1
             read = await graph.get_agent(agent.agent_key, org, raise_on_error=True)
@@ -185,5 +191,10 @@ async def two_saves_of_one_agent(graph: IGraphDBProvider, org: str) -> None:
             linked = await graph.get_edges_from_node(agent_id, CollectionNames.AGENT_HAS_TOOLSET.value)
             assert len(linked) == 1
             assert len(await graph.get_edges_from_node(linked[0]["_to"], CollectionNames.TOOLSET_HAS_TOOL.value)) == 2
+            # One of the two sets, not the one the agent was created with.
+            toolset = await graph.get_document(
+                linked[0]["_to"].split("/", 1)[1], CollectionNames.AGENT_TOOLSETS.value, raise_on_error=True,
+            )
+            assert toolset is not None and toolset["name"] in {"set0", "set1"}
             read = await graph.get_agent(created.agent_key, org, raise_on_error=True)
             assert read is not None and read["name"] in {"Tab A", "Tab B"}
