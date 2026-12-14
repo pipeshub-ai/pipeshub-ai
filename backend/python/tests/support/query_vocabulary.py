@@ -514,6 +514,7 @@ def _closed_param(fn: ast.AST | None, name: str, seen: frozenset[Any], depth: in
     calls = _calls_of(fn.name)
     if not calls:
         return False
+    checked = False
     for call, caller, path in calls:
         if any(isinstance(a, ast.Starred) for a in call.args) or any(k.arg is None for k in call.keywords):
             return False
@@ -525,19 +526,20 @@ def _closed_param(fn: ast.AST | None, name: str, seen: frozenset[Any], depth: in
             passed = next((k.value for k in call.keywords if k.arg == name), None)
         if _hands_on_unchanged(call, caller, fn, name, passed):
             continue  # an override passing this parameter on to the method it overrides: its callers are among these calls
+        checked = True
         scope = _Scope(_tree(path) or ast.Module(body=[], type_ignores=[]), caller)
         if passed is not None:
             if not _closed(passed, scope, seen, depth + 1):
                 return False
         elif defaults.get(name) is None or not _closed(defaults[name], _Scope(_tree(path) or ast.Module(body=[], type_ignores=[]), None), seen, depth + 1):
             return False
-    return True
+    return checked  # only hand-ons: nothing outside them passes a value, so nothing proves it
 
 
 def _hands_on_unchanged(call: ast.Call, caller: ast.AST | None, fn: ast.FunctionDef | ast.AsyncFunctionDef, name: str,
                         passed: ast.AST | None) -> bool:
     """Whether ``call`` is ``super().f(...)`` in an override of the same name that passes its own ``name`` parameter, unwritten, for the
-    same parameter in the same place, with no default of its own. The override is reached only by calls of that name, which are the calls being checked, and they
+    same parameter in the same place, with no default of its own (or the same literal). The override is reached only by calls of that name, which are the calls being checked, and they
     bind the same argument to it. Only ``super()`` counts: a function that merely shares the name (a route handler calling a provider
     method) is called by its framework, not by these calls. A parameter taken in another place is not skipped either."""
     via_super = (isinstance(call.func, ast.Attribute) and isinstance(call.func.value, ast.Call)
@@ -553,14 +555,17 @@ def _hands_on_unchanged(call: ast.Call, caller: ast.AST | None, fn: ast.Function
             return ("positional", positional.index(name))
         return ("keyword", 0) if name in (a.arg for a in f.args.kwonlyargs) else ("absent", 0)
 
-    def default(f: ast.FunctionDef | ast.AsyncFunctionDef) -> str | None:
+    def default(f: ast.FunctionDef | ast.AsyncFunctionDef) -> ast.AST | None:
         positional = [a.arg for a in (*f.args.posonlyargs, *f.args.args)]
-        found = {**dict(zip(reversed(positional), reversed(f.args.defaults), strict=False)),
-                 **{a.arg: d for a, d in zip(f.args.kwonlyargs, f.args.kw_defaults, strict=True) if d is not None}}.get(name)
-        return ast.dump(found) if found is not None else None
+        return {**dict(zip(reversed(positional), reversed(f.args.defaults), strict=False)),
+                **{a.arg: d for a, d in zip(f.args.kwonlyargs, f.args.kw_defaults, strict=True) if d is not None}}.get(name)
 
-    # a call that leaves the argument out gets the override's default, not the one checked for ``fn``
-    return place(caller) == place(fn) != ("absent", 0) and default(caller) in (None, default(fn))
+    # A call that leaves the argument out gets the override's default, not the one checked for ``fn``: the override has none, or the
+    # same literal (a name could mean something else where the override is defined).
+    own, base = default(caller), default(fn)
+    same_default = own is None or (isinstance(own, ast.Constant) and isinstance(base, ast.Constant) and type(own.value) is type(base.value)
+                                   and own.value == base.value)
+    return place(caller) == place(fn) != ("absent", 0) and same_default
 
 
 def _closed_call(call: ast.Call, scope: _Scope, seen: frozenset[Any], depth: int) -> bool:

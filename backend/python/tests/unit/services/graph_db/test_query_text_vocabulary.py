@@ -126,6 +126,14 @@ GROWING = {
         'class A:\n    def f(self, *, label="Record"):\n        return f"MATCH (n:{label}) RETURN n"\n\n'
         'class B(A):\n    def f(self, *, label=input()):\n        return super().f(label=label)\n\n'
         'def g():\n    return B().f()\n'),
+    "an_override_default_named_in_its_class": (
+        'LABEL = "Record"\n\n'
+        'class A:\n    def f(self, label=LABEL):\n        return f"MATCH (n:{label}) RETURN n"\n\n'
+        'class B(A):\n    LABEL = input()\n\n    def f(self, label=LABEL):\n        return super().f(label)\n\n'
+        'def g():\n    return B().f()\n'),
+    "only_an_override_hands_it_on": (
+        'class A:\n    def f(self, label):\n        return f"MATCH (n:{label}) RETURN n"\n\n'
+        'class B(A):\n    def f(self, label):\n        return super().f(label)\n'),
     "an_override_rewriting_the_parameter": (
         'class A:\n    def f(self, label):\n        return f"MATCH (n:{label}) RETURN n"\n\n'
         'class B(A):\n    def f(self, label, extra):\n        label = extra\n        return super().f(label)\n\n'
