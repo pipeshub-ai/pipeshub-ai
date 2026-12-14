@@ -589,3 +589,14 @@ async def test_a_hand_back_is_charged_only_to_peers_that_read_its_lane(monkeypat
     await consumer._IndexingRedisStreamsConsumer__shed_heavy_overflow()
     assert consumer._requeue_message.await_count == 1           # the lane-0 peer's one free permit, not the lane-1 peer's five
     assert consumer._shed_sent["lane-0-peer"][1] == 1 and consumer._shed_sent["lane-1-peer"][1] == 0
+
+
+async def test_a_handed_back_entry_waiting_on_a_lease_keeps_the_age_it_first_had() -> None:
+    """A lease wait parks the entry after its dispatch tracking ended (the index gate was held), and a handed-back entry's
+    stream id is its republish time: the age comes from the time it first queued, carried in its payload."""
+    consumer = _consumer()
+    consumer.redis.xinfo_groups.return_value = []
+    now_ms = int(time.time() * 1000)
+    consumer._wait_for_record_lease("rec-1", "record-events", f"{now_ms}-0", {"_first_enqueued_ms": now_ms - 500_000})
+    await consumer._IndexingRedisStreamsConsumer__refresh_queue_age()
+    assert 495 <= consumer.queue_age()["oldest_not_started_s"] <= 520

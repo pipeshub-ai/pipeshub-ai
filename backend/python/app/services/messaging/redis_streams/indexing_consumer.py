@@ -1358,14 +1358,20 @@ class IndexingRedisStreamsConsumer(IMessagingConsumer):
             )
         return False
 
-    def _wait_for_record_lease(self, record_id: str, stream_name: str, message_id: str) -> None:
+    def _wait_for_record_lease(
+        self, record_id: str, stream_name: str, message_id: str, payload: Mapping[str, Any] | None = None
+    ) -> None:
         """Keep an entry whose record lease is held by another delivery (another
         replica, a pipeline stage, a retention sweep) waiting, for a delay that
         grows each time. Offered again at once, each try would hold an index
-        slot for the whole lease wait."""
+        slot for the whole lease wait.
+
+        ``payload`` is the entry's own: its dispatch tracking has ended by now, so the time it first queued (carried
+        across hand-backs) is read from it."""
         with self._in_flight_lock:
             wait = self.__park_locked(
-                stream_name, message_id, record_id, on_lease=True, now=time.monotonic()
+                stream_name, message_id, record_id, on_lease=True, now=time.monotonic(),
+                enqueued_ms=self._enqueued_ms(message_id, payload or {}),
             )
             waiting = self.__publish_waits_locked()
         retry_in = f"; retried in {wait.due_at - wait.parked_at:.0f}s" if wait is not None else ""
@@ -1388,7 +1394,8 @@ class IndexingRedisStreamsConsumer(IMessagingConsumer):
         return waiting
 
     def __park_locked(
-        self, stream_name: str, message_id: str, record_id: str, *, on_lease: bool, now: float
+        self, stream_name: str, message_id: str, record_id: str, *, on_lease: bool, now: float,
+        enqueued_ms: float | None = None,
     ) -> _RecordWait | None:
         """Add or renew an entry's wait; None when the list is full. Hold _in_flight_lock."""
         key = (stream_name, message_id)
@@ -1398,7 +1405,7 @@ class IndexingRedisStreamsConsumer(IMessagingConsumer):
                 return None
             wait = _RecordWait(
                 record_id, on_lease, now, now, parks=0,
-                enqueued_ms=self._dispatched.get(key) or self._enqueued_ms(message_id, {}),
+                enqueued_ms=enqueued_ms or self._dispatched.get(key) or self._enqueued_ms(message_id, {}),
             )
             self._record_waits[key] = wait
         elif wait.record_key != record_id:
@@ -4925,7 +4932,7 @@ class IndexingRedisStreamsConsumer(IMessagingConsumer):
                     if self.running:
                         # Left pending, waiting with a growing delay: the holder
                         # is in another process, so no release reaches this one.
-                        self._wait_for_record_lease(record_lock_id, stream_name, message_id)
+                        self._wait_for_record_lease(record_lock_id, stream_name, message_id, parsed_message.payload)
                     return False
 
                 # From here the handler task runs as the holder of the record's lease: writes it makes through the pipeline's
