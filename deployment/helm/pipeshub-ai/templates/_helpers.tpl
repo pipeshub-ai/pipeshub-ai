@@ -1496,7 +1496,8 @@ same. A peer that names a label in either selector does not.
 The first networkPolicy.ingress rule (as "networkPolicy.ingress[N]") that admits addresses of the trusted pod network on
 the app's port 3001, other than through a selector that names them. A trusted pod network is narrowed to the parsing pods
 only by the app's network policy, and such a rule would open it to every address in the range. The rule reaches 3001 when
-it lists no ports, or a port entry with no port, 3001, a range over it (endPort) or a name (the app names 3001 `backend`).
+it lists no ports, or a TCP port entry (an omitted protocol is TCP) with no port, 3001, a range over it (endPort) or a name
+(the app names 3001 `backend`); a UDP or SCTP entry does not reach the app's TCP port.
 It admits the range when it has no `from`, or a peer with only empty selectors, or an ipBlock that overlaps a trusted CIDR
 (its `except` is not read) or cannot be read. networkPolicy.ingressControllers peers, which the app policy admits on 3001,
 are read the same way. Empty when there is none.
@@ -1513,7 +1514,9 @@ are read the same way. Empty when there is none.
 {{- if and (not $found) (kindIs "map" $rule) -}}
 {{- $onPort := not $rule.ports -}}
 {{- range ($rule.ports | default list) -}}
-{{- if or (not (kindIs "map" .)) (not .port) -}}
+{{- if and (kindIs "map" .) .protocol (ne (upper (toString .protocol)) "TCP") -}}
+{{- /* UDP or SCTP: the app serves TCP on 3001 (an omitted protocol is TCP) */ -}}
+{{- else if or (not (kindIs "map" .)) (not .port) -}}
 {{- $onPort = true -}}
 {{- else if not (regexMatch "^[0-9]+$" (toString .port)) -}}
 {{- $onPort = true -}}

@@ -164,6 +164,8 @@ class ParsingNodeEndpoint(unittest.TestCase):
 
         refused = {
             "range": {"ports": [{"port": 3000, "endPort": 3010}]},
+            "TCP range": {"ports": [{"protocol": "TCP", "port": 3000, "endPort": 3010}]},
+            "a TCP entry beside a UDP one": {"ports": [{"protocol": "UDP", "port": 3000, "endPort": 3010}, {"protocol": "TCP", "port": 3001}]},
             "port name": {"ports": [{"port": "backend"}]},
             "any source": {"from": [{"ipBlock": {"cidr": "0.0.0.0/0"}}], "ports": [{"port": 3001}]},
             "the trusted range": {"from": [{"ipBlock": {"cidr": "10.244.0.0/16"}}], "ports": [{"port": 3001}]},
@@ -182,6 +184,10 @@ class ParsingNodeEndpoint(unittest.TestCase):
             "another block": {"from": [{"ipBlock": {"cidr": "192.168.0.0/19"}}], "ports": [{"port": 3001}]},
             "an IPv6 block beside an IPv4 range": {"from": [{"ipBlock": {"cidr": "::/0"}}], "ports": [{"port": 3001}]},
             "a range below": {"ports": [{"port": 8080, "endPort": 8090}]},
+            # The app serves TCP on 3001: a UDP or SCTP entry does not reach it, whatever its port.
+            "UDP range": {"ports": [{"protocol": "UDP", "port": 3000, "endPort": 3010}]},
+            "SCTP on 3001": {"ports": [{"protocol": "SCTP", "port": 3001}]},
+            "every UDP port": {"ports": [{"protocol": "UDP"}]},
             "labelled namespaces": {"from": [{"namespaceSelector": {"matchLabels": {"team": "monitoring"}}}], "ports": [{"port": 3001}]},
             "labelled pods": {"from": [{"namespaceSelector": {}, "podSelector": {"matchLabels": {"app": "scraper"}}}]},
             "pods by expression": {"from": [{"podSelector": {"matchExpressions": [{"key": "app", "operator": "In", "values": ["scraper"]}]}}], "ports": [{"port": 3001}]},
