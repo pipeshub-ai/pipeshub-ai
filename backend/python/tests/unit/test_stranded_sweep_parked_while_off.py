@@ -70,6 +70,12 @@ class FakeGraph:
         rows.sort(key=lambda d: d["_key"])
         return rows[skip:skip + limit]
 
+    async def get_waiting_record_page(self, org_id, connector_id, status, after_key, limit, count_foreign=True) -> list[dict]:
+        """The org's waiting records of one connector in key order after the cursor (the stranded sweep's keyset read)."""
+        rows = [dict(r) for r in self.records.values() if r.get("connectorId") == connector_id and r.get("indexingStatus") == status
+                and (not after_key or r["_key"] > after_key)]
+        return sorted(rows, key=lambda r: r["_key"])[:limit]
+
     async def get_waiting_split_page(self, org_id, kind, status, connector_id, bound, after, limit):  # noqa: ANN201
         from tests.support.waiting_split_reference import split_page
 
@@ -422,4 +428,4 @@ async def test_a_parked_walk_whose_index_is_not_ready_is_skipped_for_the_pass_an
 
     graph.get_documents_paginated = not_ready
     await _sweep(graph, producer)
-    assert "parked" not in producer.sent
+    assert "parked" not in producer.sent and "queued" in producer.sent

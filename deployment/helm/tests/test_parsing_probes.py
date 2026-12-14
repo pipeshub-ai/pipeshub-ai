@@ -29,7 +29,7 @@ SECRETS = [
 
 def parsing_env_names(*args: str) -> list[str]:
     out = subprocess.run(
-        ["helm", "template", "ci", str(CHART), *SECRETS, "--set", "parsing.enabled=true", *args],
+        ["helm", "template", "ci", str(CHART), *SECRETS, "--set", "parsing.enabled=true", "--set", "config.internalRoutesPublicAccess=log", *args],
         check=True, capture_output=True, text=True,
     ).stdout
     for doc in (d for d in yaml.safe_load_all(out) if d):
@@ -40,7 +40,7 @@ def parsing_env_names(*args: str) -> list[str]:
 
 def parsing_env(*args: str) -> dict[str, str]:
     out = subprocess.run(
-        ["helm", "template", "ci", str(CHART), *SECRETS, "--set", "parsing.enabled=true", *args],
+        ["helm", "template", "ci", str(CHART), *SECRETS, "--set", "parsing.enabled=true", "--set", "config.internalRoutesPublicAccess=log", *args],
         check=True, capture_output=True, text=True,
     ).stdout
     for doc in (d for d in yaml.safe_load_all(out) if d):

@@ -70,10 +70,16 @@ WALL_PER_MEASURED = 0.5
 MAX_SHARD_MINUTES = JOB_LIMIT_MINUTES * LIMIT_SHARE / WALL_PER_MEASURED
 
 SHARDS: dict[str, tuple[str, ...]] = {
-    # The connector test files directly under sources/, and the API routes.
+    # The connector test files directly under sources/, and the parser engine's suite.
     "connectors-a": (
         "tests/unit/connectors/sources/test_*.py",
+        "tests/unit/modules/parse_engine",
+    ),
+    # The API routes and middlewares, and the file-type decision suites (out of connectors-a and services, which outgrew
+    # the bound).
+    "api": (
         "tests/unit/api",
+        "tests/unit/config/file_types",
     ),
     # The Microsoft connectors' suites.
     "connectors-ms": ("tests/unit/connectors/sources/microsoft",),
@@ -90,25 +96,30 @@ SHARDS: dict[str, tuple[str, ...]] = {
         "tests/unit/connectors",
         "tests/unit/connectors/sources/google",
     ),
-    # The record consumer's replay and sweep suites, the connector core and the deployment checks.
+    # The record consumer's replay and sweep suites, the connector core, the deployment checks and the parsing service.
     "messaging": (
         "tests/unit/services/messaging",
         "tests/unit/connectors/core",
         "tests/unit/deployment",
+        "tests/unit/services/parsing",
     ),
     # The SharePoint folder-filter behaviour suites (the suite proper is ~14 min, the largest file of the four), and the schema suites.
     "sharepoint": (
         "tests/unit/connectors/sources/microsoft/behaviour/test_sharepoint_folder_filter_*.py",
         "tests/unit/schema",
     ),
-    # agents, modules/transformers and modules/pipeline, the paid-result cache, and box.
+    # agents, the agent loop library, the result cache, and box.
     "agents": (
         "tests/unit/connectors/sources/box",
         "tests/unit/agents",
         "tests/unit/agent_loop_lib",
-        "tests/unit/modules/transformers",
-        "tests/unit/modules/pipeline",
         "tests/unit/services/paid_cache",
+    ),
+    # modules/pipeline and modules/transformers. Out of agents, which they took past the bound (the pipeline's
+    # followers-model suite alone is about 13 min).
+    "pipeline": (
+        "tests/unit/modules/pipeline",
+        "tests/unit/modules/transformers",
     ),
     # Keeps tests/unit/services/vector_db: unit-test.yml runs the pgvector suites again in this shard.
     "services": (
@@ -134,19 +145,19 @@ SHARDS: dict[str, tuple[str, ...]] = {
         "tests/unit/modules",
         "tests/unit/telemetry",
     ),
-    # The agent harness: its service tests and its engines.
+    # The agent harness: its service tests and its kernel.
     "harness": (
         "tests/unit/harness",
-        "tests/unit/harness_engines",
-    ),
-    # The harness kernel, its generated contracts and the control plane.
-    "harness-contracts": (
         "tests/unit/harness_core",
+    ),
+    # The harness engines, its generated contracts (the generative suite alone is about 27 min) and the control plane.
+    "harness-contracts": (
+        "tests/unit/harness_engines",
         "tests/unit/contracts_harness",
         "tests/unit/control_plane",
     ),
-    # Top-level test files, sources, models and the rest, and the parser engine's suite.
-    "core": (UNIT_ROOT, "tests/unit/modules/parse_engine"),
+    # Top-level test files, sources, models and the rest.
+    "core": (UNIT_ROOT,),
 }
 
 # A marker expression a shard adds. The harness's `slow` modules are gate runs (quiet-host benchmarks, crash and

@@ -920,4 +920,4 @@ def test_the_default_order_depth_index_is_built_online_the_name_one_retired_afte
     assert "index kg.records_depth_updated: built in" in r.stdout and "index kg.records_depth_name: dropped (retired by a revision)" in r.stdout, r.stdout
     with connect(cluster, name) as c:
         assert _indexes(c) == (False, True)
-        assert c.execute("SELECT epoch FROM kernel.schema_epoch WHERE branch = 'kg'").fetchone()[0] == 36
+        assert c.execute("SELECT epoch FROM kernel.schema_epoch WHERE branch = 'kg'").fetchone()[0] == 37

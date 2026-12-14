@@ -33,6 +33,7 @@ import { SessionRoleLookup } from '../../../../src/modules/agent-harness/ports/s
 import { principalRefFor } from '../../../../src/modules/agent-harness/domain/run-spec';
 import { SESSION_ROLES_FEATURE } from '../../../../src/modules/agent-harness/domain/session-audience';
 import {
+  joinLabels,
   TURN_LABELS_FEATURE,
   TurnLabel,
 } from '../../../../src/modules/agent-harness/domain/turn-labels';
@@ -574,6 +575,18 @@ export function describeCollaboratorTurnsContract(
         expect(await storedLabels(first.sessionId, bob)).to.deep.equal([]);
       });
 
+      it('ST-7: a run after a pinned one never takes its stored label for everything that run saw', async () => {
+        // The pinned run's own label leaves out the turns its host pinned, which a later run's model can still read
+        // through its answer: the later run joins it as unknown.
+        const first = await send(alice, { pinnedHistory: [{ role: 'user', content: 'a private earlier turn' }] } as never);
+        expect(first.run.requires?.features).to.include('pinned_history');
+        await answer(first, labelOf('r1'));
+        const second = await send(alice, { sessionId: first.sessionId });
+        expect(second.run.requires?.features ?? []).to.not.include('pinned_history');
+        const joined = joinLabels(await backend.executionStore.historyLabels(second.run));
+        expect(joined.complete).to.equal(false);
+      });
+
       it('ST-6: a label that cannot be joined is unknown, and the run still ends', async () => {
         const first = await send(alice);
         const store = backend.executionStore;
@@ -600,6 +613,22 @@ export function describeCollaboratorTurnsContract(
         const pinned = await backend.executionStore.readClaimSubject(orgId, mine.run.runId);
         const audience = (pinned?.pinned?.spec?.extensions?.['x.pipeshub'] as Record<string, unknown>)['audience'];
         expect(audience).to.deep.include({ visibleRuns: [first.run.runId] });
+      });
+
+      it('S2-1b: a turn whose host pinned its earlier turns is never passed whole to another person\'s later run', async () => {
+        // Its stored label counts its own work only, never the turns its host pinned: a check of that label cannot
+        // say Bob may read what its answer built on.
+        records.grant(`Bearer ${bob}`, 'r1');
+        const first = await sharedSession();
+        await answer(first, labelOf('r1'));
+        const pinned = await send(alice, {
+          sessionId: first.sessionId,
+          pinnedHistory: [{ role: 'user_query', content: 'a private earlier turn' }],
+        } as never);
+        expect(pinned.run.requires?.features).to.include('pinned_history');
+        await answer(pinned, labelOf('r1'));
+        const mine = await send(bob, { sessionId: first.sessionId });
+        expect(await visibleOf(mine)).to.deep.equal([first.run.runId]);
       });
 
       it('S2-2 (two users, not readable): a turn from a record Bob cannot read, an unlabelled one and an incomplete one stay stubs', async () => {

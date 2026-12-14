@@ -1020,3 +1020,34 @@ functions:
             AND n.doc->>'pendingVirtualRecordId' = k.v AND n.doc->>'indexingStatus' IN ('IN_PROGRESS', 'QUEUED', 'NOT_STARTED')
             AND (p_visibility = 0 OR (n.doc @> '{"isDeleted": true}') = (p_visibility = 2)) LIMIT 1000)) m
         LIMIT 1000;
+# ---- the duplicate copies that owe a stage, by due time (graph_0039) --------------------------------------------------------------------
+# One page of the org's records that owe p_stage's enrichment and are due at or before p_due, in (due, id) order after (p_after_due, p_after_id), by the
+# stage's partial index (nodes_record_classify_owed_due, nodes_record_entities_owed_due), keyed by the jsonb value (numbers order numerically; a due time
+# that is not a number sorts after every number, so it is never due). Row-level security keeps the due bound and the keyset (not leakproof) out of a
+# policy-bound statement's index conditions, so a page there read every owed row of the org.
+  - name: graph.records_owed_due
+    class: read
+    scope: org
+    grants: [pipeshub_connectors, pipeshub_indexing]
+    args:
+      - {name: p_stage, type: text, enum: [classify, entities]}
+      - {name: p_due, type: bigint}
+      - {name: p_limit, type: int, range: [1, 1000]}
+      - {name: p_after_due, type: bigint, nullable: true, default: "NULL"}
+      - {name: p_after_id, type: text, default: "''", length: [0, 200]}
+    returns: "TABLE (node_id text, doc jsonb)"
+    reads: [graph.nodes]
+    content_ok: true
+    custom_plan: true
+    body: |
+      IF p_stage = 'classify' THEN
+        RETURN QUERY SELECT n.id, n.doc FROM graph.nodes n
+          WHERE n.org_id = v_org AND n.coll = 'records' AND n.doc->>'classifyOwedDueAt' IS NOT NULL AND n.doc->'classifyOwedDueAt' <= to_jsonb(p_due)
+            AND (p_after_due IS NULL OR (n.doc->'classifyOwedDueAt', n.id) > (to_jsonb(p_after_due), p_after_id))
+          ORDER BY n.doc->'classifyOwedDueAt', n.id LIMIT p_limit;
+      ELSE
+        RETURN QUERY SELECT n.id, n.doc FROM graph.nodes n
+          WHERE n.org_id = v_org AND n.coll = 'records' AND n.doc->>'entitiesOwedDueAt' IS NOT NULL AND n.doc->'entitiesOwedDueAt' <= to_jsonb(p_due)
+            AND (p_after_due IS NULL OR (n.doc->'entitiesOwedDueAt', n.id) > (to_jsonb(p_after_due), p_after_id))
+          ORDER BY n.doc->'entitiesOwedDueAt', n.id LIMIT p_limit;
+      END IF;

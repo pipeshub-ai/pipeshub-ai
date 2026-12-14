@@ -47,6 +47,7 @@ from contextvars import ContextVar
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
+from app.services.redis.advisory import RedisAdvisoryDown
 from app.telemetry.backend import METRICS_BACKEND
 from app.utils.env_utils import env_int
 
@@ -297,6 +298,8 @@ async def note_record_completed(record_id: str, completed_at_ms: int, logger: Lo
         return
     try:
         await ref.remember(record_id, completed_at_ms)
+    except RedisAdvisoryDown:
+        return      # skipped inside the window of a failure that was already warned about
     except Exception as exc:
         REPLAY_SET_ERRORS.inc("write")
         if logger is not None:

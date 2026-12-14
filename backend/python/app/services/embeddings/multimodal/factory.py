@@ -6,7 +6,8 @@ this file plus its own ``<provider>_provider.py`` — ``VectorStore`` itself
 never needs to change (Open/Closed Principle).
 """
 
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
+from typing import Any
 
 from app.services.embeddings.multimodal.bedrock_provider import (
     BedrockMultimodalProvider,
@@ -71,6 +72,7 @@ _PROVIDER_BUILDERS: dict[str, Callable[[MultimodalProviderConfig], IMultimodalEm
         normalize_fn=config.normalize_fn,
         logger=config.logger,
         sdk_retries=config.sdk_retries,
+        endpoint_url=config.base_url,
     ),
     EmbeddingProvider.JINA_AI.value: lambda config: JinaMultimodalProvider(
         api_key=config.api_key,
@@ -96,6 +98,20 @@ _PROVIDER_BUILDERS: dict[str, Callable[[MultimodalProviderConfig], IMultimodalEm
         for provider_label in _OPENAI_COMPAT_STYLE_PROVIDERS
     },
 }
+
+
+def endpoint_field(provider: str | None) -> str:
+    """The configuration key holding ``MultimodalProviderConfig.base_url``. Bedrock keeps its optional private
+    runtime endpoint under ``endpoint_url``; absent is the regional one."""
+    return "endpoint_url" if provider == EmbeddingProvider.AWS_BEDROCK.value else "endpoint"
+
+
+def configured_base_url(provider: str | None, configuration: Mapping[str, Any] | None) -> str | None:
+    """``MultimodalProviderConfig.base_url`` from a model entry's configuration."""
+    if not configuration:
+        return None
+    field = endpoint_field(provider)
+    return configuration.get(field) or (configuration.get("baseUrl") if field == "endpoint" else None)
 
 
 class MultimodalEmbeddingFactory:

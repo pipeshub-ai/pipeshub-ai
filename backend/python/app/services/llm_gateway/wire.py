@@ -334,18 +334,22 @@ def _request_hook(request: httpx.Request) -> None:
 
 
 def _wants_usage(response: httpx.Response) -> bool:
-    return _counter.get() is not None and response.status_code == 200 and response.request.url.path.endswith("/embeddings")
+    """An embeddings response under a counter: it is tallied, with the provider's count or as unreported."""
+    return _counter.get() is not None and response.request.url.path.endswith("/embeddings")
 
 
-def _note_usage(body: bytes) -> None:
+def _note_usage(body: bytes | None) -> None:
     """Add the provider's own count of the tokens it was sent (``usage.prompt_tokens``) to the counter in scope, when it has a
     ``wire_tokens`` field: the bucket charged an estimate, and this is what the provider's limit is judged on. A response without a
-    count is tallied in ``wire_unreported``, so the settle can keep that request's share of the charge."""
+    count (``body`` None: not a 200, or its body could not be read) is tallied in ``wire_unreported``, so the settle keeps that
+    request's share of the charge: every counted request lands on one side or the other."""
     counter = _counter.get()
     if counter is None or not hasattr(counter, "wire_tokens"):
         return
     used = None
     with contextlib.suppress(Exception):
+        if body is None:
+            raise ValueError("no body")
         # The count sits after the vectors: read only that object, not a body of megabytes of base64 on the event loop.
         at = body.rfind(b'"usage"')
         if at >= 0:
@@ -364,7 +368,11 @@ def _response_hook(response: httpx.Response) -> None:
         note_response(response.status_code, parse_retry_after(response.headers))
     with contextlib.suppress(Exception):
         if _wants_usage(response):
-            _note_usage(response.read())
+            body = None
+            if response.status_code == 200:
+                with contextlib.suppress(Exception):
+                    body = response.read()
+            _note_usage(body)
 
 
 async def _async_request_hook(request: httpx.Request) -> None:
@@ -376,7 +384,11 @@ async def _async_response_hook(response: httpx.Response) -> None:
         note_response(response.status_code, parse_retry_after(response.headers))
     with contextlib.suppress(Exception):
         if _wants_usage(response):
-            _note_usage(await response.aread())
+            body = None
+            if response.status_code == 200:
+                with contextlib.suppress(Exception):
+                    body = await response.aread()
+            _note_usage(body)
 
 
 def has_wire_hook(client: Any) -> bool:  # noqa: ANN401 - SDK clients are duck-typed across providers
@@ -589,17 +601,23 @@ def _in_paid_indexing_workload() -> bool:
 
 
 _unhooked: dict[tuple[str, str], int] = {}
+# Models are built on any thread while ``/health`` reads the table from a health thread: a lock, so the read never
+# iterates a dict that is growing ("dictionary changed size during iteration").
+_unhooked_lock = threading.Lock()
 
 
 def note_unhooked(provider: str, model: object) -> None:
     key = (provider, type(model).__name__)
-    _unhooked[key] = _unhooked.get(key, 0) + 1
+    with _unhooked_lock:
+        _unhooked[key] = _unhooked.get(key, 0) + 1
 
 
 def hook_status() -> dict[str, object]:
     """For ``/health``: the models built with no wire hook. Their outages are judged from the exception the wrapper raised
     (the fallback), which misreads some wrappers, so an operator should know which ones they are."""
-    models = [{"provider": p, "model": m, "count": n} for (p, m), n in sorted(_unhooked.items())]
+    with _unhooked_lock:
+        snapshot = dict(_unhooked)
+    models = [{"provider": p, "model": m, "count": n} for (p, m), n in sorted(snapshot.items())]
     return {"unhooked": models, "warning": bool(models)}
 
 

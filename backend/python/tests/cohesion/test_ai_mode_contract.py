@@ -40,20 +40,8 @@ DIGEST_CASES = REPO_ROOT / "contracts" / "ai-mode" / "digest-cases.json"
 # Settings whose reader is not built yet: each names "planned" until the change that adds its reader names the reader
 # instead. The set is pinned, so a key cannot be added or left as planned by accident, and the settings page hides
 # planned overrides.
-PLANNED = {
-    "agentChatMode",
-    "indexing.classify",
-    "indexing.imageDescription",
-    "indexing.knowledge",
-    "indexing.ner",
-    "indexing.relations",
-    "indexing.tableLlm",
-    "keepMax",
-    "promptProfile",
-    "reasoning",
-    "rerankTopN",
-    "webSearch",
-}
+# No indexing step in this repository reads the relations step yet.
+PLANNED = {"agentChatMode", "indexing.relations", "keepMax", "promptProfile", "reasoning", "rerankTopN", "webSearch"}
 
 
 @pytest.mark.parametrize("copy", [CONTRACT_PATH, NODE_COPY, FRONTEND_COPY], ids=["python", "node", "frontend"])
@@ -79,6 +67,19 @@ def test_every_mode_normalises_to_its_contract_policy() -> None:
     for mode, spec in contract.modes.items():
         expected = {"mode": mode, **spec["policy"], "sideCalls": sorted(spec["policy"]["sideCalls"])}
         assert policy_to_json(contract.policy(mode)) == expected  # type: ignore[arg-type]
+
+
+# gpu_small runs the same kind of small quantized model as cpu, only faster: every chat and prompt field is cpu's.
+# Only how much it retrieves, reranks, OCRs and indexes (and its endpoint budget) may differ.
+CHAT_AND_PROMPT_FIELDS = ("locality", "builtAgents", "agentChatMode", "sideCalls", "webSearchDefault", "promptProfile",
+                          "reasoning")
+
+
+def test_gpu_small_chats_and_prompts_exactly_as_cpu_does() -> None:
+    modes = load_contract().modes
+    small, cpu = modes["gpu_small"]["policy"], modes["cpu"]["policy"]
+    assert set(CHAT_AND_PROMPT_FIELDS) <= set(cpu)
+    assert {f: small[f] for f in CHAT_AND_PROMPT_FIELDS} == {f: cpu[f] for f in CHAT_AND_PROMPT_FIELDS}
 
 
 def test_the_vocabulary_covers_every_policy_value() -> None:

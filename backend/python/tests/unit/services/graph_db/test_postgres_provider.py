@@ -354,3 +354,25 @@ async def test_the_reaper_raises_a_conflict_so_its_caller_runs_it_again(monkeypa
     monkeypatch.setattr(p, "_q", conflict)
     with bind(OrgContext("org-1", None, "job", "job:t", "t")), pytest.raises(SerializationConflict):
         await p.reap_stale_external_app_relations("app1", transaction="t1")
+
+
+def test_the_recent_record_keys_are_stubbed_and_not_served_on_postgres() -> None:
+    p = PostgresGraphProvider(logging.getLogger("t"), MagicMock())
+    assert "get_recent_record_keys" in unimplemented() and not p.serves("get_recent_record_keys")
+
+
+@pytest.mark.asyncio
+async def test_the_empty_name_people_list_is_the_caller_alone_on_postgres() -> None:
+    """The recent-authors list scans the caller's records (``get_recent_record_keys``), which this store refuses:
+    it answers the caller alone, never an error, and reads nothing."""
+    from app.modules.retrieval.entity_permissions import EntityAccessContext
+    from app.modules.retrieval.people_lookup import lookup_recent_people
+
+    p = PostgresGraphProvider(logging.getLogger("t"), MagicMock())
+    context = EntityAccessContext(
+        org_id="org-1", user_key="u1", app_level_app_ids=frozenset({"app-1"}), record_level_app_ids=frozenset(),
+        record_group_ids=frozenset(), app_names={},
+    )
+    caller = {"id": "u1", "name": "Ada", "isCurrentUser": True}
+    got = await lookup_recent_people(p, context, roles=("author",), limit=20, caller_nodes=[("users", "u1")], caller=caller)
+    assert got == [caller]

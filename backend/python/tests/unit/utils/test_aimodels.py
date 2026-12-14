@@ -211,6 +211,47 @@ class TestReasoningEffortKwargs:
         result = _reasoning_effort_kwargs("none", config, provider="anthropic")
         assert result == {"reasoning_effort": "low"}
 
+    @pytest.mark.parametrize(
+        ("model", "thinking", "temperature", "output_config"),
+        [
+            # langchain adds no thinking for 4.6, so it is sent explicitly
+            ("claude-sonnet-4-6", {"type": "adaptive"}, None, {"effort": "high"}),
+            ("claude-opus-4-6", {"type": "adaptive"}, None, {"effort": "high"}),
+            # 4.5 and older 400 on adaptive; 5.x thinks by default
+            ("claude-opus-4-5", None, 0.2, {"effort": "high"}),
+            # Sonnet/Haiku 4.5 400 on `output_config.effort`
+            ("claude-haiku-4-5", None, 0.2, None),
+            ("claude-sonnet-4-5", None, 0.2, None),
+            ("claude-sonnet-5-5", None, None, {"effort": "high"}),
+        ],
+    )
+    def test_anthropic_request_payload_thinking(self, model, thinking, temperature, output_config) -> None:
+        from langchain_core.messages import HumanMessage
+
+        config = {"isReasoning": True, "configuration": {"apiKey": "k", "model": model}}
+        llm = get_generator_model("anthropic", config, model, "high")
+        payload = llm._get_request_payload([HumanMessage("hi")])
+        assert payload.get("thinking") == thinking
+        assert payload.get("temperature") == temperature
+        assert payload.get("output_config") == output_config
+
+    def test_claude_46_effort_off_sends_no_thinking(self) -> None:
+        config = {"isReasoning": True, "allowDisabledReasoning": True}
+        assert _reasoning_effort_kwargs(
+            "none", config, provider="anthropic", model_name="claude-sonnet-4-6",
+        ) == {}
+
+    def test_claude_46_on_azure_drops_temperature(self) -> None:
+        config = {
+            "isReasoning": True,
+            "configuration": {"apiKey": "k", "model": "claude-opus-4-6", "endpoint": "https://x.services.ai.azure.com/anthropic"},
+        }
+        with patch("langchain_anthropic.ChatAnthropic") as mock_cls:
+            get_generator_model("azureAI", config, "claude-opus-4-6", "high")
+        kwargs = mock_cls.call_args.kwargs
+        assert kwargs["thinking"] == {"type": "adaptive"}
+        assert "temperature" not in kwargs
+
     def test_max_mapped_to_high_for_gemini(self):
         """Gemini's highest thinking_level is 'high'."""
         config = {"isReasoning": True}
@@ -860,14 +901,17 @@ class TestGetEmbeddingModel:
         assert kwargs["timeout"] == REMOTE_EMBEDDING_REQUEST_TIMEOUT_SECONDS
 
     @patch("app.utils.aimodels._create_bedrock_client")
-    @patch("langchain_aws.BedrockEmbeddings")
-    def test_bedrock(self, mock_cls, mock_create_client):
-        mock_cls.return_value = MagicMock()
-        mock_create_client.return_value = MagicMock()
+    def test_bedrock(self, mock_create_client):
+        from langchain_aws import BedrockEmbeddings
+
+        client = MagicMock()
+        mock_create_client.return_value = client
         config = self._base_config()
-        result = get_embedding_model(EmbeddingProvider.AWS_BEDROCK.value, config)
-        mock_cls.assert_called_once()
-        assert _beneath_limiter(result) is mock_cls.return_value
+        result = get_embedding_model(EmbeddingProvider.AWS_BEDROCK.value, config, "amazon.titan-embed-text-v2:0")
+        inner = _beneath_limiter(result)
+        assert isinstance(inner, BedrockEmbeddings)
+        assert inner.client is client
+        assert inner.model_id == "amazon.titan-embed-text-v2:0"
 
     @patch("app.utils.aimodels.get_embedding_server_embeddings")
     def test_sentence_transformers(self, mock_fn):
@@ -1515,7 +1559,7 @@ class TestGetGeneratorModel:
     @patch("langchain_anthropic.ChatAnthropic")
     def test_anthropic_reasoning_effort_passed_when_reasoning_capable(self, mock_cls):
         mock_cls.return_value = MagicMock()
-        config = self._base_config("claude-4.5-sonnet")
+        config = self._base_config("claude-opus-4-5")
         config["isReasoning"] = True
         get_generator_model(LLMProvider.ANTHROPIC.value, config, reasoning_effort="medium")
         call_kwargs = mock_cls.call_args.kwargs
@@ -2129,3 +2173,14 @@ class TestModelDefaultReasoningEffort:
             "medium", config, provider_in_bedrock="openai", model_name="openai.gpt-oss-120b-1:0",
         )
         assert fields == {"reasoning_effort": "medium"}
+
+
+def test_a_local_lm_studio_model_with_thinking_off_asks_for_no_effort() -> None:
+    # LM Studio has no "none" effort: mapping it to "low" would ask the model to think.
+    local = {"provider": "lmStudio", "locality": "local", "isReasoning": True,
+             "configuration": {"model": "qwen3-4b", "endpoint": "http://10.0.0.5:1234/v1"}}
+    assert _reasoning_effort_kwargs(None, local, provider="lmStudio", base_url="http://10.0.0.5:1234/v1",
+                                    model_name="qwen3-4b") == {}
+    asked = _reasoning_effort_kwargs("medium", local, provider="lmStudio", base_url="http://10.0.0.5:1234/v1",
+                                     model_name="qwen3-4b")
+    assert asked.get("reasoning_effort") == "medium"

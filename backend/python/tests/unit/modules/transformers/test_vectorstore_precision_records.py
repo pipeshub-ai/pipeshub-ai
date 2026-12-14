@@ -58,7 +58,7 @@ def _store(db: _FakeDb, serving: str):  # noqa: ANN202
     async def upsert(collection_name, points):  # noqa: ANN202
         for p in points:
             meta = p.payload["metadata"]
-            db.points.append({"orgId": meta.get("orgId"), "virtualRecordId": meta.get("virtualRecordId"), "embedPrecision": meta.get("embedPrecision")})
+            db.points.append({"id": p.id, "orgId": meta.get("orgId"), "virtualRecordId": meta.get("virtualRecordId"), "embedPrecision": meta.get("embedPrecision")})
             store.stored.append(meta.get("embedPrecision"))
 
     db.upsert_points = upsert

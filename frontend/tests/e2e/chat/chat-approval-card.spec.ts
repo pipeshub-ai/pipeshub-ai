@@ -137,7 +137,7 @@ test.describe('Chat — approval card on a durable run (P2.6c, UX1)', () => {
 
     const card = page.getByRole('region', { name: 'Post message to #eng in Slack?' });
     await expect(card).toBeVisible({ timeout: 15_000 });
-    await expect(card.getByTestId('approval-why')).toContainText('read private content');
+    await expect(card.getByTestId('approval-why')).toContainText("read your organization's data");
     await expect(card.getByRole('link', { name: 'Release plan' })).toHaveAttribute('href', '/record/rec-1/');
     // The button names the place it allows (WP-113); its accessible name says what and where.
     const allowConversation = card.getByRole('button', { name: 'Allow #eng for this conversation: Post message' });

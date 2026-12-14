@@ -99,6 +99,25 @@ def _matches(payload: dict[str, Any], condition: FieldCondition) -> bool:
     return any(item in wanted for item in present)
 
 
+def _project(payload: dict[str, Any], fields: list[str] | None) -> dict[str, Any]:
+    """The payload a store returns for ``with_payload=fields``: only those (dotted) keys, as the real stores do; all of it for None."""
+    if fields is None:
+        return copy.deepcopy(payload)
+    out: dict[str, Any] = {}
+    for dotted in fields:
+        parts, src = dotted.split("."), payload
+        for part in parts:
+            if not isinstance(src, dict) or part not in src:
+                break
+            src = src[part]
+        else:  # every step was there: the leaf is returned under its own path
+            dst = out
+            for part in parts[:-1]:
+                dst = dst.setdefault(part, {})
+            dst[parts[-1]] = copy.deepcopy(src)
+    return out
+
+
 def _passes(payload: dict[str, Any], expr: FilterExpression | None) -> bool:
     if expr is None:
         return True
@@ -237,7 +256,7 @@ class InMemoryVectorDBService(IVectorDBService):
         page = matching[: max(0, limit)]
         next_offset = matching[limit].id if len(matching) > limit else None
         return ScrollResult(
-            points=[VectorPoint(id=p.id, payload=copy.deepcopy(p.payload)) for p in page],
+            points=[VectorPoint(id=p.id, payload=_project(p.payload, with_payload)) for p in page],
             next_offset=next_offset,
         )
 
@@ -348,7 +367,10 @@ class InMemoryVectorDBService(IVectorDBService):
                     )
         stored = self._points(collection_name)
         for point in points:
-            stored[point.id] = copy.deepcopy(point)
+            kept = copy.deepcopy(point)
+            if kept.dense_vector is not None and not isinstance(kept.dense_vector, list):
+                kept.dense_vector = kept.dense_vector.tolist()  # a float32 row, stored as a store returns it: a list
+            stored[point.id] = kept
 
     async def delete_points(
         self, collection_name: str, filter: FilterExpression, refresh: bool = False,  # noqa: A002 - interface name

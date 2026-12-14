@@ -87,6 +87,7 @@ from app.utils.user_lookup import (  # noqa: E402 - after set_service_suffix(), 
 )
 from app.utils.validation_messages import friendly_validation_errors
 from app.utils.worker_scaling import set_process_worker_count
+from harness_core.models.transports.prompt_cache import check_prompt_cache_settings  # noqa: E402 - with check_runtime_settings
 
 # The legacy chat path binds its kernel seams here, not as a side effect of
 # whichever module happens to import app.agent_loop_lib first. Durable runs
@@ -94,6 +95,7 @@ from app.utils.worker_scaling import set_process_worker_count
 agent_loop_composition.install()
 # Stop at load on a store setting this edition does not run.
 check_runtime_settings()
+check_prompt_cache_settings()
 
 container = QueryAppContainer.init("query_service")
 
@@ -229,6 +231,13 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
 
     logger = app.container.logger()
     logger.debug("🚀 Starting retrieval application")
+    # Skill files live in blob storage (graph_store.py); every service that reads or writes skills needs this.
+    from app.agents.agent_loop.skills.resource_blobs import (
+        StorageSkillResourceBlobs,
+        configure_skill_resource_blobs,
+    )
+
+    configure_skill_resource_blobs(StorageSkillResourceBlobs(app_container.config_service(), logger))
 
     await configure_envelope(app_container.config_service())
     from app.modules.indexing.replay_set import check_main_redis_eviction_policy
@@ -543,6 +552,10 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     from app.harness.inline import drain_on_termination
 
     drain_on_termination(app.state)
+    # The agent's navigate tool lists through the Knowledge Hub, and this service runs no plan keeper.
+    from app.containers.connector import kh_warm_before_serving
+
+    await kh_warm_before_serving(graph_provider, logger)
     # Each answer allocates and drops many short-lived objects; a gen-0 threshold
     # of 10,000 (default 700) makes young collections rarer while generations 1
     # and 2 keep their default ratios.

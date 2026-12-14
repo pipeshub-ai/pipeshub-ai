@@ -25,7 +25,7 @@ from app.models.entities import RecordType
 from app.modules.retrieval.selection_scope import SelectionTooLargeError
 from app.services.graph_db.interface.graph_db_provider import AccessCheck
 
-from .conftest import CONN, ORG, USER
+from .conftest import CONN, ORG, USER, FakeBlobStore, QueryGraphProvider
 from .test_repo_identity import BLOBS, MAIN, TwoRepos
 
 MIRROR = "conn-mirror"
@@ -113,9 +113,30 @@ def _named(graph: Repos, **names: str) -> Repos:
     return graph
 
 
-async def test_a_github_style_name_suggests_the_readable_repo_it_means() -> None:
+@pytest.mark.parametrize("name", ["acme/shop", "Acme-Shop", "shop", "GitHub:acme/shop"])
+async def test_a_github_style_name_finds_the_one_readable_repo_it_folds_to(name: str) -> None:
+    repo = await resolve_code_repo(_named(Repos(), **{"acme/shop": "acme__shop"}), ORG, USER, name)
+    assert (repo.name, repo.group_id) == ("acme__shop", "g-shop-code")
+
+
+async def test_a_folded_name_that_picks_two_readable_repos_picks_neither() -> None:
+    graph = _named(Repos(mirror=True), **{"acme/shop": "acme__shop"})
+    next(g for g in graph.groups if g["_key"] == "m-shop")["groupName"] = "acme-shop"
     with pytest.raises(RepoNotFoundError) as exc:
-        await resolve_code_repo(_named(Repos(), **{"acme/shop": "acme__shop"}), ORG, USER, "acme/shop")
+        await resolve_code_repo(graph, ORG, USER, "acme/shop")
+    assert "acme__shop" in str(exc.value) and "acme-shop" in str(exc.value)
+
+
+async def test_a_folded_name_skips_the_unreadable_twin() -> None:
+    graph = _named(Repos(deny={"rec-mirror"}, mirror=True), **{"acme/shop": "acme__shop"})
+    next(g for g in graph.groups if g["_key"] == "m-shop")["groupName"] = "acme-shop"
+    repo = await resolve_code_repo(graph, ORG, USER, "acme/shop")
+    assert repo.group_id == "g-shop-code"
+
+
+async def test_a_github_style_typo_suggests_the_readable_repo_it_means() -> None:
+    with pytest.raises(RepoNotFoundError) as exc:
+        await resolve_code_repo(_named(Repos(), **{"acme/shop": "acme__shop"}), ORG, USER, "acme/shopp")
     assert "Did you mean 'acme__shop'?" in str(exc.value)
 
 
@@ -129,7 +150,7 @@ async def test_an_unreadable_repo_is_never_suggested() -> None:
 
 async def test_a_connector_qualified_name_suggests_like_the_bare_name() -> None:
     with pytest.raises(RepoNotFoundError) as exc:
-        await resolve_code_repo(_named(Repos(), **{"acme/shop": "acme__shop"}), ORG, USER, "GitHub:acme/shop")
+        await resolve_code_repo(_named(Repos(), **{"acme/shop": "acme__shop"}), ORG, USER, "GitHub:acme/shopp")
     assert "Did you mean 'acme__shop'?" in str(exc.value)
 
 
@@ -150,7 +171,7 @@ async def test_suggestions_check_access_on_a_bounded_number_of_repos() -> None:
 
     graph.sample_record_ids_in_group = counting
     with pytest.raises(RepoNotFoundError):
-        await resolve_code_repo(graph, ORG, USER, "acme/shop")
+        await resolve_code_repo(graph, ORG, USER, "acme/shopp")
     assert len(checked) <= repos._SUGGESTION_POOL
 
 
@@ -224,6 +245,45 @@ async def test_read_names_the_repo_and_reads_only_its_file(blobs) -> None:
     body = res.json()
     assert body["repo"] == "acme/admin"
     assert "admin" in json.dumps(body) and "'shop'" not in json.dumps(body)
+
+
+def _with_template(deny=()) -> Repos:
+    """acme/admin's non-code file, filed in the repo group rather than its "Code repository" child (as the
+    local folder connector files it), plus the same path in acme/shop, which must never be read for acme/admin."""
+    graph = Repos(deny=deny)
+    graph.get_nodes_by_field_prefix = QueryGraphProvider.get_nodes_by_field_prefix.__get__(graph)  # the path search lists files by prefix
+    for rid, group in (("rec-tmpl", "g-admin"), ("rec-tmpl-shop", "g-shop")):
+        graph.records[rid] = {"_key": rid, "orgId": ORG, "connectorId": CONN, "recordGroupId": group,
+                              "virtualRecordId": f"v-{rid}", "externalRecordId": "templates/base.html",
+                              "recordType": RecordType.FILE.value}
+    return graph
+
+
+@pytest.fixture
+def template_blobs(monkeypatch) -> None:
+    from app.modules.parsers.text.plain_text_parser import plain_text_to_blocks
+
+    store = FakeBlobStore({**BLOBS.records, **{
+        f"v-{rid}": {"block_containers": plain_text_to_blocks(f"<p>{repo}</p>\n").model_dump(mode="json")}
+        for rid, repo in (("rec-tmpl", "admin"), ("rec-tmpl-shop", "shop"))}})
+    monkeypatch.setattr(routes, "BlobStorage", lambda **_: store)
+
+
+async def test_read_and_search_reach_a_non_code_file_in_the_repos_other_group(template_blobs) -> None:
+    client = _client(_with_template())
+    read = client.post("/api/v1/code-graph/read", json={"repo": "acme/admin", "file_path": "templates/base.html"})
+    assert read.status_code == 200, read.text
+    assert "<p>admin</p>" in json.dumps(read.json()) and "shop" not in json.dumps(read.json())
+    found = client.post("/api/v1/code-graph/search", json={
+        "repo": "acme/admin", "pattern": "<p>", "mode": "text", "path": "templates/base.html"})
+    assert found.status_code == 200, found.text
+    assert [m["line"] for m in found.json()["matches"]] == [1] and "shop" not in json.dumps(found.json())
+
+
+async def test_a_non_code_file_the_caller_cannot_read_stays_a_miss(template_blobs) -> None:
+    read = _client(_with_template(deny={"rec-tmpl"})).post(
+        "/api/v1/code-graph/read", json={"repo": "acme/admin", "file_path": "templates/base.html"})
+    assert "admin</p>" not in read.text and "shop" not in read.text
 
 
 async def test_outline_and_entry_points_routes_answer_for_one_repo(blobs) -> None:
@@ -470,7 +530,7 @@ async def test_a_connected_apps_limit_hides_every_repo_outside_it(monkeypatch, b
 
 async def test_the_route_suggests_only_readable_repos_inside_the_limit(monkeypatch, blobs) -> None:
     graph = _named(Repos(), **{"acme/shop": "acme__shop", "acme/admin": "acme__admin"})
-    res = _client(graph).post("/api/v1/code-graph/read", json={"repo": "acme/shop", "file_path": MAIN})
+    res = _client(graph).post("/api/v1/code-graph/read", json={"repo": "acme/shopp", "file_path": MAIN})
     assert res.status_code == 404
     assert "Did you mean 'acme__shop'?" in res.json()["error"]
     _limit_admits(monkeypatch, "g-shop-code")
@@ -478,6 +538,16 @@ async def test_the_route_suggests_only_readable_repos_inside_the_limit(monkeypat
         "/api/v1/code-graph/read", json={"repo": "acme/admin", "file_path": MAIN})
     assert hidden.status_code == 404
     assert "acme__admin" not in hidden.json()["error"]
+
+
+async def test_a_folded_twin_outside_the_limit_does_not_make_the_name_ambiguous(monkeypatch, blobs) -> None:
+    graph = _named(Repos(mirror=True), **{"acme/shop": "acme__shop"})
+    next(g for g in graph.groups if g["_key"] == "m-shop")["groupName"] = "acme-shop"
+    body = {"repo": "acme/shop", "file_path": MAIN}
+    assert _client(graph).post("/api/v1/code-graph/read", json=body).status_code == 404
+    _limit_admits(monkeypatch, "g-shop-code")
+    res = _client(graph, user=LIMITED).post("/api/v1/code-graph/read", json=body)
+    assert res.status_code == 200, res.text
 
 
 async def test_a_limit_too_large_to_check_is_a_422_not_an_outage(monkeypatch) -> None:

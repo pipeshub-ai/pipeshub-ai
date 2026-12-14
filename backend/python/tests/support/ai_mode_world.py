@@ -70,3 +70,8 @@ class ModeConfig:
         for listener in self.listeners:
             listener(key)
         return True
+
+    async def update_config(self, key: str, mutate: Any, **kwargs: Any) -> bool:  # noqa: ANN401
+        # edition.save_config_record replaces a record through update_config in a build whose store refuses a
+        # set_config overwrite; it goes through set_config here, so a test that refuses set_config refuses it too.
+        return await self.set_config(key, mutate(self.values.get(key)), **kwargs)

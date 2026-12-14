@@ -14,7 +14,11 @@ import time
 from collections.abc import Mapping
 from typing import TYPE_CHECKING, Any, Final, cast
 
-from app.ai_mode.budget import STARTING_BUDGETS, EndpointBudget
+from app.ai_mode.budget import (
+    STARTING_BUDGETS,
+    THINKING_TOKENS_BY_EFFORT,
+    EndpointBudget,
+)
 from app.ai_mode.caps import CAPS_MAX_AGE_S, CapsStore, EndpointCaps, endpoint_key
 from app.ai_mode.provider_targets import entry_is_local, target_address
 from app.utils.logging_fields import log_once
@@ -224,8 +228,8 @@ def refresh_in_background(config_service: Any, entry: Mapping[str, Any]) -> bool
 
 
 def budget_from_caps(mode: str, caps: EndpointCaps | None) -> EndpointBudget | None:
-    """What one call may use on an endpoint with ``caps``: the slot's context minus the answer and a margin. None
-    when the endpoint's context is unknown."""
+    """What one call may use on an endpoint with ``caps``: the slot's context minus the answer, the thinking an asker
+    may choose, and a margin. None when the endpoint's context is unknown."""
     if caps is None or caps.n_ctx_per_slot is None:
         return None
     start = STARTING_BUDGETS.get(mode) or STARTING_BUDGETS["cpu"]
@@ -233,13 +237,17 @@ def budget_from_caps(mode: str, caps: EndpointCaps | None) -> EndpointBudget | N
     output = start.max_output_tokens or 1_000
     if n_ctx - output - CONTEXT_MARGIN_TOKENS < MIN_PROMPT_TOKENS:
         output = max(64, n_ctx // 4)
-    prompt = max(0, n_ctx - output - CONTEXT_MARGIN_TOKENS)
+    left = max(0, n_ctx - output - CONTEXT_MARGIN_TOKENS)
+    # Reserved on every call, chosen or not, so the prompt a turn is shaped for never depends on the choice.
+    thinking = min(start.thinking_tokens or max(THINKING_TOKENS_BY_EFFORT.values()), max(0, left - MIN_PROMPT_TOKENS))
+    prompt = left - thinking
     return EndpointBudget(
         max_prompt_tokens=prompt,
         evidence_tokens=prompt // 2,
         history_tokens=prompt // 2,
         max_output_tokens=output,
         call_timeout_s=None,
+        thinking_tokens=thinking,
     )
 
 

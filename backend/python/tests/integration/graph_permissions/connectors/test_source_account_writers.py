@@ -243,3 +243,23 @@ async def test_an_address_change_moves_the_directory_link(world: World) -> None:
                                                     collection=CollectionNames.USERS.value)
     await scenario.an_address_change_moves_the_directory_link(world.backend.provider, world.processor.config_service, ORG, world.connector_id,
                                                               world.emails, world.users, cal_user_id)
+
+
+async def test_two_live_accounts_of_one_address_keep_their_grants(world: World) -> None:
+    """Users whose addresses differ only in case, with two live accounts listed for that address: no run removes their grants."""
+    await scenario.two_live_accounts_of_one_address_keep_their_grants(*await _with_twin(world))
+
+async def _with_twin(world: World) -> tuple:
+    world.users["dup-twin"] = await _seed_user(world.backend, world.emails["dup"].upper())
+
+    async def allowed(user_key: str, node_id: str) -> bool:
+        return node_id in set((await world.backend.provider.check_access(user_key, ORG, node_ids=[node_id])).node_ids)
+    return (world.processor, world.backend.provider, world.connector_id, ORG, world.emails, world.users, allowed)
+
+
+async def test_an_old_account_gone_with_two_live_accounts_listed_is_a_change_of_hands(world: World) -> None:
+    await scenario.an_old_account_gone_with_two_live_accounts_listed(*await _with_twin(world))
+
+
+async def test_a_shared_address_split_over_pages_is_no_change_of_hands(world: World) -> None:
+    await scenario.a_shared_address_split_over_pages_is_no_change_of_hands(*await _with_twin(world))

@@ -42,7 +42,7 @@ from app.services.graph_db.common.transaction_timeout import limited_transaction
 from app.services.graph_db.neo4j.pool_wait import time_pool_acquires
 from app.services.resource_governor.feedback import get_default_downstream_feedback
 from app.utils import error_class, graph_call_metrics
-from app.utils.db_query_log import query_logged
+from app.utils.db_query_log import note_server_ms, query_logged
 from app.utils.logging_fields import log_event
 from harness_core.deadline import CONNECT_TIMEOUT_S, bounded_read
 
@@ -185,11 +185,18 @@ def _logged(op: str):  # noqa: ANN202
     return lambda method: logged(timed(method))
 
 
+def _server_ms(summary: Any) -> float | None:  # noqa: ANN401
+    """The server's own time for a statement (time to the first row plus time to the last), or None when the summary does not say."""
+    available = getattr(summary, "result_available_after", None)
+    if available is None:
+        return None
+    return float(available) + float(getattr(summary, "result_consumed_after", None) or 0)
+
+
 def _note_summary(call: object, summary: Any, run_ms: float) -> None:  # noqa: ANN401
     """What the server said about a statement: its own time, how long ``run`` took before it started, what it changed."""
     available = getattr(summary, "result_available_after", None)
-    consumed = getattr(summary, "result_consumed_after", None)
-    server = None if available is None else float(available) + float(consumed or 0)
+    server = _server_ms(summary)
     pool = None if available is None else max(0.0, run_ms - float(available))
     call.note_server(server, pool)
     counters = getattr(summary, "counters", None)
@@ -324,6 +331,9 @@ class Neo4jClient:
         # the server is least able to answer.
         self._database_ensured = False
         self._rebuilt_at: dict[Any, float] = {}
+        # Failed connects per loop: callers that waited on the connect lock while one failed share its answer, so an
+        # unroutable server costs one connect timeout per wave of callers, not one per caller.
+        self._connect_failures: dict[Any, int] = {}
         # A Neo4j driver's connection pool binds to the loop that created it,
         # so one driver cannot be shared across loops — the indexing service
         # builds this client on the main loop and runs its pipeline on a worker
@@ -371,6 +381,19 @@ class Neo4jClient:
         else:
             self._driver_override = value
 
+    async def _live_driver(self) -> Any:  # noqa: ANN401
+        """This loop's driver, connected if it has none.
+
+        Read at the moment of use, never earlier: a rebuild elsewhere that cannot reach the server leaves the loop
+        with no driver. ``connect`` waits for a rebuild in progress (both hold the connect lock)."""
+        driver = self.driver
+        if driver is None:
+            await self.connect()
+            driver = self.driver
+            if driver is None:
+                raise Neo4jUnavailableError("Neo4j driver not connected")
+        return driver
+
     def _connect_lock_for_current_loop(self) -> asyncio.Lock:
         """One lock per loop: an asyncio.Lock binds to the loop that first
         contends for it, so a shared one would raise on the second loop."""
@@ -387,13 +410,23 @@ class Neo4jClient:
         Create Neo4j driver and test connection.
         If the specified database doesn't exist, it will be created automatically.
 
+        A caller that waited on the connect lock while a connect failed returns False without trying: one attempt
+        answers the whole wave. In one rare sequence this also happens when the loop connected and was disconnected
+        again before the caller got the lock; it then fails as ``Neo4jUnavailableError`` and the work is retried.
+
         Returns:
             bool: True if connection successful
         """
+        loop = self._current_loop()
+        with self._drivers_lock:
+            failures_before = self._connect_failures.get(loop, 0)
         async with self._connect_lock_for_current_loop():
             # Double-checked: another coroutine may have connected while we waited
             if self.driver is not None:
                 return True
+            with self._drivers_lock:
+                if self._connect_failures.get(loop, 0) != failures_before:
+                    return False  # a connect failed while this caller waited: that was its attempt too
             return await self._connect_inner()
 
     async def _connect_inner(self) -> bool:
@@ -438,6 +471,9 @@ class Neo4jClient:
 
         except Exception as e:
             error_class.log_failure(self.logger, "db.connect.failed", e, backend="neo4j", include_error_text=False)  # names the host
+            loop = self._current_loop()
+            with self._drivers_lock:
+                self._connect_failures[loop] = self._connect_failures.get(loop, 0) + 1
             await self._close_driver_safely(driver)
             return False
 
@@ -451,12 +487,14 @@ class Neo4jClient:
         loop = self._current_loop()
         target = failed_driver if failed_driver is not None else self._drivers.get(loop)
         if target is not None and self._drivers.get(loop) is target:
+            # Dropped before the close: a reader during the close then waits for the next driver (``_live_driver``)
+            # instead of opening a connection on a pool being thrown away.
+            with self._drivers_lock:
+                self._drivers.pop(loop, None)
             try:
                 await target.close()
             except Exception:
                 pass
-            with self._drivers_lock:
-                self._drivers.pop(loop, None)
 
     async def _database_rows(self, session: AsyncSession) -> list[dict[str, Any]]:
         """The database's row on each server that hosts it; empty if it does not exist."""
@@ -603,6 +641,8 @@ class Neo4jClient:
                 with self._drivers_lock:
                     self._drivers.pop(owner, None)
                     self._connect_locks.pop(owner, None)
+                    self._connect_failures.pop(owner, None)
+                    self._rebuilt_at.pop(owner, None)
             if owned:
                 self.logger.info("Disconnected from Neo4j")
         except (ClientError, ServiceUnavailable) as e:
@@ -628,19 +668,14 @@ class Neo4jClient:
         """
         import uuid
 
-        if not self.driver:
-            await self.connect()
-            if not self.driver:
-                raise Neo4jUnavailableError("Neo4j driver not connected")
-
         # Cheap enough to run inline: it only walks the map once it is
         # holding more than half the pool, which is already a sign that
         # sessions are outliving their callers.
         if len(self._active_sessions) > self._max_connection_pool_size // 2:
             await self._reap_stale_sessions()
 
-        # Create a new session for this transaction
-        session = self.driver.session(database=self.database)
+        # Create a new session for this transaction, on the driver as it is after the reaper's awaits
+        session = (await self._live_driver()).session(database=self.database)
         txn_id = str(uuid.uuid4())
         if self.opens_explicit_transaction(explicit):
             try:
@@ -859,10 +894,7 @@ class Neo4jClient:
         Returns:
             List[Dict]: Query results as list of dictionaries
         """
-        if not self.driver:
-            await self.connect()
-            if not self.driver:
-                raise Neo4jUnavailableError("Neo4j driver not connected")
+        await self._live_driver()
 
         parameters = parameters or {}
         marked = (bulk, size) if bulk else None
@@ -930,28 +962,52 @@ class Neo4jClient:
         missing or still building is a notification, not an error). A caller that asks for them gets them whether or not a call is measured."""
         call = graph_call_metrics.current_call()
         if call is None:
-            return await self._rows(await runner.run(statement, parameters), plain=plain, notices=notices)
+            return await self._rows(await runner.run(statement, parameters), plain=plain, notices=notices, logger=self.logger)
         started = time.perf_counter()
         result = await runner.run(statement, parameters)
         run_ms = (time.perf_counter() - started) * 1000.0
-        rows = await self._rows(result, plain=plain, notices=notices)
-        try:
-            _note_summary(call, await result.consume(), run_ms)
-        except Exception as e:  # the rows are in hand: a summary the driver cannot give costs a figure, not the call
-            error_class.log_failure(self.logger, "graph.provider.step_failed", e, level=logging.DEBUG, backend="neo4j",
-                                    op="result_summary", include_error_text=False)
+        read: list[Any] = []
+        rows = await self._rows(result, plain=plain, notices=notices, summary=read, logger=self.logger)
+        if read:      # the summary _rows read, not a second read of it
+            try:
+                _note_summary(call, read[0], run_ms)
+            except Exception as e:  # the rows are in hand: a summary the driver cannot give costs a figure, not the call
+                error_class.log_failure(self.logger, "graph.provider.step_failed", e, level=logging.DEBUG, backend="neo4j",
+                                        op="result_summary", include_error_text=False)
         return rows
 
     @staticmethod
-    async def _rows(result: "AsyncResult", *, plain: bool, notices: list[str] | None = None) -> list[dict[str, Any]]:
+    async def _rows(
+        result: "AsyncResult", *, plain: bool, notices: list[str] | None = None, summary: list[Any] | None = None,
+        logger: logging.Logger | None = None,
+    ) -> list[dict[str, Any]]:
         if not plain:
             rows = await result.data()
         else:
             keys = result.keys()
             rows = [dict(zip(keys, values)) for values in await result.values()]
+        # One read of the summary serves both: what the server spent, for the slow-query record (tells a heavy statement from one that
+        # waited for a pooled connection or the event loop), and the notifications a caller asked for. A timing never fails the query;
+        # a caller that asked for notifications does not go without them.
+        try:
+            read = await result.consume()
+        except Exception as e:
+            if notices is not None:
+                raise
+            error_class.log_failure(logger or logging.getLogger(__name__), "graph.provider.step_failed", e, level=logging.DEBUG,
+                                    backend="neo4j", op="result_summary", include_error_text=False)
+            return rows
+        if summary is not None:
+            summary.append(read)      # the caller that measures the call reads the figures from this one
+        try:
+            server_ms = _server_ms(read)
+            if server_ms is not None:       # a summary that gives no time notes nothing: an unknown time is not 0 ms
+                note_server_ms(int(server_ms))
+        except Exception as e:
+            error_class.log_failure(logger or logging.getLogger(__name__), "graph.provider.step_failed", e, level=logging.DEBUG,
+                                    backend="neo4j", op="server_ms", include_error_text=False)
         if notices is not None:
-            summary = await result.consume()
-            notices.extend(_notice_code(s) for s in summary.gql_status_objects if s.is_notification)
+            notices.extend(_notice_code(s) for s in read.gql_status_objects if s.is_notification)
         return rows
 
     async def _run_autocommit(
@@ -959,7 +1015,7 @@ class Neo4jClient:
         bulk: tuple[str, int] | None = None, notices: list[str] | None = None,
     ) -> list[dict[str, Any]]:
         async def run() -> list[dict[str, Any]]:
-            async with self.driver.session(database=self.database) as session:
+            async with (await self._live_driver()).session(database=self.database) as session:
                 statement = Query(query, timeout=timeout) if timeout is not None else query
                 return await self._run_and_read(session, statement, parameters, plain=plain, notices=notices)
 

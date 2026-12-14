@@ -138,11 +138,11 @@
     },
     {
       "schemaVersion": 1,
-      "ref": "skill:pipeshub/docx@1.2.0",
+      "ref": "skill:pipeshub/docx@1.2.1",
       "kind": "skill",
       "publisher": "pipeshub",
       "name": "docx",
-      "version": "1.2.0",
+      "version": "1.2.1",
       "orgId": null,
       "provenance": "builtin",
       "source": {
@@ -169,15 +169,15 @@
             "format": "skill-bundle/1",
             "files": {
               "SKILL.md": {
-                "sha256": "d8124d13e6a321565e781b01fb972cd6b8841d2d5cbe85a5281ca1d8acd54618",
-                "size": 5859
+                "sha256": "aa7337422b6cbef9eaf192bc655cdc44e1609e64b8b72ffa64e9d2aeac3f75dc",
+                "size": 6151
               }
             },
-            "digest": "sha256:50e275a7d05ca84cb300aeda24f3c3aa95b98f5334746e2038dc6f39d5432b90"
+            "digest": "sha256:07e5a2729ac2ebd21e3eab648772bb34d435ebb5af19e0e21519d8a68ac1a3b1"
           }
         ]
       },
-      "descriptorSetDigest": "sha256:d909a7e2dfde214bb146c6735dc8de60f2bada4db2b0e6fdda9c1a6a3299d0c4",
+      "descriptorSetDigest": "sha256:fe3f9904054ab7f1793c6209d4dbd090e23c7c0eb267b6806daf53f2e78338a4",
       "deprecated": false,
       "createdAt": 0
     },
@@ -272,11 +272,11 @@
     },
     {
       "schemaVersion": 1,
-      "ref": "skill:pipeshub/office-utils@1.1.1",
+      "ref": "skill:pipeshub/office-utils@1.1.2",
       "kind": "skill",
       "publisher": "pipeshub",
       "name": "office-utils",
-      "version": "1.1.1",
+      "version": "1.1.2",
       "orgId": null,
       "provenance": "builtin",
       "source": {
@@ -307,23 +307,23 @@
                 "size": 16703
               },
               "scripts/pack.py": {
-                "sha256": "47afda5eb22b79a356b79951a95f312a163f29428d1c22929d7d777e5326858e",
-                "size": 2501
+                "sha256": "309a2321e0104c6538e7728a0fad776512644b0615fbbe53ff97a239b57e37cf",
+                "size": 2556
               },
               "scripts/unpack.py": {
-                "sha256": "66a957fc5d036dad578275790bbe4de115f4f021558d8bebc191fc88fd79cae2",
-                "size": 2515
+                "sha256": "91ea5c94181c860fa9cad9ec05ead87257c76861b617718e7d8600a20f010957",
+                "size": 4039
               },
               "SKILL.md": {
-                "sha256": "02e6a059b4f1504dd462d3b45af4d8ef150468d0683fa644471471176e172673",
+                "sha256": "130c023be44ba1a60a0a3950f7a5b08343e6018315844ebb9a4faeb4959f3fa2",
                 "size": 5161
               }
             },
-            "digest": "sha256:e7e99a6be3e999893fd5f011c69d19ed2f9870bfcc1a9bd8a9dd0e180076c853"
+            "digest": "sha256:af4505164c2a3fb3ad4cbcad127539109502263ee9a6b83cda44b91fa9cc6fa9"
           }
         ]
       },
-      "descriptorSetDigest": "sha256:17b219635b4910d105d4509bce155e7752511be3b166ead04d7fcb4be60883cd",
+      "descriptorSetDigest": "sha256:f41b418e43fc4620e2626fde93dd44723b667b7f08eaff33cfb2a17dbf253096",
       "deprecated": false,
       "createdAt": 0
     },
@@ -374,11 +374,11 @@
     },
     {
       "schemaVersion": 1,
-      "ref": "skill:pipeshub/pptx@1.3.0",
+      "ref": "skill:pipeshub/pptx@1.3.1",
       "kind": "skill",
       "publisher": "pipeshub",
       "name": "pptx",
-      "version": "1.3.0",
+      "version": "1.3.1",
       "orgId": null,
       "provenance": "builtin",
       "source": {
@@ -405,15 +405,15 @@
             "format": "skill-bundle/1",
             "files": {
               "SKILL.md": {
-                "sha256": "1e33aa3f511f2dfdd109dfcc8d38094b9ffd067ce953c01e138344f4aad77436",
-                "size": 8187
+                "sha256": "0601c570a49d8e0a501e5dfd373010bc71533df77bee35d4b5b1aa459284f31b",
+                "size": 8483
               }
             },
-            "digest": "sha256:795bda23d3e35f4b8e2fd07ebda4f385806165ce2c8900913e4f322cde77f48b"
+            "digest": "sha256:659f008bdb7999b66a742cdd37c01ec6ef4621b6f7de3f22432d0e3a571dc986"
           }
         ]
       },
-      "descriptorSetDigest": "sha256:8ff73164bfba5c73bdaa394fde96d9b2e6accdf785ac3edae1b80ca4d92d4905",
+      "descriptorSetDigest": "sha256:c1204ee5639ac5e2656882c5a26922f7d102eec3b5beba335ad2537bdfd97643",
       "deprecated": false,
       "createdAt": 0
     },
@@ -463,11 +463,11 @@
     },
     {
       "schemaVersion": 1,
-      "ref": "skill:pipeshub/xlsx@1.2.1",
+      "ref": "skill:pipeshub/xlsx@1.2.2",
       "kind": "skill",
       "publisher": "pipeshub",
       "name": "xlsx",
-      "version": "1.2.1",
+      "version": "1.2.2",
       "orgId": null,
       "provenance": "builtin",
       "source": {
@@ -502,15 +502,15 @@
                 "size": 5144
               },
               "SKILL.md": {
-                "sha256": "fc5be08dba23dda0070c88b86ce818c79604104969b7024fd1a3f7839f705e3b",
-                "size": 7286
+                "sha256": "a14bfb95dff66c524bba9ef1b10cd07c5572c12c7415d5ff5fa1b9b43a4e806a",
+                "size": 7578
               }
             },
-            "digest": "sha256:9f231f4744f9924b9ef897686cdba3176e3ec912fc15ef693f125ff71fb39979"
+            "digest": "sha256:7429e0b3c70c0b7ba079f1bd7eb1a95f348f6f66114e0d3612aacff4fef2157d"
           }
         ]
       },
-      "descriptorSetDigest": "sha256:a2d0b07164eb233c1bd0d183b8f3e50792a189fbb761dd16dc9bbc776b93512d",
+      "descriptorSetDigest": "sha256:1012eceab7785e46ba7f2561f53c07808c39c753f638e563461b1165aee561fa",
       "deprecated": false,
       "createdAt": 0
     }

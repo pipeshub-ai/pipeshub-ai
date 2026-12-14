@@ -58,6 +58,8 @@ function approvalOf(
   };
 }
 
+/** The meta-tool a lazily found tool is called through (`harness_core.tools.call_tool.CALL_TOOL`). */
+const CALL_TOOL_NAME = 'call_tool';
 /**
  * Why the run's journal does not hold its person's own approval of exactly this call, or null when it does. The
  * worker holds no credential of the person, so a write made for them stands only on their `approved` decision,
@@ -84,17 +86,24 @@ export function ownApprovalProblem(
   const digest = canonicalDigest(request.arguments);
   const callDigest = request.callArgsDigest ?? digest;
   // Reached through `call_tool`, the call the person approved was the wrapper over these same arguments: its
-  // digest is recomputed here from the arguments sent, never taken on trust.
-  const wrapped =
+  // digest is recomputed here from the arguments sent, never taken on trust. A model sometimes wraps it twice
+  // (`call_tool` naming `call_tool`); the kernel runs the inner call, so that shape is recomputed too.
+  const wrapped: string[] =
     request.calledAs !== undefined
-      ? canonicalDigest({
-          name: request.calledAs,
-          arguments: request.arguments,
-        })
-      : undefined;
+      ? [
+          canonicalDigest({
+            name: request.calledAs,
+            arguments: request.arguments,
+          }),
+          canonicalDigest({
+            name: CALL_TOOL_NAME,
+            arguments: { name: request.calledAs, arguments: request.arguments },
+          }),
+        ]
+      : [];
   if (approval.editedDigest !== undefined) {
     if (digest !== approval.editedDigest) return 'not the arguments as edited';
-  } else if (callDigest !== digest && callDigest !== wrapped) {
+  } else if (callDigest !== digest && !wrapped.includes(callDigest)) {
     return 'other arguments';
   }
   if (

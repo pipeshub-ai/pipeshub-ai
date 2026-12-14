@@ -122,18 +122,19 @@ def test_records_to_keep_skips_rows_without_id() -> None:
 class UnlinkGraph:
     """What the unlink reads (the connector's entities, the window fields) and the edge delete it asks for."""
 
-    def __init__(self, fail: list[str] | None = None, error: Exception | None = None) -> None:
+    def __init__(self, fail: list[str] | None = None, error: Exception | None = None, trashed: tuple[str, ...] = ()) -> None:
         self.deletes: list[tuple[list[str], list[str]]] = []
-        self.fail, self.error = fail or [], error
+        self.fail, self.error, self.trashed = fail or [], error, trashed
 
     async def collect_connector_entities(self, connector_id: str, transaction: str | None = None) -> dict:
         if self.error:
             raise self.error
-        return {"record_keys": ["seen", "gone", "old"], "record_group_keys": ["g"], "group_keys": [], "role_keys": []}
+        return {"record_keys": ["seen", "gone", "old", *self.trashed], "record_group_keys": ["g"], "group_keys": [], "role_keys": []}
 
     async def get_nodes_by_field_in(self, collection: str, field: str, values: list[str], **_: Any) -> list[dict]:  # noqa: ANN401
         created = {"gone": 2_000, "old": 10, "g": 2_000}
-        return [{"_key": k, "sourceCreatedAtTimestamp": created.get(k)} for k in values]
+        return [{"_key": k, "sourceCreatedAtTimestamp": created.get(k, 2_000), "isDeleted": k in self.trashed,
+                 "isDeletedAtSource": k in self.trashed} for k in values]
 
     async def delete_edges_of_nodes(self, node_ids: list[str], edge_collections: list[str], *, transaction: str | None = None) -> tuple[int, list[str]]:
         self.deletes.append((sorted(node_ids), list(edge_collections)))
@@ -149,6 +150,13 @@ async def test_the_unlink_cuts_the_full_sync_edges_of_the_missed_and_only_the_gr
     assert g.deletes == [([f"{GROUPS}/g", f"{RECORDS}/gone"], list(FULL_SYNC_EDGE_COLLECTIONS)),
                          ([f"{RECORDS}/old"], [CollectionNames.PERMISSION.value])]
     assert (await unlink_missed(UnlinkGraph(fail=["permission"]), "c1", {}, window_start_ms=1_000, windowed_group_types=()))[1] is False
+
+
+@pytest.mark.asyncio
+async def test_the_unlink_keeps_the_edges_of_records_in_the_trash_and_their_kept_groups() -> None:
+    g = UnlinkGraph(trashed=("trashed", "g"))
+    await unlink_missed(g, "c1", {RECORDS: ["seen"]}, window_start_ms=None, windowed_group_types=())
+    assert g.deletes[0][0] == [f"{RECORDS}/gone", f"{RECORDS}/old"]
 
 
 @pytest.mark.asyncio

@@ -461,7 +461,7 @@ describe('licence seat limit', () => {
         reinvited: 1,
         refused: ['new1@example.com', 'gone@example.com'],
         refusedReason:
-          'Your licence covers 2 users. Remove users or add seats to invite more.',
+          'Your license covers 2 users. Remove users or add seats to invite more.',
       });
       expect(created).to.deep.equal([]);
       expect(restored).to.deep.equal([]);
@@ -494,7 +494,7 @@ describe('licence seat limit', () => {
       const error = next.firstCall.args[0] as Error;
       expect(error).to.be.instanceOf(ForbiddenError);
       expect(error.message).to.equal(
-        'Your licence covers 2 users. Remove users or add seats to invite more.',
+        'Your license covers 2 users. Remove users or add seats to invite more.',
       );
     });
 

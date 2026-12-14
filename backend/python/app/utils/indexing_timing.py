@@ -45,6 +45,8 @@ from app.utils.logging_fields import log_event
 if TYPE_CHECKING:
     from collections.abc import Iterator
 
+    from app.services.resource_governor.gate import Permit
+
 __all__ = [
     "INDEX_END",
     "RecordTimeline",
@@ -135,7 +137,7 @@ class RecordTimeline:
     can exceed the record's wall time — it is busy time, not elapsed time.
     """
 
-    __slots__ = ("record_id", "event_type", "tier", "started", "facts", "ended", "graph", "_marks", "_stages", "_graph_token")
+    __slots__ = ("record_id", "event_type", "tier", "started", "facts", "ended", "graph", "_marks", "_stages", "_graph_token", "permit")
 
     def __init__(
         self,
@@ -156,6 +158,8 @@ class RecordTimeline:
         self._graph_token: Token | None = None
         self._marks: dict[str, float] = {}
         self._stages: dict[str, _StageStat] = {}
+        # The index gate's permit this record holds (set once admitted): landed when the record sends its first embedding batch.
+        self.permit: Permit | None = None
 
     def note(self, **facts: object) -> bool:
         """Facts for the end line. ``None`` values are skipped; a later fact wins, except ``exc`` and ``page``,
@@ -181,6 +185,11 @@ class RecordTimeline:
         if at is None:
             return None
         return max(0.0, (time.perf_counter() if now is None else now) - at)
+
+    def admit(self, permit: Permit | None) -> None:
+        """The record holds its index permit: the boundary, and the permit its first embedding batch will land."""
+        self.mark(ADMITTED)
+        self.permit = permit
 
     def has_mark(self, name: str) -> bool:
         return name in self._marks
@@ -271,6 +280,8 @@ def note_embed_started() -> None:
     if timeline is None or timeline.has_mark(EMBED_STARTED):
         return
     timeline.mark(EMBED_STARTED)
+    if timeline.permit is not None:
+        timeline.permit.land()
     lead = timeline.seconds_since(ADMITTED)
     if lead is not None:
         get_default_lead_meter().observe(lead)

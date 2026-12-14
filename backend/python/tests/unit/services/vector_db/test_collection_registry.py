@@ -44,7 +44,12 @@ def _make_config_service(*, down: bool = False):
     svc = MagicMock()
     svc.get_config = AsyncMock(side_effect=get_config)
     svc.set_config = AsyncMock(side_effect=set_config)
-    svc.list_keys_in_directory = AsyncMock(return_value=[])  # no weight-precision pins to release
+    svc.list_keys_in_directory = AsyncMock(side_effect=lambda d: [k for k in store if k.startswith(d)])
+
+    async def delete_config(key, **_):  # noqa: ANN202
+        return store.pop(key, None) is not None
+
+    svc.delete_config = AsyncMock(side_effect=delete_config)
 
     async def create_if_absent(key, value, **_k):  # noqa: ANN202
         if key in store:
@@ -743,7 +748,7 @@ class TestARejectedManifestWriteIsRetried:
 
     @staticmethod
     def _registry(vdb):
-        from app.services.vector_db.collection_manifest import MANIFEST_CONFIG_KEY
+        from app.services.vector_db.collection_manifest import MANIFEST_ENTRY_PREFIX
 
         stored: dict = {}
         state = {"reject_next_write": True}
@@ -758,32 +763,43 @@ class TestARejectedManifestWriteIsRetried:
             stored[key] = value
             return True
 
+        async def create_config_if_absent(key, value, **_) -> bool:
+            if state["reject_next_write"]:
+                state["reject_next_write"] = False
+                raise ConnectionError("the store rejected the write")  # create-if-absent raises on a store failure
+            if key in stored:
+                return False
+            stored[key] = value
+            return True
+
         svc = MagicMock()
         svc.get_config = AsyncMock(side_effect=get_config)
         svc.set_config = AsyncMock(side_effect=set_config)
-        return _make_registry(vector_db_service=vdb, config_service=svc), stored, MANIFEST_CONFIG_KEY
+        svc.create_config_if_absent = AsyncMock(side_effect=create_config_if_absent)
+        svc.list_keys_in_directory = AsyncMock(side_effect=lambda d: [k for k in stored if k.startswith(d)])
+        return _make_registry(vector_db_service=vdb, config_service=svc), stored, MANIFEST_ENTRY_PREFIX + "records"
 
     @pytest.mark.asyncio
     async def test_retry_records_an_existing_collection_after_a_rejected_write(self):
         registry, stored, key = self._registry(_make_vdb(exists=True, dimension=1024))
         ctx = RecordContext(org_id="org-1")
 
-        with pytest.raises(RuntimeError, match="Could not save the collection manifest"):
+        with pytest.raises(ConnectionError):
             await registry.ensure_collection(ctx, embedding_size=1024)
         await registry.ensure_collection(ctx, embedding_size=1024)  # the retry, inside the TTL
 
-        assert "records" in (stored.get(key) or {}), "the retry did not record the collection"
+        assert key in stored, "the retry did not record the collection"
 
     @pytest.mark.asyncio
     async def test_retry_records_a_new_collection_after_a_rejected_write(self):
         registry, stored, key = self._registry(_make_vdb(exists=False))
         ctx = RecordContext(org_id="org-1")
 
-        with pytest.raises(RuntimeError, match="Could not save the collection manifest"):
+        with pytest.raises(ConnectionError):
             await registry.ensure_collection(ctx, embedding_size=1024)
         await registry.ensure_collection(ctx, embedding_size=1024)
 
-        assert "records" in (stored.get(key) or {}), "the retry did not record the collection"
+        assert key in stored, "the retry did not record the collection"
 
 
 # ---------------------------------------------------------------------------

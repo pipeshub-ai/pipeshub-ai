@@ -22,6 +22,7 @@ from app.core.envelope import configure_from_config as configure_envelope
 from app.core.org_context import for_org, spawn_detached, system
 from app.core.org_jobs import for_each_org, of_org
 from app.edition_config import (
+    check_knowledge_hub_listing,
     connector_router,
     ensure_org_context,
     entity_extension_router,
@@ -146,7 +147,6 @@ async def get_initialized_container() -> ConnectorAppContainer:
                 "app.connectors.sources.localKB.api.kb_router",
                 "app.connectors.sources.localKB.api.knowledge_hub_router",
                 "app.api.routes.entity",
-                "app.connectors.api.middleware",
                 "app.core.signed_url",
             ]
         )
@@ -1025,6 +1025,13 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
 
     app.state.config_service = app_container.config_service()
     await configure_envelope(app.state.config_service)
+    # Skill files live in blob storage (graph_store.py); every service that reads or writes skills needs this.
+    from app.agents.agent_loop.skills.resource_blobs import (
+        StorageSkillResourceBlobs,
+        configure_skill_resource_blobs,
+    )
+
+    configure_skill_resource_blobs(StorageSkillResourceBlobs(app.state.config_service, app_container.logger()))
     from app.modules.indexing.replay_set import check_main_redis_eviction_policy
 
     await check_main_redis_eviction_policy(app.state.config_service, app_container.logger(), "connectors")
@@ -1370,6 +1377,18 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
         except Exception as e:
             logger.error(f"File-type re-queue failed: {e}", exc_info=True)
 
+        try:
+            from app.migrations.gitlab_system_notes_requeue import (
+                run_gitlab_system_notes_requeue_at_startup,
+            )
+
+            await run_gitlab_system_notes_requeue_at_startup(
+                app_container.config_service(), graph_provider, app_container.kafka_service(), logger,
+                redis_config=await MessagingUtils._get_redis_config(app_container),
+            )
+        except Exception as e:
+            error_class.log_failure(logger, "migration.gitlab_system_notes_requeue.failed", e, include_error_text=False)
+
     post_startup_task = spawn_detached(_post_startup(), name="connector_post_startup")
     app_container.post_startup_task = post_startup_task
 
@@ -1412,6 +1431,15 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     app.state.flat_storage_migration_task = spawn_detached(
         run_flat_storage_migration(app_container, graph_provider), name="flat_storage_migration",
     )
+    # Skill files still held inline in the graph move to blob storage; one replica leads.
+    from app.migrations.skill_resources_blob_migration import (
+        run_skill_resources_blob_migration_loop,
+    )
+
+    app.state.skill_resources_blob_migration_task = spawn_detached(
+        run_skill_resources_blob_migration_loop(app_container, graph_provider),
+        name="skill_resources_blob_migration",
+    )
     from app.services.janitor.registry import start_janitor
     app.state.janitor_task = start_janitor(app_container, graph_provider)
 
@@ -1438,6 +1466,28 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     if loop_lag_monitor is not None:
         loop_lag_monitor.start()
 
+    # Clear what a crash left in the Local Repository store (half-built generations, staged objects no row names) and restart builds that were cut
+    # off. In the background, off the loop, a slice of the store at a time (it resumes where the last slice stopped), once at start and then again
+    # sooner when repositories were left over and later when the whole store was visited. It never delays the service.
+    async def _local_repo_janitor() -> None:
+        from app.connectors.sources.local_repo import store as local_repo_store
+
+        first = True
+        while True:
+            try:
+                done = await asyncio.to_thread(local_repo_store.janitor_all, None, None, revalidate=first)
+                first = bool(done.get("unvalidated"))  # a start-up revalidation that could not run is asked for again
+                logger.info("Local Repository janitor: %s", done)
+                pause = 60 if done.get("stopped") else 900
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:
+                error_class.log_failure(logger, "local_repo.janitor_failed", exc, include_error_text=False, level=logging.WARNING)
+                pause = 900
+            await asyncio.sleep(pause)
+
+    app.state.local_repo_janitor = spawn_detached(_local_repo_janitor(), name="local-repo-janitor")
+
     # A knowledge hub page decodes and drops thousands of rows: young collections at every 10,000 allocations instead of 700, as the query
     # service, so fewer of them promote a page's rows to the older generations.
     gc.set_threshold(10_000, 10, 10)
@@ -1448,6 +1498,7 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
         # Also on cancellation: the monitor's task is detached and its watchdog is a thread.
         if loop_lag_monitor is not None:
             loop_lag_monitor.stop()
+        app.state.local_repo_janitor.cancel()
 
     # Ensure background startup work has settled before tearing things down.
     if not post_startup_task.done():
@@ -1468,7 +1519,8 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     for task_name in (
         "connector_metrics_task", "trash_purge_task", "storage_release_task",
         "late_write_sweep_task", "stored_content_heal_task", "code_edge_build_reconcile_task",
-        "flat_storage_migration_task", "stale_sync_repair_task", "licence_watch_task", "janitor_task",
+        "flat_storage_migration_task", "skill_resources_blob_migration_task",
+        "stale_sync_repair_task", "licence_watch_task", "janitor_task",
     ):
         task = getattr(app.state, task_name, None)
         if task is not None and not task.done():
@@ -1521,14 +1573,12 @@ app = FastAPI(
 configure_app(app, "connectors")
 
 # List of paths to exclude from authentication (public endpoints)
-# All other paths will require authentication by default
+# All other paths will require authentication by default. Each entry must be a path a route
+# serves (tests/unit/test_auth_exempt_paths_have_routes.py).
 EXCLUDE_PATHS = [
     "/health",          # Basic health check endpoint
     "/health/graph-db", # Graph DB connectivity probe (called by Node.js health route)
     "/health/vector-db", # Vector DB connectivity probe (called by Node.js health route)
-    "/drive/webhook",   # Google Drive webhook (has its own WebhookAuthVerifier)
-    "/gmail/webhook",   # Gmail webhook (uses Google Pub/Sub authentication)
-    "/admin/webhook",   # Admin webhook (has its own WebhookAuthVerifier)
     # Connect links from an email: the link token is the credential (user_access_router).
     "/api/v1/connectors/user-access/link/info",
     "/api/v1/connectors/user-access/link/authorize",
@@ -1904,6 +1954,7 @@ app.include_router(mcp_servers_router)
 app.include_router(api_toolsets_router)
 app.include_router(kb_router)
 install_push_routes(app)  # the push routes and the ENABLE_KB_PUSH gate (off by default)
+check_knowledge_hub_listing()
 app.include_router(knowledge_hub_router)
 app.include_router(demo_data_router)
 app.include_router(connector_router)

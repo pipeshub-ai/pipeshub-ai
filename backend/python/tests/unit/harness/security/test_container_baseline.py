@@ -21,6 +21,8 @@ from typing import Any
 import pytest
 import yaml
 
+from tests.support import edition_defaults
+
 REPO = Path(__file__).resolve().parents[6]
 COMPOSE_DIR = REPO / "deployment" / "docker-compose"
 E2E_DIR = REPO / "deployment" / "e2e"
@@ -41,7 +43,7 @@ SHIPPED = ("docker-compose.yml", "docker-compose.monitoring.yml", "docker-compos
            # PIPESHUB_COMPOSE_OVERRIDES.
            "docker-compose.postgres-only.yml", "docker-compose.postgres-backup.yml",
            # Main's own MongoDB login for the API (#6416): listed in PIPESHUB_COMPOSE_OVERRIDES.
-           "docker-compose.mongo-app-user.yml")
+           "docker-compose.mongo-app-user.yml", *edition_defaults.shipped_compose_files_extra())
 # Contributor builds and legacy layouts: never what install.sh or the docs start for an install.
 # docker-compose.sandbox-legacy.yml belongs to the legacy Docker proxy (R38-EGRESS). They may not weaken a service the
 # base file hardens (test_no_compose_file_opens_a_hole), but they are not held to the full baseline. The integration
@@ -483,12 +485,15 @@ def test_a_weakened_helm_container_is_caught() -> None:
 # The stacks CI's integration, e2e, SDK and perf jobs run; never shipped to an install.
 INTEGRATION_FILES = ("integration/docker-compose.integration.arango.yml", "integration/docker-compose.integration.neo4j.yml",
                      "integration/docker-compose.integration.bookstack-sim.yml",
+                     "integration/docker-compose.integration.box-sim.yml",
+                     "integration/docker-compose.integration.google-sim.yml",
                      "integration/docker-compose.integration.graph-db.yml",
                      "integration/docker-compose.integration.kv.yml", "integration/docker-compose.integration.messaging.yml",
                      "integration/docker-compose.integration.redis-cluster.yml",
                      "integration/docker-compose.integration.salesforce-sim.yml",
                      "integration/docker-compose.integration.servicenow-sim.yml",
                      "integration/docker-compose.integration.sharepoint-sim.yml",
+                     "integration/docker-compose.integration.slack-sim.yml",
                      "integration/docker-compose.integration.vector-db.yml",
                      "integration/docker-compose.integration.zammad-sim.yml",
                      "integration/docker-compose.integration.drupal-wiki-sim.yml",
@@ -497,6 +502,8 @@ INTEGRATION_FILES = ("integration/docker-compose.integration.arango.yml", "integ
                      "integration/docker-compose.integration.linear-sim.yml",
                      "integration/docker-compose.integration.zoom-sim.yml",
                      "integration/docker-compose.integration.zendesk-sim.yml",
+                     "integration/docker-compose.integration.fake-ai.yml",
+                     "integration/docker-compose.integration.parsing.yml",
                      # Main's cost-class benchmark stack, started only by integration-tests/perf.
                      "integration/docker-compose.bench.yml")
 # Compose files one directory down: the beta and hot-reload layouts, the test-only overlays the shell suites

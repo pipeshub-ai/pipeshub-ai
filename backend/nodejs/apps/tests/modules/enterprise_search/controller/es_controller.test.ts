@@ -10,15 +10,15 @@ import {
   assignRetrievalContextToPayload,
   createConversation,
   getAllConversations as getAllConversationsUnscoped,
-  getConversationById,
+  getConversationById as getConversationByIdHandler,
   deleteConversationById,
-  shareConversationById,
-  unshareConversationById,
+  shareConversationById as shareConversationByIdHandler,
+  unshareConversationById as unshareConversationByIdHandler,
   updateTitle,
-  updateFeedback,
-  archiveConversation,
-  archiveAgentConversation,
-  unarchiveConversation,
+  updateFeedback as updateFeedbackHandler,
+  archiveConversation as archiveConversationHandler,
+  archiveAgentConversation as archiveAgentConversationHandler,
+  unarchiveConversation as unarchiveConversationHandler,
   listAllArchivesConversation as listAllArchivesConversationUnscoped,
   searchArchivedConversations as searchArchivedConversationsUnscoped,
   search,
@@ -33,13 +33,13 @@ import {
   deleteSearchHistory,
   streamChat,
   addMessage,
-  addMessageStream,
+  addMessageStream as addMessageStreamHandler,
   addMessageStreamInternal,
   streamChatInternal,
-  regenerateAnswers,
+  regenerateAnswers as regenerateAnswersHandler,
   createAgentConversation,
   getAllAgentConversations as getAllAgentConversationsUnscoped,
-  getAgentConversationById,
+  getAgentConversationById as getAgentConversationByIdHandler,
   deleteAgentConversationById,
   createAgent,
   getAgent,
@@ -52,20 +52,45 @@ import {
   addMessageToAgentConversation,
   addMessageStreamToAgentConversation,
   addMessageStreamToAgentConversationInternal,
-  regenerateAgentAnswers,
-  updateAgentFeedback,
-  unarchiveAgentConversation,
+  regenerateAgentAnswers as regenerateAgentAnswersHandler,
+  updateAgentFeedback as updateAgentFeedbackHandler,
+  unarchiveAgentConversation as unarchiveAgentConversationHandler,
   updateAgentConversationTitle,
   uploadChatAttachments,
   resolveChatAttachmentMimeType,
   uploadChatAttachmentsInternal,
   deleteChatAttachment,
-  cancelConversationStream,
-  cancelAgentConversationStream,
+  cancelConversationStream as cancelConversationStreamHandler,
+  cancelAgentConversationStream as cancelAgentConversationStreamHandler,
 } from '../../../../src/modules/enterprise_search/controller/es_controller'
 import { chatListScope, withListScope } from '../helpers/list-scope'
+import { TEST_REQUEST_ORG, asRequestUser } from '../../../helpers/request-org-context'
 
 const getAllConversations = withListScope(getAllConversationsUnscoped, 'chat', chatListScope)
+// Handlers that read a conversation by its id run, as behind the auth middleware, in the org of `req.user` (the token
+// carries its ids as strings; some tests put ObjectIds there).
+const inRequestOrg =
+  <H extends (req: any, res: any, next: any) => unknown>(handler: H): H =>
+  ((req: any, res: any, next: any) =>
+    asRequestUser(
+      { orgId: String(req?.user?.orgId ?? TEST_REQUEST_ORG), userId: req?.user?.userId === undefined ? undefined : String(req.user.userId) },
+      () => handler(req, res, next),
+    )) as H
+const archiveConversation = inRequestOrg(archiveConversationHandler)
+const unarchiveConversation = inRequestOrg(unarchiveConversationHandler)
+const unarchiveAgentConversation = inRequestOrg(unarchiveAgentConversationHandler)
+const updateFeedback = inRequestOrg(updateFeedbackHandler)
+const updateAgentFeedback = inRequestOrg(updateAgentFeedbackHandler)
+const addMessageStream = (...args: Parameters<typeof addMessageStreamHandler>) => inRequestOrg(addMessageStreamHandler(...args))
+const regenerateAnswers = (...args: Parameters<typeof regenerateAnswersHandler>) => inRequestOrg(regenerateAnswersHandler(...args))
+const shareConversationById = (...args: Parameters<typeof shareConversationByIdHandler>) => inRequestOrg(shareConversationByIdHandler(...args))
+const unshareConversationById = (...args: Parameters<typeof unshareConversationByIdHandler>) => inRequestOrg(unshareConversationByIdHandler(...args))
+const archiveAgentConversation = inRequestOrg(archiveAgentConversationHandler)
+const getConversationById = (...args: Parameters<typeof getConversationByIdHandler>) => inRequestOrg(getConversationByIdHandler(...args))
+const getAgentConversationById = (...args: Parameters<typeof getAgentConversationByIdHandler>) => inRequestOrg(getAgentConversationByIdHandler(...args))
+const regenerateAgentAnswers = (...args: Parameters<typeof regenerateAgentAnswersHandler>) => inRequestOrg(regenerateAgentAnswersHandler(...args))
+const cancelConversationStream = (...args: Parameters<typeof cancelConversationStreamHandler>) => inRequestOrg(cancelConversationStreamHandler(...args))
+const cancelAgentConversationStream = (...args: Parameters<typeof cancelAgentConversationStreamHandler>) => inRequestOrg(cancelAgentConversationStreamHandler(...args))
 const listAllArchivesConversation = (appConfig: any) =>
   withListScope(listAllArchivesConversationUnscoped(appConfig), 'chat', { includeProjects: false })
 const searchArchivedConversations = (appConfig: any) =>
@@ -2330,7 +2355,7 @@ describe('Enterprise Search Controller', () => {
       // scoped to chat sessions only (never able to touch an agent session).
       expect(findOne.firstCall.args[0].sessionType).to.equal('chat')
       // ... and to a live chat (the write is conditional on what was read).
-      expect(update.firstCall.args[0]).to.deep.equal({ _id: VALID_OID, sessionType: 'chat', isDeleted: false })
+      expect(update.firstCall.args[0]).to.deep.equal({ _id: VALID_OID, sessionType: 'chat', isDeleted: false, orgId: VALID_OID2 })
 
       if (!next.called) {
         const response = res.json.firstCall.args[0]
@@ -3545,7 +3570,9 @@ describe('Enterprise Search Controller', () => {
       expect(options).to.deep.include({ ordered: true })
       expect(docs).to.have.length(hitCount)
       docs.forEach((doc: any, i: number) => {
-        expect(doc).to.deep.equal({
+        const { _id, ...rest } = doc
+        expect(_id).to.be.instanceOf(mongoose.Types.ObjectId)
+        expect(rest).to.deep.equal({
           content: `hit ${i}`,
           chunkIndex: i % 3 === 0 ? 0 : i,
           citationType: 'vectordb|document',
@@ -3553,8 +3580,9 @@ describe('Enterprise Search Controller', () => {
         })
       })
 
+      // The search is saved first, naming its hits by the ids they are then inserted with, in hit order.
       expect(savedSearch.citationIds.map(String)).to.deep.equal(
-        insertedIds.map(String),
+        docs.map((d: any) => String(d._id)),
       )
     })
 
@@ -3890,7 +3918,7 @@ describe('Enterprise Search Controller', () => {
         sharedWith: [{ userId: new mongoose.Types.ObjectId(VALID_OID3), accessLevel: 'read' }],
       } as any)
       sinon.stub(IAMServiceCommand.prototype, 'execute').resolves({ statusCode: 200, data: {} })
-      const update = sinon.stub(EnterpriseSemanticSearch, 'findByIdAndUpdate').resolves({
+      const update = sinon.stub(EnterpriseSemanticSearch, 'findOneAndUpdate').resolves({
         _id: VALID_OID,
         isShared: false,
         sharedWith: [],
@@ -3902,9 +3930,10 @@ describe('Enterprise Search Controller', () => {
       })
       const res = createMockResponse()
 
-      await handler(req, res, createMockNext())
+      await inRequestOrg(handler)(req, res, createMockNext())
 
-      const [, changes, options] = update.firstCall.args as any[]
+      const [filter, changes, options] = update.firstCall.args as any[]
+      expect(filter).to.deep.equal({ _id: VALID_OID, orgId: VALID_OID2 })
       expect(changes).to.deep.equal({ sharedWith: [], isShared: false, $unset: { shareLink: 1 } })
       expect(options).to.deep.include({ returnDocument: 'after' })
       expect(res.status.calledWith(200)).to.be.true
@@ -3921,14 +3950,14 @@ describe('Enterprise Search Controller', () => {
         ],
       } as any)
       sinon.stub(IAMServiceCommand.prototype, 'execute').resolves({ statusCode: 200, data: {} })
-      const update = sinon.stub(EnterpriseSemanticSearch, 'findByIdAndUpdate').resolves({ _id: VALID_OID, sharedWith: [] } as any)
+      const update = sinon.stub(EnterpriseSemanticSearch, 'findOneAndUpdate').resolves({ _id: VALID_OID, sharedWith: [] } as any)
       const req = createMockRequest({
         params: { searchId: VALID_OID },
         body: { userIds: [VALID_OID3] },
         user: { userId: VALID_OID, orgId: VALID_OID2 },
       })
 
-      await handler(req, createMockResponse(), createMockNext())
+      await inRequestOrg(handler)(req, createMockResponse(), createMockNext())
 
       const [, changes] = update.firstCall.args as any[]
       expect(changes.sharedWith.map((m: any) => [String(m.userId), m.accessLevel])).to.deep.equal([[String(other), 'read']])
@@ -9937,7 +9966,7 @@ describe('Enterprise Search Controller', () => {
       expect(release.called).to.equal(true)
       expect(release.alwaysCalledWithExactly(reservation)).to.equal(true)
       expect(restore.calledWith(
-        { _id: reservation.sessionId, status: 'Inprogress', activeRunId: 'run-1' },
+        { _id: reservation.sessionId, orgId: new mongoose.Types.ObjectId(VALID_OID2), status: 'Inprogress', activeRunId: 'run-1' },
         { $set: { status: 'Complete' } },
       )).to.equal(true)
     }

@@ -12,6 +12,7 @@ import {
   InternalServerError,
   NotFoundError,
 } from '../../../../src/libs/errors/http.errors';
+import { itAsOrg } from '../../../helpers/request-org-context';
 
 /** Awaits `promise`, asserts it rejects with an instance of `ErrorType`
  * (optionally matching `messagePattern`), and returns the error. */
@@ -37,6 +38,8 @@ async function expectRejection(
 }
 
 const ORG_ID = new mongoose.Types.ObjectId().toString();
+// The services act for the org the request runs as.
+const it = itAsOrg(ORG_ID);
 const OTHER_ORG_ID = new mongoose.Types.ObjectId().toString();
 const OWNER_ID = new mongoose.Types.ObjectId().toString();
 const PROJECT_ID = new mongoose.Types.ObjectId().toString();
@@ -113,7 +116,7 @@ describe('ProjectKnowledgeBaseService', () => {
         /Project not found/,
       );
 
-      expect(findOneStub.firstCall.args[0]).to.deep.equal({ _id: PROJECT_ID, isDeleted: false });
+      expect(findOneStub.firstCall.args[0]).to.deep.equal({ _id: PROJECT_ID, orgId: ORG_ID, isDeleted: false });
       expect(exec.called).to.equal(false);
     });
 
@@ -175,7 +178,7 @@ describe('ProjectKnowledgeBaseService', () => {
         { name: `project:${PROJECT_ID}`, isHidden: true, ownerUserId: OWNER_ID },
       ]);
       expect(linkStub.firstCall.args).to.deep.equal([
-        { _id: PROJECT_ID, linkedKnowledgeBaseId: null },
+        { _id: PROJECT_ID, orgId: ORG_ID, linkedKnowledgeBaseId: null },
         { $set: { linkedKnowledgeBaseId: 'kb-new' } },
         { returnDocument: 'after' },
       ]);
@@ -296,7 +299,7 @@ describe('ProjectKnowledgeBaseService', () => {
       expect(kbId).to.equal('kb-new');
       // A concurrent healer that already swapped the stale id must win, so the
       // filter compares against the value read above rather than against null.
-      expect(linkStub.firstCall.args[0]).to.deep.equal({ _id: PROJECT_ID, linkedKnowledgeBaseId: 'kb-gone' });
+      expect(linkStub.firstCall.args[0]).to.deep.equal({ _id: PROJECT_ID, orgId: ORG_ID, linkedKnowledgeBaseId: 'kb-gone' });
     });
 
     const creationFailures: Array<{ status: number; ErrorType: new (...args: any[]) => Error }> = [

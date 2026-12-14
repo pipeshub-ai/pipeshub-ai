@@ -16,6 +16,7 @@ from app.config.constants.service import (
 )
 from app.config.key_value_store import KeyValueStore
 from app.services.messaging.config import RedisConfig
+from app.services.redis.config import key_namespace_from_env
 from app.utils.encryption.component_key import (
     COMPONENT_DOCUMENTS,
     component_identity,
@@ -38,6 +39,8 @@ class ConfigurationService:
     """Service to manage configuration using etcd or Redis store with caching."""
 
     def __init__(self, logger, key_value_store: KeyValueStore) -> None:
+        # Every service builds this at start-up, so a namespace Redis Cluster cannot hash stops the process here, whatever store it uses.
+        key_namespace_from_env()
         self.logger = logger
         self.logger.debug("🔧 Initializing ConfigurationService")
 
@@ -478,7 +481,7 @@ class ConfigurationService:
         (a route, so an outage answers 503). A store that answers False without
         raising is False either way."""
         try:
-            self.logger.info("📝 set_config called for key: %s (store type: %s)", key, type(self.store).__name__)
+            self.logger.debug("set_config called for key: %s (store type: %s)", key, type(self.store).__name__)
 
             # Store in KV store
             try:
@@ -497,7 +500,7 @@ class ConfigurationService:
                     else:
                         self._bump(key)
                         self.cache.pop(key, None)
-                self.logger.info("✅ Successfully set config for key: %s, now publishing cache invalidation", key)
+                self.logger.debug("Set config for key: %s, now publishing cache invalidation", key)
 
                 # Publish cache invalidation for other processes (Redis only)
                 await self._publish_cache_invalidation(key)

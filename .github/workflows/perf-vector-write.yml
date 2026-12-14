@@ -29,6 +29,11 @@ on:
       - 'backend/python/tests/perf/indexing_throughput/vector_write_gates.json'
       - 'backend/python/tests/unit/perf_tools/test_w1_ab_rule.py'
       - 'backend/python/tests/unit/perf_tools/test_perf_vector_write_workflow.py'
+      - 'backend/python/tests/perf/indexing_throughput/test_vector_write_client_cpu.py'
+      - 'backend/python/app/modules/transformers/point_writer.py'
+      - 'backend/python/app/modules/transformers/vectorstore.py'
+      - 'backend/python/app/modules/transformers/vector_budget.py'
+      - 'backend/python/app/services/vector_db/qdrant/utils.py'
   workflow_dispatch:
     inputs:
       gate:
@@ -73,7 +78,7 @@ jobs:
       - name: Rules and workflow self-tests
         working-directory: backend/python
         run: |
-          args=(tests/unit/perf_tools/test_w1_ab_rule.py tests/unit/perf_tools/test_perf_vector_write_workflow.py -p no:cacheprovider)
+          args=(tests/unit/perf_tools/test_w1_ab_rule.py tests/unit/perf_tools/test_perf_vector_write_workflow.py tests/perf/indexing_throughput/test_vector_write_client_cpu.py -p no:cacheprovider)
           # fails when a file does not import or holds no selected case
           python "$GITHUB_WORKSPACE/scripts/assert_no_skips.py" --collect "$RUNNER_TEMP/selftest-collected" "${args[@]}"
           python -m pytest "${args[@]}" -rs --junitxml="$RUNNER_TEMP/selftest-junit.xml"
@@ -91,6 +96,10 @@ jobs:
     env:
       # Routed through env (never interpolated into the shell); checked against the manifest's gate names before use.
       GATE_INPUT: ${{ github.event.inputs.gate }}
+      # The writer's gate cells (test_vector_write_gates.py) run only with this switch and need the Qdrant started below.
+      VECTOR_WRITE_PERF: '1'
+      VECTOR_WRITE_PERF_OUT: ${{ github.workspace }}/vector-write-gates.jsonl
+      QDRANT_IMAGE: qdrant/qdrant:v1.20.2@sha256:d277592721d2e3b73f9b797b53cf05e6a5bb2134f6d13fdbda4ca51782afbcac
     steps:
       - name: Checkout code
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -105,6 +114,17 @@ jobs:
       - name: Install the Python dependencies
         working-directory: backend/python
         run: requirements/install.sh dev --project . --editable
+
+      - name: Start Qdrant (one container, 2 CPUs, 2 GB)
+        run: |
+          docker run -d --name vw-qdrant --cpus 2 --memory 2g -p 6333:6333 -p 6334:6334 "$QDRANT_IMAGE"
+          for _ in $(seq 1 60); do
+            if curl -fs http://localhost:6333/readyz > /dev/null; then exit 0; fi
+            sleep 1
+          done
+          echo "Qdrant did not become ready" >&2
+          docker logs vw-qdrant | tail -n 30 >&2
+          exit 1
 
       - name: Select the gate's tests
         working-directory: backend/python
@@ -129,6 +149,19 @@ jobs:
         run: |
           [ -f "$RUNNER_TEMP/gate-collected" ] || exit 0    # nothing was built, so nothing was collected
           python3 scripts/assert_no_skips.py "$RUNNER_TEMP/gate-junit.xml" --collected "$RUNNER_TEMP/gate-collected"
+
+      - name: Remove the container
+        if: always()
+        run: docker rm -fv vw-qdrant || true
+
+      - name: Upload the gate rows
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: vector-write-gates-${{ github.run_id }}
+          path: ${{ github.workspace }}/vector-write-gates.jsonl
+          if-no-files-found: ignore
+          retention-days: 30
 
   w1-store-ab:
     name: W1 store-level A/B (real Qdrant)
