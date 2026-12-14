@@ -6,6 +6,7 @@ storage). The endpoints document in the key-value store names the address Node l
 PIPESHUB_NODE_ENDPOINT, which the service puts over the stored Node addresses. Renders with helm (skipped when absent).
 """
 
+import json
 import shutil
 import unittest
 
@@ -24,7 +25,7 @@ REMEDY = (
 )
 NO_CIDRS = "unless their pod network is trusted"  # the first refusal: no trusted pod network
 NO_NP = "needs networkPolicy.enabled=true"  # the second: a trusted pod network without a NetworkPolicy
-OPEN_RULE = "admits every source on port 3001"  # the third: an app ingress rule the trusted network would ride on
+OPEN_RULE = "admits every source in the trusted range on port 3001"  # the third: an app rule the trusted network would ride on
 
 
 def app_env(*args: str) -> dict:
@@ -152,6 +153,47 @@ class ParsingNodeEndpoint(unittest.TestCase):
         parsing_pod("--set", "parsing.enabled=true", *sets(*trusted, "networkPolicy.ingress[0].ports[0].port=3001", "networkPolicy.ingress[0].from[0].ipBlock.cidr=192.168.0.0/19"))
         parsing_pod("--set", "parsing.enabled=true", *sets(*trusted, "networkPolicy.ingress[0].ports[0].port=8088"))
         parsing_pod(*ON, *sets("networkPolicy.ingress[0].ports[0].port=3001"))
+
+    def test_a_rule_reaching_3001_by_range_name_or_wide_source_is_refused_too(self) -> None:
+        """Not only a missing `from` on the literal 3001: a port range over it, the port's name (`backend`) or any name,
+        a peer of empty selectors, and an ipBlock that overlaps the trusted range all admit its addresses on 3001."""
+        trusted = ("--set", "parsing.enabled=true", *sets(*self.DENY, self.CIDR, self.NP))
+
+        def rule(value: dict) -> list[str]:
+            return ["--set-json", "networkPolicy.ingress=" + json.dumps([value])]
+
+        refused = {
+            "range": {"ports": [{"port": 3000, "endPort": 3010}]},
+            "port name": {"ports": [{"port": "backend"}]},
+            "any source": {"from": [{"ipBlock": {"cidr": "0.0.0.0/0"}}], "ports": [{"port": 3001}]},
+            "the trusted range": {"from": [{"ipBlock": {"cidr": "10.244.0.0/16"}}], "ports": [{"port": 3001}]},
+            "inside the range": {"from": [{"ipBlock": {"cidr": "10.244.3.0/24"}}], "ports": [{"port": 3001}]},
+            "every namespace": {"from": [{"namespaceSelector": {}}], "ports": [{"port": 3001}]},
+            "every pod": {"from": [{"podSelector": {}}]},
+            "unreadable block": {"from": [{"ipBlock": {"cidr": "junk"}}], "ports": [{"port": 3001}]},
+        }
+        for name, value in refused.items():
+            with self.subTest(refused=name):
+                err = render_error(*trusted, *rule(value))
+                self.assertIn(OPEN_RULE, err)
+        rendered = {
+            "another block": {"from": [{"ipBlock": {"cidr": "192.168.0.0/19"}}], "ports": [{"port": 3001}]},
+            "an IPv6 block beside an IPv4 range": {"from": [{"ipBlock": {"cidr": "::/0"}}], "ports": [{"port": 3001}]},
+            "a range below": {"ports": [{"port": 8080, "endPort": 8090}]},
+            "labelled namespaces": {"from": [{"namespaceSelector": {"matchLabels": {"team": "monitoring"}}}], "ports": [{"port": 3001}]},
+            "labelled pods": {"from": [{"namespaceSelector": {}, "podSelector": {"matchLabels": {"app": "scraper"}}}]},
+        }
+        for name, value in rendered.items():
+            with self.subTest(rendered=name):
+                parsing_pod(*trusted, *rule(value))
+        err = render_error("--set", "parsing.enabled=true", *sets(*self.DENY, "config.internalRoutesTrustedCidrs=fd00::/8", self.NP), *rule({"from": [{"ipBlock": {"cidr": "::/0"}}]}))
+        self.assertIn(OPEN_RULE, err)
+        # The ingress controllers are sources on 3001 too.
+        for peer in ({"namespaceSelector": {}}, {"ipBlock": {"cidr": "10.0.0.0/8"}}):
+            with self.subTest(controller=peer):
+                err = render_error(*trusted, "--set-json", "networkPolicy.ingressControllers=" + json.dumps([peer]))
+                self.assertIn("networkPolicy.ingressControllers[0]", err)
+        parsing_pod(*trusted)  # the default controller peer names its namespace
 
     def test_pod_cidrs_trust_the_pod_network_for_the_paid_result_routes_only_with_parsing(self) -> None:
         """parsing.podCidrs is the pod network the parsing pods call from: added to the trusted list with parsing.enabled

@@ -1437,24 +1437,126 @@ addresses below read this form, so an address the API or the service would drop 
 {{- end -}}
 
 {{/*
-The first networkPolicy.ingress rule (as "networkPolicy.ingress[N]") that admits every source on the app's port 3001: no
-`from` (or an empty one) and no `ports`, 3001 among them, or a ports entry with no port (every port). Empty when there is none. A trusted pod network is narrowed to
-the parsing pods only by the app's network policy, and such a rule would open it to every address in the range.
+A CIDR as its address bits and prefix ("0101.../16"), IPv4 or IPv6; "" when it is not one. A bare address is a /32 or
+/128. Two CIDRs of one family overlap when their bits agree over the shorter prefix.
+*/}}
+{{- define "pipeshub-ai.cidrBits" -}}
+{{- $parts := splitList "/" (trim (toString .)) -}}
+{{- $addr := first $parts -}}
+{{- $bits := "" -}}
+{{- $max := 0 -}}
+{{- if regexMatch "^[0-9]{1,3}(\\.[0-9]{1,3}){3}$" $addr -}}
+{{- range (splitList "." $addr) -}}
+{{- $bits = printf "%s%08b" $bits (atoi .) -}}
+{{- end -}}
+{{- $max = 32 -}}
+{{- else -}}
+{{- $hex := replace ":" "" (include "pipeshub-ai.ipv6Expand" $addr) -}}
+{{- if eq (len $hex) 32 -}}
+{{- $nibble := dict "0" "0000" "1" "0001" "2" "0010" "3" "0011" "4" "0100" "5" "0101" "6" "0110" "7" "0111" "8" "1000" "9" "1001" "a" "1010" "b" "1011" "c" "1100" "d" "1101" "e" "1110" "f" "1111" -}}
+{{- range (splitList "" $hex) -}}
+{{- $bits = printf "%s%s" $bits (get $nibble .) -}}
+{{- end -}}
+{{- $max = 128 -}}
+{{- end -}}
+{{- end -}}
+{{- if and $bits (eq (len $bits) $max) -}}
+{{- $prefix := $max -}}
+{{- if eq (len $parts) 2 -}}
+{{- $prefix = -1 -}}
+{{- if regexMatch "^[0-9]{1,3}$" (last $parts) -}}
+{{- $prefix = atoi (last $parts) -}}
+{{- end -}}
+{{- end -}}
+{{- if and (ge $prefix 0) (le $prefix $max) (le (len $parts) 2) -}}
+{{- printf "%s/%d" $bits $prefix -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
+
+{{/*
+The first networkPolicy.ingress rule (as "networkPolicy.ingress[N]") that admits addresses of the trusted pod network on
+the app's port 3001, other than through a selector that names them. A trusted pod network is narrowed to the parsing pods
+only by the app's network policy, and such a rule would open it to every address in the range. The rule reaches 3001 when
+it lists no ports, or a port entry with no port, 3001, a range over it (endPort) or a name (the app names 3001 `backend`).
+It admits the range when it has no `from`, or a peer with only empty selectors, or an ipBlock that overlaps a trusted CIDR
+(its `except` is not read) or cannot be read. networkPolicy.ingressControllers peers, which the app policy admits on 3001,
+are read the same way. Empty when there is none.
 */}}
 {{- define "pipeshub-ai.openAppIngressRule" -}}
+{{- $trusted := list -}}
+{{- range (splitList "," (include "pipeshub-ai.internalRoutesTrustedCidrs" .)) -}}
+{{- with include "pipeshub-ai.cidrBits" . -}}
+{{- $trusted = append $trusted . -}}
+{{- end -}}
+{{- end -}}
 {{- $found := "" -}}
 {{- range $i, $rule := (.Values.networkPolicy.ingress | default list) -}}
-{{- if and (not $found) (kindIs "map" $rule) (not $rule.from) -}}
-{{- $ports := list -}}
+{{- if and (not $found) (kindIs "map" $rule) -}}
+{{- $onPort := not $rule.ports -}}
 {{- range ($rule.ports | default list) -}}
-{{- if and (kindIs "map" .) .port -}}
-{{- $ports = append $ports (toString .port) -}}
+{{- if or (not (kindIs "map" .)) (not .port) -}}
+{{- $onPort = true -}}
+{{- else if not (regexMatch "^[0-9]+$" (toString .port)) -}}
+{{- $onPort = true -}}
+{{- else if eq (int .port) 3001 -}}
+{{- $onPort = true -}}
+{{- else if and .endPort (le (int .port) 3001) (ge (int .endPort) 3001) -}}
+{{- $onPort = true -}}
+{{- end -}}
+{{- end -}}
+{{- $open := not $rule.from -}}
+{{- range ($rule.from | default list) -}}
+{{- if not (kindIs "map" .) -}}
+{{- $open = true -}}
+{{- else if .ipBlock -}}
+{{- $block := include "pipeshub-ai.cidrBits" (toString (dig "cidr" "" .ipBlock)) -}}
+{{- if not $block -}}
+{{- $open = true -}}
 {{- else -}}
-{{- $ports = append $ports "3001" -}}
+{{- $b := splitList "/" $block -}}
+{{- range $trusted -}}
+{{- $t := splitList "/" . -}}
+{{- if eq (len (first $t)) (len (first $b)) -}}
+{{- $m := min (atoi (last $t)) (atoi (last $b)) -}}
+{{- if eq (substr 0 (int $m) (first $t)) (substr 0 (int $m) (first $b)) -}}
+{{- $open = true -}}
 {{- end -}}
 {{- end -}}
-{{- if or (not $rule.ports) (has "3001" $ports) -}}
+{{- end -}}
+{{- end -}}
+{{- else if and (empty .podSelector) (empty .namespaceSelector) -}}
+{{- $open = true -}}
+{{- end -}}
+{{- end -}}
+{{- if and $onPort $open -}}
 {{- $found = printf "networkPolicy.ingress[%d]" $i -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
+{{- /* networkPolicy.ingressControllers render as peers on 3001 and 8088: read them as sources the same way. */ -}}
+{{- range $i, $peer := (.Values.networkPolicy.ingressControllers | default list) -}}
+{{- if not $found -}}
+{{- if not (kindIs "map" $peer) -}}
+{{- $found = printf "networkPolicy.ingressControllers[%d]" $i -}}
+{{- else if $peer.ipBlock -}}
+{{- $block := include "pipeshub-ai.cidrBits" (toString (dig "cidr" "" $peer.ipBlock)) -}}
+{{- if not $block -}}
+{{- $found = printf "networkPolicy.ingressControllers[%d]" $i -}}
+{{- else -}}
+{{- $b := splitList "/" $block -}}
+{{- range $trusted -}}
+{{- $t := splitList "/" . -}}
+{{- if eq (len (first $t)) (len (first $b)) -}}
+{{- $m := min (atoi (last $t)) (atoi (last $b)) -}}
+{{- if eq (substr 0 (int $m) (first $t)) (substr 0 (int $m) (first $b)) -}}
+{{- $found = printf "networkPolicy.ingressControllers[%d]" $i -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
+{{- else if and (empty $peer.podSelector) (empty $peer.namespaceSelector) -}}
+{{- $found = printf "networkPolicy.ingressControllers[%d]" $i -}}
 {{- end -}}
 {{- end -}}
 {{- end -}}

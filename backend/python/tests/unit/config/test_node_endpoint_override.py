@@ -152,6 +152,16 @@ async def test_a_component_with_sealed_endpoints_ignores_the_override(monkeypatc
 SIGNED = "http://localhost:3001/api/v1/document/internal/paid-results/rec-1/files/ocr_page/a.json?bump=1&ifMatch=%22e%22"
 
 
+async def test_the_stored_origin_read_is_bounded_in_age(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A missed invalidation must not keep an old storage origin forever: the cached read carries a finite age bound."""
+    monkeypatch.setenv("PIPESHUB_NODE_ENDPOINT", APP)
+    service, read = _service()
+    await service.rewrite_node_served_url(SIGNED)
+    assert read.await_args.kwargs.get("use_cache") is True
+    age = read.await_args.kwargs.get("max_age_seconds")
+    assert age is not None and 0 < age <= 300
+
+
 async def test_a_file_url_signed_with_the_stored_node_address_follows_the_override(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("PIPESHUB_NODE_ENDPOINT", APP)
     service, _ = _service()

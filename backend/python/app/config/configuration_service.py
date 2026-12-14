@@ -144,6 +144,10 @@ def with_node_endpoint(document: ConfigValue, url: str) -> ConfigValue:
     return merged
 
 
+
+# How stale the cached endpoints document may be when rewrite_node_served_url compares a signed URL's origin with it.
+_STORED_ORIGIN_MAX_AGE_S = 60.0
+
 class ConfigurationService:
     """Service to manage configuration using etcd or Redis store with caching."""
 
@@ -248,7 +252,10 @@ class ConfigurationService:
         override = node_endpoint_override()
         if override is None:
             return url
-        stored = await self._get_config_stored(config_node_constants.ENDPOINTS.value, None, use_cache=True)
+        # Bounded in age: a missed invalidation must not keep comparing against an old storage origin.
+        stored = await self._get_config_stored(
+            config_node_constants.ENDPOINTS.value, None, use_cache=True, max_age_seconds=_STORED_ORIGIN_MAX_AGE_S,
+        )
         entry = stored.get("storage") if isinstance(stored, dict) else None
         signed_with = entry.get("endpoint") if isinstance(entry, dict) else None
         wanted = _origin(signed_with) if isinstance(signed_with, str) else None
