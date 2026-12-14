@@ -729,7 +729,7 @@ class TestCreateAppUsers:
 
         await connector._create_app_users()
 
-        connector.data_entities_processor.get_user_by_user_id.assert_awaited_once_with("user-42")
+        connector.data_entities_processor.get_user_by_user_id.assert_awaited_once_with("user-42", org_id="org-pg-1")
         connector.data_entities_processor.on_new_app_users.assert_awaited_once()
         app_users_arg = connector.data_entities_processor.on_new_app_users.call_args[0][0]
         assert len(app_users_arg) == 1
@@ -3611,8 +3611,8 @@ class TestGetFilterOptions:
         connector = _make_connector()
         connector.data_source = None
 
-        result = await connector.get_filter_options("tables")
-        assert result.success is False
+        with pytest.raises(RuntimeError, match="PostgreSQL data source not initialized"):
+            await connector.get_filter_options("tables")
 
 
 # ===========================================================================

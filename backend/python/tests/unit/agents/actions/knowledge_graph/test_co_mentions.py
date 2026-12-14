@@ -16,6 +16,7 @@ from app.modules.retrieval.entity_permissions import (
     EntityRecordPage,
 )
 from tests.support.settle import settle
+from tests.unit.agents.actions.knowledge_graph.policy_fakes import full_mode
 
 ACME = "e-acme"
 
@@ -46,7 +47,7 @@ _ROWS = [
 @pytest.fixture
 def listing(monkeypatch: pytest.MonkeyPatch) -> AsyncMock:
     monkeypatch.setattr(co_mentions, "load_entity_access_context", AsyncMock(return_value=MagicMock(org_id="org")))
-    monkeypatch.setattr(co_mentions, "_named_entities_enabled", AsyncMock(return_value=True))
+    monkeypatch.setattr(co_mentions, "knowledge_graph_policy_in", lambda _state: full_mode(named_entities=True))
     monkeypatch.setattr(co_mentions, "resolve_frontend_url", AsyncMock(return_value=None))
     page = AsyncMock(return_value=EntityRecordPage(records=[_record("r1"), _record("r2"), _record("r3")], next_cursor=None))
     monkeypatch.setattr(co_mentions, "list_accessible_entity_records", page)
@@ -173,7 +174,7 @@ async def test_a_slow_later_id_keeps_the_records_already_listed_as_a_sample(
 async def test_extraction_off_or_no_ids_is_refused(listing: AsyncMock, monkeypatch: pytest.MonkeyPatch) -> None:
     ok, body = await co_mentions.execute_find_co_mentioned_entities(_state(), entity_ids=[" "])
     assert not ok and "entity_ids" in body
-    monkeypatch.setattr(co_mentions, "_named_entities_enabled", AsyncMock(return_value=False))
+    monkeypatch.setattr(co_mentions, "knowledge_graph_policy_in", lambda _state: full_mode(named_entities=False))
     assert await co_mentions.execute_find_co_mentioned_entities(_state(), entity_ids=[ACME]) == (
         False, co_mentions.NAMED_ENTITIES_DISABLED_MSG,
     )
@@ -510,3 +511,16 @@ async def test_an_id_whose_type_is_not_found_leaves_the_count_a_sample(
     # One id, or every id typed: nothing undecided, so the count stays whole.
     ok, body = await co_mentions.execute_find_co_mentioned_entities(_state(), entity_ids=[ACME])
     assert ok and "counted over all 2 readable records" in body
+
+
+async def test_with_record_query_on_the_next_step_names_find_records(
+    listing: AsyncMock, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """find_records_by_entity is withdrawn there, so the hint must not send the model to it."""
+    from dataclasses import replace
+
+    monkeypatch.setattr(
+        co_mentions, "knowledge_graph_policy_in", lambda _state: replace(full_mode(named_entities=True), record_query=True),
+    )
+    ok, body = await co_mentions.execute_find_co_mentioned_entities(_state(), entity_ids=[ACME])
+    assert ok and "knowledgegraph__find_records(where=" in body and "find_records_by_entity" not in body

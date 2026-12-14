@@ -6,7 +6,7 @@ The real skills router runs with the real `fetch_caller_role`, which asks a fake
 versions} x {custom skill, seeded builtin, skill stored as builtin before builtins were reserved}
 is checked against the rule, and a refusal must leave the stored skill unchanged. The admin
 role cannot be supplied by headers, query, body or frontmatter, and a Node that is down
-leaves only the creator's own actions.
+leaves only the creator's own actions: an action that needs the admin role is a 503 and changes nothing.
 
 Runs on Neo4j and ArangoDB (backend-matrix). Environment: NEO4J_IT_URI, NEO4J_IT_PASSWORD,
 ARANGO_IT_URL, ARANGO_IT_PASSWORD. SKILLS_IT_NODE_PORT moves the fake Node (default 20231).
@@ -224,11 +224,15 @@ async def test_admin_flag_cannot_be_smuggled(provider, node) -> None:
 async def test_node_down_fails_closed(provider) -> None:
     org = f"it-perm-{uuid.uuid4().hex[:8]}"
     await _setup(provider, org)
+    keys = [f"{org}_{name}" for name in TYPES.values()]
+    before = [await provider.get_document(key, "agentSkills") for key in keys]
     app = _app(provider, {"ORG": org, "ORG2": org + "-2"}, node_up=False)
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://it") as c:
         h = {"Authorization": "Bearer tok-admin"}
         r1 = (await c.post("/api/v1/skills/it-custom/disable", headers=h)).status_code
         r2 = (await c.post("/api/v1/skills/it-seeded/disable", headers=h)).status_code
         r3 = (await c.delete("/api/v1/skills/it-legacy", headers=h)).status_code
+        unchanged = [await provider.get_document(key, "agentSkills") for key in keys] == before
         r4 = (await c.post("/api/v1/skills/it-custom/disable", headers={"Authorization": "Bearer tok-a"})).status_code
-    assert (r1, r2, r3, r4) == (404, 403, 404, 200)
+    # The administrator's actions need their role, which Node cannot give: "try again", not "no", and nothing changes.
+    assert (r1, r2, r3, r4, unchanged) == (503, 503, 503, 200, True)

@@ -43,6 +43,7 @@ from app.connectors.api.router import (
 )
 from app.connectors.core.registry.connector_builder import ConnectorScope
 from app.models.entities import RecordType
+from app.utils.user_messages import action_failed
 from tests.support.record_access import InMemoryRecordAccess
 
 # ---------------------------------------------------------------------------
@@ -161,7 +162,7 @@ class TestGetRecordStream:
         with (
             patch("asyncio.create_subprocess_exec", new_callable=AsyncMock, return_value=mock_process),
             patch("os.path.exists", return_value=True),
-            patch("tempfile.mkdtemp", return_value=tempfile.gettempdir()),
+            patch(f"{_ROUTER}.owned_mkdtemp", return_value=tempfile.gettempdir()),
             patch("builtins.open", create=True) as mock_open,
             patch(f"{_ROUTER}.create_stream_record_response") as mock_stream,
         ):
@@ -583,7 +584,7 @@ class TestConvertBufferToPdfStream:
             with pytest.raises(HTTPException) as exc:
                 await convert_buffer_to_pdf_stream(buffer, "file.pptx", "pptx")
             assert exc.value.status_code == HttpStatusCode.INTERNAL_SERVER_ERROR.value
-            assert "Unsupported buffer type" in exc.value.detail
+            assert exc.value.detail == action_failed("open this file")
 
     @pytest.mark.asyncio
     async def test_pdf_path_not_found_fallback_to_listdir(self):
@@ -1474,15 +1475,15 @@ class TestStreamRecordDeepPaths:
         assert access.asked_about == []
 
     @pytest.mark.asyncio
-    async def test_access_denied_raises_403(self):
-        """User has no access to record -> 403."""
+    async def test_access_denied_raises_404(self) -> None:
+        """User has no access to record -> 404."""
         req, record, gp, cs, conn_obj = self._setup()
         InMemoryRecordAccess().user("u1", "org-1").record("rec-1", "org-1").serve(gp)
 
         from app.connectors.api.router import stream_record
         with pytest.raises(HTTPException) as exc:
             await stream_record(req, "rec-1", convertTo=None, version=None, graph_provider=gp, config_service=cs)
-        assert exc.value.status_code == HttpStatusCode.FORBIDDEN.value
+        assert exc.value.status_code == HttpStatusCode.NOT_FOUND.value
 
     @pytest.mark.asyncio
     async def test_connector_disabled_raises_unhealthy(self):

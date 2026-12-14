@@ -19,6 +19,7 @@ import {
 } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import en from '@/lib/i18n/locales/en-US.json';
+import { ErrorType } from '@/lib/api/api-error';
 
 // jsdom has no matchMedia; useIsMobile needs it to resolve the touch-target size.
 Object.defineProperty(window, 'matchMedia', {
@@ -32,11 +33,15 @@ Object.defineProperty(window, 'matchMedia', {
   }),
 });
 
+const toastError = vi.fn(() => 'toast-1');
 vi.mock('@/lib/store/toast-store', () => {
   const addToast = vi.fn();
   const state = { addToast };
   return {
     useToastStore: (selector: (s: typeof state) => unknown) => selector(state),
+    // What `toastApiFailure` raises a failed load's toast through.
+    toast: { error: toastError, update: vi.fn() },
+    isToastActive: () => false,
   };
 });
 
@@ -56,7 +61,10 @@ vi.mock('react-i18next', () => {
       : cur;
   };
   const value = { i18n: { language: 'en-US' }, t };
-  return { useTranslation: () => value };
+  return {
+    initReactI18next: { type: '3rdParty', init: () => undefined },
+    useTranslation: () => value,
+  };
 });
 
 const listDelegations = vi.fn();
@@ -245,11 +253,19 @@ describe('ServiceAccountDelegationsPanel', () => {
         },
       ],
     });
-    listEvents.mockRejectedValue(new Error('log unavailable'));
+    // What the API client rejects with: the server's own words (a local Error's are not shown).
+    listEvents.mockRejectedValue({ type: ErrorType.SERVER_ERROR, statusCode: 503, message: 'log unavailable' });
 
     renderPanel();
 
     await waitFor(() => expect(screen.getByText('A Person')).toBeTruthy());
+    // The log's failure is still said, under the panel's own title.
+    await waitFor(() =>
+      expect(toastError).toHaveBeenCalledWith(
+        en.workspace.serviceAccounts.delegations.loadErrorTitle,
+        expect.objectContaining({ description: 'Log unavailable.' })
+      )
+    );
   });
 
   it('ignores a slower load that would undo a grant just made', async () => {

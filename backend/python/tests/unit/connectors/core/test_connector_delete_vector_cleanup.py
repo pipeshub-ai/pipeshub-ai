@@ -12,10 +12,14 @@ from __future__ import annotations
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
+import pytest
+
 from app.connectors.core.base.data_processor.data_source_entities_processor import (
     DataSourceEntitiesProcessor,
 )
 from tests.support.record_access import InMemoryRecordAccess
+
+pytestmark = pytest.mark.usefixtures("hard_delete_by_default")  # these cover the hard delete
 
 
 def _processor(store: AsyncMock) -> DataSourceEntitiesProcessor:

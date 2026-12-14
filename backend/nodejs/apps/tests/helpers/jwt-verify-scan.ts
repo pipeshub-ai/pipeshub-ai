@@ -239,10 +239,12 @@ export function findVerifyCalls(source: string): VerifyCall[] {
   return calls;
 }
 
-export function sourceFiles(dir: string): string[] {
+/** Every `.ts` file under `dir`, but none under a directory of `skip` (absolute paths). */
+export function sourceFiles(dir: string, skip: readonly string[] = []): string[] {
+  if (skip.includes(dir)) return [];
   return fs.readdirSync(dir, { withFileTypes: true }).flatMap((entry) => {
     const full = path.join(dir, entry.name);
-    if (entry.isDirectory()) return sourceFiles(full);
+    if (entry.isDirectory()) return sourceFiles(full, skip);
     return entry.name.endsWith('.ts') ? [full] : [];
   });
 }
@@ -256,9 +258,11 @@ export function unlistedVerifyCalls(
   dir: string,
   base: string,
   allowed: Record<string, readonly string[]>,
+  /** Directories under `dir` another contract test checks (absolute paths), which this one leaves unread. */
+  skip: readonly string[] = [],
 ): string[] {
   const found: string[] = [];
-  for (const file of sourceFiles(dir)) {
+  for (const file of sourceFiles(dir, skip)) {
     const rel = path.relative(base, file).split(path.sep).join('/');
     const remaining = [...(allowed[rel] ?? [])];
     for (const call of findVerifyCalls(fs.readFileSync(file, 'utf8'))) {
@@ -309,9 +313,11 @@ export function unlistedLibraryMentions(
   base: string,
   mayNameLibrary: readonly string[],
   verifiers: Record<string, readonly string[]>,
+  /** As for `unlistedVerifyCalls`. */
+  skip: readonly string[] = [],
 ): string[] {
   const found: string[] = [];
-  for (const file of sourceFiles(dir)) {
+  for (const file of sourceFiles(dir, skip)) {
     const rel = path.relative(base, file).split(path.sep).join('/');
     if (mayNameLibrary.includes(rel) || rel in verifiers) continue;
     const lines = findLibraryMentions(fs.readFileSync(file, 'utf8'));

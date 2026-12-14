@@ -1524,6 +1524,7 @@ export function describeClaimCases(
       expect(after.requires?.schemaVersion).to.equal(RUN_SPEC_SCHEMA_VERSION);
       expect([...(after.attemptFeatures ?? [])].sort()).to.deep.equal([
         'agent_code',
+        'answers_only_history',
         'approval_edits',
         'assistant_agent',
         'caller',
@@ -1549,6 +1550,7 @@ export function describeClaimCases(
         'mcp_first_use',
         'model_fallback',
         'output_locale',
+        'pinned_history',
         'region_aware',
         'release_pin',
         'resolved_config',
@@ -1561,6 +1563,7 @@ export function describeClaimCases(
         'steering_references',
         'trace_content',
         'trigger_context',
+        'turn_filters',
         'turn_labels',
         'vendor_signin',
         'workspace_forks',

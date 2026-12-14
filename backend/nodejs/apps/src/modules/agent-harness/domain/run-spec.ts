@@ -367,6 +367,19 @@ export const RESOLVED_CONFIG_FEATURE = 'resolved_config' as const;
 
 /** FU4: a spec pinning where the run was started (`x.pipeshub.surface`); an older worker's strict model refuses it. */
 export const RUN_SURFACE_FEATURE = 'run_surface' as const;
+/**
+ * A run admitted in a chat others read (`readByOthers`): the worker gives its model the earlier turns' questions and
+ * answers' text only, never their tool calls, results or reference data (`x.pipeshub.history`). Decided per run, as
+ * the chat is when the turn starts; not a session feature.
+ */
+export const ANSWERS_ONLY_HISTORY_FEATURE = 'answers_only_history' as const;
+
+/**
+ * A run whose host chose its earlier turns and pinned them on its input (`previousConversations`): the worker gives
+ * its model exactly those, then the run's own turn, and nothing else of the session's journal (`x.pipeshub.history`
+ * `pinned`). Decided per run; supersedes `answers_only_history`.
+ */
+export const PINNED_HISTORY_FEATURE = 'pinned_history' as const;
 
 /**
  * C2.07: a spec pinning what the run was admitted under (`x.pipeshub.release`)
@@ -677,9 +690,16 @@ function grantedKnowledge(
     definition.knowledge
       .filter((item) => item.isKb === isKb)
       .map((item) => item.connectorId);
+  // A collection may arrive under `apps` like any other app (the composer sends it there): move it to `kb`, the bucket
+  // it is checked against, as main's `resolve_agent_filters` does. Left in `apps`, it matched nothing.
+  const ownKb = new Set(own(true));
+  const collections = (apps ?? []).filter((id) => ownKb.has(id));
   const knowledge = {
-    apps: narrowed(own(false), apps),
-    kb: narrowed(own(true), kb),
+    apps: narrowed(own(false), apps?.filter((id) => !ownKb.has(id)) ?? null),
+    kb: narrowed(
+      own(true),
+      collections.length > 0 ? [...(kb ?? []), ...collections] : kb,
+    ),
     strictScope: true,
     ...selection,
   };
@@ -962,6 +982,12 @@ export function resolveRunSpec(
     ...(subject.audience !== undefined && subject.audience !== null
       ? { audience: structuredClone(subject.audience) }
       : {}),
+    // Only a worker that reads it claims a run that carries it.
+    ...((run.requires?.features ?? []).includes(PINNED_HISTORY_FEATURE)
+      ? { history: { earlierTurns: 'pinned' as const } }
+      : (run.requires?.features ?? []).includes(ANSWERS_ONLY_HISTORY_FEATURE)
+        ? { history: { earlierTurns: 'answers' as const } }
+        : {}),
     ...(subject.memory !== undefined && subject.memory !== null
       ? { memory: structuredClone(subject.memory) }
       : {}),

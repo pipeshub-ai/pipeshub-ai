@@ -10,9 +10,7 @@ import {
   pauseCrawlingJob,
   resumeCrawlingJob,
   getQueueStats,
-  handleConnectorResponse,
 } from '../../../../src/modules/crawling_manager/controller/cm_controller'
-import { NotFoundError } from '../../../../src/libs/errors/http.errors'
 
 // ---------------------------------------------------------------------------
 // Helpers
@@ -76,79 +74,6 @@ function createMockAppConfig(): any {
 describe('Crawling Manager Controller', () => {
   afterEach(() => {
     sinon.restore()
-  })
-
-  // -----------------------------------------------------------------------
-  // handleConnectorResponse
-  // -----------------------------------------------------------------------
-  describe('handleConnectorResponse', () => {
-    it('should throw when response status is not 200', () => {
-      const connectorResponse = {
-        statusCode: 500,
-        data: { message: 'Error' },
-      }
-
-      expect(() => {
-        handleConnectorResponse(connectorResponse, 'test operation', 'test failure')
-      }).to.throw()
-    })
-
-    it('should throw NotFoundError when data is null', () => {
-      const connectorResponse = {
-        statusCode: 200,
-        data: null,
-      }
-
-      expect(() => {
-        handleConnectorResponse(connectorResponse, 'test op', 'not found')
-      }).to.throw()
-    })
-
-    it('should return connector data on success', () => {
-      const connectorResponse = {
-        statusCode: 200,
-        data: {
-          connector: { _key: 'c-1', scope: 'team', createdBy: 'user-1' },
-        },
-      }
-
-      const result = handleConnectorResponse(connectorResponse, 'get connector', 'not found')
-      expect(result).to.have.property('_key', 'c-1')
-    })
-
-    it('should return connector with personal scope', () => {
-      const connectorResponse = {
-        statusCode: 200,
-        data: {
-          connector: { _key: 'c-2', scope: 'personal', createdBy: 'user-2' },
-        },
-      }
-
-      const result = handleConnectorResponse(connectorResponse, 'get connector', 'not found')
-      expect(result).to.have.property('scope', 'personal')
-    })
-
-    it('should handle 400 status code', () => {
-      const connectorResponse = {
-        statusCode: 400,
-        data: { message: 'Bad request' },
-      }
-
-      expect(() => {
-        handleConnectorResponse(connectorResponse, 'create', 'failed')
-      }).to.throw()
-    })
-
-    it('should handle 404 status code', () => {
-      const connectorResponse = {
-        statusCode: 404,
-        data: { message: 'Not found' },
-      }
-
-      expect(() => {
-        handleConnectorResponse(connectorResponse, 'get', 'not found')
-      }).to.throw()
-    })
   })
 
   // -----------------------------------------------------------------------
@@ -218,6 +143,33 @@ describe('Crawling Manager Controller', () => {
       expect(mockService.scheduleJob.calledOnce).to.be.true
       expect(mockService.scheduleJob.firstCall.args[0]).to.equal('Web')
       expect(res.json.firstCall.args[0].data.connector).to.equal('Web')
+    })
+
+    it('schedules when the connector read answers 201 with the connector', async () => {
+      const mockService = createMockCrawlingService()
+      const connectorUtils = require('../../../../src/modules/tokens_manager/utils/connector.utils')
+      sinon.stub(connectorUtils, 'executeConnectorCommand').resolves({
+        statusCode: 201,
+        data: { connector: { type: 'Web', scope: 'team', createdBy: 'user-1' } },
+      })
+      sinon.stub(
+        require('../../../../src/modules/tokens_manager/controllers/connector.controllers'),
+        'isUserAdmin',
+      ).resolves(true)
+
+      const handler = scheduleCrawlingJob(mockService, createMockAppConfig())
+      const req = createMockRequest({
+        params: { connector: 'web', connectorId: 'conn-1' },
+        body: { scheduleConfig: { scheduleType: 'daily', hour: 2, minute: 0 } },
+      })
+      const res = createMockResponse()
+      const next = createMockNext()
+
+      await handler(req, res, next)
+
+      expect(next.called, String(next.firstCall?.args[0]?.message)).to.be.false
+      expect(mockService.scheduleJob.calledOnce).to.be.true
+      expect(res.status.calledWith(201)).to.be.true
     })
 
     it('refuses to schedule a connector whose type is unknown', async () => {

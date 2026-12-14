@@ -17,6 +17,7 @@ from fastapi import HTTPException
 import app.edition_config  # noqa: F401 - binds the routes in the order their circular imports need
 from app.config.configuration_service import ConfigurationService
 from app.utils import error_class
+from app.utils.env_flags import CONTROL_PLANE_CREDENTIALS
 from tests.unit.connectors.test_oauth_config_read_outage import LOG, FlakyKV, _refusal
 
 INSTANCES = "/services/toolset-instances"
@@ -31,6 +32,7 @@ LOAD, SAVE_REREAD = 1, 2  # reads of INSTANCES: the mutation load, then the re-r
 async def kv(monkeypatch: pytest.MonkeyPatch) -> FlakyKV:
     import secrets
     monkeypatch.setenv("SECRET_KEY", secrets.token_urlsafe(32))
+    monkeypatch.delenv(CONTROL_PLANE_CREDENTIALS, raising=False)
     store = FlakyKV()
     await store.create_key(INSTANCES, [A1, A2, B1])
     await store.create_key(SIGN_IN, {"isAuthenticated": True, "credentials": {"access_token": "t"}})
@@ -105,15 +107,16 @@ async def test_a_failed_reread_refuses_and_keeps_every_orgs_instances(
     _assert_retry_later(refusal)
 
 
-async def test_a_delete_whose_save_fails_keeps_the_instances_sign_ins(kv: FlakyKV, config: ConfigurationService) -> None:
+async def test_a_delete_whose_save_fails_keeps_the_instance_listed(kv: FlakyKV, config: ConfigurationService) -> None:
     kv.fail_reads[INSTANCES] = {SAVE_REREAD}
     with _admin_of_org_a():
         refusal = await _refusal(_delete(config))
     _assert_retry_later(refusal)
-    assert kv.saved(SIGN_IN) is not None, "the instance is still listed, so its users' sign-ins must still be there"
+    assert _ids(kv) == ["a-1", "a-2", "b-1"], "the instance stays listed, so the delete can be sent again"
+    assert kv.saved(SIGN_IN) is None, "its sign-ins go before the list is saved"
 
 
-async def test_a_delete_whose_write_fails_keeps_the_instances_sign_ins(
+async def test_a_delete_whose_write_fails_keeps_the_instance_listed(
     kv: FlakyKV, config: ConfigurationService,
 ) -> None:
     real_create = kv.create_key
@@ -127,8 +130,8 @@ async def test_a_delete_whose_write_fails_keeps_the_instances_sign_ins(
     with _admin_of_org_a():
         refusal = await _refusal(_delete(config))
     assert isinstance(refusal, HTTPException) and refusal.status_code == 500
-    assert _ids(kv) == ["a-1", "a-2", "b-1"]
-    assert kv.saved(SIGN_IN) is not None, "the instance is still listed, so its users' sign-ins must still be there"
+    assert _ids(kv) == ["a-1", "a-2", "b-1"], "the instance stays listed, so the delete can be sent again"
+    assert kv.saved(SIGN_IN) is None, "its sign-ins go before the list is saved"
 
 
 async def test_control_a_healthy_delete_removes_only_its_instance_and_sign_ins(

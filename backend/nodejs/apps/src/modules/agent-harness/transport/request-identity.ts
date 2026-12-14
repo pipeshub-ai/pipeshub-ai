@@ -34,10 +34,11 @@ export const KNOWLEDGE_LIMITED_MESSAGE =
 
 /**
  * How the caller authenticated (x.pipeshub `via`, audited), read only from
- * what the auth middleware verified: a scoped service token (the Slack bot)
- * or a service-account identity is `service`, an OAuth access token is `pat`
- * or `oauth_app` by its client, anything else a user session. The body is
- * never consulted.
+ * what the auth middleware verified: a scoped service token (the Slack bot),
+ * a service-account identity or an OAuth token with no person behind it (an
+ * app's client_credentials token, a service account's own token) is
+ * `service`; any other OAuth access token is `pat` or `oauth_app` by its
+ * client; anything else a user session. The body is never consulted.
  */
 export function requestVia(req: Request): RunVia {
   const verified = req as Request & {
@@ -45,9 +46,11 @@ export function requestVia(req: Request): RunVia {
     user?: Record<string, unknown>;
   };
   const user = verified.user;
+  const kind = user?.['principalKind'];
   if (
     (verified.tokenPayload !== undefined && verified.tokenPayload !== null) ||
-    user?.['isServiceAccount'] === true
+    user?.['isServiceAccount'] === true ||
+    (kind !== undefined && kind !== 'human')
   ) {
     return 'service';
   }

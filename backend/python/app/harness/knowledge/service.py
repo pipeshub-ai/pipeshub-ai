@@ -152,7 +152,7 @@ class KnowledgePublications:
         if key is None:
             return False
         if container.collection == CollectionNames.APPS.value:
-            return await self._graph.get_user_kb_permission(container.key, key) == _OWNER
+            return await self._graph.get_user_kb_permission(container.key, key, org_id=caller.org_id) == _OWNER
         edge = await self._graph.get_edge(
             key, CollectionNames.USERS.value, container.key, container.collection, CollectionNames.PERMISSION.value
         )

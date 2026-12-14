@@ -7,6 +7,7 @@ import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
 import { LoadingButton } from '@/app/components/ui/loading-button';
 import { WorkspaceRightPanel } from '../../../components';
 import { toast } from '@/lib/store/toast-store';
+import { toastApiFailure } from '@/lib/api';
 import { useSkillsStore } from '../store';
 import { SkillsApi, isCandidateGoneError } from '../api';
 import type { SkillCandidate } from '../types';
@@ -38,8 +39,8 @@ export function SkillCandidatesPanel() {
     setLoading(true);
     try {
       setCandidates(await SkillsApi.getPendingCandidates());
-    } catch {
-      toast.error(t('workspace.skills.toasts.loadError'));
+    } catch (error) {
+      toastApiFailure(error, t('workspace.skills.toasts.loadError'));
     } finally {
       setLoading(false);
     }
@@ -61,7 +62,7 @@ export function SkillCandidatesPanel() {
         toast.info(t('workspace.skills.toasts.candidateGone'));
         await refresh();
       } else {
-        toast.error(t('workspace.skills.toasts.candidateActionError'));
+        toastApiFailure(error, t('workspace.skills.toasts.candidateActionError'));
       }
     } finally {
       setBusyId(null);
@@ -79,7 +80,7 @@ export function SkillCandidatesPanel() {
         toast.info(t('workspace.skills.toasts.candidateGone'));
         await refresh();
       } else {
-        toast.error(t('workspace.skills.toasts.candidateActionError'));
+        toastApiFailure(error, t('workspace.skills.toasts.candidateActionError'));
       }
     } finally {
       setBusyId(null);

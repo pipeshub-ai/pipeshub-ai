@@ -29,10 +29,11 @@ export function JobsTabs({ view, waiting, onViewChange }: { view: JobsView; wait
         }}
       >
         <SidebarExpandButton placement="inline" />
-        <h1 style={{ margin: 0, fontSize: 'var(--font-size-2)', fontWeight: 'var(--font-weight-medium)', color: 'var(--slate-12)', whiteSpace: 'nowrap' }}>
-          {t('jobsPage.title')}
-        </h1>
-        <Tabs.List aria-label={t('jobsPage.tabsLabel')} size="2" style={{ boxShadow: 'none', marginInlineStart: 'var(--space-3)' }}>
+        {/* A visible title would read "Jobs" next to the "Jobs" tab; the page still needs its h1 for screen readers. */}
+        <VisuallyHidden>
+          <h1>{t('jobsPage.title')}</h1>
+        </VisuallyHidden>
+        <Tabs.List aria-label={t('jobsPage.tabsLabel')} size="2" style={{ boxShadow: 'none' }}>
           <Tabs.Trigger
             value="needs-you"
             style={{ minHeight: 44 }}

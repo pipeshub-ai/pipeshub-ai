@@ -32,6 +32,36 @@ describe('EncryptionService', () => {
     })
   })
 
+  describe('getInstance without a key', () => {
+    it('does not poison a later call that has a key', () => {
+      EncryptionService.getInstance(algorithm, undefined as unknown as string)
+      const keyed = EncryptionService.getInstance(algorithm, secretKey)
+      const sealed = keyed.encrypt('hello')
+      expect(keyed.decrypt(sealed)).to.equal('hello')
+      expect(EncryptionService.getInstance(algorithm, secretKey)).to.equal(keyed)
+    })
+
+    it('does not replace an instance that already has a key', () => {
+      const keyed = EncryptionService.getInstance(algorithm, secretKey)
+      expect(EncryptionService.getInstance(algorithm, '')).to.equal(keyed)
+      expect(keyed.decrypt(keyed.encrypt('x'))).to.equal('x')
+    })
+
+    it('answers an instance that fails loudly on use, with a clear error', () => {
+      const keyless = EncryptionService.getInstance(algorithm, '')
+      expect(keyless).to.be.instanceOf(EncryptionService)
+      expect(() => keyless.encrypt('x')).to.throw(/No encryption key/)
+      expect(() => keyless.decrypt('a:b:c')).to.throw(/No encryption key/)
+      expect(() => keyless.decrypt(null)).to.throw(/No encryption key/)
+    })
+
+    it('caches nothing: the keyless instance is not the singleton', () => {
+      const keyless = EncryptionService.getInstance(algorithm, '')
+      expect((EncryptionService as any).instance).to.equal(undefined)
+      expect(EncryptionService.getInstance(algorithm, secretKey)).to.not.equal(keyless)
+    })
+  })
+
   describe('encrypt', () => {
     it('should return an encrypted string in iv:ciphertext:authTag format', () => {
       const service = EncryptionService.getInstance(algorithm, secretKey)

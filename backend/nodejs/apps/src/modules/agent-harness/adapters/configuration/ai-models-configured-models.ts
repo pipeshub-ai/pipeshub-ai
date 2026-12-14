@@ -1,4 +1,5 @@
 import { readStoredAiModelsConfig } from '../../../configuration_manager/utils/util';
+import { deploymentFloor } from '../../../ai_mode/release-switch';
 import type { OrgSettings } from '../../ports/org-settings';
 import {
   ConfiguredModel,
@@ -45,7 +46,7 @@ export class AiModelsConfiguredModels implements ConfiguredModels {
       found ?? {
         provider: 'default',
         modelKey: 'default',
-        modelNames: [DEFAULT_EMBEDDING_MODEL],
+        modelNames: [fallbackEmbeddingModel()],
       }
     );
   }
@@ -67,6 +68,15 @@ export class AiModelsConfiguredModels implements ConfiguredModels {
 
 /** What the built-in embedding server runs when no embedding model is configured (Python's DEFAULT_EMBEDDING_MODEL). */
 export const DEFAULT_EMBEDDING_MODEL = 'BAAI/bge-large-en-v1.5';
+/** Python's PRIVATE_MODE_EMBEDDING_MODEL. */
+export const PRIVATE_MODE_EMBEDDING_MODEL = 'BAAI/bge-m3';
+
+/** Python's fallback_embedding_model: bge-m3 on a deployment held to a Private mode, else the model existing indexes were built with. */
+export function fallbackEmbeddingModel(): string {
+  return deploymentFloor() !== null
+    ? PRIVATE_MODE_EMBEDDING_MODEL
+    : DEFAULT_EMBEDDING_MODEL;
+}
 
 function configuredModel(
   entry: Record<string, unknown>,

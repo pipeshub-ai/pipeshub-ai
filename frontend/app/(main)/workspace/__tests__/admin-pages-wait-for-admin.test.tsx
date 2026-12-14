@@ -13,14 +13,13 @@ globalThis.ResizeObserver ??= class { observe() {} unobserve() {} disconnect() {
 // server. Prompts (fixed on main in #4808) is held to the same contract here.
 
 // Hoisted with the mocks: the pages are imported with the file (below), so the mocks' state must exist first.
-const { user, replace, getSlackBotConfigs, getSystemPrompts, listAgentActivity } = vi.hoisted(() => ({
+const { user, replace, getSlackBotConfigs, getSystemPrompts } = vi.hoisted(() => ({
   user: { isAdmin: null as boolean | null, isProfileInitialized: false },
   replace: vi.fn(),
   getSlackBotConfigs: vi.fn(async () => []),
   getSystemPrompts: vi.fn(async () => ({
     customSystemPrompt: '', customSystemPromptWebSearch: '', customSystemPromptAgent: '',
   })),
-  listAgentActivity: vi.fn(async () => ({ items: [] })),
 }));
 
 vi.mock('next/navigation', () => ({
@@ -43,7 +42,6 @@ vi.mock('../bots/components', () => ({
 
 vi.mock('../prompts/api', () => ({ PromptsApi: { getSystemPrompts } }));
 
-vi.mock('../agent-activity/api', () => ({ AgentActivityApi: { list: listAgentActivity } }));
 vi.mock('@/lib/hooks/use-is-mobile', async (importOriginal) => ({ ...(await importOriginal<object>()), useIsMobile: () => false }));
 
 vi.mock('@/app/components/ui/lottie-loader', () => ({ LottieLoader: () => <div>loading</div> }));
@@ -53,12 +51,10 @@ vi.mock('@/app/components/ui/lottie-loader', () => ({ LottieLoader: () => <div>l
 // hoisted, so the pages still see them.
 import BotsPage from '../bots/page';
 import PromptsPage from '../prompts/page';
-import AgentActivityPage from '../agent-activity/page';
 
 const pages = [
   { name: 'Bots', Page: BotsPage, fetched: getSlackBotConfigs },
   { name: 'Prompts', Page: PromptsPage, fetched: getSystemPrompts },
-  { name: 'Agent activity', Page: AgentActivityPage, fetched: listAgentActivity },
 ];
 
 function renderPage(Page: React.ComponentType) {

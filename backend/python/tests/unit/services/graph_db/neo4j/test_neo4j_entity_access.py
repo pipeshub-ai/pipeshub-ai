@@ -16,6 +16,7 @@ from app.services.graph_db.common.utils import (
     ENTITY_CANDIDATE_SCAN_CAP,
 )
 from app.services.graph_db.neo4j.neo4j_provider import Neo4jProvider
+from tests.support.neo4j_walk_fake import WalkClient
 
 
 def _provider(rows: list[dict] | Exception | None = None) -> Neo4jProvider:
@@ -101,7 +102,7 @@ class TestGetEntityAccessContext:
         p = _provider([])
         await p.get_entity_access_context("u1", "org1")
         query = _queries(p)[0]
-        assert "OPTIONAL MATCH (u)-[linked:AUTHENTICATED_AS]->(source_account:User)" in query
+        assert "OPTIONAL MATCH (u)-[linked:AUTHENTICATED_AS]->(source_account:User|SourceAccount)" in query
         assert "MATCH (app:App {id: principal.connectorId})" in query
         # USER, group/role and team seeds run per principal, pinned to its connector.
         assert query.count("WITH principal.user AS pu, principal.connectorId AS linked_connector") == 3
@@ -388,8 +389,11 @@ class TestMetadataFilterLabels:
     )
     async def test_filters_use_real_taxonomy_labels(self, method, args) -> None:
         p = _provider([])
+        if method == "_get_virtual_ids_for_connector":  # the filters sit in the statements that read each level
+            walk = WalkClient()
+            p.client.execute_query = walk.execute_query
         await getattr(p, method)(*args, _ALL_METADATA_FILTERS)
-        query = _queries(p)[0]
+        query = "\n".join(walk.queries) if method == "_get_virtual_ids_for_connector" else _queries(p)[0]
         for label in (
             ":Departments)",
             ":Categories)",

@@ -2,7 +2,7 @@
 
 Producers do not cap a stream on write (``XADD MAXLEN`` ignores consumer
 progress and silently drops events nobody has read). Instead one replica,
-under a Redis leader lease, periodically runs ``XTRIM MINID ~ <safe id>``,
+under a Redis leader lease (or, while Redis is full and the lease cannot be created, without it), periodically runs ``XTRIM MINID ~ <safe id>``,
 where the safe id is the lowest point any consumer group still needs:
 
 * its oldest pending (delivered, un-acked) entry, or
@@ -13,7 +13,10 @@ A stream with no consumer group yet has nothing to be behind, so it is capped at
 whose every group is unread (no consumer has joined and the cursor is still ``0-0``), such as
 a group made only so another pool's backlog can be measured. A stream longer than
 ``alert_length``, or a group with no live consumer, logs a warning naming the
-group, so a stuck backlog is visible instead of lost. Groups are never deleted.
+group, so a stuck backlog is visible instead of lost. A stream read by a reader outside
+PipesHub may also carry an age limit (``external_stream_max_age_ms``): while no group reads
+it, entries older than the limit go as well. Groups are never deleted here (the janitor's
+``streamGroups`` task removes abandoned ones).
 Redis older than 6.2 has no ``MINID``: that is logged once and trimming stops.
 """
 from __future__ import annotations
@@ -26,11 +29,14 @@ from typing import TYPE_CHECKING, Protocol
 from redis.exceptions import ResponseError
 
 from app.services.messaging.config import MessageBrokerType, Topic
+from app.services.redis.lease_outcome import LeaseOutcome
 
 if TYPE_CHECKING:
-    from collections.abc import Iterable
+    from collections.abc import Awaitable, Callable, Iterable, Mapping
     from logging import Logger
 
+    from app.config.configuration_service import ConfigurationService
+    from app.services.janitor.settings import RetentionSettings
     from app.services.redis.connection_provider import RedisClient
 
 DEFAULT_INTERVAL_SECONDS = 60.0
@@ -46,18 +52,56 @@ _UNTRIMMED_TOPICS = ("health-check",)
 def retained_streams() -> list[str]:
     """Every stream a service produces and a group may consume, lanes included.
 
-    Derived from the topic and lane configuration, never SCAN, so a topic added
-    to ``Topic`` is covered; a Node-only topic must be added to ``_NODE_ONLY_TOPICS``
-    (a test cross-checks the Node ``BrokerTopic`` enum).
+    Derived from the topic, stage and lane configuration, never SCAN, so a topic added
+    to ``Topic`` or a stage added to the indexing pipeline is covered; a Node-only topic
+    must be added to ``_NODE_ONLY_TOPICS`` (a test cross-checks the Node ``BrokerTopic``
+    enum), and the edition's own streams come from ``extra_retained_streams``.
     """
+    from app.edition_services import extra_retained_streams
+    from app.modules.pipeline.registry import stage_topics
     from app.services.messaging.messaging_factory import lane_topics_for
 
-    topics = [t.value for t in Topic if t.value not in _UNTRIMMED_TOPICS] + list(_NODE_ONLY_TOPICS)
+    topics = (
+        [t.value for t in Topic if t.value not in _UNTRIMMED_TOPICS]
+        + stage_topics()
+        + list(_NODE_ONLY_TOPICS)
+        + list(extra_retained_streams())
+    )
     return [stream for topic in topics for stream in lane_topics_for(topic, MessageBrokerType.REDIS)]
+
+
+def external_streams(settings: RetentionSettings | None = None) -> dict[str, int]:
+    """Retained streams whose groups belong to a reader outside PipesHub, with the longest an entry may stay (ms)
+    while no group reads it, from ``settings`` (the stored ``dataRetention``) or else the env and defaults. Their groups
+    are never removed by the janitor."""
+    from app.edition_services import external_stream_max_age_ms
+
+    return dict(external_stream_max_age_ms(settings))
+
+
+class ExternalStreamAges:
+    """``external_streams`` from the stored ``dataRetention``, read again on every call. A failed read keeps the last
+    limits read (none before the first), so an unreadable setting never trims sooner than the stored window says."""
+
+    def __init__(self, settings_config: Callable[[], Awaitable[ConfigurationService]]) -> None:
+        self._settings_config = settings_config
+        self._last: dict[str, int] = {}
+
+    async def __call__(self) -> dict[str, int]:
+        from app.services.janitor.settings import load_retention_settings
+
+        try:
+            self._last = external_streams(await load_retention_settings(await self._settings_config()))
+        except Exception as e:
+            logging.getLogger(__name__).debug("Stream age limits unchanged: settings unreadable: %s", e)
+        return self._last
 
 
 class _Lease(Protocol):
     async def try_acquire(self) -> bool: ...
+
+    # Optional: ``async def acquire(self) -> LeaseOutcome``, for a lease that can say it is unavailable only
+    # because Redis is full (see ``trim_once``). Any other answer from it means "do not trim".
 
 
 def _text(value: object) -> str:
@@ -81,12 +125,14 @@ class StreamRetention:
         lease: _Lease,
         alert_length: int = DEFAULT_ALERT_LENGTH,
         no_group_maxlen: int = DEFAULT_ALERT_LENGTH,
+        clock: Callable[[], float] = time.time,
     ) -> None:
         self._redis = redis
         self._logger = logger
         self._lease = lease
         self._alert_length = alert_length
         self._no_group_maxlen = no_group_maxlen
+        self._clock = clock
         self._minid_unsupported = False
         self._last_warned: dict[str, float] = {}
 
@@ -100,7 +146,22 @@ class StreamRetention:
     def report_failure(self, error: Exception) -> None:
         self._warn("pass-failed", "Stream retention pass failed: %s: %s", type(error).__name__, error, level=logging.ERROR)
 
+    async def _outcome(self) -> LeaseOutcome:
+        acquire = getattr(self._lease, "acquire", None)
+        if acquire is None:
+            return LeaseOutcome.HELD if await self._lease.try_acquire() else LeaseOutcome.NOT_HELD
+        outcome = await acquire()
+        if outcome is LeaseOutcome.MEMORY_CAPPED:
+            self._warn(
+                "memory-capped",
+                "Redis is at its memory limit and the retention lease cannot be taken; "
+                "trimming streams without it until memory is freed",
+            )
+        return outcome
+
     async def _group_floors(self, stream: str, groups: list[dict]) -> dict[str, str]:
+        # Order matters: ``groups`` (last-delivered-id) was read before the pending summary read here. An entry
+        # delivered between the two reads is above the floor; reading pending first would put it below it.
         floors: dict[str, str] = {}
         for group in groups:
             name = _text(_field(group, "name"))
@@ -128,9 +189,9 @@ class StreamRetention:
         """The lowest floor of any group: nothing at or above it may be trimmed."""
         return min(floors.values(), key=_id_key) if floors else None
 
-    async def _trim(self, stream: str, floor: str) -> int:
+    async def _trim(self, stream: str, floor: str, *, approximate: bool = True) -> int:
         try:
-            return int(await self._redis.xtrim(stream, minid=floor, approximate=True))  # type: ignore[union-attr]
+            return int(await self._redis.xtrim(stream, minid=floor, approximate=approximate))  # type: ignore[union-attr]
         except ResponseError as e:
             # Only the parser rejecting MINID (Redis < 6.2) is permanent. READONLY
             # (failover), LOADING, WRONGTYPE etc. are retried by the next pass.
@@ -144,9 +205,16 @@ class StreamRetention:
             )
             return 0
 
-    async def trim_once(self, streams: "Iterable[str]") -> dict[str, int]:
-        """One pass; returns entries trimmed per stream. A no-op unless this replica leads."""
-        if not await self._lease.try_acquire():
+    async def trim_once(self, streams: "Iterable[str]", max_age_ms: "Mapping[str, int] | None" = None) -> dict[str, int]:
+        """One pass; returns entries trimmed per stream. A no-op unless this replica leads or Redis is full.
+
+        ``max_age_ms``: per stream, the longest an entry stays while no group reads the stream.
+
+        When Redis is full and never evicts, the lease cannot be created (``SET`` is refused) just when
+        trimming is needed most. Trimming is safe from any replica, so that case trims without the lease: the
+        trim point only moves forward, ``XTRIM`` removes only entries below it and is idempotent, and every
+        command the pass uses is still allowed at the cap. The lease is taken again once memory is freed."""
+        if await self._outcome() not in (LeaseOutcome.HELD, LeaseOutcome.MEMORY_CAPPED):
             return {}
         trimmed: dict[str, int] = {}
         for stream in streams:
@@ -158,6 +226,11 @@ class StreamRetention:
                     trimmed[stream] = int(
                         await self._redis.xtrim(stream, maxlen=self._no_group_maxlen, approximate=True)  # type: ignore[union-attr]
                     )
+                    age = (max_age_ms or {}).get(stream)
+                    if age is not None and not self._minid_unsupported:
+                        oldest_kept = f"{max(0, int(self._clock() * 1000) - age)}-0"
+                        # Exact: an age limit is a promise about every entry, not about whole radix nodes.
+                        trimmed[stream] += await self._trim(stream, oldest_kept, approximate=False)
                 elif not self._minid_unsupported and floor and floor != "0-0":
                     trimmed[stream] = await self._trim(stream, floor)
                 length = int(await self._redis.xlen(stream))  # type: ignore[union-attr]
@@ -210,11 +283,13 @@ async def run_retention_loop(
     retention: StreamRetention,
     streams: "Iterable[str]",
     interval: float = DEFAULT_INTERVAL_SECONDS,
+    max_age_ms: "Mapping[str, int] | Callable[[], Awaitable[Mapping[str, int]]] | None" = None,
 ) -> None:
+    """``max_age_ms`` may be a callable: it is awaited before every pass, so a changed setting applies without a restart."""
     streams = list(streams)
     while True:
         try:
-            await retention.trim_once(streams)
+            await retention.trim_once(streams, await max_age_ms() if callable(max_age_ms) else max_age_ms)
         except asyncio.CancelledError:
             raise
         except Exception as e:

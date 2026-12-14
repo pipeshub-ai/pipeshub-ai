@@ -39,6 +39,7 @@ import { accessLog } from '../../../src/libs/middlewares/access-log.middleware';
 import { Logger } from '../../../src/libs/services/logger.service';
 import { authJwtGenerator } from '../../../src/libs/utils/createJwt';
 import { TokenScopes } from '../../../src/libs/enums/token-scopes.enum';
+import { deriveUserActionSecret } from '../../../src/libs/utils/jwtKeys';
 import * as userRepo from '../../../src/libs/repositories/user';
 import { UniqueConstraintError } from '../../../src/libs/repositories/errors';
 import * as groupRepo from '../../../src/libs/repositories/group';
@@ -51,6 +52,9 @@ import { ProjectService } from '../../../src/modules/projects/services/project.s
 import { registerUpstreams } from '../../../src/libs/http/upstream-call';
 import { registerAppUpstreams } from '../../../src/modules/tokens_manager/config/config';
 import { recordOrgHarnessReader } from '../../../src/modules/agent-harness/config';
+import { setDelegationRepository } from '../../../src/libs/repositories/delegation';
+import { setSessionFamilyRepository } from '../../../src/libs/repositories/session-family';
+import { setProjectRepository } from '../../../src/libs/repositories/project';
 import { setSlackUserLinkRepository } from '../../../src/libs/repositories/slack-user-link';
 
 const JWT_SECRET = 'user-audit-jwt-secret';
@@ -78,9 +82,16 @@ describe('user and group audit lines (HTTP)', function () {
     recordOrgHarnessReader(() => Promise.resolve(false));
     // A delete also drops the Slack accounts the user linked (ADR-SLACKID-01).
     setSlackUserLinkRepository({ removeForUser: async () => 0 } as never);
+    // And the grants naming the user as subject; their projects move to the heir.
+    setDelegationRepository({ revokeAllForSubject: async () => 0 } as never);
+    setSessionFamilyRepository({ revokeForUser: async () => 0 } as never);
+    setProjectRepository({ transferOwner: async () => [] } as never);
   });
   afterEach(() => {
     setSlackUserLinkRepository();
+    setDelegationRepository();
+    setSessionFamilyRepository();
+    setProjectRepository();
     if (savedHardened === undefined) delete process.env.PIPESHUB_HARDENED;
     else process.env.PIPESHUB_HARDENED = savedHardened;
   });
@@ -221,6 +232,8 @@ describe('user and group audit lines (HTTP)', function () {
       // Like both stores: matched on org and id (a removed row too), and on the role when asked.
       markDeleted: async (o: string, id: string, extra?: Row) => { if (softRemovalFails) throw new Error('user store down'); const u = users.find((x) => x._id === id && x.orgId === o); if (!u || (extra?.onlyMember && u.role !== 'member')) return null; u.isDeleted = true; return { ...u }; },
       listByEmails: async (o: string, es: string[]) => users.filter((u) => u.orgId === o && es.includes(u.email)).map((u) => ({ ...u })),
+      listAdminIds: async (o: string) => users.filter((u) => u.orgId === o && u.role === 'admin' && !u.isDeleted).map((u) => u._id),
+      listLiveByIds: async (o: string, ids: string[]) => users.filter((u) => u.orgId === o && ids.includes(u._id) && !u.isDeleted).map((u) => ({ ...u })),
       // Like both stores: restores the removed rows as members, then returns every live row at the addresses.
       restoreByEmails: async (o: string, es: string[]) => { for (const u of users) if (u.orgId === o && es.includes(u.email) && u.isDeleted) Object.assign(u, { isDeleted: false, role: 'member' }); return users.filter((u) => u.orgId === o && es.includes(u.email) && !u.isDeleted).map((u) => ({ ...u })); },
       // Like both stores: live accounts only.
@@ -273,8 +286,10 @@ describe('user and group audit lines (HTTP)', function () {
       recordMany: async () => undefined,
     }));
     sinon.stub(orgRepo, 'getOrgRepository').returns(fake('org', {
+      isActive: async () => true,
       getLive: async (o: string) => (o === orgId ? { _id: orgId, registeredName: 'Acme Ltd', shortName: 'Acme', accountType: 'business', isDeleted: false } : null),
       count: async () => orgCount,
+      countLive: async () => orgCount,
       allocateIds: () => (allocated = { orgId: oid(), adminUserId: oid() }),
       createWithAdmin: async ({ ids, org, admin }: Row) => ({ org: { _id: ids.orgId, registeredName: org.registeredName, accountType: org.accountType }, adminUserId: ids.adminUserId, adminEmail: admin.email }),
     }));
@@ -1073,7 +1088,7 @@ describe('user and group audit lines (HTTP)', function () {
     });
 
     const expired = () =>
-      `Bearer ${jwt.sign({ email: max.email, scopes: [TokenScopes.EMAIL_VERIFIED], exp: Math.floor(Date.now() / 1000) - 60 }, SCOPED_SECRET)}`;
+      `Bearer ${jwt.sign({ email: max.email, scopes: [TokenScopes.EMAIL_VERIFIED], exp: Math.floor(Date.now() / 1000) - 60 }, deriveUserActionSecret(SCOPED_SECRET))}`;
     for (const [name, header, reason] of [
       ['no token', undefined, 'no_token'],
       ['forged token', 'Bearer forged.token.value', 'token_invalid'],

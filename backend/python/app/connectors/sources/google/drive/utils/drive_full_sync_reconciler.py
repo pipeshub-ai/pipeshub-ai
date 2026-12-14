@@ -263,7 +263,8 @@ async def reconcile_unseen_records(
         # and its unseen children are already in ``stale``.
         try:
             result = await processor.on_records_deleted_cascade(
-                ids[start : start + _DELETE_BATCH], connector_id, cascade_children=False
+                ids[start : start + _DELETE_BATCH], connector_id, cascade_children=False,
+                include_trashed_roots=True,
             )
         except Exception:
             failed_batches += 1
@@ -322,7 +323,7 @@ async def delete_shared_drive_records(
         for start in range(0, len(ids), _DELETE_BATCH):
             try:
                 result = await processor.on_records_deleted_cascade(
-                    ids[start : start + _DELETE_BATCH], connector_id
+                    ids[start : start + _DELETE_BATCH], connector_id, include_trashed_roots=True
                 )
             except Exception:
                 logger.warning(

@@ -5,6 +5,7 @@
  */
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { AxiosError, AxiosHeaders, type AxiosAdapter, type InternalAxiosRequestConfig } from 'axios';
+import deDE from '@/lib/i18n/locales/de-DE.json';
 import { installMemoryStorage, jsonResponse, jwtExpiringIn } from './sse-response';
 
 const storage = installMemoryStorage();
@@ -39,6 +40,7 @@ const { refreshAccessToken, refreshOrSignOut, isTokenExpired, decodeJwtPayload, 
 );
 const scheduler = await import('../token-refresh-scheduler');
 const { useToastStore } = await import('@/lib/store/toast-store');
+const { i18n } = await import('@/lib/i18n');
 
 interface FakeReply {
   status: number;
@@ -330,6 +332,20 @@ describe('a 401 from the server', () => {
     expect(errorToasts()[0]?.title).toMatch(/access denied/i);
   });
 
+  it("words a bare 401 refusal kept with the session in the reader's language", async () => {
+    await i18n.changeLanguage('de-DE');
+    try {
+      refreshIssues();
+      fakeServer({ status: 401 }, { status: 401 });
+      await expect(apiClient.get('/a')).rejects.toMatchObject({
+        type: ErrorType.AUTHORIZATION_ERROR,
+        message: deDE.apiError.forbidden,
+      });
+    } finally {
+      await i18n.changeLanguage('en-US');
+    }
+  });
+
   it("shows a Python service's 401 ({detail:{message}}) with its message", async () => {
     refreshIssues();
     const python = { detail: { reasonCode: 'user_not_found', message: 'Your account is still being set up.' } };
@@ -399,8 +415,10 @@ describe('a 401 from the server', () => {
     expect(sent).toHaveLength(1);
     expect(logoutAndRedirect).not.toHaveBeenCalled();
     expect(useAuthStore.getState().accessToken).toBe(token);
-    expect(errorToasts()).toHaveLength(1);
-    expect(errorToasts()[0].title).toMatch(/try again shortly/i);
+    // The "Reconnecting…" notice says so, and stays up: no error toast replaces it.
+    expect(errorToasts()).toHaveLength(0);
+    const notices = useToastStore.getState().toasts.filter((t) => t.variant === 'loading' && !t.isExiting);
+    expect(notices.map((t) => t.title)).toEqual(['Reconnecting…']);
   });
 
   it('lets a caller suppress the toast when the refresh gets no answer', async () => {
@@ -535,6 +553,21 @@ describe('a refresh that hands over another account', () => {
     expect(logoutAndRedirect).not.toHaveBeenCalled();
   });
 
+  it("words that quiet cancel in the reader's language", async () => {
+    useAuthStore.setState({ accessToken: tokenFor('u1', 20) });
+    fetchMock.mockResolvedValueOnce(jsonResponse(200, { accessToken: tokenFor('u2') }));
+    fakeServer({ status: 200 });
+    await i18n.changeLanguage('de-DE');
+    try {
+      await expect(apiClient.get('/api/v1/users')).rejects.toMatchObject({
+        type: ErrorType.REQUEST_CANCELLED,
+        message: deDE.apiError.cancelled,
+      });
+    } finally {
+      await i18n.changeLanguage('en-US');
+    }
+  });
+
   it('does not replay a 401 as another account, and the next request is not sent as them either', async () => {
     const mine = tokenFor('u1');
     useAuthStore.setState({ accessToken: mine });
@@ -592,7 +625,7 @@ describe('error toasts', () => {
     fakeServer({ status: 503, headers: { 'retry-after': '4' } });
     await expect(apiClient.get('/x')).rejects.toBeDefined();
     expect(errorToasts().map((t) => [t.title, t.description])).toEqual([
-      ['Please try again shortly', 'PipesHub is busy right now. Please try again in 4 seconds.'],
+      ['The server is busy', 'PipesHub is busy right now. Please try again in 4 seconds.'],
     ]);
   });
 

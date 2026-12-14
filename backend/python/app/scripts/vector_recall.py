@@ -41,6 +41,8 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import quote
 
+from app.services.vector_db.qdrant.memory_sizing import original_bytes
+
 EXIT_FAILED = 2
 SAMPLE_PAGE = 16
 DEFAULT_MAX_BODY_KB = 100
@@ -217,29 +219,30 @@ class ConfigResult:
         }
 
 
-def pick_vector(info: dict[str, Any], requested: str | None) -> tuple[str | None, int]:
-    """The dense vector to query (None for an unnamed one) and its size, from the collection info."""
+def pick_vector(info: dict[str, Any], requested: str | None) -> tuple[str | None, dict[str, Any]]:
+    """The dense vector to query (None for an unnamed one) and its params (size, datatype), from the collection info."""
     vectors = ((info.get("config") or {}).get("params") or {}).get("vectors") or {}
     if "size" in vectors:
         if requested:
             raise ValueError(f"the collection has one unnamed vector; drop --using {requested}")
-        return None, int(vectors["size"])
+        return None, vectors
     named = {name: v for name, v in vectors.items() if isinstance(v, dict) and "size" in v}
     if requested:
         if requested not in named:
             raise ValueError(f"no dense vector named {requested!r}; the collection has {sorted(named)}")
-        return requested, int(named[requested]["size"])
+        return requested, named[requested]
     if "dense" in named:
-        return "dense", int(named["dense"]["size"])
+        return "dense", named["dense"]
     if len(named) == 1:
         name = next(iter(named))
-        return name, int(named[name]["size"])
+        return name, named[name]
     raise ValueError(f"name the vector to query with --using; the collection has {sorted(named)}")
 
 
-def exact_scan_bytes(matching_points: int, dimension: int, truth: str) -> int:
-    """What one exact query reads: every admitted point's vector, full precision or int8."""
-    per_point = dimension + 4 if truth == TRUTH_QUANTIZED else dimension * 4
+def exact_scan_bytes(matching_points: int, vector: dict[str, Any], truth: str) -> int:
+    """What one exact query reads: every admitted point's vector, full precision (in its datatype) or int8."""
+    dimension = int(vector["size"])
+    per_point = dimension + 4 if truth == TRUTH_QUANTIZED else dimension * original_bytes(vector)
     return matching_points * per_point
 
 
@@ -434,9 +437,10 @@ async def run(args: argparse.Namespace, env: dict[str, str]) -> dict[str, Any]:
         reader = QdrantReader(client, args.collection, concurrency=args.concurrency, sleep_s=args.sleep,
                               max_body_bytes=args.max_body_kb * 1024)
         info = await reader.info()
-        using, dimension = pick_vector(info, args.using)
+        using, vector = pick_vector(info, args.using)
+        dimension = int(vector["size"])
         matching = await reader.count(query_filter)
-        scan = exact_scan_bytes(matching, dimension, args.truth)
+        scan = exact_scan_bytes(matching, vector, args.truth)
         scan_gib = scan / 1024**3
         _err(f"each exact query reads about {scan_gib:.2f} GiB ({matching} points x {dimension} dims, "
              f"{args.truth}); {args.samples} queries")

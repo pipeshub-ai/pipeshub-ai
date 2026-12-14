@@ -25,6 +25,25 @@ _TRUTHY = frozenset({"true", "1", "yes", "on"})
 _FALSY = frozenset({"false", "0", "no", "off"})
 
 
+def key_namespace_from_env(name: str = "REDIS_KEY_NAMESPACE") -> str:
+    """The key namespace from the environment, or ``""`` when unset.
+
+    A namespace with ``{`` or ``}`` in it is refused. The keys that must land in one Redis Cluster slot name their hash tag with
+    braces, and Redis hashes the text between the *first* ``{`` and the next ``}``: a brace in the namespace moves that tag, so
+    the keys of one record fall in different slots, the multi-key scripts that touch them fail with CROSSSLOT, and a crash charge
+    that fails there is lost. Standalone Redis would work, then break on the move to a cluster, so it is refused everywhere,
+    at start-up, not left to the first charge.
+    """
+    namespace = os.getenv(name, "") or ""
+    if "{" in namespace or "}" in namespace:
+        raise ValueError(
+            f"{name}={namespace!r} contains a curly brace. Redis Cluster reads the text between the first '{{' and the next '}}' "
+            "of a key as its hash tag, so a brace in the namespace moves the tag of every key that must share a slot "
+            "(CROSSSLOT). Use a namespace without '{' or '}'."
+        )
+    return namespace
+
+
 def _env_flag(name: str, default: bool) -> bool:  # noqa: FBT001
     """Raise on an unrecognized non-empty value rather than falling back.
 
@@ -73,17 +92,20 @@ class ClientOptions:
     """
 
     decode_responses: bool = True
-    # Maps to the pool size when ``blocking=True`` (standalone builds a
-    # ``BlockingConnectionPool``). A consumer that parks one connection in
-    # ``XREADGROUP BLOCK`` while acking and claiming on the same client needs
-    # headroom here; redis-py's own default pool is effectively unbounded, so
-    # anything that previously relied on that must size this explicitly.
+    # The pool size when ``blocking=True``; any other standalone client gets
+    # redis-py's default size (100). Both queue when full rather than raise. A
+    # consumer that parks one connection in ``XREADGROUP BLOCK`` while acking
+    # and claiming on the same client needs headroom here.
     max_connections: int = 10
     socket_timeout_seconds: float = 5.0
     socket_connect_timeout_seconds: float = 5.0
     health_check_interval_seconds: int = 30
     retry_attempts: int = 3
     blocking: bool = False
+    # How long a command waits for a free connection when the client's pool is
+    # full, before the pool raises (every standalone client queues, see
+    # ``StandaloneRedisProvider``).
+    pool_timeout_seconds: float = 5.0
 
 
 @dataclass
@@ -236,7 +258,7 @@ class RedisConnectionConfig:
             ),
             tls_ca_path=os.getenv(f"{prefix}TLS_CA_PATH") or None,
             db=int(os.getenv(f"{prefix}DB", "0")),
-            key_namespace=os.getenv(f"{prefix}KEY_NAMESPACE", ""),
+            key_namespace=key_namespace_from_env(f"{prefix}KEY_NAMESPACE"),
             connect_timeout_seconds=float(os.getenv(f"{prefix}TIMEOUT", "10000")) / 1000,
             cluster_endpoints=endpoints,
             scale_reads=os.getenv(f"{prefix}CLUSTER_SCALE_READS", "master"),  # type: ignore[arg-type]

@@ -13,11 +13,10 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
+from app.connectors.core.base.connector.connector_service import ConnectorInitError
 from app.connectors.sources.github_teams import connector as connector_mod
 from app.connectors.sources.github_teams.common.apps import GitHubTeamsApp
-from app.connectors.core.base.connector.connector_service import ConnectorInitError
 from app.connectors.sources.github_teams.connector import GitHubTeamsConnector
-
 from tests.unit.connectors.sources.test_github_teams.conftest import (
     failed_response,
     make_mock_connector,
@@ -256,6 +255,24 @@ class TestRunSyncAndIncremental:
         await GitHubTeamsConnector.run_sync(c)
 
         assert order == ["users", "projects"]
+
+    async def test_run_sync_forgets_the_previous_runs_pin_targets_once_the_filters_are_reloaded(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        c = _runnable_connector()
+        order: list[str] = []
+        c.users.sync_users = AsyncMock(side_effect=lambda: order.append("users"))
+        c.projects.sync_all_repos = AsyncMock()
+        c.projects.failures = []
+        c.repos.forget_targets = MagicMock(side_effect=lambda: order.append("forget"))
+
+        async def load(*_a: object, **_k: object) -> tuple[dict, dict]:
+            order.append("load")
+            return {}, {}
+
+        monkeypatch.setattr(connector_mod, "load_connector_filters", load)
+        await GitHubTeamsConnector.run_sync(c)
+        assert order[:3] == ["load", "forget", "users"]
 
     async def test_run_incremental_sync_delegates_to_run_sync(self) -> None:
         c = make_mock_connector()

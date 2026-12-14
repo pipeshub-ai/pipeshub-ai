@@ -78,7 +78,7 @@ describe('coding engines turned off on the server', () => {
 });
 
 describe('a Claude Code that is not installed', () => {
-  it("names the version the server's view gives and the script that builds it from the admin's own binary", () => {
+  it("names the version the server's view gives and the installer step that builds it from the admin's own binary", () => {
     const view = toCodingEngineView({
       engines: [{ kind: 'claude_code', available: false, reason: { code: 'ENGINE_UNAVAILABLE' }, version: '9.8.7' }],
       orgDefault: null,
@@ -89,7 +89,7 @@ describe('a Claude Code that is not installed', () => {
     const note = screen.getByTestId('engine-not-installed-claude_code').textContent ?? '';
     expect(note).toContain('needs Claude Code 9.8.7');
     expect(note).toContain('built from your own claude binary');
-    expect(note).toContain('deployment/sandbox-images/claude-code/build.sh');
+    expect(note).toContain('./install.sh --add-claude-code');
   });
 
   it('a member reads no install command', () => {

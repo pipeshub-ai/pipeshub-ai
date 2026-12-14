@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import logging
 from typing import Any
+from unittest.mock import AsyncMock
 
 import pytest
 from fastapi import HTTPException
@@ -20,6 +21,7 @@ from app.api.routes.agent import (
     _checked_service_account_binding,
     _only_an_administrator_may_bind,
     _resolve_service_account_binding,
+    _service_agent_knowledge_user_id,
 )
 
 ORG = "org-1"
@@ -71,11 +73,13 @@ class FakeGraph:
         return self._by_key.get(key)
 
     async def get_user_by_user_id(
-        self, user_id: str, *, raise_on_error: bool = False,
+        self, user_id: str, *, raise_on_error: bool = False, org_id: str | None = None,
     ) -> dict[str, Any] | None:
         if self.raised:
             raise RuntimeError("graph unavailable")
-        return self._by_user_id.get(user_id)
+        user = self._by_user_id.get(user_id)
+        # As the stores: given an organisation, only a user of it matches.
+        return user if user is None or org_id is None or user.get("orgId") == org_id else None
 
 
 def agent(**overrides: object) -> dict[str, Any]:
@@ -386,3 +390,18 @@ async def test_an_unconfirmed_role_is_not_a_refusal(monkeypatch: pytest.MonkeyPa
     with pytest.raises(HTTPException) as refused:
         await _only_an_administrator_may_bind(FakeRequest(), None)
     assert refused.value.status_code == 503
+
+
+@pytest.mark.asyncio
+async def test_an_unbound_agent_switched_off_does_not_run_as_its_creator() -> None:
+    """Switched off when it passed to an heir: it must not start running with the heir's reach."""
+    graph = FakeGraph(by_key={CREATOR["_key"]: CREATOR})
+    with pytest.raises(HTTPException) as caught:
+        await _service_agent_knowledge_user_id(agent(isActive=False), graph, LOG, ORG)
+    assert caught.value.status_code == 409
+    # A bound agent runs as its service account, so being switched off on hand-over does not stop it.
+    bound = AsyncMock()
+    bound.get_user_by_user_id.return_value = ACCOUNT
+    assert await _service_agent_knowledge_user_id(
+        agent(isActive=False, serviceAccountUserId=ACCOUNT["userId"]), bound, LOG, ORG,
+    ) == ACCOUNT["userId"]

@@ -7,6 +7,7 @@
  */
 import { expect } from 'chai';
 import type { Request } from 'express';
+import { Container } from 'inversify';
 import { InMemoryAuditChainStore } from '../../../src/modules/agent-harness/adapters/in-memory-audit';
 import {
   InMemoryJournalStore,
@@ -15,6 +16,7 @@ import {
 import { AuditedJournalStore } from '../../../src/modules/agent-harness/application/audited-journal-store';
 import { JournalService } from '../../../src/modules/agent-harness/application/journal-service';
 import { childAdmittedEvent } from '../../../src/modules/agent-harness/domain/child-runs';
+import { AGENT_HARNESS_ORG_ADMIN_CHECK } from '../../../src/modules/agent-harness/binders/tokens';
 import { HarnessForbiddenError } from '../../../src/modules/agent-harness/domain/errors';
 import {
   admittedJournalAppend,
@@ -22,10 +24,12 @@ import {
 } from '../../../src/modules/agent-harness/domain/execution';
 import { runAttribution } from '../../../src/modules/agent-harness/domain/principal';
 import { workerRun } from '../../../src/modules/agent-harness/domain/steering';
+import { inboxViewer } from '../../../src/modules/agent-harness/transport/inbox-routes';
 import {
   requestPrincipalKind,
   requestVia,
 } from '../../../src/modules/agent-harness/transport/request-identity';
+import type { AuthenticatedUserRequest } from '../../../src/libs/middlewares/types';
 import { contractClock, createContractHarness } from './support/execution-store-contract';
 import { inMemoryBackend } from './support/in-memory-backend';
 import { testCipher } from './support/data-protection';
@@ -85,6 +89,24 @@ describe('OWD-2 run attribution: principal, initiator and on whose behalf', () =
       );
       expect(requestPrincipalKind(claimed)).to.equal('user');
       expect(requestPrincipalKind(verified({ userId: 'u1', isServiceAccount: 'true' }))).to.equal('user');
+    });
+
+    it("a token with no person behind it is a service caller, so it never carries its identity's admin reach", async () => {
+      const oauth = { userId: 'u1', orgId: 'o1', isOAuth: true, oauthClientId: 'client-app-1' };
+      for (const kind of ['app', 'service_account', 'anything-new']) {
+        expect(requestVia(verified({ ...oauth, principalKind: kind })), kind).to.equal('service');
+      }
+      expect(requestVia(verified({ ...oauth, principalKind: 'human' }))).to.equal('oauth_app');
+      expect(requestVia(verified({ userId: 'u1' }, { principalKind: 'app' })), 'never the body').to.equal('session');
+
+      const container = new Container();
+      container.bind(AGENT_HARNESS_ORG_ADMIN_CHECK).toConstantValue(async () => true);
+      const viewer = (user: Record<string, unknown>) =>
+        inboxViewer(verified(user) as AuthenticatedUserRequest, container);
+      expect((await viewer({ ...oauth, principalKind: 'human' })).isAdmin).to.equal(true);
+      for (const kind of ['app', 'service_account']) {
+        expect((await viewer({ ...oauth, principalKind: kind })).isAdmin, kind).to.equal(false);
+      }
     });
   });
 

@@ -26,6 +26,14 @@ vi.mock('@/app/components/ui/lottie-loader', () => ({ LottieLoader: () => null }
 
 import PersonalMcpServersPage from '../personal/page';
 import TeamMcpServersPage from '../team/page';
+import { useToastStore } from '@/lib/store/toast-store';
+import { refusal } from '../../__tests__/refusal';
+
+const shownToasts = () =>
+  useToastStore
+    .getState()
+    .toasts.filter((t) => !t.isExiting)
+    .map((t) => [t.variant, t.title, t.description]);
 
 function server(name: string, overrides: Partial<McpMyServerEntry> = {}): McpMyServerEntry {
   return {
@@ -50,6 +58,18 @@ afterEach(() => {
 });
 
 describe('the personal MCP servers page', () => {
+  it("says why the list didn't load, under the page's title", async () => {
+    useToastStore.getState().clearAll();
+    mcpApi.getMyMcpServers.mockRejectedValue(refusal(403, 'Personal MCP servers are turned off for your role'));
+    renderInTheme(<PersonalMcpServersPage />);
+
+    await waitFor(() =>
+      expect(shownToasts()).toEqual([
+        ['error', 'Failed to load MCP servers', 'Personal MCP servers are turned off for your role. Reference: req-e9e'],
+      ]),
+    );
+  });
+
   it('keeps the newest list when an older load answers last', async () => {
     let answerFirst: (value: { instances: McpMyServerEntry[] }) => void = () => {};
     mcpApi.getMyMcpServers
@@ -111,6 +131,18 @@ describe('the team MCP servers page', () => {
   beforeEach(() => {
     useUserStore.setState({ isInitialized: true, profile: { isAdmin: true } } as never);
     mcpApi.getMyMcpServers.mockResolvedValue({ instances: [] });
+  });
+
+  it("says why the list didn't load, under the page's title", async () => {
+    useToastStore.getState().clearAll();
+    mcpApi.listInstances.mockRejectedValue(refusal(503, 'The MCP gateway is restarting; try again in a minute'));
+    renderInTheme(<TeamMcpServersPage />);
+
+    await waitFor(() =>
+      expect(shownToasts()).toEqual([
+        ['error', 'Failed to load MCP servers', 'The MCP gateway is restarting; try again in a minute. Reference: req-e9e'],
+      ]),
+    );
   });
 
   it('lists every organization server on its own row, and links to the personal page', async () => {

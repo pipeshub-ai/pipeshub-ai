@@ -562,8 +562,8 @@ class TestConversations(_BaseEnterpriseConversationIntegration):
             conversation_id,
             timeout=self.timeout,
         )
-        assert second_archive.status_code == 400, (
-            f"second archive should be 400, got "
+        assert second_archive.status_code == 409, (
+            f"second archive should be 409, got "
             f"{second_archive.status_code}: {second_archive.text}"
         )
 
@@ -605,8 +605,8 @@ class TestConversations(_BaseEnterpriseConversationIntegration):
             conversation_id,
             timeout=self.timeout,
         )
-        assert second_unarchive.status_code == 400, (
-            f"second unarchive should be 400, got "
+        assert second_unarchive.status_code == 409, (
+            f"second unarchive should be 409, got "
             f"{second_unarchive.status_code}: {second_unarchive.text}"
         )
 
@@ -847,7 +847,7 @@ class TestConversations(_BaseEnterpriseConversationIntegration):
         )
         assert resp.status_code == 404, f"{resp.status_code}: {resp.text}"
 
-    def test_patch_unarchive_conversation_not_archived_returns_400(
+    def test_patch_unarchive_conversation_not_archived_returns_409(
         self, readonly_conversation: dict[str, str],
     ) -> None:
         # Borrows the shared conversation precisely because nothing ever archives it.
@@ -855,7 +855,7 @@ class TestConversations(_BaseEnterpriseConversationIntegration):
             readonly_conversation["conversation_id"],
             timeout=self.timeout,
         )
-        assert resp.status_code == 400, f"{resp.status_code}: {resp.text}"
+        assert resp.status_code == 409, f"{resp.status_code}: {resp.text}"
 
     def test_patch_conversation_title_response_matches_spec(self) -> None:
         conversation_id = self._stream_create_conversation_id(

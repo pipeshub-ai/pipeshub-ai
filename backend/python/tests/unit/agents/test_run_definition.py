@@ -10,6 +10,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 from fastapi import HTTPException
 from fastapi.routing import APIRoute
+from starlette.datastructures import QueryParams
 
 import app.edition_config  # noqa: F401  (edition seams load before any router)
 from app.agents.run_definition import build_run_definition
@@ -254,7 +255,7 @@ def _services(permission: object, agent: dict[str, Any] | None) -> dict[str, Any
 def _request(user: dict[str, Any] | None = None) -> MagicMock:
     request = MagicMock()
     request.state.user = dict(user if user is not None else _EXECUTE_ONLY_PAT)
-    request.query_params = {}
+    request.query_params = QueryParams()
     return request
 
 
@@ -286,7 +287,7 @@ class TestRunDefinitionRoute:
              patch("app.agents.mcp.service.is_mcp_enabled", new_callable=AsyncMock, return_value=False):
             response = await get_agent_run_definition(_request(), "agent-1")
 
-        services["graph_provider"].check_agent_permission.assert_awaited_once_with("agent-1", "uk1", "org-1")
+        services["graph_provider"].check_agent_permission.assert_awaited_once_with("agent-1", "uk1", "org-1", raise_on_error=True)
         body = json.loads(response.body)["definition"]
         assert body["agentKey"] == "agent-1"
         assert body["webSearch"] == "tavily"

@@ -122,11 +122,11 @@ function NotInstalled({ engines }: { engines: readonly CodingEngineOption[] }) {
       {missing.map((engine) => (
         <Text key={engine.kind} size="1" color="gray" data-testid={`engine-not-installed-${engine.kind}`}>
           {engine.kind === 'claude_code' && engine.version
-            ? // Claude Code is never pulled: it is built from the admin's own claude binary at the release's version.
+            ? // Claude Code is never pulled: it is built from the admin's own claude binary at a version the release accepts.
               t('aiAccounts.codingEngine.notInstalledClaudeCode', {
                 engine: engineName(engine.kind),
                 version: engine.version,
-                command: 'deployment/sandbox-images/claude-code/build.sh',
+                command: './install.sh --add-claude-code',
               })
             : t('aiAccounts.codingEngine.notInstalledHow', {
                 engine: engineName(engine.kind),

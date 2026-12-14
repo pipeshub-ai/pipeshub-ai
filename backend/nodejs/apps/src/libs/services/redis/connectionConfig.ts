@@ -171,6 +171,28 @@ function truthyEnv(
   );
 }
 
+/**
+ * The key namespace from the environment, or `''` when unset. A namespace with
+ * `{` or `}` is refused: Redis Cluster reads the text between the first `{` and
+ * the next `}` of a key as its hash tag, so a brace in the namespace moves the
+ * tag of every key that must share a slot (CROSSSLOT).
+ */
+export function keyNamespaceFromEnv(
+  name: string,
+  env: Record<string, string | undefined> = process.env,
+): string {
+  const namespace = env[name] || '';
+  if (namespace.includes('{') || namespace.includes('}')) {
+    throw new Error(
+      `${name}='${namespace}' contains a curly brace. Redis Cluster reads the ` +
+        "text between the first '{' and the next '}' of a key as its hash tag, " +
+        'so a brace in the namespace moves the tag of every key that must ' +
+        "share a slot (CROSSSLOT). Use a namespace without '{' or '}'.",
+    );
+  }
+  return namespace;
+}
+
 /** Build config from the standard `REDIS_*` environment variables. */
 export function redisConnectionConfigFromEnv(
   prefix = 'REDIS_',
@@ -198,7 +220,7 @@ export function redisConnectionConfigFromEnv(
     ),
     tlsCaPath: env[`${prefix}TLS_CA_PATH`] || undefined,
     db: parseInt(env[`${prefix}DB`] || '0', 10),
-    keyNamespace: env[`${prefix}KEY_NAMESPACE`] || '',
+    keyNamespace: keyNamespaceFromEnv(`${prefix}KEY_NAMESPACE`),
     connectTimeoutMs: parseInt(env[`${prefix}TIMEOUT`] || '10000', 10),
     clusterEndpoints: parseClusterEndpoints(env[`${prefix}CLUSTER_ENDPOINTS`]),
     scaleReads: (env[`${prefix}CLUSTER_SCALE_READS`] as ScaleReads) || 'master',

@@ -15,6 +15,8 @@ the job can then do with its token, its secrets and the text it reads:
               no token in its environment, a job with no write permission, and checkouts without credentials.
 - WF-TRIGGER  no pull_request_target or comment trigger (they run with secrets on untrusted input); a
               workflow_run follows only workflows that pull requests cannot start.
+- WF-TESTPATH every test file a `run:` step names exists under the repository root or a literal
+              `working-directory` / `cd` target of that step; a removed test cannot leave a job pointing at it.
 - WF-OWNERS   .github/CODEOWNERS names an owner for the paths that change what CI, releases and installs trust.
 
 Needs PyYAML (backend/python/requirements/install.sh tools). The security gate runs it through
@@ -193,6 +195,79 @@ def check_workflow(repo: Path, path: Path, exceptions: dict[tuple[str, str, str]
     return findings
 
 
+_TEST_PATH = re.compile(r"(?<![\w./$-])((?:[\w.][\w.-]*/)*(?:[\w.][\w.-]*)?tests?/[\w./-]*?\.py)\b")
+_CD = re.compile(r"(?<![\w.-])cd\s+['\"]?([\w.][\w./-]*)")
+_MATRIX_KEY = re.compile(r"matrix\.([\w-]+)")
+
+
+def _join(base: str, rel: str) -> str:
+    return os.path.normpath(os.path.join(base, rel))
+
+
+def _flatten(value: Any) -> list[str]:
+    if isinstance(value, str):
+        return [value]
+    if isinstance(value, list):
+        return [s for v in value for s in _flatten(v)]
+    return []
+
+
+def _matrix_values(job: dict[str, Any], key: str) -> list[str]:
+    matrix = (job.get("strategy") or {}).get("matrix")
+    if not isinstance(matrix, dict):
+        return []
+    values = _flatten(matrix.get(key))
+    for row in matrix.get("include") or []:
+        if isinstance(row, dict) and key in row:
+            values += _flatten(row[key])
+    return values
+
+
+def _inside(rel: str) -> bool:
+    return rel != ".." and not rel.startswith("../")
+
+
+def check_test_paths(repo: Path, path: Path) -> list[Finding]:
+    """Every test file a `run:` step names (in the script, in an env value it uses, or in a matrix value it uses)
+    exists under the repository root or a directory the step could be in: a literal `working-directory` (step, job
+    or workflow default) or a literal `cd` target in the script, a few levels deep. This reads no shell; it only
+    asks whether the named file is still in the tree, so deleting a test cannot leave a job pointing at it."""
+    data = _load(path)
+    findings: list[Finding] = []
+    wf_wd = ((data.get("defaults") or {}).get("run") or {}).get("working-directory")
+    for job_id, job in (data.get("jobs") or {}).items():
+        job = job or {}
+        job_wd = ((job.get("defaults") or {}).get("run") or {}).get("working-directory")
+        for index, step in _steps(job):
+            script = step.get("run")
+            if not isinstance(script, str):
+                continue
+            env = {**(data.get("env") or {}), **(job.get("env") or {}), **(step.get("env") or {})}
+            used_env = [v for k, v in env.items()
+                        if isinstance(v, str) and re.search(r"\$\{?" + re.escape(str(k)) + r"\b", script)]
+            keys = set(_MATRIX_KEY.findall(" ".join([script, *used_env])))
+            texts = [script, *used_env, *(v for k in keys for v in _matrix_values(job, k))]
+            bases = {""}
+            for wd in (step.get("working-directory"), job_wd, wf_wd):
+                if isinstance(wd, str) and "$" not in wd and not wd.startswith("/"):
+                    bases.add(_join("", wd))
+            for _ in range(3):
+                bases |= {_join(b, d) for b in list(bases) for d in _CD.findall(script)}
+            bases = {b for b in bases if _inside(b)}  # never look outside the checkout
+            seen: set[str] = set()
+            for named in (n for t in texts for n in _TEST_PATH.findall(t)):
+                if named in seen:
+                    continue
+                seen.add(named)
+                candidates = sorted({c for c in (_join(b, named) for b in bases) if _inside(c)})
+                if not any((repo / c).is_file() for c in candidates):
+                    where = sorted(_join(b, named) for b in bases)
+                    findings.append(Finding("WF-TESTPATH", f"{path.name}:{job_id}:step {index + 1}",
+                                            f"{named} does not exist at any of {where}; drop it from the workflow "
+                                            "or restore the test"))
+    return findings
+
+
 def check_codeowners(repo: Path) -> list[Finding]:
     path = repo / ".github" / "CODEOWNERS"
     if not path.is_file():
@@ -212,6 +287,7 @@ def run_checks(repo: Path = REPO) -> list[Finding]:
     findings: list[Finding] = []
     for path in sorted((repo / ".github" / "workflows").glob("*.y*ml")):
         findings += check_workflow(repo, path, exceptions, used)
+        findings += check_test_paths(repo, path)
     findings += check_codeowners(repo)
     for key in sorted(set(exceptions) - used):
         findings.append(Finding(key[0], str(EXCEPTIONS), f"{key[1]}:{key[2]} is excused but needs no excuse; drop it"))

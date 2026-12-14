@@ -135,6 +135,9 @@ function BackendUnavailableScreen() {
   );
 }
 
+/** How old the feature flags may be before a return to the tab reads them again. */
+const FEATURE_FLAGS_MAX_AGE_MS = 60_000;
+
 /**
  * Non-blocking health monitor for the authenticated app, with a blocking
  * gate when the API server itself is unreachable.
@@ -174,6 +177,22 @@ export function HealthGate({ children }: { children: React.ReactNode }) {
     fetchFeatureFlags();
   }, [fetchFeatureFlags]);
 
+  // An admin may turn a Labs feature on or off while this tab is open. Coming back to the tab reads
+  // the flags again, at most once a minute, so what the page offers follows the switch without a reload.
+  useEffect(() => {
+    if (typeof document === 'undefined') return;
+    const refresh = () => {
+      if (document.visibilityState !== 'visible') return;
+      void useFeatureFlagsStore.getState().refreshIfStale(FEATURE_FLAGS_MAX_AGE_MS);
+    };
+    document.addEventListener('visibilitychange', refresh);
+    window.addEventListener('focus', refresh);
+    return () => {
+      document.removeEventListener('visibilitychange', refresh);
+      window.removeEventListener('focus', refresh);
+    };
+  }, []);
+
   // ── Background polling, only while this user is allowed to watch health ──
   useEffect(() => {
     if (!shouldPoll) return;
@@ -210,15 +229,19 @@ export function HealthGate({ children }: { children: React.ReactNode }) {
       return;
     }
 
+    // A retry that succeeds re-renders and cleans this effect up while it is still awaited:
+    // without the flag it would schedule one more timer that nothing ever clears.
+    let active = true;
     const scheduleRetry = () => {
       retryTimerRef.current = setTimeout(async () => {
         await retryServerConnection();
-        scheduleRetry();
+        if (active) scheduleRetry();
       }, SERVER_RETRY_INTERVAL);
     };
     scheduleRetry();
 
     return () => {
+      active = false;
       if (retryTimerRef.current) {
         clearTimeout(retryTimerRef.current);
         retryTimerRef.current = null;

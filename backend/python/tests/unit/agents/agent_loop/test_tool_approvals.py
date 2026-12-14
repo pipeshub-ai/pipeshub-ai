@@ -16,6 +16,7 @@ import pytest
 from app.agent_loop_lib.agent import Agent
 from app.agent_loop_lib.agent.loops import ReActLoop
 from app.agent_loop_lib.agent.spec import AgentSpec, ModelSpec
+from app.agent_loop_lib.core.context import RunContext
 from app.agent_loop_lib.core.messages import (
     AssistantMessage,
     ToolCall,
@@ -39,6 +40,7 @@ from app.agents.agent_loop.factory import PipesHubAgentFactory, last_real_user_q
 from app.agents.agent_loop.mcp_access import ResolvedMCPServer
 from app.agents.agent_loop.mcp_tool_adapter import MCPToolAdapter
 from app.agents.agent_loop.tool_approvals import (
+    PendingCall,
     ToolApprovalAnswer,
     ToolRules,
     decide,
@@ -421,6 +423,9 @@ async def _gate(context: Any, adapter: MCPToolAdapter, **arguments: Any) -> Tool
     return ctx
 
 
+_ROOT_RUN = RunContext(role_name="assistant", model="m")
+
+
 class TestTheGate:
     async def test_a_read_only_tool_runs(self) -> None:
         ctx = await _gate(_context(), _adapter(read_only=True), q="x")
@@ -453,12 +458,20 @@ class TestTheGate:
         assert "canAlwaysAllow" not in details and "companyAlwaysAsk" not in details
         assert details["expiresAt"] > time.time() * 1000
 
-    async def test_the_saved_call_keeps_the_models_id_for_it(self) -> None:
+    @pytest.mark.parametrize("identity,nested", [
+        (_ROOT_RUN, False), (_ROOT_RUN.child("researcher"), True),
+    ])
+    async def test_the_saved_call_keeps_the_models_id_for_it_and_whether_a_sub_agent_asked(
+        self, identity: RunContext, nested: bool,
+    ) -> None:
         store, adapter = _Store(), _adapter(read_only=False)
         context = _context(store)
         context.tool_state.setdefault(approvals.TOOLS_BY_PATH, {})[adapter.path] = adapter
         ctx = _gate_ctx(adapter, title="Bug")
-        ctx.scope = SimpleNamespace(call=ToolCall(id="toolu_1", name=adapter.name, arguments={"title": "Bug"}))  # type: ignore[assignment]
+        ctx.scope = SimpleNamespace(  # type: ignore[assignment]
+            call=ToolCall(id="toolu_1", name=adapter.name, arguments={"title": "Bug"}),
+            turn=SimpleNamespace(run=SimpleNamespace(identity=identity)),
+        )
 
         async def _next() -> None:
             return None
@@ -466,6 +479,8 @@ class TestTheGate:
         await approvals.approval_gate(context)(ctx, _next)
         (saved,) = store.pending()
         assert saved["toolCallId"] == "toolu_1"
+        # A sub-agent's call sits nested in its parent's reply, where no history holds it.
+        assert saved["nested"] is nested
 
     async def test_only_one_call_waits_per_request(self) -> None:
         context = _context()
@@ -542,6 +557,35 @@ class TestTheGate:
         store.writes_fail = False
         assert (await _gate(context, _adapter(read_only=False, name="update_issue"))).decision == PreDecision.ASK
 
+    async def test_a_call_a_later_check_denies_leaves_nothing_waiting(self) -> None:
+        """Middleware added after the gate (as run-specific checks are) has its say before any card."""
+        store, refused, asked = _Store(), _adapter(read_only=False), _adapter(read_only=False, name="update_issue")
+        context = _context(store)
+        context.tool_state[approvals.TOOLS_BY_PATH] = {refused.path: refused, asked.path: asked}
+        hooks = HookRegistry()
+        hooks.on(HookEvent.PRE_TOOL_USE).use(approvals.approval_gate(context))
+
+        async def _later_check(ctx: ToolCallContext, next_fn: Any) -> None:  # noqa: ANN401
+            if ctx.tool_path == refused.path:
+                ctx.deny("Refused by a later check.")
+            await next_fn()
+
+        hooks.on(HookEvent.PRE_TOOL_USE).use(_later_check)
+        pipeline = hooks.on(HookEvent.PRE_TOOL_USE)
+
+        denied = await pipeline.dispatch(_gate_ctx(refused, title="Bug"))
+        assert (denied.decision, denied.decision_reason) == (PreDecision.DENY, "Refused by a later check.")
+        assert denied.pending_approval is None and store.pending() == []
+        assert approvals._PENDING_IN_RUN not in context.tool_state
+        assert approvals.PENDING_MESSAGE not in context.tool_state
+
+        # The slot is free: the next call that needs a person still gets its card.
+        waiting = await pipeline.dispatch(_gate_ctx(asked, key="X-1"))
+        assert waiting.decision == PreDecision.ASK and waiting.pending_approval is not None
+        (saved,) = store.pending()
+        assert saved["toolName"] == "update_issue"
+        assert context.tool_state[approvals.PENDING_MESSAGE].startswith(approvals.WAITING_PREFIX)
+
     async def test_the_kill_switch_lets_everything_through(self, monkeypatch: pytest.MonkeyPatch) -> None:
         monkeypatch.setenv("MCP_TOOL_APPROVALS", "false")
         ctx = await _gate(_context(), _adapter(read_only=False))
@@ -589,6 +633,27 @@ class TestClaimingAnApproval:
             claim = await self._claim(store, approval_id)
         assert claim.status == "expired" and claim.pending is not None
         assert not [k for k in store.values if "/claims/" in k]
+
+    async def test_a_card_can_be_answered_for_an_hour(self) -> None:
+        store = _Store()
+        approval_id = await self._saved(store)
+        (saved,) = store.pending()
+        assert saved["expiresAt"] - saved["createdAt"] == 60 * 60
+        almost_an_hour = time.time() + 59 * 60
+        with pytest.MonkeyPatch.context() as m:
+            m.setattr(approvals.time, "time", lambda: almost_an_hour)
+            assert (await self._claim(store, approval_id)).status == "claimed"
+
+    async def test_a_card_saved_with_15_minutes_keeps_them(self) -> None:
+        # A card made before cards had an hour carries its own expiry.
+        store = _Store()
+        approval_id = await self._saved(store)
+        key = next(k for k, v in store.values.items() if isinstance(v, dict) and v.get("approvalId") == approval_id)
+        store.values[key]["expiresAt"] = store.values[key]["createdAt"] + 15 * 60
+        later = store.values[key]["createdAt"] + 16 * 60
+        with pytest.MonkeyPatch.context() as m:
+            m.setattr(approvals.time, "time", lambda: later)
+            assert (await self._claim(store, approval_id)).status == "expired"
 
     async def test_one_that_ran_shows_what_came_of_it_even_after_it_expired(self) -> None:
         store = _Store()
@@ -656,15 +721,19 @@ _DONE = ToolCall(id="c2", name="task_complete", arguments={"output": "done"})
 _WAITING = "Waiting for your approval to run create_issue on Jira."
 
 
+_CARD_ROW = "row-2"
+
+
 def _stopped_turn(*, with_call: bool = True) -> list[dict[str, Any]]:
-    """The conversation as Node sends it after the request that stopped on the card."""
-    bot: dict[str, Any] = {"role": "bot_response", "content": _WAITING}
+    """The conversation as Node sends it after the request that stopped on the card: each row it gives the model
+    sealed with its id (`_ref`)."""
+    bot: dict[str, Any] = {"role": "bot_response", "content": _WAITING, "_ref": _CARD_ROW}
     if with_call:
         bot["tool_results"] = [{
             "tool_id": "c1", "tool_name": "mcp_jira_create_issue", "args": {"title": "Login is broken"},
             "result": _WAITING, "status": "error",
         }]
-    return [{"role": "user_query", "content": _QUESTION}, bot]
+    return [{"role": "user_query", "content": _QUESTION, "_ref": "row-1"}, bot]
 
 
 class _PlanFirst(ReActLoop):
@@ -741,9 +810,12 @@ async def _ask(store: _Store, mcp: _Server) -> str:
 
 async def _answer(
     store: _Store, mcp: _Server, approval_id: str, decision: str, *model_calls: ToolCall,
-    remember: bool = False, history: list[dict[str, Any]] | None = None, loop: Any = None, **overrides: Any,  # noqa: ANN401
+    remember: bool = False, history: list[dict[str, Any]] | None = None, loop: Any = None,  # noqa: ANN401
+    card_row_id: str | None = None, **overrides: Any,  # noqa: ANN401
 ) -> _Request:
-    answer = ToolApprovalAnswer(approval_id=approval_id, decision=decision, remember=remember)  # type: ignore[arg-type]
+    answer = ToolApprovalAnswer(
+        approval_id=approval_id, decision=decision, remember=remember, card_row_id=card_row_id,  # type: ignore[arg-type]
+    )
     context = _context(store, tool_approval=answer, **overrides)
     return await _request(
         context, mcp, *(model_calls or (_DONE,)), history=history or _stopped_turn(), query=f"Tool approval: {decision}",
@@ -987,16 +1059,123 @@ class TestAnsweringTheCard:
         assert mcp.calls == []
 
     async def test_a_call_the_history_doesnt_have_is_added_with_its_result(self) -> None:
-        """A sub-agent's call: its row is nested, so the root's history doesn't hold it."""
+        """A sub-agent's call: its row is nested, so the root's history doesn't hold it. The reply that holds the
+        card, which the app's server bound the answer to, is in that history, so it runs."""
         store, mcp = _Store(), _Server()
         approval_id = await _ask(store, mcp)
+        (saved,) = store.pending()
+        saved["nested"] = True
 
-        answered = await _answer(store, mcp, approval_id, "allow", history=_stopped_turn(with_call=False))
+        answered = await _answer(
+            store, mcp, approval_id, "allow", history=_stopped_turn(with_call=False), card_row_id=_CARD_ROW,
+        )
 
         first_step = answered.sent[0]
         assert isinstance(first_step[-2], AssistantMessage) and [c.id for c in first_step[-2].tool_calls] == ["c1"]
         assert first_step[-1].content == "created Login is broken"
         assert not any(isinstance(m, AssistantMessage) and _WAITING in (m.text or "") for m in first_step)
+
+    async def test_a_call_of_a_turn_the_history_no_longer_carries_doesnt_run(self) -> None:
+        """Not a sub-agent's: the reply it was in is gone from the history (blanked or removed). Approving the card
+        grants no access the person has since lost, so the call doesn't run, and the model is told why, with nothing
+        of the call itself."""
+        store, mcp = _Store(), _Server()
+        approval_id = await _ask(store, mcp)
+
+        answered = await _answer(store, mcp, approval_id, "allow", history=_stopped_turn(with_call=False))
+
+        assert mcp.calls == []
+        first_step = answered.sent[0]
+        assert not any(isinstance(m, AssistantMessage) and m.tool_calls for m in first_step)
+        assert not any("Login is broken" in str(m.content) for m in first_step)
+        assert any("no longer have access to something it used" in c for c in answered.goal.constraints)
+        assert answered.events.of(EventType.TOOL_CALL_START, "c1")[0]["approval_reason"] == "access_lost"
+
+
+    async def test_a_sub_agents_call_with_no_card_row_named_doesnt_run(self) -> None:
+        """An answer that names no card row can't show a sub-agent's call is still its asker's to run: its row is
+        nested in the parent's reply, so it fails closed, as a lost source does."""
+        store, mcp = _Store(), _Server()
+        approval_id = await _ask(store, mcp)
+        (saved,) = store.pending()
+        saved["nested"] = True
+
+        answered = await _answer(store, mcp, approval_id, "allow", history=_stopped_turn(with_call=False))
+
+        assert mcp.calls == []
+        assert answered.events.of(EventType.TOOL_CALL_START, "c1")[0]["approval_reason"] == "access_lost"
+
+    async def test_a_sub_agents_call_whose_card_row_was_withheld_doesnt_run(self) -> None:
+        """The reply holding the card went to the model withheld (its asker lost a source it used): no seal, so the
+        bound row isn't in the history and the call doesn't run."""
+        store, mcp = _Store(), _Server()
+        approval_id = await _ask(store, mcp)
+        (saved,) = store.pending()
+        saved["nested"] = True
+        question, _card = _stopped_turn(with_call=False)
+        withheld = {"role": "bot_response", "content": "", "_withheld": True}
+
+        answered = await _answer(store, mcp, approval_id, "allow", history=[question, withheld], card_row_id=_CARD_ROW)
+
+        assert mcp.calls == []
+        assert answered.events.of(EventType.TOOL_CALL_START, "c1")[0]["approval_reason"] == "access_lost"
+
+
+def _pending(*, nested: bool = False) -> PendingCall:
+    return PendingCall(
+        approval_id="ap-1", org_id="org-1", user_id="user-1", conversation_id="conv-1", instance_id="inst-1",
+        server_name="Jira", tool_name="create_issue", tool_call_id="c1", nested=nested,
+        created_at=0.0, expires_at=60.0,
+    )
+
+
+def _carried(history: list[dict[str, Any]], *, nested: bool = False, card_row_id: str | None = None) -> bool:
+    context = SimpleNamespace(previous_conversations=history)
+    answer = ToolApprovalAnswer(approval_id="ap-1", decision="allow", card_row_id=card_row_id)  # type: ignore[arg-type]
+    return approvals._turn_carried(context, answer, _pending(nested=nested))  # type: ignore[arg-type]
+
+
+_RESULT = {"tool_id": "c1", "tool_name": "mcp_jira_create_issue", "result": _WAITING, "status": "error"}
+
+
+class TestTheTurnIsCarried:
+    """`_turn_carried`: whether the history the answer came with still gives the model the turn its card stopped.
+    Every case that can't show it fails closed (the card's call doesn't run)."""
+
+    def test_the_bound_card_row_in_the_history_carries_it(self) -> None:
+        assert _carried(_stopped_turn(), card_row_id=_CARD_ROW) is True
+
+    def test_a_sub_agents_call_is_carried_by_its_bound_row(self) -> None:
+        assert _carried(_stopped_turn(with_call=False), nested=True, card_row_id=_CARD_ROW) is True
+
+    def test_a_bound_row_the_history_doesnt_have_isnt(self) -> None:
+        assert _carried(_stopped_turn(), card_row_id="row-other") is False
+
+    def test_a_bound_row_that_went_withheld_isnt(self) -> None:
+        withheld = {"role": "bot_response", "content": "", "_ref": _CARD_ROW, "_withheld": True}
+        assert _carried([withheld], card_row_id=_CARD_ROW) is False
+
+    def test_a_sub_agents_call_with_no_row_named_isnt(self) -> None:
+        """The fail-open this fixes: a nested call was carried whatever the history held."""
+        assert _carried(_stopped_turn(), nested=True) is False
+        assert _carried([], nested=True) is False
+
+    def test_with_no_row_named_a_sealed_row_holding_the_calls_result_carries_it(self) -> None:
+        assert _carried(_stopped_turn()) is True
+
+    def test_with_no_row_named_a_withheld_row_holding_the_calls_result_doesnt(self) -> None:
+        """A check withheld the reply (blank, marked `_withheld`): whatever it still carries, it wasn't given."""
+        row = {"role": "bot_response", "content": "", "_withheld": True, "tool_results": [_RESULT]}
+        assert _carried([row]) is False
+
+    def test_with_no_row_named_an_unsealed_row_holding_the_calls_result_doesnt(self) -> None:
+        """Node seals every row it gives the model; one with the call's result and no seal wasn't given it."""
+        row = {"role": "bot_response", "content": "", "tool_results": [_RESULT]}
+        assert _carried([row]) is False
+        assert _carried([{**row, "_ref": ""}]) is False
+
+    def test_with_no_row_named_a_reply_without_the_call_doesnt(self) -> None:
+        assert _carried(_stopped_turn(with_call=False)) is False
 
 
 _LOOKED_UP = "The issue tracker's project for this is PIPE, id 4242."

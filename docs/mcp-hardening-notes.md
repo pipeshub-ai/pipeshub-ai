@@ -146,7 +146,7 @@ and the agent stays. That flow is kept. On top of it:
 - **Failures:** each one has one reason code (`auth_expired`, `unauthorized`,
   `needs_permission`, `blocked`, `timeout`, `unreachable`), so the model and the UI say what is
   wrong and what fixes it. A server's own error reaches the model whole (every line, up to
-  4,000 characters, URLs reduced), so it can correct a bad argument.
+  4,000 characters, URLs reduced, credentials masked), so it can correct a bad argument.
 - **Repeats:** the same MCP read with the same arguments is refused once it ran twice in the last
   two turns, so a reply can't loop on one call.
 - **Tool budget:** a request never carries more than 128 tools, the strictest provider limit in
@@ -186,7 +186,7 @@ and the agent stays. That flow is kept. On top of it:
 - **In the web chat** the reply stops on a card: Allow or Deny, and "Don't ask again for this
   tool" (saves the answer as the person's rule). The answer carries on the same reply, the way
   the ask-user card does:
-  - the saved call runs exactly as asked, once (answerable for 15 minutes);
+  - the saved call runs exactly as asked, once (answerable for 60 minutes);
   - its result becomes the result of the call the model made, so the model continues from it
     instead of calling the tool again;
   - answering the same card twice shows what happened and runs nothing;
@@ -1072,6 +1072,25 @@ the next task.
     account link;
   - `chat-response-stream-error.test.tsx`: card instead of text; other errors unchanged.
 
+### UX-7 — a missing connection no longer stops a normal agent's chat
+- **What:** an agent that is not a service account now runs with the toolsets and MCP servers
+  the person has connected and leaves the rest out, instead of refusing the whole question.
+  - `app/modules/agents/readiness.py` checks toolsets and MCP servers in one place and returns
+    one `UnavailableTool` per missing one (`kind`, `instanceId`, `displayName`, `problem`,
+    `authMode`, `sharedCredential`, `userCanConnect`; no credentials). `GET
+    /agent/{id}/readiness` returns them as `unavailableTools`, with `serviceAccount`; `canSend`
+    is false only for a service-account agent missing one.
+  - The chat route passes the items to the run, which offers each one to the model as a stub
+    (`app/agents/agent_loop/not_connected_tools.py`: a name and one line, no schema). A call runs
+    nothing, answers "not connected", and leaves no step; the completion carries only the called
+    ones as `unavailableTools`, each marked `needed`, so the saved answer offers exactly those.
+    (Before 26 Nov 2026 a `tools_unavailable` event and a prompt section named every one.)
+  - A service-account agent still stops, with `details.items` (and the old `details.servers`
+    for MCP) and a message that asks an admin to connect them.
+- **Why:** an unconnected Gmail blocked even questions that needed no tool.
+- **Security:** credentials are still read only as the sender (normal agents), the agent key
+  (service accounts) or the configured shared slot; every run re-checks.
+
 ### RUN-10 + UX-7 (part) — one reason code for every MCP failure; failed calls look failed
 - **What:**
   - `app/agents/mcp/failure.py` adds `classify_mcp_failure(exc)`, returning `auth_expired`,
@@ -1476,23 +1495,25 @@ project is installed editable from this worktree. All round-2 tests run with it.
     empty list when it was really read.
 
 ### 4 — DATA-3: an unconfirmed role creates nothing
-- **What:**
-  - `_check_user_is_admin(..., require_known=True)` raises 503 ("We couldn't confirm your role
-    right now, so nothing was created.") when Node can't confirm the caller's role (unknown or
-    rejected).
-  - Create uses it whenever the result could be an org server. A request for a personal server
+- **What (as it stands now):**
+  - When Node gives no answer about the caller's role, `_check_user_is_admin` raises the
+    sign-in 503 ("We couldn't confirm your sign-in just now. Please try again in a few
+    seconds.", `Retry-After: 5`) through `confirmed_role` in `app/api/middlewares/auth.py`.
+    That holds for every MCP admin gate, not only create.
+  - Create asks whenever the result could be an org server. A request for a personal server
     skips the role lookup entirely.
-  - Every other admin gate keeps "unconfirmed means not an administrator".
 - **Why:** if Node was unreachable, an administrator's new server was quietly created as
   personal, and a server's scope can't change afterwards.
 - **Decisions:**
   - The agreed design stays as it was: a confirmed member who asks for an org server still
     gets a personal one. I briefly made that a 403, then reverted it, because it contradicted
     the documented rule ("non-admins always get personal") and its existing test.
-  - REJECTED is treated like UNKNOWN (503), never as a sign-out. Python has already accepted
-    the request's own authentication.
+  - Superseded: create first had its own `require_known=True` 503 ("We couldn't confirm your
+    role right now, so nothing was created.") that also covered REJECTED. It was removed when
+    every admin check after sign-in moved to `confirmed_role`: a token Node refuses is not an
+    administrator's, so its server is personal, which needs no role.
 - **Tests:** `test_mcp_servers_personal.py::TestAnUnconfirmedRoleCreatesNothing`:
-  - unknown and rejected roles give 503 and store nothing;
+  - no answer gives the sign-in 503 and stores nothing; a refused token gets a personal server;
   - a personal request needs no lookup;
   - a confirmed admin gets an org server and a confirmed member a personal one.
   The class restores the real admin check that the module's fixture otherwise fakes.
@@ -1786,9 +1807,10 @@ project is installed editable from this worktree. All round-2 tests run with it.
     old one fails, and the user signs in again.
 - **Sign-in to an OAuth MCP server** fails with 503 ("The server's public address couldn't be
   read") when the configuration store doesn't answer, instead of using a default address.
-- **Creating an MCP server** answers 503 ("We couldn't confirm your role right now, so nothing
-  was created.") when the role service can't confirm the caller's role. It used to quietly
-  create a personal server.
+- **Creating an MCP server** answers the sign-in 503 ("We couldn't confirm your sign-in just
+  now. Please try again in a few seconds.") when the role service gives no answer, and creates
+  nothing. It used to quietly create a personal server. A token the role service refuses gets
+  a personal server.
 - **Agents:**
   - **Attachment limits.** An agent can have up to 50 MCP servers and up to 500 tools per
     server. Names, descriptions and header values are length-capped, and control characters
@@ -2474,7 +2496,7 @@ the second swaps the package and rewrites `client.py` on `mcp.Client`.
     - an MCP tool is found by its path (`/mcp/{instanceId}/{tool}`), always by instance id
       and the server's own tool name, never by the per-request namespaced name;
     - Block denies with a reason the model can relay;
-    - Ask saves the exact call (`tool-approvals/pending/{id}`, 15 min, bound to org, user and
+    - Ask saves the exact call (`tool-approvals/pending/{id}`, 60 min, bound to org, user and
       conversation) and leaves it pending (`ask_later`) with the card's details;
     - one pending approval per request; later asks in the run are denied with "another action
       is already waiting".
@@ -3697,7 +3719,7 @@ Every screen below was rendered from the real components (a scratch harness rout
 **Chat:**
 - **The card.**
   - The tool's name is the heading: its title, else its name made readable ("createJiraIssue" → "Create Jira Issue"; the raw name is on hover). Next to it are the server as a chip and "Deletes data" for a deleting tool.
-  - Then "Needs your approval · expires in 15 min" (a countdown).
+  - Then "Needs your approval · expires in 60 min" (a countdown).
   - The call's details are a key/value grid, with Show all for long values.
   - Allow (red for a deleting tool) and Deny, with "Don't ask again for this tool" beside them.
   - The reply's "Waiting for your approval…" line is hidden while the card is shown; anything the model wrote before it stays.

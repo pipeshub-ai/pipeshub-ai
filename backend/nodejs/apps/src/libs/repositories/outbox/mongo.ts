@@ -9,9 +9,27 @@ import type {
   ClaimOptions,
   NewOutboxEvent,
   OutboxEventRow,
+  OutboxInsertStream,
   OutboxRepository,
   OutboxStatus,
 } from './types';
+
+/** Only that a row was inserted, never the row: the claim reads it, as it would on a tick. */
+const INSERTS = [
+  { $match: { operationType: 'insert' } },
+  { $project: { _id: 1 } },
+];
+
+/**
+ * New outbox rows, from every application instance. A change stream only
+ * carries committed writes, so a row written in a transaction arrives once it
+ * can be claimed.
+ */
+export const openOutboxInserts = (): OutboxInsertStream => {
+  const db = OutboxEvent.db.db;
+  if (!db) throw new Error('MongoDB is not connected');
+  return db.collection(OutboxEvent.collection.collectionName).watch(INSERTS);
+};
 
 /**
  * The ids of the org's events, as the PostgreSQL copy assigns them (`eventOrgOf`): the value is JSON text, so a text match

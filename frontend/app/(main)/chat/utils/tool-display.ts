@@ -9,7 +9,7 @@
 
 import { TOOL_DISPLAY } from '@/lib/contracts/harness/generated/ext/pipeshub/policy-data';
 import { i18n } from '@/lib/i18n';
-import type { MessagePart } from '../types';
+import type { AskUserQuestionItem, AskUserQuestionPayload, MessagePart } from '../types';
 
 type Builtin = (typeof TOOL_DISPLAY.builtins)[number];
 
@@ -142,17 +142,94 @@ export function isAskUserQuestionTool(toolName: string | undefined): boolean {
 }
 
 /**
- * A resumed reply's parts, added to the row it carries on.
- * - A call the row already has (the call an approval card stopped on, now settled) replaces it
- *   where it is, inside a sub-agent too, and keeps the card's details.
- * - Resume can re-emit the same ask_user_question call — the first one is kept.
+ * A question the run's own rule refused before it was shown (the look-first rule, a card limit): the worker presents
+ * it blocked, as the legacy loop's TOOL_BLOCKED does. It never reached the person, so the chat draws no row for it,
+ * counts it nowhere and anchors no card on it. A question that failed to run is `failed` and still reads failed.
+ */
+export function isRefusedQuestion(part: Pick<MessagePart, 'type' | 'toolName' | 'status'>): boolean {
+  return part.type === 'tool_call' && isAskUserQuestionTool(part.toolName) && part.status === 'blocked';
+}
+
+/**
+ * The card an ask_user_question call asked, from the card it showed or else its own arguments (`user_intent`,
+ * `questions`); null when neither can be read (a saved call's arguments are cut at a bound). Never the raw arguments.
+ */
+export function askedQuestionOf(part: MessagePart): AskUserQuestionPayload | null {
+  if (part.type !== 'tool_call' || !isAskUserQuestionTool(part.toolName)) return null;
+  if (part.question) return part.question.payload;
+  let args: unknown;
+  try {
+    args = JSON.parse(part.args ?? '');
+  } catch {
+    return null;
+  }
+  if (typeof args !== 'object' || args === null) return null;
+  const raw = args as { user_intent?: unknown; userIntent?: unknown; questions?: unknown };
+  const asked = Array.isArray(raw.questions) ? raw.questions : [];
+  // Only what the card can draw: a question in words, its options none or a list of words or option objects. Any
+  // other shape is unreadable, and the row stays shut rather than throw where the card reads it.
+  const readable = (q: unknown): q is AskUserQuestionItem => {
+    if (typeof q !== 'object' || q === null) return false;
+    const { question, options } = q as { question?: unknown; options?: unknown };
+    if (typeof question !== 'string') return false;
+    if (options === undefined) return true;
+    return Array.isArray(options) && options.every((opt) => typeof opt === 'string' || (typeof opt === 'object' && opt !== null && !Array.isArray(opt)));
+  };
+  if (asked.length === 0 || !asked.every(readable)) return null;
+  const questions = asked as AskUserQuestionItem[];
+  const intent = typeof raw.user_intent === 'string' ? raw.user_intent : typeof raw.userIntent === 'string' ? raw.userIntent : '';
+  return { name: 'ask_user_question', ...(intent.trim() ? { userIntent: intent } : {}), questions };
+}
+
+/** A card's questions as one key: two askings of one card differ only in case, spacing or the closing mark. */
+export function askedKey(payload: Pick<AskUserQuestionPayload, 'questions'>): string {
+  return payload.questions
+    .map((q) => String(q.question ?? '').toLowerCase().replace(/\s+/g, ' ').replace(/[\s?!.:]+$/, '').trim())
+    .join('\n');
+}
+
+/** The card an ask_user_question call put to the person and how it was answered, when its row draws it. */
+export function shownQuestionOf(part: MessagePart): MessagePart['question'] | null {
+  const question = part.type === 'tool_call' && isAskUserQuestionTool(part.toolName) ? part.question : undefined;
+  if (!question) return null;
+  return Object.keys(question.answers ?? {}).length > 0 || question.payload.repliedInChat ? question : null;
+}
+
+/**
+ * `parts` with `question` on the call that showed its card: the last completed ask_user_question call. A refused or
+ * failed call showed nothing, and a run stops on the card it shows, so the card a run asked is its last completed one.
+ */
+export function withQuestionOnAsk(parts: MessagePart[], question: NonNullable<MessagePart['question']>): MessagePart[] {
+  const asked = (q: NonNullable<MessagePart['question']>) => q.payload.questions.map((item) => item.question).join('\n');
+  for (let i = parts.length - 1; i >= 0; i -= 1) {
+    const part = parts[i];
+    if (part.type === 'tool_call' && isAskUserQuestionTool(part.toolName) && part.status === 'completed') {
+      // The last call already holds another card: this card's own call is not in these parts.
+      if (part.question && asked(part.question) !== asked(question)) return parts;
+      return parts.map((p, j) => (j === i ? { ...p, question } : p));
+    }
+  }
+  return parts;
+}
+
+/**
+ * Steps of runs that have ended, to be drawn under a run in progress: their narration is settled. Only the live run's
+ * last text can still turn out to be the answer, and the saved copy of a step never says it was settled.
+ */
+export function settledSteps(parts: MessagePart[]): MessagePart[] {
+  const unsettled = (p: MessagePart) => p.type === 'text' && !p.settled && !p.isFinal;
+  return parts.some(unsettled) ? parts.map((p) => (unsettled(p) ? { ...p, settled: true } : p)) : parts;
+}
+
+/**
+ * A resumed reply's parts, added to the row it carries on, in the order they ran.
+ * A call the row already has (the call an approval card stopped on, now settled, or an ask call sent again) replaces
+ * it where it is, inside a sub-agent too, and keeps the card's details and the answered question.
  */
 export function appendResumeParts(existing: MessagePart[], incoming: MessagePart[]): MessagePart[] {
-  const hasAsk = existing.some((p) => p.type === 'tool_call' && isAskUserQuestionTool(p.toolName));
   let merged = existing;
   const extra: MessagePart[] = [];
   for (const part of incoming) {
-    if (hasAsk && part.type === 'tool_call' && isAskUserQuestionTool(part.toolName)) continue;
     const replaced = part.type === 'tool_call' && part.toolCallId ? replaceToolCall(merged, part) : null;
     if (replaced) merged = replaced;
     else extra.push(part);
@@ -164,7 +241,11 @@ function replaceToolCall(parts: MessagePart[], next: MessagePart): MessagePart[]
   for (let i = 0; i < parts.length; i += 1) {
     const part = parts[i];
     if (part.type === 'tool_call' && part.toolCallId === next.toolCallId) {
-      const settled = part.approval && !next.approval ? { ...next, approval: part.approval } : next;
+      const settled = {
+        ...next,
+        ...(part.approval && !next.approval ? { approval: part.approval } : {}),
+        ...(part.question && !next.question ? { question: part.question } : {}),
+      };
       return parts.map((p, j) => (j === i ? settled : p));
     }
     if (part.type === 'sub_agent' && part.parts?.length) {
@@ -190,10 +271,13 @@ export function toolSubject(toolName: string | undefined, displayName?: string):
 }
 
 /** What a step did (timeline rows, the steps header, the activity drawer): a built-in's translated action, else
- * the tool's written display name, else its humanized id. */
-export function toolActivityLabel(toolName: string | undefined, displayName?: string): string {
+ * the tool's written display name, else its humanized id. A built-in still waiting on the person's approval has not
+ * run, so its action is said as under way ("Forgetting a memory"), never as done. */
+export function toolActivityLabel(toolName: string | undefined, displayName?: string, status?: string): string {
   const tool = describeTool(toolName, displayName);
-  return tool.key ? i18n.t(`toolNames.${tool.key}.past`, { defaultValue: tool.label }) : tool.label;
+  if (!tool.key) return tool.label;
+  if (status === 'awaiting_approval') return i18n.t(`toolNames.${tool.key}.present`, { defaultValue: tool.present });
+  return i18n.t(`toolNames.${tool.key}.past`, { defaultValue: tool.label });
 }
 
 const SKILL_NAME = /^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$/;

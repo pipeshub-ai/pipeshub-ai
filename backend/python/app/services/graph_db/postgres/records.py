@@ -14,7 +14,7 @@ from app.config.constants.arangodb import (
     CollectionNames,
     ProgressStatus,
 )
-from app.core.org_context import current_org_id
+from app.core.org_context import current_org_id, system_unscoped
 from app.exceptions.graph_db_exceptions import GraphQueryError
 from app.models.entities import Record
 from app.modules.indexing.record_diagnostics import WriteKind, sql_patch, with_run_patch
@@ -27,7 +27,12 @@ from app.services.graph_db.common.utils import (
     record_created_at_insert_only,
     record_insert_doc,
 )
-from app.services.graph_db.interface.graph_db_provider import UNSUPPORTED_PAGE_FIELDS
+from app.services.graph_db.interface.graph_db_provider import (
+    UNSUPPORTED_PAGE_FIELDS,
+    WAITING_RECORD_STATUSES,
+    WAITING_SPLIT_KINDS,
+    WaitingRecordPage,
+)
 from app.services.graph_db.postgres.base import (
     _VALIDATOR,
     CODE_FILE,
@@ -44,11 +49,14 @@ from app.utils import error_class
 from app.utils.time_conversion import get_epoch_timestamp_in_ms
 
 if TYPE_CHECKING:
+    from collections.abc import Sequence
+
     from app.core.db import Tx
 
 _RECORDS = CollectionNames.RECORDS.value
 _TYPE_COLLS = sorted(set(RECORD_TYPE_COLLECTION_MAPPING.values()))
 _VIS = {RecordVisibility.ALL: 0, RecordVisibility.LIVE: 1, RecordVisibility.DELETED: 2}
+_IN_USE_IDS = 1000        # the most ids graph.virtual_record_ids_in_use takes in one call
 
 
 def _vis(v: RecordVisibility) -> int:
@@ -115,6 +123,54 @@ _RECORD_BY_EXTERNAL_PAGE = 100       # the function's LIMIT
 _RECORD_BY_EXTERNAL = "/* pipeshub:graph.record_by_external */ SELECT node_id, doc FROM graph.record_by_external($1, $2)"       # the vetted read of graph_0004
 
 
+# The most rows one call of graph.records_waiting_page returns (the range of its p_limit).
+_WAITING_FUNCTION_MAX = 1000
+
+
+async def _ordered_by_the_index(tx: Any, call: tuple[Any, ...]) -> list[Any]:  # noqa: ANN401
+    """Run a waiting-records read with sorting off for its transaction. The page is the first rows of an index that holds the order, and the plan that gives it
+    is a walk of that index; the planner, with statistics that say the table is nearly empty (right after a bulk load, before the next analyze), takes a scan of the
+    primary key and sorts every waiting record per page, which at a large store reads thousands of buffers. With sorting off that plan costs more than the walk
+    whatever the statistics say. ``set_config(..., true)`` is transaction-local, so nothing else sees it (a session ``SET`` is not allowed here)."""
+    await tx.execute("/* pipeshub:graph.waiting_read_plan */ SELECT set_config('enable_sort', 'off', true)")
+    return await tx.fetch(*call)
+
+
+_WAITING_FUNCTION_ID_MAX = 200        # the vetted functions' longest connector id and cursor
+
+
+def _plain_due(org: str, status: str, connector_id: str, bound: float, clock: float, after_id: str, take: int) -> tuple[str, tuple[Any, ...]]:
+    return ("""/* pipeshub:graph.get_waiting_split_page */ SELECT n.id, n.doc FROM graph.nodes n
+        WHERE n.org_id = $1 AND n.coll = 'records' AND n.doc->>'indexingStatus' = $2 AND n.doc->>'connectorId' = $3
+          AND jsonb_typeof(n.doc->'queuedAtTimestamp') = 'number' AND n.doc->'queuedAtTimestamp' <= to_jsonb($4::numeric)
+          AND n.doc->'queuedAtTimestamp' >= to_jsonb($5::numeric)
+          AND (n.doc->'queuedAtTimestamp' > to_jsonb($5::numeric) OR (n.doc->'queuedAtTimestamp' = to_jsonb($5::numeric) AND n.id COLLATE ucs_basic > $6::text COLLATE ucs_basic))
+        ORDER BY n.doc->>'indexingStatus', n.doc->>'connectorId', n.doc->'queuedAtTimestamp', n.id COLLATE ucs_basic LIMIT $7""",
+            (org, status, connector_id, bound, clock, after_id, take))
+
+
+def _plain_deferral(org: str, status: str, _connector_id: str, bound: float, clock: float, after_id: str, take: int) -> tuple[str, tuple[Any, ...]]:
+    return ("""/* pipeshub:graph.get_waiting_split_page */ SELECT n.id, n.doc FROM graph.nodes n
+        WHERE n.org_id = $1 AND n.coll = 'records' AND n.doc->>'indexingStatus' = $2 AND n.doc->>'deferralPending' = 'true'
+          AND jsonb_typeof(n.doc->'retryNotBefore') = 'number' AND n.doc->'retryNotBefore' <= to_jsonb($3::numeric)
+          AND n.doc->'retryNotBefore' >= to_jsonb($4::numeric)
+          AND (n.doc->'retryNotBefore' > to_jsonb($4::numeric) OR (n.doc->'retryNotBefore' = to_jsonb($4::numeric) AND n.id COLLATE ucs_basic > $5::text COLLATE ucs_basic))
+        ORDER BY n.doc->>'indexingStatus', n.doc->'retryNotBefore', n.id COLLATE ucs_basic LIMIT $6""",
+            (org, status, bound, clock, after_id, take))
+
+
+def _plain_upload(org: str, status: str, connector_id: str, _bound: float, _clock: float, after_id: str, take: int) -> tuple[str, tuple[Any, ...]]:
+    return ("""/* pipeshub:graph.get_waiting_split_page */ SELECT n.id, n.doc FROM graph.nodes n
+        WHERE n.org_id = $1 AND n.coll = 'records' AND n.doc->>'indexingStatus' = $2 AND n.doc->>'connectorId' = $3 AND n.doc->>'strandRepublish' = 'true'
+          AND ($4::text = '' OR n.id COLLATE ucs_basic > $4::text COLLATE ucs_basic)
+        ORDER BY n.doc->>'connectorId', n.doc->>'indexingStatus', n.id COLLATE ucs_basic LIMIT $5""",
+            (org, status, connector_id, after_id, take))
+
+
+# The statements of ``records_waiting_split``, for the inputs it refuses: the same rows in the same order (see the function in graph_0035).
+_WAITING_SPLIT_PLAIN = {"due": _plain_due, "deferral": _plain_deferral, "upload": _plain_upload}
+
+
 class RecordsMixin(PgBase):
     # ---- single reads ------------------------------------------------------------------------------------------
     async def get_record_by_external_id(self, connector_id: str, external_id: str, transaction: str | None = None,
@@ -138,7 +194,7 @@ class RecordsMixin(PgBase):
         except Exception as e:
             if raise_on_error:
                 raise
-            raise GraphQueryError(f"Could not look up record {external_id}: {e}") from e
+            raise GraphQueryError("Could not look up a record by its external id") from e
 
     async def get_record_by_id(self, record_id: str, transaction: str | None = None, *, raise_on_error: bool = False) -> Any:  # noqa: ANN401
         """The typed record (with its type document); None when absent or when it will not build, as the Neo4j provider answers.
@@ -297,10 +353,22 @@ class RecordsMixin(PgBase):
         wanted = _uniq(virtual_record_ids)
         if not wanted:
             return set()
+        vis = _vis(visibility)
+        if all(len(v) <= 200 for v in wanted):      # the vetted read of graph_0029, a page of ids per call
+            # The statement below cannot use either key's index under row security (`->>` is not leakproof) and reads every record of the org per
+            # call; the vetted read probes both indexes once per id, so a call costs its ids, not the org.
+            held: set[str] = set()
+            for k in range(0, len(wanted), _IN_USE_IDS):
+                rows = await self._q(lambda tx, part=wanted[k:k + _IN_USE_IDS]: tx.fetch(
+                    "/* pipeshub:graph.virtual_record_ids_in_use */ SELECT virtual_record_id AS v FROM graph.virtual_record_ids_in_use($1::text[], $2::int)",
+                    part, vis), transaction)
+                held |= {r["v"] for r in rows}
+            return held
+        # shortcut: reads every record of the org; only for an id over 200 characters (virtual record ids are UUIDs)
         # One row per matched id: a record that holds a vrid through its pending field is reported under that id, not under its committed one.
         rows = await self._q(lambda tx: tx.fetch("""/* pipeshub:graph.get_virtual_record_ids_in_use */ SELECT DISTINCT w.v FROM unnest($2::text[]) AS w(v)
             JOIN graph.nodes n ON n.org_id = $1 AND n.coll = 'records' AND (n.doc->>'virtualRecordId' = w.v OR (n.doc ? 'pendingVirtualRecordId' AND n.doc->>'pendingVirtualRecordId' = w.v AND n.doc->>'indexingStatus' IN ('IN_PROGRESS', 'QUEUED', 'NOT_STARTED')))
-            AND ($3::int = 0 OR coalesce((n.doc->>'isDeleted')::boolean, false) = ($3::int = 2))""", org, wanted, _vis(visibility)), transaction)
+            AND ($3::int = 0 OR (n.doc @> '{"isDeleted": true}') = ($3::int = 2))""", org, wanted, vis), transaction)
         return {r["v"] for r in rows}
 
     async def get_virtual_record_holders(self, virtual_record_ids: list[str], org_id: str, transaction: str | None = None) -> dict[str, list[dict]]:
@@ -418,6 +486,116 @@ class RecordsMixin(PgBase):
                   AND ($4::text = '' OR n.id COLLATE ucs_basic > $4::text COLLATE ucs_basic) AND coalesce(n.doc->>'isDeleted', '') <> 'true'
                 ORDER BY n.id COLLATE ucs_basic LIMIT $5""", org, ProgressStatus.FILE_TYPE_NOT_SUPPORTED.value, connector_id, after, n), None)
         return [{"_key": r["id"], **{f: _doc(r["doc"]).get(f) for f in UNSUPPORTED_PAGE_FIELDS}} for r in rows]
+
+    async def get_waiting_record_page(self, org_id: str, connector_id: str, status: str, after_key: str | None, limit: int, *, count_foreign: bool = True) -> list[dict[str, Any]]:
+        """Pages of the vetted read of graph_0034 (partial index nodes_record_waiting), in byte order of the id; a page of more than the function's 1,000 rows is
+        several calls, each after the last key of the one before. Arguments the function refuses (a connector id or a cursor longer than 200 characters) take the
+        plain statement, which reads the same rows in the same order, with the status and connector in its ORDER BY as the function has them (without them
+        the planner sorts every waiting record of the org under row-level security). A failure raises: an empty page reads as "nothing left"."""
+        if status not in WAITING_RECORD_STATUSES:
+            raise ValueError(f"get_waiting_record_page pages {WAITING_RECORD_STATUSES}, not {status!r}")
+        org = current_org_id()
+        n = max(1, int(limit))
+        after = after_key or ""
+        async def plain(after_key_: str, count: int) -> list[Any]:
+            return await self._q(lambda tx: tx.fetch("""/* pipeshub:graph.get_waiting_record_page */ SELECT n.id, n.doc FROM graph.nodes n
+                WHERE n.org_id = $1 AND n.coll = 'records' AND n.doc->>'indexingStatus' = $2 AND n.doc->>'connectorId' = $3
+                  AND ($4::text = '' OR n.id COLLATE ucs_basic > $4::text COLLATE ucs_basic)
+                ORDER BY n.doc->>'indexingStatus', n.doc->>'connectorId', n.id COLLATE ucs_basic LIMIT $5""", org, status, connector_id, after_key_, count), None)
+
+        try:
+            rows: list[Any] = []
+            if isinstance(connector_id, str) and 0 < len(connector_id) <= 200:
+                while len(rows) < n:
+                    if len(after) > 200:
+                        # A chunk ended on an id the function refuses as a cursor: the rest of the page is read by the plain statement.
+                        rows += await plain(after, n - len(rows))
+                        break
+                    take = min(_WAITING_FUNCTION_MAX, n - len(rows))
+                    page = await self._q(lambda tx, take=take, after=after: _ordered_by_the_index(tx, (
+                        "/* pipeshub:graph.records_waiting_page */ SELECT node_id AS id, doc FROM graph.records_waiting_page($1, $2, $3, $4)",
+                        connector_id, status, after, take)), None)
+                    rows += page
+                    if len(page) < take:
+                        break
+                    after = page[-1]["id"]
+            else:
+                rows = await plain(after, n)
+        except Exception as e:
+            raise GraphQueryError(f"Could not page the waiting records of connector {connector_id}") from e
+        docs = [_arango(_doc(r["doc"]), "records") for r in rows]
+        # Row-level security shows only the org's own partition: a row of another org is never seen here, so none is counted.
+        return WaitingRecordPage(docs, rows_read=len(docs), last_key=docs[-1].get("_key") if docs else None)
+
+    async def mark_waiting_records(self, org_id: str, rows: list[tuple[str, float]], deferring: Sequence[str] = ()) -> int:
+        """Normalises the queue time of waiting records that have none that is a number (the partial indexes of graph_0035 hold only numeric ones); no marker."""
+        if not rows:
+            return 0
+        org = current_org_id()
+        _VALIDATOR.validate_node_update(_RECORDS, {"queuedAtTimestamp": rows[0][1]})
+        try:
+            out = await self._q(lambda tx: tx.fetch(
+                """/* pipeshub:graph.mark_waiting_records */ UPDATE graph.nodes n
+                SET doc = n.doc || CASE WHEN coalesce(jsonb_typeof(n.doc->'queuedAtTimestamp'), '') <> 'number' OR coalesce((CASE WHEN jsonb_typeof(n.doc->'queuedAtTimestamp') = 'number' THEN (n.doc->>'queuedAtTimestamp')::numeric END) < 0, false) THEN jsonb_build_object('queuedAtTimestamp', v.clock) ELSE '{}'::jsonb END
+                               || CASE WHEN n.id = ANY($4::text[]) AND coalesce(jsonb_typeof(n.doc->'retryNotBefore'), '') = 'number'
+                                        AND (n.doc->>'retryNotBefore')::numeric > coalesce((CASE WHEN jsonb_typeof(n.doc->'queuedAtTimestamp') = 'number' THEN n.doc->>'queuedAtTimestamp' END)::numeric, v.clock)
+                                        AND (n.doc->>'retryNotBefore')::numeric > coalesce((CASE WHEN jsonb_typeof(n.doc->'lastRepublishedAt') = 'number' THEN n.doc->>'lastRepublishedAt' END)::numeric, 0)
+                                   THEN jsonb_build_object('deferralPending', true) ELSE '{}'::jsonb END
+                FROM unnest($2::text[], $3::bigint[]) AS v(id, clock)
+                WHERE n.org_id = $1 AND n.coll = 'records' AND n.id = v.id AND n.doc->>'indexingStatus' IN ('QUEUED', 'NOT_STARTED')
+                  AND (coalesce(jsonb_typeof(n.doc->'queuedAtTimestamp'), '') <> 'number' OR coalesce((CASE WHEN jsonb_typeof(n.doc->'queuedAtTimestamp') = 'number' THEN (n.doc->>'queuedAtTimestamp')::numeric END) < 0, false) OR n.id = ANY($4::text[])) RETURNING n.id""",
+                org, [k for k, _ in rows], [max(0, int(c)) for _, c in rows], list(deferring)), None, write=True)
+        except Exception as e:
+            raise GraphQueryError("Could not mark the waiting records") from e
+        return len(out)
+
+    async def get_waiting_split_page(
+        self, org_id: str, kind: str, status: str, connector_id: str | None, bound: float, after: tuple[float, str] | None, limit: int
+    ) -> list[dict[str, Any]]:
+        """Pages of the vetted read of graph_0035 (the partial index of the kind), in its order. The function answers 1,000 rows at most, so a larger page is
+        several calls. A failure raises: an empty page reads as "nothing left"."""
+        if kind not in WAITING_SPLIT_KINDS:
+            raise ValueError(f"get_waiting_split_page reads {WAITING_SPLIT_KINDS}, not {kind!r}")
+        if status not in WAITING_RECORD_STATUSES:
+            raise ValueError(f"get_waiting_split_page pages {WAITING_RECORD_STATUSES}, not {status!r}")
+        if kind != "deferral" and not connector_id:
+            raise ValueError(f"get_waiting_split_page needs a connector for {kind!r}")
+        current_org_id()                    # no org is an error here, as in every read of this module
+        n = max(1, int(limit))
+        clock, after_id = after if after is not None else (0, "")
+        org = current_org_id()
+        rows: list[Any] = []
+        try:
+            while len(rows) < n:
+                take = min(_WAITING_FUNCTION_MAX, n - len(rows))
+                if len(connector_id or "") > _WAITING_FUNCTION_ID_MAX or len(after_id) > _WAITING_FUNCTION_ID_MAX:
+                    # An id the function refuses (a connector id, or a cursor that a chunk ended on, of more than 200 characters): the plain statement reads the same rows
+                    # in the same order, as the legacy reader does for the same inputs.
+                    sql, args = _WAITING_SPLIT_PLAIN[kind](org, status, connector_id or "", bound, clock, after_id, take)
+                    page = await self._q(lambda tx, sql=sql, args=args: _ordered_by_the_index(tx, (sql, *args)), None)
+                else:
+                    page = await self._q(lambda tx, take=take, clock=clock, after_id=after_id: _ordered_by_the_index(tx, (
+                        "/* pipeshub:graph.records_waiting_split */ SELECT node_id AS id, doc FROM graph.records_waiting_split($1, $2, $3, $4, $5, $6, $7)",
+                        kind, connector_id or "", status, bound, clock, after_id, take)), None)
+                rows += page
+                if len(page) < take:
+                    break
+                after_id = page[-1]["id"]
+                if kind != "upload":
+                    key = "queuedAtTimestamp" if kind == "due" else "retryNotBefore"
+                    clock = _doc(page[-1]["doc"]).get(key) or 0
+        except Exception as e:
+            raise GraphQueryError(f"Could not page the {kind} waiting records") from e
+        docs = [_arango(_doc(r["doc"]), "records") for r in rows]
+        clock_field = {"due": "queuedAtTimestamp", "deferral": "retryNotBefore"}.get(kind)
+        return WaitingRecordPage(docs, rows_read=len(docs), last_key=docs[-1].get("_key") if docs else None, last_clock=docs[-1].get(clock_field) if docs and clock_field else None)
+
+    @system_unscoped
+    async def get_virtual_record_mappings_page(self, org_id: str | None, after_key: str | None, limit: int) -> list[dict[str, Any]]:
+        """A key page of the mapping documents: ``get_documents_paginated``'s primary-key keyset, so a cross-org page is refused under a system scope as there."""
+        return await self.get_documents_paginated(
+            "virtualRecordToDocIdMapping", limit=max(1, int(limit)), filters={"orgId": org_id} if org_id else None, sort_field="_key",
+            raise_on_error=True, after_key=after_key or "")
 
     async def transition_unsupported(self, record_ids: list[str], to_status: str) -> list[str]:
         """One statement per batch: the update re-reads the status of a row it waited for, so a record another writer moved on is left alone."""

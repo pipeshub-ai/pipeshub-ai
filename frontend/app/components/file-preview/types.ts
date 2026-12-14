@@ -6,12 +6,12 @@ import type { RecordRangeTransport } from '@/lib/record-content/pdf-range-transp
 /**
  * Source types that determine which tabs are available
  */
-export type FilePreviewSource = 'collections' | 'all-records' | 'agents' | 'chat' | 'artifacts';
+export type FilePreviewSource = 'collections' | 'all-records' | 'agents' | 'chat' | 'artifacts' | 'graph';
 
 /**
  * Tab identifiers
  */
-export type FilePreviewTab = 'preview' | 'file-details';
+export type FilePreviewTab = 'preview' | 'file-details' | 'record-details';
 
 /**
  * File type categories for determining preview renderer

@@ -7,6 +7,7 @@ enabled, but its datasource must not lose the tool call's tracker when it is).
 
 from __future__ import annotations
 
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import suppress
 from types import SimpleNamespace
 from typing import Any
@@ -64,10 +65,11 @@ async def test_sr_13_an_mcp_call_that_failed_after_it_was_sent_is_reported(error
 
 
 async def test_sr_13_a_box_call_keeps_the_tool_calls_tracker_on_its_thread() -> None:
-    source = BoxDataSource(SimpleNamespace())  # type: ignore[arg-type]
-    source._client = SimpleNamespace(  # pyright: ignore[reportPrivateUsage]
-        files=SimpleNamespace(delete_file_by_id=lambda _file_id: note_ambiguous_send("ReadTimeout"))
-    )
-    with track_sends() as sends:
-        _ = await source.files_delete_file_by_id("f1")
+    with ThreadPoolExecutor(max_workers=1) as executor:
+        source = BoxDataSource(SimpleNamespace(), executor)  # type: ignore[arg-type]
+        source._client = SimpleNamespace(  # pyright: ignore[reportPrivateUsage]
+            files=SimpleNamespace(delete_file_by_id=lambda _file_id: note_ambiguous_send("ReadTimeout"))
+        )
+        with track_sends() as sends:
+            _ = await source.files_delete_file_by_id("f1")
     assert sends.ambiguous

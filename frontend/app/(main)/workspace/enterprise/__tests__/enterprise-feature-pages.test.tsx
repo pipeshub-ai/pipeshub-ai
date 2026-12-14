@@ -37,6 +37,7 @@ import {
   ENTERPRISE_FEATURES,
   relatedEnterpriseFeatures,
   TenantsPlaceholderPage,
+  AgentActivityPlaceholderPage,
   type EnterpriseFeature,
 } from '../enterprise-feature-pages';
 import { ENTERPRISE_GLIMPSES } from '@/app/(main)/workspace/components/enterprise-glimpses';
@@ -106,5 +107,30 @@ describe('TenantsPlaceholderPage', () => {
       '/workspace/enterprise/scim',
       '/workspace/enterprise/usage',
     ]);
+  });
+});
+
+describe('AgentActivityPlaceholderPage', () => {
+  it('explains the agent activity log under its sidebar name, and is listed under Security', () => {
+    expect(ENTERPRISE_FEATURES.agentActivity.section).toBe('security');
+    expect(ENTERPRISE_FEATURES.agentActivity.route).toBe('/workspace/enterprise/agent-activity');
+
+    render(
+      <Theme>
+        <AgentActivityPlaceholderPage />
+      </Theme>,
+    );
+
+    expect(screen.getByRole('heading', { name: en.workspace.sidebar.nav.agentActivity })).toBeTruthy();
+    expect(screen.getByRole('heading', { name: en.workspace.enterprise.agentActivity.heading })).toBeTruthy();
+    expect(screen.getByText(en.workspace.enterprise.agentActivity.message)).toBeTruthy();
+
+    const benefits = screen.getByRole('list', { name: en.workspace.enterprise.benefitsTitle });
+    expect(benefits.querySelectorAll('li')).toHaveLength(3);
+    expect(benefits.textContent).toContain(en.workspace.enterprise.agentActivity.benefits.retention);
+
+    expect(screen.getByRole('link', { name: en.workspace.enterprise.contact }).getAttribute('href')).toBe(
+      enterpriseContactUrl('agentActivity'),
+    );
   });
 });

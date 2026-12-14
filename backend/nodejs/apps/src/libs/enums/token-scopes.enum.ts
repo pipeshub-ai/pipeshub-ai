@@ -42,6 +42,16 @@ export const TokenScopes = Object.freeze({
   // Node user and org deletion -> connectors: erase the principal's personal
   // toolset and MCP instances (C-14); the org is the token's.
   PRINCIPAL_ERASE: 'principal:erase',
+  // Connectors' abandoned-upload sweep -> Node: which of the org's chat
+  // attachments a message carries. Never accepted by the Python services.
+  CONVERSATION_ATTACHMENT_REFS: 'conversation:attachment-refs',
+  // Connectors' janitor -> Node: mark or look up the org's conversations for
+  // their lifecycle (an agent's chats on its purge). Never accepted by the
+  // Python services.
+  CONVERSATION_PURGE: 'conversation:purge',
+  // Connectors' project purge -> Node: remove the token's org's projects
+  // deleted longer ago than the grace window. Never accepted by the Python services.
+  PROJECT_PURGE: 'project:purge',
 } as const);
 
 // Create a type for the TokenScopes keys

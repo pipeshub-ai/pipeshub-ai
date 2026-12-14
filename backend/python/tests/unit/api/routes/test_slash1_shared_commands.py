@@ -20,6 +20,7 @@ from app.agent_loop_lib.core.exceptions import RegistryError
 from app.agent_loop_lib.modules.providers.skills.loader import parse_skill_md
 from app.agents.agent_loop.skills.bundle_source import PinnedSkills
 from app.agents.agent_loop.skills.graph_store import GraphSkillStore, erase_skill_author
+from app.api.middlewares.caller_role import CallerRole, CallerRoleStatus
 from app.api.routes.skills import (
     ExpandRequest,
     PublishRequest,
@@ -109,6 +110,18 @@ class TestWhoSeesASharedCommand:
         foreign = json.loads((await command_provenance(bo, author_id="dee", team_id="foreign")).body)
         assert foreign == {"author": None, "authorFormer": True, "team": None}
 
+    async def test_the_author_is_looked_up_in_the_callers_org(self, graph) -> None:
+        asked: list[dict] = []
+        original = graph.get_user_by_user_id
+
+        async def spy(user_id: str, **kwargs: object) -> object:
+            asked.append(kwargs)
+            return await original(user_id, **kwargs)
+
+        graph.get_user_by_user_id = spy
+        await command_provenance(_req(graph, "bo"), author_id="asha")
+        assert asked and all(kwargs.get("org_id") == ORG for kwargs in asked)
+
     async def test_someone_outside_the_team_neither_sees_nor_runs_it(self, graph) -> None:
         await _team_triage(graph)
         cy = _req(graph, "cy")
@@ -134,8 +147,17 @@ class TestWhoSeesASharedCommand:
 
     async def test_the_editor_lists_only_what_the_caller_may_change(self, graph) -> None:
         await _team_triage(graph)
-        assert "triage" not in await _editor(_req(graph, "bo"))
-        assert "triage" in await _editor(_req(graph, "asha"))
+        with _as_role("member"):
+            assert "triage" not in await _editor(_req(graph, "bo"))
+            assert "triage" in await _editor(_req(graph, "asha"))
+
+    async def test_the_editor_list_is_the_sign_in_503_when_node_cannot_say_the_role(self, graph) -> None:
+        """Not a member's narrower list: the caller may be an administrator."""
+        await _team_triage(graph)
+        with patch("app.api.routes.skills.fetch_caller_role", new=AsyncMock(return_value=CallerRole(CallerRoleStatus.UNKNOWN))), \
+             pytest.raises(HTTPException) as caught:
+            await _editor(_req(graph, "bo"))
+        assert caught.value.status_code == 503
 
 
 class TestWhoMayPublishAndChange:

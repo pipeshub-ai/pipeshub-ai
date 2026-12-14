@@ -25,7 +25,9 @@ import asyncio
 import atexit
 import contextlib
 import errno
+import hashlib
 import logging
+import mmap
 import os
 import random
 import shutil
@@ -41,7 +43,7 @@ from app.exceptions.non_retryable import NonRetryableError
 from app.utils.env_config import env_int
 
 if TYPE_CHECKING:
-    from collections.abc import Callable
+    from collections.abc import Callable, Iterator
 
 try:
     import fcntl
@@ -54,6 +56,10 @@ RUN_PREFIX: Final = "run-"
 NEW_PREFIX: Final = ".new-"
 TRASH_PREFIX: Final = ".trash-"
 ALIVE: Final = ".alive"
+#: Each run's outstanding grant (reserved minus written), read by every other live run's admission check.
+GRANT: Final = ".grant"
+#: Held for a moment by whoever admits a reservation, so concurrent runs on one volume count each other's grants.
+ADMISSION_LOCK: Final = ".admission.lock"
 DISK_FULL: Final = (errno.ENOSPC, errno.EDQUOT)
 #: File systems where ``flock`` cannot be trusted across processes or hosts, and memory-backed ones where
 #: the spool would count as the container's memory. ``fuse`` matches ``fuse.*`` too.
@@ -73,6 +79,10 @@ class SpoolBodyTooLarge(NonRetryableError):
     """A body of unknown length grew past the whole spool budget. Not a wait (no room would ever be enough) and not
     a memory fallback. Terminal: a retry would download the same body to the same refusal, so the record fails
     once with this reason (raise the budget, or serve the file with a Content-Length, and index it again)."""
+
+
+class _GrantUnknown(Exception):
+    """Another live run's grant could not be read: admission cannot know what it holds."""
 
 
 class SpoolUnavailable(Exception):
@@ -110,6 +120,23 @@ def owner_state(path: str) -> str:
         return "dead"
     finally:
         os.close(fd)
+
+
+def _remove_tree(path: str) -> bool:
+    """Remove a directory tree; ``True`` only when this call removed it. A tree another sweeper removed first is
+    benign (not counted), and one that could not be removed is left for the next sweep (not counted)."""
+    failed: list[BaseException] = []
+    gone_first = False
+
+    def note(_func: object, failed_path: str, exc: BaseException) -> None:
+        nonlocal gone_first
+        if not isinstance(exc, FileNotFoundError):
+            failed.append(exc)
+        elif failed_path == path:
+            gone_first = True
+
+    shutil.rmtree(path, onexc=note)
+    return not failed and not gone_first and not os.path.lexists(path)
 
 
 def sweep_runs(
@@ -151,8 +178,7 @@ def sweep_runs(
             doomed = age > leftover_age_s
         else:
             continue
-        if doomed:
-            shutil.rmtree(entry.path, ignore_errors=True)
+        if doomed and _remove_tree(entry.path):
             removed += 1
     if unprobed:
         logger.warning("the %s sweep skipped %d run directories whose lock could not be probed", label, unprobed)
@@ -261,6 +287,9 @@ class RunDirs:
 #: A dead owner's directory younger than this stays: the held lock proves liveness, so the floor is short.
 RECORD_FLOOR_S: Final = 60.0
 RECORD_SWEEP_INTERVAL_S: Final = 300.0
+#: How soon a grant whose shrink could not be written is written again, by the sweep task, so an owner left idle does
+#: not keep the overstated figure (and the other runs' admissions waiting on it) until its next reservation.
+GRANT_RETRY_S: Final = 5.0
 RECORD_LEFTOVER_AGE_S: Final = 3600.0
 #: Worst case for a directory left by a crash: floor plus one sweep interval.
 RECORD_DEAD_DIR_BOUND_S: Final = RECORD_FLOOR_S + RECORD_SWEEP_INTERVAL_S
@@ -314,6 +343,19 @@ def _free_bytes(root: str) -> int | None:
     return st.f_bavail * st.f_frsize
 
 
+#: A file is hashed in pieces of this size, so a hash holds one piece and not the file.
+HASH_CHUNK_BYTES: Final = 1024 * 1024
+
+
+def hash_path(path: str, factory: Callable[[], hashlib._Hash] = hashlib.sha256) -> str:
+    """Hex digest of the file at *path*, read in ``HASH_CHUNK_BYTES`` pieces. Blocking."""
+    digest = factory()
+    with open(path, "rb") as f:
+        while piece := f.read(HASH_CHUNK_BYTES):
+            digest.update(piece)
+    return digest.hexdigest()
+
+
 class SpoolHandle:
     """One record run's spool file. ``release()`` is synchronous and idempotent: it closes and unlinks the
     file and gives back the reservation. A handle is never put in a payload and never age-trimmed while live."""
@@ -331,6 +373,9 @@ class SpoolHandle:
         # it grows after release() is still given back, exactly once.
         self._writing = False
         self._given_back = False
+        # Hard links to the file under another name (a reader that decides the format by the extension), removed
+        # with it.
+        self._aliases: list[str] = []
 
     def write(self, data: bytes | memoryview | bytearray) -> None:
         """Append *data*. Blocking: call it in a thread from the loop."""
@@ -381,9 +426,52 @@ class SpoolHandle:
                 self._fd = None
 
     def read_bytes(self) -> bytes:
-        """The whole file. Blocking. Until the parsers take a file, this is the one copy a parse holds."""
+        """The whole file. Blocking. The way for a parser that cannot read a file: one full copy in memory."""
         with open(self.path, "rb") as f:
             return f.read()
+
+    def read_head(self, nbytes: int) -> bytes:
+        """The first *nbytes* of the file (fewer if it is shorter). Blocking."""
+        with open(self.path, "rb") as f:
+            return f.read(nbytes)
+
+    def hash_file(self, factory: Callable[[], hashlib._Hash] = hashlib.sha256) -> str:
+        """Hex digest of the whole file, read in ``HASH_CHUNK_BYTES`` pieces: the same digest as of its bytes,
+        with no whole-file buffer. Blocking: call it in a thread from the loop."""
+        return hash_path(self.path, factory)
+
+    @contextlib.contextmanager
+    def mapped(self) -> Iterator[memoryview]:
+        """The file as a read-only memory map, for a reader that looks at a few places in it (the pages the kernel
+        loads are file cache, not the process's own memory). Blocking."""
+        with open(self.path, "rb") as f:
+            if os.fstat(f.fileno()).st_size == 0:
+                yield memoryview(b"")
+                return
+            mm = mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ)
+            view = memoryview(mm)
+            try:
+                yield view
+            finally:
+                # A slice a reader still holds keeps the map open until it is dropped.
+                with contextlib.suppress(BufferError):
+                    view.release()
+                with contextlib.suppress(BufferError):
+                    mm.close()
+
+    def link_as(self, suffix: str) -> str:
+        """A path to the same file ending in *suffix* (a hard link, no copy), for a reader that decides the format
+        from the name. Removed by ``release()``. ``OSError`` when the file system cannot link: read the bytes."""
+        with self._lock:
+            if self.released:
+                raise SpoolUnavailable("the spool file is closed")
+            if not suffix:
+                return self.path  # no extension to add: the file itself (a link onto itself would fail)
+            alias = f"{self.path}{suffix}"
+            if alias not in self._aliases:
+                os.link(self.path, alias)
+                self._aliases.append(alias)
+            return alias
 
     def release(self) -> None:
         """Remove the file and give back the reservation. Synchronous and never waits: safe in a ``finally`` on
@@ -395,6 +483,9 @@ class SpoolHandle:
             self.released = True
         with contextlib.suppress(OSError):
             os.unlink(self.path)
+        for alias in self._aliases:
+            with contextlib.suppress(OSError):
+                os.unlink(alias)
         self._close_and_give_back()
 
 
@@ -409,34 +500,163 @@ class RecordSpool(RunDirs):
         # Bytes the handles have written: they are already out of the volume's free space, so the free-space check
         # counts only the reserved-but-unwritten rest.
         self._written = 0
+        self._written_since_grant = 0
+        self._grant_warned = False
+        self._grant_unknown_warned = False
+        # The grant file overstates what this run holds: its last shrink could not be written.
+        self._grant_stale = False
         self._budget_lock = threading.Lock()
         self._sweeper: asyncio.Task[None] | None = None
+        self._admission_fd: int | None = None
+        try:
+            if fcntl is not None:
+                self._admission_fd = os.open(
+                    os.path.join(root, ADMISSION_LOCK), os.O_CREAT | os.O_RDWR | getattr(os, "O_CLOEXEC", 0), 0o600
+                )
+        except OSError as e:
+            self.close()
+            if e.errno in DISK_FULL:
+                raise SpoolFull("the spool volume is full") from e
+            raise SpoolUnavailable(f"the spool admission lock could not be opened (errno {e.errno})") from e
+
+    def close(self) -> None:
+        super().close()
+        fd, self._admission_fd = getattr(self, "_admission_fd", None), None
+        if fd is not None:
+            with contextlib.suppress(OSError):
+                os.close(fd)
 
     @property
     def reserved_bytes(self) -> int:
         return self._reserved
 
+    @contextlib.contextmanager
+    def _admission(self) -> Iterator[None]:
+        """The volume-wide admission lock: held for one free-space check and one grant file write."""
+        fd = self._admission_fd
+        if fd is None or fcntl is None:
+            yield
+            return
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        try:
+            yield
+        finally:
+            with contextlib.suppress(OSError):
+                fcntl.flock(fd, fcntl.LOCK_UN)
+
+    def _others_outstanding(self) -> int:
+        """What the other live runs on this volume have been granted and not yet written, from their grant files.
+
+        A dead run (its lock can be taken) or one without a lock file counts nothing. A live run with no grant file
+        has not reserved yet and counts nothing. A live run whose grant cannot be read, or a run whose lock cannot be
+        probed, has a grant this check cannot see: ``_GrantUnknown``, so admission refuses rather than guess (the
+        files are replaced atomically, so this is an I/O or permission fault, never a half-written number)."""
+        total = 0
+        try:
+            entries = list(os.scandir(self.root))
+        except OSError as e:
+            raise _GrantUnknown(f"the spool root cannot be listed (errno {e.errno})") from e
+        for entry in entries:
+            if not entry.name.startswith(RUN_PREFIX) or entry.path == self.dir:
+                continue
+            try:
+                if not entry.is_dir(follow_symlinks=False):
+                    continue
+            except FileNotFoundError:
+                continue  # removed since the listing: gone, holds nothing
+            except OSError as e:
+                raise _GrantUnknown("a spool run's directory cannot be inspected") from e
+            state = owner_state(entry.path)
+            if state == "error":
+                raise _GrantUnknown("a spool run's lock cannot be probed")
+            if state != "alive":
+                continue
+            try:
+                with open(os.path.join(entry.path, GRANT), "rb") as f:
+                    total += max(0, int(f.read(32).strip() or 0))
+            except FileNotFoundError:
+                continue  # a live run that has not reserved yet
+            except (OSError, ValueError) as e:
+                raise _GrantUnknown("a live spool run's grant cannot be read") from e
+        return total
+
+    def _publish_grant(self, *, strict: bool = False) -> None:
+        """Write this run's outstanding grant for the other runs' admission checks. Atomic (a reader never sees half a
+        number). Call with the budget lock held. *strict* (a grant that grows) raises the ``OSError``; a grant that
+        shrinks only warns, since the file it leaves overstates, which keeps the others' checks safe."""
+        outstanding = max(0, self._reserved - self._written)
+        self._written_since_grant = 0
+        tmp = os.path.join(self.dir, GRANT + ".tmp")
+        try:
+            with open(tmp, "w", encoding="ascii") as f:
+                f.write(str(outstanding))
+            os.replace(tmp, os.path.join(self.dir, GRANT))
+        except OSError as e:
+            if strict:
+                with contextlib.suppress(OSError):
+                    os.unlink(tmp)
+                raise
+            self._grant_stale = True
+            if not self._grant_warned:
+                self._grant_warned = True
+                logger.warning("the indexing spool could not write its grant file (errno %s)", e.errno)
+            return
+        self._grant_stale = False
+
+    def retry_stale_grant(self) -> bool:
+        """Write the grant again if its last shrink could not be written; whether it is still stale."""
+        with self._budget_lock:
+            if self._grant_stale:
+                self._publish_grant()
+            return self._grant_stale
+
     def reserve(self, nbytes: int) -> None:
         """Take *nbytes* of the budget, or raise ``SpoolBudgetFull``. Also refuses when the volume's free space
-        after this record would drop under the reserve."""
+        after this record would drop under the reserve, counting what every live run on the volume has been granted
+        and not yet written (under the volume's admission lock)."""
         with self._budget_lock:
             if self._reserved + nbytes > self.budget:
                 raise SpoolBudgetFull("the spool budget is spent")
-            free = _free_bytes(self.root)
-            # What is granted but not yet written is still to come out of the free space; what is written already has.
-            promised = max(0, self._reserved - self._written)
-            if free is not None and free - promised - nbytes < FREE_RESERVE_BYTES:
-                raise SpoolBudgetFull("the spool volume would drop under its free-space reserve")
-            self._reserved += nbytes
+            with self._admission():
+                # The others' grants are read before the free space, never after: a writer shrinks its grant only once
+                # its bytes are on the volume, so any interleaving counts a write twice (refused early, safe) or once,
+                # never neither.
+                try:
+                    others = self._others_outstanding()
+                except _GrantUnknown as e:
+                    # Room another live run may hold is room this one cannot grant: a wait, not a fallback.
+                    if not self._grant_unknown_warned:
+                        self._grant_unknown_warned = True
+                        logger.warning("the indexing spool cannot read another run's grant; admissions wait: %s", e)
+                    raise SpoolBudgetFull(str(e)) from e
+                free = _free_bytes(self.root)
+                # What is granted but not yet written is still to come out of the free space; what is written already has.
+                promised = max(0, self._reserved - self._written) + others
+                if free is not None and free - promised - nbytes < FREE_RESERVE_BYTES:
+                    raise SpoolBudgetFull("the spool volume would drop under its free-space reserve")
+                self._reserved += nbytes
+                try:
+                    # A grant the other runs cannot see is room they could grant again: an increase that cannot be
+                    # published is not granted.
+                    self._publish_grant(strict=True)
+                except OSError as e:
+                    self._reserved -= nbytes
+                    if getattr(e, "errno", None) in DISK_FULL:
+                        raise SpoolFull("the spool volume has no room for its grant file") from e
+                    raise SpoolUnavailable(f"the spool could not publish its grant (errno {e.errno})") from e
 
     def _give_back(self, nbytes: int, written: int = 0) -> None:
         with self._budget_lock:
             self._reserved = max(0, self._reserved - nbytes)
             self._written = max(0, self._written - written)
+            self._publish_grant()
 
     def _note_written(self, nbytes: int) -> None:
         with self._budget_lock:
             self._written += nbytes
+            self._written_since_grant += nbytes
+            if self._written_since_grant >= GROW_STEP_BYTES:
+                self._publish_grant()  # the file only ever overstates between refreshes
 
     def _grow(self, handle: SpoolHandle, need: int) -> None:
         if need > self.budget:
@@ -445,19 +665,38 @@ class RecordSpool(RunDirs):
         # for room that is there).
         required = need - handle.reserved
         step = max(required, min(GROW_STEP_BYTES, self.budget - self._reserved))
-        self.reserve(step)
+        try:
+            self.reserve(step)
+        except SpoolBudgetFull:
+            # The whole step was refused (budget or free space): ask for just what the body needs now.
+            if step <= required:
+                raise
+            step = required
+            self.reserve(step)
         handle.reserved += step
 
-    def open_handle(self, size_hint: int | None) -> SpoolHandle:
-        """A new spool file for one record, with *size_hint* bytes reserved (a threshold's worth when unknown).
+    def open_handle(self, size_hint: int | None, buffered: int = 0) -> SpoolHandle:
+        """A new spool file for one record, with *size_hint* bytes reserved (a threshold's worth when unknown, or
+        just the *buffered* bytes already held when only that much is granted).
 
         ``SpoolBudgetFull`` / ``SpoolFull``: no room, the record waits. ``SpoolUnavailable``: this file cannot be
         opened, so the record holds its body in memory instead (decided here, before any byte arrives). A length above the whole budget could never be granted, so
         it is ``SpoolUnavailable`` too, not a wait."""
         if size_hint and size_hint > self.budget:
             raise SpoolUnavailable(f"the record ({size_hint} bytes) is larger than the spool budget")
-        want = size_hint if size_hint and size_hint > 0 else min(spool_threshold_bytes(), self.budget)
-        self.reserve(want)
+        if size_hint and size_hint > 0:
+            want = size_hint
+            self.reserve(want)
+        else:
+            want = min(spool_threshold_bytes(), self.budget)
+            try:
+                self.reserve(want)
+            except SpoolBudgetFull:
+                # Room for what is already held, if not for the threshold: the file grows by what each write needs.
+                if not 0 < buffered < want:
+                    raise
+                want = buffered
+                self.reserve(want)
         path = os.path.join(self.dir, f"{uuid.uuid4().hex}.rec")
         try:
             fd = os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY | getattr(os, "O_CLOEXEC", 0), 0o600)
@@ -498,14 +737,22 @@ class RecordSpool(RunDirs):
 
 
 async def _sweep_loop(spool: RecordSpool, interval_s: float) -> None:
+    loop = asyncio.get_running_loop()
+    next_sweep = loop.time()
     while True:
+        if loop.time() >= next_sweep:
+            try:
+                removed = await asyncio.to_thread(spool.sweep)
+                if removed:
+                    logger.info("the indexing spool sweep removed %d leftover entries", removed)
+            except Exception as e:  # the timer must outlive any one failure
+                logger.warning("the indexing spool sweep failed: %s", type(e).__name__)
+            next_sweep = loop.time() + interval_s * random.uniform(0.9, 1.1)
         try:
-            removed = await asyncio.to_thread(spool.sweep)
-            if removed:
-                logger.info("the indexing spool sweep removed %d leftover entries", removed)
-        except Exception as e:  # the timer must outlive any one failure
-            logger.warning("the indexing spool sweep failed: %s", type(e).__name__)
-        await asyncio.sleep(interval_s * random.uniform(0.9, 1.1))
+            await asyncio.to_thread(spool.retry_stale_grant)
+        except Exception as e:
+            logger.warning("the indexing spool grant retry failed: %s", type(e).__name__)
+        await asyncio.sleep(max(0.0, min(GRANT_RETRY_S, next_sweep - loop.time())))
 
 
 def lock_selftest(spool: RecordSpool, timeout_s: float = 20.0) -> bool:
@@ -671,12 +918,14 @@ def spool_status() -> dict[str, object]:
 # ---- the body of one download ----------------------------------------------------------------------------
 
 
-async def _opened_in_thread(spool: RecordSpool, size: int | None) -> SpoolHandle:
+async def _opened_in_thread(spool: RecordSpool, size: int | None, buffered: int = 0) -> SpoolHandle:
     """``spool.open_handle`` in a thread. A cancel does not stop the thread, so a handle it makes after that is
     released here: nobody else would own it."""
     from app.core.org_context import spawn_in_request
 
     async def open_in_thread() -> SpoolHandle:
+        if buffered:
+            return await asyncio.to_thread(spool.open_handle, size, buffered)
         return await asyncio.to_thread(spool.open_handle, size)
 
     task = spawn_in_request(open_in_thread(), name="indexing-spool-open")
@@ -711,7 +960,7 @@ class BodySink:
         self._no_spool = False
         self.total = 0
 
-    async def _open(self, size: int | None) -> bool:
+    async def _open(self, size: int | None, buffered: int = 0) -> bool:
         """Open the file. The spool's creation and the file's open touch the file system (and the first one runs a
         child process), so both run in a thread; ``SpoolFull`` passes on, ``SpoolUnavailable`` is the memory fallback."""
         try:
@@ -719,11 +968,13 @@ class BodySink:
             if spool is None:
                 note_fallback("no usable spool")
                 return False
-            self.handle = await _opened_in_thread(spool, size)
+            # Before the open: a first open that is refused for room (SpoolFull) must still leave the periodic sweep
+            # running, since the room may be held by a dead run's directory. On the loop: it makes a task.
+            spool.ensure_sweeper()
+            self.handle = await _opened_in_thread(spool, size, buffered)
         except SpoolUnavailable as e:
             note_fallback(str(e))
             return False
-        spool.ensure_sweeper()  # on the loop: it makes a task
         return True
 
     async def begin(self, content_length: int | None) -> None:
@@ -741,7 +992,7 @@ class BodySink:
         self._mem.extend(chunk)
         mark = self.threshold if self._length_known else self._unknown_mark
         if len(self._mem) >= mark and not self._no_spool:
-            if not await self._open(None):
+            if not await self._open(None, len(self._mem)):
                 self._no_spool = True
                 return
             pending, self._mem = self._mem, bytearray()  # handed over as is: no bytes() copy of the held part

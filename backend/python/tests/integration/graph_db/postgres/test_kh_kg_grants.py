@@ -151,6 +151,24 @@ async def test_a_change_kg_has_not_drained_takes_the_read_by_node_id_and_is_seen
     assert await pages(p, org, "u1") == got and reads and all(reads)
 
 
+async def test_a_viewer_linked_to_a_source_account_node_reads_by_node_id_and_sees_what_the_account_holds(pg_db, reads) -> None:
+    """kg keys no SourceAccount, so its grants and its groups' are no kg members: a page of a viewer linked to one reads the grants by id and lists them, inside its connector."""
+    p, org = prov(pg_db), new_org()
+    await world(p, pg_db, org, [])
+    with ctx(org):
+        await p.batch_upsert_nodes([{"_key": "acct", "connectorId": "app1", "sourceUserId": "s1", "state": "listed", "orgId": org,
+                                     "createdAtTimestamp": 1, "updatedAtTimestamp": 1}], "sourceAccounts")
+        await p.batch_create_edges([edge("u1", "users", "acct", "sourceAccounts", connectorId="app1")], "authenticatedAs")
+        await p.batch_upsert_nodes([{"_key": "ag", "name": "ag", "orgId": org, "connectorId": "app1"}], "groups")      # the account's group only
+        await p.batch_create_edges([_perm("acct", "sourceAccounts", "L3"), _perm("acct", "sourceAccounts", "ag", "groups"),
+                                    _perm("ag", "groups", "L4", "records", "GROUP"), _perm("acct", "sourceAccounts", "A1")], "permission")
+    await drain_org(pg_db, org)
+    reads.clear()
+    got = await pages(p, org, "u1")
+    assert reads and not any(reads), reads
+    assert {"L3", "L4"} <= seen(got) and "A1" not in seen(got), got
+
+
 @pytest.mark.parametrize("drained", [False, True], ids=["pending", "drained"])
 async def test_a_grant_revoked_before_the_request_is_not_seen(pg_db, reads, drained) -> None:
     p, org = prov(pg_db), new_org()
@@ -295,7 +313,7 @@ async def test_a_connector_distrusted_while_its_classes_are_read_admits_no_row_b
     monkeypatch.setattr(net, "DISTRUSTED", {})
     asked: list[int] = []
 
-    async def lying(_tx: Any, _org: str, classes: dict, _granted: Any, *, by_sk: bool = False) -> dict:  # noqa: ANN401
+    async def lying(_tx: Any, _org: str, classes: dict, _granted: Any, *, by_sk: bool = False, sorts_off_held: bool = False) -> dict:  # noqa: ANN401
         net.distrust(org, "app1")
         asked.append(len(classes))
         return dict.fromkeys(classes, (True, False))

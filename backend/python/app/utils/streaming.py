@@ -32,6 +32,7 @@ from app.agents.agent_loop.prompt_cache import (
     forget_cache_params,
     without_cache_markers,
 )
+from app.config.constants.arangodb import sanitize_content_type
 from app.config.constants.http_status_code import HttpStatusCode
 from app.connectors.core.base.error.stream_errors import (
     map_source_status,
@@ -62,6 +63,23 @@ from app.utils.citations import (
     normalize_citations_and_chunks,
     normalize_citations_and_chunks_for_agent,  # noqa: F401  # tests patch this module attribute
 )
+
+# The trailer parser lives in app.utils.confidence_trailer (imports only ``re``); its names stay importable from here.
+from app.utils.confidence_trailer import (
+    _CONFIDENCE_LINE_RE as _CONFIDENCE_LINE_RE,
+)
+from app.utils.confidence_trailer import (
+    _canonical_confidence_level as _canonical_confidence_level,
+)
+from app.utils.confidence_trailer import (
+    _is_horizontal_rule as _is_horizontal_rule,
+)
+from app.utils.confidence_trailer import (
+    parse_confidence_from_answer as parse_confidence_from_answer,
+)
+from app.utils.confidence_trailer import (
+    strip_partial_confidence_trailer as strip_partial_confidence_trailer,
+)
 from app.utils.error_class import log_failure
 from app.utils.filename_utils import sanitize_filename_for_content_disposition
 from app.utils.is_truncated import TruncatedReplyError, is_truncated
@@ -70,7 +88,7 @@ from app.utils.logger import create_logger
 from app.utils.message_chunks import merge_message_chunks_off_loop
 from app.utils.opik import get_llm_invoke_config, get_opik_tracer
 from app.utils.url_fetcher import private_addresses_blocked
-from app.utils.url_redaction import redact_urls_in_text
+from app.utils.url_redaction import has_signature_query, redact_urls_in_text
 
 CITE_BLOCK_RE = re.compile(r'(?:\s*\[[^\]]*\]\([^\)]*\))+')
 # search() tries every "[", so a scan stops at the next one: the last "[" before an unfinished
@@ -376,7 +394,7 @@ def create_stream_record_response(
     if additional_headers:
         headers.update(additional_headers)
 
-    media_type = mime_type if mime_type else "application/octet-stream"
+    media_type = sanitize_content_type(mime_type) or "application/octet-stream"
 
     return StreamingResponse(
         content_stream,
@@ -547,106 +565,6 @@ def extract_json_from_string(input_string: str) -> "dict[str, Any]":
         raise ValueError(f"Invalid JSON structure: {e}") from e
 
 
-# The confidence trailer asked for by `agent_loop/prompt_builder.py`'s
-# `_ANSWER_CONFIDENCE` and `modules/qna/prompt_templates.py`. Matched leniently
-# because a trailer that fails to parse is not a missing indicator — it is the
-# raw `Confidence: High` line rendered to the user as part of the answer. Models
-# routinely drop the `---` rule entirely, bold the label (`**Confidence:** High`),
-# or separate with a dash, so the rule is optional and emphasis is skipped
-# wherever it can appear.
-_CONFIDENCE_LINE_RE = re.compile(
-    r"^[ \t*_]*confidence(?:[ \t]+(?:level|score))?[ \t*_]*[:\-\u2013][ \t*_]*"
-    r"(very[ \t]+high|high|medium|low)[ \t*_]*[.!]?[ \t*_]*$",
-    re.IGNORECASE,
-)
-
-# Every shape `_CONFIDENCE_LINE_RE` accepts, with emphasis/whitespace squashed
-# out, so a streaming caller can ask "could this line still become a trailer?"
-# by prefix — `re` has no partial-match mode.
-_CONFIDENCE_TRAILER_FORMS = tuple(
-    f"confidence{separator}{level}"
-    for separator in (":", "-", "\u2013", "level:", "score:")
-    for level in ("veryhigh", "high", "medium", "low")
-)
-_EMPHASIS_AND_SPACE_RE = re.compile(r"[*_\s]+")
-
-
-def _canonical_confidence_level(raw: str) -> str:
-    """`"very  high"` / `"HIGH"` -> `"Very High"` / `"High"`, so the frontend
-    gets one spelling regardless of how the model cased or spaced it."""
-    return " ".join(word.capitalize() for word in raw.split())
-
-
-def _is_horizontal_rule(line: str) -> bool:
-    """A markdown rule line (`---`, `***`, `___`) including the partial forms a
-    streaming caller sees (`-`, `--`). A `- item` bullet has other characters,
-    so it never matches."""
-    stripped = line.strip()
-    return bool(stripped) and not stripped.strip("-*_ \t")
-
-
-def parse_confidence_from_answer(answer: str) -> tuple[str, str | None]:
-    """Split the trailing confidence line (plus the optional markdown rule above
-    it) off `answer`, returning `(clean_answer, level)`. `level` is `None` and
-    `answer` comes back untouched when the last non-blank line is not a
-    confidence line — the trailer only counts at the very end, never mid-body."""
-    lines = answer.split("\n")
-    end = len(lines)
-    while end > 0 and not lines[end - 1].strip():
-        end -= 1
-    if end == 0:
-        return answer, None
-
-    match = _CONFIDENCE_LINE_RE.match(lines[end - 1])
-    if match is None:
-        return answer, None
-
-    cut = end - 1
-    while cut > 0 and not lines[cut - 1].strip():
-        cut -= 1
-    if cut > 0 and _is_horizontal_rule(lines[cut - 1]):
-        cut -= 1
-    return "\n".join(lines[:cut]).rstrip(), _canonical_confidence_level(match.group(1))
-
-
-def _could_become_confidence_line(line: str) -> bool:
-    """True when `line` is the start of a confidence line, complete or not:
-    `""`, `"Conf"`, `"**Confidence:"`, `"Confidence: Med"`, ..."""
-    squashed = _EMPHASIS_AND_SPACE_RE.sub("", line).lower().rstrip(".!")
-    return not squashed or any(form.startswith(squashed) for form in _CONFIDENCE_TRAILER_FORMS)
-
-
-def strip_partial_confidence_trailer(text: str) -> str:
-    """Hide a still-being-generated confidence trailer.
-
-    `parse_confidence_from_answer` only matches the COMPLETE trailer, which is
-    all a caller finalizing a finished answer needs. A caller streaming the
-    model's own tokens live (`agent_loop/answer_streamer.py`) sees the trailer
-    arrive a few characters at a time and would flash every partial state on
-    screen, so it also has to drop the incomplete forms.
-
-    Only the final line is considered (plus a rule/blank lines above it), and
-    only while it could still become a confidence line — real content after a
-    rule, or a `- ` list item, is left alone.
-    """
-    lines = text.split("\n")
-    cut = len(lines) - 1
-    if _could_become_confidence_line(lines[cut]):
-        while cut > 0 and not lines[cut - 1].strip():
-            cut -= 1
-        if cut > 0 and _is_horizontal_rule(lines[cut - 1]):
-            cut -= 1
-    elif not _is_horizontal_rule(lines[cut]):
-        return text
-
-    # Nothing but trailing whitespace so far — no trailer to hide yet, and
-    # trimming it would churn the streamed text on every newline token.
-    if all(not line.strip() for line in lines[cut:]):
-        return text
-    return "\n".join(lines[:cut]).rstrip()
-
-
-
 async def handle_simple_mode(
     llm: BaseChatModel,
     messages: list[BaseMessage],
@@ -750,28 +668,17 @@ def _append_task_markers(answer: str, conversation_tasks: list | None) -> str:
                 artifact_type = art.get("artifactType", "")
                 version = art.get("version", "")
 
-                # PERSISTED markers must never carry a signed URL: it expires
-                # in ~10 min, so it would be permanent dead weight (and a
-                # URL-trust surface the frontend already has to defend
-                # against) in every saved message forever. `recordId` is
-                # the durable identity the frontend already prefers for
-                # streaming/download (`parseArtifactMarkers` in
-                # `parse-download-markers.ts`) — a stable placeholder in the
-                # `(url)` slot keeps that parser's regex (which requires a
-                # non-empty segment there) satisfied without a real URL.
-                # Only fall back to embedding a real URL for the rare
-                # artifact that has none (no recordId to stream through) —
-                # otherwise it would be permanently undownloadable.
-                if record_id:
-                    url = f"record:{record_id}"
-                else:
-                    url = art.get("signedUrl") or art.get("downloadUrl", "")
-                    if not url:
-                        continue
+                # Persisted markers must never carry a signed URL (it expires);
+                # recordId is the durable identity the frontend streams through.
+                # The `(url)` slot must be non-empty for the frontend parser.
+                if not record_id:
+                    logger.info("Skipping artifact marker without recordId: %s", fname)
+                    continue
+                url = f"record:{record_id}"
 
                 # One download card per artifact version, even when two
                 # producers (or a re-run) queued the same artifact twice.
-                dedupe_key = f"{record_id or doc_id or url}:{version}"
+                dedupe_key = f"{record_id}:{version}"
                 if dedupe_key in seen_artifacts:
                     continue
                 seen_artifacts.add(dedupe_key)
@@ -780,7 +687,11 @@ def _append_task_markers(answer: str, conversation_tasks: list | None) -> str:
                 )
         else:
             url = t.get("signedUrl") or t.get("downloadUrl", "")
-            if url:
+            if url and has_signature_query(url):
+                logger.info(
+                    "Skipping download marker with signed URL: %s", t.get("fileName", "Download")
+                )
+            elif url:
                 fname = t.get("fileName", "Download")
                 parts.append(f"::download_conversation_task[{fname}]({url})")
 

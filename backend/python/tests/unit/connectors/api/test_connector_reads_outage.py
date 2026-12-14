@@ -11,23 +11,39 @@ The config side runs the real ConfigurationService on FlakyKV.
 from __future__ import annotations
 
 import secrets
-from typing import Any
+from typing import TYPE_CHECKING, Any
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 from fastapi import HTTPException
 
 from app.config.configuration_service import ConfigurationService
+from app.config.redaction import REDACTED_PLACEHOLDER
 from app.connectors.api import connector_resolvers
 from app.connectors.api import router as routes
 from app.connectors.api import user_access_router as ua
+from app.connectors.core.base.connector.connector_service import ConnectionCheckResult
+from app.connectors.core.base.token_service.oauth_service import (
+    OAuthStoreUnavailableError,
+)
 from app.connectors.core.registry.connector_registry import ConnectorRegistry
 from app.core.org_context import OrgContext, bind
 from app.utils import error_class
 from app.utils.encryption.encryption_service import DecryptionError
 from app.utils.user_messages import DATABASE_UNREACHABLE
+from tests.unit.api.test_catchall_outage_503 import _answer
+from tests.unit.connectors.api.test_router_test_connection import (
+    _PASSWORD_SCHEMA,
+    _CheckingConnector,
+)
+from tests.unit.connectors.api.test_router_test_connection import (
+    _make_request as _check_request,
+)
 from tests.unit.connectors.api.test_router_update_auth import _make_request
 from tests.unit.connectors.test_oauth_config_read_outage import LOG, FlakyKV
+
+if TYPE_CHECKING:
+    from collections.abc import Awaitable, Callable
 
 pytestmark = pytest.mark.asyncio
 
@@ -397,3 +413,125 @@ async def test_sign_in_completion_for_a_connector_that_is_gone_still_says_users_
         await ua._complete_user_sign_in(
             _request(graph, MagicMock()), graph, {"userId": "u1"}, connector_id=CID, state="s", code="c")
     assert caught.value.user_message == "This connector does not let users connect their own Notion account."
+
+
+# ---- POST test-connection: the saved settings read
+# Editing a connector drops a secret the form sends back as the mask and takes the saved one. A failed read used to
+# read as "nothing saved", so the source was tried without the secret and the user was told it was wrong.
+
+PG_INSTANCE = {"type": "PostgreSQL", "scope": "team"}
+PG_SAVED = {"auth": {"host": "db.example.com", "password": "saved-pw"}, "sync": {}, "filters": {}}
+PG_EDIT_FORM = {"auth": {"host": "db.example.com", "password": REDACTED_PLACEHOLDER}, "connectorId": CID}
+WRONG_PASSWORD = ConnectionCheckResult(success=False, message="password authentication failed for user")
+
+
+@pytest.fixture
+async def pg_config(config: ConfigurationService) -> ConfigurationService:
+    await config.set_config(CONFIG_PATH, PG_SAVED)
+    return config
+
+
+async def _check(
+    config: ConfigurationService, *, form: dict | None = None, instance: dict | None = None,
+    graph_down: bool = False, answer: Callable[[Awaitable[Any]], Awaitable[Any]] = _outcome,
+) -> tuple[Any, MagicMock]:
+    """``answer`` of POST test-connection for PostgreSQL (the edit form unless ``form``), and the
+    ``resolve_config_service`` spy. The connector lookup answers ``instance``, or reads a graph that is down. The
+    source refuses a login without the password, as a database does."""
+    _CheckingConnector.check_connection = AsyncMock(side_effect=lambda auth, *_a, **_k: (
+        ConnectionCheckResult(success=True, message="Connected") if auth.get("password") else WRONG_PASSWORD))
+    request, _ = _check_request(form or PG_EDIT_FORM, metadata=_PASSWORD_SCHEMA, role="admin")
+    if graph_down:
+        lookup = routes.get_validated_connector_instance
+        request.app.state.connector_registry.get_connector_instance = _registry(
+            _down({CID: PG_INSTANCE})).get_connector_instance
+    else:
+        lookup = AsyncMock(return_value=instance or PG_INSTANCE)
+    resolve = MagicMock(return_value=config)
+    with (
+        patch.object(routes, "check_beta_connector_access", AsyncMock()),
+        patch.object(routes, "_connection_check_class", return_value=_CheckingConnector),
+        patch.object(routes, "get_validated_connector_instance", lookup),
+        patch.object(routes, "resolve_config_service", resolve),
+    ):
+        return await answer(routes.check_connector_connection("PostgreSQL", request)), resolve
+
+
+async def _raised(call: Awaitable[Any]) -> BaseException:
+    with pytest.raises(HTTPException) as caught:
+        await call
+    return caught.value
+
+
+def _store_down(config: ConfigurationService, failure: str) -> None:
+    if failure == "down":
+        _fail_reads(config)
+    else:
+        config.store.get_key = AsyncMock(side_effect=TimeoutError("read timed out"))
+
+
+@pytest.mark.parametrize("failure", ["down", "timeout"])
+async def test_connection_check_with_the_config_store_down_answers_503_and_tries_nothing(
+    pg_config: ConfigurationService, failure: str,
+) -> None:
+    _store_down(pg_config, failure)
+    got, _ = await _check(pg_config)
+    _assert_503(got)
+    _CheckingConnector.check_connection.assert_not_awaited()
+
+
+async def test_the_connection_check_503_keeps_the_store_error_as_its_hidden_cause(
+    pg_config: ConfigurationService,
+) -> None:
+    _fail_reads(pg_config)
+    raised, _ = await _check(pg_config, answer=_raised)
+    cause = raised.__cause__
+    assert isinstance(cause, OAuthStoreUnavailableError)
+    assert isinstance(cause.__cause__, ConnectionError)
+    assert error_class._hides_text(cause)
+
+
+async def test_the_connection_check_503_reaches_the_client_with_retry_after(pg_config: ConfigurationService) -> None:
+    _fail_reads(pg_config)
+    (status, headers, body), _ = await _check(pg_config, answer=_answer)
+    assert (status, headers.get("retry-after"), body) == (503, "5", {"detail": DATABASE_UNREACHABLE})
+
+
+async def test_connection_check_with_a_healthy_store_keeps_the_saved_secret(pg_config: ConfigurationService) -> None:
+    got, _ = await _check(pg_config)
+    assert got == (200, {"success": True, "message": "Connected"}, {})
+    assert _CheckingConnector.check_connection.await_args.args[0] == {"host": "db.example.com", "password": "saved-pw"}
+
+
+async def test_connection_check_with_no_usable_saved_config_checks_the_form_alone(
+    no_usable_config: ConfigurationService,
+) -> None:
+    """Retrying cannot fix either, so both read as nothing saved."""
+    got, _ = await _check(no_usable_config)
+    assert got == (200, WRONG_PASSWORD.model_dump(), {})
+    assert _CheckingConnector.check_connection.await_args.args[0] == {"host": "db.example.com"}
+
+
+async def test_a_new_connector_check_never_reads_the_config_store(pg_config: ConfigurationService) -> None:
+    """Nothing is saved for a connector that does not exist yet, so an outage must not block its form."""
+    _fail_reads(pg_config)
+    got, resolve = await _check(pg_config, form={"auth": {"host": "db.example.com", "password": "pw"}})
+    assert got == (200, {"success": True, "message": "Connected"}, {})
+    resolve.assert_not_called()
+
+
+async def test_a_connector_id_of_another_type_is_refused_before_the_config_read(
+    pg_config: ConfigurationService,
+) -> None:
+    _fail_reads(pg_config)
+    got, resolve = await _check(pg_config, instance={"type": "MySQL", "scope": "team"})
+    assert got == (400, "connectorId is not a connector of this type", {})
+    resolve.assert_not_called()
+
+
+async def test_connection_check_with_the_graph_down_answers_503_before_the_config_read(
+    pg_config: ConfigurationService,
+) -> None:
+    got, resolve = await _check(pg_config, graph_down=True)
+    _assert_503(got)
+    resolve.assert_not_called()

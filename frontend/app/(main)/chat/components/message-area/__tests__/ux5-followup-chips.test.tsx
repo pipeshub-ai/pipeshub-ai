@@ -35,7 +35,7 @@ vi.mock('@assistant-ui/react', () => ({
 }));
 vi.mock('next/navigation', () => ({ useRouter: () => ({ push: vi.fn(), replace: vi.fn() }) }));
 vi.mock('@/chat/streaming', () => streaming);
-vi.mock('@/lib/hooks/use-is-mobile', () => ({ useIsMobile: () => false }));
+vi.mock('@/lib/hooks/use-is-mobile', () => ({ useIsMobile: () => false, useIsBelowDesktop: () => false }));
 vi.mock('@/lib/hooks/use-chat-speech-recognition', () => ({
   useChatSpeechRecognition: () => ({
     isListening: false,
@@ -213,6 +213,18 @@ describe('FU-6: suggested next steps', () => {
     expect(latest!.parentElement!.contains(chips)).toBe(true);
   });
 
+  it('a chip is never wider than its row, so a long suggestion wraps instead of running off a phone', async () => {
+    openConversation();
+    renderChat();
+    const group = await screen.findByRole('group', { name: 'Suggested next steps' });
+    for (const chip of within(group).getAllByRole('button')) {
+      expect(chip.style.maxWidth).toBe('100%');
+      expect(chip.style.minWidth).toBe('0');
+      expect(chip.style.whiteSpace).toBe('normal');
+      expect(chip.style.overflowWrap).toBe('anywhere');
+    }
+  });
+
   it('a click fills the composer and focuses it; nothing is sent', async () => {
     openConversation();
     const { onSend } = renderChat();
@@ -299,6 +311,8 @@ describe('FU: follow-ups that arrive after the run ended', () => {
     openConversation({
       lastDurableRun: null,
       isOwner: true,
+      // The conversation GET says the chat is on the harness, so the saved run id is a harness run.
+      durable: true,
       messages: [
         { id: 'u2', role: 'user', content: [{ type: 'text', text: 'Which regions?' }] },
         { id: 'a2', role: 'assistant', content: [{ type: 'text', text: 'Mostly EMEA.' }], metadata: { custom: { durableRunId: RUN.runId } } },

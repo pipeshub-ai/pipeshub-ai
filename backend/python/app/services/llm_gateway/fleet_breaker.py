@@ -73,14 +73,32 @@ def size_class(estimated_tokens: int) -> str:
     return SMALL if estimated_tokens <= SMALL_CALL_TOKENS else LARGE
 
 
-INSTALL_SECRET_KEY = "/services/indexing/spendGuard/hmacKey"
+INSTALL_HMAC_KEY_PATH = "/services/indexing/spendGuard/hmacKey"
 _install_secret: bytes = b"unbound-install-secret"  # only a process that never bound one (a unit test) uses this
+_install_secret_bound = False
 
 
 def bind_install_secret(secret: str | bytes) -> None:
     """Set the install secret every process of the install shares (see ``load_install_secret``)."""
-    global _install_secret  # noqa: PLW0603 - one secret per install, bound at start-up
+    global _install_secret, _install_secret_bound  # noqa: PLW0603 - one secret per install, bound at start-up
     _install_secret = secret.encode() if isinstance(secret, str) else secret
+    _install_secret_bound = True
+
+
+def install_secret_bound() -> bool:
+    """Whether this process bound the install's secret (a process that did not derives key digests no other process shares)."""
+    return _install_secret_bound
+
+
+async def read_install_secret(config_service: Any) -> bool:  # noqa: ANN401 - ConfigurationService
+    """Read the install secret and bind it, **never creating it** (the query service reads what the indexing service made).
+
+    Returns False when the secret is absent or malformed. Raises when the store cannot be read: the caller decides how to retry."""
+    value = await config_service.get_config(INSTALL_HMAC_KEY_PATH, use_cache=False, raise_on_error=True)
+    if not isinstance(value, str) or len(value) < 32:
+        return False
+    bind_install_secret(value)
+    return True
 
 
 async def load_install_secret(config_service: Any) -> None:  # noqa: ANN401 - ConfigurationService
@@ -90,10 +108,10 @@ async def load_install_secret(config_service: Any) -> None:  # noqa: ANN401 - Co
     derives the same key digests. Raises when the store cannot be read: without the secret the breakers would not be shared."""
     import secrets
 
-    await config_service.create_config_if_absent(INSTALL_SECRET_KEY, secrets.token_hex(32))
-    value = await config_service.get_config(INSTALL_SECRET_KEY, use_cache=False, raise_on_error=True)
+    await config_service.create_config_if_absent(INSTALL_HMAC_KEY_PATH, secrets.token_hex(32))
+    value = await config_service.get_config(INSTALL_HMAC_KEY_PATH, use_cache=False, raise_on_error=True)
     if not isinstance(value, str) or len(value) < 32:
-        raise RuntimeError(f"the install secret at {INSTALL_SECRET_KEY} is missing or malformed")
+        raise RuntimeError(f"the install secret at {INSTALL_HMAC_KEY_PATH} is missing or malformed")
     bind_install_secret(value)
 
 
@@ -271,13 +289,21 @@ class FleetBreaker:
             raise FleetBreakerUnavailable(f"{type(exc).__name__}: {exc}") from exc
 
     async def admit(self, pk: str, cls: str, job: str = "") -> Admission:
-        """May a call go out? ``job`` is the waiting job's stage-state key ('' for a caller with none)."""
+        """May a call go out? ``job`` is the waiting job's stage-state key ('' for a caller with none).
+
+        A failed read is tried once more before ``FleetBreakerUnavailable`` reaches the caller: a worker loop held up by
+        CPU-bound work times the read out while Redis is healthy. Admitting twice is safe: a closed breaker writes nothing,
+        the waiting set is a set, and a trial granted to a lost first reply is held by its lease, so the retry is refused.
+        The re-read keeps the full op timeout: a shorter one would cancel redis-py mid-read and drop the connection. A
+        trial granted to a lost re-read reply has no owner to settle it; its lease lapses after ``TRIAL_LEASE_MS``, the
+        same bound as a lost first reply. An unreachable Redis now pauses the call after two op timeouts, not one."""
         token = uuid.uuid4().hex
-        code, retry_ms, granted = await self._run(
-            lua.ADMIT,
-            [self._key(pk, cls, "br"), self._key(pk, cls, "waiting"), self._key(pk, cls, "trials")],
-            job, self._now(), BASE_COOLDOWN_MS, TRIAL_LEASE_MS, STALE_WAITING_MS, UNCLAIMED_TRIAL_MS, token,
-        )
+        keys = [self._key(pk, cls, "br"), self._key(pk, cls, "waiting"), self._key(pk, cls, "trials")]
+        args = (job, self._now(), BASE_COOLDOWN_MS, TRIAL_LEASE_MS, STALE_WAITING_MS, UNCLAIMED_TRIAL_MS, token)
+        try:
+            code, retry_ms, granted = await self._run(lua.ADMIT, keys, *args)
+        except FleetBreakerUnavailable:
+            code, retry_ms, granted = await self._run(lua.ADMIT, keys, *args)
         return Admission(int(code), int(retry_ms) / 1000.0, _s(granted))
 
     async def settle(self, pk: str, cls: str, outcome: str, *, token: str = "", was_closed: bool = True) -> Settlement:

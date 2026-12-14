@@ -197,25 +197,40 @@ export function describeConversationEraserContract(
 
     it('QA15G-6 CE-8: an erased upload another conversation of the org also carries is marked removed there, and nothing else is', async () => {
       const { eraser, seed, attachments, removedIn } = await create();
-      const [org, other, erased, sibling, foreign, bystander, owner, stranger] = [hex(), hex(), hex(), hex(), hex(), hex(), hex(), hex()];
-      const [shared, kept, strangers] = [hex(), hex(), hex()];
+      const [org, other, erased, sibling, deletedFork, foreign, owner, stranger] = [hex(), hex(), hex(), hex(), hex(), hex(), hex(), hex()];
+      const [shared, kept, solo, strangers] = [hex(), hex(), hex(), hex()];
       attachments.upload(shared, { orgId: org, ownerId: owner, content: 'a' });
       attachments.upload(kept, { orgId: org, ownerId: owner, content: 'b' });
+      attachments.upload(solo, { orgId: org, ownerId: owner, content: 'd' });
       attachments.upload(strangers, { orgId: org, ownerId: stranger, content: 'c', unrecorded: true });
       await seed([
-        { orgId: org, sessionId: erased, deleted: true, ownerId: owner, attachments: [{ recordId: shared }, { recordId: strangers }] },
+        { orgId: org, sessionId: erased, deleted: true, ownerId: owner, attachments: [{ recordId: shared }, { recordId: solo }, { recordId: strangers }] },
         { orgId: org, sessionId: sibling, deleted: false, ownerId: owner, attachments: [{ recordId: shared }, { recordId: kept }, { recordId: shared }] },
-        { orgId: other, sessionId: foreign, deleted: false, ownerId: owner, attachments: [{ recordId: shared }] },
-        { orgId: org, sessionId: bystander, deleted: false, ownerId: stranger, attachments: [{ recordId: strangers }] },
+        { orgId: org, sessionId: deletedFork, deleted: true, ownerId: owner, attachments: [{ recordId: solo }] },
+        { orgId: other, sessionId: foreign, deleted: false, ownerId: owner, attachments: [{ recordId: solo }] },
       ]);
       expect(await eraser.erase(org, erased)).to.deep.equal({
-        citations: 0, messages: 2, sessions: 1, attachments: 1, attachmentBlobs: 2,
-        attachmentsRefused: 1, attachmentsUnrecorded: 1, attachmentsMarkedRemoved: 2,
+        citations: 0, messages: 3, sessions: 1, attachments: 1, attachmentBlobs: 2,
+        attachmentsRefused: 1, attachmentsUnrecorded: 1, attachmentsMarkedRemoved: 1,
       });
-      expect(await removedIn(org, sibling)).to.deep.equal([shared, shared]);
+      expect(await removedIn(org, deletedFork)).to.deep.equal([solo]);
+      expect(await removedIn(org, sibling)).to.deep.equal([]);
       expect(await removedIn(other, foreign)).to.deep.equal([]);
-      expect(await removedIn(org, bystander)).to.deep.equal([]);
-      expect([...attachments.uploads.keys()].sort()).to.deep.equal([kept, strangers].sort());
+      expect([...attachments.uploads.keys()].sort()).to.deep.equal([shared, kept, strangers].sort());
+    });
+
+    it('a fork that is still live keeps an upload it carries from the erased conversation', async () => {
+      const { eraser, seed, attachments, removedIn } = await create();
+      const [org, erased, fork, owner, carried] = [hex(), hex(), hex(), hex(), hex()];
+      attachments.upload(carried, { orgId: org, ownerId: owner, content: 'a' });
+      await seed([
+        { orgId: org, sessionId: erased, deleted: true, ownerId: owner, attachments: [{ recordId: carried }] },
+        { orgId: org, sessionId: fork, deleted: false, ownerId: hex(), attachments: [{ recordId: carried }] },
+      ]);
+      expect(await eraser.erase(org, erased)).to.deep.include({ sessions: 1, attachments: 0 });
+      expect(attachments.calls).to.have.length(0);
+      expect([...attachments.uploads.keys()]).to.deep.equal([carried]);
+      expect(await removedIn(org, fork)).to.deep.equal([]);
     });
 
     it('QA15G-6 CE-9: an upload erased by a run that crashed before marking is marked by the rerun, once', async () => {
@@ -223,7 +238,7 @@ export function describeConversationEraserContract(
       const [org, erased, sibling, owner, gone] = [hex(), hex(), hex(), hex(), hex()];
       await seed([
         { orgId: org, sessionId: erased, deleted: true, ownerId: owner, attachments: [{ recordId: gone }] },
-        { orgId: org, sessionId: sibling, deleted: false, ownerId: owner, attachments: [{ recordId: gone }] },
+        { orgId: org, sessionId: sibling, deleted: true, ownerId: owner, attachments: [{ recordId: gone }] },
       ]);
       expect(await eraser.erase(org, erased)).to.deep.include({ attachments: 0, attachmentsMarkedRemoved: 1 });
       expect(await removedIn(org, sibling)).to.deep.equal([gone]);

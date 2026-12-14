@@ -34,12 +34,14 @@ def test_supported_mime_types_include_office_formats():
     assert _is_supported_attachment_mime("text/csv")
     assert _is_supported_attachment_mime("text/tab-separated-values")
 
+    assert _is_supported_attachment_mime(
+        "application/vnd.openxmlformats-officedocument.presentationml.presentation"
+    )
+
     # Legacy formats remain unsupported in phase 1.
     assert not _is_supported_attachment_mime("application/msword")
     assert not _is_supported_attachment_mime("application/vnd.ms-excel")
-    assert not _is_supported_attachment_mime(
-        "application/vnd.openxmlformats-officedocument.presentationml.presentation"
-    )
+    assert _is_supported_attachment_mime("application/vnd.ms-powerpoint")
 
     assert _attachment_extension(
         "x.docx",
@@ -319,6 +321,8 @@ async def test_upload_xlsx_dispatches_to_lightweight_parser():
         out = await upload_chat_attachments(req, gp, AsyncMock())
 
     mock_xlsx.assert_awaited_once()
+    # a mode that cannot be read (this mock config) reads the attachment as the cloud does
+    assert mock_xlsx.await_args.kwargs == {"private": False}
     assert out["attachments"][0]["extension"] == "xlsx"
     assert out["attachments"][0]["parseMode"] == "excel_lightweight"
     assert out["attachments"][0]["ocrMode"] == "excel_lightweight"
@@ -418,8 +422,11 @@ async def test_an_xlsx_parse_worker_that_overran_or_died_is_too_heavy_not_unread
 @pytest.mark.asyncio
 async def test_upload_docx_dispatches_to_docling():
     from app.api.routes.chatbot import upload_chat_attachments
+    from app.modules.parsers.chat_docling import docx_to_blocks
+    from app.services.chat_attachments import documents
+    from tests.unit.modules.parsers.real_files.samples import make_docx
 
-    docx_bytes = b"PK\x03\x04fake"
+    docx_bytes = make_docx("Brief", ["A paragraph"])
     payload = {
         "attachments": [
             {
@@ -453,10 +460,12 @@ async def test_upload_docx_dispatches_to_docling():
         "app.api.routes.chatbot.TransformContext",
         MagicMock(side_effect=lambda **_: MagicMock()),
     ), patch(
-        "app.api.routes.chatbot._build_docx_blocks",
+        "app.services.chat_attachments.documents.parse_pool.submit_dedicated",
         new_callable=AsyncMock,
         return_value=fake_blocks,
-    ) as mock_docx:
+    ) as mock_docx, patch(
+        "app.services.chat_attachments.documents.parse_pool.parse_pool_workers", return_value=1,
+    ):
         bs = AsyncMock()
         bs.save_binary_to_storage = AsyncMock(return_value=("ext", None))
         mock_bs_cls.return_value = bs
@@ -466,6 +475,9 @@ async def test_upload_docx_dispatches_to_docling():
         out = await upload_chat_attachments(req, gp, AsyncMock())
 
     mock_docx.assert_awaited_once()
+    spec, fn, content, caps = mock_docx.await_args.args
+    assert (spec, fn, content, caps) == (documents._POOL, docx_to_blocks, docx_bytes, documents.CAPS)
+    assert 0 < mock_docx.await_args.kwargs["timeout"] <= 50
     assert out["attachments"][0]["extension"] == "docx"
     assert out["attachments"][0]["parseMode"] == "docling"
     assert out["attachments"][0]["ocrMode"] == "docling"
@@ -552,20 +564,22 @@ async def test_failed_sink_rolls_back_the_records_it_already_wrote():
         orch.index = AsyncMock(side_effect=RuntimeError("sink exploded"))
         mock_sink_cls.return_value = orch
 
-        with pytest.raises(RuntimeError, match="sink exploded"):
+        with pytest.raises(HTTPException) as raised:
             await upload_chat_attachments(req, gp, AsyncMock())
+    assert raised.value.status_code == 500 and str(raised.value.__cause__) == "sink exploded"
 
     # Both collections cleaned, each with the same single record key. FILES goes
     # through delete_nodes_and_edges too, so Arango drops the isOfType edge.
-    collections = [c.args[1] for c in gp.delete_nodes_and_edges.await_args_list]
-    assert collections == ["records", "files"]
-    keys = {tuple(c.args[0]) for c in gp.delete_nodes_and_edges.await_args_list}
-    assert len(keys) == 1 and len(next(iter(keys))) == 1
+    calls = [(c.args[1], tuple(c.args[0])) for c in gp.delete_nodes_and_edges.await_args_list]
+    assert [collection for collection, _ in calls] == ["records", "files", "virtualRecordToDocIdMapping"]
+    record_keys = {keys for collection, keys in calls if collection != "virtualRecordToDocIdMapping"}
+    assert len(record_keys) == 1 and len(next(iter(record_keys))) == 1
     gp.delete_nodes.assert_not_awaited()
-    # CLEANUP-G5: the file it stored and its parsed blocks' documents are purged too.
+    # CLEANUP-G5: the file it stored and its parsed blocks' documents are purged too, and the mapping node last.
     bs.purge_document.assert_awaited_once_with("org-1", "ext")
     [(org, virtual_record_id)] = [c.args for c in bs.purge_virtual_record_documents.await_args_list]
     assert org == "org-1" and virtual_record_id
+    assert calls[-1] == ("virtualRecordToDocIdMapping", (virtual_record_id,))
 
 
 @pytest.mark.asyncio
@@ -915,11 +929,22 @@ class TestLongPdfAttachment:
 
 
 @pytest.mark.asyncio
-async def test_describing_images_never_runs_past_the_upload_budget() -> None:
+async def test_describing_images_never_runs_past_the_upload_budget(monkeypatch: pytest.MonkeyPatch) -> None:
     """A proxy drops an upload that stays silent past 60s, so reading the files
     and describing their images share one budget."""
     from app.api.routes.chatbot import upload_chat_attachments
     from app.modules.transformers.transformer import IMAGE_DESCRIPTION_BUDGET_S
+
+    # The route's clock is the loop's: reading the file takes 0.5s of it and nothing else does, so the budget left
+    # for describing is exact however fast the runner is.
+    loop = asyncio.get_running_loop()
+    now = [loop.time()]
+    monkeypatch.setattr(loop, "time", lambda: now[0])
+    fake_blocks = BlocksContainer(blocks=[], block_groups=[])
+
+    async def read_csv(*_args: object, **_kwargs: object) -> BlocksContainer:
+        now[0] += 0.5
+        return fake_blocks
 
     csv_bytes = b"name,amount\nAlice,10\n"
     req = MagicMock()
@@ -928,7 +953,6 @@ async def test_describing_images_never_runs_past_the_upload_budget() -> None:
     req.app.container = MagicMock()
     gp = AsyncMock()
     gp.get_user_by_user_id = AsyncMock(return_value={"_key": "uk"})
-    fake_blocks = BlocksContainer(blocks=[], block_groups=[])
     contexts: list[dict] = []
 
     with patch("app.api.routes.chatbot.BlobStorage") as mock_bs_cls, patch(
@@ -939,15 +963,16 @@ async def test_describing_images_never_runs_past_the_upload_budget() -> None:
     ), patch(
         "app.api.routes.chatbot.TransformContext",
         MagicMock(side_effect=lambda **kwargs: contexts.append(kwargs) or MagicMock()),
-    ), patch(
-        "app.api.routes.chatbot._build_csv_blocks", new_callable=AsyncMock, return_value=fake_blocks,
-    ), patch("app.api.routes.chatbot._CHAT_ATTACHMENT_UPLOAD_BUDGET_S", 2.0):
+    ), patch("app.api.routes.chatbot._build_csv_blocks", side_effect=read_csv), patch(
+        "app.api.routes.chatbot._CHAT_ATTACHMENT_UPLOAD_BUDGET_S", 2.0
+    ):
         mock_bs_cls.return_value = AsyncMock(save_binary_to_storage=AsyncMock(return_value=("ext", None)))
         mock_sink_cls.return_value = AsyncMock()
 
         await upload_chat_attachments(req, gp, AsyncMock())
 
-    assert 0 < contexts[0]["settings"][IMAGE_DESCRIPTION_BUDGET_S] <= 2.0
+    # What is left of the upload's 2s, not the 40s a description may take on its own.
+    assert contexts[0]["settings"][IMAGE_DESCRIPTION_BUDGET_S] == pytest.approx(1.5)
 
 
 def test_the_chat_pdf_page_cap_is_fifty_pages() -> None:
@@ -955,3 +980,70 @@ def test_the_chat_pdf_page_cap_is_fifty_pages() -> None:
     from app.api.routes.chatbot import CHAT_PDF_PAGE_CAP
 
     assert CHAT_PDF_PAGE_CAP == 50
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("mode", "private"), [("cpu", True), ("gpu_small", True), ("cloud", False), (None, False)])
+async def test_a_spreadsheet_attachment_is_read_as_its_org_s_ai_mode_reads_it(mode: str | None, private: bool) -> None:
+    from app.ai_mode import runtime
+    from app.api.routes.chatbot import _private_ai_mode
+    from tests.unit.modules.pipeline.ai_mode_support import FakeAiConfig
+
+    config = FakeAiConfig(mode)
+    runtime._resolvers.pop(id(config), None)
+    try:
+        assert await _private_ai_mode(config, "org-1") is private  # type: ignore[arg-type]
+    finally:
+        runtime._resolvers.pop(id(config), None)
+
+
+@pytest.mark.asyncio
+async def test_the_private_flag_reaches_both_spreadsheet_readers() -> None:
+    from app.api.routes.chatbot import _build_csv_blocks, _build_excel_blocks
+    from app.modules.parsers.csv.csv_parser import CSVParser
+    from app.modules.parsers.excel.excel_parser import ExcelParser
+
+    with patch.object(ExcelParser, "load_workbook_from_binary"), \
+         patch.object(ExcelParser, "create_blocks_lightweight", new_callable=AsyncMock) as excel, \
+         patch.object(CSVParser, "parse_to_blocks_lightweight", new_callable=AsyncMock) as csv:
+        await _build_excel_blocks(b"x", "a.xlsx", MagicMock(), private=True)
+        await _build_csv_blocks(b"a,b", "a.csv", MagicMock(), "text/csv", private=True)
+
+    assert excel.await_args.kwargs["private"] is True
+    assert csv.await_args.kwargs["private"] is True
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("private", [True, False])
+@pytest.mark.parametrize(
+    ("file_name", "mime", "builder"),
+    [("sales.csv", "text/csv", "_build_csv_blocks"),
+     ("budget.xlsx", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", "_build_excel_blocks")],
+)
+async def test_an_uploaded_table_is_read_in_its_org_s_ai_mode(file_name: str, mime: str, builder: str, private: bool) -> None:
+    from app.api.routes.chatbot import upload_chat_attachments
+
+    content = b"name,amount\nAlice,10\n"
+    req = MagicMock()
+    req.json = AsyncMock(return_value={"attachments": [{
+        "fileName": file_name, "mimeType": mime, "size": len(content),
+        "contentBase64": base64.b64encode(content).decode("ascii"),
+    }]})
+    req.state.user = {"orgId": "org-1", "userId": "user-1", "isServiceAccount": False}
+    req.app.container = MagicMock()
+    gp = AsyncMock()
+    gp.get_user_by_user_id = AsyncMock(return_value={"_key": "uk"})
+    fake_blocks = BlocksContainer(blocks=[], block_groups=[])
+
+    with patch("app.api.routes.chatbot.BlobStorage") as mock_bs_cls, \
+         patch("app.api.routes.chatbot.GraphDBTransformer", return_value=MagicMock()), \
+         patch("app.api.routes.chatbot.SinkOrchestrator", return_value=AsyncMock()), \
+         patch("app.api.routes.chatbot.convert_record_dict_to_record", return_value=MagicMock(block_containers=fake_blocks)), \
+         patch("app.api.routes.chatbot.TransformContext", MagicMock(side_effect=lambda **_: MagicMock())), \
+         patch("app.api.routes.chatbot._private_ai_mode", AsyncMock(return_value=private)) as mode, \
+         patch(f"app.api.routes.chatbot.{builder}", new_callable=AsyncMock, return_value=fake_blocks) as build:
+        mock_bs_cls.return_value = AsyncMock(save_binary_to_storage=AsyncMock(return_value=("ext", None)))
+        await upload_chat_attachments(req, gp, AsyncMock())
+
+    assert mode.await_args.args[1] == "org-1"
+    assert build.await_args.kwargs == {"private": private}

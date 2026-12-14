@@ -22,6 +22,7 @@ from fastapi import HTTPException
 from app.config.constants.arangodb import CollectionNames
 from app.config.constants.service import TokenScopes, config_node_constants
 from app.core.org_context import OrgContext, bind
+from app.modules.authz.chat_content_access import can_read_record
 from app.utils import error_class, user_lookup
 from app.utils.logger import log_record_fields
 from app.utils.user_lookup import (
@@ -33,6 +34,7 @@ from app.utils.user_lookup import (
     get_org_or_503,
     get_record_or_503,
     get_user_or_503,
+    read_or_503,
 )
 from app.utils.user_messages import DATABASE_UNREACHABLE
 from tests.support.graph_read_errors import (
@@ -502,6 +504,7 @@ HELPERS = {
     "get_document_or_503": lambda g: lambda rid: get_document_or_503(g, rid, CollectionNames.RECORDS.value),
     "get_record_or_503": lambda g: lambda rid: get_record_or_503(g, rid),
     "check_record_access_or_503": lambda g: lambda rid: check_record_access_or_503(g, "u1", "org-1", rid),
+    "read_or_503": lambda g: lambda rid: read_or_503(can_read_record(g, user_id="u1", org_id="org-1", record=rid)),
 }
 
 
@@ -522,7 +525,8 @@ class TestTheRequestLogOfA503:
         assert_text_free([end], *SENTINELS)
 
     async def test_an_arango_strict_read_that_failed_names_no_graph_key(self, caplog: pytest.LogCaptureFixture) -> None:
-        """The real client's own GraphQueryError ("Could not read records/<key>: …") is raised after its record."""
+        """The real client's own GraphUnavailableError ("Could not read records/<key>: …", a GraphQueryError for a server
+        that cannot serve now) is raised after its record."""
         import logging
 
         from app.services.graph_db.arango.arango_http_client import ArangoHTTPClient
@@ -546,7 +550,7 @@ class TestTheRequestLogOfA503:
         graph.get_document = get_document
         status, end = await _request_end(_helper_app(HELPERS["get_document_or_503"](graph)), caplog)
         assert status == 503
-        assert log_record_fields(end)["cause_type"] == "GraphQueryError"
+        assert log_record_fields(end)["cause_type"] == "GraphUnavailableError"
         assert_text_free([end], GRAPH_KEY)
 
     async def test_the_503_keeps_its_cause_and_headers(self) -> None:

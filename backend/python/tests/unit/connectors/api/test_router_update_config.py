@@ -22,6 +22,7 @@ from app.connectors.api.router import (
     update_connector_instance_config,
 )
 from app.models.entities import RecordType
+from app.utils.user_messages import not_found
 
 # ---------------------------------------------------------------------------
 # Module-level patch target
@@ -596,6 +597,44 @@ class TestUpdateConfigAuthTypeChange:
         assert exc.value.detail == "Auth configuration must be an object."
         config_service.set_config.assert_not_awaited()
 
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("body", [
+        {"auth": {"authType": 5, "apiToken": "tok"}},
+        {"auth": {"apiToken": "tok"}, "authType": ["OAUTH"]},
+    ])
+    @patch(f"{_ROUTER}.get_epoch_timestamp_in_ms", return_value=1234567890)
+    @patch(f"{_ROUTER}.get_validated_connector_instance", new_callable=AsyncMock)
+    async def test_an_auth_type_that_is_not_text_is_a_422(self, mock_get_inst, mock_ts, body) -> None:
+        mock_get_inst.return_value = _instance(auth_type="API_TOKEN")
+        config_service = _build_config_service()
+        request = _mock_request(container=_build_container(config_service), body=body)
+
+        with pytest.raises(HTTPException) as exc:
+            await update_connector_instance_config("conn1", request)
+        assert (exc.value.status_code, exc.value.detail) == (422, "authType must be text.")
+        config_service.set_config.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("body", [
+        {"auth": {"authType": None, "apiToken": "tok"}},
+        {"auth": {"authType": "", "apiToken": "tok"}},
+        {"auth": {"authType": "  ", "apiToken": "tok"}},
+        {"auth": {"apiToken": "tok"}, "authType": None},
+        {"auth": {"apiToken": "tok"}, "authType": ""},
+    ])
+    @patch(f"{_ROUTER}.get_epoch_timestamp_in_ms", return_value=1234567890)
+    @patch(f"{_ROUTER}.get_validated_connector_instance", new_callable=AsyncMock)
+    async def test_a_null_or_empty_auth_type_is_refused_as_a_change(self, mock_get_inst, mock_ts, body) -> None:
+        mock_get_inst.return_value = _instance(auth_type="API_TOKEN")
+        config_service = _build_config_service()
+        request = _mock_request(container=_build_container(config_service), body=body)
+
+        with pytest.raises(HTTPException) as exc:
+            await update_connector_instance_config("conn1", request)
+        assert exc.value.status_code == HttpStatusCode.BAD_REQUEST.value
+        assert "Cannot change auth type" in exc.value.detail
+        config_service.set_config.assert_not_awaited()
+
 
 # ============================================================================
 # Filters/sync update only (no auth) -> connector stays as-is
@@ -881,7 +920,7 @@ class TestUpdateConfigInstanceUpdateFailure:
     @pytest.mark.asyncio
     @patch(f"{_ROUTER}.get_epoch_timestamp_in_ms", return_value=1234567890)
     @patch(f"{_ROUTER}.get_validated_connector_instance", new_callable=AsyncMock)
-    async def test_update_returns_none_raises_500(self, mock_get_inst, mock_ts):
+    async def test_update_returning_none_answers_404(self, mock_get_inst, mock_ts):
         mock_get_inst.return_value = _instance(auth_type="OAUTH")
 
         config_service = _build_config_service()
@@ -904,8 +943,8 @@ class TestUpdateConfigInstanceUpdateFailure:
 
         with pytest.raises(HTTPException) as exc:
             await update_connector_instance_config("conn1", request)
-        assert exc.value.status_code == HttpStatusCode.INTERNAL_SERVER_ERROR.value
-        assert "Failed to update" in exc.value.detail
+        assert exc.value.status_code == HttpStatusCode.NOT_FOUND.value
+        assert exc.value.detail == not_found("This connector")
 
     @pytest.mark.asyncio
     @patch(f"{_ROUTER}.get_epoch_timestamp_in_ms", return_value=9999)
@@ -928,7 +967,7 @@ class TestUpdateConfigInstanceUpdateFailure:
 
         with pytest.raises(HTTPException) as exc:
             await update_connector_instance_config("conn1", request)
-        assert exc.value.status_code == HttpStatusCode.INTERNAL_SERVER_ERROR.value
+        assert exc.value.status_code == HttpStatusCode.NOT_FOUND.value
 
 
 # ============================================================================

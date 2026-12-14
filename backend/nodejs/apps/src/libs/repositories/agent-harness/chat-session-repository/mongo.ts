@@ -12,8 +12,12 @@ import {
   SessionStreamAccess,
 } from '../../../../modules/agent-harness/ports/chat-session-repository';
 import { EMPTY_LEDGER } from '../../../../modules/agent-harness/domain/session-import';
-import { createInTransaction } from '../transaction-writes/mongo';
-import { accountedOf } from '../history-source/mongo';
+import {
+  createInTransaction,
+  transactionWrites,
+} from '../transaction-writes/mongo';
+import { accountedOf, ownedSessionKey } from '../history-source/mongo';
+import { readByOthers } from '../../../../modules/enterprise_search/utils/earlier-turns';
 import type { TurnRole } from '../../../../modules/agent-harness/domain/session-roles';
 
 const hasValidIds = (scope: SessionExecutionScope): boolean =>
@@ -127,6 +131,7 @@ export class HarnessChatSessionRepository implements ChatSessionRepository<Tx> {
           : {}),
       },
     ]);
+    transactionWrites.own(tx, ownedSessionKey(session));
   }
 
   async bindDurableSession(
@@ -166,13 +171,16 @@ export class HarnessChatSessionRepository implements ChatSessionRepository<Tx> {
       { returnDocument: 'after', session: tx },
     )
       .select(
-        '+sessionType +harnessVersion +nextSeq +harnessLedger userId isShared sharedWith',
+        '+sessionType +harnessVersion +nextSeq +harnessLedger userId isShared sharedWith projectVisibility rev',
       )
       .lean();
     if (bound === null) return null;
+    // Bound by a write that named its org: the turn's append takes its counters without reading it again.
+    transactionWrites.own(tx, ownedSessionKey(scope));
     return {
       ownerId: String(bound.userId),
       shared: bound.isShared === true && (bound.sharedWith ?? []).length > 0,
+      readByOthers: readByOthers(bound),
       accounted: accountedOf(bound),
     };
   }
