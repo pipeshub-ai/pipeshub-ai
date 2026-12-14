@@ -1,0 +1,49 @@
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+
+const api = vi.hoisted(() => ({ get: vi.fn() }));
+
+vi.mock('@/lib/api', () => ({ apiClient: api }));
+vi.mock('@/config', () => ({ useAuthStore: { getState: () => ({ user: null }) } }));
+vi.mock('@/lib/store/user-store', () => ({ useUserStore: { getState: () => ({ profile: { userId: 'viewer' } }) } }));
+
+import { createKBShareAdapter } from '../share-adapter';
+
+const PERMISSIONS = [
+  { id: 'k-creator', userId: 'creator', type: 'USER', name: 'Cora Creator', role: 'OWNER' },
+  { id: 'k-viewer', userId: 'viewer', type: 'USER', name: 'Vic Viewer', role: 'OWNER' },
+  { id: 'k-other', userId: 'other', type: 'USER', name: 'Otto Other', role: 'OWNER' },
+  { id: 'creator', type: 'TEAM', name: 'A team whose id matches', role: 'READER' },
+];
+
+const answer = (kb: Promise<unknown>) =>
+  api.get.mockImplementation((url: string) =>
+    url.endsWith('/permissions') ? Promise.resolve({ data: { permissions: PERMISSIONS } }) : kb,
+  );
+
+const locked = async () =>
+  Object.fromEntries((await createKBShareAdapter('kb1').getSharedMembers()).map((m) => [m.name, !!m.isLocked]));
+
+beforeEach(() => vi.clearAllMocks());
+
+describe('KB share adapter: the creator row', () => {
+  it('locks only the collection creator, for every viewer', async () => {
+    answer(Promise.resolve({ data: { id: 'kb1', createdBy: 'creator' } }));
+    expect(await locked()).toEqual({
+      'Cora Creator': true,
+      'Vic Viewer': false,
+      'Otto Other': false,
+      'A team whose id matches': false,
+    });
+    expect(api.get).toHaveBeenCalledWith('/api/v1/knowledgeBase/kb1', { suppressErrorToast: true });
+  });
+
+  it('still lists members, with no row locked, when the collection read fails', async () => {
+    answer(Promise.reject(new Error('down')));
+    expect(await locked()).toEqual({
+      'Cora Creator': false,
+      'Vic Viewer': false,
+      'Otto Other': false,
+      'A team whose id matches': false,
+    });
+  });
+});
