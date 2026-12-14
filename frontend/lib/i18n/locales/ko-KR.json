@@ -425,8 +425,7 @@
     "inboxUnread": "받은 편지함, 읽지 않음 {{count}}개",
     "inboxTooltip": "받은 편지함: 일어난 일과 확인이 필요한 일",
     "home": "홈",
-    "needsYou": "확인 필요",
-    "jobs": "작업",
+    "tasks": "작업",
     "jobsWorkingAria_other": "진행 중인 작업 {{count}}개"
   },
   "artifacts": {
@@ -5741,6 +5740,7 @@
         "createTitle": "새 스킬",
         "reviewTitle": "후보 검토 및 편집",
         "bodyHint": "에이전트가 이 스킬을 사용할 때 따를 지침을 작성하세요. 마크다운 제목, 목록, 코드 블록을 사용할 수 있습니다.",
+        "bodySourceMode": "마크다운 원본으로 표시됨: 이 텍스트에는 편집기가 바꿀 수 있는 서식(표, 이미지, 작업 목록, HTML 등)이 있습니다. 작성한 그대로 저장됩니다.",
         "uploading": "업로드 중 {{percent}}%",
         "creating": "만드는 중…",
         "closeWhileSaving": "스킬을 저장하는 중입니다. 완료되면 닫을 수 있습니다.",
@@ -9060,8 +9060,8 @@
       "label": "비용",
       "spent": "{{spent}} 사용",
       "spentOf": "{{cap}} 중 {{spent}} 사용",
-      "tokens": "토큰 {{tokens}}개",
-      "tokensOf": "토큰 {{cap}}개 중 {{tokens}}개",
+      "tokens": "토큰 {{tokens}}개(캐시된 입력은 적게 계산됨)",
+      "tokensOf": "토큰 {{cap}}개 중 {{tokens}}개(캐시된 입력은 적게 계산됨)",
       "exhausted": "예산 소진"
     },
     "child": {

@@ -408,8 +408,7 @@
     "inboxUnread": "Inbox, {{count}} unread",
     "inboxTooltip": "Inbox: what happened, and what needs you",
     "home": "Home",
-    "needsYou": "Needs you",
-    "jobs": "Jobs",
+    "tasks": "Tasks",
     "jobsWorkingAria_one": "{{count}} job working",
     "jobsWorkingAria_other": "{{count}} jobs working"
   },
@@ -6382,6 +6381,7 @@
         "createTitle": "New skill",
         "reviewTitle": "Review & edit candidate",
         "bodyHint": "Write the instructions the agent will follow when using this skill. Use markdown headings, lists, and code blocks.",
+        "bodySourceMode": "Shown as markdown source: this text has formatting the rich editor would change (such as a table, an image, a task list or HTML). It is saved exactly as written.",
         "uploading": "Uploading {{percent}}%",
         "creating": "Creating…",
         "closeWhileSaving": "The skill is being saved. You can close this once it's done.",
@@ -9124,8 +9124,8 @@
       "label": "Cost",
       "spent": "Spent {{spent}}",
       "spentOf": "Spent {{spent}} of {{cap}}",
-      "tokens": "{{tokens}} tokens",
-      "tokensOf": "{{tokens}} of {{cap}} tokens",
+      "tokens": "{{tokens}} tokens (cached input counts less)",
+      "tokensOf": "{{tokens}} of {{cap}} tokens (cached input counts less)",
       "exhausted": "Budget used up"
     },
     "child": {

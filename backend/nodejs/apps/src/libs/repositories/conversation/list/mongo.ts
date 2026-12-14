@@ -341,6 +341,8 @@ export async function findContentCandidates(
     // A row with no author is the owner's: only the owner added turns before authorship was stored.
     authorUserId: { $in: [owner, null] },
     requestedBy: { $in: [owner, null] },
+    // A participant's harness turn names them by `senderId` alone: theirs, never the owner's words (NB-16).
+    senderId: { $in: [owner, null] },
     content: { $regex: escapedSearch, $options: 'i' },
     ...NOT_REMOVED,
   };

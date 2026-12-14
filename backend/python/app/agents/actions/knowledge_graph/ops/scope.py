@@ -610,9 +610,6 @@ async def list_selected_nodes(
     held = await ids_by_turn_people(state, graph_provider, org_id, [named.id for named in named_nodes])
     if held is not None:
         named_nodes = [named for named in named_nodes if named.id in held]
-    from app.modules.agents.privacy.ledger import note_shown
-
-    note_shown(nodes=[named.id for named in named_nodes if named.id])
     for named in named_nodes:
         kind = _SELECTED_KINDS.get(named.key) or named.node_type
         alone = " (this item only, nothing under it)" if named.key == "recordsExact" else ""
@@ -630,6 +627,10 @@ async def list_selected_nodes(
     page = lines[start:start + page_size]
     if cursor and not page:
         return "There is no further page of this selection."
+    from app.modules.agents.privacy.ledger import note_named
+
+    # Only this page's nodes reach the model, so only they are named in the answer's label.
+    note_named(state, nodes=[named.id for named in named_nodes[start:start + page_size] if named.id])
     nxt = start + len(page)
     more = _selection_cursor(nxt) if nxt < len(lines) else None
     hint = (
