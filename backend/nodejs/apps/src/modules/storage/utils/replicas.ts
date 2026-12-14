@@ -83,8 +83,10 @@ export function setStorageReplicaProblemReader(
 /**
  * The replica problem for the saved storage settings, read as the app saves them: the /health warning and the
  * start-up log. The audience defaults to the whole install (the server's log); /health passes the caller's.
+ * Async so that a replacement reader that throws before it returns a promise still rejects, which both callers
+ * handle, rather than throwing at the call.
  */
-export function storageReplicaProblem(
+export async function storageReplicaProblem(
   keyValueStoreService: KeyValueStoreService,
   env: NodeJS.ProcessEnv = process.env,
   audience: StorageWarningAudience = { scope: 'install' },

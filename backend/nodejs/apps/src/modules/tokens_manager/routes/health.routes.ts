@@ -37,6 +37,10 @@ import {
 } from '../../../libs/utils/security-profile';
 import { precisionWaitWarningFromStore } from '../utils/precision-warning';
 import { withDeadline } from '../../storage/utils/call-deadline';
+import {
+  makeOrgContext,
+  runWithOrgContext,
+} from '../../../libs/context/orgContext';
 
 /** What the health page calls the session cache: PostgreSQL, this process's memory or the Redis server. */
 function cacheDisplayName(redisMode: string): string {
@@ -252,22 +256,35 @@ export function healthAudience(
           (await passes(configRead, req, res))
         ) {
           const user = (req as AuthenticatedUserRequest).user;
-          // ids from the verified token payload (strings)
-          const userId: string | undefined = user?.userId;
-          const orgId: string | undefined = user?.orgId;
+          // ids from the verified token payload, which are strings
+          const caller: unknown = user?.userId;
+          const org: unknown = user?.orgId;
           if (
-            userId &&
-            orgId &&
-            (await isAdmin(String(userId), String(orgId)))
+            typeof caller === 'string' &&
+            caller &&
+            typeof org === 'string' &&
+            org
           ) {
-            res.locals[HEALTH_DETAIL] = true;
-            res.locals[HEALTH_STORAGE_AUDIENCE] = (await passes(
-              platformAdmin,
-              req,
-              res,
-            ))
-              ? { scope: 'install' }
-              : { scope: 'org', orgId: String(orgId) };
+            // The admin lookups read the org's records, which are bound to an org context. The context the auth
+            // middleware binds covers only its own `next`, not this function after the await, so bind the token's org.
+            const audience = await runWithOrgContext(
+              makeOrgContext({
+                orgId: org,
+                userId: caller,
+                kind: 'user',
+                source: 'jwt',
+              }),
+              async (): Promise<StorageWarningAudience | null> => {
+                if (!(await isAdmin(caller, org))) return null;
+                return (await passes(platformAdmin, req, res))
+                  ? { scope: 'install' }
+                  : { scope: 'org', orgId: org };
+              },
+            );
+            if (audience) {
+              res.locals[HEALTH_DETAIL] = true;
+              res.locals[HEALTH_STORAGE_AUDIENCE] = audience;
+            }
           }
         }
       } catch (error) {

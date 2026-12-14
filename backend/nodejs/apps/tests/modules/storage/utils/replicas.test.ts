@@ -110,6 +110,21 @@ describe('storage/utils/replicas', () => {
       expect(await storageReplicaProblem(kv, env)).to.contain('up to 3 app replicas')
     })
 
+    it('rejects, rather than throws at the call, when a replacement reader throws before it returns a promise', async () => {
+      setStorageReplicaProblemReader(() => {
+        throw new Error('the reader failed')
+      })
+      let answer: Promise<string | null> | undefined
+      expect(() => { answer = storageReplicaProblem({} as never, {}) }).to.not.throw()
+      let error: unknown
+      try {
+        await answer
+      } catch (e) {
+        error = e
+      }
+      expect((error as Error).message).to.equal('the reader failed')
+    })
+
     it('passes the caller\'s audience to the reader, the whole install when none is given', async () => {
       const kv = {} as never
       const env = { PIPESHUB_APP_MAX_REPLICAS: '3' }

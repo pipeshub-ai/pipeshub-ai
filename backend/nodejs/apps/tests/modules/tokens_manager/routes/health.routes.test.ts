@@ -18,6 +18,7 @@ import {
 } from '../../../../src/modules/agent-harness/ops/service-health-checks'
 import * as buildInfoUtils from '../../../../src/libs/utils/build-info.utils'
 import { setStorageReplicaProblemReader } from '../../../../src/modules/storage/utils/replicas'
+import { currentOrgContext, makeOrgContext, runWithOrgContext } from '../../../../src/libs/context/orgContext'
 
 const NODE_BUILD = { version: '0.9.1', commitId: 'a'.repeat(40) }
 
@@ -2447,11 +2448,33 @@ describe('tokens_manager/routes/health.routes', () => {
         expect(member.healthStorageAudience).to.deep.equal({ scope: 'anonymous' })
       })
 
+      it('looks up the admin inside the token\'s org, as the database requires, though the middleware\'s binding has ended', async () => {
+        // The real middleware binds the org only around its own `next`; an await after it resumes outside.
+        const authenticate = (req: any, _res: any, next: any) => {
+          req.user = { userId: 'u1', orgId: 'org-7' }
+          runWithOrgContext(makeOrgContext({ orgId: 'org-7', userId: 'u1', kind: 'user', source: 'jwt' }), next)
+        }
+        const orgsSeen: unknown[] = []
+        const isAdmin = async () => {
+          orgsSeen.push(currentOrgContext().orgId)
+          return true
+        }
+        const platformAdmin = (_req: any, _res: any, next: any) => {
+          orgsSeen.push(currentOrgContext().orgId)
+          next(new Error('Admin org access required'))
+        }
+        const audience = healthAudience({ authenticate } as any, isAdmin, { PIPESHUB_HARDENED: 'true' }, platformAdmin as any)
+        const res: any = { locals: {} }
+        await new Promise<void>((done) => { void audience({ headers: { authorization: 'Bearer a' } } as any, res, () => done()) })
+        expect(orgsSeen).to.deep.equal(['org-7', 'org-7'])
+        expect(res.locals.healthDetail).to.equal(true)
+        expect(res.locals.healthStorageAudience).to.deep.equal({ scope: 'org', orgId: 'org-7' })
+      })
+
       describe('the report', () => {
         const seen: unknown[] = []
         beforeEach(() => {
           seen.length = 0
-          process.env.PIPESHUB_APP_MAX_REPLICAS = '6'
           setStorageReplicaProblemReader(async (_kv, _env, audience) => {
             seen.push(audience)
             return 'a warning'
@@ -2459,7 +2482,6 @@ describe('tokens_manager/routes/health.routes', () => {
         })
         afterEach(() => {
           setStorageReplicaProblemReader()
-          delete process.env.PIPESHUB_APP_MAX_REPLICAS
         })
 
         const report = async (locals: Record<string, unknown>) => {
@@ -2484,6 +2506,19 @@ describe('tokens_manager/routes/health.routes', () => {
         it('treats a response with no audience as anonymous', async () => {
           await report({ healthDetail: true })
           expect(seen).to.deep.equal([{ scope: 'anonymous' }])
+        })
+
+        it('still answers when a replacement reader throws before it returns a promise', async () => {
+          setStorageReplicaProblemReader(() => {
+            throw new Error('the reader failed')
+          })
+          const res = mockRes()
+          res.locals = { healthDetail: true, healthStorageAudience: { scope: 'install' } }
+          const next = sinon.stub()
+          await findHandler('/', 'get')({}, res, next)
+          expect(next.called).to.equal(false)
+          expect(res.status.calledWith(200)).to.equal(true)
+          expect(res.json.calledOnce).to.equal(true)
         })
       })
     })
