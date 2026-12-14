@@ -22,6 +22,7 @@ import { refuseRunWhileShuttingDown } from '../utils/active-runs';
 import { StoredId, TurnSession } from '../types/conversation.interfaces';
 import { buildAiChatRequest, ChatTarget } from '../utils/ai-chat-payload';
 import {
+  ClientLeftError,
   completeTurn,
   CONVERSATION_ID_HEADER,
 } from '../utils/non-streaming-chat';
@@ -325,6 +326,8 @@ const nonStreamingTurn =
       });
       const ended = outcomeForError(error);
       await gate?.settle(ended === 'failed' ? outcome : ended);
+      // Nobody is waiting for an answer: a turn its client abandoned is not a server error.
+      if (error instanceof ClientLeftError) return;
       next(error instanceof LeaseLostError ? new RunLostError() : error);
     } finally {
       await gate?.settle(outcome);

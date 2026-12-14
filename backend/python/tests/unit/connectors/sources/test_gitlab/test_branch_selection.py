@@ -218,7 +218,7 @@ class TestWalkAtCommit:
               "webUrl": "https://gitlab.com/ns/proj/-/blob/head-sha/src/a.py"}],
         ))
 
-        kind, trees, blobs, _info, _err, _wait = await ReposSync(c)._fetch_entries_page_once(
+        kind, trees, blobs, _info, _err = await ReposSync(c)._fetch_entries_page_once(
             _PROJECT_PATH, _PROJECT_ID, "", "head-sha",
         )
 

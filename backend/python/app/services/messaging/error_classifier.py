@@ -444,7 +444,9 @@ class MessageErrorClassifier:
             from app.services.parsing.client import ParsingClientError
             from app.services.parsing.interface import ParseErrorCode
 
-            for chain_exc in chain:
+            # The wall that ended the waiting wraps the refusal it ended on: that record is failed, not waited for again.
+            walled = any(isinstance(link, ProviderRateLimitedTooLongError) for link in chain)
+            for chain_exc in () if walled else chain:
                 if isinstance(chain_exc, ParsingClientError):
                     if chain_exc.code == ParseErrorCode.PARSE_BACKPRESSURE:
                         return MessageErrorType.TRANSIENT
