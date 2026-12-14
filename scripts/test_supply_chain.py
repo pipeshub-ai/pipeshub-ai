@@ -1019,6 +1019,40 @@ class TestInstalledMatchesTheLock(SupplyChainCase):
         self.assertEqual(sc.check_installed(self.fx.root, self.site(requests="2.34.2", litellm="1.106.2")), [])
 
 
+class TestVendoredWheels(unittest.TestCase):
+    """A wheel committed in the repository ([tool.uv.sources] path) is locked by its file's sha256 like any package."""
+
+    def test_only_path_sources_that_name_a_wheel_count(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="pxh-sc-") as d:
+            root = Path(d)
+            (root / sc.PY_DIR).mkdir(parents=True)
+            (root / sc.PY_DIR / "pyproject.toml").write_text(textwrap.dedent("""\
+                [tool.uv.sources]
+                Vendored_Pkg = { path = "vendor/pkg/vendored_pkg-1.0-py3-none-any.whl" }
+                per-platform = [
+                    { path = "vendor/pp/per_platform-1.0-cp312-cp312-linux.whl", marker = "sys_platform == 'linux'" },
+                    { path = "vendor/pp/per_platform-1.0-cp312-cp312-mac.whl", marker = "sys_platform == 'darwin'" },
+                ]
+                local-dir = { path = "../other" }
+                from-git = { git = "https://example.invalid/x.git" }
+                """), encoding="utf-8")
+            py = root / sc.PY_DIR
+            self.assertEqual(sc.vendored_wheels(root),
+                             {"vendored-pkg": [py / "vendor/pkg/vendored_pkg-1.0-py3-none-any.whl"],
+                              "per-platform": [py / "vendor/pp/per_platform-1.0-cp312-cp312-linux.whl",
+                                               py / "vendor/pp/per_platform-1.0-cp312-cp312-mac.whl"]})
+
+    def test_this_repository_locks_each_vendored_wheel_at_the_committed_file(self) -> None:
+        # Offline guard: a wheel swapped without regenerating the locks fails here, not only at install time.
+        locks, _ = sc.load_locks(REAL_REPO)
+        for name, wheels in sc.vendored_wheels(REAL_REPO).items():
+            digests = sorted(hashlib.sha256(w.read_bytes()).hexdigest() for w in wheels)
+            for lock_name in ("runtime", "dev"):
+                entries = [e for e in locks[lock_name].entries if e.key == name]
+                self.assertTrue(entries, f"{name} is not in {lock_name}.lock")
+                self.assertEqual([sorted(e.hashes) for e in entries], [digests], f"{lock_name}.lock pins {name} by other hashes")
+
+
 class TestThisRepository(unittest.TestCase):
     """The rules hold on the repository as committed."""
 

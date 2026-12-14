@@ -225,6 +225,23 @@ def _pyproject(repo: Path) -> dict:
     return tomllib.loads((repo / PY_DIR / "pyproject.toml").read_text(encoding="utf-8"))
 
 
+def vendored_wheels(repo: Path) -> dict[str, list[Path]]:
+    """[tool.uv.sources] packages that come from wheels committed in the repository, by name: their files.
+
+    A compiled package has one wheel per platform, each a source of its own with a platform marker. The locks
+    pin each file by its sha256 like any other package; install.sh finds them with --find-links.
+    """
+    sources = _pyproject(repo).get("tool", {}).get("uv", {}).get("sources", {})
+    wheels: dict[str, list[Path]] = {}
+    for name, entry in sources.items():
+        for src in entry if isinstance(entry, list) else [entry]:
+            if isinstance(src, dict) and str(src.get("path", "")).endswith(".whl"):
+                files = wheels.setdefault(canonicalize_name(name), [])
+                if (path := repo / PY_DIR / src["path"]) not in files:
+                    files.append(path)
+    return wheels
+
+
 def fingerprint(repo: Path) -> str:
     """What the locks are resolved from; a change here without `lock` leaves them stale."""
     pp = _pyproject(repo)
@@ -916,9 +933,12 @@ def generate_locks(repo: Path, out_dir: Path, uv: str, cutoff: str, constraints:
     # [tool.uv] in pyproject.toml configures the resolve; UV_* settings (an index mirror, say) do not, and the
     # index flags in UV_FLAGS win over a user uv.toml.
     env = {k: v for k, v in os.environ.items() if not k.startswith("UV_") or k == "UV_CACHE_DIR"}
+    # A vendored wheel resolves from its directory as name==version with its sha256, not as a file: URL.
+    wheel_dirs = sorted({str(w.parent) for files in vendored_wheels(repo).values() for w in files})
+    local = ["--no-sources", *(a for d in wheel_dirs for a in ("--find-links", d))] if wheel_dirs else []
     for name in HASHED_LOCKS:
         target = out_dir / "requirements" / f"{name}.lock"
-        cmd = [uv, "pip", "compile", *LOCK_INPUTS[name], *UV_FLAGS, "--exclude-newer", cutoff,
+        cmd = [uv, "pip", "compile", *LOCK_INPUTS[name], *UV_FLAGS, *local, "--exclude-newer", cutoff,
                "-o", f"requirements/{name}.lock"]
         for c in constraints:
             cmd += ["-c", c]
@@ -1058,11 +1078,15 @@ def cmd_verify_hashes(repo: Path) -> int:
     cache: dict = {}
     sdist_builds: set[str] = set()
     checked: dict[tuple[str, str], dict[str, str]] = {}
+    wheels = vendored_wheels(repo)
     for lock in locks.values():
         for e in lock.entries:
             k = (e.key, e.version)
             if k not in checked:
-                checked[k] = published_files(e.name, e.version, cache)
+                own = [w for w in wheels.get(e.key, []) if w.is_file()]
+                # A vendored wheel is published nowhere: its hash must be a committed file's.
+                checked[k] = ({hashlib.sha256(w.read_bytes()).hexdigest(): w.name for w in own} if own
+                              else published_files(e.name, e.version, cache))
             files = checked[k]
             if "YANKED" in files.values():
                 findings.append(Finding("PY-HASH", f"{lock.path}:{e.line}", f"{e.name}=={e.version} is yanked"))

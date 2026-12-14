@@ -50,8 +50,17 @@ indexes="--index-url https://pypi.org/simple --extra-index-url https://download.
 # shellcheck disable=SC2086 # $indexes is two flag pairs
 pip_install --require-hashes $indexes -r "$here/build.lock" "$@"
 [ "$set_name" = build ] && exit 0
-# shellcheck disable=SC2086
-pip_install --require-hashes --no-build-isolation $indexes -r "$here/$set_name.lock" "$@"
+# Wheels committed in the repository ([tool.uv.sources] paths in pyproject.toml): the lock pins each by its
+# sha256, and pip finds the file in its directory. shortcut: a directory with a space in its path is not supported.
+links=$("$py" -c 'import pathlib, sys, tomllib
+p = pathlib.Path(sys.argv[1])
+s = tomllib.loads(p.read_text()).get("tool", {}).get("uv", {}).get("sources", {}) if p.is_file() else {}
+# A source is a table, or a list of them (one wheel per platform, each with a marker).
+srcs = [v for e in s.values() for v in (e if isinstance(e, list) else [e])]
+print(" ".join(sorted({"--find-links=%s" % (p.parent / v["path"]).parent for v in srcs
+                       if isinstance(v, dict) and str(v.get("path", "")).endswith(".whl")})))' "$here/../pyproject.toml")
+# shellcheck disable=SC2086 # $indexes and $links are flag lists
+pip_install --require-hashes --no-build-isolation $indexes $links -r "$here/$set_name.lock" "$@"
 [ "$set_name" = tools ] && exit 0
 # pip cannot hash a git checkout; vcs.lock pins each to a full commit id, and its dependencies came above.
 pip_install --no-build-isolation -r "$here/vcs.lock" "$@"
