@@ -14,6 +14,7 @@ import {
   joinRequestNotify,
   licenseGraceReminder,
   loginWithOTPRequest,
+  notification,
   orgEmailVerification,
   resetEmail,
   resetPassword,
@@ -98,6 +99,9 @@ export function getEmailContent(
 
     case EmailTemplateType.LicenseGraceReminder as string:
       return licenseGraceReminder(templateData);
+    case EmailTemplateType.Notification:
+      return notification(templateData);
+
     // `as string`: the type is a plain string here, as for every case above.
     case EmailTemplateType.SupportRequest as string:
       return supportRequest(templateData);

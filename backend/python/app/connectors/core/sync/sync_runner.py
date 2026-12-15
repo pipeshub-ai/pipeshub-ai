@@ -41,6 +41,7 @@ from app.connectors.core.base.data_store.graph_data_store import (
     is_timeout,
 )
 from app.connectors.core.constants import ConnectorStateKeys, SyncRunOutcome
+from app.connectors.core.sync.failing_streak import mail_failing_streak, next_streak
 from app.connectors.core.sync.full_sync_coverage import FullSyncCoverage, FullSyncSeen
 from app.connectors.core.sync.full_sync_delete import delete_what_full_sync_missed
 from app.connectors.core.sync.resume_claim import (
@@ -517,13 +518,21 @@ async def _finalize(
     )
     if isinstance(action_items, list):
         ended[ConnectorStateKeys.ACTION_ITEMS] = action_items_json(action_items)
-    if not superseded and (lease is None or not lease.lost.is_set()):
+    owns_status = not superseded and (lease is None or not lease.lost.is_set())
+    streak = await _failed_syncs_in_a_row(graph_provider, logger, connector_id, outcome) if owns_status else None
+    if streak is not None:
+        ended[ConnectorStateKeys.FAILED_SYNCS_IN_A_ROW] = streak
+    if owns_status:
         await _write_idle(
             graph_provider, logger, connector_id, lease, org_id,
             {"status": AppStatus.IDLE.value,
              "updatedAtTimestamp": finished_at,
              **owed, **still_requested, **ended},
         )
+        if streak and connector is not None:
+            with contextlib.suppress(Exception):  # an app that cannot be read gets no mail; the run has ended
+                if not await _deleting_or_gone(graph_provider, connector_id):
+                    await mail_failing_streak(connector, streak, logger)
     elif owed:
         # The new owner's status is not ours to write, but the debt is: whatever
         # it runs next must be a full sync. Only ever set, so it cannot undo
@@ -1050,6 +1059,22 @@ async def _lift_access_limit(
             logger.info("Full sync with a licence finished: the connector's access limit is lifted")
     except Exception as e:
         error_class.log_failure(logger, "sync_step.failed", e, level=logging.ERROR, step="lift_access_limit")
+
+
+async def _failed_syncs_in_a_row(
+    graph_provider: IGraphDBProvider, logger: logging.Logger, connector_id: str, outcome: SyncRunOutcome | None,
+) -> int | None:
+    """The count to store with this run's outcome, or None to leave the stored one (also when it cannot be read)."""
+    if outcome is None:
+        return None
+    if outcome is not SyncRunOutcome.FAILED:
+        return next_streak(None, outcome)
+    try:
+        app = await graph_provider.get_document(connector_id, CollectionNames.APPS.value) or {}
+    except Exception as e:
+        error_class.log_failure(logger, "sync_step.failed", e, level=logging.WARNING, step="failed_syncs_read")
+        return None
+    return next_streak(app.get(ConnectorStateKeys.FAILED_SYNCS_IN_A_ROW), outcome)
 
 
 async def _finish_then_finalize(
