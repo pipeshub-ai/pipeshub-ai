@@ -74,11 +74,22 @@ describe('the fields a host stores on the rows of a turn it pinned (hostRowField
   });
   afterEach(() => setHostAnswerFields(built));
 
-  it('a run without the host\'s fields gets none, and the maker is never asked', () => {
-    const maker = sinon.spy(() => ({ made: true }));
-    setHostAnswerFields(maker);
+  it('a run on its own gets the maker\'s fields on its answer and failure only, never in place of its label', () => {
     expect(hostRowFields(runOf(), { messageType: 'bot_response' })).to.deep.equal({});
-    expect(maker.called).to.equal(false);
+    const maker = sinon.spy<HostAnswerFieldsMaker>(() => ({ made: true, label: labelOf() }));
+    setHostAnswerFields(maker);
+    const label = labelOf('r1');
+    const row = { messageType: 'bot_response' };
+    // A 1:1 chat's answer is labelled as a group turn's is, so a chat that later becomes a group chat shows it (NB-12).
+    expect(hostRowFields(runOf(), row, label)).to.deep.equal({ made: true });
+    expect(maker.firstCall.args[0]).to.deep.equal({ run: runOf(), label, row });
+    expect(hostRowFields(runOf(), { messageType: 'error' })).to.deep.equal({ made: true });
+    expect(hostRowFields(runOf(), { messageType: 'tool_call' })).to.deep.equal({});
+    expect(maker.callCount).to.equal(2);
+    setHostAnswerFields(() => {
+      throw new Error('the maker failed');
+    });
+    expect(hostRowFields(runOf(), row, label)).to.deep.equal({});
   });
 
   it('a pinned run whose host gave no row fields still stores its answer and failure unknown, nothing else', () => {
@@ -320,17 +331,19 @@ describe('the PostgreSQL conversation writer, for a run with its host\'s fields'
     }
   });
 
-  it('a run without them writes its rows as before', async () => {
+  it('a run without them writes no host\'s fields; only its answer gets the maker\'s, beside its own label', async () => {
     const maker = sinon.spy(() => ({ made: true }));
     setHostAnswerFields(maker);
     await writer.saveRunTranscript(runOf(), answer([{ toolData: { q: 1 } }]), TX);
     await writer.saveRunTranscript(runOf(), failure, TX);
     expect(stored).to.have.length(3);
     for (const row of stored) {
-      expect(row).to.not.have.any.keys('requestedBy', 'origin', 'inReplyTo', 'made');
+      expect(row).to.not.have.any.keys('requestedBy', 'origin', 'inReplyTo');
     }
-    expect(byType('bot_response')[0]).to.include({ runId: 'run-1' });
-    expect(maker.called).to.equal(false);
+    expect(byType('bot_response')[0]).to.deep.include({ runId: 'run-1', made: true, label: labelOf('r1') });
+    expect(byType('tool_call')[0]).to.not.have.property('made');
+    expect(byType('error')[0]).to.not.have.property('made');
+    expect(maker.calledOnce).to.equal(true);
   });
 
   it('a question keeps the host\'s fields, under the harness\'s own', async () => {

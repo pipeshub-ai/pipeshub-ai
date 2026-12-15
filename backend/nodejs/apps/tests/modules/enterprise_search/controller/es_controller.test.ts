@@ -12411,7 +12411,7 @@ describe('Enterprise Search Controller', () => {
       {
         name: 'a 503 never shows the upstream text',
         response: { statusCode: 503, data: { detail: 'upstream connect error' }, msg: 'Service Unavailable' },
-        expected: CHAT_ERROR_MESSAGES.unavailable,
+        expected: CHAT_ERROR_MESSAGES.brieflyUnavailable,
       },
     ]
 

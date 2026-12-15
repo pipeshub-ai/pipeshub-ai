@@ -6,7 +6,9 @@ the run's gateway token. The process holds no worker credential: it verifies
 tokens against Node's published gateway keys, reads each run's model grant
 from Node with that run's own token, reaches models through the org's
 configured keys, and reserves and charges each call on the run's budget ledger
-account in Node (P6.5), with the same token.
+account in Node (P6.5), with the same token. Each call is also recorded and
+checked through the build's run usage (``run_usage().gateway_usage()``), which
+the process starts as a worker does.
 
 A process of its own rather than a listener in the query service or the worker:
 the only sandbox-reachable listener that needs no run state then lives in a
@@ -48,6 +50,7 @@ from app.harness.placement import model_regions
 from app.harness.provider_gate import provider_admission
 from app.harness.run_policy.live import worker_live_layer
 from app.harness.run_policy.select import org_access_policies as policy_source
+from app.harness.run_usage import run_usage
 from app.harness.telemetry import harness_tracer
 from app.telemetry.modules.harness_gateway_metrics import BackendGatewayMetrics
 from app.telemetry.pusher import MetricsPusher
@@ -82,6 +85,7 @@ if TYPE_CHECKING:
         SpendCounter,
     )
     from harness_core.clock import Clock
+    from harness_core.gateway.usage import GatewayUsage
 
 ENV_PORT = "MODEL_GATEWAY_PORT"
 ENV_ALLOWANCE = "MODEL_GATEWAY_OUTPUT_ALLOWANCE_TOKENS"
@@ -203,7 +207,11 @@ def model_declared_regions(live: Callable[[], LiveLayerCache]) -> Callable[[str,
 
 
 async def create_gateway(
-    config_service: ConfigurationService, *, node_url: str | None = None, container: object | None = None
+    config_service: ConfigurationService,
+    *,
+    node_url: str | None = None,
+    container: object | None = None,
+    usage: GatewayUsage | None = None,
 ) -> ModelGateway:
     clock = SystemClock()
     base_url = node_url or node_state_url()
@@ -231,6 +239,7 @@ async def create_gateway(
         cut_calls=CutCalls.from_env(),
         # G-48 (WP-100, HARNESS_MODEL_FALLBACK): an engine's call moves to the run's pinned alternate as the loop's kernel moves.
         fallback=model_fallback_enabled(),
+        usage=usage,
     )
 
 
@@ -245,33 +254,45 @@ async def run_gateway(port: int | None = None) -> None:
     await check_main_redis_eviction_policy(config_service, services.logger(), "model_gateway")
     # The budget's tokenizer, loaded off the event loop while the gateway starts (R14-LOOP).
     _ = preload_in_background()
-    server = ModelGatewayServer(
-        await create_gateway(config_service, container=services),
-        metrics=BackendGatewayMetrics(),
-        # C9.04: what Node's control-plane metrics route scrapes, with the worker credential.
-        exposition=worker_metrics_exposition(config_service),
-    )
-    bound = await server.start(host="0.0.0.0", port=port or int(os.getenv(ENV_PORT) or MODEL_GATEWAY_PORT))
-    _LOG.info("model_gateway.started", port=bound)
-    # Its request metrics leave the process as every service's do (a no-op with telemetry off).
-    pusher = MetricsPusher(config_service, "model_gateway", services.logger())
-    await pusher.start()
-    # As the worker's (WP-77): a gen-2 collection over the imported app paused every stream in flight.
-    _ = freeze_startup_heap(_LOG)
-    stopped = asyncio.Event()
-    loop = asyncio.get_running_loop()
-    for signum in (signal.SIGINT, signal.SIGTERM):
-        with contextlib.suppress(NotImplementedError):
-            loop.add_signal_handler(signum, stopped.set)
+    # Each engine call is recorded and checked where the build records the rest of the product's usage. As the
+    # worker's: from here every exit, a startup step that fails included, reaches the ``finally`` that stops it.
+    metering = run_usage()
+    await metering.start(config_service)
     try:
-        _ = await stopped.wait()
+        gateway = await create_gateway(config_service, container=services, usage=metering.gateway_usage())
+        server = ModelGatewayServer(
+            gateway,
+            metrics=BackendGatewayMetrics(),
+            # C9.04: what Node's control-plane metrics route scrapes, with the worker credential.
+            exposition=worker_metrics_exposition(config_service),
+        )
+        bound = await server.start(host="0.0.0.0", port=port or int(os.getenv(ENV_PORT) or MODEL_GATEWAY_PORT))
+        _LOG.info("model_gateway.started", port=bound)
+        try:
+            # Its request metrics leave the process as every service's do (a no-op with telemetry off).
+            pusher = MetricsPusher(config_service, "model_gateway", services.logger())
+            await pusher.start()
+            try:
+                # As the worker's (WP-77): a gen-2 collection over the imported app paused every stream in flight.
+                _ = freeze_startup_heap(_LOG)
+                stopped = asyncio.Event()
+                loop = asyncio.get_running_loop()
+                for signum in (signal.SIGINT, signal.SIGTERM):
+                    with contextlib.suppress(NotImplementedError):
+                        loop.add_signal_handler(signum, stopped.set)
+                _ = await stopped.wait()
+            finally:
+                await pusher.stop()
+        finally:
+            await server.stop()
+            # The lookups of the calls the server cut while draining record their usage before the port stops.
+            await gateway.reconciled()
     finally:
-        await pusher.stop()
-        await server.stop()
+        # Last: the calls the server drained have recorded their usage.
+        await metering.stop()
         shutdown = cast("object", services.shutdown_resources())  # pyright: ignore[reportUnknownMemberType]
         if asyncio.iscoroutine(shutdown):
             await shutdown
-
 
 def skip_unused_tokenizer() -> None:
     """LangChain imports ``transformers`` (and with it torch, about 500 MB measured) only

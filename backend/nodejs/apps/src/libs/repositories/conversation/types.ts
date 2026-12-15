@@ -646,6 +646,10 @@ export interface ArchivedSearchResult {
 export interface VisibleSummaryRow {
   _id: string;
   title?: string;
+  /** The owner, who it is shared with, and any added field: what the title view reads (`displayTitle`). */
+  userId?: string;
+  sharedWith?: unknown;
+  [extension: string]: unknown;
   sessionType?: 'chat' | 'agent';
   agentKey?: string;
   projectId?: string;

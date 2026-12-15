@@ -5,7 +5,8 @@ model call of the run where the rest of the product's usage is recorded, or chec
 draws on before the run spends, supplies ``RunUsagePort`` (``edition_services.harness_edition``). The assembler asks it in the attempt's own task, after the
 run's model is built and before the run's first model call (``begin``), and ends what it began when the attempt
 closes (``RunUsageScope.end``). A worker process that runs attempts starts it before it claims any (``start``) and
-stops it on shutdown (``stop``).
+stops it on shutdown (``stop``). An engine's run reaches its model through the model gateway instead, which starts and
+stops it as well and records and checks each call through ``gateway_usage``.
 
 This build's ``NO_RUN_USAGE`` does nothing: a run's spend is its ledger account's alone.
 """
@@ -15,6 +16,7 @@ from __future__ import annotations
 from typing import TYPE_CHECKING, Final
 
 from app import edition_services
+from harness_core.gateway.usage import NO_GATEWAY_USAGE, GatewayUsage
 
 if TYPE_CHECKING:
     from app.harness.assembly.context import RunContext
@@ -46,6 +48,10 @@ class RunUsagePort:
         """Binds the attempt's task for its model calls. May raise ``RunRefused`` when the run must not spend."""
         del run, model, log
         return NO_RUN_USAGE_SCOPE
+
+    def gateway_usage(self) -> GatewayUsage:
+        """What the model gateway records and checks each engine call through, once ``start`` has run."""
+        return NO_GATEWAY_USAGE
 
 
 NO_RUN_USAGE: Final = RunUsagePort()

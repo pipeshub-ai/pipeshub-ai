@@ -1019,6 +1019,63 @@ class TestInstalledMatchesTheLock(SupplyChainCase):
         self.assertEqual(sc.check_installed(self.fx.root, self.site(requests="2.34.2", litellm="1.106.2")), [])
 
 
+class TestVendoredWheels(unittest.TestCase):
+    """A wheel committed in the repository ([tool.uv.sources] path) is locked by its file's sha256 like any package."""
+
+    def test_only_path_sources_that_name_a_wheel_count(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="pxh-sc-") as d:
+            root = Path(d)
+            (root / sc.PY_DIR).mkdir(parents=True)
+            (root / sc.PY_DIR / "pyproject.toml").write_text(textwrap.dedent("""\
+                [tool.uv.sources]
+                Vendored_Pkg = { path = "vendor/pkg/vendored_pkg-1.0-py3-none-any.whl" }
+                per-platform = [
+                    { path = "vendor/pp/per_platform-1.0-cp312-cp312-linux.whl", marker = "sys_platform == 'linux'" },
+                    { path = "vendor/pp/per_platform-1.0-cp312-cp312-mac.whl", marker = "sys_platform == 'darwin'" },
+                ]
+                local-dir = { path = "../other" }
+                from-git = { git = "https://example.invalid/x.git" }
+                """), encoding="utf-8")
+            py = root / sc.PY_DIR
+            self.assertEqual(sc.vendored_wheels(root),
+                             {"vendored-pkg": [py / "vendor/pkg/vendored_pkg-1.0-py3-none-any.whl"],
+                              "per-platform": [py / "vendor/pp/per_platform-1.0-cp312-cp312-linux.whl",
+                                               py / "vendor/pp/per_platform-1.0-cp312-cp312-mac.whl"]})
+
+    def test_this_repository_locks_each_vendored_wheel_at_the_committed_file(self) -> None:
+        # Offline guard: a wheel swapped without regenerating the locks fails here, not only at install time.
+        locks, _ = sc.load_locks(REAL_REPO)
+        for name, wheels in sc.vendored_wheels(REAL_REPO).items():
+            digests = sorted(hashlib.sha256(w.read_bytes()).hexdigest() for w in wheels)
+            pinned = False
+            for lock_name in sc.HASHED_LOCKS:
+                # A dev-only package is in dev.lock alone; each lock that pins it must pin every committed file.
+                entries = [e for e in locks[lock_name].entries if e.key == name]
+                if entries:
+                    pinned = True
+                    self.assertEqual(sorted({h for e in entries for h in e.hashes}), digests,
+                                     f"{lock_name}.lock pins {name} by other hashes")
+            self.assertTrue(pinned, f"{name} is in no lock")
+
+    def test_one_package_s_wheels_must_be_one_version(self) -> None:
+        for mac_version, refused in (("2.0", True), ("1.0.0", False)):  # 1.0.0 is the same release as 1.0 (PEP 440)
+            with self.subTest(mac_version=mac_version), tempfile.TemporaryDirectory(prefix="pxh-sc-") as d:
+                root = Path(d)
+                (root / sc.PY_DIR).mkdir(parents=True)
+                (root / sc.PY_DIR / "pyproject.toml").write_text(textwrap.dedent(f"""\
+                    [tool.uv.sources]
+                    per-platform = [
+                        {{ path = "vendor/pp/per_platform-1.0-cp312-cp312-linux.whl", marker = "sys_platform == 'linux'" }},
+                        {{ path = "vendor/pp/per_platform-{mac_version}-cp312-cp312-mac.whl", marker = "sys_platform == 'darwin'" }},
+                    ]
+                    """), encoding="utf-8")
+                if refused:
+                    with self.assertRaisesRegex(SystemExit, "one version"):
+                        sc.vendored_wheels(root)
+                else:
+                    self.assertEqual(len(sc.vendored_wheels(root)["per-platform"]), 2)
+
+
 class TestThisRepository(unittest.TestCase):
     """The rules hold on the repository as committed."""
 

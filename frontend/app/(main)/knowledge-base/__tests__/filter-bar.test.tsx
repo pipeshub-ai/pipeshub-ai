@@ -127,7 +127,7 @@ describe('FilterBar', () => {
     expect(screen.queryByRole('button', { name: 'Apply filters' })).toBeNull();
   });
 
-  it('Author chip after Connector (All records) / after Status (Collections)', () => {
+  it('Author chip after Connector in All records, and none in Collections', () => {
     const LABELS = ['Type', 'Status', 'Source', 'Connector', 'Author', 'Size'];
     const chipLabels = () =>
       Array.from(screen.getByTestId('kb-filter-chips').querySelectorAll('button'))
@@ -140,7 +140,7 @@ describe('FilterBar', () => {
 
     useKnowledgeBaseStore.setState({ tableData: STATUS_OPTIONS });
     renderInTheme(<FilterBar pageViewMode="collections" />);
-    expect(chipLabels()).toEqual(['Type', 'Status', 'Author', 'Size']);
+    expect(chipLabels()).toEqual(['Type', 'Status', 'Size']);
   });
 
   it('asks for no Author options while the page loads, only when the filter is opened', async () => {
@@ -268,6 +268,15 @@ describe('FilterBar', () => {
     expect(asked.mock.calls.map((call) => call[0].q)).not.toContain('p');
   });
 
+  it('a Collections link that names authors shows no Author chip and no over-limit notice', () => {
+    useToastStore.setState({ toasts: [] });
+    nav.search = new URLSearchParams(`authorIds=${Array.from({ length: 25 }, (_, i) => `u-${i}`).join(',')}`);
+    useKnowledgeBaseStore.setState({ tableData: STATUS_OPTIONS });
+    renderInTheme(<FilterBar pageViewMode="collections" />);
+    expect(screen.queryByText('Author')).toBeNull();
+    expect(useToastStore.getState().toasts.filter((x) => x.variant === 'info')).toEqual([]);
+  });
+
   it('says the lookup failed instead of showing no one', async () => {
     vi.spyOn(KnowledgeHubApi, 'searchAuthors').mockRejectedValue(new Error('down'));
     renderInTheme(<FilterBar pageViewMode="all-records" />);
@@ -275,16 +284,8 @@ describe('FilterBar', () => {
     await waitFor(() => expect(screen.getByText("Couldn't load people. Try again.")).toBeTruthy());
   });
 
-  it('keeps the lookup to the open collection (Collections) and to the open app or chosen connectors (All records)', async () => {
+  it('keeps the lookup to the open app or chosen connectors (All records)', async () => {
     const asked = lookup();
-    useKnowledgeBaseStore.setState({
-      tableData: { ...STATUS_OPTIONS, breadcrumbs: [{ id: 'kb-1', name: 'Team', nodeType: 'kb' }, { id: 'f-1', name: 'Docs', nodeType: 'folder' }] },
-    });
-    renderInTheme(<FilterBar pageViewMode="collections" />);
-    await openAuthor();
-    expect(asked.mock.calls.at(-1)![0].connectorIds).toEqual(['kb-1']);
-    cleanup();
-
     nav.search = new URLSearchParams('view=all-records&nodeType=app&nodeId=app-9');
     renderInTheme(<FilterBar pageViewMode="all-records" />);
     await openAuthor();
