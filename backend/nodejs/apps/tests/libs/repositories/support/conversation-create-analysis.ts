@@ -158,6 +158,24 @@ export class ConversationCreateAnalysis {
       : undefined;
   }
 
+  /** Whether a value of `type` can carry `copyOf`: any union member or intersection part, or an index signature, may. */
+  private mayCarryCopyOf(type: ts.Type): boolean {
+    if (
+      (type.flags &
+        (ts.TypeFlags.Any |
+          ts.TypeFlags.Unknown |
+          ts.TypeFlags.TypeParameter)) !==
+      0
+    )
+      return true;
+    if (type.isUnionOrIntersection())
+      return type.types.some((part) => this.mayCarryCopyOf(part));
+    return (
+      type.getProperty('copyOf') !== undefined ||
+      this.checker.getIndexInfoOfType(type, ts.IndexKind.String) !== undefined
+    );
+  }
+
   private copyOf(argument: ts.Expression | undefined): CopyOf {
     let fields = argument;
     // `{ … } as T`, `({ … })`, `{ … } satisfies T`: the literal inside is what is passed.
@@ -171,20 +189,18 @@ export class ConversationCreateAnalysis {
     if (fields === undefined) return 'unknown';
     if (!ts.isObjectLiteralExpression(fields)) {
       // A value passed whole: absent only when its type has no `copyOf` at all.
-      const type = this.checker.getTypeAtLocation(fields);
-      return (type.flags & (ts.TypeFlags.Any | ts.TypeFlags.Unknown)) === 0 &&
-        type.getProperty('copyOf') === undefined
-        ? 'absent'
-        : 'unknown';
+      return this.mayCarryCopyOf(this.checker.getTypeAtLocation(fields))
+        ? 'unknown'
+        : 'absent';
     }
     let found: CopyOf = 'absent';
     for (const property of fields.properties) {
       if (ts.isSpreadAssignment(property)) {
         // A spread of anything that could carry `copyOf` leaves the answer open, unless a later `copyOf` decides it.
-        const spread = this.checker.getTypeAtLocation(property.expression);
         if (
-          spread.getProperty('copyOf') !== undefined ||
-          (spread.flags & ts.TypeFlags.Any) !== 0
+          this.mayCarryCopyOf(
+            this.checker.getTypeAtLocation(property.expression),
+          )
         )
           found = 'unknown';
         continue;

@@ -46,6 +46,40 @@ for (const bin of PG_BINS.length ? PG_BINS : ['none']) {
       await stack?.stop();
     });
 
+    // As an edition binds the two share seams (conversation_0017) to share rows of its own: the seams this build
+    // installed, plus the people (the view) and teams (the function) of a table this test keeps in place of the
+    // edition's. Wrapped, not replaced, so the build's own share writes still read in the cases after this one.
+const shareAsEdition = (orgId: string, sessionId: string, share: { userId: string; teamId: string }): Promise<void> =>
+      stack.admin(async (c) => {
+        await c.query(`CREATE TABLE IF NOT EXISTS conversation.test_edition_principals (
+          org_id text NOT NULL, session_id text NOT NULL, user_id text, team_id text)`);
+        await c.query('GRANT SELECT ON conversation.test_edition_principals TO pipeshub_node, pipeshub_jobs');
+        const { rows: [seams] } = await c.query<{ fn: string; view: string }>(
+          `SELECT p.prosrc AS fn, pg_get_viewdef('conversation.session_members'::regclass) AS view
+            FROM pg_proc p WHERE p.oid = 'conversation.share_rows(text, text)'::regprocedure`,
+        );
+        if (!seams!.view.includes('test_edition_principals')) {
+          const bare = (sql: string) => sql.trim().replace(/;$/, '');
+          await c.query(`CREATE OR REPLACE FUNCTION conversation.share_rows(p_org text, p_session text) RETURNS jsonb
+            LANGUAGE sql STABLE SET search_path = pg_catalog, pg_temp AS $seam$
+              SELECT (${bare(seams!.fn)}) || COALESCE((SELECT jsonb_agg(jsonb_build_object('teamId', t.team_id, 'accessLevel', 'read'))
+                FROM conversation.test_edition_principals t
+                WHERE t.org_id = p_org AND t.session_id = p_session AND t.team_id IS NOT NULL), '[]'::jsonb)
+            $seam$`);
+          await c.query(`CREATE OR REPLACE VIEW conversation.session_members WITH (security_invoker = true) AS
+            ${bare(seams!.view)}
+            UNION ALL
+            SELECT t.org_id, t.session_id::conversation.oid24, t.user_id::conversation.oid24, 'read'
+              FROM conversation.test_edition_principals t WHERE t.user_id IS NOT NULL`);
+        }
+        await c.query(
+          'INSERT INTO conversation.test_edition_principals (org_id, session_id, user_id, team_id) VALUES ($1, $2, $3, NULL), ($1, $2, NULL, $4)',
+          [orgId, sessionId, share.userId, share.teamId],
+        );
+        // The edition's person only behind the view and its team only behind the function: each seam is shown read.
+        await c.query('UPDATE conversation.chat_sessions SET is_shared = true WHERE org_id = $1 AND id = $2', [orgId, sessionId]);
+      });
+
     describe('ConversationRepository contract', () => {
       describeConversationContract({
         repo: scoped(new PgConversationRepository(), ledger, CONVERSATION_ORG_ARGS),
@@ -89,39 +123,7 @@ for (const bin of PG_BINS.length ? PG_BINS : ['none']) {
             );
             return rows.map((row) => (JSON.parse(row.value) as { payload: ConversationChange }).payload);
           }),
-        // As an edition binds the two share seams (conversation_0017) to share rows of its own: the seams this build
-        // installed, plus the people (the view) and teams (the function) of a table this test keeps in place of the
-        // edition's. Wrapped, not replaced, so the build's own share writes still read in the cases after this one.
-        shareAsEdition: (orgId, sessionId, share) =>
-          stack.admin(async (c) => {
-            await c.query(`CREATE TABLE IF NOT EXISTS conversation.test_edition_principals (
-              org_id text NOT NULL, session_id text NOT NULL, user_id text, team_id text)`);
-            await c.query('GRANT SELECT ON conversation.test_edition_principals TO pipeshub_node, pipeshub_jobs');
-            const { rows: [seams] } = await c.query<{ fn: string; view: string }>(
-              `SELECT p.prosrc AS fn, pg_get_viewdef('conversation.session_members'::regclass) AS view
-                FROM pg_proc p WHERE p.oid = 'conversation.share_rows(text, text)'::regprocedure`,
-            );
-            if (!seams!.view.includes('test_edition_principals')) {
-              const bare = (sql: string) => sql.trim().replace(/;$/, '');
-              await c.query(`CREATE OR REPLACE FUNCTION conversation.share_rows(p_org text, p_session text) RETURNS jsonb
-                LANGUAGE sql STABLE SET search_path = pg_catalog, pg_temp AS $seam$
-                  SELECT (${bare(seams!.fn)}) || COALESCE((SELECT jsonb_agg(jsonb_build_object('teamId', t.team_id, 'accessLevel', 'read'))
-                    FROM conversation.test_edition_principals t
-                    WHERE t.org_id = p_org AND t.session_id = p_session AND t.team_id IS NOT NULL), '[]'::jsonb)
-                $seam$`);
-              await c.query(`CREATE OR REPLACE VIEW conversation.session_members WITH (security_invoker = true) AS
-                ${bare(seams!.view)}
-                UNION ALL
-                SELECT t.org_id, t.session_id::conversation.oid24, t.user_id::conversation.oid24, 'read'
-                  FROM conversation.test_edition_principals t WHERE t.user_id IS NOT NULL`);
-            }
-            await c.query(
-              'INSERT INTO conversation.test_edition_principals (org_id, session_id, user_id, team_id) VALUES ($1, $2, $3, NULL), ($1, $2, NULL, $4)',
-              [orgId, sessionId, share.userId, share.teamId],
-            );
-            // The edition's person only behind the view and its team only behind the function: each seam is shown read.
-            await c.query('UPDATE conversation.chat_sessions SET is_shared = true WHERE org_id = $1 AND id = $2', [orgId, sessionId]);
-          }),
+        shareAsEdition,
         rawMemoryOn: (sessionId) =>
           stack.admin(
             async (c) =>
@@ -149,11 +151,13 @@ for (const bin of PG_BINS.length ? PG_BINS : ['none']) {
       });
     });
 
-    // The edition fixture of the change-row contract (`shareAsEdition`) ran above: the seams the build installed must
-    // still be what they read, so an edition that binds them to its own share rows keeps that binding for later cases.
+    // The edition fixture (`shareAsEdition`) must leave the seams the build installed reading as they did, so an edition
+    // that binds them to its own share rows keeps that binding for later cases.
     describe('the share seams after the edition fixture', () => {
       it("still read through the build's own seams, wrapped, never replaced", async () => {
         const flat = (sql: string): string => sql.replace(/\s+/g, ' ').trim().replace(/;$/, '');
+        // Installed here too (it installs once), so the case holds when it runs alone.
+        await shareAsEdition(newId(), newId(), { userId: newId(), teamId: `team-${newId()}` });
         const now = await seams();
         expect(now.view, 'the fixture ran').to.include('test_edition_principals');
         expect(flat(now.fn)).to.include(flat(installed.fn));
