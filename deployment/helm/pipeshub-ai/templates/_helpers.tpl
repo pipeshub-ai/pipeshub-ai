@@ -871,10 +871,14 @@ resources is unset); for the chart-owned Redis it is redis.builtin.maxmemory and
 {{- $conf := printf "%s\n%s" ($redis.commonConfiguration | default "" | toString) ($role.configuration | default "" | toString) -}}
 {{- /* The subchart renders its configuration as a template, with the Redis chart and its own defaults, which this
 chart does not see; so a maxmemory setting written as a template cannot be checked here, and is refused. */ -}}
+{{- /* A directive on a line that opens a template, or on any line between an if/range/with and its end, is refused:
+the guard reads the last literal, but the subchart runs the branch its own defaults select. */ -}}
+{{- $open := dict "depth" 0 -}}
 {{- range (splitList "\n" $conf) -}}
-{{- if and (contains "{{" .) (contains "maxmemory" (lower .)) -}}
+{{- if and (or (contains "{{" .) (gt (int (get $open "depth")) 0)) (contains "maxmemory" (lower .)) -}}
 {{- fail (printf "messageBroker.type=redis keeps queued events in Redis, but the Redis configuration sets maxmemory or maxmemory-policy through a template (%q), which this chart cannot evaluate as the Redis subchart will: write maxmemory and maxmemory-policy as literal values. %s" (trim .) $fix) -}}
 {{- end -}}
+{{- $_ := set $open "depth" (max 0 (sub (add (int (get $open "depth")) (len (regexFindAll "{{-?\\s*(if|range|with)\\b" . -1))) (len (regexFindAll "{{-?\\s*end\\b" . -1)))) -}}
 {{- end -}}
 {{- /* The pod's memory limit: resources when set, else the subchart's resourcesPreset (its default nano; none: no limit). */ -}}
 {{- $limit := include "pipeshub-ai.memoryLimit" $role -}}

@@ -221,12 +221,18 @@ class RedisBrokerMustNotEvict(unittest.TestCase):
             'appendonly yes\nmaxmemory {{ printf "768mb" }}\nmaxmemory-policy noeviction',
             # Renders allkeys-lru in the subchart (master.persistence is a subchart default), noeviction in this chart.
             'appendonly yes\nmaxmemory 768mb\nmaxmemory-policy {{ if .Values.master.persistence }}allkeys-lru{{ else }}noeviction{{ end }}',
+            # The same, with each branch on its own line: no line holds both a template and a directive.
+            'appendonly yes\nmaxmemory 768mb\n{{ if .Values.master.persistence }}\nmaxmemory-policy allkeys-lru\n{{ else }}\nmaxmemory-policy noeviction\n{{ end }}',
+            'appendonly yes\n{{ if .Values.master.persistence }}\nmaxmemory 64gb\n{{ else }}\nmaxmemory 768mb\n{{ end }}\nmaxmemory-policy noeviction',
+            'maxmemory 768mb\nmaxmemory-policy noeviction\n{{- range .Values.master.extraFlags }}\nmaxmemory-policy allkeys-lru\n{{- end }}',
         ):
             with self.subTest(conf=conf):
                 err = self.refused("--set-string", f"redis.commonConfiguration={conf}")
                 self.assertIn("through a template", err)
                 self.assertIn("literal values", err)
         self.assertIn("through a template", self.refused("--set-string", "redis.master.configuration=maxmemory {{ .Values.x }}"))
+        # A block that does not wrap a directive is left alone, and a directive after its end is a literal.
+        self.assertEqual(render("--set-string", 'redis.commonConfiguration=appendonly yes\n{{ if .Values.master.persistence }}\nsave 60 1\n{{ end }}\nmaxmemory 768mb\nmaxmemory-policy noeviction').returncode, 0)
         self.assertEqual(render("--set-string", 'redis.commonConfiguration=appendonly {{ "yes" }}\nmaxmemory 768mb\nmaxmemory-policy noeviction').returncode, 0)
 
     def test_the_default_and_cloud_redis_keep_the_subcharts_ephemeral_storage_request_and_limit(self) -> None:
