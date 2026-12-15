@@ -25,7 +25,7 @@ LABEL maintainer="pipeshub" \
 # fall back to no network.
 # upgrade: the digest-pinned base keeps the Debian packages it was published with, so without it a rebuild still
 # ships every base-layer CVE (libc, OpenSSL, zlib, Kerberos) that Debian has fixed since.
-RUN apt-get update && \
+RUN apt-get update --error-on=any && \
     apt-get upgrade -y --no-install-recommends && \
     apt-get install -y --no-install-recommends \
         libcairo2 \
