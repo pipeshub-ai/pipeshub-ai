@@ -37,9 +37,10 @@ from tests.unit.modules.parsers.excel_yield_support import (
 SEED_BASE = int(os.environ.get("PX3_SEED_BASE", "0"))
 SEEDS = int(os.environ.get("PX3_SEEDS", "8"))
 # T22 asks for no stretch above 20 ms; the unit test caps CPU time at 80 ms so that scheduler and cache
-# noise cannot fail it (the mutants it must catch overshoot by 200 ms or more). A loaded CI runner measured a
-# 40.1 ms stretch where a quiet one measures 10 to 14 ms. ``px3_bench`` reports the 20 ms figure on the real
-# workbooks (M3).
+# noise cannot fail it: a quiet runner measures 10 to 14 ms, a loaded CI runner 40 to 41 ms. The mutants it
+# must catch measure 0.56 to 1.0 s (no pause in ``get_table``) and 118 to 138 ms on the tall shape (none in
+# ``process_sheet_with_summaries``); a bound on the share of the parse's own CPU time would miss the second (9 %).
+# ``px3_bench`` reports the 20 ms figure on the real workbooks (M3).
 STRETCH_LIMIT_S = 0.080
 
 
