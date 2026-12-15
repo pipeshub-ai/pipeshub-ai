@@ -55,12 +55,14 @@ The autoscaling.* values are set, and ignored.
 {{- end }}
 {{- if (include "pipeshub-ai.replicaRange" . | fromJson).set }}
 replicaRange is set, so replicaCount is unused: a helm upgrade keeps the pod count the Deployment has, and helm
-template and GitOps renderers leave spec.replicas unset. Run your own autoscaler against the Deployment, within
-replicaRange.min and replicaRange.max.
+template and GitOps renderers leave spec.replicas unset (if an earlier client-side kubectl apply set it, delete
+replicas from its last-applied configuration before the first sync, or that sync resets the count to one). Run your
+own autoscaler against the Deployment, within replicaRange.min and replicaRange.max.
 {{- else }}
 The application runs replicaCount pods. To keep an autoscaler, run your own against the Deployment and set
 replicaRange.min and replicaRange.max: a helm upgrade then keeps the pod count the autoscaler chose, and helm template
-and GitOps renderers leave spec.replicas unset, so a sync does not reset it either. (Those renderers read nothing from
+and GitOps renderers leave spec.replicas unset, so a sync does not reset it either (after an earlier client-side
+kubectl apply that set it, delete replicas from its last-applied configuration first). (Those renderers read nothing from
 the cluster, so they cannot see an existing HorizontalPodAutoscaler.)
 {{- end }}
 {{- end }}

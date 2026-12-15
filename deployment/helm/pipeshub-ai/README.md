@@ -197,7 +197,10 @@ The app Deployment runs `replicaCount` pods. If a controller you run sets the co
 `helm upgrade` renders the pod count the Deployment has in the cluster, so it does not reset the count that controller
 chose. A render that cannot read the cluster (a first install, `helm template`, Argo CD, Flux) leaves `spec.replicas`
 unset, so a GitOps sync does not reset it either; a first install starts one pod and the controller scales it into
-the range. The chart sizes from the range what depends on the pod count: the disruption budget from `min`; the
+the range. One exception: a client-side `kubectl apply` (Argo CD's default sync) removes a field it applied before, so
+if an earlier apply set `spec.replicas`, the first sync without it resets the Deployment to one pod. Before that sync,
+delete `replicas` from the last-applied configuration (`kubectl apply edit-last-applied deployment/<release> -n
+<namespace>`); the live count does not change, and later syncs leave it alone. The chart sizes from the range what depends on the pod count: the disruption budget from `min`; the
 ReadWriteMany check above, the code sandbox's share of an external Docker daemon and `PIPESHUB_APP_MAX_REPLICAS` from
 `max`. A build of the chart can set
 the range in its templates instead (`pipeshub-ai.hooks.replicaRange` in `templates/_edition.tpl`) and then leaves
@@ -446,7 +449,9 @@ helm upgrade pipeshub-ai ./deployment/helm/pipeshub-ai --reuse-values \
 ```
 
 If you set `replicaRange`, clear it in step 2 as well (`--set replicaRange.min= --set replicaRange.max=`), so the
-Deployment renders 0 pods, and set it again in step 3.
+Deployment renders 0 pods. In step 3, scale the app back up first (`kubectl scale deployment/pipeshub-ai -n <namespace>
+--replicas=<n>`), then set the range again: with a range the chart keeps the pod count the Deployment has, and an
+autoscaler does not scale a Deployment up from zero.
 
 A single `helm upgrade --set qdrant.apiKey="$KEY"` also works if a short burst
 of failed indexing and search requests is acceptable.
@@ -539,7 +544,8 @@ Take a volume snapshot of every Qdrant PVC first. Compare each collection's exac
 the last; they should match. The counts are comparable only if nothing writes vectors in between, so keep the app
 stopped for the whole walk: add `--set replicaCount=0` to every step, scale it to
 0 before the first count (`kubectl scale deployment/<release> -n <namespace> --replicas=0`), and upgrade once more
-with your usual values after the last count. Do not stop on a difference at a step in between: 1.18.3 has counted
+with your usual values after the last count. With `replicaRange` set, the chart keeps the live count of 0 and an
+autoscaler does not scale up from zero, so scale the Deployment back up yourself (`kubectl scale ... --replicas=<n>`). Do not stop on a difference at a step in between: 1.18.3 has counted
 fewer points than 1.17.1 and 1.19.2 on the same storage.
 
 Two checks keep a release from skipping a step:

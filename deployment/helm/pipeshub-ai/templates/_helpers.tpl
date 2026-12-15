@@ -844,7 +844,8 @@ OOM-killed: maxmemory-policy must be noeviction (any other policy evicts stream 
 evicted entry is an event that is never processed, with nothing reporting it), and maxmemory must be above zero and
 not above the pod's memory limit. For the bundled subchart this reads what each Redis pod ends up with
 (commonConfiguration, then its role's configuration and extraFlags, the last setting wins, any case; no policy line
-at all is Redis' own default, noeviction); for the chart-owned Redis it is redis.builtin.maxmemory and
+at all is Redis' own default, noeviction), against the memory limit the subchart renders (its resourcesPreset when
+resources is unset); for the chart-owned Redis it is redis.builtin.maxmemory and
 .maxmemoryPolicy. An external Redis is the operator's to configure.
 */}}
 {{- define "pipeshub-ai.validateRedisBroker" -}}
@@ -856,15 +857,26 @@ at all is Redis' own default, noeviction); for the chart-owned Redis it is redis
 {{- if ne (toString $redis.architecture) "standalone" -}}
 {{- $roles = append $roles (list "replica" ($redis.replica | default dict)) -}}
 {{- end -}}
+{{- /* The subchart renders its configuration as a template (common.tplvalues.render), with its own values. */ -}}
+{{- $context := dict "Values" $redis "Release" $.Release "Chart" $.Chart "Capabilities" $.Capabilities "Template" $.Template -}}
 {{- range $roles -}}
 {{- $role := index . 1 -}}
 {{- $conf := printf "%s\n%s" ($redis.commonConfiguration | default "" | toString) ($role.configuration | default "" | toString) -}}
+{{- if contains "{{" $conf -}}
+{{- $conf = tpl $conf $context -}}
+{{- end -}}
+{{- /* The pod's memory limit: resources when set, else the subchart's resourcesPreset (its default nano; none: no limit). */ -}}
+{{- $limit := dig "resources" "limits" "memory" "" $role -}}
+{{- $preset := toString (hasKey $role "resourcesPreset" | ternary $role.resourcesPreset "nano") -}}
+{{- if and (not $role.resources) (ne $preset "none") -}}
+{{- $limit = dig "limits" "memory" "" (include "common.resources.preset" (dict "type" $preset) | fromYaml) -}}
+{{- end -}}
 {{- $policy := include "pipeshub-ai.redisSetting" (dict "conf" $conf "flags" $role.extraFlags "name" "maxmemory-policy") -}}
 {{- if and $policy (ne (lower $policy) "noeviction") -}}
 {{- fail (printf "messageBroker.type=redis keeps queued events in Redis, but the %s's maxmemory-policy is %q: it must be noeviction (an evicted stream entry is an event that is never processed). %s" (index . 0) $policy $fix) -}}
 {{- end -}}
 {{- $maxmemory := include "pipeshub-ai.redisSetting" (dict "conf" $conf "flags" $role.extraFlags "name" "maxmemory") -}}
-{{- include "pipeshub-ai.redisMaxmemoryCheck" (dict "maxmemory" $maxmemory "limit" (dig "resources" "limits" "memory" "" $role) "where" (printf "the %s" (index . 0)) "fix" $fix) -}}
+{{- include "pipeshub-ai.redisMaxmemoryCheck" (dict "maxmemory" $maxmemory "limit" $limit "where" (printf "the %s" (index . 0)) "fix" $fix) -}}
 {{- end -}}
 {{- else if .Values.redis.builtin.enabled -}}
 {{- if ne (lower (toString .Values.redis.builtin.maxmemoryPolicy)) "noeviction" -}}
