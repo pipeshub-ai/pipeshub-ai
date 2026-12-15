@@ -1,5 +1,7 @@
 {{- /* Refuses, on helm upgrade, a Qdrant image its running release cannot step to (README "Upgrading Qdrant"). */}}
 {{- include "pipeshub-ai.qdrantUpgradeCheck" . }}
+{{- $tls := include "pipeshub-ai.qdrantTls" . }}
+{{- $p2p := ternary "https" "http" (eq $tls "true") }}
 apiVersion: v1
 kind: Service
 metadata:
@@ -153,12 +155,12 @@ spec:
               {{- include "pipeshub-ai.raiseOpenFiles" .Values.qdrant.openFiles | nindent 14 }}
               {{- if gt (int .Values.qdrant.replicaCount) 1 }}
               # P2P__PEERS is not a Qdrant setting. Nodes join only via --uri/--bootstrap.
-              uri="http://${HOSTNAME}.{{ include "pipeshub-ai.fullname" . }}-qdrant-headless.{{ .Release.Namespace }}.svc.cluster.local:6335"
+              uri="{{ $p2p }}://${HOSTNAME}.{{ include "pipeshub-ai.fullname" . }}-qdrant-headless.{{ .Release.Namespace }}.svc.cluster.local:6335"
               ordinal="${HOSTNAME##*-}"
               if [ "$ordinal" = "0" ]; then
                 exec ./qdrant --uri "$uri"
               fi
-              exec ./qdrant --uri "$uri" --bootstrap "http://{{ include "pipeshub-ai.fullname" . }}-qdrant-0.{{ include "pipeshub-ai.fullname" . }}-qdrant-headless.{{ .Release.Namespace }}.svc.cluster.local:6335"
+              exec ./qdrant --uri "$uri" --bootstrap "{{ $p2p }}://{{ include "pipeshub-ai.fullname" . }}-qdrant-0.{{ include "pipeshub-ai.fullname" . }}-qdrant-headless.{{ .Release.Namespace }}.svc.cluster.local:6335"
               {{- else }}
               exec ./entrypoint.sh
               {{- end }}
@@ -183,12 +185,31 @@ spec:
               value: "true"
             - name: QDRANT__CLUSTER__P2P__PORT
               value: "6335"
+            {{- if $tls }}
+            # Peers verify each other against storeTls.ca, by the names in --uri.
+            - name: QDRANT__CLUSTER__P2P__ENABLE_TLS
+              value: "true"
+            {{- end }}
             {{- if not (index .Values.qdrant.env "QDRANT__STORAGE__COLLECTION__REPLICATION_FACTOR") }}
             - name: QDRANT__STORAGE__COLLECTION__REPLICATION_FACTOR
               value: "2"
             - name: QDRANT__STORAGE__COLLECTION__WRITE_CONSISTENCY_FACTOR
               value: "1"
             {{- end }}
+          {{- end }}
+          {{- if $tls }}
+            # REST and gRPC serve TLS only (Qdrant accepts TLS 1.2 and 1.3), from qdrant.tls.certSecretName; a client
+            # presents no certificate of its own.
+            - name: QDRANT__SERVICE__ENABLE_TLS
+              value: "true"
+            - name: QDRANT__SERVICE__VERIFY_HTTPS_CLIENT_CERTIFICATE
+              value: "false"
+            - name: QDRANT__TLS__CERT
+              value: /etc/pipeshub/qdrant-tls/tls.crt
+            - name: QDRANT__TLS__KEY
+              value: /etc/pipeshub/qdrant-tls/tls.key
+            - name: QDRANT__TLS__CA_CERT
+              value: {{ include "pipeshub-ai.storeTlsCaPath" . | quote }}
           {{- end }}
           {{- range $k, $v := .Values.qdrant.env }}
             - name: {{ $k }}
@@ -197,10 +218,19 @@ spec:
           volumeMounts:
             - name: storage
               mountPath: /qdrant/storage
+            {{- if $tls }}
+            - name: qdrant-tls
+              mountPath: /etc/pipeshub/qdrant-tls
+              readOnly: true
+            {{- include "pipeshub-ai.storeTlsMount" . | nindent 12 }}
+            {{- end }}
           livenessProbe:
             httpGet:
               path: /
               port: http
+              {{- if $tls }}
+              scheme: HTTPS
+              {{- end }}
             initialDelaySeconds: 30
             periodSeconds: 10
             timeoutSeconds: 5
@@ -234,6 +264,14 @@ spec:
       {{- with .Values.qdrant.tolerations }}
       tolerations:
         {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- if $tls }}
+      volumes:
+        - name: qdrant-tls
+          secret:
+            secretName: {{ .Values.qdrant.tls.certSecretName | quote }}
+            defaultMode: 0440
+        {{- include "pipeshub-ai.storeTlsVolume" . | nindent 8 }}
       {{- end }}
   volumeClaimTemplates:
     - metadata:

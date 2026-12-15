@@ -45,7 +45,7 @@ from app.services.resource_governor.feedback import get_default_downstream_feedb
 from app.utils import error_class, graph_call_metrics
 from app.utils.db_query_log import note_server_ms, query_logged
 from app.utils.logging_fields import log_event
-from app.utils.store_tls import store_ssl_context
+from app.utils.store_tls import env_flag, store_ssl_context
 from harness_core.deadline import CONNECT_TIMEOUT_S, bounded_read
 
 if TYPE_CHECKING:
@@ -254,22 +254,14 @@ def neo4j_tls_options(uri: str, env: "dict[str, str] | os._Environ[str]" = os.en
     A ``+s`` or ``+ssc`` URI already turns TLS on with the system trust store, and the driver refuses an SSL context
     alongside one, so a private CA needs a plain ``bolt://`` or ``neo4j://`` URI with these variables.
     """
-    def flag(name: str, *, default: bool) -> bool:
-        raw = (env.get(name) or "").strip().lower()
-        if not raw:
-            return default
-        if raw not in ("true", "false"):
-            raise ValueError(f"{name}={raw!r}: expected true or false")
-        return raw == "true"
-
-    if not flag("NEO4J_TLS_ENABLED", default=False):
+    if not env_flag(env, "NEO4J_TLS_ENABLED", default=False):
         return {}
     scheme = uri.split("://", 1)[0].lower()
     if "+" in scheme:
         raise ValueError(
             f"NEO4J_TLS_ENABLED=true with a {scheme}:// URI: use bolt:// or neo4j:// and let NEO4J_TLS_CA_PATH name the CA"
         )
-    verify = flag("NEO4J_TLS_REJECT_UNAUTHORIZED", default=True)
+    verify = env_flag(env, "NEO4J_TLS_REJECT_UNAUTHORIZED", default=True)
     return {"encrypted": True, "ssl_context": store_ssl_context(env.get("NEO4J_TLS_CA_PATH") or None, verify=verify)}
 
 

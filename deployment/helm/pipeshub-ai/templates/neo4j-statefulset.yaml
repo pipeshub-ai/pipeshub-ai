@@ -2,6 +2,7 @@
 {{- /* The store sizes its heap, page cache and transactions from this limit (files/neo4j-memory-entrypoint.sh): without one it cannot, and the pod is refused. */ -}}
 {{- $_ := required "neo4j.resources.limits.memory is required: Neo4j derives its heap, page cache and transaction memory from the container's memory limit (at least 3977Mi; 8Gi by default)" (dig "limits" "memory" "" (.Values.neo4j.resources | default dict)) -}}
 {{- include "pipeshub-ai.validateNeo4jMemory" . -}}
+{{- $tls := include "pipeshub-ai.neo4jTls" . -}}
 apiVersion: v1
 kind: ConfigMap
 metadata:
@@ -26,8 +27,10 @@ spec:
   clusterIP: None
   publishNotReadyAddresses: true
   ports:
+    {{- if not $tls }}
     - port: 7474
       name: http
+    {{- end }}
     - port: 7687
       name: bolt
     - port: 6362
@@ -54,10 +57,12 @@ spec:
       targetPort: bolt
       protocol: TCP
       name: bolt
+    {{- if not $tls }}
     - port: 7474
       targetPort: http
       protocol: TCP
       name: http
+    {{- end }}
   selector:
     {{- include "pipeshub-ai.selectorLabels" . | nindent 4 }}
     app.kubernetes.io/component: neo4j
@@ -117,8 +122,10 @@ spec:
           command: ["tini", "-g", "--", "/pipeshub/memory-entrypoint.sh"]
           args: ["neo4j"]
           ports:
+            {{- if not $tls }}
             - containerPort: 7474
               name: http
+            {{- end }}
             - containerPort: 7687
               name: bolt
             - containerPort: 6362
@@ -148,8 +155,29 @@ spec:
               value: "yes"
             - name: NEO4J_dbms_connector_bolt_advertised__address
               value: "$(POD_NAME).{{ include "pipeshub-ai.fullname" . }}-neo4j-headless.{{ .Release.Namespace }}.svc.cluster.local:7687"
+            {{- if $tls }}
+            # Bolt serves TLS only, from the certificate in neo4j.tls.certSecretName; the HTTP connector would serve
+            # plaintext, so it is off. A client presents no certificate of its own.
+            - name: NEO4J_server_bolt_tls__level
+              value: REQUIRED
+            - name: NEO4J_dbms_ssl_policy_bolt_enabled
+              value: "true"
+            - name: NEO4J_dbms_ssl_policy_bolt_base__directory
+              value: /etc/pipeshub/neo4j-tls
+            - name: NEO4J_dbms_ssl_policy_bolt_private__key
+              value: tls.key
+            - name: NEO4J_dbms_ssl_policy_bolt_public__certificate
+              value: tls.crt
+            - name: NEO4J_dbms_ssl_policy_bolt_client__auth
+              value: NONE
+            - name: NEO4J_dbms_ssl_policy_bolt_tls__versions
+              value: TLSv1.2,TLSv1.3
+            - name: NEO4J_server_http_enabled
+              value: "false"
+            {{- else }}
             - name: NEO4J_dbms_connector_http_advertised__address
               value: "$(POD_NAME).{{ include "pipeshub-ai.fullname" . }}-neo4j-headless.{{ .Release.Namespace }}.svc.cluster.local:7474"
+            {{- end }}
             {{- range $k, $v := .Values.neo4j.env }}
             - name: {{ $k }}
               value: {{ $v | quote }}
@@ -162,6 +190,11 @@ spec:
               mountPath: /data
             - name: logs
               mountPath: /logs
+            {{- if $tls }}
+            - name: neo4j-tls
+              mountPath: /etc/pipeshub/neo4j-tls
+              readOnly: true
+            {{- end }}
           resources:
             {{- toYaml .Values.neo4j.resources | nindent 12 }}
           securityContext:
@@ -181,6 +214,13 @@ spec:
           configMap:
             name: {{ include "pipeshub-ai.fullname" . }}-neo4j-memory
             defaultMode: 0555
+        {{- if $tls }}
+        # Group-readable: Neo4j runs as the pod's user, which reads it through fsGroup.
+        - name: neo4j-tls
+          secret:
+            secretName: {{ .Values.neo4j.tls.certSecretName | quote }}
+            defaultMode: 0440
+        {{- end }}
   volumeClaimTemplates:
     - metadata:
         name: data
