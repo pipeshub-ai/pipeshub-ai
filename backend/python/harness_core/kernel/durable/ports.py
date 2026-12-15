@@ -362,6 +362,14 @@ class ImportedHistory(Protocol):
     async def messages(self, transcript: bytes) -> list[Message]: ...
 
 
+class NoteResolver(Protocol):
+    """The text of a resolved note's references (``context.noted``), asked on every compile: a reference it leaves
+    out of the answer renders as a marker, so an item that may no longer be shown leaves the next request. Never
+    raises for an unknown reference; a resolver that cannot answer at all raises and the request is not sent."""
+
+    async def resolve(self, refs: Sequence[str]) -> Mapping[str, str]: ...
+
+
 class TurnHook(Protocol):
     """Loop-strategy phase state: slot updates journaled with the next model response."""
 
@@ -456,6 +464,7 @@ __all__ = [
     "REQUEST_TOO_LARGE",
     "ModelFailed",
     "InputRenderer",
+    "NoteResolver",
     "LoopDirector",
     "PreRunGate",
     "PostRunStep",

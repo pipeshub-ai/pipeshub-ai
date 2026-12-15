@@ -157,7 +157,10 @@ import {
   NO_COMPATIBLE_WORKER,
   missingFor,
   requirementsOf,
+  RESOLVED_NOTES_FEATURE,
   RunRequirements,
+  sightedFeatures,
+  WITHOUT_RESOLVED_NOTES_SIGHTING,
   WORKER_INCOMPATIBLE,
   workerIncompatible,
   type WorkerFeature,
@@ -657,9 +660,23 @@ export class ExecutionService {
    * unpinned, so a re-claim or retry reads the pin and never resolves again
    * (P-1). The pin is returned as stored, once this build has read it.
    */
+  /**
+   * Whether a claim may name `resolved_notes` (MEM-V2 V1.5): a live worker advertises it and no live worker was seen
+   * without it. A worker that cannot fold `context.noted` would strand every run of a session holding one, so while
+   * the fleet is mixed (or nothing is known) runs take the tail path, which journals nothing.
+   */
+  async resolvedNotesSafe(): Promise<boolean> {
+    const availability = this.workerFeatures;
+    if (availability === null) return false;
+    return (
+      (await availability.live(RESOLVED_NOTES_FEATURE)) &&
+      !(await availability.live(WITHOUT_RESOLVED_NOTES_SIGHTING))
+    );
+  }
+
   async claim(command: ClaimRun): Promise<ClaimedRun> {
     if (command.worker !== undefined) {
-      await this.workerFeatures?.observe(command.worker.features);
+      await this.workerFeatures?.observe(sightedFeatures(command.worker.features));
     }
     try {
       return await this.claimRun(command);
@@ -913,7 +930,7 @@ export class ExecutionService {
    */
   async claimNext(command: ClaimNextRun): Promise<ClaimedRun | null> {
     if (command.worker !== undefined) {
-      await this.workerFeatures?.observe(command.worker.features);
+      await this.workerFeatures?.observe(sightedFeatures(command.worker.features));
     }
     const order: ClaimOrder =
       command.aboveClass !== undefined
@@ -1172,7 +1189,7 @@ export class ExecutionService {
       }),
     );
     // A busy worker polls for no claim: its renewals show what it runs.
-    await this.workerFeatures?.observe(run.attemptFeatures ?? []);
+    await this.workerFeatures?.observe(sightedFeatures(run.attemptFeatures ?? []));
     return run;
   }
 
