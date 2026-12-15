@@ -21,7 +21,6 @@ import hashlib
 import json
 import os
 import re
-import shlex
 import shutil
 import subprocess
 import sys
@@ -894,23 +893,159 @@ OS_REFRESH_DOCKERFILES = (Path("deployment/sandbox/Dockerfile"),)
 # apt-get options under which it changes no installed package: it only prints what it would do, or only downloads.
 _APT_NO_INSTALL = {"--simulate", "--just-print", "--dry-run", "--recon", "--no-act", "--download-only", "--print-uris"}
 _APT_NO_INSTALL_SHORT = set("sd")
-# The same through a configuration item (-o / --option), as name=value.
-_APT_NO_INSTALL_ITEMS = re.compile(r"APT::Get::(Simulate|Download-Only|Print-URIs)=(1|true|yes|on)", re.I)
+# The same through a configuration item (-o / --option), as name=value. apt reads the value with StringToBool: 1 (as
+# strtol reads it) or yes/true/on/enable/with.
+_APT_NO_INSTALL_ITEMS = re.compile(
+    r"APT::Get::(Simulate|Download-Only|Print-URIs)=(\s*\+?(0x0*1|0*1)|true|yes|on|enable|with)", re.I)
 # Options whose value is the next word (or glued on), which must not be read as the subcommand.
 _APT_VALUE_LONG = {"--option", "--target-release", "--default-release", "--config-file", "--host-architecture"}
 _APT_VALUE_SHORT = set("otca")
+_ASSIGNMENT = re.compile(r"[A-Za-z_][A-Za-z0-9_]*=")
+# Commands that run the rest of their words as the command, with the options of theirs that take the next word.
+_WRAPPERS = {"env": {"-u", "--unset", "-C", "--chdir"}, "sudo": {"-u", "--user", "-g", "--group"}}
+_SEPARATORS = {";", "&", "\n"}
+_REDIRECT = re.compile(r"&?[<>]+[&|-]?")
 
 
-def _apt_get(command: str) -> str | None:
-    """The apt-get subcommand of one shell command, or None when it is not apt-get or installs nothing."""
-    # Split as the shell does, so a quoted value (-o "APT::Get::Simulate=true") is read without its quotes.
-    try:
-        words = shlex.split(command, comments=True)
-    except ValueError:
-        words = command.split()
-    if "apt-get" not in words:
+@dataclass
+class _Op:
+    text: str
+
+
+def _shell_tokens(text: str) -> list[str | _Op] | None:
+    """Words (quotes removed) and unquoted operators of a shell command line, as sh reads them; None if a quote is open.
+
+    A # starts a comment only where a word would start. Redirections and their targets are dropped. Covers the
+    sh -c syntax a Dockerfile RUN uses; a subshell, brace group or here-document is left as ordinary words.
+    """
+    tokens: list[str | _Op] = []
+    word: list[str] = []
+    in_word = digits_only = skip_target = False
+    i, n = 0, len(text)
+
+    def end_word() -> None:
+        nonlocal in_word, skip_target
+        if in_word and not skip_target:
+            tokens.append("".join(word))
+        elif in_word:
+            skip_target = False
+        word.clear()
+        in_word = False
+
+    while i < n:
+        c = text[i]
+        if c == "\\":
+            if text.startswith("\n", i + 1):
+                i += 2
+                continue
+            word.append(text[i + 1:i + 2])
+            in_word, digits_only = True, False
+            i += 2
+        elif c == "'":
+            end = text.find("'", i + 1)
+            if end < 0:
+                return None
+            word.append(text[i + 1:end])
+            in_word, digits_only = True, False
+            i = end + 1
+        elif c == '"':
+            i += 1
+            while i < n and text[i] != '"':
+                if text[i] == "\\" and text[i + 1:i + 2] in ('"', "\\", "$", "`", "\n"):
+                    i += 1
+                    if text[i] != "\n":
+                        word.append(text[i])
+                else:
+                    word.append(text[i])
+                i += 1
+            if i >= n:
+                return None
+            in_word, digits_only = True, False
+            i += 1
+        elif c == "#" and not in_word:
+            end = text.find("\n", i)
+            i = n if end < 0 else end
+        elif c in " \t":
+            end_word()
+            i += 1
+        elif c in "<>" or text.startswith("&>", i):
+            if in_word and digits_only:
+                word.clear()
+                in_word = False
+            end_word()
+            skip_target = True
+            i = _REDIRECT.match(text, i).end()
+        elif c in ";&|\n":
+            end_word()
+            op = text[i:i + 2] if text[i:i + 2] in ("&&", "||", "|&") else c
+            tokens.append(_Op("|" if op == "|&" else op))
+            i += len(op)
+        else:
+            if not in_word:
+                digits_only = True
+            word.append(c)
+            digits_only = digits_only and c.isdigit()
+            in_word = True
+            i += 1
+    end_word()
+    return tokens
+
+
+def _command_lists(text: str) -> list[tuple[list[tuple[str | None, list[list[str]]]], str]]:
+    """The command lists of a shell command line, each with the separator after it (; & or newline).
+
+    A list is its pipelines with the operator before each (None, && or ||); a pipeline is its simple commands' words.
+    """
+    tokens = _shell_tokens(text)
+    if tokens is None:
+        return []
+    lists: list[tuple[list[tuple[str | None, list[list[str]]]], str]] = []
+    and_or: list[tuple[str | None, list[list[str]]]] = []
+    pipeline: list[list[str]] = [[]]
+    op_before: str | None = None
+    for token in tokens + [_Op(";")]:
+        if isinstance(token, str):
+            pipeline[-1].append(token)
+        elif token.text == "|":
+            pipeline.append([])
+        else:
+            if any(pipeline):
+                and_or.append((op_before, pipeline))
+            pipeline = [[]]
+            if token.text in _SEPARATORS:
+                if and_or:
+                    lists.append((and_or, token.text))
+                and_or, op_before = [], None
+            else:
+                op_before = token.text
+    return lists
+
+
+def _command_words(words: list[str]) -> list[str]:
+    """The words of a simple command from its command name on: leading NAME=value assignments and wrappers skipped."""
+    i = 0
+    while i < len(words):
+        name = words[i].rsplit("/", 1)[-1]
+        if _ASSIGNMENT.match(words[i]):
+            i += 1
+        elif name in _WRAPPERS:
+            i += 1
+            while i < len(words) and (words[i].startswith("-") or (name == "env" and _ASSIGNMENT.match(words[i]))):
+                if words[i] == "--":
+                    i += 1
+                    break
+                i += 2 if words[i] in _WRAPPERS[name] else 1
+        else:
+            return words[i:]
+    return []
+
+
+def _apt_get(words: list[str]) -> str | None:
+    """The apt-get subcommand of one simple command, or None when it does not run apt-get or installs nothing."""
+    words = _command_words(words)
+    if not words or words[0].rsplit("/", 1)[-1] != "apt-get":
         return None
-    args = iter(words[words.index("apt-get") + 1:])
+    args = iter(words[1:])
     values: list[str] = []
     no_install = False
     sub = None
@@ -933,29 +1068,61 @@ def _apt_get(command: str) -> str | None:
     return sub
 
 
+def _errexit(and_or: list[tuple[str | None, list[list[str]]]], current: bool) -> bool:
+    """Whether set -e is on after a command list that is one `set` command; otherwise unchanged."""
+    if len(and_or) != 1 or len(and_or[0][1]) != 1:
+        return current
+    words = and_or[0][1][0]
+    if not words or words[0] != "set":
+        return current
+    on = current
+    for i, word in enumerate(words[1:], 1):
+        if word in ("-o", "+o") and words[i + 1:i + 2] == ["errexit"]:
+            on = word == "-o"
+        elif re.fullmatch(r"[-+][a-zA-Z]+", word) and "e" in word:
+            on = word[0] == "-"
+    return on
+
+
 def _refreshes(run: str) -> bool:
-    """A RUN step that runs apt-get update and, after it, a real apt-get upgrade or dist-upgrade."""
-    updated = False
-    for command in re.split(r"&&|\|\||;|\|", run):
-        sub = _apt_get(command)
-        if sub == "update":
-            updated = True
-        elif sub in ("upgrade", "dist-upgrade") and updated:
-            return True
+    """A RUN step that runs a real apt-get upgrade or dist-upgrade only once a real apt-get update has succeeded.
+
+    apt-get must be the command run, not a word of another command (echo apt-get update). The upgrade counts when
+    every pipeline before it in its && / || list is joined by && and one of them is the update, or when an earlier
+    command list was the update alone under set -e. With sh's default (no -e), a failed update before ; or a newline
+    still runs the upgrade, on the base layer's stale package lists; || runs it exactly when the update failed.
+    Every command of a pipeline runs, but its status is its last command's, so an update counts only there.
+    """
+    updated = errexit = False
+    for and_or, separator in _command_lists(run):
+        chain_updated = updated
+        chained = True
+        for op_before, pipeline in and_or:
+            chained = chained and op_before != "||"
+            upgrades = any(_apt_get(words) in ("upgrade", "dist-upgrade") for words in pipeline)
+            if upgrades and separator != "&" and (updated or (chained and chain_updated)):
+                return True
+            chain_updated |= chained and _apt_get(pipeline[-1]) == "update"
+        if separator == "&":
+            continue
+        alone = and_or[0][1] if len(and_or) == 1 and len(and_or[0][1]) == 1 else None
+        updated |= errexit and alone is not None and _apt_get(alone[0]) == "update"
+        errexit = _errexit(and_or, errexit)
     return False
 
 
 def _shipped_stage_runs(text: str) -> list[str]:
-    """The RUN steps of the final stage and of the earlier stages it is built FROM; comments removed."""
-    # Docker drops a comment line before it joins continued lines, even inside a RUN; the shell drops the rest of a line after #.
+    """The shell text of each RUN step of the final stage and of the earlier stages it is built FROM."""
+    # Docker drops a comment line before it joins continued lines, even inside a RUN.
     text = "\n".join(line for line in text.splitlines() if not re.match(r"\s*#", line))
     stages: list[tuple[str | None, str, list[str]]] = []
     for line in re.sub(r"\\\n", " ", text).splitlines():
         m = re.match(r"\s*FROM\s+(?:--\S+\s+)*(\S+)(?:\s+AS\s+(\S+))?", line, re.I)
+        run = re.match(r"\s*RUN\s+(?:--\S+\s+)*", line, re.I)
         if m:
             stages.append(((m.group(2) or "").lower() or None, m.group(1).lower(), []))
-        elif stages and re.match(r"\s*RUN\b", line):
-            stages[-1][2].append(re.sub(r"(^|\s)#.*", r"\1", line))
+        elif stages and run:
+            stages[-1][2].append(line[run.end():])
     runs: list[str] = []
     index = len(stages) - 1
     while index >= 0:

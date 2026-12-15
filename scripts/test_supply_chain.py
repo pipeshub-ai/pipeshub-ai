@@ -810,7 +810,10 @@ class TestShippedImagesRefreshDebianPackages(SupplyChainCase):
                         "apt-get upgrade -d", "apt-get --download-only upgrade", "apt-get -yd upgrade",
                         "apt-get upgrade -o APT::Get::Download-Only=true", "apt-get --print-uris upgrade",
                         'apt-get upgrade -o APT::Get::Simulate="true"', 'apt-get upgrade -o "APT::Get::Simulate=true"',
-                        "apt-get upgrade -o 'APT::Get::Simulate=true'", 'apt-get "--simulate" upgrade'):
+                        "apt-get upgrade -o 'APT::Get::Simulate=true'", 'apt-get "--simulate" upgrade',
+                        "apt-get upgrade -o APT::Get::Simulate=enable", "apt-get upgrade -o APT::Get::Simulate=with",
+                        "apt-get upgrade -o APT::Get::Download-Only=Enable", "apt-get upgrade -o APT::Get::Print-URIs=with",
+                        "apt-get upgrade -o APT::Get::Simulate=01"):
             with self.subTest(upgrade=upgrade):
                 self.fx.write("deployment/sandbox/Dockerfile", self.BASE + f"RUN apt-get update && {upgrade} && apt-get install -y curl\n")
                 self.assertOnly("IMAGE-OS-REFRESH")
@@ -836,6 +839,56 @@ class TestShippedImagesRefreshDebianPackages(SupplyChainCase):
             with self.subTest(run=run):
                 self.fx.write("deployment/sandbox/Dockerfile", self.BASE + run)
                 self.assertOnly("IMAGE-OS-REFRESH")
+
+    def refreshes(self, run: str) -> bool:
+        self.fx.write("deployment/sandbox/Dockerfile", self.BASE + f"RUN {run}\n")
+        return sc.check_os_refresh(self.fx.root) == []
+
+    def test_apt_get_counts_only_as_the_command_run(self) -> None:
+        for run in ("echo apt-get update && echo apt-get upgrade", "apt-get update && echo apt-get upgrade -y",
+                    'echo "&&" apt-get update ";" apt-get upgrade -y', "echo apt-get update \\&\\& apt-get upgrade -y",
+                    "apt-get update && xargs apt-get upgrade -y < /dev/null"):
+            with self.subTest(run=run):
+                self.assertFalse(self.refreshes(run))
+        for run in ("DEBIAN_FRONTEND=noninteractive apt-get update && DEBIAN_FRONTEND=noninteractive apt-get upgrade -y",
+                    "env DEBIAN_FRONTEND=noninteractive apt-get update && env -u X apt-get upgrade -y",
+                    "sudo -E apt-get update && sudo -u root env A=1 /usr/bin/apt-get upgrade -y",
+                    "apt-get update >/dev/null 2>&1 && apt-get upgrade -y 2>&1 && apt-get install -y curl"):
+            with self.subTest(run=run):
+                self.assertTrue(self.refreshes(run))
+
+    def test_an_upgrade_that_can_run_after_a_failed_update_fails(self) -> None:
+        for run in ("apt-get update || apt-get upgrade -y", "true || apt-get update && apt-get upgrade -y",
+                    "apt-get update || true && apt-get upgrade -y", "apt-get update; apt-get upgrade -y",
+                    "apt-get update && apt-get upgrade -y &",
+                    "apt-get update | tee /tmp/log && apt-get upgrade -y", "set -e; apt-get update && true; apt-get upgrade -y",
+                    "set -e; set +e; apt-get update; apt-get upgrade -y", "set -e && apt-get update; apt-get upgrade -y"):
+            with self.subTest(run=run):
+                self.assertFalse(self.refreshes(run))
+        self.assertFalse(sc._refreshes("apt-get update\napt-get upgrade -y"), "a newline separates like ;")
+        self.assertTrue(sc._refreshes("set -e\napt-get update\napt-get upgrade -y"))
+
+    def test_an_upgrade_after_the_update_under_set_e_or_with_a_guard_after_it_passes(self) -> None:
+        for run in ("set -eux; apt-get update; apt-get upgrade -y", "set -euo pipefail; apt-get update; apt-get upgrade -y",
+                    "set -o errexit; apt-get update; true || apt-get upgrade -y",
+                    "apt-get update && apt-get upgrade -y || exit 1", "apt-get update && apt-get upgrade -y | tee /tmp/log",
+                    "apt-get update && apt-get upgrade -y; rm -rf /var/lib/apt/lists/*"):
+            with self.subTest(run=run):
+                self.assertTrue(self.refreshes(run))
+
+    def test_a_hash_inside_quotes_or_a_word_is_not_a_comment(self) -> None:
+        for run in ("apt-get update && echo 'note # text' && apt-get upgrade -y",
+                    'apt-get update && echo "note # text" && apt-get upgrade -y',
+                    "apt-get update && apt-get -o Dir::Cache=/tmp/#cache upgrade -y",
+                    "apt-get update && echo \\# && apt-get upgrade -y"):
+            with self.subTest(run=run):
+                self.assertTrue(self.refreshes(run))
+        self.assertFalse(self.refreshes("apt-get update &&# apt-get upgrade -y"))
+        self.assertFalse(self.refreshes("apt-get update 'unclosed && apt-get upgrade -y"))
+
+    def test_run_flags_are_not_the_command(self) -> None:
+        self.assertTrue(self.refreshes("--mount=type=cache,target=/var/cache/apt --network=default apt-get update && "
+                                       "apt-get upgrade -y"))
 
     def test_a_comment_line_inside_a_continued_step_is_dropped_before_the_join(self) -> None:
         self.fx.write("deployment/sandbox/Dockerfile", self.BASE + textwrap.dedent("""\
