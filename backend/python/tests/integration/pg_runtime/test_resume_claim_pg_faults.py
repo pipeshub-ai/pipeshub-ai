@@ -59,7 +59,7 @@ async def _run(
     monkeypatch: pytest.MonkeyPatch,
     *,
     orgs: int = 4,
-    per_org: int = 40,
+    connectors_each: int = 40,
     delay: float = 0.05,
     pool: int | None = None,
     outages: list[tuple[float, float]] | None = None,
@@ -72,7 +72,7 @@ async def _run(
 ) -> tuple[Pods, list[str], int]:
     if not URL:
         missing("PG_RUNTIME_TEST_URL is not set")
-    ids = [f"pgf-{uuid.uuid4().hex[:8]}" for _ in range(orgs * per_org)]
+    ids = [f"pgf-{uuid.uuid4().hex[:8]}" for _ in range(orgs * connectors_each)]
     pods = Pods()
     u = urllib.parse.urlsplit(URL)
     proxy = DelayProxy(u.hostname, u.port, delay=delay)
@@ -175,7 +175,7 @@ async def test_a_slow_but_healthy_server_is_not_read_as_a_dead_one(
     for a lane sized to the pool, not for a pooled connection inside their own time budget: no call times out, the breaker
     stays shut and nothing is started twice. The lease is the production 120 s: with a 20 s one 40 heartbeats every 5 s pass
     through one renew lane at 1 s each, a load no deployment has."""
-    pods, ids, trips = await _run(monkeypatch, orgs=1, per_org=40, delay=delay, pool=pool, outages=None, caplog=caplog, drain=400.0, lease=120)
+    pods, ids, trips = await _run(monkeypatch, orgs=1, connectors_each=40, delay=delay, pool=pool, outages=None, caplog=caplog, drain=400.0, lease=120)
     _assert_once(pods, ids)
     assert not trips, "the store was shut: a slow reply counted as a failure"
     assert not [r for r in caplog.records if "renew failed" in r.getMessage() or "store call" in r.getMessage()]
