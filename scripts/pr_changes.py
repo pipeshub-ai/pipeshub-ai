@@ -85,6 +85,10 @@ PYTHON_APP = (
     "backend/nodejs/apps/src/modules/mcp/entity.tools.ts",
     "backend/nodejs/apps/src/modules/enterprise_search/validators/es_validators.ts",
     "backend/nodejs/apps/tests/contract/people-filter-cases.json",
+    # Where local storage keeps a mount's files: the Python storage search must resolve the same folder
+    # (test_storage_search_mount_root.py reads both tables).
+    "backend/nodejs/apps/tests/modules/storage/providers/local-mount-path.cases.json",
+    "backend/nodejs/apps/tests/modules/storage/providers/local-mount-path.generated.json",
 )
 
 PYTHON_PACKAGING = (f"{PYTHON}/pyproject.toml", f"{PYTHON}/pytest.ini", f"{PYTHON}/requirements/**")
@@ -134,6 +138,18 @@ CHECKS: dict[str, tuple[str, ...]] = {
         ".github/workflows/unit-test.yml",
     ),
     # main.yml
+    # The load-test harness's own tests (loadtest-tests job). scripts/assert_no_skips.py is the guard it runs under.
+    "loadtest": (
+        "loadtest/**",
+        "scripts/assert_no_skips.py",
+        "backend/python/requirements/install.sh",
+        "backend/python/requirements/tools.in",
+        # What `install.sh tools` installs, and the supervisor whose spawn lines the process classifier is tested against.
+        "backend/python/requirements/tools.lock",
+        "backend/python/requirements/build.lock",
+        "deployment/process_monitor.sh",
+        ".github/workflows/main.yml",
+    ),
     "frontend": ("frontend/**", ".github/workflows/main.yml"),
     "node_build": ("backend/nodejs/**", ".github/workflows/main.yml"),
     # codeql.yml, one per language it analyses
@@ -206,6 +222,8 @@ INTEGRATION_HELPERS = (
     f"{PYTHON}/tests/unit/modules/retrieval/people_*.py",
     f"{PYTHON}/tests/unit/modules/transformers/test_entity_vectorstore_delete.py",
     f"{PYTHON}/tests/unit/services/artifact_registry/fakes.py",
+    # The resource governor fakes the Redis heavy hand-back suite drives (tests/integration/messaging/test_redis_heavy_handback_it.py).
+    f"{PYTHON}/tests/unit/services/messaging/governor_test_helpers.py",
     f"{PYTHON}/tests/unit/services/vector_db/test_strategy_contract.py",
     f"{PYTHON}/tests/unit/web/qa/lab.py",
     f"{PYTHON}/tests/permissions/graph.py",

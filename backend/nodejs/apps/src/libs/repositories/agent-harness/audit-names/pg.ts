@@ -1,4 +1,7 @@
-import type { ChatTitleReader } from '../../../../modules/agent-harness/ports/chat-titles';
+import type {
+  ChatTitleReader,
+  ChatTitleView,
+} from '../../../../modules/agent-harness/ports/chat-titles';
 import type {
   MemberProfile,
   OrgMemberProfiles,
@@ -36,14 +39,34 @@ export class PgMemberProfiles implements OrgMemberProfiles {
 
 /** The titles of an org's chats, plain and agent alike, for an admin page (AUDITUI), through main's conversation repository. */
 export class PgChatTitles implements ChatTitleReader {
+  constructor(private readonly view?: ChatTitleView) {}
+
   titles(
     orgId: string,
     sessionIds: readonly string[],
+    viewerId?: string,
   ): Promise<Map<string, string>> {
     if (oidOf(orgId) === undefined)
       return Promise.resolve(new Map<string, string>());
-    return inBoundOrgUnit(orgId, () =>
-      getConversationRepository().listTitles(orgId, sessionIds),
-    );
+    const view = this.view;
+    if (viewerId === undefined || view === undefined) {
+      return inBoundOrgUnit(orgId, () =>
+        getConversationRepository().listTitles(orgId, sessionIds),
+      );
+    }
+    // shortcut: one read per chat; a person's notice or run list names a page of chats at most. Batch if that grows.
+    return inBoundOrgUnit(orgId, async () => {
+      const found = new Map<string, string>();
+      for (const id of new Set(oidsOf([...sessionIds]))) {
+        const row = await getConversationRepository().findHarnessSession(
+          id,
+          orgId,
+        );
+        if (row && row.session.isDeleted !== true) {
+          found.set(id, view(row.session.title, row.session, viewerId) ?? '');
+        }
+      }
+      return found;
+    });
   }
 }

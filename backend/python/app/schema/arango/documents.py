@@ -2106,6 +2106,9 @@ agent_skills_schema = {
             "changeNote": {"type": ["string", "null"]},
             "createdBy": {"type": ["string", "null"]},
             "updatedBy": {"type": ["string", "null"]},
+            # Who approved a learned skill's proposal and when (the store stamps them on that create).
+            "approvedBy": {"type": "string"},
+            "approvedAtTimestamp": {"type": "number"},
             # Random id drawn when the skill is created; its revisions carry it, so a
             # name created again never inherits the previous skill's history.
             "generation": {"type": "string"},
@@ -2190,7 +2193,7 @@ agent_skill_versions_schema = {
 
 # Raised by one with every change to ``agent_skills_schema`` or ``agent_skill_versions_schema``; applied as
 # ``RECORD_SCHEMA_GENERATION`` is, so an older start that put its schema back is repaired by a newer process's poll.
-AGENT_SKILLS_SCHEMA_GENERATION = 2
+AGENT_SKILLS_SCHEMA_GENERATION = 3
 agent_skills_schema["rule"]["$comment"] = f"pipeshub-agent-skills-schema gen={AGENT_SKILLS_SCHEMA_GENERATION}"
 agent_skill_versions_schema["rule"]["$comment"] = (
     f"pipeshub-agent-skill-versions-schema gen={AGENT_SKILLS_SCHEMA_GENERATION}"

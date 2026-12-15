@@ -209,6 +209,14 @@ afterEach(() => {
 });
 
 describe('QA37-X1: a model per sub-agent role', () => {
+  it('QA37-X1: with the agent harness off, the builder has no sub-agent models section', async () => {
+    useFeatureFlagsStore.setState({
+      agentHarness: { useHarness: false, reason: 'org_off', harnessMajor: 2, resumeInFlightRuns: true, harnessOn: false },
+    } as never);
+    await renderExistingAgent({ default: HAIKU });
+    expect(screen.queryByRole('group', { name: 'Sub-agent models' })).toBeNull();
+  });
+
   it('QA37-X1: "All sub-agents" and a named role, each with a model, are saved as exactly that map', async () => {
     await renderNewAgent();
     expect(rows()).toHaveLength(0);

@@ -37,7 +37,7 @@ def _client_error_text(e: ClientError) -> str:
 def _unexpected_error_text(e: Exception) -> str:
     if isinstance(e, SSLError) and "WRONG_VERSION_NUMBER" in str(e):
         return (
-            "Unexpected error: the server does not answer HTTPS at this address. "
+            "HttpsNotServed: the server does not answer HTTPS at this address. "
             "Use an http:// endpoint URL, or turn TLS on in MinIO"
         )
     return f"Unexpected error: {str(e).rstrip('.')}"

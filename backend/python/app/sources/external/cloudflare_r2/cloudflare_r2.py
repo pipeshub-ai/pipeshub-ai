@@ -24,10 +24,10 @@ def _ssl_error_text(e: SSLError) -> str:
     # The alert itself only says the handshake failed, so the account is named as the likely cause.
     if "HANDSHAKE_FAILURE" in str(e).upper():
         return (
-            "Cloudflare refused the secure connection, as it does for an account ID it does not know; "
-            "check the Account ID on the R2 overview page"
+            "TlsHandshakeRefused: Cloudflare refused the secure connection, "
+            "as it does for an account ID it does not know; check the Account ID on the R2 overview page"
         )
-    return "Could not open a secure connection to Cloudflare R2"
+    return "TlsConnectionFailed: could not open a secure connection to Cloudflare R2"
 
 
 def _client_error_text(e: ClientError) -> str:
