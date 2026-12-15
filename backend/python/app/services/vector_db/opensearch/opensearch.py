@@ -1158,12 +1158,14 @@ class OpenSearchService(IVectorDBService):
             legs = len(OpenSearchUtils.leg_bodies(body, req.limit))
             # The legs are fused here, not by the RRF pipeline: inside a leg the index ranks equal scores by where it holds the points, and a
             # point's rank in a leg sets its fused score, so two copies of one corpus would answer differently.
-            depth = req.limit if legs == 1 else max(req.limit * 2, 20)
+            # A dense leg keeps the k-NN window it always had (``k`` sets how many candidates the graph search keeps); a lexical leg alone
+            # is exact, so it reads only what it returns.
+            depth = req.limit if req.dense_query is None else max(req.limit * 2, 20)
             answers = await asyncio.gather(*(
                 read_leg(lambda size, i=i: _hits(OpenSearchUtils.leg_bodies(body, size, space)[i]), depth) for i in range(legs)
             ))
             if legs == 1:
-                return answers[0]
+                return answers[0][: req.limit]
             found = {p.id: p for answer in answers for p in answer}
             return [replace(found[point_id], score=score)
                     for point_id, score in rrf([[p.id for p in answer] for answer in answers], req.limit, rank_constant)]

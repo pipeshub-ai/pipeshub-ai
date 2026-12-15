@@ -14,7 +14,13 @@ import pytest
 from hypothesis import given, settings
 from hypothesis import strategies as st
 
-from app.services.vector_db.fusion import MAX_TIE_READ, read_leg, rrf, stable_ties
+from app.services.vector_db.fusion import (
+    MAX_TIE_READ,
+    TIE_MARGIN,
+    read_leg,
+    rrf,
+    stable_ties,
+)
 from app.services.vector_db.models import HybridSearchRequest, SearchResult
 from app.services.vector_db.opensearch.config import OpenSearchConfig
 from app.services.vector_db.opensearch.opensearch import OpenSearchService
@@ -325,6 +331,43 @@ class TestTheCutInsideATie:
             found.append([r.id for r in got])
 
         assert found[0] == found[1] == [i for i, _ in TIED][: _REQUESTS[kind].limit]
+
+
+DISTINCT = [(f"p-{i:02d}", 1 - i / 100) for i in range(40)]
+
+
+class TestTheDenseWindow:
+    """A dense leg asks for ``max(2 * limit, 20)`` and the margin, with or without words, then the answer is cut to ``limit``. The graph search
+    keeps that many candidates (Redis walks max(EF_RUNTIME, K), OpenSearch's ``k`` is its candidate count), so a smaller K would be a
+    narrower search than the window these stores always had."""
+
+    @pytest.mark.parametrize("limit", [1, 5, 10, 30])
+    async def test_redis(self, limit) -> None:
+        service = with_schema(RedisVectorService(RedisVectorConfig(host="localhost", port=6379)))
+        service.client = AsyncMock()
+        _redis_legs(service.client, DISTINCT)
+
+        (got,) = await service.query_nearest_points("coll", [HybridSearchRequest(dense_query=[0.1, 0.2], limit=limit, with_payload=True)])
+
+        (knn,) = [list(c.args) for c in service.client.execute_command.await_args_list if c.args[0] == "FT.SEARCH"]
+        window = str(max(2 * limit, 20) + TIE_MARGIN)
+        assert knn[knn.index("k") + 1] == window and knn[knn.index("LIMIT") + 2] == window
+        assert [r.id for r in got] == [i for i, _ in DISTINCT][:limit]
+
+    @pytest.mark.parametrize("limit", [1, 5, 10, 30])
+    async def test_opensearch(self, limit) -> None:
+        service = OpenSearchService(OpenSearchConfig(host="localhost", port=9200, username="a", password="a", use_ssl=False, verify_certs=False))
+        service.client = AsyncMock()
+        service.client.indices.get_mapping = AsyncMock(return_value={})
+        _opensearch_answers(service.client, DISTINCT)
+
+        (got,) = await service.query_nearest_points("idx", [HybridSearchRequest(dense_query=[0.1, 0.2], limit=limit)])
+
+        (call,) = service.client.search.await_args_list
+        window = max(2 * limit, 20) + TIE_MARGIN
+        assert call.kwargs["body"]["query"]["knn"]["dense_embedding"]["k"] == window and call.kwargs["body"]["size"] == window
+        assert [r.id for r in got] == [i for i, _ in DISTINCT][:limit]
+        assert got[0].score == DISTINCT[0][1]                                    # one leg: the store's own score
 
 
 class TestOpenSearchRescore:

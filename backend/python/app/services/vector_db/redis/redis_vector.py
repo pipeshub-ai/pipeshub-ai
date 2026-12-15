@@ -1599,7 +1599,8 @@ class RedisVectorService(IVectorDBService):
 
         # A request without words has no lexical leg: every point would tie on it.
         fetches = [_lexical, _dense] if text_query else [_dense]
-        depth = limit if len(fetches) == 1 else max(limit * 2, 20)
+        # The KNN beam is max(EF_RUNTIME, K): K keeps the window a dense-only query had, the fusion cuts to ``limit``.
+        depth = max(limit * 2, 20)
         pair = {"score": lambda p: p[1], "ident": lambda p: p[0]}
         answers = await asyncio.gather(*(read_leg(fetch, depth, **pair) for fetch in fetches))
         await self._confirm_complete_after_read(idx, search_query, filter_query)
