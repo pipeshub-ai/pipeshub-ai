@@ -19,6 +19,7 @@ from app.modules.parsers.pdf.pdfplumber_opencv_processor import (
     PDFPlumberOpenCVProcessor,
 )
 from app.modules.parsers.pdf.table_hybrid_client import TableStructureClient
+from tests.support.service_tokens import SecretsConfig
 from tests.support.table_shadow import parse_logs
 
 FIXTURES = Path(__file__).resolve().parents[3] / "fixtures" / "table_hybrid"
@@ -105,7 +106,7 @@ async def test_parse_document_returns_the_same_pages_service_up_down_and_slow(tm
         return httpx.Response(500, json={})
 
     for handler in (down, slow, lambda r: httpx.Response(429, json={})):
-        coord = flow.ShadowCoordinator(TableStructureClient("http://svc", httpx.MockTransport(handler)))
+        coord = flow.ShadowCoordinator(TableStructureClient("http://svc", httpx.MockTransport(handler), config_service=SecretsConfig()))
         flow.set_coordinator(coord)
         try:
             out = pickle.dumps(await proc.parse_document("a.pdf", PDF, table_model=True, record_id="r1"), protocol=4)
@@ -140,7 +141,7 @@ async def test_a_failed_parse_removes_the_spool_and_frees_the_slot(tmp_path, mon
         raise RuntimeError("worker died")
 
     monkeypatch.setattr(parse_pool, "submit", failing_submit)
-    coord = flow.ShadowCoordinator(TableStructureClient("http://svc", httpx.MockTransport(lambda r: httpx.Response(500))))
+    coord = flow.ShadowCoordinator(TableStructureClient("http://svc", httpx.MockTransport(lambda r: httpx.Response(500)), config_service=SecretsConfig()))
     flow.set_coordinator(coord)
     try:
         proc = PDFPlumberOpenCVProcessor(logging.getLogger("t"), None)  # type: ignore[arg-type]

@@ -5,8 +5,10 @@ import contextlib
 from typing import TYPE_CHECKING, Never
 
 import httpx
+import jwt
 import pytest
 
+from app.config.constants.service import TokenScopes
 from app.modules.parsers.pdf.table_hybrid_client import TableStructureClient
 from app.services.docling.table_structure_schema import ModelInfo, config_hash
 from app.services.resource_governor import (
@@ -14,6 +16,7 @@ from app.services.resource_governor import (
     set_default_downstream_feedback,
 )
 from app.services.resource_governor.feedback import DownstreamFeedback
+from tests.support.service_tokens import SCOPED_JWT_SECRET, SecretsConfig
 
 if TYPE_CHECKING:
     from collections.abc import Iterator
@@ -41,7 +44,7 @@ def client(handler) -> tuple[TableStructureClient, list[httpx.Request]]:
         seen.append(request)
         return handler(request)
 
-    return TableStructureClient("http://svc", httpx.MockTransport(wrapped)), seen
+    return TableStructureClient("http://svc", httpx.MockTransport(wrapped), config_service=SecretsConfig()), seen
 
 
 async def send(c: TableStructureClient):  # noqa: ANN201
@@ -128,6 +131,35 @@ async def test_negative_control_a_base_service_client_on_the_same_failures_does_
     with contextlib.suppress(Exception):  # whichever error the base client raises for a refused connection
         await base._post_json("/table-structure", {"x": 1})
     assert not get_default_downstream_feedback().drain().is_empty
-    plain = TableStructureClient("http://127.0.0.1:9")
+    plain = TableStructureClient("http://127.0.0.1:9", config_service=SecretsConfig())
     await plain.post_batch({"v": 1, "tables": []}, {}, deadline_ms=1000, timeout_s=0.5)
     assert get_default_downstream_feedback().drain().is_empty
+
+
+def _claims(request: httpx.Request) -> dict:
+    scheme, _, token = request.headers["Authorization"].partition(" ")
+    assert scheme == "Bearer"
+    return jwt.decode(token, SCOPED_JWT_SECRET, algorithms=["HS256"])
+
+
+@pytest.mark.parametrize("org_id", ["org-7", None], ids=["with-org", "without-org"])
+async def test_the_batch_carries_the_document_parse_token_with_the_parse_org_when_there_is_one(org_id) -> None:
+    c, seen = client(lambda r: httpx.Response(200, json=OK_BODY))
+    await c.post_batch(META, {"c0": b"png"}, deadline_ms=5000, timeout_s=5.0, org_id=org_id)
+    claims = _claims(seen[0])
+    assert claims["scopes"] == [TokenScopes.DOCUMENT_PARSE.value]
+    assert claims.get("orgId") == org_id
+
+
+class _NoSecrets:
+    async def get_config(self, key, **kwargs) -> None:
+        return None
+
+
+@pytest.mark.parametrize("config_service", [None, _NoSecrets()], ids=["no-config-service", "no-secrets"])
+async def test_a_token_that_cannot_be_minted_is_service_down_and_sends_nothing(config_service) -> None:
+    seen: list[httpx.Request] = []
+    c = TableStructureClient("http://svc", httpx.MockTransport(lambda r: seen.append(r) or httpx.Response(200, json=OK_BODY)),
+                             config_service=config_service)
+    out = await send(c)
+    assert out.kind == "service_down" and seen == []

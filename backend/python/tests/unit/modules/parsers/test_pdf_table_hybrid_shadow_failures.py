@@ -26,6 +26,7 @@ from app.services.resource_governor import (
 from app.services.resource_governor.feedback import DownstreamFeedback
 from tests.support.eventually import until
 from tests.support.log_capture import assert_not_logged
+from tests.support.service_tokens import SecretsConfig
 from tests.support.table_shadow import (
     CountingGate,
     FakeGovernor,
@@ -53,6 +54,14 @@ def env(tmp_path, monkeypatch, caplog) -> Iterator[None]:
         assert get_default_downstream_feedback().drain().is_empty  # no downstream event after any failure case
     finally:
         set_default_downstream_feedback(None)
+
+
+@pytest.fixture(autouse=True)
+def authorized() -> Iterator[None]:
+    """The route's token check is covered in test_docling_auth.py and, end to end, in test_table_structure_weights.py."""
+    mod.app.dependency_overrides = {mod.authMiddleware: lambda: None, mod.require_parse_token: lambda: {}}
+    yield
+    mod.app.dependency_overrides = {}
 
 
 class Service:
@@ -87,7 +96,7 @@ class Service:
 
 async def run_doc(service: Service, n: int, *, transport=None, doc_s: float = 300.0, clock=None, coordinator=None):  # noqa: ANN201
     coord = coordinator or flow.ShadowCoordinator(
-        TableStructureClient("http://svc", transport or service.transport()), doc_s=lambda: doc_s, **({"clock": clock} if clock else {})
+        TableStructureClient("http://svc", transport or service.transport(), config_service=SecretsConfig()), doc_s=lambda: doc_s, **({"clock": clock} if clock else {})
     )
     adm = coord.admit("rec-1", "req-1")
     assert adm is not None
@@ -136,7 +145,7 @@ async def test_f3_a_service_that_is_down_is_one_attempt_and_the_next_document_is
         raise httpx.ConnectError("refused", request=request)
 
     svc = Service()
-    coord = flow.ShadowCoordinator(TableStructureClient("http://svc", httpx.MockTransport(refuse)))
+    coord = flow.ShadowCoordinator(TableStructureClient("http://svc", httpx.MockTransport(refuse), config_service=SecretsConfig()))
     await run_doc(svc, 40, coordinator=coord)  # three batches
     tables, docs = parse_logs(caplog)
     assert len(seen) == 1 and set(reasons(tables)) == {"service_down"} and len(tables) == 40
@@ -188,7 +197,7 @@ async def test_f7_an_old_service_is_latched_unsupported(caplog) -> None:
         return httpx.Response(404, json={})
 
     svc = Service()
-    coord = flow.ShadowCoordinator(TableStructureClient("http://svc", httpx.MockTransport(old)))
+    coord = flow.ShadowCoordinator(TableStructureClient("http://svc", httpx.MockTransport(old), config_service=SecretsConfig()))
     await run_doc(svc, 3, coordinator=coord)
     tables, _ = parse_logs(caplog)
     assert set(reasons(tables)) == {"unsupported"}
@@ -209,7 +218,7 @@ async def test_the_detached_run_does_not_carry_the_callers_context(caplog) -> No
         return httpx.Response(500, json={})
 
     svc = Service()
-    coord = flow.ShadowCoordinator(TableStructureClient("http://svc", httpx.MockTransport(handler)))
+    coord = flow.ShadowCoordinator(TableStructureClient("http://svc", httpx.MockTransport(handler), config_service=SecretsConfig()))
     await run_doc(svc, 2, coordinator=coord)
     assert seen == [None]
 
@@ -288,7 +297,7 @@ async def test_every_table_leaves_phase_two_with_a_route_and_a_reason_and_no_lin
 
 async def test_a_second_document_while_one_runs_is_shadow_busy_and_still_writes_its_line(caplog) -> None:
     svc = Service()
-    coord = flow.ShadowCoordinator(TableStructureClient("http://svc", svc.transport()))
+    coord = flow.ShadowCoordinator(TableStructureClient("http://svc", svc.transport(), config_service=SecretsConfig()))
     first = coord.admit("rec-1", "req-1")
     assert first is not None
     assert coord.admit("rec-2", "req-2") is None
@@ -299,7 +308,7 @@ async def test_a_second_document_while_one_runs_is_shadow_busy_and_still_writes_
 
 async def test_an_unknown_record_id_is_logged_as_null(caplog) -> None:
     svc = Service()
-    coord = flow.ShadowCoordinator(TableStructureClient("http://svc", svc.transport()))
+    coord = flow.ShadowCoordinator(TableStructureClient("http://svc", svc.transport(), config_service=SecretsConfig()))
     adm = coord.admit(None, "req-9")
     spool_tables(adm.spool_dir, 2)
     p1, p2, p3 = svc.patched()
@@ -351,7 +360,7 @@ async def test_one_table_the_endpoint_would_refuse_fails_alone_as_invalid_input(
     """A table whose own description is over the limit is not sent; the rest of its batch goes through."""
     monkeypatch.setattr(flow, "MAX_META_BYTES", 6000)  # the small fixture tables are far under it; one inflated table is not
     svc = Service()
-    coord = flow.ShadowCoordinator(TableStructureClient("http://svc", svc.transport()))
+    coord = flow.ShadowCoordinator(TableStructureClient("http://svc", svc.transport(), config_service=SecretsConfig()))
     adm = coord.admit("rec-1", "req-1")
     spool_tables(adm.spool_dir, 4)
     import json
@@ -377,7 +386,7 @@ async def test_a_422_from_the_service_is_invalid_input_and_not_a_load_reason(cap
         return httpx.Response(422, json={"success": False})
 
     svc = Service()
-    coord = flow.ShadowCoordinator(TableStructureClient("http://svc", httpx.MockTransport(refuse)))
+    coord = flow.ShadowCoordinator(TableStructureClient("http://svc", httpx.MockTransport(refuse), config_service=SecretsConfig()))
     await run_doc(svc, 3, coordinator=coord)
     tables, docs = parse_logs(caplog)
     assert set(reasons(tables)) == {"invalid_input"} and docs[0]["docs_with_load_fallback"] is False
@@ -389,7 +398,7 @@ async def test_a_long_word_is_cut_and_counted_and_the_table_is_still_sent(caplog
     import os
 
     svc = Service()
-    coord = flow.ShadowCoordinator(TableStructureClient("http://svc", svc.transport()))
+    coord = flow.ShadowCoordinator(TableStructureClient("http://svc", svc.transport(), config_service=SecretsConfig()))
     adm = coord.admit("rec-1", "req-1")
     spool_tables(adm.spool_dir, 2)
     path = os.path.join(adm.spool_dir, flow.INDEX_FILE)
@@ -455,7 +464,7 @@ async def test_the_clients_timeout_outlasts_the_deadline_it_sends(caplog) -> Non
         return httpx.Response(429, json={"errorCode": "service_busy"})
 
     svc = Service()
-    coord = flow.ShadowCoordinator(TableStructureClient("http://svc", httpx.MockTransport(busy)), doc_s=lambda: 30.0)
+    coord = flow.ShadowCoordinator(TableStructureClient("http://svc", httpx.MockTransport(busy), config_service=SecretsConfig()), doc_s=lambda: 30.0)
     await run_doc(svc, 2, coordinator=coord)
     tables, _ = parse_logs(caplog)
     assert set(reasons(tables)) == {"service_busy"}
@@ -489,7 +498,7 @@ async def test_the_slot_is_held_until_the_spool_is_removed(monkeypatch, caplog) 
     import threading
 
     svc = Service()
-    coord = flow.ShadowCoordinator(TableStructureClient("http://svc", svc.transport()))
+    coord = flow.ShadowCoordinator(TableStructureClient("http://svc", svc.transport(), config_service=SecretsConfig()))
     removing, release = threading.Event(), threading.Event()
     real_remove = flow.remove_spool
 

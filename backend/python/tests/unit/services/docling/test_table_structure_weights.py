@@ -14,6 +14,7 @@ from app.modules.parsers.pdf import table_hybrid_flow as flow
 from app.modules.parsers.pdf.table_hybrid_client import TableStructureClient
 from app.services.docling import table_structure as ts
 from app.services.docling import table_structure_schema as sch
+from tests.support.service_tokens import SecretsConfig
 from tests.support.table_shadow import parse_logs, spool_tables
 
 if TYPE_CHECKING:
@@ -89,9 +90,11 @@ async def test_missing_weights_are_a_clean_error_not_a_crash(tmp_path) -> None:
 
 async def test_a_service_without_the_model_is_recorded_unsupported_and_the_next_document_is_not_started(tmp_path, monkeypatch, caplog) -> None:
     import logging
+    from types import SimpleNamespace
     from unittest.mock import patch
 
     import app.services.docling.docling_service as mod
+    from app.api.middlewares import auth as auth_module
     from tests.support.table_shadow import CountingGate, FakeGovernor
 
     monkeypatch.setenv("PIPESHUB_TABLE_SPOOL_DIR", str(tmp_path / "spool"))
@@ -101,8 +104,16 @@ async def test_a_service_without_the_model_is_recorded_unsupported_and_the_next_
     async def reserve(permit, demand, *, deadline_s=None, cancel=None) -> None:
         return None
 
+    class Secrets(SecretsConfig):
+        async def get_config(self, key, **kwargs) -> dict[str, object]:
+            if key == auth_module.REPLAY_STATE_KEY:
+                return {"state": "done", "at": 1, "instance": "node-1"}
+            return await super().get_config(key, **kwargs)
+
+    # The real route dependencies: the client's org-less service token is what lets the request reach the model.
+    monkeypatch.setattr(mod.app, "container", SimpleNamespace(logger=lambda: logging.getLogger("t"), config_service=Secrets), raising=False)
     transport = httpx.ASGITransport(app=mod.app)
-    coord = flow.ShadowCoordinator(TableStructureClient("http://svc", transport))
+    coord = flow.ShadowCoordinator(TableStructureClient("http://svc", transport, config_service=Secrets()))
     adm = coord.admit("rec", "req")
     spool_tables(adm.spool_dir, 3)
     with patch.object(mod, "_resource_governor", FakeGovernor(CountingGate(4))), patch.dict(ts._holder, {"s": sup}), patch.object(mod, "reserve_or_adopt", reserve):

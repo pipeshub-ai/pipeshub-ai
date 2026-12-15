@@ -474,7 +474,12 @@ def _table_body_limited(request: Request) -> Request:
     return Request(request.scope, receive)
 
 
-@app.post("/table-structure", response_model=TableResponse)
+# Checked as route dependencies, before the handler reads the multipart body or a table takes a permit.
+@app.post(
+    "/table-structure",
+    response_model=TableResponse,
+    dependencies=[Depends(authMiddleware), Depends(require_parse_token)],
+)
 async def table_structure_endpoint(
     request: Request,
     x_table_deadline_ms: int | None = Header(default=None, alias=DEADLINE_HEADER),

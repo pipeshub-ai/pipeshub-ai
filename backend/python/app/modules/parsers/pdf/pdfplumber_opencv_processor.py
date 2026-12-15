@@ -310,7 +310,7 @@ class PDFPlumberOpenCVProcessor:
                 return None, None, None
             request_id = current_display_id()
             request_id = None if request_id in ("", "-") else request_id  # unknown is null, not a dash
-            coordinator = get_coordinator()
+            coordinator = get_coordinator(self.config)
             return coordinator, coordinator.admit(record_id, request_id), request_id
         except Exception as e:
             # an admission error can name the spool or the document's path

@@ -24,7 +24,7 @@ import uuid
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
-from app.core.org_context import spawn_detached
+from app.core.org_context import bound_org_id, spawn_detached
 from app.modules.parsers.pdf import table_hybrid as th
 from app.modules.parsers.pdf.drawn_rules import crossings, drawn_rules, strokes_touching
 from app.modules.parsers.pdf.table_hybrid_client import (
@@ -50,6 +50,8 @@ if TYPE_CHECKING:
     from collections.abc import Callable
 
     import numpy as np
+
+    from app.config.configuration_service import ConfigurationService
 
 logger = logging.getLogger(__name__)
 
@@ -606,10 +608,12 @@ class ShadowCoordinator:
         self,
         client: TableStructureClient | None = None,
         *,
+        config_service: ConfigurationService | None = None,
         clock: Callable[[], float] = time.monotonic,
         doc_s: Callable[[], float] = doc_seconds,
     ) -> None:
         self._client = client
+        self._config_service = config_service
         self._clock = clock
         self._doc_s = doc_s
         self._busy = False
@@ -619,7 +623,7 @@ class ShadowCoordinator:
 
     def _client_or_default(self) -> TableStructureClient:
         if self._client is None:
-            self._client = TableStructureClient()
+            self._client = TableStructureClient(config_service=self._config_service)
         return self._client
 
     def latch(self, reason: str, seconds: float) -> None:
@@ -665,9 +669,11 @@ class ShadowCoordinator:
     def start(
         self, admission: Admission, record_id: str | None, request_id: str | None, parse_wall_s: float | None = None
     ) -> asyncio.Task[None]:
-        """Start the detached run in a fresh context that keeps only the ids it logs. *parse_wall_s* is the wall time the
-        layout parse took, the denominator for a cost per table page."""
-        task = spawn_detached(self._run(admission, record_id, request_id, parse_wall_s), name="table-hybrid-shadow")
+        """Start the detached run in a fresh context that keeps only the ids it logs, and the parse's org for the service
+        token. *parse_wall_s* is the wall time the layout parse took, the denominator for a cost per table page."""
+        task = spawn_detached(
+            self._run(admission, record_id, request_id, parse_wall_s, org_id=bound_org_id()), name="table-hybrid-shadow"
+        )
         self._tasks.add(task)
         task.add_done_callback(self._tasks.discard)
         return task
@@ -680,12 +686,15 @@ class ShadowCoordinator:
             with contextlib.suppress(asyncio.CancelledError, Exception):
                 await t
 
-    async def _run(self, admission: Admission, record_id: str | None, request_id: str | None, parse_wall_s: float | None = None) -> None:
+    async def _run(
+        self, admission: Admission, record_id: str | None, request_id: str | None, parse_wall_s: float | None = None,
+        *, org_id: str | None = None,
+    ) -> None:
         stats = DocStats(record_id, request_id)
         stats.layout_parse_wall_s = None if parse_wall_s is None else round(parse_wall_s, 3)
         t0 = self._clock()
         try:
-            await self._phase2(admission.spool_dir, stats, t0)
+            await self._phase2(admission.spool_dir, stats, t0, org_id)
         except asyncio.CancelledError:
             stats.outcome = "cancelled"
             raise
@@ -700,7 +709,7 @@ class ShadowCoordinator:
             finally:
                 self._busy = False
 
-    async def _phase2(self, spool_dir: str, stats: DocStats, t0: float) -> None:
+    async def _phase2(self, spool_dir: str, stats: DocStats, t0: float, org_id: str | None = None) -> None:
         records = await asyncio.to_thread(_read_index, spool_dir)
         stats.tables_seen = len(records)
         stats.table_pages = len({r["page"] for r in records})
@@ -766,7 +775,7 @@ class ShadowCoordinator:
             stats.sent += len(ok_batch)
             sent_at = self._clock()
             outcome = await self._client_or_default().post_batch(
-                {"v": 1, "tables": specs}, files, deadline_ms=int(left * 1000), timeout_s=timeout
+                {"v": 1, "tables": specs}, files, deadline_ms=int(left * 1000), timeout_s=timeout, org_id=org_id
             )
             wall_ms = (self._clock() - sent_at) * 1000
             if outcome.kind != "ok":
@@ -866,9 +875,10 @@ def _table_timeout(cap: int) -> float:
 _coordinator: dict[str, ShadowCoordinator | None] = {"c": None}
 
 
-def get_coordinator() -> ShadowCoordinator:
+def get_coordinator(config_service: ConfigurationService | None = None) -> ShadowCoordinator:
+    """The process's coordinator, made on first use with the process's config service (it mints the service token)."""
     if _coordinator["c"] is None:
-        _coordinator["c"] = ShadowCoordinator()
+        _coordinator["c"] = ShadowCoordinator(config_service=config_service)
     return _coordinator["c"]  # type: ignore[return-value]
 
 

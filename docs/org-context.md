@@ -50,6 +50,7 @@ A service token with no `orgId` stays unbound. Python answers 401 ("Token missin
 | --- | --- |
 | `GET /api/v1/parse/providers` | lists parser providers; no org data |
 | `POST /parse-pdf` (Docling) | converts the PDF bytes it is sent; reads no org data, and an indexing message may carry no org |
+| `POST /table-structure` (Docling) | reads the structure of the table images it is sent; reads no org data, and the PDF parse that asks for it may run with no org |
 
 Adding a route is a security decision; a test pins the list. Node scoped tokens without an org (pre-org login and mail flows) stay unbound and are not yet gated by an allowlist.
 

@@ -34,6 +34,14 @@ def body(n: int, cap: int = 100) -> tuple[dict, dict]:
     return {"meta": json.dumps({"v": 1, "tables": [table(i, cap) for i in range(n)]})}, {f"c{i}": (f"c{i}.png", PNG, "image/png") for i in range(n)}
 
 
+@pytest.fixture(autouse=True)
+def authorized() -> Iterator[None]:
+    """The service token is checked by the route's dependencies (test_docling_auth.py); these tests are about the work."""
+    mod.app.dependency_overrides = {mod.authMiddleware: lambda: None, mod.require_parse_token: lambda: {}}
+    yield
+    mod.app.dependency_overrides = {}
+
+
 @pytest.fixture
 def wired() -> Iterator[tuple[CountingGate, FakeSupervisor, list[str]]]:
     gate = CountingGate(1)
