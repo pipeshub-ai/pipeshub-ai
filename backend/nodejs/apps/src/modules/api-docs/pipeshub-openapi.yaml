@@ -85552,7 +85552,7 @@ paths:
           description: |
             The caller is not an admin of this organization
 
-            Also returned when the bearer token is an OAuth access token without the `config:read` scope (`HTTP_FORBIDDEN`, "Insufficient scope. Required: config:read"), checked right after authentication; session tokens are never scope-checked.
+            Also returned to every caller that is not an interactive session (a personal access token, an OAuth access token or a service token), whatever its scopes: the session check runs before the `config:read` scope check (`HTTP_FORBIDDEN`, "This endpoint requires an interactive user session; OAuth access tokens and personal access tokens are not accepted").
           content:
             application/json:
               schema:
@@ -85597,9 +85597,13 @@ paths:
         Reload the page and save again."). When a kept S3 key pair fails the health check, the
         message names the failed capabilities only, without the provider's text.
 
-        An Azure Blob save is checked too: settings Azure answers no to (a wrong key, a container
-        path it does not serve) are refused with `400`, and a check that gets no answer at all (the
-        host cannot be reached, or it times out) is `503`. Either way nothing is saved.
+        An Azure Blob save is checked too, by reading the container's properties:
+        - a container Azure says is not there yet (`404` with error code `ContainerNotFound`) is
+          saved: the storage service creates it on first use;
+        - any other answer that is not a success (a wrong key, any other `404`, any other status), or
+          a connection string no client can be built from, is refused with `400`;
+        - a check that gets no answer at all (the host cannot be reached, or it times out) is `503`.
+        A refused or unanswered check saves nothing.
 
         Files already stored are not moved: after a change of storage type or location, files
         saved before it are not served from the new location.
@@ -85840,6 +85844,8 @@ paths:
                     example: Storage configuration saved successfully
         '400':
           description: |
+            An Azure Blob save whose check Azure refuses (`HTTP_BAD_REQUEST`, "Azure Blob Storage did not accept these settings. Check the account name, account key, endpoint and container, then save again."); a container Azure reports as `ContainerNotFound` is not refused.
+
             Validation error or S3 health-check failure. When storageType is s3, a live
             capability check runs before saving. If any check fails, `message` names each
             failed capability and its reason.

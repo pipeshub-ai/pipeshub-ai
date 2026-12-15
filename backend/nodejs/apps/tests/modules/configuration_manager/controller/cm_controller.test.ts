@@ -104,6 +104,7 @@ import {
 } from '../../../../src/modules/configuration_manager/utils/storageSettings'
 import { AZURE_CHECK_FAILED_MESSAGE, AZURE_CHECK_UNAVAILABLE_MESSAGE } from '../../../../src/modules/storage/utils/azure-health-check.util'
 import { s3ConfigSchema } from '../../../../src/modules/configuration_manager/validator/validators'
+import { SESSION_ONLY_MESSAGE } from '../../../../src/libs/middlewares/require-session-auth.middleware'
 import { AGENT_HARNESS_LABS_FLAGS } from '../../../../src/modules/configuration_manager/constants/constants'
 import { Org } from '../../../../src/modules/user_management/schema/org.schema'
 import { testControlPlane } from '../../control-plane/support/in-memory'
@@ -533,8 +534,21 @@ describe('ConfigurationManager Controller', () => {
     it('documents each status the Azure check can answer the save with', () => {
       const spec = yaml.load(readFileSync(join(__dirname, '../../../../src/modules/api-docs/pipeshub-openapi.yaml'), 'utf8')) as any
       const responses = spec.paths['/configurationManager/storageConfig'].post.responses
-      expect(responses).to.have.property('400')
+      const oneLine = (text: string) => text.replace(/\s+/g, ' ')
+      // Each status pinned to the outcome the tests above and azure-health-check.util.test.ts give it.
+      expect(responses['400'].description).to.include(AZURE_CHECK_FAILED_MESSAGE)
       expect(responses['503'].description).to.include(AZURE_CHECK_UNAVAILABLE_MESSAGE)
+      const save = oneLine(spec.paths['/configurationManager/storageConfig'].post.description)
+      expect(save).to.include('`ContainerNotFound`) is saved')
+      expect(save).to.include('any other `404`')
+      expect(save).to.not.match(/container path it does not serve\) are refused/)
+    })
+
+    it('documents the read as session-only: tokens get the session refusal, whatever their scopes', () => {
+      const spec = yaml.load(readFileSync(join(__dirname, '../../../../src/modules/api-docs/pipeshub-openapi.yaml'), 'utf8')) as any
+      const forbidden: string = spec.paths['/configurationManager/storageConfig'].get.responses['403'].description
+      expect(forbidden).to.include(SESSION_ONLY_MESSAGE)
+      expect(forbidden).to.not.include('Insufficient scope')
     })
 
     for (const [outcome, status, message] of [
