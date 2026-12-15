@@ -29,6 +29,7 @@ from app.config.constants.http_status_code import HttpStatusCode
 from app.connectors.core.base.data_processor.data_source_entities_processor import (
     PERMISSION_HIERARCHY,
 )
+from app.connectors.core.base.sync_point.checkpoint_hold import MAX_HELD_RUNS
 from app.connectors.sources.google.common.impersonation import (
     MAX_IMPERSONATION_CANDIDATES,
 )
@@ -37,7 +38,6 @@ from app.connectors.sources.google.drive.team.drive_access import (
     item_inherits_parent,
 )
 from app.connectors.sources.google.drive.utils import drive_full_sync_reconciler
-from app.connectors.sources.google.drive.utils.checkpoint_hold import MAX_HELD_RUNS
 from app.connectors.sources.google.drive.utils.folder_filter_utils import (
     drive_error_reasons,
     is_permission_denied_403,

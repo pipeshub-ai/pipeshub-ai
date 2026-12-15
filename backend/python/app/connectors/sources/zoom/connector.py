@@ -73,7 +73,7 @@ from app.connectors.core.registry.filters import (
     load_connector_filters,
 )
 from app.connectors.core.sync.full_sync_coverage import FullSyncCoverage
-from app.connectors.sources.google.drive.utils.checkpoint_hold import hold_again, released
+from app.connectors.core.base.sync_point.checkpoint_hold import hold_again, released
 from app.connectors.sources.zoom.common.apps import ZoomApp
 from app.connectors.sources.zoom.models import (
     ZoomMeetingDetail,

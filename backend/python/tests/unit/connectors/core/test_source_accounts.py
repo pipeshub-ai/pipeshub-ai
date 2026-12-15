@@ -1668,11 +1668,55 @@ async def test_an_unlisted_accounts_handoff_is_judged_inside_an_incremental_run(
         assert accounts.holds("guest@else.com", "ext-2") and not accounts.holds("guest@else.com", "ext-1")
         directory.calls.clear()
 
-        # An older grant later in the same run still names the earlier account: one run judges an address once.
+        # An older grant later in the same run still names the earlier account: it neither takes the address back
+        # nor joins the new account as a holder.
         assert await accounts.before_grants([("guest@else.com", "ext-1")])
         assert ("remove", "guest@else.com") not in directory.calls
+        await accounts.ensure_loaded()
+        assert accounts.holds("guest@else.com", "ext-2") and not accounts.holds("guest@else.com", "ext-1")
     finally:
         reset_run_sync_id(token)
+
+
+@pytest.mark.asyncio
+async def test_a_grant_page_naming_the_holder_earlier_in_the_run_does_not_make_a_new_account_a_holder(world) -> None:
+    """Grants are no listing: a page that named the current holder earlier in the run does not keep the address with it
+    when a later grant names a new account, and the earlier account's grants go."""
+    directory, accounts, _ = world
+    token = set_run_sync_id("incremental-1")
+    try:
+        assert await accounts.before_grants([("guest@else.com", "ext-1")])
+        directory.calls.clear()
+        assert await accounts.before_grants([("guest@else.com", "ext-1"), ("guest@else.com", "ext-2")])
+        await accounts.ensure_loaded()
+        assert directory.calls == [("remove", "guest@else.com")]
+        assert accounts.holds("guest@else.com", "ext-2") and not accounts.holds("guest@else.com", "ext-1")
+    finally:
+        reset_run_sync_id(token)
+
+
+@pytest.mark.asyncio
+async def test_a_retired_account_named_by_grants_in_later_runs_stays_retired_until_a_listing_shows_it(world) -> None:
+    directory, accounts, config = world
+    assert await accounts.before_grants([("guest@else.com", "ext-1")])
+    assert await accounts.before_grants([("guest@else.com", "ext-2")])
+    directory.calls.clear()
+
+    restarted = SourceAccounts(directory.processor, CONNECTOR, config, logging.getLogger("t"))
+    token = set_run_sync_id("incremental-2")
+    try:
+        assert await restarted.before_grants([("guest@else.com", "ext-1")])
+    finally:
+        reset_run_sync_id(token)
+    await restarted.ensure_loaded()
+    assert directory.calls == []
+    assert restarted.holds("guest@else.com", "ext-2") and not restarted.holds("guest@else.com", "ext-1")
+
+    # A listing that shows the earlier account with the address again gives it back.
+    await _admit(directory, restarted, [_user("guest@else.com", "ext-1")])
+    await restarted.ensure_loaded()
+    assert restarted.holds("guest@else.com", "ext-1") and not restarted.holds("guest@else.com", "ext-2")
+    assert _saved(config)["retired"] == {"guest@else.com": ["ext-2"]}
 
 
 @pytest.mark.asyncio

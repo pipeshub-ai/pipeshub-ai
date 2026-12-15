@@ -265,6 +265,8 @@ class SourceAccounts:
         self._link_users: dict[str, set[str]] = {}   # address -> the PipesHub users linked with it, as last read
         self._open: dict[int, dict[str, list[str]]] = {}   # a listing left open, saved: address -> accounts listed so far
         self._withdrawn: dict[int, dict[str, list[str]]] = {}   # address -> its accounts the connector withdrew
+        # address -> the accounts that lost it to a new one; only a listing that shows one with it again takes it back
+        self._retired: dict[int, dict[str, list[str]]] = {}
         self._other: dict[int, dict[str, dict[str, str]]] = {}   # re-used address -> {holding account: other id}
         self._legacy: dict[str, str] = {}     # re-used addresses an earlier version saved in one value
         self._stored: dict[int, dict | None] = {}     # each bucket's value as read, for the compare-and-set
@@ -313,6 +315,7 @@ class SourceAccounts:
             self._shared[bucket] = _lower(stored.get("shared"))
             self._open[bucket] = _lower(stored.get("open"))
             self._withdrawn[bucket] = _lower(stored.get("withdrawn"))
+            self._retired[bucket] = _lower(stored.get("retired"))
             # Copied: ``note_other_ids`` changes them in place, and ``_stored`` must stay as read for the compare-and-set.
             self._other[bucket] = {e: dict(ids) for e, ids in _lower(stored.get("other")).items() if isinstance(ids, dict)}
             deleted[bucket] = self._deleted[bucket] = _lower(stored.get("deleted"))
@@ -379,6 +382,8 @@ class SourceAccounts:
                 value["open"] = dict(self._open[bucket])
             if self._withdrawn.get(bucket):
                 value["withdrawn"] = dict(self._withdrawn[bucket])
+            if self._retired.get(bucket):
+                value["retired"] = dict(self._retired[bucket])
             if self._other.get(bucket):
                 value["other"] = {e: dict(ids) for e, ids in self._other[bucket].items()}
             if not await self.config_service.compare_and_set_config(
@@ -511,7 +516,8 @@ class SourceAccounts:
             if not address or not (account := _account_id(source_id)):
                 continue
             email = address.lower()
-            if _bucket(email) in self._read and account in self._holders(email) | _holder_set(self._holder(email) or []):
+            if _bucket(email) in self._read and account in (
+                    self._holders(email) | _holder_set(self._holder(email) or []) | self._retired_of(email)):
                 continue
             fresh.setdefault((email, account), SimpleNamespace(email=email, source_user_id=account))
         return await self.before_link(list(fresh.values()), asserted=True) if fresh else True
@@ -551,7 +557,9 @@ class SourceAccounts:
         then nobody is linked and no grant is written this run (``ensure_loaded`` raises). ``write`` (the link write)
         runs after a successful check under the same lock, so no other listing of the connector runs in between.
         ``asserted``: each pair is the source saying which account holds the address now, not a page of a listing, so
-        a remembered account missing from them is judged at once instead of waiting for the listing to end."""
+        a remembered account missing from them is judged at once instead of waiting for the listing to end. Each pair is
+        judged alone and is not kept as listed in the run, and a pair naming an account that lost the address to a new
+        one is not judged at all: a source's grant to an earlier account is no proof it holds the address again."""
         if self._pending and self._run[0] != get_run_sync_id():
             await self.settle()          # an earlier run's listing ended without a grant written after it
         try:
@@ -633,14 +641,21 @@ class SourceAccounts:
             if getattr(link, "email", None) and (sid := _account_id(link.source_user_id)):
                 stored_links.setdefault(link.email.lower(), set()).add(sid)
         self._link_users = _users_by_address(links)
-        run, seen = self._seen_this_run(listed)
+        run, seen = self._seen_this_run([] if asserted else listed)
         for bucket in resumed:
             for email, accounts in self._open.get(bucket, {}).items():
                 if email not in self._pending:
                     self._pending.add(email)
                     seen.setdefault(email, set()).update(accounts)
                     grant_fence().unsettled.add(self)
-        for email in dict.fromkeys(email for _, email in listed):
+        if asserted:
+            pairs: list[tuple[str | None, str]] = list(dict.fromkeys(listed))
+        else:
+            pairs = [(None, email) for email in dict.fromkeys(email for _, email in listed)]
+        for account, email in pairs:
+            if account is not None and account in self._retired_of(email):
+                continue
+            live = {account} if account is not None else seen[email]
             bucket = _bucket(email)
             old = deleted.get(bucket, {}).pop(email, None)       # the listing reconciles the deleted evidence
             if old is not None:
@@ -651,7 +666,7 @@ class SourceAccounts:
             reused = self._reused.get(bucket, {})
             # A re-used address whose holders are still listed was judged already: a stored link that still names an
             # account it had before (a second PipesHub user with the address keeps its link) is no new change of hands.
-            judged = email in reused and _holder_set(reused[email]) & holders & seen[email]
+            judged = email in reused and _holder_set(reused[email]) & holders & live
             others = set() if judged else set(stored_links.get(email, ()))
             if old is not None and email not in reused:
                 others |= {old}
@@ -659,10 +674,10 @@ class SourceAccounts:
             # naming the new account, is caught only where ``deleted_users`` lists the old account.
             # Positive evidence judges at once, on any listing: the source lists the earlier account as deleted, or the
             # connector withdrew every remembered account (``note_withdrawn``).
-            deleted_holder = old is not None and email not in reused and old not in seen[email]
-            if others - seen[email] - holders or deleted_holder:
+            deleted_holder = old is not None and email not in reused and old not in live
+            if others - live - holders or deleted_holder:
                 moved = True
-            elif holders and not holders & seen[email]:
+            elif holders and not holders & live:
                 if run is not None and not asserted and holders - self._withdrawn_of(email):
                     # Only absence: a remembered account not withdrawn may be on a later page of this run's listing,
                     # or left out of an incremental one. Judged once the listing is done (``settle``), which an
@@ -675,7 +690,7 @@ class SourceAccounts:
                 moved = False
             if moved and not fenced:
                 raise _NeedsFence
-            await self._judge(email, seen[email], moved=moved, changed=changed)
+            await self._judge(email, live, moved=moved, changed=changed)
             self._pending.discard(email)
         if changed:
             await self._update_marker(changed=True, deleted_checked=None, fresh=touched, saving=True)
@@ -686,6 +701,9 @@ class SourceAccounts:
             fresh=touched, open_touched=touched,
         )
         return True
+
+    def _retired_of(self, email: str) -> set[str]:
+        return set(self._retired.get(_bucket(email), {}).get(email) or ())
 
     def _withdrawn_of(self, email: str) -> set[str]:
         return set(self._withdrawn.get(_bucket(email), {}).get(email) or ())
@@ -717,6 +735,14 @@ class SourceAccounts:
                     withdrawn.pop(email)
                 changed.add(bucket)
         holders = self._holders(email)
+        retired = self._retired.setdefault(bucket, {})
+        lost = holders | _holder_set(reused.get(email, [])) if moved else set()
+        if (still_retired := sorted((self._retired_of(email) | lost) - live)) != retired.get(email, []):
+            if still_retired:
+                retired[email] = still_retired
+            else:
+                retired.pop(email, None)
+            changed.add(bucket)
         if moved:
             # Every linked PipesHub user with the address: a grant naming the address may have reached any of them.
             removed = await self.processor.remove_user_access_to_connector(

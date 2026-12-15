@@ -125,7 +125,7 @@ from app.connectors.sources.google.drive.utils.drive_shortcuts import (
 from app.connectors.sources.google.common.connector_google_exceptions import (
     GoogleDriveError,
 )
-from app.connectors.sources.google.drive.utils.checkpoint_hold import MAX_HELD_RUNS, hold_again, released
+from app.connectors.core.base.sync_point.checkpoint_hold import MAX_HELD_RUNS, hold_again, released
 from app.connectors.sources.google.drive.utils.drive_run_report import (
     DriveRunReport,
     message_for_connection_failure,
@@ -1186,11 +1186,13 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
             self._listed_ids = {u.email.lower(): u.source_user_id for u in all_users if u.email and u.source_user_id}
             self._listed_domains = {_email_domain(e) for e in self._listed_ids} | {
                 d for domains in alias_domains.values() for d in domains}
-            await self._note_holder_permission_ids(all_users, listing_complete=listing_complete)
+            # Before the permission ids, whose read can stop the run: an account the listing shows unable to sign in
+            # loses its access on this run either way.
             if listing_complete:
                 await self._apply_user_status(all_users)
             else:
                 await self._hold_back_on_cut_listing(all_users)
+            await self._note_holder_permission_ids(all_users, listing_complete=listing_complete)
             # Also on a cut listing: a person it leaves out is only left out of the groups until a complete one.
             await self._write_audience_groups()
 

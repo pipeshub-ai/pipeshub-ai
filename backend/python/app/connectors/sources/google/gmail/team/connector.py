@@ -1175,8 +1175,8 @@ class GoogleGmailTeamConnector(GmailWorkspacePermissionsMixin, BaseConnector):
         except Exception as e:
             # Read here, not per message: the message path logs a failure and builds nothing, which the mailbox sync
             # would take for a message with no records and move past. Incomplete, the thread is read again next sync.
-            self.logger.warning("Could not read the account state of mailbox %s; thread %s is read again: %s",
-                                user_email, thread_id, e)
+            self.logger.warning("Could not read the account state of a mailbox; thread %s is read again: %s",
+                                thread_id, e)
             raise RecordsIncomplete([]) from e
         async for mail_update in self._process_gmail_message_generator(
             [message], user_email, thread_id, mailbox_owner=owner,
@@ -1694,6 +1694,10 @@ class GoogleGmailTeamConnector(GmailWorkspacePermissionsMixin, BaseConnector):
             # Process all users through the data entities processor
             self.logger.info(f"Processing {len(all_users)} users...")
             await self.data_entities_processor.on_new_app_users(all_users)
+            if not listing.is_cut:
+                # The listing is done: an address it handed to a new account is judged now, not at the first grant
+                # write, so the mailbox keys read next name the new account and its grant never reaches the earlier one's.
+                await self.source_accounts.settle()
 
             # Store users for use in batch processing
             self.synced_users = all_users

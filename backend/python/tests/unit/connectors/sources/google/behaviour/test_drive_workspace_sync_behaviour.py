@@ -236,6 +236,26 @@ async def test_a_permission_id_drive_did_not_answer_for_stops_the_run_until_it_i
     assert [p.external_id for p in ws.records.permissions["mine"] if p.email == ALICE] == [alice.permission_id]
 
 
+async def test_an_account_suspended_in_the_listing_loses_its_shares_though_a_permission_id_could_not_be_read(
+    ws: Workspace,
+) -> None:
+    """The run stops on an unread permissionId, but what the complete listing proves is applied first: Bob, suspended
+    in it, keeps no share until a later run."""
+    alice = ws.world.users[ALICE]
+    ws.world.add_item("b1", "shared.txt", parent="root-alice", owner=ALICE, perms=[reader(BOB)])
+    await ws.sync()
+    assert BOB in {p.email for p in ws.records.permissions["b1"]}
+
+    ws.records.reuse_address(CONNECTOR_ID, ALICE, alice.user_id)
+    ws.world.users[BOB].suspended = True
+    ws.http.fail("GET", r".*/drive/v3/about", 500, "backendError",
+                 when=lambda req: ws.world.email_of(req.identity) == ALICE)
+
+    with pytest.raises(RuntimeError, match="permission id"):
+        await ws.sync()
+    assert BOB not in {p.email for p in ws.records.permissions["b1"]}
+
+
 async def test_each_users_drive_is_read_as_that_user_through_domain_wide_delegation(ws: Workspace) -> None:
     ws.world.add_item("a1", "alice.txt", parent="root-alice", owner=ALICE)
     ws.world.add_item("b1", "bob.txt", parent="root-bob", owner=BOB)
@@ -1067,7 +1087,7 @@ async def test_a_failed_grant_removal_does_not_stop_the_other_holders_being_chec
 
 
 async def test_a_holder_check_that_keeps_failing_does_not_hold_the_feed_and_is_asked_again(ws: Workspace) -> None:
-    from app.connectors.sources.google.drive.utils.checkpoint_hold import MAX_HELD_RUNS
+    from app.connectors.core.base.sync_point.checkpoint_hold import MAX_HELD_RUNS
 
     _folder_of_a_suspended_owner_shared_with_a_group(ws)
     await ws.sync()
@@ -1881,7 +1901,7 @@ async def test_one_bad_item_does_not_abort_the_users_sync_but_holds_their_checkp
 
 
 async def test_an_item_that_keeps_failing_holds_the_checkpoint_only_for_a_few_runs(ws: Workspace) -> None:
-    from app.connectors.sources.google.drive.utils.checkpoint_hold import MAX_HELD_RUNS
+    from app.connectors.core.base.sync_point.checkpoint_hold import MAX_HELD_RUNS
 
     ws.world.add_item("a1", "good.txt", parent="root-alice", owner=ALICE)
     ws.world.add_item("a2", "bad.txt", parent="root-alice", owner=ALICE)
@@ -3114,7 +3134,7 @@ def shared_listings(ws: Workspace) -> int:
 
 
 async def test_a_file_that_fails_during_a_shared_read_is_read_again_by_id_until_it_succeeds(ws: Workspace) -> None:
-    from app.connectors.sources.google.drive.utils.checkpoint_hold import MAX_HELD_RUNS
+    from app.connectors.core.base.sync_point.checkpoint_hold import MAX_HELD_RUNS
 
     ws.world.add_drive("sd-2", "Outside", {PARTNER: "organizer"}, MEMBERS_ONLY)
     ws.world.add_item("g1", "memo.txt", parent="sd-2", perms=[BOB_WRITES])
@@ -3143,7 +3163,7 @@ async def test_a_file_that_fails_during_a_shared_read_is_read_again_by_id_until_
 async def test_an_item_that_fails_while_a_drive_is_read_under_assumed_limits_is_read_again_until_it_succeeds(
     ws: Workspace,
 ) -> None:
-    from app.connectors.sources.google.drive.utils.checkpoint_hold import MAX_HELD_RUNS
+    from app.connectors.core.base.sync_point.checkpoint_hold import MAX_HELD_RUNS
 
     await stored_as_unrestricted(ws)
     ws.world.drives["sd-1"]["restrictions"] = MEMBERS_ONLY
@@ -3162,7 +3182,7 @@ async def test_an_item_that_fails_while_a_drive_is_read_under_assumed_limits_is_
 async def g1_left_to_retry(ws: Workspace) -> None:
     """sd-2 (no synced member) holds g1, which Bob writes and whose read keeps failing, and g2, which Bob reads.
     After the runs a failure holds Bob's checkpoint for, g1 is left on it to read again by id."""
-    from app.connectors.sources.google.drive.utils.checkpoint_hold import MAX_HELD_RUNS
+    from app.connectors.core.base.sync_point.checkpoint_hold import MAX_HELD_RUNS
 
     ws.world.add_drive("sd-2", "Outside", {PARTNER: "organizer"})
     ws.world.add_item("g1", "memo.txt", parent="sd-2", perms=[BOB_WRITES])
@@ -3196,7 +3216,7 @@ async def test_a_retry_list_left_from_an_earlier_read_never_stands_in_for_a_full
 
 
 async def test_a_drive_retry_list_never_stands_in_for_the_full_read_a_limit_change_asks_for(ws: Workspace) -> None:
-    from app.connectors.sources.google.drive.utils.checkpoint_hold import MAX_HELD_RUNS
+    from app.connectors.core.base.sync_point.checkpoint_hold import MAX_HELD_RUNS
 
     restricted_drive(ws)
     ws.world.add_item("f2", "notes.txt", parent="sd-1", perms=[reader(PARTNER)])
@@ -3225,7 +3245,7 @@ async def test_an_item_retried_by_id_that_fails_again_does_not_hold_the_users_fe
 
 
 async def test_an_item_retried_by_id_that_fails_again_does_not_hold_the_drives_feed(ws: Workspace) -> None:
-    from app.connectors.sources.google.drive.utils.checkpoint_hold import MAX_HELD_RUNS
+    from app.connectors.core.base.sync_point.checkpoint_hold import MAX_HELD_RUNS
 
     restricted_drive(ws)
     ws.http.fail("GET", "/drive/v3/files/f1/permissions", 500, "backendError")
@@ -4636,7 +4656,7 @@ async def test_an_empty_permission_list_for_a_my_drive_item_is_read_again_so_a_r
 
 
 async def test_a_my_drive_item_that_keeps_failing_is_read_again_by_id_after_its_feed_moves_on(ws: Workspace) -> None:
-    from app.connectors.sources.google.drive.utils.checkpoint_hold import MAX_HELD_RUNS
+    from app.connectors.core.base.sync_point.checkpoint_hold import MAX_HELD_RUNS
 
     carol = "carol@example.com"
     ws.world.add_user(carol)
@@ -4688,7 +4708,7 @@ async def test_an_empty_list_for_a_my_drive_item_is_read_again_as_its_owner(ws: 
 
 
 async def test_an_empty_list_no_one_can_read_again_cuts_the_grants_to_what_is_proven(ws: Workspace) -> None:
-    from app.connectors.sources.google.drive.utils.checkpoint_hold import MAX_HELD_RUNS
+    from app.connectors.core.base.sync_point.checkpoint_hold import MAX_HELD_RUNS
 
     dana = "dana@example.com"
     ws.world.add_user(dana)
@@ -4714,7 +4734,7 @@ def _lists_read_again(ws: Workspace) -> None:
 
 
 async def test_a_cut_list_is_read_again_by_id_until_a_real_list_restores_it(ws: Workspace) -> None:
-    from app.connectors.sources.google.drive.utils.checkpoint_hold import MAX_HELD_RUNS
+    from app.connectors.core.base.sync_point.checkpoint_hold import MAX_HELD_RUNS
 
     dana = "dana@example.com"
     ws.world.add_user(dana)
@@ -4733,7 +4753,7 @@ async def test_a_cut_list_is_read_again_by_id_until_a_real_list_restores_it(ws: 
 
 
 async def test_a_list_cut_during_a_full_listing_is_read_again_by_id_once_lists_can_be_read(ws: Workspace) -> None:
-    from app.connectors.sources.google.drive.utils.checkpoint_hold import MAX_HELD_RUNS
+    from app.connectors.core.base.sync_point.checkpoint_hold import MAX_HELD_RUNS
 
     dana = "dana@example.com"
     ws.world.add_user(dana)
@@ -4759,7 +4779,7 @@ async def test_more_cuts_than_the_cap_never_cost_the_feed_its_position(
     ws: Workspace, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     import app.connectors.sources.google.drive.team.connector as drive_connector
-    from app.connectors.sources.google.drive.utils.checkpoint_hold import MAX_HELD_RUNS
+    from app.connectors.core.base.sync_point.checkpoint_hold import MAX_HELD_RUNS
 
     monkeypatch.setattr(drive_connector, "MAX_FAILED_ITEMS", 1)
     dana = "dana@example.com"
@@ -4798,7 +4818,7 @@ async def test_a_checkpoint_write_that_fails_after_the_queue_write_loses_no_item
     ws: Workspace, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     import app.connectors.sources.google.drive.team.connector as drive_connector
-    from app.connectors.sources.google.drive.utils.checkpoint_hold import MAX_HELD_RUNS
+    from app.connectors.core.base.sync_point.checkpoint_hold import MAX_HELD_RUNS
 
     monkeypatch.setattr(drive_connector, "MAX_FAILED_ITEMS", 1)
     dana = "dana@example.com"
@@ -5399,7 +5419,7 @@ async def test_the_trash_seen_by_someone_an_audience_only_may_reach_is_still_a_n
 
 
 async def test_a_reader_who_lost_the_item_is_no_evidence_for_a_later_cut_in_the_run(ws: Workspace) -> None:
-    from app.connectors.sources.google.drive.utils.checkpoint_hold import MAX_HELD_RUNS
+    from app.connectors.core.base.sync_point.checkpoint_hold import MAX_HELD_RUNS
     from app.connectors.sources.google.drive.utils.folder_filter_utils import (
         FolderFailureRuns,
     )
@@ -5418,7 +5438,7 @@ async def test_a_reader_who_lost_the_item_is_no_evidence_for_a_later_cut_in_the_
 
 
 async def test_a_suspended_owner_gets_no_grant_from_a_cut_list(ws: Workspace) -> None:
-    from app.connectors.sources.google.drive.utils.checkpoint_hold import MAX_HELD_RUNS
+    from app.connectors.core.base.sync_point.checkpoint_hold import MAX_HELD_RUNS
 
     carol = "carol@example.com"
     ws.world.add_user(carol, suspended=True)
@@ -5434,7 +5454,7 @@ async def test_a_suspended_owner_gets_no_grant_from_a_cut_list(ws: Workspace) ->
 
 
 async def test_a_cut_list_of_a_limited_folder_gives_a_reader_who_sees_its_name_only_no_grant(ws: Workspace) -> None:
-    from app.connectors.sources.google.drive.utils.checkpoint_hold import MAX_HELD_RUNS
+    from app.connectors.core.base.sync_point.checkpoint_hold import MAX_HELD_RUNS
 
     carol = "carol@example.com"
     ws.world.add_user(carol)

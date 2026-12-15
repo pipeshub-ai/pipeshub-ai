@@ -633,7 +633,7 @@ class TestZoomConnectorSyncFlow:
     async def test_a_failed_meeting_holds_the_users_checkpoint_for_a_few_runs_only(self) -> None:
         """An incremental window starts a day before the saved date, so a meeting that failed is read again only while
         the date stays; after a few runs it moves on, so one meeting cannot stop the user's later meetings for good."""
-        from app.connectors.sources.google.drive.utils.checkpoint_hold import (
+        from app.connectors.core.base.sync_point.checkpoint_hold import (
             MAX_HELD_RUNS,
         )
 

@@ -13,6 +13,12 @@ from google.auth.exceptions import RefreshError
 from googleapiclient.errors import HttpError
 
 from app.connectors.core.base.connector.connector_service import ConnectorInitError
+from app.connectors.core.base.sync_point.checkpoint_hold import (
+    HELD_RUNS_FIELD,
+    MAX_HELD_RUNS,
+    hold_again,
+    released,
+)
 from app.connectors.sources.google.common.access_problems import (
     AccessProblem,
     classify_access_problem,
@@ -21,12 +27,6 @@ from app.connectors.sources.google.common.connector_google_exceptions import (
     ServiceAccountKeyError,
 )
 from app.connectors.sources.google.drive.team.user_status import UserStatusTracker
-from app.connectors.sources.google.drive.utils.checkpoint_hold import (
-    HELD_RUNS_FIELD,
-    MAX_HELD_RUNS,
-    hold_again,
-    released,
-)
 from app.connectors.sources.google.drive.utils.drive_full_sync_reconciler import (
     FullSyncLedger,
 )
