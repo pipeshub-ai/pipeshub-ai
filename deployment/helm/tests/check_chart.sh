@@ -57,9 +57,10 @@ EXTERNAL=(--set config.dockerHost=tcp://d:2375 --set persistence.accessModes={Re
 # variant can override one of them.
 VARIANTS=(
   "local-neo4j|${LOCAL[*]}"
-  # Each parsing render states the internal-route mode, so the render does not depend on its default.
+  # Each parsing render states how the parsing pods are trusted (log, or a pod CIDR behind network policy), so the
+  # render does not depend on the default mode.
   "local-parsing|${LOCAL[*]} --set networkPolicy.enabled=false --set parsing.enabled=true --set config.internalRoutesPublicAccess=log --set parsing.replicas=3 --set parsing.maxConcurrent=2 --set parsing.clientConcurrency=8 --set-string parsing.nodeSelector.pool=parse --set parsing.tolerations[0].key=parse --set parsing.tolerations[0].operator=Exists --set parsing.extraEnv[0].name=PARSING_UVICORN_WORKERS --set-string parsing.extraEnv[0].value=4 --set parsing.extraEnv[1].name=extra-marker --set-string parsing.extraEnv[1].value=x"
-  "local-parsing-netpol|${LOCAL[*]} --set parsing.enabled=true --set config.internalRoutesPublicAccess=log --set networkPolicy.enabled=true --set parsing.networkPolicy.extraIngress[0].from[0].namespaceSelector.matchLabels.team=monitoring --set parsing.networkPolicy.extraIngress[0].ports[0].port=8092"
+  "local-parsing-netpol|${LOCAL[*]} --set parsing.enabled=true --set config.internalRoutesTrustedCidrs=10.244.0.0/16 --set networkPolicy.enabled=true --set parsing.networkPolicy.extraIngress[0].from[0].namespaceSelector.matchLabels.team=monitoring --set parsing.networkPolicy.extraIngress[0].ports[0].port=8092"
   "local-kafka|${LOCAL[*]} --set messageBroker.type=kafka"
   "local-arangodb|${LOCAL[*]} --set neo4j.enabled=false --set arango.enabled=true --set arango.auth.rootPassword=ci-arango"
   "local-etcd|${LOCAL[*]} --set etcd.enabled=true --set config.kvStoreType=etcd"
@@ -98,7 +99,7 @@ VARIANTS=(
   "eks-single-az|--set hardened=true -f values-eks.yaml -f values-eks-single-az.yaml --set secretManagement.existingSecrets.enabled=true --set secretManagement.existingSecrets.appSecretName=pipeshub-ai-secrets --set config.frontendPublicUrl=https://pipeshub.example.com --set config.allowedOrigins=https://pipeshub.example.com ${INGRESS[*]} --set-string nodeSelector.topology\\.kubernetes\\.io/zone=us-east-1a --set-string mongodb.builtin.nodeSelector.topology\\.kubernetes\\.io/zone=us-east-1a --set-string redis.builtin.nodeSelector.topology\\.kubernetes\\.io/zone=us-east-1a --set-string qdrant.nodeSelector.topology\\.kubernetes\\.io/zone=us-east-1a --set-string neo4j.nodeSelector.topology\\.kubernetes\\.io/zone=us-east-1a --set redis.builtin.enabled=false --set redis.external.enabled=true --set redis.external.host=redis.example.internal --set redis.clientTls.enabled=true"
   "eks-parsing|-f values-eks.yaml --set parsing.enabled=true --set config.internalRoutesPublicAccess=log --set secretManagement.existingSecrets.enabled=true --set secretManagement.existingSecrets.appSecretName=pipeshub-ai-secrets --set config.frontendPublicUrl=https://pipeshub.example.com --set config.allowedOrigins=https://pipeshub.example.com ${INGRESS[*]}"
   "eks-single-az-parsing|-f values-eks.yaml -f values-eks-single-az.yaml --set parsing.enabled=true --set config.internalRoutesPublicAccess=log --set secretManagement.existingSecrets.enabled=true --set secretManagement.existingSecrets.appSecretName=pipeshub-ai-secrets --set config.frontendPublicUrl=https://pipeshub.example.com --set config.allowedOrigins=https://pipeshub.example.com ${INGRESS[*]} --set redis.builtin.enabled=false --set redis.external.enabled=true --set redis.external.host=redis.example.internal --set redis.clientTls.enabled=true"
-  "hardened-parsing|--set hardened=true --set parsing.enabled=true --set config.internalRoutesPublicAccess=log --set sandbox.dind.enabled=true --set persistence.accessModes={ReadWriteMany}"
+  "hardened-parsing|--set hardened=true --set parsing.enabled=true --set config.internalRoutesTrustedCidrs=10.244.0.0/16 --set sandbox.dind.enabled=true --set persistence.accessModes={ReadWriteMany}"
   "old-image-local|-f values-local.yaml --set hardened=false --set image.capabilities=none"
   "old-image-hardened-dind|--set hardened=true --set image.capabilities=none --set sandbox.dind.enabled=true --set persistence.accessModes={ReadWriteMany}"
 )

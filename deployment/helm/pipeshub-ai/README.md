@@ -836,11 +836,70 @@ PodDisruptionBudget, from the same image with `PIPESHUB_ROLE=parsing`, and sets
 `USE_PARSING_SERVICE=true` and `PARSING_SERVICE_URL` on the app pods. The pods
 carry the label `pipeshub.ai/workload: parsing`.
 
+The parsing pods call the app's paid-result routes under `/internal/`, which the
+API refuses to peers it does not trust unless `config.internalRoutesPublicAccess`
+is `log` (empty means `deny`). So `parsing.enabled=true` also needs one of:
+
+- `parsing.podCidrs` set to the cluster's pod CIDR (not the Service CIDR), with
+  `networkPolicy.enabled=true` (or `hardened=true`) on a CNI that enforces
+  NetworkPolicy. The API then trusts that network for the paid-result routes only,
+  and the network policy narrows it to the sources it admits on 3001: the app and
+  parsing pods, `networkPolicy.ingressControllers` and `networkPolicy.ingress`. A
+  `networkPolicy.ingress` rule with no `from` on 3001 admits every source, so the
+  chart refuses it alongside a trusted pod network.
+- `config.internalRoutesPublicAccess=log`, only on a network where every peer that
+  can reach the API is trusted.
+
+With `parsing.nodeEndpoint` pointing at a Node app in another release, the settings above configure this
+release's app, not the one the parsing pods call. On that release's app, set `config.internalRoutesTrustedCidrs` to
+the parsing pods' pod network **and** `config.internalRoutesTrustedPaths` to a list that covers
+`/api/v1/document/internal/paid-results/`, and restrict its ingress on 3001 to the sources you trust, with a network
+policy its CNI enforces. This chart cannot see that release, and each omission there fails differently:
+
+- Pod network not trusted (in deny mode): the guard answers the paid-result calls with 404.
+- Trusted CIDRs set but `config.internalRoutesTrustedPaths` empty: the guard admits the trusted network on every
+  `/internal/` route, not only the paid-result routes (this chart fills the paid-result prefix only in a release that runs
+  parsing). The calls succeed, which hides the gap.
+- A path list that does not cover the paid-result prefix: 404 again.
+- Ingress on 3001 left open: anyone the CIDRs already trust reaches it.
+- `networkPolicy.extraEgress` missing on this release: the connection is dropped (no HTTP answer).
+
+The chart refuses to render without one, and its error names what to set.
+`values-local.yaml` sets `parsing.podCidrs` to kind's and minikube's pod CIDR
+(`10.244.0.0/16`) and k3s's (`10.42.0.0/16`); with `hardened=true`, as the install
+commands above use, it renders parsing as it is. The EKS presets set none: their
+`networkPolicy.ingress` rule admits every source on 3001 because the ALB targets pod
+IPs. On EKS, set `parsing.podCidrs` to the subnets the pods take addresses from
+(not the whole VPC) and give that rule a `from` with an `ipBlock` of the ALB's
+subnets; the two must not overlap, or the chart refuses the render. When the ALB and
+the pods share subnets, deny mode cannot tell them apart: use `log` on a network you
+trust. Without parsing, `parsing.podCidrs` is not used.
+
+### Upgrading: `parsing.enabled` needs a trusted pod network or `log`
+
+An empty `config.internalRoutesPublicAccess` now means `deny`. A release that runs
+`parsing.enabled=true` with the default guard settings no longer renders until it
+sets one of the two choices above, for example:
+
+```bash
+# Network policy on, on a CNI that enforces it (Calico, Cilium, the EKS or GKE policy engines):
+helm upgrade $REL . -n $NS --reuse-values \
+  --set parsing.podCidrs=10.244.0.0/16 --set networkPolicy.enabled=true
+# Or, only on a network where every peer that can reach the API is trusted:
+helm upgrade $REL . -n $NS --reuse-values --set config.internalRoutesPublicAccess=log
+```
+
+A `values-local.yaml` release with `hardened=true` needs nothing new, unless the
+cluster's pod CIDR differs from the preset's: then set yours in `parsing.podCidrs`, or
+the parsing pods' calls are refused at run time. An EKS preset release needs one of
+the choices above, as described for EKS.
+
 | Value | Default | Meaning |
 | --- | --- | --- |
 | `parsing.enabled` | `false` | render the parsing Deployment, Service and PDB and wire the app to it |
 | `parsing.replicas` | `1` | static replica count (this chart sets no HPA for it) |
 | `parsing.port` | `8092` | Service and container port |
+| `parsing.podCidrs` | empty (set by the presets) | the pod network the parsing pods call from; trusted for the paid-result routes with `parsing.enabled` |
 | `parsing.resources` | 1 CPU / 2Gi requested | keep the CPU request set; limits 4 CPU / 8Gi |
 | `parsing.nodeSelector`, `parsing.tolerations`, `parsing.affinity` | empty | place parse pods on a dedicated node pool |
 | `parsing.spreadAcrossNodes` | `true` | prefer one parse pod per node (ignored with `affinity`) |
