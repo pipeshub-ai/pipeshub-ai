@@ -7,17 +7,22 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
+from app.services.vector_db.models import VectorDBMemoryReport
 from app.services.vector_db.qdrant.memory_sizing import (
     BASE_BYTES,
     GIB,
     MIN_INDEX_BYTES_TO_WARN,
+    RECOMMEND_SEGMENT_CAP,
     SOURCE_CONFIGURED,
     SOURCE_HOST,
+    SOURCE_REPORTED,
     STATUS_INSUFFICIENT,
     STATUS_OK,
     STATUS_UNKNOWN,
+    UNCAPPED_SEGMENT_BYTES_PER_CORE,
     assess_memory,
     collection_footprint,
+    largest_merge_bytes,
     node_share,
     parse_memory_size,
 )
@@ -225,6 +230,47 @@ class TestAssessMemory:
         assert at.status == STATUS_OK
         assert below.status == STATUS_INSUFFICIENT
 
+    def test_a_container_limit_reported_by_qdrant_can_say_ok(self) -> None:
+        # Qdrant 1.20.2 under a 12 GiB cgroup reports ram_size 12 GiB on a 31 GiB host.
+        report = assess_memory(
+            {"records": LARGE_COLLECTION},
+            configured_limit_bytes=None,
+            host_ram_bytes=12 * GIB,
+            reported_is_container_limit=True,
+        )
+        assert report.status == STATUS_OK
+        assert report.available_source == SOURCE_REPORTED
+
+    def test_a_container_limit_reported_by_qdrant_proves_a_shortfall(self) -> None:
+        report = assess_memory(
+            {"records": LARGE_COLLECTION},
+            configured_limit_bytes=None,
+            host_ram_bytes=6 * GIB,
+            reported_is_container_limit=True,
+        )
+        assert report.status == STATUS_INSUFFICIENT
+        assert report.available_source == SOURCE_REPORTED
+
+    def test_a_lower_figure_qdrant_reports_is_labelled_as_reported_not_host(self) -> None:
+        """Under a configured 12 GiB limit, Qdrant 1.20 reporting a 6 GiB cgroup is its own figure, not the host's RAM."""
+        report = assess_memory(
+            {"records": LARGE_COLLECTION},
+            configured_limit_bytes=12 * GIB,
+            host_ram_bytes=6 * GIB,
+            reported_is_container_limit=True,
+        )
+        assert report.available_bytes == 6 * GIB and report.available_source == SOURCE_REPORTED
+
+    def test_a_configured_limit_still_wins_over_a_larger_container_figure(self) -> None:
+        report = assess_memory(
+            {"records": LARGE_COLLECTION},
+            configured_limit_bytes=6 * GIB,
+            host_ram_bytes=12 * GIB,
+            reported_is_container_limit=True,
+        )
+        assert report.available_bytes == 6 * GIB
+        assert report.available_source == SOURCE_CONFIGURED
+
     def test_host_ram_alone_can_prove_a_shortfall(self) -> None:
         report = assess_memory(
             {"records": LARGE_COLLECTION}, configured_limit_bytes=None, host_ram_bytes=8 * GIB
@@ -286,7 +332,7 @@ class TestAssessMemory:
         assert report["status"] == STATUS_INSUFFICIENT
         assert set(report) == {
             "status", "neededBytes", "indexBytes", "baseBytes", "availableBytes",
-            "availableSource", "points", "nodes",
+            "availableSource", "points", "nodes", "writeNeededBytes", "writeStatus", "recommendation",
         }
 
     def test_to_dict_leaves_out_collection_names_and_counts(self) -> None:
@@ -295,6 +341,132 @@ class TestAssessMemory:
         )
         assert report.collections[0].name == "records"
         assert "records" not in repr(report.to_dict())
+
+
+# GET /collections/records on the SWE-bench Lite stack (Qdrant 1.20.2), trimmed to what the estimate reads: 1.23M points,
+# 1.33M stored dense vectors (8% deleted, not yet vacuumed), 3072-dim float16, TurboQuant 2-bit pinned, HNSW cached,
+# 11 keyword indexes in memory. At 4 CPU / 4 GiB uncapped merges thrashed; at max_segment_size 300000 they did not.
+SWE_LITE = {
+    "points_count": 1227659,
+    "config": {
+        "params": {
+            "vectors": {"dense": {"size": 3072, "distance": "Cosine", "on_disk": True, "datatype": "float16"}},
+            "shard_number": 1,
+            "replication_factor": 1,
+            "sparse_vectors": {"sparse": {"index": {"on_disk": True}, "modifier": "idf"}},
+        },
+        "hnsw_config": {"m": 16, "on_disk": True, "memory": "cached"},
+        "optimizer_config": {"max_segment_size": None},
+        "quantization_config": {"turbo": {"always_ram": True, "memory": "pinned", "bits": "bits2"}},
+    },
+    "payload_schema": {f"field{i}": {"data_type": "keyword", "points": 650_000} for i in range(11)},
+}
+SWE_LITE_STORED = 1330435
+
+
+def _capped(info: dict, cap_kb: int | None) -> dict:
+    info = copy.deepcopy(info)
+    info["config"]["optimizer_config"] = {"max_segment_size": cap_kb}
+    return info
+
+
+class TestStoredVectors:
+    def test_unvacuumed_vectors_count_for_the_quantized_copy_and_the_graph(self) -> None:
+        fp = collection_footprint("records", SWE_LITE, {"dense": SWE_LITE_STORED})
+        base = collection_footprint("records", SWE_LITE)
+        assert fp.quantized_vectors_bytes == SWE_LITE_STORED * 768
+        assert base.quantized_vectors_bytes == 1227659 * 768
+        assert fp.hnsw_bytes == SWE_LITE_STORED * 60
+        # The sparse and payload indexes are counted per point as before.
+        assert fp.sparse_index_bytes == base.sparse_index_bytes
+        assert fp.payload_index_bytes == base.payload_index_bytes
+
+    def test_fewer_stored_than_points_never_lowers_the_estimate(self) -> None:
+        assert collection_footprint("records", SWE_LITE, {"dense": 10}).quantized_vectors_bytes == 1227659 * 768
+
+
+    def test_each_dense_vector_counts_its_own_stored_vectors(self) -> None:
+        info = copy.deepcopy(SWE_LITE)
+        dense = info["config"]["params"]["vectors"]["dense"]
+        info["config"]["params"]["vectors"] = {"a": dense, "b": dense}
+        fp = collection_footprint("records", info, {"a": 1_300_000, "b": 1_250_000})
+        assert fp.quantized_vectors_bytes == (1_300_000 + 1_250_000) * 768
+        assert fp.full_vector_bytes == (1_300_000 + 1_250_000) * 3072 * 2
+
+class TestLargestMerge:
+    def test_a_capped_collection_merges_at_most_its_cap(self) -> None:
+        fp = collection_footprint("records", _capped(SWE_LITE, 300_000), {"dense": SWE_LITE_STORED})
+        assert largest_merge_bytes(fp, cores=4) == 300_000 * 1024
+
+    def test_uncapped_follows_the_cpu_count(self) -> None:
+        fp = collection_footprint("records", SWE_LITE, {"dense": SWE_LITE_STORED})
+        assert largest_merge_bytes(fp, cores=4) == 4 * UNCAPPED_SEGMENT_BYTES_PER_CORE
+        assert largest_merge_bytes(fp, cores=None) == UNCAPPED_SEGMENT_BYTES_PER_CORE
+
+    def test_a_merge_is_never_larger_than_the_collection(self) -> None:
+        small = _capped(SWE_LITE, 300_000)
+        small["points_count"] = 1000
+        fp = collection_footprint("records", small, {"dense": 1000})
+        assert largest_merge_bytes(fp, cores=4) == 1000 * 3072 * 2
+
+
+class TestWriteVerdict:
+    def _report(self, cap_kb: int | None, limit_gib: float) -> VectorDBMemoryReport:
+        return assess_memory(
+            {"records": _capped(SWE_LITE, cap_kb)}, configured_limit_bytes=int(limit_gib * GIB),
+            host_ram_bytes=None, cores=4, stored_vectors={"records": {"dense": SWE_LITE_STORED}},
+        )
+
+    def test_uncapped_at_four_gib_is_short_for_writes_and_the_cap_is_recommended(self) -> None:
+        report = self._report(None, 4)
+        assert report.status == STATUS_OK  # search alone fits, as it did
+        assert report.write_status == STATUS_INSUFFICIENT
+        assert report.recommendation == RECOMMEND_SEGMENT_CAP
+        assert report.write_needed_bytes == report.needed_bytes + 4 * UNCAPPED_SEGMENT_BYTES_PER_CORE
+
+    def test_capped_at_four_gib_fits_writes(self) -> None:
+        report = self._report(300_000, 4)
+        assert (report.status, report.write_status, report.recommendation) == (STATUS_OK, STATUS_OK, None)
+
+    def test_uncapped_with_plenty_of_memory_fits_writes(self) -> None:
+        report = self._report(None, 16)
+        assert (report.write_status, report.recommendation) == (STATUS_OK, None)
+
+    def test_no_recommendation_when_even_a_capped_merge_does_not_fit(self) -> None:
+        report = self._report(None, 3.7)
+        assert report.write_status == STATUS_INSUFFICIENT
+        assert report.recommendation is None
+
+    def test_a_collection_already_capped_gets_no_recommendation(self) -> None:
+        report = self._report(300_000, 3.7)
+        assert report.write_status == STATUS_INSUFFICIENT
+        assert report.recommendation is None
+
+    def test_a_hosts_ram_alone_recommends_nothing(self) -> None:
+        # Only the host's RAM is known: it can prove a shortfall, never that the capped figure fits.
+        report = assess_memory(
+            {"records": SWE_LITE}, configured_limit_bytes=None, host_ram_bytes=4 * GIB,
+            cores=4, stored_vectors={"records": {"dense": SWE_LITE_STORED}},
+        )
+        assert report.write_status == STATUS_INSUFFICIENT
+        assert report.recommendation is None
+
+    def test_a_cluster_node_keeps_the_unvacuumed_vectors_it_holds(self) -> None:
+        # Two shards on two nodes: the node holds half the 1.23M points but 1.33M / 2 + more stored locally.
+        info = copy.deepcopy(SWE_LITE)
+        info["config"]["params"]["shard_number"] = 2
+        local = 700_000
+        report = assess_memory(
+            {"records": info}, configured_limit_bytes=16 * GIB, host_ram_bytes=None, nodes=2,
+            cores=4, stored_vectors={"records": {"dense": local}},
+        )
+        (fp,) = report.collections
+        assert fp.stored_vectors == local * 2  # collection scale, halved again by the node's share
+        assert fp.quantized_vectors_bytes * 0.5 == local * 768
+
+    def test_without_a_known_limit_writing_is_unknown_too(self) -> None:
+        report = assess_memory({"records": SWE_LITE}, configured_limit_bytes=None, host_ram_bytes=None)
+        assert (report.status, report.write_status) == (STATUS_UNKNOWN, STATUS_UNKNOWN)
 
 
 class TestQdrantServiceMemoryReport:
@@ -338,7 +510,28 @@ class TestQdrantServiceMemoryReport:
         assert report.nodes == 1
         telemetry_call = next(c for c in client.http.client.request.await_args_list
                               if c.kwargs["url"] == "/telemetry")
-        assert telemetry_call.kwargs["params"] == {"details_level": 1}
+        assert telemetry_call.kwargs["params"] == {"details_level": 3}
+
+    @pytest.mark.asyncio
+    async def test_reads_cores_and_stored_vectors_from_telemetry(self) -> None:
+        telemetry = {
+            "app": {"system": {"ram_size": 4 * 1024 * 1024, "cores": 4}},
+            "collections": {"collections": [
+                {"id": "records", "shards": [{"local": {"num_points": 1227659,
+                                                         "num_vectors_by_name": {"dense": 1330435, "sparse": 1330435}}}]},
+                {"id": "gone", "shards": []},
+            ]},
+        }
+        service, _ = self._service({
+            "/collections/records": SWE_LITE,
+            "/telemetry": telemetry,
+            "/cluster": {"status": "disabled"},
+        })
+        with patch.dict(os.environ, {"QDRANT_MEMORY_LIMIT": "4G"}):
+            report = await service.memory_report()
+        assert report.collections[0].stored_vectors == 1330435
+        assert report.write_status == STATUS_INSUFFICIENT
+        assert report.recommendation == RECOMMEND_SEGMENT_CAP
 
     @pytest.mark.asyncio
     async def test_missing_telemetry_and_cluster_do_not_fail_the_report(self) -> None:
@@ -409,3 +602,14 @@ class TestQdrantServiceMemoryReport:
             setattr(Minimal, name, lambda *_a, **_k: None)
         Minimal.__abstractmethods__ = frozenset()
         assert await Minimal().memory_report() is None
+
+
+class TestPayloadIndexTiers:
+    def test_cold_and_legacy_on_disk_indexes_leave_the_hot_set(self) -> None:
+        hot = collection_footprint("r", LARGE_COLLECTION).payload_index_bytes
+        info = copy.deepcopy(LARGE_COLLECTION)
+        info["payload_schema"]["metadata.virtualRecordId"]["params"] = {"type": "keyword", "memory": "cold"}
+        info["payload_schema"]["connectorIds"]["params"] = {"type": "keyword", "on_disk": True}
+        cooled = collection_footprint("r", info).payload_index_bytes
+        assert cooled < hot
+        assert cooled == pytest.approx(hot * (5082506 + 5082556 + 150000) / (5082506 + 3 * 5082556 + 150000), rel=1e-6)

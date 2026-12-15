@@ -17,6 +17,7 @@ from app import edition_config
 from app.agents.constants.mcp_server_constants import get_mcp_user_tool_rules_path
 from app.agents.constants.toolset_constants import get_toolset_tool_rules_path
 from app.harness.assembly.assembler import PipesHubRuntimeAssembler
+from app.harness.not_approvable import NotApprovableAsks
 from app.harness.tool_rules import ToolRulesPolicy
 from harness_core.effects.flow import AskDestination, FlowGuardedPolicy
 from harness_core.effects.types import ExplainsAsk, ExplainsDenial, refresh_policy
@@ -167,7 +168,10 @@ _PROJ = AskDestination("PROJ", "key-proj")
 
 def _granting(runtime: AssembledRuntime, grants: _Granted) -> FlowGuardedPolicy:
     """The run's own approval stack (flow guard over main's rules) with ``grants`` as the session's answers."""
-    flow = runtime.approval
+    # 8f: the card's own check is outermost; the stack under it is the run's rules as before.
+    outer = runtime.approval
+    assert isinstance(outer, NotApprovableAsks)
+    flow = outer.base
     assert isinstance(flow, FlowGuardedPolicy) and isinstance(flow.base, ToolRulesPolicy)
     where = {"grants": grants, "destination": lambda call, effect: _PROJ}
     return dataclasses.replace(flow, base=dataclasses.replace(flow.base, **where), **where)  # type: ignore[arg-type]

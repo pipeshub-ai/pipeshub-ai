@@ -53,6 +53,7 @@ from app.connectors.core.registry.tool_builder import (
 from app.core.org_jobs import for_each_org
 from app.modules.agents.qna.chat_state import ChatState, remember_record_ids
 from app.utils.bounded_cache import SizeBoundedCache
+from app.utils.record_access import knowledge_user_id_of
 
 if TYPE_CHECKING:
     from app.services.graph_db.interface.graph_db_provider import IGraphDBProvider
@@ -515,7 +516,10 @@ def _truncate(text: str, max_len: int) -> str:
 
 
 def _resolve_mount_root(mount_name: str) -> str:
-    """Return OS-specific storage mount root, mirroring local-storage.provider.ts."""
+    """Return OS-specific storage mount root, mirroring local-storage.provider.ts. A mount name that is not one
+    folder name raises ValueError, as Node refuses it."""
+    if not _is_valid_mount_name(mount_name, platform.system()):
+        raise ValueError(_INVALID_MOUNT_NAME)
     home = os.path.expanduser("~")
     system = platform.system()
     if system == "Darwin":
@@ -535,6 +539,52 @@ def is_local_storage(storage_cfg: dict | None) -> bool:
     """
     storage_type = (storage_cfg or {}).get("storageType", "local")
     return storage_type in ("local", "LOCAL")
+
+
+# The most a local filesystem holds in one folder name (NAME_MAX), in UTF-8 bytes, as Node's local-mount-name.ts.
+LOCAL_MOUNT_NAME_MAX_BYTES = 255
+_LOCAL_MOUNT_NAME_RULE = (
+    f"A mount name is one folder name of at most {LOCAL_MOUNT_NAME_MAX_BYTES} bytes: no /, \\ or :, no control "
+    "characters, not starting with a space and not ending with a space or a dot."
+)
+_INVALID_MOUNT_NAME = (
+    f"The local storage mount name (mountName in the storage settings) is not valid. {_LOCAL_MOUNT_NAME_RULE} "
+    "Save the storage settings again with a valid mount name, then upload again the files you need: files stored "
+    "under the old name stay in their old folder and cannot be opened under the new name."
+)
+# The same characters Node refuses (isValidLocalMountName): separators, a Windows drive or stream mark, control
+# characters and lone surrogates.
+_FORBIDDEN_IN_MOUNT_NAME = re.compile("[/\\\\:\x00-\x1f\x7f-\x9f\ud800-\udfff]")
+# Windows drops trailing dots and spaces from a folder name, and a space at either end makes two names look the same.
+# A new name is held to this everywhere; a stored one only where it opens on Windows.
+_SPACE = "[ \u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000\ufeff]"
+_BAD_MOUNT_NAME_ENDS = re.compile(f"^{_SPACE}|(?:{_SPACE}|\\.)\\Z")
+
+
+def _stored_mount_name(storage_cfg: dict | None) -> object:
+    """The mount name as Node saves and reads it: inside the ``local`` JSON string (a top-level ``mountName`` is not
+    read, as Node does not). A missing, blank or unreadable one is ``PipesHub``, as Node reads it."""
+    local = (storage_cfg or {}).get("local")
+    if isinstance(local, str):
+        try:
+            local = json_mod.loads(local)
+        except ValueError:
+            local = None
+    nested = local.get("mountName") if isinstance(local, dict) else None
+    return nested or "PipesHub"
+
+
+def _is_valid_mount_name(mount_name: object, stored_on: str | None = None) -> bool:
+    """The same rule as Node's ``isValidLocalMountName``: one folder name, so the mount stays inside its folder.
+    Without ``stored_on`` it is a new name and every rule applies; with it (``platform.system()``), a stored name about
+    to be opened there, where the space and trailing-dot rule applies only on Windows."""
+    return (
+        isinstance(mount_name, str)
+        and mount_name not in ("", ".", "..")
+        and _FORBIDDEN_IN_MOUNT_NAME.search(mount_name) is None
+        and ((stored_on is not None and stored_on != "Windows") or _BAD_MOUNT_NAME_ENDS.search(mount_name) is None)
+        and len(mount_name.encode("utf-8")) <= LOCAL_MOUNT_NAME_MAX_BYTES
+    )
 
 
 def _split_pipeline_stages(command: str) -> list[str]:
@@ -2144,8 +2194,8 @@ async def sweep_orphan_views_at_startup(config_service: Any, graph_provider: IGr
     async def find_root(_org_id: str) -> None:
         storage_cfg = await config_service.get_config(config_node_constants.STORAGE.value)
         if is_local_storage(storage_cfg):
-            mount = str((storage_cfg or {}).get("mountName") or "PipesHub")
-            if mount in (".", "..") or re.search(r"[/\\:]", mount):  # ":" is a Windows drive
+            mount = _stored_mount_name(storage_cfg)
+            if not _is_valid_mount_name(mount, platform.system()):
                 logger.warning("[storage_pattern_match] record views not swept: the mount name is not a directory name")
                 return
             roots.add(_resolve_mount_root(mount))
@@ -2298,8 +2348,12 @@ class StoragePatternMatch:
                 "Use retrieval.search_internal_knowledge for cloud storage environments."
             )
 
-        mount_name = (storage_cfg or {}).get("mountName", "PipesHub")
-        records_dir = os.path.join(_resolve_mount_root(mount_name), org_id, "PipesHub", "records")
+        mount_name = _stored_mount_name(storage_cfg)
+        try:
+            mount_root = _resolve_mount_root(mount_name)
+        except ValueError as exc:
+            return None, f"Error: {exc}"
+        records_dir = os.path.join(mount_root, org_id, "PipesHub", "records")
         return records_dir, os.path.realpath(records_dir)
 
     def _scope_connector_ids(self) -> frozenset[str] | None:
@@ -2311,7 +2365,12 @@ class StoragePatternMatch:
         everything: the empty set, which every check reads as "deny".
         """
         from app.agents.actions.knowledge_graph.ops.scope import derive_scope
+        from app.modules.retrieval.selection_scope import (
+            connection_sources_of,
+            names_below_apps,
+        )
         from app.services.graph_db.interface.graph_db_provider import (
+            SELECTION_APPS_FILTER_KEY,
             STRICT_SCOPE_FILTER_KEY,
             requested_scope_ids,
         )
@@ -2320,7 +2379,19 @@ class StoragePatternMatch:
         if filters.get(STRICT_SCOPE_FILTER_KEY):
             # Only what the request names, read as retrieval reads it: the
             # agent's own knowledge is no fallback here.
-            return frozenset(requested_scope_ids(filters) or ())
+            named = frozenset(requested_scope_ids(filters) or ())
+            limit = connection_sources_of(filters)
+            if limit is not None and not names_below_apps(limit):
+                # A connected app's limit names whole apps: one it does not
+                # name is never scanned, whatever the request names.
+                return named & frozenset(limit.get("apps") or ())
+            if limit is not None:
+                # A limit that names folders or files reaches only the apps
+                # recorded at the start of the turn, inside the limit; filters
+                # that did not record them reach nothing. The record check
+                # holds each record to the folder or file.
+                return frozenset(filters.get(SELECTION_APPS_FILTER_KEY) or ())
+            return named
         scope = derive_scope(self.state)
         if scope.is_empty():
             return None
@@ -2371,8 +2442,9 @@ class StoragePatternMatch:
             return fetched
 
         namespace = (
-            "storage_vrid_access", self.state.get("user_id", ""), self._org_id(),
+            "storage_vrid_access", knowledge_user_id_of(self.state), self._org_id(),
             self._scope_connector_ids(),
+            self._row_limit_key(),
         )
         try:
             by_vrid = await memo_each(namespace, vrids, fetch)
@@ -2383,8 +2455,21 @@ class StoragePatternMatch:
     def _org_id(self) -> str:
         return self.state.get("org_id", "")
 
+    def _row_limit_key(self) -> tuple[tuple[str, tuple[str, ...]], ...]:
+        """What limits this turn's rows (its selection and every server-set
+        bound), as a key: two turns of one user under different limits must not
+        share a permission answer."""
+        from app.agents.actions.knowledge_graph.ops.turn_people import (
+            turn_people_clauses,
+        )
+        from app.modules.retrieval.selection_scope import row_limit_key
+
+        people = turn_people_clauses(self.state)
+        key = row_limit_key(self.state.get("filters") or {})
+        return (*key, ("people", (json_mod.dumps(people, sort_keys=True),))) if people is not None else key
+
     async def _fetch_accessible_vrids(self, vrids: list[str]) -> dict[str, str] | None:
-        user_id = self.state.get("user_id", "")
+        user_id = knowledge_user_id_of(self.state)
         org_id = self._org_id()
         graph_provider = self.state.get("graph_provider")
         if not user_id or not org_id or graph_provider is None:
@@ -2401,9 +2486,16 @@ class StoragePatternMatch:
         try:
             # The same adjudicator semantic search uses, with no container trusted
             # and the agent's knowledge scope bounding which record may be cited.
+            # The turn's selection and every bound (a saved agent's sources, a
+            # project's, a connected app's limit) also bound which record may
+            # be cited, as in the pattern-match merge.
+            scopes = await self._turn_scopes(graph_provider, user_id, org_id)
+            if scopes is None:
+                return None
             accessible = await graph_provider.filter_accessible_virtual_record_ids(
                 list(dict.fromkeys(vrids)), user_id, org_id,
                 scope_connector_ids=self._scope_connector_ids(),
+                **({"scopes": scopes} if scopes else {}),
             )
         except Exception as exc:
             logger.warning(
@@ -2417,6 +2509,34 @@ class StoragePatternMatch:
         )
         logger.debug("[_check_accessible_vrids] map=%s", accessible)
         return accessible or {}
+
+    async def _turn_scopes(
+        self, graph_provider: Any, user_id: str, org_id: str,  # noqa: ANN401
+    ) -> list[Any] | None:
+        """The scopes a cited record must lie in (empty when the turn has
+        none), resolved as the pattern-match merge resolves them, or None when
+        they cannot be: callers fail closed."""
+        from app.agents.actions.knowledge_graph.ops.turn_people import turn_people_scope
+        from app.modules.retrieval.selection_scope import (
+            allowed_filters,
+            limits_rows,
+            resolve_request_scopes,
+            resolve_user_key,
+        )
+
+        filters = self.state.get("filters") or {}
+        try:
+            # The turn's people bound which record may be cited, as one more scope.
+            people = await turn_people_scope(self.state)
+        except Exception:
+            return None
+        if not (limits_rows(filters) or allowed_filters(filters)):
+            return [people] if people is not None else []
+        user_key = await resolve_user_key(graph_provider, user_id, org_id)
+        if not user_key:
+            return None
+        scopes = (await resolve_request_scopes(graph_provider, user_key, org_id, filters))[1]
+        return [*scopes, people] if people is not None else scopes
 
     async def _build_accessible_view(
         self, connector_dir: str, allowed_vrids: frozenset[str] | None = None,

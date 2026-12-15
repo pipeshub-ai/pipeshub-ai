@@ -548,11 +548,9 @@ class RedisStreamsConsumer(IMessagingConsumer):
                 message_log.note(reason="no_handler")
                 return False, True
 
-            if raw is None or not isinstance(raw, dict):
+            if not isinstance(raw, dict):
                 message_log.note(reason="unparseable", size_bytes=len(value_str))
-                # Not an envelope. `None` was always terminal; any other value was
-                # classified from the TypeError building it raised: transient.
-                return False, raw is None
+                return False, True  # JSON that is not an object never becomes an envelope
 
             # Carry the producer's trace id into consumer-side logs.
             message_log.bind_envelope(raw)

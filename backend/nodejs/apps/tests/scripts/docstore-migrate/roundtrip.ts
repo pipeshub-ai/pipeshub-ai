@@ -59,7 +59,7 @@ export async function copyAndCompare(
   const diffs: CopyResult['diffs'] = {};
   const todo = mappings.filter((m) => docs[m.collection]?.length);
   for (const m of todo) {
-    const repo = REPOSITORIES[m.repository]() as Importable;
+    const repo = REPOSITORIES[m.repository]!() as Importable;
     expect(repo.importBatch, `${m.repository} has no importBatch`).to.be.a('function');
     const neutralDocs = docs[m.collection]!.map((d) => toNeutral(d, new SourceReport(), m.collection));
     inserted[m.collection] = (await jobsUnit((tx) => repo.importBatch(m.collection, neutralDocs, tx))).inserted;
@@ -78,7 +78,7 @@ export async function copyAndCompare(
 export async function copyAgainInserts(docs: Record<string, unknown[]>, mappings: CollectionMapping[] = MAPPINGS): Promise<number> {
   let n = 0;
   for (const m of mappings.filter((x) => docs[x.collection]?.length)) {
-    const repo = REPOSITORIES[m.repository]() as Importable;
+    const repo = REPOSITORIES[m.repository]!() as Importable;
     const neutralDocs = docs[m.collection]!.map((d) => toNeutral(d, new SourceReport(), m.collection));
     const st = await jobsUnit((tx) => repo.importBatch(m.collection, neutralDocs, tx));
     n += Object.values(st.inserted).reduce((a, b) => a + b, 0);

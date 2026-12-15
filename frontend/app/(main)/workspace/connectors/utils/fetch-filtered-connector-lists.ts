@@ -5,11 +5,14 @@ import { filterConnectorsForScope } from './filter-connectors-by-scope';
 /**
  * Refetch registry + active lists for a scope (with scope filter). Does not touch loading flags.
  * `activeResponse` is the active list as the server sent it, for callers that cache it.
+ * `failure` is the first list request's rejection (undefined when both answered), so a caller
+ * can apply the list that did load and still say why the other did not.
  */
 export async function fetchFilteredConnectorLists(scope: ConnectorScope): Promise<{
   registry: Connector[] | null;
   active: Connector[] | null;
   activeResponse: ConnectorListResponse | null;
+  failure: unknown;
 }> {
   const [registryRes, activeRes] = await Promise.allSettled([
     ConnectorsApi.getRegistryConnectors(scope),
@@ -21,5 +24,7 @@ export async function fetchFilteredConnectorLists(scope: ConnectorScope): Promis
       : null;
   const activeResponse = activeRes.status === 'fulfilled' ? activeRes.value : null;
   const active = activeResponse ? filterConnectorsForScope(activeResponse.connectors, scope) : null;
-  return { registry, active, activeResponse };
+  const rejected = [registryRes, activeRes].find((r) => r.status === 'rejected');
+  const failure = rejected?.status === 'rejected' ? rejected.reason : undefined;
+  return { registry, active, activeResponse, failure };
 }

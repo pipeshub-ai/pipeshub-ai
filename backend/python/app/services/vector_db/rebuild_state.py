@@ -15,6 +15,7 @@ if TYPE_CHECKING:
 
     from app.config.configuration_service import ConfigurationService
     from app.services.messaging.config import RedisConfig
+    from app.services.redis.config import ClientOptions
     from app.services.redis.connection_provider import RedisClient as Redis
 
 _PHASE_WRITE_ATTEMPTS = 3
@@ -53,7 +54,7 @@ return 0
 """
 
 
-def _redis_from_config(redis_config: RedisConfig) -> "Redis":
+def _redis_from_config(redis_config: RedisConfig, options: "ClientOptions | None" = None) -> "Redis":
     """Fresh, caller-owned client via the connection provider (R14/R21).
 
     Never ``redis.asyncio.Redis(...)`` directly: on ``REDIS_MODE=cluster``
@@ -66,7 +67,7 @@ def _redis_from_config(redis_config: RedisConfig) -> "Redis":
     provider = get_redis_provider(
         RedisConnectionConfig.from_redis_config(redis_config)
     )
-    return provider.create_client(ClientOptions(decode_responses=True))
+    return provider.create_client(options or ClientOptions(decode_responses=True))
 
 
 class RebuildJobLock:
@@ -136,6 +137,14 @@ class RebuildJobLock:
         await self._redis.eval(_RELEASE_IF_OWNER_LUA, 1, self.key, self.token)
 
 
+async def job_running(redis: Redis) -> bool:
+    """Whether a vector store rebuild or cleanup holds the job lock."""
+    pg = RebuildJobLock(redis)._pg()
+    if pg is not None:
+        return await pg.lock_owner(JOB_LOCK_KEY) is not None
+    return bool(await redis.exists(JOB_LOCK_KEY))
+
+
 async def get_cleanup_phase(redis: Redis) -> str | None:
     pg = RebuildJobLock(redis)._pg()
     if pg is not None:
@@ -154,9 +163,9 @@ async def set_cleanup_phase(redis: Redis, phase: str) -> None:
     await redis.set(CLEANUP_PHASE_KEY, phase, ex=CLEANUP_PHASE_TTL_SECONDS)
 
 
-async def redis_from_config_service(config_service: ConfigurationService) -> Redis:
+async def redis_from_config_service(config_service: ConfigurationService, options: "ClientOptions | None" = None) -> Redis:
     redis_config = await config_service.get_redis_config()
-    return _redis_from_config(redis_config)
+    return _redis_from_config(redis_config, options)
 
 
 async def mark_cleanup_phase(

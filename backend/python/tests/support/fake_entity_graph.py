@@ -293,6 +293,10 @@ class FakeGraph:
     async def get_record_by_key(self, key, *, raise_on_error: bool = False) -> dict[str, Any] | None:
         return self.records.get(key)
 
+    async def lock_record_if_present(self, key, org_id) -> bool:
+        record = self.records.get(key)
+        return record is not None and record.get("orgId") == org_id
+
     async def get_nodes_by_filters(self, collection, filters, return_fields=None, *,
                                    raise_on_error=False) -> list[dict[str, Any]]:
         self.calls.append(("get_nodes_by_filters", (collection, dict(filters))))

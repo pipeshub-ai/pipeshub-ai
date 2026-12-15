@@ -6,7 +6,7 @@ import logging
 import time
 from collections.abc import AsyncGenerator, AsyncIterator
 from typing import Any
-from unittest.mock import AsyncMock, MagicMock, patch
+from unittest.mock import AsyncMock, MagicMock, PropertyMock, patch
 
 import aiohttp
 import pytest
@@ -25,9 +25,10 @@ from app.exceptions.indexing_exceptions import (
     DocumentProcessingError,
     IndexingError,
 )
+from app.models.entities import FIELDS_ONLY_RECORD_TYPES
 from app.modules.indexing.connector_off_events import SameBytesSkipPending
 from app.services.graph_db.interface.graph_db_provider import (
-    promoted_duplicate_extraction_status,
+    copy_enrichment_fields,
 )
 from app.services.messaging.config import (
     IndexingEvent,
@@ -1030,6 +1031,11 @@ def _blob_with_blocks():
 
 
 class TestDeleteVectorCollectionEvent:
+    @pytest.fixture(autouse=True)
+    def _persisted_strategy(self, monkeypatch) -> None:
+        self.resolve_strategy = AsyncMock(return_value="single")
+        monkeypatch.setattr(record_module, "resolve_persisted_strategy_name", self.resolve_strategy)
+
     @staticmethod
     def _handler_with_vector_store(embedding_size=1024):
         """Handler whose sink exposes a VectorStore-shaped double.
@@ -1046,6 +1052,7 @@ class TestDeleteVectorCollectionEvent:
         sink.vector_store = MagicMock(spec=VectorStore)
         sink.vector_store.get_embedding_model_instance = AsyncMock(return_value=False)
         sink.vector_store.embedding_size = embedding_size
+        sink.vector_store.model_name = "BAAI/bge-m3"
         sink.entity_vector_store = MagicMock(reset_collection=AsyncMock(return_value=True))
         handler.event_processor.sink_orchestrator = sink
         registry = AsyncMock()
@@ -1073,8 +1080,30 @@ class TestDeleteVectorCollectionEvent:
         assert events[0].data.record_id == "delete_vector_collection"
         # The dimension comes from the live model, not the manifest: this event
         # fires precisely because the model (and so the width) changed.
-        registry.recreate_records_collections.assert_awaited_once_with(1024)
+        # The persisted strategy, read fresh: a rebuild is how the strategy is changed, so the collections of the old one are dropped.
+        registry.recreate_records_collections.assert_awaited_once_with(
+            1024, current_strategy="single", embedding_model="BAAI/bge-m3",
+        )
+        self.resolve_strategy.assert_awaited_once_with(handler.config_service, handler.logger)
         assert mark.await_args.args[1] == PHASE_READY
+
+    @pytest.mark.asyncio
+    async def test_unresolvable_strategy_marks_failed_and_drops_nothing(self) -> None:
+        handler, _sink, registry = self._handler_with_vector_store()
+        self.resolve_strategy.side_effect = RuntimeError("strategy env contradicts the persisted one")
+
+        with patch(
+            "app.services.messaging.kafka.handlers.record.mark_cleanup_phase",
+            new_callable=AsyncMock,
+        ) as mark, pytest.raises(RuntimeError, match="contradicts"):
+            await _collect_events(
+                handler,
+                EventTypes.DELETE_VECTOR_COLLECTION.value,
+                {"requestedByOrgId": "org-1"},
+            )
+
+        registry.recreate_records_collections.assert_not_awaited()
+        assert mark.await_args.args[1] == PHASE_FAILED
 
     @pytest.mark.asyncio
     async def test_missing_vector_store_marks_failed(self):
@@ -1541,7 +1570,7 @@ class TestDeleteRecordEvent:
     async def test_delete_record_success(self):
         handler = _make_handler()
         gp = handler.event_processor.graph_provider
-        gp.get_document = AsyncMock(return_value={"_key": "r1", "virtualRecordId": "vr1"})
+        gp.get_document = AsyncMock(return_value={"_key": "r1", "virtualRecordId": "vr1", "isDeleted": True})
         pipeline = handler.event_processor.processor.indexing_pipeline
         pipeline.bulk_delete_embeddings = AsyncMock(
             return_value={"virtual_record_ids_processed": 1, "success": True}
@@ -1560,7 +1589,7 @@ class TestDeleteRecordEvent:
     async def test_delete_record_no_virtual_record_id(self):
         handler = _make_handler()
         gp = handler.event_processor.graph_provider
-        gp.get_document = AsyncMock(return_value={"_key": "r1"})
+        gp.get_document = AsyncMock(return_value={"_key": "r1", "isDeleted": True})
         pipeline = handler.event_processor.processor.indexing_pipeline
         pipeline.bulk_delete_embeddings = AsyncMock(
             return_value={"virtual_record_ids_processed": 0, "success": True}
@@ -1581,7 +1610,7 @@ class TestDeleteRecordEvent:
 
         handler = _make_handler()
         gp = handler.event_processor.graph_provider
-        gp.get_document = AsyncMock(return_value={"_key": "r1", "virtualRecordId": "vr1"})
+        gp.get_document = AsyncMock(return_value={"_key": "r1", "virtualRecordId": "vr1", "isDeleted": True})
         handler.event_processor.processor.indexing_pipeline.bulk_delete_embeddings = AsyncMock()
         entity_store = AsyncMock()
         handler.event_processor.sink_orchestrator = MagicMock(entity_vector_store=entity_store)
@@ -1602,7 +1631,7 @@ class TestDeleteRecordEvent:
         handler = _make_handler()
         gp = handler.event_processor.graph_provider
         gp.get_document = AsyncMock(
-            return_value={"_key": "r1", "virtualRecordId": "vr1", "orgId": "org-1"}
+            return_value={"_key": "r1", "virtualRecordId": "vr1", "orgId": "org-1", "isDeleted": True}
         )
         handler.event_processor.processor.indexing_pipeline.bulk_delete_embeddings = AsyncMock()
         entity_store = AsyncMock()
@@ -1621,7 +1650,7 @@ class TestDeleteRecordEvent:
         closed while the record can still name it."""
         handler = _make_handler()
         gp = handler.event_processor.graph_provider
-        gp.get_document = AsyncMock(return_value={"_key": "r1", "orgId": "org-1"})
+        gp.get_document = AsyncMock(return_value={"_key": "r1", "orgId": "org-1", "isDeleted": True})
         pipeline = handler.event_processor.processor.indexing_pipeline
         pipeline.bulk_delete_embeddings = AsyncMock()
 
@@ -1635,13 +1664,43 @@ class TestDeleteRecordEvent:
         must not break the delete — it is a best-effort cleanup."""
         handler = _make_handler()
         gp = handler.event_processor.graph_provider
-        gp.get_document = AsyncMock(return_value={"_key": "r1", "virtualRecordId": "vr1"})
+        gp.get_document = AsyncMock(return_value={"_key": "r1", "virtualRecordId": "vr1", "isDeleted": True})
         handler.event_processor.processor.indexing_pipeline.bulk_delete_embeddings = AsyncMock()
 
         payload = {"recordId": "r1", "virtualRecordId": "vr1"}
         events = await _collect_events(handler, EventTypes.DELETE_RECORD.value, payload)
 
         assert len(events) == 2
+
+
+class TestDeleteRecordForgetsItsReplaySet:
+    """The replay set is keyed by the record id: a delete drops it, and a late delete of an earlier life keeps the new one's."""
+
+    @staticmethod
+    async def _run(live: bool) -> "Any":  # noqa: ANN401
+        import fakeredis.aioredis
+
+        from app.modules.indexing import replay_set
+
+        redis = fakeredis.aioredis.FakeRedis(decode_responses=True)
+        await replay_set.record_delivery(redis, "r1", event_id="e1", delivery_id=None, flags="", completed_at_ms=1)
+        handler = _make_handler()
+        handler._advisory_redis = AsyncMock(return_value=redis)
+        handler.event_processor.processor.indexing_pipeline.bulk_delete_embeddings = AsyncMock()
+        row = {"_key": "r1", "orgId": "org-1", "isDeleted": False} if live else None
+        handler.event_processor.graph_provider.get_document = AsyncMock(return_value=row)
+        with patch("app.services.messaging.kafka.handlers.record.EMPTY_CONFIRM_DELAY_SECONDS", 0), \
+                patch("app.services.messaging.kafka.handlers.record.is_live_record", return_value=live):
+            await _collect_events(handler, EventTypes.DELETE_RECORD.value, {"recordId": "r1", "virtualRecordId": "vr1"})
+        return await redis.keys("messaging:indexed:*")
+
+    @pytest.mark.asyncio
+    async def test_a_delete_removes_both_keys(self) -> None:
+        assert await self._run(live=False) == []
+
+    @pytest.mark.asyncio
+    async def test_a_delete_of_an_earlier_life_keeps_them(self) -> None:
+        assert len(await self._run(live=True)) == 2
 
 
 class TestDeleteRecordSharedCopyHandover:
@@ -1712,6 +1771,8 @@ class TestDeleteRecordTaxonomyCleanup:
         handler = _make_handler()
         handler.event_processor.processor.indexing_pipeline.bulk_delete_embeddings = AsyncMock()
         handler.event_processor.sink_orchestrator = MagicMock(entity_vector_store=store)
+        # The purge removed the row before the event: nothing live is left under the id.
+        handler.event_processor.graph_provider.get_document = AsyncMock(return_value=None)
         return handler
 
     @staticmethod
@@ -1767,6 +1828,19 @@ class TestDeleteRecordTaxonomyCleanup:
         store.delete_unreached_entities.assert_not_awaited()
 
     @pytest.mark.asyncio
+    async def test_a_failed_record_point_delete_raises_so_the_event_is_redelivered(self) -> None:
+        store = AsyncMock()
+        store.delete_entity.side_effect = RuntimeError("vector db down")
+        handler = self._handler(store)
+        events: list = []
+
+        with pytest.raises(RuntimeError, match="vector db down"):
+            events.extend([event async for event in handler.process_event(EventTypes.DELETE_RECORD.value, self._payload())])
+
+        assert events == []
+        store.delete_unreached_entities.assert_not_awaited()
+
+    @pytest.mark.asyncio
     async def test_a_failed_cleanup_raises_so_the_consumer_retries(self) -> None:
         store = AsyncMock()
         store.delete_unreached_entities.side_effect = RuntimeError("vector db down")
@@ -1779,7 +1853,7 @@ class TestDeleteRecordTaxonomyCleanup:
     async def test_the_org_falls_back_to_the_record(self) -> None:
         store = AsyncMock()
         handler = self._handler(store)
-        handler.event_processor.graph_provider.get_document = AsyncMock(return_value={"orgId": "org-1"})
+        handler.event_processor.graph_provider.get_document = AsyncMock(return_value={"orgId": "org-1", "isDeleted": True})
         payload = {"recordId": "r1", "virtualRecordId": "vr1", "taxonomyRefs": self.REFS}
 
         await _collect_events(handler, EventTypes.DELETE_RECORD.value, payload)
@@ -2148,7 +2222,7 @@ class TestAlreadyIndexed:
         })
         gp.update_queued_duplicates_status = AsyncMock(return_value=0)
         handler.event_processor.processor.indexing_pipeline = AsyncMock()
-        handler._redis_client = AsyncMock(return_value=redis)
+        handler._advisory_redis = AsyncMock(return_value=redis)
         return handler
 
     @staticmethod
@@ -2521,7 +2595,7 @@ class TestAlreadyIndexed:
 
         handler.event_processor.on_event.assert_called_once()
         gp.update_queued_duplicates_status.assert_awaited_once_with(
-            "r1", ProgressStatus.COMPLETED.value, "vr1"
+            "r1", ProgressStatus.COMPLETED.value, "vr1", entities_owed=False
         )
 
 
@@ -2697,12 +2771,10 @@ class TestAlreadyIndexed:
             return True
 
         async def promote(record_id, status, vrid=None, *_a, **_k) -> int:
-            extraction = promoted_duplicate_extraction_status(status, rows[record_id])
-            if extraction is None:
-                return 0
+            fields = copy_enrichment_fields(status, rows[record_id], 0)
             queued = [r for k, r in rows.items() if k != record_id and r.get("indexingStatus") == ProgressStatus.QUEUED.value]
             for r in queued:
-                r.update(indexingStatus=status, virtualRecordId=vrid, extractionStatus=extraction)
+                r.update(indexingStatus=status, virtualRecordId=vrid, **fields)
             return len(queued)
 
         gp.get_document = AsyncMock(side_effect=get_document)
@@ -2829,12 +2901,10 @@ class TestReleasingQueuedCopies:
             if state["promotion_fails"]:
                 state["promotion_fails"] -= 1
                 return -1
-            extraction = promoted_duplicate_extraction_status(status, rows[record_id])
-            if extraction is None:
-                return 0
+            fields = copy_enrichment_fields(status, rows[record_id], 0)
             queued = [r for k, r in rows.items() if k != record_id and r.get("indexingStatus") == ProgressStatus.QUEUED.value]
             for r in queued:
-                r.update(indexingStatus=status, virtualRecordId=vrid, extractionStatus=extraction)
+                r.update(indexingStatus=status, virtualRecordId=vrid, **fields)
             return len(queued)
 
         gp.get_document = AsyncMock(side_effect=get_document)
@@ -2888,7 +2958,9 @@ class TestReleasingQueuedCopies:
         assert rows["r1"]["indexingStatus"] == ProgressStatus.COMPLETED.value, "still searchable"
         assert rows["r1"]["extractionStatus"] == ProgressStatus.FAILED.value
         assert rows["copy"]["indexingStatus"] == ProgressStatus.COMPLETED.value
-        assert rows["copy"]["extractionStatus"] == ProgressStatus.FAILED.value
+        # Searchable now; it owes the outcome the revision's follower writes (it never copies the twin's).
+        assert rows["copy"]["extractionStatus"] == ProgressStatus.NOT_STARTED.value
+        assert rows["copy"]["classifyOwed"] is True
 
     @pytest.mark.asyncio
     async def test_a_blip_on_the_last_attempts_check_never_fails_a_searchable_record(self) -> None:
@@ -4509,7 +4581,7 @@ class TestProcessEventErrors:
             events = await _collect_events(handler, EventTypes.NEW_RECORD.value, payload)
 
         gp.update_queued_duplicates_status.assert_awaited_once_with(
-            "r1", ProgressStatus.COMPLETED.value, "vr1"
+            "r1", ProgressStatus.COMPLETED.value, "vr1", entities_owed=False
         )
 
     @pytest.mark.asyncio
@@ -4551,12 +4623,13 @@ class TestProcessEventErrors:
             await _collect_events(handler, EventTypes.NEW_RECORD.value, payload)
 
         gp.update_queued_duplicates_status.assert_awaited_once_with(
-            "r1", ProgressStatus.EMPTY.value, "vr1"
+            "r1", ProgressStatus.EMPTY.value, "vr1", entities_owed=False
         )
 
     @pytest.mark.asyncio
-    async def test_finally_block_enable_multimodal_triggers_next_duplicate(self):
-        """When status is ENABLE_MULTIMODAL_MODELS, trigger next queued duplicate."""
+    @pytest.mark.parametrize("status", [ProgressStatus.ENABLE_MULTIMODAL_MODELS, ProgressStatus.FAILED])
+    async def test_finally_block_enable_multimodal_triggers_next_duplicate(self, status):
+        """When the copy ended unindexed (multimodal needed, or a settled refusal), the next queued duplicate gets its own turn."""
         handler = _make_handler()
         gp = handler.event_processor.graph_provider
         record_initial = {
@@ -4568,11 +4641,12 @@ class TestProcessEventErrors:
         record_final = {
             "_key": "r1",
             "virtualRecordId": "vr1",
-            "indexingStatus": ProgressStatus.ENABLE_MULTIMODAL_MODELS.value,
+            "indexingStatus": status.value,
             "mimeType": "application/pdf",
         }
         gp.get_document = AsyncMock(side_effect=[record_initial, record_final])
         gp.find_next_queued_duplicate = AsyncMock(return_value=None)
+        gp.update_queued_duplicates_status = AsyncMock(return_value=0)
 
         ep = handler.event_processor
         ep.on_event = MagicMock(return_value=_async_gen_events([
@@ -4593,6 +4667,37 @@ class TestProcessEventErrors:
             await _collect_events(handler, EventTypes.NEW_RECORD.value, payload)
 
         gp.find_next_queued_duplicate.assert_awaited_once_with("r1", raise_on_error=True)
+        gp.update_queued_duplicates_status.assert_not_awaited()  # the copies are not failed with it
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("broken", ["find_next_queued_duplicate", "publish"])
+    @pytest.mark.parametrize("sweep_after_s", [3600.0, 0.0])
+    async def test_a_refused_primary_whose_handoff_fails_leaves_its_copies_queued(
+        self, broken: str, sweep_after_s: float,
+    ) -> None:
+        """Behind a refused (FAILED) primary, a failed handoff fails no copy: they stay QUEUED for the stranded sweep.
+        With the sweep off (0) nothing would send them, so they are failed, as for any other failed handoff."""
+        handler = _make_handler()
+        gp = handler.event_processor.graph_provider
+        gp.get_document = AsyncMock(return_value={
+            "_key": "r1", "virtualRecordId": "vr1", "indexingStatus": ProgressStatus.FAILED.value,
+            "recordType": "MAIL",
+        })
+        gp.find_next_queued_duplicate = AsyncMock(return_value={"_key": "r2", "recordType": "MAIL"})
+        gp._create_reindex_event_payload = AsyncMock(return_value={"recordId": "r2"})
+        gp.update_queued_duplicates_status = AsyncMock(return_value=0)
+        if broken == "find_next_queued_duplicate":
+            gp.find_next_queued_duplicate.side_effect = RuntimeError("store down")
+        with patch.object(handler, "_publish_reindex_event", new_callable=AsyncMock) as publish, \
+             patch.object(type(record_module.messaging_env), "stranded_record_republish_after_seconds",
+                          new_callable=PropertyMock, return_value=sweep_after_s):
+            if broken == "publish":
+                publish.side_effect = RuntimeError("broker down")
+            await handler._release_queued_copies("r1")  # nothing to retry: the delivery is acked
+        if sweep_after_s:
+            gp.update_queued_duplicates_status.assert_not_awaited()
+        else:
+            gp.update_queued_duplicates_status.assert_awaited_once_with("r1", ProgressStatus.FAILED.value, "vr1")
 
     @pytest.mark.asyncio
     async def test_finally_block_record_none_in_db_logs_warning(self):
@@ -4790,7 +4895,7 @@ class TestReconcilePromotedDuplicates:
             "indexingStatus": ProgressStatus.COMPLETED.value,
             "mimeType": "application/pdf",
         }
-        gp.get_document = AsyncMock(side_effect=[record_initial, record_final])
+        gp.get_document = AsyncMock(side_effect=[record_initial, record_final, record_final])
         gp.update_queued_duplicates_status = AsyncMock(return_value=promoted)
         handler._reconcile_promoted_duplicates = AsyncMock()
 
@@ -4956,7 +5061,7 @@ class TestReconcilePendingFlag:
     def _flag_writes(gp) -> list:
         return [
             c.args[2][DUPLICATE_RECONCILE_PENDING_FIELD]
-            for c in gp.update_node.await_args_list
+            for c in [*gp.update_node.await_args_list, *gp.update_node_fields_if_match.await_args_list]
             if DUPLICATE_RECONCILE_PENDING_FIELD in c.args[2]
         ]
 
@@ -5032,7 +5137,8 @@ class TestReconcilePendingFlag:
 
         await handler._reconcile_pending_duplicates("r1", "vr1")
 
-        gp.update_node_fields_if_match.assert_not_awaited()
+        # Only the token-fenced clear: no re-arm write (which would set the flag).
+        gp.update_node_fields_if_match.assert_awaited_once()
         assert self._flag_writes(gp) == [False]
 
     @pytest.mark.asyncio
@@ -5053,6 +5159,7 @@ class TestReconcilePendingFlag:
         handler = _make_handler()
         gp = handler.event_processor.graph_provider
         gp.update_node = AsyncMock(side_effect=RuntimeError("graph down"))
+        gp.update_node_fields_if_match = AsyncMock(side_effect=RuntimeError("graph down"))
         gp.write_attempt_start = attempt_start_via(gp)
         handler._reconcile_promoted_duplicates = AsyncMock(return_value=True)
 
@@ -5603,6 +5710,46 @@ class TestFullHappyPath:
 # ===================================================================
 # Folder record skip
 # ===================================================================
+
+class TestFieldsOnlyRecordSkip:
+    """A release or iteration is its fields: every event that would index it marks it done and never reaches
+    parsing, classification or embedding, whatever started it."""
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("record_type", sorted(FIELDS_ONLY_RECORD_TYPES))
+    @pytest.mark.parametrize("event_type", [
+        EventTypes.NEW_RECORD.value, EventTypes.UPDATE_RECORD.value, EventTypes.REINDEX_RECORD.value,
+    ])
+    async def test_it_is_marked_done_without_running_the_pipeline(self, record_type: str, event_type: str) -> None:
+        handler = _make_handler()
+        gp = handler.event_processor.graph_provider
+        record = {
+            "_key": "r1",
+            "virtualRecordId": "vr1",
+            "indexingStatus": ProgressStatus.NOT_STARTED.value,
+            "recordType": record_type,
+            "mimeType": MimeTypes.BLOCKS.value,
+        }
+        gp.get_document = AsyncMock(return_value=record)
+        gp.update_node = AsyncMock(return_value=True)
+        gp.write_attempt_start = attempt_start_via(gp)
+        gp.update_queued_duplicates_status = AsyncMock(return_value=0)
+        handler.event_processor.on_event = MagicMock(side_effect=AssertionError("the pipeline ran"))
+
+        payload = {"recordId": "r1", "mimeType": MimeTypes.BLOCKS.value, "extension": "unknown",
+                   **({"forceReindex": True} if event_type == EventTypes.REINDEX_RECORD.value else {})}
+        events = await _collect_events(handler, event_type, payload)
+
+        assert [e.event for e in events] == ["parsing_complete", "indexing_complete"]
+        handler.event_processor.on_event.assert_not_called()
+        updates = gp.update_node.call_args.args[2]
+        assert updates["indexingStatus"] == ProgressStatus.COMPLETED.value
+        assert updates["extractionStatus"] == ProgressStatus.COMPLETED.value
+        assert updates["reason"] == user_errors.FIELDS_ONLY_NOTHING_TO_INDEX
+
+    def test_only_releases_and_iterations_are_fields_only(self) -> None:
+        assert FIELDS_ONLY_RECORD_TYPES == frozenset({"RELEASE", "ITERATION"})
+
 
 class TestFolderRecordSkip:
     """Folder / tree-node records are marked COMPLETED without indexing."""
@@ -6465,6 +6612,55 @@ class TestOnMessageAbandoned:
         # The broker's own account ("4 transient failures") is logged, not shown.
         assert updates["reason"] == user_errors.RETRIES_EXHAUSTED
 
+    @pytest.mark.asyncio
+    async def test_a_record_never_admitted_says_the_server_was_busy_not_that_it_failed(self) -> None:
+        from app.services.messaging.consumer_concurrency import (
+            ParseAdmissionTimeout,
+            backstop_give_up_reason,
+        )
+
+        handler = _make_handler()
+        gp = handler.event_processor.graph_provider
+        gp.get_document = AsyncMock(
+            return_value={"_key": "r1", "indexingStatus": ProgressStatus.QUEUED.value,
+                          "parsingStatus": ProgressStatus.NOT_STARTED.value}
+        )
+        gp.update_node = AsyncMock(return_value=True)
+        gp.write_attempt_start = attempt_start_via(gp)
+        gp.compare_and_set_indexing_status = AsyncMock(return_value=["r1"])
+
+        reason = backstop_give_up_reason(ParseAdmissionTimeout("parsing", 120), 9, 9)
+        await handler.on_message_abandoned(self._message(), reason=reason, attempts=9)
+
+        updates = gp.update_node.await_args.args[2]
+        assert updates["indexingStatus"] == ProgressStatus.FAILED.value
+        assert updates["reason"] == user_errors.SERVER_TOO_BUSY
+
+    @pytest.mark.asyncio
+    async def test_a_reason_written_for_people_is_the_one_the_record_keeps(self) -> None:
+        """A consumer that refused the record for a known cause (its memory need) gives that text; the record shows it
+        instead of the generic retries-exhausted one, which would send the user to Reindex a file that cannot fit."""
+        handler = _make_handler()
+        gp = handler.event_processor.graph_provider
+        gp.get_document = AsyncMock(
+            return_value={
+                "_key": "r1",
+                "indexingStatus": ProgressStatus.QUEUED.value,
+                "parsingStatus": ProgressStatus.NOT_STARTED.value,
+            }
+        )
+        gp.update_node = AsyncMock(return_value=True)
+        gp.write_attempt_start = attempt_start_via(gp)
+        gp.compare_and_set_indexing_status = AsyncMock(return_value=["r1"])
+
+        await handler.on_message_abandoned(
+            self._message(), reason="needs_more_memory", attempts=1, user_reason="This 190 MiB file needs about 9 GiB."
+        )
+
+        updates = gp.update_node.await_args.args[2]
+        assert updates["indexingStatus"] == ProgressStatus.FAILED.value
+        assert updates["reason"] == "This 190 MiB file needs about 9 GiB."
+
     @pytest.mark.parametrize(
         "settled_status",
         [
@@ -6935,7 +7131,7 @@ class TestRejectedTooLargeCounter:
     async def test_final_failure_refused_as_too_large_counts_once(self) -> None:
         counter, updates = await self._fail(_refused(too_large=True), final=True)
         counter.assert_called_once_with(400)
-        assert updates["reason"] == user_errors.FILE_TOO_LARGE
+        assert updates["reason"] == user_errors.stored_content_too_large("30 MB")
 
     @pytest.mark.asyncio
     async def test_attempt_that_will_be_retried_is_not_counted(self) -> None:
@@ -6960,7 +7156,7 @@ class TestRejectedTooLargeCounter:
         )
         counter.assert_called_once_with(400)
         assert updates["indexingStatus"] == ProgressStatus.FAILED.value
-        assert updates["reason"] == user_errors.FILE_TOO_LARGE
+        assert updates["reason"] == user_errors.stored_content_too_large("30 MB")
 
 
 GIVE_UP_REASON = backstop_give_up_reason(SameBytesSkipPending("r1: x"), 11, 10)
@@ -7202,3 +7398,40 @@ class TestAParseSlotWaitIsHandedBack:
             with pytest.raises(Exception) as raised:
                 await _collect_events(handler, EventTypes.NEW_RECORD.value, payload)
         self._assert_handed_back(handler, raised)
+
+
+class TestReleaseTriggers:
+    """The index-end release reconciles only when something was promoted or a flag is set; no copy event does."""
+
+    @staticmethod
+    def _handler(record: dict, promoted: int) -> tuple:
+        handler = _make_handler()
+        gp = handler.event_processor.graph_provider
+        gp.get_document = AsyncMock(return_value=record)
+        gp.update_queued_duplicates_status = AsyncMock(return_value=promoted)
+        gp.get_records_by_virtual_record_id = AsyncMock(return_value=["r1", "copy"])
+        handler._reconcile_pending_duplicates = AsyncMock()
+        handler.request_code_edge_builds_for_copies = AsyncMock()
+        return handler, gp
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("extra", [{}, {"classifyOwed": True, "extractionStatus": "NOT_STARTED"}], ids=["twin", "owing-copy"])
+    async def test_nothing_promoted_and_no_flag_reconciles_nothing(self, extra: dict) -> None:
+        record = {"_key": "r1", "indexingStatus": "COMPLETED", "virtualRecordId": "vr1", **extra}
+        handler, gp = self._handler(record, promoted=0)
+
+        await handler._release_queued_copies("r1")
+
+        handler._reconcile_pending_duplicates.assert_not_awaited()
+        gp.get_records_by_virtual_record_id.assert_not_awaited()  # `_has_copies` belongs to the classify end only
+
+    @pytest.mark.asyncio
+    async def test_a_promotion_or_a_standing_flag_reconciles_once(self) -> None:
+        record = {"_key": "r1", "indexingStatus": "COMPLETED", "virtualRecordId": "vr1"}
+        handler, _ = self._handler(record, promoted=2)
+        await handler._release_queued_copies("r1")
+        handler._reconcile_pending_duplicates.assert_awaited_once_with("r1", "vr1")
+
+        handler, _ = self._handler({**record, DUPLICATE_RECONCILE_PENDING_FIELD: True}, promoted=0)
+        await handler._release_queued_copies("r1")
+        handler._reconcile_pending_duplicates.assert_awaited_once_with("r1", "vr1")

@@ -357,6 +357,8 @@ async def test_input_artifacts_the_loop_is_told_which_files_came_with_the_turn_n
         ("ACCOUNT_NOT_OWNED", "model_access"),
         ("ENGINE_PROFILE_WIDENING", "engine_profile"),
         ("ENGINE_UNAVAILABLE", "engine_unavailable"),
+        ("ENGINE_SANDBOX_MISSING", "engine_unavailable"),
+        ("ENGINE_RUNS_OFF", "engine_unavailable"),
         (None, None),
     ],
 )

@@ -33,6 +33,7 @@ from app.services.messaging.kafka.utils.utils import KafkaUtils
 from app.services.messaging.postgres.consumer import _INDEX_POOL, PgMessagingConsumer
 from app.services.messaging.worker_loop import WorkerLoop
 from app.utils.structured_logging import DefaultLoggingProvider
+from tests.support.eventually import until
 from tests.unit.config.file_types import gen_pinned_decisions as gen
 from tests.unit.services.messaging.test_indexing_end import _Tracker
 from tests.unit.services.messaging.test_indexing_message_binding import (
@@ -167,14 +168,33 @@ async def test_a_cut_reports_the_grown_budget(broker: str, caplog: pytest.LogCap
     assert (end.error_class, end.timeout_s) == ("timeout", 1.0)
 
 
+@pytest.mark.parametrize("start_delay_s", [0.0, 0.3], ids=["worker-starts-at-once", "worker-starts-late"])
 async def test_postgres_cuts_on_its_claim_loop_while_the_worker_is_blocked(
-    worker: WorkerLoop, monkeypatch: pytest.MonkeyPatch,
+    worker: WorkerLoop, monkeypatch: pytest.MonkeyPatch, start_delay_s: float,
 ) -> None:
-    """The cut, the lease renewal and the release stay on the claim loop: a worker blocked by a synchronous call does
-    not hold the record's lease or slot past its budget."""
-    monkeypatch.setenv("RECORD_PROCESSING_TIMEOUT", "0.1")
+    """The cut, the lease renewal and the release stay on the claim loop: a worker blocked by a synchronous call does not hold the
+    cluster slot past its budget. The record lease stays held, and renewed, until the handler has returned and cleaned up: the rest
+    of its body still writes the record.
+
+    The cut is made once the handler is running (the budget is expired by the test, not by a clock that a loaded host can outrun:
+    a handler the worker loop had not yet started when a short budget ran out is "never started", and releases at once), and
+    ``start_delay_s`` makes the worker loop slow to start it."""
+    monkeypatch.setenv("RECORD_PROCESSING_TIMEOUT", "3600")
     unblock = threading.Event()
-    released: list[str] = []
+    started = threading.Event()
+    block_ended = threading.Event()
+    released: list[tuple[str, bool]] = []   # (pool, whether the handler's synchronous call had returned)
+    budgets: list[asyncio.Timeout] = []
+
+    real_armed = record_budget.armed
+
+    @contextlib.asynccontextmanager
+    async def spy(timeout: asyncio.Timeout, seconds: float) -> AsyncIterator[record_budget.RecordBudget]:
+        budgets.append(timeout)
+        async with real_armed(timeout, seconds) as armed:
+            yield armed
+
+    monkeypatch.setattr(record_budget, "armed", spy)
 
     class Manager:
         async def try_acquire(self, pool: str, owner: str, limit: int, seconds: float) -> bool:
@@ -184,19 +204,38 @@ async def test_postgres_cuts_on_its_claim_loop_while_the_worker_is_blocked(
             return dict.fromkeys(leases, True)
 
         async def release(self, pool: str, owner: str) -> None:
-            released.append(pool)
+            released.append((pool, block_ended.is_set()))
 
     async def handler(_msg: object) -> AsyncIterator[SimpleNamespace]:
-        unblock.wait(10)  # blocks the worker loop itself, as a synchronous parse would
+        started.set()
+        unblock.wait(30)  # blocks the worker loop itself, as a synchronous parse would
+        block_ended.set()
         yield SimpleNamespace(event=IndexingEvent.INDEXING_COMPLETE)
 
     consumer = PgMessagingConsumer(LOG, PG_CFG, indexing=True, worker=worker, concurrency_manager=Manager())  # type: ignore[arg-type]
     consumer.message_handler = handler
     consumer.running = True  # the cluster slot is taken only while the consumer runs
+    real_on_worker = consumer._on_worker
+
+    async def late(make: Any) -> Any:  # noqa: ANN401
+        async def delayed() -> Any:  # noqa: ANN401
+            await asyncio.sleep(start_delay_s)
+            return await make()
+
+        return await real_on_worker(delayed)
+
+    monkeypatch.setattr(consumer, "_on_worker", late)
+    run = asyncio.create_task(
+        consumer._drive_indexing(SimpleNamespace(payload={"recordId": "r1"}, org_ctx=None, requestId="r"), "m:1")
+    )
     try:
-        with pytest.raises(TimeoutError):
-            await consumer._drive_indexing(SimpleNamespace(payload={"recordId": "r1"}, org_ctx=None, requestId="r"), "m:1")
-        assert sorted(released) == sorted(["record:r1", _INDEX_POOL]), released
-        assert not unblock.is_set(), "cut while the worker was still blocked"
+        assert await until(started.is_set, timeout=30.0)   # the handler is blocking the worker loop
+        budgets[0].reschedule(asyncio.get_running_loop().time())   # the budget ends now
+        assert await until(lambda: (_INDEX_POOL, False) in released, timeout=30.0)   # the slot, while the worker is still blocked
+        done, _ = await asyncio.wait({run}, timeout=1.0)   # a held record stays held however long we look: only a premature end shows
+        assert not done and [p for p, _ in released] == [_INDEX_POOL], released   # the record is still held
     finally:
         unblock.set()
+    with pytest.raises(TimeoutError):
+        await asyncio.wait_for(run, 30)
+    assert released == [(_INDEX_POOL, False), ("record:r1", True)], released

@@ -210,7 +210,15 @@ RUN --mount=type=cache,target=/var/cache/apt,sharing=locked \
     fonts-noto-cjk \
     # ripgrep: storage search runs grep stages through it (multi-threaded).
     ripgrep \
-    && rm -rf /var/lib/apt/lists/* /tmp/* /var/tmp/*
+    # Tesseract: the local OCR backend (app/modules/ocr). OCRmyPDF comes from PyPI: Debian's package
+    # depends on Ghostscript (AGPL), which the OCR route never uses; the check below keeps it out.
+    tesseract-ocr \
+    tesseract-ocr-osd \
+    tesseract-ocr-eng \
+    # Its Hindi model: the CPU chain reads Devanagari lines with it.
+    tesseract-ocr-hin \
+    && rm -rf /var/lib/apt/lists/* /tmp/* /var/tmp/* \
+    && ! command -v gs && test "$(dpkg -l | grep -c ghostscript)" = 0
 
 # Node.js comes from the digest-pinned official image, not a remote setup script piped to a shell (SEC-D-11).
 COPY --from=node-runtime /usr/local/bin/node /usr/local/bin/node

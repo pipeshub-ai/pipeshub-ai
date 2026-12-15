@@ -1,4 +1,5 @@
 import { getConversationRepository } from '../../conversation';
+import { unusedCitationIds } from '../../conversation/citations';
 import { getNotificationRepository } from '../../notification';
 import type {
   AttachmentEraser,
@@ -71,6 +72,10 @@ export class PgHarnessConversationEraser
         orgId,
         listed,
         (recordIds) => repo.markAttachmentsRemoved(orgId, sessionId, recordIds),
+        (recordIds) =>
+          repo.listCarriedAttachments(orgId, recordIds, sessionId, {
+            liveOnly: true,
+          }),
       );
       const citationIds = [
         ...new Set(
@@ -83,9 +88,14 @@ export class PgHarnessConversationEraser
       ];
       let citations = 0;
       for (const batch of chunks(citationIds, BATCH)) {
-        citations += await repo.deleteCitations(batch, orgId);
+        const gone = await unusedCitationIds(batch, (wanted) =>
+          repo.citationIdsInUse(orgId, wanted, { exceptSession: sessionId }),
+        );
+        if (gone.length) citations += await repo.deleteCitations(gone, orgId);
       }
-      const removed = await repo.discardSession(sessionId, orgId);
+      const removed = await repo.discardSession(sessionId, orgId, undefined, {
+        onlyDeleted: true,
+      });
       // A scheduled run's inbox notice links to its conversation by id (CLEANUP-3): it goes with it.
       await getNotificationRepository().eraseForConversation(orgId, sessionId);
       return {

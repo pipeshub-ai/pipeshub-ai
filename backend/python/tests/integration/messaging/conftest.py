@@ -2,7 +2,7 @@
 
 These tests need Docker services:
 
-  docker compose -f deployment/docker-compose/docker-compose.integration.messaging.yml up -d
+  docker compose -f deployment/docker-compose/integration/docker-compose.integration.messaging.yml up -d
   cd backend/python && REDIS_IT_HOST=localhost KAFKA_IT_BOOTSTRAP=localhost:29192 \
     pytest tests/integration/messaging -m integration
 

@@ -1,6 +1,6 @@
 """A Redis filter on a field the index lacks must be refused, never widened.
 
-Requires: docker compose -f deployment/docker-compose/docker-compose.integration.vector-db.yml up -d
+Requires: docker compose -f deployment/docker-compose/integration/docker-compose.integration.vector-db.yml up -d
 Run: pytest tests/integration/vector_db/test_redis_unindexed_filter.py -m integration --timeout=120
 
 RediSearch's default query dialect (1) drops a clause on a field that is not in the

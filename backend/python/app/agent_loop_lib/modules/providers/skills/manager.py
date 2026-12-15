@@ -12,6 +12,7 @@ from app.agent_loop_lib.modules.providers.skills.base import (
     CandidateEdits,
     Skill,
     SkillCandidate,
+    SkillConflictError,
     SkillFilter,
     SkillInUseError,
     SkillMatch,
@@ -37,6 +38,8 @@ from app.agent_loop_lib.modules.providers.skills.tracker import SkillUsageTracke
 from app.agent_loop_lib.modules.providers.skills.validator import SkillValidator
 
 if TYPE_CHECKING:
+    from collections.abc import Mapping
+
     from app.agent_loop_lib.core.types import AgentResult
     from app.agent_loop_lib.eval.decision_trace import DecisionTraceEntry
     from app.agent_loop_lib.modules.providers.skills.evaluator import SkillEvaluator
@@ -162,14 +165,14 @@ class SkillManager:
             await self._tracker.record_activation(name, session_id)
         return skill
 
-    async def load_resource(self, name: str, path: str) -> str:
-        """Tier 3 — a bundled resource file's contents."""
+    async def load_resource(self, name: str, path: str) -> str | bytes:
+        """Tier 3 — a bundled resource file's contents: text, or the bytes of a binary file."""
         content = await self._store.get_resource(name, path)
         if content is None:
             raise RegistryError(f"Resource {path!r} not found for skill {name!r}")
         return content
 
-    async def get_resources(self, name: str) -> dict[str, str]:
+    async def get_resources(self, name: str) -> dict[str, str | bytes]:
         """Bulk read of every bundled resource for `name` — `{path:
         content}`. Delegates to the store's `get_resources` (see
         `SkillReader.get_resources`); `SkillBundleResolver` calls this
@@ -209,7 +212,7 @@ class SkillManager:
 
     async def create(
         self, name: str, content: str, category: str | None = None, subcategory: str | None = None,
-        resources: dict[str, str] | None = None, *, provenance: SkillProvenance | None = None,
+        resources: Mapping[str, str | bytes] | None = None, *, provenance: SkillProvenance | None = None,
         change_note: str | None = None, approved_by: str | None = None,
     ) -> SkillMetadata:
         # Passed only when there is one: a store that records no provenance (or no history) keeps its own signature.
@@ -255,22 +258,24 @@ class SkillManager:
         return ok
 
     async def delete(self, name: str, *, detach: bool = False) -> bool:
+        # The first read binds the whole delete to one skill. Usage is read by name, so
+        # it belongs to that skill only while the binding still holds after it: a name
+        # created again in between is a conflict before any usage decides or is returned.
+        binding = await self._store.deletion_binding(name)
         usage = await self._store.get_referential_usage(name)
-        if usage.required_by_skills:
+        if binding is not None and await self._store.deletion_binding(name) != binding:
+            raise SkillConflictError(name, current_updated_at=0)
+        if usage.has_dependent_skills or (usage.has_agents and not detach):
             raise SkillInUseError(
                 name,
                 used_by_agents=list(usage.used_by_agents),
                 required_by_skills=list(usage.required_by_skills),
+                other_agent_count=usage.other_agent_count,
+                other_skill_count=usage.other_skill_count,
             )
-        if usage.used_by_agents and not detach:
-            raise SkillInUseError(
-                name,
-                used_by_agents=list(usage.used_by_agents),
-                required_by_skills=list(usage.required_by_skills),
-            )
-        if usage.used_by_agents and detach:
+        if usage.has_agents and detach:
             await self._store.detach_from_agents(name)
-        ok = await self._store.delete_skill(name)
+        ok = await self._store.delete_skill(name, expected=binding)
         if ok:
             self._catalog.pop(name, None)
             await self._index.remove_entry(name)
@@ -366,7 +371,7 @@ class SkillManager:
 
     # ---- Resource management -----------------------------------------------
 
-    async def write_resource(self, name: str, path: str, content: str) -> bool:
+    async def write_resource(self, name: str, path: str, content: str | bytes) -> bool:
         return await self._store.write_resource(name, path, content)
 
     async def remove_resource(self, name: str, path: str) -> bool:

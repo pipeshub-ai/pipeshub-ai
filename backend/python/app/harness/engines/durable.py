@@ -38,6 +38,7 @@ from app.harness.assembly.assembler import (
     PipesHubRuntimeAssembler,
     first_use_preparer_of,
     late_effect,
+    late_rule,
     lazy_servers,
     load_run_tools,
     run_memory,
@@ -76,6 +77,8 @@ from app.harness.engines.inputs import run_input_source
 from app.harness.engines.instructions import (
     engine_answer_language,
     engine_task_instructions,
+    engine_time_line,
+    org_instructions,
 )
 from app.harness.engines.org_references import attempt_references
 from app.harness.engines.presenter import PipesHubEngineRunPresenter, SessionRevisions
@@ -99,6 +102,7 @@ from app.harness.labels import (
     inherited_fields,
     inherited_grants,
     inherited_label,
+    spec_pins_history,
 )
 from app.harness.memories import recalled_event_for, source_free
 from app.harness.quarantine import bind_summarizer
@@ -122,6 +126,7 @@ from app.harness.repositories import (
 )
 from app.harness.run_gates import RunCitationSources
 from app.harness.run_policy.resolved import bind_run_tuning
+from app.harness.schedules import SCHEDULE_CREATE_TOOL, schedule_asks, schedule_reader
 from app.harness.site_uploads import SiteUploads
 from app.harness.skills.pinned_labels import (
     MountedSkills,
@@ -195,7 +200,6 @@ from harness_core.memories import (
     render_memories,
     with_memory,
 )
-from harness_core.provenance.rules import MCP_RULE
 from harness_core.provenance.stamp import ProvenanceStamp
 from harness_core.security.classification import UNCONFIGURED, Classification
 from harness_core.skills.materializer import TarSkillMaterializer
@@ -390,6 +394,12 @@ def engine_lazy_tools_threshold() -> int:
     return int(raw)
 
 
+def engine_late_rule(registry: ToolRegistry, lazy: LazyMcpServers) -> Callable[[str], ProvenanceRule | None]:
+    """The engine stamp's rule for a tool its port admits mid-run (``engine_lazy_port``'s ``late``), from the same
+    ``late_effect``, so whatever the port runs is recorded by its kind."""
+    return lambda name: late_rule(registry, name, lazy)
+
+
 def engine_lazy_port(
     registry: ToolRegistry, catalog: Any, lazy: LazyMcpServers, allowed: Callable[[ToolEffect], bool],  # noqa: ANN401
 ) -> dict[str, Any]:
@@ -440,8 +450,10 @@ def engine_disclosure(
     if mode == "eager" or not lazy_tools_enabled():
         return None
     first_use = lazy is not None and bool(lazy)
-    small = mode is None and len(names) <= engine_lazy_tools_threshold()
-    if small and not first_use:
+    # On-demand toolsets (ADR-SCH-03 D8) are always found through the search and never counted toward the threshold.
+    on_demand = registry.on_demand_tool_names() & names
+    small = mode is None and len(names - on_demand) <= engine_lazy_tools_threshold()
+    if small and not first_use and not on_demand:
         return None
     kept = {"skills"} if mode == "filesystem" else {"skills", *essential}
     grouped = {n for g in registry.toolsets() for n in g.tool_names}
@@ -450,7 +462,7 @@ def engine_disclosure(
         if small
         else {n for g in registry.toolsets() if g.name not in kept for n in g.tool_names if n in names}
         | ({n for n in names if n not in grouped} if mode == "filesystem" else set())
-    ) | (lazy.granted_names() if lazy is not None else frozenset())
+    ) | on_demand | (lazy.granted_names() if lazy is not None else frozenset())
 
     async def rank(query: str, limit: int) -> Ranked:
         """The grant's matches, best first. Each is built before it counts toward ``limit`` (D-LAZY-4): a match its
@@ -475,8 +487,14 @@ def engine_disclosure(
             ranked.append(name)
         return Ranked(ranked, held)
 
-    lines = tuple(sources.lines()) if sources is not None else ()
+    # The on-demand lines first: the description names at most SOURCES_LISTED_MAX lines.
+    lines = (*_on_demand_lines(registry, on_demand), *(sources.lines() if sources is not None else ()))
     return LazyDisclosure(deferred, rank, lines, always=first_use) if deferred or first_use else None
+
+
+def _on_demand_lines(registry: ToolRegistry, on_demand: frozenset[str]) -> list[str]:
+    """An on-demand toolset's one line for ``search_tools``' description, so the engine knows what it can find."""
+    return [f"{g.name}: {g.description}" for g in registry.toolsets() if g.on_demand and set(g.tool_names) & on_demand]
 
 
 def engine_checkout(claim: NodeClaim, context: Any) -> GitCheckout | None:  # noqa: ANN401 - the legacy AgentContext
@@ -498,10 +516,11 @@ def engine_checkout(claim: NodeClaim, context: Any) -> GitCheckout | None:  # no
 
 
 def engine_grant(registry: ToolRegistry, effects: dict[str, ToolEffect], allowed: Callable[[ToolEffect], bool]) -> dict[str, ToolEffect]:
-    """What an engine may call of a run's catalog: the profile's classes, never the loop's own tools."""
+    """What an engine may call of a run's catalog: the profile's classes, never the loop's own tools and never a
+    retired tool name, which the loop answers for saved calls and nothing offers."""
     granted: dict[str, ToolEffect] = {}
     for name, effect in effects.items():
-        if name in _META_TOOLS or not allowed(effect):
+        if name in _META_TOOLS or registry.is_hidden(name) or not allowed(effect):
             continue
         if is_loop_internal(registry.resolve_by_name(name), registry.tags_for_name(name)):
             continue
@@ -655,6 +674,8 @@ class PipesHubEngineAssembler:
                     memory=run_memory(run, claim, log),
                     check_skills=False,
                     plan=False,
+                    # ADR-MEM-04 D4: a forget is asked for in chat, of the chat's own model.
+                    forget=False,
                     log=log,
                     lazy_mcp=mcp_at_first_use(policy.tool_disclosure(), deep=False),
                 )
@@ -672,7 +693,10 @@ class PipesHubEngineAssembler:
                 await citations.restore(await attempt.run_events())
                 memory = await engine_memory(run, claim, log)
                 mounted = await mounted_skills(
-                    _pins(claim) if self._engines.skill_bundles_for is not None else (),
+                    # The run's own narrowing (a room's run withholds the asker's own skills) holds for what it mounts too.
+                    tuple(p for p in _pins(claim) if p.name in tools.run.skills)
+                    if self._engines.skill_bundles_for is not None
+                    else (),
                     env.context.graph_provider,
                     claim,
                     log,
@@ -766,7 +790,9 @@ class PipesHubEngineAssembler:
                 if isinstance(runtime.child_result, EngineChildResult)
                 else runtime.child_result
             ),
-            task_facts=named_repositories_line(named),
+            task_facts="\n\n".join(
+                line for line in (named_repositories_line(named), engine_time_line(run.prompt_time, run.timezone)) if line
+            ),
         )
         log.info(
             "engine.assembly",
@@ -873,6 +899,7 @@ class PipesHubEngineAssembler:
             tool_names={effect.tool_id: name for name, effect in granted.items()},
             inherited=inherited_label(claim.spec),
             inherited_fields=inherited_fields(claim.spec),
+            pinned_run=claim.run_id if spec_pins_history(claim.spec) else None,
         )
         ledger = GrantingLedger(sessions, inherited_grants(claim.spec, enabled=conversation_grants))
 
@@ -928,6 +955,8 @@ class PipesHubEngineAssembler:
                 cap_bytes=repositories.fetcher.config.repo_max_bytes, push=checkout if pushes is not None else None,
                 log=log, references=shelf, hosts=repositories.hosts,
             )
+        # ADR-SCH-01 D2: a schedule the engine proposes asks the person every time, whatever the grants under it say.
+        guarded = schedule_asks(guarded, offered=registry.has(SCHEDULE_CREATE_TOOL), read=schedule_reader(registry))
         # Whether the run's knowledge reads and exports may go ahead (an edition's gate; this build's lets all through).
         knowledge = knowledge_access_gate().gate(guarded, route=route, claim=claim, log=log)
         guarded = knowledge.policy
@@ -1030,7 +1059,7 @@ class PipesHubEngineAssembler:
             provenance=ProvenanceStamp.for_tools(
                 [*served, *catalog.deferred()], rules, journal=claim.journal_accepts(PROVENANCE_RECORDS),
                 sources_of=call_provenance, log=log,
-                late_rule=(lambda name: MCP_RULE if lazy.owns(name) else None) if lazy is not None else None,
+                late_rule=engine_late_rule(registry, lazy) if lazy is not None else None,
                 # WP83-FU-3: a page from an address only the org reaches is not public.
                 review=PageReview(reachability, log=log) if reachability is not None else None,
             ),
@@ -1077,7 +1106,12 @@ class PipesHubEngineAssembler:
             idempotent={effect.tool_id: effect.idempotent for effect in served.values()},
             skills=mounted.pins,
             instructions=gated_instructions(
-                with_memory(engine_task_instructions(claim.spec.run_kind) + mounted_skills_instructions(mounted), memory),
+                with_memory(
+                    engine_task_instructions(claim.spec.run_kind)
+                    + mounted_skills_instructions(mounted)
+                    + org_instructions(env.context.custom_instructions),
+                    memory,
+                ),
                 claim.spec,
             ),
             workspaces=workspaces,

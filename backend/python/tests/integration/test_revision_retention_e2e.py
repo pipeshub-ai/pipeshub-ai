@@ -5,7 +5,7 @@ The pointer page (``get_revision_pointers``), the holders' revisions
 is on (``stage_states_unheld_revisions`` and its re-checking delete), with a
 trashed holder and a revision still held by one record of two.
 
-  docker compose -f deployment/docker-compose/docker-compose.integration.graph-db.yml \
+  docker compose -f deployment/docker-compose/integration/docker-compose.integration.graph-db.yml \
     up -d --wait neo4j-graph-it arango-graph-it
   cd backend/python && pytest tests/integration/test_revision_retention_e2e.py -m integration
 

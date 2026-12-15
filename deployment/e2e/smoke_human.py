@@ -25,12 +25,22 @@ if TYPE_CHECKING:
 RUN_DIR = Path(sys.argv[1]).resolve() if __name__ == "__main__" else Path()
 if __name__ == "__main__":
     os.environ["E2E_STATE_DIR"] = str(RUN_DIR.parent)
+# The runner's directory holds a ``scripts.py``; left on ``sys.path`` (or as ``sys.modules["scripts"]``) by an importing test it breaks every later
+# ``scripts.<name>`` import of ``backend/python/scripts``. A run needs the directory for good; an import by a test gets it for these two imports only.
+_PATH, _SCRIPTS = list(sys.path), sys.modules.get("scripts")
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "integration-tests/harness/e2e"))
 
 from lane import Api, Frame, Stack, StackError, wait_until  # noqa: E402
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from human_pages import KNOWLEDGE  # noqa: E402
+
+if __name__ != "__main__":
+    sys.path[:] = _PATH
+    if _SCRIPTS is None:
+        sys.modules.pop("scripts", None)
+    else:
+        sys.modules["scripts"] = _SCRIPTS
 
 TERMINAL = frozenset({"RUN_FINISHED", "RUN_ERROR", "complete", "error"})
 PROCESSES = {"connectors": "http://localhost:8088/health", "query": "http://localhost:8000/health",
@@ -547,9 +557,22 @@ def approval(stack: Stack) -> None:
           f"run {run} ended {frames[-1].type if frames else 'none'}")
 
 
+def saved_reply(frames: list[Frame]) -> str:
+    """The reply Node's final frame saved (``RUN_FINISHED``'s conversation, its last message that is not the
+    person's); "" when the stream ends otherwise or saved none."""
+    last = frames[-1] if frames else None
+    if last is None or last.type != "RUN_FINISHED":
+        return ""
+    messages = ((last.data.get("result") or {}).get("conversation") or {}).get("messages") or []
+    replies = [m for m in messages if isinstance(m, dict) and m.get("messageType") != "user_query"]
+    return str(replies[-1].get("content") or "") if replies else ""
+
+
 def shown_answer(frames: list[Frame]) -> str:
     """The answer as the web app leaves it on screen: a message the stream retracted (#4442: its end says
-    ``discarded``, or a ``message_discarded`` names it) is taken away, and the final answer snapshot is shown."""
+    ``discarded``, or a ``message_discarded`` names it) is taken away, and the final answer snapshot is shown. A chat
+    turn's final snapshot carries no answer (the relay sends its progress only): the web app then shows the reply
+    the final frame saved."""
     gone = {f.data.get("messageId") for f in frames if f.type == "TEXT_MESSAGE_END" and f.data.get("discarded")}
     gone |= {(f.data.get("value") or {}).get("messageId") for f in frames
              if f.type == "CUSTOM" and f.name == "message_discarded"}
@@ -557,7 +580,9 @@ def shown_answer(frames: list[Frame]) -> str:
                    if f.type == "TEXT_MESSAGE_CONTENT" and f.data.get("messageId") not in gone)
     finals = [str((f.data.get("snapshot") or {}).get("answer") or "") for f in frames
               if f.type == "STATE_SNAPSHOT" and (f.data.get("snapshot") or {}).get("final")]
-    return kept + "".join(finals)
+    if any(finals):
+        return kept + "".join(finals)
+    return saved_reply(frames) or kept
 
 
 def shown_outcome(frames: list[Frame]) -> dict[str, Any]:

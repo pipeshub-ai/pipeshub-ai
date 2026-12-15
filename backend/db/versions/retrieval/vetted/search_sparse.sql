@@ -71,22 +71,29 @@ BEGIN
     -- at most 200,000 postings in all: the exhaustive sum below (v_j = 0) is the cheapest way, unless the arms admit so few points
     -- (at most 100,000 divided by the number of terms, and at most twice as many probes as postings, each of which the sum would
     -- otherwise check) that scoring those points directly is cheaper
-    -- (they are counted group by group, a duplicate twice)
+    -- (they are counted group by group, a duplicate twice, and only until there are more than v_k)
     v_k := div(100000, v_nt);
     v_tot := (SELECT sum(u) FROM unnest(v_df) u);
     v_big := v_tot > 200000;
     IF NOT (p_apps IS NULL AND p_groups IS NULL AND p_roots IS NULL AND p_direct IS NULL) THEN
-      SELECT count(*) INTO v_nc FROM (SELECT 1 FROM (
-             SELECT m.group_key FROM retrieval.group_members m
-              WHERE m.org_id = v_org AND m.collection_id = p_collection AND m.kind = 1 AND m.member_id = ANY(p_apps)
-             UNION ALL SELECT m.group_key FROM retrieval.group_members m
-              WHERE m.org_id = v_org AND m.collection_id = p_collection AND m.kind = 2 AND m.member_id = ANY(p_groups)
-             UNION ALL SELECT m.group_key FROM retrieval.group_members m
-              WHERE m.org_id = v_org AND m.collection_id = p_collection AND m.kind = 3 AND m.member_id = ANY(p_roots)
-             UNION ALL SELECT unnest(p_direct)) g
-           CROSS JOIN LATERAL (SELECT 1 FROM retrieval.points p
-                                WHERE p.org_id = v_org AND p.collection_id = p_collection AND p.group_key = g.group_key LIMIT v_k + 1) x
-           LIMIT v_k + 1) c;
+      -- one statement per arm: under a UNION ALL of the arms the planner reads an arm's every key (a bitmap over all of an
+      -- org-wide reader's groups) before the LIMIT can stop, where an index scan of one arm stops at the first v_k + 1 points
+      v_nc := 0;
+      FOR v_i IN 1..3 LOOP
+        EXIT WHEN v_nc > v_k;
+        SELECT v_nc + count(*) INTO v_nc FROM (SELECT 1 FROM retrieval.group_members m
+               CROSS JOIN LATERAL (SELECT 1 FROM retrieval.points p
+                                    WHERE p.org_id = v_org AND p.collection_id = p_collection AND p.group_key = m.group_key LIMIT v_k + 1) x
+               WHERE m.org_id = v_org AND m.collection_id = p_collection AND m.kind = v_i
+                 AND m.member_id = ANY(CASE v_i WHEN 1 THEN p_apps WHEN 2 THEN p_groups ELSE p_roots END)
+               LIMIT v_k + 1) c;
+      END LOOP;
+      IF v_nc <= v_k THEN
+        SELECT v_nc + count(*) INTO v_nc FROM (SELECT 1 FROM unnest(p_direct) AS g(group_key)
+               CROSS JOIN LATERAL (SELECT 1 FROM retrieval.points p
+                                    WHERE p.org_id = v_org AND p.collection_id = p_collection AND p.group_key = g.group_key LIMIT v_k + 1) x
+               LIMIT v_k + 1) c;
+      END IF;
     END IF;
     IF v_nc <= v_k AND (v_big OR v_nc * v_nt <= 2 * v_tot) THEN
       RETURN QUERY

@@ -69,8 +69,8 @@ ROWS: dict[str, Row] = {
     # Main's custom-server logos (#4430's follow-up): the people who may edit the server, inside its org.
     "set logo": Row("PUT", "/instances/{instance_id}/logo", A_HTTP, 400, admin=True, mutates_instance=True, body={"logo": "data:image/png;base64,AA=="}),
     "remove logo": Row("DELETE", "/instances/{instance_id}/logo", A_HTTP, 200, admin=True, mutates_instance=True),
-    "authenticate": Row("POST", "/instances/{instance_id}/authenticate", A_HTTP, 200, body={"apiToken": "t"}),
-    "update credentials": Row("PUT", "/instances/{instance_id}/credentials", A_HTTP, 200, body={"apiToken": "t"}),
+    "authenticate": Row("POST", "/instances/{instance_id}/authenticate", A_HTTP, 200, body={"apiToken": "tok-1"}),
+    "update credentials": Row("PUT", "/instances/{instance_id}/credentials", A_HTTP, 200, body={"apiToken": "tok-1"}),
     "remove credentials": Row("DELETE", "/instances/{instance_id}/credentials", A_HTTP, 200),
     "auto authenticate": Row("POST", "/instances/{instance_id}/auto-authenticate", A_SHARED, 200),
     "reauthenticate": Row("POST", "/instances/{instance_id}/reauthenticate", A_HTTP, 200),
@@ -85,9 +85,9 @@ ROWS: dict[str, Row] = {
     # Main's per-user rules for the server's tools (#4256): the caller's own, never the instance.
     "my tool rules": Row("GET", "/instances/{instance_id}/my-tool-rules", A_HTTP, 200),
     "update my tool rules": Row("PUT", "/instances/{instance_id}/my-tool-rules", A_HTTP, 200, body={"tools": {}}),
-    "agent authenticate": Row("POST", "/agents/{agent_key}/instances/{instance_id}/authenticate", A_HTTP, 200, body={"apiToken": "t"}),
+    "agent authenticate": Row("POST", "/agents/{agent_key}/instances/{instance_id}/authenticate", A_HTTP, 200, body={"apiToken": "tok-1"}),
     "agent update credentials": Row(
-        "PUT", "/agents/{agent_key}/instances/{instance_id}/credentials", A_HTTP, 200, body={"apiToken": "t"}
+        "PUT", "/agents/{agent_key}/instances/{instance_id}/credentials", A_HTTP, 200, body={"apiToken": "tok-1"}
     ),
     "agent remove credentials": Row("DELETE", "/agents/{agent_key}/instances/{instance_id}/credentials", A_HTTP, 200),
     "agent reauthenticate": Row("POST", "/agents/{agent_key}/instances/{instance_id}/reauthenticate", A_HTTP, 200),

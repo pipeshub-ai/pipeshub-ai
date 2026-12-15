@@ -6,9 +6,8 @@ import { Badge, Flex, Link, Text } from '@radix-ui/themes';
 import { useIsMobile } from '@/lib/hooks/use-is-mobile';
 import { ConnectorsApi } from '../../api';
 import type { CodeGraphRepo, CodeGraphStatus } from '../../types';
-
-/** The code graph explorer, while it is switched on for this build. */
-const GRAPH_EXPLORER_ACTIVE = process.env.NEXT_PUBLIC_GRAPH_EXPLORER_ACTIVE === 'true';
+import { GRAPH_EXPLORER_ACTIVE } from '@/app/(main)/graph/active';
+import { selectKnowledgeGraphEnabled, useFeatureFlagsStore } from '@/lib/store/feature-flags-store';
 
 type BadgeColor = React.ComponentProps<typeof Badge>['color'];
 
@@ -31,6 +30,7 @@ const STATUS_COLOR: Record<CodeGraphStatus, BadgeColor> = {
 export function CodeGraphStatus({ connectorId }: { connectorId: string }) {
   const { t } = useTranslation();
   const isMobile = useIsMobile();
+  const graphEnabled = useFeatureFlagsStore(selectKnowledgeGraphEnabled);
   const [repos, setRepos] = useState<CodeGraphRepo[] | null>(null);
 
   useEffect(() => {
@@ -61,7 +61,7 @@ export function CodeGraphStatus({ connectorId }: { connectorId: string }) {
             {repo.repo}
           </Text>
           {/* A repository with a graph (or one being built) can be explored: the page opens with search scoped to it. */}
-          {GRAPH_EXPLORER_ACTIVE && !['never_built', 'too_large'].includes(repo.graph_status) ? (
+          {GRAPH_EXPLORER_ACTIVE && graphEnabled && !['never_built', 'too_large'].includes(repo.graph_status) ? (
             <Link
               size="2"
               href={`/graph/?repo=${encodeURIComponent(repo.repo)}`}

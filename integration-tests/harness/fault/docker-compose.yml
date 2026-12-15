@@ -18,7 +18,7 @@ services:
       service: mongodb
     networks: !reset null
     ports:
-      - "${FAULT_MONGO_PORT:-37017}:27017"
+      - "${FAULT_MONGO_PORT:-29100}:27017"
     environment:
       - MONGO_INITDB_ROOT_PASSWORD=password
     # The suite makes a database per Node it starts (about 30 in a run, each some 80 collections with their
@@ -37,7 +37,7 @@ services:
         soft: 65536
         hard: 65536
     ports:
-      - "${FAULT_REDIS_PORT:-36379}:6379"
+      - "${FAULT_REDIS_PORT:-29101}:6379"
     healthcheck:
       test: ["CMD", "redis-cli", "ping"]
       interval: 2s
@@ -52,12 +52,12 @@ services:
         soft: 100000
         hard: 100000
     ports:
-      - "${FAULT_KAFKA_PORT:-39092}:${FAULT_KAFKA_PORT:-39092}"
+      - "${FAULT_KAFKA_PORT:-29102}:${FAULT_KAFKA_PORT:-29102}"
     environment:
       KAFKA_NODE_ID: 1
       KAFKA_PROCESS_ROLES: broker,controller
-      KAFKA_LISTENERS: PLAINTEXT://0.0.0.0:${FAULT_KAFKA_PORT:-39092},CONTROLLER://0.0.0.0:9093
-      KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://127.0.0.1:${FAULT_KAFKA_PORT:-39092}
+      KAFKA_LISTENERS: PLAINTEXT://0.0.0.0:${FAULT_KAFKA_PORT:-29102},CONTROLLER://0.0.0.0:9093
+      KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://127.0.0.1:${FAULT_KAFKA_PORT:-29102}
       KAFKA_CONTROLLER_LISTENER_NAMES: CONTROLLER
       KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: CONTROLLER:PLAINTEXT,PLAINTEXT:PLAINTEXT
       KAFKA_CONTROLLER_QUORUM_VOTERS: 1@localhost:9093
@@ -66,7 +66,7 @@ services:
       KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: 1
       KAFKA_GROUP_INITIAL_REBALANCE_DELAY_MS: 0
     healthcheck:
-      test: ["CMD-SHELL", "/opt/kafka/bin/kafka-broker-api-versions.sh --bootstrap-server 127.0.0.1:${FAULT_KAFKA_PORT:-39092} >/dev/null 2>&1"]
+      test: ["CMD-SHELL", "/opt/kafka/bin/kafka-broker-api-versions.sh --bootstrap-server 127.0.0.1:${FAULT_KAFKA_PORT:-29102} >/dev/null 2>&1"]
       interval: 5s
       timeout: 10s
       retries: 24
@@ -114,7 +114,7 @@ services:
 
   qdrant:
     profiles: ["degraded"]
-    image: qdrant/qdrant:v1.15.5@sha256:0fb8897412abc81d1c0430a899b9a81eb8328aa634e7242d1bc804c1fe8fe863
+    image: qdrant/qdrant:v1.20.2@sha256:d277592721d2e3b73f9b797b53cf05e6a5bb2134f6d13fdbda4ca51782afbcac
     ulimits:
       nofile:
         soft: 50000

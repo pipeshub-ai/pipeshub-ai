@@ -308,6 +308,9 @@ export const bindRunViews: HarnessBinder = ({
             content: context.container.get<RunContentService>(
               AGENT_HARNESS_RUN_CONTENT,
             ),
+            citations: context.container.get<SharedCitationService>(
+              AGENT_HARNESS_SHARED_CITATIONS,
+            ),
             logger,
           }),
       )
@@ -345,6 +348,9 @@ export const bindRunViews: HarnessBinder = ({
       runJournal: journal.runJournal,
       tail: journalTail(),
       conversations: conversationReader,
+      ...(dependencies.conversationView !== undefined
+        ? { conversationView: dependencies.conversationView }
+        : {}),
       liveBus: dependencies.liveBus ?? null,
       logger,
       sharedCitations: container.get<SharedCitationService>(

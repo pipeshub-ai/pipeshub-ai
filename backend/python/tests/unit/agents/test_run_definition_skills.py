@@ -20,6 +20,7 @@ from app.agents.run_definition import (
     RunDefinitionSkill,
     pin_skill_content,
 )
+from app.config.constants.arangodb import CollectionNames
 from harness_core.skills import SkillRef, skill_bundle_digest
 from tests.support.agent_versions import versions_beside
 from tests.support.bound_org import bind_test_org
@@ -101,6 +102,9 @@ async def test_a_name_that_cannot_be_a_folder_keeps_no_digest() -> None:
 class _AgentGraph(FakeGraphProvider):
     def __init__(self, agent: dict[str, Any]) -> None:
         super().__init__()
+        # The agent as stored, owned by "user-1", who wrote its skills (``_skill``): an assignment holds for its owner.
+        self._col(CollectionNames.AGENT_INSTANCES.value)[agent["_key"]] = {**agent, "orgId": ORG, "createdBy": "user-1"}
+        self._col(CollectionNames.USERS.value)["user-1"] = {"_key": "user-1", "userId": "uid-1", "orgId": ORG}
         self.get_agent = AsyncMock(return_value=agent)
         self.check_agent_permission = AsyncMock(return_value={"role": "READER"})
 
@@ -110,7 +114,7 @@ async def test_the_route_answers_with_the_digests() -> None:
 
     # A fresh graph: this process must seed its builtins again, whatever an earlier test reconciled.
     reset_builtin_reconcile_state()
-    graph = _AgentGraph({"_key": "agent-1", "skills": [{"name": "deploy"}, {"name": "missing"}]})
+    graph = _AgentGraph({"_key": "agent-1", "orgId": ORG, "skills": [{"name": "deploy"}, {"name": "missing"}]})
     _ = await _skill(graph, "deploy", "one")
     request = MagicMock()
     request.state.user = {"orgId": ORG, "userId": "u1", "scopes": ["agent:execute"]}
@@ -126,12 +130,11 @@ async def test_the_route_answers_with_the_digests() -> None:
         response = await get_agent_run_definition(request, "agent-1")
 
     skills = json.loads(response.body)["definition"]["skills"]
-    assert skills[:2] == [
-        {"name": "deploy", "version": None, "bundleDigest": await _digest(graph, "deploy")},
-        {"name": "missing", "version": None, "bundleDigest": None},
-    ]
+    # An assigned skill that no longer exists is dropped, so the run does not wait for it.
+    assert skills[:1] == [{"name": "deploy", "version": None, "bundleDigest": await _digest(graph, "deploy")}]
+    assert "missing" not in {s["name"] for s in skills}
     # FIX-SKILLS: then the org's builtin packs the model may load, each by its digest.
     seeder = get_builtin_seeder()
     assert seeder is not None
-    assert {s["name"] for s in skills[2:]} == {p.metadata.name for p in seeder.packs if p.metadata.invocation_model}
+    assert {s["name"] for s in skills[1:]} == {p.metadata.name for p in seeder.packs if p.metadata.invocation_model}
     assert all(s["bundleDigest"] for s in skills[2:])

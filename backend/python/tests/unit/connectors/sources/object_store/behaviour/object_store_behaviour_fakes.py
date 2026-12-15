@@ -410,7 +410,7 @@ class FakeRecordsDb:
     async def ensure_team_app_edge(self, connector_id: str) -> None:
         return None
 
-    async def get_user_by_user_id(self, user_id: str, *, raise_on_error: bool = False) -> object:
+    async def get_user_by_user_id(self, user_id: str, *, raise_on_error: bool = False, **_: object) -> object:
         """As the graph providers answer: a failed query is None unless the caller asks it to raise."""
         if "get_user_by_user_id" in self.failing:
             if raise_on_error:
@@ -552,12 +552,13 @@ def idle_write(graph: AsyncMock) -> dict[str, Any]:
 
 
 async def sync_with_failed_listing(connector: BaseConnector) -> None:
-    """Azure Blob fails the run when a listing fails, so it shows as failed (PP-334); the others return."""
+    """Azure Blob and GCS fail the run when the one bucket's listing fails, so it shows as failed; the others return."""
     import pytest
 
     from app.connectors.sources.azure_blob.connector import AzureBlobConnector
+    from app.connectors.sources.google_cloud_storage.connector import GCSConnector
 
-    if isinstance(connector, AzureBlobConnector):
+    if isinstance(connector, (AzureBlobConnector, GCSConnector)):
         with pytest.raises(RuntimeError, match="sync failed"):
             await connector.run_incremental_sync()
     else:

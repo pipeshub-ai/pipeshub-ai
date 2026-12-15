@@ -37,6 +37,8 @@ OTHER_SECRET = "a-secret-no-service-knows"
 
 class _ConfigService:
     async def get_config(self, key, **kwargs):
+        if key == auth_module.REPLAY_STATE_KEY:  # Node's session-end records are complete: its answers may be reused
+            return {"state": "done", "at": 1, "instance": "node-1"}
         return {"jwtSecret": JWT_SECRET, "scopedJwtSecret": SCOPED_SECRET}
 
 
@@ -106,7 +108,7 @@ def _node_confirms_sessions():
 
 def _sign(claims: dict, secret: str, ttl_seconds: int = 3600) -> str:
     now = int(time.time())
-    return jwt.encode({"iat": now, "exp": now + ttl_seconds, **claims}, secret, algorithm="HS256")
+    return jwt.encode({"iat": now, "sst": now * 1000, "exp": now + ttl_seconds, **claims}, secret, algorithm="HS256")
 
 
 def _node_user_action_secret(scoped_secret: str) -> str:

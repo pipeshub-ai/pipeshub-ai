@@ -3,7 +3,7 @@
 Pages are the connector's records; books and chapters are its record groups.
 """
 
-# Defaults match deployment/docker-compose/docker-compose.integration.*.yml.
+# Defaults match deployment/docker-compose/integration/docker-compose.integration.*.yml.
 DEFAULT_DB_USER = "bookstack"
 DEFAULT_DB_PASSWORD = "bookstack123"
 DEFAULT_DB_NAME = "bookstack"

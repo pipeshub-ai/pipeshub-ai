@@ -10,6 +10,7 @@ import {
 import { validateEnvFlags } from './libs/utils/env-flags';
 import { validateAgentHarnessEnvironment } from './modules/agent-harness/config';
 import { enforceStoreAuth, StoreAuthRefused } from './libs/config/store-auth';
+import { DataEditionRefused } from './libs/config/data-edition';
 import axios from 'axios';
 import axiosRetry from 'axios-retry';
 import { installUpstreamLogging } from './libs/http/upstream-call';
@@ -65,7 +66,11 @@ process.on('SIGINT', () => shutdown.signal('SIGINT'));
     await app.runMigration();
   } catch (error) {
     // The refusal is the operator's instructions: log it as text, not as an error object's fields.
-    if (error instanceof StoreAuthRefused) logger.error(error.message);
+    if (
+      error instanceof StoreAuthRefused ||
+      error instanceof DataEditionRefused
+    )
+      logger.error(error.message);
     else logger.error('Failed to start application:', error);
     process.exit(1);
   }

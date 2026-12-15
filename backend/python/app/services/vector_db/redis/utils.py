@@ -20,6 +20,8 @@ import re
 import struct
 from typing import TYPE_CHECKING, Any, Dict, List, Optional, Tuple, Union
 
+import numpy as np
+
 from app.services.permissions.scope_fields import (
     SCOPE_FENCE_FIELD,
     SCOPE_GENERATION_FIELD,
@@ -219,9 +221,10 @@ _DTYPE_STRUCT_CODE = {
     "FLOAT32": "f",
     "FLOAT16": "e",
 }
+_DTYPE_NUMPY = {"FLOAT32": "<f4", "FLOAT16": "<f2"}
 
 
-def vector_to_bytes(vector: List[float], dtype: str = "FLOAT32") -> bytes:
+def vector_to_bytes(vector: "List[float] | np.ndarray", dtype: str = "FLOAT32") -> bytes:
     """Encode a float list as raw little-endian bytes for a Redis VECTOR field.
 
     The byte width MUST match the index field's ``TYPE`` — RediSearch rejects a
@@ -234,6 +237,13 @@ def vector_to_bytes(vector: List[float], dtype: str = "FLOAT32") -> bytes:
             f"Unsupported Redis vector dtype {dtype!r}; "
             f"expected one of {sorted(_DTYPE_STRUCT_CODE)}"
         )
+    if isinstance(vector, np.ndarray):
+        # A row's bytes are what struct.pack makes of its values (both round to nearest even), without a Python loop.
+        with np.errstate(over="ignore"):  # an overflow is checked for below and raised as struct.pack does
+            packed = np.ascontiguousarray(vector, dtype=_DTYPE_NUMPY[dtype.upper()])
+        if packed.dtype.itemsize < vector.dtype.itemsize and (np.isfinite(vector) & np.isinf(packed)).any():
+            raise OverflowError(f"float too large to pack with {code} format")  # struct.pack's answer for the same value
+        return packed.tobytes()
     return struct.pack(f"<{len(vector)}{code}", *vector)
 
 

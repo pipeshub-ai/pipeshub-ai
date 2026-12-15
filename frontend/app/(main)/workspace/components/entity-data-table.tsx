@@ -5,7 +5,6 @@ import { useTranslation } from 'react-i18next';
 import React, { useId, useState } from 'react';
 import { Flex, Box, Text, Checkbox } from '@radix-ui/themes';
 import { EmptyIcon } from '@/app/components/ui/empty-icon';
-import { Spinner } from '@/app/components/ui/spinner';
 import { useIsBelowDesktop, useIsMobile } from '@/lib/hooks/use-is-mobile';
 import { TableSkeleton, type TableSkeletonColumnShape } from '@/app/components/data-display';
 
@@ -125,36 +124,15 @@ export function EntityDataTable<T>({
     onSelectionChange(next);
   };
 
-  // Refetch status while rows are shown: sticks below the header, announced to screen readers.
-  const refreshingStatus = (top: string) =>
-    isLoading && data.length > 0 ? (
-      <Box
-        style={{
-          position: 'sticky',
-          top,
-          float: 'right',
-          marginRight: 12,
-          zIndex: 2,
-          padding: '6px 10px',
-          borderRadius: 'var(--radius-3)',
-          backgroundColor: 'var(--olive-2)',
-          border: '1px solid var(--olive-4)',
-          boxShadow: '0 4px 12px rgba(0, 0, 0, 0.06)',
-          color: 'var(--slate-11)',
-        }}
-        aria-live="polite"
-        aria-label={t('common.refreshing')}
-      >
-        <Spinner size={14} />
-      </Box>
-    ) : null;
+  // Every load, first or refetch, shows the shimmer skeleton in place of the rows; no separate spinner.
+  // A refetch keeps the rows on screen while something is selected: bulk actions must not act on rows nobody can see.
+  const showSkeleton = Boolean(isLoading) && selectedIds.size === 0;
+  const rows = showSkeleton ? [] : data;
 
   const bodyStyle: React.CSSProperties = {
     position: 'relative',
     flex: 1,
     overflowY: 'auto',
-    opacity: isLoading && data.length > 0 ? 0.55 : 1,
-    transition: 'opacity 150ms ease',
   };
 
   if (isMobile) {
@@ -177,6 +155,7 @@ export function EntityDataTable<T>({
                 size="1"
                 checked={allSelected ? true : someSelected ? 'indeterminate' : false}
                 onCheckedChange={handleSelectAll}
+                disabled={isLoading}
                 aria-label={t('table.selectAll')}
               />
               {t('table.selectAll')}
@@ -186,13 +165,11 @@ export function EntityDataTable<T>({
         )}
 
         <Box className="no-scrollbar" style={bodyStyle}>
-          {isLoading && data.length === 0 ? (
+          {showSkeleton ? (
             <TableSkeleton rows={6} columns={[{ barWidth: 0.6 }]} hasRowActions={Boolean(renderRowActions)} />
           ) : null}
-          {refreshingStatus('8px')}
-
           <Box role="list" aria-label={ariaLabel}>
-            {data.map((item, index) => {
+            {rows.map((item, index) => {
               const id = getItemId(item);
               const isSelected = selectedIds.has(id);
               const titleId = `${baseId}-title-${index}`;
@@ -299,6 +276,7 @@ export function EntityDataTable<T>({
             size="2"
             checked={allSelected ? true : someSelected ? 'indeterminate' : false}
             onCheckedChange={handleSelectAll}
+            disabled={isLoading}
             style={{ cursor: 'pointer' }}
           />
         </Flex>
@@ -335,12 +313,10 @@ export function EntityDataTable<T>({
         style={{
           position: 'relative',
           flex: '1 0 auto',
-          opacity: isLoading && data.length > 0 ? 0.55 : 1,
-          transition: 'opacity 150ms ease',
         }}
       >
-        {/* Initial-load skeleton (no data yet) */}
-        {isLoading && data.length === 0 ? (
+        {/* Loading skeleton (first load and refetch) */}
+        {showSkeleton ? (
           <TableSkeleton
             rows={6}
             checkboxWidth={CHECKBOX_COL_WIDTH}
@@ -354,10 +330,7 @@ export function EntityDataTable<T>({
           />
         ) : null}
 
-        {/* Refetch overlay spinner (data present, refreshing) */}
-        {refreshingStatus('calc(var(--space-9) + 8px)')}
-
-        {data.map((item) => {
+        {rows.map((item) => {
           const id = getItemId(item);
           const isSelected = selectedIds.has(id);
           const isHovered = hoveredRowId === id;

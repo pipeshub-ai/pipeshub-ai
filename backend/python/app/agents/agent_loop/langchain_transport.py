@@ -83,6 +83,7 @@ from app.agents.agent_loop.converters import (
 from app.agents.agent_loop.image_guard import cap_images
 from app.agents.agent_loop.langchain_output_limit import limited, output_limit_field
 from app.agents.agent_loop.prompt_cache import NoCacheStrategy, cache_target
+from app.utils.is_truncated import is_truncated
 from app.utils.llm_api_mode_store import (
     REASONING_MANDATORY_FALLBACK_EFFORT,
     LLMApiMode,
@@ -106,7 +107,6 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 _STOP_REASON_TOOL_CALLS = {"tool_calls", "tool_use"}
-_STOP_REASON_TRUNCATED = {"length", "max_tokens"}
 
 # No HTTP status code means the failure never reached the provider (DNS,
 # TCP reset, read timeout, ...) — these are transient by nature and should
@@ -582,12 +582,16 @@ class LangChainTransport(LLMTransport):
         # The class name keeps the cause classifiable when the provider
         # raised with an empty message (a bare `TimeoutError()` read as an
         # unknown failure).
+        from app.agents.agent_loop.error_classification import model_call_failure_kind
+
         return TransportError(
             f"LangChain transport error ({context}): {type(exc).__name__}: {exc}",
             # A stream's opening 200 is not the failure's status; with None the retry wrapper uses `retryable`.
             status_code=status_code if http_failed else None,
             retryable=retryable,
             partial_output=partial_output,
+            # Timed out, slots busy or never connected, by the exception's types: the chat answer names which.
+            code=model_call_failure_kind(exc),
         )
 
     def _api_shape_fallback(self, exc: Exception) -> tuple[BaseChatModel, str] | None:
@@ -685,7 +689,7 @@ class LangChainTransport(LLMTransport):
             return StopReason.TOOL_USE
         metadata = ai_message.response_metadata or {}
         finish_reason = metadata.get("finish_reason") or metadata.get("stop_reason")
-        if finish_reason in _STOP_REASON_TRUNCATED:
+        if is_truncated(ai_message):
             return StopReason.MAX_TOKENS
         if finish_reason in _STOP_REASON_TOOL_CALLS:
             return StopReason.TOOL_USE

@@ -303,6 +303,23 @@ class TestAssistantMessageFromLangchain:
         result = convert_assistant_message_from_langchain(ai_message)
         assert result.truncated is True
 
+    @pytest.mark.parametrize(
+        ("metadata", "truncated"),
+        [
+            ({"finish_reason": "MAX_TOKENS"}, True),
+            ({"finish_reason": "Length"}, True),
+            ({"done_reason": "length"}, True),
+            ({"stopReason": "max_tokens"}, True),
+            ({"stopReason": "end_turn"}, False),
+        ],
+        ids=["gemini", "mixed-case-length", "ollama", "bedrock-max-tokens", "bedrock-end-turn"],
+    )
+    def test_truncated_response_for_provider_specific_fields(
+        self, metadata: dict[str, str], truncated: bool,
+    ) -> None:
+        ai_message = AIMessage(content="answer", response_metadata=metadata)
+        assert convert_assistant_message_from_langchain(ai_message).truncated is truncated
+
     def test_truncated_response_from_responses_api_incomplete_details(self) -> None:
         """OpenAI's Responses API never sets `finish_reason` — it reports a
         cut-off answer as `status="incomplete"` plus `incomplete_details`."""

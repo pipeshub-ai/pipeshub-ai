@@ -115,18 +115,19 @@ def provider(request: pytest.FixtureRequest) -> IGraphDBProvider:
     return request.getfixturevalue(request.param)
 
 
-async def _insert_record(provider: IGraphDBProvider, record_id: str, rev: str) -> None:
+async def _insert_record(provider: IGraphDBProvider, record_id: str, rev: str, **fields: object) -> None:
+    document = {"orgId": ORG, "contentRev": rev, **fields}
     if isinstance(provider, Neo4jProvider):
         assert provider.client is not None
         await provider.client.execute_query(
-            f"CREATE (n:{collection_to_label(RECORDS)} {{id: $id, orgId: $org, contentRev: $rev}})",
-            parameters={"id": record_id, "org": ORG, "rev": rev},
+            f"CREATE (n:{collection_to_label(RECORDS)} {{id: $id}}) SET n += $doc",
+            parameters={"id": record_id, "doc": document},
         )
     else:
         assert isinstance(provider, ArangoHTTPProvider) and provider.http_client is not None
         await provider.http_client.execute_aql(
-            "INSERT {_key: @id, orgId: @org, contentRev: @rev} INTO @@c",
-            {"@c": RECORDS, "id": record_id, "org": ORG, "rev": rev},
+            "INSERT MERGE(@doc, {_key: @id}) INTO @@c",
+            {"@c": RECORDS, "id": record_id, "doc": document},
         )
 
 
@@ -283,6 +284,29 @@ async def test_a_null_field_clears_the_stored_value(provider: IGraphDBProvider) 
     assert await provider.compare_and_set_record_fields([record_id], "rev-a", {"reason": "failed once"}) == [record_id]
     assert await provider.compare_and_set_record_fields([record_id], "rev-a", {"reason": None}) == [record_id]
     assert (await provider.get_document(record_id, RECORDS) or {}).get("reason") is None
+
+
+@pytest.mark.asyncio
+async def test_an_enrichment_reason_lands_only_on_a_searchable_record(provider: IGraphDBProvider) -> None:
+    """`if_searchable` is written only where indexingStatus is COMPLETED: a record that could not be
+    indexed keeps the reason why, whatever the AI step writes or clears afterwards."""
+    failed, searchable = f"rec-{uuid.uuid4()}", f"rec-{uuid.uuid4()}"
+    await _insert_record(provider, failed, "rev-a", indexingStatus="FAILED", reason="Access denied")
+    await _insert_record(provider, searchable, "rev-a", indexingStatus="COMPLETED", reason="old")
+
+    written = await provider.compare_and_set_record_fields(
+        [failed, searchable], "rev-a", {"extractionStatus": "FAILED"}, if_searchable={"reason": "No summary"}
+    )
+    assert sorted(written) == sorted([failed, searchable])
+    stored = {rid: await provider.get_document(rid, RECORDS) or {} for rid in (failed, searchable)}
+    assert (stored[failed]["extractionStatus"], stored[failed]["reason"]) == ("FAILED", "Access denied")
+    assert (stored[searchable]["extractionStatus"], stored[searchable]["reason"]) == ("FAILED", "No summary")
+
+    await provider.compare_and_set_record_fields(
+        [failed, searchable], "rev-a", {"extractionStatus": "COMPLETED"}, if_searchable={"reason": None}
+    )
+    assert (await provider.get_document(failed, RECORDS) or {}).get("reason") == "Access denied"
+    assert (await provider.get_document(searchable, RECORDS) or {}).get("reason") is None
 
 
 def _entities_state(vrid: str, status: ProgressStatus) -> dict[str, object]:

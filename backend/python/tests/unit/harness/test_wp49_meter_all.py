@@ -18,6 +18,7 @@ import ast
 import asyncio
 import json
 import logging
+import unicodedata
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -45,6 +46,7 @@ from harness_core.budget.types import Cap, RunAccountRef
 from harness_core.gateway.priority_gate import PriorityGate
 from harness_core.testing import ManualClock
 from harness_core.testing.ids import SeededIds
+from tests.support.edition_defaults import raw_llm_readers_extra
 
 if TYPE_CHECKING:
     from collections.abc import Iterator
@@ -198,7 +200,7 @@ class _Config:
 def configured(monkeypatch: pytest.MonkeyPatch, world: _World) -> _Config:
     """The configuration's model factory builds the provider's own model, as ``get_generator_model`` does."""
     monkeypatch.setattr("app.utils.llm.get_generator_model", lambda *a, **k: ProviderModel(world=world))
-    monkeypatch.setattr("app.utils.llm.load_ai_models", lambda config_service: config_service.get_config("aiModels"))
+    monkeypatch.setattr("app.utils.llm.load_ai_models", lambda config_service, **_: config_service.get_config("aiModels"))
     return _Config()
 
 
@@ -383,6 +385,7 @@ RAW_LLM_READERS = {
     "app/harness/assembly/model.py",
     "app/harness/assembly/hooks.py",
     "app/harness/assembly/loop.py",
+    *raw_llm_readers_extra(),
 }
 # Where a run's own model (and the model gateway's routes) are built; each is wrapped in the run's transport.
 RUN_MODEL_BUILDERS = {
@@ -398,17 +401,24 @@ PROVIDER_CLIENTS = {"ChatOpenAI", "AzureChatOpenAI", "ChatAnthropic", "ChatGoogl
                     "Anthropic", "acompletion", "completion"}
 
 
-def _sources(*roots: str) -> Iterator[tuple[str, ast.Module]]:
+def _sources(*roots: str, naming: str | None = None) -> Iterator[tuple[str, ast.Module]]:
+    """Each module under *roots*, parsed. With *naming*, only those whose text holds that name: a node naming it
+    has it in the source, and parsing the rest of ``app`` (76 MB of generated clients and all) took this guard past
+    the 60 s timeout on a CI runner."""
     for root in roots:
         for path in sorted((PYTHON_ROOT / root).rglob("*.py")):
+            text = path.read_text(encoding="utf-8-sig")
+            # Python reads identifiers NFKC-normalised (x.ｒａｗ_ｌｌｍ is x.raw_llm); ASCII text is already normal.
+            if naming is not None and naming not in (text if text.isascii() else unicodedata.normalize("NFKC", text)):
+                continue
             relative = path.relative_to(PYTHON_ROOT).as_posix()
-            yield relative, ast.parse(path.read_text(encoding="utf-8-sig"), filename=relative)
+            yield relative, ast.parse(text, filename=relative)
 
 
 def test_bu05_only_the_transport_builders_read_the_provider_model() -> None:
     readers = {
         name
-        for name, tree in _sources("app")
+        for name, tree in _sources("app", naming="raw_llm")
         for node in ast.walk(tree)
         if isinstance(node, ast.Attribute) and node.attr == "raw_llm"
     }

@@ -45,7 +45,7 @@ def _provider(cls, *, user_error=None, rows_error=None, hint_error=None) -> IGra
     provider = cls.__new__(cls)
     provider.logger = MagicMock()
 
-    async def get_user_by_user_id(user_id, *, raise_on_error=False) -> dict:
+    async def get_user_by_user_id(user_id, *, raise_on_error=False, org_id=None) -> dict:
         if user_error:
             raise user_error
         return {"_key": "ukey", "id": "ukey"}
@@ -218,7 +218,7 @@ async def test_cached_user_read_raises_a_fixed_message(monkeypatch) -> None:
     service.graph_provider = MagicMock()
     service.graph_provider.get_user_by_user_id = AsyncMock(side_effect=cause)
     with pytest.raises(PermissionVerificationUnavailableError) as err:
-        await service._get_user_cached("u1")
+        await service._get_user_cached("u1", "org-1")
     _assert_fixed(err.value, cause)
 
 

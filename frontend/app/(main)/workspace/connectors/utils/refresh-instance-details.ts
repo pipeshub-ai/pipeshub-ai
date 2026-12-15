@@ -2,6 +2,7 @@ import { ConnectorsApi } from '../api';
 import { useConnectorsStore } from '../store';
 import type { ConnectorConfig, ConnectorInstance } from '../types';
 import { fetchInstanceStatsIfPanelOpen } from './fetch-instance-stats';
+import { failuresOf, ItemFailuresError } from './failure-messages';
 
 export type AfterInstanceConfigRefreshed = (
   instance: ConnectorInstance,
@@ -28,14 +29,22 @@ export async function refreshConnectorInstanceDetails(
   return fresh;
 }
 
-/** Run per-instance refresh in parallel; throw if any instance fails. */
+/** The instance's name as listed, for a message about it; its id when it is not listed. */
+export function instanceNameOf(connectorId: string): string {
+  const { activeConnectors, instances } = useConnectorsStore.getState();
+  const row = activeConnectors.find((c) => c._key === connectorId) ?? instances.find((c) => c._key === connectorId);
+  return row?.name || connectorId;
+}
+
+/** Run per-instance refresh in parallel; if any instance fails, throw `ItemFailuresError` with each one's error. */
 export async function refreshAllConnectorInstances(
   instanceIds: string[],
   refreshOne: (connectorId: string) => Promise<unknown>
 ): Promise<void> {
   if (instanceIds.length === 0) return;
   const results = await Promise.allSettled(instanceIds.map(refreshOne));
-  if (results.some((r) => r.status === 'rejected')) {
-    throw new Error('One or more connector instances failed to refresh');
+  const failures = failuresOf(instanceIds, results);
+  if (failures.length > 0) {
+    throw new ItemFailuresError('One or more connector instances failed to refresh', failures);
   }
 }

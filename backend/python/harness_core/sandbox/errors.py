@@ -71,7 +71,8 @@ class InvalidSandboxRequest(SandboxError):
 
 
 class SandboxReleaseIncomplete(SandboxError):
-    """A release could not save the sandbox's persistent changes; the broker keeps it and tries again."""
+    """A sandbox's persistent changes could not be saved (on release, or before a sandbox of another gVisor release is
+    removed); the broker keeps it and tries again. Not an outage: no other provider may start one without them."""
 
     code: ClassVar[str] = "release_incomplete"
 

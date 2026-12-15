@@ -26,11 +26,16 @@ from app.api.routes.entity import (
     update_team,
     update_user_email,
 )
+from app.config.constants.arangodb import CollectionNames
 from app.core.db.errors import SerializationConflict
 from app.core.org_context import OrgContext, bind
 from app.services.graph_db.postgres.base import PgBase
-from app.utils.user_messages import DATABASE_UNREACHABLE, PEOPLE_GONE, action_failed, not_found
-
+from app.utils.user_messages import (
+    DATABASE_UNREACHABLE,
+    PEOPLE_GONE,
+    action_failed,
+    not_found,
+)
 
 # ---------------------------------------------------------------------------
 # Helpers
@@ -641,7 +646,7 @@ class TestCreateTeam:
         a retry must finish that team, not add one."""
         monkeypatch.setattr("app.connectors.core.base.data_store.graph_data_store.asyncio.sleep", AsyncMock())
         req = _make_request({"name": "Team"})
-        graph = _TeamGraph(conflicts_on=2, honours_explicit=honours_explicit)
+        graph = _TeamGraph(conflicts_on=_EDGE_STATEMENT[honours_explicit], honours_explicit=honours_explicit)
         req.app.state.graph_provider = graph
 
         resp = await create_team(req)
@@ -658,7 +663,7 @@ class TestCreateTeam:
         self, honours_explicit: bool,
     ) -> None:
         req = _make_request({"name": "Team"})
-        graph = _TeamGraph(fails_on=2, honours_explicit=honours_explicit)
+        graph = _TeamGraph(fails_on=_EDGE_STATEMENT[honours_explicit], honours_explicit=honours_explicit)
         req.app.state.graph_provider = graph
 
         with pytest.raises(HTTPException) as exc:
@@ -673,6 +678,11 @@ class TestCreateTeam:
 
 class _Conflict(RuntimeError):
     pass
+
+
+# The edge's statement: the node's, then (outside a transaction) the lock of the owner's memberships, then the edge's; in a transaction the edge's
+# statement takes the lock itself.
+_EDGE_STATEMENT = {True: 2, False: 3}
 
 
 class _TeamGraph:
@@ -694,7 +704,7 @@ class _TeamGraph:
         self.explicit_requests: list[bool | None] = []
         self._snapshots: dict[str, tuple[dict, set]] = {}
 
-    async def get_user_by_user_id(self, user_id: str, *, raise_on_error: bool = False) -> dict:
+    async def get_user_by_user_id(self, user_id: str, *, raise_on_error: bool = False, **_: object) -> dict:
         return {"_key": "user-key-1"}
 
     def opens_explicit_transaction(self, explicit: bool | None) -> bool:
@@ -736,13 +746,17 @@ class _TeamGraph:
             self.teams.setdefault(node["_key"], {}).update(node)
         return True
 
-    async def batch_create_edges(self, edges: list[dict], collection: str, transaction: str | None = None) -> bool:
+    async def batch_create_edges(self, edges: list[dict], collection: str, transaction: str | None = None, *, lock_grants: list = (), lock_held: set | None = None) -> bool:
         self._statement()
         self.edges.update((collection, e["from_id"], e["to_id"]) for e in edges)
         return True
 
     async def find_team_by_name(self, org_id: str, name: str, exclude_team_id: str | None = None) -> None:
         return None
+
+    async def lock_external_app_memberships(self, grants: list, transaction: str | None = None, *, lock: bool = True) -> list:
+        self._statement()      # a statement like any other: it can be the one that conflicts
+        return []
 
     async def get_team_with_users(
         self, team_id: str, org_id: str, user_key: str,
@@ -936,7 +950,7 @@ class TestUpdateTeam:
         assert gp.update_node.await_args.args[2]["name"] == "Renamed"
         assert gp.get_team_with_users.await_args.kwargs["is_org_admin"] is True
         # with no role of their own to keep, the admin can add themselves
-        (edges, _), _ = gp.batch_create_edges.call_args
+        edges = gp.batch_create_edges.call_args.args[0]      # through the store: the edges, then keywords
         assert [e["from_id"] for e in edges] == ["user-key-1"]
 
     @pytest.mark.asyncio
@@ -1397,6 +1411,9 @@ class _TeamUpdateGraph:
             self.perms[e["from_id"]] = e["role"]
         return True
 
+    async def lock_external_app_memberships(self, grants: list, transaction=None, **_: object) -> list:
+        return []      # the added members hold no flagged membership here: the team write's read finds none
+
 
 _OWNER_AND_READERS = {"user-1": "OWNER", "c": "READER", "d": "READER"}
 _EDIT = {"name": "New", "removeUserIds": ["d"], "updateUserRoles": [{"userId": "c", "role": "WRITER"}],
@@ -1570,14 +1587,23 @@ class TestUpdateTeamIsAllOrNothing:
         assert (graph.team["name"], graph.perms) == ("Old", {"user-1": "OWNER", "b": "READER"})
 
     @pytest.mark.asyncio
-    async def test_a_role_write_that_keeps_colliding_answers_mains_detail(self, monkeypatch: pytest.MonkeyPatch) -> None:
+    @pytest.mark.parametrize("conflict_on", ["batch_update_team_member_roles", "delete_team_member_edges"])
+    async def test_a_write_that_keeps_colliding_is_a_conflict_the_person_can_retry(
+        self, monkeypatch: pytest.MonkeyPatch, conflict_on: str,
+    ) -> None:
+        """Another edit of the same team kept winning: a 409 that says so, not our 500."""
         monkeypatch.setattr("app.connectors.core.base.data_store.graph_data_store.asyncio.sleep", AsyncMock())
-        graph = _TeamUpdateGraph(_OWNER_AND_READERS, conflict_on="batch_update_team_member_roles", conflicts=100)
+        graph = _TeamUpdateGraph(_OWNER_AND_READERS, conflict_on=conflict_on, conflicts=100)
 
         with pytest.raises(HTTPException) as exc:
             await update_team(self._request(graph, _EDIT), "team-1")
 
-        assert (exc.value.status_code, exc.value.detail) == (500, action_failed("update these people's roles"))
+        assert exc.value.status_code == 409
+        assert exc.value.detail == {
+            "reasonCode": "team_changed_meanwhile",
+            "message": "Someone else changed this team at the same time. Refresh the page and try again.",
+        }
+        assert "Deadlock" not in str(exc.value.detail) and "team-1" not in str(exc.value.detail)
         assert len(graph.begun) > 1
         assert (graph.team["name"], graph.perms) == ("Old", _OWNER_AND_READERS)
 
@@ -1656,7 +1682,7 @@ class TestDeleteTeam:
 
         assert exc.value.status_code == 404
         assert "permission" not in exc.value.detail.lower()
-        gp.delete_nodes.assert_not_called()
+        gp.delete_nodes_and_edges.assert_not_called()
 
     @pytest.mark.asyncio
     async def test_a_team_you_have_no_part_in_looks_the_same_as_one_that_is_gone(self):
@@ -1700,12 +1726,11 @@ class TestDeleteTeam:
         req, gp = self._setup()
         gp.get_document.return_value = {"_key": "team-1", "orgId": "org-1"}
         gp.get_edge.return_value = None
-        gp.delete_nodes.return_value = True
 
         resp = await delete_team(req, "team-1")
 
         assert resp.status_code == 200
-        gp.delete_nodes.assert_awaited_once()
+        gp.delete_nodes_and_edges.assert_awaited_once()
 
     @pytest.mark.asyncio
     async def test_an_admin_cannot_delete_a_team_in_another_org(self, _caller_is_a_member) -> None:
@@ -1717,7 +1742,7 @@ class TestDeleteTeam:
         with pytest.raises(HTTPException) as exc:
             await delete_team(req, "team-1")
         assert exc.value.status_code == 404
-        gp.delete_nodes.assert_not_called()
+        gp.delete_nodes_and_edges.assert_not_called()
 
     @pytest.mark.asyncio
     async def test_an_admin_still_cannot_delete_the_all_team(self, _caller_is_a_member) -> None:
@@ -1727,13 +1752,12 @@ class TestDeleteTeam:
         with pytest.raises(HTTPException) as exc:
             await delete_team(req, "all_org-1")
         assert exc.value.status_code == 403
-        gp.delete_nodes.assert_not_called()
+        gp.delete_nodes_and_edges.assert_not_called()
 
     @pytest.mark.asyncio
     async def test_success(self):
         req, gp = self._setup()
         gp.delete_all_team_permissions.return_value = True
-        gp.delete_nodes.return_value = True
 
         resp = await delete_team(req, "team-1")
         assert resp.status_code == 200
@@ -1783,14 +1807,29 @@ class TestDeleteTeam:
         gp.delete_all_team_permissions.assert_not_called()
 
     @pytest.mark.asyncio
-    async def test_team_not_found_on_delete(self):
+    async def test_delete_team_uses_delete_nodes_and_edges(self) -> None:
+        """A plain node delete left the team's own grants behind on ArangoDB."""
         req, gp = self._setup()
-        gp.delete_all_team_permissions.return_value = True
-        gp.delete_nodes.return_value = None
+
+        resp = await delete_team(req, "team-1")
+
+        assert resp.status_code == 200
+        gp.delete_all_team_permissions.assert_awaited_once_with(team_id="team-1")
+        gp.delete_nodes_and_edges.assert_awaited_once_with(["team-1"], CollectionNames.TEAMS.value)
+        gp.delete_nodes.assert_not_called()
+
+    @pytest.mark.asyncio
+    async def test_delete_team_failure_keeps_team(self) -> None:
+        """The provider removes the edges and the vertex as one unit, so a failure leaves
+        the team in place and the call can be retried."""
+        req, gp = self._setup()
+        gp.delete_nodes_and_edges.side_effect = RuntimeError("write conflict")
 
         with pytest.raises(HTTPException) as exc:
             await delete_team(req, "team-1")
-        assert exc.value.status_code == 404
+
+        assert exc.value.status_code == 500
+        assert gp.method_calls[-1][0] == "delete_nodes_and_edges"
 
     @pytest.mark.asyncio
     async def test_generic_exception(self):
@@ -1851,11 +1890,57 @@ class TestGetUserTeams:
         gp.get_user_by_user_id.return_value = {"_key": "uk", "orgId": "org-1"}
         gp.get_user_teams.return_value = ([{"name": "T1"}], 1)
 
-        await get_user_teams(req, search=None, page=1, limit=100, created_by=None)
+        await get_user_teams(req, search=None, page=1, limit=100, created_by=None, members_only=False)
 
         kwargs = gp.get_user_teams.await_args.kwargs
         assert kwargs["is_org_admin"] is True
         assert kwargs["org_id"] == "org-1"
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("scopes,all_teams", [
+        (["project:read"], False),
+        (["conversation:chat", "agent:execute"], False),
+        (["team:read"], True),
+    ])
+    async def test_an_admin_token_without_team_read_gets_only_memberships(
+        self, _caller_is_a_member, scopes: list[str], all_teams: bool,
+    ) -> None:
+        # Node treats every team id returned to a project, conversation or agent check as a membership.
+        _as_admin(_caller_is_a_member)
+        req = _make_request()
+        req.state.user = {**req.state.user, "isOAuth": True, "oauthScopes": scopes}
+        gp = _graph_provider(req)
+        gp.get_user_by_user_id.return_value = {"_key": "uk", "orgId": "org-1"}
+        gp.get_user_teams.return_value = ([{"name": "T1"}], 1)
+
+        await get_user_teams(req, search=None, page=1, limit=100, created_by=None, members_only=False)
+
+        kwargs = gp.get_user_teams.await_args.kwargs
+        assert kwargs["is_org_admin"] is all_teams
+        assert kwargs["include_service_accounts"] is all_teams
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("token", [None, ["team:read"], ["team:read", "project:read"]])
+    async def test_members_only_gives_an_admin_only_their_own_teams(self, _caller_is_a_member, token: list[str] | None) -> None:
+        # Node's project, conversation and agent checks ask for membersOnly: a session or a team:read token included.
+        _as_admin(_caller_is_a_member)
+        req = _make_request()
+        if token is not None:
+            req.state.user = {**req.state.user, "isOAuth": True, "oauthScopes": token}
+        gp = _graph_provider(req)
+        gp.get_user_by_user_id.return_value = {"_key": "uk", "orgId": "org-1"}
+
+        async def teams(**kwargs: object) -> tuple[list[dict], int]:
+            # The admin directory lists every org team; the membership query only the ones the caller joined.
+            rows = [{"id": "joined"}, {"id": "not-joined"}] if kwargs["is_org_admin"] else [{"id": "joined"}]
+            return rows, len(rows)
+
+        gp.get_user_teams.side_effect = teams
+
+        resp = await get_user_teams(req, search=None, page=1, limit=100, created_by=None, members_only=True)
+
+        assert [t["id"] for t in json.loads(resp.body.decode())["teams"]] == ["joined"]
+        assert gp.get_user_teams.await_args.kwargs["include_service_accounts"] is False
 
     @pytest.mark.asyncio
     async def test_empty_results(self):
@@ -2157,7 +2242,9 @@ class TestUpdateUserEmail:
 
     def test_409_when_email_belongs_to_another_login(self):
         async def _run() -> None:
-            from app.services.graph_db.user_email_identity import GraphUserEmailConflictError
+            from app.services.graph_db.user_email_identity import (
+                GraphUserEmailConflictError,
+            )
 
             req = _make_request()
             gp = _graph_provider(req)
@@ -2211,7 +2298,9 @@ class TestUpdateUserEmail:
 
     def test_409_does_not_leak_the_other_users_id(self):
         async def _run() -> None:
-            from app.services.graph_db.user_email_identity import GraphUserEmailConflictError
+            from app.services.graph_db.user_email_identity import (
+                GraphUserEmailConflictError,
+            )
 
             req = _make_request()
             gp = _graph_provider(req)

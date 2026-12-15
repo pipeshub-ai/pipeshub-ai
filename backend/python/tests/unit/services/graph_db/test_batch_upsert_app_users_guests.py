@@ -169,3 +169,21 @@ def test_app_users_are_members_unless_marked_guests() -> None:
     assert AppUser(
         app_name=Connectors.SHAREPOINT_ONLINE, connector_id=CONNECTOR, source_user_id="s", email="a@b.c", full_name="A",
     ).is_guest is False
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("make_provider", PROVIDERS)
+async def test_batch_upsert_app_users_sets_connector_stub_on_create_only(make_provider) -> None:
+    provider = make_provider()
+    member = _app_user("ana@contoso.com", is_guest=False)
+    _wire(provider, [None, _stored(member.email, is_active=False)])
+
+    await provider.batch_upsert_app_users([member], org_id=ORG)
+
+    written = provider.batch_upsert_nodes.await_args.args[0][0]
+    # ArangoDB leaves the mark out: an older release's strict users schema would refuse later writes to the node.
+    assert written.get("connectorStub") is (None if isinstance(provider, ArangoHTTPProvider) else True)
+    provider = make_provider()
+    _wire(provider, [_stored(member.email, is_active=False)])
+    await provider.batch_upsert_app_users([member], org_id=ORG)
+    provider.batch_upsert_nodes.assert_not_awaited()

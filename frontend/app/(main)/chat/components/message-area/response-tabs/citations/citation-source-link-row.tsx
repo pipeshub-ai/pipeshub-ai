@@ -2,7 +2,7 @@
 
 import React from 'react';
 import { Text } from '@radix-ui/themes';
-import { ConnectorIcon } from '@/app/components/ui/ConnectorIcon';
+import { MentionIcon } from '@/chat/components/mention-icon';
 import type { CitationData } from './types';
 import { getCitationCopyHref } from './utils';
 import { useOrgHref } from '@/lib/navigation';
@@ -40,7 +40,7 @@ interface CitationSourceLinkRowProps {
 }
 
 /**
- * Connector icon + truncated record name; wraps in `<a href>` when the
+ * Record icon (as on the question's record chips) + truncated record name; wraps in `<a href>` when the
  * citation exposes a copyable `webUrl` so the browser offers **Copy link**.
  * A "Demo" badge follows, outside the link, when the source is sample data.
  */
@@ -53,7 +53,15 @@ export function CitationSourceLinkRow({
 
   const label = (
     <>
-      <ConnectorIcon type={connector} size={14} />
+      <MentionIcon
+        nodeType="record"
+        // Uploads and chat attachments show their file type, like a collection record.
+        connector={connector.toUpperCase() === 'ATTACHMENTS' ? 'KB' : connector}
+        extension={citation.extension}
+        mimeType={citation.mimeType}
+        name={citation.recordName}
+        size={14}
+      />
       <Text as="span" size="1" weight="medium" style={titleTextStyle}>
         {truncatedName}
       </Text>

@@ -1,0 +1,97 @@
+"""What a user's delete passed to the heir (knowledge bases, agents, templates, personal skills), kept until the
+user's purge, so a restore inside the grace window gives back what the heir has not changed since.
+
+Recorded before anything moves and merged across redeliveries; an item is given back while it still names the heir as
+its creator and carries the version it got at the hand-over. Its creator is rewritten last, as in the hand-over, so a
+crashed give-back resumes.
+"""
+
+from __future__ import annotations
+
+from typing import TYPE_CHECKING, Any
+
+from app.config.constants.arangodb import CollectionNames
+from app.services.principal_lifecycle.user_transfer import _move_owner_edge
+from app.utils.time_conversion import get_epoch_timestamp_in_ms
+
+if TYPE_CHECKING:
+    from app.config.configuration_service import ConfigurationService
+
+# Install-wide, named by the org, and erased with it (``org_purge.org_keyed_directories``).
+HANDOVER_DIRECTORY = "/services/janitor/userPurge/handedOver/"
+
+_APPS = CollectionNames.APPS.value
+_USERS = CollectionNames.USERS.value
+_SKILLS = CollectionNames.AGENT_SKILLS.value
+
+
+def handover_key(org_id: str, user_id: str) -> str:
+    return f"{HANDOVER_DIRECTORY}{org_id}/{user_id}"
+
+
+async def record_handover(
+    config_service: ConfigurationService,
+    org_id: str,
+    user_id: str,
+    *,
+    heir_user_id: str,
+    heir_key: str,
+    items: list[dict[str, Any]],
+) -> None:
+    """Adds ``items`` to the user's record. Raises when the store refuses, so nothing moves unrecorded."""
+    key = handover_key(org_id, user_id)
+    current = await config_service.get_config(key, use_cache=False)
+    kept = current.get("items", []) if isinstance(current, dict) and current.get("heirKey") == heir_key else []
+    new_ids = {(i["c"], i["id"]) for i in items}
+    value = {
+        "heirUserId": heir_user_id,
+        "heirKey": heir_key,
+        "items": [i for i in kept if (i.get("c"), i.get("id")) not in new_ids] + items,
+    }
+    if not await config_service.set_config(key, value, keep_in_cache=False):
+        raise RuntimeError(f"the hand-over record of user {user_id} was not stored")
+
+
+async def forget_handover(config_service: ConfigurationService, org_id: str, user_id: str) -> None:
+    await config_service.delete_config(handover_key(org_id, user_id))
+
+
+async def give_back_handover(
+    graph: Any,  # noqa: ANN401 - IGraphDBProvider
+    config_service: ConfigurationService,
+    org_id: str,
+    user_id: str,
+    user_key: str,
+) -> int:
+    """A restored user gets back each recorded item the heir still holds unchanged; the record then goes. Returns how
+    many came back."""
+    record = await config_service.get_config(handover_key(org_id, user_id), use_cache=False)
+    if not isinstance(record, dict) or not record.get("heirKey"):
+        return 0
+    heir_key, heir_user_id = str(record["heirKey"]), record.get("heirUserId")
+    given = 0
+    for item in record.get("items") or []:
+        collection, key = item.get("c"), item.get("id")
+        if not collection or not key:
+            continue
+        doc = await graph.get_document(key, collection, raise_on_error=True)
+        held_by = heir_user_id if collection == _APPS else heir_key
+        if not doc or doc.get("isDeleted") or doc.get("createdBy") != held_by or doc.get("updatedAtTimestamp") != item.get("at"):
+            continue
+        now = get_epoch_timestamp_in_ms()
+        # shortcut: an edge the heir had to the item before the hand-over is not put back; record it if heirs miss it.
+        if collection == _APPS:
+            await _move_owner_edge(
+                graph, heir_key, user_key, key, _APPS, externalPermissionId="", lastUpdatedTimestampAtSource=now,
+            )
+            await graph.ensure_app_membership(user_key, _USERS, key, is_external=False)
+        else:
+            await _move_owner_edge(graph, heir_key, user_key, key, collection)
+        update = dict(item.get("set") or {})
+        # A skill's version is its edit counter, which the hand-over left alone too.
+        if collection != _SKILLS:
+            update["updatedAtTimestamp"] = now
+        await graph.update_node(key, collection, update)
+        given += 1
+    await forget_handover(config_service, org_id, user_id)
+    return given

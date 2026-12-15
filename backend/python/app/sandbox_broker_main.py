@@ -53,6 +53,7 @@ from harness_core.engines.controller import (
     engine_mode,
     engine_warm_shapes,
 )
+from harness_core.engines.isolation import GVISOR_RELEASE_ENV, engine_modes
 from harness_core.http_limits import ReadLimits, start_guarded_site
 from harness_core.ids import RandomIds
 from harness_core.logs import HarnessLog
@@ -253,9 +254,10 @@ def warm_images() -> frozenset[str]:
 
 def warm_pool_config(modes: frozenset[RuntimeMode]) -> WarmPoolConfig | None:
     """Warm sandboxes of every image an installed engine runs on, in the mode engine turns get on this host, shaped
-    as the controller's default configuration builds them; other shapes of those images are learned from acquires."""
+    as the controller's default configuration builds them; other shapes of those images are learned from acquires.
+    A gVisor whose release the engine floor refuses is not the mode engine turns get, so it is not warmed."""
     ceiling = warm_pool_max()
-    mode = engine_mode(modes)
+    mode = engine_mode(engine_modes(modes, os.getenv(GVISOR_RELEASE_ENV)))
     if ceiling == 0 or mode is None:
         return None
     images = warm_images()
@@ -332,6 +334,8 @@ async def docker_backend(context: BrokerBackendContext) -> DockerSandboxBroker:
         max_sandboxes=max_sandboxes(),
         metrics=BackendBrokerMetrics(),
         withheld_runtimes=withheld,
+        # Docker does not report a runtime's version: the installer reads the daemon's runsc and records it here.
+        runsc_release=os.getenv(GVISOR_RELEASE_ENV),
         egress=await broker_egress_wiring(
             context.config_service, provider=provider, clock=clock, network_prefix=f"{VOLUME_PREFIX}-net-"
         ),
@@ -473,6 +477,9 @@ async def run_broker(port: int = SANDBOX_BROKER_PORT) -> None:
         if asyncio.iscoroutine(shutdown):
             await shutdown
 
+
+# Read by the agent-loop route checks: this main serves no FastAPI routes.
+NO_HTTP_APP = "the sandbox broker API, not a FastAPI app"
 
 if __name__ == "__main__":
     asyncio.run(run_broker())

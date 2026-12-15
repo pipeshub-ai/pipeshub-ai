@@ -41,7 +41,12 @@ async def test_dm2_own_access_answers_the_details_the_access_check_gave() -> Non
     hidden = AsyncMock(return_value=False)
     with patch(_DEMO_CHECK, hidden):
         details = await router.get_record_by_id("r1", _request(), graph_provider=_graph(access))
-    assert details == {**await access.check_record_access_with_details("u1", "o1", "r1"), "stageStates": []}
+    expected = await access.check_record_access_with_details("u1", "o1", "r1")
+    assert details == {
+        **expected,
+        "record": {**dict.fromkeys(router.RECORD_FIELDS_ANSWERED_AS_NULL), **expected["record"]},
+        "stageStates": [],
+    }
     assert hidden.await_args is not None and hidden.await_args.args[-1] == "c1"
 
 

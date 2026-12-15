@@ -184,7 +184,14 @@ class CitationCollector:
 
     @property
     def final_results(self) -> list[Any]:
-        return self._context.tool_state.get("final_results") or []
+        """The request's results, as its answer's citations read them: after the blocks a turn put back cited before
+        its card (`parked_turn.CITED_BLOCKS`), which no read of this request returned, so this request's own block
+        at the same address is the one a citation is made of."""
+        from app.agents.agent_loop.parked_turn import CITED_BLOCKS
+
+        results = self._context.tool_state.get("final_results") or []
+        kept = self._context.tool_state.get(CITED_BLOCKS) or []
+        return [*kept, *results] if kept else results
 
     @property
     def virtual_records(self) -> dict[str, Any]:
@@ -233,6 +240,8 @@ class _FetchFullRecordTool(Tool):
     # Accepted only while TARGETED_RETRIEVAL is on, so the tool reads the same
     # as before when it is off.
     _FOCUSED_ARGS = ("query",)
+    # Accepted only on a fixed-tool Private turn, whose compact schema offers it (`compact_prompt.py`).
+    _PRIVATE_ARGS = ("mode",)
 
     def __init__(self, collector: CitationCollector, context: AgentContext) -> None:
         self._collector = collector
@@ -368,6 +377,7 @@ class _FetchFullRecordTool(Tool):
         return records
 
     async def execute(self, **kwargs: Any) -> ToolOutput:  # noqa: ANN401
+        from app.agents.agent_loop.private_turn import fixed_tool_turn
         from app.harness.knowledge.knowledge_service import (
             FetchRequest,
             KnowledgeCall,
@@ -381,6 +391,8 @@ class _FetchFullRecordTool(Tool):
             (*self._ACCEPTED_ARGS, *self._FOCUSED_ARGS)
             if self._focused_reads() else self._ACCEPTED_ARGS
         )
+        if fixed_tool_turn(self._context):
+            accepted = (*accepted, *self._PRIVATE_ARGS)
         unexpected = sorted(set(kwargs) - set(accepted))
         if unexpected:
             return ToolOutput(
@@ -393,6 +405,9 @@ class _FetchFullRecordTool(Tool):
         query = kwargs.get("query")
         if query is not None and not isinstance(query, str):
             return ToolOutput(success=False, error="query must be a short text naming the detail you need.")
+        mode = kwargs.get("mode")
+        if mode not in (None, "", "full"):
+            return ToolOutput(success=False, error='mode must be "full" or left out.')
 
         record_ids = kwargs.get("record_ids") or []
         if isinstance(record_ids, str):
@@ -435,6 +450,7 @@ class _FetchFullRecordTool(Tool):
                     # A group read from the beginning was not sent an offset.
                     start_block_sent=kwargs.get("start_block") not in (None, "") and start == start_block,
                     query=query,
+                    whole_record=mode == "full",
                 ),
             )
             for ids, start in groups

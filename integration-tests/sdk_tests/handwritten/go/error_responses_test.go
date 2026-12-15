@@ -125,7 +125,7 @@ func TestHandwritten_SessionErrorResponses(t *testing.T) {
 		CurrentPassword: "sdk-test-wrong-current-password",
 		NewPassword:     "Sdk-test-unused-password-1",
 	})
-	requireStatus(t, 401, err)
+	requireStatus(t, 400, err)
 
 	_, err = session.UserAccount.InitAuth(ctx, &components.InitAuthRequest{Email: pipeshub.Pointer("sdk-test-not-an-email")})
 	requireStatus(t, 400, err)
@@ -134,9 +134,9 @@ func TestHandwritten_SessionErrorResponses(t *testing.T) {
 		Credentials: components.CreateCredentialsPasswordCredentials(components.PasswordCredentials{
 			Password: "sdk-test-wrong-password",
 		}),
-	})
+	}, nil)
 	requireStatus(t, 401, err)
-	_, err = session.UserAccount.RefreshToken(ctx, operations.RefreshTokenSecurity{ScopedToken: "sdk-test-invalid-refresh-token"})
+	_, err = session.UserAccount.RefreshToken(ctx, operations.RefreshTokenSecurity{ScopedToken: pipeshub.Pointer("sdk-test-invalid-refresh-token")}, nil, nil, nil)
 	requireStatus(t, 401, err)
 
 	// A personal access token works on the API but not on the routes that manage tokens and apps.

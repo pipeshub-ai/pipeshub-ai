@@ -20,6 +20,7 @@ import {
   MoveTreeSchema,
   ConnectorIdParams,
   ConnectorVirtualRecordsSchema,
+  ConnectorDocumentsSchema,
   RelocateVirtualRecordsSchema,
   MissingDocumentsSchema,
   FlatRecordDocumentsQuery,
@@ -37,6 +38,7 @@ import {
   PurgePaidResultsSchema,
   PurgeBatchPaidResultsSchema,
   PurgeOrgPaidResultsSchema,
+  UploadsPageSchema,
 } from '../validators/validators';
 import { KeyValueStoreService } from '../../../libs/services/keyValueStore.service';
 import { FileProcessorFactory } from '../../../libs/middlewares/file_processor/fp.factory';
@@ -55,6 +57,7 @@ import {
 import { orgHarnessOn } from '../../agent-harness/config';
 import {
   ARTIFACT_FILE_MAX_BYTES,
+  BUFFER_WRITE_MAX_BYTES,
   PAID_RESULT_FILE_MAX_BYTES,
 } from '../constants/constants';
 
@@ -621,6 +624,24 @@ export function createStorageRouter(container: Container): Router {
     },
   );
 
+  router.get(
+    '/internal/connector/:connectorId/documents',
+    authMiddleware.scopedTokenValidator(TokenScopes.STORAGE_TOKEN),
+    ValidationMiddleware.validate(ConnectorDocumentsSchema),
+    async (
+      req: AuthenticatedServiceRequest,
+      res: Response,
+      next: NextFunction,
+    ): Promise<void> => {
+      try {
+        await storageController.listConnectorDocuments(req, res, next);
+        return;
+      } catch (error) {
+        next(error);
+      }
+    },
+  );
+
   router.delete(
     '/internal/connector/:connectorId',
     authMiddleware.scopedTokenValidator(TokenScopes.STORAGE_TOKEN),
@@ -649,6 +670,24 @@ export function createStorageRouter(container: Container): Router {
     ): Promise<void> => {
       try {
         await storageController.findMissingDocuments(req, res, next);
+      } catch (error) {
+        next(error);
+      }
+    },
+  );
+
+  router.get(
+    '/internal/uploads/page',
+    authMiddleware.scopedTokenValidator(TokenScopes.STORAGE_TOKEN),
+    ValidationMiddleware.validate(UploadsPageSchema),
+    async (
+      req: AuthenticatedServiceRequest,
+      res: Response,
+      next: NextFunction,
+    ): Promise<void> => {
+      try {
+        await storageController.pageUploads(req, res, next);
+        return;
       } catch (error) {
         next(error);
       }
@@ -699,7 +738,7 @@ export function createStorageRouter(container: Container): Router {
       maxFilesAllowed: 1,
       isMultipleFilesAllowed: false,
       processingType: FileProcessingType.BUFFER,
-      maxFileSize: 1024 * 1024 * 100,
+      maxFileSize: BUFFER_WRITE_MAX_BYTES,
       strictFileUpload: true,
     }).getMiddleware,
     ValidationMiddleware.validate(DocumentIdParams),
@@ -792,6 +831,24 @@ export function createStorageRouter(container: Container): Router {
     ): Promise<void> => {
       try {
         return await storageController.abortDirectUpload(req, res, next);
+      } catch (error) {
+        next(error);
+      }
+    },
+  );
+
+  router.post(
+    '/internal/:documentId/abandonUnstored',
+    authMiddleware.scopedTokenValidator(TokenScopes.STORAGE_TOKEN),
+    ValidationMiddleware.validate(DirectUploadSchema),
+    async (
+      req: AuthenticatedServiceRequest,
+      res: Response,
+      next: NextFunction,
+    ): Promise<void> => {
+      try {
+        await storageController.abandonUnstored(req, res, next);
+        return;
       } catch (error) {
         next(error);
       }

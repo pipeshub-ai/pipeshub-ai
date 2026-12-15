@@ -17,7 +17,8 @@ import sys
 from typing import TYPE_CHECKING, Any, TextIO
 
 from app.config.constants.arangodb import CollectionNames
-from app.core.org_context import for_org, system
+from app.core.org_context import for_org
+from app.core.org_jobs import all_org_ids as org_ids
 from app.utils.encryption.encryption_service import DecryptionError
 from app.utils.encryption.rotation_step import RekeyReport, report_step, run_cli
 from app.utils.encryption.rotation_step import parse_apply as _parse_apply
@@ -59,14 +60,8 @@ async def rekey(
 
 
 async def all_org_ids(graph: IGraphDBProvider) -> list[str]:
-    """Every org, active or not, external or not: a deactivated org's sync points are still under a key."""
-    with system(JOB):
-        orgs = [
-            org
-            for external in (False, True)
-            for org in await graph.get_all_orgs(active=False, is_external=external, raise_on_error=True)
-        ]
-    return sorted({str(key) for org in orgs if (key := org.get("_key") or org.get("id"))})
+    """Every org, active or not: a deactivated org's sync points are still under a key."""
+    return await org_ids(graph, JOB)
 
 
 def sealed_fields(point: dict[str, Any]) -> dict[str, Any]:

@@ -163,3 +163,35 @@ def test_kn_09f_pending_statuses_and_the_plain_line() -> None:
         assert not is_index_pending(status)
     assert index_not_ready_line(NAME) == LINE
     assert index_not_ready_line(None).startswith("This record is still being indexed")
+
+
+async def _labelled(graph: MagicMock, ids: list[str]) -> tuple[Any, Any]:
+    """The fetch's answer and the label of what the call journaled, as the record fetch's provenance rule reads it."""
+    from app.harness.citations import CitationJournal
+    from app.harness.labels import citation_provenance, turn_label
+
+    context = _context(graph)
+    journal = CitationJournal(context)
+    with patch("app.utils.fetch_full_record.BlobStorage", MagicMock()):
+        output, _ = await execute_fetch_record(context=context, virtual_records={}, citation_ref_mapper=None, record_ids=ids)
+    delta = journal.delta("c1")
+    return output, None if delta is None else turn_label(citation_provenance(delta))
+
+
+@pytest.mark.parametrize("status", [*PENDING, ProgressStatus.FAILED.value])
+async def test_kn_09g_a_record_described_by_name_is_in_the_answers_label(status: str) -> None:
+    """The answer names a record still being indexed (or that failed to index), so the label must list it: only a
+    viewer who may read that record is then shown the answer. Labelled with no sources, anyone could see the name."""
+    output, label = await _labelled(_graph(status), [PR_ID])
+
+    assert NAME in _said(output)
+    assert label is not None and label.complete is True
+    assert {s.record_id for s in label.sources} == {PR_ID}
+
+
+async def test_kn_09h_a_record_the_caller_cannot_read_is_never_named() -> None:
+    output, label = await _labelled(_graph(ProgressStatus.IN_PROGRESS.value, access=False), [PR_ID])
+
+    assert NAME not in _said(output)
+    # Nothing the call journaled names it: the call put no record in the turn's state.
+    assert label is None

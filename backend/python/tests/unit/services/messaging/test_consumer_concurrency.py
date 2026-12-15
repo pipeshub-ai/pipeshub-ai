@@ -1162,29 +1162,29 @@ class TestDispatchBudget:
         with patch.dict("os.environ", {}, clear=True):
             budget = dispatch_budget(host)
         assert budget.total_ceiling == pending_task_ceiling(host) == 64
-        assert budget.tiers[ParseTier.HEAVY].ceiling == 8   # 2 x limit
+        assert budget.tiers[ParseTier.HEAVY].ceiling == 4   # one queued task per permit
         assert budget.tiers[ParseTier.LIGHT].ceiling == 64  # the total
 
     def test_heavy_ceiling_has_a_floor_when_the_pool_is_braked(self) -> None:
         host = self._host(heavy_limit=1, light_limit=8)
         with patch.dict("os.environ", {}, clear=True):
-            assert dispatch_budget(host).tiers[ParseTier.HEAVY].ceiling == 8
+            assert dispatch_budget(host).tiers[ParseTier.HEAVY].ceiling == 2
 
     def test_heavy_ceiling_follows_the_current_limit(self) -> None:
         host = self._host(heavy_limit=20, light_limit=8)
         with patch.dict("os.environ", {}, clear=True):
-            assert dispatch_budget(host).tiers[ParseTier.HEAVY].ceiling == 40
+            assert dispatch_budget(host).tiers[ParseTier.HEAVY].ceiling == 20
 
     def test_heavy_at_ceiling_still_allows_light(self) -> None:
         """The bug: heavy waiters used to fill the shared number and stop
         light dispatch with the light pool idle."""
-        host = self._host(heavy_limit=4, light_limit=8, heavy_waiters=8)
+        host = self._host(heavy_limit=4, light_limit=8, heavy_waiters=4)
         with patch.dict("os.environ", {}, clear=True):
             budget = dispatch_budget(host)
         assert not budget.allows(ParseTier.HEAVY)
         assert budget.allows(ParseTier.LIGHT)
         assert not budget.blocked
-        assert budget.remaining == 56
+        assert budget.remaining == 60
 
     def test_total_bounds_every_tier(self) -> None:
         host = self._host(heavy_limit=4, light_limit=8, heavy_waiters=4, light_waiters=60)
@@ -1234,8 +1234,38 @@ class TestDispatchBudget:
         host = self._host(heavy_limit=4, light_limit=8, heavy_waiters=3, light_waiters=2)
         with patch.dict("os.environ", {}, clear=True):
             budget = dispatch_budget(host)
-        assert budget.describe() == "heavy 3/8, light 2/64, total 5/64"
+        assert budget.describe() == "heavy 3/4, light 2/64, total 5/64"
         payload = budget.as_dict()
         assert payload["total"] == {"waiters": 5, "ceiling": 64}
-        assert payload["tiers"]["heavy"] == {"waiters": 3, "ceiling": 8, "allows": True}
+        assert payload["tiers"]["heavy"] == {"waiters": 3, "ceiling": 4, "allows": True}
         assert payload["blocked"] is False
+
+
+class TestSlotPoolLimitOnPostgres:
+    def test_postgres_record_consumer_gets_its_own_indexing_limit(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        # The PostgreSQL consumer has no governor; a planner asking for its slot limit gets the
+        # MAX_CONCURRENT_INDEXING it runs at, not an AttributeError on every claim.
+        from logging import getLogger
+
+        from app.services.messaging.config import RedisStreamsConfig
+        from app.services.messaging.postgres.consumer import PgMessagingConsumer
+
+        monkeypatch.setenv("MAX_CONCURRENT_INDEXING", "5")
+        consumer = PgMessagingConsumer(getLogger(__name__), RedisStreamsConfig(topics=["t"], group_id="g"), indexing=True)
+
+        assert concurrency_module.slot_pool_limit(consumer, "index") == 5
+        assert concurrency_module.slot_pool_limit(consumer, Pool.INDEX_HEAVY.value) == consumer._concurrency()
+
+
+def test_a_lost_lease_hands_the_record_back_without_an_attempt() -> None:
+    """A renewal that missed its window (a stalled process) is not the record's failure."""
+    from types import SimpleNamespace
+
+    from app.services.messaging import consumer_concurrency as cc
+
+    err = cc.lease_guard_error(SimpleNamespace(reason="Lost distributed record:r1 concurrency lease"))
+    assert isinstance(err, cc.RequeueWithoutAttempt)
+    assert isinstance(err, RuntimeError)
+    assert err.counts_toward_backstop and not err.pauses_consumer
+    assert str(err) == "Lost distributed record:r1 concurrency lease"
+    assert str(cc.lease_guard_error(None)) == "Distributed concurrency lease guard stopped"

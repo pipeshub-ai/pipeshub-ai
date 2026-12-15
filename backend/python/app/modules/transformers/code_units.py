@@ -15,10 +15,12 @@ from typing import TYPE_CHECKING, Any
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterable
 
-__all__ = ["RESIDUE_UNIT_KIND", "CodeUnit", "class_header_unit", "code_units", "group_members", "residue_pieces"]
+__all__ = ["RESIDUE_UNIT_KIND", "SYMBOL_UNIT_KIND", "CodeUnit", "class_header_unit", "code_units", "group_members", "residue_pieces"]
 
 # The vector payload's unitKind of a file's residue unit (``residue_pieces``).
 RESIDUE_UNIT_KIND = "residue"
+# The vector payload's unitKind of a symbol's unit (``code_documents_for_record``); a class header's is "class".
+SYMBOL_UNIT_KIND = "symbol"
 
 # An unnamed span with fewer identifier characters than this says nothing a
 # search could match (`;`, `}`, `'use client';`).

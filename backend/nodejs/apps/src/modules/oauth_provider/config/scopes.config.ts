@@ -180,6 +180,20 @@ export const OAuthScopes: Record<string, ScopeDefinition> = {
     requiresUserConsent: true,
   },
 
+  // Prompt Library
+  'prompt:read': {
+    name: 'prompt:read',
+    description: 'Read saved and published prompts',
+    category: 'Prompt Library',
+    requiresUserConsent: true,
+  },
+  'prompt:write': {
+    name: 'prompt:write',
+    description: 'Create and manage saved prompts',
+    category: 'Prompt Library',
+    requiresUserConsent: true,
+  },
+
   // MCP Servers
   'mcp:read': {
     name: 'mcp:read',
@@ -281,16 +295,18 @@ export const OAuthScopes: Record<string, ScopeDefinition> = {
     requiresUserConsent: true,
   },
 
+  // Data explorer (Admin only): read the org's raw stored data, once the operator turned it on
+  'data_explorer:read': {
+    name: 'data_explorer:read',
+    description: "Read the organization's raw stored data in the data explorer",
+    category: 'Configuration',
+    requiresUserConsent: true,
+  },
+
   // Configuration (Admin only)
   'config:read': {
     name: 'config:read',
     description: 'Read system configuration',
-    category: 'Configuration',
-    requiresUserConsent: true,
-  },
-  'config:write': {
-    name: 'config:write',
-    description: 'Update system configuration',
     category: 'Configuration',
     requiresUserConsent: true,
   },
@@ -345,6 +361,23 @@ export const OAuthScopes: Record<string, ScopeDefinition> = {
 };
 
 /**
+ * Scopes no token may hold any more. Organization configuration changes only from an
+ * interactive session, so `config:write` is not offered, a request for it is refused,
+ * and a token issued before the change loses it when it is used.
+ */
+export const RetiredTokenScopes: ReadonlySet<string> = new Set([
+  'config:write',
+]);
+
+export const RETIRED_SCOPE_MESSAGE =
+  "config:write can't be granted to tokens; change configuration in the PipesHub UI";
+
+/** `scopes` without the retired ones. */
+export function withoutRetiredScopes(scopes: readonly string[]): string[] {
+  return scopes.filter((scope) => !RetiredTokenScopes.has(scope));
+}
+
+/**
  * Scopes non–org-admin users cannot register on OAuth apps (org admins get all scopes).
  * `code:write` is not one: a pushed repository is indexed only into the pusher's own
  * personal connector, and the device login app every user signs in with is cut to the
@@ -357,11 +390,15 @@ export const AdminOnlyScopes = new Set<string>([
   'user:delete',
   'usergroup:write',
   'team:write',
-  'config:write',
   'crawl:write',
   'crawl:delete',
+  'data_explorer:read',
 ]);
 
+/**
+ * The scopes a token may hold when `MCP_SCOPES` is unset (Helm, a run from source). It is the list the env templates and every Compose
+ * file ship as `MCP_SCOPES`, in the same order; a test fails when any copy differs, so change them together.
+ */
 export const DefaultMcpScopes = [
   'openid',
   'profile',
@@ -370,6 +407,7 @@ export const DefaultMcpScopes = [
   'semantic:read',
   'semantic:write',
   'conversation:write',
+  'conversation:read',
   'conversation:chat',
   'kb:read',
   'kb:write',
@@ -391,6 +429,47 @@ export const DefaultMcpScopes = [
   'project:write',
   'project:delete',
 ];
+
+/** The stock `MCP_SCOPES` list as an earlier release shipped it, before `semantic:read` and `conversation:read` were added. */
+const McpScopesV1: readonly string[] = DefaultMcpScopes.filter(
+  (s) => s !== 'semantic:read' && s !== 'conversation:read',
+);
+
+/**
+ * Every stock `MCP_SCOPES` list that shipped, by version (`MCP_SCOPES_VERSION`). A new release that changes the list adds a version here and
+ * sets the new number in the env templates and Compose files, so an operator's line is read against the list it was copied from.
+ */
+export const McpScopesVersions: Readonly<Record<number, readonly string[]>> = {
+  1: McpScopesV1,
+  2: DefaultMcpScopes,
+};
+
+/** The version an `MCP_SCOPES_VERSION` that is not set means: the first list that shipped. */
+export const DefaultMcpScopesVersion = 1;
+
+/**
+ * The stock scopes the operator removed: in the shipped list of the operator's version and absent from `mcpScopes`. Scopes added in later
+ * versions are not removed. A version that is not a shipped one fails closed: every stock scope missing from the line is removed
+ * (`onUnknownVersion` is called once with the raw value, for a warning).
+ */
+export function removedStockMcpScopes(
+  mcpScopes: ReadonlySet<string>,
+  version?: string,
+  onUnknownVersion?: (raw: string) => void,
+): Set<string> {
+  const raw = (version ?? '').trim();
+  const shipped =
+    raw === ''
+      ? McpScopesVersions[DefaultMcpScopesVersion]
+      : /^\d+$/.test(raw)
+        ? McpScopesVersions[Number(raw)]
+        : undefined;
+  if (shipped === undefined) {
+    onUnknownVersion?.(raw);
+    return new Set(DefaultMcpScopes.filter((s) => !mcpScopes.has(s)));
+  }
+  return new Set(shipped.filter((s) => !mcpScopes.has(s)));
+}
 
 /**
  * Scopes the CLI/agent preset mints. Dynamic Client Registration defaults
@@ -418,7 +497,7 @@ export const AgentMcpScopes = [
   'connector:write',
   'connector:sync',
   'code:read',
-  // Lets the CLI push a local repository to be indexed (pipeshub index).
+  // Lets the CLI push a local repository to be indexed (the Local Repository API).
   'code:write',
 ] as const;
 
@@ -427,9 +506,10 @@ export const AgentMcpScopes = [
  * both in Node and in the Python service it forwards to, plus `offline_access`
  * so MCP clients get a refresh token. Clients such as Claude Code request
  * every scope in `scopes_supported`, so discovery advertises only these.
- * MCP_SCOPES stays the cap on personal access tokens, service tokens, dynamically
- * registered clients and the device login app. An app registered in Developer
- * settings is capped by its creator's role instead (`AdminOnlyScopes`).
+ * MCP_SCOPES stays the cap on service tokens, dynamically registered clients
+ * and the device login app. An app registered in Developer settings is capped by
+ * its creator's role instead (`AdminOnlyScopes`), and so is a personal access
+ * token (less any stock DefaultMcpScopes entry MCP_SCOPES leaves out).
  */
 export const McpToolScopes = [
   'offline_access',
@@ -471,6 +551,7 @@ export const ScopeCategories = [
   'MCP Servers',
   'Toolsets',
   'Projects',
+  'Prompt Library',
   'Connectors',
   'Code',
   'Configuration',
@@ -512,7 +593,9 @@ export function getAllowedScopeNamesForRole(isAdmin: boolean): string[] {
   if (isAdmin) {
     return Object.keys(OAuthScopes);
   }
-  return Object.keys(OAuthScopes).filter((scope) => !AdminOnlyScopes.has(scope));
+  return Object.keys(OAuthScopes).filter(
+    (scope) => !AdminOnlyScopes.has(scope),
+  );
 }
 
 export function getScopesGroupedByCategoryForRole(
@@ -523,7 +606,9 @@ export function getScopesGroupedByCategoryForRole(
   const filtered: Record<string, ScopeDefinition[]> = {};
 
   for (const [category, scopes] of Object.entries(grouped)) {
-    filtered[category] = scopes.filter((scope) => allowedScopeNames.has(scope.name));
+    filtered[category] = scopes.filter((scope) =>
+      allowedScopeNames.has(scope.name),
+    );
   }
 
   return filtered;

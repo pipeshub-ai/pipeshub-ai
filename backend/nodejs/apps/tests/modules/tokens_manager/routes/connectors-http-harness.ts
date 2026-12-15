@@ -6,6 +6,8 @@ import express, { Router } from 'express'
 import jwt from 'jsonwebtoken'
 import sinon from 'sinon'
 import { Container } from 'inversify'
+import { CONVERSATION_TYPES } from '../../../../src/modules/enterprise_search/services/conversation/conversation.types'
+import { markingGuards } from '../../enterprise_search/helpers/guarded-chat'
 import { createConnectorRouter } from '../../../../src/modules/tokens_manager/routes/connectors.routes'
 import { AuthMiddleware } from '../../../../src/libs/middlewares/auth.middleware'
 import { AuthTokenService } from '../../../../src/libs/services/authtoken.service'
@@ -60,7 +62,8 @@ export type Reply =
       delayMs?: number
     }
   | 'drop'
-type ReplyFn = (call: RecordedCall) => Reply
+/** May wait (for a write the test starts) before it answers. */
+type ReplyFn = (call: RecordedCall) => Reply | Promise<Reply>
 
 /**
  * Stands in for the Python connector service and the configuration manager:
@@ -95,17 +98,22 @@ export class FakeBackend {
         }
         this.calls.push(call)
         const fn = this.replies.get(`${call.method} ${call.path}`)
-        const reply: Reply = fn ? fn(call) : { status: 404, body: { detail: 'not stubbed in test' } }
-        if (reply === 'drop') {
-          req.socket.destroy()
-          return
+        const send = (reply: Reply): void => {
+          if (reply === 'drop') {
+            req.socket.destroy()
+            return
+          }
+          const answer = (): void => {
+            res.writeHead(reply.status, { 'content-type': 'application/json', ...reply.headers })
+            res.end(reply.raw ?? JSON.stringify(reply.body === undefined ? {} : reply.body))
+          }
+          if (reply.delayMs === undefined) answer()
+          else setTimeout(answer, reply.delayMs)
         }
-        const answer = (): void => {
-          res.writeHead(reply.status, { 'content-type': 'application/json', ...reply.headers })
-          res.end(reply.raw ?? JSON.stringify(reply.body === undefined ? {} : reply.body))
-        }
-        if (reply.delayMs === undefined) answer()
-        else setTimeout(answer, reply.delayMs)
+        const reply = fn ? fn(call) : { status: 404, body: { detail: 'not stubbed in test' } }
+        // A reply that fails still answers, so the request under test never waits forever.
+        if (reply instanceof Promise) void reply.then(send, () => send({ status: 500, body: { detail: 'reply failed' } }))
+        else send(reply)
       })
     })
     await new Promise<void>((resolve) => this.server!.listen(0, '127.0.0.1', resolve))
@@ -249,6 +257,8 @@ export const startHarness = async ({
   const container = new Container()
   container.bind<AuthMiddleware>('AuthMiddleware').toConstantValue(authMiddleware)
   container.bind<AppConfig>('AppConfig').toConstantValue(config)
+  container.bind(CONVERSATION_TYPES.ConversationGuards).toConstantValue(markingGuards())
+  container.bind(CONVERSATION_TYPES.ConversationTurnDeps).toConstantValue({})
   container.bind('EntitiesEventProducer').toConstantValue(entityEvents)
   container.bind('SyncEventProducer').toConstantValue(syncEvents)
   const crawlingContainer = new Container()

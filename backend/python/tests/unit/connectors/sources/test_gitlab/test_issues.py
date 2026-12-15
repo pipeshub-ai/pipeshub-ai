@@ -13,8 +13,11 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
+from app.config.constants.arangodb import EntityRelations
+from app.connectors.core.base.data_processor.record_people import person_links
 from app.connectors.sources.gitlab.issues import IssuesSync
-from app.models.entities import RecordType
+from app.models.entities import RecordType, TicketRecord
+from app.models.work_state import StateCategory
 from app.models.permission import EntityType, Permission, PermissionType
 
 from .conftest import make_mock_connector, failed_res
@@ -290,6 +293,62 @@ class TestProcessIssueToTicket:
 
         result = await issues_sync._process_issue_incident_task_to_ticket(_make_issue())
         assert result is None
+
+
+class TestIssueWorkFields:
+    """A GitLab issue as the REST listing returns it, recorded fields only."""
+
+    async def _ticket(self, **payload: object) -> TicketRecord:
+        issue = _make_issue(state=str(payload.pop("state", "opened")))
+        issue.author = {"id": 7, "username": "dana", "name": "Dana Ruiz", "state": "active"}
+        issue.assignees = [
+            {"id": 11, "username": "grace", "name": "Grace Hopper", "state": "active"},
+            {"id": 12, "username": "yusuf", "name": "Yusuf Ali", "state": "active"},
+        ]
+        issue.milestone = {"id": 3, "iid": 1, "title": "Release 2026.05", "state": "active"}
+        issue.iteration = {"id": 9, "iid": 4, "title": "Sprint 15", "state": 2}
+        issue.weight = 5
+        for key, value in payload.items():
+            setattr(issue, key, value)
+        result = await IssuesSync(make_mock_connector())._process_issue_incident_task_to_ticket(issue)
+        assert result is not None
+        return result.record
+
+    @pytest.mark.parametrize(("state", "category"), [
+        ("opened", StateCategory.OPEN), ("closed", StateCategory.DONE), ("locked", None),
+    ])
+    async def test_state_is_the_sources_category(self, state: str, category: StateCategory | None) -> None:
+        assert (await self._ticket(state=state)).state_category == category
+
+    async def test_milestone_iteration_and_weight_are_kept(self) -> None:
+        ticket = await self._ticket()
+        assert ticket.milestone == "Release 2026.05"
+        assert ticket.iterations == ["Sprint 15"]
+        assert ticket.story_points == 5
+
+    async def test_absent_planning_fields_stay_empty(self) -> None:
+        # Without Premium, GitLab returns no iteration or weight; a cadence iteration has no title.
+        ticket = await self._ticket(milestone=None, iteration={"id": 9, "title": None}, weight=None)
+        assert (ticket.milestone, ticket.iterations, ticket.story_points) == (None, [], None)
+
+    async def test_every_assignee_and_the_author_get_a_person_edge(self) -> None:
+        ticket = await self._ticket()
+        links = {(link.edge_type, link.source_id) for link in person_links(ticket)}
+        assert links == {
+            (EntityRelations.ASSIGNED_TO, "11"),
+            (EntityRelations.ASSIGNED_TO, "12"),
+            (EntityRelations.REPORTED_BY, "7"),
+        }
+        assert (ticket.assignee, ticket.reporter_name) == ("Grace Hopper", "Dana Ruiz")
+
+    async def test_an_unassigned_issue_names_no_assignee(self) -> None:
+        ticket = await self._ticket(assignees=[])
+        assigned = [
+            link for link in person_links(ticket)
+            if link.edge_type == EntityRelations.ASSIGNED_TO and (link.source_id or link.email)
+        ]
+        assert not assigned
+        assert ticket.assignee is None
 
 
 # ===========================================================================
@@ -716,6 +775,27 @@ class TestConfidentialIssueRouting:
         result = await self._ticket_for(_make_issue(confidential=True, author_id=7, assignee_ids=[8]))
         assert result.new_permissions == []
         assert result.record.external_record_group_id == "42-confidential-work-items"
+
+    async def test_a_failed_author_lookup_leaves_the_issue_unwritten(self) -> None:
+        """A rewrite without the author's grant would drop it: the issue is retried instead."""
+        from app.connectors.sources.gitlab.projects import ProjectsSync
+
+        c = make_mock_connector()
+        c._project_reader_ids = {42: {7, 8}}
+        c.data_entities_processor.get_record_by_external_id = AsyncMock(return_value=None)
+
+        async def lookup(source_user_id: str, **_kwargs: object) -> MagicMock:
+            if source_user_id == "8":
+                raise RuntimeError("store unavailable")
+            return MagicMock(email=f"user{source_user_id}@example.com")
+
+        c.data_entities_processor.get_user_by_source_id = AsyncMock(side_effect=lookup)
+        c.projects = ProjectsSync(c)
+
+        result = await IssuesSync(c)._process_issue_incident_task_to_ticket(
+            _make_issue(confidential=True, author_id=7, assignee_ids=[8])
+        )
+        assert result is None
 
     async def test_a_reindex_outside_a_sync_reads_the_members(self) -> None:
         members = MagicMock(success=True, data=[

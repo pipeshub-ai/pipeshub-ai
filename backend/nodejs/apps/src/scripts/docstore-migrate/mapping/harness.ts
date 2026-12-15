@@ -133,6 +133,11 @@ export const HARNESS_HELD: HeldCollection[] = [
     tables: t('engine_signins'),
   },
   { collection: 'agentMemories', reason: PERSON, tables: t('memories') },
+  {
+    collection: 'agentMemoryTombstones',
+    reason: `${PERSON}: what they deleted from their memories, without its words (ADR-MEM-03 D4)`,
+    tables: t('memory_tombstones'),
+  },
   { collection: 'agentSchedules', reason: PERSON, tables: t('schedules') },
   {
     collection: 'agentScheduleFirings',
@@ -264,6 +269,12 @@ export const HARNESS_IGNORED: IgnoredCollection[] = [
     reason:
       "a run's write lease on a workspace; stale once the application stops, and an expired lease is taken over",
     tables: t('workspace_writers'),
+  },
+  {
+    collection: 'agentJournalRecordRefs',
+    reason:
+      "the journal's record index, rebuilt after the move: the stream counters are carried without their indexed mark, so the deleted-record sweep indexes every stream again",
+    tables: t('journal_record_refs'),
   },
   {
     collection: 'agentHarnessProbes',

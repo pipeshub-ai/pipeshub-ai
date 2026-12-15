@@ -9,11 +9,14 @@ Skips without a Neo4j: set NEO4J_IT_URI and NEO4J_IT_PASSWORD (see real_graph.py
 
 from __future__ import annotations
 
+import hashlib
+import json
 import logging
 import re
 import uuid
 from collections import deque
 from typing import TYPE_CHECKING, Any
+from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
@@ -39,7 +42,7 @@ from tests.integration.real_graph import backend_unavailable, connect_neo4j
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator, Iterator
 
-pytestmark = [pytest.mark.integration, pytest.mark.timeout(900)]
+pytestmark = [pytest.mark.integration, pytest.mark.asyncio(loop_scope="module"), pytest.mark.timeout(900)]
 log = logging.getLogger("tool-bounds-e2e")
 BIG, ATT = 5000, 1200
 RG, REC, USR, APP = (CollectionNames.RECORD_GROUPS.value, CollectionNames.RECORDS.value,
@@ -70,13 +73,7 @@ async def _node_count(g: Any) -> int:  # noqa: ANN401
     return (await g.client.execute_query("MATCH (n) RETURN count(n) AS n"))[0]["n"]
 
 
-@pytest.fixture
-async def w(monkeypatch) -> AsyncIterator[W]:
-    try:
-        g = await connect_neo4j(log, monkeypatch)
-    except Exception as exc:
-        backend_unavailable("neo4j", exc)
-    before = await _node_count(g)
+async def _seed(g: Any) -> W:  # noqa: ANN401
     run = uuid.uuid4().hex[:8]
     w = W()
     w.g, w.run, w.org, w.app = g, run, f"org-{run}", f"app-{run}"
@@ -153,15 +150,81 @@ async def w(monkeypatch) -> AsyncIterator[W]:
     assert await g.batch_create_edges(
         [e(w.user, USR, w.app, APP, syncState="COMPLETED", lastSyncUpdate=now, isExternalUser=False)],
         collection=CollectionNames.USER_APP_RELATION.value)
-    yield w
-    # Every node the seed wrote carries the test's org or App (a record's type node has its org and no connectorId), or its run suffix.
-    mine = "n.orgId = $o OR n.connectorId = $a OR n.id IN [$a, $u] OR n.id ENDS WITH $sfx"
-    params = {"o": w.org, "a": w.app, "u": w.user, "sfx": f"-{run}"}
-    await g.client.execute_query(f"MATCH (n) WHERE {mine} DETACH DELETE n", parameters=params)
-    left = await g.client.execute_query(f"MATCH (n) WHERE {mine} RETURN count(n) AS n", parameters=params)
+    return w
+
+
+# Every node the seed wrote carries the test's org or App (a record's type node has its org and no connectorId), or its run suffix.
+_MINE = "n.orgId = $o OR n.connectorId = $a OR n.id IN [$a, $u] OR n.id ENDS WITH $sfx"
+
+
+def _mine(w: W) -> dict[str, str]:
+    return {"o": w.org, "a": w.app, "u": w.user, "sfx": f"-{w.run}"}
+
+
+async def _drop(w: W, before: int) -> None:
+    await w.g.client.execute_query(f"MATCH (n) WHERE {_MINE} DETACH DELETE n", parameters=_mine(w))
+    left = await w.g.client.execute_query(f"MATCH (n) WHERE {_MINE} RETURN count(n) AS n", parameters=_mine(w))
     assert left[0]["n"] == 0, left
     # The tests run one at a time on their store (as CI runs this file), so the store is back to what it held before the seed.
-    assert await _node_count(g) == before
+    assert await _node_count(w.g) == before
+
+
+async def _digest(w: W) -> str:
+    """Every node of the world with its labels and properties, and every relationship from one with its type and properties."""
+    rows = await w.g.client.execute_query(
+        f"MATCH (n) WHERE {_MINE} OPTIONAL MATCH (n)-[r]->(m) "
+        "WITH n, collect([type(r), m.id, properties(r)]) AS out "
+        "RETURN n.id AS id, labels(n) AS labels, properties(n) AS p, out ORDER BY id",
+        parameters=_mine(w))
+    def canon(value: Any) -> str:  # noqa: ANN401
+        return json.dumps(value, sort_keys=True, default=str)
+    # Neo4j orders neither labels() nor collect()'s rows, and a record and its type node share an id; lists inside properties keep their order.
+    rows = sorted(({**row, "labels": sorted(row["labels"]), "out": sorted(row["out"], key=canon)} for row in rows), key=canon)
+    return hashlib.sha256(canon(rows).encode()).hexdigest()
+
+
+async def _connect(mp: pytest.MonkeyPatch) -> Any:  # noqa: ANN401
+    try:
+        g = await connect_neo4j(log, mp)
+    except Exception as exc:
+        backend_unavailable("neo4j", exc)
+    # connect_neo4j hands the provider a bare MagicMock as its config service, which cannot be awaited: the listing's flag reads
+    # (`_kh_listing_state_ready`) raised TypeError and logged a failure every minute. An awaitable service with no flag set is what a
+    # store that was never stamped has, and the listing derives its state per request, as it did.
+    g.config_service = MagicMock(get_config=AsyncMock(return_value=None))
+    return g
+
+
+# Seeding the 6,200-record world takes seconds, so the tests that only read it share one (`w`). A test that writes to the world (a stamp,
+# an edge, a rename) takes `fresh_w`, a world of its own. The shared world's digest at the end must equal the one taken after the seed.
+@pytest.fixture(scope="module")
+async def _shared() -> AsyncIterator[W]:
+    with pytest.MonkeyPatch.context() as mp:
+        g = await _connect(mp)
+        before = await _node_count(g)
+        w = await _seed(g)
+        try:
+            seeded = await _digest(w)
+            yield w
+            assert await _digest(w) == seeded, "a test that shares the world wrote to it: give it fresh_w"
+        finally:
+            await _drop(w, before)
+
+
+@pytest.fixture
+async def w(_shared: W) -> W:
+    return _shared
+
+
+@pytest.fixture
+async def fresh_w(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[W]:
+    g = await _connect(monkeypatch)
+    before = await _node_count(g)
+    world = await _seed(g)
+    try:
+        yield world
+    finally:
+        await _drop(world, before)
 
 
 def bfs(w, start, d) -> dict[str, int]:
@@ -178,8 +241,16 @@ def bfs(w, start, d) -> dict[str, int]:
     return seen
 
 
+def service(w) -> KnowledgeHubService:
+    """The listing service as the API builds it, with the key that signs cursors: without one a caller pages by number, and every page re-reads
+    all the pages before it (``MAX_PAGE_WALK``), so a listing of N pages costs N(N+1)/2 page queries."""
+    config = MagicMock()
+    config.get_config = AsyncMock(return_value={"scopedJwtSecret": "tool-bounds-test-secret"})
+    return KnowledgeHubService(log, w.g, config)
+
+
 async def nodes(w, start, ptype, **kw) -> tuple[list[Any], int, Any]:
-    svc = KnowledgeHubService(log, w.g)
+    svc = service(w)
     out, cursor = [], None
     pages = 0
     while True:
@@ -191,8 +262,22 @@ async def nodes(w, start, ptype, **kw) -> tuple[list[Any], int, Any]:
         cursor = r.pagination.nextCursor
         if not r.pagination.hasNext or pages > 100:
             return out, pages, r
-        if not cursor:
-            kw = {**kw, "page": pages + 1}  # no cursor secret in this harness: page by number
+        assert cursor, "a listing with a next page hands out a cursor"
+
+
+async def test_a_long_flattened_listing_costs_one_page_query_per_page(w, monkeypatch) -> None:
+    """A walk by cursor reads each page once. By page number every page re-reads the ones before it, so the 6,200 rows of this world took 528
+    page queries for 32 pages (127 s on Neo4j) and the tests that list them timed out in CI."""
+    calls = []
+    real = w.g.get_knowledge_hub_connector_page_v3
+
+    async def counted(*a: Any, **k: Any) -> Any:  # noqa: ANN401
+        calls.append(1)
+        return await real(*a, **k)
+    monkeypatch.setattr(w.g, "get_knowledge_hub_connector_page_v3", counted)
+    items, pages, _ = await nodes(w, w.app, "app", flattened=True, depth=3, limit=1000)
+    assert pages > 3 and len(items) > 6000, (pages, len(items))
+    assert len(calls) <= 2 * pages, (len(calls), pages)
 
 
 @pytest.mark.parametrize("depth", [1, 2, 3])
@@ -250,9 +335,10 @@ async def test_a_page_reads_the_listed_ids_on_the_id_index_whatever_the_plan(w) 
     assert hits <= 12 * BIG, hits
 
 
-async def test_a_wide_folders_window_reads_its_edges_in_order_from_the_children_order_index(w, monkeypatch) -> None:
+async def test_a_wide_folders_window_reads_its_edges_in_order_from_the_children_order_index(fresh_w, monkeypatch) -> None:
     """A folder wider than the split browse holds whole, sorted by name: each window of its children is read from the children order index
     in the page's order, so it reads about a window of edges, not the folder's 5,000, and never sorts them. The pages list every child."""
+    w = fresh_w
     stamped = await w.g.stamp_kh_children_order()
     assert stamped["stamped"] >= BIG
 
@@ -283,10 +369,11 @@ async def test_a_wide_folders_window_reads_its_edges_in_order_from_the_children_
     assert not [o for o in ops if o["operatorType"].startswith(("Sort", "Top", "PartialSort"))], [o["operatorType"] for o in ops]
 
 
-async def test_a_window_with_two_edges_to_one_child_is_not_taken_for_the_last(w, monkeypatch) -> None:
+async def test_a_window_with_two_edges_to_one_child_is_not_taken_for_the_last(fresh_w, monkeypatch) -> None:
     """Two hierarchy edges join the folder to its first children (a parent-child and an attachment edge, as a graph written before the
     writers merged edges by their ends can hold). The index holds one entry per edge, so a window of edges reads fewer children than it
     asked for: that must not read as the folder's end, or the children after the window are never listed."""
+    w = fresh_w
     await w.g.client.execute_query(
         "MATCH (p:Record {id: $p}) UNWIND $kids AS kid MATCH (c:Record {id: kid}) CREATE (p)-[:NODE_RELATION {relationshipType: 'ATTACHMENT'}]->(c)",
         parameters={"p": w.n("BIG"), "kids": [w.n("c0"), w.n("c1")]})
@@ -304,10 +391,11 @@ async def test_a_window_with_two_edges_to_one_child_is_not_taken_for_the_last(w,
     assert [i.id for i in page.items] == sorted(w.n(f"c{i}") for i in range(BIG))[:60] and page.pagination.hasNext
 
 
-async def test_a_stub_whose_order_stamp_is_stale_is_still_listed(w, monkeypatch) -> None:
+async def test_a_stub_whose_order_stamp_is_stale_is_still_listed(fresh_w, monkeypatch) -> None:
     """A stub of the folder whose edge still carries a named child's order (a stale stamp): the index's stub read misses it and a window
     meets it. The page is then read again without the index from its start, so the stub, which leads to a record the viewer may read, is
     listed."""
+    w = fresh_w
     stub, below = w.n("c5"), w.n("c6")
     now = get_epoch_timestamp_in_ms()
     assert await w.g.batch_create_edges([{"from_id": stub, "from_collection": REC, "to_id": below, "to_collection": REC,
@@ -328,10 +416,11 @@ async def test_a_stub_whose_order_stamp_is_stale_is_still_listed(w, monkeypatch)
 
 
 @pytest.mark.parametrize("write", ["rename", "new_edge"])
-async def test_a_child_a_writer_moves_to_the_front_is_on_the_first_page(w, monkeypatch, write: str) -> None:
+async def test_a_child_a_writer_moves_to_the_front_is_on_the_first_page(fresh_w, monkeypatch, write: str) -> None:
     """A write that moves a child of the wide folder to the front of the name order, through the provider: a record renamed by a field
     write, or a new record hung under the folder by an edge write that only creates what is missing. The first page must list it first:
     the windows read the children from their order stamps, so a writer that left the old stamp (or none) would leave it out of the page."""
+    w = fresh_w
     await w.g.stamp_kh_children_order()
     now = get_epoch_timestamp_in_ms()
     if write == "rename":

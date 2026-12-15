@@ -4,6 +4,7 @@ from collections.abc import Awaitable, Callable
 
 import pytest
 
+from app.exceptions.indexing_exceptions import EntityLookupStoreUnavailableError
 from app.models.blocks import BlocksContainer, SemanticMetadata
 from app.modules.pipeline.models import Priority, StageJob, StageOutcome
 from app.modules.pipeline.policy import DEFAULT_POLICY, PipelinePolicy
@@ -47,6 +48,7 @@ class _IO:
         self.has_metadata = True
         self.restored: list[SemanticMetadata] = []
         self.fence: Callable[[], Awaitable[bool]] | None = None
+        self.classified = 0
 
     @property
     def policy(self) -> PipelinePolicy:
@@ -72,6 +74,7 @@ class _IO:
         return self.blocks
 
     async def classify(self, blocks: BlocksContainer, org_id: str, departments: list[str]) -> SemanticMetadata | None:
+        self.classified += 1
         if isinstance(self.outcome, BaseException):
             raise self.outcome
         return self.outcome
@@ -100,6 +103,18 @@ class TestFingerprint:
         io_b.depts = ["Legal", "Engineering"]
         stage = ClassifyStage()
         assert (await stage.fingerprint(_job(), io_a)).digest() == (await stage.fingerprint(_job(), io_b)).digest()
+
+    @pytest.mark.asyncio
+    async def test_an_org_without_departments_has_the_digest_of_the_defaults_it_is_offered(self) -> None:
+        """Seeding the default departments into an org that had none (PostgreSQL) leaves the org's digest as it is: the prompt offered the
+        same defaults before. A digest stored by an earlier build hashed the empty list, so a record classified then is classified once
+        more on its next reindex."""
+        from app.config.constants.arangodb import DepartmentNames
+
+        unseeded, seeded = _IO(), _IO()
+        unseeded.depts, seeded.depts = [], [d.value for d in reversed(DepartmentNames)]
+        stage = ClassifyStage()
+        assert (await stage.fingerprint(_job(), unseeded)).digest() == (await stage.fingerprint(_job(), seeded)).digest()
 
     @pytest.mark.parametrize("change", ["text", "model", "departments", "record", "resolution"])
     @pytest.mark.asyncio
@@ -235,12 +250,89 @@ async def test_a_kept_classification_goes_back_without_a_model_call() -> None:
 
 
 @pytest.mark.asyncio
+async def test_a_summary_point_that_is_not_stored_on_restore_fails_the_delivery_and_never_reads_as_no_kept_output() -> None:
+    """The restore puts the summary point back first. When that fails the error reaches the consumer, which retries the delivery: the kept
+    classification is still there, so the retry restores again. A False would run the stage, which calls the model again."""
+    from app.exceptions.indexing_exceptions import IndexingError
+
+    io = _IO()
+    io.has_metadata = False
+    io.save_error = IndexingError("Summary point of record r1 was not stored")
+    kept = SemanticMetadata(summary="s", categories=["Security"]).model_dump_json()
+
+    stage = ClassifyStage()
+    with pytest.raises(IndexingError):
+        await stage.restore_output(_job(), io, kept)
+    assert io.classified == 0
+
+    io.save_error = None      # the consumer's retry: the same kept output, restored again, still with no model call
+    assert await stage.restore_output(_job(), io, kept)
+    assert io.classified == 0 and [m.categories for m in io.restored] == [["Security"]]
+
+
+@pytest.mark.asyncio
 async def test_a_resolution_lookup_outage_is_retried() -> None:
     from app.exceptions.indexing_exceptions import EntityLookupUnavailableError
 
     io = _IO()
     io.save_error = EntityLookupUnavailableError("vector store down")
     assert (await ClassifyStage().run(_job(), io)).outcome is StageOutcome.RETRY
+
+
+@pytest.mark.asyncio
+async def test_a_resolution_lookup_whose_store_is_down_waits_without_spending_an_attempt() -> None:
+    io = _IO()
+    io.save_error = EntityLookupStoreUnavailableError("Entity lookup 'candidates' could not run; resolution is deferred")
+    result = await ClassifyStage().run(_job(), io)
+    assert result.outcome is StageOutcome.PAUSED
+    assert result.sent is False  # the model call answered: nothing for the pause budget to count
+    assert io.saved == []
+    assert result.waited_for == "vector or graph database"
+
+
+class _ResolvesThenFails(_IO):
+    """A save that resolves names in place, as the real one does, before its lookup fails."""
+
+    async def save(self, job: StageJob, record_ids: list[str], metadata: SemanticMetadata) -> None:
+        metadata.categories = ["Resolved"]
+        raise EntityLookupStoreUnavailableError("Entity lookup 'candidates' could not run; resolution is deferred")
+
+
+@pytest.mark.asyncio
+async def test_a_store_pause_keeps_the_classification_as_the_model_gave_it() -> None:
+    result = await ClassifyStage().run(_job(), _ResolvesThenFails())
+    assert result.outcome is StageOutcome.PAUSED
+    assert SemanticMetadata.model_validate_json(result.output) == SemanticMetadata(summary="s", categories=["Security"])
+
+
+@pytest.mark.asyncio
+async def test_resuming_a_paused_classification_saves_it_without_calling_the_model() -> None:
+    io, kept = _IO(), SemanticMetadata(summary="kept", categories=["Legal"])
+    result = await ClassifyStage().resume_paused(_job(), io, kept.model_dump_json())
+    assert result is not None and result.outcome is StageOutcome.COMPLETED
+    assert io.classified == 0 and io.saved == [(["rec-1"], kept)]
+
+
+@pytest.mark.asyncio
+async def test_a_resume_that_pauses_again_keeps_the_same_classification() -> None:
+    io, kept = _IO(), SemanticMetadata(summary="kept", categories=["Legal"])
+    io.save_error = EntityLookupStoreUnavailableError("Entity lookup 'candidates' could not run; resolution is deferred")
+    result = await ClassifyStage().resume_paused(_job(), io, kept.model_dump_json())
+    assert result is not None and result.outcome is StageOutcome.PAUSED
+    assert SemanticMetadata.model_validate_json(result.output) == kept and io.classified == 0
+
+
+@pytest.mark.asyncio
+async def test_a_kept_classification_that_does_not_parse_is_not_used() -> None:
+    assert await ClassifyStage().resume_paused(_job(), _IO(), "{not json") is None
+
+
+@pytest.mark.asyncio
+async def test_resuming_after_every_record_moved_on_is_stale() -> None:
+    io = _IO()
+    io.bound = []
+    result = await ClassifyStage().resume_paused(_job(), io, SemanticMetadata(summary="s").model_dump_json())
+    assert result is not None and result.outcome is StageOutcome.STALE and io.saved == []
 
 
 @pytest.mark.parametrize(
@@ -278,3 +370,51 @@ async def test_a_content_filter_refusal_says_so_in_the_reason() -> None:
     io.outcome = ExtractionContentFilteredError()
     result = await ClassifyStage().run(_job(), io)
     assert result.outcome is StageOutcome.FAILED and "content filter" in (result.reason or "")
+
+
+class _BudgetRefusedOnSave(_IO):
+    async def save(self, job: StageJob, record_ids: list[str], metadata: SemanticMetadata) -> None:
+        import httpx
+        import openai
+
+        body = {"type": "budget_exceeded", "message": "budget exceeded: 1 >= 1 dollars"}
+        response = httpx.Response(402, json=body, request=httpx.Request("POST", "http://gateway/v1/chat/completions"))
+        raise openai.APIStatusError(f"Error code: 402 - {body}", response=response, body=body)
+
+
+@pytest.mark.asyncio
+async def test_a_budget_refusal_while_saving_waits_and_keeps_the_paid_classification() -> None:
+    """Entity resolution can call the model during the save; the classification already paid for must not be bought again."""
+    io = _BudgetRefusedOnSave()
+    result = await ClassifyStage().run(_job(), io)
+    assert result.outcome is StageOutcome.PAUSED and result.waited_for == "model budget" and result.sent is False
+    assert SemanticMetadata.model_validate_json(result.output) == SemanticMetadata(summary="s", categories=["Security"])
+
+
+@pytest.mark.asyncio
+async def test_a_dropped_extraction_reply_retries_and_charges_what_was_recorded(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The stage retries the call (counted), and the job has been charged what the service recorded, as recorded."""
+    from unittest.mock import AsyncMock
+
+    import httpx
+
+    from app.services.extraction.client import ExtractionClient
+    from app.services.llm_gateway import remote_usage
+    from app.services.llm_gateway.gateway import llm_job
+    from tests.support.scripted_http import Script, install
+
+    async def read(job_key: str, request_id: str) -> dict | None:
+        return {"failed": 2, "charged": 1}
+
+    monkeypatch.setattr(remote_usage, "read", read)
+    client = ExtractionClient(service_url="http://fake-extraction:8093", max_retries=3, retry_delay=0.0)
+    client._auth_headers = AsyncMock(return_value={})  # type: ignore[method-assign]
+
+    class _Dropped(_IO):
+        async def classify(self, blocks: BlocksContainer, org_id: str, departments: list[str]) -> SemanticMetadata | None:
+            return await client.classify(blocks, org_id, departments)
+
+    with install(client, Script(httpx.ReadError("connection reset"))), llm_job("classify:vr-1:rev-a", allowance=7) as trace:
+        result = await ClassifyStage().run(_job(), _Dropped())
+    assert result.outcome is StageOutcome.RETRY
+    assert (trace.requests, trace.unavailable) == (2, 0)

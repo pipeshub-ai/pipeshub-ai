@@ -3,13 +3,17 @@
 import { useCallback, useLayoutEffect, useRef, useState, type CSSProperties } from 'react';
 import { Box, Flex, Tabs, Text, Tooltip } from '@radix-ui/themes';
 import { useTranslation } from 'react-i18next';
+import { indexingReasonFor } from '@/app/(main)/knowledge-base/utils/indexing-reason';
+import { useIndexingReasonReader } from '@/app/(main)/knowledge-base/hooks/use-indexing-reason-reader';
 import { formatDate } from '@/lib/utils/formatters';
 import { formatFileSize } from '@/app/components/file-preview/utils';
+import { OpenInGraphLink } from '@/app/components/file-preview/open-in-graph-link';
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
 import { ConnectorIcon, resolveConnectorType } from '@/app/components/ui/ConnectorIcon';
 import type { RecordDetailsResponse } from '@/app/(main)/knowledge-base/types';
 import { buildStageTrackSteps } from './stage-track-steps';
 import { indexingStatusHint } from './indexing-reason-hint';
+import { useRecordDetailsExtras } from '@/config';
 
 interface RecordMetadataPanelProps {
   recordDetails: RecordDetailsResponse;
@@ -464,6 +468,7 @@ const RECORD_METADATA_TAB_CONTENT_STYLE: CSSProperties = {
 export function RecordMetadataPanel({ recordDetails }: RecordMetadataPanelProps) {
   const { t } = useTranslation();
   const { record, knowledgeBase, folder, permissions, metadata } = recordDetails;
+  const extras = useRecordDetailsExtras(recordDetails);
 
   const createdDate = formatTimestamp(
     record.sourceCreatedAtTimestamp ?? record.createdAtTimestamp,
@@ -473,6 +478,7 @@ export function RecordMetadataPanel({ recordDetails }: RecordMetadataPanelProps)
   );
 
   const statusHint = indexingStatusHint(record);
+  const reasonReader = useIndexingReasonReader(record.uploadedBy, statusHint?.kind === 'reason' ? statusHint.content : null);
   const isAttachment = record.connectorName?.toUpperCase() === 'ATTACHMENTS';
   const connectorIconType = resolveConnectorType(record.connectorId || 'generic');
   const shortConnectorId =
@@ -566,7 +572,11 @@ export function RecordMetadataPanel({ recordDetails }: RecordMetadataPanelProps)
                   <IndexingStatusChip status={record.indexingStatus} />
                   {statusHint ? (
                     <ReasonHintButton
-                      content={statusHint.content}
+                      content={
+                        statusHint.kind === 'reason'
+                          ? indexingReasonFor(statusHint.content, t, reasonReader)
+                          : statusHint.content
+                      }
                       ariaLabel={t(statusHint.kind === 'note' ? 'recordView.indexingNoteAria' : 'recordView.indexingReasonAria')}
                     />
                   ) : null}
@@ -588,6 +598,8 @@ export function RecordMetadataPanel({ recordDetails }: RecordMetadataPanelProps)
                 isLast
               />
             </Box>
+
+            {extras}
 
             {/* Document Fields */}
 
@@ -663,6 +675,7 @@ export function RecordMetadataPanel({ recordDetails }: RecordMetadataPanelProps)
               <DetailRow label={t('recordView.labels.updatedAt')} value={updatedDate} isLast />
             </Box>
 
+            <OpenInGraphLink recordId={record.id} />
           </Flex>
         </Tabs.Content>
 

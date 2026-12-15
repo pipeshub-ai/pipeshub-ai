@@ -18,7 +18,7 @@ import logging
 import uuid
 from dataclasses import dataclass
 from types import SimpleNamespace
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 import pytest
 
@@ -446,6 +446,152 @@ async def test_find_uncalled_blocks_anti_joins_in_the_database(repo: _Repo) -> N
     assert await find(repo.org_id, "conn-other", ids, kinds, calls, 10, raise_on_error=True) == ([], None)
 
 
+def _cut_the_list_into(repo: _Repo, monkeypatch: pytest.MonkeyPatch, keys: int) -> None:
+    """Make every statement of the unreadable-callers count carry at most ``keys`` of the list."""
+    monkeypatch.setattr(repo.graph, "_uncounted_chunk", keys, raising=False)
+
+
+def _longest_list(value: object) -> int:
+    """The longest list anywhere in a statement's parameters."""
+    if isinstance(value, (list, tuple, set)):
+        return max([len(value), *(_longest_list(v) for v in value)] or [0])
+    if isinstance(value, dict):
+        return max([0, *(_longest_list(v) for v in value.values())])
+    return 0
+
+
+def _record_statements(repo: _Repo, monkeypatch: pytest.MonkeyPatch) -> list[int]:
+    """Wrap the provider's client seam: for each statement the store receives, the longest list in its parameters."""
+    sent: list[int] = []
+    if repo.backend == "arango":
+        client, name, key = repo.graph.http_client, "execute_aql", "bind_vars"
+    else:
+        client, name, key = repo.graph.client, "execute_query", "parameters"
+    original = getattr(client, name)
+
+    async def recording(query: str, *args: Any, **kwargs: Any) -> Any:  # noqa: ANN401
+        params = kwargs.get(key)
+        if params is None and len(args) >= 1:
+            params = args[0]
+        sent.append(_longest_list(params))
+        return await original(query, *args, **kwargs)
+
+    monkeypatch.setattr(client, name, recording)
+    return sent
+
+
+async def test_the_chunk_is_derived_from_what_the_store_itself_reports(repo: _Repo) -> None:
+    """every other chunk test overrides the chunk. This one runs the derivation: the number of keys one statement carries
+    is the store's own statement memory over the measured cost of a key, so a fixed chunk (50,000 or 10^9) fails it."""
+    chunk = await repo.graph._uncounted_chunk_size()
+    if repo.backend == "neo4j":
+        rows = await repo.graph.client.execute_query(
+            "SHOW SETTINGS YIELD name, value WHERE name = 'db.memory.transaction.max' RETURN value", plain=True)
+        text = rows[0]["value"]  # "199.0MiB"
+        unit = {"KiB": 1024, "MiB": 1024**2, "GiB": 1024**3, "B": 1}[next(u for u in ("KiB", "MiB", "GiB", "B") if text.endswith(u))]
+        cap = int(float(text.rstrip("KMGiB")) * unit)
+        assert cap > 0, "the store has no per-transaction cap: start it with db.memory.transaction.max (the integration compose file does)"
+        assert chunk == max(1000, cap // 512), (chunk, text)
+    else:
+        session = await repo.graph.http_client._get_session()
+        async with session.get(f"{repo.graph.http_client.base_url}/_admin/statistics") as response:
+            physical = (await response.json())["server"]["physicalMemory"]
+        assert chunk == max(1000, physical * 1 // 100 // 131), (chunk, physical)
+        assert chunk * 131 <= physical // 100 or chunk == 1000  # one statement never asks for more than a hundredth of the server
+
+
+async def test_no_statement_carries_more_unreadable_keys_than_the_chunk(repo: _Repo, monkeypatch: pytest.MonkeyPatch) -> None:
+    """the property is on what the store RECEIVES. With 5,000 listed keys and a chunk of 700, no statement holds a longer
+    list than the chunk (the scope list and the candidate keys are counted too: they are at most the page, here 10), and the count
+    is spread over at least 8 statements. A chunk that is ignored (one statement for the whole list) fails the first assertion."""
+    await _build(repo)
+    ids = list(repo.record_ids.values())
+    chunk = 700
+    listed = [f"unreadable-{i}" for i in range(5000)] + [repo.record_ids["src/shop/a.py"]]
+    args = (repo.org_id, repo.connector_id, ids, ["function", "method"], [RecordRelations.CALLS.value], 10)
+    whole, _ = await repo.graph.find_uncalled_blocks(*args, uncounted_caller_records=listed, raise_on_error=True)
+    assert {b["qualifiedName"] for b in whole} == {"function:caller", "function:target"}  # a.py unreadable: its callee is uncalled too
+    _cut_the_list_into(repo, monkeypatch, chunk)
+    sent = _record_statements(repo, monkeypatch)
+    page, _ = await repo.graph.find_uncalled_blocks(*args, uncounted_caller_records=listed, raise_on_error=True)
+    assert [b["_key"] for b in page] == [b["_key"] for b in whole]
+    assert max(sent) <= chunk, f"a statement carried {max(sent)} keys, the chunk is {chunk}"
+    assert sum(1 for n in sent if n >= chunk - 1) >= 7, sent  # 5,001 keys / 700 = 8 chunks, the last a remainder
+
+
+async def test_a_caller_that_is_a_record_counts_as_unreadable_through_its_id(repo: _Repo, monkeypatch: pytest.MonkeyPatch) -> None:
+    """a CALLS edge can come from a record (module-level code), not a block. Its only caller being unreadable makes the
+    block uncalled; reading the caller's ``recordId`` alone, or dropping the key fallback, would count it as 0 and hide the block."""
+    await _build(repo)
+    a, b = repo.record_ids["src/shop/a.py"], repo.record_ids["src/shop/b.py"]
+    kinds, calls = ["function", "method"], [RecordRelations.CALLS.value]
+    now = get_epoch_timestamp_in_ms()
+    await repo.graph.batch_create_edges(
+        [{"from_id": b, "from_collection": RECORDS, "to_id": repo.block("src/shop/a.py", "function:caller"),
+          "to_collection": BLOCKS, "relationshipType": RecordRelations.CALLS.value, "createdAtTimestamp": now, "updatedAtTimestamp": now}],
+        collection=RELATIONS)
+    only_a = [a]
+    called, _ = await repo.graph.find_uncalled_blocks(repo.org_id, repo.connector_id, only_a, kinds, calls, 10, raise_on_error=True)
+    assert called == []  # the record calls `caller`
+    for chunk in (1, 1000):
+        _cut_the_list_into(repo, monkeypatch, chunk)
+        hidden, _ = await repo.graph.find_uncalled_blocks(repo.org_id, repo.connector_id, only_a, kinds, calls, 10,
+                                                          uncounted_caller_records=[b], raise_on_error=True)
+        assert [x["qualifiedName"] for x in hidden] == ["function:caller"], chunk
+        readable, _ = await repo.graph.find_uncalled_blocks(repo.org_id, repo.connector_id, only_a, kinds, calls, 10,
+                                                            uncounted_caller_records=["someone-else"], raise_on_error=True)
+        assert readable == [], chunk  # an unrelated listed key hides nothing
+
+
+async def test_a_list_of_unreadable_callers_cut_into_chunks_answers_as_one_list(repo: _Repo, monkeypatch: pytest.MonkeyPatch) -> None:
+    """caller() calls target() calls helper(), all in a.py and b.py. A block is uncalled only if EVERY caller is in the list:
+    whatever the chunk, the answer is the one a single list gives."""
+    await _build(repo)
+    ids = list(repo.record_ids.values())
+    a, b = repo.record_ids["src/shop/a.py"], repo.record_ids["src/shop/b.py"]
+    kinds, calls = ["function", "method"], [RecordRelations.CALLS.value]
+    want = {}
+    for uncounted in ([a], [b], [a, b], ["x"]):
+        page, _ = await repo.graph.find_uncalled_blocks(repo.org_id, repo.connector_id, ids, kinds, calls, 10,
+                                                        uncounted_caller_records=uncounted, raise_on_error=True)
+        want[tuple(uncounted)] = [x["_key"] for x in page]
+    assert len(want[(a, b)]) > len(want[("x",)])  # not vacuous: with both files unreadable more blocks are uncalled
+    for keys in (1, 2, 3):
+        _cut_the_list_into(repo, monkeypatch, keys)
+        for uncounted, expected in want.items():
+            page, _ = await repo.graph.find_uncalled_blocks(repo.org_id, repo.connector_id, ids, kinds, calls, 10,
+                                                            uncounted_caller_records=list(uncounted), raise_on_error=True)
+            assert [x["_key"] for x in page] == expected, (keys, uncounted)
+
+
+async def test_an_unreadable_caller_hides_nothing_however_many_unreadable_files_there_are(repo: _Repo) -> None:
+    """The over-admit probe: past 20,000 unreadable files (the cap an earlier version had) the one real unreadable caller is still counted."""
+    await _build(repo)
+    a = repo.record_ids["src/shop/a.py"]
+    only_b = [repo.record_ids["src/shop/b.py"]]
+    kinds, calls = ["function", "method"], [RecordRelations.CALLS.value]
+    junk = [f"unreadable-{i}" for i in range(30000)]
+    for position in (0, 15000, 29999):  # the real one first, in the middle, last
+        listed = [*junk[:position], a, *junk[position:]]
+        page, _ = await repo.graph.find_uncalled_blocks(repo.org_id, repo.connector_id, only_b, kinds, calls, 10,
+                                                        uncounted_caller_records=listed, raise_on_error=True)
+        assert [x["qualifiedName"] for x in page] == ["function:target"], position
+    page, _ = await repo.graph.find_uncalled_blocks(repo.org_id, repo.connector_id, only_b, kinds, calls, 10,
+                                                    uncounted_caller_records=junk, raise_on_error=True)
+    assert page == []  # the caller in a.py is readable here: target stays called
+
+
+async def test_two_million_unreadable_keys_are_counted_in_bounded_statements(repo: _Repo) -> None:
+    await _build(repo)
+    a = repo.record_ids["src/shop/a.py"]
+    only_b = [repo.record_ids["src/shop/b.py"]]
+    kinds, calls = ["function", "method"], [RecordRelations.CALLS.value]
+    keys = [f"k{i:07d}" for i in range(2_000_000)] + [a]
+    page, _ = await repo.graph.find_uncalled_blocks(repo.org_id, repo.connector_id, only_b, kinds, calls, 10,
+                                                    uncounted_caller_records=keys, raise_on_error=True)
+    assert [x["qualifiedName"] for x in page] == ["function:target"]
+
+
 async def test_the_exact_name_index_exists(repo: _Repo) -> None:
     if repo.backend == "arango":
         indexes = await repo.graph.http_client.get_indexes(BLOCKS)
@@ -841,3 +987,62 @@ async def test_php_use_and_inherited_methods_come_back(cs_php_repo: _Repo) -> No
     }
     assert await _outbound(repo, "php/Models/User.php", "class:App.Models.User", RecordRelations.INHERITS) == {
         repo.block("php/Models/Model.php", "class:App.Models.Model")}
+
+
+# -- the vocabulary does not grow with the data --------------------------------------------------------------------
+
+
+def _scaled_files(modules: int, functions: int) -> dict[str, str]:
+    """``modules`` files of ``functions`` functions each; every function calls the next one, the last of a file calls the next file."""
+    files = {}
+    for m in range(modules):
+        lines = []
+        if m + 1 < modules:
+            lines += [f"from shop.m{m + 1} import f0 as next_f0", ""]
+        for f in range(functions):
+            body = f"f{f + 1}(x)" if f + 1 < functions else ("next_f0(x)" if m + 1 < modules else "x")
+            lines += ["", f"def f{f}(x):", f"    return {body}", ""]
+        files[f"src/shop/m{m}.py"] = "\n".join(lines)
+    return files
+
+
+async def _statement_texts(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch, files: dict[str, str]) -> set[str]:
+    """Every statement text the provider sends while it builds the code graph of ``files`` and reads it back every way the tools do."""
+    texts: set[str] = set()
+    async with _connected_repo(request, monkeypatch, files) as repo:
+        original = repo.graph.client.execute_query
+
+        async def recording(query: str, *args: Any, **kwargs: Any) -> Any:  # noqa: ANN401
+            texts.add(query)
+            return await original(query, *args, **kwargs)
+
+        monkeypatch.setattr(repo.graph.client, "execute_query", recording)
+        await _build(repo)
+        ids = list(repo.record_ids.values())
+        keys = [repo.block(path, "function:f0") for path in files]
+        calls = [RecordRelations.CALLS.value]
+        for direction in ("outbound", "inbound", "any"):
+            await repo.graph.get_neighbors_for_nodes_by_relationship_types(
+                node_keys=keys, node_collection=BLOCKS, relationship_types=calls, direction=direction, limit=50, after="", raise_on_error=True)
+        await repo.graph.get_neighbors_by_relationship_types(keys[0], BLOCKS, calls, "outbound")
+        await repo.graph.find_uncalled_blocks(repo.org_id, repo.connector_id, ids, ["function", "method"], calls, 10, raise_on_error=True)
+        await repo.graph.find_uncalled_blocks(repo.org_id, repo.connector_id, ids, ["function", "method"], calls, 10,
+                                              uncounted_caller_records=[f"unreadable-{i}" for i in range(len(ids) * 3)], raise_on_error=True)
+        await repo.graph.get_file_paths_for_records(repo.org_id, ids)
+        await repo.graph.delete_blocks_for_records(ids[: max(1, len(ids) // 2)])
+    return texts
+
+
+@pytest.fixture(params=["neo4j"])
+def vocabulary_request(request: pytest.FixtureRequest) -> pytest.FixtureRequest:
+    return request
+
+
+async def test_the_statement_texts_do_not_grow_with_the_data(vocabulary_request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The same workload over a code graph of 2 files x 2 functions and one of 12 files x 6 functions sends the same set of statement
+    texts. A text per record, per file or per list length (an id, a count or a list written into the statement) is a text set that
+    grows with the data and a parser-cache entry per text for the life of the server."""
+    small = await _statement_texts(vocabulary_request, monkeypatch, _scaled_files(2, 2))
+    large = await _statement_texts(vocabulary_request, monkeypatch, _scaled_files(12, 6))
+    assert len(small) >= 8, f"only {len(small)} statements were sent: the workload is not reaching the client seam"
+    assert small == large, (sorted(small ^ large)[:3], len(small), len(large))

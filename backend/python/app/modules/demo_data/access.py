@@ -40,12 +40,15 @@ _real_data_locks: dict[str, asyncio.Lock] = {}
 _PROBE_BATCH = 16
 
 
+DEMO_DATA_DIRECTORY = "/services/demoData/"
+
+
 def preference_key(org_id: str, user_id: str) -> str:
-    return f"/services/demoData/{org_id}/users/{user_id}"
+    return f"{DEMO_DATA_DIRECTORY}{org_id}/users/{user_id}"
 
 
 def workspace_key(org_id: str) -> str:
-    return f"/services/demoData/{org_id}/workspace"
+    return f"{DEMO_DATA_DIRECTORY}{org_id}/workspace"
 
 
 @dataclass(frozen=True)

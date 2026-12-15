@@ -13,7 +13,7 @@ shares), plus deleted records, records of another org and a connector outside
 the scope, with many timestamp ties. Paging with small windows and the
 listing's cursors must rebuild the same list with no gap or duplicate.
 
-  docker compose -f deployment/docker-compose/docker-compose.integration.graph-db.yml \\
+  docker compose -f deployment/docker-compose/integration/docker-compose.integration.graph-db.yml \\
     up -d --wait neo4j-graph-it arango-graph-it
   cd backend/python && pytest tests/integration/graph_db/test_permitted_entity_records_differential.py -m integration
 """
