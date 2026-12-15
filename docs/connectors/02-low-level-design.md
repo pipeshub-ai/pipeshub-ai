@@ -306,6 +306,15 @@ Keep memory bounded: process page by page, write batch by batch, and do not hold
 
 `run_sync_task` runs `run_sync()` and takes an optional `on_finished` hook. The hook is for the code that starts the run, not for connectors. It is awaited once, after the run ends and before `_finalize` writes IDLE, releases the lease and reissues a pending resync, so all three see what the hook records. It receives `None` after a run that succeeded. Otherwise it receives the skip code, `"sync failed"`, or why a stopped run stopped: `"lease_lost"`, `"requested"`, `"shutdown"` or `"cancelled"`. An exception the hook raises is logged (`sync_step.failed`, step `completion_hook`) and the run still ends. A hook that is cancelled is not logged: `_finalize` still runs, then the cancellation reaches the caller.
 
+### Resuming connectors at boot
+
+`resume_sync_services` (`connectors_main.py`) builds every enabled connector at start-up and, in each process, asks `ResumeClaim` (`app/connectors/core/sync/resume_claim.py`) whether this one starts its sync. `ConnectorFactory.create_and_start_sync(..., return_outcome=True)` returns the connector and a `StartOutcome`; the caller settles the claim with it (`_settle_claim`).
+
+- `STARTED` and `NOT_REQUESTED` count as resumed and write the done marker. `COVERED` (another process holds the resume, the fence refused, a start was held back) and `NOT_BUILT` write nothing: the connector is still owed.
+- `FAILED` (the start was wanted and broke after the connector was built, including a refused admission write) and `QUEUED` (admission was at capacity and the queue write was confirmed) leave the connector marked `QUEUED` and `pendingResync`, so the drain starts it. A failed start is queued even when no claim store is available.
+- A process that lost the claim keeps the connector warm and starts nothing; its takeover waiter (`wait_for_takeover`) resumes in the holder's place if the holder's lease lapses with no marker, holding one boot admission slot per attempt. A webhook connector is always owed: only a marker written after the waiter's decision stops it. Shutdown cancels the waiters before the producer closes.
+- A store that cannot answer is ridden out per call, then shut for the boot by a breaker. Connectors that wait are parked for a bounded grace and carry on with the claim if the store answers; if not they resume without a claim (a connector may then start twice, none is left unstarted).
+
 ### Placeholders and filters
 
 When a record names a parent the sync has not written (because it comes later, or a filter excluded it), the processor creates a restricted placeholder. Filling placeholders is the connector's job: after the main pass, list them with `get_placeholder_records(connector_id, record_group_id=None)`, fetch the real parents, and write them. Keep a placeholder when its fetch fails. Do not fetch parents from containers the admin's filters exclude. Jira Cloud ("placeholder sweep", with a depth cap) and Confluence Cloud are the references.

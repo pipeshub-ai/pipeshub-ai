@@ -16,6 +16,7 @@ import time
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
+from tests.support.log_capture import failure_line, logged_line
 from app.config.constants.arangodb import CollectionNames
 from app.connectors.core.constants import ConnectorStateKeys
 from app.connectors.core.factory.connector_factory import ConnectorFactory
@@ -101,13 +102,17 @@ class FakeStore(ResumeClaimStore):
     async def finish(self, connector_id: str, token: str, *, started: bool) -> bool:
         held = self._live(self.lease, connector_id)
         if not held or held[0] != token:
-            return False
+            if started:  # the start happened whoever holds the lease now: its record is written, a peer's lease stays
+                self.done[connector_id] = (int(self.now * 1000), self.now + self.window_seconds)
+            return not held and started
         if started:
             self.done[connector_id] = (int(self.now * 1000), self.now + self.window_seconds)
         del self.lease[connector_id]
         return True
 
-    async def done_marker(self, connector_id: str) -> int | None:
+    async def done_marker(self, connector_id: str, *, strict: bool = False) -> int | None:
+        if strict and getattr(self, 'marker_read_fails', False):
+            raise ConnectionError('cannot read')
         marker = self._live(self.done, connector_id)
         return marker[0] if marker else None
 
@@ -178,10 +183,22 @@ class TestTheClaim:
         store.now += store.lease_seconds + 1  # the event loop was blocked past the lease
         _, mine = await b.decide("c1")
         assert await a.still_ours(stalled) is False  # the fence: it must not start anything
-        await a.finish(stalled, StartOutcome.STARTED)  # and its late finish writes nothing
+        await a.finish(stalled, StartOutcome.COVERED)  # nothing started, so its late finish writes nothing
         assert (await b.decide("c1"))[0] is Claim.HELD
         await b.finish(mine, StartOutcome.STARTED)
         assert (await a.decide("c1"))[0] is Claim.DONE
+
+    async def test_a_holder_that_started_records_it_while_a_peer_holds_the_lease(self) -> None:
+        store = FakeStore()
+        a, b = _claim(store), _claim(store)
+        _, mine = await a.decide("c1")
+        await _die(a, mine)
+        store.now += store.lease_seconds + 1
+        _, theirs = await b.decide("c1")
+        await a.finish(mine, StartOutcome.STARTED)  # its finish lands while the peer holds the lease
+        assert "c1" in store.done and store.lease["c1"][0] == theirs.token
+        await b.finish(theirs, StartOutcome.COVERED)
+        assert (await b.decide("c1"))[0] is Claim.DONE
 
     async def test_an_interruption_after_the_marker_is_owed_again(self) -> None:
         store = FakeStore()
@@ -733,6 +750,25 @@ class TestTheFactoryEntryPoint:
         coordinator.begin.assert_not_awaited()
         assert spawned == []
 
+    @pytest.mark.parametrize("failure", [RuntimeError("graph down"), False], ids=["raises", "returns-false"])
+    async def test_a_connector_at_capacity_is_queued_only_if_the_queue_write_is_confirmed(self, failure) -> None:  # noqa: ANN001
+        coordinator = MagicMock()
+        coordinator.begin = AsyncMock(return_value=(Admission.AT_CAPACITY, None))
+        graph = MagicMock()
+        graph.update_node = AsyncMock(side_effect=failure) if isinstance(failure, Exception) else AsyncMock(return_value=failure)
+        provider = MagicMock()
+        provider.graph_provider = graph
+        config_service = AsyncMock()
+        config_service.get_config = AsyncMock(return_value={"sync": {"selectedStrategy": "SCHEDULED"}})
+        with patch.object(ConnectorFactory, "initialize_connector", AsyncMock(return_value=MagicMock())), patch(
+            "app.connectors.core.factory.connector_factory.get_coordinator", return_value=coordinator
+        ):
+            _, outcome = await ConnectorFactory.start_sync_with_outcome(
+                name="s3", logger=_LOG, data_store_provider=provider, config_service=config_service,
+                connector_id="c1", scope="team", created_by="u",
+            )
+        assert outcome is StartOutcome.FAILED, "an unwritten queue mark is a failed start for the caller to queue"
+
     async def test_a_start_whose_fence_says_yes_starts(self) -> None:
         _, outcome, spawned = await self._start(AsyncMock(return_value=True))
         assert outcome is StartOutcome.STARTED and len(spawned) == 1
@@ -798,6 +834,38 @@ class TestTakeover:
         with patch.object(b, "decide", decide):
             assert await b.wait_for_takeover("c1", resume, owed_since_ms=OWED_ALWAYS) is False
         resume.assert_not_awaited()
+
+    async def test_an_always_owed_waiter_honours_a_marker_written_while_its_connector_was_being_built(self) -> None:
+        """The baseline is the marker the decision that saw the holder saw: the holder finishing before the waiter
+        starts (this process was still building its connector) is a resume made while it waited."""
+        from app.connectors.core.sync.resume_claim import OWED_ALWAYS
+
+        store = FakeStore()
+        a, b = _claim(store), _claim(store)
+        _, handle = await a.decide("c1", owed_since_ms=OWED_ALWAYS)
+        assert (await b.decide("c1", owed_since_ms=OWED_ALWAYS))[0] is Claim.HELD  # b's decision sees the holder
+        store.now += 1
+        await a.finish(handle, StartOutcome.STARTED)  # the holder finishes while b builds its connector
+        resume = AsyncMock(return_value=StartOutcome.STARTED)
+        assert await b.wait_for_takeover("c1", resume, owed_since_ms=OWED_ALWAYS) is False
+        resume.assert_not_awaited()
+
+    async def test_a_baseline_that_cannot_be_read_never_lets_a_marker_skip_the_resume(self) -> None:
+        from app.connectors.core.sync.resume_claim import OWED_ALWAYS
+
+        store = FakeStore()
+        a, b = _claim(store), _claim(store)
+        _, first = await a.decide("c1", owed_since_ms=OWED_ALWAYS)
+        await a.finish(first, StartOutcome.STARTED)  # an old marker
+        store.marker_read_fails = True
+        store.now += 1
+        _, holder = await a.decide("c1", owed_since_ms=OWED_ALWAYS)
+        assert (await b.decide("c1", owed_since_ms=OWED_ALWAYS))[0] is Claim.HELD  # its baseline read fails
+        await _die(a, holder)
+        store.now += store.lease_seconds + 1
+        resume = AsyncMock(return_value=StartOutcome.STARTED)
+        assert await b.wait_for_takeover("c1", resume, owed_since_ms=OWED_ALWAYS) is True
+        resume.assert_awaited_once()
 
     async def test_a_takeover_attempt_that_loses_its_own_lease_keeps_watching(self) -> None:
         store = FakeStore()
@@ -1623,7 +1691,7 @@ class TestParkedConnectors:
             results = await asyncio.gather(*[claim.decide(f"c{i}") for i in range(6)])
             assert all(outcome is Claim.ERROR for outcome, _ in results)
             assert store.gave_up
-            assert caplog.text.count("no answer for") == 1
+            logged_line(caplog.records, logging.WARNING, "no answer for")  # exactly one such line
             await store.close()
 
     async def test_a_parked_connector_holds_no_admission_slot(self) -> None:
@@ -1686,20 +1754,22 @@ class TestTheClaimsOwnTasks:
         from app.core.org_context import current_org_id, for_org
 
         seen: list = []
+        detail = "-".join(["ended", "badly"])  # the text of the error: not in the source line a stack shows
 
         async def boom() -> None:
             try:
                 seen.append(current_org_id())
             except Exception:  # noqa: BLE001 - no org is bound, which is the point
                 seen.append(None)
-            raise RuntimeError("ended badly")
+            raise RuntimeError(detail)
 
         with for_org("org-a", job="resume_sync"), caplog.at_level(logging.ERROR, logger="test"):
             task = _spawn(boom(), "resume_probe_test", _LOG)
         await asyncio.wait([task])
         await asyncio.sleep(0)
         assert seen == [None], "the caller's org is not carried into a task that outlives the call"
-        assert "ended badly" in caplog.text
+        fields = failure_line(caplog.records, "resume_claim.task_failed", "internal", logging.ERROR, detail)
+        assert fields["resume_task"] == "resume_probe_test"
 
 
 class TestParkingIsBounded:
@@ -1714,17 +1784,28 @@ class TestParkingIsBounded:
         return ResumeClaimStore(_LOG, client, "")
 
     async def test_a_probe_that_hangs_cannot_reopen_the_store_after_the_deadline(self) -> None:
-        async def slow_probe(*_a, **_k):  # noqa: ANN002, ANN003, ANN202
-            await asyncio.sleep(0.5)
+        entered, release = asyncio.Event(), asyncio.Event()
+        cancelled = False
+
+        async def hanging_probe(*_a, **_k):  # noqa: ANN002, ANN003, ANN202
+            nonlocal cancelled
+            entered.set()
+            try:
+                await release.wait()
+            except asyncio.CancelledError:
+                cancelled = True
+                raise
             return True
 
         with patch("app.connectors.core.sync.resume_claim._PARK_GRACE_SECONDS", 0.2), patch(
             "app.connectors.core.sync.resume_claim._PROBE_EVERY_SECONDS", 0.05
         ):
-            store = self._down_store(slow_probe)
+            store = self._down_store(hanging_probe)
             for i in range(3):
                 await store.claim(f"c{i}", "t", 0)
             assert await asyncio.wait_for(store.wait_recovered(), 3) is False
+            assert entered.is_set(), "a probe was in flight when the deadline passed"
+            assert cancelled, "the deadline cancels the probe in flight"
             assert store.gave_up and store.tripped
 
     async def test_the_probe_is_a_write_so_a_server_that_only_answers_ping_is_not_back(self) -> None:
@@ -1778,3 +1859,29 @@ class TestTheCoverageOfAMarker:
         store._acquired_at["tok"] = 777
         assert await store.finish("c1", "tok", started=True) is True
         assert seen[0][3] == 777
+
+
+class TestPostgresFinishKeepsTheAcquireTimeUntilCommit:
+    async def test_a_commit_that_fails_leaves_the_time_for_the_finish_asked_again(self) -> None:
+        from app.connectors.core.sync.resume_claim import PgResumeClaimStore
+
+        class Tx:
+            async def fetchval(self, *_a):  # noqa: ANN002, ANN202
+                return 0  # no lease held, none live: the lapsed-lease branch
+
+            async def execute(self, *_a):  # noqa: ANN002, ANN202
+                return None
+
+        class Locked:
+            async def __aenter__(self):  # noqa: ANN204
+                return Tx()
+
+            async def __aexit__(self, *_exc):  # noqa: ANN002, ANN204
+                raise ConnectionError("commit failed")
+
+        state = MagicMock()
+        state.locked = lambda *_a, **_k: Locked()
+        store = PgResumeClaimStore(_LOG, state)
+        store._acquired_at["tok"] = 100
+        assert await store.finish("c1", "tok", started=True) is None
+        assert store._acquired_at.get("tok") == 100, "the retry writes the original acquire time, not a later one"

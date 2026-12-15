@@ -465,6 +465,12 @@ async def _settle_claim(
                     "updatedAtTimestamp": get_epoch_timestamp_in_ms(),
                 },
             )
+        except asyncio.CancelledError:
+            # Shutdown during the queue write: the claim is given back without a marker (its heartbeat would otherwise
+            # keep a lease nobody finishes), then the cancel goes on.
+            if handle is not None:
+                await asyncio.shield(resume_claim.finish(handle, StartOutcome.NOT_BUILT))
+            raise
         except Exception as e:
             logger.error(f"Could not queue {connector_id} after its resume failed: {e}")
     if handle is not None:
@@ -641,10 +647,17 @@ async def resume_sync_services(app_container: ConnectorAppContainer, data_store:
                         # The holder may die before it starts anything; its lease then lapses and this
                         # process resumes in its place. Also a holder fenced off its own resume: the peer
                         # that took over may die too, and nobody else is left watching.
-                        spawn_detached(
+                        takeover = spawn_detached(
                             _takeover(connector_id, org_id, app, connector_name, owed_since),
                             name=f"resume_takeover_{connector_id}",
                         )
+                        # Held for the service's life: shutdown cancels it before the producer and the config service go.
+                        takeovers = getattr(app_container, "resume_takeover_tasks", None)
+                        if not isinstance(takeovers, set):
+                            takeovers = set()
+                            app_container.resume_takeover_tasks = takeovers
+                        takeovers.add(takeover)
+                        takeover.add_done_callback(takeovers.discard)
                     return connector_name, connector_id, connector
 
                 async def _admitted(app: dict) -> tuple[str, str, object | None]:
@@ -1069,6 +1082,13 @@ async def shutdown_container_resources(container: ConnectorAppContainer) -> None
     logger = container.logger()
 
     try:
+        # A takeover waiter that wakes now would start a resume on a producer and a config service about to close.
+        takeovers = getattr(container, "resume_takeover_tasks", None)
+        if isinstance(takeovers, set) and takeovers:
+            pending = list(takeovers)
+            for task in pending:
+                task.cancel()
+            await asyncio.gather(*pending, return_exceptions=True)
         try:
             await stop_sync_reaper(getattr(container, "sync_reaper_task", None))
         except Exception as e:

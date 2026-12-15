@@ -6,6 +6,7 @@ the lease afterwards finds it."""
 
 import asyncio
 import logging
+import time
 
 import pytest
 
@@ -14,6 +15,21 @@ from app.services.pg_runtime import RuntimeDb
 from app.services.pg_state import PgState
 
 _LOG = logging.getLogger("resume_claim_pg")
+
+
+async def _lapsed(store: PgResumeClaimStore, uid: str) -> None:
+    """Return once the connector's lease has expired, observed under the connector's lock, not slept for."""
+    from app.connectors.core.sync.resume_claim import _PG_LEASE_LIVE
+    from app.services.pg_state import LOCK_PREFIX
+
+    lease, _ = store._pg_keys(uid)
+    deadline = time.monotonic() + 15
+    while time.monotonic() < deadline:
+        async with store._state.locked(store._lock_name(uid)) as tx:
+            if not await tx.fetchval(_PG_LEASE_LIVE, LOCK_PREFIX + lease):
+                return
+        await asyncio.sleep(0.1)
+    raise AssertionError("the lease did not expire")
 
 
 @pytest.fixture
@@ -48,7 +64,7 @@ async def test_a_finish_that_did_not_start_leaves_no_marker(two, uid) -> None:
 async def test_a_finish_after_the_lease_lapsed_writes_the_marker_unless_a_peer_holds_it(two, uid) -> None:
     a, b = two
     assert await a.claim(uid, "a", 0) is Claim.ACQUIRED
-    await asyncio.sleep(2.5)  # the lease lapses; nobody takes it
+    await _lapsed(a, uid)  # the lease lapses; nobody takes it
     assert await a.finish(uid, "a", started=True) is True
     assert await b.claim(uid, "b", 0) is Claim.DONE
 
@@ -56,10 +72,10 @@ async def test_a_finish_after_the_lease_lapsed_writes_the_marker_unless_a_peer_h
 async def test_a_stalled_holder_is_fenced(two, uid) -> None:
     a, b = two
     assert await a.claim(uid, "a", 0) is Claim.ACQUIRED
-    await asyncio.sleep(2.5)  # past the lease, no renewal
+    await _lapsed(a, uid)  # past the lease, no renewal
     assert await b.claim(uid, "b", 0) is Claim.ACQUIRED
     assert await a.renew(uid, "a") is Renewal.GONE
-    assert await a.finish(uid, "a", started=True) is False  # writes no marker
+    assert await a.finish(uid, "a", started=False) is False  # it started nothing (the fence said no): no marker
     assert await b.claim(uid, "b3", 0) is Claim.HELD
     assert await b.finish(uid, "b", started=True) is True
     assert await a.claim(uid, "a2", 0) is Claim.DONE
@@ -95,11 +111,23 @@ async def test_a_lapsed_finish_waits_for_the_connectors_lock_so_it_cannot_commit
     """The lapsed-lease finish and a claim take the same per-connector lock: while one holds it the other waits."""
     a, _ = two
     assert await a.claim(uid, "a", 0) is Claim.ACQUIRED
-    await asyncio.sleep(2.5)  # the lease lapses
-    async with a._state.locked(a._lock_name(uid)):
-        finish = asyncio.create_task(a.finish(uid, "a", started=True))
-        await asyncio.sleep(0.5)
-        assert not finish.done(), "the finish must wait for whoever holds the connector's lock"
+    await _lapsed(a, uid)  # the lease lapses
+    asked = asyncio.Event()
+    real_locked = a._state.locked
+
+    def locked(name, **kwargs):  # noqa: ANN001, ANN003, ANN202
+        asked.set()  # the finish has reached for the connector's lock
+        return real_locked(name, **kwargs)
+
+    async with real_locked(a._lock_name(uid)):
+        a._state.locked = locked  # type: ignore[method-assign]
+        try:
+            finish = asyncio.create_task(a.finish(uid, "a", started=True))
+            await asyncio.wait_for(asked.wait(), 5)
+            await asyncio.wait({finish}, timeout=0.5)  # it had the chance to run to its end
+            assert not finish.done(), "the finish must wait for whoever holds the connector's lock"
+        finally:
+            a._state.locked = real_locked  # type: ignore[method-assign]
     assert await asyncio.wait_for(finish, 5) is True
 
 
@@ -107,8 +135,17 @@ async def test_the_lapsed_finish_writes_the_acquire_time_not_the_finish_time(two
     a, b = two
     assert await a.claim(uid, "a", 0) is Claim.ACQUIRED
     acquired = a._acquired_at["a"]
-    await asyncio.sleep(2.5)
+    await _lapsed(a, uid)
     assert await a.finish(uid, "a", started=True) is True
     marker = await b.done_marker(uid)
     assert marker == acquired
     assert await b.claim(uid, "b", acquired + 1) is Claim.ACQUIRED, "an interruption after the start is still owed"
+
+
+async def test_a_holder_that_started_records_it_while_a_peer_holds_the_lease(two, uid) -> None:
+    a, b = two
+    assert await a.claim(uid, "a", 0) is Claim.ACQUIRED
+    await _lapsed(a, uid)  # the lease lapses
+    assert await b.claim(uid, "b", 0) is Claim.ACQUIRED
+    assert await a.finish(uid, "a", started=True) is False  # not its lease: nothing taken from the peer
+    assert await b.claim(uid, "c", 0) is Claim.DONE, "the start that happened is recorded"

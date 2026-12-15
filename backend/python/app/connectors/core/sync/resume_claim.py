@@ -33,6 +33,8 @@ from dataclasses import dataclass, field
 from enum import Enum
 from typing import TYPE_CHECKING, Any
 
+from app.utils import error_class
+
 if TYPE_CHECKING:
     from app.services.messaging.config import RedisConfig
 
@@ -114,7 +116,10 @@ def _log_task_end(logger: logging.Logger, what: str) -> Callable[[asyncio.Task],
 
     def _done(task: asyncio.Task) -> None:
         if not task.cancelled() and task.exception() is not None:
-            logger.error("Boot resume claim %s ended with an error: %r", what, task.exception(), exc_info=task.exception())
+            # The error's text can carry what the store was sent: only its class and the task's name are written.
+            error_class.log_failure(
+                logger, "resume_claim.task_failed", task.exception(), level=logging.ERROR, include_error_text=False, resume_task=what
+            )
 
     return _done
 
@@ -177,10 +182,13 @@ return 0
 _FINISH_LUA = """
 if redis.replicate_commands then redis.replicate_commands() end
 local held = redis.call('GET', KEYS[1])
-if not held and ARGV[2] == '1' then
-    -- The lease lapsed (the store was unreachable for longer than it lives) and nobody has taken it since: the
-    -- resume this holder started still counts, so the marker is written, with the acquire time the holder was given
-    -- (a later finish time would cover an interruption recorded after the resume began).
+local ours = held and string.sub(held, 1, string.len(ARGV[1]) + 1) == ARGV[1] .. ':'
+if not ours and ARGV[2] == '1' then
+    -- This holder started the resume, so the marker is written whoever holds the lease now: it is the record of a start
+    -- that happened, not a claim on the lease. The lease may have lapsed (the store was unreachable for longer than it
+    -- lives), or a peer may have taken it, or may hold it only while it waits to give it back; a marker withheld then
+    -- is what lets that peer start the connector again. The acquire time the holder was given is written (a later
+    -- finish time would cover an interruption recorded after the resume began). A lease that is not ours stays.
     local t = redis.call('TIME')
     local now = t[1] * 1000 + math.floor(t[2] / 1000)
     local at = tonumber(ARGV[4])
@@ -191,9 +199,10 @@ if not held and ARGV[2] == '1' then
     else
         redis.call('PEXPIRE', KEYS[2], ARGV[3])
     end
-    return 1
+    if not held then return 1 end
+    return 0
 end
-if not held or string.sub(held, 1, string.len(ARGV[1]) + 1) ~= ARGV[1] .. ':' then return 0 end
+if not ours then return 0 end
 if ARGV[2] == '1' then
     local at = string.sub(held, string.len(ARGV[1]) + 2)
     local cur = redis.call('GET', KEYS[2])
@@ -474,16 +483,19 @@ class ResumeClaimStore:
         except (TimeoutError, RedisTimeoutError):
             return await asyncio.wait_for(script(keys=keys, args=args), _REDIS_CALL_BACKSTOP_SECONDS), True
 
-    async def done_marker(self, connector_id: str) -> int | None:
+    async def done_marker(self, connector_id: str, *, strict: bool = False) -> int | None:
         """The done marker's time if one is in place; None if there is none, or if the store cannot say.
 
-        A read that fails or is slow is not an error of the store (it is never counted towards ending it)."""
+        A read that fails or is slow is not an error of the store (it is never counted towards ending it). With
+        ``strict`` it raises instead, for a caller that must tell "no marker" from "could not read"."""
         _, done = self._keys(connector_id)
         try:
             async with self._priority_slots:
                 raw = await asyncio.wait_for(self._client.get(done), _REDIS_CALL_BACKSTOP_SECONDS)
             return int(raw) if raw else None
         except Exception:
+            if strict:
+                raise
             return None
 
     async def _marker_written(self, connector_id: str, acquired_at: int) -> bool | None:
@@ -640,11 +652,13 @@ class PgResumeClaimStore(ResumeClaimStore):
         raw = await asyncio.wait_for(self._state.get_flag(key), _CALL_SECONDS)
         return int(raw) if raw else None
 
-    async def done_marker(self, connector_id: str) -> int | None:
+    async def done_marker(self, connector_id: str, *, strict: bool = False) -> int | None:
         _, done = self._pg_keys(connector_id)
         try:
             return await self._marker(done)
         except Exception:
+            if strict:
+                raise
             return None
 
     async def _marker_written(self, connector_id: str, acquired_at: int) -> bool | None:
@@ -714,20 +728,24 @@ class PgResumeClaimStore(ResumeClaimStore):
         try:
             async with self._state.locked(self._lock_name(connector_id), lock_timeout_ms=int(_CALL_SECONDS * 1000)) as tx:
                 held = await tx.fetchval(_PG_LOCK_LEASE, LOCK_PREFIX + lease, token)
-                if not held:
-                    if started and not await tx.fetchval(_PG_LEASE_LIVE, LOCK_PREFIX + lease):
-                        # The lease lapsed and nobody took it: the resume this holder started still counts. The marker
-                        # keeps the acquire time (a later one would cover an interruption recorded after the start).
+                if held:
+                    if started:
                         await tx.execute(_PG_MARK_DONE, WINDOW_PREFIX + "flag:" + done, mark, float(self.window_seconds))
-                        self._acquired_at.pop(token, None)
-                        return True
-                    return False
-                if started:
+                    await tx.execute(_PG_DROP_LEASE, LOCK_PREFIX + lease, token)
+                    answer = True
+                elif started:
+                    # The resume this holder started is recorded whoever holds the lease now (it lapsed, or a peer has
+                    # it, perhaps only while it waits to give it back); a peer's lease is left alone. The marker keeps
+                    # the acquire time (a later one would cover an interruption recorded after the start).
+                    live = await tx.fetchval(_PG_LEASE_LIVE, LOCK_PREFIX + lease)
                     await tx.execute(_PG_MARK_DONE, WINDOW_PREFIX + "flag:" + done, mark, float(self.window_seconds))
-                await tx.execute(_PG_DROP_LEASE, LOCK_PREFIX + lease, token)
+                    answer = not live
+                else:
+                    return False
+            # Only a commit that went through lets the acquire time go: a finish asked again must write the same one.
             self._ok()
             self._acquired_at.pop(token, None)
-            return True
+            return answer
         except Exception as e:
             self._trip("finish", e, t0)
             return None
@@ -757,6 +775,7 @@ class ResumeClaim:
         self._waiters = 0
         self._finishers = 0
         self._finisher_tasks: set[asyncio.Task] = set()
+        self._held_markers: dict[str, int] = {}  # the marker each webhook connector's HELD decision saw
         self._closing = False
         self._admit = asyncio.Semaphore(_MAX_CONNECTORS_IN_FLIGHT)
 
@@ -829,6 +848,11 @@ class ResumeClaim:
             await self.store.finish(connector_id, token, started=False)
             await asyncio.sleep(self.store.lease_seconds / 2)
             return await self._decide(connector_id, owed_since_ms, grace=False)
+        if outcome is Claim.HELD and owed_since_ms == OWED_ALWAYS and connector_id not in self._held_markers:
+            # What the takeover waiter will count as "a resume made while it waited" is fixed here, at the decision that
+            # saw the holder, not later when the waiter starts: the holder may finish while this process builds its
+            # connector, and that marker is the one the waiter must honour.
+            self._held_markers[connector_id] = await self._marker_baseline(connector_id)
         if outcome is not Claim.ACQUIRED:
             return outcome, None
         handle = ResumeHandle(connector_id, token)
@@ -947,6 +971,15 @@ class ResumeClaim:
         _, pending = await asyncio.wait(tasks, timeout=timeout)
         return len(pending)
 
+    async def _marker_baseline(self, connector_id: str) -> int:
+        """The done marker now, 0 if there is none; ``OWED_ALWAYS`` if it cannot be read (a marker that may exist is then
+        not allowed to skip a resume)."""
+        assert self.store is not None
+        try:
+            return await self.store.done_marker(connector_id, strict=True) or 0
+        except Exception:
+            return OWED_ALWAYS
+
     async def wait_for_takeover(
         self,
         connector_id: str,
@@ -980,9 +1013,12 @@ class ResumeClaim:
             deadline = asyncio.get_running_loop().time() + store.wait_max_seconds
             if owed_since_ms == OWED_ALWAYS:
                 # No marker skips an always-owed connector, so a marker the peers left earlier would not either; but one
-                # written after this waiter began is a resume made while it waited. Only a newer marker counts.
-                baseline = await store.done_marker(connector_id)
-                owed_since_ms = baseline + 1 if baseline else 0
+                # written after the decision that saw the holder is a resume made while this waited. Only a newer
+                # marker counts. The snapshot is the decision's own; a waiter that has none reads one now.
+                baseline = self._held_markers.pop(connector_id, None)
+                if baseline is None:
+                    baseline = await self._marker_baseline(connector_id)
+                owed_since_ms = baseline if baseline == OWED_ALWAYS else (baseline + 1 if baseline else 0)
             while asyncio.get_running_loop().time() < deadline:
                 await asyncio.sleep(interval)
                 # The same bound as the boot pass: a takeover is claim -> start -> marker too, and a dead peer can leave
@@ -1014,6 +1050,7 @@ class ResumeClaim:
                     return result.counts_as_resumed
             return False
         finally:
+            self._held_markers.pop(connector_id, None)
             self._waiters -= 1
             await self._maybe_close()
 

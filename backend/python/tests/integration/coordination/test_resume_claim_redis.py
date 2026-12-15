@@ -299,11 +299,31 @@ async def test_a_holder_stalled_past_its_lease_is_fenced(redis_config) -> None:
     decision, mine = await peer.decide(cid)
     assert decision is Claim.ACQUIRED
     assert await stalled.still_ours(old) is False  # the fence: it starts nothing
-    await stalled.finish(old, StartOutcome.STARTED)  # and its late finish writes nothing
+    await stalled.finish(old, StartOutcome.COVERED)  # nothing started, so its late finish writes nothing
     _, done = _keys(cid)
     assert await client.get(done) is None
     await peer.finish(mine, StartOutcome.STARTED)
     assert await client.get(done) is not None
+
+
+async def test_a_holder_that_started_records_it_while_a_peer_holds_the_lease(redis_config) -> None:
+    """The lease lapsed during an outage and a peer took it (to give it back after a wait): the holder's finish lands
+    now. It started the connector, so its marker is written, and the peer's lease is left alone; withheld, the peer
+    would find no marker when it asks again and start the connector a second time."""
+    config, client, created = redis_config
+    (cid,) = _ids(created, 1)
+    holder, peer = ResumeClaim(_LOG, await _store(config)), ResumeClaim(_LOG, await _store(config))
+    _, mine = await holder.decide(cid)
+    mine.heartbeat.cancel()
+    await asyncio.sleep(3)  # the lease lapses
+    decision, theirs = await peer.decide(cid)
+    assert decision is Claim.ACQUIRED
+    await holder.finish(mine, StartOutcome.STARTED)
+    lease, done = _keys(cid)
+    assert await client.get(done) is not None, "the start that happened is recorded"
+    assert await client.get(lease) is not None, "the peer's lease is not taken from it"
+    await peer.finish(theirs, StartOutcome.COVERED)
+    assert (await peer.decide(cid))[0] is Claim.DONE
 
 
 async def test_the_heartbeat_keeps_a_slow_start_from_losing_its_lease(redis_config) -> None:

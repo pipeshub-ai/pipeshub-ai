@@ -570,6 +570,7 @@ class ConnectorFactory:
                                 "Not starting %s %s at boot: %s",
                                 name, connector_id, admission.value,
                             )
+                            queued = False
                             if admission is Admission.AT_CAPACITY:
                                 # Leave it QUEUED and flagged, or nothing can ever
                                 # find it again: the drain selects on status, the
@@ -577,7 +578,7 @@ class ConnectorFactory:
                                 # Logging and returning would strand it until someone
                                 # pressed resync.
                                 try:
-                                    await data_store_provider.graph_provider.update_node(
+                                    written = await data_store_provider.graph_provider.update_node(
                                         connector_id,
                                         CollectionNames.APPS.value,
                                         {
@@ -586,12 +587,17 @@ class ConnectorFactory:
                                             "updatedAtTimestamp": get_epoch_timestamp_in_ms(),
                                         },
                                     )
+                                    queued = written is not False
                                 except Exception as mark_err:
                                     logger.error(
                                         "Could not queue %s at boot: %s",
                                         connector_id, mark_err,
                                     )
-                            return connector, StartOutcome.QUEUED if admission is Admission.AT_CAPACITY else StartOutcome.COVERED
+                            if admission is Admission.AT_CAPACITY:
+                                # QUEUED only once the write is confirmed: the drain selects on the status, so a
+                                # connector that is not marked is reported as a failed start for the caller to queue.
+                                return connector, StartOutcome.QUEUED if queued else StartOutcome.FAILED
+                            return connector, StartOutcome.COVERED
 
                         # Carry a spec so this sync can hand back any resync that
                         # gets declined while it holds the lease. Without it a
