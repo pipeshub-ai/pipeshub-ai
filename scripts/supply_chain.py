@@ -802,11 +802,15 @@ def _expand(ref: str, args: dict[str, str]) -> str | None:
 
     def sub(m: re.Match[str]) -> str:
         nonlocal missing
-        name = m.group("name") or m.group("bare")
-        if name in args:
+        name, op = m.group("name") or m.group("bare"), m.group("op") or ""
+        word = m.group("default")
+        if op.endswith("+"):
+            # The alternate word when the variable is set (and, for :+, not empty); nothing otherwise.
+            return (_expand(word, args) or "") if name in args and (op == "+" or args[name]) else ""
+        if name in args and not (op == ":-" and not args[name]):
             return args[name]
-        if m.group("op") and m.group("op").endswith("-"):
-            return _expand(m.group("default"), args) or ""
+        if op.endswith("-"):
+            return _expand(word, args) or ""
         missing = True
         return ""
 
@@ -1115,32 +1119,41 @@ def _command_words(words: list[str]) -> list[str]:
     return words
 
 
+def _apt_options(words: list[str]) -> tuple[list[tuple[str, str | None]], list[str]]:
+    """The options of apt-get's arguments in order, as (name, value or None), and its other words.
+
+    A short option cluster is split into its letters, and the value of -o, -t, -c or -a is the rest of the cluster or
+    the next word; apt reads a glued -o=name=value as -o name=value.
+    """
+    args = iter(words)
+    options: list[tuple[str, str | None]] = []
+    operands: list[str] = []
+    for word in args:
+        if word.startswith("--"):
+            name, glued, value = word.partition("=")
+            options.append((name, value if glued else next(args, "") if name in _APT_VALUE_LONG else None))
+        elif word.startswith("-") and len(word) > 1:
+            for i, letter in enumerate(word[1:], 1):
+                if letter in _APT_VALUE_SHORT:
+                    options.append((f"-{letter}", word[i + 1:].removeprefix("=") or next(args, "")))
+                    break
+                options.append((f"-{letter}", None))
+        else:
+            operands.append(word)
+    return options, operands
+
+
 def _apt_get(words: list[str]) -> str | None:
     """The apt-get subcommand of one simple command, or None when it does not run apt-get or installs nothing."""
     words = _command_words(words)
     if not words or words[0].rsplit("/", 1)[-1] != "apt-get":
         return None
-    args = iter(words[1:])
-    values: list[str] = []
-    no_install = False
-    sub = None
-    for word in args:
-        if word.startswith("--"):
-            name, glued, value = word.partition("=")
-            no_install |= name in _APT_NO_INSTALL
-            if name in _APT_VALUE_LONG:
-                values.append(value if glued else next(args, ""))
-        elif word.startswith("-") and len(word) > 1:
-            for i, letter in enumerate(word[1:], 1):
-                if letter in _APT_VALUE_SHORT:
-                    values.append(word[i + 1:] or next(args, ""))
-                    break
-                no_install |= letter in _APT_NO_INSTALL_SHORT
-        elif sub is None:
-            sub = word
-    if no_install or any(_APT_NO_INSTALL_ITEMS.fullmatch(v) for v in values):
+    options, operands = _apt_options(words[1:])
+    if any(name in _APT_NO_INSTALL or name[1:] in _APT_NO_INSTALL_SHORT for name, _ in options):
         return None
-    return sub
+    if any(value is not None and _APT_NO_INSTALL_ITEMS.fullmatch(value) for _, value in options):
+        return None
+    return operands[0] if operands else None
 
 
 def _set(words: list[str], errexit: bool) -> tuple[bool, bool] | None:
@@ -1157,17 +1170,21 @@ def _set(words: list[str], errexit: bool) -> tuple[bool, bool] | None:
         word, on = words[i], words[i][0] == "-"
         if set(word[1:]) - _SET_LETTERS - {"o"}:
             return None
-        if "e" in word[1:]:
-            errexit = on
-        noexec |= on and "n" in word[1:]
-        if "o" in word[1:]:
-            i += 1
-            if i == len(words):
-                break
-            if words[i] not in _SET_NAMES:
-                return None
-            errexit = on if words[i] == "errexit" else errexit
-            noexec |= on and words[i] == "noexec"
+        for letter in word[1:]:
+            # Each o of a cluster takes the next word as its option name: set -oo verbose noexec sets both.
+            if letter == "o":
+                i += 1
+                if i == len(words):
+                    # set -o or +o alone prints the options; an o left without a name is not read.
+                    if word[1:] == "o":
+                        break
+                    return None
+                if words[i] not in _SET_NAMES:
+                    return None
+                letter = {"errexit": "e", "noexec": "n"}.get(words[i], "")
+            if letter == "e":
+                errexit = on
+            noexec |= on and letter == "n"
         i += 1
     return errexit, noexec
 
@@ -1313,19 +1330,22 @@ def _shipped_stage_runs(text: str) -> list[str]:
 
 def _update_fails_on_any_error(words: list[str]) -> bool:
     """Whether an apt-get update fails when any index fetch fails. By default a transient failure (a network error)
-    only warns: apt-get exits 0 and the upgrade reads the stale index of that source."""
-    args = _command_words(words)[1:]
-    for i, word in enumerate(args):
-        value = args[i + 1] if i + 1 < len(args) else ""
-        if word == "--error-on=any" or (word == "--error-on" and value == "any"):
-            return True
-        if word in ("-o", "--option"):
-            word = value
-        elif word.startswith(("-o", "--option=")):
-            word = word.partition("=")[2] if word.startswith("--option=") else word[2:]
-        if re.fullmatch(r"APT::Update::Error-Mode=any", word, re.I):
-            return True
-    return False
+    only warns: apt-get exits 0 and the upgrade reads the stale index of that source.
+
+    apt applies --error-on and -o APT::Update::Error-Mode in order and keeps the last; name and value are read without
+    regard to case. A -c config file may set the mode too, and is not read here, so it leaves the mode unknown.
+    """
+    options, _ = _apt_options(_command_words(words)[1:])
+    mode = ""
+    for name, value in options:
+        if name == "--error-on":
+            mode = value or ""
+        elif name in ("-o", "--option") and value and "=" in value:
+            key, _, item = value.partition("=")
+            mode = item if key.lower() == "apt::update::error-mode" else mode
+        elif name in ("-c", "--config-file"):
+            mode = ""
+    return mode.lower() == "any"
 
 
 def check_os_update_errors(repo: Path) -> list[Finding]:
