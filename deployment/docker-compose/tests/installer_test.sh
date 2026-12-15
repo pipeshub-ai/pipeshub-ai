@@ -13,7 +13,7 @@
 #   - Regression guards on the in-tree installer edits (16 GB-class RAM floor,
 #     host-side reachability check, health-gated "ready" banner, clone vs
 #     standalone command directory, TTY-aware compose progress, generous/overridable
-#     health-wait timeout).
+#     health-wait timeout, Git Bash docker.exe path conversion).
 #   - Compose app healthcheck stays reconciled with the installer's readiness
 #     check (core services only; embedding excluded).
 #   - Compose runtime robustness: HuggingFace offline mode is documented and
@@ -290,15 +290,20 @@ check "lost graph password guidance" "$inner" "cannot be recovered"
 check "summary graph DB fallback is honest" "$inner" '${DATA_STORE:-(unset)}}"'
 check ".env locked to owner-only" "$inner" 'chmod 600 "$ENV_FILE"'
 check ".env chmod failure is fatal" "$inner" "Could not restrict permissions"
-check ".env chmod is guarded" "$inner" '&& ! chmod 600 "$ENV_FILE"; then'
+check ".env restriction is guarded" "$inner" '&& ! restrict_env_file "$ENV_FILE"; then'
 check ".env chmod failure calls die" "$inner" 'die "Could not restrict permissions on $ENV_FILE"'
-check ".env backup locked to owner-only" "$inner" 'chmod 600 "$_backup"'
+if grep -Fq "common on Git Bash/NTFS" "$INNER_INSTALLER"; then
+  fail ".env restriction failure is fatal on Git Bash too"
+else
+  pass ".env restriction failure is fatal on Git Bash too"
+fi
+check ".env backup locked to owner-only" "$inner" '_backup="$(backup_env_file "$ENV_FILE")"'
 check "crash-loop wait has 90s startup grace" "$inner" "ELAPSED >= 90"
 # Compose progress and the health spinner share one _is_tty. The mapping
-# (true→tty, false→plain) is exercised via extract_fn below — grepping for
-# both strings would stay green if the branches were swapped.
+# (true→tty, false→plain, Git Bash→plain) is exercised via extract_fn below —
+# grepping for both strings would stay green if the branches were swapped.
 check "progress flag applied to compose up/pull" "$inner" 'docker compose "${_PROGRESS[@]}"'
-check "progress decision uses the testable helper" "$inner" 'resolve_compose_progress "$_is_tty"'
+check "progress decision uses the testable helper" "$inner" 'resolve_compose_progress "$_is_tty" "$IS_WINDOWS"'
 check "one TTY flag for progress and health spinner" "$inner" '_is_tty=false; [[ -t 1 ]] && _is_tty=true'
 # First start (embedding model download + cold stack) can edge past 5 min; the
 # default must be generous and overridable so it does not falsely report failure.
@@ -325,6 +330,10 @@ if [[ "$inner" == *"almost always host memory pressure"* ]]; then
 else
   pass "crash-loop message does not over-assert OOM"
 fi
+
+echo "== Dockerfile: Windows CRLF shebang cannot reach the image =="
+dockerfile="$(cat "$REPO_ROOT/Dockerfile")"
+check "process_monitor and entrypoint CR stripped" "$dockerfile" 'sed -i '"'"'s/\r$//'"'"' /app/process_monitor.sh /usr/local/bin/docker-entrypoint.sh'
 
 echo "== Compose: app healthcheck reconciled with installer =="
 compose="$(cat "$COMPOSE_DIR/docker-compose.yml")"
@@ -1116,13 +1125,14 @@ STUB
 # across sudo. Not inputs: bash's own variables, internal flags read inside functions defined before they are set (the platform
 # probes, IMAGE_SOURCE, SANDBOX_PLAN), and the secrets the installer reads from .env or generates (SECRET_KEY, SECRET_KEY_PREVIOUS,
 # the PostgreSQL passwords set with printf -v), never from the environment. PG_MONITOR_PASSWORD is the one exception (kept: checked below).
-# The local model's download script runs as the installer's child, so what it reads from the environment counts too.
+# The local model's download script runs as the installer's child, so what it reads from the environment counts too. Nor the login account
+# names: USER, and USERNAME, which only the Git Bash .env ACL step reads (the sudo re-exec runs on Linux only).
 _read="$(awk '
   FNR == 1 { delete set }
   { a=""; rest=$0
     if (match($0, /^[[:space:]]*(export |local |readonly )?[A-Z][A-Z0-9_]*=/)) { a=substr($0, RSTART, RLENGTH); sub(/^[[:space:]]*(export |local |readonly )?/, "", a); sub(/=$/, "", a); rest=substr($0, RSTART+RLENGTH) }
     s=rest; while (match(s, /\$\{?[A-Z][A-Z0-9_]*/)) { n=substr(s, RSTART, RLENGTH); gsub(/[${]/, "", n); if (!(n in set)) print n; s=substr(s, RSTART+RLENGTH) }
-    if (a != "") set[a]=1 }' "$INNER_INSTALLER" "$COMPOSE_DIR/scripts/local-ai-model.sh" | grep -vE '^(BASH_[A-Z_]+|EUID|SECONDS|USER|IS_MACOS|IS_WINDOWS|IS_LINUX|IS_WSL|ARCH|IMAGE_SOURCE|SANDBOX_PLAN|SECRET_KEY|SECRET_KEY_PREVIOUS|TOTAL_RAM_MB|PG_[A-Z]+_PASSWORD)$' | sort -u)"
+    if (a != "") set[a]=1 }' "$INNER_INSTALLER" "$COMPOSE_DIR/scripts/local-ai-model.sh" | grep -vE '^(BASH_[A-Z_]+|EUID|SECONDS|USER|USERNAME|IS_MACOS|IS_WINDOWS|IS_LINUX|IS_WSL|ARCH|IMAGE_SOURCE|SANDBOX_PLAN|SECRET_KEY|SECRET_KEY_PREVIOUS|TOTAL_RAM_MB|PG_[A-Z]+_PASSWORD)$' | sort -u)"
 _kept="$(awk '/^    _keep=""/{g=1} g&&/; do$/{print; exit} g{print}' "$INNER_INSTALLER" | grep -oE '\b[A-Z][A-Z0-9_]*\b' | sort -u)"
 check_exact "the sudo re-exec list covers every setting the installer reads" "$(comm -23 <(printf '%s\n' "$_read") <(printf '%s\n' "$_kept"))" ""
 check "the guard finds settings without the PIPESHUB_ prefix" "$_read" "HEALTH_WAIT_SECS"
@@ -1297,6 +1307,150 @@ eval "$(extract_fn resolve_compose_progress "$INNER_INSTALLER")"
 check "tty terminal gets in-place progress" "$(resolve_compose_progress true)" "tty"
 check "captured stdout gets append-only progress" "$(resolve_compose_progress false)" "plain"
 check "unknown TTY flag defaults to plain" "$(resolve_compose_progress '')" "plain"
+check "Git Bash TTY still uses plain compose progress" "$(resolve_compose_progress true true)" "plain"
+check "Git Bash captured stdout stays plain" "$(resolve_compose_progress false true)" "plain"
+
+echo "== In-tree installer: Git Bash docker.exe path conversion =="
+check "disables MSYS path conversion" "$inner" "MSYS_NO_PATHCONV=1"
+check "disables MSYS2 arg conversion" "$inner" "MSYS2_ARG_CONV_EXCL"
+check "applies Windows docker CLI compat after OS detect" "$inner" "apply_windows_docker_cli_compat"
+eval "$(extract_fn docker_cli_path "$INNER_INSTALLER")"
+IS_WINDOWS=false
+check "non-Windows docker_cli_path is identity" "$(docker_cli_path /tmp/pipeshub_hc.json)" "/tmp/pipeshub_hc.json"
+eval "$(extract_fn apply_windows_docker_cli_compat "$INNER_INSTALLER")"
+warn() { :; }
+# A caller's own MSYS settings must not decide these scenarios.
+_saved_msys_no_pathconv="${MSYS_NO_PATHCONV-__unset__}"
+_saved_msys2_arg_conv_excl="${MSYS2_ARG_CONV_EXCL-__unset__}"
+unset MSYS_NO_PATHCONV MSYS2_ARG_CONV_EXCL
+_saved_path="$PATH"
+_empty_dir="$(mktemp -d)"
+PATH="$_empty_dir"
+IS_WINDOWS=true
+COMPOSE_FILE=/c/pipeshub/docker-compose.yml
+COMPOSE_FILES=(-f /c/pipeshub/docker-compose.yml)
+apply_windows_docker_cli_compat
+PATH="$_saved_path"; rmdir "$_empty_dir"
+check "Git Bash without cygpath keeps MSYS path conversion" "${MSYS_NO_PATHCONV:-unset}" "unset"
+check "Git Bash without cygpath leaves the compose path as is" "${COMPOSE_FILES[*]}" "-f /c/pipeshub/docker-compose.yml"
+_saved_path="$PATH"
+_shim_dir="$(mktemp -d)"
+printf '#!/usr/bin/env bash\n[[ "$1" == -m ]] && printf "C:/win%%s" "$2"\n' > "$_shim_dir/cygpath"
+chmod +x "$_shim_dir/cygpath"
+PATH="$_shim_dir:$PATH"
+IS_WINDOWS=true
+COMPOSE_FILE=/c/pipeshub/docker-compose.yml
+ENV_FILE=/c/pipeshub/.env
+COMPOSE_FILES=(-f /c/pipeshub/docker-compose.yml -f /c/pipeshub/override.yml)
+apply_windows_docker_cli_compat
+check "Git Bash converts the compose file path" "$COMPOSE_FILE" "C:/win/c/pipeshub/docker-compose.yml"
+check "Git Bash converts the env file path" "$ENV_FILE" "C:/win/c/pipeshub/.env"
+check "Git Bash converts every -f in COMPOSE_FILES" "${COMPOSE_FILES[*]}" "-f C:/win/c/pipeshub/docker-compose.yml -f C:/win/c/pipeshub/override.yml"
+PATH="$_saved_path"; rm -rf "$_shim_dir"
+unset MSYS_NO_PATHCONV MSYS2_ARG_CONV_EXCL
+[[ "$_saved_msys_no_pathconv" == __unset__ ]] || export MSYS_NO_PATHCONV="$_saved_msys_no_pathconv"
+[[ "$_saved_msys2_arg_conv_excl" == __unset__ ]] || export MSYS2_ARG_CONV_EXCL="$_saved_msys2_arg_conv_excl"
+
+echo "== In-tree installer: .env is limited to its owner =="
+eval "$(extract_fn restrict_env_file "$INNER_INSTALLER")"
+_env_dir="$(mktemp -d)"
+IS_WINDOWS=false
+printf 'SECRET=x\n' > "$_env_dir/.env"; chmod 644 "$_env_dir/.env"
+restrict_env_file "$_env_dir/.env"
+check "non-Windows .env is chmod 600" "$(ls -l "$_env_dir/.env" | cut -c1-10)" "-rw-------"
+_saved_path="$PATH"
+_shim_dir="$(mktemp -d)"
+# Fake icacls with a small ACL model: $_shim_dir/acl holds "explicit|inherited <acct>:<perm>" lines.
+# /reset drops explicit ACEs, /inheritance:r drops inherited ones, /grant:r replaces that account's explicit ACE.
+# icacls.sizes records the target's size at each call, for a file that exists. grep + mv, not sed -i: BSD and GNU differ.
+cat > "$_shim_dir/icacls" <<'SHIM'
+#!/usr/bin/env bash
+dir="$(dirname "$0")"
+printf '%s|' "$@" >> "$dir/icacls.args"; printf '%s' "${MSYS_NO_PATHCONV:-}" >> "$dir/icacls.msys"
+[[ -f "$1" ]] && wc -c < "$1" | tr -d ' ' >> "$dir/icacls.sizes"
+[[ "${ICACLS_EXIT:-0}" -eq 0 ]] || exit "$ICACLS_EXIT"
+drop() { grep -v -- "$1" "$dir/acl" > "$dir/acl.new"; mv "$dir/acl.new" "$dir/acl"; }
+shift
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    /reset) drop '^explicit ' ;;
+    /inheritance:r) drop '^inherited ' ;;
+    /grant:r) shift; drop "^explicit ${1%%:*}:"; echo "explicit $1" >> "$dir/acl" ;;
+  esac
+  shift
+done
+SHIM
+chmod +x "$_shim_dir/icacls"
+PATH="$_shim_dir:$PATH"
+IS_WINDOWS=true
+USERNAME=alice
+printf 'explicit bob:R\ninherited Users:R\nexplicit alice:R\n' > "$_shim_dir/acl"
+_msys_before="${MSYS_NO_PATHCONV:-unset}"
+if restrict_env_file "C:/pipeshub/.env"; then pass "Git Bash .env ACL replaced"; else fail "Git Bash .env ACL replaced"; fi
+check "Git Bash resets, drops inherited ACEs and grants only the user" "$(cat "$_shim_dir/icacls.args")" "C:/pipeshub/.env|/reset|C:/pipeshub/.env|/inheritance:r|/grant:r|alice:F|"
+if [[ "$(cat "$_shim_dir/acl")" == "explicit alice:F" ]]; then pass "Git Bash leaves only the owner on .env, even with an explicit ACE for another account"; else fail "Git Bash leaves only the owner on .env, even with an explicit ACE for another account (got: $(tr '\n' ',' < "$_shim_dir/acl"))"; fi
+check "icacls switches are not path-converted" "$(cat "$_shim_dir/icacls.msys")" "11"
+check "the installer's own environment keeps path conversion" "${MSYS_NO_PATHCONV:-unset}" "$_msys_before"
+if ICACLS_EXIT=5 restrict_env_file "C:/pipeshub/.env"; then fail "failed icacls is reported"; else pass "failed icacls is reported"; fi
+_empty_dir="$(mktemp -d)"
+PATH="$_empty_dir"
+if restrict_env_file "C:/pipeshub/.env"; then fail "missing icacls is reported"; else pass "missing icacls is reported"; fi
+PATH="$_shim_dir:$_saved_path"
+
+echo "== In-tree installer: the .env backup is limited to its owner before it holds secrets =="
+eval "$(extract_fn backup_env_file "$INNER_INSTALLER")"
+printf 'SECRET=x\n' > "$_env_dir/.env"
+: > "$_shim_dir/icacls.sizes"
+_backup="$(backup_env_file "$_env_dir/.env")"
+check_exact "Git Bash backup ACL is replaced while the copy is still empty" "$(tr '\n' ',' < "$_shim_dir/icacls.sizes")" "0,0,"
+check_exact "the backup holds .env" "$(cat "$_backup" 2>/dev/null)" "SECRET=x"
+rm -f "$_backup"
+if _backup="$(ICACLS_EXIT=5 backup_env_file "$_env_dir/.env")"; then fail "a backup that cannot be limited is reported"; else pass "a backup that cannot be limited is reported"; fi
+check_exact "no unlimited backup is left behind" "$(find "$_env_dir" -name '.env.bak.*')" ""
+IS_WINDOWS=false
+chmod 644 "$_env_dir/.env"
+_backup="$( (umask 022; backup_env_file "$_env_dir/.env") )"
+check "non-Windows backup is chmod 600" "$(ls -l "$_backup" | cut -c1-10)" "-rw-------"
+rm -f "$_backup"
+
+echo "== In-tree installer: pinning an image keeps .env's own access =="
+eval "$(extract_fn env_file_set "$INNER_INSTALLER")"
+ENV_FILE="$_env_dir/.env"
+printf 'A=1\nPIPESHUB_APP_PINNED=old\nB=2\n' > "$ENV_FILE"; chmod 600 "$ENV_FILE"
+_inode_before="$(ls -i "$ENV_FILE" | awk '{print $1}')"
+env_file_set PIPESHUB_APP_PINNED new
+env_file_set PIPESHUB_SANDBOX_PINNED ""
+check_exact "env_file_set replaces the key and appends a new one" "$(cat "$ENV_FILE")" "$(printf 'A=1\nB=2\nPIPESHUB_APP_PINNED=new\nPIPESHUB_SANDBOX_PINNED=')"
+# The same file, so an NTFS ACL set on it by restrict_env_file is still the one Compose reads.
+check_exact "env_file_set rewrites .env in place" "$(ls -i "$ENV_FILE" | awk '{print $1}')" "$_inode_before"
+check "env_file_set keeps .env owner-only" "$(ls -l "$ENV_FILE" | cut -c1-10)" "-rw-------"
+check_exact "env_file_set leaves no temp file beside .env" "$(find "$_env_dir" -name '.env.*')" ""
+check_exact "env_file_set updates the shell's copy" "$PIPESHUB_APP_PINNED" "new"
+unset ENV_FILE PIPESHUB_APP_PINNED PIPESHUB_SANDBOX_PINNED
+
+echo "== In-tree installer: engine steps hand docker.exe converted compose paths =="
+eval "$(extract_fn engines_compose_files "$INNER_INSTALLER")"
+die() { echo "die: $*"; return 1; }
+_compose_dir="$(mktemp -d)"
+printf '#!/usr/bin/env bash\n[[ "$1" == -m ]] && printf "C:/win/%%s" "$2"\n' > "$_shim_dir/cygpath"
+chmod +x "$_shim_dir/cygpath"
+touch "$_compose_dir/docker-compose.yml" "$_compose_dir/admin.yml"
+(
+  cd "$_compose_dir" || exit 1
+  IS_WINDOWS=true
+  SAVED_COMPOSE_FILE="docker-compose.yml:admin.yml"
+  BASE_COMPOSE_FILES=(-f docker-compose.yml -f docker-compose.yml -f extra.yml)
+  engines_compose_files
+  check_exact "Git Bash converts COMPOSE_FILE entries and added overrides" "${COMPOSE_FILES[*]}" \
+    "-f C:/win/docker-compose.yml -f C:/win/admin.yml -f C:/win/extra.yml"
+  IS_WINDOWS=false
+  engines_compose_files
+  check_exact "non-Windows compose paths are left as they are" "${COMPOSE_FILES[*]}" "-f docker-compose.yml -f admin.yml -f extra.yml"
+)
+unset -f die
+PATH="$_saved_path"; rm -rf "$_shim_dir" "$_empty_dir" "$_env_dir" "$_compose_dir"
+unset USERNAME
+IS_WINDOWS=false
 if [[ "$(grep -Fc '_is_tty=false; [[ -t 1 ]] && _is_tty=true' "$INNER_INSTALLER")" -eq 1 ]]; then
   pass "TTY flag assigned once"
 else
