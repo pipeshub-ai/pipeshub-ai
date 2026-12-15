@@ -7,10 +7,7 @@ import { AuthMiddleware } from '../../../libs/middlewares/auth.middleware';
 import { AppConfig } from '../../tokens_manager/config/config';
 import { DefaultStorageConfig } from '../../tokens_manager/services/cm.service';
 import { StorageController } from '../controllers/storage.controller';
-import {
-  localStorageIsShared,
-  storageReplicaProblem,
-} from '../utils/replicas';
+import { localStorageIsShared, storageReplicaProblem } from '../utils/replicas';
 
 /** Builds the controller the storage routes serve, for the given configuration. */
 export type StorageControllerFactory = (
