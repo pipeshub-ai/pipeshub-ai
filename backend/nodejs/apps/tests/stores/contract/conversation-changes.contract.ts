@@ -177,6 +177,16 @@ export function describeConversationChangeContract(fx: ConversationChangeFixture
         expect((await kinds(w.org, w.s._id)).length).to.equal(notices);
       });
 
+      it('question text that reads like a field path is taken as written', async () => {
+        const w = await chat();
+        await repo.updateUserQueryContent(w.question, w.org, w.s._id, '$content');
+        expect((await versionOf(w.org, w.question))?.contentRev, 'new text').to.equal(1);
+        expect((await kinds(w.org, w.s._id)).slice(2)).to.deep.equal(['messages.rewritten']);
+        await repo.updateUserQueryContent(w.question, w.org, w.s._id, '$content');
+        expect((await versionOf(w.org, w.question))?.contentRev, 'the same text again').to.equal(1);
+        expect((await kinds(w.org, w.s._id)).slice(2)).to.deep.equal(['messages.rewritten']);
+      });
+
       it("an id inside a part is the part's data: changing it alone is a new version", async () => {
         const w = await chat();
         const withRecord = (id: string) => botMsg('see the record', { parts: [{ type: 'result', resultView: { record: { _id: id, name: 'r' } } }] } as unknown as Partial<NewMessage>);
@@ -569,20 +579,21 @@ export function describeConversationChangeContract(fx: ConversationChangeFixture
         const w = await chat();
         const before = await fx.changeRowsOf(w.org, w.s._id);
         const restore = fx.breakChangeRows();
-        let failed = false;
-        try {
-          await repo.appendMessages(w.s._id, w.org, [botMsg('without a change row')]);
-        } catch {
-          failed = true;
-        } finally {
-          restore();
-        }
-        expect(failed).to.equal(fx.transactional);
-        const contents = (await repo.listMessages(w.s._id, { orgId: w.org })).map((r) => r.dto.content);
+        const outcome = await repo
+          .appendMessages(w.s._id, w.org, [botMsg('without a change row')])
+          .then((value) => ({ value }), (error: unknown) => ({ error }))
+          .finally(restore);
+        const stored = (await repo.listMessages(w.s._id, { orgId: w.org })).map((r) => r.dto);
         expect(await fx.changeRowsOf(w.org, w.s._id)).to.deep.equal(before);
         // A standalone server has no transaction to take the write back: the reconciliation repairs that window.
-        if (fx.transactional) expect(contents).to.not.include('without a change row');
-        else expect(contents).to.include('without a change row');
+        if (fx.transactional) {
+          expect((outcome as { error?: Error }).error?.message, 'refused by the outbox').to.equal('the outbox is down');
+          expect(stored.map((m) => m.content)).to.not.include('without a change row');
+        } else {
+          const kept = stored.find((m) => m.content === 'without a change row');
+          expect(kept, 'stored').to.not.equal(undefined);
+          expect(((outcome as { value?: Array<{ _id: string }> }).value ?? []).map((m) => m._id), 'the stored row is what it answers').to.deep.equal([kept!._id]);
+        }
       });
     });
 

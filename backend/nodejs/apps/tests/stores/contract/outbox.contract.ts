@@ -111,7 +111,10 @@ export function describeOutboxContract(fx: OutboxFixture): void {
       let thrown: unknown;
       try {
         await fx.uow.run(async (tx) => {
-          await repo.appendMany([ev({ key: 'x' }), ev({ key: 'y' })], tx);
+          // Sent in the unit (the app's PostgreSQL role may insert but not read the outbox, so the write is counted):
+          // the rollback below is what takes the rows away.
+          const { writes } = await fx.countWrites(() => repo.appendMany([ev({ key: 'x' }), ev({ key: 'y' })], tx));
+          expect(writes, 'written in the unit').to.equal(1);
           throw abort;
         });
       } catch (e) {

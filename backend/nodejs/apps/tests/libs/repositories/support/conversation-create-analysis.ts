@@ -144,7 +144,8 @@ export class ConversationCreateAnalysis {
     const type = this.checker.getTypeAtLocation(target);
     if ((type.flags & ts.TypeFlags.Any) !== 0)
       return { method: name as CreateSite['method'], untyped: true };
-    const property = type.getProperty(name);
+    // `repo?.createSession(...)`: the repository past the `undefined` or `null` it may be.
+    const property = this.checker.getNonNullableType(type).getProperty(name);
     const owned = (property?.declarations ?? []).some((decl) => {
       const owner = decl.parent;
       return (
