@@ -548,7 +548,12 @@ function PersonalConnectorsPageContent() {
         description: t('workspace.connectors.toasts.syncStartedLongDescription'),
       },
       failureTitle: t('workspace.connectors.toasts.syncError'),
-      onFailure: (message) => setStartSyncError({ id: instanceId, message }),
+      // A dismissed attempt that fails later must not replace the open dialog's reason.
+      onFailure: (message) => {
+        if (useConnectorsStore.getState().newlyConfiguredConnectorId === instanceId) {
+          setStartSyncError({ id: instanceId, message });
+        }
+      },
       action: async () => {
         const outcome = await startConnectorSync({ _key: instanceId, type: connectorTypeInfo?.type });
         if (outcome?.kind === 'requires-desktop') {
