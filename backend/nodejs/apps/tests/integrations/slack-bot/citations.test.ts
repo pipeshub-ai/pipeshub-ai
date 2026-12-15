@@ -74,4 +74,31 @@ describe('slack-bot citations: rewriteCitationsForSlack', () => {
     const out = rewriteCitationsForSlack('Q3 grew [2](/record/abc-123/preview#blockIndex=4).', [fileCitation], 'https://app.test');
     expect(out).to.equal('Q3 grew [1](https://app.test/record/abc-123).');
   });
+
+  // MEM-V2-CIT-1a: stores accept the verification fields and the `chat` kind before anything writes them; the bot
+  // learns the chat kind in CIT-6. Until then a citation carrying them links exactly as one without.
+  it('links a citation with the verification fields or an unknown source kind as it links one without', () => {
+    const answer = 'Q3 grew [2](/record/abc-123/preview#blockIndex=4) and [1](' + wiki + ').';
+    const plain = rewriteCitationsForSlack(answer, [webCitation, fileCitation], 'https://app.test');
+    const extra = {
+      sourceKind: 'something-new', externalRevisionId: 'etag-7', blockId: 'blk-1', span: { start: 4, end: 16 },
+      quote: { exact: 'grew', prefix: 'Q3 ', suffix: '.' }, blockHash: 'sha256-aa', quoteHash: 'sha256-bb',
+      fetchedAt: '2026-12-15T10:00:00.000Z', futureField: { nested: true },
+    };
+    const withExtra = [webCitation, fileCitation].map((c) => ({
+      citationData: { ...c.citationData, metadata: { ...c.citationData.metadata, ...extra } },
+    }));
+    expect(rewriteCitationsForSlack(answer, withExtra, 'https://app.test')).to.equal(plain);
+  });
+
+  it('shows a text-free chat citation without a link until CIT-6, never as a record page', () => {
+    for (const sourceKind of ['chat', ' Chat ']) {
+      const chat = {
+        citationData: { chunkIndex: 2, metadata: { recordId: 'chat-1', recordType: 'FILE', connector: 'CHAT', sourceKind } },
+      };
+      const out = rewriteCitationsForSlack('Q3 grew [2](/record/chat-1/preview).', [chat], 'https://app.test');
+      expect(out).to.equal('Q3 grew .');
+      expect(out).to.not.include('/record/');
+    }
+  });
 });

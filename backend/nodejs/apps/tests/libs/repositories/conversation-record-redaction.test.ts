@@ -44,6 +44,17 @@ describe('conversation record redaction', () => {
         recordName: '', previewRenderable: false, hideWeburl: true, recordDeleted: true,
       });
     });
+
+    it('loses the quote, its offsets and every hash of the text (MEM-V2-CIT-1a)', () => {
+      const redacted = redactedCitationMetadata({
+        orgId: 'o', recordId: 'r', quote: { exact: 'Carol earns 185k' }, span: { start: 0, end: 16 }, blockId: 'b',
+        blockHash: 'sha256-aa', quoteHash: 'sha256-bb', recordHash: 'md5-cc', externalRevisionId: 'rev',
+        fetchedAt: '2026-12-15T10:00:00Z', indexedAt: '2026-12-14T10:00:00Z',
+      });
+      expect(redacted).to.deep.equal({
+        orgId: 'o', recordId: 'r', recordName: '', previewRenderable: false, hideWeburl: true, recordDeleted: true,
+      });
+    });
   });
 
   describe('an answer that cited or read it', () => {

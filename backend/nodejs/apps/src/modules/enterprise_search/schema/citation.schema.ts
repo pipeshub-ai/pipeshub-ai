@@ -1,8 +1,28 @@
 import mongoose, { Document, Schema, Model } from 'mongoose';
+import {
+  CITATION_VERIFICATION_FIELDS,
+  cleanCitation,
+  cleanCitationUpdate,
+  isChatCitation,
+  logDroppedCitationFields,
+} from '../../../libs/repositories/conversation/citation-fields';
 
 interface IBoundingBox {
   x: number;
   y: number;
+}
+
+/** Offsets in the cited block's normalised text, end excluded. */
+export interface ICitationSpan {
+  start: number;
+  end: number;
+}
+
+/** The verbatim text a citation rests on, with context to re-locate it (W3C TextQuoteSelector). */
+export interface ICitationQuote {
+  exact: string;
+  prefix?: string;
+  suffix?: string;
 }
 
 export interface ICitationMetadata {
@@ -51,6 +71,23 @@ export interface ICitationMetadata {
   updatedAt?: string;
   /** The record was deleted: the citation keeps its id and place, and no text of it. */
   recordDeleted?: boolean;
+  /*
+   * The verification fields (design memory-v2 3.12). Read and kept since CIT-1a; no writer sets them before CIT-1b,
+   * so every reader accepts them first. An unknown value is absent, never a stand-in.
+   */
+  /** The source's own revision token (ETag, rev, change key). */
+  externalRevisionId?: string;
+  /** Stable block identity; for a chat citation, the part version. */
+  blockId?: string;
+  span?: ICitationSpan;
+  quote?: ICitationQuote;
+  /** Hashes as `<alg>-<digest>` (`sha256-…`), never a bare digest. */
+  blockHash?: string;
+  quoteHash?: string;
+  recordHash?: string;
+  /** ISO times: when the quoted content was read, and when it was last synced from its source. */
+  fetchedAt?: string;
+  indexedAt?: string;
 }
 
 export interface ICitation extends Document {
@@ -69,6 +106,22 @@ export interface AiSearchResponse {
 
 interface ICitationModel extends Model<ICitation> {
   createFromAIResponse(aiCitation: any, orgId: string): Promise<ICitation>;
+}
+
+/**
+ * The metadata a `required` check reads: the document's (`self` when the check runs on the metadata itself), or, for
+ * an update run with validators, the metadata the update writes.
+ */
+function metadataOf(
+  ctx: unknown,
+  self: boolean,
+): ICitationMetadata | undefined {
+  if (ctx instanceof mongoose.Query) {
+    const u = ctx.getUpdate() as Record<string, Record<string, unknown>> | null;
+    return (u?.$set?.metadata ?? u?.metadata) as ICitationMetadata | undefined;
+  }
+  if (self) return ctx as ICitationMetadata;
+  return (ctx as ICitation | undefined)?.metadata;
 }
 
 const boundingBoxSchema = new Schema<IBoundingBox>({
@@ -104,8 +157,12 @@ const citationMetadataSchema = new Schema<ICitationMetadata>({
   // A redacted citation's name is empty; a fork copies it as it is.
   recordName: {
     type: String,
-    required: function (this: ICitationMetadata) {
-      return this.recordDeleted !== true;
+    // A chat citation names no record of the graph and holds no text (R4-1).
+    required: function (
+      this: ICitationMetadata | mongoose.Query<unknown, unknown>,
+    ) {
+      const m = metadataOf(this, true);
+      return m?.recordDeleted !== true && !isChatCitation(m);
     },
   },
   origin: { type: String, required: true },
@@ -118,16 +175,21 @@ const citationMetadataSchema = new Schema<ICitationMetadata>({
   hideWeburl: { type: Boolean },
   updatedAt: { type: String },
   recordDeleted: { type: Boolean },
+  // Untyped, so a malformed value is never a cast error that fails the whole write: `cleanCitation` checks each one
+  // and drops it (citation-fields.ts), the same way on both stores.
+  ...Object.fromEntries(
+    CITATION_VERIFICATION_FIELDS.map((k) => [k, { type: Schema.Types.Mixed }]),
+  ),
 });
 
 const citationSchema = new Schema<ICitation, ICitationModel>(
   {
     content: {
       type: String,
-      required: function (this: ICitation) {
+      required: function (this: ICitation | mongoose.Query<unknown, unknown>) {
         // Validation runs before `metadata` is known to be set.
-        const metadata = this.metadata as ICitationMetadata | undefined;
-        return metadata?.recordDeleted !== true;
+        const metadata = metadataOf(this, false);
+        return metadata?.recordDeleted !== true && !isChatCitation(metadata);
       },
     },
     chunkIndex: { type: Number, required: true },
@@ -136,6 +198,76 @@ const citationSchema = new Schema<ICitation, ICitationModel>(
   },
   {
     timestamps: true,
+  },
+);
+
+/*
+ * Every Mongoose write form keeps the rules of `citation-fields.ts`: documents (save, create, insertMany), lean inserts,
+ * bulkWrite and every update or replacement. A raw driver call bypasses them; the repositories make none for citation
+ * metadata except the record redaction, which writes a whitelist (record-redaction.ts).
+ */
+const GUARDED = [...CITATION_VERIFICATION_FIELDS, 'blockText', 'sourceKind'];
+
+citationSchema.pre('validate', function () {
+  const raw = this.metadata as unknown as
+    { toObject?: () => unknown } | undefined;
+  const plain = typeof raw?.toObject === 'function' ? raw.toObject() : raw;
+  const r = cleanCitation(this.content, plain);
+  for (const k of GUARDED) {
+    if (r.metadata[k] !== undefined) this.set(`metadata.${k}`, r.metadata[k]);
+    else if (this.get(`metadata.${k}`) !== undefined)
+      this.set(`metadata.${k}`, undefined);
+  }
+  this.content = r.content as string;
+  logDroppedCitationFields(r.dropped, 'mongo');
+});
+
+/** A raw citation, cleaned in place (a lean insert and bulkWrite pass raw objects that no document hook sees). */
+function cleanRaw(doc: unknown): void {
+  if (!doc || typeof doc !== 'object' || doc instanceof mongoose.Document)
+    return;
+  const d = doc as Record<string, unknown>;
+  const r = cleanCitation(d.content, d.metadata);
+  if (d.metadata !== undefined) d.metadata = r.metadata;
+  if (d.content !== undefined || isChatCitation(r.metadata))
+    d.content = r.content;
+  logDroppedCitationFields(r.dropped, 'mongo');
+}
+
+function cleanedUpdate(update: unknown): unknown {
+  const r = cleanCitationUpdate(update);
+  logDroppedCitationFields(r.dropped, 'mongo');
+  return r.update;
+}
+
+citationSchema.pre('insertMany', function (docs: unknown) {
+  for (const doc of Array.isArray(docs) ? docs : [docs]) cleanRaw(doc);
+});
+
+citationSchema.pre('bulkWrite', function (ops: unknown) {
+  for (const op of Array.isArray(ops)
+    ? (ops as Record<string, Record<string, unknown>>[])
+    : []) {
+    if (op.insertOne) cleanRaw(op.insertOne.document);
+    for (const write of [op.updateOne, op.updateMany])
+      if (write) write.update = cleanedUpdate(write.update);
+    if (op.replaceOne) cleanRaw(op.replaceOne.replacement);
+  }
+});
+
+citationSchema.pre(
+  [
+    'updateOne',
+    'updateMany',
+    'findOneAndUpdate',
+    'replaceOne',
+    'findOneAndReplace',
+  ],
+  { document: false, query: true },
+  function () {
+    this.setUpdate(
+      cleanedUpdate(this.getUpdate()) as mongoose.UpdateQuery<ICitation>,
+    );
   },
 );
 
