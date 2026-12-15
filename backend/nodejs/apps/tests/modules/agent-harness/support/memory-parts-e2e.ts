@@ -264,24 +264,49 @@ export function describePartsE2e(
       const total = RATE * SECONDS;
       const inflight: Promise<void>[] = [];
       let failedWrites = 0;
+      // Why each failed write failed (class, code, labels): a failure is a product write that did not land.
+      const writeFailures = new Map<string, number>();
       const t0 = Date.now();
+      // As the product writes: one writer per conversation, each append after the one before it (a run appends its turn
+      // in order), many conversations at once. Fired without waiting, a stalled runner stacks dozens of transactions on
+      // one conversation's sequence counter, and the driver surfaces those still conflicting after its retry window.
+      const tails = new Map<string, Promise<void>>();
       for (let i = 0; i < total; i += 1) {
         const wait = t0 + (i * 1000) / RATE - Date.now();
         if (wait > 0) await sleep(wait);
-        inflight.push(
+        const sessionId = sessions[i % CONVS]!;
+        const write = (tails.get(sessionId) ?? Promise.resolve()).then(() =>
           repo
-            .appendMessages(sessions[i % CONVS]!, org, [
+            .appendMessages(sessionId, org, [
               msg(`answer ${String(i)} ${randomUUID()}`),
             ])
             .then(
               (rows) => {
                 for (const r of rows) writtenAt.set(r._id, Date.now());
               },
-              () => {
+              (error: unknown) => {
                 failedWrites += 1;
+                const e = error as {
+                  name?: string;
+                  code?: unknown;
+                  errorLabels?: unknown;
+                  cause?: { name?: string; code?: unknown };
+                };
+                const why = [
+                  e.name,
+                  e.code,
+                  e.cause?.name,
+                  e.cause?.code,
+                  JSON.stringify(e.errorLabels ?? null),
+                ]
+                  .map(String)
+                  .join('/');
+                writeFailures.set(why, (writeFailures.get(why) ?? 0) + 1);
               },
             ),
         );
+        tails.set(sessionId, write);
+        inflight.push(write);
       }
       await Promise.all(inflight);
       const unpublished = async (): Promise<string> =>
@@ -520,6 +545,7 @@ export function describePartsE2e(
         rate: RATE,
         seconds: SECONDS,
         failedWrites,
+        writeFailures: Object.fromEntries(writeFailures),
         injectedFailures: injected,
         outboxLagMs: {
           p50: pct(lags, 50),
@@ -549,7 +575,10 @@ export function describePartsE2e(
         redis: { xlen, groups: g, otherGroupSeen: otherSeen },
       };
       console.log(`PARTS-E2E ${JSON.stringify(report)}`);
-      expect(failedWrites).to.equal(0);
+      expect(
+        failedWrites,
+        JSON.stringify(Object.fromEntries(writeFailures)),
+      ).to.equal(0);
       expect(counts.holders, 'every written message registered').to.equal(
         expectHolders,
       );
