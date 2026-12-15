@@ -11,7 +11,7 @@ Terminating (or after SETTLE more seconds, so a stuck pod cannot hang the run).
 
 When the settle cap is hit a `{"settle_cap": true}` row is written and `check` says so.
 
-`snapshot` records the window start and per-pod restart counts; `window-check` fails (1) on an Evicted event or
+`snapshot` records the window start and per-pod restart counts; `window-check` (given the samples file, so pods deleted mid-rollout still count) fails (1) on an Evicted event or
 an OOMKilled container inside that window, and returns 2 when it cannot tell.
 
 `check` exits 0 when the app always had a Ready pod and no app container restarted, 1 for a real finding (a sample with
@@ -48,6 +48,7 @@ def observe(namespace: str, selector: str) -> dict:
         return {"t": now, "err": "selector matched no pods"}
     ready = terminating = 0
     restarts = {}
+    ooms = {}
     for pod in items:
         statuses = pod.get("status", {}).get("containerStatuses", [])
         if statuses and not pod["metadata"].get("deletionTimestamp") and not any(c.get("name") == APP_CONTAINER for c in statuses):
@@ -58,9 +59,15 @@ def observe(namespace: str, selector: str) -> dict:
         elif any(c.get("type") == "Ready" and c.get("status") == "True" for c in status.get("conditions", [])):
             ready += 1
         for container in status.get("containerStatuses", []):
+            # Every container: a store or DinD container that was OOMKilled and recovered leaves no trace once its pod is gone.
+            for term in (container.get("lastState", {}).get("terminated"), container.get("state", {}).get("terminated")):
+                if term and term.get("reason") == "OOMKilled":
+                    ooms[f"{meta['uid']}/{container['name']}"] = {
+                        "pod": meta.get("name"), "container": container["name"], "uid": meta["uid"],
+                        "restartCount": container.get("restartCount", 0), "finishedAt": term.get("finishedAt")}
             if container.get("name") == APP_CONTAINER:
                 restarts[meta["uid"]] = container.get("restartCount", 0)
-    return {"t": now, "ready": ready, "terminating": terminating, "restarts": restarts}
+    return {"t": now, "ready": ready, "terminating": terminating, "restarts": restarts, "ooms": ooms}
 
 
 def sample(namespace: str, selector: str, out: str, stop_file: str, interval: float, settle: float) -> int:
@@ -137,12 +144,26 @@ def window_findings(state: dict, events: list, pods: list) -> list:
     return found
 
 
-def window_check(namespace: str, path: str) -> int:
+def observed_oom_pods(rows: list) -> list:
+    """Pods rebuilt from the OOM terminations the sampler saw, so a pod deleted mid-rollout still counts."""
+    seen = {}
+    for row in rows:
+        for key, oom in (row.get("ooms") or {}).items() if isinstance(row, dict) else []:
+            seen[key] = oom
+    return [{"metadata": {"uid": o["uid"], "name": o.get("pod")}, "status": {"containerStatuses": [{
+        "name": o["container"], "restartCount": o.get("restartCount", 0),
+        "lastState": {"terminated": {"reason": "OOMKilled", "finishedAt": o.get("finishedAt")}}}]}} for o in seen.values()]
+
+
+def window_check(namespace: str, path: str, samples: str = "") -> int:
     try:
         with open(path, encoding="utf-8") as handle:
             state = json.load(handle)
         events = _kubectl_json(namespace, "events")["items"]
         pods = _kubectl_json(namespace, "pods")["items"]
+        if samples:
+            with open(samples, encoding="utf-8") as handle:
+                pods = pods + observed_oom_pods([json.loads(line) for line in handle if line.strip()])
         found = window_findings(state, events, pods)
     except Exception as exc:  # noqa: BLE001
         print(f"rollout_gap: cannot check the window: {exc}", file=sys.stderr)
@@ -162,11 +183,24 @@ def judge(rows: list, min_samples: int = DEFAULT_MIN_SAMPLES) -> tuple:
     return code, message
 
 
+def _valid_poll(row) -> bool:
+    """A poll row has a numeric t, non-negative integer ready and terminating, and a restarts mapping of integers."""
+    def count(v):
+        return isinstance(v, int) and not isinstance(v, bool) and v >= 0
+    if not isinstance(row, dict) or not isinstance(row.get("t"), (int, float)):
+        return False
+    if "err" in row:
+        return isinstance(row["err"], str)
+    restarts = row.get("restarts")
+    return (count(row.get("ready")) and count(row.get("terminating")) and isinstance(restarts, dict)
+            and all(isinstance(k, str) and count(v) for k, v in restarts.items()))
+
+
 def _judge(rows: list, min_samples: int) -> tuple:
     if len(rows) < min_samples:
         return 2, f"only {len(rows)} polls (need {min_samples}); the upgrade was not observed"
     for row in rows:
-        if not isinstance(row, dict) or "t" not in row or ("err" not in row and "ready" not in row):
+        if not _valid_poll(row):
             return 2, f"malformed poll: {row!r}"
         if "err" in row:
             return 2, f"a poll failed at {row['t']}: {row['err']}"
@@ -214,14 +248,14 @@ def main(argv: list) -> int:
     n = sub.add_parser("snapshot")
     n.add_argument("namespace"), n.add_argument("out")
     w = sub.add_parser("window-check")
-    w.add_argument("namespace"), w.add_argument("snapshot")
+    w.add_argument("namespace"), w.add_argument("snapshot"), w.add_argument("samples", nargs="?", default="")
     args = parser.parse_args(argv[1:])
     if args.cmd == "sample":
         return sample(args.namespace, args.selector, args.out, args.stop_file, args.interval, args.settle)
     if args.cmd == "snapshot":
         return snapshot(args.namespace, args.out)
     if args.cmd == "window-check":
-        return window_check(args.namespace, args.snapshot)
+        return window_check(args.namespace, args.snapshot, args.samples)
     return check(args.samples, args.min_samples)
 
 

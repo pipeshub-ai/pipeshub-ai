@@ -500,6 +500,14 @@ rollout_keeps_ready() {
   python3 "$tool" snapshot "$NAMESPACE" "$window" || die "rollout_keeps_ready: cannot snapshot the pods"
   python3 "$tool" sample "$NAMESPACE" "$label" "$samples" "$stop" --interval "$interval" &
   local sampler=$! rc=0
+  # The upgrade waits for a valid baseline poll: otherwise the first poll could already contain a restart that the
+  # upgrade caused, and the baseline would absorb it.
+  local waited=0
+  until grep -q '"ready"' "$samples" 2>/dev/null; do
+    kill -0 "$sampler" 2>/dev/null || die "rollout_keeps_ready: the sampler exited before its first poll"
+    (( waited += 1 )) && sleep 1
+    (( waited <= ${ROLLOUT_BASELINE_TIMEOUT:-60} )) || { kill "$sampler" 2>/dev/null || true; die "rollout_keeps_ready: no baseline poll within ${ROLLOUT_BASELINE_TIMEOUT:-60}s"; }
+  done
   # Disk and memory at the rollout's peak: a runner that is short of either shows up here, not as a mystery timeout.
   (
     while [[ ! -e "$stop" ]]; do
@@ -521,7 +529,7 @@ rollout_keeps_ready() {
   [[ "$rc" -eq 0 ]] || die "rollout_keeps_ready: the upgrade did not complete (${rc})"
   python3 "$tool" check "$samples" --min-samples "$min_polls" || die "rollout_keeps_ready: the rollout was not available or not observed (exit $?)"
   # Only this window counts: an install-time OOM that recovered, or an old eviction event, is history.
-  python3 "$tool" window-check "$NAMESPACE" "$window" \
+  python3 "$tool" window-check "$NAMESPACE" "$window" "$samples" \
     || die "rollout_keeps_ready: a pod was evicted or OOMKilled during the rollout (exit $?)"
   echo "${LOG_PREFIX}: rollout_keeps_ready ok"
 }

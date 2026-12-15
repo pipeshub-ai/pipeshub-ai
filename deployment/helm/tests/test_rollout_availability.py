@@ -30,10 +30,24 @@ class RolloutAvailability(unittest.TestCase):
         self.assertGreaterEqual(tolerated, STARTUP_BURST_SECONDS, probe)
         self.assertGreaterEqual(probe["timeoutSeconds"], 10, probe)
 
-    def test_a_dead_process_is_still_restarted(self) -> None:
-        probe = app_container(render())["livenessProbe"]
-        window = probe["periodSeconds"] * probe["failureThreshold"]
-        self.assertLessEqual(window, 300, probe)
+    # Detection is bounded by the probe (period x failures); completing the restart is bounded by the kubelet, which sends
+    # SIGKILL when terminationGracePeriodSeconds ends whether or not the process handles SIGTERM. Both are asserted.
+    DETECTION_LIMIT = 300
+    RESTART_COMPLETION_LIMIT = 600
+
+    def assert_restart_bounds(self, deployment: dict) -> None:
+        probe = app_container(deployment)["livenessProbe"]
+        detection = probe["periodSeconds"] * probe["failureThreshold"]
+        grace = deployment["spec"]["template"]["spec"]["terminationGracePeriodSeconds"]
+        self.assertLessEqual(detection, self.DETECTION_LIMIT, probe)
+        self.assertLessEqual(detection + grace, self.RESTART_COMPLETION_LIMIT, (detection, grace))
+
+    def test_a_hung_process_is_detected_in_five_minutes_and_gone_within_ten(self) -> None:
+        self.assert_restart_bounds(render())
+
+    def test_the_restart_bound_counts_the_termination_grace(self) -> None:
+        with self.assertRaises(AssertionError):
+            self.assert_restart_bounds(render("--set", "terminationGracePeriodSeconds=900"))
 
     def test_startup_stays_covered_by_the_startup_probe_not_liveness(self) -> None:
         container = app_container(render())

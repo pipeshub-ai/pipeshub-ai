@@ -63,6 +63,29 @@ class Judge(unittest.TestCase):
             with self.subTest(n=n):
                 self.assertEqual(rollout_gap.judge(series(*([0] * n)), 3)[0], 2)
 
+    def test_rows_missing_fields_or_with_wrong_types_are_malformed_not_a_crash(self) -> None:
+        bad_rows = [
+            {"t": 1, "ready": 1},
+            {"t": 1, "ready": 1, "terminating": 0},
+            {"t": 1, "ready": 1, "terminating": 0, "restarts": []},
+            {"t": 1, "ready": 1, "terminating": 0, "restarts": {"a": "3"}},
+            {"t": 1, "ready": "2", "terminating": 0, "restarts": {}},
+            {"t": 1, "ready": -1, "terminating": 0, "restarts": {}},
+            {"t": "x", "ready": 1, "terminating": 0, "restarts": {}},
+            {"t": 1, "ready": True, "terminating": 0, "restarts": {}},
+        ]
+        for bad in bad_rows:
+            with self.subTest(row=bad):
+                self.assertEqual(rollout_gap.judge([bad] * 10)[0], 2)
+
+    def test_the_cli_exits_2_not_1_for_rows_without_restarts(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "s.jsonl"
+            path.write_text('{"t": 1, "ready": 1}\n' * 10)
+            done = subprocess.run([sys.executable, TOOL, "check", str(path)], capture_output=True, text=True)
+        self.assertEqual(done.returncode, 2)
+        self.assertNotIn("Traceback", done.stderr)
+
     def test_the_default_floor_is_ten_polls(self) -> None:
         self.assertEqual(rollout_gap.DEFAULT_MIN_SAMPLES, 10)
         self.assertEqual(rollout_gap.judge(series(*([2] * 9)))[0], 2)
@@ -200,6 +223,16 @@ class Sampler(unittest.TestCase):
         rows = self.sample("--settle", "0.05")
         self.assertTrue(rows[-1].get("settle_cap"))
 
+    def test_oom_terminations_of_every_container_are_recorded_by_pod_and_container(self) -> None:
+        # An app pod's DinD container, which the app-only restart count never looks at.
+        victim = pod("a", dind=2)
+        victim["status"]["containerStatuses"][0]["lastState"] = {"terminated": {"reason": "OOMKilled", "finishedAt": INSIDE}}
+        self.pods(0, victim, pod("b"))
+        ooms = self.sample("--settle", "0")[0]["ooms"]
+        self.assertEqual(list(ooms), ["a/dind"])
+        self.assertEqual(ooms["a/dind"]["finishedAt"], INSIDE)
+        self.assertEqual(ooms["a/dind"]["restartCount"], 2)
+
     def test_selector_and_namespace_are_passed_to_kubectl(self) -> None:
         self.pods(0, pod("a"))
         self.sample()
@@ -321,6 +354,28 @@ class WindowCli(unittest.TestCase):
             (d / "events.json").write_text(json.dumps({"items": [eviction(now)]}))
             self.assertEqual(self.run_tool(d, "window-check", "ns", str(snap)).returncode, 1)
 
+    def test_an_oom_seen_by_the_sampler_counts_after_the_pod_is_deleted(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            d = self.setup_dir(tmp, [], [pod("app")])
+            snap, samples = d / "snap.json", d / "samples.jsonl"
+            self.assertEqual(self.run_tool(d, "snapshot", "ns", str(snap)).returncode, 0)
+            start_state = json.loads(snap.read_text())
+            gone = {"pod": "dind-pod", "container": "dind", "uid": "gone", "restartCount": 1, "finishedAt": "2999-01-01T00:00:00Z"}
+            samples.write_text(json.dumps({"t": 1, "ready": 1, "terminating": 0, "restarts": {}, "ooms": {"gone/dind": gone}}) + "\n")
+            # The pod is no longer listed: only the sampler's record can fail the step.
+            done = self.run_tool(d, "window-check", "ns", str(snap), str(samples))
+            self.assertEqual(done.returncode, 1, start_state)
+            self.assertIn("dind", done.stderr)
+            self.assertEqual(self.run_tool(d, "window-check", "ns", str(snap)).returncode, 0)  # the final list alone is blind to it
+            # An OOM that was already history before the window is still not a finding.
+            old = {**gone, "finishedAt": BEFORE}
+            samples.write_text(json.dumps({"t": 1, "ready": 1, "terminating": 0, "restarts": {}, "ooms": {"gone/dind": old}}) + "\n")
+            (d / "pods.json").write_text(json.dumps({"items": [pod("app"), {"metadata": {"uid": "gone", "name": "dind-pod"}, "status": {}}]}))
+            state = json.loads(snap.read_text())
+            state["pods"]["gone"] = {"dind": 1}
+            snap.write_text(json.dumps(state))
+            self.assertEqual(self.run_tool(d, "window-check", "ns", str(snap), str(samples)).returncode, 0)
+
     def test_a_kubectl_failure_is_not_observed_not_a_pass(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             d = self.setup_dir(tmp, [], [pod("app")])
@@ -412,6 +467,10 @@ if sys.argv[1] == "snapshot":
     open(sys.argv[3], "w").write("{}")
     sys.exit(int(os.environ.get("SNAPSHOT_RC", "0")))
 if sys.argv[1] == "sample":
+    time.sleep(float(os.environ.get("BASELINE_DELAY", "0")))
+    if not os.environ.get("NO_BASELINE"):
+        open(sys.argv[4], "w").write('{"t": 1, "ready": 2, "terminating": 0, "restarts": {}}\\n')
+        open(os.path.join(os.environ["FAKE_DIR"], "calls"), "a").write("baseline written\\n")
     while not os.path.exists(sys.argv[5]):
         time.sleep(0.05)
     sys.exit(int(os.environ.get("SAMPLE_RC", "0")))
@@ -495,6 +554,18 @@ class SmokeBehaviour(unittest.TestCase):
         self.assertLess(tools.index("snapshot"), tools.index("sample"))
         self.assertLess(tools.index("sample"), tools.index("window-check"))
         self.assertEqual(self.run_step("fake", WINDOW_RC="0")[0].returncode, 0)
+
+    def test_the_upgrade_waits_for_the_samplers_baseline_poll(self) -> None:
+        proc, calls = self.run_step("fake", BASELINE_DELAY="1.5")
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        upgrades = [i for i, c in enumerate(calls) if c.startswith("helm upgrade")]
+        self.assertLess(calls.index("baseline written"), upgrades[1])
+
+    def test_no_baseline_poll_means_no_upgrade(self) -> None:
+        proc, calls = self.run_step("fake", NO_BASELINE="1", ROLLOUT_BASELINE_TIMEOUT="2")
+        self.assertNotEqual(proc.returncode, 0)
+        self.assertIn("baseline", proc.stderr)
+        self.assertEqual(len([c for c in calls if c.startswith("helm upgrade")]), 1)  # only the scale-up
 
     def test_a_failed_snapshot_fails_the_step(self) -> None:
         proc, _ = self.run_step("fake", SNAPSHOT_RC="2")
