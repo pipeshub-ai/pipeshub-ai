@@ -3,7 +3,7 @@
  "componentMap": "docs/test-plan/data/components.json",
  "harnessTestFiles": 2153,
  "claimedTestFiles": 4593,
- "claimedTests": 50328,
+ "claimedTests": 50332,
  "claimedFilesByLevel": {
   "cohesion": 64,
   "component": 41,
@@ -9979,16 +9979,16 @@
    "name": "Governed memory",
    "status": "built, off by default (policy unset)",
    "files": 32,
-   "tests": 395,
+   "tests": 399,
    "filesByLevel": {
     "contract": 2,
     "integration": 4,
     "unit": 26
    },
    "testsByLevel": {
-    "contract": 58,
-    "integration": 95,
-    "unit": 242
+    "contract": 59,
+    "integration": 97,
+    "unit": 243
    },
    "markers": {
     "integration": 2,
@@ -10097,7 +10097,7 @@
      "markers": [
       "integration"
      ],
-     "tests": 87
+     "tests": 89
     },
     {
      "path": "backend/python/tests/integration/vector_db/test_pgvector_memory_columns.py",
@@ -10155,7 +10155,7 @@
      "path": "backend/python/tests/unit/modules/memory_index/test_memory_index_contract.py",
      "level": "contract",
      "markers": [],
-     "tests": 42
+     "tests": 43
     },
     {
      "path": "backend/python/tests/unit/modules/memory_index/test_model_change.py",
@@ -10179,7 +10179,7 @@
      "path": "backend/python/tests/unit/modules/memory_index/test_wakeup_and_items.py",
      "level": "unit",
      "markers": [],
-     "tests": 12
+     "tests": 13
     },
     {
      "path": "backend/python/tests/unit/modules/memory_index/test_watermarks.py",

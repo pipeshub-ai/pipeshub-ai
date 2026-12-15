@@ -623,14 +623,14 @@ class MemoryIndexContract:
         world.authority.put(world.org, world.item(PERSON, 2))
         real_advance = world.watermarks.advance
         index = world.index
-        real_bump = index.bump_generation
+        real_bump = index.begin_reset
         bumps: list[int] = []
 
         async def bump(org_id: str) -> int:
             n = await real_bump(org_id)
             bumps.append(n)
-            if len(bumps) == 1:  # the reset's first bump is in: a pass starts now, reading the new generation
-                index.bump_generation = real_bump  # type: ignore[method-assign]
+            if len(bumps) == 1:  # the reset has begun: a pass starts now, reading the in-progress generation
+                index.begin_reset = real_bump  # type: ignore[method-assign]
 
                 async def advance_after_the_deletes(collection, org, partition, mark, *, full):  # noqa: ANN202
                     await world.index.delete_partition(org, partition)    # the reset's delete, between check and commit
@@ -641,17 +641,17 @@ class MemoryIndexContract:
                 world.watermarks.advance = real_advance  # type: ignore[method-assign]
             return n
 
-        index.bump_generation = bump  # type: ignore[method-assign]
+        index.begin_reset = bump  # type: ignore[method-assign]
         with for_org(world.org, job="test"):
             await reset_for_model_change(world.index, world.registry, world.org, org_scoped=True)
             cov = await world.index.coverage(world.org, PERSON, world.authority.head(world.org, PERSON))
-        index.bump_generation = real_bump  # type: ignore[method-assign]
+        index.begin_reset = real_bump  # type: ignore[method-assign]
         assert await world.held(PERSON) == {}
         assert cov.outcome is Outcome.INCOMPLETE
 
     async def test_r5_a_reset_whose_delete_fails_still_closes_the_generation(self, world: World) -> None:
-        """One partition's delete raises after another's points are gone: the closing bump still runs, so a pass that read the
-        first bump's generation cannot certify the emptied partition."""
+        """One partition's delete raises after another's points are gone: the reset stays in progress, so no pass that read its
+        generation can certify the emptied partition."""
         from app.modules.memory_index.model_change import reset_for_model_change
 
         for p in (PERSON, OTHER):
@@ -671,8 +671,37 @@ class MemoryIndexContract:
         with for_org(world.org, job="test"), pytest.raises(RuntimeError):
             await reset_for_model_change(world.index, world.registry, world.org, org_scoped=True)
         index.delete_partition = real_delete  # type: ignore[method-assign]
+        # The reset stays in progress: a pass that read the generation during it cannot certify the emptied partition.
+        result = await world.run(world.projector().catch_up(world.org, PERSON))
         with for_org(world.org, job="test"):
-            assert await index.generation(world.org) != generations[0]
+            assert generations and (await index.generation(world.org)) == generations[0]
+            cov = await index.coverage(world.org, PERSON, world.authority.head(world.org, PERSON))
+        assert result.complete is False and cov.outcome is Outcome.INCOMPLETE
+
+    async def test_r6_a_reset_whose_closing_bump_fails_keeps_the_org_incomplete(self, world: World) -> None:
+        """The closing bump cannot be written: the reset stays marked in progress, so no pass can commit and no read is complete."""
+        from app.modules.memory_index.model_change import reset_for_model_change
+
+        world.authority.put(world.org, world.item(PERSON, 1))
+        await world.run(world.projector().catch_up(world.org, PERSON))
+        real_finish = world.watermarks.finish_reset
+
+        async def cannot_finish(collection, org_id):  # noqa: ANN202
+            raise RuntimeError("the store refused the write")
+
+        world.watermarks.finish_reset = cannot_finish  # type: ignore[method-assign]
+        with for_org(world.org, job="test"), pytest.raises(RuntimeError):
+            await reset_for_model_change(world.index, world.registry, world.org, org_scoped=True)
+        world.authority.put(world.org, world.item(PERSON, 2))
+        result = await world.run(world.projector().catch_up(world.org, PERSON))   # a pass during the stuck reset
+        with for_org(world.org, job="test"):
+            cov = await world.index.coverage(world.org, PERSON, world.authority.head(world.org, PERSON))
+        assert result.complete is False and cov.outcome is Outcome.INCOMPLETE
+        world.watermarks.finish_reset = real_finish  # type: ignore[method-assign]
+        with for_org(world.org, job="test"):   # the retried reset (the admin's retry of the model change) completes it
+            await reset_for_model_change(world.index, world.registry, world.org, org_scoped=True)
+            await world.projector().reconcile_due(world.org)
+            assert (await world.index.coverage(world.org, PERSON, world.authority.head(world.org, PERSON))).outcome is Outcome.COMPLETE
 
     async def test_r4_an_empty_change_feed_still_moves_the_watermark(self, world: World) -> None:
         world.authority.put(world.org, world.item(PERSON, 1))

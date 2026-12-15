@@ -52,7 +52,7 @@ def test_every_filter_the_index_builds_is_pinned_to_a_partition() -> None:
 
 
 def test_every_public_method_that_reaches_the_store_takes_a_partition() -> None:
-    plumbing = {"ensure", "fence", "moved", "generation", "bump_generation", "known_epochs"}  # epochs and generations: no point is read or written
+    plumbing = {"ensure", "fence", "moved", "generation", "begin_reset", "finish_reset", "known_epochs"}  # epochs and generations: no point is read or written
     for name, method in inspect.getmembers(MemoryIndex, inspect.iscoroutinefunction):
         if name.startswith("_") or name in plumbing | WITHOUT_PARTITION:
             continue

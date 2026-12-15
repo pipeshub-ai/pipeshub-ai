@@ -1,9 +1,10 @@
 """Projection watermarks: per partition, the authority ``seq`` the index holds every change up to, and under what.
 
 A watermark is valid only under the collection's current epoch (``CollectionEpochs``: a drop or an install-wide model
-change moves it) and the org's current generation (an org-scoped model change bumps it before and after its deletes,
-``bump_generation``): a pass that began before the last bump is refused at commit, and any mark it got through is of a
-generation no read accepts, so the partition reads as rebuilding until it is reconciled.
+change moves it) and the org's current generation. An org-scoped model change moves the generation and marks it in progress
+before its deletes (``begin_reset``) and moves it again when they are done (``finish_reset``): while a reset is in progress
+no commit is accepted and no read is complete, and a mark of an older generation is refused at commit and rejected on read,
+so the partition reads as rebuilding until it is reconciled. A reset that fails part way stays in progress until retried.
 
 Writes are compare-and-set (``ConfigurationService.compare_and_set_config``): two overlapping passes can never move a
 watermark back, and an incremental pass keeps the time of the last full pass (``full_at_ms``), which schedules the next.
@@ -52,16 +53,30 @@ class ProjectionWatermarks:
     async def get(self, collection: str, org_id: str, partition: PartitionKey) -> Watermark | None:
         return _parse(await self._read(self.key(collection, org_id, partition)))
 
-    async def generation(self, collection: str, org_id: str) -> int:
+    async def generation_state(self, collection: str, org_id: str) -> tuple[int, bool]:
+        """The org's generation, and whether a reset is in progress (begun and not finished: nothing may be certified)."""
         raw = await self._read(self._generation_key(collection, org_id))
-        return raw.get("n", 0) if isinstance(raw, dict) and isinstance(raw.get("n"), int) else 0
+        if not isinstance(raw, dict):
+            return 0, False
+        n = raw.get("n", 0) if isinstance(raw.get("n"), int) else 0
+        return n, raw.get("resetting") is True
 
-    async def bump_generation(self, collection: str, org_id: str) -> int:
+    async def generation(self, collection: str, org_id: str) -> int:
+        return (await self.generation_state(collection, org_id))[0]
+
+    async def begin_reset(self, collection: str, org_id: str) -> int:
+        """A new generation, marked in progress until ``finish_reset``: a reset that cannot finish leaves the org uncertifiable."""
+        return await self._move_generation(collection, org_id, resetting=True)
+
+    async def finish_reset(self, collection: str, org_id: str) -> int:
+        return await self._move_generation(collection, org_id, resetting=False)
+
+    async def _move_generation(self, collection: str, org_id: str, *, resetting: bool) -> int:
         key = self._generation_key(collection, org_id)
         for _ in range(_CAS_ATTEMPTS):
             raw = await self._read(key)
             current = raw.get("n", 0) if isinstance(raw, dict) and isinstance(raw.get("n"), int) else 0
-            if await self._config.compare_and_set_config(key, raw if raw is not None else None, {"n": current + 1}):
+            if await self._config.compare_and_set_config(key, raw if raw is not None else None, {"n": current + 1, "resetting": resetting}):
                 return current + 1
         raise RuntimeError("the memory index generation could not be moved")
 
@@ -70,7 +85,8 @@ class ProjectionWatermarks:
         False, storing nothing, when the org's generation is no longer the mark's (a reset since the pass began)."""
         key = self.key(collection, org_id, partition)
         for _ in range(_CAS_ATTEMPTS):
-            if await self.generation(collection, org_id) != mark.generation:
+            generation, resetting = await self.generation_state(collection, org_id)
+            if resetting or generation != mark.generation:
                 return False
             raw = await self._read(key)
             stored = _parse(raw)

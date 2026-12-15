@@ -119,9 +119,12 @@ class MemoryIndex:
         """The org's generation of the projection: bumped by an org-scoped model change (the collection's epoch is not)."""
         return await self._watermarks.generation(self.collection, org_id)
 
-    async def bump_generation(self, org_id: str) -> int:
-        """Invalidate every watermark of the org at once, including one a pass still in flight would write afterwards."""
-        return await self._watermarks.bump_generation(self.collection, org_id)
+    async def begin_reset(self, org_id: str) -> int:
+        """Invalidate every watermark of the org at once, including one a pass still in flight would write, until ``finish_reset``."""
+        return await self._watermarks.begin_reset(self.collection, org_id)
+
+    async def finish_reset(self, org_id: str) -> int:
+        return await self._watermarks.finish_reset(self.collection, org_id)
 
     async def known_epochs(self) -> set[str]:
         """Every epoch token the collection has had so far: a pass reads it before it writes, so an epoch made later is not in it."""
@@ -135,7 +138,8 @@ class MemoryIndex:
         mark = await self._watermarks.get(self.collection, org_id, partition)
         if mark is None:
             return Coverage(Outcome.INCOMPLETE, "index_lagging")
-        if mark.epoch != await self._epochs.current(self.collection) or mark.generation != await self.generation(org_id):
+        generation, resetting = await self._watermarks.generation_state(self.collection, org_id)
+        if resetting or mark.epoch != await self._epochs.current(self.collection) or mark.generation != generation:
             return Coverage(Outcome.INCOMPLETE, "index_rebuilding")
         if mark.seq < authority_seq:
             return Coverage(Outcome.INCOMPLETE, "index_lagging")

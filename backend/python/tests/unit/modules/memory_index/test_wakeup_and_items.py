@@ -6,7 +6,7 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-from app.core.org_context import OrgContext, current_org_id
+from app.core.org_context import OrgContext, bind_optional, current_org_id
 from app.exceptions.non_retryable import NonRetryableError
 from app.modules.memory_index.items import InvalidPartitionKey, MemoryItem, PartitionKey
 from app.modules.memory_index.projector import PassResult
@@ -65,6 +65,24 @@ async def test_an_unsigned_org_is_never_projected(message: StreamMessage) -> Non
     with pytest.raises(MalformedWakeUp):
         await MemoryWakeUpHandler(projector, logging.getLogger("t"))(message)
     projector.catch_up.assert_not_awaited()
+
+
+@pytest.mark.parametrize("source, delivered", [("envelope", True), ("legacy-payload", False)])
+async def test_the_generic_consumers_bound_context_is_the_one_used(source: str, delivered: bool) -> None:
+    """Kafka, Redis Streams and PostgreSQL build ``StreamMessage(**opened.message)`` with no ``org_ctx`` and bind the verified
+    context around the handler instead (``message_log.bind_opened`` / ``bind_optional``): that binding is honoured, a bound
+    unsigned fallback is not."""
+    projector = AsyncMock()
+    projector.catch_up.return_value = PassResult(complete=True)
+    message = StreamMessage(eventType="memoryIndexWakeUp", payload={"partitionKey": "person:u1"})
+    with bind_optional(OrgContext("o1", None, "service", source, "-")):
+        if delivered:
+            assert await MemoryWakeUpHandler(projector, logging.getLogger("t"))(message) is True
+            projector.catch_up.assert_awaited_once_with("o1", PartitionKey("person", "u1"))
+        else:
+            with pytest.raises(MalformedWakeUp):
+                await MemoryWakeUpHandler(projector, logging.getLogger("t"))(message)
+            projector.catch_up.assert_not_awaited()
 
 
 async def test_the_org_is_the_envelopes_verified_one_never_the_unsigned_field() -> None:

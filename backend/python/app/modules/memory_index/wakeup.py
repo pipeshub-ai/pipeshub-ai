@@ -10,7 +10,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
-from app.core.org_context import for_org
+from app.core.org_context import for_org, peek
 from app.exceptions.non_retryable import NonRetryableError
 from app.modules.memory_index.items import PartitionKey
 from app.utils.error_class import log_failure
@@ -39,7 +39,9 @@ class MemoryWakeUpHandler:
 
     async def __call__(self, message: StreamMessage) -> bool:
         # Only a verified envelope names the org: the consumer's fallback reads the unsigned payload.orgId (legacy-payload).
-        ctx = message.org_ctx
+        # The indexing consumers attach it to the message; the generic consumers (Kafka, Redis Streams, PostgreSQL) bind it
+        # around the handler instead (message_log.bind_opened, bind_optional), leaving org_ctx unset.
+        ctx = message.org_ctx or peek()
         org_id = getattr(ctx, "org_id", None)
         if getattr(ctx, "source", None) != VERIFIED_SOURCE or not isinstance(org_id, str) or not org_id:
             raise MalformedWakeUp("a memory wake-up carries a verified org")
