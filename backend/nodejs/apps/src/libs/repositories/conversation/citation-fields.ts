@@ -57,14 +57,11 @@ const token = (v: unknown): string | undefined =>
 function numberOf(v: unknown): unknown {
   if (!isObj(v)) return v;
   const kind = v._bsontype;
+  if (kind !== 'Int32' && kind !== 'Double' && kind !== 'Long') return v;
   // Read only through a real method: a look-alike object is malformed (dropped), never a thrown write.
-  const read = kind === 'Long' ? v.toNumber : v.valueOf;
-  if (
-    (kind === 'Int32' || kind === 'Double' || kind === 'Long') &&
-    typeof read === 'function'
-  )
-    return Number((read as () => unknown).call(v));
-  return v;
+  const method: string = kind === 'Long' ? 'toNumber' : 'valueOf';
+  const read = v[method];
+  return typeof read === 'function' ? Number(Reflect.apply(read, v, [])) : v;
 }
 const offset = (raw: unknown): number | undefined => {
   const v = numberOf(raw);
