@@ -300,30 +300,41 @@ export class ConversationWriteAnalysis {
   private moduleExportsModel(module: ts.Symbol, at: ts.Node, seen: Set<ts.Symbol>): boolean {
     if (!(module.flags & ts.SymbolFlags.Module) || seen.has(module)) return false;
     seen.add(module);
-    // `export type * from '…'` lists the model's own symbol with no alias to say so: those symbols give no value,
-    // unless a value `export *` gives them too.
-    const starred = (typeOnly: boolean): Set<ts.Symbol> =>
-      new Set(
-        (module.declarations ?? []).flatMap((file) =>
-          ts.isSourceFile(file)
-            ? file.statements.flatMap((statement) => {
-                if (!ts.isExportDeclaration(statement) || statement.exportClause || statement.isTypeOnly !== typeOnly) return [];
-                const target = statement.moduleSpecifier && this.checker.getSymbolAtLocation(statement.moduleSpecifier);
-                return target ? this.checker.getExportsOfModule(target) : [];
-              })
-            : [],
-        ),
-      );
-    const typeOnlyStar = starred(true);
-    const valueStar = starred(false);
-    return this.checker.getExportsOfModule(module).some((e) => {
-      // `export type { ChatSession }` gives no value, though its alias resolves to the model.
-      if ((e.declarations ?? []).some((d) => ts.isTypeOnlyImportOrExportDeclaration(d))) return false;
-      if (typeOnlyStar.has(e) && !valueStar.has(e)) return false;
-      const value = e.flags & ts.SymbolFlags.Alias ? this.checker.getAliasedSymbol(e) : e;
-      if (value.flags & ts.SymbolFlags.Module) return this.moduleExportsModel(value, at, seen);
-      return (value.flags & ts.SymbolFlags.Value) !== 0 && this.isModelType(this.checker.getTypeOfSymbolAtLocation(value, at));
-    });
+    return [...this.runtimeExports(module, new Set())].some((value) =>
+      value.flags & ts.SymbolFlags.Module
+        ? this.moduleExportsModel(value, at, seen)
+        : (value.flags & ts.SymbolFlags.Value) !== 0 && this.isModelType(this.checker.getTypeOfSymbolAtLocation(value, at)),
+    );
+  }
+
+  /**
+   * What a module gives at run time, resolved to the symbols themselves: its own exports and named re-exports (a
+   * type-only one gives nothing), and through each value `export * from` what that module gives at run time. A symbol
+   * that reaches it only through an `export type *`, however many stars down, gives no value.
+   */
+  private runtimeExports(module: ts.Symbol, seen: Set<ts.Symbol>): Set<ts.Symbol> {
+    const out = new Set<ts.Symbol>();
+    if (seen.has(module)) return out;
+    seen.add(module);
+    const own = module.declarations ?? [];
+    // A file module, or a `namespace` declared inside one: an export is its own when it is written inside it.
+    const inside = (d: ts.Declaration): boolean =>
+      own.some((m) => m.getSourceFile() === d.getSourceFile() && (ts.isSourceFile(m) || (d.pos >= m.pos && d.end <= m.end)));
+    const files = new Set(own.filter(ts.isSourceFile));
+    for (const e of this.checker.getExportsOfModule(module)) {
+      const declarations = e.declarations ?? [];
+      // Only what this module itself declares or names; a star-exported symbol is counted through its star below.
+      if (!declarations.some(inside)) continue;
+      if (declarations.some((d) => ts.isTypeOnlyImportOrExportDeclaration(d))) continue;
+      out.add(e.flags & ts.SymbolFlags.Alias ? this.checker.getAliasedSymbol(e) : e);
+    }
+    for (const file of files)
+      for (const statement of file.statements) {
+        if (!ts.isExportDeclaration(statement) || statement.exportClause || statement.isTypeOnly) continue;
+        const target = statement.moduleSpecifier && this.checker.getSymbolAtLocation(statement.moduleSpecifier);
+        if (target) for (const value of this.runtimeExports(target, seen)) out.add(value);
+      }
+    return out;
   }
 
   /** Whether `id` names, past any re-export, a conversation model value (not a type). */

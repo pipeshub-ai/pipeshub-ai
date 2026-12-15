@@ -623,6 +623,25 @@ describe('MongoConversationRepository against a real MongoDB', function () {
     expect((await ChatSession.findById(s._id).lean())?.sharedWith ?? []).to.deep.equal([]);
   });
 
+  // Standalone only: in a transaction both tries read one snapshot.
+  if (!rsAvailable)
+  it('a question edit that keeps losing to concurrent edits is a conflict, never a missing question', async () => {
+    const repo = new MongoConversationRepository();
+    const org = new mongoose.Types.ObjectId().toHexString();
+    const user = new mongoose.Types.ObjectId().toHexString();
+    const s = await repo.openSession(
+      { orgId: org, userId: user, initiator: user, title: 't', lastActivityAt: 1, status: 'Complete', sessionType: 'chat' },
+      { messageType: 'user_query', content: 'A', createdAt: new Date(), updatedAt: new Date() } as never,
+    );
+    const [q] = await repo.listMessages(s._id, { orgId: org });
+    // Every try misses, as when another edit lands between each read and write.
+    const miss = sinon.stub(ChatSessionMessage, 'findOneAndUpdate').returns({ exec: () => Promise.resolve(null), then: (r: (v: null) => unknown) => Promise.resolve(null).then(r) } as never);
+    const outcome = await inOrg(org, () => repo.updateUserQueryContent(q!.dto._id, org, s._id, 'B'), user)
+      .then((value) => ({ value }), (error: unknown) => ({ error }))
+      .finally(() => miss.restore());
+    expect((outcome as { error?: unknown }).error, 'a conflict the caller can retry').to.be.instanceOf(ConflictError);
+  });
+
   // Standalone only: on a replica set the bulk delete reads and writes one snapshot.
   if (!rsAvailable)
   it('a bulk delete deletes only the chats it read, so each deleted chat has its notice', async () => {
