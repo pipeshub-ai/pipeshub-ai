@@ -1,9 +1,9 @@
 {
  "generatedBy": "scripts/harness_test_inventory.py",
  "componentMap": "docs/test-plan/data/components.json",
- "harnessTestFiles": 2150,
- "claimedTestFiles": 4578,
- "claimedTests": 50149,
+ "harnessTestFiles": 2151,
+ "claimedTestFiles": 4579,
+ "claimedTests": 50158,
  "claimedFilesByLevel": {
   "cohesion": 64,
   "component": 41,
@@ -18,7 +18,7 @@
   "live": 6,
   "perf": 3,
   "replay": 17,
-  "unit": 3802
+  "unit": 3803
  },
  "components": [
   {
@@ -13807,8 +13807,8 @@
    "id": "ENG",
    "name": "Engines and engine controller",
    "status": "built (opencode, Codex and Claude Code released; ACP driver with opencode's ACP server, Gemini CLI, Goose, Qwen Code and DeepSeek Harness (WP-105), each usable where its image is installed, profiles unsigned until OB-1)",
-   "files": 362,
-   "tests": 2589,
+   "files": 363,
+   "tests": 2596,
    "filesByLevel": {
     "component": 2,
     "contract": 6,
@@ -13816,7 +13816,7 @@
     "gate-slow": 11,
     "integration": 2,
     "integration-docker": 52,
-    "unit": 286
+    "unit": 287
    },
    "testsByLevel": {
     "component": 20,
@@ -13825,7 +13825,7 @@
     "gate-slow": 28,
     "integration": 6,
     "integration-docker": 233,
-    "unit": 2266
+    "unit": 2273
    },
    "markers": {
     "docker": 63,
@@ -14120,6 +14120,12 @@
      "level": "unit",
      "markers": [],
      "tests": 11
+    },
+    {
+     "path": "backend/python/tests/unit/harness/engines/test_engine_run_usage.py",
+     "level": "unit",
+     "markers": [],
+     "tests": 7
     },
     {
      "path": "backend/python/tests/unit/harness/engines/test_engine_skills_wiring.py",
@@ -16956,7 +16962,7 @@
    "name": "Erasure and retention (E7, E7B)",
    "status": "built",
    "files": 71,
-   "tests": 420,
+   "tests": 421,
    "filesByLevel": {
     "cohesion": 1,
     "contract": 6,
@@ -16969,7 +16975,7 @@
     "contract": 58,
     "integration": 85,
     "integration-docker": 16,
-    "unit": 246
+    "unit": 247
    },
    "markers": {
     "docker": 2
@@ -17369,7 +17375,7 @@
      "path": "backend/python/tests/unit/services/chat_attachments/test_abandoned_uploads.py",
      "level": "unit",
      "markers": [],
-     "tests": 10
+     "tests": 11
     },
     {
      "path": "backend/python/tests/unit/services/chat_attachments/test_cancelled_uploads.py",
@@ -28688,14 +28694,14 @@
    "name": "Frontend workspace and admin surfaces",
    "status": "built",
    "files": 396,
-   "tests": 2979,
+   "tests": 2980,
    "filesByLevel": {
     "e2e-browser": 16,
     "unit": 380
    },
    "testsByLevel": {
     "e2e-browser": 56,
-    "unit": 2923
+    "unit": 2924
    },
    "markers": {},
    "unmatchedTestGlobs": [],
@@ -30178,7 +30184,7 @@
      "path": "frontend/app/(main)/workspace/hooks/__tests__/use-paginated-list.test.ts",
      "level": "unit",
      "markers": [],
-     "tests": 3
+     "tests": 4
     },
     {
      "path": "frontend/app/(main)/workspace/labs/__tests__/labs-extras.test.tsx",
