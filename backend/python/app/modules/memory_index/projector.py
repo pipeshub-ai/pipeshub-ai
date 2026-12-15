@@ -89,8 +89,9 @@ class MemoryProjector:
         """Bring one partition up to the authority's current ``seq``: the changes since its watermark, or a full pass."""
         await self._index.ensure(org_id, self._embedder.dimension, self._embedder.model)
         fence = await self._index.fence()
+        generation = await self._index.generation(org_id)
         mark = await self._watermarks.get(self._index.collection, org_id, partition)
-        if mark is None or mark.epoch != fence.token:
+        if mark is None or mark.epoch != fence.token or mark.generation != generation:
             return await self.reconcile(org_id, partition)
         feed = await self._authority.changes_since(org_id, partition, mark.seq)
         if feed is None:
@@ -99,7 +100,7 @@ class MemoryProjector:
             return PassResult(complete=True)
         result = await self.project(org_id, partition, feed.item_ids, fence)
         if result.complete:
-            await self._advance(org_id, partition, fence, feed.seq)
+            await self._advance(org_id, partition, fence, generation, feed.seq, full=False)
         return result
 
     # -- fresh read, write, verify ---------------------------------------------------------------------------
@@ -118,14 +119,21 @@ class MemoryProjector:
     async def _landed(self, org_id: str, partition: PartitionKey, written: dict[str, MemoryItem], fence: Fence) -> bool:
         """The written items the authority still holds are in the index. A concurrent pass may have removed one it took for an
         orphan; it is written once more, and a pass that still finds one missing is not complete (its watermark stays)."""
-        for attempt in range(2):
-            live = await self._authority.read(org_id, partition, list(written))
-            missing = sorted(set(live) - await self._index.present(org_id, partition, list(live), fence))
-            if not missing:
-                return True
-            if attempt == 0:
-                await self._write(org_id, [live[i] for i in missing], fence)
-        return False
+        live = await self._authority.read(org_id, partition, list(written))
+        missing = sorted(set(live) - await self._index.present(org_id, partition, list(live), fence))
+        if not missing:
+            return True
+        rewritten = await self._write(org_id, [live[i] for i in missing], fence)
+        # The rewrite is verified like any write: an item erased (or changed) during its embed is not kept, and is not landed.
+        now = await self._authority.read(org_id, partition, list(rewritten))
+        await self._index.delete_items(org_id, partition, [i for i in rewritten if i not in now])
+        for item_id, item in rewritten.items():
+            if item_id in now and now[item_id].version != item.version:
+                await self._index.delete_version(org_id, partition, item_id, item.version)
+        settled = [i for i in rewritten if i in now and now[i].version == rewritten[i].version]
+        if len(settled) != len(rewritten):
+            return False
+        return set(settled) <= await self._index.present(org_id, partition, settled, fence)
 
     async def _write(self, org_id: str, items: list[MemoryItem], fence: Fence) -> dict[str, MemoryItem]:
         written: dict[str, MemoryItem] = {}
@@ -165,6 +173,9 @@ class MemoryProjector:
         """Make the partition equal to the authority as of the ``seq`` its listing began at."""
         await self._index.ensure(org_id, self._embedder.dimension, self._embedder.model)
         fence = await self._index.fence()
+        generation = await self._index.generation(org_id)
+        # The epochs known now: only these may be deleted as superseded; one made after this read belongs to another pass.
+        superseded = await self._index.known_epochs() - {fence.token}
         # shortcut: holds the partition's item ids and versions in memory (~100 bytes each); page both sides by item id
         # once partitions pass about 10^5 entries.
         wanted: dict[str, str] = {}
@@ -178,9 +189,8 @@ class MemoryProjector:
             if not cursor:
                 break
         if await self._index.moved(fence):
-            # A reset since this pass began: the points of the new epoch are another pass's; deleting "other epochs" would take them.
-            return PassResult(complete=False)
-        await self._index.delete_other_epochs(org_id, partition, fence.token)
+            return PassResult(complete=False)  # a reset since this pass began: what it listed is of a generation that is gone
+        await self._index.delete_epochs(org_id, partition, superseded)
         held = await self._index.indexed(org_id, partition)
         current = {h.item_id for h in held if h.epoch == fence.token and wanted.get(h.item_id) == h.version}
         stale = sorted({h.item_id for h in held if h.item_id not in current})
@@ -190,11 +200,14 @@ class MemoryProjector:
         still = await self._authority.read(org_id, partition, candidates) if candidates else {}
         orphans = [i for i in candidates if i not in still]
         await self._index.delete_items(org_id, partition, orphans)
+        # An item written again between that read and the delete (a concurrent catch-up) lost its point: read once more and
+        # project whatever the authority holds now.
+        back = set(await self._authority.read(org_id, partition, orphans)) if orphans else set()
         # A stale version is replaced in place (same point id): it is projected again, not deleted first.
-        todo = sorted(i for i in wanted if i not in current)
+        todo = sorted({i for i in wanted if i not in current} | back)
         result = await self.project(org_id, partition, todo, fence) if todo else PassResult(complete=not await self._index.moved(fence))
         if result.complete:
-            await self._advance(org_id, partition, fence, seq or 0)
+            await self._advance(org_id, partition, fence, generation, seq or 0, full=True)
         return PassResult(result.complete, result.projected, result.deleted + len(orphans))
 
     async def reconcile_due(self, org_id: str) -> RoundResult:
@@ -203,12 +216,15 @@ class MemoryProjector:
         must not keep an erased owner's points in the index."""
         reconciled = failed = 0
         epoch = (await self._index.fence()).token
+        generation = await self._index.generation(org_id)
         held = await self._index.partitions_held(org_id)
         # The index's partitions too: one whose last item was erased while nothing verified it holds an orphan the authority no longer lists.
         for partition in sorted(set(await self._authority.partitions(org_id)) | held, key=str):
             try:
                 mark = await self._watermarks.get(self._index.collection, org_id, partition)
-                due = mark is None or mark.epoch != epoch or self._clock() * 1000 - mark.at_ms >= self._period * 1000
+                # Due by the last *full* pass: incremental catch-ups move the watermark but never postpone the full pass.
+                due = (mark is None or mark.epoch != epoch or mark.generation != generation
+                       or self._clock() * 1000 - mark.full_at_ms >= self._period * 1000)
                 if due:
                     await self.reconcile(org_id, partition)
                     reconciled += 1
@@ -249,10 +265,6 @@ class MemoryProjector:
             if await wait_or_stop():
                 return
 
-    async def _advance(self, org_id: str, partition: PartitionKey, fence: Fence, seq: int) -> None:
-        # Never backwards under one epoch: an overlapping pass that read an older seq finishes after one that read a newer.
-        stored = await self._watermarks.get(self._index.collection, org_id, partition)
-        if stored is not None and stored.epoch == fence.token:
-            seq = max(seq, stored.seq)
-        mark = Watermark(fence.token, seq, int(self._clock() * 1000))
-        await self._watermarks.put(self._index.collection, org_id, partition, mark)
+    async def _advance(self, org_id: str, partition: PartitionKey, fence: Fence, generation: int, seq: int, *, full: bool) -> None:
+        mark = Watermark(fence.token, seq, int(self._clock() * 1000), generation)
+        await self._watermarks.advance(self._index.collection, org_id, partition, mark, full=full)

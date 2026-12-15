@@ -108,14 +108,27 @@ class MemoryIndex:
     async def moved(self, fence: Fence) -> bool:
         return await self._epochs.moved(fence)
 
+    async def generation(self, org_id: str) -> int:
+        """The org's generation of the projection: bumped by an org-scoped model change (the collection's epoch is not)."""
+        return await self._watermarks.generation(self.collection, org_id)
+
+    async def bump_generation(self, org_id: str) -> int:
+        """Invalidate every watermark of the org at once, including one a pass still in flight would write afterwards."""
+        return await self._watermarks.bump_generation(self.collection, org_id)
+
+    async def known_epochs(self) -> set[str]:
+        """Every epoch token the collection has had so far: a pass reads it before it writes, so an epoch made later is not in it."""
+        return set(await self._epochs.states(self.collection))
+
     async def coverage(self, org_id: str, partition: PartitionKey, authority_seq: int) -> Coverage:
-        """``complete`` only when the partition's watermark, under the current epoch, has reached ``authority_seq``."""
+        """``complete`` only when the partition's watermark, under the current epoch and the org's current generation, has
+        reached ``authority_seq``."""
         if authority_seq <= 0:
             return Coverage(Outcome.COMPLETE)
         mark = await self._watermarks.get(self.collection, org_id, partition)
         if mark is None:
             return Coverage(Outcome.INCOMPLETE, "index_lagging")
-        if mark.epoch != await self._epochs.current(self.collection):
+        if mark.epoch != await self._epochs.current(self.collection) or mark.generation != await self.generation(org_id):
             return Coverage(Outcome.INCOMPLETE, "index_rebuilding")
         if mark.seq < authority_seq:
             return Coverage(Outcome.INCOMPLETE, "index_lagging")
@@ -151,14 +164,17 @@ class MemoryIndex:
         """Delete one projected version of an item (a write the verify found already superseded)."""
         await self._delete(_pin(org_id, partition, **{MEMORY_ITEM_ID_FIELD: item_id, MEMORY_ITEM_VERSION_FIELD: version}))
 
-    async def delete_other_epochs(self, org_id: str, partition: PartitionKey, epoch: str) -> None:
-        """The partition's points written under any epoch but ``epoch`` (stragglers of a rebuild)."""
-        flt = await self._db.filter_collection(must=_pin(org_id, partition), must_not={EMBED_EPOCH_FIELD: epoch})
-        await self._db.delete_points(self.collection, flt)
+    async def delete_epochs(self, org_id: str, partition: PartitionKey, epochs: Sequence[str]) -> None:
+        """The partition's points written under these (superseded) epochs: stragglers of a rebuild. Only epochs a pass knew of
+        when it began are named, so the points of an epoch made since (another pass's) are never taken."""
+        if epochs:
+            await self._delete(_pin(org_id, partition, **{EMBED_EPOCH_FIELD: sorted(epochs)}))
 
     async def delete_partition(self, org_id: str, partition: PartitionKey) -> None:
-        await self._delete(_pin(org_id, partition))
+        # The watermark first: one left over a partition whose points are gone would vouch for them; a failed delete raises
+        # before any point goes, so a retry still finds the partition.
         await self._watermarks.forget(self.collection, org_id, partition)
+        await self._delete(_pin(org_id, partition))
 
     async def set_scope(self, org_id: str, partition: PartitionKey, record_id: str, scope: str) -> None:
         """A conversation moved: every point of its chat record takes the new scope, by filter (no key changes)."""

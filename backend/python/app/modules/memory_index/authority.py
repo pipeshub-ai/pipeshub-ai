@@ -47,6 +47,8 @@ class MemoryAuthority(Protocol):
     async def list_partition(
         self, org_id: str, partition: PartitionKey, cursor: str | None, limit: int,
     ) -> PartitionPage:
+        """Live items in ``item_id`` order. The cursor is a keyset (the last item id returned): a page resumes after it, so an
+        item deleted earlier in the order cannot shift a surviving one past the cursor (an offset would skip it)."""
         ...
 
     async def partitions(self, org_id: str) -> list[PartitionKey]:

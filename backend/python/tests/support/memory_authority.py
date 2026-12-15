@@ -73,9 +73,9 @@ class InMemoryMemoryAuthority:
 
     async def list_partition(self, org_id: str, partition: PartitionKey, cursor: str | None, limit: int) -> PartitionPage:
         ordered = sorted(self.items.get((org_id, partition), {}).values(), key=lambda i: i.item_id)
-        start = int(cursor or 0)
-        page = ordered[start:start + limit]
-        nxt = str(start + limit) if start + limit < len(ordered) else None
+        remaining = [i for i in ordered if cursor is None or i.item_id > cursor]  # a keyset cursor, as the port requires
+        page = remaining[:limit]
+        nxt = page[-1].item_id if len(remaining) > limit else None
         return PartitionPage(self.head(org_id, partition), {i.item_id: i.version for i in page}, nxt)
 
     async def partitions(self, org_id: str) -> list[PartitionKey]:

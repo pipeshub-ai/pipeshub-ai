@@ -6,6 +6,7 @@ version, written under one epoch of the collection. Nothing here decides who may
 
 from __future__ import annotations
 
+import json
 import uuid
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
@@ -30,12 +31,17 @@ class PartitionKey:
     kind: str
     owner_id: str
 
+    def __post_init__(self) -> None:
+        # The same rule as parse: a key built directly must read back from the payload (the owner sweep lists by parsing).
+        if self.kind not in PARTITION_KINDS or not isinstance(self.owner_id, str) or not self.owner_id.strip() or self.owner_id != self.owner_id.strip():
+            raise InvalidPartitionKey("a partition key is <person|team>:<id>")
+
     @classmethod
     def parse(cls, raw: object) -> PartitionKey:
         if not isinstance(raw, str):
             raise InvalidPartitionKey("a partition key is a string")
         kind, sep, owner = raw.partition(":")
-        if not sep or kind not in PARTITION_KINDS or not owner.strip() or owner != owner.strip():
+        if not sep:
             raise InvalidPartitionKey("a partition key is <person|team>:<id>")
         return cls(kind, owner)
 
@@ -71,7 +77,8 @@ class MemoryItem:
 
 def base_point_id(org_id: str, partition: PartitionKey, item_id: str) -> str:
     """The item's point id before the epoch is applied (``Fence.point_id``): one point per item per epoch."""
-    return str(uuid.uuid5(_POINT_NAMESPACE, f"{org_id}|{partition}|{item_id}"))
+    # A structured identity: no delimiter in an id can make two (partition, item) pairs share a point.
+    return str(uuid.uuid5(_POINT_NAMESPACE, json.dumps([org_id, partition.kind, partition.owner_id, item_id])))
 
 
 def payload_of(org_id: str, item: MemoryItem, fence: Fence, model: str, exact: ExactField) -> dict:

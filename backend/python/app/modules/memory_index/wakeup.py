@@ -40,8 +40,9 @@ class MemoryWakeUpHandler:
             raise MalformedWakeUp("a memory wake-up names a valid partition") from e
         with for_org(org_id, job="memory_projection"):
             try:
-                await self._projector.catch_up(org_id, partition)
+                result = await self._projector.catch_up(org_id, partition)
             except Exception as e:
                 log_failure(self._logger, "memory_index.catch_up_failed", e, include_error_text=False, org_id=org_id)
                 raise
-        return True
+        # An incomplete pass (a write that did not land, an item still changing) asks for the wake-up again.
+        return result.complete

@@ -444,6 +444,122 @@ class MemoryIndexContract:
             await world.projector().reconcile_due(a)
         assert await world.held(PERSON) == world.live(PERSON)
 
+    async def test_r3_an_item_written_again_while_the_reconcile_deletes_it_is_projected_back(self, world: World) -> None:
+        """The orphan delete is not tied to the read before it: an item re-created in between is read again and projected."""
+        world.authority.put(world.org, world.item(PERSON, 1))
+        world.authority.put(world.org, world.item(PERSON, 2))
+        await world.run(world.projector().catch_up(world.org, PERSON))
+        world.authority.items[(world.org, PERSON)].pop("item-2")    # gone from the listing and from the first fresh read
+        real_delete = world.index.delete_items
+        recreated = []
+
+        async def delete_then_recreate(org, partition, ids):  # noqa: ANN202
+            await real_delete(org, partition, ids)
+            if "item-2" in ids and not recreated:
+                recreated.append(True)
+                world.authority.put(world.org, world.item(PERSON, 2, version="v2"))   # a catch-up re-creates it meanwhile
+
+        world.index.delete_items = delete_then_recreate  # type: ignore[method-assign]
+        result = await world.run(world.projector().reconcile(world.org, PERSON))
+        world.index.delete_items = real_delete  # type: ignore[method-assign]
+        assert result.complete is True
+        assert await world.held(PERSON) == world.live(PERSON) == {"item-1": "v1", "item-2": "v2"}
+
+    async def test_r3_an_old_reconcile_never_deletes_the_points_of_an_epoch_made_after_it_began(self, world: World) -> None:
+        for n in (1, 2):
+            world.authority.put(world.org, world.item(PERSON, n))
+        await world.run(world.projector().catch_up(world.org, PERSON))
+        real = world.index.delete_epochs
+        fired = []
+
+        async def reset_then_delete(org, partition, epochs):  # noqa: ANN202
+            if not fired:  # a reset and a full pass under the new epoch land between the epoch check and the delete
+                fired.append(True)
+                await world.epochs.begin_reset(world.index.collection)
+                world.index.delete_epochs = real  # type: ignore[method-assign]
+                await world.projector().catch_up(world.org, PERSON)
+            await real(org, partition, epochs)
+
+        world.index.delete_epochs = reset_then_delete  # type: ignore[method-assign]
+        world.clock[0] += 1.0
+        await world.run(world.projector().reconcile(world.org, PERSON))
+        world.index.delete_epochs = real  # type: ignore[method-assign]
+        current = await world.epochs.current(world.index.collection)
+        with for_org(world.org, job="test"):
+            held = await world.index.indexed(world.org, PERSON)
+            cov = await world.index.coverage(world.org, PERSON, world.authority.head(world.org, PERSON))
+        assert {h.item_id for h in held if h.epoch == current} == {"item-1", "item-2"}
+        assert cov.outcome is Outcome.COMPLETE
+
+    async def test_r3_an_item_erased_during_the_landing_rewrite_is_not_kept(self, world: World) -> None:
+        world.authority.put(world.org, world.item(PERSON, 1))
+        base = world.authority.reads
+
+        async def remove_point(n: int) -> None:
+            if n == base + 3:  # the landing check finds the point removed by another pass
+                with for_org(world.org, job="test"):
+                    await world.index.delete_items(world.org, PERSON, ["item-1"])
+
+                async def erase_during_rewrite() -> None:
+                    world.authority.erase(world.org, PERSON, "item-1")
+
+                world.embedder.before_embed = erase_during_rewrite
+
+        world.authority.on_read = remove_point
+        result = await world.run(world.projector().catch_up(world.org, PERSON))
+        world.authority.on_read = None
+        assert result.complete is False
+        assert await world.held(PERSON) == {}
+
+    async def test_r3_a_pass_in_flight_across_an_org_reset_cannot_vouch_for_the_emptied_partition(self, world: World) -> None:
+        from app.modules.memory_index.model_change import reset_for_model_change
+
+        world.authority.put(world.org, world.item(PERSON, 1))
+        await world.run(world.projector().catch_up(world.org, PERSON))
+        world.authority.put(world.org, world.item(PERSON, 2))
+
+        async def reset_meanwhile() -> None:  # the reset lands while this catch-up embeds; the catch-up then advances
+            with for_org(world.org, job="test"):
+                await reset_for_model_change(world.index, world.registry, world.org, org_scoped=True)
+
+        world.embedder.before_embed = reset_meanwhile
+        await world.run(world.projector().catch_up(world.org, PERSON))
+        with for_org(world.org, job="test"):
+            cov = await world.index.coverage(world.org, PERSON, world.authority.head(world.org, PERSON))
+        assert cov.outcome is Outcome.INCOMPLETE
+        with for_org(world.org, job="test"):
+            await world.projector().reconcile_due(world.org)
+            assert (await world.index.coverage(world.org, PERSON, world.authority.head(world.org, PERSON))).outcome is Outcome.COMPLETE
+        assert await world.held(PERSON) == world.live(PERSON)
+
+    async def test_r3_incremental_catch_ups_never_postpone_the_full_pass(self, world: World) -> None:
+        world.authority.put(world.org, world.item(PERSON, 1))
+        await world.run(world.projector().catch_up(world.org, PERSON))
+        world.authority.items[(world.org, PERSON)].pop("item-1")  # an orphan no change feed will name
+        for n in range(2, 6):  # a catch-up every half period
+            world.clock[0] += 1800.0
+            world.authority.put(world.org, world.item(PERSON, n))
+            await world.run(world.projector().catch_up(world.org, PERSON))
+        with for_org(world.org, job="test"):
+            await world.projector().reconcile_due(world.org)
+        assert "item-1" not in await world.held(PERSON)
+
+    async def test_r3_a_listing_that_loses_an_earlier_item_between_pages_skips_no_survivor(self, world: World) -> None:
+        for n in range(1, 8):
+            world.authority.put(world.org, world.item(PERSON, n))
+        real_list = world.authority.list_partition
+
+        async def small_pages(org, partition, cursor, limit):  # noqa: ANN202
+            page = await real_list(org, partition, cursor, 2)
+            if cursor is None:
+                world.authority.items[(org, partition)].pop("item-1")   # deleted after the first page was read
+            return page
+
+        world.authority.list_partition = small_pages  # type: ignore[method-assign]
+        await world.run(world.projector().catch_up(world.org, PERSON))
+        world.authority.list_partition = real_list  # type: ignore[method-assign]
+        assert set(await world.held(PERSON)) >= set(world.live(PERSON))
+
     async def test_q2_an_orphan_in_a_partition_left_with_no_live_item_is_reconciled(self, world: World) -> None:
         world.authority.put(world.org, world.item(PERSON, 1))
         world.authority.put(world.org, world.item(OTHER, 1))
@@ -526,7 +642,7 @@ class MemoryIndexContract:
             await world.index.set_scope(a, PERSON, "chat-0", "project:moved")
             flt = await world.service.filter_collection(must={"metadata.orgId": a, "metadata.scope": "project:moved"})
             moved = await world.service.scroll(world.index.collection, flt, 50, with_payload=["metadata.partitionKey"])
-            await world.index.delete_other_epochs(a, PERSON, "no-such-epoch")
+            await world.index.delete_epochs(a, PERSON, [await world.epochs.current(world.index.collection)])
             [hits] = await world.service.query_nearest_points(world.index.collection, [HybridSearchRequest(
                 dense_query=q, filter=await world.service.filter_collection(must={"metadata.orgId": a, "metadata.partitionKey": str(TEAM_SAME_ID)}),
                 limit=10)])
@@ -656,7 +772,7 @@ class MemoryIndexContract:
         for n in range(1, 5):
             world.authority.put(world.org, world.item(PERSON, n, scope="project:p1" if n % 2 else "personal",
                                                       status="hidden" if n == 3 else "active"))
-        world.authority.put(world.org, world.item(OTHER, 1, scope="project:p1"))
+        world.authority.put(world.org, world.item(OTHER, 9, scope="project:p1"))  # another partition's item matching scope and status
         await world.run(world.projector().catch_up(world.org, PERSON))
         await world.run(world.projector().catch_up(world.org, OTHER))
         [query] = await world.embedder.embed(["line 1 v1"])
@@ -669,7 +785,7 @@ class MemoryIndexContract:
             [hits] = await world.service.query_nearest_points(
                 world.index.collection, [HybridSearchRequest(dense_query=query, filter=flt, limit=10)],
             )
-        assert {h.payload["metadata"]["itemId"] for h in hits} == {"item-1"}
+        assert [(h.payload["metadata"]["itemId"], h.payload["metadata"]["partitionKey"]) for h in hits] == [("item-1", str(PERSON))]
 
     async def test_another_orgs_partition_of_the_same_name_is_untouched(self, world: World) -> None:
         world.authority.put(world.org, world.item(PERSON, 1))

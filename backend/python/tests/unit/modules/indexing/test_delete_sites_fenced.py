@@ -86,7 +86,6 @@ ENTITY_FILES = {"modules/transformers/entity_vectorstore.py"}   # the entity ind
 # partition, points are tagged with the collection's epoch, and the projector re-reads the authority before it deletes an item.
 MEMORY_INDEX = {
     ("modules/memory_index/index.py", "_delete"),
-    ("modules/memory_index/index.py", "delete_other_epochs"),
 }
 # The org purge erases an organisation's vectors whole (its per-org collection, or its filtered points in a shared one): never the points of a record.
 ORG_ERASE = {

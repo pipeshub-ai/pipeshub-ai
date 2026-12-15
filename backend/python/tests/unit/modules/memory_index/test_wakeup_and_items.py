@@ -8,6 +8,7 @@ import pytest
 
 from app.exceptions.non_retryable import NonRetryableError
 from app.modules.memory_index.items import InvalidPartitionKey, MemoryItem, PartitionKey
+from app.modules.memory_index.projector import PassResult
 from app.modules.memory_index.wakeup import MalformedWakeUp, MemoryWakeUpHandler
 from app.services.messaging.config import REQUIRED_TOPICS, Topic
 from tests.support.log_capture import failure_line
@@ -48,8 +49,28 @@ async def test_a_malformed_wake_up_is_never_retried(message: dict) -> None:
 
 async def test_a_wake_up_catches_up_its_partition_inside_its_org() -> None:
     projector = AsyncMock()
+    projector.catch_up.return_value = PassResult(complete=True)
     assert await MemoryWakeUpHandler(projector, logging.getLogger("t"))({"orgId": "o1", "partitionKey": "person:u1"}) is True
     projector.catch_up.assert_awaited_once_with("o1", PartitionKey("person", "u1"))
+
+
+async def test_an_incomplete_pass_asks_for_the_wake_up_again() -> None:
+    projector = AsyncMock()
+    projector.catch_up.return_value = PassResult(complete=False)
+    assert await MemoryWakeUpHandler(projector, logging.getLogger("t"))({"orgId": "o1", "partitionKey": "person:u1"}) is False
+
+
+@pytest.mark.parametrize("kind, owner", [("org", "u1"), ("person", ""), ("person", " u1")])
+def test_a_partition_key_built_directly_is_validated_like_a_parsed_one(kind: str, owner: str) -> None:
+    with pytest.raises(InvalidPartitionKey):
+        PartitionKey(kind, owner)
+
+
+def test_no_delimiter_in_an_id_makes_two_items_share_a_point() -> None:
+    from app.modules.memory_index.items import base_point_id
+
+    assert base_point_id("o", PartitionKey("person", "u|x"), "y") != base_point_id("o", PartitionKey("person", "u"), "x|y")
+    assert base_point_id("o", PartitionKey("person", "u"), "x") == base_point_id("o", PartitionKey("person", "u"), "x")
 
 
 async def test_a_failed_catch_up_is_logged_once_without_its_text_and_raised(caplog: pytest.LogCaptureFixture) -> None:

@@ -52,7 +52,7 @@ def test_every_filter_the_index_builds_is_pinned_to_a_partition() -> None:
 
 
 def test_every_public_method_that_reaches_the_store_takes_a_partition() -> None:
-    plumbing = {"ensure", "fence", "moved"}  # collection-level: no point is read or written
+    plumbing = {"ensure", "fence", "moved", "generation", "bump_generation", "known_epochs"}  # epochs and generations: no point is read or written
     for name, method in inspect.getmembers(MemoryIndex, inspect.iscoroutinefunction):
         if name.startswith("_") or name in plumbing | WITHOUT_PARTITION:
             continue
@@ -81,7 +81,7 @@ async def test_at_run_time_every_filter_pins_the_org_and_the_partition_key() -> 
     with for_org(w.org, job="t"):
         await w.index.set_scope(w.org, PERSON, "chat-1", "project:p")
         await w.index.delete_version(w.org, PERSON, "item-1", "v0")
-        await w.index.delete_other_epochs(w.org, PERSON, fence.token)
+        await w.index.delete_epochs(w.org, PERSON, [fence.token])
         await w.index.indexed(w.org, PERSON)
         await w.index.present(w.org, PERSON, ["item-1"], fence)
         await w.index.delete_items(w.org, PERSON, ["item-2"])
