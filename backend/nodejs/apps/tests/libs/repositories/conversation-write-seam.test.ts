@@ -153,6 +153,10 @@ const NOT_WRITES: Record<string, string> = {
 
 const fixtures = (): Record<string, string> => ({
   [join(FIX, 'barrel.ts')]: `export { ChatSession } from ${S};`,
+  [join(FIX, 'type-barrel.ts')]: `export type { ChatSession } from ${S};\nexport const helper = (): number => 1;`,
+  [join(FIX, 'value-barrel.ts')]: `export { ChatSession } from ${S};\nexport const helper = (): number => 1;`,
+  [join(FIX, 'r06_namespace_of_value_barrel.ts')]: `import * as b from './value-barrel';\nexport const f = () => b.helper();\nexport {};\n`,
+  [join(FIX, 'n16_namespace_of_type_barrel.ts')]: `import * as b from './type-barrel';\nexport const f = () => b.helper();\nexport {};\n`,
   ...Object.fromEntries(
     // Each a module of its own (`export {}`), so names declared in one do not meet the others' or the DOM's globals.
     Object.entries({ ...BYPASSES, ...NOT_WRITES, ...REFERENCES_ONLY }).map(([name, text]) => [join(FIX, `${name}.ts`), `${text}\nexport {};\n`]),
@@ -246,13 +250,20 @@ describe('conversation write seam', function () {
     }
     it('names every table a statement writes, not only its first', () => {
       const writes = analysis.of(join(FIX, 'b34_sql_two_writes.ts')).writes.map((w) => w.what);
-      expect(writes.some((w) => /citations/.test(w)) && writes.some((w) => MESSAGE_ROWS.test(w)), writes.join('; ')).to.equal(true);
+      // Two findings, one per table: a single finding naming the whole statement would not say which tables it writes.
+      expect(writes, writes.join('; ')).to.have.length(2);
+      expect(writes.filter((w) => /citations/.test(w)), 'citations').to.have.length(1);
+      expect(writes.filter((w) => MESSAGE_ROWS.test(w)), 'messages').to.have.length(1);
     });
     for (const name of Object.keys(REFERENCES_ONLY)) {
       it(`finds a reference, and so flags a new module, in ${name}`, () => {
         expect(analysis.of(join(FIX, `${name}.ts`)).references, REFERENCES_ONLY[name]).to.not.be.empty;
       });
     }
+    it('a namespace import of a module that re-exports a model is a reference; of one that re-exports only its type, none', () => {
+      expect(analysis.of(join(FIX, 'r06_namespace_of_value_barrel.ts')).references, 'value re-export').to.not.be.empty;
+      expect(analysis.of(join(FIX, 'n16_namespace_of_type_barrel.ts')).references, 'type-only re-export').to.be.empty;
+    });
     for (const name of Object.keys(NOT_WRITES)) {
       it(`finds no write in ${name}`, () => {
         expect(analysis.of(join(FIX, `${name}.ts`)).writes, NOT_WRITES[name]).to.be.empty;

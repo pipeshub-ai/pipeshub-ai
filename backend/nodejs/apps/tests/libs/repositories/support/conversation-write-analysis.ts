@@ -289,6 +289,8 @@ export class ConversationWriteAnalysis {
     const module = symbol && symbol.flags & ts.SymbolFlags.Alias ? this.checker.getAliasedSymbol(symbol) : symbol;
     if (module === undefined || !(module.flags & ts.SymbolFlags.Module)) return false;
     return this.checker.getExportsOfModule(module).some((e) => {
+      // `export type { ChatSession }` gives no value, though its alias resolves to the model.
+      if ((e.declarations ?? []).some((d) => ts.isTypeOnlyImportOrExportDeclaration(d))) return false;
       const value = e.flags & ts.SymbolFlags.Alias ? this.checker.getAliasedSymbol(e) : e;
       return (value.flags & ts.SymbolFlags.Value) !== 0 && this.isModelType(this.checker.getTypeOfSymbolAtLocation(value, id));
     });

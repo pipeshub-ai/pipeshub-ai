@@ -127,16 +127,16 @@ export class ConversationCreateAnalysis {
       name =
         ts.isIdentifier(key) || ts.isStringLiteralLike(key)
           ? key.text
-          : undefined;
+          : ts.isComputedPropertyName(key)
+            ? this.constantKey(key.expression)
+            : undefined;
       target = node.parent;
     } else if (ts.isPropertyAccessExpression(node)) {
       name = node.name.text;
       target = node.expression;
-    } else if (
-      ts.isElementAccessExpression(node) &&
-      ts.isStringLiteralLike(node.argumentExpression)
-    ) {
-      name = node.argumentExpression.text;
+    } else if (ts.isElementAccessExpression(node)) {
+      // `x['createSession']`, or a key held in a constant (`x[method]`).
+      name = this.constantKey(node.argumentExpression);
       target = node.expression;
     }
     if (name === undefined || target === undefined || !METHODS.has(name))
@@ -150,13 +150,31 @@ export class ConversationCreateAnalysis {
       const owner = decl.parent;
       return (
         (ts.isInterfaceDeclaration(owner) || ts.isClassDeclaration(owner)) &&
-        owner.name !== undefined &&
-        OWNERS.has(owner.name.text)
+        this.isOwner(this.checker.getTypeAtLocation(owner))
       );
     });
     return owned
       ? { method: name as CreateSite['method'], untyped: false }
       : undefined;
+  }
+
+  /** The method name a key expression stands for: a string literal, or anything typed as one string literal. */
+  private constantKey(key: ts.Expression): string | undefined {
+    if (ts.isStringLiteralLike(key)) return key.text;
+    const type = this.checker.getTypeAtLocation(key);
+    return type.isStringLiteral() ? type.value : undefined;
+  }
+
+  /** A repository type, or one that extends one (a subtype that redeclares the method still is one). */
+  private isOwner(type: ts.Type, seen = new Set<ts.Type>()): boolean {
+    if (seen.has(type)) return false;
+    seen.add(type);
+    const name = type.getSymbol()?.getName();
+    if (name !== undefined && OWNERS.has(name)) return true;
+    const declared = type.isClassOrInterface() ? type : undefined;
+    return (declared ? this.checker.getBaseTypes(declared) : []).some((base) =>
+      this.isOwner(base, seen),
+    );
   }
 
   /** Whether a value of `type` can carry `copyOf`: any union member or intersection part, or an index signature, may. */

@@ -119,6 +119,15 @@ export const starter = (fields: Omit<NewSession, 'copyOf'> & Record<string, unkn
 export const make = (repo: ConversationRepository | undefined, orgId: string) => repo?.createSession({ orgId } as never);`,
   b14_optional_element_access: `import { type ConversationRepository } from '../libs/repositories/conversation';
 export const make = (repo: ConversationRepository | undefined, orgId: string) => repo?.['createSession']({ orgId } as never);`,
+  b15_constant_key: `import { getConversationRepository } from '../libs/repositories/conversation';
+const method = 'createSession' as const;
+export const make = (orgId: string) => getConversationRepository()[method]({ orgId } as never);`,
+  b16_computed_destructure: `import { getConversationRepository } from '../libs/repositories/conversation';
+const method = 'createSession' as const;
+export const make = (orgId: string) => { const repo = getConversationRepository(); const { [method]: create } = repo; return create.call(repo, { orgId } as never); };`,
+  b17_redeclared_in_subtype: `import { type ConversationRepository } from '../libs/repositories/conversation';
+interface SubRepo extends ConversationRepository { createSession: ConversationRepository['createSession'] }
+export const make = (sub: SubRepo, orgId: string) => sub.createSession({ orgId } as never);`,
   ok_string_key: `import { getConversationRepository } from '../libs/repositories/conversation';
 export const copier = (orgId: string, src: string) => getConversationRepository().createSession({ orgId, 'copyOf': src } as never);`,
   ok_copy: `import { getConversationRepository } from '../libs/repositories/conversation';
@@ -137,6 +146,9 @@ const EXPECTED: Record<string, RegExp> = {
   b11_fresh_union_fields:
     /starter.*starts a conversation but its copyOf is unknown/,
   b13_optional_receiver: /make.*is not listed/,
+  b15_constant_key: /make.*is not listed/,
+  b16_computed_destructure: /used without being called/,
+  b17_redeclared_in_subtype: /make.*is not listed/,
   b14_optional_element_access: /make.*is not listed/,
   b12_fresh_index_signature:
     /starter.*starts a conversation but its copyOf is unknown/,
@@ -248,6 +260,9 @@ describe('every path that copies a conversation names its source', function () {
       'b12_fresh_index_signature',
       'b13_optional_receiver',
       'b14_optional_element_access',
+      'b15_constant_key',
+      'b16_computed_destructure',
+      'b17_redeclared_in_subtype',
     ]) {
       it(`catches ${name}`, () => {
         expect(fixtures.get(fixturePath(name)), `${name} found no create`).to

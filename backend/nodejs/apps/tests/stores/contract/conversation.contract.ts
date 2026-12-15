@@ -5,6 +5,7 @@
  * the run lease, seq allocation, and the inputs the archive/redaction views use.
  */
 import { expect } from 'chai';
+import { ConflictError } from '../../../src/libs/repositories/errors';
 import { MAX_ANSWER_LOOKUP, MAX_CONVERSATION_ERRORS } from '../../../src/libs/repositories/conversation';
 import type { ConversationListPart, ConversationRepository, ListAccess, MessageDto, NewMessage, NewSession, SessionListQuery, SessionScope } from '../../../src/libs/repositories/conversation';
 import { SessionExistsError } from '../../../src/libs/repositories/conversation';
@@ -2201,14 +2202,16 @@ export function describeConversationContract(fx: ConversationFixture): void {
         const s = await durable(org, user);
         const at = (await repo.findHarnessSession(s._id, org))!;
         const held = { lastSeq: at.nextSeq, ledger: at.harnessLedger ?? null, rev: at.session.rev ?? 0 };
+        let first: Array<{ content?: string }> | null = null;
         const refused = await uow
           .run(async (tx) => {
-            await repo.appendDurableRows({ sessionId: s._id, orgId: org }, [userMsg('q')], { accounted: held, ledgerAfter: stepLedger }, tx);
+            first = await repo.appendDurableRows({ sessionId: s._id, orgId: org }, [userMsg('q')], { accounted: held, ledgerAfter: stepLedger }, tx);
+            // Escapes the unit, so a transactional store takes the first append back with it.
             await repo.appendDurableRows({ sessionId: s._id, orgId: org }, [userMsg('again')], { accounted: held, ledgerAfter: stepLedger }, tx);
           }, { org })
           .then(() => null, (e: unknown) => e);
-        expect(refused, 'refused').to.be.instanceOf(Error);
-        expect((refused as Error).message).to.match(/changed while its run was being saved/);
+        expect((first as Array<{ content?: string }> | null)?.map((m) => m.content), 'the first append ran').to.deep.equal(['q']);
+        expect(refused, 'the second is a conflict the caller retries').to.be.instanceOf(ConflictError);
       });
 
       it('saves the citations the answer names, and none when no session matches', async () => {
