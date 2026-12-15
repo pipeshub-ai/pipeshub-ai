@@ -1143,6 +1143,37 @@ class TestShippedImagesRefreshDebianPackages(SupplyChainCase):
         self.assertEqual(sc._expand("${BASE%x}", {"BASE": "a"}), "${BASE%x}")
         self.assertEqual(sc._expand("${BASE:-b}", {"BASE": "a"}), "a")
 
+    def test_an_arg_default_is_expanded_where_it_is_declared(self) -> None:
+        refreshed = self.BASE.replace("\n", " AS refreshedstale\n") + "RUN apt-get update --error-on=any && apt-get upgrade -y\n"
+        stale = self.BASE.replace("\n", " AS stale\n")
+        # An operator that reaches FROM through an ARG's value, at any depth, leaves the reference unread.
+        for args in ("ARG BASE=refreshedstale\nARG STAGE=${BASE#refreshed}\n",
+                     "ARG BASE=refreshedstale\nARG STAGE=${BASE/refreshedstale/stale}\n",
+                     "ARG BASE=refreshedstale\nARG S1=${BASE#refreshed}\nARG S2=${S1}\nARG STAGE=$S2\n",
+                     "ARG BASE=refreshedstale\nARG STAGE=${MISSING:-${BASE%x}}\n",
+                     # BuildKit expands a default when it reads the ARG, so a later ARG is not seen, and
+                     # neither is the ARG itself before it is set.
+                     "ARG STAGE=${BASE}\nARG BASE=refreshedstale\n", "ARG STAGE=${STAGE}\n",
+                     # A single-quoted default is the text as written.
+                     "ARG BASE=refreshedstale\nARG STAGE='${BASE}'\n"):
+            with self.subTest(args=args):
+                self.fx.write("deployment/sandbox/Dockerfile", args + refreshed + stale + "FROM ${STAGE}\n")
+                self.assertIn("IMAGE-OS-REFRESH", {f.rule for f in sc.run_checks(self.fx.root)})
+        for args in ("ARG BASE=refreshedstale\nARG STAGE=${BASE}\n", "ARG X=refreshedstale\nARG Y=${X}\nARG STAGE=${Y:-stale}\n",
+                     "ARG STAGE=refreshedstale\nARG STAGE=${STAGE}\n", "ARG BASE=refreshedstale\nARG STAGE=${MISSING:-${BASE}}\n",
+                     'ARG BASE=refreshedstale\nARG STAGE="${BASE}"\n'):
+            with self.subTest(args=args):
+                self.fx.write("deployment/sandbox/Dockerfile", args + refreshed + stale + "FROM ${STAGE}\n")
+                self.assertEqual(sc.run_checks(self.fx.root), [])
+        self.assertEqual(sc._expand("${A:-${B}}", {"B": "x"}), "x")
+        self.assertEqual(sc._expand("${A:+${B#x}}", {}), "${A:+${B#x}}", "an unread form counts even in a word not used")
+
+    def test_a_pinned_arg_cut_to_a_tag_is_not_taken_as_pinned(self) -> None:
+        digest = "sha256:" + "0" * 64
+        self.fx.write("deployment/sandbox/Dockerfile", f"ARG PINNED=python:3.12-slim@{digest}\nARG FLOATING=${{PINNED%@{digest}}}\n"
+                      "FROM ${FLOATING}\nRUN apt-get update --error-on=any && apt-get upgrade -y\n")
+        self.assertIn("${FLOATING}", {f.message.split(" ")[0] for f in sc.run_checks(self.fx.root) if f.rule == "IMAGE-PIN"})
+
     def test_a_reference_left_with_a_parameter_is_not_taken_as_pinned(self) -> None:
         digest = "sha256:" + "0" * 64
         self.fx.write("deployment/sandbox/Dockerfile", f"ARG D={digest}\nFROM python@${{D%%x}}\n"

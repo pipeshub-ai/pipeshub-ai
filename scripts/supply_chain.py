@@ -793,39 +793,95 @@ _FROM = re.compile(r"^\s*FROM\s+(?:--platform=\S+\s+)?(?P<ref>\S+)(?:\s+AS\s+(?P
 _COPY_FROM = re.compile(r"^\s*(?:COPY|ADD)\b.*?--from=(?P<ref>\S+)", re.I)
 _ARG = re.compile(r"^\s*ARG\s+(?P<name>[A-Za-z_][A-Za-z0-9_]*)=(?P<value>\S+)")
 _IMAGE = re.compile(r"^\s*image:\s*['\"]?(?P<ref>[^'\"#\s]+)")
-_VAR = re.compile(r"\$\{(?P<name>[A-Za-z_][A-Za-z0-9_]*)(?P<op>:?[-?+])?(?P<default>[^}]*)\}|\$(?P<bare>[A-Za-z_][A-Za-z0-9_]*)")
+
+
+# The value of an ARG whose default this does not work out; a reference that uses it is left as written.
+_UNKNOWN = "\x00"
+_ARG_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
+
+
+def _parameter(name: str, op: str, word: str, args: dict[str, str]) -> str:
+    """One ${NAME op word}: the value, the word or nothing, as BuildKit's shell lexer gives it.
+
+    Raises LookupError when it has no value (or ? / :? fires) and ValueError when NAME holds _UNKNOWN or the word
+    holds a form this does not read, wherever in the word it is.
+    """
+    value = args.get(name)
+    if value == _UNKNOWN:
+        raise ValueError(name)
+    try:
+        word_value: str | None = _substitute(word, args)
+    except LookupError:
+        word_value = None
+    if op.endswith("+"):
+        # The alternate word when the variable is set (and, for :+, not empty); nothing otherwise.
+        if value is None or (op == ":+" and not value):
+            return ""
+        if word_value is None:
+            raise LookupError(name)
+        return word_value
+    if value is not None and not (op.startswith(":") and not value):
+        return value
+    if op.endswith("-") and word_value is not None:
+        return word_value
+    raise LookupError(name)
+
+
+def _substitute(text: str, args: dict[str, str]) -> str:
+    """text with each $NAME and ${...} replaced, to any depth (a word can hold more of them); see _parameter."""
+    out: list[str] = []
+    i = 0
+    while i < len(text):
+        if text.startswith("${", i):
+            depth, j = 1, i + 2
+            while j < len(text) and depth:
+                depth += {"{": 1, "}": -1}.get(text[j], 0)
+                j += 1
+            m = re.fullmatch(r"([A-Za-z_][A-Za-z0-9_]*)(?:(:?[-+?])(.*))?", text[i + 2:j - 1], re.S)
+            if depth or not m:
+                raise ValueError(text[i:j])
+            out.append(_parameter(m.group(1), m.group(2) or "", m.group(3) or "", args))
+            i = j
+        elif text[i] == "$" and (m := _ARG_NAME.match(text, i + 1)):
+            out.append(_parameter(m.group(), "", "", args))
+            i = m.end()
+        else:
+            out.append(text[i])
+            i += 1
+    return "".join(out)
 
 
 def _expand(ref: str, args: dict[str, str]) -> str | None:
-    """A reference with its variables replaced by their defaults, or None if one has no default.
+    """A reference with its variables replaced by their values, or None if one has no value.
 
-    Only ${NAME}, $NAME and the -, :-, +, :+, ? and :? forms are read. Any other ${...} (BuildKit also applies #, ##,
-    %, %%, / and //) leaves the whole reference as written, so it names no stage and is not taken as pinned.
+    Only ${NAME}, $NAME and the -, :-, +, :+, ? and :? forms are read, nested to any depth. Any other ${...} (BuildKit
+    also applies #, ##, %, %%, / and //), here or in the value of an ARG it uses, leaves the whole reference as
+    written, so it names no stage and is not taken as pinned.
     """
-    if re.search(r"\$\{(?![A-Za-z_][A-Za-z0-9_]*(\}|:?[-+?]))", ref):
+    try:
+        return _substitute(ref, args) or None
+    except ValueError:
         return ref
-    missing = False
+    except LookupError:
+        return None
 
-    def sub(m: re.Match[str]) -> str:
-        nonlocal missing
-        name, op = m.group("name") or m.group("bare"), m.group("op") or ""
-        word = m.group("default")
-        if op.endswith("+"):
-            # The alternate word when the variable is set (and, for :+, not empty); nothing otherwise.
-            return (_expand(word, args) or "") if name in args and (op == "+" or args[name]) else ""
-        if name in args and not (op == ":-" and not args[name]):
-            return args[name]
-        if op.endswith("-"):
-            return _expand(word, args) or ""
-        missing = True
-        return ""
 
-    for _ in range(4):
-        new = _VAR.sub(sub, ref)
-        if new == ref:
-            break
-        ref = new
-    return None if missing or not ref else ref
+def _declare(args: dict[str, str], line: str) -> bool:
+    """Record an `ARG NAME=default` line's value in args, as BuildKit does when it reads the ARG: expanded then, with
+    the ARGs declared before it (so a self-reference sees the earlier value, and there are no cycles). A
+    single-quoted default is not expanded. A default this does not work out is _UNKNOWN. False if not such a line."""
+    m = _ARG.match(line)
+    if not m:
+        return False
+    raw = m.group("value")
+    value = raw.strip("'\"")
+    if not raw.startswith("'"):
+        try:
+            value = _substitute(value, args)
+        except (ValueError, LookupError):
+            value = _UNKNOWN
+    args[m.group("name")] = value
+    return True
 
 
 def image_refs(repo: Path) -> dict[str, set[str]]:
@@ -836,9 +892,9 @@ def image_refs(repo: Path) -> dict[str, set[str]]:
         args: dict[str, str] = {}
         stages: set[str] = set()
         for line in path.read_text(encoding="utf-8").splitlines():
-            if m := _ARG.match(line):
-                args[m.group("name")] = m.group("value").strip("'\"")
-            elif m := _FROM.match(line):
+            if _declare(args, line):
+                continue
+            if m := _FROM.match(line):
                 ref = _expand(m.group("ref"), args)
                 if ref and ref.lower() != "scratch" and ref not in stages:
                     refs.setdefault(ref, set()).add(rel)
@@ -1346,8 +1402,8 @@ def _shipped_stage_runs(text: str) -> list[str]:
     for line in _instructions(text):
         m = re.match(r"\s*FROM\s+(?:--\S+\s+)*(\S+)(?:\s+AS\s+(\S+))?", line, re.I)
         run = re.match(r"\s*RUN\s+(?:--\S+\s+)*", line, re.I)
-        if not stages and (arg := _ARG.match(line)):
-            args[arg.group("name")] = arg.group("value").strip("'\"")
+        if not stages:
+            _declare(args, line)
         if m:
             base = _expand(m.group(1), args) or m.group(1)
             stages.append(((m.group(2) or "").lower() or None, base.lower(), []))
