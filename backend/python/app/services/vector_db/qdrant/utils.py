@@ -27,7 +27,7 @@ from app.services.vector_db.filters import (
     build_generic_conditions,
     canonical_filter_key,
 )
-from app.services.vector_db.fusion import rrf, stable_ties
+from app.services.vector_db.fusion import TIE_MARGIN, rrf, stable_ties, tie_at_cut
 from app.services.vector_db.models import (
     DenseQuantization,
     FilterExpression,
@@ -51,13 +51,6 @@ DEFAULT_OVERSAMPLING = 1.5
 MAX_HNSW_EF = 4096
 MAX_OVERSAMPLING = 4.0
 MAX_HNSW_EF_CONSTRUCT = 4096
-# Qdrant orders equal scores differently on every call, so each leg asks for a
-# little more than its fusion depth and is re-sorted with a fixed tie-break
-# before the cut: a tie at the cut-off is not dropped at random.
-TIE_MARGIN = 2
-# A leg whose margin is all tied with the point at its cut is read again, twice as
-# deep each time, up to this many points.
-MAX_TIE_READ = 4096
 
 
 def env_number(name: str, default: float, minimum: float, maximum: float, cast: type) -> float:
@@ -477,13 +470,8 @@ class QdrantUtils:
 
     @staticmethod
     def tie_at_cut(points: list[Any], depth: int, asked: int) -> bool:
-        """Whether a leg may hold more points tied with the one at its fusion ``depth``
-        than the ``asked`` it returned: it returned all it was asked for, and its last
-        point scores the same as the point at the cut. Which of the tied points made it
-        into the answer is then Qdrant's choice, so the leg is read deeper."""
-        if depth < 1 or len(points) < asked or len(points) < depth:
-            return False
-        return points[depth - 1].score == points[-1].score
+        """:func:`app.services.vector_db.fusion.tie_at_cut`: Qdrant chose which of the tied points to return, so the leg is read deeper."""
+        return tie_at_cut(points, depth, asked)
 
     @staticmethod
     def qdrant_result_to_search_result(scored_point: Any) -> SearchResult:

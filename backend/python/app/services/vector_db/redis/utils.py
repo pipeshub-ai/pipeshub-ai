@@ -624,6 +624,23 @@ def parse_ft_hybrid_reply(reply: Any) -> List[Tuple[str, float]]:
     return pairs
 
 
+def parse_ft_scored_keys(reply: Any, field: str | None = None) -> list[tuple[str, float]]:  # noqa: ANN401
+    """``(full_key, score)`` pairs of an ``FT.SEARCH`` reply, in its order.
+
+    With ``field`` None the command ran with ``WITHSCORES NOCONTENT``: ``[total, key, score, ...]``. Otherwise with ``RETURN 1 <field>``:
+    ``[total, key, [field, value], ...]``, the score read from that field (a KNN distance). Another shape raises: reading on would return a
+    short, wrong answer.
+    """
+    items = list(reply[1:]) if reply else []
+    if len(items) % 2:
+        raise ValueError(f"FT.SEARCH reply has {len(items)} items after the count, not key/score pairs")
+    pairs: list[tuple[str, float]] = []
+    for key, value in zip(items[::2], items[1::2]):
+        score = value if field is None else dict(zip((_decode(f) for f in value[::2]), value[1::2]))[field]
+        pairs.append((_decode(key), float(_decode(score))))
+    return pairs
+
+
 def parse_ft_search_reply(reply: Any, *, with_scores: bool = False) -> List[SearchResult]:
     """Parse a plain ``FT.SEARCH`` reply (ON HASH, no RETURN clause) into SearchResult objects.
 

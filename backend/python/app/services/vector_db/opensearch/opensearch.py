@@ -2,8 +2,10 @@
 
 Fully async — uses AsyncOpenSearch everywhere.
 Hybrid search: BM25 ``multi_match`` over exact and English-stemmed
-``page_content`` (text_query) + k-NN dense, fused via
-OpenSearch RRF ``score-ranker-processor`` pipeline (requires OpenSearch >= 2.19).
+``page_content`` (text_query) + k-NN dense, each leg searched on its own and
+fused here by RRF (``fusion.rrf``), so equal scores are ranked by id rather
+than by where the index holds the points. The RRF ``score-ranker-processor``
+pipeline is still created with each collection (requires OpenSearch >= 2.19).
 
 Key design decisions
 --------------------
@@ -79,7 +81,7 @@ from app.services.vector_db.filters import (
     keep_org_in_overwrite,
     require_filter_org,
 )
-from app.services.vector_db.fusion import stable_ties
+from app.services.vector_db.fusion import read_leg, rrf, stable_ties
 from app.services.vector_db.interface.vector_db import IVectorDBService
 from app.services.vector_db.models import (
     CollectionConfig,
@@ -314,6 +316,25 @@ class OpenSearchService(IVectorDBService):
         """An index that is created or deleted is a different one next time: what was learned about its mapping no longer holds."""
         self.__dict__.setdefault("_scope_mapped", set()).discard(collection_name)
         self.__dict__.setdefault("scope_blocked", set()).discard(collection_name)
+        self.__dict__.setdefault("_rescore_spaces", {}).pop(collection_name, None)
+
+    async def _rescore_space(self, collection_name: str) -> str | None:
+        """The space type of the index's dense field when the index quantizes it (its k-NN scores then depend on the segment layout, see
+        ``OpenSearchUtils.leg_bodies``), else None. Read once per index."""
+        spaces: dict[str, str | None] = self.__dict__.setdefault("_rescore_spaces", {})
+        if collection_name not in spaces:
+            try:
+                got = await self.client.indices.get_mapping(index=collection_name)  # type: ignore
+            except NotFoundError:
+                return None  # the search reports the missing index; nothing is remembered
+            space = None
+            for body in got.values() if isinstance(got, Mapping) else ():
+                field = body.get("mappings", {}).get("properties", {}).get("dense_embedding") or {}
+                method = field.get("method") or {}
+                if (method.get("parameters") or {}).get("encoder"):
+                    space = method.get("space_type") or field.get("space_type") or "l2"     # l2: OpenSearch's default space
+            spaces[collection_name] = space
+        return spaces[collection_name]
 
     @staticmethod
     def _without_scope(payload: dict) -> dict:
@@ -1122,35 +1143,32 @@ class OpenSearchService(IVectorDBService):
         requests: List[HybridSearchRequest],
     ) -> List[List[SearchResult]]:
         await self._assert_connected()
-        pipeline_name = f"{collection_name}-rrf-pipeline"
+        rank_constant = self._cfg.rrf_rank_constant if self._cfg else _DEFAULT_RRF_RANK_CONSTANT
 
-        has_hybrid = any(
-            r.dense_query is not None and r.text_query is not None
-            for r in requests
-        )
-        if has_hybrid:
-            await self._ensure_rrf_pipeline(collection_name)
+        async def _hits(body: dict[str, Any]) -> list[SearchResult]:
+            result = await self.client.search(index=collection_name, body=body)  # type: ignore
+            return [OpenSearchUtils.hit_to_search_result(h) for h in result.get("hits", {}).get("hits", [])]
 
         async def _one_search(req: HybridSearchRequest) -> List[SearchResult]:
             body = OpenSearchUtils.build_hybrid_query(req, await self._clause_limit() if req.scope_filter is not None else 1024)
-            # Only attach the RRF pipeline when the request is genuinely hybrid
-            # (has both a dense leg and a text/BM25 leg).  Single-leg queries
-            # must not use it — the score-ranker-processor produces nonsensical
-            # scores when only one sub-query is present.
-            is_hybrid = (
-                req.dense_query is not None and req.text_query is not None
-            )
-            search_kwargs: Dict[str, Any] = {
-                "index": collection_name,
-                "body": body,
-            }
-            if is_hybrid:
-                search_kwargs["params"] = {"search_pipeline": pipeline_name}
-
-            result = await self.client.search(**search_kwargs)  # type: ignore
-            hits = result.get("hits", {}).get("hits", [])
-            # Equal scores come back in the order the index holds the points; id order is the same on every copy.
-            return stable_ties([OpenSearchUtils.hit_to_search_result(h) for h in hits])
+            if req.dense_query is None and not req.text_query:
+                # Nothing ranks the points: the filter alone, every score equal.
+                return stable_ties(await _hits(body))
+            space = await self._rescore_space(collection_name) if req.dense_query is not None else None
+            legs = len(OpenSearchUtils.leg_bodies(body, req.limit))
+            # The legs are fused here, not by the RRF pipeline: inside a leg the index ranks equal scores by where it holds the points, and a
+            # point's rank in a leg sets its fused score, so two copies of one corpus would answer differently.
+            # A dense leg keeps the k-NN window it always had (``k`` sets how many candidates the graph search keeps); a lexical leg alone
+            # is exact, so it reads only what it returns.
+            depth = req.limit if req.dense_query is None else max(req.limit * 2, 20)
+            answers = await asyncio.gather(*(
+                read_leg(lambda size, i=i: _hits(OpenSearchUtils.leg_bodies(body, size, space)[i]), depth) for i in range(legs)
+            ))
+            if legs == 1:
+                return answers[0][: req.limit]
+            found = {p.id: p for answer in answers for p in answer}
+            return [replace(found[point_id], score=score)
+                    for point_id, score in rrf([[p.id for p in answer] for answer in answers], req.limit, rank_constant)]
 
         # Agent retrieval issues one request per source, so this fan-out is
         # caller-controlled and unbounded. Cap it so a wide query cannot open an

@@ -174,13 +174,9 @@ async def test_a_tie_between_fused_scores_does_not_depend_on_how_the_store_was_f
         await backend.delete_collection(two)
 
 
-async def test_a_tie_at_the_cut_off_keeps_the_same_points_on_every_copy(backend: IVectorDBService, request: pytest.FixtureRequest) -> None:
-    """The cut falls inside a pair of tied points: both copies must keep the same one."""
-    if backend.get_service_name() != "qdrant":
-        # Known gap: which of several tied points make the cut-off is the store's choice (OpenSearch and Redis fuse inside the store, over a
-        # window that follows the limit, so the cut cannot be settled by reading deeper without fusing the legs here, as Qdrant's provider
-        # does). Qdrant answers dense-only here: nothing ties. strict: once the stores settle it, this turns into a failure to remove.
-        request.applymarker(pytest.mark.xfail(strict=True, reason="Known gap, to be closed by fusing the two legs in the service for OpenSearch and Redis (as is done for Qdrant): which of several tied points make the cut-off is the store's choice."))
+async def test_a_tie_at_the_cut_off_keeps_the_same_points_on_every_copy(backend: IVectorDBService) -> None:
+    """The cut falls inside a pair of tied points: both copies must keep the same one (the lower id; Qdrant answers dense-only here, so
+    nothing ties for it)."""
     one, two = await _two_copies(backend)
     try:
         for limit in (11, 13, 21):
@@ -191,12 +187,9 @@ async def test_a_tie_at_the_cut_off_keeps_the_same_points_on_every_copy(backend:
         await backend.delete_collection(two)
 
 
-async def test_ties_inside_a_leg_do_not_depend_on_how_the_store_was_filled(backend: IVectorDBService, request: pytest.FixtureRequest) -> None:
-    """Every chunk ties on both legs: the two copies must still agree (only Qdrant, which fuses itself, does today)."""
-    if backend.get_service_name() != "qdrant":
-        # Known gap: OpenSearch and Redis fuse their legs inside the store, and a tie inside a leg moves the fused scores
-        # (a document's rank in each leg decides its score); Qdrant's legs are fused in QdrantUtils.fuse_legs. strict: fixing the stores turns this into a failure to remove.
-        request.applymarker(pytest.mark.xfail(strict=True, reason="Known gap, to be closed by fusing the two legs in the service for OpenSearch and Redis (as is done for Qdrant): a tie inside one leg is ranked by the store's own order, which changes the fused scores."))
+async def test_ties_inside_a_leg_do_not_depend_on_how_the_store_was_filled(backend: IVectorDBService) -> None:
+    """Every chunk ties on both legs: the two copies must still agree. A point's rank inside a leg sets its fused score, so every store
+    fuses the legs in the service, with equal scores in id order."""
     pts = world.points()
     n = len(pts)
     one, two = make_collection("determinism_leg_fwd"), make_collection("determinism_leg_bwd")
