@@ -143,6 +143,7 @@ import { installOrgLifecycle } from './libs/org-lifecycle';
 import type { EditionContainers } from './libs/edition/edition-boot';
 import { setSeatGuard } from './libs/edition/seat-guard';
 import { setSignInGate } from './libs/edition/sign-in-gate';
+import { setStorageReplicaProblemReader } from './modules/storage/utils/replicas';
 import { NotificationContainer } from './modules/notification/container/notification.container';
 import { NotificationConsumer } from './modules/notification/service/notification.consumer';
 import { MailConsumer } from './modules/mail/services/mail.consumer';
@@ -160,11 +161,7 @@ import { DesktopProxySocketGateway } from './modules/desktop_proxy/socket/deskto
 import { DesktopProxyContainer } from './modules/desktop_proxy/container/desktop-proxy.container';
 import { createDesktopProxyRouter } from './modules/desktop_proxy/routes/desktop-proxy.routes';
 import { registerDesktopPresence } from './libs/services/desktop-presence.provider';
-import {
-  createInternalRouteGuard,
-  parseTrustedCidrs,
-  resolveInternalRouteMode,
-} from './libs/middlewares/internal-route-guard.middleware';
+import { createInternalRouteGuardFromEnv } from './libs/middlewares/internal-route-guard.middleware';
 import {
   createGlobalRateLimiter,
   createSlackEventsRateLimiter,
@@ -520,6 +517,8 @@ export class Application {
         );
       // TODO: Initialize Logger separately and not in token manager
 
+      // Before the storage container: its start-up replica check and /health must read the saved settings alike.
+      setStorageReplicaProblemReader(editionBoot.storageReplicaProblemReader);
       this.storageServiceContainer = await StorageContainer.initialize(
         configurationManagerConfig,
         appConfig,
@@ -870,19 +869,7 @@ export class Application {
     // Before the rate limiter (which skips /internal/ paths) and every router.
     // `deny` (any case) refuses public requests, `log` records them; unset is `deny`;
     // an unknown value warns at boot and denies.
-    this.app.use(
-      createInternalRouteGuard(
-        this.logger,
-        resolveInternalRouteMode(
-          process.env.INTERNAL_ROUTES_PUBLIC_ACCESS,
-          this.logger,
-        ),
-        parseTrustedCidrs(
-          process.env.INTERNAL_ROUTES_TRUSTED_CIDRS,
-          this.logger,
-        ),
-      ),
-    );
+    this.app.use(createInternalRouteGuardFromEnv(this.logger, process.env));
 
     // Liveness: no I/O, no auth, and ahead of the rate limiter, so a probe is
     // never throttled and never waits on a store. Dependency state is on
