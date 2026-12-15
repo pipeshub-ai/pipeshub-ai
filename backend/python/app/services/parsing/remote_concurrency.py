@@ -103,7 +103,7 @@ class RemoteParseSlots:
         self._last_throttle = -math.inf
         self._last_cut = -math.inf
         self._last_grow = -math.inf
-        self._waiters: deque[tuple[asyncio.Future[None], bool]] = deque()
+        self._waiters: deque[tuple[asyncio.Future[None], bool, float | None]] = deque()  # future, priority, deadline (loop time)
 
     @property
     def limit(self) -> int:
@@ -142,10 +142,14 @@ class RemoteParseSlots:
     def _dispatch(self) -> None:
         """Hand free places to the waiters at the head of the queue."""
         while self._waiters and self._in_use < self.limit:
-            future, _ = self._waiters.popleft()
-            if not future.done():
-                self._in_use += 1
-                future.set_result(None)
+            future, _, deadline = self._waiters.popleft()
+            if future.done():
+                continue
+            if deadline is not None and future.get_loop().time() >= deadline:
+                future.cancel()  # out of time: its caller is refused, whichever waiter's turn or growth reached it first
+                continue
+            self._in_use += 1
+            future.set_result(None)
 
     async def acquire(self, timeout: float | None, *, priority: bool = False) -> bool:
         if not self._waiters and self._in_use < self.limit:
@@ -153,14 +157,14 @@ class RemoteParseSlots:
             return True
         loop = asyncio.get_running_loop()
         future: asyncio.Future[None] = loop.create_future()
-        entry = (future, priority)
+        deadline = None if timeout is None else loop.time() + timeout
+        entry = (future, priority, deadline)
         if priority:
             # Behind earlier priority waiters, ahead of every bulk one.
-            position = sum(1 for _, is_priority in self._waiters if is_priority)
+            position = sum(1 for _, is_priority, _ in self._waiters if is_priority)
             self._waiters.insert(position, entry)
         else:
             self._waiters.append(entry)
-        deadline = None if timeout is None else loop.time() + timeout
         try:
             while not future.done():
                 left = None if deadline is None else deadline - loop.time()
@@ -168,17 +172,13 @@ class RemoteParseSlots:
                     self._discard(entry, future)
                     return False
                 await asyncio.wait({future}, timeout=_WAITER_TICK_SECONDS if left is None else min(left, _WAITER_TICK_SECONDS))
-                if not future.done() and deadline is not None and loop.time() >= deadline:
-                    # Out of time: growth that falls due now must not hand this waiter a place it no longer wants.
-                    self._discard(entry, future)
-                    return False
-                self._dispatch()
+                self._dispatch()  # a waiter that is out of time is refused there, never granted
         except BaseException:
             self._discard(entry, future)
             raise
-        return True
+        return not future.cancelled()
 
-    def _discard(self, entry: tuple[asyncio.Future[None], bool], future: asyncio.Future[None]) -> None:
+    def _discard(self, entry: tuple[asyncio.Future[None], bool, float | None], future: asyncio.Future[None]) -> None:
         """Drop a waiter that gave up; a permit it was already handed goes to the next one."""
         if future.done() and not future.cancelled():
             self.release()

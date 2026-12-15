@@ -257,3 +257,22 @@ async def test_a_waiter_out_of_time_is_not_granted_the_place_that_growth_frees_a
     jump[0] += 11.0  # ...and so is the waiter's deadline
     assert await asyncio.wait_for(waiter, 5.0) is False
     assert slots.in_use == 3 and not slots._waiters
+
+
+@pytest.mark.asyncio
+async def test_a_waiter_out_of_time_is_not_granted_by_another_waiters_turn(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The head waiter's deadline has passed and a later waiter's dispatch (or a release) reaches it first: it is refused, and the place
+    goes to the next waiter that still has time."""
+    loop = asyncio.get_running_loop()
+    real_time, jump = loop.time, [0.0]
+    monkeypatch.setattr(loop, "time", lambda: real_time() + jump[0])
+    slots = RemoteParseSlots(1, clock=_Clock())
+    assert await slots.acquire(0)
+    early = asyncio.create_task(slots.acquire(5.0))
+    late = asyncio.create_task(slots.acquire(60.0))
+    await asyncio.sleep(0)
+    jump[0] += 6.0  # early is out of time; late is not
+    slots.release()  # the place is free: the head of the queue is early, which must not get it
+    assert await asyncio.wait_for(late, 5.0) is True
+    assert early.cancelled() is False and await early is False
+    assert slots.in_use == 1 and not slots._waiters
