@@ -811,6 +811,75 @@ _PREDEFINED_ARGS = ("BUILDPLATFORM", "BUILDOS", "BUILDOSVERSION", "BUILDARCH", "
                     "TARGETOS", "TARGETOSVERSION", "TARGETARCH", "TARGETVARIANT", "TARGETSTAGE")
 
 
+def _go_space(c: str) -> bool:
+    """Go's unicode.IsSpace, which, unlike str.isspace, leaves out the separators \x1c to \x1f."""
+    return c.isspace() and c not in "\x1c\x1d\x1e\x1f"
+
+
+def _go_lstrip(text: str) -> str:
+    i = 0
+    while i < len(text) and _go_space(text[i]):
+        i += 1
+    return text[i:]
+
+
+def _go_strip(text: str) -> str:
+    text = _go_lstrip(text)
+    i = len(text)
+    while i and _go_space(text[i - 1]):
+        i -= 1
+    return text[:i]
+
+
+def _go_lower(text: str) -> str:
+    """Go's strings.ToLower: one character for one, so U+0130 is i (Python gives i and a combining dot)."""
+    return text.replace("\u0130", "i").lower()
+
+
+def _go_lines(text: str) -> list[str]:
+    """Lines as Go's bufio scanners give them: split at \n only, each with its newline."""
+    lines = [line + "\n" for line in text.split("\n")]
+    lines[-1] = lines[-1][:-1]
+    return lines if lines[-1] else lines[:-1]
+
+
+# Go's regexp \s: ASCII only, and without \v.
+_GO_RE_SPACE = "[\t\n\f\r ]"
+# A parser directive's text after its comment prefix and the whitespace after that (parser/directives.go).
+_DIRECTIVE = re.compile(rf"([a-zA-Z][a-zA-Z0-9]*){_GO_RE_SPACE}*={_GO_RE_SPACE}*(.+?){_GO_RE_SPACE}*")
+
+
+def _detect_syntax(text: str) -> str | None:
+    """The frontend image BuildKit forwards the build to, as parser.DetectSyntax finds it and builder/build.go
+    forwards it: a leading BOM and one leading #! line skipped; the first syntax= among the parser directives at the
+    very top, with # as their prefix, or else //, or else a "syntax" string of a file that is a JSON object; its value
+    cut at the first space. None when there is none."""
+    text = text.removeprefix("\ufeff")
+    first, _, rest = text.partition("\n")
+    if first.startswith("#!"):
+        text = rest
+    for prefix in ("#", "//"):
+        seen: set[str] = set()
+        for line in _go_lines(text):
+            line = line.removesuffix("\n").removesuffix("\r")
+            m = _DIRECTIVE.fullmatch(_go_lstrip(line[len(prefix):])) if line.startswith(prefix) else None
+            key = m.group(1).lower() if m else ""
+            if key not in ("syntax", "escape", "check") or key in seen:
+                break
+            seen.add(key)
+            if key == "syntax":
+                return m.group(2).split(" ", 1)[0]
+    def go_rejects(constant: str) -> None:
+        raise ValueError(constant)
+
+    try:
+        # Go's encoding/json has no NaN or Infinity.
+        value = json.loads(text, parse_constant=go_rejects)
+    except ValueError:
+        return None
+    return value["syntax"] if isinstance(value, dict) and isinstance(value.get("syntax"), str) else None
+
+
 class _Lex:
     """BuildKit's word processing (frontend/dockerfile/shell/lex.go, shellWord), ported to the letter.
 
@@ -852,7 +921,7 @@ class _Lex:
         def add(text: str, split: bool) -> None:
             nonlocal in_word
             for ch in text if split else [text]:
-                if split and ch.isspace():
+                if split and _go_space(ch):
                     if in_word and buf:
                         words.append("".join(buf))
                         buf.clear()
@@ -1028,10 +1097,10 @@ def _parse_words(rest: str, escape: str) -> list[str]:
         c = rest[i]
         i += 1
         if not in_word:
-            if c.isspace():
+            if _go_space(c):
                 continue
             in_word = True
-        if not quote and c.isspace():
+        if not quote and _go_space(c):
             if blank_ok or word:
                 words.append("".join(word))
             word, in_word, blank_ok = [], False, False
@@ -1055,9 +1124,7 @@ def _parse_words(rest: str, escape: str) -> list[str]:
 def _split_instruction(instruction: str, escape: str) -> tuple[str, list[str], str]:
     """BuildKit's splitCommand (parser/split_command.go): the instruction's name in lower case, its --flags with
     quotes and escapes removed, and the rest of the line."""
-    parts = instruction.strip().split(None, 1)
-    if not parts:
-        return "", [], ""
+    parts = re.split(r"[\t\v\f\r ]+", _go_strip(instruction), maxsplit=1)
     line = parts[1] if len(parts) == 2 else ""
     flags: list[str] = []
     word: list[str] = []
@@ -1072,7 +1139,7 @@ def _split_instruction(instruction: str, escape: str) -> tuple[str, list[str], s
             break
         c = line[i]
         if not in_word:
-            if c.isspace():
+            if _go_space(c):
                 i += 1
                 continue
             if not line.startswith("--", i) or i + 1 == len(line):
@@ -1080,7 +1147,7 @@ def _split_instruction(instruction: str, escape: str) -> tuple[str, list[str], s
                 break
             in_word = True
         i += 1
-        if not quote and c.isspace():
+        if not quote and _go_space(c):
             if "".join(word) == "--":
                 line = line[i - 1:]
                 break
@@ -1101,7 +1168,7 @@ def _split_instruction(instruction: str, escape: str) -> tuple[str, list[str], s
             c = line[i]
             i += 1
         word.append(c)
-    return parts[0].lower(), flags, line.strip()
+    return _go_lower(parts[0]), flags, _go_strip(line)
 
 
 def _heredocs(instruction: str) -> list[tuple[bool, str]]:
@@ -1113,12 +1180,12 @@ def _heredocs(instruction: str) -> list[tuple[bool, str]]:
         return []
     docs = []
     for word in words:
-        m = re.fullmatch(r"(\d*)<<(-?)\s*([^<]*)", word, re.S)
+        m = re.fullmatch(r"(\d*)<<(-?)\s*([^<]*)", word, re.S | re.ASCII)
         if not m or not m.group(3):
             continue
         # BuildKit's built-in frontend reads the lines after `<< EOF` as instructions, the dockerfile:1.29 one as
         # a here-document body.
-        if re.match(r"\d*<<-?\s", word):
+        if re.match(r"\d*<<-?\s", word, re.ASCII):
             raise ValueError("whitespace after << is read differently by different BuildKit frontends")
         name = _Lex(m.group(3), {}, skip_unset=True).process()[1]
         if len(name) != 1:
@@ -1133,23 +1200,25 @@ def _heredocs(instruction: str) -> list[tuple[bool, str]]:
 class _Dockerfile:
     instructions: list[str]
     escape: str = "\\"
-    syntax: str | None = None  # the frontend image a syntax directive has BuildKit pull and run to read the file
+    syntax: str | None = None  # the frontend image BuildKit forwards the build to (_detect_syntax)
 
 
 def _dockerfile(text: str) -> _Dockerfile:
     """A Dockerfile as BuildKit's parser.Parse reads it: parser directives at the top, comment and blank lines dropped,
     continued lines joined (the escape token then only spaces or tabs ends a continued line; a comment or blank line
     inside one is dropped), and here-document bodies skipped. Raises ValueError where BuildKit refuses the file."""
-    lines = text.splitlines(keepends=True)
-    if lines and lines[0].startswith("﻿"):
+    lines = _go_lines(text)
+    if lines and lines[0].startswith("\ufeff"):
         lines[0] = lines[0][1:]
-    parsed = _Dockerfile([])
+    # BuildKit reads a syntax directive before it parses: one leading #! line and a // prefix are allowed there, not
+    # here, and an escape directive is read only here.
+    parsed = _Dockerfile([], syntax=_detect_syntax(text))
     seen: set[str] = set()
     directives = True
 
     def directive(line: str) -> None:
         nonlocal directives
-        m = re.fullmatch(r"#\s*([a-zA-Z][a-zA-Z0-9]*)\s*=\s*(.+?)\s*", line, re.S) if directives else None
+        m = _DIRECTIVE.fullmatch(_go_lstrip(line[1:])) if directives and line.startswith("#") else None
         key = m.group(1).lower() if m else ""
         if key not in ("syntax", "escape", "check"):
             directives = False
@@ -1161,8 +1230,6 @@ def _dockerfile(text: str) -> _Dockerfile:
             raise ValueError(f"invalid escape token {m.group(2)!r}")
         if key == "escape":
             parsed.escape = m.group(2)
-        elif key == "syntax":
-            parsed.syntax = m.group(2)
 
     def continued(line: str) -> tuple[str, bool]:
         e = re.escape(parsed.escape)
@@ -1171,7 +1238,7 @@ def _dockerfile(text: str) -> _Dockerfile:
 
     i = 0
     while i < len(lines):
-        line = lines[i].rstrip("\r\n").lstrip()
+        line = _go_lstrip(lines[i].rstrip("\r\n"))
         i += 1
         directive(line)
         body, end = continued("" if line.startswith("#") else line)
@@ -1182,14 +1249,14 @@ def _dockerfile(text: str) -> _Dockerfile:
             line = lines[i].rstrip("\r\n")
             i += 1
             directive(line)
-            if line.lstrip().startswith("#") or not line.strip():
+            if _go_lstrip(line).startswith("#") or not _go_lstrip(line):
                 continue
             line, end = continued(line)
             parts.append(line)
         parsed.instructions.append("".join(parts))
         cmd, _, rest = _split_instruction(parsed.instructions[-1], parsed.escape)
         if cmd == "onbuild":
-            cmd = (rest.split(None, 1) or [""])[0].lower()
+            cmd = _split_instruction(rest, parsed.escape)[0]
         if cmd in ("run", "copy", "add") and "<<" in parsed.instructions[-1]:
             for strip, delimiter in _heredocs(parsed.instructions[-1]):
                 while True:
@@ -1236,8 +1303,9 @@ def _stages(parsed: _Dockerfile) -> list[_Stage]:
     for instruction in parsed.instructions:
         cmd, flags, rest = _split_instruction(instruction, parsed.escape)
         if cmd == "from":
-            words = rest.split() or [""]
-            name = words[2].lower() if len(words) == 3 and words[1].lower() == "as" else None
+            words = re.split(r"[\t\v\f\r ]+", rest)
+            # strings.EqualFold, as casefold, for AS; strings.ToLower for the name.
+            name = _go_lower(words[2]) if len(words) == 3 and words[1].casefold() == "as" else None
             # BuildKit refuses a FROM that expands to nothing; it is kept as written.
             stages.append(_Stage(name, _expand(words[0], args, parsed.escape) or words[0]))
         elif stages:
@@ -1256,7 +1324,7 @@ def _sources(stage: _Stage) -> list[tuple[str, bool]]:
                 sources.append((value, True))
             elif cmd == "run" and key == "--mount":
                 fields = next(csv.reader([value]), [])
-                sources += [(v, False) for k, _, v in (f.partition("=") for f in fields) if k.lower() == "from"]
+                sources += [(v, False) for k, _, v in (f.partition("=") for f in fields) if _go_lower(k) == "from"]
     return sources
 
 
@@ -1266,14 +1334,15 @@ def image_refs(repo: Path) -> dict[str, set[str]]:
     refs: dict[str, set[str]] = {}
     for path in _walk(repo, pattern=re.compile(r"^Dockerfile"), skip_top=("docs",)):
         rel = str(path.relative_to(repo))
+        text = path.read_text(encoding="utf-8")
+        # The frontend is pulled before the file is parsed, whether or not this reads the rest.
+        if (syntax := _detect_syntax(text)) is not None:
+            refs.setdefault(syntax or "(an empty syntax reference)", set()).add(rel)
         try:
-            parsed = _dockerfile(path.read_text(encoding="utf-8"))
-            stages = _stages(parsed)
+            stages = _stages(_dockerfile(text))
         except ValueError as e:
             refs.setdefault(f"(a Dockerfile this does not read: {e})", set()).add(rel)
             continue
-        if parsed.syntax:
-            refs.setdefault(parsed.syntax, set()).add(rel)
         names = {stage.name for stage in stages if stage.name}
         earlier: set[str] = set()
         for stage in stages:
@@ -1281,7 +1350,7 @@ def image_refs(repo: Path) -> dict[str, set[str]]:
             if stage.base and stage.base != "scratch" and stage.base not in earlier:
                 refs.setdefault(stage.base, set()).add(rel)
             for ref, index in _sources(stage):
-                if ref and ref.lower() not in names and not (index and re.fullmatch(r"[+-]?[0-9]+", ref)):
+                if ref and _go_lower(ref) not in names and not (index and re.fullmatch(r"[+-]?[0-9]+", ref)):
                     refs.setdefault(ref, set()).add(rel)
             if stage.name:
                 earlier.add(stage.name)
@@ -1763,8 +1832,13 @@ def _shipped_stage_runs(text: str) -> list[str]:
     """The shell text of each RUN step of the final stage and of the earlier stages it is built FROM. None for a
     Dockerfile this does not read."""
     try:
-        stages = _stages(_dockerfile(text))
+        parsed = _dockerfile(text)
+        stages = _stages(parsed)
     except ValueError:
+        return []
+    # Another frontend reads the file its own way.
+    if parsed.syntax is not None and not re.fullmatch(r"(?:docker\.io/)?docker/dockerfile(?::[\w.-]+)?(?:@sha256:[0-9a-f]{64})?",
+                                                      parsed.syntax):
         return []
     runs: list[str] = []
     index = len(stages) - 1

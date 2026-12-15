@@ -809,6 +809,28 @@ class TestSecSc11ImagePins(SupplyChainCase):
         self.assertEqual({ref for ref in sc.image_refs(self.fx.root) if "@sha256:" not in ref or "$" in ref},
                          {"pipeshubai/pipeshub-ai-base:runtime"})
 
+    def test_sec_sc_11_a_syntax_directive_names_the_frontend_buildkit_forwards_to(self) -> None:
+        # parser.DetectSyntax, as builder/build.go forwards it: one leading #! line skipped, # or // as the prefix,
+        # the value cut at the first space.
+        digest = "@sha256:" + "0" * 64
+        base = f"FROM debian:12{digest}\n"
+        for text in (f"# syntax=docker/dockerfile:1 {digest}\n", "#!/usr/bin/env docker\n# syntax=docker/dockerfile:1\n",
+                     "// syntax=docker/dockerfile:1\n", "#SYNTAX = docker/dockerfile:1\n", "\ufeff# syntax=docker/dockerfile:1\n",
+                     "# escape=`\n#  syntax  =docker/dockerfile:1\n", "# syntax=docker/dockerfile:1\n# escape=x\n",
+                     '{"syntax": "docker/dockerfile:1"}'):
+            with self.subTest(text=text):
+                self.fx.write("svc/Dockerfile", text + (base if text[0] != "{" else ""))
+                self.assertIn("docker/dockerfile:1", sc.image_refs(self.fx.root))
+        # Only parser directives at the very top count, and a repeated one ends them.
+        for text in ("# a comment\n# syntax=docker/dockerfile:1\n", "\n# syntax=docker/dockerfile:1\n",
+                     "  # syntax=docker/dockerfile:1\n", "#!a\n#!b\n# syntax=docker/dockerfile:1\n",
+                     "# check=skip=all\n# check=skip=all\n# syntax=docker/dockerfile:1\n",
+                     # Go's JSON decoder refuses NaN, so the document is not read.
+                     '{"syntax": "docker/dockerfile:1", "x": NaN}'):
+            with self.subTest(text=text):
+                self.fx.write("svc/Dockerfile", text + (base if text[0] != "{" else ""))
+                self.assertFalse([ref for ref in sc.image_refs(self.fx.root) if "dockerfile:" in ref])
+
     def test_sec_sc_11_a_compose_or_workflow_image_is_read_whole(self) -> None:
         cases = {
             "services:\n  app:\n    image: ${APP_IMAGE:?set APP_IMAGE first}\n": "${APP_IMAGE:?set APP_IMAGE first}",
@@ -1286,6 +1308,27 @@ class TestShippedImagesRefreshDebianPackages(SupplyChainCase):
             with self.subTest(text=text):
                 self.fx.write("deployment/sandbox/Dockerfile", text)
                 self.assertEqual(sc.run_checks(self.fx.root), [])
+
+    def test_a_dockerfile_is_read_with_go_s_whitespace_case_and_lines(self) -> None:
+        step = "RUN apt-get update --error-on=any && apt-get upgrade -y"
+        # BuildKit splits lines at \n only, so this is one LABEL instruction and no step runs.
+        for sep in ("\x85", "\u2028", "\x1c", "\v"):
+            with self.subTest(sep=sep):
+                self.fx.write("deployment/sandbox/Dockerfile", self.BASE + f"LABEL note=x{sep}{step}\n")
+                self.assertOnly("IMAGE-OS-REFRESH")
+        # strings.ToLower gives i for U+0130, so FROM i names the stage.
+        self.fx.write("deployment/sandbox/Dockerfile", self.BASE.replace("\n", " AS \u0130\n") + step + "\nFROM i\n")
+        self.assertEqual(sc.run_checks(self.fx.root), [])
+        # An escape directive under a #! line is not one, so the backtick does not continue the line.
+        self.fx.write("deployment/sandbox/Dockerfile", "#!/usr/bin/env docker\n# escape=`\n" + self.BASE
+                      + "RUN apt-get update --error-on=any && `\n    apt-get upgrade -y\n")
+        self.assertOnly("IMAGE-OS-REFRESH")
+        # Another frontend reads the file its own way.
+        digest = "@sha256:" + "0" * 64
+        for syntax, ok in ((f"docker/dockerfile:1.29.0{digest}", True), (f"example/frontend:1{digest}", False)):
+            with self.subTest(syntax=syntax):
+                self.fx.write("deployment/sandbox/Dockerfile", f"# syntax={syntax}\n" + self.BASE + step + "\n")
+                self.assertEqual("IMAGE-OS-REFRESH" in {f.rule for f in sc.run_checks(self.fx.root)}, not ok)
 
     def test_a_reference_left_with_a_parameter_is_not_taken_as_pinned(self) -> None:
         digest = "sha256:" + "0" * 64
