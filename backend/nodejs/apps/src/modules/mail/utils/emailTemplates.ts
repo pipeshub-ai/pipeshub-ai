@@ -5,6 +5,7 @@ import { getBrandConfig } from '../../../libs/branding';
 const cwd = process.cwd();
 export const loadTemplate = (path: string): string => fs.readFileSync(`${cwd}/${path}`, 'utf8');
 
+const notificationTemplate = loadTemplate('src/modules/mail/views/layouts/notification/notification.hbs');
 const loginTemplate = loadTemplate(
   'src/modules/mail/views/layouts/user/login.hbs',
 );
@@ -251,3 +252,5 @@ export const feedbackReceived = (
 ): string => compileTemplate(feedbackReceivedTemplate, templateData);
 export const feedbackCopy = (templateData: Record<string, unknown>): string =>
   compileTemplate(feedbackCopyTemplate, templateData);
+/** The one layout every registry notification mail uses: a title, a message and an optional button. */
+export const notification = (templateData: Record<string,any>): string => compileTemplate(notificationTemplate, templateData);

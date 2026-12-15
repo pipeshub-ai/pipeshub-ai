@@ -177,6 +177,15 @@ import {
 } from '../services/user-lifecycle.service';
 import { ProjectKnowledgeBaseService } from '../../projects/services/project-kb.service';
 import { withoutHiddenEmail } from '../utils/hide-email';
+import { minuteBucket } from '../../notification/registry/audiences';
+import { notify } from '../../notification/registry/notifier';
+import { AUTH_ACCOUNT_UNLOCKED, USER_REMOVED } from '../../notification/registry/security-events';
+import {
+  USER_ROLE_CHANGED,
+  USER_ROLE_CHANGED_ADMINS,
+  notifyOwner,
+} from '../../notification/registry/account-events';
+import { notifyConfigChanged } from '../../notification/registry/config-events';
 
 // What the auth service reads from an email lookup: the session and refresh
 // tokens it issues, the sign-in checks, and the first-login update.
@@ -634,6 +643,11 @@ export class UserController {
         targetIsUser: true,
         outcome: 'success',
         reason: 'admin',
+      });
+      void notify(AUTH_ACCOUNT_UNLOCKED, {
+        orgId: String(orgId),
+        recipientUserIds: [String(userId)],
+        data: { userId: String(userId), bucket: minuteBucket() },
       });
       res.status(200).json({
         message: 'User unblocked successfully',
@@ -1643,6 +1657,12 @@ export class UserController {
       // Role change: same as password change — invalidate every workspace
       // session for this email, then push force_logout to each connected tab.
       if (roleChanging && id && orgId) {
+        const change = { subjectId: String(id), previousRole, role: String(updateFields.role) };
+        notifyOwner(USER_ROLE_CHANGED, String(orgId), String(id), change);
+        void notifyConfigChanged(USER_ROLE_CHANGED_ADMINS, String(orgId), req.user?.userId, change);
+      }
+
+      if (roleChanging && id && orgId) {
         try {
           const email = updatedUser.email;
           const allMemberships = email
@@ -2173,6 +2193,12 @@ export class UserController {
         );
       }
       auditUserChange('user.delete', userId);
+      void notify(USER_REMOVED, {
+        orgId: String(orgId),
+        recipientUserIds: [String(userId)],
+        data: { userId: String(userId), bucket: minuteBucket() },
+        mailData: { toEmail: user.email },
+      });
       await getSeatGuard().afterChange();
 
       await this.eventService.start();
@@ -3104,6 +3130,10 @@ export class UserController {
     };
   }
 
+  /**
+   * A user added one at a time gets the mail a bulk invite sends, but only when the org has SMTP: this route never
+   * required it. A demo account has its own password and no real inbox. Never throws.
+   */
   private async sendInviteMail(
     email: string,
     userId: string,
