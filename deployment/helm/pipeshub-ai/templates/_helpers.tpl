@@ -2233,6 +2233,68 @@ minAvailable percentage blocks once it rounds up to the floor.
 {{- end }}
 
 {{/*
+An init container that waits for a quorum of "host:port" targets. It succeeds once a majority of the targets
+(n/2 + 1) resolve and accept a TCP connection. A name that does not resolve yet (a StatefulSet pod's DNS name exists
+only once its pod has been created, the fresh-install failure) counts as down, so on a fresh install the wait holds,
+while one pod that is down or not yet rescheduled for an upgrade or a drain does not hold a restarting broker back:
+the ZooKeeper client skips a host it cannot resolve and connects to the next. Each name lookup and each connection
+attempt is cut off after a few seconds, so a resolver or a connect that never answers cannot outlast the deadline. After .timeoutSeconds it fails and the pod restarts, which keeps a dependency that never comes up visible.
+Uses bash's /dev/tcp in .image, so no extra image has to be pulled or carried into an air-gapped cluster.
+Takes: name, image (rendered), pullPolicy, targets (list of "host:port"), timeoutSeconds, resources, securityContext.
+*/}}
+{{- define "pipeshub-ai.waitForTcpInitContainer" -}}
+- name: {{ .name }}
+  image: {{ .image | quote }}
+  imagePullPolicy: {{ .pullPolicy }}
+  command:
+    - bash
+    - -ec
+    - |
+      targets=({{ range .targets }}{{ . | quote }} {{ end }})
+      need=$(( ${#targets[@]} / 2 + 1 ))
+      deadline=$((SECONDS + {{ int .timeoutSeconds }}))
+      # One bounded attempt: the command runs in the background and a watchdog ends it.
+      bounded() {
+        local limit=$(( deadline - SECONDS )); [ "$limit" -gt 3 ] && limit=3; [ "$limit" -lt 1 ] && limit=1
+        "$@" >/dev/null 2>&1 &
+        local pid=$!
+        ( sleep "$limit"; kill "$pid" 2>/dev/null ) 2>/dev/null &
+        local dog=$!
+        local rc=0; wait "$pid" 2>/dev/null || rc=$?
+        kill "$dog" 2>/dev/null || true
+        return "$rc"
+      }
+      connect() { exec 3<>"/dev/tcp/$1/$2"; }
+      while :; do
+        unresolved=0; up=0
+        for target in "${targets[@]}"; do
+          host="${target%:*}"; port="${target##*:}"
+          if ! bounded getent hosts "$host"; then unresolved=$((unresolved + 1)); continue; fi
+          if bounded connect "$host" "$port"; then up=$((up + 1)); fi
+          if [ "$up" -ge "$need" ] || [ "$SECONDS" -ge "$deadline" ]; then break; fi
+        done
+        if [ "$up" -ge "$need" ]; then
+          echo "${up} of ${#targets[@]} targets are accepting connections"; break
+        fi
+        if [ "$SECONDS" -ge "$deadline" ]; then
+          echo "timed out: ${unresolved} name(s) unresolved, ${up} of ${#targets[@]} accepting (need ${need})" >&2; exit 1
+        fi
+        echo "waiting: ${unresolved} name(s) unresolved, ${up} of ${#targets[@]} accepting (need ${need})"; sleep 2
+      done
+  resources:
+    {{- toYaml .resources | nindent 4 }}
+  securityContext:
+    {{- toYaml .securityContext | nindent 4 }}
+{{- end }}
+
+{{/* The ZooKeeper "host:port" list, one per replica, as the brokers connect to it. */}}
+{{- define "pipeshub-ai.zookeeperTargets" -}}
+{{- range $i := until (int .Values.zookeeper.replicaCount) }}
+- {{ include "pipeshub-ai.fullname" $ }}-zookeeper-{{ $i }}.{{ include "pipeshub-ai.fullname" $ }}-zookeeper-headless.{{ $.Release.Namespace }}.svc.cluster.local:2181
+{{- end }}
+{{- end }}
+
+{{/*
 The JVM heap of a Kafka or ZooKeeper container, KAFKA_HEAP_OPTS. The Confluent images default to a fixed heap
 (-Xmx1G for the broker, -Xmx512M for ZooKeeper) that equals the chart's memory limit, leaving nothing for metaspace,
 thread stacks, direct buffers or the page cache, so the working set sits at the limit and an OOM kill is one burst
