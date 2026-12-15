@@ -2023,6 +2023,48 @@ readOnlyRootFilesystem follows `hardened` while it is unset (upstream's chart ha
 {{- end -}}
 
 {{/*
+Whether a store the chart runs has a read-only root filesystem (SEC-D-10): the readOnlyRootFilesystem of the store's
+own securityContext when it is set, else storeSecurity.readOnlyRootFilesystem, which follows `hardened` while it is
+unset. "true" or "" (for `if`).
+Usage: include "pipeshub-ai.storeReadOnlyRoot" (dict "root" $ "securityContext" .Values.neo4j.securityContext)
+*/}}
+{{- define "pipeshub-ai.storeReadOnlyRoot" -}}
+{{- $own := (.securityContext | default dict).readOnlyRootFilesystem -}}
+{{- if or (kindIs "invalid" $own) (eq (toString $own) "") -}}
+{{- include "pipeshub-ai.followsHardened" (dict "value" ((.root.Values.storeSecurity).readOnlyRootFilesystem) "root" .root) -}}
+{{- else -}}
+{{- include "pipeshub-ai.followsHardened" (dict "value" $own "root" .root) -}}
+{{- end -}}
+{{- end -}}
+
+{{/*
+A store container's securityContext: the given map (with "restricted", the baseline of pipeshub-ai.restrictedContainer
+under it), plus readOnlyRootFilesystem: true when pipeshub-ai.storeReadOnlyRoot says so. Off, the map is rendered as
+given, so a release upgraded on the compatibility profile keeps its store pods unchanged.
+Usage: include "pipeshub-ai.storeSecurityContext" (dict "root" $ "securityContext" <map> ["restricted" true])
+*/}}
+{{- define "pipeshub-ai.storeSecurityContext" -}}
+{{- $ctx := dict -}}
+{{- if .restricted -}}
+{{- $ctx = (include "pipeshub-ai.restrictedContainer" .root | fromYaml).securityContext -}}
+{{- end -}}
+{{- $ctx = mergeOverwrite $ctx (deepCopy (.securityContext | default dict)) -}}
+{{- if include "pipeshub-ai.storeReadOnlyRoot" (dict "root" .root "securityContext" $ctx) -}}
+{{- $_ := set $ctx "readOnlyRootFilesystem" true -}}
+{{- end -}}
+{{- toYaml $ctx -}}
+{{- end -}}
+
+{{/* As pipeshub-ai.storeSecurityContext, as a `securityContext:` key, or nothing when the map is empty. */}}
+{{- define "pipeshub-ai.storeContainerSecurity" -}}
+{{- $ctx := include "pipeshub-ai.storeSecurityContext" . | fromYaml -}}
+{{- if $ctx }}
+securityContext:
+  {{- toYaml $ctx | nindent 2 }}
+{{- end }}
+{{- end -}}
+
+{{/*
 Qdrant's pod and container securityContext. A non-empty value is the operator's and wins. Unset, hardened runs the
 -unprivileged image as uid 1000 (SEC-D-10); compatibility runs it as root, as upstream's root-running image did, so a
 volume that image wrote stays writable.

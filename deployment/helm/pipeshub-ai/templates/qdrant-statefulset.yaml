@@ -1,5 +1,9 @@
 {{- /* Refuses, on helm upgrade, a Qdrant image its running release cannot step to (README "Upgrading Qdrant"). */}}
 {{- include "pipeshub-ai.qdrantUpgradeCheck" . }}
+{{- /* Qdrant's TLS settings, where the chart has them, redeclare $tls below and open the pod's volumes list for their
+certificates; the read-only volumes then join that list instead of opening a second one. */}}
+{{- $tls := "" }}
+{{- $readOnlyRoot := include "pipeshub-ai.storeReadOnlyRoot" (dict "root" . "securityContext" (include "pipeshub-ai.qdrantSecurityContext" . | fromYaml)) }}
 apiVersion: v1
 kind: Service
 metadata:
@@ -138,10 +142,14 @@ spec:
           volumeMounts:
             - name: storage
               mountPath: /qdrant/storage
+            {{- if $readOnlyRoot }}
+            - name: tmp
+              mountPath: /tmp
+            {{- end }}
           resources:
             {{- toYaml .Values.qdrant.resources | nindent 12 }}
           securityContext:
-            {{- include "pipeshub-ai.qdrantSecurityContext" . | nindent 12 }}
+            {{- include "pipeshub-ai.storeSecurityContext" (dict "root" . "securityContext" (include "pipeshub-ai.qdrantSecurityContext" . | fromYaml)) | nindent 12 }}
       containers:
         - name: qdrant
           image: {{ include "pipeshub-ai.image" (dict "image" .Values.qdrant.image "global" .Values.global) | quote }}
@@ -178,6 +186,12 @@ spec:
                 secretKeyRef:
                   name: {{ include "pipeshub-ai.qdrantSecretName" . }}
                   key: qdrant-api-key
+          {{- if $readOnlyRoot }}
+            # Qdrant marks a finished start with a file in its working directory (/qdrant) unless this names another
+            # place; with a read-only root that is the /tmp emptyDir. The image's entrypoint reads the same variable.
+            - name: QDRANT_INIT_FILE_PATH
+              value: /tmp/.qdrant-initialized
+          {{- end }}
           {{- if gt (int .Values.qdrant.replicaCount) 1 }}
             - name: QDRANT__CLUSTER__ENABLED
               value: "true"
@@ -197,6 +211,14 @@ spec:
           volumeMounts:
             - name: storage
               mountPath: /qdrant/storage
+            {{- if $readOnlyRoot }}
+            # Snapshots (snapshots_path ./snapshots in the image's config) and temporary files, as the root filesystem
+            # held them: neither outlives the pod.
+            - name: snapshots
+              mountPath: /qdrant/snapshots
+            - name: tmp
+              mountPath: /tmp
+            {{- end }}
           livenessProbe:
             httpGet:
               path: /
@@ -223,7 +245,7 @@ spec:
           resources:
             {{- toYaml .Values.qdrant.resources | nindent 12 }}
           securityContext:
-            {{- include "pipeshub-ai.qdrantContainerSecurityContext" . | nindent 12 }}
+            {{- include "pipeshub-ai.storeSecurityContext" (dict "root" . "securityContext" (include "pipeshub-ai.qdrantContainerSecurityContext" . | fromYaml)) | nindent 12 }}
       {{- with .Values.qdrant.nodeSelector }}
       {{- $selector := include "pipeshub-ai.compactMap" . }}
       {{- if $selector }}
@@ -234,6 +256,15 @@ spec:
       {{- with .Values.qdrant.tolerations }}
       tolerations:
         {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- if $readOnlyRoot }}
+      {{- if not $tls }}
+      volumes:
+      {{- end }}
+        - name: snapshots
+          emptyDir: {}
+        - name: tmp
+          emptyDir: {}
       {{- end }}
   volumeClaimTemplates:
     - metadata:
