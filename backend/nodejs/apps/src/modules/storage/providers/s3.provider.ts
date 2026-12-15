@@ -1482,8 +1482,8 @@ class AmazonS3Adapter implements StorageServiceInterface {
     const authority = parts?.[1] ?? '';
     if (authority === '' || authority.includes('@')) return undefined;
     const host = authority.replace(/:\d+$/, '').toLowerCase();
-    // No DNS name is longer than 253; the cap keeps virtualHostBucket's regex linear.
-    if (host.length > 253) return undefined;
+    // A DNS name is at most 253 chars, plus an optional root dot; the cap keeps virtualHostBucket's regex fast.
+    if (host.length > 254) return undefined;
     const hostBucket = this.virtualHostBucket(host);
     if (hostBucket !== undefined && hostBucket !== this.bucketName) {
       return undefined;
