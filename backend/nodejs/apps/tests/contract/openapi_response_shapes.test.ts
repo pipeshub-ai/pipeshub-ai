@@ -62,25 +62,28 @@ describe('openapi: error responses', () => {
     }
   })
 
-  // These are relayed from the query service with an empty body, as their descriptions say.
-  const EMPTY_BODY = new Set([
-    'deleteAgentConversationChatAttachment 404',
-    'deleteAgentConversationChatAttachment 409',
-    'deleteAgentConversationChatAttachment 503',
-  ])
-
-  it('declares a body for every error of a published operation, unless it has none', () => {
+  it('declares a body for every error of a published operation', () => {
     const bodiless: string[] = []
     for (const ops of Object.values(spec.paths)) {
       for (const op of Object.values(ops)) {
         if (!op || typeof op !== 'object' || op['x-pipeshub-sdk'] !== true) continue
         for (const [code, response] of Object.entries<Schema>(op.responses ?? {})) {
           if (!/^[45]/.test(code) || response.$ref || response.content) continue
-          if (!EMPTY_BODY.has(`${op.operationId} ${code}`)) bodiless.push(`${op.operationId} ${code}`)
+          bodiless.push(`${op.operationId} ${code}`)
         }
       }
     }
     expect(bodiless).to.deep.equal([])
+  })
+
+  it('declares the reason a failed attachment delete carries, on both routes', () => {
+    for (const name of ['deleteConversationChatAttachment', 'deleteAgentConversationChatAttachment']) {
+      const responses = operation(name).responses
+      for (const code of ['404', '409', '502', '503']) {
+        expect(jsonSchema(responses[code])?.$ref, `${name} ${code}`).to.equal(ERROR_RESPONSE)
+        expect(responses[code].description, `${name} ${code}`).to.not.match(/empty body/i)
+      }
+    }
   })
 
   it('declares the 404 of deleting an agent conversation that is gone', () => {
