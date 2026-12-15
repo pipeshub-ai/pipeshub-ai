@@ -176,6 +176,11 @@ describe('memory parts (MEM-V2 V1.1 PR 3)', () => {
       expect(registrationOf('s', 'u', { messageId: 'm', messageType: 'user_query', content: 'x', createdAt: 1, foreignTurn: true }, state)).to.equal(null);
       expect(registrationOf('s', 'u', { messageId: 'm', messageType: 'user_query', content: 'x' }, state)).to.equal(null);
       expect(contentHashOf({ content: 'x', parts: [] })).to.equal(contentHashOf({ content: 'x' }));
+      // U+0000 is not text: the stores compare without it and PostgreSQL cannot keep it (review of #8109).
+      expect(contentHashOf({ content: 'edi\u0000ted' })).to.equal(contentHashOf({ content: 'edited' }));
+      expect(contentKeyOf({ authorId: 'u', speaker: 'user', saidAt: 1, text: 'a\u0000b' })).to.equal(
+        contentKeyOf({ authorId: 'u', speaker: 'user', saidAt: 1, text: 'ab' }),
+      );
     });
   });
 
@@ -294,6 +299,30 @@ describe('memory parts (MEM-V2 V1.1 PR 3)', () => {
       await ingestion.syncSession(ORG, 's1');
       const [held] = (await registry.holdersOfSession(ORG, 's1')).filter((h) => h.messageId === 'm1q');
       expect([held!.contentRev, held!.contentHash]).to.deep.equal([1, contentHashOf({ content: 'I live in Delhi' })]);
+    });
+
+    it('review #8109: a state write from an older read that lands after a newer sync finished does not stand', async () => {
+      store.sessions.set('s1', { messages: turn('m1', 1000) });
+      await ingestion.syncSession(ORG, 's1');
+      store.sessions.get('s1')!.memoryOff = true; // B reads memory off ...
+      let first = true;
+      const slow = new Proxy(registry, {
+        get: (target, name) => {
+          const value = Reflect.get(target, name) as unknown;
+          if (name !== 'setSessionState' || typeof value !== 'function') return typeof value === 'function' ? value.bind(target) : value;
+          return async (...args: Parameters<InMemoryPartRegistry['setSessionState']>) => {
+            if (first) {
+              first = false;
+              // ... memory is turned on again, and another sync (the reconciler's) finishes before B's write lands.
+              store.sessions.get('s1')!.memoryOff = false;
+              await new PartIngestion(store, registry).syncSession(ORG, 's1');
+            }
+            return target.setSessionState(...args);
+          };
+        },
+      });
+      await new PartIngestion(store, slow).syncSession(ORG, 's1');
+      expect((await registry.holdersOfSession(ORG, 's1')).map((h) => h.suspended)).to.deep.equal([false, false]);
     });
 
     it('a targeted change reads only its rows; a removed one leaves, the content row with it', async () => {

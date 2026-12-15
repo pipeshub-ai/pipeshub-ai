@@ -154,11 +154,19 @@ const NOT_WRITES: Record<string, string> = {
   n15_sql_comment_only: `export const q = 'SELECT 1 -- then UPDATE conversation.chat_messages SET content = $1';`,
 };
 
+/** Modules that name a model only as a type: no reference, whatever form the re-export takes (review of #8109). */
+const NO_REFERENCES: Record<string, string> = {
+  n01_type_only_barrel_namespace: `import * as utils from './barrel_types';\nexport const x = utils.helper;`,
+  n02_type_only_barrel_star: `export * from './barrel_types';`,
+  n03_type_only_named: `import { ChatSession, helper } from './barrel_types';\nexport type T = typeof helper;\nexport type M = ChatSession;`,
+};
+
 const fixtures = (): Record<string, string> => ({
+  [join(FIX, 'barrel_types.ts')]: `export type { ChatSession } from ${S};\nexport const helper = 1;`,
   [join(FIX, 'barrel.ts')]: `export { ChatSession } from ${S};`,
   ...Object.fromEntries(
     // Each a module of its own (`export {}`), so names declared in one do not meet the others' or the DOM's globals.
-    Object.entries({ ...BYPASSES, ...NOT_WRITES, ...REFERENCES_ONLY }).map(([name, text]) => [join(FIX, `${name}.ts`), `${text}\nexport {};\n`]),
+    Object.entries({ ...BYPASSES, ...NOT_WRITES, ...REFERENCES_ONLY, ...NO_REFERENCES }).map(([name, text]) => [join(FIX, `${name}.ts`), `${text}\nexport {};\n`]),
   ),
 });
 
@@ -254,6 +262,11 @@ describe('conversation write seam', function () {
     for (const name of Object.keys(REFERENCES_ONLY)) {
       it(`finds a reference, and so flags a new module, in ${name}`, () => {
         expect(analysis.of(join(FIX, `${name}.ts`)).references, REFERENCES_ONLY[name]).to.not.be.empty;
+      });
+    }
+    for (const name of Object.keys(NO_REFERENCES)) {
+      it(`finds no reference in ${name}`, () => {
+        expect(analysis.of(join(FIX, `${name}.ts`)).references).to.be.empty;
       });
     }
     for (const name of Object.keys(NOT_WRITES)) {

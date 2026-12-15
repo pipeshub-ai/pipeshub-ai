@@ -82,6 +82,16 @@ export type PartSyncOutcome =
  * Conversations are applied together (`syncMany`): their reads run side by side, the revisions are one batched read,
  * and every holder written is one write (two bulk statements), whatever the count.
  */
+/** The session state a holder carries. */
+interface HolderState {
+  suspended: boolean;
+  projectId: string | null;
+  agentKey: string | null;
+}
+
+/** Reads of a session that keeps changing under one sync; its next change's own sync carries on. */
+const SETTLE_ATTEMPTS = 3;
+
 export class PartIngestion {
   constructor(
     private readonly conversations: PartSourceStore,
@@ -128,6 +138,8 @@ export class PartIngestion {
     for (const h of held) holdersOf.get(h.sessionId)?.push(h);
 
     const outcomes: PartSyncOutcome[] = [];
+    // The session state each conversation's holders were last written with by this sync: checked again at its end.
+    const wrote = new Map<string, HolderState>();
     const work: Array<{
       target: PartSyncTarget;
       state: SessionState;
@@ -158,13 +170,15 @@ export class PartIngestion {
             h.projectId !== state.projectId ||
             h.agentKey !== state.agentKey,
         );
+        const now: HolderState = {
+          suspended: state.memoryOff,
+          projectId: state.projectId,
+          agentKey: state.agentKey,
+        };
         const restated = behind
-          ? await this.registry.setSessionState(orgId, target.sessionId, {
-              suspended: state.memoryOff,
-              projectId: state.projectId,
-              agentKey: state.agentKey,
-            })
+          ? await this.registry.setSessionState(orgId, target.sessionId, now)
           : 0;
+        if (behind) wrote.set(target.sessionId, now);
         // Memory-off: what was registered is suspended, nothing new is registered; an erased member's holders go.
         if (state.memoryOff) {
           const erased =
@@ -199,7 +213,10 @@ export class PartIngestion {
         work.push({ target, state, holders, targeted, restated, messages });
       }),
     );
-    if (work.length === 0) return outcomes;
+    if (work.length === 0) {
+      await this.settleAll(orgId, wrote);
+      return outcomes;
+    }
 
     const versions = new Map(
       (
@@ -274,35 +291,17 @@ export class PartIngestion {
       ready.flatMap((w) => w.put),
       ready.flatMap((w) => w.holders),
     );
-    // The put carries the state its session read saw. A move, memory switch or delete committed since then is read
-    // again here and written over it (state only), so a stale put never stands; its own change's sync re-reads too.
-    await Promise.all(
-      ready
-        .filter((w) => w.put.length > 0)
-        .map(async (w) => {
-          const sessionId = w.target.sessionId;
-          const row = await this.conversations.findHarnessSession(
-            sessionId,
-            orgId,
-          );
-          const now = row === null ? null : sessionState(row);
-          if (now === null || !ingestsParts(now)) {
-            await this.registry.removeHolders(orgId, sessionId);
-            w.put = [];
-            return;
-          }
-          if (
-            now.memoryOff ||
-            now.projectId !== w.state.projectId ||
-            now.agentKey !== w.state.agentKey
-          )
-            await this.registry.setSessionState(orgId, sessionId, {
-              suspended: now.memoryOff,
-              projectId: now.projectId,
-              agentKey: now.agentKey,
-            });
-        }),
-    );
+    for (const w of ready)
+      if (w.put.length > 0)
+        wrote.set(w.target.sessionId, {
+          suspended: false,
+          projectId: w.state.projectId,
+          agentKey: w.state.agentKey,
+        });
+    // Every state this sync wrote came from its own session read. A move, memory switch or delete committed since, or
+    // a newer sync that finished before this one's write landed, is read again here and written over it.
+    const gone = await this.settleAll(orgId, wrote);
+    for (const w of ready) if (gone.has(w.target.sessionId)) w.put = [];
 
     await Promise.all(
       ready.map(async (w) => {
@@ -335,6 +334,55 @@ export class PartIngestion {
       }),
     );
     return outcomes;
+  }
+
+  /**
+   * Reads the session again after this sync wrote `written` to its holders, and writes the state it reads until the two
+   * agree (or removes the holders of a conversation that no longer takes parts). Every writer ends this way, so a
+   * state written from an older read never stands: its writer reads again after it. True when the holders were removed.
+   */
+  /** `settle` for each conversation this sync wrote state to; the ones whose holders it removed. */
+  private async settleAll(
+    orgId: string,
+    wrote: ReadonlyMap<string, HolderState>,
+  ): Promise<Set<string>> {
+    const gone = new Set<string>();
+    await Promise.all(
+      [...wrote].map(async ([sessionId, written]) => {
+        if (await this.settle(orgId, sessionId, written)) gone.add(sessionId);
+      }),
+    );
+    return gone;
+  }
+
+  private async settle(
+    orgId: string,
+    sessionId: string,
+    written: HolderState,
+  ): Promise<boolean> {
+    let last = written;
+    for (let attempt = 0; attempt < SETTLE_ATTEMPTS; attempt += 1) {
+      const row = await this.conversations.findHarnessSession(sessionId, orgId);
+      const state = row === null ? null : sessionState(row);
+      if (state === null || !ingestsParts(state)) {
+        await this.registry.removeHolders(orgId, sessionId);
+        return true;
+      }
+      const want: HolderState = {
+        suspended: state.memoryOff,
+        projectId: state.projectId,
+        agentKey: state.agentKey,
+      };
+      if (
+        want.suspended === last.suspended &&
+        want.projectId === last.projectId &&
+        want.agentKey === last.agentKey
+      )
+        return false;
+      await this.registry.setSessionState(orgId, sessionId, want);
+      last = want;
+    }
+    return false;
   }
 
   /** Of `ids`, the rows the store no longer has live in this conversation (deleted, retired, or never a part). */

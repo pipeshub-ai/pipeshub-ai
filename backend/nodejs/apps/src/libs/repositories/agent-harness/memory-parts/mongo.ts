@@ -19,6 +19,8 @@ import {
 } from './schema/memory-parts.schema';
 
 const DUPLICATE_KEY = 11000;
+/** Tries of one standalone holder write that keeps meeting a concurrent insert of the same holder. */
+const STANDALONE_PUT_ATTEMPTS = 3;
 
 /** The holders a put changes, and the contents they leave. A stored holder at a later revision is never replaced. */
 function planPut(
@@ -146,18 +148,29 @@ export class MongoPartRegistry implements PartRegistry {
     const displaced = new Set<string>();
     for (const { part, holder } of items) {
       const _id = holderId(orgId, holder.sessionId, holder.messageId);
-      try {
-        const before = await AgentMemoryPartHolderModel.findOneAndReplace(
-          { _id, contentRev: { $lte: holder.contentRev } },
-          { _id, orgId, contentKey: part.contentKey, ...holder },
-          { upsert: true, returnDocument: 'before' },
-        ).lean<MemoryPartHolderDocument>();
-        if (before && before.contentKey !== part.contentKey)
-          displaced.add(before.contentKey);
-      } catch (error) {
-        // A newer revision is stored: the upsert found no row it may replace and its insert met the stored one.
-        if ((error as { code?: unknown }).code !== DUPLICATE_KEY) throw error;
-        displaced.add(part.contentKey);
+      for (let attempt = 1; ; attempt += 1) {
+        try {
+          const before = await AgentMemoryPartHolderModel.findOneAndReplace(
+            { _id, contentRev: { $lte: holder.contentRev } },
+            { _id, orgId, contentKey: part.contentKey, ...holder },
+            { upsert: true, returnDocument: 'before' },
+          ).lean<MemoryPartHolderDocument>();
+          if (before && before.contentKey !== part.contentKey)
+            displaced.add(before.contentKey);
+          break;
+        } catch (error) {
+          if ((error as { code?: unknown }).code !== DUPLICATE_KEY) throw error;
+          // The upsert met a stored row: refused only when that row is at a later revision; one at an earlier or the
+          // same revision was inserted by a concurrent put between our match and insert, and is replaced on a retry.
+          const stored = await AgentMemoryPartHolderModel.findById(_id, {
+            contentRev: 1,
+          }).lean<{ contentRev: number }>();
+          if (stored && stored.contentRev > holder.contentRev) {
+            displaced.add(part.contentKey);
+            break;
+          }
+          if (attempt >= STANDALONE_PUT_ATTEMPTS) throw error;
+        }
       }
     }
     // Again, after the holders: a removal that dropped one of these contents in between has deleted it before this.

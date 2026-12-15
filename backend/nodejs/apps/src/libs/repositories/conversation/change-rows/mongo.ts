@@ -12,6 +12,7 @@ import type { Tx } from '../../uow';
 import { changeEvents } from '../changes';
 import type { ConversationChange } from '../types';
 import { Logger } from '../../../services/logger.service';
+import { classifyError } from '../../../utils/error-class';
 
 const logger = new Logger({ service: 'conversation-repository' });
 
@@ -45,7 +46,8 @@ export async function appendChanges(
         // The error's class only: a driver's message can quote the document.
         logger.warn('conversation_changes.append_skipped', {
           reason: 'outbox_write_failed',
-          error_class: errorClassOf(error),
+          error_class: classifyError(error),
+          error_type: error instanceof Error ? error.name : typeof error,
           change_rows: events.length,
         });
         return false;
@@ -56,12 +58,6 @@ export async function appendChanges(
   // This process's dispatchers take the rows at once; another process hears of them through its insert stream or poll.
   outboxAppendedWith(session);
 }
-
-const errorClassOf = (error: unknown): string =>
-  (error instanceof Error ? error.name : 'unknown')
-    .replace(/([a-z0-9])([A-Z])/g, '$1_$2')
-    .replace(/[^A-Za-z0-9]+/g, '_')
-    .toLowerCase();
 
 /**
  * Runs a write and its change rows in one transaction: the caller's, else one of its own on a replica set. A

@@ -92,6 +92,18 @@ export function describePartRegistryContract(fx: PartRegistryFixture): void {
         });
       });
 
+      it('two first puts of one holder at once end at the later revision', async () => {
+        const w = world();
+        await w.as(async () => {
+          for (let round = 0; round < 20; round += 1) {
+            const s = `race${String(round)}`;
+            await Promise.all([registry.putHolders(w.org, [reg(s, 'm', 'v1', 1)]), registry.putHolders(w.org, [reg(s, 'm', 'v2', 2)])]);
+            const [held] = await registry.holdersOfSession(w.org, s);
+            expect(held!.contentRev, `round ${String(round)}`).to.equal(2);
+          }
+        });
+      });
+
       it('a holder put while the last other holder of its content is removed keeps its content', async () => {
         const w = world();
         await w.as(async () => {
