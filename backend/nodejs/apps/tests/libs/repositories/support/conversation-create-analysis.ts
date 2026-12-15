@@ -261,8 +261,17 @@ export class ConversationCreateAnalysis {
         found = 'unknown';
         continue;
       }
-      const type = this.checker.getTypeAtLocation(value);
+      // A type parameter is read as its constraint (`T extends string | undefined` may be undefined); none, as unknown.
+      const raw = this.checker.getTypeAtLocation(value);
+      const unconstrained =
+        (raw.flags & ts.TypeFlags.TypeParameter) !== 0 &&
+        this.checker.getBaseConstraintOfType(raw) === undefined;
+      const type =
+        (raw.flags & ts.TypeFlags.TypeParameter) !== 0
+          ? (this.checker.getBaseConstraintOfType(raw) ?? raw)
+          : raw;
       const mayBeUndefined =
+        unconstrained ||
         (type.flags &
           (ts.TypeFlags.Undefined |
             ts.TypeFlags.Void |

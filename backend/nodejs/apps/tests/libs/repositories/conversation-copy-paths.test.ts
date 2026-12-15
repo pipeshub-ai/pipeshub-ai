@@ -132,6 +132,10 @@ export const make = (sub: SubRepo, orgId: string) => sub.createSession({ orgId }
 // @ts-ignore: a fixture names only the method it calls (a real repository class has them all)
 declare class MyRepo implements ConversationRepository { createSession: ConversationRepository['createSession'] }
 export const make = (repo: MyRepo, orgId: string) => repo.createSession({ orgId } as never);`,
+  b19_generic_source_maybe_undefined: `import { getConversationRepository, type NewSession } from '../libs/repositories/conversation';
+export const copier = <T extends string | undefined>(fields: Omit<NewSession, 'copyOf'>, source: () => T) => getConversationRepository().createSession({ ...fields, copyOf: source() });`,
+  ok_generic_string_source: `import { getConversationRepository, type NewSession } from '../libs/repositories/conversation';
+export const copier = <T extends string>(fields: Omit<NewSession, 'copyOf'>, source: () => T) => getConversationRepository().createSession({ ...fields, copyOf: source() });`,
   ok_string_key: `import { getConversationRepository } from '../libs/repositories/conversation';
 export const copier = (orgId: string, src: string) => getConversationRepository().createSession({ orgId, 'copyOf': src } as never);`,
   ok_copy: `import { getConversationRepository } from '../libs/repositories/conversation';
@@ -154,6 +158,7 @@ const EXPECTED: Record<string, RegExp> = {
   b16_computed_destructure: /used without being called/,
   b17_redeclared_in_subtype: /make.*is not listed/,
   b18_class_implements: /make.*is not listed/,
+  b19_generic_source_maybe_undefined: /copier.*copies a conversation but its copyOf is maybe-undefined/,
   b14_optional_element_access: /make.*is not listed/,
   b12_fresh_index_signature:
     /starter.*starts a conversation but its copyOf is unknown/,
@@ -165,7 +170,7 @@ const EXPECTED: Record<string, RegExp> = {
 const fixturePath = (name: string): string => `__copy_fixtures__/${name}.ts`;
 /** The fixtures' own lists: a copier and a starter, as a real module would be listed. */
 const FIXTURE_COPIES = Object.fromEntries(
-  ['b3_open_session', 'b4_copy_of_undefined', 'ok_copy', 'ok_string_key'].map(
+  ['b3_open_session', 'b4_copy_of_undefined', 'b19_generic_source_maybe_undefined', 'ok_copy', 'ok_string_key', 'ok_generic_string_source'].map(
     (name) => [`${fixturePath(name)}::copier`, 'fixture'],
   ),
 );
@@ -269,6 +274,7 @@ describe('every path that copies a conversation names its source', function () {
       'b16_computed_destructure',
       'b17_redeclared_in_subtype',
       'b18_class_implements',
+      'b19_generic_source_maybe_undefined',
     ]) {
       it(`catches ${name}`, () => {
         expect(fixtures.get(fixturePath(name)), `${name} found no create`).to
@@ -282,6 +288,7 @@ describe('every path that copies a conversation names its source', function () {
     it('a copier that names its source passes, by any spelling of the key', () => {
       expect(problemsOf('ok_copy')).to.deep.equal([]);
       expect(problemsOf('ok_string_key')).to.deep.equal([]);
+      expect(problemsOf('ok_generic_string_source'), 'a source typed by a string constraint').to.deep.equal([]);
     });
   });
 });

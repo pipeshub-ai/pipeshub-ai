@@ -4229,6 +4229,8 @@ describe('chatSessions helpers', () => {
   it('updateUserQueryContent returns null when the row is not a user_query', async () => {
     sinon.stub(ChatSession, 'findOneAndUpdate').resolves({ rev: 1 } as any)
     sinon.stub(ChatSessionMessage, 'findOneAndUpdate').resolves(null as any)
+    // After its tries the edit asks whether the question is there at all: it is not, so the answer is "missing".
+    sinon.stub(ChatSessionMessage, 'findOne').resolves(null as any)
     const orgId = new mongoose.Types.ObjectId().toString()
     expect(await inOrg(orgId, () => updateUserQueryContent(new mongoose.Types.ObjectId().toString(), 'Edited question', new mongoose.Types.ObjectId().toString(), orgId))).to.equal(null)
   })

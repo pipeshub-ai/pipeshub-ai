@@ -543,7 +543,17 @@ export async function rewriteQuestion(
       onRewritten?.(rewritten !== null);
       return messageOf(updated);
     }
-    if (session || attempt >= LABEL_WRITE_ATTEMPTS) return null;
+    if (session) return null;
+    if (attempt >= LABEL_WRITE_ATTEMPTS) {
+      // Still there, but changed under every try: a conflict the caller can retry, never a missing question.
+      const live = await ChatSessionMessage.findOne(
+        question,
+        { _id: 1 },
+        { lean: true },
+      );
+      if (live) throw labelConflict();
+      return null;
+    }
   }
 }
 
