@@ -207,6 +207,7 @@
     "sandboxWait": "正在等待空闲的沙箱…",
     "engineVersionWait": "已暂停：正在等待兼容的编码引擎版本…",
     "storeWait": "文件存储暂无响应；恢复后任务会继续…",
+    "capabilityWait": "正在等待此智能体使用的已连接应用或工具恢复可用…",
     "remoteImageBlocked": "未加载外部图片",
     "remoteImageFrom": "来自 {{host}}",
     "remoteImageLoad": "加载图片",
@@ -424,8 +425,7 @@
     "inboxUnread": "收件箱，{{count}} 条未读",
     "inboxTooltip": "收件箱：发生了什么，以及需要你处理的事",
     "home": "首页",
-    "needsYou": "待你处理",
-    "jobs": "任务",
+    "tasks": "任务",
     "jobsWorkingAria_other": "{{count}} 项任务进行中"
   },
   "artifacts": {
@@ -505,7 +505,8 @@
       "titleAgent": "{{name}} 与你共享了一个智能体聊天",
       "body": "你现在可以打开“{{chat}}”。",
       "bodyNoTitle": "你现在可以在“{{place}}”中打开它。",
-      "someone": "一位同事"
+      "someone": "一位同事",
+      "open": "打开聊天"
     },
     "loadFailed": "加载通知失败",
     "updateFailed": "无法更新通知",
@@ -3471,7 +3472,7 @@
           "CAPS_TOO_LOW": "本地模型服务器对此模式来说太小。",
           "SETTINGS_LOCKED": "此工作区的 AI 模型设置由其他地方管理，在这里为只读。",
           "PRIVATE_ENDPOINTS_BLOCKED": "模型端点策略阻止了私有网络地址。",
-          "BELOW_DEPLOYMENT_FLOOR": "此部署已设为私有模式，因此无法选择此模式。"
+          "BELOW_DEPLOYMENT_FLOOR": "此服务器安装时要求使用私有模式，因此此处无法选择云端模型。只有运行该服务器的人可以更改。"
         },
         "liveness": {
           "live": "即时",
@@ -3488,7 +3489,7 @@
         "errors": {
           "AI_MODE_NOT_AVAILABLE": "此部署未开启私有模式。",
           "AI_MODE_CONTRACT_MISMATCH": "服务器的模式设置已更改。请重新加载页面后再试。",
-          "AI_MODE_BELOW_DEPLOYMENT_FLOOR": "此部署不允许该模式。",
+          "AI_MODE_BELOW_DEPLOYMENT_FLOOR": "此服务器安装时要求使用私有模式，因此此处无法选择云端模型。只有运行该服务器的人可以更改。",
           "AI_MODE_CARD_BLOCKED": "暂时无法选择此模式。",
           "AI_MODE_SETTINGS_LOCKED": "此工作区的 AI 模型设置由其他地方管理，在这里为只读。",
           "AI_MODE_DIFF_CHANGED": "自此预览以来 AI 模型设置已更改。请查看更新后的更改并再次确认。",
@@ -3606,7 +3607,8 @@
             "keepMax": "保留结果数",
             "sparseList": "关键词搜索列表"
           }
-        }
+        },
+        "howToChange": "如何更改"
       },
       "locality": {
         "label": "在此网络上运行（本地）",
@@ -5740,6 +5742,7 @@
         "createTitle": "新建技能",
         "reviewTitle": "审核并编辑候选技能",
         "bodyHint": "编写智能体使用此技能时要遵循的指令。可使用 Markdown 标题、列表和代码块。",
+        "bodySourceMode": "以 Markdown 源码显示：此文本包含编辑器会更改的格式（如表格、图片、任务列表或 HTML）。将按原样保存。",
         "uploading": "正在上传 {{percent}}%",
         "creating": "正在创建…",
         "closeWhileSaving": "正在保存技能，完成后即可关闭。",
@@ -9059,8 +9062,8 @@
       "label": "费用",
       "spent": "已花费 {{spent}}",
       "spentOf": "已花费 {{spent}}，上限 {{cap}}",
-      "tokens": "{{tokens}} 个令牌",
-      "tokensOf": "{{tokens}} / {{cap}} 个令牌",
+      "tokens": "{{tokens}} 个令牌（缓存的输入按较低比例计）",
+      "tokensOf": "{{tokens}} / {{cap}} 个令牌（缓存的输入按较低比例计）",
       "exhausted": "预算已用完"
     },
     "child": {

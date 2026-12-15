@@ -130,12 +130,11 @@ async def test_the_route_answers_with_the_digests() -> None:
         response = await get_agent_run_definition(request, "agent-1")
 
     skills = json.loads(response.body)["definition"]["skills"]
-    assert skills[:2] == [
-        {"name": "deploy", "version": None, "bundleDigest": await _digest(graph, "deploy")},
-        {"name": "missing", "version": None, "bundleDigest": None},
-    ]
+    # An assigned skill that no longer exists is dropped, so the run does not wait for it.
+    assert skills[:1] == [{"name": "deploy", "version": None, "bundleDigest": await _digest(graph, "deploy")}]
+    assert "missing" not in {s["name"] for s in skills}
     # FIX-SKILLS: then the org's builtin packs the model may load, each by its digest.
     seeder = get_builtin_seeder()
     assert seeder is not None
-    assert {s["name"] for s in skills[2:]} == {p.metadata.name for p in seeder.packs if p.metadata.invocation_model}
+    assert {s["name"] for s in skills[1:]} == {p.metadata.name for p in seeder.packs if p.metadata.invocation_model}
     assert all(s["bundleDigest"] for s in skills[2:])

@@ -589,6 +589,7 @@ Other lines on the path, each once:
 | `service.health_check_failed` | its class's level: WARNING for an outage (refused, dropped or timed out), ERROR for our bug | a BaseServiceClient's recovery probe (Docling, parsing, extraction) failed while its breaker was open; `upstream` (the service name), no text (httpx's can quote the URL) |
 | `service.call_failed` | WARNING (`unavailable`) for a connection dropped mid-answer (`ReadError`, `RemoteProtocolError`); ERROR (`internal`) for any other request error the client does not retry (a wrong URL scheme, a header httpx refuses) | a BaseServiceClient call failed without a retry or a breaker count; `upstream`, `operation`, `error_type`, no text. The caller's own line (`index.parse_fallback`) keeps its level |
 | `index.download_fallback` | WARNING | the signed-URL download failed; the connector stream is tried next (no text: it can carry the URL) |
+| `index.dependency_unavailable` | INFO; WARNING once the record has waited 15 minutes | a record was handed back, with no attempt used, because a service it needs (the parsing service, or Docling) is unavailable: `record_id`, `dependency`, `waited_s` (since the outage began), `next_wait_s`, `cause_type` (`waited_s` counts from the start of this outage, carried in the message) |
 | `index.requeue_failed` | WARNING | the re-queue of a failed or handed-back record failed; it stays pending (no text) |
 | `index.ack_failed` | WARNING | Redis: the replacement was sent, but the original's ack failed; it stays pending and is deduped when redelivered (no text) |
 | `index.count_failed` | WARNING | Redis: the retry tracker could not count the failed attempt; the entry stays pending (no text) |
@@ -859,6 +860,7 @@ which every Postgres graph provider runs through) write one record per call that
 | `db.query.slow` | WARNING | `backend`, `op`, `site`, `caller`, `duration_ms`, `threshold_ms`; Postgres `db_request_id` |
 | `db.query.retry` | WARNING | `backend=neo4j`, `op`, `reason=connection_lost`, `error_type` |
 | `db.connect.failed`, `db.disconnect.failed`, `db.schema.failed`, `db.edge.failed` | `log_failure` | `backend`, `op` (schema or edge) |
+| `db.schema.read_timed_out`, `db.schema.no_time_left` | WARNING | `collection`, `timeout_s`: an ArangoDB schema update whose live-schema read did not finish within its timeout, or left no time for the write; no write was sent |
 | `graph.provider.step_failed` | `log_failure` with `include_error_text=False`; an explicit level where the step says so (DEBUG for an expected fallback such as full-text search being unavailable); the PostgreSQL code-graph sweep's per-org line is a `log_event` at WARNING, with `error_class` and `error_type` and no stack, because the pass raises its first failure after the loop and that handler logs it | `op` (the provider method), `step` (snake_case: `departments_seed`, `kh_scope_page_enrichment`, `rollback`, `batch_delete`, ...; Neo4j schema setup names the statement group, such as `unique id constraints`, and adds `statement`, our own DDL), and the step's id fields (`connector_id`, `record_id`, `agent_id`, `kb_id`, `collection`, `target_org_id`, `attempt`) |
 | `graph.provider.failed` | `log_failure` with `include_error_text=False`; DEBUG for Neo4j's edition read (`op=_supports_existence_constraints`: an edition that cannot be read is tried as Enterprise) | `op` (the provider method that answered its default instead of raising), and the id fields its old message named (`connector_id`, `record_id`, `agent_id`, `kb_id`, `collection`); `service_type` on ArangoDB `update_user_sync_state` |
 | `graph.provider.duplicates_removed` | WARNING | `op=ensure_pipeline_schema`, `removed` (stage states removed so their unique constraint could be created) |
@@ -1426,6 +1428,17 @@ disk failure is wrapped the same way. Only the S3 settings check reads `vendorTe
 carry it.
 
 - Each upload, update, read, copy, rename and removal is DEBUG, with the object path and never its URL.
+- The S3 client (`storage/providers/s3-client.ts`, service `S3Client`) writes one WARNING per process, on first storage use,
+  when storage takes its endpoint from an old variable (`AWS_ENDPOINT_URL_S3`, or `AWS_ENDPOINT_URL`) instead of
+  `PIPESHUB_STORAGE_S3_ENDPOINT`, or when one of those is set next to it while other AWS SDKs in the container (boto3, so the
+  S3 connector) still read it. The message is fixed (`LEGACY_ENDPOINT_WARNINGS`): `variable` names the old variable and
+  `storage_variable` the new one; the endpoint's value is never logged. With `AWS_IGNORE_CONFIGURED_ENDPOINT_URLS=true` an old
+  variable next to the new one is not warned about, and the fallback warning says storage is its only reader.
+- A document whose saved S3 URL names a host the store is not configured with (an endpoint since renamed or moved) is read
+  from the configured store. The first such read of each document in a process writes one WARNING `A stored S3 URL names a
+  host the store is not configured with; its key is read from the configured store` with `document_id` and the URL's `host`,
+  never the key. A saved URL the provider cannot read is a 400 `STORAGE_URL_UNPARSEABLE` whose metadata holds the URL's
+  origin and the document id, never its path.
 - The S3 settings check (run when an admin saves the storage settings) writes one INFO `S3 health check completed` with each
   check's `capability` and `passed`; a passed check is DEBUG, and a failed one WARNING (the admin's settings) with `status` and
   `code` when the failure has them (the vendor's for an S3 call, the HTTP status for the signed GET), never its text. A save
@@ -1495,6 +1508,16 @@ line has `status` (the check's HTTP status), `error_class` and `reason` (`timeou
 `check` (`graph_db`, `vector_db`), `state` and `previous` in the metadata. The state is kept per process. A store type the Python
 services have not written yet is DEBUG (the answer says `pending`). An unexpected failure of the probe goes to the error
 middleware: one `http.request.error` and a 500.
+
+`GET /api/v1/health/ready` (the Helm readiness probe, for an image that lists `ready-probes`) writes
+`health.ready.service_up` (INFO) once per local service, the first time it answers `healthy` or `degraded` with a 2xx, and
+`health.ready.open` (INFO) once, when the last one has; both carry `waited_ms` (since the route was set up, after the
+stores and containers are initialised) in the metadata, and the first also `service` (`query`, `connector`, `indexing`,
+`kh_read`). A probe that finds a service still starting writes its access line, `http.request.end` with status 503 at
+DEBUG (any other 5xx from the route stays WARNING). A pod still not ready after 2 minutes writes one
+`health.ready.still_waiting` (WARNING, on the next probe), then at most one every 5 minutes, with `waiting_for` (the names of
+the services not yet up, comma-separated) and `waited_ms` in the metadata. After `health.ready.open` the route asks no service
+again and writes nothing more.
 
 ### Stored configuration (Node)
 

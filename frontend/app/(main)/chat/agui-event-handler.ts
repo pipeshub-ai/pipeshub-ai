@@ -1190,6 +1190,8 @@ export function createAGUIEventHandler(
           waiting_provider: providerWaitText(snapshot?.retry_at, (options.now ?? Date.now)()),
           waiting_sandbox: sandboxWaitText(snapshot?.retry_at, (options.now ?? Date.now)()),
           waiting_store: i18n.t('chatStream.storeWait'),
+          // A pinned tool or connection is re-checked a bounded number of times before the run fails (PA-7).
+          waiting_capability: i18n.t('chatStream.capabilityWait'),
           // ADR-OPS-01 D6: its coding engine version was retired; the notice beside it says what happens next.
           waiting_engine_version: i18n.t('chatStream.engineVersionWait'),
         };
