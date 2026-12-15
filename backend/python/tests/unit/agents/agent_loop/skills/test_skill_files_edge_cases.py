@@ -523,6 +523,47 @@ class TestMigrationRaces:
         files = await store.content_files(_NAME, "1.0.0")
         assert files is not None and files["scripts/run.py"] == "run"
 
+    async def test_a_move_that_stalled_does_not_write_over_one_that_finished(
+        self, skill_blobs: InMemorySkillResourceBlobs
+    ) -> None:
+        """One move read a version, stalled past its lease; another moved it. The stale write misses, so the version
+        keeps the files the other stored (which the orphan janitor already read), and the stalled move's go."""
+        graph = FakeGraphProvider()
+        store = _store(graph)
+        await store.create_skill(_NAME, _SKILL_MD)
+        _make_legacy(graph._col(_SKILLS)[_KEY], {"scripts/run.py": "run"})
+        await store.delete_skill(_NAME)  # its snapshot stays inline
+        (key, version), = graph._col(_VERSIONS).items()
+        stale = dict(version)
+
+        assert await _migrator(graph).move_inline_files(_NAME) == (1, 0, 0)
+        moved = list(graph._col(_VERSIONS)[key]["resourceDocIds"])
+
+        assert await _migrator(graph)._move_document(_NAME, _VERSIONS, stale, {}) is None
+        assert graph._col(_VERSIONS)[key]["resourceDocIds"] == moved
+        assert set(skill_blobs.documents) - _named(graph) == set()
+
+    async def test_a_move_that_stalled_on_a_version_naming_stored_files_beside_inline_ones_does_not_write_over_one_that_finished(
+        self, skill_blobs: InMemorySkillResourceBlobs
+    ) -> None:
+        """The same race on a version that names stored files and holds inline ones too (an old snapshot write merged
+        into it): the stale write expects the stored files it read, so it misses once the other move named its own."""
+        graph = FakeGraphProvider()
+        store = _store(graph)
+        await store.create_skill(_NAME, _SKILL_MD)
+        _make_legacy(graph._col(_SKILLS)[_KEY], {"scripts/run.py": "run"})
+        await store.delete_skill(_NAME)
+        (key, version), = graph._col(_VERSIONS).items()
+        version["resourceDocIds"] = ["an-old-doc"]
+        stale = dict(version)
+
+        assert await _migrator(graph).move_inline_files(_NAME) == (1, 0, 0)
+        moved = list(graph._col(_VERSIONS)[key]["resourceDocIds"])
+        assert moved != ["an-old-doc"]
+
+        assert await _migrator(graph)._move_document(_NAME, _VERSIONS, stale, {}) is None
+        assert graph._col(_VERSIONS)[key]["resourceDocIds"] == moved
+
     def _move_before_the_write(self, graph: FakeGraphProvider) -> None:
         """The migration moves the skill between a writer's read and its write (of the whole document, or of fields)."""
         moved = False

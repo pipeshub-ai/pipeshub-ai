@@ -3,6 +3,7 @@
  * writers allowed outside `ConversationRepository` (`libs/repositories/conversation/`). The names are checked against
  * the real models by `conversation-write-seam.test.ts`, so they cannot drift.
  */
+import { EDITION_CONVERSATION_SEAM } from '../../../support/edition-conversation-seam';
 
 /** MongoDB model names (`Model.modelName`) of conversations: sessions, rows, citations, answer closures, legacy copies. */
 export const CONVERSATION_MODEL_NAMES = [
@@ -45,6 +46,12 @@ export const CONVERSATION_TABLES = [
 
 /** The repository's own package: everything under it is the seam. */
 export const SEAM = 'libs/repositories/conversation/';
+
+/** The seam: the repository's own package and the directories of a build's own pieces of it (edition-conversation-seam.ts). */
+export const SEAMS: readonly string[] = [SEAM, ...EDITION_CONVERSATION_SEAM.dirs];
+
+/** Whether `path` (relative to `src/`) is part of the seam. */
+export const inSeam = (path: string): boolean => SEAMS.some((dir) => path.startsWith(dir));
 
 export type WriterKind =
   /** Another repository's writes to conversation rows: to move behind `ConversationRepository`. */
@@ -221,7 +228,7 @@ export type SeamWriteDuty =
   { emits: true } | { emittedBy: readonly string[] } | { none: string };
 
 /** A call that writes change rows, as the seam's code makes it. */
-export const CHANGE_CALL = /\b(?:appendChanges|this\.(?:changed|added|rewritten|sessionsChanged))\(/;
+export const CHANGE_CALL = /\b(?:appendChanges|appendPgChanges|this\.(?:changed|added|rewritten|sessionsChanged))\(/;
 
 const R = 'libs/repositories/conversation/';
 const MONGO = `${R}mongo.ts`;
@@ -237,8 +244,8 @@ const SHARE_ASK = {
   none: 'one answer’s share requests and consent inside a shared conversation, whose answers are not ingested; the text and the conversation’s readers do not change',
 } as const;
 
-/** Every function of the seam that writes conversations, by `path::function`. A new one must be added here. */
-export const SEAM_WRITE_DUTIES: Readonly<Record<string, SeamWriteDuty>> = {
+/** Every function of the repository's own package that writes conversations, by `path::function`. A new one must be added here. */
+const CORE_SEAM_WRITE_DUTIES: Readonly<Record<string, SeamWriteDuty>> = {
   // MongoDB
   [`${MONGO}::withoutToolResultsOf`]: { emits: true },
   [`${MONGO}::insertSession`]: { none: "a new session holds no row yet; the appends of its rows write their change rows" },
@@ -347,6 +354,14 @@ export const SEAM_WRITE_DUTIES: Readonly<Record<string, SeamWriteDuty>> = {
   [`${PG}::markAccessRevoked`]: { none: 'dates the end of access to a deleted conversation, whose deletion wrote its change row' },
   [`${PG}::markEphemeral`]: { emits: true },
   [`${PG}::setDeletedAtIfUndated`]: { none: 'dates a conversation already deleted, whose deletion wrote its change row' },
+};
+
+/** Every function of the seam that writes conversations: the package's own, then a build's (edition-conversation-seam.ts). */
+export const SEAM_WRITE_DUTIES: Readonly<Record<string, SeamWriteDuty>> = {
+  ...Object.fromEntries(
+    Object.entries(CORE_SEAM_WRITE_DUTIES).filter(([key]) => EDITION_CONVERSATION_SEAM.replaced[key] === undefined),
+  ),
+  ...EDITION_CONVERSATION_SEAM.duties,
 };
 
 /** A message row, as a write finding names it: its model, collection or table. */

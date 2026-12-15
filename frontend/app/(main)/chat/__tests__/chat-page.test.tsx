@@ -2,7 +2,7 @@ import React, { useEffect } from 'react';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { describe, it, expect, vi, afterEach, beforeEach } from 'vitest';
-import { render, screen, fireEvent, cleanup, waitFor, act } from '@testing-library/react';
+import { render, screen, fireEvent, cleanup, waitFor, act, within } from '@testing-library/react';
 import { Theme } from '@radix-ui/themes';
 
 import '@/lib/__tests__/test-i18n';
@@ -1660,6 +1660,65 @@ describe('Chat page — agent chats', () => {
     // Ownership is known only once the conversation has loaded; the header is up before that.
     await waitFor(() => {
       expect(screen.getByLabelText('Agent header').getAttribute('data-read-only')).toBe('true');
+    });
+  });
+
+  describe('New chat from a read-only shared agent chat', () => {
+    const CHAT = 'agentId=agent-7&conversationId=conv-1';
+
+    async function openSharedChat() {
+      fetchAgentConversation.mockResolvedValue(conversationDetail({ isOwner: false, access: accessView('read') }));
+      window.history.replaceState(null, '', `/chat/?${CHAT}`);
+      renderPage(CHAT);
+      expect(await screen.findByText('You get 25 days a year.')).toBeTruthy();
+      await waitFor(() => expect(getAgent).toHaveBeenCalledWith('agent-7', { quiet: true }));
+      return screen.findByTestId('shared-read-only-note');
+    }
+
+    it('opens a plain new chat when the reader cannot open the agent, from the note and from ⌘N', async () => {
+      vi.spyOn(console, 'error').mockImplementation(() => {});
+      // The server answers 404 for an agent that is not the reader's to open.
+      getAgent.mockRejectedValue(httpFailure(404));
+      const note = await openSharedChat();
+      await waitFor(() => expect(useChatStore.getState().agentContextDisplayName).toBeNull());
+
+      fireEvent.click(within(note).getByRole('button', { name: 'New chat' }));
+      expect(routerReplace).toHaveBeenLastCalledWith('/chat/');
+      expect(window.location.search).toBe('');
+
+      // The same page reached by the shortcut: the address still names the refused agent.
+      window.history.replaceState(null, '', `/chat/?${CHAT}`);
+      ctrl('n');
+      expect(routerReplace).toHaveBeenLastCalledWith('/chat/');
+    });
+
+    it('treats a 403 for the agent the same way', async () => {
+      vi.spyOn(console, 'error').mockImplementation(() => {});
+      getAgent.mockRejectedValue(httpFailure(403));
+      const note = await openSharedChat();
+      await waitFor(() => expect(useChatStore.getState().agentContextDisplayName).toBeNull());
+
+      fireEvent.click(within(note).getByRole('button', { name: 'New chat' }));
+      expect(routerReplace).toHaveBeenLastCalledWith('/chat/');
+    });
+
+    it("keeps the agent's new chat when the reader can open the agent", async () => {
+      getAgent.mockResolvedValue({ agent: { name: 'Support Bot', toolsets: [] }, toolFullNames: [] });
+      const note = await openSharedChat();
+      expect(await screen.findByText('Support Bot')).toBeTruthy();
+
+      fireEvent.click(within(note).getByRole('button', { name: 'New chat' }));
+      expect(routerReplace).toHaveBeenLastCalledWith('/chat/?agentId=agent-7');
+    });
+
+    it("keeps the agent's new chat when reading the agent failed for a server error", async () => {
+      vi.spyOn(console, 'error').mockImplementation(() => {});
+      getAgent.mockRejectedValue(httpFailure(500));
+      const note = await openSharedChat();
+      await waitFor(() => expect(useChatStore.getState().agentContextDisplayName).toBeNull());
+
+      fireEvent.click(within(note).getByRole('button', { name: 'New chat' }));
+      expect(routerReplace).toHaveBeenLastCalledWith('/chat/?agentId=agent-7');
     });
   });
 

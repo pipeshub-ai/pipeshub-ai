@@ -17,7 +17,7 @@ import {
   CONVERSATION_COLLECTIONS,
   CONVERSATION_MODEL_NAMES,
   PASS_THROUGH_HELPERS,
-  SEAM,
+  inSeam,
   WRITE_BATCHER,
   WRITERS_OUTSIDE_THE_SEAM,
 } from '../libs/repositories/support/conversation-stores';
@@ -60,7 +60,7 @@ export const callerOf = (stack: string): string | null => {
 };
 
 export const mayWrite = (module: string): boolean =>
-  module.startsWith(SEAM) || WRITERS_OUTSIDE_THE_SEAM[module] !== undefined;
+  inSeam(module) || WRITERS_OUTSIDE_THE_SEAM[module] !== undefined;
 
 /** Checks one conversation write; throws (and records) when its module may not write conversations. */
 export const checkConversationWrite = (operation: string, stack = captureStack()): void => {
@@ -86,9 +86,11 @@ const pipelineTargets = (pipeline: unknown): string[] =>
   (Array.isArray(pipeline) ? pipeline : []).flatMap((stage: unknown) => {
     if (stage === null || typeof stage !== 'object') return [];
     return ['$merge', '$out'].flatMap((key) => {
-      const into = (stage as Record<string, unknown>)[key];
-      if (typeof into === 'string') return [into];
-      const target = (into as { into?: unknown; coll?: unknown } | undefined)?.into ?? (into as { coll?: unknown } | undefined)?.coll;
+      // A collection name, or `{ db, coll }`: `$out`'s value, or `$merge`'s `into`.
+      const targetOf = (value: unknown): unknown =>
+        typeof value === 'string' ? value : (value as { coll?: unknown } | null | undefined)?.coll;
+      const body = (stage as Record<string, unknown>)[key];
+      const target = targetOf(key === '$merge' && typeof body === 'object' && body !== null && 'into' in body ? (body as { into: unknown }).into : body);
       return typeof target === 'string' ? [target] : [];
     });
   });
@@ -150,7 +152,13 @@ for (const name of ['updateOne', 'updateMany', 'replaceOne', 'deleteOne', 'delet
 const COLLECTION_WRITES = ['insertOne', 'insertMany', 'updateOne', 'updateMany', 'replaceOne', 'deleteOne', 'deleteMany', 'findOneAndUpdate', 'findOneAndReplace', 'findOneAndDelete', 'bulkWrite', 'drop', 'rename'];
 const guardCollections = (prototype: object, layer: string): void => {
   for (const name of COLLECTION_WRITES) {
-    wrap(prototype, name, (self) => (COLLECTIONS.has(collectionNameOf(self).toLowerCase()) ? `${layer} ${collectionNameOf(self)}.${name}` : null));
+    wrap(prototype, name, (self, args) =>
+      COLLECTIONS.has(collectionNameOf(self).toLowerCase()) ||
+      // a rename writes its destination too
+      (name === 'rename' && typeof args[0] === 'string' && COLLECTIONS.has(args[0].toLowerCase()))
+        ? `${layer} ${collectionNameOf(self)}.${name}`
+        : null,
+    );
   }
   wrap(prototype, 'aggregate', (self, args) => (writesConversations(args[0]) ? `${layer} ${collectionNameOf(self)}.aggregate into a conversation collection` : null));
 };
@@ -182,6 +190,7 @@ wrap(driver.Db.prototype, 'command', (_self, args) => {
   const command = (args[0] ?? {}) as Record<string, unknown>;
   const key = COMMAND_WRITES.find((k) => isConversationCollection(command[k]));
   if (key !== undefined) return `db.command ${key} ${String(command[key])}`;
+  if ('renameCollection' in command && isConversationCollection(command['to'])) return `db.command renameCollection to ${String(command['to'])}`;
   return 'aggregate' in command && writesConversations(command['pipeline']) ? 'db.command aggregate into a conversation collection' : null;
 });
 wrap(driver.Db.prototype, 'dropCollection', (_self, args) => (isConversationCollection(args[0]) ? `dropCollection ${String(args[0])}` : null));
@@ -190,7 +199,8 @@ wrap(driver.Db.prototype, 'renameCollection', (_self, args) =>
 );
 // An aggregation built step by step: judged when the writing stage is added, where the caller adds it.
 const aggregate = (mongoose as unknown as { Aggregate: { prototype: object } }).Aggregate.prototype;
-wrap(aggregate, 'append', (_self, args) => (writesConversations(args) ? 'aggregate.append into a conversation collection' : null));
+// `append` takes its stages as arguments or as one array of them.
+wrap(aggregate, 'append', (_self, args) => (writesConversations(args.flat()) ? 'aggregate.append into a conversation collection' : null));
 wrap(aggregate, 'out', (_self, args) => (isConversationCollection(args[0]) ? `aggregate.out ${String(args[0])}` : null));
 
 // The transaction write batcher queues a model's writes and sends them later: judge them where they are queued.

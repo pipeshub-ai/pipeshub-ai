@@ -18,6 +18,7 @@ import {
   MESSAGE_ROWS,
   READERS_OUTSIDE_THE_SEAM,
   SEAM,
+  inSeam,
   WRITERS_OUTSIDE_THE_SEAM,
   Writer,
 } from './support/conversation-stores';
@@ -81,6 +82,8 @@ const BYPASSES: Record<string, string> = {
   b33_sql_concatenated: `export const q = 'DELETE FROM ' + 'conversation.citations WHERE id = $1';`,
   b34_raw_collection_variable: `declare const db: { collection(n: string): { insertOne(a: object): void } };\nconst rows = db.collection('chatSessionMessages');\nrows.insertOne({});`,
   b35_aggregate_out: `declare const db: { collection(n: string): { aggregate(p: object[]): void } };\ndb.collection('other').aggregate([{ $out: 'citations' }]);`,
+  b36_sql_update_quoted_alias: `export const q = 'UPDATE conversation.chat_messages AS "m" SET content = $1';`,
+  b37_sql_concatenated_value: `export const f = (pool: { query(q: string): void }, value: string) => pool.query('UPDATE conversation.chat_messages SET content = ' + value);`,
   // Calls by element access, bound or destructured methods, aggregation builders, driver commands, namespaces.
   w01_any_cast: `import { ChatSession } from ${S};\n(ChatSession as any).updateOne({}, {});`,
   w02_element_access: `import { ChatSession } from ${S};\nChatSession['updateOne']({}, {});`,
@@ -163,7 +166,7 @@ export const listProblems = (
 ): { unlisted: string[]; stale: string[] } => {
   const unlisted: string[] = [];
   for (const [path, f] of found) {
-    if (path.startsWith(SEAM)) continue;
+    if (inSeam(path)) continue;
     if (f.writes.length > 0 && writers[path] === undefined) {
       unlisted.push(`${path} writes: ${f.writes.map((w) => `${String(w.line)} ${w.what}`).join('; ')}`);
     } else if (writers[path] === undefined && readers[path] === undefined) {

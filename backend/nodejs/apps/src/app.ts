@@ -30,6 +30,12 @@ import {
   HEALTH_LIVE_PATH,
   livenessHandler,
 } from './modules/tokens_manager/routes/health-live.route';
+import {
+  HEALTH_READY_PATH,
+  createReadinessGate,
+  localServices,
+  readinessHandler,
+} from './modules/tokens_manager/routes/health-ready.route';
 import { HttpDrain, trackRequests } from './libs/services/http-drain';
 import { ConfigService } from './modules/tokens_manager/services/cm.service';
 import { createCodeGraphRouter } from './modules/enterprise_search/routes/code-graph.routes';
@@ -865,8 +871,8 @@ export class Application {
     this.app.use(xssSanitizationMiddleware);
 
     // Before the rate limiter (which skips /internal/ paths) and every router.
-    // `deny` (any case) refuses public requests, `log` records them; unset follows the security profile;
-    // an unknown value warns at boot.
+    // `deny` (any case) refuses public requests, `log` records them; unset is `deny`;
+    // an unknown value warns at boot and denies.
     this.app.use(
       createInternalRouteGuard(
         this.logger,
@@ -885,6 +891,12 @@ export class Application {
     // never throttled and never waits on a store. Dependency state is on
     // /api/v1/health.
     this.app.get(HEALTH_LIVE_PATH, livenessHandler);
+    // Readiness: 503 until this pod's own Python services have each answered
+    // once, then 200 without asking again. Also ahead of the rate limiter.
+    this.app.get(
+      HEALTH_READY_PATH,
+      readinessHandler(createReadinessGate(localServices(appConfig))),
+    );
 
     // Global rate limiter - applies to all routes
     this.app.use(

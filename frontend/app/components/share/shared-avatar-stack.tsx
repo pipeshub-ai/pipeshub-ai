@@ -3,16 +3,8 @@
 import React from 'react';
 import { Flex, Text, Avatar } from '@radix-ui/themes';
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
+import { getInitials } from '@/app/components/ui/user-avatar';
 import type { SharedAvatarMember } from './types';
-
-function getInitials(name: string): string {
-  if (!name) return '?';
-  const parts = name.trim().split(/[\s._-]+/);
-  if (parts.length >= 2) {
-    return (parts[0][0] + parts[parts.length - 1][0]).toUpperCase();
-  }
-  return name.slice(0, 2).toUpperCase();
-}
 
 interface SharedAvatarStackProps {
   /** List of shared user details */
@@ -71,7 +63,7 @@ export function SharedAvatarStack({
               radius="full"
               fallback={
                 <Text style={{ fontSize: size * 0.5, lineHeight: 1, letterSpacing: '-0.02em' }}>
-                  {getInitials(member.name)}
+                  {getInitials({ fullName: member.name })}
                 </Text>
               }
               src={member.avatarUrl}

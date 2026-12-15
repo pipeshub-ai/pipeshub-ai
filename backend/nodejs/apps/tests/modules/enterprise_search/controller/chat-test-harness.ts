@@ -206,6 +206,8 @@ const matchesCondition = (candidates: unknown[], condition: unknown, raw: unknow
         }
         return candidates.some(match)
       }
+      case '$not':
+        return !matchesCondition(candidates, argument, raw)
       case '$nin':
         return !(argument as unknown[]).some((a) => candidates.some((c) => equals(c, a)))
       case '$exists':
