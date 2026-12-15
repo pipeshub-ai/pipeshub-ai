@@ -69,6 +69,11 @@ from app.services.messaging.config import (
 from app.services.messaging.consumer_concurrency import RequeueWithoutAttempt
 from app.services.messaging.error_classifier import is_budget_refusal
 from app.services.messaging.precision_flip import precision_flip_in
+from app.services.model_identity.errors import (
+    GatewayPolicyError,
+    GatewayPolicyKind,
+    watch_refusals,
+)
 from app.services.spend_guard.retry_policy import clamp_retry_after
 from app.utils.error_class import log_failure, quotes_content
 from app.utils.indexing_timing import note
@@ -171,6 +176,20 @@ def _now_ms() -> int:
 
 def _default_worker_id() -> str:
     return f"{socket.gethostname()}:{os.getpid()}"
+
+
+MODEL_ACCESS_REFUSED = (
+    "The model gateway does not let PipesHub's background key use this model, so retrying cannot help. "
+    "Allow the model for that key in the gateway, or clear the key in the connection's identity forwarding "
+    "settings, then re-index."
+)
+
+
+def _fail_refused_model_access(result: StageResult, refusals: Sequence[GatewayPolicyError]) -> StageResult:
+    """A model-access refusal comes back the same on every attempt until an admin changes the key's access."""
+    if result.outcome is not StageOutcome.RETRY or not any(r.kind is GatewayPolicyKind.MODEL_ACCESS for r in refusals):
+        return result
+    return StageResult(outcome=StageOutcome.FAILED, reason=f"{MODEL_ACCESS_REFUSED} ({result.reason})" if result.reason else MODEL_ACCESS_REFUSED)
 
 
 class StageJobHandler:
@@ -376,9 +395,10 @@ class StageJobHandler:
                     outcome=StageOutcome.FAILED, reason=shared_refusal_reason() if state.attempt == 0 else f"{refusal[1]}{last}"
                 )
             else:
-                with llm_job(job.state_key, allowance=allowance) as trace:
+                with llm_job(job.state_key, allowance=allowance) as trace, watch_refusals() as refusals:
                     async with asyncio.timeout(stage.budget_s) as budget:
                         result = await self._run_or_resume(job, stage, io, prior, fingerprint)
+                    result = _fail_refused_model_access(result, refusals)
         except TimeoutError:
             if budget is not None and budget.expired():  # not a shorter timeout raised inside the stage
                 note(timeout_s=stage.budget_s)

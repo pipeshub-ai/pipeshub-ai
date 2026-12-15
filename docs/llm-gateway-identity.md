@@ -99,6 +99,8 @@ An org-level policy decides what may leave PipesHub. It applies to every connect
 | `jwtAudience` | required for `signedJwt` |
 | `serviceAuth`, `serviceApiKey` | `apiKey` sends background traffic under its own virtual key |
 
+On a LiteLLM connection, saving `serviceAuth: apiKey` with a key first runs a health check of every model in the connection with that key. If LiteLLM refuses one, the save answers 400 and nothing is stored. Otherwise indexing would find out first: each record's classification would be refused, retried and dead-lettered. During indexing, a model-access refusal (`key_model_access_denied`) fails the stage at once, with a reason that names the key, instead of being retried; budget and rate-limit refusals are still retried.
+
 ## Headers mode with LiteLLM
 
 PipesHub sends:

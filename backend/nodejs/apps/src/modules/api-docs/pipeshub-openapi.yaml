@@ -87454,6 +87454,7 @@ paths:
       description: |
         Writes the same forwarding settings to every entry of the connection in one compare-and-set, so its models never disagree. Credentials, endpoint and model id are left as stored. serviceApiKey is never returned; a read lists it under configuredFields.
         A save carrying a new secret (a non-empty `serviceApiKey`, or a typed value for a credential header such as `Authorization`) is refused with 400 `credential_reentry_required` when the connection's models do not all share one endpoint and baseUrl; nothing is stored. A save without a new secret applies to every entry whatever its endpoint.
+        On a LiteLLM connection, a save that turns on `serviceAuth: apiKey` with a key (new or stored) first runs a health check of every model of the connection with that key, sent as background work. If one is refused, the answer is 400 with a `message` naming the model and nothing is stored. If the AI service cannot run the check, the request fails and nothing is stored.
       operationId: setConnectionIdentityForwarding
       security:
         - bearerAuth: []
@@ -87516,13 +87517,23 @@ paths:
                   updated:
                     type: integer
         '400':
-          description: Invalid settings, or a new secret for a connection whose models use more than one endpoint (`ConnectionEndpointsDifferError`; nothing is stored).
+          description: Invalid settings, a new secret for a connection whose models use more than one endpoint (`ConnectionEndpointsDifferError`), or a LiteLLM service key for background work that one of the connection's models refused (`status` and `message`). Nothing is stored.
           content:
             application/json:
               schema:
                 oneOf:
                   - $ref: '#/components/schemas/ErrorResponse'
                   - $ref: '#/components/schemas/ConnectionEndpointsDifferError'
+                  - type: object
+                    additionalProperties: false
+                    required: [status, message]
+                    properties:
+                      status:
+                        type: string
+                        enum: [error]
+                      message:
+                        type: string
+                        description: Names the model and repeats the gateway's reason. Never contains the key.
         '401':
           description: Authentication required
         '403':
@@ -87532,6 +87543,20 @@ paths:
             Admin access required
         '404':
           description: Connection not found
+        '409':
+          description: A model joined or changed in the connection while the service key for background work was being checked. Nothing is stored; send the request again.
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [status, message]
+                properties:
+                  status:
+                    type: string
+                    enum: [error]
+                  message:
+                    type: string
   /configurationManager/ai-models/identity-policy:
     get:
       tags:
