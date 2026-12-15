@@ -477,14 +477,18 @@ class ConfluenceDataCenterConnector(ConfluenceDataCenterPermissionsMixin, Conflu
             data = response.json() or {}
             source_user_id = data.get("userKey") or data.get("key")
             email = (data.get("email") or "").strip()
-            if not email and data.get("username"):
-                # Data Center usually omits email on /user/current; the profile call carries it
-                detail = await datasource.get_user_v1(username=data["username"])
-                if detail and detail.status == HttpStatusCode.SUCCESS.value:
-                    email = ((detail.json() or {}).get("email") or "").strip()
         except Exception as e:
             self.logger.debug("Could not read the authenticated Confluence account: %s", e)
             return None
+        if not email and data.get("username"):
+            # Data Center usually omits email on /user/current; the profile call carries it. Its failure costs only
+            # the email: the key /user/current returned is what the user sync exempts and checks against.
+            try:
+                detail = await datasource.get_user_v1(username=data["username"])
+                if detail and detail.status == HttpStatusCode.SUCCESS.value:
+                    email = ((detail.json() or {}).get("email") or "").strip()
+            except Exception as e:
+                self.logger.debug("Could not read the authenticated Confluence account's email: %s", e)
         # Confluence has just let this account in ("Can use" is what lets a user log in).
         self._authenticated_source_user_id = source_user_id
         return email or None, source_user_id
@@ -855,7 +859,15 @@ class ConfluenceDataCenterConnector(ConfluenceDataCenterPermissionsMixin, Conflu
             # ids, the stand-in the connector's creator is linked with. The 9.3-10.0 docs list no fields for an entry:
             # one without a key could be a linked user, so then nobody is withdrawn rather than everyone the list
             # seems to leave out.
-            if (active_list or can_use is not None) and read_complete and listed and not keyless:
+            withdraws = (active_list or can_use is not None) and read_complete and listed and not keyless
+            if withdraws and not self._authenticated_source_user_id:
+                # Without this run's account its exemption below can't hold, and the list may leave it out (a reindex,
+                # an entry whose type is not ``known``), so nobody is withdrawn rather than possibly the connector.
+                self.logger.error("The connector's own Confluence account could not be read; no user is withdrawn "
+                                  "this run")
+                self._sync_read_incomplete = True
+                withdraws = False
+            if withdraws:
                 gone = [
                     u for u in await self.data_entities_processor.get_app_user_links(self.connector_id)
                     if u.source_user_id not in listed and u.source_user_id != self._authenticated_source_user_id

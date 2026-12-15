@@ -312,6 +312,8 @@ async def make_connector(
         api.on_suffix("GET", suffix, body)
     api.on("GET", f"{API}/server-information", {"version": "10.2.0", "versionNumbers": [10, 2, 0]})
     api.on("GET", ACTIVE_USERS, {"results": []})
+    # The account the connector signs in with: a sync withdraws nobody until it has read it.
+    api.on("GET", f"{API}/user/current", {"type": "known", "userKey": "svc", "username": "svc"})
     api.on("GET", f"{API}/group", {"results": []})
     api.on("GET", f"{API}/space", {"results": [space("ENG", 10)], "_links": {"base": BASE}})
     api.on("GET", AUDIT, {"entities": [], "pagingInfo": {"lastPage": True}})
@@ -586,6 +588,43 @@ class TestUsersAndGroups:
         await connector._sync_users()
         assert "bob" in {link.source_user_id for link in await db.get_app_user_links(CONNECTOR_ID)}
         assert db.withdrawn_users == []
+
+    async def test_an_active_list_withdraws_nobody_when_this_runs_sign_in_account_cannot_be_read(
+        self, atlassian_api, db, store
+    ) -> None:
+        connector = await make_connector(atlassian_api, db, store)
+        connector._authenticated_source_user_id = "svc"   # left by the last run
+        for key in ("svc", "bob"):
+            db.app_users.append(AppUser(app_name=Connectors.CONFLUENCE_DATA_CENTER, connector_id=CONNECTOR_ID,
+                                        source_user_id=key, org_id="org-1", email=f"{key}@example.com", full_name=key))
+        atlassian_api.on("GET", f"{API}/user/current", json_response({"message": "busy"}, status=503))
+        atlassian_api.on("GET", ACTIVE_USERS, {"results": [user("ana", "ana@example.com")]})
+
+        await connector.run_sync()
+
+        assert "ana" in {u.source_user_id for u in db.app_users}
+        assert db.withdrawn_users == [], "svc may be the account the list leaves out"
+        assert connector.full_sync_coverage().complete is False
+
+    async def test_a_failed_email_lookup_keeps_the_sign_in_account_from_being_withdrawn(
+        self, atlassian_api, db, store
+    ) -> None:
+        connector = await make_connector(atlassian_api, db, store)
+        for key in ("svc", "bob"):
+            db.app_users.append(AppUser(app_name=Connectors.CONFLUENCE_DATA_CENTER, connector_id=CONNECTOR_ID,
+                                        source_user_id=key, org_id="org-1", email=f"{key}@example.com", full_name=key))
+        atlassian_api.on("GET", f"{API}/user/current", {"type": "known", "userKey": "svc", "username": "svc"})
+
+        def profile(request: httpx.Request) -> httpx.Response:
+            raise httpx.ConnectError("connection reset", request=request)
+
+        atlassian_api.on("GET", f"{API}/user", profile)
+        atlassian_api.on("GET", ACTIVE_USERS, {"results": [user("ana", "ana@example.com")]})
+
+        await connector.run_sync()
+
+        assert [u.source_user_id for u in db.withdrawn_users] == ["bob"]
+        assert connector._authenticated_source_user_id == "svc"
 
     async def test_a_can_use_member_list_cut_by_an_empty_page_links_and_withdraws_nobody(self, atlassian_api, db, store) -> None:
         connector = await make_connector(atlassian_api, db, store)
