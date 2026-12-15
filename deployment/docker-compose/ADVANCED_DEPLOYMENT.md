@@ -147,6 +147,11 @@ any Docker container, and the MongoDB service in `docker-compose.yml` (and every
 `/etc/mongosh.conf` with `forceDisableTelemetry: true` so an interactive shell reports nothing either. Redis has none. To turn one back on, override the variable or command in a Compose
 override file. `tests/store_telemetry_test.py` checks every Compose file.
 
+Next.js reports nothing either. The image builds the dashboard with `next build` and the hot-reload container runs
+`next dev`; both set `NEXT_TELEMETRY_DISABLED=1`, so building an image sends no usage data to Vercel. The installed app
+serves the built pages from the Node service and runs no Next.js process. `scripts/test_next_telemetry.py` checks every
+Dockerfile stage and script that runs Next.js.
+
 ### App container memory
 
 On a fresh install the installer sizes `APP_MEMORY_LIMIT` from what the machine
