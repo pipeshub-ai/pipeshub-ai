@@ -13,6 +13,35 @@ disruption budget lets a node drain or upgrade evict the pod: expect a short
 outage while it restarts elsewhere. Run two or more replicas, with a budget that
 leaves at least one of them up, to keep it available.
 {{- end }}
+{{- $extraNames := list }}
+{{- range .Values.extraEnv }}
+{{- $extraNames = append $extraNames (tpl (toString (.name | default "")) $) }}
+{{- end }}
+{{- $ownStorageDir := has "PIPESHUB_LOCAL_STORAGE_DIR" $extraNames }}
+{{- if not .Values.persistence.enabled }}
+
+persistence.enabled is false: files kept with Local storage, the default
+storage type, live in the pod and are lost when it restarts. Choose S3 or
+Azure Blob storage in the storage settings, or enable persistence.
+{{- end }}
+{{- if and .Values.persistence.enabled (not $ownStorageDir) (has "ReadWriteMany" (.Values.persistence.accessModes | default (list))) (gt (int (include "pipeshub-ai.maxReplicas" .)) 1) }}
+
+Several app replicas share the data volume, so Local storage shows the same
+files on each. Moving or deleting a folder is not coordinated across replicas:
+the app logs a warning at start-up, and S3 or Azure Blob storage avoids it.
+{{- end }}
+{{- if $ownStorageDir }}
+
+Local storage files are kept in the folder PIPESHUB_LOCAL_STORAGE_DIR names in
+extraEnv, not in the chart's /data/pipeshub/local-storage.
+{{- else if .Values.persistence.enabled }}
+
+Upgrading: Local storage files are now kept in /data/pipeshub/local-storage on
+the data volume. If you had mounted your own volume at /home/user/.local, keep
+that mount and set PIPESHUB_LOCAL_STORAGE_DIR=/home/user/.local in extraEnv:
+each document records its file's full path, so files copied to the new folder
+are not found under their old records.
+{{- end }}
 
 {{- $hadHpa := include "pipeshub-ai.appHpaFromRelease" . }}
 {{- if and (ne (include "pipeshub-ai.hooks.appAutoscaling" .) "true") (or (.Values.autoscaling).enabled $hadHpa) }}
@@ -85,6 +114,13 @@ image has it, or set healthCheck.livenessProbe.path to /api/v1/health.
 
 The app liveness probe asks the deep /api/v1/health, because image.capabilities does not list live-probes.
 Add live-probes to image.capabilities for an image that has it to probe /api/v1/health/live instead.
+{{- end }}
+{{- $appReadyPath := include "pipeshub-ai.appReadinessPath" . }}
+{{- if and (hasPrefix "/api/v1/health/ready" $appReadyPath) (not (eq (include "pipeshub-ai.imageCan" (dict "root" . "cap" "ready-probes")) "true")) }}
+
+The app readiness probe asks {{ $appReadyPath }}, but image.capabilities does not list ready-probes: an image
+without that route answers 404 and the pod never turns ready. Add ready-probes to image.capabilities if the
+image has it, or set healthCheck.readinessProbe.path to /api/v1/health.
 {{- end }}
 {{- if not (include "pipeshub-ai.networkPolicyEnabled" .) }}
 

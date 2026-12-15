@@ -164,6 +164,32 @@ Provider-specific values for the storage classes:
 The chart **refuses to install** when `replicaCount > 1` (or `replicaRange.max > 1`) and persistence is not
 `ReadWriteMany` — to avoid silently leaving replicas stuck on `Multi-Attach`.
 
+With `persistence.enabled`, files kept with Local storage (the default storage
+type) are on this volume (`PIPESHUB_LOCAL_STORAGE_DIR=/data/pipeshub/local-storage`)
+and survive pod restarts. Without it they live in the pod and are lost when it
+restarts, so choose S3 or Azure Blob storage in the app's storage settings.
+
+With more than one app replica the app refuses Local storage, since each pod
+would keep its own files, unless `persistence.accessModes` includes
+`ReadWriteMany`: every pod then mounts the same volume, and the chart tells the
+app so (`PIPESHUB_LOCAL_STORAGE_SHARED=true`). The files are then the same on
+every pod, but moving or deleting a folder is not coordinated across pods, so
+the app keeps warning (start-up log and the health report) that two pods doing
+it at once can leave records pointing at missing files. S3 or Azure Blob
+storage avoids this.
+
+**Upgrading.** Before this change Local storage kept its files under the pod's
+home directory (`/home/user/.local/<mountName>`), an emptyDir, so they did not
+outlive the pod. If you mounted your own volume there (`extraVolumeMounts` /
+`volumeMounts` at `/home/user/.local`), keep that mount and set
+`PIPESHUB_LOCAL_STORAGE_DIR=/home/user/.local` in `extraEnv`. Do not only copy
+the files to `/data/pipeshub/local-storage`: each document records the full
+path of its file (and of each earlier version), so a copy in another folder is
+not found under the old records, and there is no migration of those paths. An
+`extraEnv` entry for that name replaces the chart's value (the chart then also
+leaves `PIPESHUB_LOCAL_STORAGE_SHARED` unset; set it in `extraEnv` too if your
+folder is shared by every pod).
+
 ## App pod count
 
 The app Deployment runs `replicaCount` pods. If a controller you run sets the count instead, give its range in
@@ -920,6 +946,21 @@ keep the old one-pod limit. Otherwise nothing needs to change. A
 `minAvailable` you set yourself is refused only where it would allow no disruption. An empty string in the field
 the budget uses (`minAvailable: ""`, or `maxUnavailable: ""` while `minAvailable` is unset) used to be ignored and is
 now refused.
+
+## App probes
+
+| Probe | Path | Why |
+| --- | --- | --- |
+| startup | `/api/v1/health` | answers once Node does; it never waits for the Python services, so a slow first start (imports, a model download) is not restarted |
+| readiness | `/api/v1/health/ready` when `image.capabilities` lists `ready-probes`, else `/api/v1/health`; `healthCheck.readinessProbe.path` wins | the ready route answers 503 until this pod's query, connectors and indexing services (and the Knowledge Hub read service when it runs) have each answered once, so a new pod gets no traffic while they start |
+| liveness | `/api/v1/health/live` when `image.capabilities` lists `live-probes`, else `/api/v1/health`; `healthCheck.livenessProbe.path` wins | the live route reads no store, so a slow dependency cannot restart a healthy pod |
+
+The ready route is a startup gate: once every local service has answered it stays ready without asking again. A store
+or service that slows down on every pod at once therefore cannot take every pod out of the Service together. A service
+that stops later is restarted by the container's process monitor; `/api/v1/health` and `/api/v1/health/services`
+report the current state. Services whose address is on another host (for example parsing with `parsing.enabled`) are
+not waited for. An image without the ready route answers it 404 and never turns ready: add `ready-probes` to
+`image.capabilities` only for an image whose `ai.pipeshub.capabilities` label lists it.
 
 ## High-Value Features
 

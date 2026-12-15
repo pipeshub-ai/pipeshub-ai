@@ -8238,7 +8238,7 @@ components:
           description: OAuth client ID (unchanged)
         clientSecret:
           type: string
-          description: New client secret (store securely; previous secret is invalidated)
+          description: New client secret (store securely; previous secret is invalidated and tokens issued under it are revoked)
     UpdateOAuthAppResponse:
       type: object
       description: |
@@ -30727,7 +30727,8 @@ components:
             type: string
           description: |
             Present only when there is something to warn about: today, local storage on a deployment that
-            may run more than one app replica (`PIPESHUB_APP_MAX_REPLICAS` above 1).
+            may run more than one app replica (`PIPESHUB_APP_MAX_REPLICAS` above 1), whether or not the
+            replicas share one folder (on a shared folder, folder moves are not coordinated across replicas).
     ServicesHealthResponse:
       type: object
       description: |
@@ -32862,6 +32863,63 @@ paths:
                     type: string
                     enum:
                       - alive
+  /health/ready:
+    get:
+      tags:
+        - Health
+      summary: Readiness of this instance to serve requests
+      description: |
+        Answers `503` until each Python service that runs beside this Node.js process, and that it
+        sends requests to, has answered its own `/health` once with a `2xx` whose `status` is
+        `healthy` or `degraded` (up, with an optional part missing): the query, connectors and
+        indexing services, and the Knowledge Hub read service when one is configured.
+        A service whose address is on another host is not waited for. From then on it answers `200`
+        from memory, without asking any service again, so a slow or unavailable dependency shared by
+        every instance cannot take them all out of rotation; use `GET /health` and
+        `GET /health/services` for the current state. Each service is asked for at most 2 seconds,
+        all at once. Meant for a container orchestrator's readiness probe.
+
+        No authentication is required, and the request is not counted by the rate limiter.
+      operationId: getHealthReady
+      security: []
+      responses:
+        '200':
+          description: Every local service has come up; the instance can serve requests.
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                  - status
+                properties:
+                  status:
+                    type: string
+                    enum:
+                      - ready
+        '503':
+          description: At least one local service has not answered that it is up yet.
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                  - status
+                  - waitingFor
+                properties:
+                  status:
+                    type: string
+                    enum:
+                      - starting
+                  waitingFor:
+                    type: array
+                    description: The services that have not answered that they are up yet.
+                    items:
+                      type: string
+                      enum:
+                        - query
+                        - connector
+                        - indexing
+                        - kh_read
   /csp-report:
     post:
       tags:
@@ -37110,7 +37168,9 @@ paths:
       description: |
         Generates a fresh client secret for an OAuth app. The previous secret is invalidated immediately — any client still presenting it will fail token exchange at `POST /oauth2/token` until updated.
 
-        The new secret is returned in this response **only** and cannot be retrieved later. Pair this call with credential propagation to every integration that uses the app. If the rotation was triggered by a suspected leak, also call `POST /oauth-clients/{appId}/revoke-all-tokens` to invalidate already-issued access and refresh tokens instead of waiting for their natural expiry.
+        The new secret is returned in this response **only** and cannot be retrieved later. Pair this call with credential propagation to every integration that uses the app.
+
+        Every access and refresh token already issued to the app is revoked in the same call, so tokens obtained with the old secret stop working at once; integrations must obtain new tokens with the new secret. There is no need to call `POST /oauth-clients/{appId}/revoke-all-tokens` as well. If the tokens cannot be revoked, the call fails with `500` and returns no secret. The old secret stays invalid and the app accepts no secret until you regenerate it again, which also retries the revocation.
 
         Creator-only, for org admins too: an admin can view, suspend, activate or delete another person's app, but changing it could redirect the codes of everyone who consents to it or mint tokens that act as its creator. An admin gets `404`, as a member does.
       operationId: regenerateOAuthAppSecret
@@ -74534,7 +74594,11 @@ paths:
         Same response shape as GET /toolsets/my-toolsets (pagination, filterCounts, toolsets), except
         there is no `authStatus` filter. Any user who can see the agent may call it (a service-account
         agent is shared with the whole organization as reader); the agent's saved credentials (`auth`)
-        are returned only to users who can edit the agent. Query parameters other than the five below
+        are returned only to users who can edit the agent, and even then masked: every value is `••••••••`
+        except fields the toolset's auth schema declares and does not mark secret (such as a base URL or
+        an email). OAuth client secrets, fields the schema does not declare, and nested objects (stored
+        tokens) are always masked. Sending `••••••••` back on a credentials update keeps the stored value;
+        a masked value cannot be used to authenticate. Query parameters other than the five below
         are dropped without an error, and each parameter may be sent once only.
       operationId: getAgentToolsets
       security:
@@ -85410,9 +85474,10 @@ paths:
             failed capability and its reason.
 
             Saving local storage on a deployment that may run more than one app replica
-            (`PIPESHUB_APP_MAX_REPLICAS` above 1) is refused (`HTTP_BAD_REQUEST`, `Local storage keeps
-            files on each server's own disk, and this deployment runs up to <n> app replicas: ... Use S3
-            or Azure Blob storage, or run a single replica.`).
+            (`PIPESHUB_APP_MAX_REPLICAS` above 1) is refused unless every replica shares the one folder
+            (`PIPESHUB_LOCAL_STORAGE_SHARED` is `true` and `PIPESHUB_LOCAL_STORAGE_DIR` is set)
+            (`HTTP_BAD_REQUEST`, `Local storage keeps files on each server's own disk, and this deployment
+            runs up to <n> app replicas: ... Use S3 or Azure Blob storage, or run a single replica.`).
 
             A local storage `mountName` that is not one folder name is refused (`VALIDATION_ERROR`,
             `A mount name is one folder name of at most 255 bytes: no /, \ or :, no control characters, not
@@ -85588,11 +85653,18 @@ paths:
             Every string is trimmed before validation, so text of only whitespace counts as
             empty.
 
+            `error_code: credential_reentry_required` (`CredentialReentryRequiredError`) when the
+            `host` or `port` changes while `username` or `password` is sent as the mask
+            `****************`: the saved login is not sent to a new host or port (the port also picks
+            TLS). Send them in full. Host names are compared ignoring case and a trailing dot.
+
             Also returned, before authentication, when a query value, or any string in a JSON or form-encoded body, looks like markup to the app-wide XSS filter: an HTML tag, a script tag, `<iframe`, `<object`, `<embed` or `<svg` tag, a word starting with `on` followed by `=` (meant for inline event handlers such as `onerror=`, it also catches plain text such as `one=1`), a `javascript:` or `data:text/html` URL, an encoded script tag (`&lt;script`, `%3cscript`), or any string longer than 100,000 characters (`HTTP_BAD_REQUEST`, "HTML tags, scripts, and XSS content are not allowed in ...", naming the field or query parameter; a string over 100,000 characters is refused as too long instead). A JSON body that does not parse is refused the same way, also before authentication (`HTTP_BAD_REQUEST`, "The request body is not valid JSON.").
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/ErrorResponse'
+                oneOf:
+                  - $ref: '#/components/schemas/ErrorResponse'
+                  - $ref: '#/components/schemas/CredentialReentryRequiredError'
         '401':
           description: Unauthorized
           content:
@@ -88302,6 +88374,11 @@ paths:
             unreachable one 500 with the same body. A missing API key for serper, tavily, exa
             or brave is refused by the health check itself, before any outside call.
 
+            `error_code: credential_reentry_required` (`CredentialReentryRequiredError`) when
+            `apiKey` is sent as the mask `****************` while `provider` or
+            `configuration.baseUrl` changes: the saved key is not sent to a new address. Send the
+            key in full. Nothing is checked or stored.
+
             Also returned, before authentication, when a query value, or any string in a JSON or form-encoded body, looks like markup to the app-wide XSS filter: an HTML tag, a script tag, `<iframe`, `<object`, `<embed` or `<svg` tag, a word starting with `on` followed by `=` (meant for inline event handlers such as `onerror=`, it also catches plain text such as `one=1`), a `javascript:` or `data:text/html` URL, an encoded script tag (`&lt;script`, `%3cscript`), or any string longer than 100,000 characters (`HTTP_BAD_REQUEST`, "HTML tags, scripts, and XSS content are not allowed in ...", naming the field or query parameter; a string over 100,000 characters is refused as too long instead). A JSON body that does not parse is refused the same way, also before authentication (`HTTP_BAD_REQUEST`, "The request body is not valid JSON.").
           content:
             application/json:
@@ -88309,6 +88386,7 @@ paths:
                 oneOf:
                   - $ref: '#/components/schemas/ErrorResponse'
                   - $ref: '#/components/schemas/WebSearchHealthCheckError'
+                  - $ref: '#/components/schemas/CredentialReentryRequiredError'
         '408':
           description: |
             The provider health check did not get an answer in time (DuckDuckGo within 20

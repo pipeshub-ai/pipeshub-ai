@@ -181,6 +181,11 @@ export class OAuthAuthMiddleware {
         throw new InvalidTokenError('Token carries no scopes');
       }
 
+      // A token is minted for an account of an org; one naming none is refused before anything is read for it.
+      if (typeof payload.orgId !== 'string' || payload.orgId === '') {
+        throw new InvalidTokenError('Token names no organization');
+      }
+
       await asToken(payload, () => assertDelegatedTokenStillHolds(payload));
 
       // The organisation the token names must still exist (a removed organisation's tokens stop with it).
