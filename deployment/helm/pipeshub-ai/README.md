@@ -851,11 +851,18 @@ is `log` (empty means `deny`). So `parsing.enabled=true` also needs one of:
   can reach the API is trusted.
 
 With `parsing.nodeEndpoint` pointing at a Node app in another release, the settings above configure this
-release's app, not the one the parsing pods call. On that release's app, trust the parsing pods' pod network
-(`config.internalRoutesTrustedCidrs`) for the paid-result prefix only (`config.internalRoutesTrustedPaths`, which must
-cover `/api/v1/document/internal/paid-results/`), and restrict its ingress on 3001 to the sources you trust, with a
-network policy that its CNI enforces. This chart cannot see that release, so a missing setting there shows only as
-404s from the paid-result routes. Also allow the address in `networkPolicy.extraEgress` here.
+release's app, not the one the parsing pods call. On that release's app, set `config.internalRoutesTrustedCidrs` to
+the parsing pods' pod network **and** `config.internalRoutesTrustedPaths` to a list that covers
+`/api/v1/document/internal/paid-results/`, and restrict its ingress on 3001 to the sources you trust, with a network
+policy its CNI enforces. This chart cannot see that release, and each omission there fails differently:
+
+- Pod network not trusted (in deny mode): the guard answers the paid-result calls with 404.
+- Trusted CIDRs set but `config.internalRoutesTrustedPaths` empty: the guard admits the trusted network on every
+  `/internal/` route, not only the paid-result routes (this chart fills the paid-result prefix only in a release that runs
+  parsing). The calls succeed, which hides the gap.
+- A path list that does not cover the paid-result prefix: 404 again.
+- Ingress on 3001 left open: anyone the CIDRs already trust reaches it.
+- `networkPolicy.extraEgress` missing on this release: the connection is dropped (no HTTP answer).
 
 The chart refuses to render without one, and its error names what to set.
 `values-local.yaml` sets `parsing.podCidrs` to kind's and minikube's pod CIDR
