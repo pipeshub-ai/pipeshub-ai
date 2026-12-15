@@ -9994,6 +9994,7 @@
     "memory_extraction": 1
    },
    "unmatchedTestGlobs": [
+    "backend/nodejs/apps/tests/modules/agent-harness/support/memory-parts-e2e.ts",
     "backend/nodejs/apps/tests/modules/agent-harness/fixtures/memory-recall-golden.json"
    ],
    "unmatchedSourceGlobs": [],
