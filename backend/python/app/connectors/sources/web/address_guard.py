@@ -93,15 +93,16 @@ def _resolve_allowed_host(url: str) -> PublicTarget:
     return PublicTarget(parts.scheme, host, port, addresses)
 
 
-async def resolve_target(url: str) -> PublicTarget | None:
+async def resolve_target(url: str, *, operator_hosts: bool = True) -> PublicTarget | None:
     """The checked address to send a request for ``url`` to; None when its host doesn't resolve.
+    ``operator_hosts=False`` (a personal connector) ignores ``WEB_CONNECTOR_ALLOWED_HOSTS``.
 
     Raises:
         UnsafeAddressError: if the URL can't be fetched or any address it resolves to is blocked.
     """
     try:
         parts = urlsplit(url)
-        allowed = parts.scheme in _DEFAULT_PORTS and _host_allowed(parts.hostname)
+        allowed = operator_hosts and parts.scheme in _DEFAULT_PORTS and _host_allowed(parts.hostname)
     except ValueError as e:
         raise UnsafeAddressError(f"{url!r} is not a valid URL") from e
     if allowed:
@@ -119,7 +120,7 @@ async def resolve_target(url: str) -> PublicTarget | None:
         raise UnsafeAddressError(str(e)) from e
 
 
-def check_proxied_target(url: str) -> None:
+def check_proxied_target(url: str, *, operator_hosts: bool = True) -> None:
     """``resolve_target``'s check for a request sent through the deployment's proxy, for code
     that runs off the event loop. A host that doesn't resolve here passes: the proxy resolves it.
 
@@ -128,7 +129,7 @@ def check_proxied_target(url: str) -> None:
     """
     try:
         parts = urlsplit(url)
-        if parts.scheme in _DEFAULT_PORTS and _host_allowed(parts.hostname):
+        if operator_hosts and parts.scheme in _DEFAULT_PORTS and _host_allowed(parts.hostname):
             _resolve_allowed_host(url)
         else:
             resolve_public_http_target(url)
@@ -142,10 +143,10 @@ def check_proxied_target(url: str) -> None:
         raise UnsafeAddressError(f"{url!r} has an invalid port or address") from e
 
 
-async def is_unsafe_url(url: str) -> bool:
+async def is_unsafe_url(url: str, *, operator_hosts: bool = True) -> bool:
     """Whether ``url`` must not be requested; a host that doesn't resolve is left to the fetch to fail."""
     try:
-        await resolve_target(url)
+        await resolve_target(url, operator_hosts=operator_hosts)
     except UnsafeAddressError:
         return True
     return False
@@ -424,7 +425,9 @@ async def _connect_checked(pin: PublicTarget) -> tuple[asyncio.StreamReader, asy
         raise
 
 
-async def _serve_proxy_client(client_reader: asyncio.StreamReader, client_writer: asyncio.StreamWriter) -> None:
+async def _serve_proxy_client(
+    client_reader: asyncio.StreamReader, client_writer: asyncio.StreamWriter, *, operator_hosts: bool = True,
+) -> None:
     try:
         head = await asyncio.wait_for(client_reader.readuntil(b"\r\n\r\n"), timeout=30)
         request_line, *header_lines = head[:-4].split(b"\r\n")
@@ -432,13 +435,13 @@ async def _serve_proxy_client(client_reader: asyncio.StreamReader, client_writer
         url = f"https://{target}/" if method == "CONNECT" else target
         upstream = web_fetch_proxy(url)
         if upstream is not None:
-            await asyncio.to_thread(check_proxied_target, url)
+            await asyncio.to_thread(check_proxied_target, url, operator_hosts=operator_hosts)
             if method == "CONNECT":
                 upstream_reader, upstream_writer = await _tunnel_upstream(upstream, target)
             else:
                 upstream_reader, upstream_writer = await _connect_upstream(upstream)
         else:
-            pin = await resolve_target(url)
+            pin = await resolve_target(url, operator_hosts=operator_hosts)
             if pin is None:
                 raise UnsafeAddressError(f"{url!r} did not resolve")
             upstream_reader, upstream_writer = await _connect_checked(pin)
@@ -455,8 +458,11 @@ async def _serve_proxy_client(client_reader: asyncio.StreamReader, client_writer
     await asyncio.gather(_pipe(client_reader, upstream_writer), _pipe(upstream_reader, client_writer))
 
 
-async def start_guard_proxy() -> asyncio.Server:
+async def start_guard_proxy(*, operator_hosts: bool = True) -> asyncio.Server:
     """An HTTP proxy on loopback for the headless browser. Chromium sends every request through it,
     redirect hops, subresources and WebSockets included, and it connects only to an address that
-    passed the check, so the browser can't reach an internal address or be moved by a second DNS answer."""
-    return await asyncio.start_server(_serve_proxy_client, "127.0.0.1", 0, limit=_PROXY_HEAD_LIMIT)
+    passed the check, so the browser can't reach an internal address or be moved by a second DNS answer.
+    ``operator_hosts=False`` (pages a personal connector loads) ignores ``WEB_CONNECTOR_ALLOWED_HOSTS``."""
+    return await asyncio.start_server(
+        functools.partial(_serve_proxy_client, operator_hosts=operator_hosts), "127.0.0.1", 0, limit=_PROXY_HEAD_LIMIT,
+    )

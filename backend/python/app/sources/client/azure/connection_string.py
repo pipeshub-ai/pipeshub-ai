@@ -1,4 +1,5 @@
 import base64
+from urllib.parse import urlsplit
 
 from app.sources.client.http.address_guard import url_save_problem
 
@@ -46,10 +47,17 @@ def account_key_problem(connection_string: str, client_cls: type) -> str | None:
 
 
 def endpoint_problem(connection_string: str, client_cls: type, *, public_only: bool) -> str | None:
-    """Why the endpoint the SDK would call (``client_cls``'s parse of the connection string) may
-    not be saved for this scope, else None. See ``url_save_problem``."""
+    """Why an endpoint the SDK would call (``client_cls``'s parse of the connection string) may
+    not be saved for this scope, else None. See ``url_save_problem``. The secondary endpoint
+    (``BlobSecondaryEndpoint``, RA-GRS reads) is held to the same rule as the primary."""
     try:
-        url = client_cls.from_connection_string(connection_string).url
+        client = client_cls.from_connection_string(connection_string)
     except ValueError:
         return None  # malformed: the client build reports it
-    return url_save_problem(url, public_only=public_only)
+    # The SDK keeps a secondary given in the string as a whole URL, a derived one as a host name.
+    secondary = client.secondary_hostname or ""
+    if secondary and "://" not in secondary:
+        secondary = f"{urlsplit(client.url).scheme}://{secondary}"
+    return url_save_problem(client.url, public_only=public_only) or (
+        url_save_problem(secondary, public_only=public_only) if secondary else None
+    )

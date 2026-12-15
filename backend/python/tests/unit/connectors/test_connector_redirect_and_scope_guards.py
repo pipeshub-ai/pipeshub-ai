@@ -19,12 +19,14 @@ marker on 127.0.0.1 counts every request that reaches it.
 from __future__ import annotations
 
 import asyncio
+import contextlib
+import ipaddress
 import logging
 import socket
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import TYPE_CHECKING
-from unittest.mock import MagicMock, patch
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 from aiobotocore.config import AioConfig
@@ -72,7 +74,7 @@ class _Servers:
                 self.send_header("Content-Length", "0")
                 self.end_headers()
 
-            do_HEAD = do_GET
+            do_HEAD = do_POST = do_GET
 
             def log_message(self, *_a: object) -> None:
                 pass
@@ -340,3 +342,459 @@ class TestGitLabOrgAppOrigin:
         monkeypatch.setattr(oauth_config, "fetch_oauth_config_by_id", org_app)
         auth = {"connectorScope": "personal", "connectorType": "GitLab Personal", "oauthConfigId": "app1", "instanceUrl": typed}
         assert await oauth_config.oauth_app_public_only(auth, MagicMock(), logging.getLogger("t")) is public_only
+
+
+# ---------------------------------------------------------------------------
+# Review follow-ups (GHSA-w45m)
+# ---------------------------------------------------------------------------
+
+_INTERNAL = "internal.test"  # a host an admin listed in WEB_CONNECTOR_ALLOWED_HOSTS
+
+
+@pytest.fixture
+def operator_host(servers: _Servers, monkeypatch: pytest.MonkeyPatch) -> str:
+    """``internal.test`` listed in WEB_CONNECTOR_ALLOWED_HOSTS and answering the marker (loopback),
+    which the operator list opens to a team crawl. Returns the marker URL under that name."""
+    gai = socket.getaddrinfo
+    monkeypatch.setattr(
+        socket, "getaddrinfo", lambda host, *a, **k: gai("127.0.0.1" if host == _INTERNAL else host, *a, **k),
+    )
+    monkeypatch.setenv(web_guard.ALLOWED_HOSTS_ENV, _INTERNAL)
+    web_guard._allowed_hosts.cache_clear()
+    yield f"http://{_INTERNAL}:{servers.marker_port}/latest/meta-data/iam"
+    web_guard._allowed_hosts.cache_clear()
+
+
+async def _through_proxy(proxy_port: int, url: str) -> bytes:
+    reader, writer = await asyncio.open_connection("127.0.0.1", proxy_port)
+    try:
+        writer.write(f"GET {url} HTTP/1.1\r\nHost: {_INTERNAL}\r\n\r\n".encode())
+        await writer.drain()
+        return await asyncio.wait_for(reader.read(), timeout=5)
+    finally:
+        writer.close()
+
+
+def _connector(cls: type, scope: str) -> object:
+    processor = MagicMock()
+    processor.org_id = "org-1"
+    return cls(logging.getLogger("t"), processor, MagicMock(), MagicMock(), "conn-1", scope, "user-1")
+
+
+class TestWebAndRSSFollowTheScope:
+    """WEB_CONNECTOR_ALLOWED_HOSTS opens internal hosts to an admin's (team) crawl, never to a
+    member's personal Web or RSS connector: not through the session, the fetch fallbacks, the
+    pre-checks or the headless browser's guard proxy."""
+
+    @pytest.mark.parametrize(("scope", "operator_hosts"), [("personal", False), ("team", True), ("", False)])
+    def test_connector_takes_its_scope(self, scope: str, operator_hosts: bool) -> None:
+        from app.connectors.sources.rss.connector import RSSConnector
+        from app.connectors.sources.web.connector import WebConnector
+
+        for cls in (WebConnector, RSSConnector):
+            assert _connector(cls, scope)._operator_hosts is operator_hosts
+
+    def test_every_fetch_in_the_connectors_passes_the_rule(self) -> None:
+        import ast
+        import inspect
+
+        from app.connectors.sources.rss import connector as rss
+        from app.connectors.sources.web import connector as web
+
+        checked = 0
+        for module in (web, rss):
+            for node in ast.walk(ast.parse(inspect.getsource(module))):
+                if not isinstance(node, ast.Call):
+                    continue
+                name = getattr(node.func, "id", getattr(node.func, "attr", ""))
+                if name in {"fetch_url_with_fallback", "is_unsafe_url", "create_guarded_session"} or (
+                    name == "fetch" and any(k.arg == "context_key" for k in node.keywords)
+                ):
+                    checked += 1
+                    passed = {k.arg: ast.unparse(k.value) for k in node.keywords}
+                    assert passed.get("operator_hosts") == "self._operator_hosts", (
+                        f"{module.__name__}:{node.lineno} {name}() does not pass the connector's rule"
+                    )
+        assert checked >= 15, "the scan found too few calls to mean anything"
+
+    async def test_precheck(self, operator_host: str) -> None:
+        assert await web_guard.is_unsafe_url(operator_host) is False
+        assert await web_guard.is_unsafe_url(operator_host, operator_hosts=False) is True
+
+    @pytest.mark.parametrize("browser_like", [False, True], ids=["aiohttp", "curl-cloudscraper-aiohttp"])
+    async def test_fetch_fallback(self, servers: _Servers, operator_host: str, browser_like: bool) -> None:
+        from app.connectors.sources.web.fetch_strategy import fetch_url_with_fallback
+
+        async with web_guard.create_guarded_session(operator_hosts=False) as session:
+            result = await fetch_url_with_fallback(
+                operator_host, session, logging.getLogger("t"), operator_hosts=False, browser_like=browser_like,
+                max_retries_per_strategy=1, timeout=5,
+            )
+        assert result is None or result.content_bytes != _MARKER_BODY
+        assert servers.marker_hits == []
+        async with web_guard.create_guarded_session() as session:
+            result = await fetch_url_with_fallback(
+                operator_host, session, logging.getLogger("t"), browser_like=False, timeout=5,
+            )
+        assert result is not None and result.content_bytes == _MARKER_BODY, "a team crawl keeps the operator's hosts"
+
+    async def test_browser_guard_proxy(self, servers: _Servers, operator_host: str) -> None:
+        from app.connectors.sources.web.crawl4ai_fetcher import Crawl4AIFetcher
+
+        fetcher = Crawl4AIFetcher()
+        await fetcher._start_proxy()
+        fetcher._loop = asyncio.get_running_loop()
+        try:
+            personal = fetcher._config_for(browser_like=True, context_key="c1", operator_hosts=False).proxy_config
+            team = fetcher._config_for(browser_like=True, context_key="c1").proxy_config
+            assert personal.server != team.server
+            port = lambda server: int(server.rsplit(":", 1)[1])  # noqa: E731
+            assert b"403 Forbidden" in await _through_proxy(port(personal.server), operator_host)
+            assert servers.marker_hits == []
+            assert _MARKER_BODY in await _through_proxy(port(team.server), operator_host)
+        finally:
+            fetcher._loop = None
+            await fetcher._close_proxy()
+
+
+class _Proxy:
+    """A forward proxy that answers for any host: with a ``target``, the redirector (``redirector.test``,
+    or a token request) redirects to it; anything else is counted as reached and answered with the marker body."""
+
+    def __init__(self, target: str | None = None) -> None:
+        self.reached: list[str] = []
+        self.redirected: list[str] = []
+        reached, redirected = self.reached, self.redirected
+
+        class Handler(BaseHTTPRequestHandler):
+            def do_GET(self) -> None:
+                # The redirector by name (aiohttp), or by its checked address (the pinned GCS token request).
+                if target and ("redirector.test" in self.path or self.path.endswith("/token")):
+                    redirected.append(self.path)
+                    self.send_response(307)
+                    self.send_header("Location", target)
+                    self.send_header("Content-Length", "0")
+                    self.end_headers()
+                    return
+                reached.append(self.path)
+                self.send_response(200)
+                self.send_header("Content-Length", str(len(_MARKER_BODY)))
+                self.end_headers()
+                self.wfile.write(_MARKER_BODY)
+
+            do_POST = do_HEAD = do_GET
+
+            def log_message(self, *_a: object) -> None:
+                pass
+
+        self._server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self.url = f"http://127.0.0.1:{self._server.server_address[1]}"
+        threading.Thread(target=self._server.serve_forever, daemon=True).start()
+
+    def close(self) -> None:
+        self._server.shutdown()
+        self._server.server_close()
+
+
+class TestMinIOTeamBehindProxy:
+    """A team MinIO connector keeps HTTP(S)_PROXY; a redirect's host name is still checked here,
+    though the proxy, not the session's resolver, looks it up."""
+
+    @pytest.mark.parametrize(
+        ("name", "answer", "block"),
+        [("minio-internal.test", "10.0.0.5", "true"), ("metadata.test", "169.254.169.254", "")],
+        ids=["private-name-block-on", "metadata-name"],
+    )
+    async def test_redirect_to_a_private_name_never_reaches_the_proxy(
+        self, servers: _Servers, monkeypatch: pytest.MonkeyPatch, name: str, answer: str, block: str,
+    ) -> None:
+        from app.sources.external.minio.minio import MinIODataSource
+
+        proxy = _Proxy(f"http://{name}/bkt/obj")
+        try:
+            monkeypatch.setenv("HTTP_PROXY", proxy.url)
+            monkeypatch.setenv(PRIVATE_ADDRESS_SWITCH_ENV, block)
+            gai = socket.getaddrinfo
+            monkeypatch.setattr(
+                socket, "getaddrinfo",
+                lambda host, *a, **k: [(socket.AF_INET, socket.SOCK_STREAM, 6, "", (answer, a[0] if a else 0))]
+                if host == name else gai(host, *a, **k),
+            )
+            rest = _minio_rest(f"http://redirector.test:{servers.redirector_port}", public_only=False)
+            response = await MinIODataSource(minio_client.MinIOClient(rest)).get_object(Bucket="bkt", Key="obj")
+            assert not response.success
+            assert proxy.redirected, "the request never left, so this tests nothing"
+            assert proxy.reached == [], "the redirect's host went to the proxy unchecked"
+        finally:
+            proxy.close()
+
+    async def test_the_endpoint_still_goes_through_the_proxy(
+        self, servers: _Servers, monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        proxy = _Proxy()
+        try:
+            monkeypatch.setenv("HTTP_PROXY", proxy.url)
+            monkeypatch.delenv(PRIVATE_ADDRESS_SWITCH_ENV, raising=False)
+            rest = _minio_rest("http://s3.redirector.test:9000", public_only=False)
+            async with await rest.get_s3_client() as s3:
+                with pytest.raises(Exception):  # noqa: B017 - the marker body is no S3 answer
+                    await s3.list_buckets()
+            assert proxy.reached, "a team connector keeps the deployment's proxy"
+        finally:
+            proxy.close()
+
+    async def test_real_path_with_the_connector_retry_budget(
+        self, servers: _Servers, monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """The connector's retry budget is the session's default config; the guard must survive
+        the merge with it, on every retry."""
+        from app.sources.external.minio.minio import MinIODataSource
+
+        monkeypatch.delenv(PRIVATE_ADDRESS_SWITCH_ENV, raising=False)
+        rest = minio_client.MinIORESTClientViaAccessKey(
+            access_key_id="AKIADUMMY", secret_access_key="dummysecret",
+            endpoint_url=f"http://redirector.test:{servers.redirector_port}",
+            bucket_name="bkt", use_ssl=False, verify_ssl=False, public_only=False,
+        )
+        rest.get_session().set_default_client_config(AioConfig(retries={"mode": "standard", "total_max_attempts": 3}))
+        source = MinIODataSource(minio_client.MinIOClient(rest))
+        async with source._client() as s3:
+            assert s3.meta.config.retries["total_max_attempts"] == 3
+            assert s3.meta.config.http_session_cls.func is minio_client._GuardedAIOHTTPSession
+        response = await source.get_object(Bucket="bkt", Key="obj")
+        assert not response.success
+        assert len([h for h in servers.hits if h[0] == "redirector"]) >= 2, "retries ran"
+        assert servers.marker_hits == []
+
+
+class TestGCSTokenRedirect:
+    """A public token_uri that redirects inward: the refresh session checks every hop, behind an
+    environment proxy too, so the token request never reaches the redirect's target."""
+
+    @pytest.mark.parametrize("proxied", [False, True], ids=["direct", "env-proxy"])
+    @pytest.mark.parametrize(("public_only", "block"), _SCOPES)
+    def test_refresh_never_follows_inward(
+        self, servers: _Servers, monkeypatch: pytest.MonkeyPatch, public_only: bool, block: str, proxied: bool,
+    ) -> None:
+        import app.sources.client.gcs.gcs as gcs
+        import app.sources.client.http.address_guard as http_guard
+        from app.utils.url_fetcher import PublicTarget
+
+        monkeypatch.setenv(PRIVATE_ADDRESS_SWITCH_ENV, block)
+        real = http_guard.resolve_public_http_target
+        monkeypatch.setattr(
+            http_guard, "resolve_public_http_target",
+            lambda url, **kw: PublicTarget("http", "redirector.test", servers.redirector_port, (ipaddress.ip_address("127.0.0.1"),))
+            if _is_redirector(url) else real(url, **kw),
+        )
+        monkeypatch.setattr(gcs, "check_url_allowed", lambda *_a, **_k: None)
+        proxy = _Proxy("http://169.254.169.254/computeMetadata/v1/") if proxied else None
+        try:
+            if proxy:
+                monkeypatch.setenv("HTTP_PROXY", proxy.url)
+            client = gcs.GCSRESTClientViaServiceAccount(
+                _service_account(f"http://redirector.test:{servers.redirector_port}/token"), public_only=public_only,
+            )
+            session = client.get_client()._http
+            with pytest.raises(Exception) as refused:  # noqa: B017 - the guard's refusal, wrapped by google-auth
+                session.credentials.refresh(session._auth_request)
+            assert "MARKER" not in str(refused.value)
+            assert servers.marker_hits == []
+            if proxy:
+                assert proxy.redirected, "the token request never reached the proxy, so this tests nothing"
+                assert proxy.reached == []
+            else:
+                assert any(h[0] == "redirector" for h in servers.hits), "the request never left, so this tests nothing"
+        finally:
+            if proxy:
+                proxy.close()
+
+
+class TestAzureSecondaryEndpoint:
+    def test_checked_at_save(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        from azure.storage.blob import BlobServiceClient
+        from azure.storage.fileshare import ShareServiceClient
+
+        from app.sources.client.azure.connection_string import endpoint_problem
+
+        monkeypatch.delenv(PRIVATE_ADDRESS_SWITCH_ENV, raising=False)
+        base = "DefaultEndpointsProtocol=https;AccountName=a;AccountKey=ZHVtbXlrZXk=;"
+        for cls, service in ((BlobServiceClient, "Blob"), (ShareServiceClient, "File")):
+            primary = f"{service}Endpoint=https://a.{service.lower()}.example.com/;"
+            for secondary in ("http://10.0.0.5:10000/a", "10.0.0.5:10000", "https://169.254.169.254/"):
+                cs = f"{base}{primary}{service}SecondaryEndpoint={secondary}"
+                assert endpoint_problem(cs, cls, public_only=True), f"personal saved secondary {secondary}"
+            cs = f"{base}{primary}{service}SecondaryEndpoint=http://10.0.0.5:10000/a"
+            assert endpoint_problem(cs, cls, public_only=False) is None
+            cs = f"{base}{primary}{service}SecondaryEndpoint=http://127.0.0.1:10000/a"
+            assert endpoint_problem(cs, cls, public_only=False), "team saved a loopback secondary"
+            assert endpoint_problem(f"{base}EndpointSuffix=core.windows.net", cls, public_only=True) is None
+
+    @pytest.mark.parametrize("public_only", [True, False], ids=["personal", "team"])
+    async def test_secondary_requests_go_through_the_guard(
+        self, servers: _Servers, monkeypatch: pytest.MonkeyPatch, public_only: bool,
+    ) -> None:
+        monkeypatch.delenv(PRIVATE_ADDRESS_SWITCH_ENV, raising=False)
+        cs = (
+            "DefaultEndpointsProtocol=http;AccountName=acct;AccountKey=ZHVtbXlrZXk=;"
+            f"BlobEndpoint=http://redirector.test:{servers.redirector_port}/acct;"
+            f"BlobSecondaryEndpoint=127.0.0.1:{servers.marker_port}"
+        )
+        rest = azure_blob.AzureBlobRESTClient(
+            azure_blob.AzureBlobConnectionStringConfig(azureBlobConnectionString=cs), public_only=public_only,
+        )
+        client = await rest.get_async_blob_service_client()
+        try:
+            # get_service_stats is sent to the secondary only.
+            with pytest.raises(Exception):  # noqa: B017 - the SDK's error, or the time limit
+                await asyncio.wait_for(client.get_service_stats(), timeout=5)
+        finally:
+            await client.close()
+        assert servers.marker_hits == []
+
+
+class TestGitLabTokenExchangeAndRefresh:
+    """A personal connector linked to an org app: its token exchange and refresh go to the app's
+    server, never to an instance URL the person typed (another port, an address, ``\\@`` tricks)."""
+
+    _APP = {
+        "_id": "app1", "orgId": "o1",
+        "config": {"instanceUrl": "https://gitlab.example.com", "clientId": "cid", "clientSecret": "sec"},
+    }
+    _TYPED = ["https://gitlab.example.com:8443", "https://10.0.0.5", "https://10.0.0.5\\@gitlab.example.com"]
+
+    @pytest.mark.parametrize("typed", _TYPED)
+    async def test_exchange_goes_to_the_app(self, typed: str) -> None:
+        from app.connectors.api import router
+        from app.utils.oauth_config import get_oauth_config
+
+        auth = {"oauthConfigId": "app1", "connectorScope": "personal", "instanceUrl": typed,
+                "tokenUrl": f"{typed}/oauth/token", "authorizeUrl": f"{typed}/oauth/authorize"}
+        with patch.object(router, "resolve_shared_oauth_config_for_flow", AsyncMock(return_value=self._APP)):
+            flow = await router._build_oauth_flow_config(
+                auth, "GITLAB", "o1", MagicMock(), logging.getLogger("t"), registry_type="GitLab",
+                user_id="u1", connector={"scope": "personal", "createdBy": "u1"},
+            )
+        config = get_oauth_config(flow)
+        assert config.token_url.startswith("https://gitlab.example.com/"), config.token_url
+        assert config.authorize_url.startswith("https://gitlab.example.com/"), config.authorize_url
+
+    @pytest.mark.parametrize("typed", _TYPED)
+    async def test_refresh_goes_to_the_app(self, typed: str) -> None:
+        from app.connectors.core.base.token_service.token_refresh_service import TokenRefreshService
+        from app.utils.oauth_config import get_oauth_config
+
+        service = TokenRefreshService.__new__(TokenRefreshService)
+        service.logger = logging.getLogger("t")
+        service._fetch_shared_oauth_config = AsyncMock(return_value=self._APP)
+        auth = {"oauthConfigId": "app1", "connectorScope": "personal", "instanceUrl": typed,
+                "clientId": "mine", "clientSecret": "mine", "tokenUrl": f"{typed}/oauth/token"}
+        flow = await service._build_complete_oauth_config("c1", "GITLAB", auth)
+        assert get_oauth_config(flow).token_url.startswith("https://gitlab.example.com/")
+
+    async def test_refresh_with_the_persons_own_credentials_is_public_only(self) -> None:
+        """An org app without credentials: the refresh falls back to the connector's own client and
+        URLs, which the app does not vouch for."""
+        from app.connectors.core.base.token_service.token_refresh_service import TokenRefreshService
+        from app.utils.oauth_config import get_oauth_config
+
+        service = TokenRefreshService.__new__(TokenRefreshService)
+        service.logger = logging.getLogger("t")
+        service._fetch_shared_oauth_config = AsyncMock(return_value={**self._APP, "config": {"instanceUrl": "https://gitlab.example.com"}})
+        auth = {"oauthConfigId": "app1", "connectorScope": "personal", "instanceUrl": "https://10.0.0.5",
+                "clientId": "mine", "clientSecret": "mine", "tokenUrl": "https://10.0.0.5/oauth/token"}
+        flow = await service._build_complete_oauth_config("c1", "GITLAB", auth)
+        assert get_oauth_config(flow).public_only is True
+
+
+class TestSmallAddressRules:
+    def test_site_local_ipv6_is_not_public(self) -> None:
+        from app.utils.url_fetcher import _ip_is_blocked
+
+        for address in ("fec0::1", "feff:ffff::1"):
+            assert _ip_is_blocked(ipaddress.ip_address(address)), address
+            # The deployment's network, like ULA: allowed where private addresses are.
+            assert not _ip_is_blocked(ipaddress.ip_address(address), allow_private=True), address
+        assert not _ip_is_blocked(ipaddress.ip_address("2606:4700::1"))
+
+    def test_public_only_sends_no_name_to_the_proxy(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        from app.sources.client.http.address_guard import AddressNotAllowedError, check_url_allowed
+
+        monkeypatch.setenv("HTTPS_PROXY", "http://proxy.test:3128")
+        monkeypatch.setenv("PIPESHUB_PROXY_ALLOWED_HOSTS", "only-the-proxy.test")
+        monkeypatch.delenv(PRIVATE_ADDRESS_SWITCH_ENV, raising=False)
+
+        def unresolvable(*_a: object, **_k: object) -> list:
+            raise socket.gaierror(socket.EAI_NONAME, "not known")
+
+        monkeypatch.setattr(socket, "getaddrinfo", unresolvable)
+        url = "https://only-the-proxy.test/"
+        check_url_allowed(url)  # the deployment rule: the operator's listed name goes to the proxy
+        with pytest.raises(AddressNotAllowedError):
+            check_url_allowed(url, allow_private=False)
+
+
+class _Built(Exception):
+    """Stops the connector once it has asked for its client."""
+
+
+_ATLASSIAN = [
+    ("jira_cloud.connector", "JiraConnector", ("team", "personal")),
+    ("jira_cloud_personal.connector", "JiraCloudPersonalConnector", ("personal",)),
+    ("jira_data_center.connector", "JiraDataCenterConnector", ("team", "personal")),
+    ("jira_data_center_personal.connector", "JiraDataCenterPersonalConnector", ("personal",)),
+    ("confluence_cloud.connector", "ConfluenceConnector", ("team", "personal")),
+    ("confluence_datacenter.connector", "ConfluenceDataCenterConnector", ("team", "personal")),
+    ("confluence_datacenter_personal.connector", "ConfluenceDataCenterPersonalConnector", ("personal",)),
+]
+# EE's own subclasses swap in its client builders; present in the EE tree only.
+_EE_ATLASSIAN = [
+    ("app.ee.connectors.sources.atlassian.jira_cloud.connector", "EEJiraConnector", ("team", "personal")),
+    ("app.ee.connectors.sources.atlassian.confluence_cloud.connector", "EEConfluenceConnector", ("team", "personal")),
+]
+
+
+def _atlassian_cases() -> list[object]:
+    import importlib.util
+
+    cases = [(f"app.connectors.sources.atlassian.{m}", c, s) for m, c, s in _ATLASSIAN]
+    if importlib.util.find_spec("app.ee.connectors") is not None:
+        cases += _EE_ATLASSIAN
+    return [pytest.param(m, c, scope, id=f"{c}-{scope}") for m, c, scopes in cases for scope in scopes]
+
+
+class TestAtlassianConnectorsPassTheirScope:
+    """Every Jira and Confluence connector, EE's twins included, builds its client with its own
+    scope's rule: a team connector keeps the deployment rule, a personal one is public only."""
+
+    @pytest.mark.parametrize(("module", "name", "scope"), _atlassian_cases())
+    async def test_client_gets_the_scope_rule(self, module: str, name: str, scope: str) -> None:
+        import importlib
+
+        from app.connectors.core.address_policy import public_only_for_scope
+        from app.sources.client.confluence.confluence import ConfluenceClient
+        from app.sources.client.jira.jira import JiraClient
+
+        seen: list[object] = []
+
+        async def build(*_a: object, **kwargs: object) -> None:
+            seen.append(kwargs.get("public_only", "missing"))
+            raise _Built
+
+        cls = getattr(importlib.import_module(module), name)
+        connector = _connector(cls, scope)
+        connector.config_service.get_config = AsyncMock(
+            return_value={"auth": {"authType": "API_TOKEN", "baseUrl": "https://jira.example.com", "apiToken": "pat"}},
+        )
+        connector._client_resilience = AsyncMock(return_value=None)
+        with patch.object(JiraClient, "build_from_services", build), \
+             patch.object(ConfluenceClient, "build_from_services", build):
+            for builder in ("_build_jira_client", "_build_confluence_client"):
+                if hasattr(connector, builder):
+                    with pytest.raises(_Built):
+                        await getattr(connector, builder)()
+                    break
+            else:
+                with contextlib.suppress(Exception):  # init wraps the stop in its own error
+                    await connector.init()
+        assert seen == [public_only_for_scope(scope)], f"{name} ({scope}) built its client with {seen}"

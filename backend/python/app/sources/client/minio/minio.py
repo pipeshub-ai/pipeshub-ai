@@ -12,7 +12,11 @@ from aiobotocore.httpsession import AIOHTTPSession
 from aiobotocore.session import AioSession
 
 from app.config.configuration_service import ConfigurationService
-from app.connectors.sources.web.address_guard import GuardedResolver, _guard_request
+from app.connectors.sources.web.address_guard import (
+    GuardedResolver,
+    UnsafeAddressError,
+    _guard_request,
+)
 from app.sources.client.http.address_guard import (
     AddressNotAllowedError,
     check_url_allowed,
@@ -30,7 +34,9 @@ class _GuardedAIOHTTPSession(AIOHTTPSession):
     def __init__(self, *args: object, allow_private: bool, operator_hosts: bool, **kwargs: object) -> None:
         super().__init__(*args, **kwargs)
         self._middleware = functools.partial(
-            _guard_request, allow_private=allow_private, operator_hosts=operator_hosts
+            _check_proxied_hop,
+            public_only=not operator_hosts,
+            guard=functools.partial(_guard_request, allow_private=allow_private, operator_hosts=operator_hosts),
         )
 
     async def _get_session(self, proxy_url: Optional[str]) -> aiohttp.ClientSession:
@@ -49,6 +55,23 @@ class _GuardedAIOHTTPSession(AIOHTTPSession):
                         ),
                     )
         return session
+
+
+async def _check_proxied_hop(
+    request: aiohttp.ClientRequest, handler: aiohttp.ClientHandlerType, *, public_only: bool,
+    guard: aiohttp.ClientMiddlewareType,
+) -> aiohttp.ClientResponse:
+    """A request sent through HTTP(S)_PROXY names its host to the proxy, so the session's resolver
+    never sees it: check that host here, by the endpoint's own rule, on every hop, redirects included.
+
+    shortcut: the proxy looks the name up again (not pinned), as ``check_url_allowed`` says.
+    """
+    if request.proxy is not None:
+        try:
+            await asyncio.to_thread(check_url_allowed, str(request.url), allow_private=False if public_only else None)
+        except AddressNotAllowedError as e:
+            raise UnsafeAddressError(str(e)) from e
+    return await guard(request, handler)
 
 
 def resolve_endpoint_url(endpoint_url: str, *, use_ssl: bool = True, field: str = "endpoint URL") -> str:
@@ -168,10 +191,9 @@ class MinIORESTClientViaAccessKey:
         The verify parameter controls SSL certificate verification.
         """
         session = self.get_session()
-        allow_private = not self.public_only and not private_addresses_blocked()
         # A literal address never reaches the resolver, so the URL is checked here; the resolver
         # checks every name it looks up and the connection goes to that answer.
-        await asyncio.to_thread(check_url_allowed, self.endpoint_url, allow_private=allow_private)
+        await asyncio.to_thread(check_url_allowed, self.endpoint_url, allow_private=False if self.public_only else None)
         return session.create_client(
             's3',
             endpoint_url=self.endpoint_url,

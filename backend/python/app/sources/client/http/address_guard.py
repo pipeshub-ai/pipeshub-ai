@@ -81,10 +81,14 @@ def check_url_allowed(url: str, *, allow_private: bool | None = None) -> None:
     shortcut: nothing is pinned, so the library's own lookup could get a different answer
     (DNS rebinding). Give the library a guarded transport where it accepts one.
 
+    ``allow_private=False`` given explicitly asks for public addresses only, and then no host
+    goes to an environment proxy by name (as ``AddressGuardAdapter``).
+
     Raises:
         AddressNotAllowedError: the URL may not be used, or its host doesn't resolve here and
             no environment proxy may resolve it instead (PIPESHUB_PROXY_ALLOWED_HOSTS).
     """
+    public_only = allow_private is False
     allow_private = not private_addresses_blocked() if allow_private is None else allow_private
     try:
         resolve_public_http_target(url, block_non_global=not allow_private, allow_private=allow_private)
@@ -92,7 +96,7 @@ def check_url_allowed(url: str, *, allow_private: bool | None = None) -> None:
         host = urlsplit(url).hostname or ""
         if not _env_proxy_for(httpx.URL(url)):
             raise AddressNotAllowedError(f"Could not find a server named {host!r}.") from e
-        if not proxy_sends_name(host):
+        if public_only or not proxy_sends_name(host):
             raise AddressNotAllowedError(str(_proxy_name_refused(url, host))) from e
     except FetchError as e:
         raise AddressNotAllowedError(
