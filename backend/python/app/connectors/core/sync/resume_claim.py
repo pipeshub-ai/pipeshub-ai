@@ -694,6 +694,8 @@ ON CONFLICT (key) DO UPDATE SET
                 AND convert_from(platform.kv_entries.value, 'UTF8')::bigint > convert_from(excluded.value, 'UTF8')::bigint THEN platform.kv_entries.value
                ELSE excluded.value END,
   expires_at = excluded.expires_at, updated_at = now()"""
+_PG_CLOCK = """/* pipeshub:resume.clock */
+SELECT (extract(epoch FROM clock_timestamp()) * 1000)::bigint"""
 _PG_LEASE_LIVE = """/* pipeshub:resume.live */
 SELECT true FROM platform.kv_entries WHERE key = $1 AND expires_at > now()"""
 _PG_DROP_LEASE = """/* pipeshub:resume.drop */
@@ -798,7 +800,7 @@ class PgResumeClaimStore(ResumeClaimStore):
         """The interruption the resume covers when there is one, else the database's own time (see ``_CLAIM_LUA``)."""
         if 0 < owed_since_ms < OWED_ALWAYS:
             return owed_since_ms
-        return int(await tx.fetchval("SELECT (extract(epoch FROM clock_timestamp()) * 1000)::bigint"))
+        return int(await tx.fetchval(_PG_CLOCK))
 
     def _lock_name(self, connector_id: str) -> str:
         return f"resume:{connector_id}"
