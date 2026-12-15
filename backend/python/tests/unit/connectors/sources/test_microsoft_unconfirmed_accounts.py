@@ -217,6 +217,22 @@ async def test_a_failed_withdrawal_does_not_stop_the_user_sync_or_tell_the_owner
     assert "x" in json.loads(w.c.user_sync_point.data[ACCOUNT_CHECK_KEY]["pending_notice"])
 
 
+@pytest.mark.parametrize("name", ["outlook", "sharepoint"])
+@pytest.mark.asyncio
+async def test_a_failed_withdrawal_leaves_a_complete_listing_trusted(name: str) -> None:
+    w = World(name, ["a", "off"])
+    w.c.data_entities_processor.withdraw_app_user_access.side_effect = RuntimeError("graph unavailable")
+    w.list(["a"], complete=True, disabled=("off",))
+
+    await w.c._sync_users()
+
+    assert set(w.stored) == {"a", "off"}   # withdrawn again by the next sync
+    # The listing was whole and accounted for everyone, so the group and claim-group rewrites still run.
+    trusted = w.c._users_trusted if name == "outlook" else w.c._listing_trusted
+    assert trusted is True
+    assert not _closing_notices(w)
+
+
 @pytest.mark.asyncio
 async def test_an_account_no_read_confirms_loses_access_at_the_bound_and_the_owner_is_told(world: Callable[[list[str]], World]) -> None:
     w = world(["a", "x"])

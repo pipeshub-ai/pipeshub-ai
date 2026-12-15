@@ -420,12 +420,14 @@ async def test_sharepoint_read_failure_of_stored_users_withdraws_nobody(caplog: 
 
 
 @pytest.mark.asyncio
-async def test_sharepoint_failed_withdrawal_leaves_the_listing_untrusted_and_the_run_going() -> None:
+async def test_sharepoint_failed_withdrawal_keeps_a_trusted_listing_and_the_run_going() -> None:
     c, stored = _sharepoint(["a", "gone"], [_app_user("a")])
     c.data_entities_processor.withdraw_app_user_access = AsyncMock(side_effect=RuntimeError("db down"))
-    assert await c._withdraw_unlisted_app_users(UserListing([_app_user("a")])) is False
+    # Complete, and the one account it leaves out is confirmed gone: the failed write does not make it untrusted.
+    assert await c._withdraw_unlisted_app_users(UserListing([_app_user("a")])) is True
     await c._sync_users()  # goes on to the group rewrites
     assert set(stored) == {"a", "gone"}
+    assert c._listing_trusted is True
 
 # --------------------------------------------------- the shared listing
 

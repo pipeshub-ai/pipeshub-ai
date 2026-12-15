@@ -159,10 +159,11 @@ async def withdraw_unconfirmed_accounts(
             await processor.withdraw_app_user_access(connector.connector_id, lost)
         except Exception as e:
             # The group and grant rewrites that follow still run; an owed notice stays owed (saved above), and the next
-            # sync finds these accounts linked and withdraws them again.
+            # sync finds these accounts linked and withdraws them again. A failed write says nothing of the listing, so
+            # a trusted one stays trusted (there is no close then: a close comes only from a failed read).
             log.error(f"Withdrawing {len(lost)} gone or disabled account(s) failed; tried again next sync: {e}",
                       exc_info=True)
-            return False
+            return trusted
     if closed:
         asked_ids = {u.source_user_id for u in asked}
         read_gone = sum(u.source_user_id in asked_ids for u in gone)
