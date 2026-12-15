@@ -511,6 +511,11 @@ class ResumeClaimStore:
         """A connection that was reset or refused (not a timeout): the store is restarting or failing over."""
         return _is_connection_error(e)
 
+    def _busy(self, e: Exception) -> bool:
+        """The call was turned away because this process (or a peer) asked for too much at once, not because the store is
+        failing: a client with no free connection."""
+        return "No connection available" in str(e)
+
     def _pause_after(self, e: Exception, retry: _Retry) -> float | None:
         """How long to wait before asking again after ``e``, or None when ``e`` is to be raised (an error that waiting does
         not cure, a store that is shut, or a budget that is spent).
@@ -521,7 +526,7 @@ class ResumeClaimStore:
         time marks the error as the store being down, which shuts it at once."""
         if self._tripped:
             return None  # the store is shut for this boot: no call in flight keeps asking
-        if "No connection available" in str(e):
+        if self._busy(e):
             if retry.attempt >= len(_BACKPRESSURE_PAUSES):
                 return None
             pause = _BACKPRESSURE_PAUSES[retry.attempt]
@@ -745,6 +750,13 @@ class PgResumeClaimStore(ResumeClaimStore):
 
     def _refused(self, e: Exception) -> bool:
         return _is_pg_connection_error(e)
+
+    def _busy(self, e: Exception) -> bool:
+        """A wait for the connector's advisory lock that ran out: a peer's claim of the same connector is still in its
+        transaction (on a slow server that takes seconds). Contention, not a failing store: asked again after a pause."""
+        from app.core.db.errors import LockTimeout
+
+        return isinstance(e, LockTimeout)
 
     @classmethod
     async def open(cls, logger: logging.Logger) -> PgResumeClaimStore:

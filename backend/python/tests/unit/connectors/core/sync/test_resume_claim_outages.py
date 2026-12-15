@@ -22,7 +22,7 @@ from app.connectors.core.sync.resume_claim import (
     ResumeHandle,
     StartOutcome,
 )
-from app.core.db.errors import CommitOutcomeUnknown, ConnectionLost, TooManyConnections
+from app.core.db.errors import CommitOutcomeUnknown, ConnectionLost, LockTimeout, TooManyConnections
 from tests.support.settle import settle
 
 _LOG = logging.getLogger("test_outages")
@@ -170,6 +170,19 @@ class TestPostgresRideOut:
         store = _pg(state, monkeypatch)
         assert await store.claim("c1", "t", 0) is Claim.ERROR
         assert state.attempts == 1
+        await store.close()
+
+    async def test_a_wait_for_the_connectors_lock_that_ran_out_is_contention_not_an_error(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """A peer's claim of the same connector is still in its transaction (seconds, on a slow server): asked again after
+        a pause, and never counted towards the breaker."""
+        monkeypatch.setattr(rc, "_BACKPRESSURE_PAUSES", (0.0, 0.0, 0.0))
+        state = _State(error=LockTimeout("canceling statement due to lock timeout"))
+        state.back_after = 2
+        store = _pg(state, monkeypatch)
+        assert await store.claim("c1", "t", 0) is Claim.ACQUIRED
+        assert state.attempts >= 3 and store._errors == 0 and not store.tripped
         await store.close()
 
     async def test_a_full_server_is_not_asked_again(self, monkeypatch: pytest.MonkeyPatch, ride_out: None) -> None:

@@ -38,7 +38,7 @@ def _via(port: int) -> str:
     return urllib.parse.urlunsplit((u.scheme, netloc, u.path, u.query, u.fragment))
 
 
-def _stores(monkeypatch: pytest.MonkeyPatch, n: int, url: str, pool: int | None) -> list[PgResumeClaimStore]:
+def _stores(monkeypatch: pytest.MonkeyPatch, n: int, url: str, pool: int | None, lease: int = LEASE) -> list[PgResumeClaimStore]:
     monkeypatch.setenv("PG_CORE_URL", url)
     monkeypatch.setenv("PG_POOLER", "none")
     monkeypatch.delenv("PG_LISTEN_URL", raising=False)
@@ -49,7 +49,7 @@ def _stores(monkeypatch: pytest.MonkeyPatch, n: int, url: str, pool: int | None)
     stores = []
     for _ in range(n):
         store = PgResumeClaimStore(_LOG, PgState(RuntimeDb()))
-        store.lease_seconds = LEASE
+        store.lease_seconds = lease
         store.window_seconds = 600
         stores.append(store)
     return stores
@@ -67,6 +67,7 @@ async def _run(
     pods_n: int = 2,
     kill_sessions: bool = False,
     drain: float = 60.0,
+    lease: int = LEASE,
     caplog: pytest.LogCaptureFixture | None = None,
 ) -> tuple[Pods, list[str], int]:
     if not URL:
@@ -76,7 +77,7 @@ async def _run(
     u = urllib.parse.urlsplit(URL)
     proxy = DelayProxy(u.hostname, u.port, delay=delay)
     async with proxy as port:
-        stores = _stores(monkeypatch, pods_n, _via(port), pool)
+        stores = _stores(monkeypatch, pods_n, _via(port), pool, lease)
 
         async def faults() -> None:
             first = True
@@ -172,8 +173,9 @@ async def test_a_slow_but_healthy_server_is_not_read_as_a_dead_one(
 ) -> None:
     """40 connectors in one org per pod (32 admissions at once) on a server that is late with every reply. The calls wait
     for a lane sized to the pool, not for a pooled connection inside their own time budget: no call times out, the breaker
-    stays shut and nothing is started twice."""
-    pods, ids, trips = await _run(monkeypatch, orgs=1, per_org=40, delay=delay, pool=pool, outages=None, caplog=caplog, drain=400.0)
+    stays shut and nothing is started twice. The lease is the production 120 s: with a 20 s one 40 heartbeats every 5 s pass
+    through one renew lane at 1 s each, a load no deployment has."""
+    pods, ids, trips = await _run(monkeypatch, orgs=1, per_org=40, delay=delay, pool=pool, outages=None, caplog=caplog, drain=400.0, lease=120)
     _assert_once(pods, ids)
     assert not trips, "the store was shut: a slow reply counted as a failure"
     assert not [r for r in caplog.records if "renew failed" in r.getMessage() or "store call" in r.getMessage()]
