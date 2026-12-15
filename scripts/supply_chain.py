@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import argparse
 import base64
+import csv
 import datetime as _dt
 import hashlib
 import json
@@ -788,65 +789,588 @@ def check_install_scripts(repo: Path) -> list[Finding]:
 
 # --- images ---------------------------------------------------------------------------------------------------
 
-_FROM = re.compile(r"^\s*FROM\s+(?:--platform=\S+\s+)?(?P<ref>\S+)(?:\s+AS\s+(?P<stage>\S+))?", re.I)
-# An image a build copies files out of is code entering the build as much as a FROM is.
-_COPY_FROM = re.compile(r"^\s*(?:COPY|ADD)\b.*?--from=(?P<ref>\S+)", re.I)
-_ARG = re.compile(r"^\s*ARG\s+(?P<name>[A-Za-z_][A-Za-z0-9_]*)=(?P<value>\S+)")
-_IMAGE = re.compile(r"^\s*image:\s*['\"]?(?P<ref>[^'\"#\s]+)")
-_VAR = re.compile(r"\$\{(?P<name>[A-Za-z_][A-Za-z0-9_]*)(?P<op>:?[-?+])?(?P<default>[^}]*)\}|\$(?P<bare>[A-Za-z_][A-Za-z0-9_]*)")
+# A compose or workflow image, and in a workflow a job's container given as a string. (A workflow's `- image:` is a
+# matrix entry.)
+_IMAGE = re.compile(r"^\s*image:(?:\s+(?P<value>.*))?$")
+_CONTAINER = re.compile(r"^\s*container:\s+(?P<value>[^\s{].*)$")
 
 
-def _expand(ref: str, args: dict[str, str]) -> str | None:
-    """A reference with its variables replaced by their defaults, or None if one has no default."""
-    missing = False
+def _yaml_scalar(value: str) -> str:
+    """A one-line YAML value without its quotes or a trailing comment; as written when it is not one this reads
+    (a block or flow value, or one that goes on below)."""
+    value = value.strip()
+    if value[:1] in ("'", '"') and value.rfind(value[0]) > 0:
+        return value[1:value.rfind(value[0])]
+    if not value or value[0] in "|>{[&*!":
+        return f"(an image value this does not read: {value or 'empty'})"
+    return re.split(r"\s#", value, maxsplit=1)[0].strip()
+# The value of an ARG this does not work out; a reference that uses it is left as written.
+_UNKNOWN = "\x00"
+# The ARGs BuildKit sets from the build and target platform and the target stage before it reads any ARG.
+_PREDEFINED_ARGS = ("BUILDPLATFORM", "BUILDOS", "BUILDOSVERSION", "BUILDARCH", "BUILDVARIANT", "TARGETPLATFORM",
+                    "TARGETOS", "TARGETOSVERSION", "TARGETARCH", "TARGETVARIANT", "TARGETSTAGE")
 
-    def sub(m: re.Match[str]) -> str:
-        nonlocal missing
-        name = m.group("name") or m.group("bare")
-        if name in args:
-            return args[name]
-        if m.group("op") and m.group("op").endswith("-"):
-            return _expand(m.group("default"), args) or ""
-        missing = True
-        return ""
 
-    for _ in range(4):
-        new = _VAR.sub(sub, ref)
-        if new == ref:
+def _go_space(c: str) -> bool:
+    """Go's unicode.IsSpace, which, unlike str.isspace, leaves out the separators \x1c to \x1f."""
+    return c.isspace() and c not in "\x1c\x1d\x1e\x1f"
+
+
+def _go_lstrip(text: str) -> str:
+    i = 0
+    while i < len(text) and _go_space(text[i]):
+        i += 1
+    return text[i:]
+
+
+def _go_strip(text: str) -> str:
+    text = _go_lstrip(text)
+    i = len(text)
+    while i and _go_space(text[i - 1]):
+        i -= 1
+    return text[:i]
+
+
+def _go_lower(text: str) -> str:
+    """Go's strings.ToLower: one character for one, so U+0130 is i (Python gives i and a combining dot)."""
+    return text.replace("\u0130", "i").lower()
+
+
+def _go_lines(text: str) -> list[str]:
+    """Lines as Go's bufio scanners give them: split at \n only, each with its newline."""
+    lines = [line + "\n" for line in text.split("\n")]
+    lines[-1] = lines[-1][:-1]
+    return lines if lines[-1] else lines[:-1]
+
+
+# Go's regexp \s: ASCII only, and without \v.
+_GO_RE_SPACE = "[\t\n\f\r ]"
+# A parser directive's text after its comment prefix and the whitespace after that (parser/directives.go).
+_DIRECTIVE = re.compile(rf"([a-zA-Z][a-zA-Z0-9]*){_GO_RE_SPACE}*={_GO_RE_SPACE}*(.+?){_GO_RE_SPACE}*")
+
+
+def _detect_syntax(text: str) -> str | None:
+    """The frontend image BuildKit forwards the build to, as parser.DetectSyntax finds it and builder/build.go
+    forwards it: a leading BOM and one leading #! line skipped; the first syntax= among the parser directives at the
+    very top, with # as their prefix, or else //, or else a "syntax" string of a file that is a JSON object; its value
+    cut at the first space. None when there is none."""
+    text = text.removeprefix("\ufeff")
+    first, _, rest = text.partition("\n")
+    if first.startswith("#!"):
+        text = rest
+    for prefix in ("#", "//"):
+        seen: set[str] = set()
+        for line in _go_lines(text):
+            line = line.removesuffix("\n").removesuffix("\r")
+            m = _DIRECTIVE.fullmatch(_go_lstrip(line[len(prefix):])) if line.startswith(prefix) else None
+            key = m.group(1).lower() if m else ""
+            if key not in ("syntax", "escape", "check") or key in seen:
+                break
+            seen.add(key)
+            if key == "syntax":
+                return m.group(2).split(" ", 1)[0]
+    def go_rejects(constant: str) -> None:
+        raise ValueError(constant)
+
+    try:
+        # Go's encoding/json has no NaN or Infinity.
+        value = json.loads(text, parse_constant=go_rejects)
+    except ValueError:
+        return None
+    return value["syntax"] if isinstance(value, dict) and isinstance(value.get("syntax"), str) else None
+
+
+class _Lex:
+    """BuildKit's word processing (frontend/dockerfile/shell/lex.go, shellWord), ported to the letter.
+
+    Raises ValueError where BuildKit fails the build, for a name whose value is _UNKNOWN, and for #, ##, %, %%, / and
+    // on a set name, which BuildKit applies and this does not. With `unset_unknown`, a name with no value is not known
+    either (it is set somewhere this does not see), except in ${NAME-word} and ${NAME:-word}.
+    """
+
+    def __init__(self, text: str, env: dict[str, str], escape: str = "\\", *, raw_quotes: bool = False,
+                 raw_escapes: bool = False, skip_unset: bool = False, unset_unknown: bool = False) -> None:
+        self.text, self.env, self.escape = text, env, escape
+        self.raw_quotes, self.raw_escapes = raw_quotes, raw_escapes
+        self.skip_unset, self.unset_unknown = skip_unset, unset_unknown
+        self.i = 0
+        self.buf: list[str] = []
+
+    def peek(self) -> str:
+        return self.text[self.i] if self.i < len(self.text) else ""
+
+    def next(self) -> str:
+        c = self.peek()
+        self.i += len(c)
+        return c
+
+    def process(self) -> tuple[str, list[str]]:
+        """The word, and the words it splits into at unquoted whitespace."""
+        return self.stop_on("", self.raw_escapes, False)
+
+    def stop_on(self, stop: str, raw_escapes: bool, pattern: bool) -> tuple[str, list[str]]:
+        # Every call shares one word buffer and empties it first, as BuildKit's does (sw.wordsBuffer), so a word
+        # before a ${NAME-word} is lost from the words.
+        saved, self.raw_escapes = self.raw_escapes, raw_escapes
+        buf = self.buf
+        buf.clear()
+        out: list[str] = []
+        words: list[str] = []
+        in_word = False
+
+        def add(text: str, split: bool) -> None:
+            nonlocal in_word
+            for ch in text if split else [text]:
+                if split and _go_space(ch):
+                    if in_word and buf:
+                        words.append("".join(buf))
+                        buf.clear()
+                        in_word = False
+                elif ch:
+                    buf.append(ch)
+                    in_word = True
+                else:
+                    in_word = True
+
+        try:
+            while (c := self.peek()) != "":
+                if stop and c == stop:
+                    self.i += 1
+                    break
+                if c in "$<'\"":
+                    tmp = self.dollar() if c == "$" else self.heredoc() if c == "<" else self.quoted(pattern)
+                    add(tmp, c == "$")
+                    out.append(tmp)
+                    continue
+                c = self.next()
+                if c == self.escape:
+                    if self.raw_escapes:
+                        add(c, False)
+                        out.append(c)
+                    c = self.next()
+                    if c == "":
+                        break
+                    add(c, False)
+                else:
+                    add(c, True)
+                out.append(c)
+            if stop and c != stop:
+                raise ValueError(f"unexpected end of statement while looking for matching {stop}")
+        finally:
+            self.raw_escapes = saved
+        if buf:
+            words.append("".join(buf))
+            buf.clear()
+        return "".join(out), words
+
+    def quoted(self, pattern: bool) -> str:
+        quote = self.next()
+        out = [quote] if self.raw_quotes else []
+        while True:
+            c = self.peek()
+            if c == "":
+                raise ValueError("unexpected end of statement while looking for matching quote")
+            if c == quote:
+                self.next()
+                if self.raw_quotes:
+                    out.append(c)
+                return "".join(out)
+            if quote == '"' and c == "$":
+                out.append(self.dollar())
+                continue
+            c = self.next()
+            if quote == "'":
+                if pattern and c == self.escape:
+                    out.append(c)
+            elif c == self.escape:
+                after = self.peek()
+                if after == "":
+                    continue
+                if after in ('"', "$", self.escape):
+                    if self.raw_escapes:
+                        out.append(c)
+                    c = self.next()
+                elif self.raw_escapes and (not self.raw_quotes or pattern):
+                    out.append(c)
+            out.append(c)
+
+    def heredoc(self) -> str:
+        self.next()
+        if self.peek() != "<":
+            return "<"
+        self.next()
+        start = self.i
+        while self.peek() in ("\t", "\r", " ") and self.peek():
+            self.i += 1
+        return "<<" + self.text[start:self.i]
+
+    def name(self) -> str:
+        c = self.peek()
+        if c and c.isdecimal():
+            start = self.i
+            while self.peek() and self.peek().isdecimal():
+                self.i += 1
+            return self.text[start:self.i]
+        if c and c in "@*#?-$!0":
+            return self.next()
+        start = self.i
+        while (c := self.peek()) and (c.isalpha() or c.isdecimal() or c == "_"):
+            self.i += 1
+        return self.text[start:self.i]
+
+    def value(self, name: str, default: bool = False) -> str | None:
+        value = self.env.get(name)
+        if value == _UNKNOWN or (value is None and self.unset_unknown and not default):
+            raise ValueError(f"the value of {name} is not known")
+        return value
+
+    def dollar(self) -> str:
+        self.next()
+        if self.peek() != "{":
+            name = self.name()
+            if not name:
+                return "$"
+            if self.skip_unset and name not in self.env:
+                return "$" + name
+            return self.value(name) or ""
+        self.next()
+        if self.peek() == "":
+            raise ValueError("syntax error: missing '}'")
+        if self.peek() in "{}:":
+            raise ValueError("syntax error: bad substitution")
+        name = self.name()
+        op = self.next()
+        if op == "}":
+            if self.skip_unset and name not in self.env:
+                return "${" + name + "}"
+            return self.value(name) or ""
+        if op == "/":
+            if self.peek() == "/":
+                op += self.next()
+            pattern = self.stop_on("/", True, True)[0]
+            replacement = self.stop_on("}", True, False)[0]
+            if self.skip_unset and name not in self.env:
+                return "${" + name + "/" + pattern + "/" + replacement + "}"
+            raise ValueError("a / substitution is not worked out")
+        if op == ":":
+            op += self.next()
+        modifier = op[-1:]
+        # After a colon BuildKit reads the word before it refuses a modifier other than -, + or ?.
+        if (op[:1] != ":" and modifier not in tuple("+-?#%")) or op in (":#", ":%"):
+            raise ValueError(f"unsupported modifier ({op}) in substitution")
+        word = self.stop_on("}", modifier in tuple("#%"), modifier in tuple("#%"))[0]
+        if self.skip_unset and name not in self.env:
+            return "${" + name + op + word + "}"
+        if modifier not in tuple("+-?#%"):
+            raise ValueError(f"unsupported modifier ({op}) in substitution")
+        if modifier in "#%":
+            raise ValueError(f"a {modifier} substitution is not worked out")
+        value = self.value(name, default=modifier == "-")
+        if value is None or (op[0] == ":" and value == ""):
+            if modifier == "?":
+                raise ValueError(f"{name}: {word or 'is not allowed to be unset or empty'}")
+            return word if modifier == "-" else ""
+        return word if modifier == "+" else value
+
+
+def _expand(ref: str, args: dict[str, str], escape: str = "\\", unset_unknown: bool = False) -> str | None:
+    """A reference as BuildKit expands it with these ARGs (a name with no value is ""), or None when that is empty.
+
+    A reference this does not work out is returned as written: it still holds a $, so it names no stage and is
+    never taken as pinned.
+    """
+    try:
+        return _Lex(ref, args, escape, unset_unknown=unset_unknown).process()[0] or None
+    except ValueError:
+        return ref
+
+
+def _parse_words(rest: str, escape: str) -> list[str]:
+    """BuildKit's parseWords (parser/line_parsers.go): the words of an ARG, split at whitespace outside quotes, with
+    the quotes and escapes kept for the expansion."""
+    words: list[str] = []
+    word: list[str] = []
+    in_word = blank_ok = False
+    quote = ""
+    i = 0
+    while i < len(rest):
+        c = rest[i]
+        i += 1
+        if not in_word:
+            if _go_space(c):
+                continue
+            in_word = True
+        if not quote and _go_space(c):
+            if blank_ok or word:
+                words.append("".join(word))
+            word, in_word, blank_ok = [], False, False
+            continue
+        if not quote and c in "'\"":
+            quote, blank_ok = c, True
+        elif c == quote:
+            quote = ""
+        elif c == escape and quote != "'":
+            if i == len(rest):
+                continue
+            word.append(c)
+            c = rest[i]
+            i += 1
+        word.append(c)
+    if in_word and (blank_ok or word):
+        words.append("".join(word))
+    return words
+
+
+def _split_instruction(instruction: str, escape: str) -> tuple[str, list[str], str]:
+    """BuildKit's splitCommand (parser/split_command.go): the instruction's name in lower case, its --flags with
+    quotes and escapes removed, and the rest of the line."""
+    parts = re.split(r"[\t\v\f\r ]+", _go_strip(instruction), maxsplit=1)
+    line = parts[1] if len(parts) == 2 else ""
+    flags: list[str] = []
+    word: list[str] = []
+    in_word = blank_ok = False
+    quote = ""
+    i = 0
+    while True:
+        if i == len(line):
+            if in_word and "".join(word) != "--" and (blank_ok or word):
+                flags.append("".join(word))
+            line = ""
             break
-        ref = new
-    return None if missing or not ref else ref
+        c = line[i]
+        if not in_word:
+            if _go_space(c):
+                i += 1
+                continue
+            if not line.startswith("--", i) or i + 1 == len(line):
+                line = line[i:]
+                break
+            in_word = True
+        i += 1
+        if not quote and _go_space(c):
+            if "".join(word) == "--":
+                line = line[i - 1:]
+                break
+            if blank_ok or word:
+                flags.append("".join(word))
+            word, in_word, blank_ok = [], False, False
+            continue
+        if not quote and c in "'\"":
+            quote, blank_ok = c, True
+            continue
+        if quote and c == quote:
+            quote = ""
+            continue
+        if c == escape:
+            if i == len(line):
+                quote = ""
+                continue
+            c = line[i]
+            i += 1
+        word.append(c)
+    return _go_lower(parts[0]), flags, _go_strip(line)
+
+
+def _heredocs(instruction: str) -> list[tuple[bool, str]]:
+    """The here-documents an instruction opens, as (strip leading tabs, delimiter), in order, as BuildKit's
+    heredocsFromLine and heredocFromMatch (parser/parser.go) find them."""
+    try:
+        words = _Lex(instruction, {}, raw_quotes=True, raw_escapes=True, skip_unset=True).process()[1]
+    except ValueError:
+        return []
+    docs = []
+    for word in words:
+        m = re.fullmatch(r"(\d*)<<(-?)\s*([^<]*)", word, re.S | re.ASCII)
+        if not m or not m.group(3):
+            continue
+        # BuildKit's built-in frontend reads the lines after `<< EOF` as instructions, the dockerfile:1.29 one as
+        # a here-document body.
+        if re.match(r"\d*<<-?\s", word, re.ASCII):
+            raise ValueError("whitespace after << is read differently by different BuildKit frontends")
+        name = _Lex(m.group(3), {}, skip_unset=True).process()[1]
+        if len(name) != 1:
+            continue
+        if len(_Lex(m.group(3), {}, raw_quotes=True, skip_unset=True).process()[1]) != 1:
+            raise ValueError(f"internal lexing of heredoc produced inconsistent results: {m.group(3)}")
+        docs.append((m.group(2) == "-", name[0]))
+    return docs
+
+
+@dataclass
+class _Dockerfile:
+    instructions: list[str]
+    escape: str = "\\"
+    syntax: str | None = None  # the frontend image BuildKit forwards the build to (_detect_syntax)
+
+
+def _dockerfile(text: str) -> _Dockerfile:
+    """A Dockerfile as BuildKit's parser.Parse reads it: parser directives at the top, comment and blank lines dropped,
+    continued lines joined (the escape token then only spaces or tabs ends a continued line; a comment or blank line
+    inside one is dropped), and here-document bodies skipped. Raises ValueError where BuildKit refuses the file."""
+    lines = _go_lines(text)
+    if lines and lines[0].startswith("\ufeff"):
+        lines[0] = lines[0][1:]
+    # BuildKit reads a syntax directive before it parses: one leading #! line and a // prefix are allowed there, not
+    # here, and an escape directive is read only here.
+    parsed = _Dockerfile([], syntax=_detect_syntax(text))
+    seen: set[str] = set()
+    directives = True
+
+    def directive(line: str) -> None:
+        nonlocal directives
+        m = _DIRECTIVE.fullmatch(_go_lstrip(line[1:])) if directives and line.startswith("#") else None
+        key = m.group(1).lower() if m else ""
+        if key not in ("syntax", "escape", "check"):
+            directives = False
+            return
+        if key in seen:
+            raise ValueError(f"only one {key} parser directive can be used")
+        seen.add(key)
+        if key == "escape" and m.group(2) not in ("\\", "`"):
+            raise ValueError(f"invalid escape token {m.group(2)!r}")
+        if key == "escape":
+            parsed.escape = m.group(2)
+
+    def continued(line: str) -> tuple[str, bool]:
+        e = re.escape(parsed.escape)
+        m = re.search(rf"([^{e}]){e}[ \t]*$|^{e}[ \t]*$", line)
+        return (line[:m.start()] + (m.group(1) or ""), False) if m else (line, True)
+
+    i = 0
+    while i < len(lines):
+        line = _go_lstrip(lines[i].rstrip("\r\n"))
+        i += 1
+        directive(line)
+        body, end = continued("" if line.startswith("#") else line)
+        if end and not body:
+            continue
+        parts = [body]
+        while not end and i < len(lines):
+            line = lines[i].rstrip("\r\n")
+            i += 1
+            directive(line)
+            if _go_lstrip(line).startswith("#") or not _go_lstrip(line):
+                continue
+            line, end = continued(line)
+            parts.append(line)
+        parsed.instructions.append("".join(parts))
+        cmd, _, rest = _split_instruction(parsed.instructions[-1], parsed.escape)
+        if cmd == "onbuild":
+            cmd = _split_instruction(rest, parsed.escape)[0]
+        if cmd in ("run", "copy", "add") and "<<" in parsed.instructions[-1]:
+            for strip, delimiter in _heredocs(parsed.instructions[-1]):
+                while True:
+                    if i == len(lines):
+                        raise ValueError("unterminated heredoc")
+                    line = lines[i].rstrip("\r\n")
+                    i += 1
+                    if (line.lstrip("\t") if strip else line) == delimiter:
+                        break
+    return parsed
+
+
+def _meta_args(parsed: _Dockerfile) -> dict[str, str]:
+    """The ARGs a FROM line can use, as BuildKit's buildMetaArgs sets them from the ARGs before the first FROM: each
+    NAME=value expanded when it is read, with the ARGs before it. A platform ARG, and a NAME with no value (which a
+    build argument usually sets), is _UNKNOWN; so is a value this does not work out."""
+    args = dict.fromkeys(_PREDEFINED_ARGS, _UNKNOWN)
+    for instruction in parsed.instructions:
+        cmd, _, rest = _split_instruction(instruction, parsed.escape)
+        if cmd == "from":
+            break
+        for word in _parse_words(rest, parsed.escape) if cmd == "arg" else []:
+            name, eq, value = word.partition("=")
+            if not eq:
+                args.setdefault(name, _UNKNOWN)
+                continue
+            try:
+                args[name] = _Lex(value, args, parsed.escape).process()[0]
+            except ValueError:
+                args[name] = _UNKNOWN
+    return args
+
+
+@dataclass
+class _Stage:
+    name: str | None  # in lower case, as BuildKit keeps it
+    base: str  # as BuildKit expands it, or as written when this does not work it out
+    instructions: list[tuple[str, list[str], str]] = field(default_factory=list)  # (name, flags, rest)
+
+
+def _stages(parsed: _Dockerfile) -> list[_Stage]:
+    args = _meta_args(parsed)
+    stages: list[_Stage] = []
+    for instruction in parsed.instructions:
+        cmd, flags, rest = _split_instruction(instruction, parsed.escape)
+        if cmd == "from":
+            words = re.split(r"[\t\v\f\r ]+", rest)
+            # strings.EqualFold, as casefold, for AS; strings.ToLower for the name.
+            name = _go_lower(words[2]) if len(words) == 3 and words[1].casefold() == "as" else None
+            # BuildKit refuses a FROM that expands to nothing; it is kept as written.
+            stages.append(_Stage(name, _expand(words[0], args, parsed.escape) or words[0]))
+        elif stages:
+            stages[-1].instructions.append((cmd, flags, rest))
+    return stages
+
+
+def _sources(stage: _Stage) -> list[tuple[str, bool]]:
+    """What a stage's COPY --from and RUN --mount from= name, as (value, may be a stage index). BuildKit takes both as
+    written: it refuses one that expansion would change."""
+    sources = []
+    for cmd, flags, _ in stage.instructions:
+        for flag in flags:
+            key, _, value = flag.partition("=")
+            if cmd in ("copy", "add") and key == "--from":
+                sources.append((value, True))
+            elif cmd == "run" and key == "--mount":
+                fields = next(csv.reader([value]), [])
+                sources += [(v, False) for k, _, v in (f.partition("=") for f in fields) if _go_lower(k) == "from"]
+    return sources
 
 
 def image_refs(repo: Path) -> dict[str, set[str]]:
-    """Every third-party or first-party image a Dockerfile builds from or a compose file runs, by reference."""
+    """Every third-party or first-party image a Dockerfile builds from or a compose file runs, by reference. A
+    reference this does not work out is kept as written, and a Dockerfile it cannot read is kept as one."""
     refs: dict[str, set[str]] = {}
     for path in _walk(repo, pattern=re.compile(r"^Dockerfile"), skip_top=("docs",)):
         rel = str(path.relative_to(repo))
-        args: dict[str, str] = {}
-        stages: set[str] = set()
-        for line in path.read_text(encoding="utf-8").splitlines():
-            if m := _ARG.match(line):
-                args[m.group("name")] = m.group("value").strip("'\"")
-            elif m := _FROM.match(line):
-                ref = _expand(m.group("ref"), args)
-                if ref and ref.lower() != "scratch" and ref not in stages:
+        text = path.read_text(encoding="utf-8")
+        # The frontend is pulled before the file is parsed, whether or not this reads the rest.
+        if (syntax := _detect_syntax(text)) is not None:
+            refs.setdefault(syntax or "(an empty syntax reference)", set()).add(rel)
+        try:
+            stages = _stages(_dockerfile(text))
+        except ValueError as e:
+            refs.setdefault(f"(a Dockerfile this does not read: {e})", set()).add(rel)
+            continue
+        names = {stage.name for stage in stages if stage.name}
+        earlier: set[str] = set()
+        for stage in stages:
+            # A FROM names a stage before it, matched as written against the stage name in lower case.
+            if stage.base and stage.base != "scratch" and stage.base not in earlier:
+                refs.setdefault(stage.base, set()).add(rel)
+            for ref, index in _sources(stage):
+                if ref and _go_lower(ref) not in names and not (index and re.fullmatch(r"[+-]?[0-9]+", ref)):
                     refs.setdefault(ref, set()).add(rel)
-                if m.group("stage"):
-                    stages.add(m.group("stage"))
-            elif m := _COPY_FROM.match(line):
-                ref = _expand(m.group("ref"), args)
-                if ref and ref not in stages and not ref.isdigit():
-                    refs.setdefault(ref, set()).add(rel)
+            if stage.name:
+                earlier.add(stage.name)
     # A CI job's service and container images run beside the job's secrets.
     workflows = sorted((repo / ".github" / "workflows").glob("*.y*ml"))
     for path in _walk(repo, pattern=re.compile(r"compose[^/]*\.ya?ml$"), skip_top=("docs",)) + workflows:
         rel = str(path.relative_to(repo))
-        for line in path.read_text(encoding="utf-8").splitlines():
-            if m := _IMAGE.match(line):
-                ref = _expand(m.group("ref"), {})
-                if ref:
-                    refs.setdefault(ref, set()).add(rel)
+        lines = path.read_text(encoding="utf-8").splitlines()
+        for i, line in enumerate(lines):
+            if not ((m := _IMAGE.match(line)) or (path in workflows and (m := _CONTAINER.match(line)))):
+                continue
+            text = "" if (m.group("value") or "").startswith("#") else m.group("value") or ""
+            below = next((b for b in lines[i + 1:] if b.strip() and not b.lstrip().startswith("#")), "")
+            # A key that holds a mapping (a workflow job named image) holds no image.
+            if not text.strip() and len(below) - len(below.lstrip()) > len(line) - len(line.lstrip()) \
+                    and re.match(r"\s*[\w.-]+:(\s|$)", below):
+                continue
+            value = _yaml_scalar(text)
+            # A variable with no default is set where the file is deployed, so its image is not known here.
+            refs.setdefault(_expand(value, {}, unset_unknown=True) or value, set()).add(rel)
     return refs
 
 
@@ -856,12 +1380,13 @@ _EXACT_TAG = re.compile(r":v?\d+\.\d+\.\d+(?:[-.][0-9A-Za-z.]+)?$|:\d{4}\.\d+\.\
 
 
 def check_images(repo: Path) -> list[Finding]:
-    unpinned = {ref: files for ref, files in image_refs(repo).items() if "@sha256:" not in ref}
+    unpinned = {ref: files for ref, files in image_refs(repo).items() if "@sha256:" not in ref or "$" in ref}
     items = _contract_list(repo, IMAGE_PINS, "tagOnly")
     listed = {item["ref"]: set(item["files"]) for item in items}
     findings = []
     # C6.44 (the file's $comment): a third-party image is pinned by digest, except a store
-    # in the files install.sh runs, which an air-gapped host loads by name; first-party images wait for signing.
+    # in the files install.sh runs, which an air-gapped host loads by name; first-party images wait for signing; a
+    # supplied reference is pinned by whoever fills it in.
     user_run = set(_contract_list(repo, IMAGE_PINS, "userRunFiles"))
     for item in items:
         category = item.get("category")
@@ -871,9 +1396,13 @@ def check_images(repo: Path) -> list[Finding]:
         if category == "user-run-service" and not set(item["files"]) <= user_run:
             findings.append(Finding("IMAGE-PIN", str(IMAGE_PINS),
                                     f"{item['ref']} is used outside the files install.sh runs: pin it by digest there"))
-        elif category not in ("first-party", "user-run-service"):
+        elif category not in ("first-party", "user-run-service", "supplied"):
             findings.append(Finding("IMAGE-PIN", str(IMAGE_PINS),
                                     f"{item['ref']} is third-party: pin it by digest rather than list it"))
+        if category == "supplied" and "$" not in item["ref"]:
+            findings.append(Finding("IMAGE-PIN", str(IMAGE_PINS),
+                                    f"{item['ref']} names its image: only a reference a build argument or the "
+                                    "environment fills in is supplied"))
     for ref, files in sorted(unpinned.items()):
         if ref not in listed:
             findings.append(Finding("IMAGE-PIN", ", ".join(sorted(files)),
@@ -883,6 +1412,491 @@ def check_images(repo: Path) -> list[Finding]:
                                     f"{ref}: the files listed differ from where it is used ({', '.join(sorted(files))})"))
     for ref in sorted(set(listed) - set(unpinned)):
         findings.append(Finding("IMAGE-PIN", str(IMAGE_PINS), f"{ref} is no longer used by tag only; drop the entry"))
+    return findings
+
+
+# Images shipped to users that build on a digest-pinned Debian base. The digest freezes the base layer's packages at
+# the day it was published, so the image refreshes them itself; otherwise every rebuild ships the base-layer CVEs
+# (libc, OpenSSL, zlib, Kerberos) Debian has fixed since.
+OS_REFRESH_DOCKERFILES = (Path("deployment/sandbox/Dockerfile"),)
+# apt-get options under which it changes no installed package: it only prints what it would do, or only downloads.
+_APT_NO_INSTALL = {"--simulate", "--just-print", "--dry-run", "--recon", "--no-act", "--download-only", "--print-uris"}
+_APT_NO_INSTALL_SHORT = set("sd")
+# The same through a configuration item (-o / --option), as name=value. apt reads the value with StringToBool: 1 (as
+# strtol reads it) or yes/true/on/enable/with.
+_APT_NO_INSTALL_ITEMS = re.compile(
+    r"APT::Get::(Simulate|Download-Only|Print-URIs)=(\s*\+?(0x0*1|0*1)|true|yes|on|enable|with)", re.I)
+# Options whose value is the next word (or glued on), which must not be read as the subcommand.
+# apt-get's own option table (apt-private/private-cmndline.cc): long names apt matches without regard to case.
+_APT_VALUE_LONG = {"--option", "--target-release", "--default-release", "--config-file", "--host-architecture",
+                   "--error-on", "--snapshot", "--solver", "--planner", "--comment", "--with-source", "--build-profiles",
+                   "--format"}
+_APT_VALUE_SHORT = set("otcaeSP")
+_ASSIGNMENT = re.compile(r"[A-Za-z_][A-Za-z0-9_]*=")
+# Commands that run the rest of their words as the command: their options that still run it, without and with a value.
+# Any other option (--help, --version, sudo -l, env -S, ...) may not run it, so the command does not count.
+_WRAPPERS = {
+    "env": ({"-i", "--ignore-environment", "-"}, {"-u", "--unset", "-C", "--chdir"}),
+    "sudo": ({"-E", "--preserve-env", "-H", "--set-home", "-n", "--non-interactive", "-P", "--preserve-groups", "-S",
+              "--stdin"}, {"-u", "--user", "-g", "--group", "-p", "--prompt"}),
+}
+_SEPARATORS = {";", "&", "\n"}
+# Command names after which the rest of the line is not a plain list of simple commands: reserved words open compound
+# commands and negate, trap and alias change what later commands do, and eval, . and source run text this does not read.
+# builtin and time run the next word as a builtin of the shell itself in bash but not in dash, and `command` is what
+# _named leaves when it cannot tell what `command` runs.
+_UNREAD_COMMANDS = {"if", "then", "else", "elif", "fi", "do", "done", "case", "esac", "while", "until", "for", "select",
+                    "function", "{", "}", "!", "trap", "alias", "eval", ".", "source", "builtin", "time", "command"}
+# Builtins whose status is known, run alone and without a redirection (which can fail); any other may fail or succeed.
+_STATUSES = {"true": (0,), ":": (0,), "false": (1,)}
+_REDIRECT = re.compile(r"&?[<>]+[&|-]?")
+# `set` options this reads: the letters and -o names whose effect on what runs is errexit, noexec or none at all.
+_SET_LETTERS = set("abBCeEfhHmnPTuvx")
+_SET_NAMES = {"allexport", "braceexpand", "emacs", "errexit", "errtrace", "functrace", "hashall", "histexpand",
+              "ignoreeof", "interactive-comments", "monitor", "noclobber", "noexec", "noglob", "nolog", "notify",
+              "nounset", "physical", "pipefail", "posix", "verbose", "vi", "xtrace"}
+# What follows a $ that the shell expands (outside single quotes): a name, ${, a digit or a special parameter.
+_EXPANSION = re.compile(r"\$[A-Za-z_0-9{@*#?$!-]")
+
+
+@dataclass
+class _Op:
+    text: str
+
+
+class _Word(str):
+    """A word with its quotes removed; `expands` if it has a parameter expansion, whose value the shell decides."""
+
+    expands = False
+
+
+class _Command(list):
+    """The words of a simple command; `redirected` if it had a redirection, which can fail before the command runs."""
+
+    redirected = False
+
+
+def _shell_tokens(text: str) -> list[str | _Op] | None:
+    """Words (quotes removed) and unquoted operators of a shell command line, as sh reads them.
+
+    A # starts a comment only where a word would start. Redirections and their targets are dropped. None if a quote is
+    open, or for a subshell, command substitution or here-document, whose commands this does not read.
+    """
+    tokens: list[str | _Op] = []
+    word: list[str] = []
+    in_word = digits_only = skip_target = expands = False
+    i, n = 0, len(text)
+
+    def end_word() -> None:
+        nonlocal in_word, skip_target, expands
+        if in_word and not skip_target:
+            tokens.append(_Word("".join(word)))
+            tokens[-1].expands = expands
+        elif in_word:
+            skip_target = False
+        word.clear()
+        in_word = expands = False
+
+    while i < n:
+        c = text[i]
+        if c == "\\":
+            if text.startswith("\n", i + 1):
+                i += 2
+                continue
+            word.append(text[i + 1:i + 2])
+            in_word, digits_only = True, False
+            i += 2
+        elif c == "'":
+            end = text.find("'", i + 1)
+            if end < 0:
+                return None
+            word.append(text[i + 1:end])
+            in_word, digits_only = True, False
+            i = end + 1
+        elif c == '"':
+            i += 1
+            while i < n and text[i] != '"':
+                if text[i] == "`" or text.startswith("$(", i):
+                    return None
+                expands |= bool(_EXPANSION.match(text, i))
+                if text[i] == "\\" and text[i + 1:i + 2] in ('"', "\\", "$", "`", "\n"):
+                    i += 1
+                    if text[i] != "\n":
+                        word.append(text[i])
+                else:
+                    word.append(text[i])
+                i += 1
+            if i >= n:
+                return None
+            in_word, digits_only = True, False
+            i += 1
+        elif c == "#" and not in_word:
+            end = text.find("\n", i)
+            i = n if end < 0 else end
+        elif c in " \t":
+            end_word()
+            i += 1
+        elif c in "<>" or text.startswith("&>", i):
+            if text.startswith("<<", i):
+                return None
+            if in_word and digits_only:
+                word.clear()
+                in_word = False
+            end_word()
+            skip_target = True
+            tokens.append(_Op("redirect"))
+            i = _REDIRECT.match(text, i).end()
+        elif c in ";&|\n":
+            end_word()
+            op = text[i:i + 2] if text[i:i + 2] in ("&&", "||", "|&") else c
+            tokens.append(_Op("|" if op == "|&" else op))
+            i += len(op)
+        elif c in "()`":
+            return None
+        else:
+            if not in_word:
+                digits_only = True
+            expands |= bool(_EXPANSION.match(text, i))
+            word.append(c)
+            digits_only = digits_only and c.isdigit()
+            in_word = True
+            i += 1
+    end_word()
+    return tokens
+
+
+def _command_lists(text: str) -> list[tuple[list[tuple[str | None, list[list[str]]]], str]] | None:
+    """The command lists of a shell command line, each with the separator after it (; & or newline); None if unread.
+
+    A list is its pipelines with the operator before each (None, && or ||); a pipeline is its simple commands (each a
+    _Command of _Words).
+    """
+    tokens = _shell_tokens(text)
+    if tokens is None:
+        return None
+    lists: list[tuple[list[tuple[str | None, list[list[str]]]], str]] = []
+    and_or: list[tuple[str | None, list[list[str]]]] = []
+    pipeline: list[list[str]] = [_Command()]
+    op_before: str | None = None
+    for token in tokens + [_Op(";")]:
+        if isinstance(token, str):
+            pipeline[-1].append(token)
+        elif token.text == "redirect":
+            pipeline[-1].redirected = True
+        elif token.text == "|":
+            pipeline.append(_Command())
+        else:
+            if any(pipeline):
+                and_or.append((op_before, pipeline))
+            pipeline = [_Command()]
+            if token.text in _SEPARATORS:
+                if and_or:
+                    lists.append((and_or, token.text))
+                and_or, op_before = [], None
+            else:
+                op_before = token.text
+    return lists
+
+
+def _named(words: list[str]) -> list[str]:
+    """The words of the command the shell runs, from its name on: leading NAME=value assignments skipped and
+    `command` unwrapped, since `command set +e` or `command exit` is that builtin run by the shell itself.
+
+    `command -v` and `command -V` only look the name up, so nothing runs: []. A `command` with an option or form this
+    does not know is left as `command`, which _UNREAD_COMMANDS refuses.
+    """
+    words = words[next((i for i, w in enumerate(words) if not _ASSIGNMENT.match(w)), len(words)):]
+    while words[:1] == ["command"]:
+        i = 1
+        while i < len(words) and re.fullmatch(r"-[pvV]+", words[i]):
+            if re.search("[vV]", words[i]):
+                return []
+            i += 1
+        if words[i:i + 1] == ["--"]:
+            i += 1
+        elif i == len(words) or words[i].startswith("-"):
+            return words
+        words = words[i:]
+    return words
+
+
+def _command_words(words: list[str]) -> list[str]:
+    """The words of the command run, from its name on: assignments, `command` and the env and sudo wrappers skipped.
+
+    [] when a wrapper has an option it may not run the command under.
+    """
+    words = _named(words)
+    while words and words[0].rsplit("/", 1)[-1] in _WRAPPERS:
+        name, i = words[0].rsplit("/", 1)[-1], 1
+        flags, valued = _WRAPPERS[name]
+        while i < len(words) and (words[i].startswith("-") or (name == "env" and _ASSIGNMENT.match(words[i]))):
+            word = words[i]
+            if word == "--":
+                i += 1
+                break
+            if word in valued:
+                i += 2
+            elif (word in flags or (name == "env" and _ASSIGNMENT.match(word)) or word.partition("=")[0] in valued
+                  or (name == "sudo" and word.startswith("--preserve-env="))
+                  or (not word.startswith("--") and word[:2] in valued)):
+                i += 1
+            else:
+                return []
+        words = _named(words[i:])
+    return words
+
+
+def _apt_options(words: list[str]) -> tuple[list[tuple[str, str | None]], list[str]]:
+    """The options of apt-get's arguments in order, as (name, value or None), and its other words, read as apt's
+    CommandLine::Parse reads them.
+
+    A long name is folded to lower case. A short option cluster is split into its letters, and the value of a short
+    or long option that takes one is the rest of the word (after an =) or else the next word, unless that starts
+    with -. apt reads a glued -o=name=value as -o name=value.
+    """
+    options: list[tuple[str, str | None]] = []
+    operands: list[str] = []
+    i = 0
+    while i < len(words):
+        word = words[i]
+        i += 1
+        if word == "--":
+            operands += words[i:]
+            break
+        following = words[i] if i < len(words) and not words[i].startswith("-") else None
+        if word.startswith("--"):
+            name, glued, value = word.partition("=")
+            name = name.lower()
+            if name in _APT_VALUE_LONG and not glued:
+                value, i = following or "", i + (following is not None)
+            options.append((name, value if glued or name in _APT_VALUE_LONG else None))
+        elif word.startswith("-") and len(word) > 1:
+            for at, letter in enumerate(word[1:], 1):
+                if letter in _APT_VALUE_SHORT:
+                    value = word[at + 1:].removeprefix("=")
+                    if not value:
+                        value, i = following or "", i + (following is not None)
+                    options.append((f"-{letter}", value))
+                    break
+                options.append((f"-{letter}", None))
+        else:
+            operands.append(word)
+    return options, operands
+
+
+def _no_install_option(name: str) -> bool:
+    """Whether a long or short apt-get option name turns on simulate, download-only or print-uris.
+
+    apt also takes a boolean as any word, a dash and the option's name or letter (--enable-simulate, --with-d,
+    --no-download-only); a word that turns it off is read as on here too, which can only refuse an upgrade.
+    """
+    if name in _APT_NO_INSTALL or (len(name) == 2 and name[1] in _APT_NO_INSTALL_SHORT):
+        return True
+    rest = name[2:].partition("-")[2] if name.startswith("--") else ""
+    return f"--{rest}" in _APT_NO_INSTALL or rest in _APT_NO_INSTALL_SHORT and len(rest) == 1
+
+
+def _apt_get(words: list[str]) -> str | None:
+    """The apt-get subcommand of one simple command, or None when it does not run apt-get or installs nothing."""
+    words = _command_words(words)
+    if not words or words[0].rsplit("/", 1)[-1] != "apt-get":
+        return None
+    options, operands = _apt_options(words[1:])
+    if any(_no_install_option(name) for name, _ in options):
+        return None
+    if any(value is not None and _APT_NO_INSTALL_ITEMS.fullmatch(value) for _, value in options):
+        return None
+    return operands[0] if operands else None
+
+
+def _set(words: list[str], errexit: bool) -> tuple[bool, bool] | None:
+    """Whether set -e is on after the `set` command with these words, and whether it turns on noexec, after which the
+    shell reads the rest of the step and runs none of it; None for an option or a word this does not read.
+
+    Options end at --, at - and at the first positional parameter: set -- -e only sets $1.
+    """
+    if any(getattr(word, "expands", False) for word in words):
+        return None
+    noexec = False
+    i = 1
+    while i < len(words) and re.fullmatch(r"[-+][a-zA-Z]+", words[i]):
+        word, on = words[i], words[i][0] == "-"
+        if set(word[1:]) - _SET_LETTERS - {"o"}:
+            return None
+        for letter in word[1:]:
+            # Each o of a cluster takes the next word as its option name: set -oo verbose noexec sets both.
+            if letter == "o":
+                i += 1
+                if i == len(words):
+                    # set -o or +o alone prints the options; an o left without a name is not read.
+                    if word[1:] == "o":
+                        break
+                    return None
+                if words[i] not in _SET_NAMES:
+                    return None
+                letter = {"errexit": "e", "noexec": "n"}.get(words[i], "")
+            if letter == "e":
+                errexit = on
+            noexec |= on and letter == "n"
+        i += 1
+    return errexit, noexec
+
+
+def _exit_statuses(words: list[str], status: int) -> set[int]:
+    """The statuses (0, or 1 for any failure) the shell can leave with on `exit` or `return` with these words."""
+    if len(words) == 1:
+        return {status}
+    if re.fullmatch(r"[0-9]+", words[1]):
+        return {int(int(words[1]) % 256 != 0)}
+    return {0, 1}
+
+
+def _unread(words: list[str]) -> bool:
+    """Whether a simple command makes the rest of its step something this does not follow."""
+    named = _named(words)
+    if not named:
+        return False
+    return (named[0] in _UNREAD_COMMANDS or getattr(named[0], "expands", False)
+            or (named[0] == "set" and _set(named, False) is None))
+
+
+def _refreshes(run: str) -> bool:
+    """A RUN step that, whenever it exits 0, has run a real apt-get upgrade or dist-upgrade that succeeded after a real
+    apt-get update succeeded.
+
+    apt-get must be the command run, not a word of another command (echo apt-get update). The step is followed on
+    every path its commands can take. Any command may fail or succeed (true, : and false alone and without a
+    redirection have a fixed status); && runs the next pipeline only after a success and || only after a failure; a
+    skipped pipeline leaves the status as it was; the step exits with the status of the last pipeline run. So an
+    upgrade that a failed update, or any other earlier status in its list, can skip counts only if the step then exits
+    nonzero: an earlier good update does not make up for it. set -e exits on a failure of the last pipeline of a list
+    only; set (with -e and -n), exit, return and exec act as in the shell, and a redirection of theirs may fail
+    instead. Every command of a pipeline runs, but its status is its last command's (pipefail is not relied on), so
+    an update or upgrade counts only there, and only when that status is 0. A step this cannot read (see _unread and
+    _shell_tokens) does not count.
+    """
+    lists = _command_lists(run)
+    if lists is None or any(_unread(words) for and_or, _ in lists for _, pipeline in and_or for words in pipeline):
+        return False
+    # A path is (status, errexit, updated, upgraded); `left` holds (status, upgraded) of each path that exited early.
+    paths = {(0, False, False, False)}
+    left: set[tuple[int, bool]] = set()
+    for and_or, separator in lists:
+        if separator == "&":
+            # A background list runs in a subshell the step does not wait for; the shell goes on with status 0.
+            paths = {(0, errexit, updated, upgraded) for _, errexit, updated, upgraded in paths}
+            continue
+        for index, (op_before, pipeline) in enumerate(and_or):
+            last = index == len(and_or) - 1
+            # A builtin changes the shell only as a pipeline of its own; in a longer one it runs in a subshell.
+            alone = pipeline[0] if len(pipeline) == 1 else _Command()
+            named = _named(alone)
+            name = named[0] if named else None
+            sub = _apt_get(pipeline[-1])
+            statuses = _STATUSES.get(name, (0, 1)) if not alone.redirected else (0, 1)
+            after = set()
+            for state in paths:
+                status, errexit, updated, upgraded = state
+                if op_before is not None and (op_before == "&&") != (status == 0):
+                    after.add(state)
+                    continue
+                if name in ("set", "exit", "return", "exec") and alone.redirected:
+                    after.add((1, errexit, updated, upgraded))
+                if name == "set":
+                    errexit_after, noexec = _set(named, errexit)
+                    if noexec:
+                        left.add((0, upgraded))
+                    else:
+                        after.add((0, errexit_after, updated, upgraded))
+                elif name in ("exit", "return"):
+                    left |= {(code, upgraded) for code in _exit_statuses(named, status)}
+                    if name == "return":
+                        # bash refuses a return outside a function and goes on.
+                        after.add((1, errexit, updated, upgraded))
+                elif name == "exec" and len(named) > 1:
+                    left |= {(0, upgraded), (1, upgraded)}
+                else:
+                    for code in statuses:
+                        ok = code == 0
+                        done = upgraded or (ok and updated and sub in ("upgrade", "dist-upgrade"))
+                        if code and errexit and last:
+                            left.add((code, done))
+                        else:
+                            after.add((code, errexit, updated or (ok and sub == "update"), done))
+            paths = after
+    ends = left | {(status, upgraded) for status, _, _, upgraded in paths}
+    return any(status == 0 for status, _ in ends) and all(upgraded for status, upgraded in ends if status == 0)
+
+
+def _shipped_stage_runs(text: str) -> list[str]:
+    """The shell text of each RUN step of the final stage and of the earlier stages it is built FROM. None for a
+    Dockerfile this does not read."""
+    try:
+        parsed = _dockerfile(text)
+        stages = _stages(parsed)
+    except ValueError:
+        return []
+    # Another frontend reads the file its own way.
+    if parsed.syntax is not None and not re.fullmatch(r"(?:docker\.io/)?docker/dockerfile(?::[\w.-]+)?(?:@sha256:[0-9a-f]{64})?",
+                                                      parsed.syntax):
+        return []
+    runs: list[str] = []
+    index = len(stages) - 1
+    while index >= 0:
+        runs += [rest for cmd, _, rest in stages[index].instructions if cmd == "run"]
+        # BuildKit matches a base against the stages before it as written, and keeps stage names in lower case.
+        index = next((i for i in range(index - 1, -1, -1) if stages[i].name == stages[index].base), -1)
+    return runs
+
+
+def _update_fails_on_any_error(words: list[str]) -> bool:
+    """Whether an apt-get update fails when any index fetch fails. By default a transient failure (a network error)
+    only warns: apt-get exits 0 and the upgrade reads the stale index of that source.
+
+    apt applies --error-on, -e and -o APT::Update::Error-Mode in order and keeps the last. The item name is read without
+    regard to case, the mode is not: --error-on=ANY is an unknown mode, which apt refuses. A -c config file may set
+    the mode too, and is not read here, so it leaves the mode unknown.
+    """
+    options, _ = _apt_options(_command_words(words)[1:])
+    mode = ""
+    for name, value in options:
+        if name in ("--error-on", "-e"):
+            mode = value or ""
+        elif name in ("-o", "--option") and value and "=" in value:
+            key, _, item = value.partition("=")
+            mode = item if key.lower() == "apt::update::error-mode" else mode
+        elif name in ("-c", "--config-file"):
+            mode = ""
+    return mode == "any"
+
+
+def check_os_update_errors(repo: Path) -> list[Finding]:
+    findings = []
+    for rel in OS_REFRESH_DOCKERFILES:
+        path = repo / rel
+        if not path.exists():
+            continue
+        for run in _shipped_stage_runs(path.read_text(encoding="utf-8")):
+            for and_or, _ in _command_lists(run) or []:
+                for _, pipeline in and_or:
+                    for words in pipeline:
+                        if _apt_get(words) == "update" and not _update_fails_on_any_error(words):
+                            findings.append(Finding("IMAGE-OS-UPDATE", str(rel),
+                                                    f"`{' '.join(words)}` exits 0 when an index fetch fails, so the "
+                                                    "upgrade can read a stale index; add --error-on=any"))
+    return findings
+
+
+def check_os_refresh(repo: Path) -> list[Finding]:
+    findings = []
+    for rel in OS_REFRESH_DOCKERFILES:
+        path = repo / rel
+        if not path.exists():
+            continue
+        if not any(_refreshes(run) for run in _shipped_stage_runs(path.read_text(encoding="utf-8"))):
+            findings.append(Finding("IMAGE-OS-REFRESH", str(rel),
+                                    "no RUN step of the shipped stage runs apt-get upgrade after apt-get update; the base "
+                                    "layer's Debian packages stay as old as the pinned digest"))
     return findings
 
 
@@ -1358,8 +2372,8 @@ def check_actions(repo: Path) -> list[Finding]:
 
 def run_checks(repo: Path) -> list[Finding]:
     return (check_python_locks(repo) + check_denylist(repo) + check_node_locks(repo)
-            + check_install_commands(repo) + check_install_scripts(repo) + check_images(repo)
-            + check_helm_images(repo) + check_fetched_code(repo) + check_actions(repo))
+            + check_install_commands(repo) + check_install_scripts(repo) + check_images(repo) + check_os_refresh(repo)
+            + check_os_update_errors(repo) + check_helm_images(repo) + check_fetched_code(repo) + check_actions(repo))
 
 
 def main(argv: list[str] | None = None) -> int:
