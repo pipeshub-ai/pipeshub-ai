@@ -9,7 +9,7 @@ export const DEFAULT_AZURE_ENDPOINT_SUFFIX = 'core.windows.net';
 
 const trimmed = (value: string | undefined | null): string => value?.trim() ?? '';
 
-/** The form for the saved settings. Secret fields always start blank: a stored secret is never put in the form. */
+/** The form for the saved settings. Credential fields always start blank: a stored credential is never put in the form. */
 export function formFromSaved(
   saved: SavedStorage | null,
   fallbackProvider: StorageProviderType = 'local',
@@ -17,7 +17,8 @@ export function formFromSaved(
   if (!saved) return { providerType: fallbackProvider || 'local' };
   return {
     providerType: saved.providerType,
-    s3AccessKeyId: saved.s3AccessKeyId,
+    s3Credentials: saved.providerType === 's3' && saved.hasS3KeyPair ? 'stored' : undefined,
+    s3AccessKeyId: '',
     s3SecretAccessKey: '',
     s3Region: saved.s3Region,
     s3BucketName: saved.s3BucketName,
@@ -31,15 +32,9 @@ export function formFromSaved(
   };
 }
 
-/** Whether the stored S3 secret can stand in for a blank secret field: only for the access key ID it was stored with. */
-export function canKeepStoredS3Secret(form: StorageFormData, saved: SavedStorage | null): boolean {
-  const accessKeyId = trimmed(form.s3AccessKeyId);
-  return (
-    saved?.providerType === 's3' &&
-    saved.hasS3SecretAccessKey &&
-    accessKeyId !== '' &&
-    trimmed(saved.s3AccessKeyId) === accessKeyId
-  );
+/** Whether the saved settings hold an S3 key pair the form can keep (or replace, or drop for the IAM role). */
+export function hasStoredS3KeyPair(saved: SavedStorage | null): boolean {
+  return saved?.providerType === 's3' && saved.hasS3KeyPair;
 }
 
 /** Whether the stored Azure account key can stand in for a blank key field: only for the account it was stored with. */
@@ -56,16 +51,24 @@ export function canKeepStoredAccountKey(form: StorageFormData, saved: SavedStora
 export type S3CredentialMode = 'iamRole' | 'explicit' | 'keepStored' | 'partial';
 
 /**
- * Both keys blank uses the IAM role of the pod or instance; both filled uses that key
- * pair; the stored access key ID with a blank secret keeps the stored secret. Anything
- * else is half a pair, which the API refuses.
+ * With a stored key pair the admin chooses: keep it, enter a new pair (both keys), or use
+ * the IAM role of the pod or instance. Without one, both keys blank is the IAM role and
+ * both filled is that pair. Anything else is half a pair, which the API refuses.
  */
 export function s3CredentialMode(form: StorageFormData, saved: SavedStorage | null): S3CredentialMode {
-  if (trimmed(form.s3SecretAccessKey) === '' && canKeepStoredS3Secret(form, saved)) return 'keepStored';
-  return resolveS3Credentials({
+  const typed = resolveS3Credentials({
     accessKeyId: form.s3AccessKeyId,
     secretAccessKey: form.s3SecretAccessKey,
   }).kind;
+  if (!hasStoredS3KeyPair(saved)) return typed;
+  switch (form.s3Credentials ?? 'stored') {
+    case 'stored':
+      return 'keepStored';
+    case 'iamRole':
+      return 'iamRole';
+    default:
+      return typed === 'iamRole' ? 'partial' : typed;
+  }
 }
 
 export function isStorageFormValid(form: StorageFormData, saved: SavedStorage | null): boolean {
@@ -96,7 +99,7 @@ export function storageConfigBody(form: StorageFormData, saved: SavedStorage | n
   if (form.providerType === 's3') {
     const mode = s3CredentialMode(form, saved);
     if (mode === 'keepStored') {
-      body.s3AccessKeyId = trimmed(form.s3AccessKeyId);
+      body.s3AccessKeyId = CONFIG_SECRET_PLACEHOLDER;
       body.s3SecretAccessKey = CONFIG_SECRET_PLACEHOLDER;
     } else if (mode !== 'iamRole') {
       // Half a pair is still sent so the API refuses it instead of silently switching to the IAM role.

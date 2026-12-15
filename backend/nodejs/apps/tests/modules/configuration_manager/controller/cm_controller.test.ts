@@ -93,6 +93,7 @@ import {
 } from '../../../../src/modules/configuration_manager/controller/cm_controller'
 import {
   AZURE_ACCOUNT_KEY_NOT_STORED_MESSAGE,
+  S3_KEYS_NOT_STORED_MESSAGE,
   S3_SECRET_NOT_STORED_MESSAGE,
 } from '../../../../src/modules/configuration_manager/utils/storageSettings'
 import { AGENT_HARNESS_LABS_FLAGS } from '../../../../src/modules/configuration_manager/constants/constants'
@@ -297,6 +298,45 @@ describe('ConfigurationManager Controller', () => {
           region: 'us-east-1', bucketName: 'new-bucket', accessKeyId: 'AKIAOLD', secretAccessKey: 'old-secret',
         })
         expect(kvs.set.firstCall.args[1]).to.not.include(CONFIG_SECRET_PLACEHOLDER)
+      })
+
+      it('keeps the stored key pair when both keys come back as the placeholder', async () => {
+        const kvs = storedS3({ accessKeyId: 'AKIAOLD', secretAccessKey: 'old-secret', region: 'us-east-1', bucketName: 'b' })
+        const next = createMockNext()
+
+        await createStorageConfig(kvs, { endpoint: 'http://localhost:3003' } as any)(
+          createMockRequest({ body: s3Body({ s3AccessKeyId: CONFIG_SECRET_PLACEHOLDER }) }), createMockResponse(), next,
+        )
+
+        expect(next.called).to.be.false
+        expect(validateS3Stub.firstCall.args[0]).to.include({ accessKeyId: 'AKIAOLD', secretAccessKey: 'old-secret' })
+        expect(kvs.set.firstCall.args[1]).to.not.include(CONFIG_SECRET_PLACEHOLDER)
+      })
+
+      it('refuses a kept access key ID with a new secret', async () => {
+        const kvs = storedS3({ accessKeyId: 'AKIAOLD', secretAccessKey: 'old-secret', region: 'us-east-1', bucketName: 'b' })
+        const next = createMockNext()
+
+        await createStorageConfig(kvs, { endpoint: 'http://localhost:3003' } as any)(
+          createMockRequest({ body: s3Body({ s3AccessKeyId: CONFIG_SECRET_PLACEHOLDER, s3SecretAccessKey: 'new-secret' }) }),
+          createMockResponse(),
+          next,
+        )
+
+        expect(next.firstCall.args[0]).to.be.instanceOf(BadRequestError)
+        expect(validateS3Stub.called).to.be.false
+      })
+
+      it('refuses the key pair placeholder when no pair is stored', async () => {
+        const kvs = storedS3({ region: 'us-east-1', bucketName: 'b' })
+        const next = createMockNext()
+
+        await createStorageConfig(kvs, { endpoint: 'http://localhost:3003' } as any)(
+          createMockRequest({ body: s3Body({ s3AccessKeyId: CONFIG_SECRET_PLACEHOLDER }) }), createMockResponse(), next,
+        )
+
+        expect(next.firstCall.args[0].message).to.equal(S3_KEYS_NOT_STORED_MESSAGE)
+        expect(kvs.set.called).to.be.false
       })
 
       it('refuses the placeholder with a new access key ID, so an old secret is never paired with another key', async () => {
@@ -694,7 +734,7 @@ describe('ConfigurationManager Controller', () => {
       })
     })
 
-    it('gives an admin the S3 settings with the secret access key masked, even when secrets are not hidden', async () => {
+    it('gives an admin the S3 settings with the access key pair masked, even when secrets are not hidden', async () => {
       const s3Data = JSON.stringify({ accessKeyId: 'AK', secretAccessKey: 'SK', region: 'us-east-1', bucketName: 'b' })
       mockEncService.decrypt.returns(s3Data)
       const kvs = createMockKeyValueStore({
@@ -713,10 +753,11 @@ describe('ConfigurationManager Controller', () => {
         s3Region: 'us-east-1',
         s3BucketName: 'b',
         useIamRole: false,
-        s3AccessKeyId: 'AK',
+        s3AccessKeyId: CONFIG_SECRET_PLACEHOLDER,
         s3SecretAccessKey: CONFIG_SECRET_PLACEHOLDER,
       })
       expect(JSON.stringify(res.json.firstCall.args[0])).to.not.include('SK')
+      expect(JSON.stringify(res.json.firstCall.args[0])).to.not.include('AK')
     })
 
     it('gives an admin an S3 setting on the IAM role with no key fields', async () => {

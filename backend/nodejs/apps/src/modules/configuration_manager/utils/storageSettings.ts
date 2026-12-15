@@ -1,6 +1,9 @@
 import { BadRequestError } from '../../../libs/errors/http.errors';
 import { storageTypes } from '../constants/constants';
-import { resolveS3Credentials } from '../../storage/utils/s3-credentials.util';
+import {
+  resolveS3Credentials,
+  S3_PARTIAL_CREDENTIALS_MESSAGE,
+} from '../../storage/utils/s3-credentials.util';
 import { CONFIG_SECRET_PLACEHOLDER } from './maskConfigSecrets';
 
 /**
@@ -35,6 +38,8 @@ export type StoredStorageSettings =
       local: { mountName?: string; baseUrl?: string };
     };
 
+export const S3_KEYS_NOT_STORED_MESSAGE =
+  'No S3 access key pair is stored. Enter the access key ID and the secret access key.';
 export const S3_SECRET_NOT_STORED_MESSAGE =
   'No secret access key is stored for this access key ID. Enter the secret access key.';
 export const AZURE_ACCOUNT_KEY_NOT_STORED_MESSAGE =
@@ -129,7 +134,7 @@ export function decodeStoredStorageSettings(
 
 /**
  * What an admin's GET of the storage settings returns: every setting under the names the
- * save takes, with each stored secret (the S3 secret access key, the Azure account key or
+ * save takes, with each stored credential (the S3 access key pair, the Azure account key or
  * connection string) replaced by `CONFIG_SECRET_PLACEHOLDER`. A secret is never revealed
  * here, whatever `HIDE_SECRET_CONFIG` says: the form only needs to know one is stored.
  */
@@ -147,9 +152,10 @@ export function storageSettingsForAdmin(
         s3Region: region,
         s3BucketName: bucketName,
         useIamRole: !explicit,
+        // The access key ID is masked too: with the bucket it names the AWS principal.
         ...(explicit
           ? {
-              s3AccessKeyId: accessKeyId,
+              s3AccessKeyId: CONFIG_SECRET_PLACEHOLDER,
               s3SecretAccessKey: CONFIG_SECRET_PLACEHOLDER,
             }
           : {}),
@@ -182,10 +188,10 @@ export function storageSettingsForAdmin(
 }
 
 /**
- * A save that sends `CONFIG_SECRET_PLACEHOLDER` for a secret keeps the stored one. It is
- * kept only for the same identity it was stored with (the same S3 access key ID, the same
- * Azure account), so an old secret is never paired with a new key; a placeholder with
- * nothing to restore is refused. `loadStored` is called only when a placeholder is sent.
+ * A save that sends `CONFIG_SECRET_PLACEHOLDER` for a secret keeps the stored one. The S3
+ * pair is kept whole (both fields the placeholder), or the secret alone for the same access
+ * key ID; an Azure key only for the same account. So an old secret is never paired with a
+ * new key, and a placeholder with nothing to restore is refused. `loadStored` is called only when a placeholder is sent.
  */
 export async function restoreStorageSecretPlaceholders(
   body: Record<string, unknown>,
@@ -193,6 +199,7 @@ export async function restoreStorageSecretPlaceholders(
 ): Promise<Record<string, unknown>> {
   const storageType = body.storageType;
   const placeholderFields = [
+    's3AccessKeyId',
     's3SecretAccessKey',
     'accountKey',
     'azureBlobConnectionString',
@@ -201,6 +208,23 @@ export async function restoreStorageSecretPlaceholders(
 
   const stored = await loadStored();
   const restored: Record<string, unknown> = { ...body };
+
+  const storedS3 =
+    stored?.storageType === 's3' &&
+    resolveS3Credentials(stored.s3).kind === 'explicit'
+      ? stored.s3
+      : null;
+  if (
+    storageType === storageTypes.S3 &&
+    restored.s3AccessKeyId === CONFIG_SECRET_PLACEHOLDER
+  ) {
+    if (restored.s3SecretAccessKey !== CONFIG_SECRET_PLACEHOLDER) {
+      throw new BadRequestError(S3_PARTIAL_CREDENTIALS_MESSAGE);
+    }
+    if (!storedS3) throw new BadRequestError(S3_KEYS_NOT_STORED_MESSAGE);
+    restored.s3AccessKeyId = storedS3.accessKeyId;
+    restored.s3SecretAccessKey = storedS3.secretAccessKey;
+  }
 
   if (
     storageType === storageTypes.S3 &&

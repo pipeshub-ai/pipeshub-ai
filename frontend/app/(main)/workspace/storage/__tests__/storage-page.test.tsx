@@ -42,7 +42,7 @@ const S3_WITH_KEYS = {
   s3Region: 'us-east-1',
   s3BucketName: 'acme-files',
   useIamRole: false,
-  s3AccessKeyId: 'AKIAOLD',
+  s3AccessKeyId: CONFIG_SECRET_PLACEHOLDER,
   s3SecretAccessKey: CONFIG_SECRET_PLACEHOLDER,
 };
 const LOCAL = { storageType: 'local', mountName: 'PipesHub', baseUrl: 'http://localhost:3000/files' };
@@ -74,17 +74,19 @@ const saveButton = () => screen.getByRole('button', { name: t('workspace.storage
 const posted = (api: ReturnType<typeof fakeApi>) => api.sent.filter((r) => r.method === 'POST').map((r) => r.body);
 
 describe('Workspace storage settings', () => {
-  it('shows the current S3 storage and never puts the stored secret in a field', async () => {
+  it('shows the current S3 storage and never puts a stored key in the page', async () => {
     fakeApi({ [`GET ${URL}`]: { status: 200, data: S3_WITH_KEYS } });
     renderPage();
 
     expect(await screen.findByText('acme-files')).toBeTruthy();
-    expect(screen.getByText(t('workspace.storage.summary.accessKey', { accessKeyId: 'AKIAOLD' }))).toBeTruthy();
-    const secret = field('onboarding.stepStorage.secretKeyLabel') as HTMLInputElement;
-    expect(secret.value).toBe('');
-    expect(secret.placeholder).toBe(t('onboarding.stepStorage.storedSecretPlaceholder'));
+    expect(screen.getByText(t('workspace.storage.summary.accessKeyPair'))).toBeTruthy();
+    expect((screen.getByRole('radio', { name: t('onboarding.stepStorage.credentialsKeepStored') }) as HTMLButtonElement).getAttribute('aria-checked')).toBe('true');
+    expect(screen.queryByLabelText(t('onboarding.stepStorage.secretKeyLabel'))).toBeNull();
     expect(document.body.innerHTML).not.toContain(CONFIG_SECRET_PLACEHOLDER);
-    expect(screen.getByText(t('onboarding.stepStorage.credentialsKeepHint'))).toBeTruthy();
+
+    fireEvent.click(screen.getByRole('radio', { name: t('onboarding.stepStorage.credentialsEnterNew') }));
+    expect((field('onboarding.stepStorage.accessKeyLabel') as HTMLInputElement).value).toBe('');
+    expect((field('onboarding.stepStorage.secretKeyLabel') as HTMLInputElement).value).toBe('');
   });
 
   it('is for admins only: a member is sent back and nothing is fetched', async () => {
@@ -102,6 +104,7 @@ describe('Workspace storage settings', () => {
     renderPage();
     await screen.findByText('acme-files');
 
+    fireEvent.click(screen.getByRole('radio', { name: t('onboarding.stepStorage.credentialsEnterNew') }));
     fireEvent.change(field('onboarding.stepStorage.accessKeyLabel'), { target: { value: 'AKIANEW' } });
     fireEvent.change(field('onboarding.stepStorage.secretKeyLabel'), { target: { value: 'new-secret' } });
     fireEvent.click(saveButton());
@@ -116,7 +119,7 @@ describe('Workspace storage settings', () => {
     });
   });
 
-  it('keeps the stored secret when it is left blank', async () => {
+  it('keeps the stored key pair without ever holding it', async () => {
     const api = fakeApi({ [`GET ${URL}`]: { status: 200, data: S3_WITH_KEYS }, [`POST ${URL}`]: { status: 200, data: {} } });
     renderPage();
     await screen.findByText('acme-files');
@@ -124,18 +127,29 @@ describe('Workspace storage settings', () => {
     fireEvent.click(saveButton());
 
     await waitFor(() => expect(posted(api)).toHaveLength(1));
-    expect(posted(api)[0]).toMatchObject({ s3AccessKeyId: 'AKIAOLD', s3SecretAccessKey: CONFIG_SECRET_PLACEHOLDER });
+    expect(posted(api)[0]).toMatchObject({ s3AccessKeyId: CONFIG_SECRET_PLACEHOLDER, s3SecretAccessKey: CONFIG_SECRET_PLACEHOLDER });
   });
 
-  it('sends no keys when both are cleared, and says that means the IAM role', async () => {
+  it('sends no keys when the IAM role is chosen', async () => {
     const api = fakeApi({ [`GET ${URL}`]: { status: 200, data: S3_WITH_KEYS }, [`POST ${URL}`]: { status: 200, data: {} } });
     renderPage();
     await screen.findByText('acme-files');
 
-    fireEvent.change(field('onboarding.stepStorage.accessKeyLabel'), { target: { value: '' } });
-    expect(screen.getByText(t('onboarding.stepStorage.credentialsHint'))).toBeTruthy();
+    fireEvent.click(screen.getByRole('radio', { name: t('onboarding.stepStorage.credentialsUseIamRole') }));
     fireEvent.click(saveButton());
 
+    await waitFor(() => expect(posted(api)).toHaveLength(1));
+    expect(posted(api)[0]).toEqual({ storageType: 's3', s3Region: 'us-east-1', s3BucketName: 'acme-files' });
+  });
+
+  it('says that blank keys mean the IAM role when no pair is stored', async () => {
+    const api = fakeApi({ [`GET ${URL}`]: { status: 200, data: { ...S3_WITH_KEYS, useIamRole: true, s3AccessKeyId: undefined, s3SecretAccessKey: undefined } }, [`POST ${URL}`]: { status: 200, data: {} } });
+    renderPage();
+    await screen.findByText('acme-files');
+
+    expect(screen.getByText(t('workspace.storage.summary.iamRole'))).toBeTruthy();
+    expect(screen.getByText(t('onboarding.stepStorage.credentialsHint'))).toBeTruthy();
+    fireEvent.click(saveButton());
     await waitFor(() => expect(posted(api)).toHaveLength(1));
     expect(posted(api)[0]).toEqual({ storageType: 's3', s3Region: 'us-east-1', s3BucketName: 'acme-files' });
   });
@@ -145,6 +159,7 @@ describe('Workspace storage settings', () => {
     renderPage();
     await screen.findByText('acme-files');
 
+    fireEvent.click(screen.getByRole('radio', { name: t('onboarding.stepStorage.credentialsEnterNew') }));
     fireEvent.change(field('onboarding.stepStorage.accessKeyLabel'), { target: { value: 'AKIANEW' } });
 
     expect(screen.getByRole('alert').textContent).toBe(t('onboarding.stepStorage.credentialsPartialError'));

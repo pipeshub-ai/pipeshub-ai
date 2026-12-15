@@ -376,7 +376,10 @@
       "saveErrorFallback": "Konfiguraci úložiště se nepodařilo uložit.",
       "providerAzure": "Azure Blob Storage",
       "storedSecretPlaceholder": "Uloženo. Ponechte prázdné, aby zůstal",
-      "credentialsKeepHint": "Uložený tajný klíč zůstane, dokud se přístupový klíč nezmění. Chcete-li místo toho použít roli IAM podu nebo instance, vymažte oba klíče."
+      "credentialsLabel": "Přihlašovací údaje",
+      "credentialsKeepStored": "Ponechat uložený pár přístupových klíčů",
+      "credentialsEnterNew": "Zadat nový pár přístupových klíčů",
+      "credentialsUseIamRole": "Použít roli IAM podu nebo instance, na které PipesHub běží (EKS, ECS nebo EC2)"
     },
     "stepSmtp": {
       "stepName": "SMTP",
@@ -7216,13 +7219,13 @@
         "bucket": "Bucket",
         "region": "Oblast",
         "credentials": "Přihlašovací údaje",
-        "accessKey": "Přístupový klíč {{accessKeyId}}",
         "iamRole": "Role IAM podu nebo instance",
         "account": "Účet",
         "connectionString": "Připojovací řetězec (uložen)",
         "container": "Kontejner",
         "mountName": "Název připojení",
-        "baseUrl": "Základní URL"
+        "baseUrl": "Základní URL",
+        "accessKeyPair": "Pár přístupových klíčů (uložen)"
       },
       "switchDialog": {
         "title": "Změnit, kam se ukládají soubory?",

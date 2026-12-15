@@ -1,7 +1,7 @@
 /**
  * storage.spec.ts
  *
- * Workspace → Storage: an admin sees the current storage, a stored secret never
+ * Workspace → Storage: an admin sees the current storage, a stored key never
  * reaches the page, and switching storage asks first. The settings API is mocked
  * with page.route(), so nothing is saved; the signed-in user must be an admin, as
  * for every workspace settings spec.
@@ -30,23 +30,24 @@ async function mockStorageApi(page: Page, current: Record<string, unknown>) {
 }
 
 test.describe('Workspace — storage settings (mocked API)', () => {
-  test('keeps the stored S3 secret without showing it', async ({ page }) => {
+  test('keeps the stored S3 key pair without showing it', async ({ page }) => {
     const posted = await mockStorageApi(page, {
       storageType: 's3',
       s3Region: 'us-east-1',
       s3BucketName: 'acme-files',
       useIamRole: false,
-      s3AccessKeyId: 'AKIAEXAMPLE',
+      s3AccessKeyId: PLACEHOLDER,
       s3SecretAccessKey: PLACEHOLDER,
     });
     await page.goto('/workspace/storage/');
 
     await expect(page.getByText('acme-files')).toBeVisible();
-    await expect(page.getByLabel('Secret key (optional)')).toHaveValue('');
+    await expect(page.getByRole('radio', { name: 'Keep the stored access key pair' })).toBeChecked();
+    await expect(page.getByLabel('Secret key (optional)')).toHaveCount(0);
     await page.getByRole('button', { name: 'Save', exact: true }).click();
 
     await expect.poll(() => posted.length).toBe(1);
-    expect(posted[0]).toMatchObject({ s3AccessKeyId: 'AKIAEXAMPLE', s3SecretAccessKey: PLACEHOLDER, s3BucketName: 'acme-files' });
+    expect(posted[0]).toMatchObject({ s3AccessKeyId: PLACEHOLDER, s3SecretAccessKey: PLACEHOLDER, s3BucketName: 'acme-files' });
   });
 
   test('asks before moving new files to another storage', async ({ page }) => {

@@ -85439,11 +85439,11 @@ paths:
       summary: Get current storage configuration
       description: |
         Returns the active storage backend (Local, S3 or Azure Blob) and its settings, under
-        the field names the save takes, so an admin can see and change them. A stored secret
-        is never returned: the S3 secret access key, the Azure account key and an Azure
-        connection string are each replaced by the placeholder `****************` when one is
-        stored, whatever the server's secret-hiding setting. Send that placeholder back on a
-        save to keep the stored secret.
+        the field names the save takes, so an admin can see and change them. A stored
+        credential is never returned: the S3 access key ID and secret access key, the Azure
+        account key and an Azure connection string are each replaced by the placeholder
+        `****************` when one is stored, whatever the server's secret-hiding setting.
+        Send that placeholder back on a save to keep the stored credential.
 
         The request carries no parameters: the query string is not read.
       operationId: getStorageConfig
@@ -85472,7 +85472,8 @@ paths:
                         description: True when no access key pair is stored, so storage authenticates with the IAM role of the pod or instance.
                       s3AccessKeyId:
                         type: string
-                        description: The stored access key ID. Absent when `useIamRole` is true.
+                        enum: ['****************']
+                        description: The placeholder, present when an access key pair is stored. Absent when `useIamRole` is true.
                       s3SecretAccessKey:
                         type: string
                         enum: ['****************']
@@ -85515,7 +85516,7 @@ paths:
                 s3Region: us-east-1
                 s3BucketName: acme-files
                 useIamRole: false
-                s3AccessKeyId: AKIAIOSFODNN7EXAMPLE
+                s3AccessKeyId: '****************'
                 s3SecretAccessKey: '****************'
         '400':
           description: |
@@ -85575,12 +85576,15 @@ paths:
         detailed diagnostics per capability.
 
         A secret sent as the placeholder `****************` (what the GET returns for a stored
-        secret) keeps the stored one: `s3SecretAccessKey` when `s3AccessKeyId` is the stored
-        access key ID, `accountKey` when `accountName` is the stored account, and
-        `azureBlobConnectionString` when a connection string is stored. Otherwise the
-        placeholder is refused with `400` ("No secret access key is stored for this access key
-        ID. Enter the secret access key.", "No account key is stored for this account. Enter
-        the account key." or "No connection string is stored. Enter the connection string.").
+        credential) keeps the stored one: both `s3AccessKeyId` and `s3SecretAccessKey` as the
+        placeholder keep the stored key pair; `s3SecretAccessKey` alone keeps the stored secret
+        when `s3AccessKeyId` is the stored access key ID; `accountKey` when `accountName` is the
+        stored account; `azureBlobConnectionString` when a connection string is stored. Otherwise
+        the placeholder is refused with `400`: "No S3 access key pair is stored. Enter the access
+        key ID and the secret access key.", "No secret access key is stored for this access key
+        ID. Enter the secret access key.", the partial-pair message when only `s3AccessKeyId` is
+        the placeholder, "No account key is stored for this account. Enter the account key." or
+        "No connection string is stored. Enter the connection string.
 
         Files already stored are not moved: after a change of storage type or location, files
         saved before it are not served from the new location.

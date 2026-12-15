@@ -367,7 +367,10 @@
       "saveErrorFallback": "Impossibile salvare la configurazione di archiviazione.",
       "providerAzure": "Azure Blob Storage",
       "storedSecretPlaceholder": "Salvata. Lascia vuoto per mantenerla",
-      "credentialsKeepHint": "La chiave segreta salvata viene mantenuta finché la chiave di accesso resta la stessa. Svuota entrambe le chiavi per usare invece il ruolo IAM del pod o dell'istanza."
+      "credentialsLabel": "Credenziali",
+      "credentialsKeepStored": "Mantieni la coppia di chiavi di accesso salvata",
+      "credentialsEnterNew": "Inserisci una nuova coppia di chiavi di accesso",
+      "credentialsUseIamRole": "Usa il ruolo IAM del pod o dell'istanza su cui gira PipesHub (EKS, ECS o EC2)"
     },
     "stepSmtp": {
       "stepName": "SMTP",
@@ -7129,13 +7132,13 @@
         "bucket": "Bucket",
         "region": "Regione",
         "credentials": "Credenziali",
-        "accessKey": "Chiave di accesso {{accessKeyId}}",
         "iamRole": "Ruolo IAM del pod o dell'istanza",
         "account": "Account",
         "connectionString": "Stringa di connessione (salvata)",
         "container": "Container",
         "mountName": "Nome del mount",
-        "baseUrl": "URL di base"
+        "baseUrl": "URL di base",
+        "accessKeyPair": "Coppia di chiavi di accesso (salvata)"
       },
       "switchDialog": {
         "title": "Cambiare dove vengono archiviati i file?",

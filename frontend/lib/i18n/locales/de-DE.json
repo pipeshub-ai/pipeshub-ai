@@ -341,7 +341,10 @@
       "saveErrorFallback": "Speicherkonfiguration konnte nicht gespeichert werden.",
       "providerAzure": "Azure Blob Storage",
       "storedSecretPlaceholder": "Gespeichert. Leer lassen, um ihn zu behalten",
-      "credentialsKeepHint": "Der gespeicherte geheime Schlüssel bleibt erhalten, solange der Zugriffsschlüssel gleich bleibt. Leeren Sie beide Schlüssel, um stattdessen die IAM-Rolle des Pods oder der Instanz zu verwenden."
+      "credentialsLabel": "Anmeldedaten",
+      "credentialsKeepStored": "Gespeichertes Zugriffsschlüsselpaar behalten",
+      "credentialsEnterNew": "Neues Zugriffsschlüsselpaar eingeben",
+      "credentialsUseIamRole": "IAM-Rolle des Pods oder der Instanz verwenden, auf der PipesHub läuft (EKS, ECS oder EC2)"
     },
     "stepSmtp": {
       "stepName": "SMTP",
@@ -7020,13 +7023,13 @@
         "bucket": "Bucket",
         "region": "Region",
         "credentials": "Anmeldedaten",
-        "accessKey": "Zugriffsschlüssel {{accessKeyId}}",
         "iamRole": "IAM-Rolle des Pods oder der Instanz",
         "account": "Konto",
         "connectionString": "Verbindungszeichenfolge (gespeichert)",
         "container": "Container",
         "mountName": "Mount-Name",
-        "baseUrl": "Basis-URL"
+        "baseUrl": "Basis-URL",
+        "accessKeyPair": "Zugriffsschlüsselpaar (gespeichert)"
       },
       "switchDialog": {
         "title": "Speicherort für Dateien ändern?",

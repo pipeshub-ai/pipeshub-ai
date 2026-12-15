@@ -350,7 +350,10 @@
       "saveErrorFallback": "No se pudo guardar la configuración de almacenamiento.",
       "providerAzure": "Azure Blob Storage",
       "storedSecretPlaceholder": "Guardada. Déjala en blanco para conservarla",
-      "credentialsKeepHint": "La clave secreta guardada se conserva mientras la clave de acceso no cambie. Vacía ambas claves para usar en su lugar el rol de IAM del pod o la instancia."
+      "credentialsLabel": "Credenciales",
+      "credentialsKeepStored": "Conservar el par de claves de acceso guardado",
+      "credentialsEnterNew": "Introducir un nuevo par de claves de acceso",
+      "credentialsUseIamRole": "Usar el rol de IAM del pod o la instancia donde se ejecuta PipesHub (EKS, ECS o EC2)"
     },
     "stepSmtp": {
       "stepName": "SMTP",
@@ -7107,13 +7110,13 @@
         "bucket": "Bucket",
         "region": "Región",
         "credentials": "Credenciales",
-        "accessKey": "Clave de acceso {{accessKeyId}}",
         "iamRole": "Rol de IAM del pod o la instancia",
         "account": "Cuenta",
         "connectionString": "Cadena de conexión (guardada)",
         "container": "Contenedor",
         "mountName": "Nombre del montaje",
-        "baseUrl": "URL base"
+        "baseUrl": "URL base",
+        "accessKeyPair": "Par de claves de acceso (guardado)"
       },
       "switchDialog": {
         "title": "¿Cambiar dónde se guardan los archivos?",

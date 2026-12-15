@@ -358,7 +358,10 @@
       "saveErrorFallback": "스토리지 구성을 저장할 수 없습니다.",
       "providerAzure": "Azure Blob Storage",
       "storedSecretPlaceholder": "저장됨. 유지하려면 비워 두세요",
-      "credentialsKeepHint": "액세스 키가 그대로이면 저장된 비밀 키가 유지됩니다. 대신 파드 또는 인스턴스의 IAM 역할을 사용하려면 두 키를 모두 지우세요."
+      "credentialsLabel": "자격 증명",
+      "credentialsKeepStored": "저장된 액세스 키 쌍 유지",
+      "credentialsEnterNew": "새 액세스 키 쌍 입력",
+      "credentialsUseIamRole": "PipesHub가 실행되는 파드 또는 인스턴스(EKS, ECS 또는 EC2)의 IAM 역할 사용"
     },
     "stepSmtp": {
       "stepName": "SMTP",
@@ -6990,13 +6993,13 @@
         "bucket": "버킷",
         "region": "리전",
         "credentials": "자격 증명",
-        "accessKey": "액세스 키 {{accessKeyId}}",
         "iamRole": "파드 또는 인스턴스의 IAM 역할",
         "account": "계정",
         "connectionString": "연결 문자열(저장됨)",
         "container": "컨테이너",
         "mountName": "마운트 이름",
-        "baseUrl": "기본 URL"
+        "baseUrl": "기본 URL",
+        "accessKeyPair": "액세스 키 쌍(저장됨)"
       },
       "switchDialog": {
         "title": "파일 저장 위치를 변경할까요?",

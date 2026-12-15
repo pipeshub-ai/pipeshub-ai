@@ -11,7 +11,7 @@ const hasSecret = (value: string | undefined): boolean =>
   typeof value === 'string' && value.trim() !== '';
 
 /**
- * GET /api/v1/configurationManager/storageConfig, without its secrets: a stored secret
+ * GET /api/v1/configurationManager/storageConfig, without its credentials: a stored one
  * (the placeholder, or a value from an older server) becomes a `has*` flag and never
  * reaches the form. Null when the server names no storage type.
  */
@@ -30,7 +30,6 @@ export async function getStorageConfig(): Promise<SavedStorage | null> {
 
   return {
     providerType: providerType as SavedStorage['providerType'],
-    s3AccessKeyId: legacy.s3AccessKeyId ?? legacy.accessKeyId,
     s3Region: legacy.s3Region ?? legacy.region,
     s3BucketName: legacy.s3BucketName ?? legacy.bucketName,
     accountName: legacy.accountName,
@@ -39,7 +38,9 @@ export async function getStorageConfig(): Promise<SavedStorage | null> {
     endpointSuffix: legacy.endpointSuffix,
     mountName: legacy.mountName,
     baseUrl: legacy.baseUrl,
-    hasS3SecretAccessKey: hasSecret(legacy.s3SecretAccessKey ?? legacy.secretAccessKey),
+    hasS3KeyPair:
+      hasSecret(legacy.s3AccessKeyId ?? legacy.accessKeyId) &&
+      hasSecret(legacy.s3SecretAccessKey ?? legacy.secretAccessKey),
     hasAccountKey: hasSecret(legacy.accountKey),
     usesAzureConnectionString: legacy.azureBlobConnectionString === CONFIG_SECRET_PLACEHOLDER,
   };
@@ -47,8 +48,8 @@ export async function getStorageConfig(): Promise<SavedStorage | null> {
 
 /**
  * POST /api/v1/configurationManager/storageConfig. Session auth only: the route refuses
- * personal access tokens. `saved` is what the form was loaded from, so a blank secret
- * field keeps the stored secret.
+ * personal access tokens. `saved` is what the form was loaded from, so a credential the
+ * form keeps is sent as the placeholder the API restores.
  */
 export async function saveStorageConfig(
   form: StorageFormData,

@@ -1,12 +1,12 @@
 'use client';
 
 import React, { useId, useState } from 'react';
-import { Flex, Text, TextField } from '@radix-ui/themes';
+import { Flex, RadioGroup, Text, TextField } from '@radix-ui/themes';
 import { useTranslation } from 'react-i18next';
 import { PasswordRevealButton } from '@/app/components/ui/password-reveal-button';
 import { SecretTextField } from '@/app/components/ui/secret-text-field';
-import { canKeepStoredAccountKey, canKeepStoredS3Secret, s3CredentialMode } from './storage-form';
-import type { SavedStorage, StorageFormData, StorageProviderType } from './types';
+import { canKeepStoredAccountKey, hasStoredS3KeyPair, s3CredentialMode } from './storage-form';
+import type { S3CredentialChoice, SavedStorage, StorageFormData, StorageProviderType } from './types';
 
 const selectStyle: React.CSSProperties = {
   backgroundColor: 'var(--gray-2)',
@@ -65,14 +65,21 @@ export function StorageConfigFields({ form, onChange, saved, providers, disabled
   };
 
   const s3Mode = s3CredentialMode(form, saved);
-  const s3SecretKept = canKeepStoredS3Secret(form, saved);
+  const s3PairStored = hasStoredS3KeyPair(saved);
+  const s3Choice: S3CredentialChoice = form.s3Credentials ?? 'stored';
+  const showS3Keys = !s3PairStored || s3Choice === 'new';
   const accountKeyKept = canKeepStoredAccountKey(form, saved);
   const s3Hint =
     s3Mode === 'partial'
       ? t('onboarding.stepStorage.credentialsPartialError')
-      : s3SecretKept
-        ? t('onboarding.stepStorage.credentialsKeepHint')
+      : s3PairStored
+        ? null
         : t('onboarding.stepStorage.credentialsHint');
+  const s3Choices: ReadonlyArray<[S3CredentialChoice, string]> = [
+    ['stored', t('onboarding.stepStorage.credentialsKeepStored')],
+    ['new', t('onboarding.stepStorage.credentialsEnterNew')],
+    ['iamRole', t('onboarding.stepStorage.credentialsUseIamRole')],
+  ];
 
   const field = (name: string) => `${id}-${name}`;
 
@@ -99,49 +106,73 @@ export function StorageConfigFields({ form, onChange, saved, providers, disabled
 
       {form.providerType === 's3' && (
         <>
-          <Flex gap="3" direction={{ initial: 'column', sm: 'row' }}>
-            <Flex direction="column" gap="1" style={{ flex: 1 }}>
-              <Text as="label" htmlFor={field('s3-access-key')} size="2" weight="medium" style={labelStyle}>
-                {t('onboarding.stepStorage.accessKeyLabel')}
+          {s3PairStored && (
+            <Flex direction="column" gap="1">
+              <Text as="div" id={field('s3-credentials')} size="2" weight="medium" style={labelStyle}>
+                {t('onboarding.stepStorage.credentialsLabel')}
               </Text>
-              <TextField.Root
-                id={field('s3-access-key')}
-                placeholder={t('onboarding.stepStorage.accessKeyPlaceholder')}
-                value={form.s3AccessKeyId ?? ''}
-                onChange={(e) => onChange('s3AccessKeyId', e.target.value)}
-                disabled={disabled}
-                autoComplete="off"
-              />
-            </Flex>
-            <Flex direction="column" gap="1" style={{ flex: 1 }}>
-              <Text as="label" htmlFor={field('s3-secret-key')} size="2" weight="medium" style={labelStyle}>
-                {t('onboarding.stepStorage.secretKeyLabel')}
-              </Text>
-              <SecretTextField
-                id={field('s3-secret-key')}
-                masked={!showSecret}
-                placeholder={
-                  s3SecretKept
-                    ? t('onboarding.stepStorage.storedSecretPlaceholder')
-                    : t('onboarding.stepStorage.secretKeyPlaceholder')
-                }
-                value={form.s3SecretAccessKey ?? ''}
-                onChange={(e) => onChange('s3SecretAccessKey', e.target.value)}
+              <RadioGroup.Root
+                aria-labelledby={field('s3-credentials')}
+                value={s3Choice}
+                onValueChange={(value) => onChange('s3Credentials', value as S3CredentialChoice)}
                 disabled={disabled}
               >
-                <TextField.Slot side="right">
-                  <PasswordRevealButton shown={showSecret} onToggle={() => setShowSecret((v) => !v)} />
-                </TextField.Slot>
-              </SecretTextField>
+                <Flex direction="column" gap="1">
+                  {s3Choices.map(([value, label]) => (
+                    <Flex asChild key={value} align="center" gap="2" style={{ minHeight: 32, cursor: 'pointer' }}>
+                      <label>
+                        <RadioGroup.Item value={value} />
+                        <Text size="2">{label}</Text>
+                      </label>
+                    </Flex>
+                  ))}
+                </Flex>
+              </RadioGroup.Root>
             </Flex>
-          </Flex>
-          <Text
-            size="1"
-            role={s3Mode === 'partial' ? 'alert' : undefined}
-            style={{ color: s3Mode === 'partial' ? 'var(--red-11)' : 'var(--gray-11)', marginTop: '-12px' }}
-          >
-            {s3Hint}
-          </Text>
+          )}
+          {showS3Keys && (
+            <Flex gap="3" direction={{ initial: 'column', sm: 'row' }}>
+              <Flex direction="column" gap="1" style={{ flex: 1 }}>
+                <Text as="label" htmlFor={field('s3-access-key')} size="2" weight="medium" style={labelStyle}>
+                  {t('onboarding.stepStorage.accessKeyLabel')}
+                </Text>
+                <TextField.Root
+                  id={field('s3-access-key')}
+                  placeholder={t('onboarding.stepStorage.accessKeyPlaceholder')}
+                  value={form.s3AccessKeyId ?? ''}
+                  onChange={(e) => onChange('s3AccessKeyId', e.target.value)}
+                  disabled={disabled}
+                  autoComplete="off"
+                />
+              </Flex>
+              <Flex direction="column" gap="1" style={{ flex: 1 }}>
+                <Text as="label" htmlFor={field('s3-secret-key')} size="2" weight="medium" style={labelStyle}>
+                  {t('onboarding.stepStorage.secretKeyLabel')}
+                </Text>
+                <SecretTextField
+                  id={field('s3-secret-key')}
+                  masked={!showSecret}
+                  placeholder={t('onboarding.stepStorage.secretKeyPlaceholder')}
+                  value={form.s3SecretAccessKey ?? ''}
+                  onChange={(e) => onChange('s3SecretAccessKey', e.target.value)}
+                  disabled={disabled}
+                >
+                  <TextField.Slot side="right">
+                    <PasswordRevealButton shown={showSecret} onToggle={() => setShowSecret((v) => !v)} />
+                  </TextField.Slot>
+                </SecretTextField>
+              </Flex>
+            </Flex>
+          )}
+          {s3Hint && (
+            <Text
+              size="1"
+              role={s3Mode === 'partial' ? 'alert' : undefined}
+              style={{ color: s3Mode === 'partial' ? 'var(--red-11)' : 'var(--gray-11)', marginTop: '-12px' }}
+            >
+              {s3Hint}
+            </Text>
+          )}
           <Flex direction="column" gap="1">
             <Text as="label" htmlFor={field('s3-bucket')} size="2" weight="medium" style={labelStyle}>
               {t('onboarding.stepStorage.bucketLabel')}

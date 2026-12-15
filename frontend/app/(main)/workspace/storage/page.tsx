@@ -63,8 +63,8 @@ function CurrentStorage({ saved }: { saved: SavedStorage }) {
           <SummaryRow
             label={t('workspace.storage.summary.credentials')}
             value={
-              saved.s3AccessKeyId
-                ? t('workspace.storage.summary.accessKey', { accessKeyId: saved.s3AccessKeyId })
+              saved.hasS3KeyPair
+                ? t('workspace.storage.summary.accessKeyPair')
                 : t('workspace.storage.summary.iamRole')
             }
           />

@@ -358,7 +358,10 @@
       "saveErrorFallback": "无法保存存储配置。",
       "providerAzure": "Azure Blob 存储",
       "storedSecretPlaceholder": "已保存。留空即保留",
-      "credentialsKeepHint": "只要访问密钥不变，已保存的私密密钥就会保留。若要改用 Pod 或实例的 IAM 角色，请清空两个密钥。"
+      "credentialsLabel": "凭据",
+      "credentialsKeepStored": "保留已保存的访问密钥对",
+      "credentialsEnterNew": "输入新的访问密钥对",
+      "credentialsUseIamRole": "使用 PipesHub 所在 Pod 或实例（EKS、ECS 或 EC2）的 IAM 角色"
     },
     "stepSmtp": {
       "stepName": "SMTP",
@@ -6990,13 +6993,13 @@
         "bucket": "存储桶",
         "region": "区域",
         "credentials": "凭据",
-        "accessKey": "访问密钥 {{accessKeyId}}",
         "iamRole": "Pod 或实例的 IAM 角色",
         "account": "账户",
         "connectionString": "连接字符串（已保存）",
         "container": "容器",
         "mountName": "挂载名称",
-        "baseUrl": "基础 URL"
+        "baseUrl": "基础 URL",
+        "accessKeyPair": "访问密钥对（已保存）"
       },
       "switchDialog": {
         "title": "更改文件的存储位置？",

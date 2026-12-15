@@ -358,7 +358,10 @@
       "saveErrorFallback": "無法儲存儲存空間設定。",
       "providerAzure": "Azure Blob 儲存體",
       "storedSecretPlaceholder": "已儲存。留空即保留",
-      "credentialsKeepHint": "只要存取金鑰不變，已儲存的私密金鑰就會保留。若要改用 Pod 或執行個體的 IAM 角色，請清除兩個金鑰。"
+      "credentialsLabel": "認證",
+      "credentialsKeepStored": "保留已儲存的存取金鑰組",
+      "credentialsEnterNew": "輸入新的存取金鑰組",
+      "credentialsUseIamRole": "使用 PipesHub 所在 Pod 或執行個體（EKS、ECS 或 EC2）的 IAM 角色"
     },
     "stepSmtp": {
       "stepName": "SMTP",
@@ -6990,13 +6993,13 @@
         "bucket": "儲存貯體",
         "region": "區域",
         "credentials": "認證",
-        "accessKey": "存取金鑰 {{accessKeyId}}",
         "iamRole": "Pod 或執行個體的 IAM 角色",
         "account": "帳戶",
         "connectionString": "連線字串（已儲存）",
         "container": "容器",
         "mountName": "掛載名稱",
-        "baseUrl": "基礎 URL"
+        "baseUrl": "基礎 URL",
+        "accessKeyPair": "存取金鑰組（已儲存）"
       },
       "switchDialog": {
         "title": "變更檔案的儲存位置？",

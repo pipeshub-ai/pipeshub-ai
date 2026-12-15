@@ -341,7 +341,10 @@
       "saveErrorFallback": "Could not save storage configuration.",
       "providerAzure": "Azure Blob Storage",
       "storedSecretPlaceholder": "Stored. Leave blank to keep it",
-      "credentialsKeepHint": "The stored secret key is kept while the access key stays the same. Clear both keys to use the IAM role of the pod or instance instead."
+      "credentialsLabel": "Credentials",
+      "credentialsKeepStored": "Keep the stored access key pair",
+      "credentialsEnterNew": "Enter a new access key pair",
+      "credentialsUseIamRole": "Use the IAM role of the pod or instance PipesHub runs on (EKS, ECS or EC2)"
     },
     "stepSmtp": {
       "stepName": "SMTP",
@@ -7020,13 +7023,13 @@
         "bucket": "Bucket",
         "region": "Region",
         "credentials": "Credentials",
-        "accessKey": "Access key {{accessKeyId}}",
         "iamRole": "IAM role of the pod or instance",
         "account": "Account",
         "connectionString": "Connection string (stored)",
         "container": "Container",
         "mountName": "Mount name",
-        "baseUrl": "Base URL"
+        "baseUrl": "Base URL",
+        "accessKeyPair": "Access key pair (stored)"
       },
       "switchDialog": {
         "title": "Change where files are stored?",
