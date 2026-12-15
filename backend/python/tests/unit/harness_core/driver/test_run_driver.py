@@ -124,6 +124,26 @@ async def test_citestream_the_run_streams_through_the_sink_its_runtime_wraps() -
     assert wrapped == sent
 
 
+async def test_a_failure_after_the_runtime_is_built_still_closes_it() -> None:
+    """Building the kernel on the runtime can fail (here its live sink wrapper): the runtime the assembler built, with its
+    processes and sandboxes, is still closed once."""
+    world = World()
+    world.admit()
+    _, port = scripted(reply("hello"))
+
+    class _Bus:
+        async def publish(self, frame: LiveFrame) -> None:
+            pass
+
+    def refuses(inner: LiveSinkPort) -> LiveSinkPort:
+        raise RuntimeError("the live sink refused the run")
+
+    assembler = _Assembler(world, port, live=refuses)
+    with pytest.raises(RuntimeError, match="live sink refused"):
+        _ = await _driver(world, assembler, live=_Bus()).run_claimed(await world.claim())
+    assert assembler.closed == 1
+
+
 async def test_l4_7_a_close_that_raises_keeps_the_settled_disposition(
     caplog: pytest.LogCaptureFixture,
 ) -> None:
