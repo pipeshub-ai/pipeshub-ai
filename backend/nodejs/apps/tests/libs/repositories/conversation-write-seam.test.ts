@@ -162,6 +162,12 @@ const fixtures = (): Record<string, string> => ({
   [join(FIX, 'n16_namespace_of_type_barrel.ts')]: `import * as b from './type-barrel';\nexport const f = () => b.helper();\nexport {};\n`,
   [join(FIX, 'ns-barrel-inner.ts')]: `export * as models from ${S};`,
   [join(FIX, 'r08_namespace_export_of_namespace_barrel.ts')]: `export * as ns from './ns-barrel-inner';\nexport {};\n`,
+  [join(FIX, 'chain-type-inner.ts')]: `export type * from ${S};\nexport const helper = (): number => 1;`,
+  [join(FIX, 'chain-type-middle.ts')]: `export * from './chain-type-inner';`,
+  [join(FIX, 'n19_namespace_through_type_star_chain.ts')]: `export * as ns from './chain-type-middle';\nexport {};\n`,
+  [join(FIX, 'chain-value-inner.ts')]: `export * from ${S};\nexport const helper = (): number => 1;`,
+  [join(FIX, 'chain-value-middle.ts')]: `export * from './chain-value-inner';`,
+  [join(FIX, 'r09_namespace_through_value_star_chain.ts')]: `export * as ns from './chain-value-middle';\nexport {};\n`,
   [join(FIX, 'type-star-barrel.ts')]: `export type * from ${S};\nexport const helper = (): number => 1;`,
   [join(FIX, 'value-star-barrel.ts')]: `export * from ${S};\nexport const helper = (): number => 1;`,
   [join(FIX, 'n18_namespace_of_type_star_barrel.ts')]: `import * as b from './type-star-barrel';\nexport const f = () => b.helper();\nexport {};\n`,
@@ -275,6 +281,8 @@ describe('conversation write seam', function () {
       expect(analysis.of(join(FIX, 'r07_namespace_of_value_star_barrel.ts')).references, 'value star re-export').to.not.be.empty;
       expect(analysis.of(join(FIX, 'n18_namespace_of_type_star_barrel.ts')).references, 'type-only star re-export').to.be.empty;
       expect(analysis.of(join(FIX, 'r08_namespace_export_of_namespace_barrel.ts')).references, 'a namespace of a namespace of the model').to.not.be.empty;
+      expect(analysis.of(join(FIX, 'r09_namespace_through_value_star_chain.ts')).references, 'a value star chain').to.not.be.empty;
+      expect(analysis.of(join(FIX, 'n19_namespace_through_type_star_chain.ts')).references, 'a type-only star under a value star').to.be.empty;
     });
     for (const name of Object.keys(NOT_WRITES)) {
       it(`finds no write in ${name}`, () => {
