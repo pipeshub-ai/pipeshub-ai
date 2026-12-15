@@ -118,7 +118,16 @@ function metadataOf(
 ): ICitationMetadata | undefined {
   if (ctx instanceof mongoose.Query) {
     const u = ctx.getUpdate() as Record<string, Record<string, unknown>> | null;
-    return (u?.$set?.metadata ?? u?.metadata) as ICitationMetadata | undefined;
+    const whole = u?.$set?.metadata ?? u?.$setOnInsert?.metadata ?? u?.metadata;
+    if (whole !== undefined) return whole as ICitationMetadata;
+    // A dotted write names the kind and the deletion mark on their own paths.
+    const dotted = (k: string): unknown =>
+      u?.$set?.[`metadata.${k}`] ?? u?.$setOnInsert?.[`metadata.${k}`];
+    const fromPaths: Partial<ICitationMetadata> = {
+      sourceKind: dotted('sourceKind') as string | undefined,
+      recordDeleted: dotted('recordDeleted') as boolean | undefined,
+    };
+    return fromPaths as ICitationMetadata;
   }
   if (self) return ctx as ICitationMetadata;
   return (ctx as ICitation | undefined)?.metadata;
@@ -206,7 +215,12 @@ const citationSchema = new Schema<ICitation, ICitationModel>(
  * bulkWrite and every update or replacement. A raw driver call bypasses them; the repositories make none for citation
  * metadata except the record redaction, which writes a whitelist (record-redaction.ts).
  */
-const GUARDED = [...CITATION_VERIFICATION_FIELDS, 'blockText', 'sourceKind'];
+const GUARDED = [
+  ...CITATION_VERIFICATION_FIELDS,
+  'blockText',
+  'recordName',
+  'sourceKind',
+];
 
 citationSchema.pre('validate', function () {
   const raw = this.metadata as unknown as
@@ -234,8 +248,8 @@ function cleanRaw(doc: unknown): void {
   logDroppedCitationFields(r.dropped, 'mongo');
 }
 
-function cleanedUpdate(update: unknown): unknown {
-  const r = cleanCitationUpdate(update);
+function cleanedUpdate(update: unknown, replacement = false): unknown {
+  const r = cleanCitationUpdate(update, replacement);
   logDroppedCitationFields(r.dropped, 'mongo');
   return r.update;
 }
@@ -255,21 +269,18 @@ citationSchema.pre('bulkWrite', function (ops: unknown) {
   }
 });
 
-citationSchema.pre(
-  [
-    'updateOne',
-    'updateMany',
-    'findOneAndUpdate',
-    'replaceOne',
-    'findOneAndReplace',
-  ],
-  { document: false, query: true },
-  function () {
+for (const [ops, replacement] of [
+  [['updateOne', 'updateMany', 'findOneAndUpdate'], false],
+  [['replaceOne', 'findOneAndReplace'], true],
+] as const)
+  citationSchema.pre([...ops], { document: false, query: true }, function () {
     this.setUpdate(
-      cleanedUpdate(this.getUpdate()) as mongoose.UpdateQuery<ICitation>,
+      cleanedUpdate(
+        this.getUpdate(),
+        replacement,
+      ) as mongoose.UpdateQuery<ICitation>,
     );
-  },
-);
+  });
 
 // Create text index on citation content
 citationSchema.index({ content: 'text' });

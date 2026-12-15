@@ -4,7 +4,8 @@
  * - the verification fields are optional, and one that is malformed is dropped (named in a log line, never its value)
  *   while the citation is kept, so a writer bug cannot lose an answer's citations;
  * - `sourceKind` is compared, and stored, as its normalised kind;
- * - a chat citation holds references and hashes only: no `quote`, `blockText` or `content` (R4-1). An answer can be
+ * - a chat citation holds references and hashes only: no `quote`, `blockText`, `recordName` or `content` (R4-1). An
+ *   answer can be
  *   shared with people who may not read the cited conversation; the text is resolved for each viewer.
  */
 import { Logger } from '../../services/logger.service';
@@ -46,14 +47,47 @@ export const CITATION_VERIFICATION_FIELDS = [
 // The same patterns as the `x.pipeshub.citation.recorded` contract.
 const HASH = /^[a-z0-9]+-[A-Za-z0-9+/=_-]{8,256}$/;
 const TIME =
-  /^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\.[0-9]{1,9})?Z$/;
+  /^([0-9]{4})-([0-9]{2})-([0-9]{2})T([0-9]{2}):([0-9]{2}):([0-9]{2})(\.[0-9]{1,9})?Z$/;
 
+/** Lengths in code points, as the contract's JSON Schema counts them (an emoji is one, not two UTF-16 units). */
+const length = (v: string): number => Array.from(v).length;
 const token = (v: unknown): string | undefined =>
-  typeof v === 'string' && v.length > 0 && v.length <= 1024 ? v : undefined;
-const offset = (v: unknown): number | undefined =>
-  typeof v === 'number' && Number.isSafeInteger(v) && v >= 0 ? v : undefined;
+  typeof v === 'string' && v.length > 0 && length(v) <= 1024 ? v : undefined;
+/** A number, or a BSON number as strict EJSON parses one (a session backup's restore reads `{"$numberInt": "4"}`). */
+function numberOf(v: unknown): unknown {
+  if (!isObj(v)) return v;
+  const kind = v._bsontype;
+  if (kind === 'Int32' || kind === 'Double') return Number(v.valueOf());
+  if (kind === 'Long' && typeof v.toNumber === 'function')
+    return (v.toNumber as () => number).call(v);
+  return v;
+}
+const offset = (raw: unknown): number | undefined => {
+  const v = numberOf(raw);
+  return typeof v === 'number' && Number.isSafeInteger(v) && v >= 0
+    ? v
+    : undefined;
+};
 const text = (v: unknown, max: number): string | undefined =>
-  typeof v === 'string' && v.length <= max ? v : undefined;
+  typeof v === 'string' && length(v) <= max ? v : undefined;
+/** An RFC 3339 UTC time that names a real instant: the shape alone lets `2026-02-30T25:61:61Z` through. */
+function time(v: unknown): string | undefined {
+  if (typeof v !== 'string') return undefined;
+  const m = TIME.exec(v);
+  if (!m) return undefined;
+  const [y = 0, mo = 0, d = 0, h = 0, mi = 0, sec = 0] = m
+    .slice(1, 7)
+    .map(Number);
+  const day = new Date(Date.UTC(y, mo - 1, d));
+  const real =
+    day.getUTCFullYear() === y &&
+    day.getUTCMonth() === mo - 1 &&
+    day.getUTCDate() === d &&
+    h < 24 &&
+    mi < 60 &&
+    sec < 60;
+  return real ? v : undefined;
+}
 
 /** The field as stored, or undefined when it is malformed. */
 function cleanField(k: string, v: unknown): unknown {
@@ -67,7 +101,7 @@ function cleanField(k: string, v: unknown): unknown {
       return typeof v === 'string' && HASH.test(v) ? v : undefined;
     case 'fetchedAt':
     case 'indexedAt':
-      return typeof v === 'string' && TIME.test(v) ? v : undefined;
+      return time(v);
     case 'span': {
       if (!isObj(v)) return undefined;
       const start = offset(v.start),
@@ -110,6 +144,9 @@ export const isChatCitation = (metadata: unknown): boolean =>
   isObj(metadata) &&
   citationSourceKind(metadata.sourceKind) === CHAT_SOURCE_KIND;
 
+/** What a chat citation never holds in its metadata (its `content` is empty too). */
+const CHAT_TEXT = ['quote', 'blockText', 'recordName'];
+
 export interface CleanedCitation {
   content: unknown;
   metadata: Obj;
@@ -137,7 +174,7 @@ export function cleanCitation(
     return { content, metadata: kept, dropped };
   return {
     content: '',
-    metadata: without(kept, ['quote', 'blockText']),
+    metadata: without(kept, CHAT_TEXT),
     dropped,
   };
 }
@@ -173,32 +210,58 @@ export function logDroppedCitationFields(
 }
 
 const META = 'metadata.';
-const TEXT_PATHS = ['metadata.quote', 'metadata.blockText'];
+const KIND = `${META}sourceKind`;
+const TEXT_PATHS = CHAT_TEXT.map((k) => `${META}${k}`);
+/** Operators an update of citation text or metadata may use; any other one on those paths is refused. */
+const CLEANED_OPERATORS = ['$set', '$setOnInsert', '$unset'];
+
+const onPath = (key: string, path: string): boolean =>
+  key === path || key.startsWith(`${path}.`) || path.startsWith(`${key}.`);
+const isTextKey = (key: string): boolean =>
+  key === 'content' || TEXT_PATHS.some((p) => onPath(key, p));
+const isCitationBody = (key: string): boolean =>
+  key === 'content' || key === 'metadata' || key.startsWith(META);
 
 /**
- * A MongoDB update of a citation, cleaned as `cleanCitation` cleans a whole one. A text field (`content`, `quote`,
- * `blockText`) set without the citation's kind in the same update is refused: the stored kind is not known here, and a
- * chat citation must not gain text. Partial writes inside a verification field and pipeline updates are refused too.
+ * A MongoDB update of a citation, cleaned as `cleanCitation` cleans a whole one. `replacement` is set for
+ * `replaceOne`-style writes; an operator-free update is otherwise a `$set` (as Mongoose reads it), never a new metadata.
+ *
+ * - A whole `metadata` it sets is a whole citation's, so its kind is the one it names (none: not chat).
+ * - A dotted write of text (`content`, `metadata.quote`, `.blockText`, `.recordName`) must name the kind in the same
+ *   update: the stored kind is not known here, and a chat citation must not gain text. A citation turned into a chat
+ *   citation loses the text it held.
+ * - Any other operator on the citation's text or metadata (`$rename`, `$max`, `$push`, …), a pipeline, and a partial
+ *   write inside a verification field are refused.
  */
-export function cleanCitationUpdate(update: unknown): {
-  update: unknown;
-  dropped: string[];
-} {
+export function cleanCitationUpdate(
+  update: unknown,
+  replacement = false,
+): { update: unknown; dropped: string[] } {
   if (Array.isArray(update))
     throw new Error('citation.pipeline_update_refused');
   if (!isObj(update)) return { update, dropped: [] };
   if (!Object.keys(update).some((k) => k.startsWith('$'))) {
+    if (!replacement) return cleanCitationUpdate({ $set: update });
     const r = cleanCitation(update.content, update.metadata);
     const out: Obj = { ...update, metadata: r.metadata };
     if ('content' in update || isChatCitation(r.metadata))
       out.content = r.content;
     return { update: out, dropped: r.dropped };
   }
+  for (const [op, body] of Object.entries(update)) {
+    if (CLEANED_OPERATORS.includes(op) || !isObj(body)) continue;
+    const paths = [
+      ...Object.keys(body),
+      ...(op === '$rename' ? Object.values(body).map(String) : []),
+    ];
+    if (paths.some(isCitationBody))
+      throw new Error('citation.operator_update_refused');
+  }
   const out: Obj = { ...update };
   const dropped: string[] = [];
   for (const op of ['$set', '$setOnInsert']) {
     if (!isObj(update[op])) continue;
-    let s: Obj = { ...update[op] };
+    const s: Obj = { ...update[op] };
     if (isObj(s.metadata)) {
       const r = cleanCitation(s.content, s.metadata);
       s.metadata = r.metadata;
@@ -221,33 +284,28 @@ export function cleanCitationUpdate(update: unknown): {
         dropped.push(top);
       } else s[key] = v;
     }
-    s = without(s, malformed);
-    out[op] = s;
-    const kindKey = `${META}sourceKind`;
-    if (kindKey in s) s[kindKey] = citationSourceKind(s[kindKey]);
-    const writesText =
-      (typeof s.content === 'string' && s.content !== '') ||
-      Object.keys(s).some((k) =>
-        TEXT_PATHS.some((p) => k === p || k.startsWith(`${p}.`)),
-      );
-    const toChat = s[kindKey] === CHAT_SOURCE_KIND;
-    if (writesText && !(kindKey in s))
+    const kept = without(s, malformed);
+    if (KIND in kept) kept[KIND] = citationSourceKind(kept[KIND]);
+    const writesText = Object.keys(kept).some(
+      (k) => isTextKey(k) && kept[k] !== '' && kept[k] !== undefined,
+    );
+    if (writesText && !(KIND in kept))
       throw new Error('citation.text_update_needs_source_kind');
-    if (!toChat) continue;
-    // A citation turned into a chat citation loses the text it held before, not only the text this update writes.
+    if (kept[KIND] !== CHAT_SOURCE_KIND) {
+      out[op] = kept;
+      continue;
+    }
+    const stripped = without(
+      kept,
+      Object.keys(kept).filter((k) => k !== 'content' && isTextKey(k)),
+    );
+    // A citation turned into a chat citation loses the text it held, not only the text this update writes.
     if (op === '$set') {
       const unset = isObj(out.$unset) ? { ...out.$unset } : {};
       for (const p of TEXT_PATHS) unset[p] = '';
       out.$unset = unset;
-      s.content = '';
-    }
-    const stripped = without(
-      s,
-      Object.keys(s).filter((k) =>
-        TEXT_PATHS.some((p) => k === p || k.startsWith(`${p}.`)),
-      ),
-    );
-    if ('content' in stripped) stripped.content = '';
+      stripped.content = '';
+    } else if ('content' in stripped) stripped.content = '';
     out[op] = stripped;
   }
   return { update: out, dropped };

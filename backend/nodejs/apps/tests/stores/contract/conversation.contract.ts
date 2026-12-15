@@ -1585,11 +1585,11 @@ export function describeConversationContract(fx: ConversationFixture): void {
       const row = (id: string) => rows.find((r) => r._id === id)!;
       for (const id of [chat, textFree]) {
         expect(row(id).content, id).to.equal('');
-        expect(row(id).metadata).to.not.have.any.keys('quote', 'blockText');
+        expect(row(id).metadata).to.not.have.any.keys('quote', 'blockText', 'recordName');
         expect(row(id).metadata.sourceKind).to.equal('chat');
       }
       for (const [k, v] of Object.entries(refs)) expect(row(chat).metadata[k], k).to.deep.equal(v);
-      expect(row(textFree).metadata).to.include({ blockId: 'pv-1', recordName: '' });
+      expect(row(textFree).metadata).to.include({ blockId: 'pv-1' });
       expect(row(record).content).to.equal('kept');
       expect(row(record).metadata).to.deep.include({ quote, blockText: 'kept' });
     });

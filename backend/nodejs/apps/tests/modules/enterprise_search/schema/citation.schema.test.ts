@@ -236,7 +236,7 @@ describe('enterprise_search/schema/citation.schema', () => {
         await saved.validate()
         expect(saved.content).to.equal('')
         const meta = saved.toObject().metadata as Record<string, unknown>
-        expect(meta).to.not.have.any.keys('quote', 'blockText')
+        expect(meta).to.not.have.any.keys('quote', 'blockText', 'recordName')
         expect(meta).to.include({ sourceKind: 'chat', blockId: fields.blockId, quoteHash: fields.quoteHash })
         expect(meta.span).to.deep.equal(fields.span)
       })

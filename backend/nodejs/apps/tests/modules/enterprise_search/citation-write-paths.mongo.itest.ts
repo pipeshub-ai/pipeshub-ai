@@ -43,7 +43,7 @@ const malformedRecord = () => ({
 async function expectTextFree(id: unknown): Promise<void> {
   const raw = (await Citation.collection.findOne({ _id: id as mongoose.Types.ObjectId }))!;
   expect(raw.content ?? '').to.equal('');
-  expect(raw.metadata).to.not.have.any.keys('quote', 'blockText', 'blockHash');
+  expect(raw.metadata).to.not.have.any.keys('quote', 'blockText', 'blockHash', 'recordName');
   expect(raw.metadata).to.include({ sourceKind: 'chat', blockId: 'pv-1', quoteHash: HASH });
   expect(JSON.stringify(raw)).to.not.include('SECRET');
 }
@@ -156,6 +156,30 @@ async function seed(): Promise<mongoose.Types.ObjectId> {
       ]);
       await M.bulkWrite([{ updateOne: { filter: { _id: e!._id }, update: { $set: { 'metadata.sourceKind': 'chat' } } } }]);
       await expectTextFree(e!._id);
+    });
+
+    it('a dotted chat conversion run with validators passes and leaves no text or name (review)', async () => {
+      const [d] = await M.insertMany([
+        { content: 'SECRET', chunkIndex: 0, citationType: 't', metadata: { ...base('indexed'), recordName: 'SECRET', quote: { exact: 'SECRET' } } },
+      ]);
+      await M.updateOne({ _id: d!._id }, { $set: { 'metadata.sourceKind': 'chat' } }, { runValidators: true });
+      await expectTextFree(d!._id);
+    });
+
+    it('an operator-free partial update keeps the stored metadata (review)', async () => {
+      const id = await seed();
+      await M.updateOne({ _id: id }, { citationType: 'changed' });
+      const raw = (await Citation.collection.findOne({ _id: id }))!;
+      expect(raw.citationType).to.equal('changed');
+      expect(raw.metadata).to.include({ orgId: 'o1', recordId: 'chat-1', recordName: 'n' });
+    });
+
+    it('refuses $rename into the text and a name written without the kind (review)', async () => {
+      const id = await seed();
+      const refused = async (work: Promise<unknown>) => work.then(() => false, () => true);
+      expect(await refused(M.updateOne({ _id: id }, { $rename: { 'metadata.blockId': 'content' } }).exec())).to.equal(true);
+      expect(await refused(M.updateOne({ _id: id }, { $set: { 'metadata.recordName': 'SECRET' } }).exec())).to.equal(true);
+      expect(JSON.stringify(await Citation.collection.findOne({ _id: id }))).to.not.include('SECRET');
     });
 
     it('refuses text written without naming the kind, and changes nothing', async () => {

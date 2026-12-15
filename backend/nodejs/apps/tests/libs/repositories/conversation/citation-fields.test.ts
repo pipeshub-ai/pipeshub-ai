@@ -1,5 +1,6 @@
 import { expect } from 'chai';
 import sinon from 'sinon';
+import { BSON } from 'mongodb';
 import {
   citationSourceKind,
   cleanCitation,
@@ -70,6 +71,38 @@ describe('conversation citation fields (MEM-V2-CIT-1a)', () => {
       }
     });
 
+    it('drops a chat citation\'s record name', () => {
+      expect(cleanCitation('', { recordId: 'c', sourceKind: 'chat', recordName: 'Private plan' }).metadata).to.deep.equal({
+        recordId: 'c',
+        sourceKind: 'chat',
+      });
+      expect(cleanCitation('', { recordId: 'r', recordName: 'kept' }).metadata.recordName).to.equal('kept');
+    });
+
+    it('keeps span offsets a strict-EJSON restore reads as BSON numbers', () => {
+      const parsed = BSON.EJSON.parse(
+        '{"span":{"start":{"$numberInt":"4"},"end":{"$numberLong":"16"}},"x":{"start":{"$numberDouble":"1.0"},"end":{"$numberInt":"-1"}}}',
+        { relaxed: false },
+      ) as { span: unknown; x: unknown };
+      expect(cleanCitation('', { span: parsed.span }).metadata.span).to.deep.equal({ start: 4, end: 16 });
+      expect(cleanCitation('', { span: parsed.x }).dropped).to.deep.equal(['span']);
+    });
+
+    it('counts lengths in code points, as the contract does', () => {
+      const emoji = '\u{1F600}';
+      expect(cleanCitation('', { blockId: `${'a'.repeat(1023)}${emoji}` }).dropped).to.deep.equal([]);
+      expect(cleanCitation('', { externalRevisionId: 'a'.repeat(1025) }).dropped).to.deep.equal(['externalRevisionId']);
+      expect(cleanCitation('', { quote: { exact: `${'a'.repeat(8191)}${emoji}`, prefix: `${'a'.repeat(1023)}${emoji}` } }).dropped).to.deep.equal([]);
+      expect(cleanCitation('', { quote: { exact: 'a', suffix: 'a'.repeat(1025) } }).dropped).to.deep.equal(['quote']);
+    });
+
+    it('keeps only times that name a real instant', () => {
+      for (const bad of ['2026-02-30T10:00:00Z', '2026-12-15T25:61:61Z', '2026-13-01T00:00:00Z', '2026-12-15T23:59:60Z'])
+        expect(cleanCitation('', { fetchedAt: bad }).dropped, bad).to.deep.equal(['fetchedAt']);
+      for (const good of ['2024-02-29T23:59:59Z', '2026-12-15T10:00:00.123456789Z'])
+        expect(cleanCitation('', { indexedAt: good }).dropped, good).to.deep.equal([]);
+    });
+
     it('normalises a known kind and keeps an unknown one as given', () => {
       expect(citationSourceKind(' Live')).to.equal('live');
       expect(citationSourceKind('Something-New')).to.equal('Something-New');
@@ -101,7 +134,7 @@ describe('conversation citation fields (MEM-V2-CIT-1a)', () => {
     });
 
     it('cleans a replacement as a whole citation', () => {
-      const { update } = cleanCitationUpdate({ content: 'SECRET', metadata: { sourceKind: 'chat', quote: { exact: 'q' } } });
+      const { update } = cleanCitationUpdate({ content: 'SECRET', metadata: { sourceKind: 'chat', quote: { exact: 'q' } } }, true);
       expect(update).to.deep.equal({ content: '', metadata: { sourceKind: 'chat' } });
     });
 
@@ -116,7 +149,7 @@ describe('conversation citation fields (MEM-V2-CIT-1a)', () => {
         cleanCitationUpdate({ $set: { 'metadata.sourceKind': 'chat', content: 'S', 'metadata.quote': { exact: 'S' }, 'metadata.blockText': 'S' } }).update,
       ).to.deep.equal({
         $set: { 'metadata.sourceKind': 'chat', content: '' },
-        $unset: { 'metadata.quote': '', 'metadata.blockText': '' },
+        $unset: { 'metadata.quote': '', 'metadata.blockText': '', 'metadata.recordName': '' },
       });
       expect(
         cleanCitationUpdate({ $set: { 'metadata.sourceKind': 'web', 'metadata.quote': { exact: 'S' } } }).update,
@@ -126,7 +159,7 @@ describe('conversation citation fields (MEM-V2-CIT-1a)', () => {
     it('clears the text a citation held when an update turns it into a chat citation (QA r2 N2)', () => {
       expect(cleanCitationUpdate({ $set: { 'metadata.sourceKind': ' Chat ' }, $unset: { x: 1 } }).update).to.deep.equal({
         $set: { 'metadata.sourceKind': 'chat', content: '' },
-        $unset: { x: 1, 'metadata.quote': '', 'metadata.blockText': '' },
+        $unset: { x: 1, 'metadata.quote': '', 'metadata.blockText': '', 'metadata.recordName': '' },
       });
       // On insert only there is no stored text to clear.
       expect(cleanCitationUpdate({ $setOnInsert: { 'metadata.sourceKind': 'chat' } }).update).to.deep.equal({
@@ -139,6 +172,42 @@ describe('conversation citation fields (MEM-V2-CIT-1a)', () => {
         expect(() => cleanCitationUpdate(u), JSON.stringify(u)).to.throw('citation.text_update_needs_source_kind');
       expect(() => cleanCitationUpdate({ $set: { 'metadata.span.start': 1 } })).to.throw('citation.partial_field_update_refused');
       expect(() => cleanCitationUpdate([{ $set: { content: 'S' } }])).to.throw('citation.pipeline_update_refused');
+    });
+
+    it('reads an operator-free update as a $set (never a new metadata), and only a replacement as a whole citation', () => {
+      expect(cleanCitationUpdate({ citationType: 'new' }).update).to.deep.equal({ $set: { citationType: 'new' } });
+      expect(() => cleanCitationUpdate({ content: 'S' })).to.throw('citation.text_update_needs_source_kind');
+      expect(cleanCitationUpdate({ citationType: 'new' }, true).update).to.deep.equal({ citationType: 'new', metadata: {} });
+    });
+
+    it('a whole metadata it sets defines the kind: text is kept for a record citation, never for a chat one', () => {
+      expect(cleanCitationUpdate({ $set: { content: 'c', metadata: { recordId: 'r', quote: { exact: 'c' } } } }).update).to.deep.equal({
+        $set: { content: 'c', metadata: { recordId: 'r', quote: { exact: 'c' } } },
+      });
+      expect(cleanCitationUpdate({ $set: { metadata: { recordId: 'r', sourceKind: 'chat', recordName: 'n' } } }).update).to.deep.equal({
+        $set: { content: '', metadata: { recordId: 'r', sourceKind: 'chat' } },
+      });
+    });
+
+    it('keeps a chat citation nameless: a name needs the kind, and a chat update drops it', () => {
+      expect(() => cleanCitationUpdate({ $set: { 'metadata.recordName': 'n' } })).to.throw('citation.text_update_needs_source_kind');
+      expect(cleanCitationUpdate({ $set: { 'metadata.sourceKind': 'chat', 'metadata.recordName': 'n' } }).update).to.deep.equal({
+        $set: { 'metadata.sourceKind': 'chat', content: '' },
+        $unset: { 'metadata.quote': '', 'metadata.blockText': '', 'metadata.recordName': '' },
+      });
+      expect(cleanCitationUpdate({ $set: { 'metadata.recordName': '' } }).update).to.deep.equal({ $set: { 'metadata.recordName': '' } });
+    });
+
+    it('refuses any other operator on the text or metadata, $rename into or out of it included', () => {
+      for (const u of [
+        { $rename: { 'metadata.externalRevisionId': 'content' } },
+        { $rename: { legacy: 'metadata.quote' } },
+        { $max: { content: 'zzz' } },
+        { $push: { 'metadata.topics': 'x' } },
+        { $inc: { 'metadata.recordVersion': 1 } },
+      ])
+        expect(() => cleanCitationUpdate(u), JSON.stringify(u)).to.throw('citation.operator_update_refused');
+      expect(cleanCitationUpdate({ $inc: { __v: 1 } }).update).to.deep.equal({ $inc: { __v: 1 } });
     });
 
     it('passes updates that write no citation text unchanged (what the repositories send today)', () => {
