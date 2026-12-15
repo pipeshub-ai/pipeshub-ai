@@ -1,5 +1,8 @@
 {{- /* Refuses, on helm upgrade, a Qdrant image its running release cannot step to (README "Upgrading Qdrant"). */}}
 {{- include "pipeshub-ai.qdrantUpgradeCheck" . }}
+{{- /* Qdrant's TLS settings, where the chart has them, redeclare $tls below and open the pod's volumes list for their
+certificates; the read-only volumes then join that list instead of opening a second one. */}}
+{{- $tls := "" }}
 {{- $readOnlyRoot := include "pipeshub-ai.storeReadOnlyRoot" (dict "root" . "securityContext" (include "pipeshub-ai.qdrantSecurityContext" . | fromYaml)) }}
 apiVersion: v1
 kind: Service
@@ -255,7 +258,9 @@ spec:
         {{- toYaml . | nindent 8 }}
       {{- end }}
       {{- if $readOnlyRoot }}
+      {{- if not $tls }}
       volumes:
+      {{- end }}
         - name: snapshots
           emptyDir: {}
         - name: tmp

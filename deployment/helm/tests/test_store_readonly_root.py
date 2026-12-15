@@ -14,7 +14,9 @@ A read-only root filesystem for the data stores the chart runs (storeSecurity.re
 - RO-4: the Bitnami MongoDB (data, arbiter, hidden) and Redis subcharts run read-only on both profiles, with /tmp an
   emptyDir.
 - RO-5: where the chart has store TLS (storeTls), the certificate mounts stay beside the writable ones on a read-only
-  root, and no pod repeats a volume name or a container mount path.
+  root, and no pod repeats a volume name or a container mount path, or a key of its manifest (one `volumes` list).
+- RO-6: Neo4j on a read-only root refuses to render when it would start as root (its entrypoint changes ownership in the
+  image); the compatibility profile and the store's own opt-out still allow root.
 
 The checks render the chart (skipped when helm is not on PATH).
 """
@@ -59,10 +61,27 @@ WRITABLE: dict[str, dict[str, list[str]]] = {
 SCRATCH = {"conf-seed", "conf", "plugins", "run", "tmp", "snapshots", "apps", "configdb"}
 
 
+class UniqueKeyLoader(yaml.SafeLoader):
+    """SafeLoader that refuses a repeated mapping key, which plain YAML loading resolves silently to the last one."""
+
+    def construct_mapping(self, node: yaml.MappingNode, deep: bool = False) -> dict[Any, Any]:
+        keys = [self.construct_object(k, deep=deep) for k, _ in node.value]
+        repeated = sorted({str(k) for k in keys if keys.count(k) > 1})
+        if repeated:
+            raise yaml.constructor.ConstructorError(None, None, f"repeated key {repeated}", node.start_mark)
+        return super().construct_mapping(node, deep)
+
+
+def helm(*args: str) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(["helm", "template", "ci", str(CHART), *BASE, *COMMON, *args],
+                          capture_output=True, text=True, timeout=120)
+
+
 def render(*args: str) -> list[dict[str, Any]]:
-    out = subprocess.run(["helm", "template", "ci", str(CHART), *BASE, *COMMON, *args],
-                         check=True, capture_output=True, text=True, timeout=120).stdout
-    return [d for d in yaml.safe_load_all(out) if d]
+    done = helm(*args)
+    if done.returncode:
+        raise AssertionError(done.stderr)
+    return [d for d in yaml.load_all(done.stdout, Loader=UniqueKeyLoader) if d]
 
 
 def workloads(docs: list[dict[str, Any]]) -> dict[str, dict[str, Any]]:
@@ -241,6 +260,18 @@ class StoreReadOnlyRootTest(unittest.TestCase):
                 self.assertEqual(len(pod(doc)["volumes"]), len(volumes))
                 for path in WRITABLE[name][cname]:
                     self.assertIn(writable_source(doc, container, path), {"emptyDir", "pvc"}, path)
+
+
+    def test_ro6_neo4j_on_a_read_only_root_does_not_start_as_root(self) -> None:
+        for args in (["--set", "neo4j.securityContext.runAsUser=0"], ["--set", "neo4j.podSecurityContext.runAsUser=null"]):
+            with self.subTest(args=args):
+                done = helm(*CHART_STORES, *HARDENED, *args)
+                self.assertNotEqual(done.returncode, 0)
+                self.assertIn("would start as root", done.stderr)
+        root = ["--set", "neo4j.securityContext.runAsUser=0"]
+        self.assert_read_only(workloads(render(*CHART_STORES, *root)), "ci-pipeshub-ai-neo4j", False)
+        own = ["--set", "neo4j.securityContext.readOnlyRootFilesystem=false"]
+        self.assert_read_only(workloads(render(*CHART_STORES, *HARDENED, *root, *own)), "ci-pipeshub-ai-neo4j", False)
 
 
 if __name__ == "__main__":

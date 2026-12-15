@@ -3,6 +3,15 @@
 {{- $_ := required "neo4j.resources.limits.memory is required: Neo4j derives its heap, page cache and transaction memory from the container's memory limit (at least 3977Mi; 8Gi by default)" (dig "limits" "memory" "" (.Values.neo4j.resources | default dict)) -}}
 {{- include "pipeshub-ai.validateNeo4jMemory" . -}}
 {{- $readOnlyRoot := include "pipeshub-ai.storeReadOnlyRoot" (dict "root" . "securityContext" .Values.neo4j.securityContext) -}}
+{{- /* Started as root, the image's entrypoint changes the ownership of /var/lib/neo4j, which a read-only root refuses: the
+pod would exit before Neo4j starts. Unset, the user is the image's, root. */ -}}
+{{- if $readOnlyRoot -}}
+{{- $uid := (.Values.neo4j.securityContext | default dict).runAsUser -}}
+{{- if kindIs "invalid" $uid -}}{{- $uid = (.Values.neo4j.podSecurityContext | default dict).runAsUser -}}{{- end -}}
+{{- if or (kindIs "invalid" $uid) (eq (int64 $uid) 0) -}}
+{{- fail "neo4j has a read-only root filesystem (storeSecurity.readOnlyRootFilesystem, on with hardened=true) and would start as root: its entrypoint then changes the ownership of /var/lib/neo4j and exits. Set neo4j.podSecurityContext.runAsUser (or neo4j.securityContext.runAsUser) to a non-root uid, 1000 by default, or neo4j.securityContext.readOnlyRootFilesystem=false" -}}
+{{- end -}}
+{{- end -}}
 apiVersion: v1
 kind: ConfigMap
 metadata:
