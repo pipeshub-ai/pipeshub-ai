@@ -18,7 +18,6 @@ No real network: ``socket.connect`` is replaced and counted, ``getaddrinfo`` is 
 from __future__ import annotations
 
 import ast
-import contextlib
 import logging
 import socket
 from pathlib import Path
@@ -192,49 +191,44 @@ class TestEveryStreamCallerPassesItsScope:
                 isinstance(flag, ast.Call)
                 and isinstance(flag.func, ast.Name)
                 and flag.func.id == "public_only_for_scope"
-                and len(flag.args) == 1
+                and [ast.unparse(arg) for arg in flag.args] == ["self.scope"]
+                and not flag.keywords
             )
             if not ok:
                 bad.append(f"{path.relative_to(_APP)}:{call.lineno}")
-        assert bad == [], f"stream_content called without public_only=public_only_for_scope(scope): {bad}"
+        assert bad == [], f"stream_content called without public_only=public_only_for_scope(self.scope): {bad}"
 
 
 class TestAPersonalDownloadAfterTheNameChangedReachesNothingPrivate:
     @pytest.mark.parametrize("scope", ["personal", ""])
-    async def test_azure_blob_stream_after_a_dns_change(
-        self, connects: list, monkeypatch: pytest.MonkeyPatch, scope: str
+    @pytest.mark.parametrize("kind", ["azure_blob", "minio"])
+    async def test_a_stream_after_a_dns_change_is_refused_at_the_download(
+        self, connects: list, monkeypatch: pytest.MonkeyPatch, kind: str, scope: str
     ) -> None:
-        state = {"blob.attacker.example": ["93.184.216.34"]}
-        _dns(monkeypatch, state)
-        connector = _azure_blob("http://blob.attacker.example/acct", scope)
-        assert await connector.init() is True
-        await connector._download_url(_record())  # builds the SDK client while the name is public
-        state["blob.attacker.example"] = ["10.0.0.7"]
-        connects.clear()
-        try:
-            await _drain(await connector.stream_record(_record()))
-        except Exception:
-            pass
-        finally:
-            await connector.cleanup()
-        assert not [a for a in connects if a[0] == "10.0.0.7"], f"the stream dialled {connects}"
+        from fastapi import HTTPException
 
-    async def test_minio_stream_after_a_dns_change(self, connects: list, monkeypatch: pytest.MonkeyPatch) -> None:
-        state = {"minio.attacker.example": ["93.184.216.34"]}
+        from app.connectors.sources.web.address_guard import UnsafeAddressError
+
+        state = {"files.rebind.example": ["93.184.216.34"]}
         _dns(monkeypatch, state)
-        connector = _minio("http://minio.attacker.example:9000", "personal")
-        assert await connector.init() is True
-        with contextlib.suppress(Exception):
-            await connector.test_connection_and_access()
-        state["minio.attacker.example"] = ["10.0.0.7"]
-        connects.clear()
+        connector = (
+            _azure_blob("http://files.rebind.example/acct", scope)
+            if kind == "azure_blob"
+            else _minio("http://files.rebind.example:9000", scope)
+        )
         try:
-            await _drain(await connector.stream_record(_record()))
-        except Exception:
-            pass
+            assert await connector.init() is True
+            # The signed URL is made while the name is public; only the download sees the change.
+            response = await connector.stream_record(_record())
+            state["files.rebind.example"] = ["10.0.0.7"]
+            connects.clear()
+            with pytest.raises(HTTPException) as refused:
+                async for _ in response.body_iterator:
+                    pass
         finally:
             await connector.cleanup()
-        assert not [a for a in connects if a[0] == "10.0.0.7"], f"the stream dialled {connects}"
+        assert isinstance(refused.value.__cause__, UnsafeAddressError), repr(refused.value.__cause__)
+        assert connects == [], f"the stream dialled {connects}"
 
     async def test_a_team_azure_blob_stream_keeps_the_deployment_rule(
         self, connects: list, monkeypatch: pytest.MonkeyPatch
@@ -297,10 +291,10 @@ class TestTheOperatorAllowListDoesNotOpenAPersonalDownload:
         yield
         address_guard._allowed_hosts.cache_clear()
 
-    async def _stream(self, **kwargs: object) -> None:
+    async def _stream(self, url: str = "http://files.corp.example/x", **kwargs: object) -> None:
         from app.utils.streaming import stream_content
 
-        async for _ in stream_content("http://files.corp.example/x", "r", "f", "c", **kwargs):
+        async for _ in stream_content(url, "r", "f", "c", **kwargs):
             pass
 
     async def test_a_personal_download_of_a_listed_name_answering_a_private_address_is_refused(
@@ -320,7 +314,12 @@ class TestTheOperatorAllowListDoesNotOpenAPersonalDownload:
     async def test_a_team_download_of_a_listed_name_is_unchanged(
         self, connects: list, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        _dns(monkeypatch, {"files.corp.example": ["10.0.0.7"]})
+        # The deployment blocks private addresses, so only the allowlist can let the listed host through.
+        monkeypatch.setenv(PRIVATE_ADDRESS_SWITCH_ENV, "true")
+        _dns(monkeypatch, {"files.corp.example": ["10.0.0.7"], "other.corp.example": ["10.0.0.8"]})
         with pytest.raises(Exception):
             await self._stream(public_only=False)
         assert [a for a in connects if a[0] == "10.0.0.7"], "a team download still reaches a listed host"
+        with pytest.raises(Exception):
+            await self._stream("http://other.corp.example/x", public_only=False)
+        assert [a for a in connects if a[0] == "10.0.0.8"] == [], "an unlisted private host was dialled"

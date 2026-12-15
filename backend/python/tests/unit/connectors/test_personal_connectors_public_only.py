@@ -115,6 +115,13 @@ _CLASSIFIED = (
 )
 
 
+def _is_personal(declaration: str) -> bool:
+    """Whether a builder declaration can make a personal connector. Without ``.with_scopes(...)``
+    the registry makes it personal-only (``connector_registry``'s default)."""
+    scopes = re.search(r"\.with_scopes\(\s*\[(.*?)\]", declaration, re.S)
+    return scopes is None or "PERSONAL" in scopes.group(1)
+
+
 def _personal_connectors() -> set[str]:
     """Names of the connectors that can be created with personal scope.
 
@@ -123,14 +130,13 @@ def _personal_connectors() -> set[str]:
     """
     found = set()
     for path in _SOURCES.rglob("connector.py"):
-        scopes = re.search(r"\.with_scopes\(\s*\[(.*?)\]", path.read_text(encoding="utf-8"), re.S)
-        if scopes and "PERSONAL" in scopes.group(1):
+        text = path.read_text(encoding="utf-8")
+        if "ConnectorBuilder(" in text and _is_personal(text):
             found.add(path.parent.relative_to(_SOURCES).as_posix())
     registry = _SOURCES.parent / "core" / "registry" / "connector.py"
     text = registry.read_text(encoding="utf-8")
     for declaration in re.finditer(r'ConnectorBuilder\(\s*"([^"]+)"\)(.*?)\.build_decorator\(\)', text, re.S):
-        scopes = re.search(r"\.with_scopes\(\s*\[(.*?)\]", declaration.group(2), re.S)
-        if scopes and "PERSONAL" in scopes.group(1):
+        if _is_personal(declaration.group(2)):
             found.add(f"registry:{declaration.group(1)}")
     return found
 
@@ -360,6 +366,32 @@ def _relaxing_calls() -> list[tuple[str, int, ast.Call]]:
     return found
 
 
+def _is_scope_rule(value: ast.expr) -> bool:
+    """``public_only_for_scope(self.scope)``, or the record's connector looked up through the
+    ``public_only_for`` callback (strict when there is none), as the enrichment service does."""
+    if isinstance(value, ast.Call) and isinstance(value.func, ast.Name) and value.func.id == "public_only_for_scope":
+        return [ast.unparse(a) for a in value.args] == ["self.scope"] and not value.keywords
+    return ast.unparse(value) == "True if public_only_for is None else await public_only_for(connector_id)"
+
+
+def _assigned_value(where: str, name: str, call: ast.Call) -> ast.expr:
+    """The one value ``name`` is assigned in the function that makes ``call``."""
+    path = _APP / where.rsplit(":", 1)[0]
+    tree = ast.parse(path.read_text(encoding="utf-8-sig"))
+    functions = [
+        f for f in ast.walk(tree)
+        if isinstance(f, (ast.FunctionDef, ast.AsyncFunctionDef)) and f.lineno <= call.lineno <= (f.end_lineno or 0)
+    ]
+    assert functions, f"{where}: {name} is not assigned in a function"
+    innermost = max(functions, key=lambda f: f.lineno)
+    values = [
+        node.value for node in ast.walk(innermost)
+        if isinstance(node, ast.Assign) and any(isinstance(t, ast.Name) and t.id == name for t in node.targets)
+    ]
+    assert len(values) == 1, f"{where}: {name} must be assigned exactly once, found {len(values)}"
+    return values[0]
+
+
 class TestNoCallerRelaxesItWithoutTheScopeRule:
     """Second line: the default already makes a forgotten argument strict, so what is checked
     here is the way out of it. Passing ``public_only`` is allowed only as the connector's scope
@@ -376,11 +408,13 @@ class TestNoCallerRelaxesItWithoutTheScopeRule:
     def test_the_value_is_the_scope_rule(self, where: str, call: ast.Call) -> None:
         for keyword in _passes_public_only(call):
             assert keyword.arg == "public_only", f"{where}: **kwargs can carry public_only=False"
-            value = ast.unparse(keyword.value)
-            assert value == "public_only" or any(rule in value for rule in _SCOPE_RULES), (
-                f"{where}: public_only must be the instance's scope rule, got {value!r}"
+            value = keyword.value
+            if isinstance(value, ast.Name):
+                value = _assigned_value(where, value.id, call)
+            assert _is_scope_rule(value), (
+                f"{where}: public_only must be the instance's scope rule, got {ast.unparse(value)!r}"
             )
-            assert not value.startswith("not "), f"{where}: inverted scope rule {value!r}"
+
 
     def test_no_literal_false_is_passed_anywhere(self) -> None:
         offenders = [

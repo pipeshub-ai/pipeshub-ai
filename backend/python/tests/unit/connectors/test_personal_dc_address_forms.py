@@ -6,6 +6,7 @@ No real network: socket.connect is replaced, getaddrinfo is replaced for invente
 
 from __future__ import annotations
 
+import contextlib
 import ipaddress
 import logging
 import socket
@@ -66,6 +67,11 @@ _FORMS = [
 @pytest.fixture(autouse=True)
 def _deployment_allows_private(monkeypatch) -> None:
     monkeypatch.delenv(PRIVATE_ADDRESS_SWITCH_ENV, raising=False)
+    # Direct dials only: a developer's proxy settings must not decide the path.
+    monkeypatch.setattr("urllib.request.getproxies", dict)
+    monkeypatch.setattr("urllib.request.proxy_bypass", lambda host: False)
+    for name in ("HTTP_PROXY", "HTTPS_PROXY", "http_proxy", "https_proxy", "ALL_PROXY", "all_proxy", "NO_PROXY", "no_proxy"):
+        monkeypatch.delenv(name, raising=False)
 
 
 @pytest.fixture
@@ -138,13 +144,16 @@ def _make(
     return JiraDataCenterConnector(*deps, "t1", scope, "admin-1")
 
 
-async def _drive(conn) -> None:
+async def _drive(conn) -> str:
+    """Where the connector stopped: ``"init"`` if init refused the address, else ``"request"``
+    (init succeeded and the connection test failed). Any other exception fails the test."""
     try:
-        ok = await conn.init()
-        if ok:
+        if not await conn.init():
+            return "init"
+        # A TransportError is the dial this test refuses, or a failed lookup of an invented name.
+        with contextlib.suppress(httpx.TransportError):
             assert await conn.test_connection_and_access() is False
-    except Exception:
-        pass
+        return "request"
     finally:
         await conn.cleanup()
 
@@ -178,8 +187,8 @@ async def test_dns_name_to_private_opens_no_socket(connects, monkeypatch, kind, 
 @pytest.mark.parametrize("kind", ["confluence", "jira"])
 async def test_dns_rebinding_connects_only_to_checked_public_address(connects, monkeypatch, kind) -> None:
     # First answer public, every later answer private: only the checked public address is dialled.
-    _fake_dns(monkeypatch, {"rebind.attacker.example": [["93.184.216.34"], ["10.0.0.7"]]})
-    await _drive(_make(kind, "http://rebind.attacker.example"))
+    _fake_dns(monkeypatch, {"rebind.example.net": [["93.184.216.34"], ["10.0.0.7"]]})
+    assert await _drive(_make(kind, "http://rebind.example.net")) == "request"
     assert connects, "expected a refused connect to the public address"
     assert not [a for a in connects if _private(a)], f"private connect: {connects}"
 
@@ -211,7 +220,7 @@ async def test_redirect_public_to_private_is_refused(connects, monkeypatch, targ
     monkeypatch.setattr(address_guard, "GuardedTransport", Redirecting)
     _fake_dns(monkeypatch, {})
     conn = _make("jira", "https://jira.public.example")
-    await conn.init()
+    assert await conn.init() is True
     client = conn.external_client.get_client()
     from app.sources.client.http.http_request import HTTPRequest
 
@@ -233,7 +242,7 @@ async def test_odd_scope_values_get_the_strict_rule(connects, monkeypatch, scope
 @pytest.mark.asyncio
 async def test_team_scope_still_follows_deployment_rule(connects, monkeypatch) -> None:
     _fake_dns(monkeypatch, {})
-    await _drive(_make("team", "http://10.0.0.7:8080", scope="team"))
+    assert await _drive(_make("team", "http://10.0.0.7:8080", scope="team")) == "request"
     assert connects and connects[0][0] == "10.0.0.7", "team connector should still reach a LAN host"
     connects.clear()
     monkeypatch.setenv(PRIVATE_ADDRESS_SWITCH_ENV, "true")
@@ -253,5 +262,5 @@ async def test_team_scope_loopback_and_metadata_refused(connects, monkeypatch) -
 async def test_public_address_is_dialled(connects, monkeypatch) -> None:
     """Positive control: a personal connector on a public address is not blocked."""
     _fake_dns(monkeypatch, {"jira.public.example": [["93.184.216.34"]]})
-    await _drive(_make("jira", "http://jira.public.example"))
+    assert await _drive(_make("jira", "http://jira.public.example")) == "request"
     assert connects and connects[0][0] == "93.184.216.34"

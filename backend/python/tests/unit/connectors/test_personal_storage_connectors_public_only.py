@@ -15,13 +15,19 @@ every path that builds the client. No real network: ``socket.connect`` is replac
 from __future__ import annotations
 
 import ast
+import gzip
 import logging
 import socket
 from pathlib import Path
+from typing import TYPE_CHECKING
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import httpx
 import pytest
+from aiohttp import web
+from azure.core.credentials import AzureNamedKeyCredential
+from azure.storage.blob.aio import BlobClient
+from azure.storage.fileshare.aio import ShareFileClient
 
 from app.connectors.sources.web.address_guard import UnsafeAddressError
 from app.sources.client.azure.azure_blob import (
@@ -59,7 +65,11 @@ from app.sources.client.nextcloud.nextcloud import (
 )
 from app.utils.url_fetcher import PRIVATE_ADDRESS_SWITCH_ENV
 
+if TYPE_CHECKING:
+    from collections.abc import AsyncIterator
+
 _REAL_GAI = socket.getaddrinfo
+_REAL_CONNECT = socket.socket.connect
 _APP = Path(__file__).resolve().parents[3] / "app"
 
 # Spellings a guard might miss. A personal connector opens no socket to any of them.
@@ -138,6 +148,62 @@ def connects(monkeypatch: pytest.MonkeyPatch) -> list:
     monkeypatch.setattr(socket.socket, "connect", _connect)
     monkeypatch.setattr(socket.socket, "connect_ex", _connect_ex)
     return seen
+
+
+@pytest.fixture
+async def public_site(monkeypatch: pytest.MonkeyPatch, connects: list) -> AsyncIterator[web.Application]:
+    """A local server standing in for a storage host on the public address: the SDK's lookups of
+    any name answer the public address, and a dial to it goes to this server. Every other dial is
+    recorded in ``connects`` and refused. Set ``app[_HANDLER]`` to answer requests."""
+    app = web.Application()
+    app[_HITS] = []
+
+    async def handle(request: web.Request) -> web.StreamResponse:
+        app[_HITS].append(request.path)
+        return await app[_HANDLER](request)
+
+    app.router.add_route("*", "/{tail:.*}", handle)
+    runner = web.AppRunner(app)
+    await runner.setup()
+    await web.TCPSite(runner, "127.0.0.1", 0).start()
+    port = runner.addresses[0][1]
+
+    def connect(sock: socket.socket, address: object) -> None:
+        if isinstance(address, tuple) and address[0] == _PUBLIC_IP:
+            return _REAL_CONNECT(sock, ("127.0.0.1", port))
+        connects.append(address)
+        raise ConnectionRefusedError("test: no real connection")
+
+    monkeypatch.setattr(socket.socket, "connect", connect)
+    _fake_session_resolver(monkeypatch, _AnyName())
+    try:
+        yield app
+    finally:
+        await runner.cleanup()
+
+
+class _AnyName(dict):
+    def __missing__(self, key: str) -> str:
+        return _PUBLIC_IP
+
+
+_HITS = web.AppKey("hits", list)
+_HANDLER = web.AppKey("handler", object)
+
+
+def _sdk_file(kind: str) -> BlobClient | ShareFileClient:
+    """A Blob or Files client for one file on the public storage host, sending through the
+    personal connector's transport."""
+    credential = AzureNamedKeyCredential("acct", _BLOB_KEY)
+    if kind == "blob":
+        return BlobClient(
+            "http://acct.blob.example", "c", "x.txt", credential=credential, transport=public_only_transport(),
+            retry_total=0,
+        )
+    return ShareFileClient(
+        "http://acct.file.example", "share", "x.txt", credential=credential, transport=public_only_transport(),
+        retry_total=0,
+    )
 
 
 def _answer(ip: str, port: int) -> tuple:
@@ -362,10 +428,11 @@ class TestRebindingAndRedirects:
         "http://10.0.0.7/x", "http://127.0.0.1:8080/", "http://169.254.169.254/latest/meta-data/",
         "http://[::ffff:10.0.0.7]/", "http://[fd00::7]/", "http://0x0a000007/",
     ])
-    async def test_an_azure_redirect_hop_to_an_inward_literal_is_refused(
+    async def test_the_azure_session_refuses_an_inward_literal(
         self, connects: list, target: str
     ) -> None:
-        # The SDK's redirect policy sends each hop through the transport's session.
+        # The session the SDK sends every request through, redirect hops included, given the
+        # address directly. An SDK redirect is driven end to end in the next test.
         transport = public_only_transport()
         try:
             with pytest.raises(UnsafeAddressError):
@@ -373,6 +440,22 @@ class TestRebindingAndRedirects:
         finally:
             await transport.session.close()
         assert connects == []
+
+    @pytest.mark.parametrize("target", ["http://10.0.0.7/x", "http://169.254.169.254/latest/meta-data/"])
+    @pytest.mark.parametrize("kind", ["blob", "files"])
+    async def test_an_azure_sdk_redirect_to_an_inward_literal_is_refused(
+        self, public_site: web.Application, connects: list, kind: str, target: str
+    ) -> None:
+        async def redirect(request: web.Request) -> web.Response:
+            raise web.HTTPTemporaryRedirect(target)
+
+        public_site[_HANDLER] = redirect
+        async with _sdk_file(kind) as client:
+            with pytest.raises(Exception) as refused:  # the SDK wraps the guard's error
+                await (client.get_file_properties if kind == "files" else client.get_blob_properties)()
+        assert public_site[_HITS], "the first request reached the storage host"
+        assert "not a public address" in repr(refused.value) or "not a public address" in str(refused.value.__cause__)
+        assert connects == [], f"the redirect hop was dialled: {connects}"
 
     @pytest.mark.parametrize("target", [
         "http://10.0.0.7/ocs", "http://127.0.0.1:8080/", "http://169.254.169.254/latest/meta-data/",
@@ -423,6 +506,33 @@ class TestPublicAddressesStillWork:
             with pytest.raises(Exception):  # noqa: B017 - the refused connect surfaces however the client wraps it
                 await user("https://storage.example.com")
             assert [a for a in connects if a[0] == _PUBLIC_IP], f"{name} never tried the public address"
+
+
+class TestAzureDownloadsAreDecodedOnce:
+    """The SDK decodes a gzip-encoded body itself, as with azure-core's own transport."""
+
+    @pytest.mark.parametrize("kind", ["blob", "files"])
+    async def test_a_gzip_encoded_download_returns_the_stored_bytes(
+        self, public_site: web.Application, kind: str
+    ) -> None:
+        payload = b"stored bytes " * 100
+        body = gzip.compress(payload)
+
+        async def download(request: web.Request) -> web.Response:
+            return web.Response(status=206, body=body, headers={
+                "Content-Encoding": "gzip",
+                "Content-Range": f"bytes 0-{len(body) - 1}/{len(body)}",
+                "ETag": '"0x1"',
+                "Last-Modified": "Mon, 01 Jan 2024 00:00:00 GMT",
+                "x-ms-type": "File",
+                "x-ms-blob-type": "BlockBlob",
+            })
+
+        public_site[_HANDLER] = download
+        async with _sdk_file(kind) as client:
+            downloader = await (client.download_blob() if kind == "blob" else client.download_file())
+            got = b"".join([chunk async for chunk in downloader.chunks()])
+        assert got == payload
 
 
 # ---------------------------------------------------------------------------
@@ -544,23 +654,43 @@ _CLIENT_BUILDERS = {
 }
 
 
-def _calls_missing_the_flag(path: Path) -> list[str]:
-    """Calls in a connector module that build one of the four clients without ``public_only=``."""
-    tree = ast.parse(path.read_text(encoding="utf-8"))
-    missing = []
-    for node in ast.walk(tree):
+def _client_builds(path: Path) -> list[tuple[str, ast.Call]]:
+    """Calls in a connector module that build one of the four clients or check their endpoint."""
+    builds = []
+    for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
         if not isinstance(node, ast.Call):
             continue
         func = node.func
-        built = None
         if isinstance(func, ast.Attribute) and isinstance(func.value, ast.Name) and func.value.id in _CLIENT_BUILDERS:
             if func.attr in _CLIENT_BUILDERS[func.value.id]:
-                built = f"{func.value.id}.{func.attr}"
+                builds.append((f"{path.name}:{node.lineno} {func.value.id}.{func.attr}", node))
         elif isinstance(func, ast.Name) and func.id in {"NextcloudRESTClientViaUsernamePassword", "check_endpoint_address"}:
-            built = func.id
-        if built and not any(k.arg == "public_only" for k in node.keywords):
-            missing.append(f"{path.name}:{node.lineno} {built}")
-    return missing
+            builds.append((f"{path.name}:{node.lineno} {func.id}", node))
+    return builds
+
+
+def _calls_missing_the_flag(path: Path) -> list[str]:
+    """Calls that build one of the four clients without ``public_only=``."""
+    return [where for where, node in _client_builds(path) if not any(k.arg == "public_only" for k in node.keywords)]
+
+
+_SCOPE_RULE = "public_only_for_scope(self.scope)"
+
+
+def _scope_helpers(path: Path) -> set[str]:
+    """``self.<name>()`` calls that stand for the scope rule: methods whose whole body returns it."""
+    helpers = set()
+    for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
+        if isinstance(node, ast.FunctionDef):
+            body = [b for b in node.body if not (isinstance(b, ast.Expr) and isinstance(b.value, ast.Constant))]
+            if (
+                len(body) == 1
+                and isinstance(body[0], ast.Return)
+                and body[0].value is not None
+                and ast.unparse(body[0].value) == _SCOPE_RULE
+            ):
+                helpers.add(f"self.{node.name}()")
+    return helpers
 
 
 class TestEveryConnectorPassesItsScope:
@@ -570,9 +700,13 @@ class TestEveryConnectorPassesItsScope:
 
     @pytest.mark.parametrize("name", ["azure_blob", "azure_files", "minio", "nextcloud"])
     def test_the_flag_comes_from_the_connector_scope(self, name: str) -> None:
-        text = (_CONNECTORS / name / "connector.py").read_text(encoding="utf-8")
-        assert "public_only_for_scope(self.scope)" in text
-        assert "public_only=True" not in text and "public_only=False" not in text, "a literal flag, not the scope"
+        path = _CONNECTORS / name / "connector.py"
+        allowed = {_SCOPE_RULE} | _scope_helpers(path)
+        builds = _client_builds(path)
+        assert builds, f"{name}: no client build found"
+        for where, node in builds:
+            values = [ast.unparse(k.value) for k in node.keywords if k.arg == "public_only"]
+            assert values and values[0] in allowed, f"{where}: public_only must be the connector's scope rule, got {values}"
 
     @pytest.mark.parametrize("scope", ["personal", "team"])
     async def test_minio_passes_the_scope_to_every_build(self, scope: str) -> None:

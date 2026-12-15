@@ -22,5 +22,9 @@ def public_only_transport() -> AioHttpTransport:
     The session is created when the transport is built and closed with the SDK client
     (``session_owner=True``). Build it from a running event loop.
     """
-    session = aiohttp.ClientSession(**guarded_session_kwargs(allow_private=False, operator_hosts=False))  # type: ignore[arg-type]
+    session = aiohttp.ClientSession(  # type: ignore[arg-type]
+        **guarded_session_kwargs(allow_private=False, operator_hosts=False),
+        # As azure-core's own transport: the SDK decodes a gzip body itself.
+        auto_decompress=False,
+    )
     return AioHttpTransport(session=session, session_owner=True)

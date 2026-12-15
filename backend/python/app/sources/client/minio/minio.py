@@ -1,15 +1,18 @@
 import asyncio
+import functools
 import logging
 import re
 from dataclasses import asdict, dataclass
 from typing import Any, Dict, Optional
 from urllib.parse import urlparse
 
+import aiohttp
 from aiobotocore.config import AioConfig
+from aiobotocore.httpsession import AIOHTTPSession
 from aiobotocore.session import AioSession
 
 from app.config.configuration_service import ConfigurationService
-from app.connectors.sources.web.address_guard import GuardedResolver
+from app.connectors.sources.web.address_guard import GuardedResolver, _guard_request
 from app.sources.client.http.address_guard import (
     AddressNotAllowedError,
     check_url_allowed,
@@ -17,6 +20,35 @@ from app.sources.client.http.address_guard import (
 from app.sources.client.iclient import IClient
 from app.sources.client.s3.s3 import create_aio_session
 from app.utils.url_fetcher import private_addresses_blocked
+
+
+class _GuardedAIOHTTPSession(AIOHTTPSession):
+    """aiobotocore's aiohttp session with the address guard's request check. aiohttp connects to
+    an IP literal without asking the resolver and follows redirects itself, so every request and
+    redirect hop is checked here as well."""
+
+    def __init__(self, *args: object, allow_private: bool, operator_hosts: bool, **kwargs: object) -> None:
+        super().__init__(*args, **kwargs)
+        self._middleware = functools.partial(
+            _guard_request, allow_private=allow_private, operator_hosts=operator_hosts
+        )
+
+    async def _get_session(self, proxy_url: Optional[str]) -> aiohttp.ClientSession:
+        # As AIOHTTPSession._get_session (aiobotocore 3.10), plus the middleware. trust_env stays off.
+        if not (session := self._sessions.get(proxy_url)):
+            async with self._sessions_lock:
+                if not (session := self._sessions.get(proxy_url)):
+                    connector = await self._create_connector(proxy_url)
+                    self._sessions[proxy_url] = session = await self._exit_stack.enter_async_context(
+                        aiohttp.ClientSession(
+                            connector=connector,
+                            timeout=self._timeout,
+                            skip_auto_headers={"CONTENT-TYPE"},
+                            auto_decompress=False,
+                            middlewares=(self._middleware,),
+                        ),
+                    )
+        return session
 
 
 def resolve_endpoint_url(endpoint_url: str, *, use_ssl: bool = True, field: str = "endpoint URL") -> str:
@@ -140,19 +172,29 @@ class MinIORESTClientViaAccessKey:
         # A literal address never reaches the resolver, so the URL is checked here; the resolver
         # checks every name it looks up and the connection goes to that answer.
         await asyncio.to_thread(check_url_allowed, self.endpoint_url, allow_private=allow_private)
-        # A personal connector ignores HTTP(S)_PROXY: behind a proxy the resolver would see only
-        # the proxy, and the proxy would resolve the typed host. An empty dict is "no proxies";
-        # None would make botocore read them from the environment.
-        proxies = {} if self.public_only else None
         return session.create_client(
             's3',
             endpoint_url=self.endpoint_url,
             verify=self.verify_ssl,
-            config=AioConfig(
-                connector_args={
-                    "resolver": GuardedResolver(allow_private=allow_private, allowed_hosts=not self.public_only)
-                },
-                proxies=proxies,
+            config=self.client_config(),
+        )
+
+    def client_config(self) -> AioConfig:
+        """The aiobotocore config every S3 client of this connection is built with: the resolver
+        checks every name it looks up and the connection goes to that answer, and the session
+        checks every request and redirect hop, IP literals included."""
+        allow_private = not self.public_only and not private_addresses_blocked()
+        # A personal connector ignores HTTP(S)_PROXY: behind a proxy the resolver would see only
+        # the proxy, and the proxy would resolve the typed host. An empty dict is "no proxies";
+        # None would make botocore read them from the environment.
+        proxies = {} if self.public_only else None
+        return AioConfig(
+            connector_args={
+                "resolver": GuardedResolver(allow_private=allow_private, allowed_hosts=not self.public_only)
+            },
+            proxies=proxies,
+            http_session_cls=functools.partial(
+                _GuardedAIOHTTPSession, allow_private=allow_private, operator_hosts=not self.public_only
             ),
         )
 
@@ -240,6 +282,10 @@ class MinIOClient(IClient):
     def get_session(self) -> AioSession:
         """Get the aiobotocore session"""
         return self.client.get_session()
+
+    def client_config(self) -> AioConfig:
+        """The aiobotocore config for an S3 client of this connection"""
+        return self.client.client_config()
 
     def get_bucket_name(self) -> Optional[str]:
         """Get the configured bucket name"""

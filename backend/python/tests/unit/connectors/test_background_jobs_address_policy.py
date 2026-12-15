@@ -54,7 +54,11 @@ class TestTheRule:
 
     async def test_a_failed_read_raises_and_is_not_read_as_no_record(self) -> None:
         graph = _graph("team")
-        await connector_public_only(graph, "c1")
+        outage = RuntimeError("store unavailable")
+        graph.get_document.side_effect = outage
+        with pytest.raises(RuntimeError) as raised:
+            await connector_public_only(graph, "c1")
+        assert raised.value is outage
         assert graph.get_document.await_args.kwargs.get("raise_on_error") is True
 
 

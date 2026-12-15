@@ -543,7 +543,9 @@ class TestPublicOnlyThroughAProxy:
     @pytest.fixture(autouse=True)
     def _listed_behind_a_proxy(self, monkeypatch: pytest.MonkeyPatch) -> "Iterator[None]":
         monkeypatch.setenv(url_guard.PROXY_ALLOWED_HOSTS_ENV, "*.example.com")
-        with patch.object(url_guard.urllib.request, "getproxies", return_value=self.PROXY):
+        # proxy_bypass reads NO_PROXY separately; with it set, the proxy would not be selected.
+        with patch.object(url_guard.urllib.request, "getproxies", return_value=self.PROXY), \
+                patch.object(url_guard.urllib.request, "proxy_bypass", return_value=False):
             yield
 
     async def test_a_name_only_the_proxy_can_resolve_is_not_sent(self) -> None:
@@ -562,6 +564,7 @@ class TestPublicOnlyThroughAProxy:
         self, monkeypatch: pytest.MonkeyPatch,
     ) -> None:
         monkeypatch.delenv(PRIVATE_ADDRESS_SWITCH_ENV, raising=False)
+        assert url_guard._env_proxy_for(httpx.URL("https://cloud.example.com/")) == self.PROXY["https"]
         seen: list[httpx.Request] = []
         with patch("socket.getaddrinfo", _nxdomain):
             await _client(seen, allow_private=None).get("https://cloud.example.com/remote.php/dav")
@@ -570,10 +573,16 @@ class TestPublicOnlyThroughAProxy:
     async def test_a_public_only_http_client_does_not_send_the_name(self) -> None:
         client = HTTPClient("token")
         client.require_public_addresses()
-        with patch("socket.getaddrinfo", _nxdomain):
-            http = await client._ensure_client()
-        guard = http._transport._guard_for(httpx.Request("GET", "https://cloud.example.com/x"))
-        assert guard._pin is True
+        seen: list[httpx.Request] = []
+        http = await client._ensure_client()
+        # Record what would leave, in place of the network (and of the proxy).
+        http._transport._inner = httpx.MockTransport(lambda request: seen.append(request) or httpx.Response(200))
+        try:
+            with patch("socket.getaddrinfo", _nxdomain), pytest.raises(httpx.ConnectError):
+                await http.get("https://cloud.example.com/x")
+        finally:
+            await http.aclose()
+        assert seen == [], "the name was sent on, through the proxy or otherwise"
 
     def test_a_public_only_requests_session_does_not_send_the_name(self) -> None:
         session, sent = TestRequestsAdapter._session(allow_private=False)
