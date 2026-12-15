@@ -38,6 +38,7 @@ from app.services.messaging.scheduling.interface import (
 from app.services.messaging.scheduling.key_extractors import CompositeKeyExtractor
 from app.services.messaging.scheduling.slot_share import SlotShare
 from tests.support import record_consumer_world as world
+from tests.support.log_capture import logged_line
 
 if TYPE_CHECKING:
     from collections.abc import Iterator
@@ -830,7 +831,7 @@ def test_the_bundle_is_refused_when_its_key_drops_a_level_the_operator_set(kind:
     assert consumer._fairness is None
     assert topics_of(consumer, kind) == ["record-events"]
     assert consumer.fair_scheduler_config.key_fields == (*KEY_FIELDS, "fileId"), "the operator's key is kept"
-    assert sum("drop levels of the configured key fields" in r.getMessage() for r in caplog.records) == 1
+    logged_line(caplog.records, logging.WARNING, "drop levels of the configured key fields")
 
 
 @pytest.mark.parametrize("kind", ["kafka", "redis", "pg"])

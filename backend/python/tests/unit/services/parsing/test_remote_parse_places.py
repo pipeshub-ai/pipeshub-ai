@@ -135,8 +135,8 @@ def test_the_places_catch_up_after_an_idle_spell() -> None:
     """Regrowth counts the quiet time that passed with no caller to read the limit, still capped at the configured width."""
     clock = _Clock()
     slots = RemoteParseSlots(SIZE, clock=clock)
-    for _ in range(40):
-        clock.now += THROTTLE_COOLDOWN_SECONDS
+    for _ in range(80):
+        clock.now += THROTTLE_COOLDOWN_SECONDS - 1.0
         slots.on_throttled()
     assert slots.limit == 1
     clock.now += 3600.0
@@ -151,19 +151,38 @@ def test_the_places_catch_up_after_an_idle_spell() -> None:
 def test_a_429_after_an_idle_spell_cuts_from_the_regrown_width() -> None:
     clock = _Clock()
     slots = RemoteParseSlots(SIZE, clock=clock)
-    for _ in range(40):
-        clock.now += THROTTLE_COOLDOWN_SECONDS
+    for _ in range(80):
+        clock.now += THROTTLE_COOLDOWN_SECONDS - 1.0
         slots.on_throttled()
     clock.now += 3600.0  # nobody reads the limit while it is quiet
     slots.on_throttled()
     assert slots.limit == math.floor(SIZE * 0.75)
 
 
+def test_reading_the_limit_does_not_change_what_the_places_do() -> None:
+    """Growth is read off the clock, so a caller that looks at ``limit`` and one that does not must see the same places, including
+    when the 429s and the reads fall exactly on a whole interval."""
+    gaps = [0.0, 5.0, 5.0, 12.5, 5.0, 4.9, 0.1, 10.0, 5.0, 30.0]
+    outcomes = []
+    for reader in (False, True):
+        clock = _Clock()
+        slots = RemoteParseSlots(SIZE, clock=clock)
+        seen = []
+        for gap in gaps:
+            clock.now += gap
+            if reader:
+                slots.limit  # noqa: B018
+            slots.on_throttled()
+            seen.append(slots._limit)
+        outcomes.append(seen)
+    assert outcomes[0] == outcomes[1]
+
+
 def test_the_places_never_go_below_one() -> None:
     clock = _Clock()
     slots = RemoteParseSlots(SIZE, clock=clock)
-    for _ in range(100):
-        clock.now += THROTTLE_COOLDOWN_SECONDS
+    for _ in range(100):  # 429s without a whole quiet interval between them
+        clock.now += THROTTLE_COOLDOWN_SECONDS - 1.0
         slots.on_throttled()
     assert slots.limit == 1
 
@@ -218,3 +237,23 @@ def test_the_throttle_note_is_a_no_op_when_parsing_is_local(monkeypatch: pytest.
     assert remote_parse_places() is None
     monkeypatch.setenv("USE_PARSING_SERVICE", "true")
     assert remote_parse_slots(SIZE).limit == SIZE
+
+
+@pytest.mark.asyncio
+async def test_a_waiter_out_of_time_is_not_granted_the_place_that_growth_frees_at_that_moment(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The waiter's deadline and the next growth step fall on the same turn: the caller must get a refusal, not a place nobody releases."""
+    loop = asyncio.get_running_loop()
+    real_time, jump = loop.time, [0.0]
+    monkeypatch.setattr(loop, "time", lambda: real_time() + jump[0])
+    clock = _Clock()
+    slots = RemoteParseSlots(4, clock=clock)
+    slots.on_throttled()  # 4 -> 3
+    for _ in range(3):
+        assert await slots.acquire(0)
+    waiter = asyncio.create_task(slots.acquire(10.0))
+    await asyncio.sleep(0)
+    assert not waiter.done()
+    clock.now += GROW_INTERVAL_SECONDS  # growth to 4 is now due...
+    jump[0] += 11.0  # ...and so is the waiter's deadline
+    assert await asyncio.wait_for(waiter, 5.0) is False
+    assert slots.in_use == 3 and not slots._waiters

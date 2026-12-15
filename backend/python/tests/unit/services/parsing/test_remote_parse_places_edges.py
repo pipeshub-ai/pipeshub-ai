@@ -13,6 +13,7 @@ from app.services.parsing.remote_concurrency import (
     THROTTLE_COOLDOWN_SECONDS,
     RemoteParseSlots,
 )
+from tests.support.eventually import until
 
 SEED = int(os.environ.get("PARSE_PLACES_SEED", "918273"))
 
@@ -47,8 +48,8 @@ def test_429_forever_floors_at_one_and_never_grows():
 @pytest.mark.asyncio
 async def test_429_forever_work_still_drains():
     c = _Clock(); s = RemoteParseSlots(8, clock=c)
-    for _ in range(40):
-        c.now += THROTTLE_COOLDOWN_SECONDS
+    for _ in range(80):
+        c.now += THROTTLE_COOLDOWN_SECONDS - 1.0
         s.on_throttled()
     assert s.limit == 1
     done = 0
@@ -109,7 +110,7 @@ async def test_concurrent_acquire_release_cancel_throttle_invariants():
 
     tasks = [asyncio.create_task(job()) for _ in range(400)]
     driver = asyncio.create_task(clock_driver())
-    await asyncio.sleep(0.05)
+    assert await until(lambda: s.in_use > 0)
     for t in rng.sample(tasks, 80):
         t.cancel()
     await asyncio.wait_for(asyncio.gather(*tasks, driver, return_exceptions=True), 30)
@@ -130,9 +131,8 @@ async def test_admission_never_exceeds_limit_when_cut_under_waiters():
     s.on_throttled()  # 10 -> 7
     for _ in range(4):
         s.release()  # 6 in use, limit 7: one waiter may enter
-    await asyncio.sleep(0.01)
+    assert await until(lambda: sum(w.done() for w in waiters) == 1)
     assert s.in_use == 7
-    assert sum(w.done() for w in waiters) == 1
     for w in waiters:
         w.cancel()
     await asyncio.gather(*waiters, return_exceptions=True)

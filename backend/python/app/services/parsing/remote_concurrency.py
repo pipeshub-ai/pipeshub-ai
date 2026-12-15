@@ -118,9 +118,8 @@ class RemoteParseSlots:
         """The parsing service answered 429. Cuts the limit once per congestion event; any 429 holds growth.
 
         Plain attribute writes only: the client reports from its own loop, the admission reads on another."""
+        self._grow()  # the cut is from the width the quiet time since the last 429 had regrown to, whether or not anyone read ``limit``
         now = self._clock()
-        if now - self._last_throttle > GROW_INTERVAL_SECONDS:
-            self._grow()  # after a quiet spell the cut is from the width the quiet time had regrown to; 429s within an interval are one episode
         self._last_throttle = now
         if now - self._last_cut < THROTTLE_COOLDOWN_SECONDS:
             return
@@ -169,6 +168,10 @@ class RemoteParseSlots:
                     self._discard(entry, future)
                     return False
                 await asyncio.wait({future}, timeout=_WAITER_TICK_SECONDS if left is None else min(left, _WAITER_TICK_SECONDS))
+                if not future.done() and deadline is not None and loop.time() >= deadline:
+                    # Out of time: growth that falls due now must not hand this waiter a place it no longer wants.
+                    self._discard(entry, future)
+                    return False
                 self._dispatch()
         except BaseException:
             self._discard(entry, future)
