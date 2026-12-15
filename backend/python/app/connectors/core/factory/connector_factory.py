@@ -565,7 +565,7 @@ class ConnectorFactory:
                         except Exception as e:
                             # The connector is built: the caller keeps it and queues the failed start, as for a refused spawn.
                             error_class.log_failure(logger, "sync_run.start_failed", e)
-                            return connector, StartOutcome.FAILED
+                            return (connector if keep_connector_on_error else None), StartOutcome.FAILED
                         if admission is not Admission.GRANTED or lease is None:
                             # AT_CAPACITY matters here as much as the rest: boot
                             # resumes every enabled connector at once, and this path

@@ -123,7 +123,8 @@ async def test_a_lapsed_finish_waits_for_the_connectors_lock_so_it_cannot_commit
     real_locked = a._state.locked
 
     def locked(name, **kwargs):  # noqa: ANN202
-        asked.set()  # the finish has reached for the connector's lock
+        if name == a._lock_name(uid):
+            asked.set()  # the finish has reached for this connector's lock, not another
         return real_locked(name, **kwargs)
 
     async with real_locked(a._lock_name(uid)):
@@ -156,3 +157,20 @@ async def test_a_holder_that_started_records_it_while_a_peer_holds_the_lease(two
     assert await b.claim(uid, "b", 0) is Claim.ACQUIRED
     assert await a.finish(uid, "a", started=True) is False  # not its lease: nothing taken from the peer
     assert await b.claim(uid, "c", 0) is Claim.DONE, "the start that happened is recorded"
+    assert await b.renew(uid, "b") is Renewal.OK, "the peer's lease is untouched"
+
+
+@pytest.mark.parametrize("skew_s", [-40, -5, 0, 5, 40])
+async def test_a_pod_clock_off_from_the_graph_writers_never_duplicates_or_strands_a_resume(two, uid, skew_s: int) -> None:
+    """The marker is the interruption it covers, so a pod's clock (``skew_s`` off) never orders it against an interruption
+    recorded 2 s before (covered) or 2 s after (owed) the resume began."""
+    from unittest.mock import patch
+
+    a, b = two
+    began = int(time.time() * 1000)
+    covered_interrupt, owed_interrupt = began - 2000, began + 2000
+    with patch("app.connectors.core.sync.resume_claim._now_ms", lambda: began + skew_s * 1000):
+        assert await a.claim(uid, "a", covered_interrupt) is Claim.ACQUIRED
+        assert await a.finish(uid, "a", started=True) is True
+    assert await b.claim(uid, "b", covered_interrupt) is Claim.DONE
+    assert await b.claim(uid, "b2", owed_interrupt) is Claim.ACQUIRED

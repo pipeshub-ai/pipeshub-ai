@@ -139,6 +139,7 @@ def _log_task_end(logger: logging.Logger, what: str) -> Callable[[asyncio.Task],
 class Renewal(Enum):
     OK = "ok"
     GONE = "gone"  # the lease is not ours any more: a peer holds it or it lapsed
+    COVERED = "covered"  # still ours, but a marker already covers this resume (asked only at the start fence)
     ERROR = "error"  # the store could not say; that is not the same as gone
 
 
@@ -147,6 +148,9 @@ class Claim(Enum):
     ACQUIRED = "acquired"
     HELD = "held"
     ERROR = "error"
+    # The store kept failing without being given up on, and the budget for asking again ran out: neither a start nor the
+    # store-down fallback. The caller starts nothing and keeps watching (a peer may hold the lease).
+    UNRESOLVED = "unresolved"
 
 
 def _seconds(name: str, default: int, logger: logging.Logger) -> int:
@@ -163,12 +167,18 @@ def _seconds(name: str, default: int, logger: logging.Logger) -> int:
         return default
 
 
-# The lease value is "<token>:<acquired ms>", the acquire time from the claiming process's own clock, which is also
-# what the done marker records. That is the clock the interruptions it is compared with are stamped by (the process that
-# wrote them), not the store's: a store whose clock runs ahead of the processes' would make a marker look newer than
-# an interruption recorded after the resume began. Every script compares the token prefix.
-# KEYS: lease, done. ARGV: token, lease ms, owed-since ms, the claiming process's clock (ms).
+# The lease value is "<token>:<stamp ms>", and the done marker records that stamp. The stamp is the interruption the resume
+# covers (``owed_since``, the time the graph writer recorded it) when there is one, so a marker and the interruption it
+# covers are the same number and no resume time is ever compared with an interruption time taken on another clock: skew
+# between pods and the store cannot reorder them. Only a later interruption (recorded after a whole run, minutes on)
+# is greater. With nothing owed, or an always-owed connector, there is no interruption to copy and the stamp is the
+# store's own time, the one clock every process reads, so markers are ordered among themselves.
+# Every script compares the token prefix.
+# KEYS: lease, done. ARGV: token, lease ms, owed-since ms.
 _CLAIM_LUA = """
+-- TIME is a non-deterministic command: before Redis 7 a script that reads it and then writes must ask for
+-- effects replication, or the server refuses it when lua-replicate-commands is off.
+if redis.replicate_commands then redis.replicate_commands() end
 local done = redis.call('GET', KEYS[2])
 if done and tonumber(ARGV[3]) <= tonumber(done) then return 'done' end
 local held = redis.call('GET', KEYS[1])
@@ -176,14 +186,24 @@ if held and string.sub(held, 1, string.len(ARGV[1]) + 1) == ARGV[1] .. ':' then
     redis.call('PEXPIRE', KEYS[1], ARGV[2])
     return {'acquired', string.sub(held, string.len(ARGV[1]) + 2)}
 end
-local now = ARGV[4]
-if redis.call('SET', KEYS[1], ARGV[1] .. ':' .. now, 'NX', 'PX', ARGV[2]) then return {'acquired', tostring(now)} end
+local now = tonumber(ARGV[3])
+if not now or now <= 0 or now >= 4611686018427387904 then
+    local t = redis.call('TIME')
+    now = t[1] * 1000 + math.floor(t[2] / 1000)
+end
+now = string.format('%d', now)
+if redis.call('SET', KEYS[1], ARGV[1] .. ':' .. now, 'NX', 'PX', ARGV[2]) then return {'acquired', now} end
 return 'held'
 """
-# KEYS: lease. ARGV: token, lease ms.
+# KEYS: lease, done. ARGV: token, lease ms, owed-since ms ('' to renew only). With an owed-since a marker that covers it
+# is answered 2 (the lease is still ours and left as it is), in the same step that checks the token: the start fence.
 _RENEW_LUA = """
 local held = redis.call('GET', KEYS[1])
 if held and string.sub(held, 1, string.len(ARGV[1]) + 1) == ARGV[1] .. ':' then
+    if ARGV[3] and ARGV[3] ~= '' then
+        local done = redis.call('GET', KEYS[2])
+        if done and tonumber(ARGV[3]) <= tonumber(done) then return 2 end
+    end
     return redis.call('PEXPIRE', KEYS[1], ARGV[2])
 end
 return 0
@@ -287,6 +307,13 @@ class ResumeClaimStore:
         self._priority_slots = asyncio.Semaphore(_PRIORITY_CALLS_IN_FLIGHT)
         self.lease_seconds = _seconds("CONNECTOR_RESUME_LEASE_SECONDS", DEFAULT_LEASE_SECONDS, logger)
         self.window_seconds = _seconds("CONNECTOR_RESUME_WINDOW_SECONDS", DEFAULT_WINDOW_SECONDS, logger)
+        if self.window_seconds < self.lease_seconds:
+            # A waiter behind a holder polls every quarter lease, and its admission can wait too: a marker that lapses
+            # sooner than a lease could be gone before it looks, and it would resume what the holder already did.
+            logger.warning(
+                "CONNECTOR_RESUME_WINDOW_SECONDS=%d is under the lease (%d s); using the lease", self.window_seconds, self.lease_seconds
+            )
+            self.window_seconds = self.lease_seconds
         self.wait_max_seconds = _seconds("CONNECTOR_RESUME_WAIT_MAX_SECONDS", DEFAULT_WAIT_MAX_SECONDS, logger)
 
     @classmethod
@@ -550,7 +577,7 @@ class ResumeClaimStore:
             return Claim.ERROR
         lease, done = self._keys(connector_id)
         try:
-            out = await self._call(self._claim_script, [lease, done], [token, self.lease_seconds * 1000, owed_since_ms, _now_ms()])
+            out = await self._call(self._claim_script, [lease, done], [token, self.lease_seconds * 1000, owed_since_ms])
             self._ok()
             if isinstance(out, (list, tuple)):
                 status, at = out[0], out[1]
@@ -561,15 +588,18 @@ class ResumeClaimStore:
             self._trip("claim", e)
             return Claim.ERROR
 
-    async def renew(self, connector_id: str, token: str) -> Renewal:
+    async def renew(self, connector_id: str, token: str, *, owed_since_ms: int | None = None) -> Renewal:
         if self.tripped:
             return Renewal.ERROR
-        lease, _ = self._keys(connector_id)
+        lease, done = self._keys(connector_id)
         try:
-            renewed = bool(
-                await self._call(self._renew_script, [lease], [token, self.lease_seconds * 1000], priority=True)
+            renewed = await self._call(
+                self._renew_script, [lease, done],
+                [token, self.lease_seconds * 1000, "" if owed_since_ms is None else owed_since_ms], priority=True,
             )
             self._ok()
+            if int(renewed or 0) == 2:
+                return Renewal.COVERED
             return Renewal.OK if renewed else Renewal.GONE
         except Exception as e:
             self._trip("renew", e)
@@ -678,6 +708,13 @@ class PgResumeClaimStore(ResumeClaimStore):
     async def _marker_written(self, connector_id: str, acquired_at: int) -> bool | None:
         return True  # the Postgres finish is one transaction: it is not asked again
 
+    @staticmethod
+    async def _stamp(tx: Any, owed_since_ms: int) -> int:  # noqa: ANN401
+        """The interruption the resume covers when there is one, else the database's own time (see ``_CLAIM_LUA``)."""
+        if 0 < owed_since_ms < OWED_ALWAYS:
+            return owed_since_ms
+        return int(await tx.fetchval("SELECT (extract(epoch FROM clock_timestamp()) * 1000)::bigint"))
+
     def _lock_name(self, connector_id: str) -> str:
         return f"resume:{connector_id}"
 
@@ -700,7 +737,7 @@ class PgResumeClaimStore(ResumeClaimStore):
                 if not await tx.fetchval(_ACQUIRE, LOCK_PREFIX + lease, token, float(max(self.lease_seconds, 1))):
                     self._ok()
                     return Claim.HELD
-                self._acquired_at[token] = _now_ms()
+                self._acquired_at[token] = await self._stamp(tx, owed_since_ms)
                 # The marker is read again under the lock the finish takes: one written meanwhile is seen.
                 raw = await tx.get("flag:" + done)
                 marker = int(raw) if raw else None
@@ -715,15 +752,24 @@ class PgResumeClaimStore(ResumeClaimStore):
             self._trip("claim", e, started)
             return Claim.ERROR
 
-    async def renew(self, connector_id: str, token: str) -> Renewal:
+    async def renew(self, connector_id: str, token: str, *, owed_since_ms: int | None = None) -> Renewal:
         if self.tripped:
             return Renewal.ERROR
-        lease, _ = self._pg_keys(connector_id)
+        lease, done = self._pg_keys(connector_id)
         started = time.monotonic()
         try:
-            renewed = bool(await asyncio.wait_for(self._state.lock_renew(lease, token, self.lease_seconds), _CALL_SECONDS))
+            if owed_since_ms is None:
+                renewed = bool(await asyncio.wait_for(self._state.lock_renew(lease, token, self.lease_seconds), _CALL_SECONDS))
+                self._ok()
+                return Renewal.OK if renewed else Renewal.GONE
+            # The start fence: under the lock a finish takes, so no marker is written between the check and the answer.
+            async with self._state.locked(self._lock_name(connector_id), lock_timeout_ms=int(_CALL_SECONDS * 1000)) as tx:
+                raw = await tx.get("flag:" + done)
+                renewed = bool(await asyncio.wait_for(self._state.lock_renew(lease, token, self.lease_seconds), _CALL_SECONDS))
             self._ok()
-            return Renewal.OK if renewed else Renewal.GONE
+            if not renewed:
+                return Renewal.GONE
+            return Renewal.COVERED if raw and owed_since_ms <= int(raw) else Renewal.OK
         except Exception as e:
             self._trip("renew", e, started)
             return Renewal.ERROR
@@ -738,7 +784,7 @@ class PgResumeClaimStore(ResumeClaimStore):
 
         lease, done = self._pg_keys(connector_id)
         t0 = time.monotonic()
-        mark = str(self._acquired_at.get(token) or _now_ms())
+        mark = str(self._acquired_at.get(token) or _now_ms())  # unknown stamp (a process restarted mid-finish): its own time
         try:
             async with self._state.locked(self._lock_name(connector_id), lock_timeout_ms=int(_CALL_SECONDS * 1000)) as tx:
                 held = await tx.fetchval(_PG_LOCK_LEASE, LOCK_PREFIX + lease, token)
@@ -779,6 +825,7 @@ async def _always() -> bool:
 class ResumeHandle:
     connector_id: str
     token: str
+    owed_since_ms: int = 0  # the coverage this resume was claimed for: a marker at or after it covers it
     heartbeat: asyncio.Task | None = None
     lost: bool = field(default=False)
     finished: bool = field(default=False)
@@ -828,17 +875,19 @@ class ResumeClaim:
         holding = slot is not None and slot.held
         if holding:
             self._admit.release()
-        try:
-            return await self.store.wait_recovered()
-        finally:
-            if holding:
-                await self._admit.acquire()
+            slot.held = False  # not ours while parked: a cancel here must not release a slot it does not own
+        recovered = await self.store.wait_recovered()  # (a cancel propagates with the slot given up)
+        if holding:
+            await self._admit.acquire()
+            slot.held = True
+        return recovered
 
     async def decide(self, connector_id: str, *, owed_since_ms: int = 0) -> tuple[Claim, ResumeHandle | None]:
         return await self._decide(connector_id, owed_since_ms, grace=True)
 
     async def _decide(self, connector_id: str, owed_since_ms: int, *, grace: bool) -> tuple[Claim, ResumeHandle | None]:
-        """Whether this process resumes ``connector_id``: ACQUIRED with a handle, DONE, HELD, or ERROR (no store: resume)."""
+        """Whether this process resumes ``connector_id``: ACQUIRED with a handle, DONE, HELD, ERROR (no store, or the store
+        was given up on: resume unclaimed) or UNRESOLVED (the store kept failing: start nothing, keep watching)."""
         if self.store is None:
             return Claim.ERROR, None
         started = _clock()
@@ -868,6 +917,10 @@ class ResumeClaim:
                     attempt += 1
                     continue
             break
+        if outcome is Claim.ERROR:
+            # Asked again for the whole budget and the store neither answered nor was given up on: a peer may hold the
+            # lease, so this is no licence to start without it. The caller watches (takeover) instead.
+            return Claim.UNRESOLVED, None
         if outcome is Claim.ACQUIRED and grace and self.store.had_trouble_within(self.store.lease_seconds):
             # The lease this takes may have lapsed only because the store was unreachable while its holder was alive
             # (and renewing, finishing). Give it back and let the holder write its marker once the store answers (its
@@ -887,7 +940,7 @@ class ResumeClaim:
             self._held_markers[connector_id] = await self._marker_baseline(connector_id)
         if outcome is not Claim.ACQUIRED:
             return outcome, None
-        handle = ResumeHandle(connector_id, token)
+        handle = ResumeHandle(connector_id, token, owed_since_ms=owed_since_ms)
         handle.heartbeat = _spawn(self._heartbeat(handle), f"resume_heartbeat_{connector_id}", self.logger)
         return outcome, handle
 
@@ -924,9 +977,13 @@ class ResumeClaim:
         deadline = _clock() + min(_REASK_MAX_SECONDS, self.store.lease_seconds / 2)
         attempt = 0
         while True:
-            renewal = await self.store.renew(handle.connector_id, handle.token)
+            renewal = await self.store.renew(handle.connector_id, handle.token, owed_since_ms=handle.owed_since_ms)
             if renewal is Renewal.OK:
                 return True
+            if renewal is Renewal.COVERED:
+                # A peer's marker written since this lease was won covers the resume: the peer that started it was only
+                # slow to record it. Checked in the step that checks the token, so no start follows a covering marker.
+                return False
             if renewal is Renewal.GONE:
                 handle.lost = True
                 return False
@@ -1082,16 +1139,21 @@ class ResumeClaim:
                     baseline = await self._marker_baseline(connector_id)
                 owed_since_ms = _owed_after(baseline)
             baseline_unknown = owed_since_ms == OWED_ALWAYS
-            while asyncio.get_running_loop().time() < deadline:
-                await asyncio.sleep(interval)
+            loop = asyncio.get_running_loop()
+            while loop.time() < deadline:
+                await asyncio.sleep(min(interval, max(0.0, deadline - loop.time())))
                 # The same bound as the boot pass: a takeover is claim -> start -> marker too, and a dead peer can leave
                 # many connectors at once.
                 async with self.admission():
+                    if loop.time() >= deadline:
+                        return False  # the wait is over (the sleep and the wait for admission used the rest of it)
                     # A baseline that could not be read is read again, before the claim: if the claim then finds the
                     # holder still holding, no marker of the holder's can be in what was read. Until one is read, no
                     # marker skips the resume (a store that stays unreadable keeps the always-owed fallback).
                     retried = await self._marker_baseline(connector_id) if baseline_unknown else OWED_ALWAYS
                     outcome, handle = await self.decide(connector_id, owed_since_ms=owed_since_ms)
+                    if outcome is Claim.UNRESOLVED:
+                        continue  # the store could not say: keep watching
                     if outcome is Claim.HELD:
                         if baseline_unknown and retried != OWED_ALWAYS:
                             owed_since_ms, baseline_unknown = _owed_after(retried), False
@@ -1108,6 +1170,10 @@ class ResumeClaim:
                         return result.counts_as_resumed
                     if outcome is not Claim.ACQUIRED or handle is None:
                         return False  # done: nothing more to do
+                    if loop.time() >= deadline:
+                        # Won the lease at the end of the wait: nothing is dispatched past it; the lease goes back.
+                        await _settle(handle, StartOutcome.COVERED)
+                        return False
                     try:
                         result = await resume(functools.partial(self.still_ours, handle))
                     except BaseException:

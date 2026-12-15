@@ -38,7 +38,7 @@ TAKEOVER_DRAIN_SECONDS = 60.0
 def _no_resume_left_unqueued(caplog: pytest.LogCaptureFixture):  # noqa: ANN202
     """A resume that failed and could not be queued is a start nobody made: no test may log one."""
     yield
-    assert_event_absent(caplog.records, "resume_claim.queue_failed_start")
+    assert_event_absent(caplog.get_records("call"), "resume_claim.queue_failed_start")  # the test's own phase, not teardown's
 
 
 
@@ -352,6 +352,32 @@ async def test_a_holder_that_started_records_it_while_a_peer_holds_the_lease(red
     assert (await peer.decide(cid))[0] is Claim.DONE
 
 
+@pytest.mark.parametrize("skew_s", [-40, -5, 0, 5, 40])
+async def test_a_pod_clock_off_from_the_graph_writers_never_duplicates_or_strands_a_resume(redis_config, skew_s: int) -> None:
+    """Interruptions are stamped by the graph writer's clock, markers by the resume. Compared on two clocks, a skew
+    larger than the gap between them flips the order: a pod behind starts a covered interruption again (a duplicate), a
+    pod ahead skips an owed one (a stranded connector). The marker is now the interruption it covers, so no pod or store
+    clock enters the comparison. The gap is 2 s and the pod's clock is off by ``skew_s`` seconds."""
+    from unittest.mock import patch
+
+    config, _, created = redis_config
+    (cid,) = _ids(created, 1)
+    a, b = ResumeClaim(_LOG, await _store(config)), ResumeClaim(_LOG, await _store(config))
+    resume_began = int(time.time() * 1000)
+    covered_interrupt = resume_began - 2000  # recorded 2 s before the resume: this resume covers it
+    owed_interrupt = resume_began + 2000  # recorded 2 s after it began: owed again
+    with patch("app.connectors.core.sync.resume_claim._now_ms", lambda: resume_began + skew_s * 1000):
+        _, handle = await a.decide(cid, owed_since_ms=covered_interrupt)
+        assert handle is not None
+        await a.finish(handle, StartOutcome.STARTED)
+    covered, _ = await b.decide(cid, owed_since_ms=covered_interrupt)
+    owed, h = await b.decide(cid, owed_since_ms=owed_interrupt)
+    if h is not None:
+        await b.finish(h, StartOutcome.COVERED)
+    assert covered is Claim.DONE, "a covered interruption is not started again"
+    assert owed is Claim.ACQUIRED, "an interruption recorded after the resume began is owed"
+
+
 async def test_the_heartbeat_keeps_a_slow_start_from_losing_its_lease(redis_config) -> None:
     config, _, created = redis_config
     (cid,) = _ids(created, 1)
@@ -384,21 +410,17 @@ async def test_a_marker_written_for_one_resume_skips_only_what_it_covers(redis_c
     assert await store.claim(cid, "t4", 0) is Claim.DONE  # an unstarted finish leaves the marker as it was
 
 
-async def test_the_marker_is_in_the_clock_of_the_claiming_process_not_the_servers(redis_config) -> None:
-    """Interruptions are stamped by the process that records them. A marker in the server's clock, running ahead of the
-    processes', would read newer than an interruption recorded after the resume began, and skip it."""
+async def test_the_marker_is_the_interruption_it_covers_or_the_stores_own_time(redis_config) -> None:
     config, client, created = redis_config
-    (cid,) = _ids(created, 1)
-    _, done = _keys(cid)
+    cid, cid2 = _ids(created, 2)
     store = await _store(config)
-    five_minutes_behind_the_server = int(time.time() * 1000) - 300_000
-    with patch("app.connectors.core.sync.resume_claim._now_ms", return_value=five_minutes_behind_the_server):
-        assert await store.claim(cid, "t1", 0) is Claim.ACQUIRED
-        assert await store.finish(cid, "t1", started=True)
-    assert int(await client.get(done)) == five_minutes_behind_the_server
-    # an interruption recorded after the resume began, in the processes' clock, is owed after this marker
-    assert await store.claim(cid, "t2", five_minutes_behind_the_server + 1) is Claim.ACQUIRED
-    await store.finish(cid, "t2", started=False)
+    assert await store.claim(cid, "t1", 1_700_000_000_000) is Claim.ACQUIRED
+    assert await store.finish(cid, "t1", started=True)
+    assert int(await client.get(_keys(cid)[1])) == 1_700_000_000_000
+    now = int(time.time() * 1000)
+    assert await store.claim(cid2, "t2", 0) is Claim.ACQUIRED  # nothing owed: the store's time
+    assert await store.finish(cid2, "t2", started=True)
+    assert abs(int(await client.get(_keys(cid2)[1])) - now) < 60_000  # wall-clock-ok: the store's clock is the host's here
     await store.close()
 
 

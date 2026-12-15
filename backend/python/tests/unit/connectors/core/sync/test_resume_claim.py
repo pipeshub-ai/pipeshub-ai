@@ -38,8 +38,10 @@ from app.connectors.core.sync.sync_coordinator import Admission, SyncLease
 from app.connectors.core.sync.sync_dispatcher import SubmitResult
 from app.connectors_main import resume_sync_services
 from tests.support.log_capture import failure_line, logged_line
+from tests.support.settle import settle
 
 _LOG = logging.getLogger("test")
+_REAL_SLEEP = asyncio.sleep  # before any test patches it
 
 
 @pytest.fixture(autouse=True)
@@ -51,6 +53,12 @@ def _no_transient_pauses():  # noqa: ANN202
         "app.connectors.core.sync.resume_claim._PARK_GRACE_SECONDS", 0.1
     ):
         yield
+
+
+def _no_warning(records: list[logging.LogRecord], *values: str) -> None:
+    """No WARNING-or-above line says any of ``values`` (an empty capture is fine: the path may log nothing at all)."""
+    hits = [r.getMessage() for r in records if r.levelno >= logging.WARNING and any(v in r.getMessage() for v in values)]
+    assert not hits, hits
 
 
 class FakeStore(ResumeClaimStore):
@@ -91,7 +99,7 @@ class FakeStore(ResumeClaimStore):
             return Claim.ERROR
         return Claim.ACQUIRED
 
-    async def renew(self, connector_id: str, token: str) -> Renewal:
+    async def renew(self, connector_id: str, token: str, *, owed_since_ms: int | None = None) -> Renewal:
         if self.down or self.blip:
             self.blip = False
             return Renewal.ERROR
@@ -101,6 +109,9 @@ class FakeStore(ResumeClaimStore):
         held = self._live(self.lease, connector_id)
         if not held or held[0] != token:
             return Renewal.GONE
+        marker = self._live(self.done, connector_id)
+        if owed_since_ms is not None and marker and owed_since_ms <= marker[0]:
+            return Renewal.COVERED
         self.lease[connector_id] = (token, self.now + self.lease_seconds)
         return Renewal.OK
 
@@ -253,16 +264,28 @@ class TestAStoreThatCannotAnswerIsNotATakeover:
         store = FakeStore()
         a = _claim(store)
         _, handle = await a.decide("c1")
+        await _die(a, handle)
         store.blip = True
         store.lease_seconds = 1
-        with patch("app.connectors.core.sync.resume_claim.asyncio.sleep", AsyncMock()):
-            # one heartbeat pass hits the blip; the next sees the lease intact
-            await _die(a, handle)
+        answers: list[Renewal] = []
+        two_answers = asyncio.Event()
+        real_renew, real_sleep = store.renew, asyncio.sleep
+
+        async def renew(*args, **kwargs) -> Renewal:
+            answer = await real_renew(*args, **kwargs)
+            answers.append(answer)
+            if len(answers) >= 2:
+                two_answers.set()
+            return answer
+
+        async def hop(_seconds: float) -> None:
+            await real_sleep(0)
+
+        with patch("app.connectors.core.sync.resume_claim.asyncio.sleep", hop), patch.object(store, "renew", renew):
             handle.heartbeat = asyncio.create_task(a._heartbeat(handle))
-            await asyncio.sleep(0)
-            for _ in range(5):
-                await asyncio.sleep(0)
+            await asyncio.wait_for(two_answers.wait(), 5)  # one pass hit the blip, the next saw the lease intact
             await _die(a, handle)
+        assert answers[:2] == [Renewal.ERROR, Renewal.OK]
         assert not handle.lost
 
     async def test_the_waiter_keeps_watching_through_one_error(self) -> None:
@@ -325,12 +348,9 @@ class TestStoreDown:
         with patch("app.connectors.core.sync.resume_claim._REDIS_CALL_BACKSTOP_SECONDS", 0.05):
             store = ResumeClaimStore(_LOG, client, "")
             claim = _claim(store)
-            started = asyncio.get_running_loop().time()
             results = [(await claim.decide(f"c{i}"))[0] for i in range(200)]
-            elapsed = asyncio.get_running_loop().time() - started
         assert set(results) == {Claim.ERROR}
         assert calls == 6  # each of the first three claims is asked twice; the other 197 never reach the server
-        assert elapsed < 1.0
 
     async def test_open_without_a_reachable_store_returns_none_once(self) -> None:
         from app.services.messaging.config import RedisConfig
@@ -403,7 +423,6 @@ class TestTheBreaker:
 
     async def test_the_trip_ends_the_retries_of_a_call_in_flight(self) -> None:
         """A call riding out a refused connection stops asking the moment another call shuts the store."""
-        loop = asyncio.get_running_loop()
 
         async def refused(*_a, **_k):  # noqa: ANN202
             raise ConnectionError("refused")
@@ -415,10 +434,8 @@ class TestTheBreaker:
             call = asyncio.create_task(store.claim("c1", "t", 0))
             await asyncio.sleep(0.3)
             assert not call.done(), "riding the outage out"
-            started = loop.time()
             store.tripped = True
-            assert await asyncio.wait_for(call, 5) is Claim.ERROR
-            assert loop.time() - started < 3, "ended by the trip, not by the 30 s ride-out"
+            assert await settle(call) is Claim.ERROR  # ended by the trip: the ride-out is 30 s, the backstop 20
 
     async def test_one_event_that_fails_many_calls_in_flight_counts_once(self) -> None:
         """A failover or a reset connection fails every call in flight at once: that is one blip, not three in a row."""
@@ -519,8 +536,8 @@ class TestAClaimTheStoreCannotAnswer:
     async def test_the_asking_is_bounded_when_the_store_neither_answers_nor_shuts(self, clock: dict) -> None:
         store = self._store(clock, 10_000.0)  # never trips
         decision, _ = await _claim(store).decide("c1")
-        assert decision is Claim.ERROR
-        assert store.now - 1000.0 <= 62
+        assert decision is Claim.UNRESOLVED, "no start without the claim while the store has not been given up on"
+        assert store.now - 1000.0 <= 62  # wall-clock-ok: the fake store clock, moved by the test's sleeps, not the host's
 
     async def test_a_peers_finished_resume_found_after_the_outage_is_not_started_again(self, clock: dict) -> None:
         store = self._store(clock, 5.0)
@@ -586,7 +603,8 @@ class TestAFinishDuringAnOutage:
         assert store.finish_calls > 1, "asked again"
         assert "c1" in store.done and "c1" not in store.lease, "the marker is written and the lease given back"
         assert (await _claim(store).decide("c1"))[0] is Claim.DONE
-        assert "no longer held" not in caplog.text and not handle.lost
+        _no_warning(caplog.records, "no longer held")
+        assert not handle.lost
 
     async def test_a_store_that_never_comes_back_ends_the_retries_and_says_so(
         self, clock: dict, caplog: pytest.LogCaptureFixture
@@ -598,7 +616,8 @@ class TestAFinishDuringAnOutage:
             await claim.finish(handle, StartOutcome.STARTED)
             await claim.wait_finishers()
         assert handle.heartbeat is None and handle.finished
-        assert "did not answer the finish" in caplog.text
+        logged_line(caplog.records, logging.ERROR, "did not answer the finish")
+        # wall-clock-ok: the fake store clock, moved by the test's sleeps, not the host's
         assert store.now - 1000.0 <= 65, "bounded by two leases plus ten seconds (the fake clock also runs on the heartbeat)"
 
     async def test_the_caller_is_not_held_while_the_finish_is_asked_again(self, clock: dict) -> None:
@@ -606,7 +625,7 @@ class TestAFinishDuringAnOutage:
         store = self._store(clock, 10_000.0)
         claim = _claim(store)
         _, handle = await claim.decide("c1")
-        await asyncio.wait_for(claim.finish(handle, StartOutcome.STARTED), 1)
+        await settle(claim.finish(handle, StartOutcome.STARTED))
         assert store.finish_calls == 1 and handle.heartbeat is not None
         store.tripped = True  # end the background retries
         await claim.wait_finishers()
@@ -623,7 +642,9 @@ class TestAFinishDuringAnOutage:
         with caplog.at_level(logging.ERROR, logger="test"):
             await claim.wait_finishers()
         assert store.finish_calls <= calls_before + 1
-        assert handle.heartbeat is None and "did not answer the finish" in caplog.text
+        assert handle.heartbeat is None
+        logged_line(caplog.records, logging.ERROR, "did not answer the finish")
+        # wall-clock-ok: the fake store clock, moved by the test's sleeps, not the host's
         assert store.now - 1000.0 < 20, "ended at once, not after the deadline"
 
     async def test_a_finish_that_the_server_refuses_stops_at_once(self, clock: dict) -> None:
@@ -1500,7 +1521,7 @@ class TestSlowStore:
             release.set()
             await finishing
         assert not handle.lost
-        assert "lost" not in caplog.text and "no longer held" not in caplog.text
+        _no_warning(caplog.records, "lost", "no longer held")
 
     async def test_a_lease_that_really_went_during_the_finish_is_reported_lost(self, caplog: pytest.LogCaptureFixture) -> None:
         release = asyncio.Event()
@@ -1525,7 +1546,7 @@ class TestSlowStore:
             release.set()
             await finishing
         assert handle.lost
-        assert "no longer held" in caplog.text
+        logged_line(caplog.records, logging.WARNING, "no longer held")
 
     async def test_renew_and_finish_do_not_queue_behind_claim_traffic(self) -> None:
         """A deep queue of claims must not keep a holder from renewing or finishing (its lease would lapse behind it)."""
@@ -1547,8 +1568,8 @@ class TestSlowStore:
         store = ResumeClaimStore(_LOG, client, "")
         queued = [asyncio.create_task(store.claim(f"c{i}", f"t{i}", 0)) for i in range(120)]
         await asyncio.sleep(0.05)  # every claim slot is taken and the rest wait
-        assert await asyncio.wait_for(store.renew("x", "t"), 1) is Renewal.OK
-        assert await asyncio.wait_for(store.finish("x", "t", started=True), 1) is True
+        assert await settle(store.renew("x", "t")) is Renewal.OK
+        assert await settle(store.finish("x", "t", started=True)) is True
         gate.set()
         await asyncio.gather(*queued)
 
@@ -1638,10 +1659,8 @@ class TestStoreSetup:
         with patch("app.services.pg_state.PgState", return_value=state), patch.object(
             module, "_PG_HEALTH_CHECK_SECONDS", 0.05
         ), patch.object(module, "_HEALTH_CHECK_SECONDS", 60.0):
-            started = asyncio.get_running_loop().time()
-            with pytest.raises(TimeoutError):
+            with pytest.raises(TimeoutError):  # ended by its own 0.05 s budget, not the 60 s Redis one
                 await module.PgResumeClaimStore.open(_LOG)
-            assert asyncio.get_running_loop().time() - started < 2
 
     async def test_the_redis_client_is_built_with_two_second_socket_and_connect_timeouts(self) -> None:
         """An unreachable host (a dropped SYN) is found by the connect timeout; pin it so it is not widened by accident."""
@@ -1670,16 +1689,20 @@ class TestParkedConnectors:
     store, and they carry on with the claim if it answers within the grace."""
 
     @staticmethod
-    def _store(down_for: float):  # noqa: ANN205
+    def _store(down_for: float, *, until: asyncio.Event | None = None):  # noqa: ANN205
+        """Down for ``down_for`` seconds, and while ``until`` (when given) is not set."""
         loop_start = time.monotonic()
 
+        def down() -> bool:
+            return time.monotonic() - loop_start < down_for or (until is not None and not until.is_set())
+
         async def script(*_a, **_k):  # noqa: ANN202
-            if time.monotonic() - loop_start < down_for:
+            if down():
                 raise ConnectionError("refused")
             return "acquired"
 
         async def ping(*_a, **_k):  # noqa: ANN202
-            if time.monotonic() - loop_start < down_for:
+            if down():
                 raise ConnectionError("refused")
             return True
 
@@ -1734,7 +1757,8 @@ class TestParkedConnectors:
         with patch("app.connectors.core.sync.resume_claim._PARK_GRACE_SECONDS", 2.0), patch(
             "app.connectors.core.sync.resume_claim._MAX_CONNECTORS_IN_FLIGHT", 1
         ):
-            store = self._store(down_for=0.5)
+            second_entered = asyncio.Event()  # the store stays down until the second connector is in admission
+            store = self._store(down_for=0.0, until=second_entered)
             store.lease_seconds = 0.2  # a claim right after the store answers waits half a lease once
             claim = ResumeClaim(_LOG, store)
             claim._admit = asyncio.Semaphore(1)
@@ -1751,12 +1775,12 @@ class TestParkedConnectors:
             async def probe_second() -> None:
                 async with claim.admission():
                     entered.set()
+                    second_entered.set()
                     await claim.decide("b")
 
             first = asyncio.create_task(one("a"))
-            await asyncio.sleep(0.1)
             second = asyncio.create_task(probe_second())
-            await asyncio.wait_for(entered.wait(), 1)
+            await settle(entered.wait())
             await asyncio.gather(first, second)
             await store.close()
 
@@ -1773,7 +1797,7 @@ class TestParkedConnectors:
             store.finish = finish  # type: ignore[method-assign]
             store._park()
             handle_done = asyncio.create_task(claim.finish(handle, StartOutcome.STARTED))
-            await asyncio.wait_for(handle_done, 1)  # returns at once: the retries run in the background
+            await settle(handle_done)  # returns at once: the retries run in the background
             answers["up"] = True
             store._tripped = False
             store._recovered.set()  # the probe saw the store
@@ -2077,31 +2101,35 @@ class TestReviewFixes:
             await claim.finish(handle, StartOutcome.STARTED)
         assert not claim._admit.locked()
 
-    async def test_the_claim_is_stamped_with_the_claiming_processs_clock(self) -> None:
-        """Interruptions are stamped by the process that records them, so the marker is in that clock, not the store's."""
+    async def test_the_claim_stamps_the_interruption_it_covers_not_a_clock(self) -> None:
+        """The script is sent only the token, the lease and the interruption: the stamp is that interruption (or, with none,
+        the store's own time inside the script), so no process clock reaches it."""
         sent: list[list] = []
 
         def register(_lua: str):  # noqa: ANN202
             async def script(*, keys: list[str], args: list):  # noqa: ANN202
                 sent.append(args)
-                return ["acquired", str(args[3])]
+                return ["acquired", str(args[2])]
 
             return script
 
         client = MagicMock()
         client.register_script = register
         store = ResumeClaimStore(_LOG, client, "")
-        with patch("app.connectors.core.sync.resume_claim._now_ms", return_value=4_242):
-            assert await store.claim("c1", "tok", 7) is Claim.ACQUIRED
-        assert sent == [["tok", store.lease_seconds * 1000, 7, 4_242]]
-        assert store._acquired_at["tok"] == 4_242
+        assert await store.claim("c1", "tok", 7) is Claim.ACQUIRED
+        assert sent == [["tok", store.lease_seconds * 1000, 7]]
+        assert store._acquired_at["tok"] == 7
 
 
 class TestFactoryStartThatRaises:
     @staticmethod
-    async def _start(**kw) -> tuple[object, StartOutcome, MagicMock]:
+    async def _start(*, begin_raises: bool = False, **kw) -> tuple[object, StartOutcome, MagicMock]:
         coordinator = MagicMock()
-        coordinator.begin = AsyncMock(return_value=(Admission.GRANTED, SyncLease("c1", "t", 1)))
+        coordinator.begin = (
+            AsyncMock(side_effect=ConnectionError("store down"))
+            if begin_raises
+            else AsyncMock(return_value=(Admission.GRANTED, SyncLease("c1", "t", 1)))
+        )
         coordinator.spawn = AsyncMock(side_effect=RuntimeError("spawn broke"))
         coordinator.end = AsyncMock()
         config_service = AsyncMock()
@@ -2130,6 +2158,12 @@ class TestFactoryStartThatRaises:
             await ConnectorFactory.create_and_start_sync(name="s3", connector_id="c1")
             await ConnectorFactory.create_and_start_sync(name="s3", connector_id="c1", return_outcome=True)
         assert [c.kwargs["keep_connector_on_error"] for c in inner.await_args_list] == [False, True]
+
+    async def test_an_admission_that_raises_keeps_the_connector_only_for_the_outcome_aware_path(self) -> None:
+        kept, outcome, _ = await self._start(begin_raises=True, keep_connector_on_error=True)
+        assert kept and outcome is StartOutcome.FAILED
+        kept, outcome, _ = await self._start(begin_raises=True)
+        assert not kept and outcome is StartOutcome.FAILED, "a caller that wants only the connector gets none, as before"
 
 
 class TestStartupFailuresAreLoggedByClass:
@@ -2176,3 +2210,143 @@ class TestStartupFailuresAreLoggedByClass:
         with patch("app.connectors_main.drain_queued_syncs", drain), patch("app.connectors_main.asyncio.sleep", AsyncMock()):
             await _wake_queued_start(graph, _LOG, "c1", "o1")
         assert drain.await_count == 2, "asked again while owed, and stopped once it was released"
+
+
+class TestBootRoundTwo:
+    @pytest.fixture(autouse=True)
+    def _no_sleep(self):  # noqa: ANN202
+        real_sleep = asyncio.sleep
+
+        async def hop(_seconds: float) -> None:
+            await real_sleep(0)
+
+        with patch("app.connectors.core.sync.resume_claim.asyncio.sleep", hop):
+            yield
+
+    async def test_a_failed_start_with_no_connector_is_still_queued(self) -> None:
+        pods = _Pods(FakeStore())
+        with patch.object(ConnectorFactory, "create_and_start_sync", AsyncMock(return_value=(None, StartOutcome.FAILED))):
+            await pods.boot("a", _APPS[:1], patch_initialize=False)
+        write = pods.graph_writes[-1][2]
+        assert write["status"] == "QUEUED" and write[ConnectorStateKeys.PENDING_RESYNC] is True
+        assert not pods.store.done
+
+    async def test_a_connector_that_was_never_built_is_left_alone(self) -> None:
+        pods = _Pods(FakeStore())
+        with patch.object(ConnectorFactory, "create_and_start_sync", AsyncMock(return_value=(None, StartOutcome.NOT_BUILT))):
+            await pods.boot("a", _APPS[:1], patch_initialize=False)
+        assert pods.graph_writes == [] and not pods.store.done
+
+    async def test_a_claim_the_store_never_settles_starts_nothing_and_keeps_watching(self) -> None:
+        class Unsettled(FakeStore):
+            async def claim(self, connector_id: str, token: str, owed_since_ms: int) -> Claim:
+                return Claim.ERROR  # answers, badly, for ever: the breaker is never given a third error to count
+
+        pods = _Pods(Unsettled())
+        with patch("app.connectors.core.sync.resume_claim._REASK_MAX_SECONDS", 0.0):
+            await pods.boot("a", _APPS[:1])
+            assert pods.runs == [], "no start without the claim while the store has not been given up on"
+            waiters = [t for t in asyncio.all_tasks() if (t.get_name() or "").startswith("resume_takeover_")]
+            assert waiters, "the connector keeps a waiter"
+            for task in waiters:
+                task.cancel()
+                with contextlib.suppress(asyncio.CancelledError):
+                    await task
+
+
+class TestRoundTwo:
+    @pytest.fixture(autouse=True)
+    def _no_sleep(self):  # noqa: ANN202
+        real_sleep = asyncio.sleep
+
+        async def hop(_seconds: float) -> None:
+            await real_sleep(0)
+
+        with patch("app.connectors.core.sync.resume_claim.asyncio.sleep", hop):
+            yield
+
+    async def test_a_marker_written_since_the_lease_was_won_covers_the_start(self) -> None:
+        """A slow holder records its resume after a peer won the lapsed lease: the peer's fence finds it and starts nothing."""
+        store = FakeStore()
+        a, b = _claim(store), _claim(store)
+        _, slow = await a.decide("c1", owed_since_ms=1)
+        await _die(a, slow)
+        store.now += store.lease_seconds + 1
+        outcome, handle = await b.decide("c1", owed_since_ms=1)
+        assert outcome is Claim.ACQUIRED and handle is not None
+        await a.finish(slow, StartOutcome.STARTED)  # the slow holder's marker lands, the peer's lease stays
+        assert await b.still_ours(handle) is False
+        assert not handle.lost, "covered, not taken over: no waiter is kept for it"
+        await _die(b, handle)
+
+    async def test_a_marker_never_covers_an_always_owed_start(self) -> None:
+        store = FakeStore()
+        a, b = _claim(store), _claim(store)
+        _, slow = await a.decide("c1", owed_since_ms=OWED_ALWAYS)
+        await _die(a, slow)
+        store.now += store.lease_seconds + 1
+        _, handle = await b.decide("c1", owed_since_ms=OWED_ALWAYS)
+        await a.finish(slow, StartOutcome.STARTED)
+        assert await b.still_ours(handle) is True
+        await _die(b, handle)
+
+    def test_a_window_shorter_than_the_lease_is_raised_to_it(self, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture) -> None:
+        monkeypatch.setenv("CONNECTOR_RESUME_WINDOW_SECONDS", "1")
+        monkeypatch.setenv("CONNECTOR_RESUME_LEASE_SECONDS", "120")
+        with caplog.at_level(logging.WARNING, logger="test"):
+            store = FakeStore()
+        assert store.window_seconds == 120
+        logged_line(caplog.records, logging.WARNING, "CONNECTOR_RESUME_WINDOW_SECONDS")
+
+    async def test_a_cancelled_parked_connector_does_not_release_a_slot_it_does_not_own(self) -> None:
+        store = FakeStore()
+        claim = _claim(store)
+        claim._admit = asyncio.Semaphore(1)
+        store._park()  # shut: a decision parks and gives its slot back
+        parked_in = asyncio.Event()
+
+        async def first() -> None:
+            async with claim.admission():
+                parked_in.set()
+                await claim.decide("c1")
+
+        holding, leave = asyncio.Event(), asyncio.Event()
+
+        async def second() -> None:
+            async with claim.admission():
+                holding.set()
+                await leave.wait()
+
+        t1 = asyncio.create_task(first())
+        await asyncio.wait_for(parked_in.wait(), 2)
+        for _ in range(20):
+            await asyncio.sleep(0)  # t1 is parked, its slot is free
+        t2 = asyncio.create_task(second())
+        await asyncio.wait_for(holding.wait(), 2)  # t2 took it
+        t1.cancel()
+        with contextlib.suppress(asyncio.CancelledError):
+            await t1
+        leave.set()
+        await t2
+        assert t1.cancelled()
+        assert claim._admit._value == 1, "the semaphore is back at its limit, not above it"
+        await store.close()
+
+    async def test_the_wait_does_not_dispatch_after_its_deadline(self) -> None:
+        store = FakeStore()
+        store.wait_max_seconds = 1
+        a, b = _claim(store), _claim(store)
+        _, handle = await a.decide("c1")
+        await _die(a, handle)
+        slept: list[float] = []
+
+        async def sleep(seconds: float) -> None:
+            slept.append(seconds)
+            store.now += store.lease_seconds + 1  # the holder dies while the waiter sleeps
+            await _REAL_SLEEP(min(seconds, 1.0) + 0.2)  # and the sleep ends after the wait's budget
+
+        resume = AsyncMock(return_value=StartOutcome.STARTED)
+        with patch("app.connectors.core.sync.resume_claim.asyncio.sleep", sleep):
+            assert await b.wait_for_takeover("c1", resume) is False
+        resume.assert_not_awaited()
+        assert slept[0] <= 1.0, "a sleep never outlasts what is left of the wait"

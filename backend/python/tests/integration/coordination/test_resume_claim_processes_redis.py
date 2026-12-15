@@ -41,7 +41,9 @@ def _world(rng: random.Random, faults: str) -> tuple[list[dict], list[str]]:
     ids = [f"p{uuid.uuid4().hex[:6]}" for _ in range(rng.randint(3, 10))]
     plans = []
     for p in range(rng.randint(2, 5)):
-        plan = {"offset": rng.uniform(0, 2), "linger": 25.0, "renew_error_p": rng.choice([0, 0.3]) if faults != "none" else 0}
+        plan = {"offset": rng.uniform(0, 2), "linger": 25.0, "renew_error_p": rng.choice([0, 0.3]) if faults not in ("none", "skew") else 0}
+        if faults == "skew":
+            plan["skew_ms"] = rng.choice([-5000, 5000])  # this pod's clock is that far from the others
         if faults in ("kills", "stalls") and p > 0 and rng.random() < 0.4:  # never kill every pod
             plan["kill_at"] = rng.randint(1, len(ids))
         if faults == "stalls" and rng.random() < 0.5:
@@ -89,7 +91,7 @@ def test_the_crash_before_the_marker_classification_is_exact() -> None:
 # The three legs take 434 s together: they run nightly and can be run by name, so the pull request run of the
 # coordination job stays inside its 30 minute budget (the in-process test of the same boot covers each change there).
 @pytest.mark.resume_gate
-@pytest.mark.parametrize("faults", ["none", "kills", "stalls"])
+@pytest.mark.parametrize("faults", ["none", "skew", "kills", "stalls"])
 def test_a_rollout_resumes_every_connector_and_only_stalls_can_duplicate(faults: str) -> None:
     import redis
 

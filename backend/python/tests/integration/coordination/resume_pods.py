@@ -107,6 +107,9 @@ def pod(idx: int, store_port: int, oracle_port: int, world: str, ids: list[str],
             stack.enter_context(patch("app.connectors.core.factory.connector_factory.get_coordinator", return_value=coordinator))
             stack.enter_context(patch("app.connectors.core.factory.connector_factory.run_sync_task", run_sync_task))
             stack.enter_context(patch("app.connectors_main.sync_executor_enabled", return_value=False))
+            if plan.get("skew_ms"):
+                skew = plan["skew_ms"]  # the pod's own clock, which stamps its claims and markers
+                stack.enter_context(patch.object(rc, "_now_ms", lambda: int(time.time() * 1000) + skew))
             stack.enter_context(patch("app.connectors_main._make_resume_claim", AsyncMock(return_value=claim)))
             stack.enter_context(patch.object(rc.ResumeClaimStore, "renew", flaky_renew))
             stack.enter_context(patch.object(rc.ResumeClaimStore, "finish", recording_finish))

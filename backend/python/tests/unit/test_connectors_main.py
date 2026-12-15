@@ -19,6 +19,7 @@ from app.connectors.core.sync.resume_claim import StartOutcome
 from app.services.messaging.config import MessageBrokerType
 from tests.support.host_header import POISONED_HOSTS, request_with_host
 
+
 @pytest.fixture(autouse=True)
 def _no_inherited_worker_healthcheck_timeout(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.delenv("UVICORN_WORKER_HEALTHCHECK_TIMEOUT_SECONDS", raising=False)
@@ -468,7 +469,7 @@ class TestResumeSyncServices:
         ):
             await resume_sync_services(container, ds)
         claim.finish.assert_awaited_once()
-        assert claim.finish.await_args.args[0] is handle and claim.finish.await_args.args[1] is not _STARTED
+        assert claim.finish.await_args.args == (handle, StartOutcome.NOT_BUILT), "released without a completion marker"
 
     async def test_every_app_task_ends_before_the_claim_store_is_closed(self) -> None:
         from app.connectors.core.sync.resume_claim import Claim
@@ -525,7 +526,7 @@ class TestResumeSyncServices:
         with pytest.raises(asyncio.CancelledError):
             await _settle_claim(claim, handle, _FAILED, gp, "a", logging.getLogger("test"))
         claim.finish.assert_awaited_once()
-        assert claim.finish.await_args.args[1] is not _STARTED, "released without a completion marker"
+        assert claim.finish.await_args.args == (handle, StartOutcome.NOT_BUILT), "released without a completion marker"
 
     async def test_shutdown_cancels_the_takeover_waiters_before_anything_closes(self) -> None:
         from app.connectors_main import shutdown_container_resources
@@ -1500,7 +1501,7 @@ class TestAuthenticateRequestsMiddleware:
 
     async def test_excluded_path_health(self):
         """Health check path is excluded from auth."""
-        from app.connectors_main import authenticate_requests, app
+        from app.connectors_main import app, authenticate_requests
 
         mock_request = MagicMock()
         mock_request.url.path = "/health"
@@ -1518,7 +1519,7 @@ class TestAuthenticateRequestsMiddleware:
 
     async def test_auth_success(self):
         """Authenticated request is forwarded to call_next."""
-        from app.connectors_main import authenticate_requests, app
+        from app.connectors_main import app, authenticate_requests
 
         mock_request = MagicMock()
         mock_request.url.path = "/api/connectors"
@@ -1540,7 +1541,7 @@ class TestAuthenticateRequestsMiddleware:
 
     async def test_auth_http_exception(self):
         """HTTPException during auth returns JSON error response."""
-        from app.connectors_main import authenticate_requests, app
+        from app.connectors_main import app, authenticate_requests
 
         mock_request = MagicMock()
         mock_request.url.path = "/api/connectors"
@@ -1565,7 +1566,7 @@ class TestAuthenticateRequestsMiddleware:
 
     async def test_auth_unexpected_exception(self):
         """Not caught here: the request's http.request.end logs it once and answers the 500."""
-        from app.connectors_main import authenticate_requests, app
+        from app.connectors_main import app, authenticate_requests
 
         mock_request = MagicMock()
         mock_request.url.path = "/api/connectors"
@@ -1584,7 +1585,7 @@ class TestAuthenticateRequestsMiddleware:
 
     async def test_non_excluded_path_requires_auth(self):
         """Non-excluded paths go through auth middleware."""
-        from app.connectors_main import authenticate_requests, app
+        from app.connectors_main import app, authenticate_requests
 
         mock_request = MagicMock()
         mock_request.url.path = "/api/some/endpoint"
@@ -1603,7 +1604,7 @@ class TestAuthenticateRequestsMiddleware:
     @pytest.mark.parametrize("host", POISONED_HOSTS)
     async def test_poisoned_host_header_does_not_skip_auth(self, host):
         """A Host header naming an excluded path does not replace the request path."""
-        from app.connectors_main import authenticate_requests, app
+        from app.connectors_main import app, authenticate_requests
 
         request = request_with_host("/api/v1/x", host)
         mock_call_next = AsyncMock(return_value=MagicMock(spec=JSONResponse))
@@ -1616,7 +1617,7 @@ class TestAuthenticateRequestsMiddleware:
 
     async def test_health_path_of_a_real_request_skips_auth(self):
         """The exclusion still applies to a real request for /health."""
-        from app.connectors_main import authenticate_requests, app
+        from app.connectors_main import app, authenticate_requests
 
         request = request_with_host("/health")
         mock_call_next = AsyncMock(return_value=MagicMock(spec=JSONResponse))

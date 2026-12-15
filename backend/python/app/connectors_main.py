@@ -699,7 +699,9 @@ async def resume_sync_services(app_container: ConnectorAppContainer, data_store:
                     # lock only needs to cover instance construction.
                     try:
                         if connector is None:
-                            outcome = StartOutcome.NOT_BUILT
+                            # A failed start keeps its outcome (queued for the drain); only a connector that was never
+                            # built is left alone.
+                            outcome = outcome if outcome is StartOutcome.FAILED else StartOutcome.NOT_BUILT
                         elif publish and resumes_here:
                             outcome = await _publish_startup_resync(
                                 app_container, config_service, logger,
@@ -713,7 +715,7 @@ async def resume_sync_services(app_container: ConnectorAppContainer, data_store:
                         raise
                     # With no claim handle (the store is unavailable) a failed start is still queued for the drain.
                     await _settle_claim(resume_claim, handle, outcome, graph_provider, connector_id, logger)
-                    if connector and (claim is Claim.HELD or (handle is not None and handle.lost)):
+                    if connector and (claim in (Claim.HELD, Claim.UNRESOLVED) or (handle is not None and handle.lost)):
                         # The holder may die before it starts anything; its lease then lapses and this
                         # process resumes in its place. Also a holder fenced off its own resume: the peer
                         # that took over may die too, and nobody else is left watching.
