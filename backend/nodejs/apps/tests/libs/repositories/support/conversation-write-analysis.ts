@@ -78,7 +78,7 @@ const TABLE = `(?:"?conversation"?\\s*\\.\\s*)?"?(?:${TABLES})"?(?![\\w])`;
  * counts only with its `SET`, so prose that says "update chat_sessions" is not a write. Run it on `sqlText`.
  */
 export const SQL_WRITE = new RegExp(
-  `\\b(?:(?:insert\\s+into|delete\\s+from|truncate(?:\\s+table)?|merge\\s+into|copy)\\s+(?:only\\s+)?${TABLE}|update\\s+(?:only\\s+)?${TABLE}(?:\\s+(?:as\\s+)?(?!set\\b)\\w+)?\\s+set\\b)`,
+  `\\b(?:(?:insert\\s+into|delete\\s+from|truncate(?:\\s+table)?|merge\\s+into|copy)\\s+(?:only\\s+)?${TABLE}|update\\s+(?:only\\s+)?${TABLE}(?:\\s+(?:as\\s+)?(?!set\\b)(?:\\w+|"(?:[^"]|"")+"))?\\s+set\\b)`,
   'i',
 );
 /** A conversation table named in a string (a qualified `citations`, or any other table by its own name). */
@@ -554,7 +554,8 @@ export class ConversationWriteAnalysis {
     if (ts.isBinaryExpression(node) && node.operatorToken.kind === ts.SyntaxKind.PlusToken) {
       const left = this.constantText(node.left, depth + 1);
       const right = this.constantText(node.right, depth + 1);
-      return left !== undefined && right !== undefined ? left + right : undefined;
+      if (left === undefined && right === undefined) return undefined;
+      return (left ?? '__dynamic__') + (right ?? '__dynamic__');
     }
     if (ts.isPropertyAccessExpression(node)) {
       // A table or collection name kept in a constant object (`T.messages`).

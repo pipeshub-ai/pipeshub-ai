@@ -151,39 +151,40 @@ export async function appendDurableRows(
       : { _id: ref.sessionId, orgId: ref.orgId };
   // Counters this transaction attempt took when it created or bound the session are current by construction (a
   // concurrent write of the session conflicts with it), so the session is not read again (PERF-E3). Any other held
-  // counters are checked against the session as it stands, and the change stamps follow its current `rev`; an empty
-  // append is checked too, since no insert would refuse it on the unique (session, seq) index.
+  // counters are checked against the session as it stands, and the change stamps follow its current `rev`. An empty
+  // append is checked too, since no insert would refuse it on the unique (session, seq) index: one of no rows, and one
+  // whose builder returns none, which is known only once it has run.
   const trusted =
     known?.rev !== undefined &&
     transactionWrites.owns(tx, ownedSessionKey(ref)) &&
     !(Array.isArray(rows) && rows.length === 0);
-  let before:
-    (LedgerRow & { _id: Types.ObjectId; orgId: Types.ObjectId }) | null;
-  if (trusted) {
-    before = {
-      _id: new Types.ObjectId(ref.sessionId),
-      orgId: new Types.ObjectId(ref.orgId),
-      nextSeq: known.lastSeq,
-      harnessLedger: known.ledger,
-      rev: known.rev,
-    };
-  } else {
-    before = await ChatSession.findOne(
+  const read = async (): Promise<
+    (LedgerRow & { _id: Types.ObjectId; orgId: Types.ObjectId }) | null
+  > => {
+    const found = await ChatSession.findOne(
       known !== undefined ? { _id: ref.sessionId, orgId: ref.orgId } : filter,
     )
       .select('+nextSeq +harnessLedger')
       .session(tx)
       .lean();
-    if (before !== null && known !== undefined) {
-      if ((before.nextSeq ?? 0) !== known.lastSeq) {
-        throw new ConflictError(
-          'The conversation changed while its run was being saved. Try again.',
-        );
-      }
-      // The ledger the unit holds (a bind may have planned it), at the session's current counters.
-      before = { ...before, harnessLedger: known.ledger };
+    if (found === null || known === undefined) return found;
+    if ((found.nextSeq ?? 0) !== known.lastSeq) {
+      throw new ConflictError(
+        'The conversation changed while its run was being saved. Try again.',
+      );
     }
-  }
+    // The ledger the unit holds (a bind may have planned it), at the session's current counters.
+    return { ...found, harnessLedger: known.ledger };
+  };
+  const before = trusted
+    ? {
+        _id: new Types.ObjectId(ref.sessionId),
+        orgId: new Types.ObjectId(ref.orgId),
+        nextSeq: known.lastSeq,
+        harnessLedger: known.ledger,
+        rev: known.rev,
+      }
+    : await read();
   if (before === null) return null;
   const citations =
     'build' in rows
@@ -194,6 +195,24 @@ export async function appendDurableRows(
       : [];
   const messages: ReadonlyArray<NewMessage> =
     'build' in rows ? rows.build(citations.map(citationDto)) : rows;
+  // In a batch a read does not see the queued writes, so the counter this attempt's own appends left is used.
+  const countersKey = `${ownedSessionKey(ref)}\u0000nextSeq`;
+  if (trusted && messages.length === 0) {
+    const current =
+      tx !== null && transactionWrites.batching(tx)
+        ? (transactionWrites.recall<number>(tx, countersKey) ?? known.lastSeq)
+        : ((
+            await ChatSession.findOne({ _id: ref.sessionId, orgId: ref.orgId })
+              .select('+nextSeq')
+              .session(tx)
+              .lean()
+          )?.nextSeq ?? 0);
+    if (current !== known.lastSeq) {
+      throw new ConflictError(
+        'The conversation changed while its run was being saved. Try again.',
+      );
+    }
+  }
   const nextSeq = before.nextSeq ?? 0;
   const rev = before.rev ?? 0;
   const stored = messages.map(
@@ -215,6 +234,8 @@ export async function appendDurableRows(
     ? write.ledgerAfter(plainLedger(before.harnessLedger), nextSeq, asRead)
     : null;
   if (stored.length > 0) {
+    if (tx !== null)
+      transactionWrites.keep(tx, countersKey, nextSeq + stored.length);
     await transactionWrites.insert(tx, ChatSessionMessage, stored, () =>
       ChatSessionMessage.insertMany(stored, { ordered: true, session: tx }),
     );

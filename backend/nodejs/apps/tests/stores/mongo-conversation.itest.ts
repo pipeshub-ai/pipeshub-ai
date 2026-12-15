@@ -15,6 +15,9 @@ import { Conversation } from '../../src/modules/enterprise_search/schema/convers
 import { AgentConversation } from '../../src/modules/enterprise_search/schema/agent.conversation.schema';
 import { MongoService } from '../../src/libs/services/mongo.service';
 import { MongoUnitOfWork, sessionOf } from '../../src/libs/repositories/mongo';
+import { transactionWrites } from '../../src/libs/repositories/agent-harness/transaction-writes/mongo';
+import { inMongoDurableTransaction } from '../../src/libs/repositories/agent-harness/durable-transaction/mongo';
+import type { Tx } from '../../src/libs/repositories/uow';
 import { MongoConversationRepository, UNLINK_BATCH } from '../../src/libs/repositories/conversation/mongo';
 import { describeConversationContract } from './contract/conversation.contract';
 import { describeConversationChangeContract } from './contract/conversation-changes.contract';
@@ -362,6 +365,36 @@ describe('MongoConversationRepository against a real MongoDB', function () {
       2, 2,
     ]);
   });
+
+  // Transactions need a replica set; the standalone job registers nothing here (it fails on a skip).
+  for (const batched of rsAvailable ? [false, true] : [])
+    it(`an append whose builder gives no rows is checked against the counters, even on a session this unit bound${batched ? ' (writes batched)' : ''}`, async () => {
+      const repo = new MongoConversationRepository();
+      const org = new mongoose.Types.ObjectId().toHexString();
+      const user = new mongoose.Types.ObjectId().toHexString();
+      const s = await repo.createSession({
+        orgId: org, userId: user, initiator: user, lastActivityAt: 5, status: 'Inprogress', sessionType: 'chat',
+        harnessVersion: 'durable-v1', harnessLedger: { seq: 0, digest: 'd0' },
+      });
+      const ref = { sessionId: s._id, orgId: org };
+      const ledgerAfter = (ledger: { seq: number; digest: string }, lastSeq: number, rows: readonly unknown[]) => ({
+        seq: lastSeq + rows.length,
+        digest: `${ledger.digest}+${String(rows.length)}`,
+      });
+      const held = { lastSeq: 0, ledger: { seq: 0, digest: 'd0' }, rev: 0 };
+      const work = async (tx: Tx) => {
+        await repo.appendDurableRows(ref, [{ messageType: 'user_query', content: 'q' } as never], { accounted: held, ledgerAfter }, tx);
+        // The same held counters again, with a builder that gives nothing: they are stale now.
+        await repo.appendDurableRows(ref, { citations: [], build: () => [] }, { accounted: held, ledgerAfter, state: { status: 'Complete' } }, tx);
+      };
+      // As when the harness's bind created or bound the session in this unit: its held counters are taken as current.
+      const owns = sinon.stub(transactionWrites, 'owns').returns(true);
+      const refused = await (batched ? inMongoDurableTransaction(work, { batchWrites: true }) : new MongoUnitOfWork(true).run(work))
+        .then(() => null, (e: unknown) => e)
+        .finally(() => owns.restore());
+      expect(owns.called, 'the owned path was taken').to.equal(true);
+      expect((refused as Error | null)?.message, 'stale counters on an empty build').to.match(/changed while its run was being saved/);
+    });
 
   it('a quiet close of share asks moves neither the chat\'s rev nor the row\'s change stamp; a plain one moves both', async () => {
     const repo = new MongoConversationRepository();
