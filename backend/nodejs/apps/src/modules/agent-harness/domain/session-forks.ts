@@ -45,6 +45,8 @@ export interface ForkedMessageFields {
   modelInfo?: Record<string, unknown>;
   appliedFilters?: Record<string, unknown>;
   metadata?: Record<string, unknown>;
+  /** When the original was said (ms): a copy keeps it, so the parts layer sees the same words, not new ones. */
+  createdAt?: number;
 }
 
 /** A source conversation message as the fork reads it (tool rows, reasoning and the like left behind). */

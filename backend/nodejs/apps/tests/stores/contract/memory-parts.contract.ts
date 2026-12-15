@@ -1,0 +1,426 @@
+/**
+ * MEM-V2 V1.1 PR 3: the parts registry fed from a real ConversationRepository, on every store (T-13f, T-3, T-3b's
+ * reconciliation case, T-24's registration half, QA-P2-6's revision reuse).
+ *
+ * The change consumer is driven by hand: `sync` is what it runs for one change row, and leaving it out is "the consumer
+ * is stopped". The registry never holds scope: a move, a link or an unlink re-keys nothing, a fork of the same words adds
+ * a holder to the same content, and the batched read of the conversation store is right whether or not anything ran.
+ */
+import { expect } from 'chai';
+import type {
+  ConversationRepository,
+  NewMessage,
+  NewSession,
+} from '../../../src/libs/repositories/conversation';
+import { makeOrgContext, runWithOrgContext } from '../../../src/libs/context/orgContext';
+import type { PartRegistry } from '../../../src/modules/agent-harness/ports/part-registry';
+import { PartIngestion } from '../../../src/modules/agent-harness/application/memory-parts/part-ingestion';
+import { PartReconciler } from '../../../src/modules/agent-harness/application/memory-parts/part-reconciler';
+import { contentHashOf, partVersionIdOf } from '../../../src/modules/agent-harness/domain/memory-parts';
+import { setConversationRepository } from '../../../src/libs/repositories/conversation';
+import { copySessionUpToMessage } from '../../../src/modules/enterprise_search/utils/fork-conversation';
+
+export interface MemoryPartsFixture {
+  repo: ConversationRepository;
+  registry: PartRegistry;
+  /** The document store, as `DOC_STORE` names it: the fork route's harness stores are picked by it. */
+  docStore: 'mongo' | 'postgres';
+  newId(): string;
+  /**
+   * Rewrites a message's text past the repository, as code rolled back to before content revisions did on MongoDB:
+   * no revision bump and no change row (QA-P2-6), so (id, revision) names two texts.
+   */
+  rewriteLikeOldCode(orgId: string, messageId: string, text: string): Promise<void>;
+  /** The same for a message's `parts` alone: its text and so its content key stay, its content hash changes. */
+  rewritePartsLikeOldCode(orgId: string, messageId: string, parts: unknown[]): Promise<void>;
+}
+
+const ALWAYS = { tryAcquire: () => Promise.resolve(true), release: () => Promise.resolve() };
+
+export function describeMemoryPartsContract(fx: MemoryPartsFixture): void {
+  const { repo, registry } = fx;
+  const ingestion = new PartIngestion(repo, registry);
+  const reconciler = new PartReconciler({
+    ingestion,
+    registry,
+    conversations: repo,
+    orgs: () => Promise.resolve([]),
+    orgDeleted: () => Promise.resolve(false),
+    lease: ALWAYS,
+    holderId: 'contract',
+    logger: { debug() {}, info() {}, warn() {}, error() {} },
+  });
+  let tick = Date.UTC(2026, 11, 1);
+  const at = () => new Date((tick += 1_000));
+  const q = (content: string): NewMessage => ({ messageType: 'user_query', content, createdAt: at(), updatedAt: at() });
+  const a = (content: string): NewMessage => ({ messageType: 'bot_response', content, createdAt: at(), updatedAt: at() });
+
+  interface World {
+    org: string;
+    user: string;
+    as<T>(fn: () => Promise<T>): Promise<T>;
+  }
+  const world = (): World => {
+    const org = fx.newId();
+    const user = fx.newId();
+    return {
+      org,
+      user,
+      as: (fn) => runWithOrgContext(makeOrgContext({ orgId: org, userId: user, kind: 'user', source: 'jwt' }), fn),
+    };
+  };
+  const open = async (w: World, over: Partial<NewSession> = {}, turns: Array<[string, string]> = [['where do I live?', 'In Pune.']]) => {
+    const first = turns[0]!;
+    const s = await repo.openSession(
+      {
+        orgId: w.org,
+        userId: w.user,
+        initiator: w.user,
+        title: 'chat',
+        lastActivityAt: Date.now(),
+        status: 'Complete',
+        sessionType: 'chat',
+        harnessVersion: 'durable-v1',
+        ...over,
+      },
+      q(first[0]),
+    );
+    await repo.appendMessages(s._id, w.org, [a(first[1])]);
+    for (const [question, answer] of turns.slice(1)) await repo.appendMessages(s._id, w.org, [q(question), a(answer)]);
+    return s._id;
+  };
+  const messagesOf = async (w: World, sessionId: string) =>
+    (await repo.listMessages(sessionId, { orgId: w.org })).map((row) => row.dto);
+  const keysOf = async (w: World, sessionId: string) =>
+    (await registry.holdersOfSession(w.org, sessionId)).map((h) => h.contentKey).sort();
+  const sync = (w: World, sessionId: string, ids?: string[]) => ingestion.syncSession(w.org, sessionId, ids);
+
+  describe('the parts registry (MEM-V2 V1.1)', () => {
+    describe('T-13f: a move, a link, an unlink and a fork across projects re-key nothing', () => {
+      it('keys, registration and counts stay; holders follow; the batched read is right with the consumer stopped', async () => {
+        const w = world();
+        const p1 = fx.newId(), p2 = fx.newId(), p3 = fx.newId();
+        await w.as(async () => {
+          const s = await open(w, { projectId: p1, projectVisibility: 'private' }, [
+            ['where do I live?', 'In Pune.'],
+            ['I prefer short answers', 'Noted.'],
+          ]);
+          await sync(w, s);
+          const keys = await keysOf(w, s);
+          expect(keys).to.have.length(4);
+          const before = await registry.byContentKeys(w.org, keys);
+          expect(await registry.counts(w.org)).to.deep.equal({ parts: 4, holders: 4 });
+          const ids = (await messagesOf(w, s)).map((m) => m._id);
+
+          const steps: Array<[string, () => Promise<unknown>, string | null, boolean]> = [
+            ['move to P2, open to it', () => repo.setProjectLink({ kind: 'chat' }, s, { projectId: p2, projectVisibility: 'project' }), p2, true],
+            ['unlink', () => repo.setProjectLink({ kind: 'chat' }, s, null), null, false],
+            ['link to P1 again', () => repo.setProjectLink({ kind: 'chat' }, s, { projectId: p1, projectVisibility: 'private' }), p1, false],
+          ];
+          for (const [what, change, project, open_] of steps) {
+            await change();
+            // The consumer has not run: the conversation store already answers with the new container and audience.
+            const read = await repo.currentPartVersions(w.org, ids);
+            expect(read.map((v) => v.session.projectId), what).to.deep.equal(ids.map(() => project));
+            expect(read.every((v) => (v.session.audience.openProject === p2) === open_), what).to.equal(true);
+            await sync(w, s);
+            expect(await keysOf(w, s), what).to.deep.equal(keys);
+            const after = await registry.byContentKeys(w.org, keys);
+            expect(after.map((r) => [r.contentKey, r.partVersionId, r.registeredAt]), what).to.deep.equal(
+              before.map((r) => [r.contentKey, r.partVersionId, r.registeredAt]),
+            );
+            expect(after.every((r) => r.holders.length === 1 && r.holders[0]!.projectId === project), what).to.equal(true);
+            expect(await registry.counts(w.org), what).to.deep.equal({ parts: 4, holders: 4 });
+          }
+
+          // A fork through the real route (QA-P3-2), then moved into another project: the same words, said at the same
+          // time, by the same person.
+          const source = (await repo.findHarnessSession(s, w.org))!.session;
+          const last = (await messagesOf(w, s)).at(-1)!;
+          setConversationRepository(repo);
+          const priorStore = process.env.DOC_STORE;
+          process.env.DOC_STORE = fx.docStore;
+          let forkId: string;
+          try {
+            forkId = String((await copySessionUpToMessage(source as never, last._id, w.user, w.org, { sessionType: 'chat' })).conversation._id);
+          } finally {
+            setConversationRepository();
+            if (priorStore === undefined) delete process.env.DOC_STORE;
+            else process.env.DOC_STORE = priorStore;
+          }
+          const fork = { _id: forkId };
+          await repo.setProjectLink({ kind: 'chat' }, fork._id, { projectId: p3, projectVisibility: 'private' });
+          await sync(w, fork._id);
+          expect(await keysOf(w, fork._id)).to.deep.equal(keys);
+          expect(await registry.counts(w.org)).to.deep.equal({ parts: 4, holders: 8 });
+          const rows = await registry.byContentKeys(w.org, keys);
+          expect(rows.every((r) => r.holders.map((h) => h.sessionId).sort().join() === [s, fork._id].sort().join())).to.equal(true);
+          expect(rows.map((r) => r.registeredAt)).to.deep.equal(before.map((r) => r.registeredAt));
+
+          // Delete the original: the words stay while the fork holds them.
+          await repo.softDelete(s, { orgId: w.org, userId: w.user });
+          await sync(w, s);
+          expect(await registry.counts(w.org)).to.deep.equal({ parts: 4, holders: 4 });
+          expect(await keysOf(w, fork._id)).to.deep.equal(keys);
+        });
+      });
+    });
+
+    describe('T-3: versions follow the store', () => {
+      it('a regenerate retires the old answer version and registers the new one; a removed question leaves', async () => {
+        const w = world();
+        await w.as(async () => {
+          const s = await open(w);
+          await sync(w, s);
+          const [question, answer] = await messagesOf(w, s);
+          const old = (await registry.holdersOfSession(w.org, s)).find((h) => h.messageId === answer!._id)!;
+          await repo.replaceMessage(answer!._id, w.org, a('In Mumbai now.'));
+          await sync(w, s, [answer!._id]);
+          const now = (await registry.holdersOfSession(w.org, s)).find((h) => h.messageId === answer!._id)!;
+          expect(now.contentKey).to.not.equal(old.contentKey);
+          expect(now.contentRev).to.equal(1);
+          expect(now.partVersionId).to.equal(partVersionIdOf(s, answer!._id, 'answer', 1, now.contentHash));
+          expect(await registry.byContentKeys(w.org, [old.contentKey])).to.deep.equal([]);
+          await repo.retireMessages(s, w.org, [question!._id], w.user);
+          await sync(w, s, [question!._id]);
+          expect((await registry.holdersOfSession(w.org, s)).map((h) => h.messageId)).to.deep.equal([answer!._id]);
+          expect(await registry.counts(w.org)).to.deep.equal({ parts: 1, holders: 1 });
+        });
+      });
+
+      it('Q12: an owner hand-over re-keys nothing: a turn with no stored author keeps the author it was registered with', async () => {
+        const w = world();
+        const heir = fx.newId();
+        await w.as(async () => {
+          const s = await open(w, {}, [['where do I live?', 'In Pune.'], ['and my team?', 'Platform.']]);
+          await sync(w, s);
+          const keys = await keysOf(w, s);
+          const before = await registry.byContentKeys(w.org, keys);
+          expect(await repo.transferOwners(w.org, [s], w.user, heir)).to.equal(1);
+          await sync(w, s);
+          expect(await keysOf(w, s)).to.deep.equal(keys);
+          // A regenerate after the hand-over: the new words are still the first owner's run, not the heir's.
+          const [, answer] = await messagesOf(w, s);
+          await repo.replaceMessage(answer!._id, w.org, a('In Mumbai now.'));
+          await sync(w, s, [answer!._id]);
+          const regenerated = (await registry.holdersOfSession(w.org, s)).find((h) => h.messageId === answer!._id)!;
+          const [row] = await registry.byContentKeys(w.org, [regenerated.contentKey]);
+          expect(row!.authorId).to.equal(w.user);
+          expect((await registry.byContentKeys(w.org, keys.filter((k) => k !== before.find((r) => r.holders[0]!.messageId === answer!._id)!.contentKey))).map((r) => r.authorId)).to.deep.equal([w.user, w.user, w.user]);
+        });
+      });
+
+      it('T-3 (rev 8): a shared conversation registers each person\'s own words under that person, and stays registered', async () => {
+        const w = world();
+        const guest = fx.newId();
+        await w.as(async () => {
+          const s = await open(w);
+          await repo.setSharing({ kind: 'chat' }, s, { isShared: true, sharedWith: [{ userId: guest, accessLevel: 'write' }] });
+          const [mine] = await repo.appendMessages(s, w.org, [{ ...q('I am on call this week'), senderId: guest } as unknown as NewMessage]);
+          await sync(w, s);
+          const held = (await registry.holdersOfSession(w.org, s)).find((h) => h.messageId === mine!._id)!;
+          const [row] = await registry.byContentKeys(w.org, [held.contentKey]);
+          expect([row!.authorId, row!.partitionKey]).to.deep.equal([guest, `person:${guest}`]);
+          const owners = await registry.byContentKeys(w.org, (await keysOf(w, s)).filter((k) => k !== held.contentKey));
+          expect(owners.map((r) => r.authorId)).to.deep.equal([w.user, w.user]);
+          expect((await registry.holdersOfSession(w.org, s)).every((h) => !h.suspended)).to.equal(true);
+        });
+      });
+
+      it('C-35: a message with structured parts hashes the same on every store, whatever order the store keeps its keys in', async () => {
+        const w = world();
+        await w.as(async () => {
+          const s = await open(w);
+          // Keys out of sorted order and of different lengths: PostgreSQL's jsonb gives them back reordered.
+          const parts = [{ type: 'text', zeta_long_key: 1, text: 'In Pune.', a: { y: 2, xx: [1, { k2: 'v', k: 'w' }] } }];
+          const [answer] = await repo.appendMessages(s, w.org, [{ ...a('In Pune.'), parts } as unknown as NewMessage]);
+          await sync(w, s);
+          const held = (await registry.holdersOfSession(w.org, s)).find((h) => h.messageId === answer!._id)!;
+          // The same value with its keys in another order, as a store may read it back: one hash, on every store.
+          const reordered = [{ a: { xx: [1, { k: 'w', k2: 'v' }], y: 2 }, text: 'In Pune.', type: 'text', zeta_long_key: 1 }];
+          expect(held.contentHash).to.equal(contentHashOf({ content: 'In Pune.', parts: reordered }));
+          expect(held.contentHash).to.equal('5c099953535ae9782e8b270199092e5f47588d5415926fc6a93786181c2db256');
+        });
+      });
+
+      it('QA-P3-3: conversations applied in one batch, the same words in two of them included, register as when applied alone', async () => {
+        const w = world();
+        await w.as(async () => {
+          const s = await open(w, {}, [['where do I live?', 'In Pune.']]);
+          const copy = await open(w, {}, [['other', 'words']]);
+          // The same words said at the same time by the same person, in a second conversation: one content, two holders.
+          const [same] = await messagesOf(w, s);
+          await repo.appendMessages(copy, w.org, [{ messageType: 'user_query', content: same!.content, createdAt: same!.createdAt } as unknown as NewMessage]);
+          const others = await Promise.all([1, 2, 3].map((i) => open(w, {}, [[`q${String(i)}`, `a${String(i)}`]])));
+          const outcomes = await ingestion.syncMany(w.org, [s, copy, ...others].map((sessionId) => ({ sessionId })));
+          expect(outcomes.map((o) => ('report' in o ? o.report.put : -1)).sort()).to.deep.equal([2, 2, 2, 2, 3]);
+          expect(await registry.counts(w.org)).to.deep.equal({ parts: 10, holders: 11 });
+          const [row] = await registry.byContentKeys(w.org, [(await registry.holdersOfSession(w.org, s)).find((h) => h.messageId === same!._id)!.contentKey]);
+          expect(row!.holders.map((h) => h.sessionId).sort()).to.deep.equal([s, copy].sort());
+        });
+      });
+
+      it('temporary, classic and schedule-fired conversations register nothing', async () => {
+        const w = world();
+        await w.as(async () => {
+          const temporary = await open(w, { isTemporary: true });
+          const classic = await open(w, { harnessVersion: undefined });
+          const fired = await open(w, { metadata: { origin: { kind: 'schedule', scheduleId: 'sch-1' } } });
+          for (const s of [temporary, classic, fired]) await sync(w, s);
+          expect(await registry.counts(w.org)).to.deep.equal({ parts: 0, holders: 0 });
+        });
+      });
+
+      it('a message changed twice before the consumer runs is registered once, as it is now', async () => {
+        const w = world();
+        await w.as(async () => {
+          const s = await open(w);
+          const [, answer] = await messagesOf(w, s);
+          await repo.replaceMessage(answer!._id, w.org, a('v1'));
+          await repo.replaceMessage(answer!._id, w.org, a('v2'));
+          // The rows arrive late, twice and out of order: each names the conversation, and the store is read again.
+          for (const ids of [[answer!._id], undefined, [answer!._id]]) await sync(w, s, ids);
+          const held = (await registry.holdersOfSession(w.org, s)).find((h) => h.messageId === answer!._id)!;
+          expect(held.contentHash).to.equal(contentHashOf({ content: 'v2' }));
+          expect(held.contentRev).to.equal(2);
+          expect(await registry.counts(w.org)).to.deep.equal({ parts: 2, holders: 2 });
+        });
+      });
+    });
+
+    it('the health probe answers while the store is up', async () => {
+      await registry.ping();
+    });
+
+    describe('QA-P3-6 (m14): erasure of the registry rows', () => {
+      it("a person's erasure takes their words with every holder of them; the org's takes the rest; another org keeps its own", async () => {
+        const w = world();
+        const v = world();
+        const guest = fx.newId();
+        await w.as(async () => {
+          const s = await open(w, {}, [['mine', 'answer']]);
+          await repo.setSharing({ kind: 'chat' }, s, { isShared: true, sharedWith: [{ userId: guest, accessLevel: 'write' }] });
+          await repo.appendMessages(s, w.org, [{ ...q('the guest speaks'), senderId: guest } as unknown as NewMessage]);
+          await sync(w, s);
+        });
+        await v.as(async () => sync(v, await open(v, {}, [['theirs', 'answer']])));
+        await w.as(async () => {
+          expect(await registry.counts(w.org)).to.deep.equal({ parts: 3, holders: 3 });
+          expect(await registry.eraseAuthor(w.org, w.user)).to.equal(2);
+          const left = await registry.byContentKeys(w.org, (await registry.holdersOfSession(w.org, (await registry.sessionsAfter(w.org, null, 10))[0]!)).map((h) => h.contentKey));
+          expect(left.map((r) => r.authorId)).to.deep.equal([guest]);
+          expect(await registry.eraseOrg(w.org)).to.equal(1);
+          expect(await registry.counts(w.org)).to.deep.equal({ parts: 0, holders: 0 });
+        });
+        await v.as(async () => expect(await registry.counts(v.org)).to.deep.equal({ parts: 2, holders: 2 }));
+      });
+    });
+
+    describe('T-24 (registration): memory-off suspends and registers nothing new', () => {
+      it('off before the first message: nothing is registered', async () => {
+        const w = world();
+        await w.as(async () => {
+          const s = await open(w, { memoryOn: false });
+          await sync(w, s);
+          expect(await registry.counts(w.org)).to.deep.equal({ parts: 0, holders: 0 });
+        });
+      });
+
+      it('off later: its holders are suspended and stay; on again: restored, and what was said meanwhile registered', async () => {
+        const w = world();
+        await w.as(async () => {
+          const s = await open(w);
+          await sync(w, s);
+          const keys = await keysOf(w, s);
+          expect(await repo.setMemoryOn(s, { orgId: w.org, userId: w.user }, false)).to.equal(true);
+          await sync(w, s);
+          let rows = await registry.byContentKeys(w.org, keys);
+          expect(rows.every((r) => r.suspended && r.holders.every((h) => h.suspended))).to.equal(true);
+          await repo.appendMessages(s, w.org, [q('said while off'), a('answered while off')]);
+          await sync(w, s);
+          expect(await registry.counts(w.org)).to.deep.equal({ parts: 2, holders: 2 });
+          await repo.setMemoryOn(s, { orgId: w.org, userId: w.user }, true);
+          await sync(w, s);
+          rows = await registry.byContentKeys(w.org, keys);
+          expect(rows.every((r) => !r.suspended)).to.equal(true);
+          expect(await registry.counts(w.org)).to.deep.equal({ parts: 4, holders: 4 });
+        });
+      });
+
+      it('sharing never suspends', async () => {
+        const w = world();
+        await w.as(async () => {
+          const s = await open(w);
+          await sync(w, s);
+          await repo.setSharing({ kind: 'chat' }, s, { isShared: true, sharedWith: [{ userId: fx.newId(), accessLevel: 'read' }] });
+          await sync(w, s);
+          expect((await registry.holdersOfSession(w.org, s)).every((h) => !h.suspended)).to.equal(true);
+        });
+      });
+    });
+
+    describe('the part reconciler compares content hashes, never (id, revision)', () => {
+      it('QA-P2-6: text rewritten by rolled-back code at the same revision, with no change row, is repaired by one pass', async () => {
+        const w = world();
+        await w.as(async () => {
+          const s = await open(w);
+          await sync(w, s);
+          const [, answer] = await messagesOf(w, s);
+          const before = (await registry.holdersOfSession(w.org, s)).find((h) => h.messageId === answer!._id)!;
+          await fx.rewriteLikeOldCode(w.org, answer!._id, 'In Delhi.');
+          const [version] = await repo.currentPartVersions(w.org, [answer!._id]);
+          expect(version!.contentRev).to.equal(before.contentRev); // the same (id, revision), another text
+          await reconciler.reconcileOrg(w.org);
+          const after = (await registry.holdersOfSession(w.org, s)).find((h) => h.messageId === answer!._id)!;
+          expect(after.contentHash).to.equal(contentHashOf({ content: 'In Delhi.' }));
+          expect(after.contentKey).to.not.equal(before.contentKey);
+          expect(await registry.byContentKeys(w.org, [before.contentKey])).to.deep.equal([]);
+        });
+      });
+
+      it('QA-P3-6 (m02): parts rewritten alone by rolled-back code keep the key and are repaired by their content hash', async () => {
+        const w = world();
+        await w.as(async () => {
+          const s = await open(w);
+          await sync(w, s);
+          const [, answer] = await messagesOf(w, s);
+          const before = (await registry.holdersOfSession(w.org, s)).find((h) => h.messageId === answer!._id)!;
+          const parts = [{ type: 'text', text: 'In Pune.' }];
+          await fx.rewritePartsLikeOldCode(w.org, answer!._id, parts);
+          await reconciler.reconcileOrg(w.org);
+          const after = (await registry.holdersOfSession(w.org, s)).find((h) => h.messageId === answer!._id)!;
+          expect(after.contentKey).to.equal(before.contentKey);
+          expect(after.contentRev).to.equal(before.contentRev);
+          expect(after.contentHash).to.equal(contentHashOf({ content: 'In Pune.', parts }));
+          expect(after.partVersionId).to.not.equal(before.partVersionId);
+        });
+      });
+
+      it('T-3b: with 5% of change rows dropped, one reconciliation makes the registry equal the conversation store', async () => {
+        const w = world();
+        await w.as(async () => {
+          const sessions: string[] = [];
+          for (let i = 0; i < 20; i += 1) sessions.push(await open(w, {}, [[`question ${i}`, `answer ${i}`]]));
+          // Every conversation's rows were seen but one (5%); then more writes land whose rows were all lost.
+          for (const s of sessions.slice(1)) await sync(w, s);
+          const [, answer] = await messagesOf(w, sessions[1]!);
+          await repo.replaceMessage(answer!._id, w.org, a('changed while the consumer lost its rows'));
+          await repo.softDelete(sessions[2]!, { orgId: w.org, userId: w.user });
+          await repo.setMemoryOn(sessions[3]!, { orgId: w.org, userId: w.user }, false);
+          await reconciler.reconcileOrg(w.org);
+
+          for (const s of sessions) {
+            const live = s === sessions[2] ? [] : await messagesOf(w, s);
+            const held = await registry.holdersOfSession(w.org, s);
+            expect(held.map((h) => [h.messageId, h.contentHash, h.suspended]), s).to.deep.equal(
+              live
+                .map((m) => [m._id, contentHashOf(m), s === sessions[3]])
+                .sort((x, y) => String(x[0]).localeCompare(String(y[0]))),
+            );
+          }
+          expect(await registry.counts(w.org)).to.deep.equal({ parts: 38, holders: 38 });
+        });
+      });
+    });
+  });
+}

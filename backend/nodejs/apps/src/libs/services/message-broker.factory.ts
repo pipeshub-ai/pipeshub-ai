@@ -261,10 +261,8 @@ export function createDedicatedMessageConsumer(
       undefined,
       undefined,
       logger,
-      {
-        clientId: NOTIFICATION_CLIENT_ID,
-        groupId: NOTIFICATION_CONSUMER_GROUP,
-      },
+      // The caller's own group: a fixed one made every dedicated consumer on PostgreSQL share the notifications' group.
+      { clientId, groupId },
     );
   }
   if (resolved.type === MessageBrokerType.KAFKA) {

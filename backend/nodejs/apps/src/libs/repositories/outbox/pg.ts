@@ -20,6 +20,7 @@ import type {
 import type { Importable, ImportStats, NeutralDoc } from '../import';
 import { importOutboxDocs } from './pg-import';
 import { kernelTx } from '../pg';
+import { outboxAppended } from './wake';
 
 interface Row {
   id: string;
@@ -67,6 +68,15 @@ function inJobs<T>(fn: (k: PgKernelTx) => Promise<T>): Promise<T> {
   return orgContextStorage.getStore() ? run() : system('outbox', run);
 }
 
+/**
+ * Wakes this process's dispatchers once `k` commits: before then the row cannot be claimed, and after a rollback it is
+ * gone. Other processes still find it at their next poll.
+ */
+const wakeAfterCommit = (k: PgKernelTx): void => {
+  // a unit that cannot run commit hooks (a test's fake kernel) leaves the rows to the poll
+  if (typeof k.afterCommit === 'function') k.afterCommit(outboxAppended);
+};
+
 /** Row ids are a database sequence; anything else matches nothing. */
 const idOf = (id: string): string | undefined =>
   /^\d{1,18}$/.test(id) ? id : undefined;
@@ -87,6 +97,7 @@ export class PgOutboxRepository implements OutboxRepository, Importable {
           'an outbox event is appended inside an organisation',
         );
       const e = stripNul(event, 'outbox', 'event');
+      wakeAfterCommit(k);
       await k.query(
         `/* pipeshub:platform.outbox_append */ INSERT INTO platform.outbox
            (org_id, topic, msg_key, ordering_key, value, headers, status, attempts, next_attempt_at, created_at, updated_at)
@@ -115,6 +126,7 @@ export class PgOutboxRepository implements OutboxRepository, Importable {
           'an outbox event is appended inside an organisation',
         );
       const rows = events.map((event) => stripNul(event, 'outbox', 'event'));
+      wakeAfterCommit(k);
       // One statement for the whole write, however many conversations it changed; ids follow the order given.
       await k.query(
         `/* pipeshub:platform.outbox_append_many */ INSERT INTO platform.outbox
@@ -168,6 +180,7 @@ export class PgOutboxRepository implements OutboxRepository, Importable {
           `/* pipeshub:platform.outbox_claim */ WITH c AS (
            SELECT o.org_id, o.id FROM platform.outbox o
             WHERE ((o.status = 'pending' AND o.next_attempt_at <= $1) OR (o.status = 'publishing' AND o.claimed_at <= $2))
+              AND ($3::text[] IS NULL OR o.topic = ANY($3::text[])) AND ($4::text[] IS NULL OR o.topic <> ALL($4::text[]))
               AND NOT EXISTS (SELECT 1 FROM platform.outbox p WHERE p.ordering_key = o.ordering_key AND (p.created_at, p.id) < (o.created_at, o.id)
                                 AND p.status IN ('pending', 'publishing', 'failed'))
             ORDER BY o.created_at, o.id LIMIT 1 FOR UPDATE OF o SKIP LOCKED)
@@ -175,10 +188,65 @@ export class PgOutboxRepository implements OutboxRepository, Importable {
           WHERE o.org_id = c.org_id AND o.id = c.id RETURNING @{COLS}`,
           { COLS },
         ),
-        [now, new Date(now.getTime() - opts.leaseMs)],
+        [
+          now,
+          new Date(now.getTime() - opts.leaseMs),
+          opts.topics?.only ? [...opts.topics.only] : null,
+          opts.topics?.except ? [...opts.topics.except] : null,
+        ],
       );
       return rows[0] ? toRow(rows[0]) : null;
     });
+  }
+
+  async claimBatch(
+    opts: ClaimOptions,
+    limit: number,
+  ): Promise<OutboxEventRow[]> {
+    const now = new Date();
+    return inJobs(async (k) => {
+      // claimNext's statement with a larger LIMIT: the hold-back rule already leaves at most one row per entity
+      const { rows } = await k.query<Row>(
+        fill(
+          `/* pipeshub:platform.outbox_claim_batch */ WITH c AS (
+           SELECT o.org_id, o.id FROM platform.outbox o
+            WHERE ((o.status = 'pending' AND o.next_attempt_at <= $1) OR (o.status = 'publishing' AND o.claimed_at <= $2))
+              AND ($3::text[] IS NULL OR o.topic = ANY($3::text[])) AND ($4::text[] IS NULL OR o.topic <> ALL($4::text[]))
+              AND NOT EXISTS (SELECT 1 FROM platform.outbox p WHERE p.ordering_key = o.ordering_key AND (p.created_at, p.id) < (o.created_at, o.id)
+                                AND p.status IN ('pending', 'publishing', 'failed'))
+            ORDER BY o.created_at, o.id LIMIT $5 FOR UPDATE OF o SKIP LOCKED)
+         UPDATE platform.outbox o SET status = 'publishing', claimed_at = $1, updated_at = $1 FROM c
+          WHERE o.org_id = c.org_id AND o.id = c.id RETURNING @{COLS}`,
+          { COLS },
+        ),
+        [
+          now,
+          new Date(now.getTime() - opts.leaseMs),
+          opts.topics?.only ? [...opts.topics.only] : null,
+          opts.topics?.except ? [...opts.topics.except] : null,
+          Math.max(1, Math.floor(limit)),
+        ],
+      );
+      return rows
+        .map(toRow)
+        .sort(
+          (a, b) =>
+            a.createdAt.getTime() - b.createdAt.getTime() ||
+            Number(a._id) - Number(b._id),
+        );
+    });
+  }
+
+  async markPublishedMany(ids: readonly string[]): Promise<void> {
+    const n = ids.map(idOf).filter((id): id is string => id !== undefined);
+    if (n.length === 0) return;
+    await inJobs((k) =>
+      k.query(
+        `/* pipeshub:platform.outbox_published_many */ UPDATE platform.outbox SET status = 'published', published_at = $2, updated_at = $2,
+           claimed_at = NULL, last_error = NULL WHERE id = ANY($1::bigint[])`,
+        [n, new Date()],
+      ),
+    );
   }
 
   async markPublished(id: string): Promise<void> {

@@ -18,6 +18,8 @@ import { MongoUnitOfWork, sessionOf } from '../../src/libs/repositories/mongo';
 import { MongoConversationRepository, UNLINK_BATCH } from '../../src/libs/repositories/conversation/mongo';
 import { describeConversationContract } from './contract/conversation.contract';
 import { describeConversationChangeContract } from './contract/conversation-changes.contract';
+import { describeMemoryPartsContract } from './contract/memory-parts.contract';
+import { MongoPartRegistry } from '../../src/libs/repositories/agent-harness/memory-parts/mongo';
 import { OutboxEvent } from '../../src/libs/repositories/outbox/schema/outbox.schema';
 import { copySessionUpToMessage } from '../../src/modules/enterprise_search/utils/fork-conversation';
 import { setMessageFields } from '../../src/libs/repositories/conversation/row-writer/mongo';
@@ -185,6 +187,27 @@ describe('MongoConversationRepository against a real MongoDB', function () {
       } finally {
         mongoose.set('debug', false);
       }
+    },
+  });
+
+  describeMemoryPartsContract({
+    repo: new MongoConversationRepository(),
+    registry: new MongoPartRegistry(),
+    docStore: 'mongo',
+    newId: () => new mongoose.Types.ObjectId().toHexString(),
+    rewritePartsLikeOldCode: async (orgId, messageId, parts) => {
+      const { modifiedCount } = await ChatSessionMessage.collection.updateOne(
+        { _id: new mongoose.Types.ObjectId(messageId), orgId: new mongoose.Types.ObjectId(orgId) },
+        { $set: { parts } },
+      );
+      expect(modifiedCount).to.equal(1);
+    },
+    rewriteLikeOldCode: async (orgId, messageId, text) => {
+      const { modifiedCount } = await ChatSessionMessage.collection.updateOne(
+        { _id: new mongoose.Types.ObjectId(messageId), orgId: new mongoose.Types.ObjectId(orgId) },
+        { $set: { content: text } },
+      );
+      expect(modifiedCount).to.equal(1);
     },
   });
 

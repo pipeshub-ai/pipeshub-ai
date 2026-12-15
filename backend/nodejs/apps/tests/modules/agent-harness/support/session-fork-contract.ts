@@ -165,6 +165,8 @@ export interface StoredMessage {
   citations: Array<{ citationId: string; data: ForkCitationData | null }>;
   /** The fields the stored message holds (so a test can see nothing else was copied). */
   fields: string[];
+  /** When it was said (ms), where the backend stores it; absent for the in-memory one. */
+  saidAt?: number;
 }
 
 export interface ForkBackend<Tx> {
@@ -679,6 +681,27 @@ export function describeSessionForkContract<Tx>(name: string, createBackend: () 
         const outcome = await world.service().fork({ orgId, sessionId, actorId: owner, requestKey: `m-${String(memoryOff)}`, authorization: bearer(owner) });
         expect(await world.backend.memoryOff(outcome.sessionId), `memory off ${String(memoryOff)}`).to.equal(memoryOff);
       }
+    });
+
+    it('a copy keeps each message\'s original time, so the parts layer sees the same words, not new ones (MEM-V2 V1.1)', async function () {
+      const id = (): string => new Types.ObjectId().toString();
+      const [orgId, owner] = [id(), id()];
+      const sessionId = await world.backend.seed({
+        orgId,
+        ownerId: owner,
+        shares: [],
+        title: 'said when?',
+        messages: [
+          { messageType: 'user_query', senderId: null, content: 'I live in Pune' },
+          { messageType: 'bot_response', senderId: null, content: 'Noted' },
+        ],
+      });
+      const source = await world.backend.messages(sessionId);
+      if (source[0]?.saidAt === undefined) this.skip();
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      const outcome = await world.service().fork({ orgId, sessionId, actorId: owner, requestKey: 'said-at', authorization: bearer(owner) });
+      const copies = await world.backend.messages(outcome.sessionId);
+      expect(copies.map((m) => [m.content, m.saidAt])).to.deep.equal(source.map((m) => [m.content, m.saidAt]));
     });
 
     it('FK-12: no copier while there are artifacts to copy, or no workspace service for an owner: 503, nothing written', async () => {

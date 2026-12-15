@@ -11,6 +11,7 @@ import type {
 } from '../../../src/libs/repositories/outbox';
 import type { MailLogRepository } from '../../../src/libs/repositories/mail-log';
 import type { UnitOfWork } from '../../../src/libs/repositories/uow';
+import { onOutboxAppended } from '../../../src/libs/repositories/outbox/wake';
 
 export interface OutboxFixture {
   repo: OutboxRepository;
@@ -32,6 +33,11 @@ export interface OutboxFixture {
    * value); absent: `repo.append`.
    */
   appendIn?(orgId: string, event: NewOutboxEvent): Promise<void>;
+  /**
+   * True when a rolled-back unit wakes no dispatcher (PostgreSQL runs the wake as a commit hook). MongoDB wakes when the
+   * session ends, which an abort also does: harmless, the pass finds nothing.
+   */
+  wakesOnlyOnCommit?: boolean;
   /** What a row id looks like in this store (an ObjectId by default; a database sequence number on PostgreSQL). */
   idPattern?: RegExp;
 }
@@ -87,6 +93,46 @@ export function describeOutboxContract(fx: OutboxFixture): void {
     it('a committed unit of work keeps it', async () => {
       await fx.uow.run((tx) => repo.append(ev({ key: 'kept' }), tx));
       expect((await fx.allRows()).map((r) => r.key)).to.deep.equal(['kept']);
+    });
+  });
+
+  describe("waking this process's dispatchers", () => {
+    let wakes = 0;
+    let off: () => void = () => undefined;
+    beforeEach(() => {
+      wakes = 0;
+      off = onOutboxAppended(() => (wakes += 1));
+    });
+    afterEach(() => off());
+
+    it('a row appended in a unit of work wakes them once the unit commits, not before (replica set)', async () => {
+      let before = -1;
+      await fx.uow.run(async (tx) => {
+        await repo.appendMany([ev({ key: 'w1' }), ev({ key: 'w2' })], tx);
+        await repo.append(ev({ key: 'w3' }), tx);
+        before = wakes;
+      });
+      await new Promise((resolve) => setImmediate(resolve));
+      if (fx.transactional) expect(before).to.equal(0);
+      expect(wakes).to.be.greaterThan(0);
+    });
+
+    it('a row appended outside a unit of work wakes them at once', async () => {
+      await repo.append(ev({ key: 'now' }));
+      expect(wakes).to.be.greaterThan(0);
+    });
+
+    // registered only where it holds, so a store job sees no skip
+    if (fx.wakesOnlyOnCommit)
+    it('a rolled-back unit wakes nobody', async () => {
+      await fx.uow
+        .run(async (tx) => {
+          await repo.appendMany([ev({ key: 'gone' })], tx);
+          throw new Error('abort');
+        })
+        .catch(() => undefined);
+      await new Promise((resolve) => setImmediate(resolve));
+      expect(wakes).to.equal(0);
     });
   });
 
@@ -298,6 +344,67 @@ export function describeOutboxContract(fx: OutboxFixture): void {
       const ids = claimed.map((c) => c._id);
       expect(new Set(ids).size).to.equal(ids.length);
       expect(ids.length).to.equal(6);
+    });
+
+    it('a lane claims only its topics, and a lane that excepts them never claims them', async () => {
+      const [entity, change, other] = await appendAll([
+        ev({ key: 'entity', orderingKey: 'l1' }),
+        ev({ key: 'change', topic: 'conversation-changes', orderingKey: 'l2' }),
+        ev({ key: 'other', topic: 'agent-run-events', orderingKey: 'l3' }),
+      ]);
+      const lane = { ...OPTS, topics: { only: ['conversation-changes'] } };
+      const rest = { ...OPTS, topics: { except: ['conversation-changes'] } };
+      expect((await repo.claimNext(lane))?._id).to.equal(change!._id);
+      expect(await repo.claimNext(lane)).to.equal(null);
+      expect((await repo.claimNext(rest))?._id).to.equal(entity!._id);
+      expect((await repo.claimNext(rest))?._id).to.equal(other!._id);
+      expect(await repo.claimNext(rest)).to.equal(null);
+    });
+
+    it('a lane keeps the hold-back rule: a later row of the same entity waits for the older one', async () => {
+      const [first, second] = await appendAll([
+        ev({ key: 'one', topic: 'conversation-changes', orderingKey: 'conversation:o:s' }),
+        ev({ key: 'two', topic: 'conversation-changes', orderingKey: 'conversation:o:s' }),
+      ]);
+      const lane = { ...OPTS, topics: { only: ['conversation-changes'] } };
+      expect((await repo.claimNext(lane))?._id).to.equal(first!._id);
+      expect(await repo.claimNext(lane)).to.equal(null);
+      await repo.markPublished(first!._id);
+      expect((await repo.claimNext(lane))?._id).to.equal(second!._id);
+    });
+
+    it('claimBatch takes up to its limit of due rows, oldest first, one per entity, of its lane only', async () => {
+      const rows = await appendAll([
+        ev({ key: 'a1', topic: 'conversation-changes', orderingKey: 'ca' }),
+        ev({ key: 'a2', topic: 'conversation-changes', orderingKey: 'ca' }),
+        ev({ key: 'b1', topic: 'conversation-changes', orderingKey: 'cb' }),
+        ev({ key: 'x', orderingKey: 'cx' }),
+        ev({ key: 'c1', topic: 'conversation-changes', orderingKey: 'cc' }),
+        ev({ key: 'late', topic: 'conversation-changes', orderingKey: 'cd', nextAttemptAt: new Date(Date.now() + 3600_000) }),
+      ]);
+      const lane = { ...OPTS, topics: { only: ['conversation-changes'] } };
+      const first = await repo.claimBatch(lane, 2);
+      expect(first.map((r) => r.key)).to.deep.equal(['a1', 'b1']);
+      expect(first.every((r) => r.status === 'publishing')).to.equal(true);
+      // a1 is still on its way, so a2 waits; c1 is free
+      expect((await repo.claimBatch(lane, 10)).map((r) => r.key)).to.deep.equal(['c1']);
+      await repo.markPublishedMany(first.map((r) => r._id));
+      expect((await repo.claimBatch(lane, 10)).map((r) => r.key)).to.deep.equal(['a2']);
+      expect(await repo.claimBatch(lane, 10)).to.deep.equal([]);
+      const published = (await fx.allRows()).filter((r) => r.status === 'published');
+      expect(published.map((r) => r.key).sort()).to.deep.equal(['a1', 'b1']);
+      expect(published.every((r) => r.publishedAt instanceof Date && r.claimedAt === undefined)).to.equal(true);
+      expect(rows).to.have.length(6);
+    });
+
+    it('of several instances taking batches at once, no event goes to two of them', async () => {
+      await appendAll(Array.from({ length: 12 }, (_, i) => ev({ key: `e${i}`, orderingKey: `o${i}` })));
+      const batches = await Promise.all(Array.from({ length: 6 }, () => repo.claimBatch(OPTS, 4)));
+      const claimed = batches.flat();
+      for (let next = await repo.claimBatch(OPTS, 4); next.length > 0; next = await repo.claimBatch(OPTS, 4)) claimed.push(...next);
+      const ids = claimed.map((c) => c._id);
+      expect(new Set(ids).size).to.equal(ids.length);
+      expect(ids.length).to.equal(12);
     });
 
     it('takes back an abandoned claim, but not a fresh one', async () => {

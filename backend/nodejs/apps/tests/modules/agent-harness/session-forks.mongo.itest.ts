@@ -203,6 +203,7 @@ function mongoForkBackend(): MongoForkBackend {
           .lean<Array<Record<string, unknown>>>()
       ).map(
         (message): StoredMessage => ({
+          ...(message['createdAt'] instanceof Date ? { saidAt: message['createdAt'].getTime() } : {}),
           messageType: String(message['messageType']),
           content: String(message['content']),
           senderId: message['senderId'] ? String(message['senderId'] as Types.ObjectId | string) : null,

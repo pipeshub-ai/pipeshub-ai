@@ -145,6 +145,12 @@ describe('EnterpriseSearchAgentContainer with the agent harness', () => {
       'agent-harness-triggers',
       'agent-harness-triggers',
     ]);
+    // QA-P3-1b: the parts registry's consumers retry by default on every broker: Kafka commits an offset only after
+    // the change was applied (manualCommit), and Redis keeps bringing a change back for about an hour.
+    expect(deps.memoryParts!.consumer(3)).to.equal(consumer);
+    const [, , clientId, groupId, tuning] = createConsumer.secondCall.args;
+    expect([(clientId as string).startsWith('memory-part-registry-'), groupId]).to.deep.equal([true, 'memory-part-registry']);
+    expect(tuning).to.deep.equal({ kafka: { manualCommit: true }, redis: { maxDeliveries: 120, readCount: 1 } });
   });
 
   it('fails startup when the configuration store cannot be reached', async () => {

@@ -220,6 +220,7 @@ for (const bin of pgBins()) {
               repo().listMessages(sessionId, { orgId, withCitations: true, withLabels: true }),
             );
             return rows.map(({ dto }): StoredMessage => ({
+              ...(dto.createdAt !== undefined ? { saidAt: new Date(dto.createdAt).getTime() } : {}),
               messageType: dto.messageType,
               content: dto.content,
               senderId: dto.senderId ?? null,

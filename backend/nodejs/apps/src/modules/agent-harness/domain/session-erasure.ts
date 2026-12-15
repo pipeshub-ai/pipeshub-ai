@@ -447,6 +447,19 @@ export const SESSION_DATA_STORES: readonly SessionDataStore[] = [
   },
   // Every memory derived from the session, whatever its scope (P7.3).
   { store: 'agentMemories', kind: 'mongo', coverage: { step: 'memories' } },
+  // MEM-V2 V1.1: the conversation's holders in the parts registry; a content another conversation still holds stays.
+  {
+    store: 'agentMemoryPartHolders',
+    kind: 'mongo',
+    coverage: { step: 'memories' },
+  },
+  {
+    store: 'agentMemoryParts',
+    kind: 'mongo',
+    coverage: { step: 'memories' },
+    residue:
+      'a content row stays while another conversation (a fork) holds the same words; it has no conversation id',
+  },
   // ADR-MEM-03 D4: the memories step's eraseSession takes a conversation's tombstones with its memories.
   {
     store: 'agentMemoryTombstones',

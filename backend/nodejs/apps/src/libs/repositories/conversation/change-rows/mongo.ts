@@ -4,6 +4,7 @@
  */
 import type { ClientSession } from 'mongoose';
 import { OutboxEvent } from '../../outbox/schema/outbox.schema';
+import { outboxAppendedWith } from '../../outbox/wake';
 import { transactionWrites } from '../../agent-harness/transaction-writes/mongo';
 import { MongoUnitOfWork, sessionOf } from '../../mongo';
 import { isReplicaSet } from '../../../utils/replica-set';
@@ -25,6 +26,8 @@ export async function appendChanges(
       ...(session ? { session } : {}),
     }),
   );
+  // This process's dispatchers take the rows at once; another process hears of them through its insert stream or poll.
+  outboxAppendedWith(session);
 }
 
 /**

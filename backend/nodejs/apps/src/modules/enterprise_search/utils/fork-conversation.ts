@@ -65,7 +65,7 @@ const MESSAGE_COPY_OMIT = new Set([
   'sessionId',
   'orgId',
   'seq',
-  'createdAt',
+  // `createdAt` is kept: a copy is the same words said at the same time, so the parts layer gives it the same key.
   'updatedAt',
   'feedback',
   'authorUserId',

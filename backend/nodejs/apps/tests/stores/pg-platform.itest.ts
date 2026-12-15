@@ -86,6 +86,8 @@ for (const bin of PG_BINS.length ? PG_BINS : ['none']) {
           repo: {
             append: (e, tx) => inOrg(OUTBOX_ORG, () => repo.append(e, tx)),
             claimNext: (o) => repo.claimNext(o),
+            claimBatch: (o, limit) => repo.claimBatch(o, limit),
+            markPublishedMany: (ids) => repo.markPublishedMany(ids),
             markPublished: (id) => repo.markPublished(id),
             markFailed: (id, f) => repo.markFailed(id, f),
             statusCounts: () => repo.statusCounts(),
@@ -104,6 +106,7 @@ for (const bin of PG_BINS.length ? PG_BINS : ['none']) {
             ) => uow.run(fn, { ...opts, org: OUTBOX_ORG }),
           },
           transactional: true,
+          wakesOnlyOnCommit: true,
           idPattern: /^\d+$/,
           mailLog: scoped(new PgMailLogRepository(), ledger),
           mailLogRows: () =>

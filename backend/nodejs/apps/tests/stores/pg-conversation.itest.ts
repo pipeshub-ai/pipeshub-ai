@@ -10,6 +10,8 @@ import { PgConversationRepository } from '../../src/libs/repositories/conversati
 import { PgSemanticSearchRepository } from '../../src/libs/repositories/semantic-search/pg';
 import { describeConversationContract } from './contract/conversation.contract';
 import { describeConversationChangeContract } from './contract/conversation-changes.contract';
+import { describeMemoryPartsContract } from './contract/memory-parts.contract';
+import { PgPartRegistry } from '../../src/libs/repositories/agent-harness/memory-parts/pg';
 import sinon from 'sinon';
 import { Client } from 'pg';
 import { PgOutboxRepository } from '../../src/libs/repositories/outbox/pg';
@@ -130,6 +132,33 @@ for (const bin of PG_BINS.length ? PG_BINS : ['none']) {
             spy.restore();
           }
         },
+      });
+    });
+
+    describe('the parts registry over PostgreSQL conversations', () => {
+      describeMemoryPartsContract({
+        repo: new PgConversationRepository(),
+        registry: new PgPartRegistry(),
+    docStore: 'postgres',
+        newId,
+        rewritePartsLikeOldCode: (orgId, messageId, parts) =>
+        stack.admin(async (c) => {
+          const { rowCount } = await c.query('UPDATE conversation.chat_messages SET parts = $3::jsonb WHERE org_id = $1 AND id = $2', [
+            orgId,
+            messageId,
+            JSON.stringify(parts),
+          ]);
+          expect(rowCount).to.equal(1);
+        }),
+      rewriteLikeOldCode: (orgId, messageId, text) =>
+          stack.admin(async (c) => {
+            const { rowCount } = await c.query('UPDATE conversation.chat_messages SET content = $3 WHERE org_id = $1 AND id = $2', [
+              orgId,
+              messageId,
+              text,
+            ]);
+            expect(rowCount).to.equal(1);
+          }),
       });
     });
 
