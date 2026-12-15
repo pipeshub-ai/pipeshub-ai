@@ -1057,6 +1057,7 @@ class _Pods:
         self.runs: list[str] = []
         self.published: list[str] = []
         self.graph_writes: list[tuple] = []
+        self.closing = False  # shutdown has begun
         self.current_app: dict | None = None  # what the graph holds now, when it differs from the listing the boot read
 
     async def _run_sync_task(self, connector, connector_id, *a, **k) -> None:
@@ -1102,6 +1103,7 @@ class _Pods:
             container = MagicMock()
             container.logger = MagicMock(return_value=_LOG)
             container.connectors_map = {}
+            container.resume_closing = self.closing
             containers.append(container)
         claims = iter([_claim(self.store) for _ in names])
 
@@ -1330,11 +1332,15 @@ class TestBootResume:
         """The start-up drain ran before the waiter: a connector it queues later is released by a pass of its own."""
         pods = _Pods(FakeStore())
         pods.store.lease["s3"] = ("ghost", pods.store.now + pods.store.lease_seconds)  # a holder that will die
-        with patch("app.connectors_main.drain_queued_syncs", AsyncMock(return_value=["s3"])) as drain:
+        drained = asyncio.Event()
+
+        async def drain(*_a, **_k):  # noqa: ANN202
+            drained.set()
+            return ["s3"]
+
+        with patch("app.connectors_main.drain_queued_syncs", drain):
             await pods.boot("b", _APPS[:1], publish_result=SubmitResult.FAILED, takeovers=True)
-            for _ in range(50):  # the wake is a task of its own: let it run
-                await asyncio.sleep(0)
-        drain.assert_awaited()
+            await settle(drained.wait())  # the wake is a task of its own: it reaches the drain
 
     async def test_a_snapshot_still_flagged_after_the_peer_served_it_is_not_resumed_twice(self) -> None:
         pods = _Pods(FakeStore())
@@ -2205,11 +2211,11 @@ class TestStartupFailuresAreLoggedByClass:
         from app.connectors_main import _wake_queued_start
 
         graph = MagicMock()
-        graph.get_document = AsyncMock(side_effect=[{ConnectorStateKeys.PENDING_RESYNC: True}, {ConnectorStateKeys.PENDING_RESYNC: False}])
-        drain = AsyncMock(return_value=[])  # declined: another process holds the drain
+        graph.get_document = AsyncMock(side_effect=[{"status": "QUEUED"}, {"status": "QUEUED"}, {"status": "SYNCING"}])
+        drain = AsyncMock(return_value=["c1"])  # published, which is not started: a busy consumer queues it again
         with patch("app.connectors_main.drain_queued_syncs", drain), patch("app.connectors_main.asyncio.sleep", AsyncMock()):
             await _wake_queued_start(graph, _LOG, "c1", "o1")
-        assert drain.await_count == 2, "asked again while owed, and stopped once it was released"
+        assert drain.await_count == 3, "asked again while still queued, and stopped once it left the queue"
 
 
 class TestBootRoundTwo:
@@ -2350,3 +2356,59 @@ class TestRoundTwo:
             assert await b.wait_for_takeover("c1", resume) is False
         resume.assert_not_awaited()
         assert slept[0] <= 1.0, "a sleep never outlasts what is left of the wait"
+
+
+class TestRoundThree:
+    @pytest.fixture(autouse=True)
+    def _no_sleep(self):  # noqa: ANN202
+        real_sleep = asyncio.sleep
+
+        async def hop(_seconds: float) -> None:
+            await real_sleep(0)
+
+        with patch("app.connectors.core.sync.resume_claim.asyncio.sleep", hop):
+            yield
+
+    async def test_no_queued_start_wake_is_spawned_once_shutdown_has_begun(self) -> None:
+        pods = _Pods(FakeStore())
+        pods.store.lease["s3"] = ("ghost", pods.store.now + pods.store.lease_seconds)
+        pods.closing = True
+        with patch("app.connectors_main.drain_queued_syncs", AsyncMock(return_value=[])) as drain:
+            await pods.boot("b", _APPS[:1], publish_result=SubmitResult.FAILED, takeovers=True)
+            for _ in range(50):
+                await asyncio.sleep(0)
+        drain.assert_not_awaited()
+
+    async def test_a_takeover_reads_the_current_manual_intent(self) -> None:
+        pods = _Pods(FakeStore(), strategy="MANUAL")
+        pods.store.lease["s3"] = ("ghost", pods.store.now + pods.store.lease_seconds)
+        pods.current_app = {**_APPS[0], ConnectorStateKeys.PENDING_FULL_SYNC: True, ConnectorStateKeys.PENDING_RESYNC: True}
+        await pods.boot("b", _APPS[:1], takeovers=True)  # the listing shows nothing owed
+        assert pods.published == ["s3"], "a full sync the restart cut short is resumed though the listing predates it"
+
+    async def test_a_connector_no_longer_flagged_when_the_claim_is_won_is_not_started(self) -> None:
+        """An interruption recorded between the claim and the holder's run is served by that run, which clears the flag."""
+        pods = _Pods(FakeStore())
+        pods.current_app = dict(_APPS[0])  # nothing owed now
+        flagged = {**_APPS[0], ConnectorStateKeys.PENDING_RESYNC: True, ConnectorStateKeys.LAST_SYNC_FINISHED_AT: 5_000}
+        await pods.boot("a", [flagged])
+        assert pods.runs == [] and not pods.store.lease, "nothing started, and the claim was given back"
+
+    async def test_a_renewal_whose_reply_is_older_than_the_lease_does_not_admit_a_start(self) -> None:
+        store = FakeStore()
+        store.lease_seconds = 1
+        a = _claim(store)
+        _, handle = await a.decide("c1")
+        await _die(a, handle)
+        clock = {"t": 0.0}
+        calls = 0
+
+        async def slow_ok(*_a, **_k) -> Renewal:
+            nonlocal calls
+            calls += 1
+            clock["t"] += 1.5  # the reply came back after the lease ran out
+            return Renewal.OK
+
+        with patch.object(store, "renew", slow_ok), patch("app.connectors.core.sync.resume_claim._clock", lambda: clock["t"]):
+            assert await a.still_ours(handle) is False
+        assert handle.lost and calls >= 1

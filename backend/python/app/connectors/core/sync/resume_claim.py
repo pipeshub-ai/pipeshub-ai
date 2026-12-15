@@ -977,7 +977,10 @@ class ResumeClaim:
         deadline = _clock() + min(_REASK_MAX_SECONDS, self.store.lease_seconds / 2)
         attempt = 0
         while True:
+            asked = _clock()
             renewal = await self.store.renew(handle.connector_id, handle.token, owed_since_ms=handle.owed_since_ms)
+            if renewal is Renewal.OK and _clock() - asked >= self.store.lease_seconds:
+                renewal = Renewal.ERROR  # the reply is older than the lease: it may have lapsed since, so it says nothing
             if renewal is Renewal.OK:
                 return True
             if renewal is Renewal.COVERED:

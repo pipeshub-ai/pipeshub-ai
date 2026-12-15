@@ -505,16 +505,17 @@ _WAKE_PAUSES = (0.0, 5.0, 15.0, 30.0, 60.0, 60.0, 60.0, 60.0, 60.0, 60.0)
 
 
 async def _wake_queued_start(graph_provider: IGraphDBProvider, logger: logging.Logger, connector_id: str, org_id: str) -> None:
-    """Release a connector a takeover queued, without waiting for another sync to end. Retried while it stays owed."""
+    """Release a connector a takeover queued, without waiting for another sync to end. Retried while it stays queued."""
     with for_org(str(org_id), job="resume_sync"):
         for pause in _WAKE_PAUSES:
             await asyncio.sleep(pause)
             try:
-                if connector_id in await drain_queued_syncs(graph_provider, logger):
-                    return
+                await drain_queued_syncs(graph_provider, logger)
+                # A drain that published it has not started it: a consumer at capacity queues it again. It is watched
+                # until it leaves the queue (a drain's own grace stops a republish of one that is not flagged).
                 doc = await graph_provider.get_document(connector_id, CollectionNames.APPS.value, raise_on_error=True)
-                if not doc or not doc.get(ConnectorStateKeys.PENDING_RESYNC):
-                    return  # released by another process, or gone
+                if not doc or doc.get("status") != AppStatus.QUEUED.value:
+                    return  # started, or gone
             except asyncio.CancelledError:
                 raise
             except Exception as e:
@@ -595,16 +596,18 @@ async def resume_sync_services(app_container: ConnectorAppContainer, data_store:
                     # Detached tasks start with no org bound, and the publish reads the graph.
                     with for_org(str(org_id), job="resume_sync"):
                         async def _resume(fence) -> StartOutcome:  # noqa: ANN001
+                            # The listing is old by the time a holder dies: the MANUAL intent is read as it is now.
                             return await _publish_startup_resync(
                                 app_container, config_service, logger,
                                 connector_name=connector_name, connector_id=connector_id, org_id=org_id,
-                                app=app, graph_provider=graph_provider, before_publish=fence,
+                                app=await _current_app(graph_provider, logger, connector_id, app),
+                                graph_provider=graph_provider, before_publish=fence,
                             )
 
                         async def _settle(handle, outcome: StartOutcome) -> None:  # noqa: ANN001
                             # The same ending as the main path: a failed start is queued for the drain.
                             await _settle_claim(resume_claim, handle, outcome, graph_provider, connector_id, logger)
-                            if outcome is StartOutcome.FAILED:
+                            if outcome is StartOutcome.FAILED and not getattr(app_container, "resume_closing", False):
                                 # The startup drain ran before this takeover: with no other sync to end, nothing would
                                 # release the connector it just queued. A task of its own, so the boot's admission slot
                                 # (held here) is not kept through the pauses.
@@ -660,6 +663,14 @@ async def resume_sync_services(app_container: ConnectorAppContainer, data_store:
                                     app, owed_since = fresh, fresh_owed
                                     publish = external or bool(app.get(ConnectorStateKeys.PENDING_FULL_SYNC))
                                     claim, handle = await resume_claim.decide(connector_id, owed_since_ms=owed_since)
+                        if claim is Claim.ACQUIRED and handle is not None and 0 < owed_since < OWED_ALWAYS:
+                            # The marker a resume leaves is the interruption it was claimed for: one recorded between
+                            # this claim and the holder's run is served by that run, which clears the flag. A connector
+                            # no longer flagged is owed nothing, so nothing starts for it.
+                            now_app = await _current_app(graph_provider, logger, connector_id, app)
+                            if now_app is not None and now_app is not app and await _owed_since_ms(config_service, connector_id, now_app) == 0:
+                                await resume_claim.finish(handle, StartOutcome.COVERED)
+                                claim, handle = Claim.DONE, None
                         resumes_here = claim in (Claim.ACQUIRED, Claim.ERROR)
                         fence = (lambda: resume_claim.still_ours(handle)) if handle is not None else None
                         outcome = StartOutcome.NOT_REQUESTED
@@ -1153,6 +1164,7 @@ async def shutdown_container_resources(container: ConnectorAppContainer) -> None
 
     try:
         # A takeover waiter that wakes now would start a resume on a producer and a config service about to close.
+        container.resume_closing = True  # no queued-start wake is spawned from here on
         takeovers = getattr(container, "resume_takeover_tasks", None)
         if isinstance(takeovers, set) and takeovers:
             pending = list(takeovers)
