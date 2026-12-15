@@ -182,17 +182,17 @@ export default function StoragePage() {
         </Box>
 
         {loadState === 'failed' ? (
-          <Callout.Root color="red" size="1" role="alert">
-            <Callout.Icon>
-              <MaterialIcon name="error_outline" size={16} color="var(--red-11)" />
-            </Callout.Icon>
-            <Callout.Text>
-              {t('workspace.storage.loadFailed')}{' '}
-              <Button variant="ghost" size="1" onClick={() => void load()} style={{ cursor: 'pointer' }}>
-                {t('workspace.storage.retry')}
-              </Button>
-            </Callout.Text>
-          </Callout.Root>
+          <Flex direction="column" align="start" gap="3">
+            <Callout.Root color="red" size="1" role="alert">
+              <Callout.Icon>
+                <MaterialIcon name="error_outline" size={16} color="var(--red-11)" />
+              </Callout.Icon>
+              <Callout.Text>{t('workspace.storage.loadFailed')}</Callout.Text>
+            </Callout.Root>
+            <Button variant="soft" size="3" onClick={() => void load()} style={{ cursor: 'pointer', minHeight: 44 }}>
+              {t('workspace.storage.retry')}
+            </Button>
+          </Flex>
         ) : (
           <>
             <Box style={sectionStyle}>
@@ -236,7 +236,7 @@ export default function StoragePage() {
                   disabled={saving}
                 />
                 <Flex justify="end">
-                  <Button onClick={handleSave} disabled={!canSave} style={{ cursor: canSave ? 'pointer' : 'not-allowed', minHeight: 36 }}>
+                  <Button onClick={handleSave} disabled={!canSave} size="3" style={{ cursor: canSave ? 'pointer' : 'not-allowed', minHeight: 44 }}>
                     {saving ? (
                       <Flex align="center" gap="2">
                         <Spinner size="1" />

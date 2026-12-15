@@ -89,6 +89,31 @@ describe('storage form', () => {
     expect(isStorageFormValid(other, savedAzure)).toBe(false);
   });
 
+  it('keeps no stored pair for another bucket or region: the keys are asked for again', () => {
+    for (const change of [{ s3BucketName: 'other' }, { s3Region: 'eu-west-1' }]) {
+      const form = { ...formFromSaved(savedS3), ...change };
+      expect(isStorageFormValid(form, savedS3)).toBe(false);
+      const body = storageConfigBody({ ...form, s3AccessKeyId: 'AKIANEW', s3SecretAccessKey: 's' }, savedS3);
+      expect(body).toMatchObject({ s3AccessKeyId: 'AKIANEW', s3SecretAccessKey: 's' });
+    }
+  });
+
+  it('sends Azure fields trimmed, the values the stored key is matched against', () => {
+    const form = { ...formFromSaved(savedAzure), accountName: ' acct ', containerName: ' files ' };
+    expect(isStorageFormValid(form, savedAzure)).toBe(true);
+    expect(storageConfigBody(form, savedAzure)).toEqual({
+      storageType: 'azureBlob',
+      accountName: 'acct',
+      accountKey: CONFIG_SECRET_PLACEHOLDER,
+      containerName: 'files',
+    });
+  });
+
+  it('keeps no stored Azure key for another endpoint suffix or protocol', () => {
+    expect(isStorageFormValid({ ...formFromSaved(savedAzure), endpointSuffix: 'other.example' }, savedAzure)).toBe(false);
+    expect(isStorageFormValid({ ...formFromSaved(savedAzure), endpointProtocol: 'http' }, savedAzure)).toBe(false);
+  });
+
   it('treats a new provider, bucket, region, container or mount as a move, and a new key as not', () => {
     expect(storageLocationChanged(savedS3, { ...formFromSaved(savedS3), providerType: 'local' })).toBe(true);
     expect(storageLocationChanged(savedS3, { ...formFromSaved(savedS3), s3BucketName: 'other' })).toBe(true);

@@ -344,7 +344,10 @@
       "credentialsLabel": "क्रेडेंशियल",
       "credentialsKeepStored": "सहेजी गई एक्सेस की जोड़ी रखें",
       "credentialsEnterNew": "नई एक्सेस की जोड़ी दर्ज करें",
-      "credentialsUseIamRole": "PipesHub जिस पॉड या इंस्टेंस (EKS, ECS या EC2) पर चलता है, उसका IAM रोल इस्तेमाल करें"
+      "credentialsUseIamRole": "PipesHub जिस पॉड या इंस्टेंस (EKS, ECS या EC2) पर चलता है, उसका IAM रोल इस्तेमाल करें",
+      "credentialsNewPairPartialError": "एक्सेस की ID और सीक्रेट एक्सेस की दोनों दर्ज करें, या ऊपर IAM रोल चुनें।",
+      "credentialsKeptOnlyForSameBucket": "सहेजी गई की जोड़ी केवल उसी बकेट और क्षेत्र के लिए रखी जाती है जिनके साथ वह सहेजी गई थी। की फिर से दर्ज करें, या IAM रोल चुनें।",
+      "regionPlaceholder": "जैसे us-east-1"
     },
     "stepSmtp": {
       "stepName": "SMTP",

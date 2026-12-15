@@ -361,7 +361,10 @@
       "credentialsLabel": "자격 증명",
       "credentialsKeepStored": "저장된 액세스 키 쌍 유지",
       "credentialsEnterNew": "새 액세스 키 쌍 입력",
-      "credentialsUseIamRole": "PipesHub가 실행되는 파드 또는 인스턴스(EKS, ECS 또는 EC2)의 IAM 역할 사용"
+      "credentialsUseIamRole": "PipesHub가 실행되는 파드 또는 인스턴스(EKS, ECS 또는 EC2)의 IAM 역할 사용",
+      "credentialsNewPairPartialError": "액세스 키 ID와 비밀 액세스 키를 모두 입력하거나 위에서 IAM 역할을 선택하세요.",
+      "credentialsKeptOnlyForSameBucket": "저장된 키 쌍은 저장할 때의 버킷과 리전에서만 유지됩니다. 키를 다시 입력하거나 IAM 역할을 선택하세요.",
+      "regionPlaceholder": "예: us-east-1"
     },
     "stepSmtp": {
       "stepName": "SMTP",

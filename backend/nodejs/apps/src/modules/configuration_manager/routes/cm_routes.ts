@@ -249,9 +249,11 @@ export function createConfigurationManagerRouter(container: Container): Router {
    * Requires authentication
    * @returns {Object} The stored configuration object or null if not found
    */
+  // Session only, like the save: the answer names the bucket, account and container.
   router.get(
     '/storageConfig',
     authMiddleware.authenticate,
+    requireSessionAuth,
     requireScopes(OAuthScopeNames.CONFIG_READ),
     userAdminCheck,
     getStorageConfig(serviceStore),

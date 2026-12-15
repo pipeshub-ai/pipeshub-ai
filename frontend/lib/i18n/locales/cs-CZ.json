@@ -379,7 +379,10 @@
       "credentialsLabel": "Přihlašovací údaje",
       "credentialsKeepStored": "Ponechat uložený pár přístupových klíčů",
       "credentialsEnterNew": "Zadat nový pár přístupových klíčů",
-      "credentialsUseIamRole": "Použít roli IAM podu nebo instance, na které PipesHub běží (EKS, ECS nebo EC2)"
+      "credentialsUseIamRole": "Použít roli IAM podu nebo instance, na které PipesHub běží (EKS, ECS nebo EC2)",
+      "credentialsNewPairPartialError": "Zadejte ID přístupového klíče i tajný přístupový klíč, nebo výše zvolte roli IAM.",
+      "credentialsKeptOnlyForSameBucket": "Uložený pár klíčů zůstává jen pro bucket a oblast, se kterými byl uložen. Zadejte klíče znovu, nebo zvolte roli IAM.",
+      "regionPlaceholder": "např. us-east-1"
     },
     "stepSmtp": {
       "stepName": "SMTP",

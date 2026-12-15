@@ -344,7 +344,10 @@
       "credentialsLabel": "Anmeldedaten",
       "credentialsKeepStored": "Gespeichertes Zugriffsschlüsselpaar behalten",
       "credentialsEnterNew": "Neues Zugriffsschlüsselpaar eingeben",
-      "credentialsUseIamRole": "IAM-Rolle des Pods oder der Instanz verwenden, auf der PipesHub läuft (EKS, ECS oder EC2)"
+      "credentialsUseIamRole": "IAM-Rolle des Pods oder der Instanz verwenden, auf der PipesHub läuft (EKS, ECS oder EC2)",
+      "credentialsNewPairPartialError": "Geben Sie die Zugriffsschlüssel-ID und den geheimen Zugriffsschlüssel ein, oder wählen Sie oben die IAM-Rolle.",
+      "credentialsKeptOnlyForSameBucket": "Das gespeicherte Schlüsselpaar bleibt nur für den Bucket und die Region erhalten, mit denen es gespeichert wurde. Geben Sie die Schlüssel erneut ein oder wählen Sie die IAM-Rolle.",
+      "regionPlaceholder": "z. B. us-east-1"
     },
     "stepSmtp": {
       "stepName": "SMTP",

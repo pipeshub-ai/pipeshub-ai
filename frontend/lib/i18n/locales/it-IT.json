@@ -370,7 +370,10 @@
       "credentialsLabel": "Credenziali",
       "credentialsKeepStored": "Mantieni la coppia di chiavi di accesso salvata",
       "credentialsEnterNew": "Inserisci una nuova coppia di chiavi di accesso",
-      "credentialsUseIamRole": "Usa il ruolo IAM del pod o dell'istanza su cui gira PipesHub (EKS, ECS o EC2)"
+      "credentialsUseIamRole": "Usa il ruolo IAM del pod o dell'istanza su cui gira PipesHub (EKS, ECS o EC2)",
+      "credentialsNewPairPartialError": "Inserisci l'ID della chiave di accesso e la chiave di accesso segreta, oppure scegli il ruolo IAM qui sopra.",
+      "credentialsKeptOnlyForSameBucket": "La coppia di chiavi salvata resta valida solo per il bucket e la regione con cui è stata salvata. Inserisci di nuovo le chiavi o scegli il ruolo IAM.",
+      "regionPlaceholder": "ad es. us-east-1"
     },
     "stepSmtp": {
       "stepName": "SMTP",

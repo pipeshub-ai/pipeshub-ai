@@ -1,6 +1,6 @@
 import { CONFIG_SECRET_PLACEHOLDER } from '@/lib/constants/config-secret-placeholder';
 import { resolveS3Credentials } from './s3-credentials';
-import type { SavedStorage, StorageFormData, StorageProviderType } from './types';
+import type { S3CredentialChoice, SavedStorage, StorageFormData, StorageProviderType } from './types';
 
 /** What the API stores when a local save leaves the mount name blank (`createStorageConfig`). */
 export const DEFAULT_LOCAL_MOUNT_NAME = 'PipesHub';
@@ -37,23 +37,48 @@ export function hasStoredS3KeyPair(saved: SavedStorage | null): boolean {
   return saved?.providerType === 's3' && saved.hasS3KeyPair;
 }
 
-/** Whether the stored Azure account key can stand in for a blank key field: only for the account it was stored with. */
+/**
+ * Whether the stored Azure account key can stand in for a blank key field: only for the
+ * account and endpoint it was stored with, as the API requires.
+ */
 export function canKeepStoredAccountKey(form: StorageFormData, saved: SavedStorage | null): boolean {
   const accountName = trimmed(form.accountName);
   return (
     saved?.providerType === 'azureBlob' &&
     saved.hasAccountKey &&
     accountName !== '' &&
-    trimmed(saved.accountName) === accountName
+    trimmed(saved.accountName) === accountName &&
+    (trimmed(form.endpointSuffix) || DEFAULT_AZURE_ENDPOINT_SUFFIX) ===
+      (trimmed(saved.endpointSuffix) || DEFAULT_AZURE_ENDPOINT_SUFFIX) &&
+    (form.endpointProtocol ?? 'https') === (saved.endpointProtocol ?? 'https')
   );
+}
+
+/**
+ * Whether the stored S3 key pair can be kept: only for the bucket and region it was saved
+ * with, as the API requires, so a kept pair is never tried against another bucket.
+ */
+export function canKeepStoredS3KeyPair(form: StorageFormData, saved: SavedStorage | null): boolean {
+  return (
+    hasStoredS3KeyPair(saved) &&
+    trimmed(form.s3BucketName) === trimmed(saved?.s3BucketName) &&
+    trimmed(form.s3Region) === trimmed(saved?.s3Region)
+  );
+}
+
+/** The credential choice in effect: keeping the stored pair turns into entering a new one once the bucket or region changes. */
+export function effectiveS3CredentialChoice(form: StorageFormData, saved: SavedStorage | null): S3CredentialChoice {
+  const chosen = form.s3Credentials ?? 'stored';
+  return chosen === 'stored' && !canKeepStoredS3KeyPair(form, saved) ? 'new' : chosen;
 }
 
 export type S3CredentialMode = 'iamRole' | 'explicit' | 'keepStored' | 'partial';
 
 /**
- * With a stored key pair the admin chooses: keep it, enter a new pair (both keys), or use
- * the IAM role of the pod or instance. Without one, both keys blank is the IAM role and
- * both filled is that pair. Anything else is half a pair, which the API refuses.
+ * With a stored key pair the admin chooses: keep it (same bucket and region only), enter a
+ * new pair (both keys), or use the IAM role of the pod or instance. Without one, both keys
+ * blank is the IAM role and both filled is that pair. Anything else is half a pair, which
+ * the API refuses.
  */
 export function s3CredentialMode(form: StorageFormData, saved: SavedStorage | null): S3CredentialMode {
   const typed = resolveS3Credentials({
@@ -61,7 +86,7 @@ export function s3CredentialMode(form: StorageFormData, saved: SavedStorage | nu
     secretAccessKey: form.s3SecretAccessKey,
   }).kind;
   if (!hasStoredS3KeyPair(saved)) return typed;
-  switch (form.s3Credentials ?? 'stored') {
+  switch (effectiveS3CredentialChoice(form, saved)) {
     case 'stored':
       return 'keepStored';
     case 'iamRole':
@@ -106,17 +131,18 @@ export function storageConfigBody(form: StorageFormData, saved: SavedStorage | n
       body.s3AccessKeyId = trimmed(form.s3AccessKeyId);
       body.s3SecretAccessKey = trimmed(form.s3SecretAccessKey);
     }
-    body.s3Region = form.s3Region;
-    body.s3BucketName = form.s3BucketName;
+    body.s3Region = trimmed(form.s3Region);
+    body.s3BucketName = trimmed(form.s3BucketName);
   } else if (form.providerType === 'azureBlob') {
-    body.accountName = form.accountName;
+    // The values compared to keep a stored key are the values sent: trimmed.
+    body.accountName = trimmed(form.accountName);
     body.accountKey =
       trimmed(form.accountKey) === '' && canKeepStoredAccountKey(form, saved)
         ? CONFIG_SECRET_PLACEHOLDER
-        : form.accountKey;
-    body.containerName = form.containerName;
+        : trimmed(form.accountKey);
+    body.containerName = trimmed(form.containerName);
     if (form.endpointProtocol) body.endpointProtocol = form.endpointProtocol;
-    if (form.endpointSuffix) body.endpointSuffix = form.endpointSuffix;
+    if (trimmed(form.endpointSuffix)) body.endpointSuffix = trimmed(form.endpointSuffix);
   } else {
     if (form.mountName) body.mountName = form.mountName;
     if (form.baseUrl) body.baseUrl = form.baseUrl;

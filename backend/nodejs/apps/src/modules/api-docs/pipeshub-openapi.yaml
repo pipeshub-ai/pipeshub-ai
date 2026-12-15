@@ -85445,11 +85445,14 @@ paths:
         `****************` when one is stored, whatever the server's secret-hiding setting.
         Send that placeholder back on a save to keep the stored credential.
 
+        Signed-in sessions only, like the save: a personal access token, an OAuth access token
+        or a service token is refused with `403`, whatever its scopes, because the answer names
+        the bucket, account and container.
+
         The request carries no parameters: the query string is not read.
       operationId: getStorageConfig
       security:
         - bearerAuth: []
-        - oauth2: [config:read]
       responses:
         '200':
           description: The stored storage settings, with every secret replaced by the placeholder.
@@ -85500,7 +85503,7 @@ paths:
                       azureBlobConnectionString:
                         type: string
                         enum: ['****************']
-                        description: The placeholder, present (alone) when the settings were saved as a connection string.
+                        description: The placeholder, present when the settings were saved as a connection string (with `containerName`).
                   - type: object
                     required: [storageType]
                     properties:
@@ -85511,6 +85514,9 @@ paths:
                         type: string
                       baseUrl:
                         type: string
+                  - type: object
+                    additionalProperties: false
+                    description: No settings are shown to this caller (for example, settings this organization does not own).
               example:
                 storageType: s3
                 s3Region: us-east-1
@@ -85575,16 +85581,23 @@ paths:
         If any capability check fails, the request is rejected with a 400 error containing
         detailed diagnostics per capability.
 
-        A secret sent as the placeholder `****************` (what the GET returns for a stored
-        credential) keeps the stored one: both `s3AccessKeyId` and `s3SecretAccessKey` as the
-        placeholder keep the stored key pair; `s3SecretAccessKey` alone keeps the stored secret
-        when `s3AccessKeyId` is the stored access key ID; `accountKey` when `accountName` is the
-        stored account; `azureBlobConnectionString` when a connection string is stored. Otherwise
-        the placeholder is refused with `400`: "No S3 access key pair is stored. Enter the access
-        key ID and the secret access key.", "No secret access key is stored for this access key
-        ID. Enter the secret access key.", the partial-pair message when only `s3AccessKeyId` is
-        the placeholder, "No account key is stored for this account. Enter the account key." or
-        "No connection string is stored. Enter the connection string.
+        A credential sent as the placeholder `****************` (what the GET returns for a stored
+        credential) keeps the stored one, and only for the destination it was stored with:
+        - both `s3AccessKeyId` and `s3SecretAccessKey` as the placeholder keep the stored key pair,
+          and `s3SecretAccessKey` alone keeps the stored secret when `s3AccessKeyId` is the stored
+          access key ID; either only when `s3BucketName` and `s3Region` are the stored ones;
+        - `accountKey` keeps the stored key when `accountName`, `endpointSuffix` and
+          `endpointProtocol` are the stored ones;
+        - `azureBlobConnectionString` keeps a stored connection string.
+        Otherwise the save is refused with `400` and the message says what to enter again. The
+        placeholder in any other field is refused too. A save that keeps a stored credential is
+        written only if the stored settings did not change while it was checked; otherwise it is
+        refused with `409` ("The storage settings changed while this save was being checked.
+        Reload the page and save again."). When a kept S3 key pair fails the health check, the
+        message names the failed capabilities only, without the provider's text.
+
+        An Azure Blob save is checked too: settings Azure refuses (a wrong key, an unknown host)
+        are refused with `400` and nothing is saved.
 
         Files already stored are not moved: after a change of storage type or location, files
         saved before it are not served from the new location.

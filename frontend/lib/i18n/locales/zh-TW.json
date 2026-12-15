@@ -361,7 +361,10 @@
       "credentialsLabel": "認證",
       "credentialsKeepStored": "保留已儲存的存取金鑰組",
       "credentialsEnterNew": "輸入新的存取金鑰組",
-      "credentialsUseIamRole": "使用 PipesHub 所在 Pod 或執行個體（EKS、ECS 或 EC2）的 IAM 角色"
+      "credentialsUseIamRole": "使用 PipesHub 所在 Pod 或執行個體（EKS、ECS 或 EC2）的 IAM 角色",
+      "credentialsNewPairPartialError": "請同時輸入存取金鑰 ID 與私密存取金鑰，或在上方選擇 IAM 角色。",
+      "credentialsKeptOnlyForSameBucket": "已儲存的金鑰組僅適用於儲存時的儲存貯體與區域。請重新輸入金鑰，或選擇 IAM 角色。",
+      "regionPlaceholder": "例如 us-east-1"
     },
     "stepSmtp": {
       "stepName": "SMTP",

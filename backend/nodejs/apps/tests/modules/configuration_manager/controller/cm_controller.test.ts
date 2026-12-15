@@ -15,6 +15,7 @@ import type { AIModelConfiguration } from '../../../../src/modules/configuration
 import type { AppConfig } from '../../../../src/modules/tokens_manager/config/config'
 import * as generateAuthTokenModule from '../../../../src/modules/auth/utils/generateAuthToken'
 import * as s3HealthCheckModule from '../../../../src/modules/storage/utils/s3-health-check.util'
+import * as azureHealthCheckModule from '../../../../src/modules/storage/utils/azure-health-check.util'
 import * as accessLogModule from '../../../../src/libs/middlewares/access-log.middleware'
 import {
   createStorageConfig,
@@ -93,9 +94,13 @@ import {
 } from '../../../../src/modules/configuration_manager/controller/cm_controller'
 import {
   AZURE_ACCOUNT_KEY_NOT_STORED_MESSAGE,
+  AZURE_KEY_KEPT_ONLY_FOR_SAME_ENDPOINT_MESSAGE,
+  S3_KEYS_KEPT_ONLY_FOR_SAME_BUCKET_MESSAGE,
   S3_KEYS_NOT_STORED_MESSAGE,
   S3_SECRET_NOT_STORED_MESSAGE,
+  STORAGE_PLACEHOLDER_NOT_A_VALUE_MESSAGE,
 } from '../../../../src/modules/configuration_manager/utils/storageSettings'
+import { AZURE_CHECK_FAILED_MESSAGE } from '../../../../src/modules/storage/utils/azure-health-check.util'
 import { AGENT_HARNESS_LABS_FLAGS } from '../../../../src/modules/configuration_manager/constants/constants'
 import { Org } from '../../../../src/modules/user_management/schema/org.schema'
 import { testControlPlane } from '../../control-plane/support/in-memory'
@@ -223,8 +228,10 @@ describe('ConfigurationManager Controller', () => {
   // -----------------------------------------------------------------------
   describe('createStorageConfig', () => {
     let validateS3Stub: sinon.SinonStub
+    let azureCheckStub: sinon.SinonStub
 
     beforeEach(() => {
+      azureCheckStub = sinon.stub(azureHealthCheckModule, 'checkAzureBlobAccess').resolves(true)
       validateS3Stub = sinon.stub(s3HealthCheckModule, 'validateS3Capabilities').resolves({
         success: true,
         checks: [
@@ -269,152 +276,208 @@ describe('ConfigurationManager Controller', () => {
     })
 
     describe('a secret sent back as the placeholder', () => {
-      const storedS3 = (s3: Record<string, string>) =>
-        createMockKeyValueStore({
-          get: sinon.stub().resolves(JSON.stringify({ storageType: 's3', s3: `encrypted:${JSON.stringify(s3)}` })),
-        })
+      const STORED_PAIR = { accessKeyId: 'AKIAOLD', secretAccessKey: 'old-secret', region: 'us-east-1', bucketName: 'acme-files' }
+      const rawS3 = (s3: Record<string, string>) => JSON.stringify({ storageType: 's3', s3: `encrypted:${JSON.stringify(s3)}` })
+      const storedS3 = (s3: Record<string, string>) => createMockKeyValueStore({ get: sinon.stub().resolves(rawS3(s3)) })
       const s3Body = (overrides: Record<string, string> = {}) => ({
         storageType: 's3',
-        s3AccessKeyId: 'AKIAOLD',
+        s3AccessKeyId: CONFIG_SECRET_PLACEHOLDER,
         s3SecretAccessKey: CONFIG_SECRET_PLACEHOLDER,
         s3Region: 'us-east-1',
-        s3BucketName: 'new-bucket',
+        s3BucketName: 'acme-files',
         ...overrides,
       })
-
-      it('keeps the stored S3 secret for the same access key ID', async () => {
-        const kvs = storedS3({ accessKeyId: 'AKIAOLD', secretAccessKey: 'old-secret', region: 'us-east-1', bucketName: 'b' })
+      const save = async (kvs: any, body: Record<string, unknown>) => {
         const res = createMockResponse()
         const next = createMockNext()
+        await createStorageConfig(kvs, { endpoint: 'http://localhost:3003' } as any)(createMockRequest({ body }), res, next)
+        return { res, next }
+      }
+      const storedValue = (kvs: any) => JSON.parse(JSON.parse(kvs.compareAndSet.firstCall.args[2]).s3.replace('encrypted:', ''))
 
-        await createStorageConfig(kvs, { endpoint: 'http://localhost:3003' } as any)(
-          createMockRequest({ body: s3Body() }), res, next,
-        )
+      it('keeps the stored key pair for the same bucket and region, swapping only the value it was read from', async () => {
+        const kvs = storedS3(STORED_PAIR)
+
+        const { next } = await save(kvs, s3Body())
 
         expect(next.called).to.be.false
-        expect(validateS3Stub.firstCall.args[0]).to.include({ accessKeyId: 'AKIAOLD', secretAccessKey: 'old-secret', bucketName: 'new-bucket' })
-        const saved = JSON.parse(kvs.set.firstCall.args[1])
-        expect(JSON.parse(saved.s3.replace('encrypted:', ''))).to.deep.equal({
-          region: 'us-east-1', bucketName: 'new-bucket', accessKeyId: 'AKIAOLD', secretAccessKey: 'old-secret',
-        })
-        expect(kvs.set.firstCall.args[1]).to.not.include(CONFIG_SECRET_PLACEHOLDER)
+        expect(validateS3Stub.firstCall.args[0]).to.include({ accessKeyId: 'AKIAOLD', secretAccessKey: 'old-secret', bucketName: 'acme-files' })
+        expect(kvs.compareAndSet.firstCall.args[1]).to.equal(rawS3(STORED_PAIR))
+        expect(storedValue(kvs)).to.deep.equal({ region: 'us-east-1', bucketName: 'acme-files', accessKeyId: 'AKIAOLD', secretAccessKey: 'old-secret' })
+        expect(kvs.compareAndSet.firstCall.args[2]).to.not.include(CONFIG_SECRET_PLACEHOLDER)
       })
 
-      it('keeps the stored key pair when both keys come back as the placeholder', async () => {
-        const kvs = storedS3({ accessKeyId: 'AKIAOLD', secretAccessKey: 'old-secret', region: 'us-east-1', bucketName: 'b' })
-        const next = createMockNext()
+      it('keeps the stored secret alone for the same access key ID', async () => {
+        const kvs = storedS3(STORED_PAIR)
 
-        await createStorageConfig(kvs, { endpoint: 'http://localhost:3003' } as any)(
-          createMockRequest({ body: s3Body({ s3AccessKeyId: CONFIG_SECRET_PLACEHOLDER }) }), createMockResponse(), next,
-        )
+        const { next } = await save(kvs, s3Body({ s3AccessKeyId: 'AKIAOLD' }))
 
         expect(next.called).to.be.false
-        expect(validateS3Stub.firstCall.args[0]).to.include({ accessKeyId: 'AKIAOLD', secretAccessKey: 'old-secret' })
-        expect(kvs.set.firstCall.args[1]).to.not.include(CONFIG_SECRET_PLACEHOLDER)
+        expect(storedValue(kvs)).to.include({ accessKeyId: 'AKIAOLD', secretAccessKey: 'old-secret' })
+      })
+
+      it('answers 409 and leaves the newer save when the settings changed during the check', async () => {
+        const kvs = storedS3(STORED_PAIR)
+        kvs.compareAndSet = sinon.stub().resolves(false)
+
+        const { next } = await save(kvs, s3Body())
+
+        expect(next.firstCall.args[0].statusCode).to.equal(409)
+        expect(kvs.set.called).to.be.false
+      })
+
+      for (const [what, overrides] of [
+        ['another bucket', { s3BucketName: 'attacker-bucket' }],
+        ['another region', { s3Region: 'eu-west-1' }],
+      ] as const) {
+        it(`refuses a kept key pair for ${what}, before any call to S3`, async () => {
+          const kvs = storedS3(STORED_PAIR)
+
+          const { next } = await save(kvs, s3Body(overrides))
+
+          expect(next.firstCall.args[0].message).to.equal(S3_KEYS_KEPT_ONLY_FOR_SAME_BUCKET_MESSAGE)
+          expect(validateS3Stub.called).to.be.false
+          expect(kvs.set.called || kvs.compareAndSet.called).to.be.false
+        })
+      }
+
+      it('answers a failed check with a kept pair without the vendor text, which names the principal', async () => {
+        const kvs = storedS3(STORED_PAIR)
+        validateS3Stub.resolves({
+          success: false,
+          checks: [{ capability: 'upload', passed: false, error: 'User: arn:aws:iam::123:user/storage is not authorized' }],
+        })
+
+        const { res } = await save(kvs, s3Body())
+
+        expect(res.status.calledWith(400)).to.be.true
+        const message: string = res.json.firstCall.args[0].error.message
+        expect(message).to.include('upload: failed')
+        expect(message).to.not.include('arn:aws')
+      })
+
+      it('refuses the placeholder with a new access key ID, so an old secret is never paired with another key', async () => {
+        const { next } = await save(storedS3(STORED_PAIR), s3Body({ s3AccessKeyId: 'AKIANEW' }))
+
+        expect(next.firstCall.args[0]).to.be.instanceOf(BadRequestError)
+        expect(next.firstCall.args[0].message).to.equal(S3_SECRET_NOT_STORED_MESSAGE)
+        expect(validateS3Stub.called).to.be.false
       })
 
       it('refuses a kept access key ID with a new secret', async () => {
-        const kvs = storedS3({ accessKeyId: 'AKIAOLD', secretAccessKey: 'old-secret', region: 'us-east-1', bucketName: 'b' })
-        const next = createMockNext()
-
-        await createStorageConfig(kvs, { endpoint: 'http://localhost:3003' } as any)(
-          createMockRequest({ body: s3Body({ s3AccessKeyId: CONFIG_SECRET_PLACEHOLDER, s3SecretAccessKey: 'new-secret' }) }),
-          createMockResponse(),
-          next,
-        )
+        const { next } = await save(storedS3(STORED_PAIR), s3Body({ s3SecretAccessKey: 'new-secret' }))
 
         expect(next.firstCall.args[0]).to.be.instanceOf(BadRequestError)
         expect(validateS3Stub.called).to.be.false
       })
 
       it('refuses the key pair placeholder when no pair is stored', async () => {
-        const kvs = storedS3({ region: 'us-east-1', bucketName: 'b' })
-        const next = createMockNext()
+        const kvs = storedS3({ region: 'us-east-1', bucketName: 'acme-files' })
 
-        await createStorageConfig(kvs, { endpoint: 'http://localhost:3003' } as any)(
-          createMockRequest({ body: s3Body({ s3AccessKeyId: CONFIG_SECRET_PLACEHOLDER }) }), createMockResponse(), next,
-        )
+        const { next } = await save(kvs, s3Body())
 
         expect(next.firstCall.args[0].message).to.equal(S3_KEYS_NOT_STORED_MESSAGE)
-        expect(kvs.set.called).to.be.false
-      })
-
-      it('refuses the placeholder with a new access key ID, so an old secret is never paired with another key', async () => {
-        const kvs = storedS3({ accessKeyId: 'AKIAOLD', secretAccessKey: 'old-secret', region: 'us-east-1', bucketName: 'b' })
-        const next = createMockNext()
-
-        await createStorageConfig(kvs, { endpoint: 'http://localhost:3003' } as any)(
-          createMockRequest({ body: s3Body({ s3AccessKeyId: 'AKIANEW' }) }), createMockResponse(), next,
-        )
-
-        expect(next.firstCall.args[0]).to.be.instanceOf(BadRequestError)
-        expect(next.firstCall.args[0].message).to.equal(S3_SECRET_NOT_STORED_MESSAGE)
-        expect(kvs.set.called).to.be.false
-        expect(validateS3Stub.called).to.be.false
+        expect(kvs.set.called || kvs.compareAndSet.called).to.be.false
       })
 
       it('refuses the S3 placeholder when the stored storage is not S3', async () => {
-        const kvs = createMockKeyValueStore({
-          get: sinon.stub().resolves(JSON.stringify({ storageType: 'local', local: '{}' })),
-        })
-        const next = createMockNext()
+        const kvs = createMockKeyValueStore({ get: sinon.stub().resolves(JSON.stringify({ storageType: 'local', local: '{}' })) })
 
-        await createStorageConfig(kvs, { endpoint: 'http://localhost:3003' } as any)(
-          createMockRequest({ body: s3Body() }), createMockResponse(), next,
-        )
+        const { next } = await save(kvs, s3Body({ s3AccessKeyId: 'AKIAOLD' }))
 
         expect(next.firstCall.args[0].message).to.equal(S3_SECRET_NOT_STORED_MESSAGE)
-        expect(kvs.set.called).to.be.false
       })
 
-      it('keeps the stored Azure account key for the same account', async () => {
-        const kvs = createMockKeyValueStore({
-          get: sinon.stub().resolves(JSON.stringify({
-            storageType: 'azureBlob',
-            azureBlob: `encrypted:${JSON.stringify({ accountName: 'acct', accountKey: 'AZKEY', containerName: 'old' })}`,
-          })),
-        })
-        const next = createMockNext()
+      it('refuses the placeholder in a field that is not a credential', async () => {
+        const { next } = await save(storedS3(STORED_PAIR), s3Body({ s3BucketName: CONFIG_SECRET_PLACEHOLDER }))
 
-        await createStorageConfig(kvs, { endpoint: 'http://localhost:3003' } as any)(
-          createMockRequest({ body: { storageType: 'azureBlob', accountName: 'acct', accountKey: CONFIG_SECRET_PLACEHOLDER, containerName: 'new' } }),
-          createMockResponse(),
-          next,
-        )
+        expect(next.firstCall.args[0].message).to.equal(STORAGE_PLACEHOLDER_NOT_A_VALUE_MESSAGE)
+        expect(validateS3Stub.called).to.be.false
+      })
+
+      it('uses a typed pair as it is, with a plain write', async () => {
+        const kvs = storedS3(STORED_PAIR)
+
+        await save(kvs, s3Body({ s3AccessKeyId: 'AKIANEW', s3SecretAccessKey: 'typed-secret' }))
+
+        expect(validateS3Stub.firstCall.args[0]).to.include({ accessKeyId: 'AKIANEW', secretAccessKey: 'typed-secret' })
+        expect(kvs.set.calledOnce).to.be.true
+      })
+
+      const storedAzure = (azure: Record<string, string>) =>
+        createMockKeyValueStore({
+          get: sinon.stub().resolves(JSON.stringify({ storageType: 'azureBlob', azureBlob: `encrypted:${JSON.stringify(azure)}` })),
+        })
+      const AZURE = { accountName: 'acct', accountKey: 'AZKEY', containerName: 'old', endpointSuffix: 'core.windows.net', endpointProtocol: 'https' }
+
+      it('keeps the stored Azure account key for the same account and endpoint', async () => {
+        const kvs = storedAzure(AZURE)
+
+        const { next } = await save(kvs, { storageType: 'azureBlob', accountName: 'acct', accountKey: CONFIG_SECRET_PLACEHOLDER, containerName: 'new' })
 
         expect(next.called).to.be.false
-        const saved = JSON.parse(kvs.set.firstCall.args[1])
+        expect(azureCheckStub.firstCall.args[0]).to.include({ accountName: 'acct', accountKey: 'AZKEY', containerName: 'new' })
+        const saved = JSON.parse(kvs.compareAndSet.firstCall.args[2])
         expect(JSON.parse(saved.azureBlob.replace('encrypted:', ''))).to.include({ accountName: 'acct', accountKey: 'AZKEY', containerName: 'new' })
       })
 
-      it('refuses the Azure placeholder for another account', async () => {
-        const kvs = createMockKeyValueStore({
-          get: sinon.stub().resolves(JSON.stringify({
-            storageType: 'azureBlob',
-            azureBlob: `encrypted:${JSON.stringify({ accountName: 'acct', accountKey: 'AZKEY', containerName: 'old' })}`,
-          })),
-        })
-        const next = createMockNext()
+      for (const [what, overrides] of [
+        ['another endpoint suffix', { endpointSuffix: 'attacker.example' }],
+        ['plain http', { endpointProtocol: 'http' }],
+      ] as const) {
+        it(`refuses a kept Azure key for ${what}`, async () => {
+          const kvs = storedAzure(AZURE)
 
-        await createStorageConfig(kvs, { endpoint: 'http://localhost:3003' } as any)(
-          createMockRequest({ body: { storageType: 'azureBlob', accountName: 'other', accountKey: CONFIG_SECRET_PLACEHOLDER, containerName: 'new' } }),
-          createMockResponse(),
-          next,
-        )
+          const { next } = await save(kvs, { storageType: 'azureBlob', accountName: 'acct', accountKey: CONFIG_SECRET_PLACEHOLDER, containerName: 'old', ...overrides })
+
+          expect(next.firstCall.args[0].message).to.equal(AZURE_KEY_KEPT_ONLY_FOR_SAME_ENDPOINT_MESSAGE)
+          expect(azureCheckStub.called).to.be.false
+        })
+      }
+
+      it('refuses the Azure placeholder for another account', async () => {
+        const kvs = storedAzure(AZURE)
+
+        const { next } = await save(kvs, { storageType: 'azureBlob', accountName: 'other', accountKey: CONFIG_SECRET_PLACEHOLDER, containerName: 'new' })
 
         expect(next.firstCall.args[0].message).to.equal(AZURE_ACCOUNT_KEY_NOT_STORED_MESSAGE)
-        expect(kvs.set.called).to.be.false
+        expect(kvs.set.called || kvs.compareAndSet.called).to.be.false
       })
 
-      it('uses a typed secret as it is, whatever is stored', async () => {
-        const kvs = storedS3({ accessKeyId: 'AKIAOLD', secretAccessKey: 'old-secret', region: 'us-east-1', bucketName: 'b' })
+      it('ignores an account key placeholder next to a new connection string', async () => {
+        const kvs = createMockKeyValueStore()
 
-        await createStorageConfig(kvs, { endpoint: 'http://localhost:3003' } as any)(
-          createMockRequest({ body: s3Body({ s3SecretAccessKey: 'typed-secret' }) }), createMockResponse(), createMockNext(),
-        )
+        const { next } = await save(kvs, {
+          storageType: 'azureBlob',
+          azureBlobConnectionString: 'DefaultEndpointsProtocol=https;AccountName=a;AccountKey=k',
+          accountKey: CONFIG_SECRET_PLACEHOLDER,
+          containerName: 'files',
+        })
 
-        expect(validateS3Stub.firstCall.args[0]).to.include({ accessKeyId: 'AKIAOLD', secretAccessKey: 'typed-secret' })
+        expect(next.called).to.be.false
+        expect(azureCheckStub.firstCall.args[0]).to.not.have.property('accountKey')
+        const saved = JSON.parse(kvs.set.firstCall.args[1])
+        expect(JSON.parse(saved.azureBlob.replace('encrypted:', ''))).to.deep.equal({
+          azureBlobConnectionString: 'DefaultEndpointsProtocol=https;AccountName=a;AccountKey=k',
+          containerName: 'files',
+        })
       })
+    })
+
+    it('refuses Azure settings the account does not accept, and keeps the stored ones', async () => {
+      azureCheckStub.resolves(false)
+      const kvs = createMockKeyValueStore()
+      const next = createMockNext()
+
+      await createStorageConfig(kvs, { endpoint: 'http://localhost:3003' } as any)(
+        createMockRequest({ body: { storageType: 'azureBlob', accountName: 'acct', accountKey: 'wrong', containerName: 'files' } }),
+        createMockResponse(),
+        next,
+      )
+
+      expect(next.firstCall.args[0]).to.be.instanceOf(BadRequestError)
+      expect(next.firstCall.args[0].message).to.equal(AZURE_CHECK_FAILED_MESSAGE)
+      expect(kvs.set.called).to.be.false
     })
 
     it('should save Azure Blob storage config with connection string', async () => {
@@ -798,6 +861,42 @@ describe('ConfigurationManager Controller', () => {
       })
     })
 
+    it('gives the storage service a stored connection string with its container, without parsing it', async () => {
+      mockEncService.decrypt.returns(JSON.stringify({ azureBlobConnectionString: 'DefaultEndpointsProtocol=https;AccountKey=AZKEY', containerName: 'files' }))
+      const kvs = createMockKeyValueStore({
+        get: sinon.stub().resolves(JSON.stringify({ storageType: 'azureBlob', azureBlob: 'encrypted:data' })),
+      })
+      const res = createMockResponse()
+      const next = createMockNext()
+
+      await getStorageConfig(kvs)(createMockRequest({ user: undefined }), res, next)
+
+      expect(next.called).to.be.false
+      expect(res.json.firstCall.args[0]).to.deep.equal({
+        storageType: 'azureBlob',
+        azureBlobConnectionString: 'DefaultEndpointsProtocol=https;AccountKey=AZKEY',
+        containerName: 'files',
+      })
+    })
+
+    it('reads a connection string saved before its container was stored, instead of throwing on it', async () => {
+      mockEncService.decrypt.returns('DefaultEndpointsProtocol=https;AccountKey=AZKEY')
+      const kvs = createMockKeyValueStore({
+        get: sinon.stub().resolves(JSON.stringify({ storageType: 'azureBlob', azureBlob: 'encrypted:data' })),
+      })
+      const res = createMockResponse()
+      const next = createMockNext()
+
+      await getStorageConfig(kvs)(createMockRequest({ user: undefined }), res, next)
+
+      expect(next.called).to.be.false
+      expect(res.json.firstCall.args[0]).to.deep.equal({
+        storageType: 'azureBlob',
+        azureBlobConnectionString: 'DefaultEndpointsProtocol=https;AccountKey=AZKEY',
+        containerName: undefined,
+      })
+    })
+
     it('gives an admin a stored Azure connection string as the placeholder only', async () => {
       mockEncService.decrypt.returns('DefaultEndpointsProtocol=https;AccountKey=AZKEY')
       const kvs = createMockKeyValueStore({
@@ -810,6 +909,7 @@ describe('ConfigurationManager Controller', () => {
       expect(res.json.firstCall.args[0]).to.deep.equal({
         storageType: 'azureBlob',
         azureBlobConnectionString: CONFIG_SECRET_PLACEHOLDER,
+        containerName: undefined,
       })
     })
 

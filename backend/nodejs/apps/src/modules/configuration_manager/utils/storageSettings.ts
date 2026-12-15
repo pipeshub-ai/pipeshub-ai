@@ -1,4 +1,8 @@
-import { BadRequestError } from '../../../libs/errors/http.errors';
+import {
+  BadRequestError,
+  ConflictError,
+} from '../../../libs/errors/http.errors';
+import { configPaths } from '../paths/paths';
 import { storageTypes } from '../constants/constants';
 import {
   resolveS3Credentials,
@@ -31,13 +35,19 @@ export type StoredStorageSettings =
             endpointSuffix?: string;
             containerName?: string;
           }
-        | { kind: 'connectionString'; connectionString: string };
+        | {
+            kind: 'connectionString';
+            connectionString: string;
+            containerName?: string;
+          };
     }
   | {
       storageType: 'local';
       local: { mountName?: string; baseUrl?: string };
     };
 
+export const STORAGE_SETTINGS_CHANGED =
+  'The storage settings changed while this save was being checked. Reload the page and save again.';
 export const S3_KEYS_NOT_STORED_MESSAGE =
   'No S3 access key pair is stored. Enter the access key ID and the secret access key.';
 export const S3_SECRET_NOT_STORED_MESSAGE =
@@ -94,10 +104,21 @@ export function decodeStoredStorageSettings(
     const decrypted = decrypt(encrypted);
     const azure = parseObject(decrypted);
     if (!azure) {
-      // Saved from `azureBlobConnectionString`: the value is the connection string itself.
+      // Saved before the container was stored with it: the value is the connection string itself.
       return {
         storageType: 'azureBlob',
         azureBlob: { kind: 'connectionString', connectionString: decrypted },
+      };
+    }
+    const connectionString = str(azure.azureBlobConnectionString);
+    if (connectionString) {
+      return {
+        storageType: 'azureBlob',
+        azureBlob: {
+          kind: 'connectionString',
+          connectionString,
+          containerName: str(azure.containerName),
+        },
       };
     }
     return {
@@ -167,6 +188,7 @@ export function storageSettingsForAdmin(
         return {
           storageType: storageTypes.AZURE_BLOB,
           azureBlobConnectionString: CONFIG_SECRET_PLACEHOLDER,
+          containerName: azure.containerName,
         };
       }
       return {
@@ -187,91 +209,236 @@ export function storageSettingsForAdmin(
   }
 }
 
+/** What the storage service reads from `/internal/storageConfig` for Azure: the fields `AzureBlobStorageAdapter` takes. */
+export function azureSettingsForService(
+  azure: Extract<
+    StoredStorageSettings,
+    { storageType: 'azureBlob' }
+  >['azureBlob'],
+): Record<string, unknown> {
+  if (azure.kind === 'connectionString') {
+    return {
+      storageType: storageTypes.AZURE_BLOB,
+      azureBlobConnectionString: azure.connectionString,
+      containerName: azure.containerName,
+    };
+  }
+  return {
+    storageType: storageTypes.AZURE_BLOB,
+    endpointProtocol: azure.endpointProtocol,
+    accountName: azure.accountName,
+    accountKey: azure.accountKey,
+    endpointSuffix: azure.endpointSuffix,
+    containerName: azure.containerName,
+  };
+}
+
+export const STORAGE_CREDENTIAL_FIELDS = [
+  's3AccessKeyId',
+  's3SecretAccessKey',
+  'accountKey',
+  'azureBlobConnectionString',
+] as const;
+
+export const STORAGE_PLACEHOLDER_NOT_A_VALUE_MESSAGE =
+  'Only a stored key can be kept. Enter a value for each storage setting.';
+export const S3_KEYS_KEPT_ONLY_FOR_SAME_BUCKET_MESSAGE =
+  'A stored S3 key pair is kept only for the bucket and region it was saved with. Enter the access key ID and the secret access key again.';
+export const AZURE_KEY_KEPT_ONLY_FOR_SAME_ENDPOINT_MESSAGE =
+  'A stored Azure account key is kept only for the endpoint it was saved with. Enter the account key again.';
+
+const DEFAULT_AZURE_ENDPOINT_SUFFIX = 'core.windows.net';
+const DEFAULT_AZURE_ENDPOINT_PROTOCOL = 'https';
+
+const normalized = (value: unknown, fallback: string): string => {
+  const text = str(value)?.trim() ?? '';
+  return text === '' ? fallback : text;
+};
+
+const same = (a: unknown, b: unknown, fallback = ''): boolean =>
+  normalized(a, fallback) === normalized(b, fallback);
+
+export interface RestoredStorageSave {
+  /** The body with every placeholder replaced by the stored value it stands for. */
+  config: Record<string, unknown>;
+  /** A stored credential was kept: the save must not overwrite a change made since it was read. */
+  keptStoredCredential: boolean;
+  /** The raw value the kept credential was read from, for the save's compare-and-set. */
+  storedRaw: string | null;
+}
+
 /**
- * A save that sends `CONFIG_SECRET_PLACEHOLDER` for a secret keeps the stored one. The S3
- * pair is kept whole (both fields the placeholder), or the secret alone for the same access
- * key ID; an Azure key only for the same account. So an old secret is never paired with a
- * new key, and a placeholder with nothing to restore is refused. `loadStored` is called only when a placeholder is sent.
+ * A save that sends `CONFIG_SECRET_PLACEHOLDER` for a credential keeps the stored one, and
+ * only for the identity and destination it was stored with:
+ * - S3: the pair whole, or the secret alone for the same access key ID, and only for the
+ *   same bucket and region, so a kept pair is never run against a bucket the caller picks;
+ * - Azure: the account key for the same account, endpoint suffix and protocol, so the files
+ *   are never sent to another host; a connection string as it is (it names its endpoint).
+ * A placeholder with nothing to restore, or in a field that is not a credential, is refused.
+ * `loadStored` is called only when a placeholder is sent.
  */
 export async function restoreStorageSecretPlaceholders(
   body: Record<string, unknown>,
-  loadStored: () => Promise<StoredStorageSettings | null>,
-): Promise<Record<string, unknown>> {
-  const storageType = body.storageType;
-  const placeholderFields = [
-    's3AccessKeyId',
-    's3SecretAccessKey',
-    'accountKey',
-    'azureBlobConnectionString',
-  ].filter((field) => body[field] === CONFIG_SECRET_PLACEHOLDER);
-  if (placeholderFields.length === 0) return body;
+  loadStored: () => Promise<{
+    raw: string | null;
+    settings: StoredStorageSettings | null;
+  }>,
+): Promise<RestoredStorageSave> {
+  const credentialFields: readonly string[] = STORAGE_CREDENTIAL_FIELDS;
+  if (
+    Object.entries(body).some(
+      ([field, value]) =>
+        value === CONFIG_SECRET_PLACEHOLDER &&
+        !credentialFields.includes(field),
+    )
+  ) {
+    throw new BadRequestError(STORAGE_PLACEHOLDER_NOT_A_VALUE_MESSAGE);
+  }
 
-  const stored = await loadStored();
   const restored: Record<string, unknown> = { ...body };
-
-  const storedS3 =
-    stored?.storageType === 's3' &&
-    resolveS3Credentials(stored.s3).kind === 'explicit'
-      ? stored.s3
-      : null;
-  if (
-    storageType === storageTypes.S3 &&
-    restored.s3AccessKeyId === CONFIG_SECRET_PLACEHOLDER
-  ) {
-    if (restored.s3SecretAccessKey !== CONFIG_SECRET_PLACEHOLDER) {
-      throw new BadRequestError(S3_PARTIAL_CREDENTIALS_MESSAGE);
+  const storageType = body.storageType;
+  const connectionStringSent =
+    typeof body.azureBlobConnectionString === 'string' &&
+    body.azureBlobConnectionString !== CONFIG_SECRET_PLACEHOLDER;
+  // A placeholder for a field the chosen storage does not use is never a value to store.
+  const used =
+    storageType === storageTypes.S3
+      ? ['s3AccessKeyId', 's3SecretAccessKey']
+      : storageType === storageTypes.AZURE_BLOB
+        ? connectionStringSent
+          ? []
+          : ['accountKey', 'azureBlobConnectionString']
+        : [];
+  for (const field of STORAGE_CREDENTIAL_FIELDS) {
+    if (
+      restored[field] === CONFIG_SECRET_PLACEHOLDER &&
+      !used.includes(field)
+    ) {
+      restored[field] = undefined;
     }
-    if (!storedS3) throw new BadRequestError(S3_KEYS_NOT_STORED_MESSAGE);
-    restored.s3AccessKeyId = storedS3.accessKeyId;
-    restored.s3SecretAccessKey = storedS3.secretAccessKey;
   }
-
-  if (
-    storageType === storageTypes.S3 &&
-    restored.s3SecretAccessKey === CONFIG_SECRET_PLACEHOLDER
-  ) {
-    const accessKeyId = str(body.s3AccessKeyId)?.trim();
-    const secret =
-      stored?.storageType === 's3' &&
-      accessKeyId &&
-      stored.s3.accessKeyId?.trim() === accessKeyId
-        ? stored.s3.secretAccessKey
-        : undefined;
-    if (!secret) throw new BadRequestError(S3_SECRET_NOT_STORED_MESSAGE);
-    restored.s3SecretAccessKey = secret;
-  }
-
-  if (
-    storageType === storageTypes.AZURE_BLOB &&
-    restored.accountKey === CONFIG_SECRET_PLACEHOLDER
-  ) {
-    const accountName = str(body.accountName)?.trim();
-    const azure = stored?.storageType === 'azureBlob' ? stored.azureBlob : null;
-    const key =
-      azure?.kind === 'params' &&
-      accountName &&
-      azure.accountName?.trim() === accountName
-        ? azure.accountKey
-        : undefined;
-    if (!key) throw new BadRequestError(AZURE_ACCOUNT_KEY_NOT_STORED_MESSAGE);
-    restored.accountKey = key;
-  }
-
-  if (
-    storageType === storageTypes.AZURE_BLOB &&
-    restored.azureBlobConnectionString === CONFIG_SECRET_PLACEHOLDER
-  ) {
-    const azure = stored?.storageType === 'azureBlob' ? stored.azureBlob : null;
-    if (azure?.kind !== 'connectionString') {
-      throw new BadRequestError(AZURE_CONNECTION_STRING_NOT_STORED_MESSAGE);
-    }
-    restored.azureBlobConnectionString = azure.connectionString;
-  }
-
-  // A placeholder for a field of another storage type is never a value to store.
-  return Object.fromEntries(
-    Object.entries(restored).filter(
-      ([, value]) => value !== CONFIG_SECRET_PLACEHOLDER,
-    ),
+  const kept = used.filter(
+    (field) => restored[field] === CONFIG_SECRET_PLACEHOLDER,
   );
+  if (kept.length === 0) {
+    return { config: restored, keptStoredCredential: false, storedRaw: null };
+  }
+
+  const { raw, settings: stored } = await loadStored();
+
+  if (storageType === storageTypes.S3) {
+    const storedS3 =
+      stored?.storageType === 's3' &&
+      resolveS3Credentials(stored.s3).kind === 'explicit'
+        ? stored.s3
+        : null;
+    if (restored.s3AccessKeyId === CONFIG_SECRET_PLACEHOLDER) {
+      if (restored.s3SecretAccessKey !== CONFIG_SECRET_PLACEHOLDER) {
+        throw new BadRequestError(S3_PARTIAL_CREDENTIALS_MESSAGE);
+      }
+      if (!storedS3) throw new BadRequestError(S3_KEYS_NOT_STORED_MESSAGE);
+      restored.s3AccessKeyId = storedS3.accessKeyId;
+      restored.s3SecretAccessKey = storedS3.secretAccessKey;
+    } else {
+      const accessKeyId = str(body.s3AccessKeyId)?.trim();
+      if (
+        !storedS3 ||
+        !accessKeyId ||
+        storedS3.accessKeyId?.trim() !== accessKeyId
+      ) {
+        throw new BadRequestError(S3_SECRET_NOT_STORED_MESSAGE);
+      }
+      restored.s3SecretAccessKey = storedS3.secretAccessKey;
+    }
+    if (
+      !same(body.s3BucketName, storedS3.bucketName) ||
+      !same(body.s3Region, storedS3.region)
+    ) {
+      throw new BadRequestError(S3_KEYS_KEPT_ONLY_FOR_SAME_BUCKET_MESSAGE);
+    }
+  }
+
+  if (storageType === storageTypes.AZURE_BLOB) {
+    const azure = stored?.storageType === 'azureBlob' ? stored.azureBlob : null;
+    if (restored.accountKey === CONFIG_SECRET_PLACEHOLDER) {
+      const accountName = str(body.accountName)?.trim();
+      if (
+        azure?.kind !== 'params' ||
+        !azure.accountKey ||
+        !accountName ||
+        azure.accountName?.trim() !== accountName
+      ) {
+        throw new BadRequestError(AZURE_ACCOUNT_KEY_NOT_STORED_MESSAGE);
+      }
+      if (
+        !same(
+          body.endpointSuffix,
+          azure.endpointSuffix,
+          DEFAULT_AZURE_ENDPOINT_SUFFIX,
+        ) ||
+        !same(
+          body.endpointProtocol,
+          azure.endpointProtocol,
+          DEFAULT_AZURE_ENDPOINT_PROTOCOL,
+        )
+      ) {
+        throw new BadRequestError(
+          AZURE_KEY_KEPT_ONLY_FOR_SAME_ENDPOINT_MESSAGE,
+        );
+      }
+      restored.accountKey = azure.accountKey;
+    }
+    if (restored.azureBlobConnectionString === CONFIG_SECRET_PLACEHOLDER) {
+      if (azure?.kind !== 'connectionString') {
+        throw new BadRequestError(AZURE_CONNECTION_STRING_NOT_STORED_MESSAGE);
+      }
+      restored.azureBlobConnectionString = azure.connectionString;
+    }
+  }
+
+  return { config: restored, keptStoredCredential: true, storedRaw: raw };
+}
+
+interface StorageWriter {
+  set(key: string, value: unknown): Promise<void>;
+  compareAndSet<T>(key: string, expected: T | null, next: T): Promise<boolean>;
+}
+
+/**
+ * The store a save that kept a stored credential writes through. Its write to the storage
+ * key lands only while the key still holds `storedRaw`, the value the credential was read
+ * from, so a save made during the checks is never replaced by one with an older secret.
+ * Every other member is the store's own.
+ */
+export function storeSwappingOnlyFrom<S extends StorageWriter>(
+  store: S,
+  storedRaw: string | null,
+): S {
+  return new Proxy(store, {
+    get(target, prop, receiver) {
+      if (prop === 'set') {
+        return async (key: string, value: unknown): Promise<void> => {
+          if (key !== configPaths.storageService) {
+            await target.set(key, value);
+            return;
+          }
+          if (!(await target.compareAndSet<unknown>(key, storedRaw, value))) {
+            throw new ConflictError(STORAGE_SETTINGS_CHANGED);
+          }
+        };
+      }
+      if (prop === 'compareAndSet') {
+        return (key: string, expected: unknown, next: unknown) =>
+          target.compareAndSet<unknown>(
+            key,
+            key === configPaths.storageService ? storedRaw : expected,
+            next,
+          );
+      }
+      const member: unknown = Reflect.get(target, prop, receiver);
+      return typeof member === 'function'
+        ? (member as (...args: unknown[]) => unknown).bind(target)
+        : member;
+    },
+  });
 }

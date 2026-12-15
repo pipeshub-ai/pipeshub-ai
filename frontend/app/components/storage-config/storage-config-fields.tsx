@@ -5,7 +5,13 @@ import { Flex, RadioGroup, Text, TextField } from '@radix-ui/themes';
 import { useTranslation } from 'react-i18next';
 import { PasswordRevealButton } from '@/app/components/ui/password-reveal-button';
 import { SecretTextField } from '@/app/components/ui/secret-text-field';
-import { canKeepStoredAccountKey, hasStoredS3KeyPair, s3CredentialMode } from './storage-form';
+import {
+  canKeepStoredAccountKey,
+  canKeepStoredS3KeyPair,
+  effectiveS3CredentialChoice,
+  hasStoredS3KeyPair,
+  s3CredentialMode,
+} from './storage-form';
 import type { S3CredentialChoice, SavedStorage, StorageFormData, StorageProviderType } from './types';
 
 const selectStyle: React.CSSProperties = {
@@ -14,10 +20,10 @@ const selectStyle: React.CSSProperties = {
   border: '1px solid var(--gray-5)',
   borderRadius: 'var(--radius-2)',
   padding: '0 8px',
-  height: '36px',
+  // 44px: the smallest touch target the frontend guide allows. The browser's focus ring stays.
+  height: '44px',
   fontSize: '14px',
   width: '100%',
-  outline: 'none',
   appearance: 'auto',
 };
 
@@ -66,12 +72,18 @@ export function StorageConfigFields({ form, onChange, saved, providers, disabled
 
   const s3Mode = s3CredentialMode(form, saved);
   const s3PairStored = hasStoredS3KeyPair(saved);
-  const s3Choice: S3CredentialChoice = form.s3Credentials ?? 'stored';
+  const s3PairKeepable = canKeepStoredS3KeyPair(form, saved);
+  const s3Choice: S3CredentialChoice = effectiveS3CredentialChoice(form, saved);
   const showS3Keys = !s3PairStored || s3Choice === 'new';
   const accountKeyKept = canKeepStoredAccountKey(form, saved);
-  const s3Hint =
-    s3Mode === 'partial'
-      ? t('onboarding.stepStorage.credentialsPartialError')
+  // Keeping was chosen (or is the default) but the bucket or region changed: say why the keys are needed.
+  const keepRefused = s3PairStored && !s3PairKeepable && (form.s3Credentials ?? 'stored') === 'stored';
+  const s3Hint = keepRefused
+    ? t('onboarding.stepStorage.credentialsKeptOnlyForSameBucket')
+    : s3Mode === 'partial'
+      ? s3PairStored
+        ? t('onboarding.stepStorage.credentialsNewPairPartialError')
+        : t('onboarding.stepStorage.credentialsPartialError')
       : s3PairStored
         ? null
         : t('onboarding.stepStorage.credentialsHint');
@@ -119,9 +131,15 @@ export function StorageConfigFields({ form, onChange, saved, providers, disabled
               >
                 <Flex direction="column" gap="1">
                   {s3Choices.map(([value, label]) => (
-                    <Flex asChild key={value} align="center" gap="2" style={{ minHeight: 32, cursor: 'pointer' }}>
+                    <Flex
+                      asChild
+                      key={value}
+                      align="center"
+                      gap="2"
+                      style={{ minHeight: 44, cursor: value === 'stored' && !s3PairKeepable ? 'not-allowed' : 'pointer' }}
+                    >
                       <label>
-                        <RadioGroup.Item value={value} />
+                        <RadioGroup.Item value={value} disabled={value === 'stored' && !s3PairKeepable} />
                         <Text size="2">{label}</Text>
                       </label>
                     </Flex>
@@ -167,8 +185,8 @@ export function StorageConfigFields({ form, onChange, saved, providers, disabled
           {s3Hint && (
             <Text
               size="1"
-              role={s3Mode === 'partial' ? 'alert' : undefined}
-              style={{ color: s3Mode === 'partial' ? 'var(--red-11)' : 'var(--gray-11)', marginTop: '-12px' }}
+              role={s3Mode === 'partial' || keepRefused ? 'alert' : undefined}
+              style={{ color: s3Mode === 'partial' || keepRefused ? 'var(--red-11)' : 'var(--gray-11)', marginTop: '-12px' }}
             >
               {s3Hint}
             </Text>
@@ -189,23 +207,25 @@ export function StorageConfigFields({ form, onChange, saved, providers, disabled
             <Text as="label" htmlFor={field('s3-region')} size="2" weight="medium" style={labelStyle}>
               {t('onboarding.stepStorage.regionLabel')}
             </Text>
-            <select
+            {/* Free text with suggestions: any region the API accepts can be entered, not only the listed ones. */}
+            <TextField.Root
               id={field('s3-region')}
+              list={field('s3-regions')}
+              size="3"
+              style={{ minHeight: 44 }}
+              placeholder={t('onboarding.stepStorage.regionPlaceholder')}
               value={form.s3Region ?? ''}
               onChange={(e) => onChange('s3Region', e.target.value)}
               disabled={disabled}
-              style={selectStyle}
-            >
-              <option value="">{t('onboarding.stepStorage.regionSelectPlaceholder')}</option>
-              {form.s3Region && !S3_REGIONS.some(([code]) => code === form.s3Region) && (
-                <option value={form.s3Region}>{form.s3Region}</option>
-              )}
+              autoComplete="off"
+            />
+            <datalist id={field('s3-regions')}>
               {S3_REGIONS.map(([code, name]) => (
                 <option key={code} value={code}>
                   {name}
                 </option>
               ))}
-            </select>
+            </datalist>
           </Flex>
         </>
       )}

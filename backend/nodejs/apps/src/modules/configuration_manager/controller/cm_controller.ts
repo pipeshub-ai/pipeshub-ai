@@ -9,10 +9,16 @@ import { Logger } from '../../../libs/services/logger.service';
 import { readJanitorStatus } from '../../../libs/services/janitor/status';
 import { parseKvObject } from '../../../libs/utils/kv-object.utils';
 import {
+  azureSettingsForService,
   decodeStoredStorageSettings,
   restoreStorageSecretPlaceholders,
   storageSettingsForAdmin,
+  storeSwappingOnlyFrom,
 } from '../utils/storageSettings';
+import {
+  AZURE_CHECK_FAILED_MESSAGE,
+  checkAzureBlobAccess,
+} from '../../storage/utils/azure-health-check.util';
 import { configPaths } from '../paths/paths';
 import {
   BadRequestError,
@@ -308,10 +314,7 @@ function getOrgIdFromRequest(
 }
 
 export const createStorageConfig =
-  (
-    keyValueStoreService: KeyValueStoreService,
-    defaultConfig: DefaultStorageConfig,
-  ) =>
+  (store: KeyValueStoreService, defaultConfig: DefaultStorageConfig) =>
   async (req: AuthenticatedUserRequest, res: Response, next: NextFunction) => {
     try {
       const storageType = req.body.storageType;
@@ -320,19 +323,27 @@ export const createStorageConfig =
         configManagerConfig.algorithm,
         configManagerConfig.secretKey,
       );
-      // A secret sent back as the placeholder the read gave keeps the stored one.
-      const config: Record<string, any> = await restoreStorageSecretPlaceholders(
+      // A credential sent back as the placeholder the read gave keeps the stored one.
+      const restore = await restoreStorageSecretPlaceholders(
         req.body,
-        async () =>
-          decodeStoredStorageSettings(
-            parseKvObject(
-              (await keyValueStoreService.get<string>(
-                configPaths.storageService,
-              )) || '{}',
+        async () => {
+          const raw =
+            (await store.get<string>(configPaths.storageService)) ?? null;
+          return {
+            raw,
+            settings: decodeStoredStorageSettings(
+              parseKvObject(raw || '{}'),
+              (cipherText) => encryption.decrypt(cipherText),
             ),
-            (cipherText) => encryption.decrypt(cipherText),
-          ),
+          };
+        },
       );
+      const config: Record<string, any> = restore.config;
+      // A kept credential was read before the checks below: the write lands only while the
+      // stored settings are still the ones it was read from (409 otherwise).
+      const keyValueStoreService = restore.keptStoredCredential
+        ? storeSwappingOnlyFrom(store, restore.storedRaw)
+        : store;
       // Process configuration based on storage type
       switch (storageType.toLowerCase()) {
         case storageTypes.S3.toLowerCase(): {
@@ -382,7 +393,16 @@ export const createStorageConfig =
             res.status(400).json({
               error: {
                 code: 'HTTP_BAD_REQUEST',
-                message: buildS3HealthCheckErrorMessage(s3HealthCheck.checks),
+                // With a kept key pair the vendor's text would name the principal the read
+                // masks, so only the failed capabilities are said.
+                message: buildS3HealthCheckErrorMessage(
+                  restore.keptStoredCredential
+                    ? s3HealthCheck.checks.map(({ capability, passed }) => ({
+                        capability,
+                        passed,
+                      }))
+                    : s3HealthCheck.checks,
+                ),
                 requestId: req.context?.requestId,
               },
             });
@@ -405,12 +425,36 @@ export const createStorageConfig =
         }
 
         case storageTypes.AZURE_BLOB.toLowerCase(): {
+          // Checked before anything is stored: a key Azure refuses never replaces one that works.
+          const accepted = await checkAzureBlobAccess(
+            config.azureBlobConnectionString
+              ? {
+                  azureBlobConnectionString: config.azureBlobConnectionString,
+                  containerName: config.containerName,
+                }
+              : {
+                  endpointProtocol: config.endpointProtocol || 'https',
+                  accountName: config.accountName,
+                  accountKey: config.accountKey,
+                  endpointSuffix: config.endpointSuffix || 'core.windows.net',
+                  containerName: config.containerName,
+                },
+          );
+          if (!accepted) {
+            throw new BadRequestError(AZURE_CHECK_FAILED_MESSAGE);
+          }
           if (config.azureBlobConnectionString) {
             const encryptedAzureBlobConnectionString =
               EncryptionService.getInstance(
                 configManagerConfig.algorithm,
                 configManagerConfig.secretKey,
-              ).encrypt(config.azureBlobConnectionString);
+              ).encrypt(
+                // The container is stored with it: the adapter needs both.
+                JSON.stringify({
+                  azureBlobConnectionString: config.azureBlobConnectionString,
+                  containerName: config.containerName,
+                }),
+              );
 
             await keyValueStoreService.set<string>(
               configPaths.storageService,
@@ -550,31 +594,16 @@ export const getStorageConfig =
       if (storageType === storageTypes.AZURE_BLOB) {
         const encryptedAzureBlobConfig = parsedConfig.azureBlob;
         if (encryptedAzureBlobConfig) {
-          const azureBlobConfig = JSON.parse(
+          const stored = decodeStoredStorageSettings(parsedConfig, (cipherText) =>
             EncryptionService.getInstance(
               configManagerConfig.algorithm,
               configManagerConfig.secretKey,
-            ).decrypt(encryptedAzureBlobConfig),
+            ).decrypt(cipherText),
           );
-
-          const {
-            endpointProtocol,
-            accountName,
-            accountKey,
-            endpointSuffix,
-            containerName,
-          } = azureBlobConfig;
-          res
-            .status(200)
-            .json({
-              storageType,
-              endpointProtocol,
-              accountName,
-              accountKey,
-              endpointSuffix,
-              containerName,
-            })
-            .end();
+          if (stored?.storageType !== 'azureBlob') {
+            throw new BadRequestError('Storage config not found');
+          }
+          res.status(200).json(azureSettingsForService(stored.azureBlob)).end();
           return;
         } else {
           throw new BadRequestError('Storage config not found');

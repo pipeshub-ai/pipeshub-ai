@@ -56,7 +56,7 @@ test.describe('Workspace — storage settings (mocked API)', () => {
 
     await page.getByLabel('Provider type*').selectOption('s3');
     await page.getByLabel('Bucket*').fill('new-bucket');
-    await page.getByLabel('Region*').selectOption('eu-west-1');
+    await page.getByLabel('Region*').fill('eu-west-1');
     await page.getByRole('button', { name: 'Save', exact: true }).click();
 
     await expect(page.getByText(/are not moved or copied/)).toBeVisible();

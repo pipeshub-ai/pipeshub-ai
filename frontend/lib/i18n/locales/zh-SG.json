@@ -361,7 +361,10 @@
       "credentialsLabel": "凭据",
       "credentialsKeepStored": "保留已保存的访问密钥对",
       "credentialsEnterNew": "输入新的访问密钥对",
-      "credentialsUseIamRole": "使用 PipesHub 所在 Pod 或实例（EKS、ECS 或 EC2）的 IAM 角色"
+      "credentialsUseIamRole": "使用 PipesHub 所在 Pod 或实例（EKS、ECS 或 EC2）的 IAM 角色",
+      "credentialsNewPairPartialError": "请同时输入访问密钥 ID 和私密访问密钥，或在上方选择 IAM 角色。",
+      "credentialsKeptOnlyForSameBucket": "已保存的密钥对仅对保存时的存储桶和区域有效。请重新输入密钥，或选择 IAM 角色。",
+      "regionPlaceholder": "例如 us-east-1"
     },
     "stepSmtp": {
       "stepName": "SMTP",

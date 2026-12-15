@@ -74,6 +74,13 @@ export function StepStorage({
     try {
       const res = await saveStorageConfig(form, saved);
       setSubmitStatus('success');
+      // The step stays mounted: what it keeps must be what is stored now, not what it loaded.
+      const stored = await getStorageConfig().catch(() => null);
+      setSaved(stored);
+      if (stored) {
+        isDirtyRef.current = false;
+        setForm(formFromSaved(stored));
+      }
       const apiMsg = res.message?.trim();
       toast.success(
         apiMsg && apiMsg.length > 0

@@ -162,8 +162,46 @@ describe('Workspace storage settings', () => {
     fireEvent.click(screen.getByRole('radio', { name: t('onboarding.stepStorage.credentialsEnterNew') }));
     fireEvent.change(field('onboarding.stepStorage.accessKeyLabel'), { target: { value: 'AKIANEW' } });
 
-    expect(screen.getByRole('alert').textContent).toBe(t('onboarding.stepStorage.credentialsPartialError'));
+    // With a stored pair the way back to the IAM role is the radio, not blank fields.
+    expect(screen.getByRole('alert').textContent).toBe(t('onboarding.stepStorage.credentialsNewPairPartialError'));
     expect(saveButton().disabled).toBe(true);
+  });
+
+  it('asks for the keys again when the bucket changes, and keeps no pair for another bucket', async () => {
+    const api = fakeApi({ [`GET ${URL}`]: { status: 200, data: S3_WITH_KEYS }, [`POST ${URL}`]: { status: 200, data: {} } });
+    renderPage();
+    await screen.findByText('acme-files');
+
+    fireEvent.change(field('onboarding.stepStorage.bucketLabel'), { target: { value: 'other-bucket' } });
+
+    const keep = screen.getByRole('radio', { name: t('onboarding.stepStorage.credentialsKeepStored') });
+    expect(keep.hasAttribute('disabled') || keep.getAttribute('data-disabled') !== null).toBe(true);
+    expect(screen.getByText(t('onboarding.stepStorage.credentialsKeptOnlyForSameBucket'))).toBeTruthy();
+    expect(saveButton().disabled).toBe(true);
+
+    fireEvent.change(field('onboarding.stepStorage.accessKeyLabel'), { target: { value: 'AKIANEW' } });
+    fireEvent.change(field('onboarding.stepStorage.secretKeyLabel'), { target: { value: 'new-secret' } });
+    fireEvent.click(saveButton());
+    fireEvent.click(await screen.findByRole('button', { name: t('workspace.storage.switchDialog.confirm') }));
+
+    await waitFor(() => expect(posted(api)).toHaveLength(1));
+    expect(posted(api)[0]).toMatchObject({ s3AccessKeyId: 'AKIANEW', s3SecretAccessKey: 'new-secret', s3BucketName: 'other-bucket' });
+    expect(JSON.stringify(posted(api)[0])).not.toContain(CONFIG_SECRET_PLACEHOLDER);
+  });
+
+  it('takes a region that is not in the suggestions', async () => {
+    const api = fakeApi({ [`GET ${URL}`]: { status: 200, data: LOCAL }, [`POST ${URL}`]: { status: 200, data: {} } });
+    renderPage();
+    await screen.findByText('http://localhost:3000/files');
+
+    fireEvent.change(field('onboarding.stepStorage.providerTypeLabel'), { target: { value: 's3' } });
+    fireEvent.change(field('onboarding.stepStorage.bucketLabel'), { target: { value: 'nordic-files' } });
+    fireEvent.change(field('onboarding.stepStorage.regionLabel'), { target: { value: 'eu-north-1' } });
+    fireEvent.click(saveButton());
+    fireEvent.click(await screen.findByRole('button', { name: t('workspace.storage.switchDialog.confirm') }));
+
+    await waitFor(() => expect(posted(api)).toHaveLength(1));
+    expect(posted(api)[0]).toEqual({ storageType: 's3', s3Region: 'eu-north-1', s3BucketName: 'nordic-files' });
   });
 
   it('warns before switching away from the current storage, and saves only once confirmed', async () => {
