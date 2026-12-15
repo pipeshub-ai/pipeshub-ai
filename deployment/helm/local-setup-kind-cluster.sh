@@ -22,6 +22,8 @@ source "${SCRIPT_DIR}/scripts/wait-for-release.sh"
 #                  empty string to skip and supply all overrides via --set.
 #   EXTRA_HELM_ARGS  Extra args appended to every `helm upgrade --install` call,
 #                  e.g. EXTRA_HELM_ARGS="-f my-overrides.yaml --set image.tag=slim".
+#                  Re-running against a release that already runs Kafka is refused (the preset now uses Redis, and
+#                  queued Kafka events would be lost): keep Kafka with EXTRA_HELM_ARGS="--set messageBroker.type=kafka".
 #   FORCE_FRESH      Set to 1 to delete the namespace (and PVCs) before install.
 #                  Use when you need a clean slate; omit on re-runs to keep data.
 APP_IMAGE="${APP_IMAGE:-pipeshubai/pipeshub-ai:latest}"

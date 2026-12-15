@@ -64,7 +64,8 @@ VALUES_FILE="$CHART/values-local.yaml"
 KIND_NODES=1
 case "$VARIANT" in
   neo4j-kafka)
-    VARIANT_ARGS=()
+    # The local preset's broker is Redis; this leg keeps Kafka under test.
+    VARIANT_ARGS=(--set messageBroker.type=kafka)
     ;;
   arangodb-redis)
     # Also the code sandbox on a small DinD sidecar (requests = limits).

@@ -1253,7 +1253,9 @@ etcd:
       drop:
       - ALL
 
-# Message broker: "kafka" or "redis" (uses Redis Streams, default)
+# Message broker: "redis" (Redis Streams, default), "kafka", or "postgres" (the app's PostgreSQL runtime); anything else is refused.
+# An upgrade of a release that runs Kafka is refused while this is not "kafka" (queued events would never be read; moving
+# an existing release to Redis Streams is not supported yet): keep Kafka with --set messageBroker.type=kafka.
 messageBroker:
   type: redis
   # Caps streams that have no consumer group yet. With redisStreamsRetentionMode "maxlen" (legacy) it caps
