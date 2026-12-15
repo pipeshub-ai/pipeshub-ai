@@ -1962,12 +1962,12 @@ engines_compose_files() {
   for entry in "${entries[@]}"; do
     [[ -n "$entry" ]] || continue
     [[ -f "$entry" ]] || die "COMPOSE_FILE in ${ENV_FILE} names ${entry}, which is not in ${SCRIPT_DIR}."
-    files+=(-f "$entry")
+    files+=(-f "$(docker_cli_path "$entry")")
   done
   for (( i = 3; i < ${#BASE_COMPOSE_FILES[@]}; i += 2 )); do
     f="${BASE_COMPOSE_FILES[i]}"; have=false
     for entry in "${entries[@]}"; do [[ "$entry" == "$f" ]] && have=true; done
-    $have || files+=(-f "$f")
+    $have || files+=(-f "$(docker_cli_path "$f")")
   done
   (( ${#files[@]} > 0 )) || return 0
   COMPOSE_FILES=("${files[@]}")
@@ -2878,6 +2878,18 @@ restrict_env_file() { # args: path -> non-zero when access could not be limited
   else
     chmod 600 "$1" 2>/dev/null
   fi
+}
+
+# Copy .env (path) beside it as .env.bak.<time> and print the copy's path. The empty copy is limited to its owner
+# before the secrets are written to it; non-zero, with no copy left, when that cannot be done.
+backup_env_file() { # args: path -> backup path
+  local backup
+  backup="${1}.bak.$(date +%Y%m%d%H%M%S)"
+  if ! { : >"$backup" && restrict_env_file "$backup" && cat "$1" >"$backup"; }; then
+    rm -f "$backup"
+    return 1
+  fi
+  printf '%s\n' "$backup"
 }
 
 apply_windows_docker_cli_compat() {
@@ -4340,12 +4352,10 @@ if ! ${SKIP_WIZARD:-false}; then
   # ── 13. WRITE .env ──────────────────────────────────────────────────────────
   header "Writing .env"
 
-  # Backup existing .env before overwriting. The backup holds the same secrets,
-  # so lock it down to owner-only too (don't rely on the caller's umask).
+  # Backup existing .env before overwriting. The backup holds the same secrets, so it is limited to its owner too.
   if [[ -f "$ENV_FILE" ]]; then
-    _backup="${ENV_FILE}.bak.$(date +%Y%m%d%H%M%S)"
-    cp "$ENV_FILE" "$_backup"
-    chmod 600 "$_backup" 2>/dev/null || true
+    _backup="$(backup_env_file "$ENV_FILE")" \
+      || die "Could not back up $ENV_FILE with access limited to your account, so it was left unchanged. On Windows, icacls must be on PATH."
     info "Backed up existing .env to $(basename "$_backup")"
   fi
 
@@ -6325,11 +6335,14 @@ pin_release_image() { # args: label image_ref mode check(true|false)
 
 # The shell's copy follows: .env was sourced with `set -a`, and Compose and the engine steps (engines_app_image) prefer
 # the exported value to .env's, so a stale one would pull and launch the previous pin.
-env_file_set() { # args: key value; replaces the key's line in .env or appends it, mode 600
+# .env is rewritten in place, as persist_env_var does: a new file moved over it would carry its folder's permissions
+# (on NTFS, an inherited ACL that chmod cannot narrow) instead of the owner-only access set on .env.
+env_file_set() { # args: key value; replaces the key's line in .env or appends it
   local key="$1" val="$2" tmp
-  tmp="$(mktemp "${ENV_FILE}.XXXXXX")" || return 1
+  tmp="$(mktemp)" || return 1
   { grep -vE "^${key}=" "$ENV_FILE" 2>/dev/null || true; printf '%s=%s\n' "$key" "$val"; } >"$tmp"
-  chmod 600 "$tmp" && mv -f "$tmp" "$ENV_FILE" || return 1
+  cat "$tmp" >"$ENV_FILE" || { rm -f "$tmp"; return 1; }
+  rm -f "$tmp"
   printf -v "$key" '%s' "$val"
   export "${key?}"
 }

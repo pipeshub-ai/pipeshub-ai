@@ -297,7 +297,7 @@ if grep -Fq "common on Git Bash/NTFS" "$INNER_INSTALLER"; then
 else
   pass ".env restriction failure is fatal on Git Bash too"
 fi
-check ".env backup locked to owner-only" "$inner" 'chmod 600 "$_backup"'
+check ".env backup locked to owner-only" "$inner" '_backup="$(backup_env_file "$ENV_FILE")"'
 check "crash-loop wait has 90s startup grace" "$inner" "ELAPSED >= 90"
 # Compose progress and the health spinner share one _is_tty. The mapping
 # (true→tty, false→plain, Git Bash→plain) is exercised via extract_fn below —
@@ -1362,17 +1362,20 @@ _saved_path="$PATH"
 _shim_dir="$(mktemp -d)"
 # Fake icacls with a small ACL model: $_shim_dir/acl holds "explicit|inherited <acct>:<perm>" lines.
 # /reset drops explicit ACEs, /inheritance:r drops inherited ones, /grant:r replaces that account's explicit ACE.
+# icacls.sizes records the target's size at each call, for a file that exists. grep + mv, not sed -i: BSD and GNU differ.
 cat > "$_shim_dir/icacls" <<'SHIM'
 #!/usr/bin/env bash
 dir="$(dirname "$0")"
 printf '%s|' "$@" >> "$dir/icacls.args"; printf '%s' "${MSYS_NO_PATHCONV:-}" >> "$dir/icacls.msys"
+[[ -f "$1" ]] && wc -c < "$1" | tr -d ' ' >> "$dir/icacls.sizes"
 [[ "${ICACLS_EXIT:-0}" -eq 0 ]] || exit "$ICACLS_EXIT"
+drop() { grep -v -- "$1" "$dir/acl" > "$dir/acl.new"; mv "$dir/acl.new" "$dir/acl"; }
 shift
 while [[ $# -gt 0 ]]; do
   case "$1" in
-    /reset) sed -i '/^explicit /d' "$dir/acl" ;;
-    /inheritance:r) sed -i '/^inherited /d' "$dir/acl" ;;
-    /grant:r) shift; sed -i "/^explicit ${1%%:*}:/d" "$dir/acl"; echo "explicit $1" >> "$dir/acl" ;;
+    /reset) drop '^explicit ' ;;
+    /inheritance:r) drop '^inherited ' ;;
+    /grant:r) shift; drop "^explicit ${1%%:*}:"; echo "explicit $1" >> "$dir/acl" ;;
   esac
   shift
 done
@@ -1392,7 +1395,60 @@ if ICACLS_EXIT=5 restrict_env_file "C:/pipeshub/.env"; then fail "failed icacls 
 _empty_dir="$(mktemp -d)"
 PATH="$_empty_dir"
 if restrict_env_file "C:/pipeshub/.env"; then fail "missing icacls is reported"; else pass "missing icacls is reported"; fi
-PATH="$_saved_path"; rm -rf "$_shim_dir" "$_empty_dir" "$_env_dir"
+PATH="$_shim_dir:$_saved_path"
+
+echo "== In-tree installer: the .env backup is limited to its owner before it holds secrets =="
+eval "$(extract_fn backup_env_file "$INNER_INSTALLER")"
+printf 'SECRET=x\n' > "$_env_dir/.env"
+: > "$_shim_dir/icacls.sizes"
+_backup="$(backup_env_file "$_env_dir/.env")"
+check_exact "Git Bash backup ACL is replaced while the copy is still empty" "$(tr '\n' ',' < "$_shim_dir/icacls.sizes")" "0,0,"
+check_exact "the backup holds .env" "$(cat "$_backup" 2>/dev/null)" "SECRET=x"
+rm -f "$_backup"
+if _backup="$(ICACLS_EXIT=5 backup_env_file "$_env_dir/.env")"; then fail "a backup that cannot be limited is reported"; else pass "a backup that cannot be limited is reported"; fi
+check_exact "no unlimited backup is left behind" "$(find "$_env_dir" -name '.env.bak.*')" ""
+IS_WINDOWS=false
+chmod 644 "$_env_dir/.env"
+_backup="$( (umask 022; backup_env_file "$_env_dir/.env") )"
+check "non-Windows backup is chmod 600" "$(ls -l "$_backup" | cut -c1-10)" "-rw-------"
+rm -f "$_backup"
+
+echo "== In-tree installer: pinning an image keeps .env's own access =="
+eval "$(extract_fn env_file_set "$INNER_INSTALLER")"
+ENV_FILE="$_env_dir/.env"
+printf 'A=1\nPIPESHUB_APP_PINNED=old\nB=2\n' > "$ENV_FILE"; chmod 600 "$ENV_FILE"
+_inode_before="$(ls -i "$ENV_FILE" | awk '{print $1}')"
+env_file_set PIPESHUB_APP_PINNED new
+env_file_set PIPESHUB_SANDBOX_PINNED ""
+check_exact "env_file_set replaces the key and appends a new one" "$(cat "$ENV_FILE")" "$(printf 'A=1\nB=2\nPIPESHUB_APP_PINNED=new\nPIPESHUB_SANDBOX_PINNED=')"
+# The same file, so an NTFS ACL set on it by restrict_env_file is still the one Compose reads.
+check_exact "env_file_set rewrites .env in place" "$(ls -i "$ENV_FILE" | awk '{print $1}')" "$_inode_before"
+check "env_file_set keeps .env owner-only" "$(ls -l "$ENV_FILE" | cut -c1-10)" "-rw-------"
+check_exact "env_file_set leaves no temp file beside .env" "$(find "$_env_dir" -name '.env.*')" ""
+check_exact "env_file_set updates the shell's copy" "$PIPESHUB_APP_PINNED" "new"
+unset ENV_FILE PIPESHUB_APP_PINNED PIPESHUB_SANDBOX_PINNED
+
+echo "== In-tree installer: engine steps hand docker.exe converted compose paths =="
+eval "$(extract_fn engines_compose_files "$INNER_INSTALLER")"
+die() { echo "die: $*"; return 1; }
+_compose_dir="$(mktemp -d)"
+printf '#!/usr/bin/env bash\n[[ "$1" == -m ]] && printf "C:/win/%%s" "$2"\n' > "$_shim_dir/cygpath"
+chmod +x "$_shim_dir/cygpath"
+touch "$_compose_dir/docker-compose.yml" "$_compose_dir/admin.yml"
+(
+  cd "$_compose_dir" || exit 1
+  IS_WINDOWS=true
+  SAVED_COMPOSE_FILE="docker-compose.yml:admin.yml"
+  BASE_COMPOSE_FILES=(-f docker-compose.yml -f docker-compose.yml -f extra.yml)
+  engines_compose_files
+  check_exact "Git Bash converts COMPOSE_FILE entries and added overrides" "${COMPOSE_FILES[*]}" \
+    "-f C:/win/docker-compose.yml -f C:/win/admin.yml -f C:/win/extra.yml"
+  IS_WINDOWS=false
+  engines_compose_files
+  check_exact "non-Windows compose paths are left as they are" "${COMPOSE_FILES[*]}" "-f docker-compose.yml -f admin.yml -f extra.yml"
+)
+unset -f die
+PATH="$_saved_path"; rm -rf "$_shim_dir" "$_empty_dir" "$_env_dir" "$_compose_dir"
 unset USERNAME
 IS_WINDOWS=false
 if [[ "$(grep -Fc '_is_tty=false; [[ -t 1 ]] && _is_tty=true' "$INNER_INSTALLER")" -eq 1 ]]; then
