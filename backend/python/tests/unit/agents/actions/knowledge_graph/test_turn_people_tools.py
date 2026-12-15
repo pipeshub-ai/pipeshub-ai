@@ -702,6 +702,28 @@ class TestSelectedNodes:
         text = await self._run(None)
         assert DOM_REC in text and ROB_REC in text and "folder-1" in text
 
+    async def test_only_the_returned_page_is_named_in_the_label(self) -> None:
+        from app.modules.agents.privacy.ledger import NAMED_STATE_KEY
+
+        state = _kg_state(None)
+        state["filters"]["records"] = [DOM_REC, ROB_REC, "folder-1"]
+        named = [
+            NamedNode(key="records", id=DOM_REC, doc={"recordName": "Dom ticket"}),
+            NamedNode(key="records", id=ROB_REC, doc={"recordName": "Rob ticket"}),
+            NamedNode(key="records", id="folder-1", doc={"recordName": "Folder"}),
+        ]
+        with patch(
+            "app.modules.retrieval.selection_scope.readable_named_nodes", AsyncMock(return_value=named),
+        ), patch(
+            "app.modules.retrieval.selection_scope.resolve_request_scopes", AsyncMock(return_value=(None, [])),
+        ), patch("app.modules.retrieval.selection_scope.resolve_user_key", AsyncMock(return_value="ukey")):
+            bad = await list_selected_nodes(state, state["graph_provider"], "user-1", "org-1", cursor="not-a-cursor")
+            assert "not a page" in (bad or "")
+            assert not state.get(NAMED_STATE_KEY)
+            await list_selected_nodes(state, state["graph_provider"], "user-1", "org-1", page_size=2)
+        assert set(state[NAMED_STATE_KEY]) >= {DOM_REC, ROB_REC}
+        assert "folder-1" not in state[NAMED_STATE_KEY]
+
 
     async def test_a_saved_agents_files_listed_at_the_root_are_held_to_the_people(self) -> None:
         """A saved agent bound to two files inside one app lists what the bound names at the root

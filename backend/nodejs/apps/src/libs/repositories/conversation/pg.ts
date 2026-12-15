@@ -1469,11 +1469,13 @@ export class PgConversationRepository
         .sort((a, b) => b[1] - a[1] || (a[0] < b[0] ? 1 : -1))
         .slice(0, limits.sessions)
         .map(([id]) => id);
-      // A row with no author is the owner's: only the owner added turns before authorship was stored.
+      // A row with no author is the owner's: only the owner added turns before authorship was stored. A participant's
+      // harness turn names them by `sender_id` alone: theirs, never the owner's words (NB-16).
       const words = await k.query<{ session_id: string }>(
         `/* pipeshub:conversation.content_candidate_words */ SELECT DISTINCT m.session_id FROM conversation.chat_messages m
           WHERE m.org_id = $1 AND m.session_id = ANY($2::text[]) AND m.removed_at IS NULL
             AND (m.author_user_id IS NULL OR m.author_user_id = $3::text) AND (m.requested_by IS NULL OR m.requested_by = $3::text)
+            AND (m.sender_id IS NULL OR m.sender_id = $3::text)
             AND m.message_type NOT IN ('tool_call', 'bot_response', 'error') AND m.content ILIKE $4
           LIMIT $5`,
         [k.orgId, ids, owner, like, limits.sessions + 1],
@@ -1496,6 +1498,7 @@ export class PgConversationRepository
             m.content, m.parts FROM conversation.chat_messages m
           WHERE m.org_id = $1 AND m.session_id = ANY($2::text[]) AND m.removed_at IS NULL
             AND (m.author_user_id IS NULL OR m.author_user_id = $3::text) AND (m.requested_by IS NULL OR m.requested_by = $3::text)
+            AND (m.sender_id IS NULL OR m.sender_id = $3::text)
             AND m.message_type IN ('bot_response', 'error') AND m.content ILIKE $4
           ORDER BY m.id DESC LIMIT $5`,
         [
