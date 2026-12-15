@@ -197,7 +197,6 @@ Neo4j:
   In-cluster only (Node calls these; no laptop port-forward needed):
   Query:     http://{{ include "pipeshub-ai.fullname" . }}:8000
   Indexing:  http://{{ include "pipeshub-ai.fullname" . }}:8091
-  Docling:   http://{{ include "pipeshub-ai.fullname" . }}:8081
 
 {{- if .Values.ingress.enabled }}
 

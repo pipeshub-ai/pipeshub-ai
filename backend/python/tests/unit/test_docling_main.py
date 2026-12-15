@@ -657,6 +657,11 @@ class TestHealthCheck:
 class TestRun:
     """Tests for the run function."""
 
+    @pytest.fixture(autouse=True)
+    def _no_bind_host_override(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        # PIPESHUB_BIND_HOST, set for host-based development, would replace the loopback default these tests pin.
+        monkeypatch.delenv("PIPESHUB_BIND_HOST", raising=False)
+
     def test_run_calls_uvicorn(self):
         """run() delegates to uvicorn.run with correct arguments."""
         from app.docling_main import run
@@ -683,7 +688,7 @@ class TestRun:
 
         mock_uvicorn.assert_called_once_with(
             "app.docling_main:app",
-            host="0.0.0.0",
+            host="127.0.0.1",
             port=8081,
             log_level="info",
             reload=False,
@@ -703,7 +708,7 @@ class TestRun:
 
         mock_uvicorn.assert_called_once_with(
             "app.docling_main:app",
-            host="0.0.0.0",
+            host="127.0.0.1",
             port=8081,
             log_level="info",
             reload=True,
@@ -723,7 +728,7 @@ class TestRun:
 
         mock_uvicorn.assert_called_once_with(
             "app.docling_main:app",
-            host="0.0.0.0",
+            host="127.0.0.1",
             port=8081,
             log_level="info",
             reload=False,

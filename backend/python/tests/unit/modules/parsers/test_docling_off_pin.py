@@ -103,7 +103,8 @@ SERVICE_REPINNED = {
     "DoclingService.health_check": "e116845d3e06f371",
     "_parse_task_done": "aebc5d2734270fc3",
 }
-SERVICE_ADDED: set[str] = set()  # only imports are added
+# The parse route's service-token check (#7977): a dependency of the endpoint, ahead of the lane code it leaves alone.
+SERVICE_ADDED: set[str] = {"require_parse_token"}
 
 
 def _lazy_import_split(modified: set[str]) -> tuple[set[str], set[str]]:
