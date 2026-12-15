@@ -384,6 +384,24 @@ async def test_a_marker_written_for_one_resume_skips_only_what_it_covers(redis_c
     assert await store.claim(cid, "t4", 0) is Claim.DONE  # an unstarted finish leaves the marker as it was
 
 
+async def test_the_marker_is_in_the_clock_of_the_claiming_process_not_the_servers(redis_config) -> None:
+    """Interruptions are stamped by the process that records them. A marker in the server's clock, running ahead of the
+    processes', would read newer than an interruption recorded after the resume began, and skip it."""
+    config, client, created = redis_config
+    (cid,) = _ids(created, 1)
+    _, done = _keys(cid)
+    store = await _store(config)
+    five_minutes_behind_the_server = int(time.time() * 1000) - 300_000
+    with patch("app.connectors.core.sync.resume_claim._now_ms", return_value=five_minutes_behind_the_server):
+        assert await store.claim(cid, "t1", 0) is Claim.ACQUIRED
+        assert await store.finish(cid, "t1", started=True)
+    assert int(await client.get(done)) == five_minutes_behind_the_server
+    # an interruption recorded after the resume began, in the processes' clock, is owed after this marker
+    assert await store.claim(cid, "t2", five_minutes_behind_the_server + 1) is Claim.ACQUIRED
+    await store.finish(cid, "t2", started=False)
+    await store.close()
+
+
 async def test_an_unreachable_store_is_found_in_one_health_check_not_per_connector() -> None:
     started = asyncio.get_running_loop().time()
     assert await ResumeClaimStore.open(_LOG, RedisConfig(host="127.0.0.1", port=1)) is None
@@ -576,9 +594,9 @@ async def test_many_connectors_per_pod_on_a_slow_store_do_not_exhaust_the_claim_
 
 
 async def test_a_finish_after_the_lease_lapsed_writes_the_marker_unless_a_peer_took_the_lease(redis_config) -> None:
-    """A holder whose store was unreachable past its lease still started the resume: when its finish gets through and
-    nobody holds the lease, the marker is written, so a peer looking later finds it done. If a peer holds the lease,
-    the finish says it is not ours and touches nothing."""
+    """A holder whose store was unreachable past its lease still started the resume: when its finish gets through the marker
+    is written, so a peer looking later finds it done. If a peer holds the lease, the finish says it is not ours and leaves
+    the lease alone; the marker is still written."""
     config, client, created = redis_config
     cid_a, cid_b = _ids(created, 2)
     store = await _store(config)
@@ -591,8 +609,10 @@ async def test_a_finish_after_the_lease_lapsed_writes_the_marker_unless_a_peer_t
     assert await store.claim(cid_b, "tok-a", 0) is Claim.ACQUIRED
     await asyncio.sleep(store.lease_seconds + 0.5)
     assert await store.claim(cid_b, "tok-peer", 0) is Claim.ACQUIRED  # a peer took the lapsed lease
-    assert await store.finish(cid_b, "tok-a", started=True) is False
-    assert await client.get(_keys(cid_b)[1]) is None and await client.get(_keys(cid_b)[0]) is not None
+    assert await store.finish(cid_b, "tok-a", started=True) is False, "the peer's lease is not ours"
+    # The resume this holder started is recorded whoever holds the lease now (a marker withheld would let that peer start
+    # the connector again); the peer's lease is left alone.
+    assert await client.get(_keys(cid_b)[1]) is not None and await client.get(_keys(cid_b)[0]) is not None
     await store.close()
 
 
