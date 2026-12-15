@@ -19,7 +19,8 @@ NEXT_RUN = re.compile(r"\b(npm run (build|dev)|next (build|dev|start))\b")
 FRONTEND = re.compile(
     r"(^|\s)(COPY|ADD)\s+(--\S+\s+)*frontend/|^WORKDIR\s+\S*frontend\b", re.MULTILINE
 )
-FRONTEND_CD = re.compile(r"\bcd\s+\S*frontend\b")
+# A script reaches the frontend tree by cd-ing into it or by copying it elsewhere first (the native bundle builds a copy).
+FRONTEND_REF = re.compile(r"(^|[\s\"'/}])frontend(/|\b)")
 
 
 def _tracked(pattern: str) -> list[Path]:
@@ -78,8 +79,11 @@ def dockerfile_findings(name: str, text: str) -> list[str]:
 
 
 def script_findings(name: str, text: str) -> list[str]:
-    """Each line of a script that starts Next.js from the frontend directory without the flag, unless the script exports it."""
-    if not FRONTEND_CD.search(text) or re.search(
+    """Each line of a script that runs Next.js on the frontend tree without the flag, unless the script exports it."""
+    code = "\n".join(
+        line for line in text.splitlines() if not line.lstrip().startswith("#")
+    )
+    if not FRONTEND_REF.search(code) or re.search(
         r"^\s*export\s+NEXT_TELEMETRY_DISABLED=[\"']?1\b", text, re.MULTILINE
     ):
         return []
@@ -128,6 +132,20 @@ class FindingsTest(unittest.TestCase):
         inline = "#!/bin/bash\n(cd frontend && NEXT_TELEMETRY_DISABLED=1 npm run build)\n# `next build` writes out/\n"
         self.assertEqual(script_findings("e2e.sh", inline), [])
 
+    def test_a_script_that_builds_a_copy_of_the_frontend_must_set_the_flag(
+        self,
+    ) -> None:
+        script = '#!/bin/bash\ncp -R "$repo/frontend" "$work/ui"\n(cd "$work/ui" && npm ci && npm run build)\n'
+        self.assertEqual(script_findings("build-node.sh", script), ["build-node.sh:3"])
+        exported = script.replace("\ncp", "\nexport NEXT_TELEMETRY_DISABLED=1\ncp", 1)
+        self.assertEqual(script_findings("build-node.sh", exported), [])
+
+    def test_a_frontend_named_only_in_a_comment_does_not_make_a_next_script(
+        self,
+    ) -> None:
+        script = "#!/bin/bash\n# unlike frontend/\ncd api && npm run build\n"
+        self.assertEqual(script_findings("api.sh", script), [])
+
 
 class RepositoryTest(unittest.TestCase):
     def test_every_dockerfile_frontend_stage_sets_the_flag_before_running_next(
@@ -145,7 +163,8 @@ class RepositoryTest(unittest.TestCase):
     def test_every_script_that_starts_next_exports_the_flag(self) -> None:
         findings = [
             f
-            for path in _tracked("deployment/**/*.sh")
+            for pattern in ("deployment/**/*.sh", "scripts/**/*.sh")
+            for path in _tracked(pattern)
             for f in script_findings(str(path.relative_to(ROOT)), path.read_text())
         ]
         self.assertEqual(findings, [])
