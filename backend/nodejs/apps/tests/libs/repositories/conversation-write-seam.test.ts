@@ -168,6 +168,8 @@ const fixtures = (): Record<string, string> => ({
   [join(FIX, 'chain-value-inner.ts')]: `export * from ${S};\nexport const helper = (): number => 1;`,
   [join(FIX, 'chain-value-middle.ts')]: `export * from './chain-value-inner';`,
   [join(FIX, 'r09_namespace_through_value_star_chain.ts')]: `export * as ns from './chain-value-middle';\nexport {};\n`,
+  [join(FIX, 'namespace-decl-barrel.ts')]: `import { ChatSession as Model } from ${S};\nexport namespace models { export const ChatSession = Model; }`,
+  [join(FIX, 'r10_namespace_of_namespace_declaration.ts')]: `export * as outer from './namespace-decl-barrel';\nexport {};\n`,
   [join(FIX, 'type-star-barrel.ts')]: `export type * from ${S};\nexport const helper = (): number => 1;`,
   [join(FIX, 'value-star-barrel.ts')]: `export * from ${S};\nexport const helper = (): number => 1;`,
   [join(FIX, 'n18_namespace_of_type_star_barrel.ts')]: `import * as b from './type-star-barrel';\nexport const f = () => b.helper();\nexport {};\n`,
@@ -283,6 +285,7 @@ describe('conversation write seam', function () {
       expect(analysis.of(join(FIX, 'r08_namespace_export_of_namespace_barrel.ts')).references, 'a namespace of a namespace of the model').to.not.be.empty;
       expect(analysis.of(join(FIX, 'r09_namespace_through_value_star_chain.ts')).references, 'a value star chain').to.not.be.empty;
       expect(analysis.of(join(FIX, 'n19_namespace_through_type_star_chain.ts')).references, 'a type-only star under a value star').to.be.empty;
+      expect(analysis.of(join(FIX, 'r10_namespace_of_namespace_declaration.ts')).references, 'a model inside a declared namespace').to.not.be.empty;
     });
     for (const name of Object.keys(NOT_WRITES)) {
       it(`finds no write in ${name}`, () => {

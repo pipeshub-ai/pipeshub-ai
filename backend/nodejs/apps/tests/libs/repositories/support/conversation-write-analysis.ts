@@ -316,11 +316,15 @@ export class ConversationWriteAnalysis {
     const out = new Set<ts.Symbol>();
     if (seen.has(module)) return out;
     seen.add(module);
-    const files = new Set((module.declarations ?? []).filter(ts.isSourceFile));
+    const own = module.declarations ?? [];
+    // A file module, or a `namespace` declared inside one: an export is its own when it is written inside it.
+    const inside = (d: ts.Declaration): boolean =>
+      own.some((m) => m.getSourceFile() === d.getSourceFile() && (ts.isSourceFile(m) || (d.pos >= m.pos && d.end <= m.end)));
+    const files = new Set(own.filter(ts.isSourceFile));
     for (const e of this.checker.getExportsOfModule(module)) {
       const declarations = e.declarations ?? [];
       // Only what this module itself declares or names; a star-exported symbol is counted through its star below.
-      if (!declarations.some((d) => files.has(d.getSourceFile()))) continue;
+      if (!declarations.some(inside)) continue;
       if (declarations.some((d) => ts.isTypeOnlyImportOrExportDeclaration(d))) continue;
       out.add(e.flags & ts.SymbolFlags.Alias ? this.checker.getAliasedSymbol(e) : e);
     }
