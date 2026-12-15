@@ -1391,7 +1391,7 @@ class TestJiraDataCenterSyncOrder:
         step = _steps(order)
         conn = _connector(
             JiraDataCenterConnector, data_source=MagicMock(), config_service=MagicMock(), _user_listing=None,
-            _user_read_unfinished=False, _listed_user_keys={"key-1"},
+            _user_read_unfinished=False, _listed_user_keys={"key-1"}, _seen_user_keys={"key-1"},
         )
         conn.drop_authenticator_link_if_listed = step("drop")
         conn._read_own_account = step("own", ("admin@corp.com", "key-admin"))
@@ -1402,6 +1402,8 @@ class TestJiraDataCenterSyncOrder:
         )
         conn._stored_app_users = []
         conn._link_app_users = partial(JiraDataCenterConnector._link_app_users, conn)
+        conn._without_unproven_handovers = partial(JiraDataCenterConnector._without_unproven_handovers, conn)
+        conn._handovers = partial(JiraDataCenterConnector._handovers, conn)
         self.listing = _creator_listing("creator@corp.com")
 
         async def fetch() -> list:

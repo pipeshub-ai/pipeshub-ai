@@ -635,6 +635,34 @@ class TestAnAddressGivenToANewAccount:
         assert [m[0] for m in calls.mock_calls if m[0] != "read"] == ["save", "remove", "link"]
         calls.save.assert_awaited_once_with("people_reread", {"accounts": json.dumps(["B"]), "generation": 1, "base": 0})
 
+    async def test_an_unproven_new_account_is_not_queued_for_reread_or_handed_to_the_groups(self) -> None:
+        """On the search fallback a deactivated old account is never shown, so the handover stays unproven on every
+        pass: the new account is left out before the reread queue, so no pass bumps its generation (each bump walks
+        every project's leveled issues), and its groups do not grant the address the old account still holds."""
+        old, new = _linked("JIRAUSER10001", "d@x.com", "node-old"), _linked("JIRAUSER10900", "d@x.com")
+        other = _linked("o-key", "o@x.com", "node-o")
+        c, calls = self._linking([old, other], [new, other])
+        c._user_bulk_incomplete = True
+        self._queue(c, calls, {"accounts": "[]", "generation": 4, "base": 0})
+        c.data_source = MagicMock()
+        c._read_server_version = AsyncMock()
+
+        async def fetch() -> list[AppUser]:
+            c._stored_app_users = [old, other]
+            return [new, other]
+
+        c._fetch_users = fetch
+        c._eligible_users = AsyncMock(side_effect=lambda users: users)
+        c._sync_user_groups = AsyncMock()
+
+        for _ in range(2):
+            await c._link_users_and_groups()
+
+        assert not [m for m in calls.save.await_args_list if m.args[0] == "people_reread"]
+        calls.remove.assert_not_awaited()
+        assert calls.link.await_args_list == [call([other])] * 2
+        assert c._sync_user_groups.await_args_list == [call([other])] * 2
+
     async def test_a_failed_removal_leaves_the_old_link_so_the_next_pass_tries_again(self) -> None:
         old, new = _linked("JIRAUSER10001", "d@x.com", "node-old"), _linked("JIRAUSER10900", "d@x.com")
         c, calls = self._linking([old], [new])

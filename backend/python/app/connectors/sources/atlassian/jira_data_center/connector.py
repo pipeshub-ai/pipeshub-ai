@@ -1167,9 +1167,10 @@ class JiraDataCenterConnector(JiraDataCenterPermissionsMixin, BaseConnector):
                         "The next sync reads it again"
                     )
                 jira_users = await self._eligible_users(jira_users)
+                jira_users, links = await self._without_unproven_handovers(jira_users)
                 self._newly_listed_user_keys = await self._note_newly_listed(jira_users)
                 if jira_users:
-                    await self._link_app_users(jira_users)
+                    await self._link_app_users(jira_users, links)
                     self.logger.info(f"👥 Synced {len(jira_users)} Jira users")
                 await self._withdraw_unlisted_app_users(jira_users)
             await self.register_authenticated_source_user(
@@ -1712,10 +1713,11 @@ class JiraDataCenterConnector(JiraDataCenterPermissionsMixin, BaseConnector):
             self._kept_after_refusal = []
             await self._read_server_version()
             jira_users = await self._eligible_users(await self._fetch_users())
+            jira_users, links = await self._without_unproven_handovers(jira_users)
             # Linked here, they are no longer new to the next sync: its re-read of their issues is saved first.
             await self._note_newly_listed(jira_users)
             if jira_users:
-                await self._link_app_users(jira_users)
+                await self._link_app_users(jira_users, links)
             await self._sync_user_groups(jira_users)
 
     async def _fetch_users(self) -> list[AppUser]:
@@ -2384,7 +2386,46 @@ class JiraDataCenterConnector(JiraDataCenterPermissionsMixin, BaseConnector):
             keys.update(members)
         return keys
 
-    async def _link_app_users(self, jira_users: list[AppUser]) -> None:
+    async def _without_unproven_handovers(self, jira_users: list[AppUser]) -> tuple[list[AppUser], list[Any]]:
+        """The listed accounts less those this run cannot link (``_link_app_users``: at an address whose one stored link
+        names another account, on a read that does not prove the handover), with the stored links read for it. Left out
+        before ``_note_newly_listed``, so an account not linked is not queued for reread (each queued account walks every
+        project's leveled issues, and a read that cannot prove the handover may repeat on every pass), and not handed to
+        the group sync, which would grant its groups to the address the old account still holds."""
+        if not jira_users:
+            return [], []
+        # Guests too: ``_stored_app_users`` lists org members only, and a link of a user with no org membership
+        # (written as a guest by another connector) changes hands the same way. A failed read raises.
+        links = await self.data_entities_processor.get_app_user_links(self.connector_id)
+        unproven = {id(new) for _old, new, proven in self._handovers(jira_users, links) if not proven}
+        if unproven:
+            self.logger.warning(f"{len(unproven)} Jira user(s) listed at an address another account is linked to are "
+                                "not linked this run: the user read is not complete and does not show that account "
+                                "deactivated")
+        return [u for u in jira_users if id(u) not in unproven], links
+
+    def _handovers(self, jira_users: list[AppUser], links: list[Any]) -> list[tuple[Any, AppUser, bool]]:
+        """(stored link, listed account, proven) for each address whose one stored link names another account than the
+        one account listed with it."""
+        listed: dict[str, list[AppUser]] = defaultdict(list)
+        for user in jira_users:
+            if user.email and user.source_user_id:
+                listed[user.email.lower()].append(user)
+        stored: dict[str, list[Any]] = defaultdict(list)
+        for link in links:
+            if link.email and link.source_user_id and link.id:
+                stored[link.email.lower()].append(link)
+        # shortcut: an address held by two accounts on either side is left as it was, since the email upsert cannot
+        # place two accounts on one address; revisit with links keyed by account.
+        complete = self._directory_read_complete() and self._user_listing is not None and not self._user_listing.is_cut
+        deactivated = self._seen_user_keys - self._listed_user_keys
+        return [
+            (stored[email][0], users[0], complete or stored[email][0].source_user_id in deactivated)
+            for email, users in listed.items()
+            if len(users) == 1 and len(stored.get(email, [])) == 1 and stored[email][0].source_user_id != users[0].source_user_id
+        ]
+
+    async def _link_app_users(self, jira_users: list[AppUser], links: list[Any] | None = None) -> None:
         """Link the listed accounts. An address whose one stored link names another account than the one account
         listed with it was given to a new user: Jira does not keep emails unique
         (https://support.atlassian.com/jira/kb/having-two-users-with-the-same-email-address-can-cause-email-problems-jraserver-9182/),
@@ -2399,33 +2440,13 @@ class JiraDataCenterConnector(JiraDataCenterPermissionsMixin, BaseConnector):
         it would move the address to it and take the old account's grants, ``SourceAccounts.before_link``). A failed
         removal raises before anything is linked, and the next pass finds the old link and tries again. The link itself
         is written by ``on_new_app_users`` as before. Groups, roles and projects are written again after this, and
-        issues naming the new account are read again because it is newly listed (``_note_newly_listed``)."""
-        listed: dict[str, list[AppUser]] = defaultdict(list)
-        for user in jira_users:
-            if user.email and user.source_user_id:
-                listed[user.email.lower()].append(user)
-        # Guests too: ``_stored_app_users`` lists org members only, and a link of a user with no org membership
-        # (written as a guest by another connector) changes hands the same way. A failed read raises.
-        links = await self.data_entities_processor.get_app_user_links(self.connector_id)
-        stored: dict[str, list[Any]] = defaultdict(list)
-        for link in links:
-            if link.email and link.source_user_id and link.id:
-                stored[link.email.lower()].append(link)
-        # shortcut: an address held by two accounts on either side is left as it was, since the email upsert cannot
-        # place two accounts on one address; revisit with links keyed by account.
-        complete = self._directory_read_complete() and self._user_listing is not None and not self._user_listing.is_cut
-        deactivated = self._seen_user_keys - self._listed_user_keys
-        handovers = [
-            (stored[email][0], users[0]) for email, users in listed.items()
-            if len(users) == 1 and len(stored.get(email, [])) == 1 and stored[email][0].source_user_id != users[0].source_user_id
-        ]
-        proven = [complete or old.source_user_id in deactivated for old, _new in handovers]
-        changes = [change for change, ok in zip(handovers, proven, strict=True) if ok]
-        unproven = {id(new) for (_old, new), ok in zip(handovers, proven, strict=True) if not ok}
-        if unproven:
-            self.logger.warning(f"{len(unproven)} Jira user(s) listed at an address another account is linked to are "
-                                "not linked this run: the user read is not complete and does not show that account "
-                                "deactivated")
+        issues naming the new account are read again because it is newly listed (``_note_newly_listed``). The passes
+        leave the unproven accounts out first (``_without_unproven_handovers``) and hand over the ``links`` read there."""
+        if links is None:
+            links = await self.data_entities_processor.get_app_user_links(self.connector_id)
+        handovers = self._handovers(jira_users, links)
+        changes = [(old, new) for old, new, proven in handovers if proven]
+        unproven = {id(new) for _old, new, proven in handovers if not proven}
         replaced = [old for old, _new in changes]
         # A new holder already linked at another address is not newly listed, yet its issues granted that address:
         # queued for reread before anything is removed, so a pass that fails midway still reads them.
