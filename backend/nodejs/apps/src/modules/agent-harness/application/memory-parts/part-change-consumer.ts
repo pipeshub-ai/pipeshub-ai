@@ -333,6 +333,8 @@ export class PartChangeConsumer {
     let attempt = 0;
     let outageWaits = 0;
     for (;;) {
+      // Stopped (during a wait, or before this try): nothing more is written; the delivery is left for redelivery.
+      if (this.stopping) return;
       try {
         this.settle(orgId, [item], await this.sync(orgId, [item]));
         return;
@@ -342,7 +344,6 @@ export class PartChangeConsumer {
           this.park(orgId, item.batch, 'poison', errorType);
           return;
         }
-        if (this.stopping) return;
         if (!(await this.storeAnswers())) {
           this.onParked('outage_wait', errorType);
           await this.untilStopped(
@@ -358,7 +359,7 @@ export class PartChangeConsumer {
           this.park(orgId, item.batch, 'retry_exhausted', errorType, attempt);
           return;
         }
-        await this.wait(wait);
+        await this.untilStopped(this.wait(wait), () => undefined);
       }
     }
   }

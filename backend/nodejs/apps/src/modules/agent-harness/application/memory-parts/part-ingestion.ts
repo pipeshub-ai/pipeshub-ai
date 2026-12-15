@@ -90,8 +90,16 @@ interface HolderState {
   agentKey: string | null;
 }
 
-/** Reads of a session that keeps changing under one sync; its next change's own sync carries on. */
+/** Writes one sync makes to catch up with a session or rows that keep changing under it, before it fails. */
 const SETTLE_ATTEMPTS = 3;
+
+/** A conversation kept changing under one sync: the sync fails and is tried again (a store answer, not poison). */
+export class PartStateUnsettledError extends Error {
+  constructor() {
+    super('the conversation kept changing while its parts were written');
+    this.name = 'PartStateUnsettledError';
+  }
+}
 
 /** A row's registration from one read of it: its text, revision, time said and author all come from that read. */
 const registrationFrom = (
@@ -179,7 +187,7 @@ export class PartIngestion {
       restated: number;
       messages: MessageDto[];
     }> = [];
-    await Promise.all(
+    const read = await Promise.allSettled(
       targets.map(async (target, index) => {
         const row = rows[index] ?? null;
         const state = row === null ? null : sessionState(row);
@@ -244,6 +252,14 @@ export class PartIngestion {
         work.push({ target, state, holders, targeted, restated, messages });
       }),
     );
+    // One conversation that failed fails the batch, but only after the others checked the state they wrote.
+    const failed = read.find(
+      (r): r is PromiseRejectedResult => r.status === 'rejected',
+    );
+    if (failed !== undefined) {
+      await this.settleAll(orgId, wrote);
+      throw failed.reason;
+    }
     if (work.length === 0) {
       await this.settleAll(orgId, wrote);
       return outcomes;
@@ -373,11 +389,7 @@ export class PartIngestion {
     }>,
   ): Promise<void> {
     let pending = ready.filter((w) => w.put.length > 0);
-    for (
-      let attempt = 0;
-      attempt < SETTLE_ATTEMPTS && pending.length > 0;
-      attempt += 1
-    ) {
+    for (let attempt = 0; pending.length > 0; attempt += 1) {
       const now = new Map(
         (
           await this.conversations.currentPartVersions(
@@ -415,6 +427,7 @@ export class PartIngestion {
         }
       }
       if (moved.length === 0) return;
+      if (attempt >= SETTLE_ATTEMPTS) throw new PartStateUnsettledError();
       await this.registry.putHolders(orgId, moved);
       pending = next;
     }
@@ -440,7 +453,7 @@ export class PartIngestion {
     written: HolderState,
   ): Promise<boolean> {
     let last = written;
-    for (let attempt = 0; attempt < SETTLE_ATTEMPTS; attempt += 1) {
+    for (let attempt = 0; ; attempt += 1) {
       const row = await this.conversations.findHarnessSession(sessionId, orgId);
       const state = row === null ? null : sessionState(row);
       if (state === null || !ingestsParts(state)) {
@@ -458,10 +471,11 @@ export class PartIngestion {
         want.agentKey === last.agentKey
       )
         return false;
+      // Never end on a write no read checked: the sync fails and is tried again.
+      if (attempt >= SETTLE_ATTEMPTS) throw new PartStateUnsettledError();
       await this.registry.setSessionState(orgId, sessionId, want);
       last = want;
     }
-    return false;
   }
 
   /** Of `ids`, the rows the store no longer has live in this conversation (deleted, retired, or never a part). */

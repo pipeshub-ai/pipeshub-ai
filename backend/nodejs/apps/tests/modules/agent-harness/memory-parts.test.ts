@@ -358,6 +358,46 @@ describe('memory parts (MEM-V2 V1.1 PR 3)', () => {
       expect(row!.saidAt).to.equal(5000);
     });
 
+    it('review #8109: a session that keeps changing under a sync fails it (retried), never acknowledges an unchecked state', async () => {
+      store.sessions.set('s1', { messages: turn('m1', 1000), projectId: 'p0' });
+      await ingestion.syncSession(ORG, 's1');
+      const read = store.findHarnessSession.bind(store);
+      let n = 0;
+      store.findHarnessSession = async (id: string) => {
+        const row = await read(id);
+        store.sessions.get('s1')!.projectId = `p${String((n += 1))}`; // moved again after every read
+        return row;
+      };
+      let failed = false;
+      await ingestion.syncSession(ORG, 's1').catch(() => (failed = true));
+      expect(failed).to.equal(true);
+    });
+
+    it('review #8109: when one conversation of a batch fails, the others still check the state they wrote', async () => {
+      store.sessions.set('a', { messages: turn('a', 1000), projectId: 'p1' });
+      store.sessions.set('b', { messages: turn('b', 2000) });
+      await ingestion.syncMany(ORG, [{ sessionId: 'a' }, { sessionId: 'b' }]);
+      store.sessions.get('a')!.projectId = 'p2';
+      const read = store.findHarnessSession.bind(store);
+      let first = true;
+      store.findHarnessSession = async (id: string) => {
+        const row = await read(id);
+        if (id === 'a' && first) {
+          first = false;
+          store.sessions.get('a')!.projectId = 'p3'; // moved again just after this sync read it
+        }
+        return row;
+      };
+      const list = store.listMessages.bind(store);
+      store.listMessages = (sessionId: string, q: Parameters<typeof list>[1]) =>
+        sessionId === 'b' ? Promise.reject(new ServiceUnavailableError('down')) : list(sessionId, q);
+      let failed = false;
+      await ingestion.syncMany(ORG, [{ sessionId: 'a' }, { sessionId: 'b' }]).catch(() => (failed = true));
+      expect(failed).to.equal(true);
+      const held = await registry.holdersOfSession(ORG, 'a');
+      expect(held.length === 2 && held.every((h) => h.projectId === 'p3')).to.equal(true);
+    });
+
     it('a targeted change reads only its rows; a removed one leaves, the content row with it', async () => {
       store.sessions.set('s1', { messages: turn('m1', 1000) });
       await ingestion.syncSession(ORG, 's1');
@@ -449,8 +489,9 @@ describe('memory parts (MEM-V2 V1.1 PR 3)', () => {
       await consumer.handle(message); // resolves: the broker acknowledges it and never delivers it again
       expect([attempts, parked]).to.deep.equal([1, ['poison:PartPoisonError']]);
       expect(lines.map(([m]) => m)).to.deep.equal(['memory_parts.change_parked']);
+      // The line names the class, never the content that could not be processed.
+      expect(JSON.stringify(lines)).to.not.include('I live in');
       lines.length = 0;
-      expect(JSON.stringify(lines)).to.not.include('poison');
       failure = new ServiceUnavailableError('Database is unavailable');
       attempts = 0;
       await consumer.handle(message);

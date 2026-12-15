@@ -248,8 +248,9 @@ describe('memory parts: retry by default, never crash the consumer (QA-P3-1, QA-
   });
 
   it('review #8109: stop ends an outage wait and leaves its delivery unacknowledged; a consumer whose setup fails is released', async () => {
+    let tries = 0;
     const consumer = new PartChangeConsumer(
-      { syncMany: () => Promise.reject(new ServiceUnavailableError('down')) } as unknown as PartIngestion,
+      { syncMany: () => ((tries += 1), Promise.reject(new ServiceUnavailableError('down'))) } as unknown as PartIngestion,
       () => ({}) as never,
       silentHarnessLogger,
       1,
@@ -263,8 +264,12 @@ describe('memory parts: retry by default, never crash the consumer (QA-P3-1, QA-
       () => 'left for redelivery',
     );
     await new Promise((r) => setTimeout(r, 30));
+    const triesBeforeStop = tries;
     await consumer.stop();
     expect(await handled).to.equal('left for redelivery');
+    // Nothing is tried after stop: the outage wait it ended starts no further sync.
+    await new Promise((r) => setTimeout(r, 30));
+    expect(tries).to.equal(triesBeforeStop);
 
     let disconnected = 0;
     const failing = new PartChangeConsumer(

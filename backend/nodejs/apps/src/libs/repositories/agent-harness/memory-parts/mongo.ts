@@ -100,18 +100,24 @@ export class MongoPartRegistry implements PartRegistry {
     const first = known ?? (await this.holdersByIds(ids, undefined));
     const plan = planPut(orgId, items, first);
     if (!isReplicaSet()) {
-      // Without transactions a current holder can name a content row a concurrent cleanup removed: it is put again.
-      const unchanged = items.filter(
-        ({ holder }) =>
-          !plan.changed.has(
-            holderId(orgId, holder.sessionId, holder.messageId),
-          ),
+      // Without transactions a current holder can name a content row a concurrent cleanup removed: only that content
+      // is written again. Its holder is not (a newer registration may have replaced it since it was read); content no
+      // holder names after all is removed by `repairOrphans`.
+      // Current holders only: one left alone because a later revision is stored names no content of this put.
+      const stored = new Map(
+        first.map((h) => [holderId(orgId, h.sessionId, h.messageId), h]),
       );
-      const todo = [
-        ...plan.changed.values(),
-        ...(await this.withoutContent(orgId, unchanged)),
-      ];
-      if (todo.length > 0) await this.putStandalone(orgId, todo);
+      const unchanged = items.filter((item) => {
+        const before = stored.get(
+          holderId(orgId, item.holder.sessionId, item.holder.messageId),
+        );
+        return before !== undefined && holderCurrent(before, item);
+      });
+      const missing = await this.withoutContent(orgId, unchanged);
+      if (missing.length > 0)
+        await this.ensureContents(orgId, missing, undefined);
+      if (plan.changed.size > 0)
+        await this.putStandalone(orgId, [...plan.changed.values()]);
       return;
     }
     if (plan.changed.size === 0) return;
