@@ -14755,6 +14755,48 @@ describe('Enterprise Search Controller', () => {
         fetchStub.restore()
       })
 
+      it('hands a 404 from the query service to the error middleware with its reason, not a bare status', async () => {
+        const fetchStub = sinon.stub(globalThis, 'fetch').resolves(
+          new Response(JSON.stringify({ detail: 'Attachment not found' }), { status: 404, headers: { 'content-type': 'application/json' } }),
+        )
+        const res = createMockResponse()
+        const next = createMockNext()
+
+        await deleteChatAttachment(createMockAppConfig())(
+          createMockRequest({ params: { recordId: 'my-record-id' }, headers: { authorization: 'Bearer tok' } }),
+          res,
+          next,
+        )
+
+        expect(res.end.called).to.equal(false)
+        expect(next.calledOnce).to.equal(true)
+        expect(next.firstCall.args[0].statusCode).to.equal(404)
+        expect(next.firstCall.args[0].message).to.equal('Attachment not found')
+        fetchStub.restore()
+      })
+
+      // 500 maps to a 502 and 503 to itself: either way the route answers as before, with the status and no body.
+      for (const status of [500, 503]) {
+        it(`answers a query-service ${status} with that ${status} and no body, as before`, async () => {
+          const fetchStub = sinon.stub(globalThis, 'fetch').resolves(
+            new Response(JSON.stringify({ detail: 'boom' }), { status, headers: { 'content-type': 'application/json' } }),
+          )
+          const res = createMockResponse()
+          const next = createMockNext()
+
+          await deleteChatAttachment(createMockAppConfig())(
+            createMockRequest({ params: { recordId: 'my-record-id' }, headers: { authorization: 'Bearer tok' } }),
+            res,
+            next,
+          )
+
+          expect(next.called).to.equal(false)
+          expect(res.status.calledWith(status)).to.equal(true)
+          expect(res.end.calledOnce).to.equal(true)
+          fetchStub.restore()
+        })
+      }
+
       it("sends the request's id and writes its call line", async () => {
         const fetchStub = sinon.stub(globalThis, 'fetch').resolves({ status: 204, ok: true } as Response)
         const debug = sinon.stub(Logger.prototype, 'debug')
