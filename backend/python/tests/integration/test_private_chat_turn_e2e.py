@@ -1369,6 +1369,18 @@ class TestThePartialAnswerNote:
         assert _RecordingGate.asked == [["rec-plan-0009"]], "the whole record was read"
         assert PARTIAL_ANSWER_NOTE not in events["RUN_FINISHED"][0]["result"]["answer"]
 
+    async def test_a_neighbour_shown_in_part_beside_a_whole_read_adds_no_note(self) -> None:
+        # Live: a short charter read to its end, with other records' best passages beside it, still ended "This
+        # answer covers only the parts of the document that were read". The note is about the document asked about.
+        from app.agents.agent_loop.private_turn import PARTIAL_ANSWER_NOTE
+
+        model = _Model()
+        events = await _turn({"query": self.SUMMARY, "chatMode": "internal_search"}, model,
+                             prefetch=_sized_prefetch("AAAAAAAB", 70, items=6))
+        assert _RecordingGate.asked == [["rec-plan-0009"]], "the whole record was read"
+        assert "Finding" in _humans(model.calls[0])[-1], "the audit report's passage is beside the read, in part"
+        assert PARTIAL_ANSWER_NOTE not in events["RUN_FINISHED"][0]["result"]["answer"]
+
 
 class TestHindiWholeDocumentRequests:
     """A Devanagari or Hinglish summary or list request is a whole-document request on a cpu turn: it gets the server

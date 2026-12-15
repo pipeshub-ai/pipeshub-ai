@@ -1033,6 +1033,7 @@ async def read_whole_target(context: AgentContext, goal: Goal, *, log: logging.L
         execute_fetch_record,
     )
     from app.agents.agent_loop.private_turn import (
+        PARTIAL_EVIDENCE_STATE_KEY,
         WHOLE_READ_FALLBACK_STATE_KEY,
         WHOLE_READ_HISTORY_STATE_KEY,
         WHOLE_READ_TARGET_STATE_KEY,
@@ -1068,6 +1069,9 @@ async def read_whole_target(context: AgentContext, goal: Goal, *, log: logging.L
     fallback = state.pop(WHOLE_READ_FALLBACK_STATE_KEY, None)
     if read:
         part = f"{WHOLE_READ_NOTE}\n{read.strip()}"
+        # The answer is about the record read: the others' best passages beside it are context, so only the read decides
+        # the partial note (a read that stopped short still sets it, `PARTIAL_READ_STATE_KEY`).
+        state[PARTIAL_EVIDENCE_STATE_KEY] = {record_id} & set(state.get(PARTIAL_EVIDENCE_STATE_KEY) or ())
     else:
         part = WHOLE_DOCUMENT_HINT
         if fallback is not None:
