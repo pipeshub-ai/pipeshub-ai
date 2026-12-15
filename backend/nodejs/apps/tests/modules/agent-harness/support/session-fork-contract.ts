@@ -681,6 +681,7 @@ export function describeSessionForkContract<Tx>(name: string, createBackend: () 
           ],
         });
         const outcome = await world.service().fork({ orgId, sessionId, actorId: owner, requestKey: `m-${String(memoryOff)}`, authorization: bearer(owner) });
+        expect(outcome.sessionId, 'a new conversation').to.not.equal(sessionId);
         expect(await world.backend.conversation(outcome.sessionId), `the fork is stored (${String(memoryOff)})`).to.not.equal(null);
         expect(await world.backend.memoryOff(outcome.sessionId), `memory off ${String(memoryOff)}`).to.equal(memoryOff);
       }

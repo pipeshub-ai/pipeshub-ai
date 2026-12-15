@@ -422,7 +422,14 @@ const writeMessageFields = async (
       ));
     seen = undefined;
     if (!before) return { matched: false, textChanged: false };
-    const changed = textOf(textAfter(before, fields, unset)) !== textOf(before);
+    // A positional path (`parts.$.content`) names an element only the server resolves: taken as new text, so the
+    // revision moves and readers re-read (a notice too many, never one too few).
+    const positional = [...Object.keys(fields), ...unset].some(
+      (path) =>
+        isTextPath(path) && path.split('.').some((key) => key.startsWith('$')),
+    );
+    const changed =
+      positional || textOf(textAfter(before, fields, unset)) !== textOf(before);
     const result = await ChatSessionMessage.updateOne(
       {
         ...where,
@@ -473,8 +480,10 @@ const textAfter = (
       node = node[key] as Record<string, unknown>;
     }
     if (!remove) node[last] = plain(value);
-    else if (Array.isArray(node)) node[Number(last)] = null;
-    else Reflect.deleteProperty(node, last);
+    // MongoDB leaves an array alone when the unset index is past its end.
+    else if (Array.isArray(node)) {
+      if (Number(last) < node.length) node[Number(last)] = null;
+    } else Reflect.deleteProperty(node, last);
   };
   for (const [path, value] of Object.entries(fields))
     if (isTextPath(path)) at(path, value, false);
