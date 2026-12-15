@@ -14,6 +14,7 @@ import {
   resolveStorageS3ForcePathStyle,
 } from '../../../../src/modules/storage/providers/s3-client'
 import AmazonS3Adapter from '../../../../src/modules/storage/providers/s3.provider'
+import { envGuard } from '../../../helpers/env-guard'
 
 const VARS = [
   'PIPESHUB_STORAGE_S3_ENDPOINT',
@@ -26,18 +27,19 @@ const VARS = [
 ]
 
 let warn: sinon.SinonStub
-const saved: Record<string, string | undefined> = {}
 
 describe('createS3Service storage endpoint variables', () => {
+  const env = envGuard()
   beforeEach(() => {
-    for (const v of VARS) { saved[v] = process.env[v]; delete process.env[v] }
+    env.snapshot()
+    for (const v of VARS) delete process.env[v]
     resetLegacyEndpointWarning()
     warn = sinon.stub(Logger.prototype, 'warn')
     sinon.stub(S3Client.prototype, 'send').resolves({})
   })
   afterEach(() => {
     sinon.restore()
-    for (const v of VARS) { if (saved[v] === undefined) delete process.env[v]; else process.env[v] = saved[v] }
+    env.restore()
   })
 
   async function build() {
