@@ -22,6 +22,7 @@ import sys
 from functools import lru_cache
 from pathlib import Path
 from typing import Any
+from urllib.parse import unquote
 
 import referencing.exceptions
 import yaml
@@ -142,6 +143,9 @@ def _closed_objects(node: Any, path: tuple[Any, ...] = ()) -> list[tuple[Any, ..
 
 def _at(node: Any, path: tuple[Any, ...]) -> Any:
     for step in path:
+        if isinstance(node, list) and isinstance(step, str):
+            # A pointer token is a string; in a list it is an index, as referencing reads it. A dict key "0" stays a key.
+            step = int(step) if step.isdigit() else None
         if (isinstance(node, dict) and step in node) or (
             isinstance(node, list) and isinstance(step, int) and step < len(node)
         ):
@@ -152,12 +156,17 @@ def _at(node: Any, path: tuple[Any, ...]) -> Any:
 
 
 def _referenced(spec: dict[str, Any], node: Any) -> Any:
-    """``node`` with its local ``$ref`` chain followed: a closed object an extension swaps for a reference to a closed
-    schema stays closed."""
+    """``node`` as Draft 7 reads it: a ``$ref`` chain followed to the schema it ends at, ignoring every keyword beside a
+    ``$ref``. A reference this check cannot follow (``#`` itself, another document) or that repeats resolves to nothing,
+    so an extension cannot pass a closed object off as a reference it does not resolve to a closed schema."""
     seen: set[str] = set()
-    while isinstance(node, dict) and isinstance(ref := node.get("$ref"), str) and ref.startswith("#/") and ref not in seen:
+    while isinstance(node, dict) and "$ref" in node:
+        ref = node["$ref"]
+        if not isinstance(ref, str) or not ref.startswith("#/") or ref in seen:
+            return None
         seen.add(ref)
-        node = _at(spec, tuple(p.replace("~1", "/").replace("~0", "~") for p in ref[2:].split("/")))
+        # Percent-decoded before splitting, as referencing resolves it when a body is checked.
+        node = _at(spec, tuple(p.replace("~1", "/").replace("~0", "~") for p in unquote(ref[2:]).split("/")))
     return node
 
 
@@ -193,7 +202,7 @@ def merged_spec(base: dict[str, Any], overlays: list[Path], fragments: list[Path
         spec = merge_fragment(spec, _read_yaml(path))
     for path in _closed_objects(base):
         node = _at(spec, path)
-        if isinstance(node, dict) and node.get("additionalProperties") is not False and not (
+        if isinstance(node, dict) and not (
             isinstance(target := _referenced(spec, node), dict) and target.get("additionalProperties") is False
         ):
             raise ValueError(f"an OpenAPI extension loosens additionalProperties at {'/'.join(map(str, path))}")

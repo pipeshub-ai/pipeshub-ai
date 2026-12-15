@@ -91,6 +91,19 @@ export async function inMongoTransaction<T>(
 }
 
 /**
+ * The unit-of-work handle the conversation repository takes, for a handle or the driver session a caller holds; none
+ * (a write outside a transaction) is a handle with no session.
+ */
+export const asMongoTx = (
+  handle: Tx | ClientSession | null | undefined,
+): Tx => {
+  if (handle === null || handle === undefined) return new MongoTx();
+  return (handle as Partial<Tx>).store === undefined
+    ? mongoTx(handle as ClientSession)
+    : (handle as Tx);
+};
+
+/**
  * The driver session of a handle a Mongo store method was given: the port's `Tx`, or (from the store's own code) the
  * session itself.
  */

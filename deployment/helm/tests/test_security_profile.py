@@ -81,7 +81,9 @@ def profile(docs: list[dict[str, Any]]) -> dict[str, Any]:
         "sandbox_mode": env(app).get("SANDBOX_MODE"),
         "app_kafka_sasl": "KAFKA_SASL_MECHANISM" in env(app),
         "kafka_protocols": env(containers(kafka)["kafka"])["KAFKA_LISTENER_SECURITY_PROTOCOL_MAP"],
-        "kafka_init": sorted(c["name"] for c in kafka["spec"]["template"]["spec"].get("initContainers", [])),
+        # The ZooKeeper wait is startup ordering, not part of the security profile (test_kafka_waits_for_zookeeper.py).
+        "kafka_init": sorted(c["name"] for c in kafka["spec"]["template"]["spec"].get("initContainers", [])
+                             if c["name"] != "wait-for-zookeeper"),
         "mongo_pod": mongo["spec"]["template"]["spec"].get("securityContext", {}),
         "mongo_keyfile": mongo_containers["keyfile"].get("securityContext", {}),
         "mongo_server": mongo_containers["mongodb"].get("securityContext", {}),

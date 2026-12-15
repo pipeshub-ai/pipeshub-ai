@@ -5,6 +5,11 @@ import {
 } from '../src/libs/utils/session-end-replay';
 import { setSeatGuard } from '../src/libs/edition/seat-guard';
 import { setSignInGate } from '../src/libs/edition/sign-in-gate';
+import {
+  setStorageReplicaProblemReader,
+  storageReplicaProblem,
+  type StorageReplicaProblemReader,
+} from '../src/modules/storage/utils/replicas';
 import { recordOrgHarnessReader } from '../src/modules/agent-harness/config';
 import { installOrgLifecycleService } from '../src/modules/user_management/services/org-lifecycle.service';
 import { installOrgEraser } from '../src/modules/user_management/janitor/org-purge.task';
@@ -444,6 +449,7 @@ describe('Application', () => {
     // initialize() installs the edition's seat and sign-in gates; later tests in this worker expect the no-op ones.
     setSeatGuard();
     setSignInGate();
+    setStorageReplicaProblemReader();
     // and the per-org harness reader and the org erase services, which reach the live stores; later tests in this
     // worker expect none
     recordOrgHarnessReader(null);
@@ -525,6 +531,32 @@ describe('Application', () => {
       expect(mountRawRoutes.calledBefore(mountRoutes)).to.be.true;
       expect(mountRoutes.calledOnce).to.be.true;
       expect(startWorkers.calledOnce).to.be.true;
+    });
+
+    it("installs the boot hooks' storage replica reader before the storage container's start-up check", async () => {
+      const app = new Application();
+      stubAllContainers(sandbox);
+      sandbox.stub(oauthProviderModule, 'registerOAuthTokenService');
+      const reader = sinon.stub<
+        Parameters<StorageReplicaProblemReader>,
+        ReturnType<StorageReplicaProblemReader>
+      >().resolves('the boot hooks reader answered');
+      // The container's start-up log asks the shared check, as StorageContainer.initialize does.
+      let startUpAnswer: string | null = null;
+      (StorageContainer.initialize as sinon.SinonStub).callsFake(async () => {
+        startUpAnswer = await storageReplicaProblem({} as never);
+        return createMockInversifyContainer();
+      });
+      const boot = editionBoot as { storageReplicaProblemReader?: StorageReplicaProblemReader };
+      boot.storageReplicaProblemReader = reader;
+      try {
+        await app.initialize();
+      } finally {
+        delete boot.storageReplicaProblemReader;
+      }
+
+      expect(startUpAnswer).to.equal('the boot hooks reader answered');
+      expect(reader.calledOnce).to.be.true;
     });
 
     it('should initialize all containers and configure the app', async () => {

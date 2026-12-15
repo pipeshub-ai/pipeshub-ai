@@ -875,7 +875,12 @@ const redactForViewer = async <M extends object>(
         known,
         ...(chat?.initiator !== undefined && { ownerId: chat.initiator }),
         perRecordFor: unlabelledAnswers,
-        perRecordView: async <R extends object>(list: R[], settled: Readable) =>
+        perRecordView: async <R extends object>(
+          list: R[],
+          settled: Readable,
+          _appConfig: AppConfig | undefined,
+          chat: { agentChat: boolean },
+        ) =>
           redactWithTurns(
             appConfig,
             viewerOf(
@@ -887,7 +892,7 @@ const redactForViewer = async <M extends object>(
             ownerOf as unknown as (
               message: ViewerMessage,
             ) => string | undefined,
-            { known: settled, run: rows, sessionId: sid },
+            { known: settled, run: rows, sessionId: sid, ...chat },
           ),
       },
     );
@@ -977,7 +982,12 @@ const redactPageForViewer = async <M extends object>(
       // The per-record view for the answers no label decided alone, each with its turn; the rest as their label and
       // the reader check have them.
       perRecordFor: unlabelledAnswers,
-      perRecordView: async <R extends object>(list: R[], known: Readable) =>
+      perRecordView: async <R extends object>(
+        list: R[],
+        known: Readable,
+        _appConfig: AppConfig | undefined,
+        chat: { agentChat: boolean },
+      ) =>
         pickFrom(
           list,
           all,
@@ -998,6 +1008,7 @@ const redactPageForViewer = async <M extends object>(
               trailUnknown: edges.trailUnknown,
               checkFailed,
               provenance: true,
+              ...chat,
               // The harness decided the citations of this page's messages for the viewer; rows read past its edges it never saw.
               ...(citationsDecided && {
                 citationsDecided: (m: ViewerMessage) => page.has(m),
@@ -1358,8 +1369,10 @@ export const uploadChatAttachments =
  * Fire-and-forget endpoint called by the frontend when the user removes an
  * attachment chip after its upload has completed. The Node.js layer simply
  * proxies to the Python Query service which handles graph cleanup.
- * Errors are NOT surfaced to the client — the chip is already gone from the
- * UI and a failed delete would only create a confusing error toast.
+ * A failure is answered with the query service's status, as it always was.
+ * A 4xx also carries the service's reason, so an API caller can tell a missing
+ * attachment from a refused delete; the web app asks for no error toast, since
+ * the chip is already gone from the UI.
  */
 export const deleteChatAttachment =
   (appConfig: AppConfig) =>
@@ -1388,6 +1401,22 @@ export const deleteChatAttachment =
         method: 'DELETE',
         headers: injectRequestHeaders(forwardHeaders),
       });
+      if (!aiRes.ok) {
+        // A bare status left API callers without a reason. A 5xx is answered as every relay answers a failing
+        // service (a 500 is a 502, a 503 stays a 503), with a body; a 4xx carries its reason when the mapping keeps
+        // its status, and is answered bare otherwise.
+        const data: unknown = await aiRes.json().catch(() => undefined);
+        const mapped = handleBackendError(
+          { statusCode: aiRes.status, data },
+          'Delete Chat Attachment',
+        );
+        if (
+          aiRes.status >= 500 ||
+          (mapped as { statusCode?: number }).statusCode === aiRes.status
+        ) {
+          throw mapped;
+        }
+      }
       res.status(aiRes.status || 204).end();
     } catch (error: any) {
       next(handleBackendError(error, 'Delete Chat Attachment'));
@@ -3906,6 +3935,7 @@ export const updateTitle = async (
     if (!conversation) {
       throw new NotFoundError('Conversation not found');
     }
+    await conversationExtensions().events.conversationRenamed(req);
 
     const response = {
       conversation: {
@@ -4111,6 +4141,7 @@ const runFork = async (
         tx,
         artifacts,
         rowFilter,
+        callerIdentityOf(req),
       ),
     );
     // After the commit: a redaction that cleared the source after the copy read it. A fork whose repair failed is

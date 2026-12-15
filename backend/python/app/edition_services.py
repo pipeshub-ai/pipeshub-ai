@@ -374,6 +374,18 @@ async def read_effective_ai_models(
     raise ValueError("the stored AI model settings are not a JSON object")
 
 
+async def effective_ai_models_cached_at(config_service: "ConfigurationService", org_id: str) -> float | None:
+    """When the copy of the document ``read_effective_ai_models`` just read for ``org_id`` was read from the store
+    (monotonic seconds); ``None`` when that is not known, which the AI-mode resolver takes as the oldest a copy may be.
+
+    OSS: the deployment's one document, whatever the org.
+    """
+    from app.config.constants.service import config_node_constants
+
+    cached_at = getattr(config_service, "cached_at", None)
+    return cached_at(config_node_constants.AI_MODELS.value) if callable(cached_at) else None
+
+
 def get_group_membership_resolver(container: Any) -> "GroupMembershipResolver":  # noqa: ANN401 - an untyped dependency-injection object
     """Resolves a person's IdP group ids for identity forwarding to a model gateway.
 

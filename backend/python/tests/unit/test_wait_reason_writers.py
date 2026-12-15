@@ -98,6 +98,8 @@ WRITERS: dict[tuple[str, str, str], int] = {
     ('connectors/sources/local_repo/store.py', 'dict', "'too_many_files'"): 1,
     ('connectors/sources/local_repo/store.py', 'dict', 'exc.reason'): 4,
     ('connectors/sources/local_repo/store.py', 'dict', 'reason'): 1,
+    ('connectors/sources/s3/base_connector.py', 'keyword', '_skip_reason(code)'): 1,  # a log field: why init skipped a bucket
+    ('connectors/sources/s3/base_connector.py', 'keyword', 'reason'): 1,  # a log field: why a sync skipped a bucket or folder
     ('connectors/sources/web/connector.py', 'keyword', 'failed_page_reason(site_status)'): 1,
     ('connectors/sources/web/connector.py', 'keyword', 'reason'): 1,
     ('connectors/sources/web/connector.py', 'keyword', 'reason or failed_page_reason(status_code)'): 1,
@@ -118,6 +120,7 @@ WRITERS: dict[tuple[str, str, str], int] = {
     ('events/processor.py', 'subscript', 'reason'): 1,
     ('indexing_main.py', 'dict', 'CONNECTOR_OFF'): 3,
     ('indexing_main.py', 'dict', 'CONNECTOR_REMOVED'): 1,
+    ('indexing_main.py', 'dict', 'None'): 1,  # the stranded sweep releases a manual connector's parked records (clears CONNECTOR_OFF)
     ('indexing_main.py', 'dict', 'RECOVERY_REQUEUED'): 2,
     ('indexing_main.py', 'dict', 'RECOVERY_RETRY'): 1,
     ('indexing_main.py', 'subscript', 'refresh_intent.REFRESH_EXPIRED_REASON'): 1,
@@ -346,7 +349,7 @@ WRITERS: dict[tuple[str, str, str], int] = {
     ('services/messaging/kafka/consumer/indexing_consumer.py', 'dict', "'no_retry_tracker'"): 1,
     ('services/messaging/kafka/consumer/indexing_consumer.py', 'dict', "'terminal'"): 1,
     ('services/messaging/kafka/handlers/entity.py', 'dict', 'CONNECTOR_OFF'): 1,
-    ('services/messaging/kafka/handlers/entity.py', 'dict', 'None'): 1,
+    ('services/messaging/kafka/handlers/entity.py', 'dict', 'None'): 2,  # clearing CONNECTOR_OFF: the turn-on re-queue, and its release under manual indexing
     ('services/messaging/kafka/handlers/entity.py', 'keyword', 'CONNECTOR_OFF'): 1,
     ('services/messaging/kafka/handlers/record.py', 'dict', "'nothing_to_rerun'"): 1,
     ('services/messaging/kafka/handlers/record.py', 'dict', "'stage_rerun'"): 1,
@@ -354,6 +357,7 @@ WRITERS: dict[tuple[str, str, str], int] = {
     ('services/messaging/kafka/handlers/record.py', 'dict', 'prior_reason'): 1,
     ('services/messaging/kafka/handlers/record.py', 'dict', 'prior_reason if isinstance(prior_reason, str) and prior_reason else None'): 2,
     ('services/messaging/kafka/handlers/record.py', 'dict', 'reason'): 2,  # the second: `_note_outage_wait`, the waiting text of a still-QUEUED record
+    ('services/messaging/kafka/handlers/record.py', 'keyword', "'auto_index_off'"): 1,  # the run note of a queued event skipped after automatic indexing was turned off
     ('services/messaging/kafka/handlers/record.py', 'keyword', 'outage.reason'): 1,  # the queued reason of an outage hand-back (`retry_reason` stores it)
     ('services/messaging/kafka/handlers/record.py', 'keyword', "'connector_inactive'"): 1,
     ('services/messaging/kafka/handlers/record.py', 'keyword', "'connector_missing'"): 1,

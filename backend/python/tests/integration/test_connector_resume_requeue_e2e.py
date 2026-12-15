@@ -29,7 +29,7 @@ import logging
 import os
 import uuid
 from typing import TYPE_CHECKING
-from unittest.mock import MagicMock, patch
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
@@ -231,6 +231,7 @@ async def test_pause_and_resume_requeue_only_what_the_pause_parked(graph: IGraph
         producer = _RecordingProducer()
         container = MagicMock()
         container.messaging_producer = producer
+        container.config_service.return_value.get_config = AsyncMock(return_value={})  # manual indexing off
         service = EntityEventService(logger, graph, container)
 
         await _set_active(graph, connector_id, False)

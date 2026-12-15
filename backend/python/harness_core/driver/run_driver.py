@@ -42,6 +42,7 @@ from harness_core.journal.types import (
 )
 from harness_core.kernel.durable.capability import (
     CAPABILITY_LOST,
+    capability_schedule,
     capability_waits,
     recheck_delay,
 )
@@ -50,6 +51,7 @@ from harness_core.kernel.durable.driver import (
     Disposition,
     DispositionStatus,
     DurableKernel,
+    attempts_exhausted,
 )
 from harness_core.kernel.durable.lease import JournalGone, Lease, while_leased
 from harness_core.kernel.durable.ports import allow_all
@@ -303,80 +305,83 @@ class RunDriver:
         except Exception as exc:
             log.error("run.assembly_failed", exc=exc, errorType=type(exc).__name__)
             return await self._build_failed(attempt)
-        schemas = runtime.tools.schemas()
-        # A shaper builds the system prompt each turn, after the pre-run steps decide the goal it is written for: no
-        # prompt exists yet to count, and 0 read as "an empty prompt" (R43MCP-FU-5). The host logs the first one sent.
-        system: dict[str, object] = (
-            {"systemChars": len(runtime.system or "")} if runtime.shaper is None or runtime.system else {"system": "per_turn"}
-        )
-        log.info(
-            "run.assembled",
-            tools=len(schemas or []),
-            **system,
-            capabilityCheck=runtime.capability_check is not None,
-            ms=round((self.clock.suspend_aware() - started) * 1000),
-        )
-        kernel = DurableKernel(
-            journal=self.journal,
-            content=runtime.content,
-            model=runtime.model,
-            tools=runtime.tools,
-            clock=self.clock,
-            checkpoints=self.checkpoints,
-            live=self.live if self.live is None or runtime.live is None else runtime.live(self.live),
-            approval=runtime.approval,
-            ledger=runtime.ledger,
-            level_events=runtime.level_events,
-            interactions=self.interactions,
-            connect=runtime.connect,
-            cancel_wakeup=self.cancel_wakeup,
-            pre_run=runtime.pre_run,
-            post_run=runtime.post_run,
-            after_run=runtime.after_run,
-            pre_run_gate=runtime.pre_run_gate,
-            turn_hook=runtime.turn_hook,
-            capability_check=runtime.capability_check,
-            prepare_calls=runtime.prepare_calls,
-            mcp_pins=runtime.mcp_pins,
-            presenter=runtime.presenter,
-            shaper=runtime.shaper,
-            review=runtime.review,
-            verify=runtime.verify,
-            restore=runtime.restore,
-            inputs=runtime.inputs,
-            history=runtime.history,
-            audience=runtime.audience,
-            answers_only_history=runtime.answers_only_history,
-            pinned_history=runtime.pinned_history,
-            children=self.children,
-            delegation=runtime.delegation,
-            director=runtime.director,
-            child_result=runtime.child_result,
-            child_workspaces=self.child_workspaces,
-            context=runtime.context,
-            compactor=runtime.compactor,
-            auto_compact=runtime.auto_compact,
-            model_policy=runtime.model_policy,
-            wrap_up=runtime.wrap_up,
-            secrets=runtime.secrets,
-            reconciler=(
-                TimedReconciler(runtime.reconcile_hooks, self.clock, self.sleep, log=log)
-                if runtime.reconcile_hooks
-                else None
-            ),
-            system=runtime.system,
-            lease_margin_s=self.lease_margin_s,
-            renew_interval_s=self.renew_interval_s,
-            max_attempts=self.max_attempts,
-            journal_retry_s=self.journal_retry_s,
-            sleep=self.sleep,
-            preempt=self.preempt,
-            tracer=self.tracer,
-        )
-        if self._draining:
-            kernel.request_drain()
-        self._running[id(kernel)] = kernel
+        # Everything after build() is inside this try: a failure while the kernel is put together on the runtime (its live
+        # sink, its tools' schemas) still closes the processes and sandboxes the assembler started.
+        kernel: DurableKernel | None = None
         try:
+            schemas = runtime.tools.schemas()
+            # A shaper builds the system prompt each turn, after the pre-run steps decide the goal it is written for: no
+            # prompt exists yet to count, and 0 read as "an empty prompt" (R43MCP-FU-5). The host logs the first one sent.
+            system: dict[str, object] = (
+                {"systemChars": len(runtime.system or "")} if runtime.shaper is None or runtime.system else {"system": "per_turn"}
+            )
+            log.info(
+                "run.assembled",
+                tools=len(schemas or []),
+                **system,
+                capabilityCheck=runtime.capability_check is not None,
+                ms=round((self.clock.suspend_aware() - started) * 1000),
+            )
+            kernel = DurableKernel(
+                journal=self.journal,
+                content=runtime.content,
+                model=runtime.model,
+                tools=runtime.tools,
+                clock=self.clock,
+                checkpoints=self.checkpoints,
+                live=self.live if self.live is None or runtime.live is None else runtime.live(self.live),
+                approval=runtime.approval,
+                ledger=runtime.ledger,
+                level_events=runtime.level_events,
+                interactions=self.interactions,
+                connect=runtime.connect,
+                cancel_wakeup=self.cancel_wakeup,
+                pre_run=runtime.pre_run,
+                post_run=runtime.post_run,
+                after_run=runtime.after_run,
+                pre_run_gate=runtime.pre_run_gate,
+                turn_hook=runtime.turn_hook,
+                capability_check=runtime.capability_check,
+                prepare_calls=runtime.prepare_calls,
+                mcp_pins=runtime.mcp_pins,
+                presenter=runtime.presenter,
+                shaper=runtime.shaper,
+                review=runtime.review,
+                verify=runtime.verify,
+                restore=runtime.restore,
+                inputs=runtime.inputs,
+                history=runtime.history,
+                audience=runtime.audience,
+                answers_only_history=runtime.answers_only_history,
+                pinned_history=runtime.pinned_history,
+                children=self.children,
+                delegation=runtime.delegation,
+                director=runtime.director,
+                child_result=runtime.child_result,
+                child_workspaces=self.child_workspaces,
+                context=runtime.context,
+                compactor=runtime.compactor,
+                auto_compact=runtime.auto_compact,
+                model_policy=runtime.model_policy,
+                wrap_up=runtime.wrap_up,
+                secrets=runtime.secrets,
+                reconciler=(
+                    TimedReconciler(runtime.reconcile_hooks, self.clock, self.sleep, log=log)
+                    if runtime.reconcile_hooks
+                    else None
+                ),
+                system=runtime.system,
+                lease_margin_s=self.lease_margin_s,
+                renew_interval_s=self.renew_interval_s,
+                max_attempts=self.max_attempts,
+                journal_retry_s=self.journal_retry_s,
+                sleep=self.sleep,
+                preempt=self.preempt,
+                tracer=self.tracer,
+            )
+            if self._draining:
+                kernel.request_drain()
+            self._running[id(kernel)] = kernel
             with bindings.scoped(runtime.bindings):
                 disposition = await kernel.run_claimed(claim, claim_sent_at=sent_at)
             log.info(
@@ -387,7 +392,8 @@ class RunDriver:
             )
             return disposition
         finally:
-            _ = self._running.pop(id(kernel), None)
+            if kernel is not None:
+                _ = self._running.pop(id(kernel), None)
             if runtime.close is not None:
                 await _close(runtime.close, log)
 
@@ -415,7 +421,7 @@ class RunDriver:
             )
         except JournalGone:
             return await self._release(attempt, "journal_unavailable")
-        delay = recheck_delay(waited)
+        delay = recheck_delay(waited, capability_schedule([*lost.missing, *lost.changed]))
         if delay is not None:
             log.info("run.capability_wait", recheck=waited + 1, delayS=delay, **fields)
             not_before = db_timestamp(attempt.store_time.now() + timedelta(seconds=delay))
@@ -433,7 +439,7 @@ class RunDriver:
 
     async def _build_failed(self, attempt: _Attempt) -> Disposition:
         claim = attempt.claim
-        if claim.attempt >= self.max_attempts:
+        if attempts_exhausted(claim.attempt, self.max_attempts):
             attempt.log.warning(
                 "run.quarantine",
                 reason="assembly_failed",
