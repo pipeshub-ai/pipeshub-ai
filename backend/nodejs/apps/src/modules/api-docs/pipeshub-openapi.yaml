@@ -56662,9 +56662,11 @@ paths:
                 $ref: '#/components/schemas/ErrorResponse'
         '503':
           description: |
-            A store, or the check that no sent message carries the attachment, could not
-            answer, so nothing was deleted. Forwarded from the query service with its
-            reason; try again later.
+            The check that no sent message carries the attachment, or a store, could not
+            answer. When the check could not answer, nothing was deleted. When a store
+            failed during the delete, the file's contents may already be gone while the
+            attachment itself remains. Try again later. The message is the gateway's own,
+            not the query service's reason.
           content:
             application/json:
               schema:
@@ -66016,9 +66018,11 @@ paths:
                 $ref: '#/components/schemas/ErrorResponse'
         '503':
           description: |
-            A store, or the check that no sent message carries the attachment, could not
-            answer, so nothing was deleted. Forwarded from the query service with its
-            reason; try again later.
+            The check that no sent message carries the attachment, or a store, could not
+            answer. When the check could not answer, nothing was deleted. When a store
+            failed during the delete, the file's contents may already be gone while the
+            attachment itself remains. Try again later. The message is the gateway's own,
+            not the query service's reason.
           content:
             application/json:
               schema:
