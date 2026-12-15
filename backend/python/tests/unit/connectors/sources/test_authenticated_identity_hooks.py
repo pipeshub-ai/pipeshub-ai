@@ -1635,6 +1635,7 @@ class TestConfluenceCloudUserListing:
             ConfluenceConnector, _held_back_users=[], _user_listing=None,
             _account_statuses_known=True, _inactive_account_ids=inactive or set(),
         )
+        conn.data_entities_processor = MagicMock(get_app_user_links=AsyncMock(return_value=[]))
         conn._get_fresh_datasource = AsyncMock(return_value=datasource)
         conn._note_problem = MagicMock()
         conn._save_app_users = AsyncMock()
