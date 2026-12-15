@@ -593,3 +593,75 @@ def test_ocr_gaps_checks_every_pinned_ocr_model_by_its_hash(tmp_path, monkeypatc
     (tmp_path / "bad.onnx").write_bytes(b"x")
     monkeypatch.setattr(models, "SHIPPED", (good, models.ModelFile("bad.onnx", "https://example.invalid/b", "0" * 64)))
     assert prefetch.ocr_gaps() == ["bad.onnx"]
+
+
+def _bake_docling(root: Path) -> None:
+    """A models directory as the image bakes it: every pinned file at its pinned size."""
+    from app.modules.parsers.pdf import docling_models
+
+    for model in docling_models.DOCLING_PDF_MODELS:
+        for name, pin in model.files.items():
+            path = root / model.folder / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            with path.open("wb") as handle:
+                handle.truncate(pin.size)
+
+
+@pytest.fixture
+def baked(tmp_path, monkeypatch) -> Path:
+    from app.modules.parsers.pdf import docling_models, docling_processor
+
+    root = tmp_path / "baked"
+    root.mkdir()
+    # The image's own path, as in a container: a directory the operator names is also hashed, which fake files fail.
+    monkeypatch.setattr(docling_models, "DEFAULT_DIR", str(root))
+    monkeypatch.delenv(docling_models.MODELS_DIR_ENV, raising=False)
+    monkeypatch.delenv("DOCLING_ARTIFACTS_PATH", raising=False)
+    monkeypatch.setattr(docling_processor, "_baked_disabled", False)
+    return root
+
+
+def test_docling_models_baked_into_the_image_are_not_missing_offline(hub, baked, monkeypatch) -> None:
+    """The image carries both models; with the hub offline and an empty cache they are what the parser loads."""
+    monkeypatch.setenv("HF_HUB_OFFLINE", "1")
+    _fill(hub)
+    import shutil
+
+    for repo in prefetch.DOCLING_REPOS:
+        shutil.rmtree(hub / f"models--{repo.replace('/', '--')}")
+    _bake_docling(baked)
+    assert prefetch.missing() == []
+
+
+def test_docling_models_are_missing_when_neither_the_image_nor_the_cache_has_them(hub, baked, monkeypatch) -> None:
+    monkeypatch.setenv("HF_HUB_OFFLINE", "1")
+    _fill(hub)
+    import shutil
+
+    for repo in prefetch.DOCLING_REPOS:
+        shutil.rmtree(hub / f"models--{repo.replace('/', '--')}")
+    assert prefetch.missing() == list(prefetch.DOCLING_REPOS)
+
+
+def test_docling_models_in_the_cache_only_are_not_missing(hub, baked) -> None:
+    _fill(hub)  # a bare image directory, the cache full
+    assert prefetch.missing() == []
+
+
+def test_an_incomplete_baked_directory_falls_back_to_the_cache_as_the_parser_does(hub, baked) -> None:
+    _fill(hub)
+    _bake_docling(baked)
+    next(baked.rglob("*.safetensors")).unlink()
+    import shutil
+
+    shutil.rmtree(hub / "models--docling-project--docling-layout-heron")
+    assert prefetch.missing() == ["docling-project/docling-layout-heron"]
+
+
+def test_the_operators_artifacts_path_means_the_cache_is_not_consulted(hub, baked, monkeypatch) -> None:
+    monkeypatch.setenv("DOCLING_ARTIFACTS_PATH", "/srv/models")
+    import shutil
+
+    shutil.rmtree(hub, ignore_errors=True)
+    hub.mkdir()
+    assert not [r for r in prefetch.missing() if r in prefetch.DOCLING_REPOS]

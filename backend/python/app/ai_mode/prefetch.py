@@ -1,4 +1,5 @@
 """The models a Private AI mode runs on: fetch them into the Hugging Face cache once, and check they are there.
+(Docling's two models are the exception: when the image carries them, ``missing`` finds them there.)
 
     python -m app.ai_mode.prefetch [MODEL ...]   # download (needs a route to huggingface.co); MODEL adds an embedder
     python -m app.ai_mode.prefetch --check       # exit 1 and name what is missing
@@ -245,11 +246,22 @@ def missing(embedding_model: str | None = None) -> list[str]:
         if not _loadable(repo, revision, _RERANKER_INT8 if repo == _RERANKER else ())
     ]
     gaps.extend(repo for repo in _extra(embedding_model) if not _loadable(repo, None))
-    gaps.extend(
-        repo for repo, (revision, files) in DOCLING_FILES.items()
-        if not all(_cached(repo, revision, f) for f in files)
-    )
+    if not _docling_served_from_disk():
+        gaps.extend(
+            repo for repo, (revision, files) in DOCLING_FILES.items()
+            if not all(_cached(repo, revision, f) for f in files)
+        )
     return gaps
+
+
+def _docling_served_from_disk() -> bool:
+    """Whether Docling reads its PDF models from a directory, not the Hugging Face cache: the models baked into the
+    image (``PIPESHUB_DOCLING_MODELS_DIR``) or the operator's ``DOCLING_ARTIFACTS_PATH``. It asks the parser's own
+    choice (``docling_processor._baked_choice``), so the check and the load cannot disagree."""
+    from app.modules.parsers.pdf import docling_processor
+
+    directory, source, _ = docling_processor._baked_choice(docling_processor._table_mode_name())
+    return directory is not None or source == "operator"
 
 
 def ocr_gaps() -> list[str]:
