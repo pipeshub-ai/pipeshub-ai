@@ -8,7 +8,7 @@ import type { FileFindings } from './conversation-write-analysis';
 import {
   CHANGE_CALL,
   MESSAGE_ROWS,
-  SEAM,
+  inSeam,
   type SeamWriteDuty,
   type Writer,
 } from './conversation-stores';
@@ -87,7 +87,7 @@ export function dutyProblems(
   };
   const writing = new Set<string>();
   for (const [path, findings] of found) {
-    if (!path.startsWith(SEAM)) continue;
+    if (!inSeam(path)) continue;
     for (const write of findings.writes) writing.add(`${path}::${enclosing(spans(path), write.line)}`);
   }
   const callsOf = (key: string): string[] | undefined => {

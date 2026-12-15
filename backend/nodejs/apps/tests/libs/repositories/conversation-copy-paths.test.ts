@@ -2,6 +2,7 @@ import { expect } from 'chai';
 import { spawnSync } from 'child_process';
 import { join } from 'path';
 import type { CreateSite } from './support/conversation-create-analysis';
+import { EDITION_CONVERSATION_SEAM } from '../../support/edition-conversation-seam';
 
 /**
  * A copy of a conversation takes the settings that follow its content from its source (today the memory switch: a
@@ -37,6 +38,8 @@ const NEW_CONVERSATIONS: Readonly<Record<string, string>> = {
     "a chat's first turn",
   'libs/repositories/agent-harness/chat-session-repository/pg.ts::createDurableSession':
     "a durable chat's session at admission",
+  // A build's own places that start a conversation (edition-conversation-seam.ts).
+  ...EDITION_CONVERSATION_SEAM.newConversations,
 };
 
 /** What the lists must say about the sites found: every function listed, copies naming their source, nothing stale. */

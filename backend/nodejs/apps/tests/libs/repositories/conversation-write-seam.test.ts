@@ -18,6 +18,7 @@ import {
   MESSAGE_ROWS,
   READERS_OUTSIDE_THE_SEAM,
   SEAM,
+  inSeam,
   WRITERS_OUTSIDE_THE_SEAM,
   Writer,
 } from './support/conversation-stores';
@@ -165,7 +166,7 @@ export const listProblems = (
 ): { unlisted: string[]; stale: string[] } => {
   const unlisted: string[] = [];
   for (const [path, f] of found) {
-    if (path.startsWith(SEAM)) continue;
+    if (inSeam(path)) continue;
     if (f.writes.length > 0 && writers[path] === undefined) {
       unlisted.push(`${path} writes: ${f.writes.map((w) => `${String(w.line)} ${w.what}`).join('; ')}`);
     } else if (writers[path] === undefined && readers[path] === undefined) {

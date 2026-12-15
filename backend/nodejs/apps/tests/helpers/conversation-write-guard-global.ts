@@ -17,7 +17,7 @@ import {
   CONVERSATION_COLLECTIONS,
   CONVERSATION_MODEL_NAMES,
   PASS_THROUGH_HELPERS,
-  SEAM,
+  inSeam,
   WRITE_BATCHER,
   WRITERS_OUTSIDE_THE_SEAM,
 } from '../libs/repositories/support/conversation-stores';
@@ -60,7 +60,7 @@ export const callerOf = (stack: string): string | null => {
 };
 
 export const mayWrite = (module: string): boolean =>
-  module.startsWith(SEAM) || WRITERS_OUTSIDE_THE_SEAM[module] !== undefined;
+  inSeam(module) || WRITERS_OUTSIDE_THE_SEAM[module] !== undefined;
 
 /** Checks one conversation write; throws (and records) when its module may not write conversations. */
 export const checkConversationWrite = (operation: string, stack = captureStack()): void => {

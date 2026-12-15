@@ -138,11 +138,10 @@ import {
   redactableRecordIds,
   redactedCitationMetadata,
 } from './record-redaction';
-import { kernelTx, PgTx } from '../pg';
-import { PgOutboxRepository } from '../outbox/pg';
+import { kernelTx } from '../pg';
+import { appendPgChanges } from './change-rows/pg';
 import {
   audienceOf,
-  changeEvents,
   changesOfRows,
   sessionChanges,
   sharingOf,
@@ -829,16 +828,12 @@ export class PgConversationRepository
     return PG_INTERNAL_SESSION_FIELDS;
   }
 
-  /** This store's outbox: a change row commits or rolls back with the write that caused it. */
-  private readonly outbox = new PgOutboxRepository();
-
   /** Appends the change rows of a write in its unit. */
   private async changed(
     k: PgKernelTx,
     changes: readonly ConversationChange[],
   ): Promise<void> {
-    // One statement for every row of the write, however many conversations it changed.
-    await this.outbox.appendMany(changeEvents(changes), new PgTx(k));
+    await appendPgChanges(k, changes);
   }
 
   private sessionsChanged(
