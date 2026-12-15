@@ -22,7 +22,12 @@ from app.connectors.core.sync.resume_claim import (
     ResumeHandle,
     StartOutcome,
 )
-from app.core.db.errors import CommitOutcomeUnknown, ConnectionLost, LockTimeout, TooManyConnections
+from app.core.db.errors import (
+    CommitOutcomeUnknown,
+    ConnectionLost,
+    LockTimeout,
+    TooManyConnections,
+)
 from tests.support.settle import settle
 
 _LOG = logging.getLogger("test_outages")
