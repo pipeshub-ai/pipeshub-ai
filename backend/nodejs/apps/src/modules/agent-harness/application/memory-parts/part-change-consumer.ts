@@ -1,4 +1,4 @@
-import { forOrg } from '../../../../libs/context/orgContext';
+import { detachedInterval, forOrg } from '../../../../libs/context/orgContext';
 import { metricsBackend } from '../../../../libs/services/telemetry/telemetry-impl';
 import { BrokerTopic } from '../../../../libs/types/messaging.types';
 import type {
@@ -8,6 +8,7 @@ import type {
 import { PartPoisonError } from '../../domain/memory-parts';
 import { harnessLogMeta, type HarnessLogger } from '../harness-log';
 import type { PartIngestion, PartSyncOutcome } from './part-ingestion';
+import { deliveryHeartbeat } from '../../../../libs/services/delivery-heartbeat';
 
 const parkedTotal = metricsBackend.createCounter({
   name: 'pipeshub_agent_harness_memory_parts_parked_total',
@@ -48,6 +49,9 @@ const outageWaitMs = (waits: number): number =>
  * The waits between the tries of one conversation's change: five tries over about 17 s, less than Redis's reclaim
  * time (30 s) and Kafka's session timeout, so a slow change is never handed to a second consumer meanwhile.
  */
+/** Well inside Kafka's 30 s session timeout and Redis's 30 s claim idle time. */
+const DELIVERY_HEARTBEAT_MS = 5_000;
+
 export const PART_RETRY_BACKOFF_MS: readonly number[] = [
   200, 1000, 4000, 12000,
 ];
@@ -62,6 +66,8 @@ export const PART_CONSUMER_TUNING = {
   kafka: { manualCommit: true },
   // One entry per read: a consumer applies one conversation at a time, so a batch would leave the rest waiting.
   redis: { maxDeliveries: 120, readCount: 1 },
+  // A group of its own on the PostgreSQL broker too: new in this release, so no deliveries wait in another group.
+  postgresOwnGroup: true,
 } as const;
 
 /** Consumers per process (`MEMORY_PARTS_CONSUMERS`, 1–64, default 32): each applies one conversation's batch at a time. */
@@ -193,10 +199,23 @@ export class PartChangeConsumer {
     );
   }
 
-  handle(message: StreamMessage<unknown>): Promise<void> {
+  async handle(message: StreamMessage<unknown>): Promise<void> {
     const change = changeOf(message.value);
-    if (change === null) return Promise.resolve();
-    return this.apply(change);
+    if (change === null) return;
+    // A change can be held for as long as an outage lasts: keep the broker's claim on this delivery alive meanwhile.
+    const beat = deliveryHeartbeat();
+    const timer =
+      beat === undefined
+        ? undefined
+        : detachedInterval(
+            () => void beat().catch(() => undefined),
+            DELIVERY_HEARTBEAT_MS,
+          );
+    try {
+      await this.apply(change);
+    } finally {
+      clearInterval(timer);
+    }
   }
 
   /** Resolves once the change is applied or parked; never rejects, so the broker consumer never crashes or stops. */

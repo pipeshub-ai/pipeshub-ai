@@ -204,6 +204,7 @@ function mongoForkBackend(): MongoForkBackend {
       ).map(
         (message): StoredMessage => ({
           ...(message['createdAt'] instanceof Date ? { saidAt: message['createdAt'].getTime() } : {}),
+          ...partAuthorOf(message['metadata']),
           messageType: String(message['messageType']),
           content: String(message['content']),
           senderId: message['senderId'] ? String(message['senderId'] as Types.ObjectId | string) : null,
@@ -230,6 +231,11 @@ class RecordingFolders implements SandboxFolderEraser {
     return Promise.resolve(0);
   }
 }
+
+const partAuthorOf = (metadata: unknown): { partAuthorId?: string } => {
+  const value = (metadata as Record<string, unknown> | undefined)?.['partAuthorId'];
+  return typeof value === 'string' ? { partAuthorId: value } : {};
+};
 
 describe('SS3 continue privately on a MongoDB replica set', function () {
   this.timeout(180_000);

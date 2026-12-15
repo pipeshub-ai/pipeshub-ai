@@ -158,15 +158,23 @@ export async function appendDurableRows(
     known?.rev !== undefined &&
     transactionWrites.owns(tx, ownedSessionKey(ref)) &&
     !(Array.isArray(rows) && rows.length === 0);
+  // In a batch a read does not see the queued writes: the counters and ledger this attempt's own appends left stand in
+  // for the session's (none yet: the session as stored, or the counters the bind took).
+  const countersKey = `${ownedSessionKey(ref)}\u0000counters`;
+  const queued: LedgerRow | undefined =
+    tx !== null && transactionWrites.batching(tx)
+      ? transactionWrites.recall<LedgerRow>(tx, countersKey)
+      : undefined;
   const read = async (): Promise<
     (LedgerRow & { _id: Types.ObjectId; orgId: Types.ObjectId }) | null
   > => {
-    const found = await ChatSession.findOne(
+    const stored = await ChatSession.findOne(
       known !== undefined ? { _id: ref.sessionId, orgId: ref.orgId } : filter,
     )
       .select('+nextSeq +harnessLedger')
       .session(tx)
       .lean();
+    const found = stored !== null && queued ? { ...stored, ...queued } : stored;
     if (found === null || known === undefined) return found;
     if ((found.nextSeq ?? 0) !== known.lastSeq) {
       throw new ConflictError(
@@ -195,12 +203,10 @@ export async function appendDurableRows(
       : [];
   const messages: ReadonlyArray<NewMessage> =
     'build' in rows ? rows.build(citations.map(citationDto)) : rows;
-  // In a batch a read does not see the queued writes, so the counter this attempt's own appends left is used.
-  const countersKey = `${ownedSessionKey(ref)}\u0000nextSeq`;
   if (trusted && messages.length === 0) {
     const current =
       tx !== null && transactionWrites.batching(tx)
-        ? (transactionWrites.recall<number>(tx, countersKey) ?? known.lastSeq)
+        ? (queued?.nextSeq ?? known.lastSeq)
         : ((
             await ChatSession.findOne({ _id: ref.sessionId, orgId: ref.orgId })
               .select('+nextSeq')
@@ -233,9 +239,13 @@ export async function appendDurableRows(
   const ledger = before.harnessLedger
     ? write.ledgerAfter(plainLedger(before.harnessLedger), nextSeq, asRead)
     : null;
+  if (tx !== null)
+    transactionWrites.keep(tx, countersKey, {
+      nextSeq: nextSeq + stored.length,
+      rev: rev + stored.length,
+      harnessLedger: ledger ?? before.harnessLedger,
+    } satisfies LedgerRow);
   if (stored.length > 0) {
-    if (tx !== null)
-      transactionWrites.keep(tx, countersKey, nextSeq + stored.length);
     await transactionWrites.insert(tx, ChatSessionMessage, stored, () =>
       ChatSessionMessage.insertMany(stored, { ordered: true, session: tx }),
     );

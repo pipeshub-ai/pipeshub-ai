@@ -48,10 +48,13 @@ interface Case {
 }
 
 function adapterFor(c: Case): AmazonS3Adapter {
+  delete process.env.AWS_ENDPOINT_URL // the SDK-wide endpoint, which the resolver also reads
   delete process.env.AWS_ENDPOINT_URL_S3
+  delete process.env.PIPESHUB_STORAGE_S3_ENDPOINT
   delete process.env.AWS_S3_FORCE_PATH_STYLE
-  if (c.endpoint !== undefined) process.env.AWS_ENDPOINT_URL_S3 = c.endpoint
-  if (c.pathStyle) process.env.AWS_S3_FORCE_PATH_STYLE = 'true'
+  delete process.env.PIPESHUB_STORAGE_S3_FORCE_PATH_STYLE
+  if (c.endpoint !== undefined) process.env.PIPESHUB_STORAGE_S3_ENDPOINT = c.endpoint
+  if (c.pathStyle) process.env.PIPESHUB_STORAGE_S3_FORCE_PATH_STYLE = 'true'
   return new AmazonS3Adapter({
     accessKeyId: 'AKIAIOSFODNN7EXAMPLE',
     secretAccessKey: 'wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY',
@@ -114,6 +117,13 @@ describe(`AmazonS3Adapter saved URLs on generated keys and endpoints (S3_URL_SEE
             }
     expect(cases).to.equal(2160)
     expect(problems.slice(0, 10), `${problems.length} problems`).to.deep.equal([])
+  })
+
+  it('builds the AWS host for the no-endpoint cases even when the environment names an SDK-wide endpoint', async () => {
+    process.env.AWS_ENDPOINT_URL = 'http://elsewhere.example:9000'
+    const c = { pathStyle: false, bucket: 'pipeshub', region: 'cn-north-1', key: 'org1/a b.txt' }
+    expect(adapterFor(c).getObjectUrl(c.key)).to.equal('https://pipeshub.s3.cn-north-1.amazonaws.com.cn/org1/a%20b.txt')
+    expect(await check(c)).to.deep.equal([])
   })
 
   it('reads back the largest key S3 allows (1024 bytes of UTF-8)', async () => {

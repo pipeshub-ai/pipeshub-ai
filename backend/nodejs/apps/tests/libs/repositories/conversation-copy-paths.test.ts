@@ -111,6 +111,10 @@ export const make = (orgId: string) => { const repo: any = getConversationReposi
 export const starter = (orgId: string, src?: string) => getConversationRepository().createSession({ orgId, copyOf: src ? src : undefined } as never);`,
   b10_fresh_passes_fields: `import { getConversationRepository, type NewSession } from '../libs/repositories/conversation';
 export const starter = (fields: NewSession) => getConversationRepository().createSession(fields);`,
+  b11_fresh_union_fields: `import { getConversationRepository, type NewSession } from '../libs/repositories/conversation';
+export const starter = (fields: Omit<NewSession, 'copyOf'> | NewSession) => getConversationRepository().createSession({ ...fields });`,
+  b12_fresh_index_signature: `import { getConversationRepository, type NewSession } from '../libs/repositories/conversation';
+export const starter = (fields: Omit<NewSession, 'copyOf'> & Record<string, unknown>) => getConversationRepository().createSession(fields as NewSession & typeof fields);`,
   ok_string_key: `import { getConversationRepository } from '../libs/repositories/conversation';
 export const copier = (orgId: string, src: string) => getConversationRepository().createSession({ orgId, 'copyOf': src } as never);`,
   ok_copy: `import { getConversationRepository } from '../libs/repositories/conversation';
@@ -125,6 +129,10 @@ const EXPECTED: Record<string, RegExp> = {
   b9_fresh_maybe_source:
     /starter.*starts a conversation but its copyOf is maybe-undefined/,
   b10_fresh_passes_fields:
+    /starter.*starts a conversation but its copyOf is unknown/,
+  b11_fresh_union_fields:
+    /starter.*starts a conversation but its copyOf is unknown/,
+  b12_fresh_index_signature:
     /starter.*starts a conversation but its copyOf is unknown/,
   b5_copy_in_new_module: /sneakyCopy.*is not listed/,
   b6_alias: /viaAlias.*is not listed/,
@@ -143,6 +151,8 @@ const FIXTURE_NEW = Object.fromEntries(
     'b5_copy_in_new_module',
     'b9_fresh_maybe_source',
     'b10_fresh_passes_fields',
+    'b11_fresh_union_fields',
+    'b12_fresh_index_signature',
   ].map((name) => [`${fixturePath(name)}::starter`, 'fixture']),
 );
 
@@ -228,6 +238,8 @@ describe('every path that copies a conversation names its source', function () {
       'b8_any_receiver',
       'b9_fresh_maybe_source',
       'b10_fresh_passes_fields',
+      'b11_fresh_union_fields',
+      'b12_fresh_index_signature',
     ]) {
       it(`catches ${name}`, () => {
         expect(fixtures.get(fixturePath(name)), `${name} found no create`).to

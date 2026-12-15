@@ -42,6 +42,14 @@ for (const bin of pgBins()) {
           ]);
           expect(rowCount).to.equal(1);
         }),
+      dropHolderRow: (orgId, sessionId, messageId) =>
+        stack.admin(async (c) => {
+          const { rowCount } = await c.query(
+            'DELETE FROM harness.memory_part_holders WHERE org_id = $1 AND session_id = $2 AND message_id = $3',
+            [orgId, sessionId, messageId],
+          );
+          expect(rowCount).to.equal(1);
+        }),
       rewriteLikeOldCode: (orgId, messageId, text) =>
         stack.admin(async (c) => {
           const { rowCount } = await c.query('UPDATE conversation.chat_messages SET content = $3 WHERE org_id = $1 AND id = $2', [

@@ -3,7 +3,7 @@
  * asks what changed after a `rev` never misses one. The conversation repository's message writes and the edition's
  * own row writes (`setMessageFields`) come through here.
  */
-import mongoose, { ClientSession, QueryFilter } from 'mongoose';
+import mongoose, { ClientSession, QueryFilter, UpdateQuery } from 'mongoose';
 import { ChatSession } from '../../../../modules/enterprise_search/schema/chat.session.schema';
 import {
   ChatSessionMessage,
@@ -65,7 +65,8 @@ const writesText = (
 
 /**
  * A row's text as one comparable value, as the answer label's content hash reads it (keys in one order, U+0000 removed,
- * an id as its hex, so PostgreSQL's equality agrees), without the subdocument ids MongoDB gives each write of `parts`.
+ * an id as its hex, so PostgreSQL's equality agrees). `parts` is a Mixed array, so every key in it, `_id` included, is
+ * the part's own data.
  */
 const canonical = (value: unknown): unknown => {
   if (typeof value === 'string') return value.split('\u0000').join('');
@@ -76,7 +77,6 @@ const canonical = (value: unknown): unknown => {
   if (Array.isArray(value)) return value.map(canonical);
   return Object.fromEntries(
     Object.keys(value)
-      .filter((key) => key !== '_id')
       .sort()
       .map((key) => [key, canonical((value as Record<string, unknown>)[key])]),
   );
@@ -232,7 +232,7 @@ export async function replaceRow(
   newContent: NewMessage,
   tx?: Tx,
   sealed = false,
-  onReplaced?: (previousCitationIds: string[]) => void,
+  onReplaced?: (previousCitationIds: string[], textChanged: boolean) => void,
 ): Promise<MessageDto | null> {
   const session = sessionOf(tx);
   // The history comes from the stored row, never from the new content.
@@ -253,6 +253,8 @@ export async function replaceRow(
       orgId,
     );
     const labelHistory = replacedLabelHistory(existing);
+    // The same text written again is the same version.
+    const textChanged = textOf(existing) !== textOf(next);
     const replaced = await ChatSessionMessage.findOneAndReplace(
       {
         _id: messageId,
@@ -271,11 +273,7 @@ export async function replaceRow(
         orgId: existing.orgId,
         seq: existing.seq,
         changeRev,
-        // The same text written again is the same version.
-        contentRev:
-          textOf(existing) === textOf(next)
-            ? (existing.contentRev ?? 0)
-            : (existing.contentRev ?? 0) + 1,
+        contentRev: (existing.contentRev ?? 0) + (textChanged ? 1 : 0),
       },
       { returnDocument: 'after', session, runValidators: true },
     );
@@ -285,6 +283,7 @@ export async function replaceRow(
         (existing.citations ?? []).flatMap((c) =>
           c.citationId ? [String(c.citationId)] : [],
         ),
+        textChanged,
       );
       return messageOf(replaced);
     }
@@ -296,7 +295,7 @@ export async function replaceRow(
  * Changes some fields of one row of `sessionId` of `orgId` in place and gives it a fresh change stamp. `filter` names
  * the row; any other condition in it must still hold. False when no row matched; a removed row never does. `unset`
  * names fields the same write removes. The edition's own row writes use it with their own conditions; a write of the
- * row's text also writes its change row, in the same transaction.
+ * row's text also writes its change row, in the same transaction (on a standalone server, after it: see `appendChanges`).
  */
 export const setMessageFields = async (
   sessionId: { toString(): string } | string,
@@ -359,7 +358,12 @@ const writeMessageFields = async (
   tx?: Tx | ClientSession | null,
   unset: readonly string[] = [],
   /** The row as the caller already read it, when it did: its text is not read again. */
-  known?: { _id?: unknown; content?: unknown; parts?: unknown },
+  known?: {
+    _id?: unknown;
+    content?: unknown;
+    parts?: unknown;
+    contentRev?: number;
+  },
 ): Promise<{ matched: boolean; textChanged: boolean }> => {
   const session = sessionFrom(tx);
   const changeRev = await reserveChangeRevs(sessionId, 1, session, orgId);
@@ -370,55 +374,90 @@ const writeMessageFields = async (
     ...NOT_REMOVED,
   };
   const text = writesText(fields, unset);
+  const update = (bump: boolean): UpdateQuery<IChatSessionMessageDocument> => ({
+    $set: { ...fields, changeRev },
+    ...(unset.length > 0 && {
+      $unset: Object.fromEntries(unset.map((field) => [field, 1])),
+    }),
+    ...(bump && { $inc: { contentRev: 1 } }),
+  });
+  if (!text) {
+    const result = await ChatSessionMessage.updateOne(where, update(false), {
+      session,
+      runValidators: true,
+    });
+    return { matched: result.matchedCount > 0, textChanged: false };
+  }
   // A text write reads the text before and after: a text path written with the text it already holds is the same
-  // version, and moves no revision.
-  type Text = { _id?: unknown; content?: unknown; parts?: unknown };
-  const before: Text | null = !text
-    ? null
-    : (known ??
-      (await ChatSessionMessage.findOne(
-        where,
-        { content: 1, parts: 1 },
-        { session },
-      )));
-  if (text && !before) return { matched: false, textChanged: false };
-  const result = await ChatSessionMessage.updateOne(
-    where,
-    {
-      $set: { ...fields, changeRev },
-      ...(unset.length > 0 && {
-        $unset: Object.fromEntries(unset.map((field) => [field, 1])),
-      }),
-    },
-    { session, runValidators: true },
-  );
-  if (result.matchedCount === 0) return { matched: false, textChanged: false };
-  if (!before) return { matched: true, textChanged: false };
-  // A write of whole fields says what the text now is; a path inside one is read back.
+  // version, and moves no revision. The write is made only at the revision read, so a text write that lands in between
+  // (on a standalone server, where nothing else orders them) is compared with, never written over unseen.
+  type Text = {
+    _id?: unknown;
+    content?: unknown;
+    parts?: unknown;
+    contentRev?: number;
+  };
+  // A write of whole fields says what the text will be; a path inside one is read back.
   const whole = [...Object.keys(fields), ...unset]
     .filter(isTextPath)
     .every((path) => path === 'content' || path === 'parts');
-  const now = (field: 'content' | 'parts'): unknown =>
-    field in fields
-      ? fields[field]
-      : unset.includes(field)
-        ? undefined
-        : before[field];
-  const after: Text | null = whole
-    ? { content: now('content'), parts: now('parts') }
-    : await ChatSessionMessage.findOne(
-        before._id !== undefined ? { _id: before._id } : where,
-        { content: 1, parts: 1 },
-        { session },
+  let seen: Text | undefined = known;
+  for (let attempt = 1; ; attempt += 1) {
+    const before: Text | null =
+      seen ??
+      (await ChatSessionMessage.findOne(
+        where,
+        { content: 1, parts: 1, contentRev: 1 },
+        { session, lean: true },
+      ));
+    seen = undefined;
+    if (!before) return { matched: false, textChanged: false };
+    const atRev = {
+      contentRev: before.contentRev ? before.contentRev : { $in: [null, 0] },
+    };
+    const now = (field: 'content' | 'parts'): unknown =>
+      field in fields
+        ? fields[field]
+        : unset.includes(field)
+          ? undefined
+          : before[field];
+    const changed =
+      whole &&
+      textOf({ content: now('content'), parts: now('parts') }) !==
+        textOf(before);
+    const result = await ChatSessionMessage.updateOne(
+      { ...where, ...atRev },
+      update(changed),
+      { session, runValidators: true },
+    );
+    if (result.matchedCount === 0) {
+      // Not the revision read any more, or not a row the filter names at all.
+      const still = await ChatSessionMessage.findOne(
+        where,
+        { _id: 1 },
+        { session, lean: true },
       );
-  if (after && textOf(after) === textOf(before))
-    return { matched: true, textChanged: false };
-  await ChatSessionMessage.updateOne(
-    before._id !== undefined ? { _id: before._id } : where,
-    { $inc: { contentRev: 1 } },
-    { session },
-  );
-  return { matched: true, textChanged: true };
+      if (!still) return { matched: false, textChanged: false };
+      if (attempt >= LABEL_WRITE_ATTEMPTS) throw labelConflict();
+      continue;
+    }
+    if (whole) return { matched: true, textChanged: changed };
+    const id = before._id !== undefined ? { _id: before._id } : where;
+    const after = await ChatSessionMessage.findOne(
+      id,
+      { content: 1, parts: 1 },
+      { session, lean: true },
+    );
+    if (after && textOf(after) === textOf(before))
+      return { matched: true, textChanged: false };
+    // Still at the revision read: a text write since then took its own.
+    await ChatSessionMessage.updateOne(
+      { ...id, ...atRev },
+      { $inc: { contentRev: 1 } },
+      { session },
+    );
+    return { matched: true, textChanged: true };
+  }
 };
 
 /** Rewrites a question's text (and its files, when given), stamped; a removed row is never matched. */
@@ -429,6 +468,7 @@ export async function rewriteQuestion(
   content: string,
   attachments: unknown,
   tx?: Tx,
+  onRewritten?: (textChanged: boolean) => void,
 ): Promise<MessageDto | null> {
   const session = sessionOf(tx);
   // Only a session of the org takes the stamp: an id from elsewhere changes nothing.
@@ -454,19 +494,23 @@ export async function rewriteQuestion(
   // New text is a new version; the same text written again (with new files, say) keeps the one it has. Without a
   // transaction the text can change between the two tries, so they are tried again.
   for (let attempt = 1; ; attempt += 1) {
+    const rewritten: unknown = await ChatSessionMessage.findOneAndUpdate(
+      { ...question, content: { $ne: content } },
+      { $set, $inc: { contentRev: 1 } },
+      { returnDocument: 'after', session },
+    );
     const updated: unknown =
-      (await ChatSessionMessage.findOneAndUpdate(
-        { ...question, content: { $ne: content } },
-        { $set, $inc: { contentRev: 1 } },
-        { returnDocument: 'after', session },
-      )) ??
+      rewritten ??
       (await ChatSessionMessage.findOneAndUpdate(
         { ...question, content },
         { $set },
         { returnDocument: 'after', session },
       ));
     // In a transaction both tries read one snapshot: a miss there is a question that is not there.
-    if (updated) return messageOf(updated);
+    if (updated) {
+      onRewritten?.(rewritten !== null);
+      return messageOf(updated);
+    }
     if (session || attempt >= LABEL_WRITE_ATTEMPTS) return null;
   }
 }

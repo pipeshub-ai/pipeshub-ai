@@ -5,6 +5,8 @@
  * one attempt. The error objects are the real ones the stores map to (QA's probe `qa-p3-classify.test.ts`).
  */
 import { expect } from 'chai';
+import sinon from 'sinon';
+import { withDeliveryHeartbeat } from '../../../src/libs/services/delivery-heartbeat';
 import mongoose from 'mongoose';
 import * as pgErr from '../../../src/libs/db/errors';
 import { GatewayTimeoutError, ServiceUnavailableError } from '../../../src/libs/errors/http.errors';
@@ -185,6 +187,47 @@ describe('memory parts: retry by default, never crash the consumer (QA-P3-1, QA-
     expect([...registered].sort()).to.deep.equal(sessions);
     expect(events.filter((e) => !e.startsWith('outage_wait'))).to.deep.equal([]);
     expect(events.length).to.be.greaterThan(0);
+  });
+
+  it('review #8109: a delivery held through an outage heartbeats its broker claim, so the member is not fenced', async () => {
+    const clock = sinon.useFakeTimers();
+    try {
+      let down = true;
+      const consumer = new PartChangeConsumer(
+        {
+          syncMany: (_o: string, targets: Array<{ sessionId: string }>) =>
+            down
+              ? Promise.reject(new ServiceUnavailableError('Database is unavailable'))
+              : Promise.resolve(targets.map(({ sessionId }) => ({ sessionId, report: { put: 1, removed: 0, restated: 0 } }))),
+        } as unknown as PartIngestion,
+        () => ({}) as never,
+        silentHarnessLogger,
+        1,
+        () => undefined,
+        undefined,
+        () => (down ? Promise.reject(new Error('ping failed')) : Promise.resolve()),
+      );
+      let beats = 0;
+      const value = JSON.stringify({
+        eventType: 'conversation.changed',
+        payload: { orgId: 'o', sessionId: 's', kind: 'messages.added', messageIds: ['m'] },
+      });
+      const handled = withDeliveryHeartbeat(
+        () => ((beats += 1), Promise.resolve()),
+        () => consumer.handle({ key: 's', value }),
+      );
+      await clock.tickAsync(60_000);
+      // Kafka fences a member after 30 s without one; a Redis claim idle 30 s goes to another consumer.
+      expect(beats).to.be.at.least(60_000 / 10_000);
+      down = false;
+      await clock.tickAsync(20_000);
+      await handled;
+      const after = beats;
+      await clock.tickAsync(30_000);
+      expect(beats, 'no heartbeat once the delivery is done').to.equal(after);
+    } finally {
+      clock.restore();
+    }
   });
 
   it('QA-P3-8: a batch that fails is split, so 30 healthy conversations register beside one that always fails', async () => {

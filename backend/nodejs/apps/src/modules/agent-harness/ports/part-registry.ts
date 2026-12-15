@@ -66,6 +66,11 @@ export interface PartRegistry {
   orgs(): Promise<string[]>;
   /** How many contents and holders the org has (the reconciler's report and tests). */
   counts(orgId: string): Promise<{ parts: number; holders: number }>;
+  /**
+   * Removes what a write interrupted between its steps leaves (a store without transactions): content rows no holder
+   * names, and holders whose content row is gone (the next sync puts them again). How many of each.
+   */
+  repairOrphans(orgId: string): Promise<{ parts: number; holders: number }>;
   /** Erasure: the person's contents (every holder of them) and the org's everything. How many contents went. */
   eraseAuthor(orgId: string, authorId: string): Promise<number>;
   eraseOrg(orgId: string): Promise<number>;

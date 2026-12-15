@@ -158,8 +158,29 @@ export function describeConversationChangeContract(fx: ConversationChangeFixture
         await repo.updateUserQueryContent(w.question, w.org, w.s._id, 'hi');
         const [q, a] = await repo.currentPartVersions(w.org, [w.question, w.answer]);
         expect([q?.contentRev, a?.contentRev]).to.deep.equal([0, 0]);
+        expect(await kinds(w.org, w.s._id), 'no reader is told of unchanged text').to.deep.equal(['messages.added', 'messages.added']);
         await repo.updateUserQueryContent(w.question, w.org, w.s._id, 'hi again');
         expect((await versionOf(w.org, w.question))?.contentRev).to.equal(1);
+        expect((await kinds(w.org, w.s._id)).slice(2)).to.deep.equal(['messages.rewritten']);
+      });
+
+      it("an id inside a part is the part's data: changing it alone is a new version", async () => {
+        const w = await chat();
+        const withRecord = (id: string) => botMsg('see the record', { parts: [{ type: 'result', resultView: { record: { _id: id, name: 'r' } } }] } as unknown as Partial<NewMessage>);
+        await repo.replaceMessage(w.answer, w.org, withRecord('a'));
+        const first = (await versionOf(w.org, w.answer))?.contentRev;
+        await repo.replaceMessage(w.answer, w.org, withRecord('a'));
+        expect((await versionOf(w.org, w.answer))?.contentRev, 'the same part again').to.equal(first);
+        await repo.replaceMessage(w.answer, w.org, withRecord('b'));
+        expect((await versionOf(w.org, w.answer))?.contentRev, 'only the nested id changed').to.equal((first ?? 0) + 1);
+      });
+
+      it('retiring a row whose text is already empty keeps its revision, and still reads as removed with its change row', async () => {
+        const w = await chat();
+        const [empty] = await repo.appendMessages(w.s._id, w.org, [botMsg('')]);
+        expect(await repo.retireMessages(w.s._id, w.org, [empty!._id], w.user)).to.equal(1);
+        expect(await versionOf(w.org, empty!._id)).to.deep.include({ contentRev: 0, removed: true });
+        expect((await fx.changeRowsOf(w.org, w.s._id)).at(-1)).to.deep.include({ kind: 'messages.removed', messageIds: [empty!._id] });
       });
 
       it('writes that change nothing a reader sees write no change row: a share as it was, a second erasure request', async () => {
@@ -377,11 +398,16 @@ export function describeConversationChangeContract(fx: ConversationChangeFixture
         }
       });
 
-      it("a copy whose source cannot be read (another org's, gone, a malformed id) is refused, and nothing is written", async () => {
+      it("a copy whose source cannot be read (another org's, gone, deleted, a malformed id) is refused, and nothing is written", async () => {
         const theirs = await chat();
         const w = await chat();
+        // The org's own conversation, deleted while a fork of it was being prepared.
+        const deleted = await repo.createSession({
+          orgId: w.org, userId: w.user, initiator: w.user, title: 'deleted', lastActivityAt: Date.now(), status: 'Complete', sessionType: 'chat',
+        });
+        await repo.softDelete(deleted._id, { orgId: w.org, userId: w.user });
         // Whatever the copy's own switch: a copy kept out of memory still names a source that must be readable.
-        for (const [copyOf, memoryOn] of [theirs.s._id, fx.newId(), 'not-an-id'].flatMap((c) => [[c, undefined], [c, false]] as const)) {
+        for (const [copyOf, memoryOn] of [theirs.s._id, fx.newId(), deleted._id, 'not-an-id'].flatMap((c) => [[c, undefined], [c, false]] as const)) {
           const id = fx.newId();
           let refused: unknown;
           try {
@@ -464,7 +490,7 @@ export function describeConversationChangeContract(fx: ConversationChangeFixture
         expect((await versionOf(w.org, w.answer))?.session.memoryOn).to.equal(false);
       });
 
-      it('a switch whose change row cannot be written is not changed (transactional stores)', async () => {
+      it('a switch whose change row cannot be written is not changed (transactional stores); on standalone the write stands and the call goes on', async () => {
         const w = await chat();
         const restore = fx.breakChangeRows();
         let failed = false;
@@ -475,8 +501,9 @@ export function describeConversationChangeContract(fx: ConversationChangeFixture
         } finally {
           restore();
         }
-        expect(failed).to.equal(true);
-        // A standalone server has no transaction to take the write back: the reconciliation repairs that window.
+        // A standalone server has no transaction to take the write back: the write stands, the caller goes on (so the
+        // work after it, cleanup or an erasure request, is not lost), and the reconciliation repairs the missed row.
+        expect(failed).to.equal(fx.transactional);
         expect((await versionOf(w.org, w.answer))?.session.memoryOn).to.equal(fx.transactional);
       });
     });
@@ -511,7 +538,7 @@ export function describeConversationChangeContract(fx: ConversationChangeFixture
         }
       });
 
-      it('a change row that cannot be written takes its write with it', async () => {
+      it('a change row that cannot be written takes its write with it (on standalone the write stands and the call goes on)', async () => {
         const w = await chat();
         const before = await fx.changeRowsOf(w.org, w.s._id);
         const restore = fx.breakChangeRows();
@@ -523,7 +550,7 @@ export function describeConversationChangeContract(fx: ConversationChangeFixture
         } finally {
           restore();
         }
-        expect(failed).to.equal(true);
+        expect(failed).to.equal(fx.transactional);
         const contents = (await repo.listMessages(w.s._id, { orgId: w.org })).map((r) => r.dto.content);
         expect(await fx.changeRowsOf(w.org, w.s._id)).to.deep.equal(before);
         // A standalone server has no transaction to take the write back: the reconciliation repairs that window.

@@ -70,7 +70,7 @@ class DeindexScope:
         }))
 
 
-async def _manual_mode(config_service: ConfigurationService, connector_id: str) -> bool:
+async def manual_indexing_on(config_service: ConfigurationService, connector_id: str) -> bool:
     """Raises when the config cannot be read: the caller then de-indexes nothing."""
     config = await config_service.get_config(
         f"/services/connectors/{connector_id}/config", default={}, raise_on_error=True
@@ -106,7 +106,7 @@ async def load_deindex_scope(
         if not switches["enabled"]:
             return None
         for connector_id in list(changed_at):
-            if await _manual_mode(config_service, connector_id):
+            if await manual_indexing_on(config_service, connector_id):
                 del changed_at[connector_id]
         external_ids = sorted({e for c in changed_at for e in wanted[c]})
         if not external_ids:

@@ -177,6 +177,8 @@ export class PartReconciler {
       skipped: 0,
       erasedOrgs: 0,
     };
+    // First: a holder left without its content is removed here and put again by its conversation's sync below.
+    await this.deps.registry.repairOrphans(orgId);
     const seen = new Set<string>();
     const sync = async (sessionId: string): Promise<void> => {
       if (seen.has(sessionId)) return;

@@ -18,6 +18,33 @@ import {
   type MemoryPartHolderDocument,
 } from './schema/memory-parts.schema';
 
+const DUPLICATE_KEY = 11000;
+
+/** The holders a put changes, and the contents they leave. A stored holder at a later revision is never replaced. */
+function planPut(
+  orgId: string,
+  items: readonly PartRegistration[],
+  stored: readonly StoredHolder[],
+): { changed: Map<string, PartRegistration>; left: Set<string> } {
+  const byId = new Map(
+    stored.map((h) => [holderId(orgId, h.sessionId, h.messageId), h]),
+  );
+  const changed = new Map<string, PartRegistration>();
+  const left = new Set<string>();
+  for (const item of items) {
+    const _id = holderId(orgId, item.holder.sessionId, item.holder.messageId);
+    const before = byId.get(_id);
+    if (before !== undefined && holderCurrent(before, item)) continue;
+    // A sync that read the message before a later edit never puts back the older words.
+    if (before !== undefined && before.contentRev > item.holder.contentRev)
+      continue;
+    changed.set(_id, item);
+    if (before !== undefined && before.contentKey !== item.part.contentKey)
+      left.add(before.contentKey);
+  }
+  return { changed, left };
+}
+
 const partId = (orgId: string, contentKey: string): string =>
   `${orgId}:${contentKey}`;
 const holderId = (
@@ -42,8 +69,13 @@ const holderOf = (doc: MemoryPartHolderDocument): StoredHolder => ({
 
 /**
  * `PartRegistry` over `agentMemoryParts` (one row per content) and `agentMemoryPartHolders` (one row per message that
- * carries it). A put and the removal of an emptied content row run in one transaction on a replica set; a standalone
- * server applies them one after the other, and the part reconciler repairs what a crash between them leaves.
+ * carries it).
+ *
+ * On a replica set a put or a removal is one transaction that reads the holders it replaces inside it, and writes
+ * every content row it relies on (`gen`): two writes that rely on one row conflict, and the transaction re-runs on
+ * fresh reads. A standalone server has no transactions, so its writes are ordered instead: a holder is written before
+ * its content is made sure of again, and an emptied content row is deleted before its holders are checked again (and
+ * put back if one appeared). What a crash between two steps leaves, `repairOrphans` removes.
  */
 export class MongoPartRegistry implements PartRegistry {
   private inUnit<T>(
@@ -63,54 +95,21 @@ export class MongoPartRegistry implements PartRegistry {
     );
     // Read first, outside any transaction (unless the caller just read them): a change that alters nothing (most
     // redeliveries, most passes) opens none.
-    const stored = new Map(
-      (known !== undefined
-        ? known
-        : (
-            await AgentMemoryPartHolderModel.find({ _id: { $in: ids } }).lean<
-              MemoryPartHolderDocument[]
-            >()
-          ).map(holderOf)
-      ).map((h) => [holderId(orgId, h.sessionId, h.messageId), h]),
-    );
-    const changed = new Map<string, PartRegistration>();
-    const left = new Set<string>();
-    for (const item of items) {
-      const _id = holderId(orgId, item.holder.sessionId, item.holder.messageId);
-      const before = stored.get(_id);
-      if (before !== undefined && holderCurrent(before, item)) continue;
-      changed.set(_id, item);
-      if (before !== undefined && before.contentKey !== item.part.contentKey)
-        left.add(before.contentKey);
-    }
-    if (changed.size === 0) return;
-    const now = Date.now();
-    // Two bulk writes, whatever the count: the contents (registered once, touched by every put) and the holders.
+    const first = known ?? (await this.holdersByIds(ids, undefined));
+    const plan = planPut(orgId, items, first);
+    if (plan.changed.size === 0) return;
+    if (!isReplicaSet())
+      return this.putStandalone(orgId, [...plan.changed.values()]);
     await this.inUnit(async (session) => {
-      await AgentMemoryPartModel.bulkWrite(
-        [...changed.values()].map(({ part, holder }) => ({
-          updateOne: {
-            filter: { _id: partId(orgId, part.contentKey) },
-            update: {
-              $setOnInsert: {
-                orgId,
-                contentKey: part.contentKey,
-                partVersionId: holder.partVersionId,
-                authorId: part.authorId,
-                partitionKey: part.partitionKey,
-                speaker: part.speaker,
-                saidAt: part.saidAt,
-                zone: part.zone,
-                origins: part.origins,
-                registeredAt: now,
-              },
-              $max: { touchedAt: now },
-            },
-            upsert: true,
-          },
-        })),
-        { ordered: true, session },
+      // Read again inside: a sync of the same messages that commits first makes this write conflict, and the re-run
+      // reads what it committed.
+      const { changed, left } = planPut(
+        orgId,
+        items,
+        await this.holdersByIds(ids, session),
       );
+      if (changed.size === 0) return;
+      await this.ensureContents(orgId, [...changed.values()], session);
       await AgentMemoryPartHolderModel.bulkWrite(
         [...changed].map(([_id, { part, holder }]) => ({
           replaceOne: {
@@ -123,6 +122,79 @@ export class MongoPartRegistry implements PartRegistry {
       );
       await this.dropEmptied(orgId, left, session);
     });
+  }
+
+  /** Without transactions: each holder replaced on its own, by revision, returning the content it displaced. */
+  private async putStandalone(
+    orgId: string,
+    items: readonly PartRegistration[],
+  ): Promise<void> {
+    await this.ensureContents(orgId, items, undefined);
+    const displaced = new Set<string>();
+    for (const { part, holder } of items) {
+      const _id = holderId(orgId, holder.sessionId, holder.messageId);
+      try {
+        const before = await AgentMemoryPartHolderModel.findOneAndReplace(
+          { _id, contentRev: { $lte: holder.contentRev } },
+          { _id, orgId, contentKey: part.contentKey, ...holder },
+          { upsert: true, returnDocument: 'before' },
+        ).lean<MemoryPartHolderDocument>();
+        if (before && before.contentKey !== part.contentKey)
+          displaced.add(before.contentKey);
+      } catch (error) {
+        // A newer revision is stored: the upsert found no row it may replace and its insert met the stored one.
+        if ((error as { code?: unknown }).code !== DUPLICATE_KEY) throw error;
+        displaced.add(part.contentKey);
+      }
+    }
+    // Again, after the holders: a removal that dropped one of these contents in between has deleted it before this.
+    await this.ensureContents(orgId, items, undefined);
+    await this.dropEmptied(orgId, displaced, undefined);
+  }
+
+  private async holdersByIds(
+    ids: readonly string[],
+    session: ClientSession | undefined,
+  ): Promise<StoredHolder[]> {
+    return (
+      await AgentMemoryPartHolderModel.find({ _id: { $in: [...ids] } })
+        .session(session ?? null)
+        .lean<MemoryPartHolderDocument[]>()
+    ).map(holderOf);
+  }
+
+  /** One bulk write: each content registered once, and written on every put (`gen`). */
+  private async ensureContents(
+    orgId: string,
+    items: readonly PartRegistration[],
+    session: ClientSession | undefined,
+  ): Promise<void> {
+    const now = Date.now();
+    await AgentMemoryPartModel.bulkWrite(
+      items.map(({ part, holder }) => ({
+        updateOne: {
+          filter: { _id: partId(orgId, part.contentKey) },
+          update: {
+            $setOnInsert: {
+              orgId,
+              contentKey: part.contentKey,
+              partVersionId: holder.partVersionId,
+              authorId: part.authorId,
+              partitionKey: part.partitionKey,
+              speaker: part.speaker,
+              saidAt: part.saidAt,
+              zone: part.zone,
+              origins: part.origins,
+              registeredAt: now,
+            },
+            $max: { touchedAt: now },
+            $inc: { gen: 1 },
+          },
+          upsert: true,
+        },
+      })),
+      { ordered: true, session },
+    );
   }
 
   removeHolders(
@@ -155,6 +227,65 @@ export class MongoPartRegistry implements PartRegistry {
       );
       return deletedCount;
     });
+  }
+
+  async repairOrphans(
+    orgId: string,
+  ): Promise<{ parts: number; holders: number }> {
+    const unheld = await AgentMemoryPartModel.aggregate<{ contentKey: string }>(
+      [
+        { $match: { orgId } },
+        {
+          $lookup: {
+            from: AgentMemoryPartHolderModel.collection.name,
+            let: { key: '$contentKey' },
+            pipeline: [
+              {
+                $match: {
+                  orgId,
+                  $expr: { $eq: ['$contentKey', '$$key'] },
+                },
+              },
+              { $limit: 1 },
+              { $project: { _id: 1 } },
+            ],
+            as: 'held',
+          },
+        },
+        { $match: { held: { $size: 0 } } },
+        { $project: { _id: 0, contentKey: 1 } },
+      ],
+    );
+    const parts = await this.inUnit((session) =>
+      this.dropEmptied(
+        orgId,
+        new Set(unheld.map((p) => p.contentKey)),
+        session,
+      ),
+    );
+    // A holder whose content is gone (a crash between the standalone steps): removed, so the next sync puts it again.
+    const lost = await AgentMemoryPartHolderModel.aggregate<{ _id: string }>([
+      { $match: { orgId } },
+      {
+        $lookup: {
+          from: AgentMemoryPartModel.collection.name,
+          let: { key: '$contentKey' },
+          pipeline: [
+            { $match: { orgId, $expr: { $eq: ['$contentKey', '$$key'] } } },
+            { $limit: 1 },
+            { $project: { _id: 1 } },
+          ],
+          as: 'content',
+        },
+      },
+      { $match: { content: { $size: 0 } } },
+      { $project: { _id: 1 } },
+    ]);
+    if (lost.length === 0) return { parts, holders: 0 };
+    const { deletedCount } = await AgentMemoryPartHolderModel.deleteMany({
+      _id: { $in: lost.map((h) => h._id) },
+    });
+    return { parts, holders: deletedCount };
   }
 
   async setSessionState(
@@ -307,25 +438,75 @@ export class MongoPartRegistry implements PartRegistry {
     return (await AgentMemoryPartModel.deleteMany({ orgId })).deletedCount;
   }
 
+  /** Deletes the contents of `contentKeys` that no holder names. How many. */
   private async dropEmptied(
     orgId: string,
     contentKeys: ReadonlySet<string>,
     session: ClientSession | undefined,
-  ): Promise<void> {
-    if (contentKeys.size === 0) return;
-    const held = new Set(
-      (
-        await AgentMemoryPartHolderModel.distinct('contentKey', {
-          orgId,
-          contentKey: { $in: [...contentKeys] },
-        }).session(session ?? null)
-      ).map(String),
+  ): Promise<number> {
+    if (contentKeys.size === 0) return 0;
+    const ids = [...contentKeys].map((key) => partId(orgId, key));
+    // A write before the check: a removal and a put (or two removals) that rely on one content row conflict.
+    if (session)
+      await AgentMemoryPartModel.updateMany(
+        { _id: { $in: ids } },
+        { $inc: { gen: 1 } },
+        { session },
+      );
+    const emptied = await this.unheld(orgId, contentKeys, session);
+    if (emptied.length === 0) return 0;
+    if (session) {
+      const { deletedCount } = await AgentMemoryPartModel.deleteMany(
+        { _id: { $in: emptied.map((key) => partId(orgId, key)) } },
+        { session },
+      );
+      return deletedCount;
+    }
+    // Standalone: delete, then check again, and put back a content a holder has named since. A put writes its holder
+    // before it makes sure of its content again, so one of the two always sees the other.
+    const deleted: MemoryPartDocument[] = [];
+    for (const key of emptied) {
+      const doc = await AgentMemoryPartModel.findOneAndDelete({
+        _id: partId(orgId, key),
+      }).lean<MemoryPartDocument>();
+      if (doc) deleted.push(doc);
+    }
+    const back = new Set(
+      await this.held(
+        orgId,
+        deleted.map((d) => d.contentKey),
+      ),
     );
-    const emptied = [...contentKeys].filter((key) => !held.has(key));
-    if (emptied.length === 0) return;
-    await AgentMemoryPartModel.deleteMany(
-      { _id: { $in: emptied.map((key) => partId(orgId, key)) } },
-      { session },
-    );
+    for (const doc of deleted.filter((d) => back.has(d.contentKey))) {
+      await AgentMemoryPartModel.collection
+        .insertOne(doc as never)
+        .catch((error: unknown) => {
+          if ((error as { code?: unknown }).code !== DUPLICATE_KEY) throw error;
+        });
+    }
+    return deleted.length - back.size;
+  }
+
+  private async held(
+    orgId: string,
+    contentKeys: readonly string[],
+    session?: ClientSession,
+  ): Promise<string[]> {
+    if (contentKeys.length === 0) return [];
+    return (
+      await AgentMemoryPartHolderModel.distinct('contentKey', {
+        orgId,
+        contentKey: { $in: [...contentKeys] },
+      }).session(session ?? null)
+    ).map(String);
+  }
+
+  private async unheld(
+    orgId: string,
+    contentKeys: ReadonlySet<string>,
+    session: ClientSession | undefined,
+  ): Promise<string[]> {
+    const held = new Set(await this.held(orgId, [...contentKeys], session));
+    return [...contentKeys].filter((key) => !held.has(key));
   }
 }

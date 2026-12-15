@@ -836,7 +836,8 @@ export interface UndatedDeletedSession {
 }
 
 /**
- * What a write did to a conversation, as the change row written in the write's own transaction says it. A row only
+ * What a write did to a conversation, as the change row written in the write's own transaction says it (on a
+ * standalone MongoDB server, after it: there a row can be missing, and reconciliation repairs that). A row only
  * names what changed: a reader takes the current state from the store (`currentPartVersions`), so rows that arrive late,
  * twice or out of order mislead nobody.
  */

@@ -13,6 +13,7 @@ export type MemoryPartDocument = PartContent & {
   registeredAt: number;
   /** Written by every holder put, so a put and the delete of an emptied row conflict inside their transactions. */
   touchedAt: number;
+  gen?: number;
 };
 
 /** `_id` is `<orgId>:<sessionId>:<messageId>`: one row per message that carries a content. */
@@ -41,6 +42,9 @@ const partSchema = new Schema<MemoryPartDocument>(
     origins: { type: [originSchema], default: [] },
     registeredAt: { type: Number, required: true },
     touchedAt: { type: Number, required: true },
+    // Raised by every put and every emptiness check: a real write, so two transactions that rely on one content row
+    // conflict (and one re-runs) instead of each acting on its own snapshot.
+    gen: { type: Number, default: 0 },
   },
   { collection: 'agentMemoryParts', versionKey: false, autoIndex: false },
 );

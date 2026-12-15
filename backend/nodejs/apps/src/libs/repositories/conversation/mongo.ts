@@ -119,6 +119,7 @@ import {
   SessionExistsError,
 } from './types';
 import { orgOfCall } from './mongo-org';
+import { PART_AUTHOR_FIELD } from '../../../modules/agent-harness/domain/memory-parts';
 
 const DUPLICATE_KEY = 11000;
 
@@ -192,9 +193,12 @@ export async function withoutToolResultsOf(
 
 const logger = new Logger({ service: 'conversation-repository' });
 
+/** A source deleted meanwhile (a fork's artifacts are copied before its rows) is gone; a row from before the field is not. */
+const LIVE_SOURCE = { isDeleted: { $ne: true } } as const;
+
 /**
  * Whether the org's conversation `id` has its memory switch off, read in `tx`: what a copy of it takes. A source that
- * cannot be read (not the org's, gone, a malformed id) refuses the copy: a copy that came out with memory on by default
+ * cannot be read (not the org's, gone or deleted, a malformed id) refuses the copy: a copy that came out with memory on by default
  * could carry what the person kept out of it.
  */
 async function memoryOffOf(
@@ -209,11 +213,14 @@ async function memoryOffOf(
     ? null
     : session !== undefined
       ? await ChatSession.findOneAndUpdate(
-          { _id: id, orgId },
+          { _id: id, orgId, ...LIVE_SOURCE },
           { $inc: { copyFence: 1 } },
           { session, projection: { memoryOn: 1 }, timestamps: false },
         ).lean<{ memoryOn?: boolean }>()
-      : await ChatSession.findOne({ _id: id, orgId }, { memoryOn: 1 }).lean<{
+      : await ChatSession.findOne(
+          { _id: id, orgId, ...LIVE_SOURCE },
+          { memoryOn: 1 },
+        ).lean<{
           memoryOn?: boolean;
         }>();
   if (source === null)
@@ -1625,12 +1632,9 @@ export class MongoConversationRepository implements ConversationRepository {
       };
     const orgId = orgOfCall(patch.orgId);
     return inChangeUnit(tx, async (unit) => {
-      const before = (await ChatSession.findOne(
-        { _id: id, orgId },
-        { isShared: 1, sharedWith: 1, shareLink: 1 },
-        { ...opts(unit), lean: true },
-      )) as Parameters<typeof sharingOf>[0] | null;
-      const updated = await ChatSession.findOneAndUpdate(
+      // What the write replaced, taken by the write itself: on a standalone server a read before it could miss a share
+      // that landed in between, and an unshare after that share would then tell nobody.
+      const before = (await ChatSession.findOneAndUpdate(
         {
           _id: id,
           ...kindFilter(scope),
@@ -1644,15 +1648,23 @@ export class MongoConversationRepository implements ConversationRepository {
         },
         updateObject,
         {
-          returnDocument: 'after',
+          returnDocument: 'before',
+          projection: { isShared: 1, sharedWith: 1, shareLink: 1 },
           session: sessionOf(unit),
           runValidators: true,
+          lean: true,
         },
+      )) as Parameters<typeof sharingOf>[0] | null;
+      if (!before) return null;
+      // Read after the write: a write that lands after it can only add a notice (it writes its own), never hide this one.
+      const updated = await ChatSession.findOne(
+        { _id: id, orgId },
+        undefined,
+        opts(unit),
       );
-      if (!updated) return null;
-      const saved = toPlain<ChatSessionDto>(updated);
+      const saved = updated ? toPlain<ChatSessionDto>(updated) : null;
       // Shared as it already was: nobody can read it who could not before, so there is no change to tell.
-      if (sharingOf(before ?? {}) !== sharingOf(saved))
+      if (sharingOf(before) !== sharingOf(saved ?? {}))
         await this.sessionsChanged(orgId, 'session.sharing', [id], unit);
       return saved;
     });
@@ -2284,16 +2296,20 @@ export class MongoConversationRepository implements ConversationRepository {
     return inChangeUnit(tx, async (unit) => {
       // The citations only the replaced version named go once it is replaced (`dropCitations`).
       let previous: string[] = [];
+      const text = { changed: false };
       const replaced = await rows.replaceRow(
         messageId,
         orgId,
         newContent,
         unit,
         opts?.sealed,
-        (ids) => (previous = ids),
+        (ids, changed) => {
+          previous = ids;
+          text.changed = changed;
+        },
       );
       if (replaced) {
-        await this.rewritten(orgId, replaced, unit);
+        if (text.changed) await this.rewritten(orgId, replaced, unit);
         const keep = new Set(citationIdsOf([newContent]));
         await this.dropCitations(
           orgId,
@@ -2423,6 +2439,7 @@ export class MongoConversationRepository implements ConversationRepository {
     tx?: Tx,
   ): Promise<MessageDto | null> {
     return inChangeUnit(tx, async (unit) => {
+      const text = { changed: false };
       const updated = await rows.rewriteQuestion(
         messageId,
         orgId,
@@ -2430,8 +2447,9 @@ export class MongoConversationRepository implements ConversationRepository {
         content,
         attachments,
         unit,
+        (changed) => (text.changed = changed),
       );
-      if (updated) await this.rewritten(orgId, updated, unit);
+      if (updated && text.changed) await this.rewritten(orgId, updated, unit);
       return updated;
     });
   }
@@ -3813,6 +3831,32 @@ export class MongoConversationRepository implements ConversationRepository {
           $pull: { sharedWith: { userId: to } },
         },
         opts(unit),
+      );
+      // row-writer-exempt: who wrote the turns that name no author, kept for the memory parts registry only (their text, revision and readers do not change)
+      await ChatSessionMessage.collection.updateMany(
+        {
+          orgId: oid(orgId),
+          sessionId: { $in: oids(ids) },
+          senderId: null,
+          'metadata.partAuthorId': null,
+          $or: [
+            { messageType: 'user_query', authorUserId: null },
+            { messageType: 'bot_response', requestedBy: null },
+          ],
+        },
+        [
+          {
+            $set: {
+              metadata: {
+                $mergeObjects: [
+                  { $ifNull: ['$metadata', {}] },
+                  { [PART_AUTHOR_FIELD]: fromUserId },
+                ],
+              },
+            },
+          },
+        ],
+        opts(unit) ?? {},
       );
       await this.sessionsChanged(orgId, 'session.owner', ids, unit);
       return result.matchedCount;

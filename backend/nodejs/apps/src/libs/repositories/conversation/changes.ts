@@ -1,6 +1,8 @@
 /**
  * Change rows: every repository write that changes a conversation's rows or who can read them appends one to the
- * shared outbox in the write's own transaction, so the row exists exactly when the write committed. A row is a
+ * shared outbox in the write's own transaction, so the row exists exactly when the write committed. A standalone
+ * MongoDB server has no transactions: there the row follows its write and can be lost (a crash or a failed append),
+ * so a reader there relies on reconciliation for a missed notification. A row is a
  * notification, not the change itself: rows of one conversation share an `orderingKey`, but the outbox orders them by
  * when they were appended (a worker's clock), which need not be the order their writes committed in. A reader re-reads
  * the conversation's current state (`currentPartVersions`) for every row and never applies a row's kind as a delta.

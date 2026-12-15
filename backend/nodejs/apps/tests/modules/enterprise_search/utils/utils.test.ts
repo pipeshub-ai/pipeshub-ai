@@ -224,7 +224,7 @@ describe('Enterprise Search Utils', () => {
       sinon.stub(ChatSession, 'findOneAndUpdate').resolves({ rev: 1 } as any)
       // Removing a row reads its label first, to archive it.
       const read = sinon.stub(ChatSessionMessage, 'findOne').resolves({ _id: id, messageType: 'tool_call' } as any)
-      const retire = sinon.stub(ChatSessionMessage, 'updateOne').resolves({ matchedCount: 0 } as any)
+      const retire = sinon.stub(ChatSessionMessage, 'updateOne').resolves({ matchedCount: 1 } as any)
       const upd = sinon.stub(ChatSessionMessage, 'findOneAndUpdate').resolves(null as any)
       // The ids go into the filters as given: strings here, as the other helpers of this block take them.
       await inOrg(orgId, () => retireMessagesById([id], { sessionId, orgId } as never))

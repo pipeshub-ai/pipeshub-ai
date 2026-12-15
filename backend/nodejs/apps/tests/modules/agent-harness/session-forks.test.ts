@@ -1,4 +1,5 @@
 import { expect } from 'chai';
+import { registrationOf } from '../../../src/modules/agent-harness/domain/memory-parts';
 import { randomUUID } from 'crypto';
 import { Types } from 'mongoose';
 import { InMemoryJournalStore } from '../../../src/modules/agent-harness/adapters/in-memory-journal-store';
@@ -79,6 +80,28 @@ describe('SS3 fork transcript (FK-1) and artifact markers (FK-2)', () => {
     expect(asOwner.map((m) => m.foreignTurn)).to.deep.equal([false, false]);
     const asBob = forkTranscript([message('user_query', null, 'theirs')], BOB, OWNER);
     expect(asBob.map((m) => m.content)).to.deep.equal([FOREIGN_TURN_STUB, FOREIGN_TURN_STUB]);
+  });
+
+  it('review #8109: a copied turn of another member stays theirs in the parts registry, so erasing them reaches the copy', () => {
+    const CAROL = 'carol';
+    const state = { contentRev: 0, suspended: false, projectId: null, agentKey: null };
+    for (const sender of [CAROL, null]) {
+      const source = [message('user_query', sender, 'q'), message('bot_response', sender, 'a')];
+      const copy = forkTranscript(source, BOB, OWNER, new Set(['1']));
+      source.forEach((original, i) => {
+        // The source registers with its owner as the fallback author; the fork with its own owner, bob.
+        const said = { messageId: 'm', messageType: original.messageType, createdAt: 1 };
+        const before = registrationOf('src', OWNER, { ...said, content: original.content, ...(original.senderId ? { senderId: original.senderId } : {}) }, state)!;
+        const after = registrationOf('fork', BOB, { ...said, content: copy[i]!.content, ...copy[i]!.fields }, state)!;
+        expect(after.part.authorId, String(sender)).to.equal(sender ?? OWNER);
+        expect(after.part.contentKey).to.equal(before.part.contentKey);
+        expect(copy[i]!.fields, 'nothing a reader is judged by is set').to.not.have.any.keys('senderId', 'authorUserId', 'requestedBy');
+        expect(copy[i]!.fields.confidence, 'the copied fields stay').to.equal('High');
+      });
+    }
+    // The forker's own turn needs no author: the fork's owner is its author.
+    const own = forkTranscript([message('user_query', BOB, 'mine'), message('bot_response', BOB, 'ok')], BOB, OWNER);
+    for (const m of own) expect(m.fields).to.deep.equal({ confidence: 'High' });
   });
 
   describe('the people a turn was filtered to', () => {

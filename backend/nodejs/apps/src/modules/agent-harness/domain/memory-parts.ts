@@ -180,7 +180,22 @@ export interface PartSource {
   requestedBy?: string;
   /** Another member's turn copied into a fork: their words never enter the fork owner's memory. */
   foreignTurn?: boolean;
+  /** `[PART_AUTHOR_FIELD]`: who said a turn copied into another member's fork (session-forks.ts `withPartAuthor`). */
+  metadata?: unknown;
 }
+
+/** The metadata key a copied turn keeps its author under, for the registry alone. */
+export const PART_AUTHOR_FIELD = 'partAuthorId';
+
+const copiedAuthorOf = (message: PartSource): string | undefined => {
+  const { metadata } = message;
+  if (typeof metadata !== 'object' || metadata === null) return undefined;
+  const value: unknown =
+    metadata instanceof Map
+      ? metadata.get(PART_AUTHOR_FIELD)
+      : (metadata as Record<string, unknown>)[PART_AUTHOR_FIELD];
+  return typeof value === 'string' && value !== '' ? value : undefined;
+};
 
 const PART_KINDS: Record<string, PartKind> = {
   user_query: 'user',
@@ -224,6 +239,7 @@ export function registrationOf(
   const authorId =
     message.senderId ??
     (kind === 'user' ? message.authorUserId : message.requestedBy) ??
+    copiedAuthorOf(message) ??
     state.registeredAuthor ??
     ownerId;
   const text = message.content;

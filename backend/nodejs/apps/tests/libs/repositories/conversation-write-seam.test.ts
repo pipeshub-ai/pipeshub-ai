@@ -125,6 +125,7 @@ const REFERENCES_ONLY: Record<string, string> = {
   r02_structural_helper: `import { ChatSession } from ${S};\nconst go = (m: { deleteMany(q: object): unknown }) => m.deleteMany({});\ngo(ChatSession);`,
   r03_collection_name_only: `export const name = 'chatSessionMessages';`,
   r04_namespace_only: `export const ns = (db: string) => \`\${db}.chatSessions\`;`,
+  r05_barrel_read: `import { ChatSession } from './barrel';\nexport const f = () => ChatSession.findOne({}).lean();`,
 };
 
 /** Shapes that are not writes: reads, types, comments, other tables, a module path. */

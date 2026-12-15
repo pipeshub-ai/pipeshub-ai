@@ -167,6 +167,8 @@ export interface StoredMessage {
   fields: string[];
   /** When it was said (ms), where the backend stores it; absent for the in-memory one. */
   saidAt?: number;
+  /** The author the parts registry reads for a copied turn of another member (`metadata.partAuthorId`), if stored. */
+  partAuthorId?: string;
 }
 
 export interface ForkBackend<Tx> {
@@ -786,6 +788,10 @@ export function describeSessionForkContract<Tx>(name: string, createBackend: () 
         ]);
         expect(messages[1]!.citations.map((c) => (c.data?.metadata as { recordId?: string }).recordId)).to.deep.equal(['rec-A']);
         expect(messages.every((m) => m.senderId === null)).to.equal(true);
+        // Alice's copied turn stays hers in the parts registry (review #8109); Bob's own turn needs no author.
+        if (messages[0]?.saidAt !== undefined) {
+          expect(messages.map((m) => m.partAuthorId)).to.deep.equal([s.alice, s.alice, undefined, undefined, undefined, undefined]);
+        }
         expect(world.records.queries.every((q) => q.authorization === bearer(s.bob))).to.equal(true);
         const dump = JSON.stringify(messages);
         for (const hidden of ['ALICE-B', 'ALICE-C', 'rec-B']) expect(dump, hidden).to.not.include(hidden);

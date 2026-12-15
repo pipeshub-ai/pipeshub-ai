@@ -86,6 +86,15 @@ export class PartIngestion {
   constructor(
     private readonly conversations: PartSourceStore,
     private readonly registry: PartRegistry,
+    /**
+     * Of these authors, the ones erased (a deleted person). Their words that another member's conversation keeps are
+     * left out of the registry, and a holder of theirs is removed: a sync that read them before the erasure and wrote
+     * after it is undone by the next pass. It throws when it cannot tell (an outage is not an absence).
+     */
+    private readonly erasedAuthors: (
+      orgId: string,
+      authorIds: readonly string[],
+    ) => Promise<ReadonlySet<string>> = () => Promise.resolve(new Set()),
   ) {}
 
   async syncSession(
@@ -217,9 +226,27 @@ export class PartIngestion {
         outcomes.push({ sessionId, poison: error });
       }
     }
+    const erased =
+      registrations.length === 0
+        ? new Set<string>()
+        : await this.erasedAuthors(orgId, [
+            ...new Set(registrations.map((r) => r.part.authorId)),
+          ]);
+    const leftOut = new Map<string, string[]>();
+    if (erased.size > 0) {
+      for (const w of ready) {
+        leftOut.set(
+          w.target.sessionId,
+          w.put
+            .filter((r) => erased.has(r.part.authorId))
+            .map((r) => r.holder.messageId),
+        );
+        w.put = w.put.filter((r) => !erased.has(r.part.authorId));
+      }
+    }
     await this.registry.putHolders(
       orgId,
-      registrations,
+      ready.flatMap((w) => w.put),
       ready.flatMap((w) => w.holders),
     );
 
@@ -232,7 +259,17 @@ export class PartIngestion {
             ? (w.target.messageIds ?? [])
             : w.holders.map((h) => h.messageId)
         ).filter((id) => !put.has(id));
-        const gone = await this.goneOf(orgId, sessionId, candidates);
+        const erasedHere = new Set(leftOut.get(sessionId) ?? []);
+        const gone = [
+          ...(await this.goneOf(
+            orgId,
+            sessionId,
+            candidates.filter((id) => !erasedHere.has(id)),
+          )),
+          ...w.holders
+            .filter((h) => erasedHere.has(h.messageId))
+            .map((h) => h.messageId),
+        ];
         const removed =
           gone.length === 0
             ? 0

@@ -32,6 +32,8 @@ export class InMemoryPartRegistry implements PartRegistry {
       const stored = this.holders.get(hk);
       if (stored !== undefined && holderCurrent(stored, { part, holder }))
         continue;
+      if (stored !== undefined && stored.contentRev > holder.contentRev)
+        continue;
       const pk = k(orgId, part.contentKey);
       if (!this.parts.has(pk)) {
         this.parts.set(pk, {
@@ -175,6 +177,26 @@ export class InMemoryPartRegistry implements PartRegistry {
       holders: [...this.holders.values()].filter((h) => h.orgId === orgId)
         .length,
     };
+  }
+
+  async repairOrphans(
+    orgId: string,
+  ): Promise<{ parts: number; holders: number }> {
+    let parts = 0;
+    for (const p of [...this.parts.values()]) {
+      if (p.orgId !== orgId) continue;
+      const before = this.parts.size;
+      this.dropIfEmpty(orgId, p.contentKey);
+      parts += before - this.parts.size;
+    }
+    let holders = 0;
+    for (const [hk, h] of this.holders) {
+      if (h.orgId === orgId && !this.parts.has(k(orgId, h.contentKey))) {
+        this.holders.delete(hk);
+        holders += 1;
+      }
+    }
+    return { parts, holders };
   }
 
   async eraseAuthor(orgId: string, authorId: string): Promise<number> {
