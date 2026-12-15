@@ -1559,7 +1559,8 @@ The first networkPolicy.ingress rule (as "networkPolicy.ingress[N]") that admits
 the app's port 3001, other than through a selector that names them. A trusted pod network is narrowed to the parsing pods
 only by the app's network policy, and such a rule would open it to every address in the range. The rule reaches 3001 when
 it lists no ports, or a TCP port entry (an omitted protocol is TCP) with no port, 3001, a range over it (endPort) or a name
-(the app names 3001 `backend`); a UDP or SCTP entry does not reach the app's TCP port.
+other than the app's other ports (a named port matches the selected pod's port of that name: `backend` is 3001, and a name
+the chart does not declare may be a sidecar's); a UDP or SCTP entry does not reach the app's TCP port.
 It admits the range when it has no `from`, or a peer with only empty selectors, or an ipBlock that overlaps a trusted CIDR
 (its `except` is not read) or cannot be read. networkPolicy.ingressControllers peers, which the app policy admits on 3001,
 are read the same way. Empty when there is none.
@@ -1571,6 +1572,14 @@ are read the same way. Empty when there is none.
 {{- $trusted = append $trusted . -}}
 {{- end -}}
 {{- end -}}
+{{- /* The app container's other port names (deployment.yaml), which name ports other than 3001. */ -}}
+{{- $otherNames := list "main" "connector" "query" "indexing" -}}
+{{- if or (not .Values.metrics.enabled) (ne (int .Values.metrics.port) 3001) -}}
+{{- $otherNames = append $otherNames "metrics" -}}
+{{- end -}}
+{{- if or (not .Values.metrics.enabled) (ne (int .Values.metrics.node.port) 3001) -}}
+{{- $otherNames = append $otherNames "node-metrics" -}}
+{{- end -}}
 {{- $found := "" -}}
 {{- range $i, $rule := (.Values.networkPolicy.ingress | default list) -}}
 {{- if and (not $found) (kindIs "map" $rule) -}}
@@ -1581,7 +1590,9 @@ are read the same way. Empty when there is none.
 {{- else if or (not (kindIs "map" .)) (not .port) -}}
 {{- $onPort = true -}}
 {{- else if not (regexMatch "^[0-9]+$" (toString .port)) -}}
+{{- if not (has (toString .port) $otherNames) -}}
 {{- $onPort = true -}}
+{{- end -}}
 {{- else if eq (int .port) 3001 -}}
 {{- $onPort = true -}}
 {{- else if and .endPort (le (int .port) 3001) (ge (int .endPort) 3001) -}}
@@ -1759,7 +1770,8 @@ multicast. The service ignores a value it refuses and the pod would fall back to
 {{- end -}}
 {{- end -}}
 {{- end -}}
-{{- if $bad -}}{{- fail (printf "parsing.nodeEndpoint %q is not accepted: %s" $v $bad) -}}{{- end -}}
+{{- /* The reason only: a pasted URL may carry credentials, and helm prints the error. */ -}}
+{{- if $bad -}}{{- fail (printf "parsing.nodeEndpoint is not accepted: %s" $bad) -}}{{- end -}}
 {{- trimSuffix "/" $v -}}
 {{- end -}}
 {{- end -}}

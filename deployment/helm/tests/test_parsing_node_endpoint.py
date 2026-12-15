@@ -64,7 +64,12 @@ class ParsingNodeEndpoint(unittest.TestCase):
             "http://[1:2:3]", "http://[fd00::1.2.3.256]",
         ):
             err = render_error(*ON, *sets("parsing.nodeEndpoint=" + bad))
-            self.assertIn("parsing.nodeEndpoint", err, bad)
+            self.assertIn("parsing.nodeEndpoint is not accepted: ", err, bad)
+        # The error names the reason, never the value: a pasted URL may carry credentials.
+        err = render_error(*ON, *sets("parsing.nodeEndpoint=http://admin:hunter2@node.internal:3001"))
+        self.assertIn("user information", err)
+        self.assertNotIn("hunter2", err)
+        self.assertNotIn("node.internal", err)
 
     def test_a_host_name_longer_than_253_characters_is_refused(self) -> None:
         # The service refuses a name over 253 characters (configuration_service.py) and would ignore the override.
@@ -155,8 +160,9 @@ class ParsingNodeEndpoint(unittest.TestCase):
         parsing_pod(*ON, *sets("networkPolicy.ingress[0].ports[0].port=3001"))
 
     def test_a_rule_reaching_3001_by_range_name_or_wide_source_is_refused_too(self) -> None:
-        """Not only a missing `from` on the literal 3001: a port range over it, the port's name (`backend`) or any name,
-        a peer of empty selectors, and an ipBlock that overlaps the trusted range all admit its addresses on 3001."""
+        """Not only a missing `from` on the literal 3001: a port range over it, the port's name (`backend`) or a name the
+        chart does not declare, a peer of empty selectors, and an ipBlock that overlaps the trusted range all admit its
+        addresses on 3001. The app's other port names resolve to their own ports."""
         trusted = ("--set", "parsing.enabled=true", *sets(*self.DENY, self.CIDR, self.NP))
 
         def rule(value: dict) -> list[str]:
@@ -167,6 +173,7 @@ class ParsingNodeEndpoint(unittest.TestCase):
             "TCP range": {"ports": [{"protocol": "TCP", "port": 3000, "endPort": 3010}]},
             "a TCP entry beside a UDP one": {"ports": [{"protocol": "UDP", "port": 3000, "endPort": 3010}, {"protocol": "TCP", "port": 3001}]},
             "port name": {"ports": [{"port": "backend"}]},
+            "a name the chart does not declare": {"ports": [{"port": "web"}]},
             "any source": {"from": [{"ipBlock": {"cidr": "0.0.0.0/0"}}], "ports": [{"port": 3001}]},
             "the trusted range": {"from": [{"ipBlock": {"cidr": "10.244.0.0/16"}}], "ports": [{"port": 3001}]},
             "inside the range": {"from": [{"ipBlock": {"cidr": "10.244.3.0/24"}}], "ports": [{"port": 3001}]},
@@ -188,6 +195,9 @@ class ParsingNodeEndpoint(unittest.TestCase):
             "UDP range": {"ports": [{"protocol": "UDP", "port": 3000, "endPort": 3010}]},
             "SCTP on 3001": {"ports": [{"protocol": "SCTP", "port": 3001}]},
             "every UDP port": {"ports": [{"protocol": "UDP"}]},
+            # A named port matches the selected pod's port of that name: the app's `connector` is 8088, `query` 8000.
+            "the connector port by name": {"ports": [{"port": "connector"}]},
+            "the query port by name": {"ports": [{"protocol": "TCP", "port": "query"}]},
             "labelled namespaces": {"from": [{"namespaceSelector": {"matchLabels": {"team": "monitoring"}}}], "ports": [{"port": 3001}]},
             "labelled pods": {"from": [{"namespaceSelector": {}, "podSelector": {"matchLabels": {"app": "scraper"}}}]},
             "pods by expression": {"from": [{"podSelector": {"matchExpressions": [{"key": "app", "operator": "In", "values": ["scraper"]}]}}], "ports": [{"port": 3001}]},
@@ -247,7 +257,24 @@ class ParsingNodeEndpoint(unittest.TestCase):
 
     def test_exact_and_prefix_paths_are_accepted(self) -> None:
         for entry in ("/api/v1/document/internal/paid-results/", "/api/v1/org/internal/platform-root", "/x/internal", "/api/v1/document/internal/paid-results/\\,/api/v1/org/internal/trial"):
-            parsing_pod(*ON, *sets(*self.DENY, self.CIDR, self.NP, "config.internalRoutesTrustedPaths=" + entry))
+            # Beside the paid-result prefix, which deny mode with parsing needs (next test).
+            parsing_pod(*ON, *sets(*self.DENY, self.CIDR, self.NP, "config.internalRoutesTrustedPaths=/api/v1/document/internal/paid-results/\\," + entry))
+            parsing_pod(*ON, *sets(self.CIDR, "config.internalRoutesTrustedPaths=" + entry))
+
+    def test_in_deny_mode_parsing_needs_the_paid_result_prefix_among_the_trusted_paths(self) -> None:
+        """The parsing pods call the paid-result routes from the trusted pod network. A list that does not cover that
+        prefix would render and leave them refused, so with parsing in deny mode the render stops. A prefix of it that
+        ends in "/" covers it; the exact path without its "/" does not. Log mode, and installs without parsing, are not
+        held to it."""
+        for entry in ("/api/v1/org/internal/trial", "/api/v1/internal/other/", "/api/v1/document/internal/paid-results", "/api/v1/document/internal/paid-results/x/"):
+            with self.subTest(refused=entry):
+                err = render_error(*ON, *sets(*self.DENY, self.CIDR, self.NP, "config.internalRoutesTrustedPaths=" + entry))
+                self.assertIn("does not cover the paid-result prefix /api/v1/document/internal/paid-results/", err)
+        for entry in ("/api/v1/document/internal/", "/api/v1/org/internal/trial\\,/api/v1/document/internal/paid-results/"):
+            with self.subTest(rendered=entry):
+                parsing_pod(*ON, *sets(*self.DENY, self.CIDR, self.NP, "config.internalRoutesTrustedPaths=" + entry))
+        parsing_pod(*ON, *sets("config.internalRoutesPublicAccess=log", self.CIDR, self.NP, "config.internalRoutesTrustedPaths=/api/v1/org/internal/trial"))
+        self.assertEqual(app_env(*sets(*self.DENY, self.CIDR, "config.internalRoutesTrustedPaths=/api/v1/org/internal/trial"))["INTERNAL_ROUTES_TRUSTED_PATHS"], "/api/v1/org/internal/trial")
 
     def test_trusted_paths_default_to_the_paid_result_prefix_with_parsing(self) -> None:
         for extra in ((), ("config.internalRoutesTrustedPaths=",), ("config.internalRoutesTrustedPaths= ",)):

@@ -23,6 +23,16 @@ networkPolicy.ingressControllers and networkPolicy.ingress (whose requests carry
 {{- with include "pipeshub-ai.openAppIngressRule" . }}
 {{- fail (printf "parsing.enabled with a trusted pod network and config.internalRoutesPublicAccess empty or deny: %s admits every source in the trusted range on port 3001 (no `from`, a peer with only empty selectors, or an ipBlock that overlaps the range; on 3001, the port name `backend`, a range over it, or every port), so every address in it would reach the API's paid-result routes as a parsing pod. Give that rule a `from` that names its sources (for a load balancer that targets pod IPs, an ipBlock of its subnets outside the trusted range), or set config.internalRoutesPublicAccess=log, only on a network where every peer that can reach the API is trusted." .) }}
 {{- end }}
+{{- /* The trusted pod network reaches only the listed paths: they must cover the prefix the parsing pods call. */ -}}
+{{- $paidResults := "/api/v1/document/internal/paid-results/" }}
+{{- $trustedPaths := include "pipeshub-ai.internalRoutesTrustedPaths" . }}
+{{- $covered := false }}
+{{- range (splitList "," $trustedPaths) }}
+{{- if and (hasSuffix "/" .) (hasPrefix . $paidResults) }}{{- $covered = true }}{{- end }}
+{{- end }}
+{{- if not $covered }}
+{{- fail (printf "parsing.enabled with config.internalRoutesPublicAccess empty or deny: config.internalRoutesTrustedPaths %q does not cover the paid-result prefix %s that the parsing pods call, so the API would refuse them. Add that prefix (or a shorter prefix of it ending in \"/\"), or leave the setting empty for the default." $trustedPaths $paidResults) }}
+{{- end }}
 {{- end }}
 {{- $name := include "pipeshub-ai.parsingName" . }}
 {{- /*
