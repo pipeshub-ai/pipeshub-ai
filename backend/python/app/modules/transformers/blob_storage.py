@@ -2441,6 +2441,7 @@ class BlobStorage(Transformer):
         attempt: "Callable[[], Awaitable[Any]]",
         *,
         idempotent: bool = True,
+        report_downstream: bool = True,
     ) -> Any:  # noqa: ANN401 - returns whatever the attempt returns
         """Run *attempt* again on a transient failure, with jittered backoff.
 
@@ -2449,13 +2450,17 @@ class BlobStorage(Transformer):
         established, or it died before the body was fully written. Anything
         after that point may already have been processed, and a repeat would
         create a duplicate.
+
+        ``report_downstream=False`` is for a call whose result the caller can do
+        without (a cache): it fails the same way, but is not counted as storage
+        timing out or being down, which would slow every worker's other work.
         """
         for number in range(1, _STORAGE_RETRY_ATTEMPTS + 1):
             try:
                 return await attempt()
             except Exception as error:
                 timed_out = isinstance(error, asyncio.TimeoutError)
-                if timed_out:
+                if timed_out and report_downstream:
                     get_default_downstream_feedback().report_timeout(_STORAGE_SERVICE_NAME)
                 retryable = (
                     isinstance(error, aiohttp.ClientConnectorError)
@@ -2465,7 +2470,7 @@ class BlobStorage(Transformer):
                 if not retryable:
                     raise
                 if number >= _STORAGE_RETRY_ATTEMPTS:
-                    if not timed_out:
+                    if not timed_out and report_downstream:
                         get_default_downstream_feedback().report_unavailable(_STORAGE_SERVICE_NAME)
                     raise
                 delay = random.uniform(

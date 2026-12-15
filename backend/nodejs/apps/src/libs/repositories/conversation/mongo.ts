@@ -35,6 +35,7 @@ import { withTiebreak } from '../sort';
 import { MESSAGE_LABEL_FIELDS } from './message-label-fields';
 import * as answerShares from './answer-shares/mongo';
 import * as rows from './row-writer/mongo';
+import * as durableRows from './durable-rows/mongo';
 import * as lists from './list/mongo';
 import { CHAT_SOURCE_KIND } from './citation-fields';
 import { unusedCitationIds } from './citations';
@@ -80,6 +81,8 @@ import type {
   SessionSummary,
   HarnessSessionRow,
   HarnessSessionPatch,
+  DurableRows,
+  DurableRowsWrite,
   HarnessVersionDto,
   HarnessLedgerDto,
   ErasureRequestDto,
@@ -2717,6 +2720,15 @@ export class MongoConversationRepository implements ConversationRepository {
         : {}),
       ...(typeof erasureRequestedAt === 'number' ? { erasureRequestedAt } : {}),
     };
+  }
+
+  async appendDurableRows(
+    ref: { sessionId: string; orgId: string },
+    rows: DurableRows,
+    write: DurableRowsWrite,
+    tx: Tx,
+  ): Promise<MessageDto[] | null> {
+    return durableRows.appendDurableRows(ref, rows, write, tx);
   }
 
   async setHarnessFields(

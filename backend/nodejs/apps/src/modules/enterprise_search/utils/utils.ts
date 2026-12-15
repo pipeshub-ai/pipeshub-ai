@@ -444,7 +444,7 @@ export const sanitizeMessageForPersistence = (message: IMessage): IMessage =>
 /**
  * A row as it is written: no signed URL in any field, then sealed (sanitised answer text, a fresh `labelVer`, the
  * label bound to both). The label itself is kept whole: the signed-URL walk drops subtrees it cannot finish, and a
- * label is never stored cut. The durable path's writer stores its rows in this form too (`appendAccounted`).
+ * label is never stored cut. The durable path's writer stores its rows in this form too (`appendDurableRows`).
  */
 export const storedForm = (message: IMessage): IMessage => {
   const { provenance, labelHistory, ...rest } = message;
