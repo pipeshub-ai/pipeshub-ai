@@ -1402,12 +1402,14 @@ class Repo:
         publishes, not only when the worker ends (which can be a later, larger epoch's build)."""
         with _builds_guard:
             run = _builds.get(str(self.dir))
+        published = False
         if run is not None:
             end = None if timeout is None else _monotonic() + timeout
             with run.cond:
                 while not run.done.is_set():
                     try:
                         if self._status_of_a_repository_that_may_be_going()["committedEpoch"] >= epoch:
+                            published = True
                             break
                     except FileNotFoundError:
                         pass  # removed while it builds: the worker ends with its own failure, which is raised below once it is done (not while the removal is half made)
@@ -1418,13 +1420,20 @@ class Repo:
         try:
             status = self._status_of_a_repository_that_may_be_going()
         except FileNotFoundError:
-            if run is not None and not run.done.is_set():
+            if run is not None and not run.done.is_set() and not published:
                 return False  # timed out while the removal is half made and its build still runs: not done yet, as in the loop above
             if run is not None and run.error is not None:
                 raise run.error from None
             raise
         if status["committedEpoch"] >= epoch:
             return True
+        if published:
+            # The loop saw the epoch published, and this read no longer does: the repository was removed in between (the worker wakes its waiters
+            # before it ends the run, and a removed repository reads as one never written). That is the removal, not a wait still to finish; a False
+            # would send ``commit`` on to read the missing manifest as an empty one.
+            if run is not None and run.error is not None:
+                raise run.error
+            raise FileNotFoundError(str(self.dir))
         if run is not None and run.done.is_set() and run.error is not None:
             raise run.error
         if timeout is None and status["state"] == "failed":

@@ -989,6 +989,57 @@ def test_a_status_read_that_meets_a_half_removed_repository_as_an_io_error_is_re
         assert run is None or run.done.wait(60)
 
 
+@pytest.mark.parametrize("removal", ["whole", "half_made"])
+def test_a_wait_that_saw_its_epoch_published_reports_a_removal_that_lands_before_the_run_ends(world, monkeypatch, removal):
+    """The worker publishes and wakes the waiter, then tells the callers of that epoch before it ends the run. A removal in that gap makes the waiter's
+    last read miss the repository (it reads as never written, or the read fails while the removal is half made): that is the removal
+    (``FileNotFoundError``), not a wait that timed out (False)."""
+    import sqlite3
+
+    push(world, **{"a.py": "abc\n"})
+    waiter = threading.current_thread()
+    saw_published, removed, waited = threading.Event(), threading.Event(), threading.Event()
+    real_status, real_call_published = store.Repo.commit_status, store.Repo._call_published
+    epoch = {}
+
+    def status(self):
+        if threading.current_thread() is waiter and saw_published.is_set():
+            assert removed.wait(60)  # the waiter's last read, made outside the run's condition, which the worker takes to wake its waiters
+        if not (self.dir / "repo.json").exists() and self.dir.exists():
+            raise sqlite3.OperationalError("disk I/O error")  # the database going under the read
+        out = real_status(self)
+        if threading.current_thread() is waiter and "n" in epoch and out["committedEpoch"] >= epoch["n"]:
+            saw_published.set()
+        return out
+
+    def remove_then_call_published(self, run, published):
+        if saw_published.wait(60):
+            if removal == "whole":
+                store.Repo("org-1", "u1", KEY).destroy()
+            else:
+                (self.dir / "repo.json").unlink()
+        removed.set()
+        assert waited.wait(60)  # the run stays open until the waiter has answered: the gap this test is about
+        return real_call_published(self, run, published)
+
+    monkeypatch.setattr(store.Repo, "_call_published", remove_then_call_published)
+    queued = world.request_commit()
+    epoch["n"] = queued["requestedEpoch"]
+    monkeypatch.setattr(store.Repo, "commit_status", status)
+    try:
+        with pytest.raises(FileNotFoundError):
+            world.wait_commit(queued["requestedEpoch"], 30)
+        assert saw_published.is_set()
+    finally:
+        saw_published.set()
+        waited.set()
+        with store._builds_guard:
+            run = store._builds.get(str(world.dir))
+        assert run is None or run.done.wait(60)
+        world.destroy()
+    assert not world.dir.exists()
+
+
 def test_a_removal_during_a_commit_is_logged_as_a_removal_and_not_as_a_failure(world, monkeypatch, caplog):
     import logging
 
