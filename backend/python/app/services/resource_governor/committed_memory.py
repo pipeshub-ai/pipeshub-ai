@@ -157,6 +157,7 @@ class ReservationLedger:
         self._last: int | None = None
         self._base: int | None = None  # what the cgroup held without this process's records, as far as known
         self._holds: list[tuple[float, int]] = []  # (seen_at, bytes freed by others)
+        self._withheld = 0  # bytes taken back off the holds that may be this process's own rise: not on the base yet, owed to it once none is due
         self._settling = 0
         self._settled_through = 0  # the reading that closed the last settle window: a release before the next one opens none
         self._released: list[_Released] = []  # a fall excuses each released byte once
@@ -265,7 +266,15 @@ class ReservationLedger:
             if self._base is not None:
                 # The fall was taken off the base. Of what came back, only the part this process's own records cannot explain goes back on
                 # it: a rise that may be theirs stays theirs, so the learned ratio errs high.
-                self._base += int(min(returned, max(0.0, raw - previous - ours_due)))
+                put_back = int(min(returned, max(0.0, raw - previous - ours_due)))
+                self._base += put_back
+                self._withheld += returned - put_back
+            if self._withheld and ours_due <= 0:
+                # Nothing of this process's is still due to rise, so what was withheld was the others' after all: owed back to the base before
+                # the learner reads, or it would be read as the records' for as long as one is open (the base only resets when none is).
+                if self._base is not None:
+                    self._base += self._withheld
+                self._withheld = 0
             self._released = [e for e in self._released if self._readings - e.at <= RELEASE_NET_READINGS]
             # The fall is first the memory this process released (each released byte excuses a fall once, whatever the readings it
             # drains over): the bytes the reading still held of it, then what its excuse has above them; only what is left of it was
@@ -305,6 +314,7 @@ class ReservationLedger:
         declared = sum(v.declared_gb for v in live)
         if declared <= 0:
             self._base = raw  # nothing of ours is in the reading: all of it is the others'
+            self._withheld = 0
             self._holding = 0.0
             return
         if self._base is None:

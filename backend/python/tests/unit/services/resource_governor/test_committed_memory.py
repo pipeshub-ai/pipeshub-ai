@@ -623,6 +623,31 @@ def test_memory_another_process_freed_and_took_back_is_not_read_as_the_records()
     assert ledger.ratio == pytest.approx(2.0, rel=0.01)
 
 
+@pytest.mark.parametrize(("fall_at", "back_at", "withheld"), [(45.0, 60.0, 0.3), (75.0, 90.0, 0.1)])
+def test_memory_taken_back_while_the_records_are_still_due_is_repaid_to_the_base_and_does_not_hold_the_ratio_up(
+    fall_at: float, back_at: float, withheld: float,
+) -> None:
+    """Ratio 2.0, base 4 GiB, two heavy records still inside their horizon: 2 GiB goes and comes back 15 s later. The records may be due
+    some of that rise, so it is withheld from the base; once none is due it is owed back, or the ratio would stay at 3.0 for as long as
+    a record is open (the base only resets when none is)."""
+    ledger = _ledger(first=4.0)
+    for key in (1, 2):
+        ledger.reserve(HEAVY, key, 0.0)
+    ledger._sized = True
+    ledger._ratio.value = 2.0
+    held = 4.0 + 2 * DECLARED[HEAVY] * 2.0
+    ledger.observe(_snap(held), fall_at - 15.0)
+    ledger.observe(_snap(held - 2.0), fall_at)  # another process lets 2 GiB go
+    assert ledger._base == pytest.approx(2.0 * GIB, abs=2)
+    ledger.observe(_snap(held), back_at)  # and takes it back, with part of the rise possibly the records'
+    assert ledger._holds_bytes(back_at) == 0
+    assert ledger._base == pytest.approx((4.0 - withheld) * GIB, abs=2)
+    for t in range(int(back_at) + 15, 300, 15):
+        ledger.observe(_snap(held), float(t))
+    assert ledger._base == pytest.approx(4.0 * GIB, abs=2)
+    assert ledger.ratio == pytest.approx(2.0, rel=0.01)
+
+
 def test_a_rise_the_records_admitted_since_can_explain_is_not_given_back_to_the_others() -> None:
     ledger = _ledger(first=5.0)
     _with_a_record_ever(ledger)
