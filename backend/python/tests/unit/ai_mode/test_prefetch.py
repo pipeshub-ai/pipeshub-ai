@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 from typing import TYPE_CHECKING
 from unittest.mock import patch
 
@@ -35,12 +36,19 @@ def ocr_models(monkeypatch) -> list[str]:
     return gaps
 
 
+def _clear_artifacts_path(monkeypatch) -> None:
+    """Drop ``DOCLING_ARTIFACTS_PATH`` under every casing: Docling's settings loader (and ``operator_artifacts_path``)
+    match the name case-insensitively, so a host's ``docling_artifacts_path`` would count too."""
+    for key in [k for k in os.environ if k.upper() == "DOCLING_ARTIFACTS_PATH"]:
+        monkeypatch.delenv(key)
+
+
 @pytest.fixture(autouse=True)
 def no_host_docling_models(monkeypatch) -> None:
     """Docling's models come from the cache unless a test bakes them: the host's own bake or artifacts path must not
     change what ``missing`` reports."""
     monkeypatch.setenv("PIPESHUB_DOCLING_MODELS_DIR", "off")
-    monkeypatch.delenv("DOCLING_ARTIFACTS_PATH", raising=False)
+    _clear_artifacts_path(monkeypatch)
 
 
 @pytest.fixture(autouse=True)
@@ -624,7 +632,7 @@ def baked(tmp_path, monkeypatch) -> Path:
     # The image's own path, as in a container: a directory the operator names is also hashed, which fake files fail.
     monkeypatch.setattr(docling_models, "DEFAULT_DIR", str(root))
     monkeypatch.delenv(docling_models.MODELS_DIR_ENV, raising=False)
-    monkeypatch.delenv("DOCLING_ARTIFACTS_PATH", raising=False)
+    _clear_artifacts_path(monkeypatch)
     monkeypatch.setattr(docling_processor, "_baked_disabled", False)
     return root
 
@@ -674,6 +682,7 @@ def test_an_operators_artifacts_path_that_lacks_the_models_is_missing_whatever_t
 
 
 def test_an_operators_artifacts_path_that_is_partial_or_absent_is_missing(hub, baked, monkeypatch) -> None:
+    monkeypatch.setenv("PDF_DOCLING_TABLE_MODE", "accurate")  # the file removed below is the accurate mode's: pin the mode
     _fill(hub)
     _bake_docling(baked)
     (baked / "docling-project--docling-models" / "model_artifacts" / "tableformer" / "accurate"

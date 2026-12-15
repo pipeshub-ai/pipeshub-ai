@@ -9,6 +9,9 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 from fastapi.responses import JSONResponse
 
+from tests.support.log_capture import assert_not_logged_mock
+
+
 @pytest.fixture(autouse=True)
 def _no_inherited_worker_healthcheck_timeout(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.delenv("UVICORN_WORKER_HEALTHCHECK_TIMEOUT_SECONDS", raising=False)
@@ -308,7 +311,7 @@ class TestLifespan:
                 pass
         (line,) = [c for c in mock_logger.error.call_args_list if c.args[0] == "ai_mode.model_missing"]
         assert "/srv/models" in line.kwargs["extra"]["fetch_command"]
-        assert "prefetch" not in line.kwargs["extra"]["fetch_command"]
+        assert_not_logged_mock(mock_logger, "prefetch")
 
     async def test_lifespan_wires_resource_governor(self):
         """A ResourceGovernor is constructed, exposed on app.state, wired into
