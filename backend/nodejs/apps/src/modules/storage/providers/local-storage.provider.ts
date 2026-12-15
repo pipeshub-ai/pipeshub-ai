@@ -1441,10 +1441,15 @@ class LocalStorageAdapter implements StorageServiceInterface {
 
   private getFileUrl(filePath: string): string {
     // Build the full local filesystem path
-    const fullPath = path.join(this.mountPath, filePath);
+    // The URL's rules follow the platform it names, whatever host runs this.
+    const join =
+      process.platform === 'win32' ? path.win32.join : path.posix.join;
+    const fullPath = join(this.mountPath, filePath);
 
-    // Convert backslashes to forward slashes for URL format
-    const urlPath = fullPath.replace(/\\/g, '/');
+    // Backslashes are path separators only on Windows. On POSIX a backslash is a
+    // literal file-name character: keep it so it is percent-encoded (%5C) below.
+    const urlPath =
+      process.platform === 'win32' ? fullPath.replace(/\\/g, '/') : fullPath;
 
     // Encode each path component to handle #, ?, %, spaces, etc.
     // On Windows, don't encode the drive letter (first component)
@@ -1483,8 +1488,13 @@ class LocalStorageAdapter implements StorageServiceInterface {
         localPath = localPath.replace(/^\//, '');
       }
 
-      // Get the relative path by removing the mount path
-      const relativePath = path.relative(this.mountPath, localPath);
+      // Get the relative path by removing the mount path, with the same
+      // platform's path rules getFileUrl used to build the URL.
+      const relative =
+        process.platform === 'win32'
+          ? path.win32.relative
+          : path.posix.relative;
+      const relativePath = relative(this.mountPath, localPath);
 
       return relativePath;
     } catch {
