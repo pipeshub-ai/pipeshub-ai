@@ -688,3 +688,29 @@ def test_an_operators_artifacts_path_that_holds_the_models_is_not_missing(hub, b
     _bake_docling(baked)
     monkeypatch.setenv("DOCLING_ARTIFACTS_PATH", str(baked))
     assert not [r for r in prefetch.missing() if r in prefetch.DOCLING_REPOS]  # the cache is empty: only the path counts
+
+
+def test_the_check_names_the_operators_directory_and_its_remedy_when_that_directory_lacks_the_models(
+    hub, baked, monkeypatch, capsys
+) -> None:
+    """With DOCLING_ARTIFACTS_PATH set Docling reads that directory only and the fill command refuses to run, so
+    the check must not send the operator to the cache."""
+    _fill(hub)
+    monkeypatch.setenv("DOCLING_ARTIFACTS_PATH", str(baked))  # empty
+
+    assert prefetch.main(["--check"]) == 1
+    err = capsys.readouterr().err
+    for repo in prefetch.DOCLING_REPOS:
+        assert repo in err
+    assert str(baked) in err and "DOCLING_ARTIFACTS_PATH" in err and "or unset it" in err
+    assert prefetch.PREFETCH_COMMAND not in err and "is not in the model cache" not in err
+
+
+def test_the_check_still_names_the_fill_command_when_no_artifacts_path_is_set(hub, baked, monkeypatch, capsys) -> None:
+    import shutil
+
+    _fill(hub)
+    for repo in prefetch.DOCLING_REPOS:
+        shutil.rmtree(hub / f"models--{repo.replace('/', '--')}")
+    assert prefetch.main(["--check"]) == 1
+    assert prefetch.PREFETCH_COMMAND in capsys.readouterr().err

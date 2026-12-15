@@ -104,15 +104,9 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
         set_docling_service(app.state.docling_service)
         if hf_hub_offline():
             # Docling loads its models at the first parse; name the fix now, not in a parse failure later.
-            from app.ai_mode.prefetch import DOCLING_REPOS, PREFETCH_COMMAND, missing
+            from app.ai_mode.prefetch import DOCLING_REPOS, docling_fix, missing
 
-            from app.modules.parsers.pdf.docling_models import operator_artifacts_path
-
-            # With DOCLING_ARTIFACTS_PATH set Docling reads that directory only, and the fill command refuses to run.
-            fix = (
-                f"fill the directory DOCLING_ARTIFACTS_PATH names ({operator_artifacts_path()}) or unset it"
-                if operator_artifacts_path() else PREFETCH_COMMAND
-            )
+            fix = docling_fix()
             for repo in (r for r in missing() if r in DOCLING_REPOS):
                 logger.error("ai_mode.model_missing", extra={"model": repo, "fetch_command": fix})
     except Exception as e:

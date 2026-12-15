@@ -109,8 +109,28 @@ def pinned_revision(model_name: str) -> str | None:
     return PINNED_REVISIONS.get(model_name) if private_mode() else None
 
 
+def docling_fix() -> str:
+    """The remedy for a Docling model that is missing. With ``DOCLING_ARTIFACTS_PATH`` set Docling reads that
+    directory only (and the fill command refuses to run), so the fix is to fill it or unset the variable."""
+    from app.modules.parsers.pdf.docling_models import operator_artifacts_path
+
+    directory = operator_artifacts_path()
+    if directory:
+        return f"fill the directory DOCLING_ARTIFACTS_PATH names ({directory}) or unset it"
+    return PREFETCH_COMMAND
+
+
 def missing_model_message(model_name: str) -> str:
     """The log line and error for a model that is not in the cache while hub downloads are off."""
+    if model_name in DOCLING_REPOS:
+        from app.modules.parsers.pdf.docling_models import operator_artifacts_path
+
+        directory = operator_artifacts_path()
+        if directory:
+            return (
+                f"Model '{model_name}' is not in the Docling models directory DOCLING_ARTIFACTS_PATH names "
+                f"({directory}), which Docling reads instead of the model cache (HF_HOME). To fix: {docling_fix()}"
+            )
     extra = "" if model_name in PINNED_REVISIONS or model_name in DOCLING_REPOS else f" {model_name}"
     return (
         f"Model '{model_name}' is not in the model cache (HF_HOME) and hub downloads are off (HF_HUB_OFFLINE=1, "
