@@ -133,6 +133,25 @@ describe('share panel: loading more people', () => {
     expect(getSharingUsersPaginated).toHaveBeenCalledTimes(2);
   });
 
+  it('asks for a page that failed again when the reader scrolls, keeping everyone on it', async () => {
+    let failed = false;
+    const { a, getSharingUsersPaginated } = adapter(people(1, 25), 200, haveAccess(1, 25), async (page) => {
+      if (!failed) {
+        failed = true;
+        throw new Error('boom');
+      }
+      return people(page * 100, 25);
+    });
+    renderInTheme(<ShareSidebar open onOpenChange={() => undefined} adapter={a} />);
+    await waitFor(() => expect(getSharingUsersPaginated).toHaveBeenCalledTimes(2));
+    await settle();
+
+    fireEvent.scroll(scrollBody('Member u1'));
+
+    expect(await screen.findByText('Person 200')).toBeTruthy();
+    expect(getSharingUsersPaginated.mock.calls.map(([q]) => q.page)).toEqual([1, 2, 2]);
+  });
+
   it('keeps the loaded people when a suggestion is picked with no search typed', async () => {
     const { a, getSharingUsersPaginated } = adapter(people(1, 25), 25, haveAccess(1, 15));
     renderInTheme(<ShareSidebar open onOpenChange={() => undefined} adapter={a} />);
@@ -181,6 +200,22 @@ describe('share panel: picks, removals, shares and reopening', () => {
     expect(getSharingUsersPaginated).toHaveBeenCalledTimes(1);
     expect(screen.getByText('Person 17')).toBeTruthy();
     expect(screen.queryByText('Person 16')).toBeNull();
+  });
+
+  it('clears text typed while a share was still being sent', async () => {
+    const { a } = adapter(people(1, 25), 25, haveAccess(1, 15));
+    let finishShare: () => void = () => {};
+    a.share = vi.fn(() => new Promise<void>((resolve) => (finishShare = resolve)));
+    renderInTheme(<ShareSidebar open onOpenChange={() => undefined} adapter={a} />);
+    fireEvent.click(await screen.findByText('Person 16'));
+    fireEvent.click(screen.getByRole('button', { name: 'Share' }));
+    await waitFor(() => expect(a.share).toHaveBeenCalledTimes(1));
+
+    fireEvent.change(screen.getByRole('textbox'), { target: { value: 'Person 2' } });
+    expect(screen.getByRole('textbox')).toHaveProperty('value', 'Person 2');
+    finishShare();
+
+    await waitFor(() => expect(screen.getByRole('textbox')).toHaveProperty('value', ''));
   });
 
   it('brings a removed pick back into the suggestions without loading', async () => {

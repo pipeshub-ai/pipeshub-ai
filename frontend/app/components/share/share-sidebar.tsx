@@ -133,12 +133,18 @@ export function ShareSidebar({
   // the state-loaded user list from the open-fetch effect below.
   const allUsers = isPaginatedMode ? paginated.items : nonPaginatedUsers;
   const searchQueryInput = isPaginatedMode ? paginated.search : searchQuery;
+  // A share clears the search once it finishes, and the reader may have typed while it ran: compare with the search
+  // as it is then, not as it was when the share started.
+  const liveSearch = useRef(paginated.search);
+  useEffect(() => {
+    liveSearch.current = paginated.search;
+  }, [paginated.search]);
   const updateSearchQuery = useCallback(
     (value: string) => {
       if (!isPaginatedMode) setSearchQuery(value);
       // Picking someone clears the search. When it is already empty, searching again would replace the loaded
       // pages with page 1, and the suggestions would go blank until the next pages loaded, after every pick.
-      else if (value !== paginated.search) paginated.setSearch(value);
+      else if (value !== liveSearch.current) paginated.setSearch(value);
     },
     [isPaginatedMode, paginated]
   );
