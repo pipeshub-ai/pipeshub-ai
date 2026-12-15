@@ -16,6 +16,12 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 FLAG = re.compile(r"\bNEXT_TELEMETRY_DISABLED=[\"']?1\b")
 NEXT_RUN = re.compile(r"\b(npm run (build|dev)|next (build|dev|start))\b")
+
+
+def _flag_before_run(line: str) -> bool:
+    """The line sets the flag before it runs Next.js: a flag after the command, or in a trailing comment, does not reach it."""
+    flag, run = FLAG.search(line), NEXT_RUN.search(line)
+    return bool(flag and run and flag.start() < run.start())
 FRONTEND = re.compile(
     r"(^|\s)(COPY|ADD)\s+(--\S+\s+)*frontend/|^WORKDIR\s+\S*frontend\b", re.MULTILINE
 )
@@ -73,7 +79,7 @@ def dockerfile_findings(name: str, text: str) -> list[str]:
             if (
                 re.match(r"\s*RUN\s", line)
                 and NEXT_RUN.search(line)
-                and not (flag_set or FLAG.search(line))
+                and not (flag_set or _flag_before_run(line))
             ):
                 findings.append(f"{name}:{number}")
     return findings
@@ -93,7 +99,7 @@ def script_findings(name: str, text: str) -> list[str]:
     for number, line in lines:
         if EXPORT.match(line):
             exported = True
-        elif NEXT_RUN.search(line) and not (exported or FLAG.search(line)):
+        elif NEXT_RUN.search(line) and not (exported or _flag_before_run(line)):
             findings.append(f"{name}:{number}")
     return findings
 
@@ -137,6 +143,14 @@ class FindingsTest(unittest.TestCase):
     def test_an_export_after_the_next_run_does_not_cover_it(self) -> None:
         script = "#!/bin/bash\ncd frontend\nnpm run build\nexport NEXT_TELEMETRY_DISABLED=1\nnpm run dev\n"
         self.assertEqual(script_findings("late.sh", script), ["late.sh:3"])
+        for line in (
+            "cd frontend && npm run build; export NEXT_TELEMETRY_DISABLED=1",
+            "cd frontend && npm run build # NEXT_TELEMETRY_DISABLED=1",
+        ):
+            with self.subTest(line=line):
+                self.assertEqual(script_findings("late.sh", f"#!/bin/bash\n{line}\n"), ["late.sh:2"])
+        dockerfile = "FROM node AS frontend-build\nWORKDIR /app/frontend\nRUN npm run build && export NEXT_TELEMETRY_DISABLED=1\n"
+        self.assertEqual(dockerfile_findings("Dockerfile", dockerfile), ["Dockerfile:3"])
 
     def test_a_script_that_builds_a_copy_of_the_frontend_must_set_the_flag(
         self,
