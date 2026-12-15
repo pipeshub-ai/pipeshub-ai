@@ -349,6 +349,17 @@ jobs:
         if: steps.changes.outputs.changed == 'true'
         run: bash deployment/docker-compose/tests/compose_sandbox_env_test.sh
 
+      - name: Set up Python
+        if: steps.changes.outputs.compose == 'true'
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.12'
+
+      # The runner's python3 has no PyYAML, and the telemetry guard imports it.
+      - name: Install PyYAML
+        if: steps.changes.outputs.compose == 'true'
+        run: backend/python/requirements/install.sh tools
+
       - name: Store telemetry is off in every Compose file
         if: steps.changes.outputs.compose == 'true'
         run: python3 deployment/docker-compose/tests/store_telemetry_test.py
