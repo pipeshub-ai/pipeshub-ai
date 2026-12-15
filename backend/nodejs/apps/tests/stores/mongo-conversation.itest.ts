@@ -350,6 +350,8 @@ describe('MongoConversationRepository against a real MongoDB', function () {
       ),
     ).to.equal(true);
     expect([await rev(), await rows()]).to.deep.equal([1, 1]);
+    const stored = async () => ChatSessionMessage.findById(a!._id).lean<{ content?: string; status?: string; parts: Array<{ content: string }> }>();
+    expect((await stored())?.parts[0]?.content, 'the path was written').to.equal('edited');
     // The same text written again is the same version: no new revision, no row.
     expect(
       await inOrg(org, () =>
@@ -364,6 +366,7 @@ describe('MongoConversationRepository against a real MongoDB', function () {
       ),
     ).to.equal(true);
     expect([await rev(), await rows()], 'differs only by NUL').to.deep.equal([1, 1]);
+    expect((await stored())?.parts[0]?.content, 'kept as written').to.equal('edi\u0000ted');
     expect(
       await inOrg(org, () =>
         setMessageFields(
@@ -377,6 +380,12 @@ describe('MongoConversationRepository against a real MongoDB', function () {
       ),
     ).to.equal(true);
     expect([await rev(), await rows()]).to.deep.equal([2, 2]);
+    expect(await stored(), 'content removed, status set').to.not.have.property('content');
+    expect((await stored())?.status).to.equal('stopped');
+    const named = (
+      await OutboxEvent.find({ orderingKey: `conversation:${org}:${s._id}`, value: { $regex: 'messages.rewritten' } }).lean()
+    ).map((r) => (JSON.parse(r.value) as { payload: ConversationChange }).payload.messageIds);
+    expect(named, 'each notice names the row').to.deep.equal([[a!._id], [a!._id]]);
     expect(
       await inOrg(org, () =>
         setMessageFields(s._id, org, { _id: a!._id }, {}, null, ['content']),
@@ -396,8 +405,8 @@ describe('MongoConversationRepository against a real MongoDB', function () {
   });
 
   // Transactions need a replica set; the standalone job registers nothing here (it fails on a skip).
-  for (const [batched, empty] of rsAvailable ? ([[false, 'builder'], [true, 'builder'], [false, 'list'], [true, 'list']] as const) : [])
-    it(`an append that gives no rows (${empty}) is checked against the counters, even on a session this unit bound${batched ? ' (writes batched)' : ''}`, async () => {
+  for (const [batched, empty] of rsAvailable ? ([[false, 'builder'], [true, 'builder'], [false, 'list'], [true, 'list'], [false, 'rows'], [true, 'rows']] as const) : [])
+    it(`a second append (${empty}) is checked against the counters, even on a session this unit bound${batched ? ' (writes batched)' : ''}`, async () => {
       const repo = new MongoConversationRepository();
       const org = new mongoose.Types.ObjectId().toHexString();
       const user = new mongoose.Types.ObjectId().toHexString();
@@ -414,7 +423,7 @@ describe('MongoConversationRepository against a real MongoDB', function () {
       const work = async (tx: Tx) => {
         await repo.appendDurableRows(ref, [{ messageType: 'user_query', content: 'q' } as never], { accounted: held, ledgerAfter }, tx);
         // The same held counters again, with a builder that gives nothing: they are stale now.
-        await repo.appendDurableRows(ref, empty === 'list' ? [] : { citations: [], build: () => [] }, { accounted: held, ledgerAfter, state: { status: 'Complete' } }, tx);
+        await repo.appendDurableRows(ref, empty === 'list' ? [] : empty === 'rows' ? [{ messageType: 'bot_response', content: 'a' } as never] : { citations: [], build: () => [] }, { accounted: held, ledgerAfter, state: { status: 'Complete' } }, tx);
       };
       // As when the harness's bind created or bound the session in this unit: its held counters are taken as current.
       const owns = sinon.stub(transactionWrites, 'owns').returns(true);
@@ -424,6 +433,66 @@ describe('MongoConversationRepository against a real MongoDB', function () {
       expect(owns.called, 'the owned path was taken').to.equal(true);
       expect((refused as Error | null)?.message, 'stale counters on an empty build').to.match(/changed while its run was being saved/);
     });
+
+  // A replica set: there the change row's own transaction is what the cleanup could end.
+  if (rsAvailable)
+    it('a Compare-branch cleanup that ends its transaction undoes neither an archive nor a delete', async () => {
+      const repo = new MongoConversationRepository();
+      const org = new mongoose.Types.ObjectId().toHexString();
+      const user = new mongoose.Types.ObjectId().toHexString();
+      const make = () => repo.createSession({ orgId: org, userId: user, initiator: user, title: 't', lastActivityAt: 1, status: 'Complete', sessionType: 'chat' });
+      const [archived, deleted] = [await make(), await make()];
+      // As a server error would: the cleanup's failure ends the transaction it ran in.
+      const cleanup = sinon.stub(MongoConversationRepository.prototype, 'discardBranches').callsFake((async (...args: unknown[]) => {
+        const session = sessionOf(args[3] as never);
+        if (session?.inTransaction()) await session.abortTransaction();
+        throw new Error('branch cleanup failed');
+      }) as never);
+      try {
+        await inOrg(org, () => repo.setArchived({ kind: 'chat' }, archived._id, org, { by: user }), user).catch(() => undefined);
+        await inOrg(org, () => repo.softDelete(deleted._id, { orgId: org, userId: user }), user).catch(() => undefined);
+      } finally {
+        cleanup.restore();
+      }
+      expect(cleanup.callCount, 'the cleanup ran for both').to.equal(2);
+      expect((await ChatSession.findById(archived._id).lean())?.isArchived, 'archived').to.equal(true);
+      expect((await ChatSession.findById(deleted._id).lean())?.isDeleted, 'deleted').to.equal(true);
+    });
+
+  // Standalone only, as above.
+  if (!rsAvailable)
+  it('a path write of text takes its revision in the same command: a text write right after it is a version of its own', async () => {
+    const repo = new MongoConversationRepository();
+    const org = new mongoose.Types.ObjectId().toHexString();
+    const user = new mongoose.Types.ObjectId().toHexString();
+    const s = await repo.openSession(
+      { orgId: org, userId: user, initiator: user, title: 't', lastActivityAt: 1, status: 'Complete', sessionType: 'chat' },
+      { messageType: 'bot_response', content: 'x', parts: [{ type: 'text', content: 'X' }], createdAt: new Date(), updatedAt: new Date() } as never,
+    );
+    const [m] = await repo.listMessages(s._id, { orgId: org });
+    const id = m!.dto._id;
+    // B is written right after A's first command reaches the server.
+    const write = ChatSessionMessage.updateOne.bind(ChatSessionMessage);
+    const stub = sinon.stub(ChatSessionMessage, 'updateOne').callsFake(((...args: Parameters<typeof ChatSessionMessage.updateOne>) => {
+      stub.restore();
+      const query = write(...args);
+      const exec = query.exec.bind(query);
+      query.exec = (async () => {
+        const out = await exec();
+        await inOrg(org, () => setMessageFields(s._id, org, { _id: id }, { 'parts.0.content': 'B' }), user);
+        return out;
+      }) as typeof query.exec;
+      return query;
+    }) as never);
+    try {
+      expect(await inOrg(org, () => setMessageFields(s._id, org, { _id: id }, { 'parts.0.content': 'A' }), user)).to.equal(true);
+    } finally {
+      stub.restore();
+    }
+    const row = await ChatSessionMessage.findById(id).select('+contentRev').lean<{ parts: Array<{ content: string }>; contentRev?: number }>();
+    // X, A and B are three versions.
+    expect([row?.parts[0]?.content, row?.contentRev]).to.deep.equal(['B', 2]);
+  });
 
   // Standalone only: on a replica set the write and the edit are each a transaction, so one waits for the other.
   if (!rsAvailable)
@@ -459,6 +528,36 @@ describe('MongoConversationRepository against a real MongoDB', function () {
     const kinds = (await OutboxEvent.find({ orderingKey: `conversation:${org}:${s._id}` }).sort({ createdAt: 1, _id: 1 }).lean())
       .map((r) => (JSON.parse(r.value) as { payload: ConversationChange }).payload.kind);
     expect(kinds).to.deep.equal(['messages.added', 'messages.rewritten', 'messages.rewritten']);
+  });
+
+  // Standalone only: on a replica set the share's transaction holds the chat until it commits.
+  if (!rsAvailable)
+  it("a share answers with what its own write saved, not a write that lands after it", async () => {
+    const repo = new MongoConversationRepository();
+    const org = new mongoose.Types.ObjectId().toHexString();
+    const user = new mongoose.Types.ObjectId().toHexString();
+    const bob = new mongoose.Types.ObjectId().toHexString();
+    const s = await repo.createSession({ orgId: org, userId: user, initiator: user, title: 't', lastActivityAt: 1, status: 'Complete', sessionType: 'chat' });
+    const write = ChatSession.findOneAndUpdate.bind(ChatSession);
+    const stub = sinon.stub(ChatSession, 'findOneAndUpdate').callsFake(((...args: Parameters<typeof ChatSession.findOneAndUpdate>) => {
+      stub.restore();
+      const query = write(...args);
+      const exec = query.exec.bind(query);
+      query.exec = (async () => {
+        const out = await exec();
+        // An unshare lands right after this share's write.
+        await repo.setSharing({ kind: 'chat' }, s._id, { isShared: false, sharedWith: [], orgId: org });
+        return out;
+      }) as typeof query.exec;
+      return query;
+    }) as never);
+    let answer: { isShared?: boolean } | null;
+    try {
+      answer = await inOrg(org, () => repo.setSharing({ kind: 'chat' }, s._id, { isShared: true, sharedWith: [{ userId: bob, accessLevel: 'read' }], orgId: org }), user);
+    } finally {
+      stub.restore();
+    }
+    expect(answer?.isShared, "this write's own state").to.equal(true);
   });
 
   it('an unshare that lands right after a concurrent share is told to readers: the change is judged on what the write replaced', async () => {

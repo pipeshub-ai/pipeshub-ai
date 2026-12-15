@@ -40,6 +40,8 @@ export interface OutboxFixture {
   wakesOnlyOnCommit?: boolean;
   /** What a row id looks like in this store (an ObjectId by default; a database sequence number on PostgreSQL). */
   idPattern?: RegExp;
+  /** How many store writes (insert commands or statements) `fn` sent. */
+  countWrites<T>(fn: () => Promise<T>): Promise<{ out: T; writes: number }>;
 }
 
 const OPTS = { leaseMs: 60_000, candidateBatch: 2, maxScan: 20 };
@@ -138,9 +140,12 @@ export function describeOutboxContract(fx: OutboxFixture): void {
 
   describe('appendMany', () => {
     it('stores the events in one write, in the order given; none for an empty list', async () => {
-      await repo.appendMany([]);
+      expect((await fx.countWrites(() => repo.appendMany([]))).writes, 'no write for none').to.equal(0);
       expect(await fx.allRows()).to.deep.equal([]);
-      await repo.appendMany([ev({ key: 'a' }), ev({ key: 'b' }), ev({ key: 'c', headers: undefined })]);
+      const { writes } = await fx.countWrites(() =>
+        repo.appendMany([ev({ key: 'a' }), ev({ key: 'b' }), ev({ key: 'c', headers: undefined })]),
+      );
+      expect(writes, 'one write for three').to.equal(1);
       const rows = await fx.allRows();
       expect(rows.map((r) => r.key)).to.deep.equal(['a', 'b', 'c']);
       expect(rows[2]).to.not.have.property('headers');

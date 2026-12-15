@@ -116,9 +116,12 @@ export function describeConversationChangeContract(fx: ConversationChangeFixture
         await repo.setHarnessFields(w.s._id, w.org, { harnessVersion: 'durable-v1' });
         await repo.setPinned(w.s._id, { orgId: w.org, userId: w.user }, true);
         await repo.recordRunState(w.s._id, { status: 'Complete', lastActivityAt: Date.now() } as never);
-        await repo.markAttachmentsRemoved(w.org, w.s._id, ['up-1']);
+        expect(await repo.markAttachmentsRemoved(w.org, w.s._id, ['up-1'])).to.equal(1);
         expect((await fx.changeRowsOf(w.org, w.s._id)).length).to.equal(before);
         expect(await kinds(w.org, other._id)).to.deep.equal(['messages.added']);
+        const [marked] = await repo.listMessages(other._id, { orgId: w.org });
+        expect(marked!.dto.attachments![0], 'the attachment is marked removed').to.deep.include({ recordId: 'up-1', removed: true });
+        expect((await versionOf(w.org, marked!.dto._id))?.contentRev, 'its message keeps its revision').to.equal(0);
         const [q, a] = await repo.currentPartVersions(w.org, [w.question, w.answer]);
         expect([q?.contentRev, a?.contentRev]).to.deep.equal([0, 0]);
       });
@@ -162,6 +165,16 @@ export function describeConversationChangeContract(fx: ConversationChangeFixture
         await repo.updateUserQueryContent(w.question, w.org, w.s._id, 'hi again');
         expect((await versionOf(w.org, w.question))?.contentRev).to.equal(1);
         expect((await kinds(w.org, w.s._id)).slice(2)).to.deep.equal(['messages.rewritten']);
+      });
+
+      it('a question edit that differs only by U+0000 is the same text: no revision, no notice', async () => {
+        const w = await chat();
+        await repo.updateUserQueryContent(w.question, w.org, w.s._id, 'edited');
+        const at = (await versionOf(w.org, w.question))?.contentRev;
+        const notices = (await kinds(w.org, w.s._id)).length;
+        await repo.updateUserQueryContent(w.question, w.org, w.s._id, 'edi\u0000ted');
+        expect((await versionOf(w.org, w.question))?.contentRev).to.equal(at);
+        expect((await kinds(w.org, w.s._id)).length).to.equal(notices);
       });
 
       it("an id inside a part is the part's data: changing it alone is a new version", async () => {
@@ -432,6 +445,14 @@ export function describeConversationChangeContract(fx: ConversationChangeFixture
         }
       });
 
+      it("a conversation named by an id in either case has one stream: its change rows carry the id as stored", async () => {
+        const w = await chat();
+        expect(await repo.setMemoryOn(w.s._id.toUpperCase(), { orgId: w.org, userId: w.user }, false)).to.equal(true);
+        expect(await repo.setMemoryOn(w.s._id, { orgId: w.org, userId: w.user }, true)).to.equal(true);
+        const memory = (await fx.changeRowsOf(w.org, w.s._id)).filter((c) => c.kind === 'session.memory');
+        expect(memory.map((c) => c.sessionId)).to.deep.equal([w.s._id, w.s._id]);
+      });
+
       it('a deleted conversation\'s switch is not changed', async () => {
         const w = await chat();
         await repo.softDelete(w.s._id, { orgId: w.org, userId: w.user });
@@ -466,7 +487,14 @@ export function describeConversationChangeContract(fx: ConversationChangeFixture
           Array.from({ length: 8 }, (_, i) => repo.appendMessages(w.s._id, w.org, [botMsg(`row ${String(i)}`)])),
         );
         expect(settled.filter((r) => r.status === 'rejected')).to.deep.equal([]);
-        expect((await fx.changeRowsOf(w.org, w.s._id)).length - before).to.equal(8);
+        const ids = settled.flatMap((r) => (r.status === 'fulfilled' ? r.value.map((m) => m._id) : []));
+        expect(new Set(ids).size, 'eight distinct rows').to.equal(8);
+        const stored = new Set((await repo.listMessages(w.s._id, { orgId: w.org })).map((r) => r.dto._id));
+        expect(ids.every((id) => stored.has(id)), 'each one stored').to.equal(true);
+        const added = (await fx.changeRowsOf(w.org, w.s._id)).slice(before);
+        expect(added.every((c) => c.kind === 'messages.added')).to.equal(true);
+        // Each row named by its own notice, in whatever order the writes committed.
+        expect(added.flatMap((c) => c.messageIds).sort()).to.deep.equal([...ids].sort());
       });
 
       it('the switch is stored only when off, and absent or NULL reads as on', async () => {
@@ -492,19 +520,18 @@ export function describeConversationChangeContract(fx: ConversationChangeFixture
 
       it('a switch whose change row cannot be written is not changed (transactional stores); on standalone the write stands and the call goes on', async () => {
         const w = await chat();
+        const memoryRows = async () => (await kinds(w.org, w.s._id)).filter((k) => k === 'session.memory').length;
         const restore = fx.breakChangeRows();
-        let failed = false;
-        try {
-          await repo.setMemoryOn(w.s._id, { orgId: w.org, userId: w.user }, false);
-        } catch {
-          failed = true;
-        } finally {
-          restore();
-        }
-        // A standalone server has no transaction to take the write back: the write stands, the caller goes on (so the
-        // work after it, cleanup or an erasure request, is not lost), and the reconciliation repairs the missed row.
-        expect(failed).to.equal(fx.transactional);
+        const outcome = await repo
+          .setMemoryOn(w.s._id, { orgId: w.org, userId: w.user }, false)
+          .then((value) => ({ value }), (error: unknown) => ({ error }))
+          .finally(restore);
+        // A standalone server has no transaction to take the write back: the write stands, the caller is told it did
+        // (so the work after it, cleanup or an erasure request, is not lost), and the reconciliation repairs the row.
+        if (fx.transactional) expect((outcome as { error?: Error }).error?.message).to.equal('the outbox is down');
+        else expect(outcome).to.deep.equal({ value: true });
         expect((await versionOf(w.org, w.answer))?.session.memoryOn).to.equal(fx.transactional);
+        expect(await memoryRows(), 'no notice either way').to.equal(0);
       });
     });
 

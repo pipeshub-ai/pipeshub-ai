@@ -4182,8 +4182,8 @@ describe('chatSessions helpers', () => {
       sessionId: String(sessionId),
       messageType: 'user_query',
       removedAt: { $exists: false },
-      // New text only: the same text written again keeps the row's content revision.
-      content: { $ne: 'Edited question' },
+      // New text only (compared without U+0000, as PostgreSQL stores it): the same text again keeps the revision.
+      $expr: { $not: [{ $eq: [{ $replaceAll: { input: { $ifNull: ['$content', ''] }, find: '\u0000', replacement: '' } }, 'Edited question'] }] },
     })
     expect(updateStub.firstCall.args[1]).to.deep.equal({ $set: { content: 'Edited question', changeRev: 7 }, $inc: { contentRev: 1 } })
   })

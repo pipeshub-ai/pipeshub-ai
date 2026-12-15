@@ -192,6 +192,9 @@ export async function withoutToolResultsOf(
 
 const logger = new Logger({ service: 'conversation-repository' });
 
+/** Tries of a share write whose sharing changed under it (a standalone server, where nothing else orders them). */
+const SHARE_WRITE_ATTEMPTS = 3;
+
 /** A source deleted meanwhile (a fork's artifacts are copied before its rows) is gone; a row from before the field is not. */
 const LIVE_SOURCE = { isDeleted: { $ne: true } } as const;
 
@@ -1631,41 +1634,48 @@ export class MongoConversationRepository implements ConversationRepository {
       };
     const orgId = orgOfCall(patch.orgId);
     return inChangeUnit(tx, async (unit) => {
-      // What the write replaced, taken by the write itself: on a standalone server a read before it could miss a share
-      // that landed in between, and an unshare after that share would then tell nobody.
-      const before = (await ChatSession.findOneAndUpdate(
-        {
-          _id: id,
-          ...kindFilter(scope),
-          isDeleted: false,
-          orgId,
-          // Only while the chat is at the counter read: a chat stored before the counter has none, which reads as 0.
-          ...(patch.expectedRev !== undefined && {
-            rev:
-              patch.expectedRev === 0 ? { $in: [0, null] } : patch.expectedRev,
+      const target = {
+        _id: id,
+        ...kindFilter(scope),
+        isDeleted: false,
+        orgId,
+        // Only while the chat is at the counter read: a chat stored before the counter has none, which reads as 0.
+        ...(patch.expectedRev !== undefined && {
+          rev: patch.expectedRev === 0 ? { $in: [0, null] } : patch.expectedRev,
+        }),
+      };
+      for (let attempt = 1; ; attempt += 1) {
+        const before = (await ChatSession.findOne(
+          { _id: id, orgId },
+          { isShared: 1, sharedWith: 1, shareLink: 1 },
+          { ...opts(unit), lean: true },
+        )) as Parameters<typeof sharingOf>[0] | null;
+        // Written only while the sharing is as read, so the notice and the answer are this write's own: on a standalone
+        // server a share that landed in between would otherwise be overwritten unseen, and an unshare after it tell nobody.
+        const updated = await ChatSession.findOneAndUpdate(
+          asQueryFilter<IChatSessionDocument>({
+            ...target,
+            isShared: before?.isShared ?? null,
+            shareLink: before?.shareLink ?? null,
+            sharedWith: before?.sharedWith ?? null,
           }),
-        },
-        updateObject,
-        {
-          returnDocument: 'before',
-          projection: { isShared: 1, sharedWith: 1, shareLink: 1 },
-          session: sessionOf(unit),
-          runValidators: true,
-          lean: true,
-        },
-      )) as Parameters<typeof sharingOf>[0] | null;
-      if (!before) return null;
-      // Read after the write: a write that lands after it can only add a notice (it writes its own), never hide this one.
-      const updated = await ChatSession.findOne(
-        { _id: id, orgId },
-        undefined,
-        opts(unit),
-      );
-      const saved = updated ? toPlain<ChatSessionDto>(updated) : null;
-      // Shared as it already was: nobody can read it who could not before, so there is no change to tell.
-      if (sharingOf(before) !== sharingOf(saved ?? {}))
-        await this.sessionsChanged(orgId, 'session.sharing', [id], unit);
-      return saved;
+          updateObject,
+          {
+            returnDocument: 'after',
+            session: sessionOf(unit),
+            runValidators: true,
+          },
+        );
+        if (updated) {
+          const saved = toPlain<ChatSessionDto>(updated);
+          // Shared as it already was: nobody can read it who could not before, so there is no change to tell.
+          if (sharingOf(before ?? {}) !== sharingOf(saved))
+            await this.sessionsChanged(orgId, 'session.sharing', [id], unit);
+          return saved;
+        }
+        // Gone, past the counter read, or changed under each try: nothing is written, and the caller says so.
+        if (!before || attempt >= SHARE_WRITE_ATTEMPTS) return null;
+      }
     });
   }
 
@@ -1678,9 +1688,13 @@ export class MongoConversationRepository implements ConversationRepository {
   ): Promise<ChatSessionDto | null> {
     if (!mongoose.isValidObjectId(id)) return null;
     // Archiving takes a chat from its project, and an agent chat from the people it is shared with: who can read it changes.
-    return inChangeUnit(tx, (unit) =>
+    const updated = await inChangeUnit(tx, (unit) =>
       this.setArchivedIn(scope, id, orgId, archived, unit),
     );
+    // After the archive commits (in the caller's unit, when it gave one): a failed cleanup must not take it back.
+    if (updated && archived)
+      await this.discardBranchesQuietly(updated.orgId, id, tx);
+    return updated;
   }
 
   private async setArchivedIn(
@@ -1712,11 +1726,8 @@ export class MongoConversationRepository implements ConversationRepository {
         : { $set: set },
       { returnDocument: 'after', session: sessionOf(tx), runValidators: true },
     ).exec();
-    if (updated) {
+    if (updated)
       await this.sessionsChanged(orgId, 'session.visibility', [id], tx);
-      if (archived)
-        await this.discardBranchesQuietly(String(updated.orgId), id, tx);
-    }
     return updated ? toPlain<ChatSessionDto>(updated) : null;
   }
 
@@ -1875,7 +1886,12 @@ export class MongoConversationRepository implements ConversationRepository {
     actor: SessionActor,
     tx?: Tx,
   ): Promise<{ session: ChatSessionDto; citationIds: string[] } | null> {
-    return inChangeUnit(tx, (unit) => this.softDeleteIn(id, actor, unit));
+    const deleted = await inChangeUnit(tx, (unit) =>
+      this.softDeleteIn(id, actor, unit),
+    );
+    // After the delete commits (in the caller's unit, when it gave one): a failed cleanup must not take it back.
+    if (deleted) await this.discardBranchesQuietly(actor.orgId, id, tx);
+    return deleted;
   }
 
   private async softDeleteIn(
@@ -1903,7 +1919,6 @@ export class MongoConversationRepository implements ConversationRepository {
     if (!updatedConversation)
       throw new InternalServerError('Failed to delete conversation');
     await this.sessionsChanged(actor.orgId, 'session.deleted', [id], tx);
-    await this.discardBranchesQuietly(actor.orgId, id, tx);
 
     const sessionMessages = await ChatSessionMessage.find(
       { sessionId: id, orgId: actor.orgId },

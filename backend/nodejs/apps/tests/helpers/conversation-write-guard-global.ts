@@ -107,11 +107,20 @@ type Fn = (this: unknown, ...args: unknown[]) => unknown;
 const wrap = (owner: object, name: string, applies: (self: unknown, args: unknown[]) => string | null): void => {
   const original = (owner as Record<string, unknown>)[name];
   if (typeof original !== 'function') return;
-  (owner as Record<string, unknown>)[name] = function guarded(this: unknown, ...args: unknown[]): unknown {
+  const guarded = function guarded(this: unknown, ...args: unknown[]): unknown {
     const operation = applies(this, args);
     if (operation !== null) checkConversationWrite(operation);
     return (original as Fn).apply(this, args);
   };
+  // A bound write runs later, when the module that bound it is off the stack: it is judged where it is bound.
+  Object.defineProperty(guarded, 'bind', {
+    value(this: Fn, self: unknown, ...bound: unknown[]): Fn {
+      const operation = applies(self, bound);
+      if (operation !== null) checkConversationWrite(operation);
+      return Function.prototype.bind.call(this, self, ...bound) as Fn;
+    },
+  });
+  (owner as Record<string, unknown>)[name] = guarded;
 };
 
 const modelNameOf = (self: unknown): string | undefined => (self as { modelName?: string } | undefined)?.modelName;
