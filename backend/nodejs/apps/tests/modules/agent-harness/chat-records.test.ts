@@ -23,7 +23,7 @@ function store(count: number, over: Partial<PartVersionDto['session']> = {}): Ch
       return rows.filter((r) => r.dto.seq > (q.afterSeq ?? 0)).slice(0, q.limit);
     },
     currentSessionStates: async (_org: string, ids: readonly string[]) =>
-      ids.map((sessionId) => ({ sessionId, live: true, temporary: false, memoryOn: true, ownerId: 'u1', agentKey: null, projectId: null, audience, ...over })),
+      ids.map((sessionId) => ({ sessionId, live: true, temporary: false, memoryOn: true, ownerId: 'u1', agentKey: null, projectId: null, audience, projectVisibility: null, rev: 7, sessionType: 'chat', ...over })),
     currentPartVersions: async (_org: string, ids: readonly string[]) =>
       ids.map((messageId) => ({
         messageId, sessionId: SESSION, contentRev: 0, removed: false,
@@ -104,8 +104,14 @@ describe('ChatRecords', () => {
     expect(record?.omitted).to.deep.equal({ unsettled: 0, unreadable: 1 });
   });
 
-  it('a project chat reads its visibility, private when the row names none', async () => {
-    const record = await new ChatRecords(store(2, { projectId: 'p1' })).resolve('o1', `chat:${SESSION}`);
-    expect(record?.projectVisibility).to.equal('private');
+  it('one snapshot: visibility, rev and kind come from the last state read, not the session row read before the blocks', async () => {
+    const s = store(2, { projectId: 'p2', projectVisibility: 'private', rev: 9, sessionType: 'agent' } as never);
+    const find = s.findHarnessSession.bind(s);
+    s.findHarnessSession = async (...args: Parameters<typeof find>) => {
+      const row = (await find(...args))!;
+      return { ...row, sessionType: 'chat', session: { ...row.session, projectId: 'p1', projectVisibility: 'project', rev: 4 } };
+    };
+    const record = await new ChatRecords(s).resolve('o1', `chat:${SESSION}`);
+    expect(record).to.deep.include({ projectId: 'p2', projectVisibility: 'private', rev: 9, chatKind: 'agent' });
   });
 });

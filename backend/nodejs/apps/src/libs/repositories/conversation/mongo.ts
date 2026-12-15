@@ -479,6 +479,12 @@ const toRow = (dto: MessageDto): MessageRow => ({ dto });
 /** Chats unlinked from a project per write. */
 export const UNLINK_BATCH = 500;
 
+const visibilityOf = (v: string | null | undefined): 'private' | 'project' =>
+  v === 'project' ? 'project' : 'private';
+const sessionTypeOf = (
+  t: string | null | undefined,
+): 'chat' | 'agent' | null => (t === 'chat' || t === 'agent' ? t : null);
+
 export class MongoConversationRepository implements ConversationRepository {
   internalSessionFields(): ReadonlySet<string> {
     // The schema's `select: false` paths, the edition's own included.
@@ -3093,7 +3099,15 @@ export class MongoConversationRepository implements ConversationRepository {
           orgId,
           rows.map((r) => String(r.sessionId)),
         )
-      ).map(({ sessionId, ...state }) => [sessionId, state]),
+      ).map(
+        ({
+          sessionId,
+          projectVisibility: _visibility,
+          rev: _rev,
+          sessionType: _type,
+          ...state
+        }) => [sessionId, state],
+      ),
     );
     return rows.flatMap((row) => {
       const session = byId.get(String(row.sessionId));
@@ -3132,6 +3146,7 @@ export class MongoConversationRepository implements ConversationRepository {
         agentKey: 1,
         projectId: 1,
         projectVisibility: 1,
+        rev: 1,
       },
     )
       .read('primary')
@@ -3152,6 +3167,7 @@ export class MongoConversationRepository implements ConversationRepository {
           agentKey?: string;
           projectId?: mongoose.Types.ObjectId;
           projectVisibility?: string;
+          rev?: number;
         }>
       >();
     return sessions.map((session) => {
@@ -3165,6 +3181,10 @@ export class MongoConversationRepository implements ConversationRepository {
         ownerId: String(session.userId),
         agentKey: session.agentKey ?? null,
         projectId,
+        projectVisibility:
+          projectId === null ? null : visibilityOf(session.projectVisibility),
+        rev: session.rev ?? 0,
+        sessionType: sessionTypeOf(session.sessionType),
         audience: audienceOf({
           ownerId: String(session.userId),
           isShared: session.isShared === true,

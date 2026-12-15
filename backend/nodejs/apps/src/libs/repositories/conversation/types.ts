@@ -909,8 +909,15 @@ export interface PartVersionDto {
   session: ConversationStateDto;
 }
 
+/** A conversation's state with the session fields a reader takes in the same read, so all of them are one snapshot. */
 export interface SessionStateDto extends ConversationStateDto {
   sessionId: string;
+  /** Null when the conversation is in no project. */
+  projectVisibility: 'private' | 'project' | null;
+  /** The session's change counter. */
+  rev: number;
+  /** Null on an older row that records none. */
+  sessionType: 'chat' | 'agent' | null;
 }
 
 export interface ConversationRepository {

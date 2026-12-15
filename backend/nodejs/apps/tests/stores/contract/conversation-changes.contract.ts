@@ -565,7 +565,14 @@ export function describeConversationChangeContract(fx: ConversationChangeFixture
         const [person, team] = [fx.newId(), `team-${fx.newId()}`];
         await fx.shareAsEdition(w.org, w.s._id, { userId: person, teamId: team });
         const { session } = (await versionOf(w.org, w.answer))!;
-        expect(await repo.currentSessionStates(w.org, [w.s._id, w.s._id])).to.deep.equal([{ sessionId: w.s._id, ...session }]);
+        const row = (await repo.findHarnessSession(w.s._id, w.org))!;
+        expect(await repo.currentSessionStates(w.org, [w.s._id, w.s._id])).to.deep.equal([
+          { sessionId: w.s._id, ...session, projectVisibility: null, rev: row.session.rev ?? 0, sessionType: 'chat' },
+        ]);
+        const project = fx.newId();
+        await asOrg(w.org, w.user, () => repo.setProjectLink({ kind: 'chat' }, w.s._id, { projectId: project, projectVisibility: 'project' }));
+        const [linked] = await repo.currentSessionStates(w.org, [w.s._id]);
+        expect(linked).to.deep.include({ projectId: project, projectVisibility: 'project', rev: (await repo.findHarnessSession(w.s._id, w.org))!.session.rev });
         await repo.retireMessages(w.s._id, w.org, [w.question, w.answer], w.user);
         expect((await repo.currentSessionStates(w.org, [w.s._id]))[0]?.audience.shareTeams).to.deep.equal([team]);
       });

@@ -3892,9 +3892,11 @@ export class PgConversationRepository
     if (oidOf(orgId) === undefined || ids.length === 0) return [];
     return inUnit(undefined, { write: false }, async (k) => {
       assertOrg(k, orgId);
-      const { rows } = await k.query<ConversationStateRow & { id: string }>(
+      const { rows } = await k.query<
+        ConversationStateRow & { id: string; rev: string | number | null }
+      >(
         // The audience through the same two share seams as `currentPartVersions`.
-        `/* pipeshub:conversation.current_session_states */ SELECT s.id,
+        `/* pipeshub:conversation.current_session_states */ SELECT s.id, s.rev,
             s.is_deleted, s.is_temporary, s.memory_on, s.user_id, s.agent_key, s.project_id, s.project_visibility,
             s.is_shared, s.is_archived, s.session_type,
             ARRAY(SELECT w.user_id::text FROM conversation.session_members w
@@ -3905,7 +3907,21 @@ export class PgConversationRepository
           WHERE s.org_id = $1 AND s.id = ANY($2::text[])`,
         [k.orgId, ids],
       );
-      return rows.map((r) => ({ sessionId: r.id, ...conversationStateOf(r) }));
+      return rows.map((r) => ({
+        sessionId: r.id,
+        ...conversationStateOf(r),
+        projectVisibility:
+          r.project_id === null
+            ? null
+            : r.project_visibility === 'project'
+              ? 'project'
+              : 'private',
+        rev: Number(r.rev ?? 0),
+        sessionType:
+          r.session_type === 'chat' || r.session_type === 'agent'
+            ? r.session_type
+            : null,
+      }));
     });
   }
 

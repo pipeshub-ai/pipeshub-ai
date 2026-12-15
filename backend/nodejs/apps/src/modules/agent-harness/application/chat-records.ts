@@ -100,18 +100,17 @@ export class ChatRecords {
       recordType: CHAT_RECORD_TYPE,
       sessionId,
       chatKind:
-        row.sessionType === 'agent' || state.agentKey !== null
+        state.sessionType === 'agent' || state.agentKey !== null
           ? 'agent'
           : 'default',
       agentKey: state.agentKey,
       projectId: state.projectId,
-      projectVisibility:
-        state.projectId === null ? null : (s.projectVisibility ?? 'private'),
+      projectVisibility: state.projectVisibility,
       ownerId: state.ownerId,
       audience: state.audience,
       createdAt: msOf(s.createdAt),
       lastActivityAt: s.lastActivityAt ?? null,
-      rev: s.rev ?? 0,
+      rev: state.rev,
       blocks,
       omitted,
     };
