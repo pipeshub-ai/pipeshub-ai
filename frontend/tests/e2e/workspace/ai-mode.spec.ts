@@ -19,7 +19,7 @@ import * as fs from 'fs';
 import * as path from 'path';
 import { test, expect } from '../fixtures/api-context.fixture';
 
-type OverrideSpec = { type: string; min?: number; max?: number; modes: string | string[]; consumer?: string };
+type OverrideSpec = { type: string; liveness?: string; min?: number; max?: number; modes: string | string[]; consumer?: string };
 const CONTRACT = JSON.parse(
   fs.readFileSync(path.resolve(__dirname, '../../../lib/contracts/ai-mode/profiles.json'), 'utf-8'),
 ) as { overrides: Record<string, OverrideSpec> };
@@ -31,6 +31,8 @@ const CPU_SETTINGS = Object.entries(CONTRACT.overrides).filter(
 );
 /** The ones this test can change: a number is typed in, a switch is set to Off. Other types stay untested here. */
 const CPU_CHANGEABLE_SETTINGS = CPU_SETTINGS.filter(([, spec]) => spec.type === 'int' || spec.type === 'bool');
+/** The drawer's liveness chips (workspace.aiModels.aiMode.liveness, English). */
+const LIVENESS_CHIP: Record<string, string> = { live: 'Live', live_per_record: 'Per new record', restart: 'Restart', reindex: 'Reindex' };
 const CPU_OFFERS_SETTINGS = CPU_SETTINGS.length > 0;
 
 const FIXTURE_SITE = (process.env.WEB_FIXTURES_CONNECTOR_URL ?? 'http://web-fixtures:8080').replace(/\/$/, '');
@@ -202,7 +204,8 @@ test.describe('AI mode', () => {
 
     await advanced.click();
     const row = page.getByTestId(`ai-mode-override-${key}`);
-    await expect(row).toContainText('Live');
+    // The chip names how the setting takes effect: a per-record setting reads "Per new record", not "Live".
+    await expect(row).toContainText(LIVENESS_CHIP[spec.liveness ?? 'live'] ?? (spec.liveness as string));
     if (spec.type === 'int') {
       await row.getByRole('textbox').fill(String(value));
     } else {
