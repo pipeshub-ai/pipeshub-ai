@@ -420,7 +420,10 @@ async def _make_resume_claim(app_container: ConnectorAppContainer, logger: loggi
     try:
         redis_config = await MessagingUtils._get_redis_config(app_container)
     except Exception as e:
-        logger.warning(f"Boot resume claim unavailable ({e}); every connector resumes in this process")
+        error_class.log_failure(
+            logger, "resume_claim.config_unavailable", e, level=logging.WARNING, include_error_text=False,
+            effect="every connector resumes in this process",
+        )
         return ResumeClaim(logger, None)
     return ResumeClaim(logger, await ResumeClaimStore.open(logger, redis_config))
 
@@ -472,9 +475,46 @@ async def _settle_claim(
                 await asyncio.shield(resume_claim.finish(handle, StartOutcome.NOT_BUILT))
             raise
         except Exception as e:
-            logger.error(f"Could not queue {connector_id} after its resume failed: {e}")
+            error_class.log_failure(
+                logger, "resume_claim.queue_failed_start", e, level=logging.ERROR, include_error_text=False, connector_id=connector_id
+            )
     if handle is not None:
         await resume_claim.finish(handle, outcome)
+
+
+def _hold_takeover_task(app_container: ConnectorAppContainer, task: asyncio.Task) -> None:
+    """Held for the service's life: shutdown cancels it before the producer and the config service go."""
+    takeovers = getattr(app_container, "resume_takeover_tasks", None)
+    if not isinstance(takeovers, set):
+        takeovers = set()
+        app_container.resume_takeover_tasks = takeovers
+    takeovers.add(task)
+    task.add_done_callback(takeovers.discard)
+
+
+# After a takeover queued a start that failed: the pauses before each drain pass (a pass is declined while another
+# process drains, or finds no free budget), about seven minutes in all. A connector still owed after that waits for the
+# next sync to end, as before.
+_WAKE_PAUSES = (0.0, 5.0, 15.0, 30.0, 60.0, 60.0, 60.0, 60.0, 60.0, 60.0)
+
+
+async def _wake_queued_start(graph_provider: IGraphDBProvider, logger: logging.Logger, connector_id: str, org_id: str) -> None:
+    """Release a connector a takeover queued, without waiting for another sync to end. Retried while it stays owed."""
+    with for_org(str(org_id), job="resume_sync"):
+        for pause in _WAKE_PAUSES:
+            await asyncio.sleep(pause)
+            try:
+                if connector_id in await drain_queued_syncs(graph_provider, logger):
+                    return
+                doc = await graph_provider.get_document(connector_id, CollectionNames.APPS.value, raise_on_error=True)
+                if not doc or not doc.get(ConnectorStateKeys.PENDING_RESYNC):
+                    return  # released by another process, or gone
+            except asyncio.CancelledError:
+                raise
+            except Exception as e:
+                error_class.log_failure(
+                    logger, "resume_claim.wake_failed", e, level=logging.WARNING, include_error_text=False, connector_id=connector_id
+                )
 
 
 # Organizations resumed at once at boot.
@@ -558,6 +598,17 @@ async def resume_sync_services(app_container: ConnectorAppContainer, data_store:
                         async def _settle(handle, outcome: StartOutcome) -> None:  # noqa: ANN001
                             # The same ending as the main path: a failed start is queued for the drain.
                             await _settle_claim(resume_claim, handle, outcome, graph_provider, connector_id, logger)
+                            if outcome is StartOutcome.FAILED:
+                                # The startup drain ran before this takeover: with no other sync to end, nothing would
+                                # release the connector it just queued. A task of its own, so the boot's admission slot
+                                # (held here) is not kept through the pauses.
+                                _hold_takeover_task(
+                                    app_container,
+                                    spawn_detached(
+                                        _wake_queued_start(graph_provider, logger, connector_id, org_id),
+                                        name=f"resume_wake_{connector_id}",
+                                    ),
+                                )
 
                         try:
                             # An always-owed connector (webhook) keeps that here: the waiter itself honours only a marker
@@ -568,7 +619,10 @@ async def resume_sync_services(app_container: ConnectorAppContainer, data_store:
                                 settle=_settle,
                             )
                         except Exception as e:
-                            logger.error(f"Resume takeover for {connector_id} failed: {e}")
+                            error_class.log_failure(
+                                logger, "resume_claim.takeover_failed", e, level=logging.ERROR, include_error_text=False,
+                                connector_id=connector_id,
+                            )
 
                 async def _init_app(app: dict) -> tuple[str, str, object | None]:
                     connector_id = app.get("_key")
@@ -590,6 +644,16 @@ async def resume_sync_services(app_container: ConnectorAppContainer, data_store:
                         # (their routes need it warm) but start nothing.
                         owed_since = await _owed_since_ms(config_service, connector_id, app)
                         claim, handle = await resume_claim.decide(connector_id, owed_since_ms=owed_since)
+                        if claim is Claim.DONE:
+                            # The listing this ran on is older than the claim (it waited for admission, and for the lock
+                            # on the connector's init): a sync interrupted since is owed after the marker it just met.
+                            fresh = await _current_app(graph_provider, logger, connector_id, app)
+                            if fresh is not None and fresh is not app:
+                                fresh_owed = await _owed_since_ms(config_service, connector_id, fresh)
+                                if fresh_owed > owed_since:
+                                    app, owed_since = fresh, fresh_owed
+                                    publish = external or bool(app.get(ConnectorStateKeys.PENDING_FULL_SYNC))
+                                    claim, handle = await resume_claim.decide(connector_id, owed_since_ms=owed_since)
                         resumes_here = claim in (Claim.ACQUIRED, Claim.ERROR)
                         fence = (lambda: resume_claim.still_ours(handle)) if handle is not None else None  # noqa: E731
                         outcome = StartOutcome.NOT_REQUESTED
@@ -647,17 +711,13 @@ async def resume_sync_services(app_container: ConnectorAppContainer, data_store:
                         # The holder may die before it starts anything; its lease then lapses and this
                         # process resumes in its place. Also a holder fenced off its own resume: the peer
                         # that took over may die too, and nobody else is left watching.
-                        takeover = spawn_detached(
-                            _takeover(connector_id, org_id, app, connector_name, owed_since),
-                            name=f"resume_takeover_{connector_id}",
+                        _hold_takeover_task(
+                            app_container,
+                            spawn_detached(
+                                _takeover(connector_id, org_id, app, connector_name, owed_since),
+                                name=f"resume_takeover_{connector_id}",
+                            ),
                         )
-                        # Held for the service's life: shutdown cancels it before the producer and the config service go.
-                        takeovers = getattr(app_container, "resume_takeover_tasks", None)
-                        if not isinstance(takeovers, set):
-                            takeovers = set()
-                            app_container.resume_takeover_tasks = takeovers
-                        takeovers.add(takeover)
-                        takeover.add_done_callback(takeovers.discard)
                     return connector_name, connector_id, connector
 
                 async def _admitted(app: dict) -> tuple[str, str, object | None]:
@@ -698,9 +758,9 @@ async def resume_sync_services(app_container: ConnectorAppContainer, data_store:
                 raise result
             if isinstance(result, BaseException):
                 failed += 1
-                logger.error(
-                    "Failed to resume sync services for organization %s: %s",
-                    org.get("_key") or org.get("id"), result, exc_info=result,
+                error_class.log_failure(
+                    logger, "resume_sync.org_failed", result, level=logging.ERROR, include_error_text=False,
+                    org_id=org.get("_key") or org.get("id"),
                 )
         if failed:
             logger.error("Sync services were not resumed for %d of %d organizations", failed, len(orgs))
@@ -812,7 +872,9 @@ async def _publish_startup_resync(
         # A run is already in flight for it: it covers the resume, and flagging it would make that run repeat.
         return StartOutcome.COVERED if result is SubmitResult.DECLINED_RUNNING else StartOutcome.FAILED
     except Exception as e:
-        logger.error(f"Failed to publish startup resync for {connector_id}: {e}")
+        error_class.log_failure(
+            logger, "resume_claim.publish_failed", e, level=logging.ERROR, include_error_text=False, connector_id=connector_id
+        )
         return StartOutcome.FAILED
 
 

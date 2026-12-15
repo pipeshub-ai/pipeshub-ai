@@ -1031,6 +1031,7 @@ class _Pods:
         self.runs: list[str] = []
         self.published: list[str] = []
         self.graph_writes: list[tuple] = []
+        self.current_app: dict | None = None  # what the graph holds now, when it differs from the listing the boot read
 
     async def _run_sync_task(self, connector, connector_id, *a, **k) -> None:  # noqa: ANN001, ANN002, ANN003
         self.runs.append(connector_id)
@@ -1054,6 +1055,8 @@ class _Pods:
 
         graph.get_org_apps = org_apps
         graph.get_users = AsyncMock(return_value=[{"id": "u1"}])
+        if self.current_app is not None:
+            graph.get_document = AsyncMock(return_value=self.current_app)
         graph.update_node = AsyncMock(side_effect=lambda *a, **k: self.graph_writes.append(a))
         config_service = AsyncMock()
         config_service.get_config = AsyncMock(return_value={"sync": {"selectedStrategy": self.strategy}})
@@ -1277,6 +1280,35 @@ class TestBootResume:
                        ConnectorStateKeys.LAST_SYNC_FINISHED_AT: int(pods.store.now * 1000)}
         await pods.boot("b", [interrupted])
         assert pods.runs == ["s3", "s3"]
+
+    async def test_a_connector_interrupted_after_the_listing_was_read_is_resumed_over_a_marker(self) -> None:
+        """The listing a pod resumes from is older than its claim: an interruption recorded in between is owed after the
+        marker the claim then meets, so the pod rereads the connector before it accepts the marker."""
+        pods = _Pods(FakeStore())
+        await pods.boot("a", _APPS[:1])
+        pods.store.now += 60
+        pods.current_app = {**_APPS[0], ConnectorStateKeys.PENDING_RESYNC: True,
+                            ConnectorStateKeys.LAST_SYNC_FINISHED_AT: int(pods.store.now * 1000)}
+        await pods.boot("b", _APPS[:1])  # its listing shows nothing owed
+        assert pods.runs == ["s3", "s3"]
+
+    async def test_a_connector_whose_current_record_is_still_covered_keeps_the_marker_skip(self) -> None:
+        pods = _Pods(FakeStore())
+        await pods.boot("a", _APPS[:1])
+        pods.store.now += 60
+        pods.current_app = dict(_APPS[0])  # read again, nothing owed
+        await pods.boot("b", _APPS[:1])
+        assert pods.runs == ["s3"]
+
+    async def test_a_takeover_whose_start_failed_wakes_the_drain_without_another_sync_ending(self) -> None:
+        """The start-up drain ran before the waiter: a connector it queues later is released by a pass of its own."""
+        pods = _Pods(FakeStore())
+        pods.store.lease["s3"] = ("ghost", pods.store.now + pods.store.lease_seconds)  # a holder that will die
+        with patch("app.connectors_main.drain_queued_syncs", AsyncMock(return_value=["s3"])) as drain:
+            await pods.boot("b", _APPS[:1], publish_result=SubmitResult.FAILED, takeovers=True)
+            for _ in range(50):  # the wake is a task of its own: let it run
+                await asyncio.sleep(0)
+        drain.assert_awaited()
 
     async def test_a_snapshot_still_flagged_after_the_peer_served_it_is_not_resumed_twice(self) -> None:
         pods = _Pods(FakeStore())
@@ -1885,3 +1917,258 @@ class TestPostgresFinishKeepsTheAcquireTimeUntilCommit:
         store._acquired_at["tok"] = 100
         assert await store.finish("c1", "tok", started=True) is None
         assert store._acquired_at.get("tok") == 100, "the retry writes the original acquire time, not a later one"
+
+
+class TestReviewFixes:
+    """Cases the review of the boot resume found: each fails on the code before the fix."""
+
+    @pytest.fixture(autouse=True)
+    def _no_sleep(self):  # noqa: ANN202
+        real_sleep = asyncio.sleep
+
+        async def hop(_seconds: float) -> None:
+            await real_sleep(0)
+
+        with patch("app.connectors.core.sync.resume_claim.asyncio.sleep", hop):
+            yield
+
+    async def test_an_unreadable_baseline_is_read_again_while_the_holder_still_holds(self) -> None:
+        store = FakeStore()
+        a, b = _claim(store), _claim(store)
+        _, first = await a.decide("c1", owed_since_ms=OWED_ALWAYS)
+        await a.finish(first, StartOutcome.STARTED)  # an old marker
+        store.marker_read_fails = True
+        store.now += 1
+        _, holder = await a.decide("c1", owed_since_ms=OWED_ALWAYS)
+        assert (await b.decide("c1", owed_since_ms=OWED_ALWAYS))[0] is Claim.HELD  # its baseline read fails
+        store.marker_read_fails = False  # the store answers again
+        real = b.decide
+        polls = 0
+
+        async def decide(*args, **kwargs):  # noqa: ANN002, ANN003, ANN202
+            nonlocal polls
+            polls += 1
+            if polls == 2:
+                store.now += 1
+                await a.finish(holder, StartOutcome.STARTED)  # the holder's resume is made while b waits
+            return await real(*args, **kwargs)
+
+        resume = AsyncMock(return_value=StartOutcome.STARTED)
+        with patch.object(b, "decide", decide):
+            assert await b.wait_for_takeover("c1", resume, owed_since_ms=OWED_ALWAYS) is False
+        resume.assert_not_awaited()
+
+    async def test_a_baseline_that_stays_unreadable_keeps_the_always_owed_fallback(self) -> None:
+        store = FakeStore()
+        a, b = _claim(store), _claim(store)
+        _, holder = await a.decide("c1", owed_since_ms=OWED_ALWAYS)
+        store.marker_read_fails = True
+        assert (await b.decide("c1", owed_since_ms=OWED_ALWAYS))[0] is Claim.HELD
+        await _die(a, holder)
+        store.now += store.lease_seconds + 1
+        resume = AsyncMock(return_value=StartOutcome.STARTED)
+        assert await b.wait_for_takeover("c1", resume, owed_since_ms=OWED_ALWAYS) is True
+        resume.assert_awaited_once()
+
+    async def test_a_webhook_holder_that_finishes_during_the_recovery_grace_is_not_resumed_over(self) -> None:
+        """B takes a lapsed lease after the store recovered and gives it back to let A write its marker. A's marker, made in
+        that wait, is a resume of this connector: B's retry must honour it though the connector is always owed."""
+        store = FakeStore()
+        a, b = _claim(store), _claim(store)
+        _, handle = await a.decide("c1", owed_since_ms=OWED_ALWAYS)
+        await _die(a, handle)
+        store.now += store.lease_seconds + 1  # A's lease lapsed while the store was unreachable
+        real_sleep_calls = 0
+
+        async def grace(_seconds: float) -> None:
+            nonlocal real_sleep_calls
+            real_sleep_calls += 1
+            if real_sleep_calls == 1:
+                store.now += 1
+                await a.finish(handle, StartOutcome.STARTED)  # A's queued finish lands
+
+        with patch.object(store, "had_trouble_within", lambda _s: True), patch(
+            "app.connectors.core.sync.resume_claim.asyncio.sleep", grace
+        ):
+            outcome, _ = await b.decide("c1", owed_since_ms=OWED_ALWAYS)
+        assert outcome is Claim.DONE
+
+    async def test_a_webhook_holder_that_never_finishes_is_still_resumed_after_the_grace(self) -> None:
+        store = FakeStore()
+        a, b = _claim(store), _claim(store)
+        _, handle = await a.decide("c1", owed_since_ms=OWED_ALWAYS)
+        await _die(a, handle)
+        store.now += store.lease_seconds + 1
+        with patch.object(store, "had_trouble_within", lambda _s: True):
+            outcome, taken = await b.decide("c1", owed_since_ms=OWED_ALWAYS)
+        assert outcome is Claim.ACQUIRED and taken is not None
+        await _die(b, taken)
+
+    async def test_a_renewal_the_store_cannot_answer_does_not_admit_a_start_while_a_peer_may_hold_the_lease(self) -> None:
+        store = FakeStore()
+        a = _claim(store)
+        _, handle = await a.decide("c1")
+        clock = {"t": 0.0}
+
+        async def never_answers(*_a, **_k):  # noqa: ANN002, ANN003, ANN202
+            clock["t"] += 10.0
+            return Renewal.ERROR
+
+        with patch.object(store, "renew", never_answers), patch(
+            "app.connectors.core.sync.resume_claim._clock", lambda: clock["t"]
+        ):
+            assert await a.still_ours(handle) is False
+        assert handle.lost, "the caller keeps a takeover waiter for it"
+        await _die(a, handle)
+
+    async def test_a_renewal_that_is_unanswered_once_is_asked_again_and_starts(self) -> None:
+        store = FakeStore()
+        a = _claim(store)
+        _, handle = await a.decide("c1")
+        real = store.renew
+        asked = 0
+
+        async def once_then_ok(*args, **kwargs):  # noqa: ANN002, ANN003, ANN202
+            nonlocal asked
+            asked += 1
+            return Renewal.ERROR if asked == 1 else await real(*args, **kwargs)
+
+        with patch.object(store, "renew", once_then_ok):
+            assert await a.still_ours(handle) is True
+        assert asked == 2 and not handle.lost
+        await _die(a, handle)
+
+    async def test_a_store_given_up_on_lets_the_fence_through_unclaimed(self) -> None:
+        store = FakeStore()
+        a = _claim(store)
+        _, handle = await a.decide("c1")
+        store.tripped = True  # given up on for this boot
+        assert await a.still_ours(handle) is True
+        await _die(a, handle)
+
+    async def test_a_finish_asked_again_keeps_the_connectors_admission_slot_until_it_concludes(self) -> None:
+        store = FakeStore()
+        claim = _claim(store)
+        claim._admit = asyncio.Semaphore(1)
+        finish_up = asyncio.Event()
+
+        async def finish(*_a, **_k):  # noqa: ANN002, ANN003, ANN202
+            return True if finish_up.is_set() else None
+
+        store.finish = finish  # type: ignore[method-assign]
+        async with claim.admission():
+            _, handle = await claim.decide("c1")
+            await claim.finish(handle, StartOutcome.STARTED)  # the store did not answer: asked again in the background
+        assert claim._admit.locked(), "the step is over but its marker is not written: the slot goes with the finisher"
+        finish_up.set()
+        assert await claim.wait_finishers(5) == 0
+        assert not claim._admit.locked(), "released once the finisher concluded"
+
+    async def test_a_confirmed_finish_releases_the_slot_with_the_step(self) -> None:
+        store = FakeStore()
+        claim = _claim(store)
+        claim._admit = asyncio.Semaphore(1)
+        async with claim.admission():
+            _, handle = await claim.decide("c1")
+            await claim.finish(handle, StartOutcome.STARTED)
+        assert not claim._admit.locked()
+
+    async def test_the_claim_is_stamped_with_the_claiming_processs_clock(self) -> None:
+        """Interruptions are stamped by the process that records them, so the marker is in that clock, not the store's."""
+        sent: list[list] = []
+
+        def register(_lua: str):  # noqa: ANN202
+            async def script(*, keys: list[str], args: list):  # noqa: ANN202
+                sent.append(args)
+                return ["acquired", str(args[3])]
+
+            return script
+
+        client = MagicMock()
+        client.register_script = register
+        store = ResumeClaimStore(_LOG, client, "")
+        with patch("app.connectors.core.sync.resume_claim._now_ms", return_value=4_242):
+            assert await store.claim("c1", "tok", 7) is Claim.ACQUIRED
+        assert sent == [["tok", store.lease_seconds * 1000, 7, 4_242]]
+        assert store._acquired_at["tok"] == 4_242
+
+
+class TestFactoryStartThatRaises:
+    @staticmethod
+    async def _start(**kw) -> tuple[object, StartOutcome, MagicMock]:  # noqa: ANN003
+        coordinator = MagicMock()
+        coordinator.begin = AsyncMock(return_value=(Admission.GRANTED, SyncLease("c1", "t", 1)))
+        coordinator.spawn = AsyncMock(side_effect=RuntimeError("spawn broke"))
+        coordinator.end = AsyncMock()
+        config_service = AsyncMock()
+        config_service.get_config = AsyncMock(return_value={"sync": {"selectedStrategy": "SCHEDULED"}})
+        connector = MagicMock()
+        with patch.object(ConnectorFactory, "initialize_connector", AsyncMock(return_value=connector)), patch(
+            "app.connectors.core.factory.connector_factory.get_coordinator", return_value=coordinator
+        ), patch("app.connectors.core.factory.connector_factory.run_sync_task", lambda *a, **k: asyncio.sleep(0)):
+            got, outcome = await ConnectorFactory.start_sync_with_outcome(
+                name="s3", logger=_LOG, data_store_provider=MagicMock(), config_service=config_service,
+                connector_id="c1", scope="team", created_by="u", **kw,
+            )
+        return got is connector, outcome, coordinator
+
+    async def test_the_outcome_aware_path_keeps_the_built_connector(self) -> None:
+        kept, outcome, coordinator = await self._start(keep_connector_on_error=True)
+        assert kept and outcome is StartOutcome.FAILED
+        coordinator.end.assert_awaited_once()
+
+    async def test_a_connector_only_caller_still_gets_none(self) -> None:
+        kept, outcome, _ = await self._start()
+        assert not kept and outcome is StartOutcome.FAILED
+
+    async def test_create_and_start_sync_asks_for_the_connector_only_with_return_outcome(self) -> None:
+        with patch.object(ConnectorFactory, "start_sync_with_outcome", AsyncMock(return_value=(None, StartOutcome.FAILED))) as inner:
+            await ConnectorFactory.create_and_start_sync(name="s3", connector_id="c1")
+            await ConnectorFactory.create_and_start_sync(name="s3", connector_id="c1", return_outcome=True)
+        assert [c.kwargs["keep_connector_on_error"] for c in inner.await_args_list] == [False, True]
+
+
+class TestStartupFailuresAreLoggedByClass:
+    """A failure at boot is one event with its class, and the text of the error (which can carry what a store or a
+    vendor sent) is not written."""
+
+    async def test_a_publish_that_raises_logs_one_text_free_failure(self, caplog: pytest.LogCaptureFixture) -> None:
+        from app.connectors_main import _publish_startup_resync
+
+        dispatcher = MagicMock()
+        dispatcher.submit = AsyncMock(side_effect=RuntimeError("secret-token-123"))
+        config_service = AsyncMock()
+        config_service.get_config = AsyncMock(return_value={"sync": {"selectedStrategy": "SCHEDULED"}})
+        with caplog.at_level(logging.INFO, logger="test"), patch("app.connectors_main.get_dispatcher", return_value=dispatcher):
+            outcome = await _publish_startup_resync(
+                MagicMock(), config_service, _LOG, connector_name="s3", connector_id="c1", org_id="o1"
+            )
+        assert outcome is StartOutcome.FAILED
+        fields = failure_line(caplog.records, "resume_claim.publish_failed", "internal", logging.ERROR, "secret-token-123")
+        assert fields["connector_id"] == "c1"
+
+    async def test_a_queue_write_that_raises_logs_one_text_free_failure(self, caplog: pytest.LogCaptureFixture) -> None:
+        from app.connectors_main import _settle_claim
+
+        graph = MagicMock()
+        graph.update_node = AsyncMock(side_effect=RuntimeError("secret-token-123"))
+        with caplog.at_level(logging.INFO, logger="test"):
+            await _settle_claim(_claim(None), None, StartOutcome.FAILED, graph, "c1", _LOG)
+        failure_line(caplog.records, "resume_claim.queue_failed_start", "internal", logging.ERROR, "secret-token-123")
+
+    async def test_an_org_that_failed_to_resume_logs_one_text_free_failure(self, caplog: pytest.LogCaptureFixture) -> None:
+        pods = _Pods(FakeStore())
+        pods.failing_org = "o1"
+        with caplog.at_level(logging.INFO, logger="test"):
+            await pods.boot("a", _APPS[:1])
+        failure_line(caplog.records, "resume_sync.org_failed", "internal", logging.ERROR)
+
+    async def test_a_wake_that_is_declined_is_asked_again_while_the_connector_is_owed(self) -> None:
+        from app.connectors_main import _wake_queued_start
+
+        graph = MagicMock()
+        graph.get_document = AsyncMock(side_effect=[{ConnectorStateKeys.PENDING_RESYNC: True}, {ConnectorStateKeys.PENDING_RESYNC: False}])
+        drain = AsyncMock(return_value=[])  # declined: another process holds the drain
+        with patch("app.connectors_main.drain_queued_syncs", drain), patch("app.connectors_main.asyncio.sleep", AsyncMock()):
+            await _wake_queued_start(graph, _LOG, "c1", "o1")
+        assert drain.await_count == 2, "asked again while owed, and stopped once it was released"

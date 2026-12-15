@@ -127,11 +127,12 @@ async def repair_stale_sync(
         ConnectorStateKeys.LAST_SYNC_SUMMARY: None,
     }
     if doc.get("status") == AppStatus.FULL_SYNCING.value:
-        # Its prep removed the sync points; only a full sync run to the end does the cleanup it owed. The resync that
-        # serves it is asked for unless a person just stopped the sync (``owe_resync=False``).
+        # Its prep removed the sync points; only a full sync run to the end does the cleanup it owed.
         updates[ConnectorStateKeys.PENDING_FULL_SYNC] = True
-        if owe_resync:
-            updates[ConnectorStateKeys.PENDING_RESYNC] = True
+    if owe_resync:
+        # Every interrupted run is owed a resume, an incremental one too (as the start-up sweep does): a peer's resume
+        # marker must not hide it from the boot. Not asked for when a person just stopped the sync (``owe_resync=False``).
+        updates[ConnectorStateKeys.PENDING_RESYNC] = True
     expected = {
         "status": doc.get("status"),
         "updatedAtTimestamp": doc.get("updatedAtTimestamp"),

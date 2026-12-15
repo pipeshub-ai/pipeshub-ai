@@ -7,6 +7,7 @@ faked; the locks are the production ones over a real server (``REDIS_RUNTIME_TES
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import logging
 import os
 import time
@@ -20,6 +21,7 @@ from app.connectors.core.sync.resume_claim import Claim, ResumeClaim, ResumeClai
 from app.connectors.core.sync.sync_coordinator import Admission, SyncLease
 from app.connectors_main import resume_sync_services
 from app.services.messaging.config import RedisConfig
+from tests.support.log_capture import assert_event_absent
 from tests.support.require_service import missing
 
 pytestmark = [pytest.mark.integration, pytest.mark.timeout(120)]
@@ -31,14 +33,13 @@ TAKEOVER_DRAIN_SECONDS = 60.0
 def _no_resume_left_unqueued(caplog: pytest.LogCaptureFixture):  # noqa: ANN202
     """A resume that failed and could not be queued is a start nobody made: no test may log one."""
     yield
-    assert not [r.getMessage() for r in caplog.records if "Could not queue" in r.getMessage()]
+    assert_event_absent(caplog.records, "resume_claim.queue_failed_start")
 
 
 
 @pytest.fixture(params=["REDIS_RUNTIME_TEST_URL", "REDIS_FLOOR_TEST_URL"], ids=["current", "floor-6.2"])
 async def redis_config(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch):  # noqa: ANN201
-    """The server under test: the one the coordination suite uses, and the oldest supported Redis (the scripts read the
-    server clock before a write, which 6.2 refuses unless the script asks for effects replication)."""
+    """The server under test: the one the coordination suite uses, and the oldest supported Redis."""
     var = request.param
     url = os.environ.get(var, "")
     if not url:
@@ -61,6 +62,15 @@ async def redis_config(request: pytest.FixtureRequest, monkeypatch: pytest.Monke
     for key in created:
         await client.delete(key)
     await client.aclose()
+
+
+@pytest.fixture
+def disposable_redis() -> None:
+    """The cases that pause every client of the server (``CLIENT PAUSE``) or change its role (``REPLICAOF``) run only on a
+    Redis that is the test's own (``COORDINATION_REDIS_DISPOSABLE=1``, as the rest of the coordination suite): on a shared
+    server they would stall or demote everyone else's. Missing it fails in CI, never skips."""
+    if os.environ.get("COORDINATION_REDIS_DISPOSABLE") != "1":
+        missing("COORDINATION_REDIS_DISPOSABLE=1 is not set: this case pauses the server's clients or changes its role")
 
 
 def _container(config: RedisConfig) -> MagicMock:
@@ -700,7 +710,7 @@ async def test_a_failover_is_ridden_out_and_resumes_nothing_twice(
 
 @pytest.mark.timeout(300)
 async def test_a_store_that_stops_answering_for_a_few_seconds_is_ridden_out_and_resumes_nothing_twice(
-    redis_config, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+    disposable_redis, redis_config, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
     """``CLIENT PAUSE ... ALL`` on the real server: the connections stay up and every command waits, so the calls in
     flight time out (not a refused connection: the ride-out does not apply). A claim that fails this way is asked again
@@ -717,8 +727,11 @@ async def test_a_store_that_stops_answering_for_a_few_seconds_is_ridden_out_and_
             await client.execute_command("CLIENT", "PAUSE", 5000, "ALL")
 
         pauser = asyncio.create_task(pause())
-        await asyncio.wait_for(pods.boot(RedisConfig(host="127.0.0.1", port=port), ids, processes=2, orgs=8), 250)
-        await pauser
+        try:
+            await asyncio.wait_for(pods.boot(RedisConfig(host="127.0.0.1", port=port), ids, processes=2, orgs=8), 250)
+        finally:
+            with contextlib.suppress(asyncio.CancelledError):
+                await pauser
     duplicated = len(pods.runs) - len(set(pods.runs))
     assert set(pods.runs) == set(ids) and duplicated == 0, f"{duplicated} connectors started twice"
     messages = [r.getMessage() for r in caplog.records if r.created <= pods.returned_at]
@@ -727,7 +740,7 @@ async def test_a_store_that_stops_answering_for_a_few_seconds_is_ridden_out_and_
 
 @pytest.mark.timeout(300)
 async def test_a_primary_that_turns_read_only_for_a_few_seconds_is_ridden_out_and_resumes_nothing_twice(
-    redis_config, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+    disposable_redis, redis_config, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
     """``REPLICAOF`` on the real server: it answers reads and refuses every write with ``READONLY``, as a primary does
     while a failover demotes it. The claim, renew and finish scripts all write, so each fails with a server error on a

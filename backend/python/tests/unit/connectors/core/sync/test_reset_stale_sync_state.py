@@ -340,6 +340,26 @@ class TestAnotherAppReplicaMaySyncIt:
         assert apps["c1"]["lastSyncOutcome"] == "failed"
 
     @pytest.mark.asyncio
+    async def test_an_interrupted_incremental_sync_is_owed_a_resume_and_not_a_full_one(self) -> None:
+        """The boot resume skips a connector whose peer left a marker unless the connector is flagged: every interrupted run
+        is flagged, as the start-up sweep does, and only a full sync also owes the full cleanup."""
+        apps = self._apps(c1=31 * 60_000)
+        assert apps["c1"]["status"] == AppStatus.SYNCING.value
+        await _sweep(self._graph_over(apps), _manager(reports_liveness=False), workers=1)
+        assert apps["c1"]["pendingResync"] is True
+        assert not apps["c1"].get("pendingFullSync")
+
+    @pytest.mark.asyncio
+    async def test_a_sync_a_person_stopped_is_not_flagged_for_a_resume(self) -> None:
+        from app.connectors.core.sync.sync_runner import repair_stale_sync
+
+        gp = MagicMock()
+        gp.update_node_fields_if_match = AsyncMock(return_value=True)
+        doc = {"status": AppStatus.SYNCING.value, "updatedAtTimestamp": 1}
+        assert await repair_stale_sync(gp, "c1", doc, 10, owe_resync=False)
+        assert "pendingResync" not in gp.update_node_fields_if_match.await_args.args[2]
+
+    @pytest.mark.asyncio
     async def test_a_sync_with_a_recent_heartbeat_is_left_running(self) -> None:
         apps = self._apps(c1=60_000)
         gp = self._graph_over(apps)

@@ -79,7 +79,17 @@ _RIDE_OUT_MAX_SECONDS = 20.0
 # (the store-down fallback, a connector may start twice). A store dead mid-boot then costs the trip (about 20 s, up to
 # 40) plus this grace (30 s) plus the starts of the connectors left, inside healthy + 75 s on a 3 x 500 boot.
 _PROBE_EVERY_SECONDS = 5.0
-_HOLDING_SLOT: contextvars.ContextVar[bool] = contextvars.ContextVar("resume_holding_slot", default=False)
+
+
+@dataclass
+class _Slot:
+    """The admission slot a connector's boot step holds. ``held`` goes False when a finish still being asked again takes
+    the slot over (it releases it when it concludes), so the step's exit leaves it alone."""
+
+    held: bool = True
+
+
+_HOLDING_SLOT: contextvars.ContextVar[_Slot | None] = contextvars.ContextVar("resume_holding_slot", default=None)
 _PARK_GRACE_SECONDS = 30.0
 # A claim the store could not answer (and that did not shut the store) is asked again after these pauses, the last one
 # repeated, for at most this long: resuming without the claim there would start a connector a peer holds or has
@@ -151,13 +161,12 @@ def _seconds(name: str, default: int, logger: logging.Logger) -> int:
         return default
 
 
-# The lease value is "<token>:<acquired ms>", the acquire time from the server's own clock, which is also
-# what the done marker records. Every script compares the token prefix.
-# KEYS: lease, done. ARGV: token, lease ms, owed-since ms.
+# The lease value is "<token>:<acquired ms>", the acquire time from the claiming process's own clock, which is also
+# what the done marker records. That is the clock the interruptions it is compared with are stamped by (the process that
+# wrote them), not the store's: a store whose clock runs ahead of the processes' would make a marker look newer than
+# an interruption recorded after the resume began. Every script compares the token prefix.
+# KEYS: lease, done. ARGV: token, lease ms, owed-since ms, the claiming process's clock (ms).
 _CLAIM_LUA = """
--- TIME is a non-deterministic command: before Redis 7 a script that reads it and then writes must ask for
--- effects replication, or the server refuses it when lua-replicate-commands is off.
-if redis.replicate_commands then redis.replicate_commands() end
 local done = redis.call('GET', KEYS[2])
 if done and tonumber(ARGV[3]) <= tonumber(done) then return 'done' end
 local held = redis.call('GET', KEYS[1])
@@ -165,8 +174,7 @@ if held and string.sub(held, 1, string.len(ARGV[1]) + 1) == ARGV[1] .. ':' then
     redis.call('PEXPIRE', KEYS[1], ARGV[2])
     return {'acquired', string.sub(held, string.len(ARGV[1]) + 2)}
 end
-local t = redis.call('TIME')
-local now = t[1] * 1000 + math.floor(t[2] / 1000)
+local now = ARGV[4]
 if redis.call('SET', KEYS[1], ARGV[1] .. ':' .. now, 'NX', 'PX', ARGV[2]) then return {'acquired', tostring(now)} end
 return 'held'
 """
@@ -189,10 +197,12 @@ if not ours and ARGV[2] == '1' then
     -- lives), or a peer may have taken it, or may hold it only while it waits to give it back; a marker withheld then
     -- is what lets that peer start the connector again. The acquire time the holder was given is written (a later
     -- finish time would cover an interruption recorded after the resume began). A lease that is not ours stays.
-    local t = redis.call('TIME')
-    local now = t[1] * 1000 + math.floor(t[2] / 1000)
     local at = tonumber(ARGV[4])
-    if at and at > 0 and at < now then now = at end
+    local now = at
+    if not at or at <= 0 then
+        local t = redis.call('TIME')
+        now = t[1] * 1000 + math.floor(t[2] / 1000)
+    end
     local cur = redis.call('GET', KEYS[2])
     if not cur or tonumber(cur) < now then
         redis.call('SET', KEYS[2], now, 'PX', ARGV[3])
@@ -536,7 +546,7 @@ class ResumeClaimStore:
             return Claim.ERROR
         lease, done = self._keys(connector_id)
         try:
-            out = await self._call(self._claim_script, [lease, done], [token, self.lease_seconds * 1000, owed_since_ms])
+            out = await self._call(self._claim_script, [lease, done], [token, self.lease_seconds * 1000, owed_since_ms, _now_ms()])
             self._ok()
             if isinstance(out, (list, tuple)):
                 status, at = out[0], out[1]
@@ -751,6 +761,12 @@ class PgResumeClaimStore(ResumeClaimStore):
             return None
 
 
+def _owed_after(baseline: int) -> int:
+    """The ``owed_since_ms`` of a connector no marker skips unless it is newer than ``baseline``: the marker read before
+    (0: none; ``OWED_ALWAYS``: unreadable, so none counts)."""
+    return baseline if baseline == OWED_ALWAYS else (baseline + 1 if baseline else 0)
+
+
 async def _always() -> bool:
     return True
 
@@ -789,19 +805,23 @@ class ResumeClaim:
         if self.store is None:
             yield
             return
-        async with self._admit:
-            token = _HOLDING_SLOT.set(True)
-            try:
-                yield
-            finally:
-                _HOLDING_SLOT.reset(token)
+        await self._admit.acquire()
+        slot = _Slot()
+        token = _HOLDING_SLOT.set(slot)
+        try:
+            yield
+        finally:
+            _HOLDING_SLOT.reset(token)
+            if slot.held:
+                self._admit.release()
 
     async def _park_here(self) -> bool:
         """Wait for the store to answer again (True) or for the grace to pass (False), holding no admission slot."""
         assert self.store is not None
         if self.store.gave_up:
             return False
-        holding = _HOLDING_SLOT.get()
+        slot = _HOLDING_SLOT.get()
+        holding = slot is not None and slot.held
         if holding:
             self._admit.release()
         try:
@@ -819,6 +839,10 @@ class ResumeClaim:
             return Claim.ERROR, None
         started = _clock()
         attempt = 0
+        # What the grace below may count as "a resume made while this waited", read before the claim: a marker the
+        # previous holder writes after the claim is never in it. Only an always-owed connector needs it (no marker
+        # skips it), and only the first decision has a grace to carry it into.
+        before = await self._marker_baseline(connector_id) if grace and owed_since_ms == OWED_ALWAYS else None
         while True:
             if self.store.tripped and not await self._park_here():
                 return Claim.ERROR, None  # the grace passed with no answer: the store-down fallback
@@ -847,6 +871,10 @@ class ResumeClaim:
             # is resumed then, half a lease later.
             await self.store.finish(connector_id, token, started=False)
             await asyncio.sleep(self.store.lease_seconds / 2)
+            if before is not None:
+                # The holder that was only slow writes its marker in this wait: that resume is made, and an always-owed
+                # connector is not resumed over it. An unreadable baseline keeps the connector owed.
+                owed_since_ms = _owed_after(before)
             return await self._decide(connector_id, owed_since_ms, grace=False)
         if outcome is Claim.HELD and owed_since_ms == OWED_ALWAYS and connector_id not in self._held_markers:
             # What the takeover waiter will count as "a resume made while it waited" is fixed here, at the decision that
@@ -879,17 +907,35 @@ class ResumeClaim:
     async def still_ours(self, handle: ResumeHandle) -> bool:
         """The fence in front of the side effect: renew right now, and only then start.
 
-        Only a lease that is gone fences the start. A store that cannot answer is the "store down" case
-        (resume as before), not evidence that a peer took the resume.
+        A lease that is gone fences the start. A renewal the store could not answer is not an answer: an isolated error
+        (a timeout that landed after the lease lapsed and a peer took it) must not admit a start while a peer may hold
+        the lease. It is asked again, within the recovery budget; a store that is shut is waited for (``_park_here``),
+        and only one that has given up for this boot lets the start through unclaimed (the store-down fallback, as for
+        every other store failure). A renewal still unanswered at the end of the budget defers the start: the handle is
+        marked lost, so the caller keeps a takeover waiter, which resumes if the holder never does.
         """
         assert self.store is not None
         if handle.lost:
             return False
-        renewal = await self.store.renew(handle.connector_id, handle.token)
-        if renewal is Renewal.GONE:
-            handle.lost = True
-            return False
-        return True
+        deadline = _clock() + min(_REASK_MAX_SECONDS, self.store.lease_seconds / 2)
+        attempt = 0
+        while True:
+            renewal = await self.store.renew(handle.connector_id, handle.token)
+            if renewal is Renewal.OK:
+                return True
+            if renewal is Renewal.GONE:
+                handle.lost = True
+                return False
+            if self.store.tripped:
+                if not await self._park_here():
+                    return True  # the store is given up on for this boot: resume without the claim
+                continue
+            if _clock() >= deadline:
+                handle.lost = True
+                self.logger.warning("Boot resume of %s deferred: the lease could not be confirmed", handle.connector_id)
+                return False
+            await asyncio.sleep(_REASK_PAUSES[min(attempt, len(_REASK_PAUSES) - 1)])
+            attempt += 1
 
     async def _stop(self, handle: ResumeHandle) -> None:
         if handle.heartbeat is not None:
@@ -915,7 +961,17 @@ class ResumeClaim:
             written = await self.store.finish(handle.connector_id, handle.token, started=started)
             if written is None and not self.store.gave_up:
                 self._finishers += 1
-                task = _spawn(self._finish_again(handle, started), f"resume_finish_{handle.connector_id}", self.logger)
+                # The connector's slot goes with it: while the marker is unwritten the connector is still in the span
+                # the slots bound, and releasing now would let more leases be taken than the bound allows.
+                slot = _HOLDING_SLOT.get()
+                owns_slot = slot is not None and slot.held
+                if owns_slot:
+                    slot.held = False
+                task = _spawn(
+                    self._finish_again(handle, started, release_slot=owns_slot),
+                    f"resume_finish_{handle.connector_id}",
+                    self.logger,
+                )
                 self._finisher_tasks.add(task)
                 task.add_done_callback(self._finisher_tasks.discard)
                 return
@@ -925,7 +981,7 @@ class ResumeClaim:
             raise
         await self._conclude(handle, written)
 
-    async def _finish_again(self, handle: ResumeHandle, started: bool) -> None:
+    async def _finish_again(self, handle: ResumeHandle, started: bool, *, release_slot: bool = False) -> None:
         assert self.store is not None
         written: bool | None = None
         try:
@@ -947,6 +1003,8 @@ class ResumeClaim:
             await self._stop(handle)
             raise
         finally:
+            if release_slot:
+                self._admit.release()
             self._finishers -= 1
             await self._maybe_close()
 
@@ -1018,14 +1076,21 @@ class ResumeClaim:
                 baseline = self._held_markers.pop(connector_id, None)
                 if baseline is None:
                     baseline = await self._marker_baseline(connector_id)
-                owed_since_ms = baseline if baseline == OWED_ALWAYS else (baseline + 1 if baseline else 0)
+                owed_since_ms = _owed_after(baseline)
+            baseline_unknown = owed_since_ms == OWED_ALWAYS
             while asyncio.get_running_loop().time() < deadline:
                 await asyncio.sleep(interval)
                 # The same bound as the boot pass: a takeover is claim -> start -> marker too, and a dead peer can leave
                 # many connectors at once.
                 async with self.admission():
+                    # A baseline that could not be read is read again, before the claim: if the claim then finds the
+                    # holder still holding, no marker of the holder's can be in what was read. Until one is read, no
+                    # marker skips the resume (a store that stays unreadable keeps the always-owed fallback).
+                    retried = await self._marker_baseline(connector_id) if baseline_unknown else OWED_ALWAYS
                     outcome, handle = await self.decide(connector_id, owed_since_ms=owed_since_ms)
                     if outcome is Claim.HELD:
+                        if baseline_unknown and retried != OWED_ALWAYS:
+                            owed_since_ms, baseline_unknown = _owed_after(retried), False
                         continue
                     if outcome is Claim.ERROR:
                         if not store.tripped:

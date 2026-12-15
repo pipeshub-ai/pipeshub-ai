@@ -472,7 +472,7 @@ class ConnectorFactory:
         The one entry point for starting a connector's sync at boot and from the entity handler. A wrapper that
         gates start-up syncs sits on this method, so the boot resume goes through it as well.
         """
-        connector, outcome = await cls.start_sync_with_outcome(*args, **kwargs)
+        connector, outcome = await cls.start_sync_with_outcome(*args, keep_connector_on_error=return_outcome, **kwargs)
         return (connector, outcome) if return_outcome else connector
 
     @classmethod
@@ -488,6 +488,7 @@ class ConnectorFactory:
         *,
         start_sync: bool = True,
         before_start: Callable[[], Awaitable[bool]] | None = None,
+        keep_connector_on_error: bool = False,
         **kwargs,
     ) -> tuple[BaseConnector | None, StartOutcome]:
         """Create, initialize, and optionally start a sync for a connector.
@@ -501,6 +502,10 @@ class ConnectorFactory:
         was resumed" (the boot resume claim) does so only when a run began. ``before_start`` is asked
         right before the lease is taken: False means the caller no longer owns this resume (its claim
         was taken over while it initialised) and nothing starts. The run clears the resync flag as it starts.
+
+        A start that raises after the connector was built returns ``FAILED``, with the connector when
+        ``keep_connector_on_error`` (a caller that queues the failed start needs the built connector, as for a refused
+        spawn) and with ``None`` otherwise.
         """
         # The boot path's lines, and the run it starts, name the instance; `name` is the stored type.
         with log_fields(connector_id=connector_id, connector_type=name):
@@ -645,6 +650,6 @@ class ConnectorFactory:
                         with contextlib.suppress(Exception):
                             await coordinator.end(lease)
                     error_class.log_failure(logger, "sync_run.start_failed", e)
-                    return None, StartOutcome.FAILED
+                    return (connector if keep_connector_on_error else None), StartOutcome.FAILED
 
             return None, StartOutcome.NOT_BUILT
