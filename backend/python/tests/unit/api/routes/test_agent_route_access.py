@@ -409,6 +409,7 @@ class TestUpdateAttachments:
         self, client, graph, failing, collection, how, rollback_undoes_writes,
     ) -> None:
         graph.rollback_undoes_writes = rollback_undoes_writes
+        graph.honours_explicit = rollback_undoes_writes  # auto-commit even when a real transaction is asked for (NEO4J_CREATE_TRANSACTIONS=false)
         self._seed_toolset(graph)
         real = getattr(graph, failing)
 
@@ -451,6 +452,7 @@ class TestUpdateAttachments:
         self, client, graph, rollback_undoes_writes,
     ) -> None:
         graph.rollback_undoes_writes = rollback_undoes_writes
+        graph.honours_explicit = rollback_undoes_writes  # auto-commit even when a real transaction is asked for (NEO4J_CREATE_TRANSACTIONS=false)
         self._seed_toolset(graph)
         graph.add_node("agentToolsets", {"_key": "ts-old2", "name": "github"})
         graph.add_edge("agentHasToolset", {"_from": f"{AGENTS}/private", "_to": "agentToolsets/ts-old2"})
@@ -485,6 +487,7 @@ class TestUpdateAttachments:
         self, client, graph, rollback_undoes_writes,
     ) -> None:
         graph.rollback_undoes_writes = rollback_undoes_writes
+        graph.honours_explicit = rollback_undoes_writes  # auto-commit even when a real transaction is asked for (NEO4J_CREATE_TRANSACTIONS=false)
         self._seed_toolset(graph)
         real = graph.delete_nodes
         failed: list[str] = []
@@ -510,6 +513,7 @@ class TestUpdateAttachments:
     @pytest.mark.parametrize("rollback_undoes_writes", [True, False], ids=["transactional", "auto_commit"])
     def test_failed_removal_of_every_toolset_keeps_them(self, client, graph, rollback_undoes_writes) -> None:
         graph.rollback_undoes_writes = rollback_undoes_writes
+        graph.honours_explicit = rollback_undoes_writes  # auto-commit even when a real transaction is asked for (NEO4J_CREATE_TRANSACTIONS=false)
         self._seed_toolset(graph)
         graph.fail("delete_all_edges_for_node")
 
@@ -523,6 +527,7 @@ class TestUpdateAttachments:
         self, client, graph, rollback_undoes_writes,
     ) -> None:
         graph.rollback_undoes_writes = rollback_undoes_writes
+        graph.honours_explicit = rollback_undoes_writes  # auto-commit even when a real transaction is asked for (NEO4J_CREATE_TRANSACTIONS=false)
         self._seed_toolset(graph)
         real = graph.delete_nodes
         failed: list[str] = []
@@ -560,8 +565,8 @@ class TestUpdateAttachments:
         assert server["userId"] == "u-alice"
         (tool,) = graph.nodes["agentTools"].values()
         assert tool["fullName"] == "mcp_github_list_issues"
-        # Removing the old servers and attaching the new ones is one transaction.
-        assert len(graph.committed) == 1
+        # The agent document is one transaction; removing the old servers and attaching the new ones is the other.
+        assert len(graph.committed) == 2
 
     @pytest.mark.parametrize("instance_id", ["never-existed", "other-org"])
     def test_attaching_an_mcp_server_outside_the_org_is_rejected_before_any_write(
@@ -614,6 +619,7 @@ class TestUpdateAttachments:
         self, client, graph, failing, how, rollback_undoes_writes,
     ) -> None:
         graph.rollback_undoes_writes = rollback_undoes_writes
+        graph.honours_explicit = rollback_undoes_writes  # auto-commit even when a real transaction is asked for (NEO4J_CREATE_TRANSACTIONS=false)
         graph.add_node("agentKnowledge", {"_key": "kn-old", "connectorId": "old"})
         graph.add_edge("agentHasKnowledge", {"_from": f"{AGENTS}/private", "_to": "agentKnowledge/kn-old"})
         real = getattr(graph, failing)
@@ -642,6 +648,7 @@ class TestUpdateAttachments:
         self, client, graph, rollback_undoes_writes,
     ) -> None:
         graph.rollback_undoes_writes = rollback_undoes_writes
+        graph.honours_explicit = rollback_undoes_writes  # auto-commit even when a real transaction is asked for (NEO4J_CREATE_TRANSACTIONS=false)
         graph.add_node("agentKnowledge", {"_key": "kn-old", "connectorId": "old"})
         graph.add_edge("agentHasKnowledge", {"_from": f"{AGENTS}/private", "_to": "agentKnowledge/kn-old"})
         real = graph.delete_all_edges_for_node
@@ -678,6 +685,7 @@ class TestUpdateAttachments:
     ) -> None:
         # Auto-commit Neo4j: the old links are already gone, so the new set is all the agent has.
         graph.rollback_undoes_writes = rollback_undoes_writes
+        graph.honours_explicit = rollback_undoes_writes  # auto-commit even when a real transaction is asked for (NEO4J_CREATE_TRANSACTIONS=false)
         self._seed_two_old(graph)
         real = graph.delete_nodes
 
@@ -703,6 +711,7 @@ class TestUpdateAttachments:
         self, client, graph, rollback_undoes_writes,
     ) -> None:
         graph.rollback_undoes_writes = rollback_undoes_writes
+        graph.honours_explicit = rollback_undoes_writes  # auto-commit even when a real transaction is asked for (NEO4J_CREATE_TRANSACTIONS=false)
         self._seed_two_old(graph)
         real = graph.delete_all_edges_for_node
         failed: list[str] = []
@@ -731,6 +740,7 @@ class TestUpdateAttachments:
         self, client, graph, rollback_undoes_writes,
     ) -> None:
         graph.rollback_undoes_writes = rollback_undoes_writes
+        graph.honours_explicit = rollback_undoes_writes  # auto-commit even when a real transaction is asked for (NEO4J_CREATE_TRANSACTIONS=false)
         real = graph.batch_create_edges
 
         async def fail_links(edges: list[dict], collection: str, transaction: str | None = None) -> bool:
@@ -750,6 +760,7 @@ class TestUpdateAttachments:
         self, client, graph, rollback_undoes_writes,
     ) -> None:
         graph.rollback_undoes_writes = rollback_undoes_writes
+        graph.honours_explicit = rollback_undoes_writes  # auto-commit even when a real transaction is asked for (NEO4J_CREATE_TRANSACTIONS=false)
         self._seed_two_old(graph)
         real = graph.delete_nodes
         failed: list[str] = []
@@ -1119,6 +1130,7 @@ class TestCreateAgent:
         self, client, graph, how, honours_explicit, rollback_undoes_writes,
     ) -> None:
         graph.rollback_undoes_writes = rollback_undoes_writes
+        graph.honours_explicit = rollback_undoes_writes  # auto-commit even when a real transaction is asked for (NEO4J_CREATE_TRANSACTIONS=false)
         graph.honours_explicit = honours_explicit
         real = graph.batch_upsert_nodes
 

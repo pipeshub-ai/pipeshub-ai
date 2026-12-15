@@ -2,7 +2,10 @@
 translate HTTP into `AgentActor` / `AgentSpec` / `AgentPatch`; the rules, the
 graph writes and their transaction boundaries live here."""
 
+import asyncio
 import json
+import logging
+import random
 import uuid
 from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass
@@ -67,6 +70,7 @@ from app.modules.agents.service.builders import (
 )
 from app.modules.agents.service.errors import (
     AgentNotFoundError,
+    ConcurrentSaveError,
     InvalidRequestError,
     PermissionDeniedError,
 )
@@ -86,6 +90,43 @@ from app.utils.user_lookup import check_agent_permission_or_503, get_agent_or_50
 
 if TYPE_CHECKING:
     from app.connectors.core.base.data_store.data_store import TransactionStore
+
+# A deadlock between two saves of one agent clears once one commits, within a few hundred milliseconds, so
+# a handful of short, jittered attempts covers it without holding the request for long (about 1 s of waits at most).
+_REPLACE_ATTEMPTS = 4
+_REPLACE_BASE_DELAY_S = 0.1
+
+
+async def _hold_agent(graph_provider: IGraphDBProvider, agent_id: str, transaction_id: str) -> None:
+    """Write the agent inside a replace step's transaction before the step reads its links.
+
+    Each step reads the links it replaces, then deletes those. Two saves at once both read the same old
+    links, so each kept its own new set and the agent ended with both (Neo4j and PostgreSQL read what is
+    committed, and nothing locked the reads). Writing the agent row first makes the second save wait for
+    the first to commit (Neo4j, PostgreSQL), or lose a write conflict and run the step again (ArangoDB),
+    so it reads, and replaces, what the first one wrote.
+    """
+    try:
+        held = await graph_provider.update_node(
+            agent_id, CollectionNames.AGENT_INSTANCES.value,
+            {"updatedAtTimestamp": get_epoch_timestamp_in_ms()}, transaction=transaction_id,
+        )
+    except Exception as e:
+        # ArangoDB answers a write to a missing document with an error, not False.
+        if graph_provider.is_write_conflict(e) is True:
+            raise
+        try:
+            gone = await graph_provider.get_document(
+                agent_id, CollectionNames.AGENT_INSTANCES.value, raise_on_error=True,
+            ) is None
+        except Exception:
+            gone = False  # the write's own error is the one to answer
+        if gone:
+            raise AgentNotFoundError(agent_id) from e
+        raise
+    if not held:
+        # Removed since the save began (a purge): no lock is held, and an empty replacement would report success.
+        raise AgentNotFoundError(agent_id)
 
 
 @dataclass(frozen=True)
@@ -569,6 +610,33 @@ class AgentService:
     ) -> None:
         """Runs once an update is validated, before anything is written; may consume keys of `body`."""
 
+    async def _replace_with_retry(self, step: str, replace: Callable[[], Awaitable[None]]) -> None:
+        """Run one of `update`'s replace steps, again when its transaction lost a deadlock or a lock wait.
+
+        Two saves of one agent at once replace the same links, so their transactions deadlock and the graph
+        aborts one. `is_transient_error` is true only when that one rolled back whole, so the re-run reads what
+        the other save committed and replaces it, as a save a moment later would. A conflict that outlasts the
+        attempts is a 409: nothing of the failed step was kept, and saving again is safe. Only a collision
+        (`is_write_conflict`) is retried: a store that could not answer (Neo4j calls an unavailable database
+        transient too) keeps its own error, so it is never reported as someone else's save.
+        """
+        for attempt in range(1, _REPLACE_ATTEMPTS + 1):
+            try:
+                await replace()
+                return
+            except Exception as e:
+                # Only a store's own yes, never a stand-in's.
+                rolled_back = self._graph.is_transient_error(e, explicit=True) is True
+                if not (rolled_back and self._graph.is_write_conflict(e) is True):
+                    raise
+                if attempt == _REPLACE_ATTEMPTS:
+                    raise ConcurrentSaveError from e
+                log_event(
+                    self._logger, "agent.update.retry", level=logging.WARNING,
+                    step=step, attempt=attempt, error_class=error_class.classify_error(e),
+                )
+                await asyncio.sleep(_REPLACE_BASE_DELAY_S * 2 ** (attempt - 1) * random.uniform(0.5, 1.5))
+
     async def update(
         self,
         actor: AgentActor,
@@ -785,9 +853,26 @@ class AgentService:
                     "createdAtTimestamp": time,
                     "updatedAtTimestamp": time,
                 }
-                await graph_provider.batch_create_edges(
-                    [org_permission_edge], CollectionNames.PERMISSION.value
-                )
+                async def share_with_org() -> None:
+                    transaction_id = await graph_provider.begin_transaction(
+                        read=[], write=[CollectionNames.AGENT_INSTANCES.value, CollectionNames.PERMISSION.value],
+                        explicit=True,
+                    )
+                    try:
+                        # The grant is an upsert on every store, but an upsert is a read then a write: holding the
+                        # agent first keeps a second save's from running between the two.
+                        await _hold_agent(graph_provider, agent_id, transaction_id)
+                        await graph_provider.batch_create_edges(
+                            [org_permission_edge], CollectionNames.PERMISSION.value, transaction=transaction_id,
+                        )
+                        await graph_provider.commit_transaction(transaction_id)
+                    except BaseException:
+                        try:
+                            await graph_provider.rollback_transaction(transaction_id)
+                        except Exception as abort_error:
+                            _rollback_failed(logger, abort_error)
+                        raise
+                await self._replace_with_retry("shareWithOrg", share_with_org)
                 self._add_log(shared_with_org=True)
 
             elif not new_share_with_org and current_share_with_org:
@@ -817,139 +902,159 @@ class AgentService:
 
         # Update agent document
         # Persist update (use original body to avoid changing storage format)
-        result = await graph_provider.update_agent(agent_id, body, user_key, org_key)
-        if not result:
-            raise HTTPException(status_code=500, detail="Failed to update agent")
+        async def write_document() -> None:
+            transaction_id = await graph_provider.begin_transaction(
+                read=[], write=[CollectionNames.AGENT_INSTANCES.value], explicit=True,
+            )
+            try:
+                # The agent is written first, as in the steps below: a collision with another save then fails
+                # here, where the store raises, and not in update_agent, which reports any failure as False.
+                await _hold_agent(graph_provider, agent_id, transaction_id)
+                if not await graph_provider.update_agent(agent_id, body, user_key, org_key, transaction=transaction_id):
+                    raise HTTPException(status_code=500, detail="Failed to update agent")
+                await graph_provider.commit_transaction(transaction_id)
+            except BaseException:
+                try:
+                    await graph_provider.rollback_transaction(transaction_id)
+                except Exception as abort_error:
+                    _rollback_failed(logger, abort_error)
+                raise
+        await self._replace_with_retry("document", write_document)
 
         # Update toolsets if provided in request (even if empty array - means delete all)
         if "toolsets" in body:
-            # Parsed and checked before the update above
-            toolsets_with_tools = toolsets_in_body
+            async def replace_toolsets() -> None:
+                # Parsed and checked before the update above
+                toolsets_with_tools = toolsets_in_body
 
-            transaction_id = None
-            agent_full_id = f"{CollectionNames.AGENT_INSTANCES.value}/{agent_id}"
-            toolset_keys: list[str] = []
-            toolset_full_ids: list[str] = []
-            all_tool_keys: list[str] = []
-            all_tool_full_ids: list[str] = []
-            new_toolset_keys: list[str] = []
-            new_tool_keys: list[str] = []
-            unlinked_old_ids: list[str] = []
-            try:
-                transaction_id = await graph_provider.begin_transaction(
-                    read=[],
-                    write=[
-                        CollectionNames.AGENT_HAS_TOOLSET.value,
-                        CollectionNames.AGENT_TOOLSETS.value,
-                        CollectionNames.TOOLSET_HAS_TOOL.value,
-                        CollectionNames.AGENT_TOOLS.value
-                    ]
-                )
-
-                # ========== PHASE 1: GATHER ALL INFORMATION (READ ONLY) ==========
-
-                # Get all toolset edges from agent
-                toolset_edges = await graph_provider.get_edges_from_node(
-                    agent_full_id,
-                    CollectionNames.AGENT_HAS_TOOLSET.value,
-                    transaction=transaction_id
-                )
-
-                # Extract toolset keys and full IDs
-                for edge in toolset_edges:
-                    toolset_full_id = edge.get("_to")
-                    if toolset_full_id:
-                        toolset_full_ids.append(toolset_full_id)
-                        parts = toolset_full_id.split("/", 1)
-                        if len(parts) == SPLIT_PATH_EXPECTED_PARTS:
-                            toolset_keys.append(parts[1])
-
-
-                # Get all tool edges for each toolset
-                for toolset_full_id in toolset_full_ids:
-                    tool_edges = await graph_provider.get_edges_from_node(
-                        toolset_full_id,
-                        CollectionNames.TOOLSET_HAS_TOOL.value,
-                        transaction=transaction_id
-                    )
-
-                    for edge in tool_edges:
-                        tool_full_id = edge.get("_to")
-                        if tool_full_id:
-                            all_tool_full_ids.append(tool_full_id)
-                            parts = tool_full_id.split("/", 1)
-                            if len(parts) == SPLIT_PATH_EXPECTED_PARTS:
-                                all_tool_keys.append(parts[1])
-
-
-                # ========== PHASE 2: WRITE THE NEW TOOLSETS ==========
-
-                # New toolsets are written, with their tools, before the old ones are unlinked:
-                # on a backend whose rollback does not undo writes (Neo4j without explicit
-                # transactions), a failure then leaves the agent with its old toolsets rather
-                # than none, and the except block below removes what the failed attempt wrote.
-                if toolsets_with_tools:
-                    created_toolsets, failed_toolsets = await _create_toolset_edges(
-                        agent_id, toolsets_with_tools, user_context, user_key, graph_provider, logger,
-                        transaction=transaction_id,
-                        written_toolset_keys=new_toolset_keys,
-                        written_tool_keys=new_tool_keys,
-                    )
-                    if failed_toolsets:
-                        raise RuntimeError(f"Toolsets could not be attached: {failed_toolsets}")
-
-                # ========== PHASE 3: UNLINK, THEN REMOVE, THE OLD TOOLSETS ==========
-
-                for toolset_full_id in toolset_full_ids:
-                    await graph_provider.delete_all_edges_for_node(
-                        toolset_full_id,
-                        CollectionNames.AGENT_HAS_TOOLSET.value,
-                        transaction=transaction_id
-                    )
-                    unlinked_old_ids.append(toolset_full_id)
-
-                # Nothing links to the old toolsets now; remove them from the leaves up.
-                for tool_full_id in all_tool_full_ids:
-                    await graph_provider.delete_all_edges_for_node(
-                        tool_full_id,
-                        CollectionNames.TOOLSET_HAS_TOOL.value,
-                        transaction=transaction_id
-                    )
-                if all_tool_keys:
-                    await graph_provider.delete_nodes(
-                        all_tool_keys,
-                        CollectionNames.AGENT_TOOLS.value,
-                        transaction=transaction_id
-                    )
-                if toolset_keys:
-                    await graph_provider.delete_nodes(
-                        toolset_keys,
-                        CollectionNames.AGENT_TOOLSETS.value,
-                        transaction=transaction_id
-                    )
-
-
-                await graph_provider.commit_transaction(transaction_id)
                 transaction_id = None
+                agent_full_id = f"{CollectionNames.AGENT_INSTANCES.value}/{agent_id}"
+                toolset_keys: list[str] = []
+                toolset_full_ids: list[str] = []
+                all_tool_keys: list[str] = []
+                all_tool_full_ids: list[str] = []
+                new_toolset_keys: list[str] = []
+                new_tool_keys: list[str] = []
+                unlinked_old_ids: list[str] = []
+                try:
+                    transaction_id = await graph_provider.begin_transaction(
+                        read=[],
+                        write=[
+                            CollectionNames.AGENT_INSTANCES.value,
+                            CollectionNames.AGENT_HAS_TOOLSET.value,
+                            CollectionNames.AGENT_TOOLSETS.value,
+                            CollectionNames.TOOLSET_HAS_TOOL.value,
+                            CollectionNames.AGENT_TOOLS.value
+                        ],
+                        explicit=True,
+                    )
+                    await _hold_agent(graph_provider, agent_id, transaction_id)
 
-            except Exception:
-                if transaction_id:
-                    try:
-                        await graph_provider.rollback_transaction(transaction_id)
-                    except Exception as abort_error:
-                        _rollback_failed(logger, abort_error)
-                # Before any old toolset is unlinked the agent is still on its old set, so the
-                # new writes go. After that the new set is the intended state: keep it.
-                if not unlinked_old_ids:
-                    if new_toolset_keys or new_tool_keys:
-                        await _remove_toolsets(new_toolset_keys, new_tool_keys, graph_provider, logger)
-                elif await _finish_unlinking_old(
-                    agent_full_id, CollectionNames.AGENT_HAS_TOOLSET.value, toolset_full_ids, unlinked_old_ids,
-                    {f"{CollectionNames.AGENT_TOOLSETS.value}/{key}" for key in new_toolset_keys},
-                    graph_provider, logger,
-                ):
-                    await _remove_toolsets(toolset_keys, all_tool_keys, graph_provider, logger)
-                raise
+                    # ========== PHASE 1: GATHER ALL INFORMATION (READ ONLY) ==========
+
+                    # Get all toolset edges from agent
+                    toolset_edges = await graph_provider.get_edges_from_node(
+                        agent_full_id,
+                        CollectionNames.AGENT_HAS_TOOLSET.value,
+                        transaction=transaction_id
+                    )
+
+                    # Extract toolset keys and full IDs
+                    for edge in toolset_edges:
+                        toolset_full_id = edge.get("_to")
+                        if toolset_full_id:
+                            toolset_full_ids.append(toolset_full_id)
+                            parts = toolset_full_id.split("/", 1)
+                            if len(parts) == SPLIT_PATH_EXPECTED_PARTS:
+                                toolset_keys.append(parts[1])
+
+
+                    # Get all tool edges for each toolset
+                    for toolset_full_id in toolset_full_ids:
+                        tool_edges = await graph_provider.get_edges_from_node(
+                            toolset_full_id,
+                            CollectionNames.TOOLSET_HAS_TOOL.value,
+                            transaction=transaction_id
+                        )
+
+                        for edge in tool_edges:
+                            tool_full_id = edge.get("_to")
+                            if tool_full_id:
+                                all_tool_full_ids.append(tool_full_id)
+                                parts = tool_full_id.split("/", 1)
+                                if len(parts) == SPLIT_PATH_EXPECTED_PARTS:
+                                    all_tool_keys.append(parts[1])
+
+
+                    # ========== PHASE 2: WRITE THE NEW TOOLSETS ==========
+
+                    # New toolsets are written, with their tools, before the old ones are unlinked:
+                    # on a backend whose rollback does not undo writes (Neo4j without explicit
+                    # transactions), a failure then leaves the agent with its old toolsets rather
+                    # than none, and the except block below removes what the failed attempt wrote.
+                    if toolsets_with_tools:
+                        created_toolsets, failed_toolsets = await _create_toolset_edges(
+                            agent_id, toolsets_with_tools, user_context, user_key, graph_provider, logger,
+                            transaction=transaction_id,
+                            written_toolset_keys=new_toolset_keys,
+                            written_tool_keys=new_tool_keys,
+                        )
+                        if failed_toolsets:
+                            raise RuntimeError(f"Toolsets could not be attached: {failed_toolsets}")
+
+                    # ========== PHASE 3: UNLINK, THEN REMOVE, THE OLD TOOLSETS ==========
+
+                    for toolset_full_id in toolset_full_ids:
+                        await graph_provider.delete_all_edges_for_node(
+                            toolset_full_id,
+                            CollectionNames.AGENT_HAS_TOOLSET.value,
+                            transaction=transaction_id
+                        )
+                        unlinked_old_ids.append(toolset_full_id)
+
+                    # Nothing links to the old toolsets now; remove them from the leaves up.
+                    for tool_full_id in all_tool_full_ids:
+                        await graph_provider.delete_all_edges_for_node(
+                            tool_full_id,
+                            CollectionNames.TOOLSET_HAS_TOOL.value,
+                            transaction=transaction_id
+                        )
+                    if all_tool_keys:
+                        await graph_provider.delete_nodes(
+                            all_tool_keys,
+                            CollectionNames.AGENT_TOOLS.value,
+                            transaction=transaction_id
+                        )
+                    if toolset_keys:
+                        await graph_provider.delete_nodes(
+                            toolset_keys,
+                            CollectionNames.AGENT_TOOLSETS.value,
+                            transaction=transaction_id
+                        )
+
+
+                    await graph_provider.commit_transaction(transaction_id)
+                    transaction_id = None
+
+                except BaseException:
+                    if transaction_id:
+                        try:
+                            await graph_provider.rollback_transaction(transaction_id)
+                        except Exception as abort_error:
+                            _rollback_failed(logger, abort_error)
+                    # Before any old toolset is unlinked the agent is still on its old set, so the
+                    # new writes go. After that the new set is the intended state: keep it.
+                    if not unlinked_old_ids:
+                        if new_toolset_keys or new_tool_keys:
+                            await _remove_toolsets(new_toolset_keys, new_tool_keys, graph_provider, logger)
+                    elif await _finish_unlinking_old(
+                        agent_full_id, CollectionNames.AGENT_HAS_TOOLSET.value, toolset_full_ids, unlinked_old_ids,
+                        {f"{CollectionNames.AGENT_TOOLSETS.value}/{key}" for key in new_toolset_keys},
+                        graph_provider, logger,
+                    ):
+                        await _remove_toolsets(toolset_keys, all_tool_keys, graph_provider, logger)
+                    raise
+            await self._replace_with_retry("toolsets", replace_toolsets)
 
         # Update attached MCP servers if provided in request (even if empty array - means detach all).
         # The new servers are written, with their tools, before the old ones are unlinked: on a
@@ -957,201 +1062,215 @@ class AgentService:
         # failure then leaves the agent with its old servers rather than none, and the except
         # block removes what the failed attempt wrote.
         if "mcpServers" in body:
-            transaction_id = None
-            agent_full_id = f"{CollectionNames.AGENT_INSTANCES.value}/{agent_id}"
-            old_server_keys: list[str] = []
-            old_server_ids: list[str] = []
-            old_tool_keys: list[str] = []
-            new_server_keys: list[str] = []
-            new_tool_keys: list[str] = []
-            unlinked_old_ids: list[str] = []
-            try:
-                transaction_id = await graph_provider.begin_transaction(
-                    read=[],
-                    write=[
-                        CollectionNames.AGENT_HAS_MCP_SERVER.value,
-                        CollectionNames.AGENT_MCP_SERVERS.value,
-                        CollectionNames.MCP_SERVER_HAS_TOOL.value,
-                        CollectionNames.AGENT_TOOLS.value
-                    ]
-                )
-                old_server_keys, old_server_ids, old_tool_keys, old_tool_ids = await _read_agent_mcp_attachments(
-                    agent_full_id, graph_provider, transaction_id,
-                )
-
-                if mcp_servers_with_tools:
-                    created_mcp_servers, failed_mcp_servers = await _create_mcp_server_edges(
-                        agent_id, mcp_servers_with_tools, user_context, user_key,
-                        graph_provider, logger, transaction=transaction_id,
-                        written_server_keys=new_server_keys, written_tool_keys=new_tool_keys,
-                    )
-                    if failed_mcp_servers:
-                        raise RuntimeError(f"MCP servers could not be attached: {failed_mcp_servers}")
-
-                for server_id in old_server_ids:
-                    await graph_provider.delete_all_edges_for_node(
-                        server_id, CollectionNames.AGENT_HAS_MCP_SERVER.value, transaction=transaction_id,
-                    )
-                    unlinked_old_ids.append(server_id)
-                # Nothing links to the old servers now; remove them from the leaves up.
-                for tool_id in old_tool_ids:
-                    await graph_provider.delete_all_edges_for_node(
-                        tool_id, CollectionNames.MCP_SERVER_HAS_TOOL.value, transaction=transaction_id,
-                    )
-                if old_tool_keys:
-                    await graph_provider.delete_nodes(
-                        old_tool_keys, CollectionNames.AGENT_TOOLS.value, transaction=transaction_id,
-                    )
-                if old_server_keys:
-                    await graph_provider.delete_nodes(
-                        old_server_keys, CollectionNames.AGENT_MCP_SERVERS.value, transaction=transaction_id,
-                    )
-
-                await graph_provider.commit_transaction(transaction_id)
+            async def replace_mcp_servers() -> None:
                 transaction_id = None
-            except Exception:
-                if transaction_id:
-                    try:
-                        await graph_provider.rollback_transaction(transaction_id)
-                    except Exception as abort_error:
-                        _rollback_failed(logger, abort_error)
-                # Before any old server is unlinked the agent is still on its old set, so the
-                # new writes go. After that the new set is the intended state: keep it.
-                if not unlinked_old_ids:
-                    if new_server_keys or new_tool_keys:
-                        await _remove_mcp_servers(new_server_keys, new_tool_keys, graph_provider, logger)
-                elif await _finish_unlinking_old(
-                    agent_full_id, CollectionNames.AGENT_HAS_MCP_SERVER.value, old_server_ids, unlinked_old_ids,
-                    {f"{CollectionNames.AGENT_MCP_SERVERS.value}/{key}" for key in new_server_keys},
-                    graph_provider, logger,
-                ):
-                    await _remove_mcp_servers(old_server_keys, old_tool_keys, graph_provider, logger)
-                raise
+                agent_full_id = f"{CollectionNames.AGENT_INSTANCES.value}/{agent_id}"
+                old_server_keys: list[str] = []
+                old_server_ids: list[str] = []
+                old_tool_keys: list[str] = []
+                new_server_keys: list[str] = []
+                new_tool_keys: list[str] = []
+                unlinked_old_ids: list[str] = []
+                try:
+                    transaction_id = await graph_provider.begin_transaction(
+                        read=[],
+                        write=[
+                            CollectionNames.AGENT_INSTANCES.value,
+                            CollectionNames.AGENT_HAS_MCP_SERVER.value,
+                            CollectionNames.AGENT_MCP_SERVERS.value,
+                            CollectionNames.MCP_SERVER_HAS_TOOL.value,
+                            CollectionNames.AGENT_TOOLS.value
+                        ],
+                        explicit=True,
+                    )
+                    await _hold_agent(graph_provider, agent_id, transaction_id)
+                    old_server_keys, old_server_ids, old_tool_keys, old_tool_ids = await _read_agent_mcp_attachments(
+                        agent_full_id, graph_provider, transaction_id,
+                    )
+
+                    if mcp_servers_with_tools:
+                        created_mcp_servers, failed_mcp_servers = await _create_mcp_server_edges(
+                            agent_id, mcp_servers_with_tools, user_context, user_key,
+                            graph_provider, logger, transaction=transaction_id,
+                            written_server_keys=new_server_keys, written_tool_keys=new_tool_keys,
+                        )
+                        if failed_mcp_servers:
+                            raise RuntimeError(f"MCP servers could not be attached: {failed_mcp_servers}")
+
+                    for server_id in old_server_ids:
+                        await graph_provider.delete_all_edges_for_node(
+                            server_id, CollectionNames.AGENT_HAS_MCP_SERVER.value, transaction=transaction_id,
+                        )
+                        unlinked_old_ids.append(server_id)
+                    # Nothing links to the old servers now; remove them from the leaves up.
+                    for tool_id in old_tool_ids:
+                        await graph_provider.delete_all_edges_for_node(
+                            tool_id, CollectionNames.MCP_SERVER_HAS_TOOL.value, transaction=transaction_id,
+                        )
+                    if old_tool_keys:
+                        await graph_provider.delete_nodes(
+                            old_tool_keys, CollectionNames.AGENT_TOOLS.value, transaction=transaction_id,
+                        )
+                    if old_server_keys:
+                        await graph_provider.delete_nodes(
+                            old_server_keys, CollectionNames.AGENT_MCP_SERVERS.value, transaction=transaction_id,
+                        )
+
+                    await graph_provider.commit_transaction(transaction_id)
+                    transaction_id = None
+                except BaseException:
+                    if transaction_id:
+                        try:
+                            await graph_provider.rollback_transaction(transaction_id)
+                        except Exception as abort_error:
+                            _rollback_failed(logger, abort_error)
+                    # Before any old server is unlinked the agent is still on its old set, so the
+                    # new writes go. After that the new set is the intended state: keep it.
+                    if not unlinked_old_ids:
+                        if new_server_keys or new_tool_keys:
+                            await _remove_mcp_servers(new_server_keys, new_tool_keys, graph_provider, logger)
+                    elif await _finish_unlinking_old(
+                        agent_full_id, CollectionNames.AGENT_HAS_MCP_SERVER.value, old_server_ids, unlinked_old_ids,
+                        {f"{CollectionNames.AGENT_MCP_SERVERS.value}/{key}" for key in new_server_keys},
+                        graph_provider, logger,
+                    ):
+                        await _remove_mcp_servers(old_server_keys, old_tool_keys, graph_provider, logger)
+                    raise
+            await self._replace_with_retry("mcpServers", replace_mcp_servers)
 
         # Update knowledge if provided in request (even if empty array - means delete all)
         if "knowledge" in body:
-            transaction_id = None
-            new_knowledge_keys: list[str] = []
-            deleted_old_ids: list[str] = []
-            agent_full_id = f"{CollectionNames.AGENT_INSTANCES.value}/{agent_id}"
-            knowledge_keys: list[str] = []
-            knowledge_full_ids: list[str] = []
-            try:
-                transaction_id = await graph_provider.begin_transaction(
-                    read=[],
-                    write=[
-                        CollectionNames.AGENT_HAS_KNOWLEDGE.value,
-                        CollectionNames.AGENT_KNOWLEDGE.value
-                    ]
-                )
-
-                # ========== PHASE 1: GATHER ALL INFORMATION (READ ONLY) ==========
-
-                # Get all knowledge edges from agent
-                knowledge_edges = await graph_provider.get_edges_from_node(
-                    agent_full_id,
-                    CollectionNames.AGENT_HAS_KNOWLEDGE.value,
-                    transaction=transaction_id
-                )
-
-                # Extract knowledge keys and full IDs
-                for edge in knowledge_edges:
-                    knowledge_full_id = edge.get("_to")
-                    if knowledge_full_id:
-                        knowledge_full_ids.append(knowledge_full_id)
-                        parts = knowledge_full_id.split("/", 1)
-                        if len(parts) == SPLIT_PATH_EXPECTED_PARTS:
-                            knowledge_keys.append(parts[1])
-
-
-                # New knowledge is written before the old is removed: on a backend whose
-                # rollback does not undo writes (Neo4j without explicit transactions), a
-                # failure then leaves the agent with its old knowledge rather than none,
-                # and the except block below removes what the failed attempt wrote.
-                if knowledge_sources:
-                    await _create_knowledge_edges(
-                        agent_id, knowledge_sources, user_key, graph_provider, logger,
-                        transaction=transaction_id, written_keys=new_knowledge_keys,
-                    )
-
-                for knowledge_full_id in knowledge_full_ids:
-                    await graph_provider.delete_all_edges_for_node(
-                        knowledge_full_id,
-                        CollectionNames.AGENT_HAS_KNOWLEDGE.value,
-                        transaction=transaction_id
-                    )
-                    deleted_old_ids.append(knowledge_full_id)
-
-                if knowledge_keys:
-                    await graph_provider.delete_nodes(
-                        knowledge_keys,
-                        CollectionNames.AGENT_KNOWLEDGE.value,
-                        transaction=transaction_id
-                    )
-
-                await graph_provider.commit_transaction(transaction_id)
+            async def replace_knowledge() -> None:
                 transaction_id = None
-
-            except Exception:
-                if transaction_id:
-                    try:
-                        await graph_provider.rollback_transaction(transaction_id)
-                    except Exception as abort_error:
-                        _rollback_failed(logger, abort_error)
-                # Before any old link is removed the agent is still on its old set, so the
-                # new writes go. After that the new set is the intended state: keep it.
-                if not deleted_old_ids:
-                    if new_knowledge_keys:
-                        await _remove_knowledge_nodes(new_knowledge_keys, graph_provider, logger)
-                else:
-                    await _finish_removing_old_knowledge(
-                        agent_full_id, knowledge_full_ids, knowledge_keys, deleted_old_ids,
-                        new_knowledge_keys, graph_provider, logger,
+                new_knowledge_keys: list[str] = []
+                deleted_old_ids: list[str] = []
+                agent_full_id = f"{CollectionNames.AGENT_INSTANCES.value}/{agent_id}"
+                knowledge_keys: list[str] = []
+                knowledge_full_ids: list[str] = []
+                try:
+                    transaction_id = await graph_provider.begin_transaction(
+                        read=[],
+                        write=[
+                            CollectionNames.AGENT_INSTANCES.value,
+                            CollectionNames.AGENT_HAS_KNOWLEDGE.value,
+                            CollectionNames.AGENT_KNOWLEDGE.value
+                        ],
+                        explicit=True,
                     )
-                raise
+                    await _hold_agent(graph_provider, agent_id, transaction_id)
+
+                    # ========== PHASE 1: GATHER ALL INFORMATION (READ ONLY) ==========
+
+                    # Get all knowledge edges from agent
+                    knowledge_edges = await graph_provider.get_edges_from_node(
+                        agent_full_id,
+                        CollectionNames.AGENT_HAS_KNOWLEDGE.value,
+                        transaction=transaction_id
+                    )
+
+                    # Extract knowledge keys and full IDs
+                    for edge in knowledge_edges:
+                        knowledge_full_id = edge.get("_to")
+                        if knowledge_full_id:
+                            knowledge_full_ids.append(knowledge_full_id)
+                            parts = knowledge_full_id.split("/", 1)
+                            if len(parts) == SPLIT_PATH_EXPECTED_PARTS:
+                                knowledge_keys.append(parts[1])
+
+
+                    # New knowledge is written before the old is removed: on a backend whose
+                    # rollback does not undo writes (Neo4j without explicit transactions), a
+                    # failure then leaves the agent with its old knowledge rather than none,
+                    # and the except block below removes what the failed attempt wrote.
+                    if knowledge_sources:
+                        await _create_knowledge_edges(
+                            agent_id, knowledge_sources, user_key, graph_provider, logger,
+                            transaction=transaction_id, written_keys=new_knowledge_keys,
+                        )
+
+                    for knowledge_full_id in knowledge_full_ids:
+                        await graph_provider.delete_all_edges_for_node(
+                            knowledge_full_id,
+                            CollectionNames.AGENT_HAS_KNOWLEDGE.value,
+                            transaction=transaction_id
+                        )
+                        deleted_old_ids.append(knowledge_full_id)
+
+                    if knowledge_keys:
+                        await graph_provider.delete_nodes(
+                            knowledge_keys,
+                            CollectionNames.AGENT_KNOWLEDGE.value,
+                            transaction=transaction_id
+                        )
+
+                    await graph_provider.commit_transaction(transaction_id)
+                    transaction_id = None
+
+                except BaseException:
+                    if transaction_id:
+                        try:
+                            await graph_provider.rollback_transaction(transaction_id)
+                        except Exception as abort_error:
+                            _rollback_failed(logger, abort_error)
+                    # Before any old link is removed the agent is still on its old set, so the
+                    # new writes go. After that the new set is the intended state: keep it.
+                    if not deleted_old_ids:
+                        if new_knowledge_keys:
+                            await _remove_knowledge_nodes(new_knowledge_keys, graph_provider, logger)
+                    else:
+                        await _finish_removing_old_knowledge(
+                            agent_full_id, knowledge_full_ids, knowledge_keys, deleted_old_ids,
+                            new_knowledge_keys, graph_provider, logger,
+                        )
+                    raise
+            await self._replace_with_retry("knowledge", replace_knowledge)
 
         # Update skill assignments if provided in request (even if empty array - means unassign all).
         # Unlike toolsets/knowledge, this never deletes NODES — only this agent's
         # AGENT_HAS_SKILL edges — since skills are owned by the Skills
         # management API, not by whichever agent happens to reference them.
         if "skills" in body:
-            skill_names = _parse_skills(body.get("skills", []))
-            agent_full_id = f"{CollectionNames.AGENT_INSTANCES.value}/{agent_id}"
-            transaction_id = None
-            try:
-                transaction_id = await graph_provider.begin_transaction(
-                    read=[CollectionNames.AGENT_SKILLS.value],
-                    write=[CollectionNames.AGENT_HAS_SKILL.value],
-                )
-                async def read_links() -> list[dict]:
-                    return await graph_provider.get_edges_from_node(
-                        agent_full_id, CollectionNames.AGENT_HAS_SKILL.value, transaction=transaction_id, raise_on_error=True,
-                    )
-
-                linked = await read_links()
-                # A link without a generation is told by the creation read before the read that finds it (`_links_creation`).
-                legacy = [edge.get("skillName") for edge in linked if not edge.get("toGeneration") and edge.get("skillName")]
-                earlier = await _skill_creations(legacy, user_key, graph_provider, transaction=transaction_id) if legacy else {}
-                if legacy:
-                    linked = await read_links()
-                await graph_provider.delete_all_edges_for_node(
-                    agent_full_id, CollectionNames.AGENT_HAS_SKILL.value, transaction=transaction_id,
-                )
-                if skill_names:
-                    await _create_skill_edges(
-                        agent_id, skill_names, user_key, graph_provider, logger,
-                        transaction=transaction_id,
-                        already_linked={edge.get("skillName"): edge for edge in linked},
-                        earlier_creations=earlier,
-                    )
-                await graph_provider.commit_transaction(transaction_id)
+            async def replace_skills() -> None:
+                skill_names = _parse_skills(body.get("skills", []))
+                agent_full_id = f"{CollectionNames.AGENT_INSTANCES.value}/{agent_id}"
                 transaction_id = None
-            except Exception:
-                if transaction_id:
-                    try:
-                        await graph_provider.rollback_transaction(transaction_id)
-                    except Exception as abort_error:
-                        _rollback_failed(logger, abort_error)
-                raise
+                try:
+                    transaction_id = await graph_provider.begin_transaction(
+                        read=[CollectionNames.AGENT_SKILLS.value],
+                        write=[CollectionNames.AGENT_INSTANCES.value, CollectionNames.AGENT_HAS_SKILL.value],
+                        explicit=True,
+                    )
+                    await _hold_agent(graph_provider, agent_id, transaction_id)
+                    async def read_links() -> list[dict]:
+                        return await graph_provider.get_edges_from_node(
+                            agent_full_id, CollectionNames.AGENT_HAS_SKILL.value, transaction=transaction_id, raise_on_error=True,
+                        )
+
+                    linked = await read_links()
+                    # A link without a generation is told by the creation read before the read that finds it (`_links_creation`).
+                    legacy = [edge.get("skillName") for edge in linked if not edge.get("toGeneration") and edge.get("skillName")]
+                    earlier = await _skill_creations(legacy, user_key, graph_provider, transaction=transaction_id) if legacy else {}
+                    if legacy:
+                        linked = await read_links()
+                    await graph_provider.delete_all_edges_for_node(
+                        agent_full_id, CollectionNames.AGENT_HAS_SKILL.value, transaction=transaction_id,
+                    )
+                    if skill_names:
+                        await _create_skill_edges(
+                            agent_id, skill_names, user_key, graph_provider, logger,
+                            transaction=transaction_id,
+                            already_linked={edge.get("skillName"): edge for edge in linked},
+                            earlier_creations=earlier,
+                        )
+                    await graph_provider.commit_transaction(transaction_id)
+                    transaction_id = None
+                except BaseException:
+                    if transaction_id:
+                        try:
+                            await graph_provider.rollback_transaction(transaction_id)
+                        except Exception as abort_error:
+                            _rollback_failed(logger, abort_error)
+                    raise
+            await self._replace_with_retry("skills", replace_skills)
 
         return {"status": "success", "message": "Agent updated successfully"}

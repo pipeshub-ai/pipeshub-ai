@@ -30,6 +30,15 @@ class PermissionDeniedError(AgentError):
         )
 
 
+class ConcurrentSaveError(AgentError):
+    """Another save of the same agent kept winning the graph's locks; nothing of this one's failed step was kept."""
+    def __init__(self) -> None:
+        super().__init__(
+            detail="Someone else saved this agent at the same moment. Open it again to see their changes, then save again.",
+            status_code=409,
+        )
+
+
 class InvalidRequestError(AgentError):
     """Invalid request data"""
     def __init__(self, message: str) -> None:
