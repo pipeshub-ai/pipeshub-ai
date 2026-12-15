@@ -915,6 +915,33 @@ class TestShippedImagesRefreshDebianPackages(SupplyChainCase):
             with self.subTest(run=run):
                 self.assertFalse(sc._refreshes(run))
 
+    def test_a_builtin_run_through_command_counts_as_that_builtin(self) -> None:
+        for run in ("set -e; command set +e; apt-get update; apt-get upgrade -y",
+                    "set -e; command -p set +e; apt-get update; apt-get upgrade -y",
+                    "set -e; command -- set +o errexit; apt-get update; apt-get upgrade -y",
+                    "set -e; command command set +e; apt-get update; apt-get upgrade -y",
+                    "command eval 'exit 0'; apt-get update && apt-get upgrade -y",
+                    "command exec true; apt-get update && apt-get upgrade -y",
+                    "command exit 0; apt-get update && apt-get upgrade -y",
+                    "command -p exit 0; apt-get update && apt-get upgrade -y",
+                    "command -- return 0; apt-get update && apt-get upgrade -y",
+                    "command trap 'exit 0' EXIT; apt-get update && apt-get upgrade -y",
+                    "command alias apt-get=true\napt-get update && apt-get upgrade -y",
+                    "command . /dev/null; apt-get update && apt-get upgrade -y",
+                    "apt-get update && command -v apt-get upgrade -y", "apt-get update && command -V apt-get upgrade -y",
+                    "set -e; command -x set -e; apt-get update; apt-get upgrade -y",
+                    # Whether these run the builtin in the shell itself differs between dash and bash.
+                    "set -e; builtin set +e; apt-get update; apt-get upgrade -y",
+                    "set -e; time set +e; apt-get update; apt-get upgrade -y"):
+            with self.subTest(run=run):
+                self.assertFalse(sc._refreshes(run))
+        for run in ("command apt-get update && command apt-get upgrade -y",
+                    "command -p apt-get update && command -- apt-get upgrade -y",
+                    "command set -e; apt-get update; apt-get upgrade -y",
+                    "apt-get update && command apt-get upgrade -y || command exit 1"):
+            with self.subTest(run=run):
+                self.assertTrue(self.refreshes(run))
+
     def test_an_upgrade_after_the_update_under_set_e_or_with_a_guard_after_it_passes(self) -> None:
         for run in ("set -eux; apt-get update; apt-get upgrade -y", "set -euo pipefail; apt-get update; apt-get upgrade -y",
                     "set -o errexit; apt-get update; apt-get upgrade -y",

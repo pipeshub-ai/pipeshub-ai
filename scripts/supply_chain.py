@@ -906,8 +906,10 @@ _WRAPPERS = {"env": {"-u", "--unset", "-C", "--chdir"}, "sudo": {"-u", "--user",
 _SEPARATORS = {";", "&", "\n"}
 # Command names after which the rest of the line is not a plain list of simple commands: reserved words open compound
 # commands and negate, trap and alias change what later commands do, and eval, . and source run text this does not read.
+# builtin and time run the next word as a builtin of the shell itself in bash but not in dash, and `command` is what
+# _named leaves when it cannot tell what `command` runs.
 _UNREAD_COMMANDS = {"if", "then", "else", "elif", "fi", "do", "done", "case", "esac", "while", "until", "for", "select",
-                    "function", "{", "}", "!", "trap", "alias", "eval", ".", "source"}
+                    "function", "{", "}", "!", "trap", "alias", "eval", ".", "source", "builtin", "time", "command"}
 # Builtins whose status is known; any other command may fail or succeed.
 _STATUSES = {"true": (0,), ":": (0,), "false": (1,)}
 _REDIRECT = re.compile(r"&?[<>]+[&|-]?")
@@ -1034,27 +1036,39 @@ def _command_lists(text: str) -> list[tuple[list[tuple[str | None, list[list[str
 
 
 def _named(words: list[str]) -> list[str]:
-    """The words of a simple command from its command name on, after any leading NAME=value assignments."""
-    return words[next((i for i, w in enumerate(words) if not _ASSIGNMENT.match(w)), len(words)):]
+    """The words of the command the shell runs, from its name on: leading NAME=value assignments skipped and
+    `command` unwrapped, since `command set +e` or `command exit` is that builtin run by the shell itself.
+
+    `command -v` and `command -V` only look the name up, so nothing runs: []. A `command` with an option or form this
+    does not know is left as `command`, which _UNREAD_COMMANDS refuses.
+    """
+    words = words[next((i for i, w in enumerate(words) if not _ASSIGNMENT.match(w)), len(words)):]
+    while words[:1] == ["command"]:
+        i = 1
+        while i < len(words) and re.fullmatch(r"-[pvV]+", words[i]):
+            if re.search("[vV]", words[i]):
+                return []
+            i += 1
+        if words[i:i + 1] == ["--"]:
+            i += 1
+        elif i == len(words) or words[i].startswith("-"):
+            return words
+        words = words[i:]
+    return words
 
 
 def _command_words(words: list[str]) -> list[str]:
-    """The words of a simple command from its command name on: leading NAME=value assignments and wrappers skipped."""
-    i = 0
-    while i < len(words):
-        name = words[i].rsplit("/", 1)[-1]
-        if _ASSIGNMENT.match(words[i]):
-            i += 1
-        elif name in _WRAPPERS:
-            i += 1
-            while i < len(words) and (words[i].startswith("-") or (name == "env" and _ASSIGNMENT.match(words[i]))):
-                if words[i] == "--":
-                    i += 1
-                    break
-                i += 2 if words[i] in _WRAPPERS[name] else 1
-        else:
-            return words[i:]
-    return []
+    """The words of the command run, from its name on: assignments, `command` and the env and sudo wrappers skipped."""
+    words = _named(words)
+    while words and words[0].rsplit("/", 1)[-1] in _WRAPPERS:
+        name, i = words[0].rsplit("/", 1)[-1], 1
+        while i < len(words) and (words[i].startswith("-") or (name == "env" and _ASSIGNMENT.match(words[i]))):
+            if words[i] == "--":
+                i += 1
+                break
+            i += 2 if words[i] in _WRAPPERS[name] else 1
+        words = _named(words[i:])
+    return words
 
 
 def _apt_get(words: list[str]) -> str | None:
