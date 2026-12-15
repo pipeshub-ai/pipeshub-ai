@@ -25,6 +25,7 @@ interface Setup {
 }
 
 function adapterFor({ endpoint, pathStyle, bucket = 'pipeshub' }: Setup): AmazonS3Adapter {
+  delete process.env.AWS_ENDPOINT_URL // the SDK-wide endpoint, which the resolver also reads
   delete process.env.AWS_ENDPOINT_URL_S3
   delete process.env.PIPESHUB_STORAGE_S3_ENDPOINT
   delete process.env.AWS_S3_FORCE_PATH_STYLE
@@ -164,6 +165,7 @@ describe('AmazonS3Adapter stored object URLs', () => {
     })
 
     it('saves and reads the amazonaws.com.cn form in a China region', () => {
+      delete process.env.AWS_ENDPOINT_URL
       delete process.env.AWS_ENDPOINT_URL_S3
       delete process.env.PIPESHUB_STORAGE_S3_ENDPOINT
       delete process.env.AWS_S3_FORCE_PATH_STYLE

@@ -32,6 +32,10 @@ describe('A direct upload to an S3-compatible endpoint reads back', () => {
     ['virtual-hosted', false, 'http://pipeshub.seaweedfs.pipeshub-local.svc:8333/'],
   ] as const) {
     it(`saves a ${style} endpoint URL whose key every read finds`, async () => {
+      // The resolver falls back to the older variables, so a value left in the environment would choose the style.
+      delete process.env.AWS_S3_FORCE_PATH_STYLE
+      delete process.env.AWS_ENDPOINT_URL_S3
+      delete process.env.AWS_ENDPOINT_URL
       process.env.PIPESHUB_STORAGE_S3_ENDPOINT = ENDPOINT
       if (pathStyle) process.env.PIPESHUB_STORAGE_S3_FORCE_PATH_STYLE = 'true'
       else delete process.env.PIPESHUB_STORAGE_S3_FORCE_PATH_STYLE
