@@ -821,6 +821,15 @@ k, m, g are powers of 1000; kb, mb, gb powers of 1024.
 {{- end -}}
 
 {{/*
+The memory limit of a resources block, "" when there is none. A null (`resources: null`, `limits: null`) reaches the
+templates as a nil on Helm 3.17 and later (older Helm dropped the key), and `dig` fails on a nil in its path.
+*/}}
+{{- define "pipeshub-ai.memoryLimit" -}}
+{{- $limits := (.resources | default dict).limits | default dict -}}
+{{- $limits.memory | default "" -}}
+{{- end -}}
+
+{{/*
 Refuses a Redis broker's maxmemory (.maxmemory, where it is set: .where) that is missing, zero, not a size, or above
 the pod's memory limit (.limit, a Kubernetes quantity; not compared when empty). Without a maxmemory a backlog grows
 until the pod is OOM-killed, and replaying the append-only file at start fills it again.
@@ -868,7 +877,7 @@ chart does not see; so a maxmemory setting written as a template cannot be check
 {{- end -}}
 {{- end -}}
 {{- /* The pod's memory limit: resources when set, else the subchart's resourcesPreset (its default nano; none: no limit). */ -}}
-{{- $limit := dig "resources" "limits" "memory" "" $role -}}
+{{- $limit := include "pipeshub-ai.memoryLimit" $role -}}
 {{- $preset := toString (hasKey $role "resourcesPreset" | ternary $role.resourcesPreset "nano") -}}
 {{- if and (not $role.resources) (ne $preset "none") -}}
 {{- $limit = dig "limits" "memory" "" (include "common.resources.preset" (dict "type" $preset) | fromYaml) -}}
@@ -884,7 +893,7 @@ chart does not see; so a maxmemory setting written as a template cannot be check
 {{- if ne (lower (toString .Values.redis.builtin.maxmemoryPolicy)) "noeviction" -}}
 {{- fail (printf "messageBroker.type=redis keeps queued events in Redis, but redis.builtin.maxmemoryPolicy is %q: it must be noeviction (an evicted stream entry is an event that is never processed)." (toString .Values.redis.builtin.maxmemoryPolicy)) -}}
 {{- end -}}
-{{- include "pipeshub-ai.redisMaxmemoryCheck" (dict "maxmemory" (toString .Values.redis.builtin.maxmemory) "limit" (dig "resources" "limits" "memory" "" (.Values.redis.builtin | default dict)) "where" "redis.builtin" "fix" "Set redis.builtin.maxmemory below redis.builtin.resources.limits.memory.") -}}
+{{- include "pipeshub-ai.redisMaxmemoryCheck" (dict "maxmemory" (toString .Values.redis.builtin.maxmemory) "limit" (include "pipeshub-ai.memoryLimit" (.Values.redis.builtin | default dict)) "where" "redis.builtin" "fix" "Set redis.builtin.maxmemory below redis.builtin.resources.limits.memory.") -}}
 {{- end -}}
 {{- end -}}
 {{- end -}}
