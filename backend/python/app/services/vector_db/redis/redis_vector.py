@@ -1,10 +1,10 @@
 """Redis vector database provider.
 
 Uses Redis >= 8.4 with the Redis Query Engine (RediSearch module built-in).
-Hybrid search via ``FT.HYBRID`` combines:
+Hybrid search combines, each leg an ``FT.SEARCH``:
   - Dense KNN leg   (HNSW index on the ``dense_embedding`` field)
   - Lexical BM25 leg (TEXT index on ``page_content``)
-  - Fused by native RRF inside Redis.
+  - Fused by RRF here (``fusion.rrf``), so equal scores are ranked by id rather than by where Redis holds the points.
 
 Storage layout
 --------------
@@ -79,7 +79,7 @@ from app.services.vector_db.filters import (
     require_filter_org,
     split_values_count_conditions,
 )
-from app.services.vector_db.fusion import stable_ties
+from app.services.vector_db.fusion import read_leg, rrf, stable_ties
 from app.services.vector_db.interface.vector_db import IVectorDBService
 from app.services.vector_db.models import (
     CollectionConfig,
@@ -116,7 +116,7 @@ from app.services.vector_db.redis.utils import (
     filter_expression_to_redis_query,
     hash_doc_to_payload,
     parse_aggregate_rows,
-    parse_ft_hybrid_reply,
+    parse_ft_scored_keys,
     parse_ft_search_reply,
     parse_search_rows,
     query_fields,
@@ -166,9 +166,11 @@ _MAX_SEARCH_RESULTS = 10000
 _NO_TIMEOUT = ("TIMEOUT", "0")
 # RediSearch's default dialect is 1, which drops a clause on a field that is not in the schema (the query then matches every document);
 # dialect 2 answers "Unknown field". Every FT.SEARCH / FT.AGGREGATE names it rather than depend on the server's DEFAULT_DIALECT.
-# FT.HYBRID refuses a DIALECT option (it answers "Unknown field" on its own, as dialect 2 does); its queries are only checked
-# against the schema too (`_require_indexed`), so every path raises the same typed error.
+# Search queries are also checked against the schema (`_require_indexed`), so every path raises the same typed error.
 _DIALECT = ("DIALECT", "2")
+# The KNN leg's distance, as its query names it; and the RRF constant the legs are fused with (the one FT.HYBRID was given).
+_KNN_DISTANCE = "__knn_distance"
+_RRF_CONSTANT = 60
 # How long a delete or payload write that names a field still being back-filled waits for the scan (seconds). A back-fill took
 # about 2.5 minutes per 300k documents, so the default covers roughly a million. The wait is inside the call: the
 # message is not redelivered, so it does not use up delivery attempts.
@@ -233,7 +235,7 @@ _DEFAULT_MAX_CONCURRENT_SEARCHES = 8
 _INFLIGHT_SEARCHES_ENV = "REDIS_VECTOR_MAX_INFLIGHT_SEARCHES"
 _DEFAULT_INFLIGHT_SEARCHES = 32
 
-# Minimum Redis version required for FT.HYBRID
+# Minimum Redis version supported: the query engine it is tested on
 _MIN_REDIS_MAJOR = 8
 _MIN_REDIS_MINOR = 4
 
@@ -1499,7 +1501,7 @@ class RedisVectorService(IVectorDBService):
         self._assert_connected()
         idx = self._index_name(collection_name)
         # Bound the fan-out: one request per agent source means a wide query
-        # would otherwise issue unbounded concurrent FT.HYBRID commands.
+        # would otherwise issue unbounded concurrent searches.
         semaphore = asyncio.Semaphore(self._max_concurrent_searches)
         slots = self._search_slots.get()
 
@@ -1548,7 +1550,7 @@ class RedisVectorService(IVectorDBService):
         req: HybridSearchRequest,
         limit: int,
     ) -> list[SearchResult]:
-        """Execute one FT.HYBRID query for ``limit`` points and return SearchResult list.
+        """Search for ``limit`` points (a lexical and a KNN ``FT.SEARCH``, fused by RRF) and return SearchResult list.
 
         When ``dense_query`` is None the caller expects text-only search
         (e.g. no embedding model configured).  All other errors propagate so
@@ -1572,59 +1574,39 @@ class RedisVectorService(IVectorDBService):
         await self._require_complete_for_read(idx, search_query, filter_query)
 
         if req.dense_query is None:
-            # Dense vector required for FT.HYBRID; use text-only FT.SEARCH
-            return await self._text_only_search(idx, search_query, limit)
+            return await read_leg(lambda size: self._text_only_search(idx, search_query, size), limit)
 
+        # The legs are searched apart and fused here, not by FT.HYBRID: inside a leg Redis ranks equal scores by where it holds the points,
+        # and a point's rank in a leg sets its fused score, so two copies of one corpus would answer differently.
         vec_bytes = vector_to_bytes(req.dense_query, self._dense_dtype)
-        k = limit
-        window = max(k * 2, 20)
+        knn_filter = "*" if filter_query in ("", "*") else f"({filter_query})"      # the same filter as the lexical leg: org isolation on both
+        knn_query = f"{knn_filter}=>[KNN $k @dense_embedding $vec AS {_KNN_DISTANCE}]"
 
-        # FT.HYBRID <idx>
-        #   SEARCH <text+filter query>            ← lexical BM25 leg + filter
-        #   VSIM @dense_embedding $vec
-        #       KNN 2 K <window>                  ← 2 = arg-count for "K <value>"
-        #       [FILTER <tag_query>]               ← pre-filter on the KNN leg
-        #   COMBINE RRF 4 WINDOW <w> CONSTANT 60  ← 4 = arg-count for the 2 pairs
-        #   LIMIT 0 <k>
-        #   LOAD 2 @__key @__score                ← key + RRF score only; full doc
-        #                                            fetched via pipelined HGETALL
-        #   PARAMS 2 vec <bytes>                  ← bare name "vec"; "$vec" is only
-        #                                            the query-syntax reference form
-        #
-        # We use LOAD 2 @__key @__score (minimal) + a pipelined HGETALL per key
-        # instead of enumerating all possible metadata_* fields in LOAD.  This
-        # avoids brittleness when new metadata fields are added and costs only one
-        # extra round-trip (pipelined, so no per-result latency).
-        cmd: list[Any] = [
-            "FT.HYBRID", idx,
-            "SEARCH", search_query,
-            "VSIM", "@dense_embedding", "$vec",
-            "KNN", "2", "K", str(window),
-        ]
-        # Apply the same filter to the KNN leg so org/tenant isolation is enforced
-        # on both the lexical and vector branches.
-        if filter_query and filter_query != "*":
-            cmd += ["FILTER", filter_query]
-        cmd += [
-            "COMBINE", "RRF", "4", "WINDOW", str(window), "CONSTANT", "60",
-            "LIMIT", "0", str(k),
-            "LOAD", "2", "@__key", "@__score",
-            "PARAMS", "2", "vec", vec_bytes,
-        ]
+        async def _keys(cmd: list[Any], field: str | None = None) -> list[tuple[str, float]]:
+            try:
+                reply = await self.client.execute_command(*cmd)  # type: ignore
+            except ResponseError as e:
+                await self._refuse_if_unknown_field(idx, e, search_query, filter_query)
+                raise
+            return parse_ft_scored_keys(reply, field)
 
-        # FT.HYBRID errors propagate — do NOT silently fall back to text-only.
-        try:
-            raw = await self.client.execute_command(*cmd)  # type: ignore
-        except ResponseError as e:
-            await self._refuse_if_unknown_field(idx, e, search_query, filter_query)
-            raise
+        async def _lexical(size: int) -> list[tuple[str, float]]:
+            return await _keys(["FT.SEARCH", idx, search_query, *_DIALECT, "WITHSCORES", "NOCONTENT", "LIMIT", "0", str(size)])
+
+        async def _dense(size: int) -> list[tuple[str, float]]:
+            return await _keys(["FT.SEARCH", idx, knn_query, *_DIALECT, "RETURN", "1", _KNN_DISTANCE, "SORTBY", _KNN_DISTANCE, "ASC",
+                                "LIMIT", "0", str(size), "PARAMS", "4", "k", str(size), "vec", vec_bytes], _KNN_DISTANCE)
+
+        # A request without words has no lexical leg: every point would tie on it.
+        fetches = [_lexical, _dense] if text_query else [_dense]
+        depth = limit if len(fetches) == 1 else max(limit * 2, 20)
+        pair = {"score": lambda p: p[1], "ident": lambda p: p[0]}
+        answers = await asyncio.gather(*(read_leg(fetch, depth, **pair) for fetch in fetches))
         await self._confirm_complete_after_read(idx, search_query, filter_query)
-        key_score_pairs = parse_ft_hybrid_reply(raw)
+        key_score_pairs = rrf([[key for key, _ in answer] for answer in answers], limit, _RRF_CONSTANT)
 
         if not key_score_pairs:
             return []
-        # Equal scores come back in the order the index holds the points; id order is the same on every copy.
-        key_score_pairs = stable_ties(key_score_pairs, score=lambda pair: pair[1], ident=lambda pair: pair[0])
 
         if not req.with_payload and req.scope_filter is None:
             return [
