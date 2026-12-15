@@ -53,6 +53,8 @@ export interface ValidatorMount {
 export async function collectValidatorMounts(): Promise<ValidatorMount[]> {
   const captured = new Map<unknown, unknown>()
   const original = ValidationMiddleware.validate.bind(ValidationMiddleware)
+  const hadSecretKey = Object.prototype.hasOwnProperty.call(process.env, 'SECRET_KEY')
+  const previousSecretKey = process.env.SECRET_KEY
   process.env.SECRET_KEY = process.env.SECRET_KEY ?? '37b9fd9507a9f825189657837c6338d81e12624a5af33941d1e7cd7604e040bf'
   const stub = sinon.stub(ValidationMiddleware, 'validate').callsFake((schema, options) => {
     const handler = original(schema, options)
@@ -103,6 +105,9 @@ export async function collectValidatorMounts(): Promise<ValidatorMount[]> {
     }
   } finally {
     stub.restore()
+    // Collecting needs a key to build the routers; later files in the same process must see the environment as it was.
+    if (hadSecretKey) process.env.SECRET_KEY = previousSecretKey
+    else delete process.env.SECRET_KEY
   }
   return mounts
 }
