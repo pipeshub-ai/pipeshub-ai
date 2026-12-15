@@ -2294,7 +2294,7 @@ export class MongoConversationRepository implements ConversationRepository {
     return inChangeUnit(tx, async (unit) => {
       // The citations only the replaced version named go once it is replaced (`dropCitations`).
       let previous: string[] = [];
-      let textChanged = false;
+      const text = { changed: false };
       const replaced = await rows.replaceRow(
         messageId,
         orgId,
@@ -2303,11 +2303,11 @@ export class MongoConversationRepository implements ConversationRepository {
         opts?.sealed,
         (ids, changed) => {
           previous = ids;
-          textChanged = changed;
+          text.changed = changed;
         },
       );
       if (replaced) {
-        if (textChanged) await this.rewritten(orgId, replaced, unit);
+        if (text.changed) await this.rewritten(orgId, replaced, unit);
         const keep = new Set(citationIdsOf([newContent]));
         await this.dropCitations(
           orgId,
@@ -2437,7 +2437,7 @@ export class MongoConversationRepository implements ConversationRepository {
     tx?: Tx,
   ): Promise<MessageDto | null> {
     return inChangeUnit(tx, async (unit) => {
-      let textChanged = false;
+      const text = { changed: false };
       const updated = await rows.rewriteQuestion(
         messageId,
         orgId,
@@ -2445,9 +2445,9 @@ export class MongoConversationRepository implements ConversationRepository {
         content,
         attachments,
         unit,
-        (changed) => (textChanged = changed),
+        (changed) => (text.changed = changed),
       );
-      if (updated && textChanged) await this.rewritten(orgId, updated, unit);
+      if (updated && text.changed) await this.rewritten(orgId, updated, unit);
       return updated;
     });
   }

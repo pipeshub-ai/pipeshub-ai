@@ -236,7 +236,7 @@ export class ConversationWriteAnalysis {
         const names = clause
           ? this.importedModelNames(clause, true)
           : ts.isExportDeclaration(node) && node.exportClause && ts.isNamedExports(node.exportClause)
-            ? node.exportClause.elements.filter((e) => !e.isTypeOnly && this.isModelValue(e.name)).map((e) => e.name.text)
+            ? node.exportClause.elements.filter((e) => !e.isTypeOnly && ts.isIdentifier(e.name) && this.isModelValue(e.name)).map((e) => e.name.text)
             : [];
         if (names.length > 0) found(`import of a conversation model through ${spec.text} (${names.join(', ')})`);
         return;

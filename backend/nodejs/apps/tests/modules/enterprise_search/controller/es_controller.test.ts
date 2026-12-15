@@ -390,6 +390,19 @@ function stubThenableFindOne(model: any, resolveValue: any): sinon.SinonStub {
   return sinon.stub(model, 'findOne').returns(thenableQuery)
 }
 
+/**
+ * The share write as the repository makes it: `findOneAndUpdate` hands back what it replaced, and the chat is read
+ * after it. `before` is the stored chat, `after` what the write left.
+ */
+function stubShareWrite(model: any, before: any, after: any): sinon.SinonStub {
+  restoreIfStubbed(model, 'findOneAndUpdate')
+  return sinon.stub(model, 'findOneAndUpdate').callsFake(async () => {
+    restoreIfStubbed(model, 'findOne')
+    sinon.stub(model, 'findOne').resolves(after)
+    return before
+  })
+}
+
 /** Session + message lookups used by `performFeedbackUpdate`. */
 function stubFeedbackLookups(sessionDoc: any, messageDoc: any) {
   stubThenableFindOne(ChatSession, sessionDoc)
@@ -2186,13 +2199,12 @@ describe('Enterprise Search Controller', () => {
 
       stubOrgMembers([VALID_OID2])
 
-      restoreIfStubbed(ChatSession, 'findOneAndUpdate')
-      sinon.stub(ChatSession, 'findOneAndUpdate').resolves({
+      stubShareWrite(ChatSession, mockConversation, {
         _id: VALID_OID,
         isShared: true,
         shareLink: undefined,
         sharedWith: [{ userId: VALID_OID2, accessLevel: 'read' }],
-      } as any)
+      })
 
       stubChatSessionMessageLeanFind([])
 
@@ -2333,13 +2345,12 @@ describe('Enterprise Search Controller', () => {
 
       // The controller now calls ChatSession.findOneAndUpdate({_id, ...EXCLUDE_AGENT}, ...),
       // never findByIdAndUpdate.
-      restoreIfStubbed(ChatSession, 'findOneAndUpdate')
-      const update = sinon.stub(ChatSession, 'findOneAndUpdate').resolves({
+      const update = stubShareWrite(ChatSession, mockConversation, {
         _id: VALID_OID,
         isShared: true,
         shareLink: undefined,
         sharedWith: [{ userId: VALID_OID2, accessLevel: 'read' }],
-      } as any)
+      })
 
       const req = createMockRequest({
         params: { conversationId: VALID_OID },
@@ -2595,13 +2606,12 @@ describe('Enterprise Search Controller', () => {
         sharedWith: [{ userId: new mongoose.Types.ObjectId(VALID_OID3), accessLevel: 'read' }],
       }
       stubResolves(ChatSession, 'findOne', mockConversation)
-      restoreIfStubbed(ChatSession, 'findOneAndUpdate')
-      sinon.stub(ChatSession, 'findOneAndUpdate').resolves({
+      stubShareWrite(ChatSession, mockConversation, {
         _id: VALID_OID,
         isShared: false,
         shareLink: undefined,
         sharedWith: [],
-      } as any)
+      })
       stubChatSessionMessageLeanFind([])
       capturePermissionSyncCalls()
 
@@ -5424,12 +5434,11 @@ describe('Enterprise Search Controller', () => {
       // The repository awaits findOne itself (no .exec()), so it must resolve to the document.
       stubResolves(ChatSession, 'findOne', mockConversation)
       sinon.stub(Users, 'find').resolves([{ _id: VALID_OID3, email: 'test@test.com' }] as any)
-      restoreIfStubbed(ChatSession, 'findOneAndUpdate')
-      const update = sinon.stub(ChatSession, 'findOneAndUpdate').resolves({
+      const update = stubShareWrite(ChatSession, mockConversation, {
         _id: VALID_OID,
         isShared: false,
         sharedWith: [],
-      } as any)
+      })
       stubChatSessionMessageLeanFind([])
       capturePermissionSyncCalls()
 

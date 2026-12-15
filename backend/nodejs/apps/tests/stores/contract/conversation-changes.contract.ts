@@ -166,7 +166,7 @@ export function describeConversationChangeContract(fx: ConversationChangeFixture
 
       it("an id inside a part is the part's data: changing it alone is a new version", async () => {
         const w = await chat();
-        const withRecord = (id: string) => botMsg('see the record', { parts: [{ type: 'result', resultView: { record: { _id: id, name: 'r' } } }] } as Partial<NewMessage>);
+        const withRecord = (id: string) => botMsg('see the record', { parts: [{ type: 'result', resultView: { record: { _id: id, name: 'r' } } }] } as unknown as Partial<NewMessage>);
         await repo.replaceMessage(w.answer, w.org, withRecord('a'));
         const first = (await versionOf(w.org, w.answer))?.contentRev;
         await repo.replaceMessage(w.answer, w.org, withRecord('a'));

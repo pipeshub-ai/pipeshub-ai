@@ -3,7 +3,7 @@
  * asks what changed after a `rev` never misses one. The conversation repository's message writes and the edition's
  * own row writes (`setMessageFields`) come through here.
  */
-import mongoose, { ClientSession, QueryFilter } from 'mongoose';
+import mongoose, { ClientSession, QueryFilter, UpdateQuery } from 'mongoose';
 import { ChatSession } from '../../../../modules/enterprise_search/schema/chat.session.schema';
 import {
   ChatSessionMessage,
@@ -374,7 +374,7 @@ const writeMessageFields = async (
     ...NOT_REMOVED,
   };
   const text = writesText(fields, unset);
-  const update = (bump: boolean) => ({
+  const update = (bump: boolean): UpdateQuery<IChatSessionMessageDocument> => ({
     $set: { ...fields, changeRev },
     ...(unset.length > 0 && {
       $unset: Object.fromEntries(unset.map((field) => [field, 1])),
@@ -432,8 +432,10 @@ const writeMessageFields = async (
     );
     if (result.matchedCount === 0) {
       // Not the revision read any more, or not a row the filter names at all.
-      const still = await ChatSessionMessage.exists(where).session(
-        session ?? null,
+      const still = await ChatSessionMessage.findOne(
+        where,
+        { _id: 1 },
+        { session, lean: true },
       );
       if (!still) return { matched: false, textChanged: false };
       if (attempt >= LABEL_WRITE_ATTEMPTS) throw labelConflict();

@@ -396,6 +396,8 @@ describe('MongoConversationRepository against a real MongoDB', function () {
       expect((refused as Error | null)?.message, 'stale counters on an empty build').to.match(/changed while its run was being saved/);
     });
 
+  // Standalone only: on a replica set the write and the edit are each a transaction, so one waits for the other.
+  if (!rsAvailable)
   it('a text write that restores a question edited in between is a new version, and readers are told', async () => {
     const repo = new MongoConversationRepository();
     const org = new mongoose.Types.ObjectId().toHexString();
