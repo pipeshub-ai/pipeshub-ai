@@ -242,10 +242,16 @@ export const STORAGE_CREDENTIAL_FIELDS = [
 
 export const STORAGE_PLACEHOLDER_NOT_A_VALUE_MESSAGE =
   'Only a stored key can be kept. Enter a value for each storage setting.';
+// The S3 destination is the bucket and region: the save schema (`s3ConfigSchema`) has no other
+// field that moves it. A new one (a custom endpoint) must join the comparison below in the same
+// change; `storageSettings.test.ts` fails when the schema gains a field this list does not name.
+export const S3_DESTINATION_FIELDS = ['s3BucketName', 's3Region'] as const;
 export const S3_KEYS_KEPT_ONLY_FOR_SAME_BUCKET_MESSAGE =
   'A stored S3 key pair is kept only for the bucket and region it was saved with. Enter the access key ID and the secret access key again.';
 export const AZURE_KEY_KEPT_ONLY_FOR_SAME_ENDPOINT_MESSAGE =
   'A stored Azure account key is kept only for the endpoint it was saved with. Enter the account key again.';
+export const AZURE_CREDENTIAL_KEPT_ONLY_FOR_SAME_CONTAINER_MESSAGE =
+  'A stored Azure credential is kept only for the container it was saved with. Enter the account key or connection string again.';
 
 const DEFAULT_AZURE_ENDPOINT_SUFFIX = 'core.windows.net';
 const DEFAULT_AZURE_ENDPOINT_PROTOCOL = 'https';
@@ -297,17 +303,20 @@ export async function restoreStorageSecretPlaceholders(
 
   const restored: Record<string, unknown> = { ...body };
   const storageType = body.storageType;
-  const connectionStringSent =
+  // The Azure credential is chosen once, as the save chooses it: a connection string that is
+  // not empty (the placeholder included) selects it, anything else the account key. Only the
+  // chosen one is restored.
+  const connectionStringMode =
     typeof body.azureBlobConnectionString === 'string' &&
-    body.azureBlobConnectionString !== CONFIG_SECRET_PLACEHOLDER;
+    body.azureBlobConnectionString.trim() !== '';
   // A placeholder for a field the chosen storage does not use is never a value to store.
   const used =
     storageType === storageTypes.S3
       ? ['s3AccessKeyId', 's3SecretAccessKey']
       : storageType === storageTypes.AZURE_BLOB
-        ? connectionStringSent
-          ? []
-          : ['accountKey', 'azureBlobConnectionString']
+        ? connectionStringMode
+          ? ['azureBlobConnectionString']
+          : ['accountKey']
         : [];
   for (const field of STORAGE_CREDENTIAL_FIELDS) {
     if (
@@ -350,9 +359,17 @@ export async function restoreStorageSecretPlaceholders(
       }
       restored.s3SecretAccessKey = storedS3.secretAccessKey;
     }
+    const storedDestination: Record<
+      (typeof S3_DESTINATION_FIELDS)[number],
+      unknown
+    > = {
+      s3BucketName: storedS3.bucketName,
+      s3Region: storedS3.region,
+    };
     if (
-      !same(body.s3BucketName, storedS3.bucketName) ||
-      !same(body.s3Region, storedS3.region)
+      S3_DESTINATION_FIELDS.some(
+        (field) => !same(body[field], storedDestination[field]),
+      )
     ) {
       throw new BadRequestError(S3_KEYS_KEPT_ONLY_FOR_SAME_BUCKET_MESSAGE);
     }
@@ -386,11 +403,22 @@ export async function restoreStorageSecretPlaceholders(
           AZURE_KEY_KEPT_ONLY_FOR_SAME_ENDPOINT_MESSAGE,
         );
       }
+      if (!same(body.containerName, azure.containerName)) {
+        throw new BadRequestError(
+          AZURE_CREDENTIAL_KEPT_ONLY_FOR_SAME_CONTAINER_MESSAGE,
+        );
+      }
       restored.accountKey = azure.accountKey;
     }
     if (restored.azureBlobConnectionString === CONFIG_SECRET_PLACEHOLDER) {
       if (azure?.kind !== 'connectionString') {
         throw new BadRequestError(AZURE_CONNECTION_STRING_NOT_STORED_MESSAGE);
+      }
+      // The string names the account and endpoint; the container is the rest of the destination.
+      if (!same(body.containerName, azure.containerName)) {
+        throw new BadRequestError(
+          AZURE_CREDENTIAL_KEPT_ONLY_FOR_SAME_CONTAINER_MESSAGE,
+        );
       }
       restored.azureBlobConnectionString = azure.connectionString;
     }
@@ -399,46 +427,28 @@ export async function restoreStorageSecretPlaceholders(
   return { config: restored, keptStoredCredential: true, storedRaw: raw };
 }
 
-interface StorageWriter {
-  set(key: string, value: unknown): Promise<void>;
-  compareAndSet<T>(key: string, expected: T | null, next: T): Promise<boolean>;
-}
-
 /**
- * The store a save that kept a stored credential writes through. Its write to the storage
- * key lands only while the key still holds `storedRaw`, the value the credential was read
- * from, so a save made during the checks is never replaced by one with an older secret.
- * Every other member is the store's own.
+ * The one write of a save that kept a stored credential: a compare-and-set of the storage key
+ * against `storedRaw`, the value the credential was read from, so a save made while this one
+ * was checked is never replaced by one carrying an older secret. A lost swap is a 409 with
+ * `STORAGE_SETTINGS_CHANGED`, never retried: the stale value would lose again. The key is not
+ * encrypted at rest, so its value is the settings as JSON in every store.
  */
-export function storeSwappingOnlyFrom<S extends StorageWriter>(
-  store: S,
+export async function swapStoredStorageSettings(
+  store: {
+    compareAndSet<T>(
+      key: string,
+      expected: T | null,
+      next: T,
+    ): Promise<boolean>;
+  },
   storedRaw: string | null,
-): S {
-  return new Proxy(store, {
-    get(target, prop, receiver) {
-      if (prop === 'set') {
-        return async (key: string, value: unknown): Promise<void> => {
-          if (key !== configPaths.storageService) {
-            await target.set(key, value);
-            return;
-          }
-          if (!(await target.compareAndSet<unknown>(key, storedRaw, value))) {
-            throw new ConflictError(STORAGE_SETTINGS_CHANGED);
-          }
-        };
-      }
-      if (prop === 'compareAndSet') {
-        return (key: string, expected: unknown, next: unknown) =>
-          target.compareAndSet<unknown>(
-            key,
-            key === configPaths.storageService ? storedRaw : expected,
-            next,
-          );
-      }
-      const member: unknown = Reflect.get(target, prop, receiver);
-      return typeof member === 'function'
-        ? (member as (...args: unknown[]) => unknown).bind(target)
-        : member;
-    },
-  });
+  value: Record<string, unknown>,
+): Promise<void> {
+  const swapped = await store.compareAndSet<string>(
+    configPaths.storageService,
+    storedRaw,
+    JSON.stringify(value),
+  );
+  if (!swapped) throw new ConflictError(STORAGE_SETTINGS_CHANGED);
 }

@@ -189,6 +189,46 @@ describe('Workspace storage settings', () => {
     expect(JSON.stringify(posted(api)[0])).not.toContain(CONFIG_SECRET_PLACEHOLDER);
   });
 
+  it('keeps the new pair once keys are typed, even when the bucket is set back', async () => {
+    const api = fakeApi({ [`GET ${URL}`]: { status: 200, data: S3_WITH_KEYS }, [`POST ${URL}`]: { status: 200, data: {} } });
+    renderPage();
+    await screen.findByText('acme-files');
+
+    fireEvent.change(field('onboarding.stepStorage.bucketLabel'), { target: { value: 'other-bucket' } });
+    fireEvent.change(field('onboarding.stepStorage.accessKeyLabel'), { target: { value: 'AKIANEW' } });
+    fireEvent.change(field('onboarding.stepStorage.secretKeyLabel'), { target: { value: 'new-secret' } });
+    fireEvent.change(field('onboarding.stepStorage.bucketLabel'), { target: { value: 'acme-files' } });
+    fireEvent.click(saveButton());
+
+    await waitFor(() => expect(posted(api)).toHaveLength(1));
+    expect(posted(api)[0]).toMatchObject({ s3AccessKeyId: 'AKIANEW', s3SecretAccessKey: 'new-secret', s3BucketName: 'acme-files' });
+  });
+
+  it('keeps the fields read-only while the settings reload, so a reload never drops an edit', async () => {
+    let release: (reply: { status: number; data: unknown }) => void = () => undefined;
+    let gets = 0;
+    fakeApi({
+      [`GET ${URL}`]: () => {
+        gets += 1;
+        if (gets === 1) return { status: 200, data: LOCAL };
+        if (gets === 2) return { status: 500, data: {} };
+        return new Promise((resolve) => { release = resolve; });
+      },
+      [`POST ${URL}`]: { status: 200, data: {} },
+    });
+    renderPage();
+    await screen.findByText('http://localhost:3000/files');
+
+    fireEvent.change(field('onboarding.stepStorage.baseUrlLabel'), { target: { value: 'https://files.example.com' } });
+    fireEvent.click(saveButton());
+    fireEvent.click(await screen.findByRole('button', { name: t('workspace.storage.retry') }));
+
+    expect((field('onboarding.stepStorage.baseUrlLabel') as HTMLInputElement).disabled).toBe(true);
+    await waitFor(() => expect(gets).toBe(3));
+    release({ status: 200, data: LOCAL });
+    await waitFor(() => expect((field('onboarding.stepStorage.baseUrlLabel') as HTMLInputElement).disabled).toBe(false));
+  });
+
   it('takes a region that is not in the suggestions', async () => {
     const api = fakeApi({ [`GET ${URL}`]: { status: 200, data: LOCAL }, [`POST ${URL}`]: { status: 200, data: {} } });
     renderPage();

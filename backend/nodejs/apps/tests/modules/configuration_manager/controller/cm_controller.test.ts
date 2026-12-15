@@ -94,13 +94,16 @@ import {
 } from '../../../../src/modules/configuration_manager/controller/cm_controller'
 import {
   AZURE_ACCOUNT_KEY_NOT_STORED_MESSAGE,
+  AZURE_CREDENTIAL_KEPT_ONLY_FOR_SAME_CONTAINER_MESSAGE,
   AZURE_KEY_KEPT_ONLY_FOR_SAME_ENDPOINT_MESSAGE,
+  S3_DESTINATION_FIELDS,
   S3_KEYS_KEPT_ONLY_FOR_SAME_BUCKET_MESSAGE,
   S3_KEYS_NOT_STORED_MESSAGE,
   S3_SECRET_NOT_STORED_MESSAGE,
   STORAGE_PLACEHOLDER_NOT_A_VALUE_MESSAGE,
 } from '../../../../src/modules/configuration_manager/utils/storageSettings'
-import { AZURE_CHECK_FAILED_MESSAGE } from '../../../../src/modules/storage/utils/azure-health-check.util'
+import { AZURE_CHECK_FAILED_MESSAGE, AZURE_CHECK_UNAVAILABLE_MESSAGE } from '../../../../src/modules/storage/utils/azure-health-check.util'
+import { s3ConfigSchema } from '../../../../src/modules/configuration_manager/validator/validators'
 import { AGENT_HARNESS_LABS_FLAGS } from '../../../../src/modules/configuration_manager/constants/constants'
 import { Org } from '../../../../src/modules/user_management/schema/org.schema'
 import { testControlPlane } from '../../control-plane/support/in-memory'
@@ -231,7 +234,7 @@ describe('ConfigurationManager Controller', () => {
     let azureCheckStub: sinon.SinonStub
 
     beforeEach(() => {
-      azureCheckStub = sinon.stub(azureHealthCheckModule, 'checkAzureBlobAccess').resolves(true)
+      azureCheckStub = sinon.stub(azureHealthCheckModule, 'checkAzureBlobAccess').resolves('accepted')
       validateS3Stub = sinon.stub(s3HealthCheckModule, 'validateS3Capabilities').resolves({
         success: true,
         checks: [
@@ -410,15 +413,55 @@ describe('ConfigurationManager Controller', () => {
         })
       const AZURE = { accountName: 'acct', accountKey: 'AZKEY', containerName: 'old', endpointSuffix: 'core.windows.net', endpointProtocol: 'https' }
 
-      it('keeps the stored Azure account key for the same account and endpoint', async () => {
+      it('keeps the stored Azure account key for the same account, endpoint and container', async () => {
         const kvs = storedAzure(AZURE)
 
-        const { next } = await save(kvs, { storageType: 'azureBlob', accountName: 'acct', accountKey: CONFIG_SECRET_PLACEHOLDER, containerName: 'new' })
+        const { next } = await save(kvs, { storageType: 'azureBlob', accountName: 'acct', accountKey: CONFIG_SECRET_PLACEHOLDER, containerName: 'old' })
 
         expect(next.called).to.be.false
-        expect(azureCheckStub.firstCall.args[0]).to.include({ accountName: 'acct', accountKey: 'AZKEY', containerName: 'new' })
+        expect(azureCheckStub.firstCall.args[0]).to.include({ accountName: 'acct', accountKey: 'AZKEY', containerName: 'old' })
         const saved = JSON.parse(kvs.compareAndSet.firstCall.args[2])
-        expect(JSON.parse(saved.azureBlob.replace('encrypted:', ''))).to.include({ accountName: 'acct', accountKey: 'AZKEY', containerName: 'new' })
+        expect(JSON.parse(saved.azureBlob.replace('encrypted:', ''))).to.include({ accountName: 'acct', accountKey: 'AZKEY', containerName: 'old' })
+      })
+
+      it('refuses a kept Azure account key for another container of the same account', async () => {
+        const kvs = storedAzure(AZURE)
+
+        const { next } = await save(kvs, { storageType: 'azureBlob', accountName: 'acct', accountKey: CONFIG_SECRET_PLACEHOLDER, containerName: 'other' })
+
+        expect(next.firstCall.args[0].message).to.equal(AZURE_CREDENTIAL_KEPT_ONLY_FOR_SAME_CONTAINER_MESSAGE)
+        expect(azureCheckStub.called).to.be.false
+        expect(kvs.set.called || kvs.compareAndSet.called).to.be.false
+      })
+
+      const CONNECTION = { azureBlobConnectionString: 'DefaultEndpointsProtocol=https;AccountName=acct;AccountKey=AZKEY', containerName: 'old' }
+
+      it('keeps a stored connection string for the same container', async () => {
+        const kvs = storedAzure(CONNECTION)
+
+        const { next } = await save(kvs, { storageType: 'azureBlob', azureBlobConnectionString: CONFIG_SECRET_PLACEHOLDER, containerName: 'old' })
+
+        expect(next.called).to.be.false
+        expect(azureCheckStub.firstCall.args[0]).to.deep.equal(CONNECTION)
+        const saved = JSON.parse(kvs.compareAndSet.firstCall.args[2])
+        expect(JSON.parse(saved.azureBlob.replace('encrypted:', ''))).to.deep.equal(CONNECTION)
+      })
+
+      it('refuses a kept connection string for another container', async () => {
+        const kvs = storedAzure(CONNECTION)
+
+        const { next } = await save(kvs, { storageType: 'azureBlob', azureBlobConnectionString: CONFIG_SECRET_PLACEHOLDER, containerName: 'other' })
+
+        expect(next.firstCall.args[0].message).to.equal(AZURE_CREDENTIAL_KEPT_ONLY_FOR_SAME_CONTAINER_MESSAGE)
+        expect(azureCheckStub.called).to.be.false
+        expect(kvs.set.called || kvs.compareAndSet.called).to.be.false
+      })
+
+      it('binds a kept S3 pair to every field of the S3 save schema that moves the files', () => {
+        // A field added to the schema (a custom endpoint, say) must join S3_DESTINATION_FIELDS in the same change.
+        const credentialOrType = ['storageType', 's3AccessKeyId', 's3SecretAccessKey']
+        const fields = Object.keys(s3ConfigSchema.shape).filter((field) => !credentialOrType.includes(field))
+        expect(fields.sort()).to.deep.equal([...S3_DESTINATION_FIELDS].sort())
       })
 
       for (const [what, overrides] of [
@@ -444,6 +487,29 @@ describe('ConfigurationManager Controller', () => {
         expect(kvs.set.called || kvs.compareAndSet.called).to.be.false
       })
 
+      it('reads an empty connection string as the account key mode, and keeps the stored key', async () => {
+        const kvs = storedAzure(AZURE)
+
+        const { next } = await save(kvs, { storageType: 'azureBlob', azureBlobConnectionString: '', accountName: 'acct', accountKey: CONFIG_SECRET_PLACEHOLDER, containerName: 'old' })
+
+        expect(next.called).to.be.false
+        expect(azureCheckStub.firstCall.args[0]).to.include({ accountKey: 'AZKEY' })
+      })
+
+      it('with both placeholders and a stored connection string, keeps the connection string only', async () => {
+        const kvs = storedAzure(CONNECTION)
+
+        const { next } = await save(kvs, {
+          storageType: 'azureBlob',
+          azureBlobConnectionString: CONFIG_SECRET_PLACEHOLDER,
+          accountKey: CONFIG_SECRET_PLACEHOLDER,
+          containerName: 'old',
+        })
+
+        expect(next.called).to.be.false
+        expect(azureCheckStub.firstCall.args[0]).to.deep.equal(CONNECTION)
+      })
+
       it('ignores an account key placeholder next to a new connection string', async () => {
         const kvs = createMockKeyValueStore()
 
@@ -464,21 +530,28 @@ describe('ConfigurationManager Controller', () => {
       })
     })
 
-    it('refuses Azure settings the account does not accept, and keeps the stored ones', async () => {
-      azureCheckStub.resolves(false)
-      const kvs = createMockKeyValueStore()
-      const next = createMockNext()
+    for (const [outcome, status, message] of [
+      ['refused', 400, AZURE_CHECK_FAILED_MESSAGE],
+      ['unavailable', 503, AZURE_CHECK_UNAVAILABLE_MESSAGE],
+    ] as const) {
+      it(`answers Azure settings the check finds ${outcome} with ${status} itself, and keeps the stored ones`, async () => {
+        azureCheckStub.resolves(outcome)
+        const kvs = createMockKeyValueStore()
+        const res = createMockResponse()
+        const next = createMockNext()
 
-      await createStorageConfig(kvs, { endpoint: 'http://localhost:3003' } as any)(
-        createMockRequest({ body: { storageType: 'azureBlob', accountName: 'acct', accountKey: 'wrong', containerName: 'files' } }),
-        createMockResponse(),
-        next,
-      )
+        await createStorageConfig(kvs, { endpoint: 'http://localhost:3003' } as any)(
+          createMockRequest({ body: { storageType: 'azureBlob', accountName: 'acct', accountKey: 'wrong', containerName: 'files' } }),
+          res,
+          next,
+        )
 
-      expect(next.firstCall.args[0]).to.be.instanceOf(BadRequestError)
-      expect(next.firstCall.args[0].message).to.equal(AZURE_CHECK_FAILED_MESSAGE)
-      expect(kvs.set.called).to.be.false
-    })
+        expect(next.called).to.be.false
+        expect(res.status.calledWith(status)).to.be.true
+        expect(res.json.firstCall.args[0].error.message).to.equal(message)
+        expect(kvs.set.called).to.be.false
+      })
+    }
 
     it('should save Azure Blob storage config with connection string', async () => {
       const kvs = createMockKeyValueStore()

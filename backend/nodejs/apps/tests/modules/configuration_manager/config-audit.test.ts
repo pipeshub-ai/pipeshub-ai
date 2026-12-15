@@ -460,7 +460,7 @@ describe('Configuration audit events', function () {
       for (const [name, body] of STORAGE_SAVES) {
         it(`${name} save is one storage audit line and no controller INFO line`, async () => {
           sinon.stub(s3HealthCheck, 'validateS3Capabilities').resolves({ success: true, checks: [] })
-          sinon.stub(azureHealthCheck, 'checkAzureBlobAccess').resolves(true)
+          sinon.stub(azureHealthCheck, 'checkAzureBlobAccess').resolves('accepted')
           const r = await send('POST', '/storageConfig', body)
           expect(r.status, r.text).to.be.oneOf([200, 201])
           expect(audits(r.lines).map((x) => x.message)).to.deep.equal([update('storage')])

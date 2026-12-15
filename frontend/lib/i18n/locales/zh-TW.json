@@ -364,7 +364,8 @@
       "credentialsUseIamRole": "使用 PipesHub 所在 Pod 或執行個體（EKS、ECS 或 EC2）的 IAM 角色",
       "credentialsNewPairPartialError": "請同時輸入存取金鑰 ID 與私密存取金鑰，或在上方選擇 IAM 角色。",
       "credentialsKeptOnlyForSameBucket": "已儲存的金鑰組僅適用於儲存時的儲存貯體與區域。請重新輸入金鑰，或選擇 IAM 角色。",
-      "regionPlaceholder": "例如 us-east-1"
+      "regionPlaceholder": "例如 us-east-1",
+      "reloadFailed": "儲存後無法讀取已儲存的設定。請先重新載入頁面，再次儲存。"
     },
     "stepSmtp": {
       "stepName": "SMTP",

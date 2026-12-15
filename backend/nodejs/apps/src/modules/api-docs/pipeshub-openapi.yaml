@@ -85516,7 +85516,7 @@ paths:
                         type: string
                   - type: object
                     additionalProperties: false
-                    description: No settings are shown to this caller (for example, settings this organization does not own).
+                    description: No settings are shown to this caller.
               example:
                 storageType: s3
                 s3Region: us-east-1
@@ -85586,9 +85586,10 @@ paths:
         - both `s3AccessKeyId` and `s3SecretAccessKey` as the placeholder keep the stored key pair,
           and `s3SecretAccessKey` alone keeps the stored secret when `s3AccessKeyId` is the stored
           access key ID; either only when `s3BucketName` and `s3Region` are the stored ones;
-        - `accountKey` keeps the stored key when `accountName`, `endpointSuffix` and
-          `endpointProtocol` are the stored ones;
-        - `azureBlobConnectionString` keeps a stored connection string.
+        - `accountKey` keeps the stored key when `accountName`, `endpointSuffix`,
+          `endpointProtocol` and `containerName` are the stored ones;
+        - `azureBlobConnectionString` keeps a stored connection string when `containerName`
+          is the stored one.
         Otherwise the save is refused with `400` and the message says what to enter again. The
         placeholder in any other field is refused too. A save that keeps a stored credential is
         written only if the stored settings did not change while it was checked; otherwise it is

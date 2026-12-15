@@ -94,6 +94,11 @@ export function StorageConfigFields({ form, onChange, saved, providers, disabled
   ];
 
   const field = (name: string) => `${id}-${name}`;
+  // Typing a key is choosing a new pair: the choice stays, even if the bucket is set back.
+  const onKeyChange = (name: 's3AccessKeyId' | 's3SecretAccessKey', value: string) => {
+    if (s3PairStored && form.s3Credentials !== 'new') onChange('s3Credentials', 'new');
+    onChange(name, value);
+  };
 
   return (
     <Flex direction="column" gap="5">
@@ -158,7 +163,7 @@ export function StorageConfigFields({ form, onChange, saved, providers, disabled
                   id={field('s3-access-key')}
                   placeholder={t('onboarding.stepStorage.accessKeyPlaceholder')}
                   value={form.s3AccessKeyId ?? ''}
-                  onChange={(e) => onChange('s3AccessKeyId', e.target.value)}
+                  onChange={(e) => onKeyChange('s3AccessKeyId', e.target.value)}
                   disabled={disabled}
                   autoComplete="off"
                 />
@@ -172,7 +177,7 @@ export function StorageConfigFields({ form, onChange, saved, providers, disabled
                   masked={!showSecret}
                   placeholder={t('onboarding.stepStorage.secretKeyPlaceholder')}
                   value={form.s3SecretAccessKey ?? ''}
-                  onChange={(e) => onChange('s3SecretAccessKey', e.target.value)}
+                  onChange={(e) => onKeyChange('s3SecretAccessKey', e.target.value)}
                   disabled={disabled}
                 >
                   <TextField.Slot side="right">

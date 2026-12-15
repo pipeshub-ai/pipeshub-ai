@@ -109,6 +109,13 @@ describe('storage form', () => {
     });
   });
 
+  it('keeps the stored Azure key for the same container only', () => {
+    expect(isStorageFormValid(formFromSaved(savedAzure), savedAzure)).toBe(true);
+    const moved = { ...formFromSaved(savedAzure), containerName: 'other' };
+    expect(isStorageFormValid(moved, savedAzure)).toBe(false);
+    expect(storageConfigBody({ ...moved, accountKey: 'typed-key' }, savedAzure).accountKey).toBe('typed-key');
+  });
+
   it('keeps no stored Azure key for another endpoint suffix or protocol', () => {
     expect(isStorageFormValid({ ...formFromSaved(savedAzure), endpointSuffix: 'other.example' }, savedAzure)).toBe(false);
     expect(isStorageFormValid({ ...formFromSaved(savedAzure), endpointProtocol: 'http' }, savedAzure)).toBe(false);

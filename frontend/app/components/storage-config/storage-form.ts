@@ -39,7 +39,7 @@ export function hasStoredS3KeyPair(saved: SavedStorage | null): boolean {
 
 /**
  * Whether the stored Azure account key can stand in for a blank key field: only for the
- * account and endpoint it was stored with, as the API requires.
+ * account, endpoint and container it was stored with, as the API requires.
  */
 export function canKeepStoredAccountKey(form: StorageFormData, saved: SavedStorage | null): boolean {
   const accountName = trimmed(form.accountName);
@@ -48,6 +48,7 @@ export function canKeepStoredAccountKey(form: StorageFormData, saved: SavedStora
     saved.hasAccountKey &&
     accountName !== '' &&
     trimmed(saved.accountName) === accountName &&
+    trimmed(form.containerName) === trimmed(saved.containerName) &&
     (trimmed(form.endpointSuffix) || DEFAULT_AZURE_ENDPOINT_SUFFIX) ===
       (trimmed(saved.endpointSuffix) || DEFAULT_AZURE_ENDPOINT_SUFFIX) &&
     (form.endpointProtocol ?? 'https') === (saved.endpointProtocol ?? 'https')

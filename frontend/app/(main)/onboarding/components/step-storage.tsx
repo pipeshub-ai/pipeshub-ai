@@ -39,6 +39,7 @@ export function StepStorage({
   const [saved, setSaved] = useState<SavedStorage | null>(null);
   const [loadingConfig, setLoadingConfig] = useState(true);
   const [saveError, setSaveError] = useState<string | null>(null);
+  const [reloadFailed, setReloadFailed] = useState(false);
   const isDirtyRef = useRef(false);
 
   // Mark step as pre-completed only for local storage (S3 requires successful save + health check).
@@ -75,11 +76,20 @@ export function StepStorage({
       const res = await saveStorageConfig(form, saved);
       setSubmitStatus('success');
       // The step stays mounted: what it keeps must be what is stored now, not what it loaded.
-      const stored = await getStorageConfig().catch(() => null);
-      setSaved(stored);
+      // A failed read leaves what is stored unknown: no further save until the page is reloaded,
+      // since the form cannot tell a stored key pair it may keep from one the save removed.
+      const stored = await getStorageConfig().then(
+        (config) => ({ config }),
+        () => null,
+      );
       if (stored) {
-        isDirtyRef.current = false;
-        setForm(formFromSaved(stored));
+        setSaved(stored.config);
+        if (stored.config) {
+          isDirtyRef.current = false;
+          setForm(formFromSaved(stored.config));
+        }
+      } else {
+        setReloadFailed(true);
       }
       const apiMsg = res.message?.trim();
       toast.success(
@@ -99,7 +109,7 @@ export function StepStorage({
     }
   };
 
-  const isFormValid = isStorageFormValid(form, saved);
+  const isFormValid = !reloadFailed && isStorageFormValid(form, saved);
 
   if (loadingConfig) {
     return (
@@ -163,6 +173,12 @@ export function StepStorage({
       <Box style={{ flex: 1, minHeight: 0, overflowY: 'auto', padding: '24px' }}>
         <Flex direction="column" gap="6">
         <InfoBanner message={t('onboarding.stepStorage.infoBanner')} />
+
+        {reloadFailed && (
+          <Text size="2" role="alert" style={{ color: 'var(--red-11)' }}>
+            {t('onboarding.stepStorage.reloadFailed')}
+          </Text>
+        )}
 
         {saveError && (
           <Text size="2" style={{ color: 'var(--red-11)' }}>

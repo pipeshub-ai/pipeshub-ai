@@ -356,7 +356,8 @@
       "credentialsUseIamRole": "Usar el rol de IAM del pod o la instancia donde se ejecuta PipesHub (EKS, ECS o EC2)",
       "credentialsNewPairPartialError": "Introduce el ID de la clave de acceso y la clave de acceso secreta, o elige el rol de IAM arriba.",
       "credentialsKeptOnlyForSameBucket": "El par de claves guardado solo se conserva para el bucket y la región con los que se guardó. Vuelve a introducir las claves o elige el rol de IAM.",
-      "regionPlaceholder": "p. ej., us-east-1"
+      "regionPlaceholder": "p. ej., us-east-1",
+      "reloadFailed": "No se pudo leer la configuración guardada después de guardar. Recarga la página antes de volver a guardar."
     },
     "stepSmtp": {
       "stepName": "SMTP",

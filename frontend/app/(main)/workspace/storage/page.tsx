@@ -233,7 +233,8 @@ export default function StoragePage() {
                   onChange={handleChange}
                   saved={saved}
                   providers={PROVIDERS}
-                  disabled={saving}
+                  // A reload replaces the form: edits made while it runs would be lost.
+                  disabled={saving || loadState !== 'loaded'}
                 />
                 <Flex justify="end">
                   <Button onClick={handleSave} disabled={!canSave} size="3" style={{ cursor: canSave ? 'pointer' : 'not-allowed', minHeight: 44 }}>

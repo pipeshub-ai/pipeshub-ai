@@ -62,4 +62,25 @@ describe('storage step: after a save', () => {
     );
     expect(screen.getByText(i18n.t('onboarding.stepStorage.credentialsHint'))).toBeTruthy();
   });
+
+  it('blocks the next save when the settings cannot be read after a save', async () => {
+    fakeApi({
+      [`GET ${URL}`]: [{ status: 200, data: WITH_PAIR }, { status: 500, data: {} }],
+      [`POST ${URL}`]: { status: 200, data: {} },
+    });
+    render(
+      <Theme>
+        <StepStorage onSuccess={vi.fn()} />
+      </Theme>,
+    );
+
+    const save = await screen.findByRole('button', { name: i18n.t('onboarding.save') });
+    await waitFor(() => expect((save as HTMLButtonElement).disabled).toBe(false));
+    fireEvent.click(save);
+
+    expect(await screen.findByText(i18n.t('onboarding.stepStorage.reloadFailed'))).toBeTruthy();
+    await waitFor(() =>
+      expect((screen.getByRole('button', { name: i18n.t('onboarding.save') }) as HTMLButtonElement).disabled).toBe(true),
+    );
+  });
 });
