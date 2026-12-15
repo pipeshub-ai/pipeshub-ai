@@ -19,7 +19,7 @@ your own values file layered on top).
 
 | Preset | File | Use for | Footprint |
 |--------|------|---------|-----------|
-| Local  | `values-local.yaml` | kind, minikube, k3d, k3s, Docker Desktop | 1× app, single-node Mongo replica set, 1× Kafka/Redis/Qdrant/Neo4j, RWO storage |
+| Local  | `values-local.yaml` | kind, minikube, k3d, k3s, Docker Desktop | 1× app, single-node Mongo replica set, 1× Redis (also the message broker, Redis Streams)/Qdrant/Neo4j, RWO storage. No Kafka or ZooKeeper unless `--set messageBroker.type=kafka` |
 | AWS EKS | `values-eks.yaml` | Amazon EKS. No NFS. One command: `deployment/helm/aws/deploy.sh --domain HOST --region REGION`. Guide: [docs/deployment/aws-eks.md](../../../docs/deployment/aws-eks.md) | gp3 per database, MongoDB ×3, Redis master+replica, Qdrant ×3, Neo4j ×1 |
 | Cloud HA | `values-cloud.yaml` | GKE, AKS, any cluster that already has RWX storage | 2× app + HPA, Bitnami Mongo ×3 data members (no arbiter), Kafka. Not for EKS |
 
@@ -162,6 +162,32 @@ Provider-specific values for the storage classes:
 The chart **refuses to install** when `replicaCount > 1` and persistence is not
 `ReadWriteMany` — to avoid silently leaving replicas stuck on `Multi-Attach`.
 
+With `persistence.enabled`, files kept with Local storage (the default storage
+type) are on this volume (`PIPESHUB_LOCAL_STORAGE_DIR=/data/pipeshub/local-storage`)
+and survive pod restarts. Without it they live in the pod and are lost when it
+restarts, so choose S3 or Azure Blob storage in the app's storage settings.
+
+With more than one app replica the app refuses Local storage, since each pod
+would keep its own files, unless `persistence.accessModes` includes
+`ReadWriteMany`: every pod then mounts the same volume, and the chart tells the
+app so (`PIPESHUB_LOCAL_STORAGE_SHARED=true`). The files are then the same on
+every pod, but moving or deleting a folder is not coordinated across pods, so
+the app keeps warning (start-up log and the health report) that two pods doing
+it at once can leave records pointing at missing files. S3 or Azure Blob
+storage avoids this.
+
+**Upgrading.** Before this change Local storage kept its files under the pod's
+home directory (`/home/user/.local/<mountName>`), an emptyDir, so they did not
+outlive the pod. If you mounted your own volume there (`extraVolumeMounts` /
+`volumeMounts` at `/home/user/.local`), keep that mount and set
+`PIPESHUB_LOCAL_STORAGE_DIR=/home/user/.local` in `extraEnv`. Do not only copy
+the files to `/data/pipeshub/local-storage`: each document records the full
+path of its file (and of each earlier version), so a copy in another folder is
+not found under the old records, and there is no migration of those paths. An
+`extraEnv` entry for that name replaces the chart's value (the chart then also
+leaves `PIPESHUB_LOCAL_STORAGE_SHARED` unset; set it in `extraEnv` too if your
+folder is shared by every pod).
+
 ## MongoDB topology
 
 Every preset runs MongoDB as a replica set, so multi-document transactions work
@@ -239,6 +265,29 @@ limit: its mongod runs on the node's soft limit. Check what a pod really has, fo
 ```bash
 kubectl exec <pod> -- sh -c 'grep "open files" /proc/1/limits'
 ```
+
+## Message broker: Redis Streams or Kafka
+
+`messageBroker.type` is `redis` (Redis Streams on the Redis store, the default) or `kafka` (a Kafka StatefulSet and
+ZooKeeper), or `postgres` for the app's PostgreSQL runtime (nothing is deployed for it by this value); any other value is refused. The local preset (`values-local.yaml`, what
+`deployment/helm/local-setup-kind-cluster.sh` installs) uses Redis, so a local install runs no Kafka or ZooKeeper
+pods. To run Kafka there: `--set messageBroker.type=kafka` (the `kafka` and `zookeeper` sections of the preset then
+apply, and the kind script waits for them as well).
+
+Redis then holds queued work, not a cache. The preset's Redis sets `maxmemory-policy noeviction` and a `maxmemory`
+(768mb) below its memory limit (1536Mi), so a backlog makes Redis refuse writes instead of dropping queued events or
+being OOM-killed. If you override `redis.commonConfiguration`, keep those two lines and keep `maxmemory` below
+`redis.master.resources.limits.memory`.
+
+**Upgrading a release that runs Kafka.** An upgrade whose values now say `redis` is refused while the release's Kafka
+StatefulSet exists: events still queued in Kafka would never be read, and moving an existing release from Kafka to
+Redis Streams is not supported yet. Keep Kafka by adding `--set messageBroker.type=kafka` to the upgrade. Nothing is
+changed when the upgrade is refused. `--reuse-values` and `--reset-then-reuse-values` (Helm 3.14 or later) keep a `type=kafka` the release was installed with; a new values file, such as this chart's `values-local.yaml`, needs the flag. `messageBroker.type` is read in any case (`Redis`, `KAFKA`) and rendered lowercase.
+
+The check reads the live StatefulSet with Helm's `lookup`, which works on `helm install`/`helm upgrade` (and
+`--dry-run=server`) but returns nothing under `helm template`, `helm install --dry-run=client`, and tools that
+render with `helm template` such as Argo CD. In those the chart cannot see the release, so the check does not run:
+set `messageBroker.type=kafka` in your values for a release that runs Kafka, and do not rely on the render to refuse.
 
 ## Redis: standalone, self-hosted cluster, or AWS MemoryDB
 
@@ -859,6 +908,21 @@ keep the old one-pod limit. Otherwise nothing needs to change. A
 `minAvailable` you set yourself is refused only where it would allow no disruption. An empty string in the field
 the budget uses (`minAvailable: ""`, or `maxUnavailable: ""` while `minAvailable` is unset) used to be ignored and is
 now refused.
+
+## App probes
+
+| Probe | Path | Why |
+| --- | --- | --- |
+| startup | `/api/v1/health` | answers once Node does; it never waits for the Python services, so a slow first start (imports, a model download) is not restarted |
+| readiness | `/api/v1/health/ready` when `image.capabilities` lists `ready-probes`, else `/api/v1/health`; `healthCheck.readinessProbe.path` wins | the ready route answers 503 until this pod's query, connectors and indexing services (and the Knowledge Hub read service when it runs) have each answered once, so a new pod gets no traffic while they start |
+| liveness | `/api/v1/health/live` when `image.capabilities` lists `live-probes`, else `/api/v1/health`; `healthCheck.livenessProbe.path` wins | the live route reads no store, so a slow dependency cannot restart a healthy pod |
+
+The ready route is a startup gate: once every local service has answered it stays ready without asking again. A store
+or service that slows down on every pod at once therefore cannot take every pod out of the Service together. A service
+that stops later is restarted by the container's process monitor; `/api/v1/health` and `/api/v1/health/services`
+report the current state. Services whose address is on another host (for example parsing with `parsing.enabled`) are
+not waited for. An image without the ready route answers it 404 and never turns ready: add `ready-probes` to
+`image.capabilities` only for an image whose `ai.pipeshub.capabilities` label lists it.
 
 ## High-Value Features
 
