@@ -146,6 +146,7 @@ import {
   sessionChanges,
   sharingOf,
 } from './changes';
+import { PART_AUTHOR_FIELD } from '../../../modules/agent-harness/domain/memory-parts';
 
 const ACTIVE_RUN_WINDOW_MS = 10 * 60 * 1000;
 const ACTIVE_RUN_SETTLE_MS = 15_000;
@@ -4455,6 +4456,17 @@ export class PgConversationRepository
         [k.orgId, want, to, new Date(), from],
       );
       if (rows.length === 0) return 0;
+      // Who wrote the turns that name no author, kept for the memory parts registry only: once the owner changes, nothing
+      // else says it (their text, revision and readers do not change).
+      await k.query(
+        `/* pipeshub:conversation.transfer_owners_part_authors */ UPDATE conversation.chat_messages m
+            SET metadata = COALESCE(m.metadata, '{}'::jsonb) || jsonb_build_object($4::text, $3::text)
+          WHERE m.org_id = $1 AND m.session_id = ANY($2::text[]) AND m.sender_id IS NULL
+            AND m.metadata->>$4::text IS NULL
+            AND ((m.message_type = 'user_query' AND m.author_user_id IS NULL)
+                 OR (m.message_type = 'bot_response' AND m.requested_by IS NULL))`,
+        [k.orgId, rows.map((r) => r.id), from, PART_AUTHOR_FIELD],
+      );
       await k.query(
         `/* pipeshub:conversation.transfer_owners_unshare */ DELETE FROM conversation.chat_session_members
           WHERE org_id = $1 AND session_id = ANY($2::text[]) AND user_id = $3::text`,

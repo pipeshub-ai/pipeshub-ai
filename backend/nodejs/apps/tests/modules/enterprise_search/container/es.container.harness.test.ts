@@ -150,7 +150,11 @@ describe('EnterpriseSearchAgentContainer with the agent harness', () => {
     expect(deps.memoryParts!.consumer(3)).to.equal(consumer);
     const [, , clientId, groupId, tuning] = createConsumer.secondCall.args;
     expect([(clientId as string).startsWith('memory-part-registry-'), groupId]).to.deep.equal([true, 'memory-part-registry']);
-    expect(tuning).to.deep.equal({ kafka: { manualCommit: true }, redis: { maxDeliveries: 120, readCount: 1 } });
+    expect(tuning).to.deep.equal({
+      kafka: { manualCommit: true },
+      redis: { maxDeliveries: 120, readCount: 1 },
+      postgresOwnGroup: true,
+    });
   });
 
   it('fails startup when the configuration store cannot be reached', async () => {

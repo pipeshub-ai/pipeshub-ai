@@ -34,6 +34,7 @@ import {
 } from '../repositories/errors';
 import { mongoStoreMoving, untilMongoWritable } from '../repositories/fence';
 import { spawnDetached } from '../context/orgContext';
+import { withDeliveryHeartbeat } from './delivery-heartbeat';
 
 /** Sign (when enabled) only where the topic is known. */
 function signIfTopic(
@@ -327,14 +328,18 @@ export abstract class BaseKafkaConsumerConnection
 
               // Carry the producer's trace id and org into consumer-side logs.
               handling = true;
-              await runWithRequestContext(
-                contextFromEnvelope(parsedValue, newSystemRoot),
+              await withDeliveryHeartbeat(
+                () => payload.heartbeat(),
                 () =>
-                  runWithEnvelope<T, unknown>(
-                    topic,
-                    parsedValue as T,
-                    (value) => handler({ ...parsedMessage, value }),
-                    this.groupId,
+                  runWithRequestContext(
+                    contextFromEnvelope(parsedValue, newSystemRoot),
+                    () =>
+                      runWithEnvelope<T, unknown>(
+                        topic,
+                        parsedValue as T,
+                        (value) => handler({ ...parsedMessage, value }),
+                        this.groupId,
+                      ),
                   ),
               );
             } catch (error) {

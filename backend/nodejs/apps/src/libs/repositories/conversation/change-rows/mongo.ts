@@ -11,11 +11,33 @@ import { isReplicaSet } from '../../../utils/replica-set';
 import type { Tx } from '../../uow';
 import { changeEvents } from '../changes';
 import type { ConversationChange } from '../types';
+import { Logger } from '../../../services/logger.service';
 
-/** Appends the change rows in `session`'s transaction (none: on their own, as the write before them was). */
+const logger = new Logger({ service: 'conversation-change-rows' });
+
+/**
+ * Appends the change rows in `session`'s transaction. With none (a standalone server), the write before them is
+ * already committed: a failed append is logged, not thrown, so its caller never reports a saved write as failed (an
+ * edit would then skip putting the old question back). The reconciliation repairs a lost row, as after a crash.
+ */
 export async function appendChanges(
   changes: readonly ConversationChange[],
   session: ClientSession | null | undefined,
+): Promise<void> {
+  if (session) return appendIn(changes, session);
+  try {
+    await appendIn(changes, null);
+  } catch (error) {
+    logger.warn('conversation_changes.append_failed', {
+      changes: changes.length,
+      errorType: error instanceof Error ? error.name : typeof error,
+    });
+  }
+}
+
+async function appendIn(
+  changes: readonly ConversationChange[],
+  session: ClientSession | null,
 ): Promise<void> {
   const events = changeEvents(changes);
   if (events.length === 0) return;

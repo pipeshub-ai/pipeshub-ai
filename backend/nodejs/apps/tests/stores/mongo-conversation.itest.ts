@@ -205,6 +205,12 @@ describe('MongoConversationRepository against a real MongoDB', function () {
       );
       expect(modifiedCount).to.equal(1);
     },
+    dropHolderRow: async (orgId, sessionId, messageId) => {
+      const { deletedCount } = await mongoose.connection
+        .collection<{ _id: string }>('agentMemoryPartHolders')
+        .deleteOne({ _id: `${orgId}:${sessionId}:${messageId}` });
+      expect(deletedCount).to.equal(1);
+    },
     rewriteLikeOldCode: async (orgId, messageId, text) => {
       const { modifiedCount } = await ChatSessionMessage.collection.updateOne(
         { _id: new mongoose.Types.ObjectId(messageId), orgId: new mongoose.Types.ObjectId(orgId) },

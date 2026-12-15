@@ -26,6 +26,7 @@ import {
   PartChangeConsumer,
 } from '../../../src/modules/agent-harness/application/memory-parts/part-change-consumer';
 import { PartReconciler } from '../../../src/modules/agent-harness/application/memory-parts/part-reconciler';
+import { erasedAuthorsVia } from '../../../src/modules/agent-harness/binders/memory-parts';
 import { withMemoryParts } from '../../../src/modules/agent-harness/application/memory-parts/part-erasure';
 import { silentHarnessLogger } from '../../../src/modules/agent-harness/application/harness-log';
 import type { IMessageConsumer } from '../../../src/libs/types/messaging.types';
@@ -200,6 +201,42 @@ describe('memory parts (MEM-V2 V1.1 PR 3)', () => {
         ['s1:p1', 's2:p2'],
       ]);
       expect(rows.every((r) => r.registeredAt === 7 && r.partitionKey === `person:${OWNER}`)).to.equal(true);
+    });
+
+    it('review #8109: an erased member\'s words in a conversation another keeps are never registered again, in-flight rows included', async () => {
+      const CAROL = '0000000000000000000000c1';
+      const erased = new Set<string>();
+      const asked: string[][] = [];
+      ingestion = new PartIngestion(store, registry, (_org, ids) => {
+        asked.push([...ids].sort());
+        return Promise.resolve(new Set(ids.filter((id) => erased.has(id))));
+      });
+      const messages = turn('m1', 1000);
+      messages[0]!.authorUserId = CAROL; // Carol asked in the owner's shared conversation
+      store.sessions.set('s1', { messages });
+      await ingestion.syncSession(ORG, 's1');
+      expect((await registry.holdersOfSession(ORG, 's1')).map((h) => h.authorId).sort()).to.deep.equal([OWNER, CAROL].sort());
+      // A sync that read Carol as live writes after her erasure ran: the next pass removes that row.
+      erased.add(CAROL);
+      expect(await ingestion.syncSession(ORG, 's1')).to.deep.include({ removed: 1 });
+      expect((await registry.holdersOfSession(ORG, 's1')).map((h) => h.authorId)).to.deep.equal([OWNER]);
+      // Erased: every later pass leaves her words out; the owner's answer stays.
+      await registry.eraseAuthor(ORG, CAROL);
+      expect(await ingestion.syncSession(ORG, 's1')).to.deep.include({ put: 1, removed: 0 }); // the owner's answer only
+      expect(await registry.counts(ORG)).to.deep.equal({ parts: 1, holders: 1 });
+      expect(asked.every((ids) => ids.length > 0)).to.equal(true);
+    });
+
+    it('erasedAuthorsVia: a person the user store no longer has live is erased; a non-person id never is', async () => {
+      const [live, gone] = ['0000000000000000000000d1', '0000000000000000000000d2'];
+      const asked: string[][] = [];
+      const erasedOf = erasedAuthorsVia(() => ({
+        listLiveByIds: (_org: string, ids: string[]) => (asked.push(ids), Promise.resolve([{ _id: live }] as never)),
+      }));
+      expect([...(await erasedOf(ORG, [live, gone, 'agent:helper']))]).to.deep.equal([gone]);
+      expect(asked).to.deep.equal([[live, gone]]);
+      expect([...(await erasedOf(ORG, ['agent:helper']))]).to.deep.equal([]);
+      expect(asked).to.have.length(1);
     });
 
     it('a targeted change reads only its rows; a removed one leaves, the content row with it', async () => {

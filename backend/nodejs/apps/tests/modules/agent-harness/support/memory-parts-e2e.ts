@@ -64,6 +64,9 @@ const DB = 15;
 const pct = (xs: number[], p: number) =>
   xs[Math.min(xs.length - 1, Math.floor((p / 100) * xs.length))] ?? NaN;
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
+/** How long one drain of the outbox may take before the run fails, naming what kept it from finishing. */
+const DRAIN_DEADLINE_MS = 600_000;
 const silent = { debug() {}, info() {}, warn() {}, error() {} } as never;
 
 export interface PartsE2eOptions {
@@ -139,7 +142,24 @@ export function describePartsE2e(
         new OrgLedger(),
         CONVERSATION_ORG_ARGS,
       );
-      const registry = createPartRegistry();
+      const stored = createPartRegistry();
+      // When each message's holder write committed (after the write, not the `registeredAt` the store set before it).
+      const committedAt = new Map<string, number>();
+      const registry = new Proxy(stored, {
+        get: (target, name, receiver) => {
+          if (name !== 'putHolders') {
+            const value: unknown = Reflect.get(target, name, receiver);
+            return typeof value === 'function' ? value.bind(target) : value;
+          }
+          return async (...args: Parameters<typeof stored.putHolders>) => {
+            await target.putHolders(...args);
+            const now = Date.now();
+            for (const { holder } of args[1])
+              if (!committedAt.has(holder.messageId))
+                committedAt.set(holder.messageId, now);
+          };
+        },
+      });
       const ingestion = new PartIngestion(repo, registry);
       // failure injection: the first FAIL distinct changes throw once
       const failed = new Set<string>();
@@ -264,6 +284,43 @@ export function describePartsE2e(
         );
       }
       await Promise.all(inflight);
+      const unpublished = async (): Promise<string> =>
+        JSON.stringify(
+          STORE === 'mongo'
+            ? await OutboxEvent.aggregate([
+                { $match: { status: { $ne: 'published' } } },
+                {
+                  $group: {
+                    _id: { topic: '$topic', status: '$status' },
+                    n: { $sum: 1 },
+                    first: { $first: '$_id' },
+                  },
+                },
+              ])
+            : await stack!.admin(
+                async (c) =>
+                  (
+                    await c.query(
+                      "SELECT topic, status, count(*) AS n, min(id) AS first FROM platform.outbox WHERE status <> 'published' GROUP BY topic, status",
+                    )
+                  ).rows,
+              ),
+        );
+      // Bounded: a row the dispatcher leaves `failed` stays unpublished, and the run fails naming it, not at the suite timeout.
+      const until = async (
+        what: string,
+        done: () => Promise<boolean>,
+        everyMs: number,
+      ): Promise<void> => {
+        const end = Date.now() + DRAIN_DEADLINE_MS;
+        while (!(await done())) {
+          if (Date.now() > end)
+            throw new Error(
+              `${what}: not done after ${String(DRAIN_DEADLINE_MS)} ms; unpublished outbox rows: ${await unpublished()}`,
+            );
+          await sleep(everyMs);
+        }
+      };
       const pending = async (): Promise<number> =>
         STORE === 'mongo'
           ? OutboxEvent.countDocuments({
@@ -279,7 +336,11 @@ export function describePartsE2e(
                 ).rows[0].n,
               ),
             );
-      while ((await pending()) > 0) await sleep(100);
+      await until(
+        "the writes' change rows",
+        async () => (await pending()) === 0,
+        100,
+      );
       const lags: number[] =
         STORE === 'mongo'
           ? (
@@ -324,11 +385,12 @@ export function describePartsE2e(
             holders.map((h) => h.contentKey),
           ),
         );
-        const regAt = new Map(rows.map((r) => [r.contentKey, r.registeredAt]));
+        const held = new Set(rows.map((r) => r.contentKey));
         for (const h of holders) {
           const w = writtenAt.get(h.messageId);
-          const r = regAt.get(h.contentKey);
-          if (w !== undefined && r !== undefined) regLags.push(r - w);
+          const r = committedAt.get(h.messageId);
+          if (w !== undefined && r !== undefined && held.has(h.contentKey))
+            regLags.push(r - w);
         }
       }
       regLags.sort((a, b) => a - b);
@@ -358,7 +420,11 @@ export function describePartsE2e(
             )
           ).map((s) => s._id),
         );
-      while ((await pending()) > 0) await sleep(200);
+      await until(
+        "the bulk conversations' change rows",
+        async () => (await pending()) === 0,
+        200,
+      );
       // every bulk conversation's question registered before the delete (the registry may lag the outbox)
       const w0 = Date.now();
       let heldBefore = (await as(() => registry.counts(org))).holders;
@@ -401,9 +467,17 @@ export function describePartsE2e(
                   ).rows[0].n,
                 ) > 0,
             );
-      while (await runPending()) await sleep(20);
+      await until(
+        'the run dispatch behind the bulk delete',
+        async () => !(await runPending()),
+        20,
+      );
       const runMs = Date.now() - d0;
-      while ((await pending()) > 0) await sleep(100);
+      await until(
+        "the bulk delete's change rows",
+        async () => (await pending()) === 0,
+        100,
+      );
       const rowsOutMs = Date.now() - d0;
       let held = (await as(() => registry.counts(org))).holders;
       const c0 = Date.now();

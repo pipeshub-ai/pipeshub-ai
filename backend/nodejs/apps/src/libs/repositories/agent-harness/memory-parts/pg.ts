@@ -7,11 +7,36 @@ import type {
   PartRegistry,
   StoredHolder,
 } from '../../../../modules/agent-harness/ports/part-registry';
+import { createHash } from 'node:crypto';
+import { registerLockKey } from '../../../db/lock-keys';
+import { fill } from '../../pg-util';
 import { crossOrgUnit } from '../pg-documents/ambient';
 import { orgOrJobsUnit } from '../pg-documents/org-or-jobs';
 import { rowRegion, type PgKernelTx } from '../pg-documents/pg';
 
 const REASON = 'memory_parts';
+
+/** One lock per conversation: its puts and removals read the holders they replace only once it is held. */
+const SESSION_LOCK = registerLockKey('memory_part_session', 7405);
+
+const lockObjectOf = (orgId: string, sessionId: string): number =>
+  createHash('md5').update(`${orgId}/${sessionId}`).digest().readInt32BE(0);
+
+/** Takes the conversations' locks in one statement, ascending, so two writes that share conversations never wait in a cycle. */
+async function lockSessions(
+  k: PgKernelTx,
+  orgId: string,
+  sessionIds: readonly string[],
+): Promise<void> {
+  const objects = [
+    ...new Set(sessionIds.map((s) => lockObjectOf(orgId, s))),
+  ].sort((a, b) => a - b);
+  await k.query(
+    `/* pipeshub:harness.memory_part_session_locks */ SELECT pg_advisory_xact_lock($1::int, o)
+      FROM (SELECT o FROM unnest($2::int[]) AS u(o) ORDER BY o) q`,
+    [SESSION_LOCK.classId, objects],
+  );
+}
 
 interface HolderRow {
   session_id: string;
@@ -66,10 +91,19 @@ export class PgPartRegistry implements PartRegistry {
   ): Promise<void> {
     if (items.length === 0) return Promise.resolve();
     return this.unit(orgId, true, async (k) => {
+      // Held to commit: a concurrent sync of the same conversation waits, so the holders read next are the ones replaced.
+      await lockSessions(
+        k,
+        orgId,
+        items.map((i) => i.holder.sessionId),
+      );
       const { rows } = await k.query<HolderRow>(
-        `/* pipeshub:harness.memory_part_holders_of_messages */ SELECT ${HOLDER_COLUMNS}
+        fill(
+          `/* pipeshub:harness.memory_part_holders_of_messages */ SELECT @{COLS}
           FROM harness.memory_part_holders
           WHERE org_id = $1 AND (session_id, message_id) IN (SELECT * FROM unnest($2::text[], $3::text[]))`,
+          { COLS: HOLDER_COLUMNS },
+        ),
         [
           orgId,
           items.map((i) => i.holder.sessionId),
@@ -85,6 +119,9 @@ export class PgPartRegistry implements PartRegistry {
         const id = `${item.holder.sessionId}\u0000${item.holder.messageId}`;
         const before = stored.get(id);
         if (before !== undefined && holderCurrent(before, item)) continue;
+        // A sync that read the message before a later edit never puts back the older words.
+        if (before !== undefined && before.contentRev > item.holder.contentRev)
+          continue;
         changed.set(id, item);
         if (before !== undefined && before.contentKey !== item.part.contentKey)
           left.add(before.contentKey);
@@ -120,8 +157,9 @@ export class PgPartRegistry implements PartRegistry {
         ],
       );
       await k.query(
-        `/* pipeshub:harness.memory_part_holders_put */ INSERT INTO harness.memory_part_holders
-          (org_id, ${HOLDER_COLUMNS}, region)
+        fill(
+          `/* pipeshub:harness.memory_part_holders_put */ INSERT INTO harness.memory_part_holders
+          (org_id, @{COLS}, region)
           SELECT $1, s, m, c, v, pk, r, h, au, su, p, a, $13
           FROM unnest($2::text[], $3::text[], $4::text[], $5::text[], $6::text[], $7::bigint[], $8::text[],
                       $9::text[], $10::boolean[], $11::text[], $12::text[]) AS u(s, m, c, v, pk, r, h, au, su, p, a)
@@ -130,6 +168,8 @@ export class PgPartRegistry implements PartRegistry {
             part_kind = EXCLUDED.part_kind, content_rev = EXCLUDED.content_rev, content_hash = EXCLUDED.content_hash,
             author_id = EXCLUDED.author_id, suspended = EXCLUDED.suspended, project_id = EXCLUDED.project_id,
             agent_key = EXCLUDED.agent_key`,
+          { COLS: HOLDER_COLUMNS },
+        ),
         [
           orgId,
           put.map((i) => i.holder.sessionId),
@@ -156,6 +196,7 @@ export class PgPartRegistry implements PartRegistry {
     messageIds?: readonly string[],
   ): Promise<number> {
     return this.unit(orgId, true, async (k) => {
+      await lockSessions(k, orgId, [sessionId]);
       const { rows } = await k.query<{ content_key: string }>(
         `/* pipeshub:harness.memory_part_holders_remove */ DELETE FROM harness.memory_part_holders
           WHERE org_id = $1 AND session_id = $2 AND ($3::text[] IS NULL OR message_id = ANY($3::text[]))
@@ -193,8 +234,11 @@ export class PgPartRegistry implements PartRegistry {
   holdersOfSession(orgId: string, sessionId: string): Promise<StoredHolder[]> {
     return this.unit(orgId, false, async (k) => {
       const { rows } = await k.query<HolderRow>(
-        `/* pipeshub:harness.memory_part_holders_of_session */ SELECT ${HOLDER_COLUMNS}
+        fill(
+          `/* pipeshub:harness.memory_part_holders_of_session */ SELECT @{COLS}
           FROM harness.memory_part_holders WHERE org_id = $1 AND session_id = $2 ORDER BY message_id`,
+          { COLS: HOLDER_COLUMNS },
+        ),
         [orgId, sessionId],
       );
       return rows.map(holderOf);
@@ -209,9 +253,12 @@ export class PgPartRegistry implements PartRegistry {
     if (sessionIds.length === 0) return Promise.resolve([]);
     return this.unit(orgId, false, async (k) => {
       const { rows } = await k.query<HolderRow>(
-        `/* pipeshub:harness.memory_part_holders_of_sessions */ SELECT ${HOLDER_COLUMNS}
+        fill(
+          `/* pipeshub:harness.memory_part_holders_of_sessions */ SELECT @{COLS}
           FROM harness.memory_part_holders WHERE org_id = $1 AND session_id = ANY($2::text[])
           ORDER BY session_id, message_id`,
+          { COLS: HOLDER_COLUMNS },
+        ),
         [orgId, [...new Set(sessionIds)]],
       );
       return rows.map(holderOf);
@@ -242,9 +289,12 @@ export class PgPartRegistry implements PartRegistry {
         [orgId, keys],
       );
       const { rows: holders } = await k.query<HolderRow>(
-        `/* pipeshub:harness.memory_part_holders_by_keys */ SELECT ${HOLDER_COLUMNS}
+        fill(
+          `/* pipeshub:harness.memory_part_holders_by_keys */ SELECT @{COLS}
           FROM harness.memory_part_holders WHERE org_id = $1 AND content_key = ANY($2::text[])
           ORDER BY session_id, message_id`,
+          { COLS: HOLDER_COLUMNS },
+        ),
         [orgId, keys],
       );
       return parts.map((p) => {
@@ -319,6 +369,24 @@ export class PgPartRegistry implements PartRegistry {
     });
   }
 
+  /** A holder cannot outlive its content here (the foreign key); only content rows no holder names can be left. */
+  repairOrphans(orgId: string): Promise<{ parts: number; holders: number }> {
+    return this.unit(orgId, true, async (k) => {
+      const { rows } = await k.query<{ content_key: string }>(
+        `/* pipeshub:harness.memory_parts_unheld */ SELECT p.content_key FROM harness.memory_parts p
+          WHERE p.org_id = $1 AND NOT EXISTS (SELECT 1 FROM harness.memory_part_holders h
+                                              WHERE h.org_id = p.org_id AND h.content_key = p.content_key)`,
+        [orgId],
+      );
+      const parts = await this.dropEmptied(
+        k,
+        orgId,
+        rows.map((r) => r.content_key),
+      );
+      return { parts, holders: 0 };
+    });
+  }
+
   eraseAuthor(orgId: string, authorId: string): Promise<number> {
     return this.unit(orgId, true, async (k) => {
       // The holders go with their content (ON DELETE CASCADE).
@@ -345,14 +413,24 @@ export class PgPartRegistry implements PartRegistry {
     k: PgKernelTx,
     orgId: string,
     contentKeys: readonly string[],
-  ): Promise<void> {
-    if (contentKeys.length === 0) return;
+  ): Promise<number> {
+    if (contentKeys.length === 0) return 0;
+    // Lock the content rows first, in key order, then check for holders in a statement of its own. Checked in the
+    // DELETE alone, the check runs on the statement's snapshot: two removals of a content's last two holders each still
+    // see the other's, and a DELETE that waited on a put's lock deletes the content that put's new holder names (and
+    // the cascade takes that holder).
     await k.query(
+      `/* pipeshub:harness.memory_parts_lock_emptied */ SELECT content_key FROM harness.memory_parts
+        WHERE org_id = $1 AND content_key = ANY($2::text[]) ORDER BY content_key FOR UPDATE`,
+      [orgId, [...contentKeys]],
+    );
+    const { rowCount } = await k.query(
       `/* pipeshub:harness.memory_parts_drop_emptied */ DELETE FROM harness.memory_parts p
         WHERE p.org_id = $1 AND p.content_key = ANY($2::text[])
           AND NOT EXISTS (SELECT 1 FROM harness.memory_part_holders h
                           WHERE h.org_id = p.org_id AND h.content_key = p.content_key)`,
       [orgId, contentKeys],
     );
+    return rowCount ?? 0;
   }
 }

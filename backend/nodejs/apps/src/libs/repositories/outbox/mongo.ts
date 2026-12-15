@@ -61,6 +61,9 @@ async function* orgEventIds(
 
 const DELETE_BATCH = 500;
 
+/** How many candidate windows (`maxScan` rows each) one batch claim reads past rows that are held back. */
+const CLAIM_BATCH_WINDOWS = 10;
+
 /** Rows a claim may take now: due, or abandoned by a claimer that died; of the lane's topics. */
 function dueFilter(now: Date, opts: ClaimOptions): QueryFilter<IOutboxEvent> {
   return {
@@ -170,35 +173,49 @@ export class MongoOutboxRepository implements OutboxRepository {
   ): Promise<OutboxEventRow[]> {
     const now = new Date();
     const due = dueFilter(now, opts);
-    const candidates = await OutboxEvent.find(due, {
-      _id: 1,
-      orderingKey: 1,
-    })
-      .sort({ createdAt: 1, _id: 1 })
-      .limit(opts.maxScan)
-      .lean<Array<{ _id: Types.ObjectId; orderingKey: string }>>()
-      .exec();
-    if (candidates.length === 0) return [];
-    // A row is free when it is the oldest undelivered row of its entity, as claimNext decides it one row at a time.
-    const heads = await OutboxEvent.aggregate<{
-      _id: string;
-      head: Types.ObjectId;
-    }>([
-      {
-        $match: {
-          orderingKey: {
-            $in: [...new Set(candidates.map((c) => c.orderingKey))],
+    const take: Array<{ _id: Types.ObjectId; orderingKey: string }> = [];
+    // Window after window: a window full of rows held back behind a head in backoff must not hide a free head further
+    // on, so the scan moves past it, up to CLAIM_BATCH_WINDOWS windows a pass.
+    for (
+      let window = 0;
+      window < CLAIM_BATCH_WINDOWS && take.length < limit;
+      window += 1
+    ) {
+      const candidates = await OutboxEvent.find(due, {
+        _id: 1,
+        orderingKey: 1,
+      })
+        .sort({ createdAt: 1, _id: 1 })
+        .skip(window * opts.maxScan)
+        .limit(opts.maxScan)
+        .lean<Array<{ _id: Types.ObjectId; orderingKey: string }>>()
+        .exec();
+      if (candidates.length === 0) break;
+      // A row is free when it is the oldest undelivered row of its entity, whatever its topic, as claimNext decides it.
+      const heads = await OutboxEvent.aggregate<{
+        _id: string;
+        head: Types.ObjectId;
+      }>([
+        {
+          $match: {
+            orderingKey: {
+              $in: [...new Set(candidates.map((c) => c.orderingKey))],
+            },
+            status: { $in: ['pending', 'publishing', 'failed'] },
           },
-          status: { $in: ['pending', 'publishing', 'failed'] },
         },
-      },
-      { $sort: { orderingKey: 1, createdAt: 1, _id: 1 } },
-      { $group: { _id: '$orderingKey', head: { $first: '$_id' } } },
-    ]);
-    const free = new Set(heads.map((h) => String(h.head)));
-    const take = candidates
-      .filter((c) => free.has(String(c._id)))
-      .slice(0, limit);
+        { $sort: { orderingKey: 1, createdAt: 1, _id: 1 } },
+        { $group: { _id: '$orderingKey', head: { $first: '$_id' } } },
+      ]);
+      const free = new Set(heads.map((h) => String(h.head)));
+      take.push(
+        ...candidates
+          .filter((c) => free.has(String(c._id)))
+          .slice(0, limit - take.length),
+      );
+      if (candidates.length < opts.maxScan) break;
+    }
+    if (take.length === 0) return [];
     // One claim per row, sent together: the due condition re-asserted, so a row another instance took is not taken twice.
     const claimed = await Promise.all(
       take.map((c) =>

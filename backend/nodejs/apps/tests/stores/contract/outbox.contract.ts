@@ -397,6 +397,19 @@ export function describeOutboxContract(fx: OutboxFixture): void {
       expect(rows).to.have.length(6);
     });
 
+    it('claimBatch reads past a window full of rows held back behind a head in backoff', async () => {
+      const later = new Date(Date.now() + 3600_000);
+      // The oldest row of one conversation waits for a retry; its 4 successors are due but held back behind it.
+      await appendAll([
+        ev({ key: 'held-head', topic: 'conversation-changes', orderingKey: 'conversation:o:held', nextAttemptAt: later }),
+        ...[1, 2, 3, 4].map((i) => ev({ key: `held-${String(i)}`, topic: 'conversation-changes', orderingKey: 'conversation:o:held' })),
+        ev({ key: 'free', topic: 'conversation-changes', orderingKey: 'conversation:o:free' }),
+      ]);
+      // A window of 3 rows sees only held-back successors; the free head is in a later window.
+      const lane = { ...OPTS, maxScan: 3, topics: { only: ['conversation-changes'] } };
+      expect((await repo.claimBatch(lane, 10)).map((r) => r.key)).to.deep.equal(['free']);
+    });
+
     it('of several instances taking batches at once, no event goes to two of them', async () => {
       await appendAll(Array.from({ length: 12 }, (_, i) => ev({ key: `e${i}`, orderingKey: `o${i}` })));
       const batches = await Promise.all(Array.from({ length: 6 }, () => repo.claimBatch(OPTS, 4)));

@@ -16,7 +16,7 @@ import { makeOrgContext, runWithOrgContext } from '../../../src/libs/context/org
 import type { PartRegistry } from '../../../src/modules/agent-harness/ports/part-registry';
 import { PartIngestion } from '../../../src/modules/agent-harness/application/memory-parts/part-ingestion';
 import { PartReconciler } from '../../../src/modules/agent-harness/application/memory-parts/part-reconciler';
-import { contentHashOf, partVersionIdOf } from '../../../src/modules/agent-harness/domain/memory-parts';
+import { contentHashOf, partVersionIdOf, registrationOf } from '../../../src/modules/agent-harness/domain/memory-parts';
 import { setConversationRepository } from '../../../src/libs/repositories/conversation';
 import { copySessionUpToMessage } from '../../../src/modules/enterprise_search/utils/fork-conversation';
 
@@ -33,6 +33,8 @@ export interface MemoryPartsFixture {
   rewriteLikeOldCode(orgId: string, messageId: string, text: string): Promise<void>;
   /** The same for a message's `parts` alone: its text and so its content key stay, its content hash changes. */
   rewritePartsLikeOldCode(orgId: string, messageId: string, parts: unknown[]): Promise<void>;
+  /** Deletes a holder row behind the registry's back: what a write interrupted after its holder step leaves. */
+  dropHolderRow(orgId: string, sessionId: string, messageId: string): Promise<void>;
 }
 
 const ALWAYS = { tryAcquire: () => Promise.resolve(true), release: () => Promise.resolve() };
@@ -285,6 +287,89 @@ export function describeMemoryPartsContract(fx: MemoryPartsFixture): void {
           expect(held.contentRev).to.equal(2);
           expect(await registry.counts(w.org)).to.deep.equal({ parts: 2, holders: 2 });
         });
+      });
+    });
+
+    const reg = (sessionId: string, messageId: string, text: string, contentRev: number, authorId = 'author') =>
+      registrationOf(sessionId, authorId, { messageId, messageType: 'user_query', content: text, createdAt: 1_000 }, {
+        contentRev,
+        suspended: false,
+        projectId: null,
+        agentKey: null,
+      })!;
+
+    describe('concurrent writes (review of #8109)', () => {
+
+      it('an older registration never overwrites a newer one of the same message', async () => {
+        const w = world();
+        await w.as(async () => {
+          await registry.putHolders(w.org, [reg('s1', 'm1', 'v2', 2)]);
+          await registry.putHolders(w.org, [reg('s1', 'm1', 'v1', 1)]);
+          const [held] = await registry.holdersOfSession(w.org, 's1');
+          expect([held!.contentRev, held!.contentHash]).to.deep.equal([2, contentHashOf({ content: 'v2' })]);
+          expect(await registry.counts(w.org)).to.deep.equal({ parts: 1, holders: 1 });
+        });
+      });
+
+      it('a holder put while the last other holder of its content is removed keeps its content', async () => {
+        const w = world();
+        await w.as(async () => {
+          for (let round = 0; round < 15; round += 1) {
+            const [a, b, words] = [`a${String(round)}`, `b${String(round)}`, `said ${String(round)}`];
+            await registry.putHolders(w.org, [reg(a, 'm', words, 0)]);
+            await Promise.all([registry.removeHolders(w.org, a), registry.putHolders(w.org, [reg(b, 'm', words, 0)])]);
+            const [held] = await registry.holdersOfSession(w.org, b);
+            expect(await registry.byContentKeys(w.org, [held!.contentKey]), `round ${String(round)}`).to.have.length(1);
+          }
+          expect(await registry.counts(w.org)).to.deep.equal({ parts: 15, holders: 15 });
+        });
+      });
+
+      it('the last two holders of one content removed at once leave no content behind', async () => {
+        const w = world();
+        await w.as(async () => {
+          for (let round = 0; round < 15; round += 1) {
+            const [a, b] = [`a${String(round)}`, `b${String(round)}`];
+            // The same words held by two conversations (a fork and its source).
+            await registry.putHolders(w.org, [reg(a, 'm', `words ${String(round)}`, 0), reg(b, 'm', `words ${String(round)}`, 0)]);
+            await Promise.all([registry.removeHolders(w.org, a), registry.removeHolders(w.org, b)]);
+          }
+          expect(await registry.counts(w.org)).to.deep.equal({ parts: 0, holders: 0 });
+        });
+      });
+    });
+
+    it('review #8109: a hand-over keeps the words of the previous owner theirs, after their holders are erased', async () => {
+      const w = world();
+      const heir = fx.newId();
+      await w.as(async () => {
+        const s = await open(w);
+        await sync(w, s);
+        const keys = await keysOf(w, s);
+        expect(await repo.transferOwners(w.org, [s], w.user, heir)).to.equal(1);
+        // The person's erasure took their rows; nothing else remembers who wrote turns that name no author.
+        await registry.eraseAuthor(w.org, w.user);
+        expect(await registry.counts(w.org)).to.deep.equal({ parts: 0, holders: 0 });
+        await sync(w, s);
+        const held = await registry.holdersOfSession(w.org, s);
+        expect(held.map((h) => h.authorId)).to.deep.equal([w.user, w.user]);
+        expect(await keysOf(w, s)).to.deep.equal(keys);
+        // A later owner's own turn is theirs.
+        await repo.appendMessages(s, w.org, [q('mine now'), a('ok')]);
+        await sync(w, s);
+        expect((await registry.holdersOfSession(w.org, s)).filter((h) => h.authorId === heir)).to.have.length(2);
+      });
+    });
+
+    it('repairOrphans removes a content row no holder names, and nothing else', async () => {
+      const w = world();
+      await w.as(async () => {
+        await registry.putHolders(w.org, [reg('s1', 'm1', 'kept', 0), reg('s2', 'm1', 'lost', 0)]);
+        await fx.dropHolderRow(w.org, 's2', 'm1');
+        expect(await registry.counts(w.org)).to.deep.equal({ parts: 2, holders: 1 });
+        expect(await registry.repairOrphans(w.org)).to.deep.equal({ parts: 1, holders: 0 });
+        expect(await registry.counts(w.org)).to.deep.equal({ parts: 1, holders: 1 });
+        expect(await registry.repairOrphans(w.org)).to.deep.equal({ parts: 0, holders: 0 });
       });
     });
 
