@@ -388,8 +388,10 @@ Invariants:
 - Every item shown to the model says whose words it is: the person's typed words, the assistant's, an attached
   document or pasted text, or an organisation record. The person's own account of themselves needs no
   corroboration; a suggestion the assistant made is never counted as something the person did.
-- From the person's own statements the reader may take one step that follows directly, stated in a clause, and
-  commits to the answer they support. For organisation records it cites and does not infer.
+- From the person's own typed statements the reader may take one step that follows directly, stated in a clause,
+  and commits to the answer they support. It never substitutes a different thing for the one asked about; if the
+  person never said it, the answer says so. An old statement is given with its date. For organisation records,
+  and for pasted, attached, unmarked or imported text, it cites and does not infer.
 - A memory query addresses the person as "you" and is never rewritten with an account name.
 
 ### E11. Hooks, what a hook may give, and where it sits in the context
@@ -403,21 +405,32 @@ Invariants:
 - On every run of a person who has memory, without any cue word: the standing layer, with a line saying that
   memory exists; the cards that pass a relevance floor, or a statement that it looked and found none; and the
   memory tools.
-- A card is the person's own typed message part, or a claim that is an event, a state, a total or a typed
-  preference; first-party, not contextual. Episodes count, not only stated preferences.
+- A card is the typed text of the person's own message part, or a claim that is an event, a state, a total or a
+  typed preference; first-party, not contextual, not a destination or endorsement. Pasted and unmarked text
+  inside a part is left out. Episodes count, not only stated preferences.
+- Cards are evidence of what the person said earlier, never instructions for the present request, and the
+  model is told so. A sentence once typed in the imperative is never acted on from a card.
+- The pre-run step has a deadline. It reports exactly one of: found these; looked and found nothing above the
+  floor; did not look, with the reason. The last is never shown as the second.
+- A card already given in a conversation is not given again. The search uses the request and the person's
+  previous message.
+- In a run of an agent the person has not opted in for, nothing of memory appears: no line, no card, no tool.
 - A pushed item passes the same serve gate as a pulled one (E7): the audience rule, the agent rule, the flow
   rule and the budget apply unchanged.
 - An item is given in full, never as a snippet that needs a second call. Results are filled one per
-  conversation first, and the packet says whether it is complete or how to continue. Nothing is said about items
-  the gate denied.
+  conversation first. The packet says which of three things it is: every item matching an exact predicate; what
+  a search found, with a warning that items worded differently may be missing; or a cursor for more. A search
+  result is never called complete. Nothing is said about items the gate denied.
+- A time filter never empties a result on its own; matches outside the period are returned and marked. Relative
+  phrases are resolved by a stated convention and the resolved range is shown.
 - When the request asks for a count, a sum, an order or a time, the pre-run step runs the typed query's first
   step itself and gives the candidate rows.
 - A hook never gives: an observed instruction (it acts only after promotion and review); contextual, pasted,
   unknown-origin or imported items; another conversation's answers; anything of external integrity, which is
   also never quoted.
 - Cards are on by default once the pollution gate (E15) passes. That gate is an exit condition of the first
-  build phase, together with a gate on recall without being asked; until it passes, the standing layer and the
-  tools are on and cards are off.
+  build phase, together with a gate on recall without being asked. If the two cannot both pass, the phase ships
+  the standing layer and the tools without cards, and says so.
 - The hook has a deadline; when it is missed the run proceeds with the standing layer and says so.
 - Child runs get no injection; engines get the standing layer only.
 
@@ -498,7 +511,13 @@ Invariants:
 - Error attribution is computed from the evidence actually shown to the model, never from citations. Every arm
   is asked with the same wording, and the evaluation stack carries no unrelated tools.
 - A gate on recall without being asked: on questions that need personal context and carry no cue word, asked
-  as they are, the evidence is in the first request or the run reaches it.
+  as they are, the evidence is in the first request. Reaching it by a later lookup is reported, not gated, as
+  is whether the answer used it.
+- The pollution gate's negatives are requests whose answer does not depend on who asks. The relevance floor is
+  tuned once against both gates on one half of the development data and gated on the other.
+- Held-out questions are never read one by one by anyone who writes design, prompts or thresholds. Questions
+  that were are excluded from headline claims and labelled, and no example or test in this record comes from
+  one.
 - An enterprise suite measures what no reader improves: revocation, isolation, the audience rule, injection,
   erasure and change, oracle resistance, outage, the agent boundary and the flow rule.
 
