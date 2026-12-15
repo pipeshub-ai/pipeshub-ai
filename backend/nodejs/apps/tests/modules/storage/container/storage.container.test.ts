@@ -4,6 +4,7 @@ import sinon from 'sinon'
 import { StorageContainer } from '../../../../src/modules/storage/container/storage.container'
 import { KeyValueStoreService } from '../../../../src/libs/services/keyValueStore.service'
 import { setStorageReplicaProblemReader } from '../../../../src/modules/storage/utils/replicas'
+import { envGuard } from '../../../helpers/env-guard'
 
 describe('StorageContainer', () => {
   afterEach(() => {
@@ -334,12 +335,18 @@ describe('StorageContainer - coverage', () => {
 })
 
 describe('StorageContainer.warnIfLocalStorageIsSplitAcrossReplicas', () => {
-  const saved = process.env.PIPESHUB_APP_MAX_REPLICAS
+  const env = envGuard()
   const realLogger = (StorageContainer as any).logger
+  beforeEach(() => {
+    env.snapshot()
+    // separate disks unless a test says the replicas share one folder: the process may inherit either
+    delete process.env.PIPESHUB_LOCAL_STORAGE_DIR
+    delete process.env.PIPESHUB_LOCAL_STORAGE_SHARED
+  })
   afterEach(() => {
     ;(StorageContainer as any).logger = realLogger
-    if (saved === undefined) delete process.env.PIPESHUB_APP_MAX_REPLICAS
-    else process.env.PIPESHUB_APP_MAX_REPLICAS = saved
+    sinon.restore()
+    env.restore()
   })
 
   // A fake logger, not a stub on the shared singleton other test files stub too.
@@ -358,6 +365,21 @@ describe('StorageContainer.warnIfLocalStorageIsSplitAcrossReplicas', () => {
     expect(error.firstCall.args[0]).to.contain('up to 3 app replicas')
   })
 
+  it('logs a warning, not an error, while every replica shares the one folder', async () => {
+    process.env.PIPESHUB_LOCAL_STORAGE_DIR = '/data/pipeshub/local-storage'
+    process.env.PIPESHUB_LOCAL_STORAGE_SHARED = 'true'
+    process.env.PIPESHUB_APP_MAX_REPLICAS = '3'
+    const error = sinon.stub()
+    const warn = sinon.stub()
+    ;(StorageContainer as any).logger = { error, warn }
+    await StorageContainer.warnIfLocalStorageIsSplitAcrossReplicas({
+      get: sinon.stub().resolves(JSON.stringify({ storageType: 'local' })),
+    } as any)
+    expect(error.called).to.be.false
+    expect(warn.calledOnce).to.be.true
+    expect(warn.firstCall.args[0]).to.contain('all 3 app replicas share')
+  })
+
   it('treats no storage config yet as local', async () => {
     expect((await run('2', null)).calledOnce).to.be.true
   })
@@ -366,6 +388,22 @@ describe('StorageContainer.warnIfLocalStorageIsSplitAcrossReplicas', () => {
     setStorageReplicaProblemReader(async () => null)
     try {
       expect((await run('3', null)).called).to.be.false
+    } finally {
+      setStorageReplicaProblemReader()
+    }
+  })
+
+  it('logs the replacement reader\'s problem as a warning while every replica shares the one folder', async () => {
+    process.env.PIPESHUB_LOCAL_STORAGE_DIR = '/data/pipeshub/local-storage'
+    process.env.PIPESHUB_LOCAL_STORAGE_SHARED = 'true'
+    setStorageReplicaProblemReader(async () => 'a problem the reader found')
+    try {
+      const error = sinon.stub()
+      const warn = sinon.stub()
+      ;(StorageContainer as any).logger = { error, warn }
+      await StorageContainer.warnIfLocalStorageIsSplitAcrossReplicas({ get: sinon.stub().resolves(null) } as any)
+      expect(error.called).to.be.false
+      expect(warn.calledOnceWith('a problem the reader found')).to.be.true
     } finally {
       setStorageReplicaProblemReader()
     }

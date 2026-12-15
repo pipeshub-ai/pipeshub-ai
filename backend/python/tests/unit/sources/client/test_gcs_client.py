@@ -354,3 +354,46 @@ class TestGCSClient:
             logger, mock_config_service, "inst-1"
         )
         assert client.get_project_id() == "test-project"
+
+
+class TestConcurrentFirstUse:
+    """Concurrent first calls must build one credentials object and one storage client."""
+
+    def test_eight_concurrent_first_get_client_calls_build_one_client(
+        self, sample_sa_info: dict
+    ) -> None:
+        import threading
+        import time
+
+        built = {"client": 0, "creds": 0}
+
+        def slow_client(*a: object, **k: object) -> MagicMock:
+            built["client"] += 1
+            time.sleep(0.05)
+            return MagicMock()
+
+        def slow_creds(*a: object, **k: object) -> MagicMock:
+            built["creds"] += 1
+            time.sleep(0.05)
+            return MagicMock()
+
+        rest = GCSRESTClientViaServiceAccount(sample_sa_info)
+        barrier = threading.Barrier(8)
+        out: list = []
+
+        def first_call() -> None:
+            barrier.wait()
+            out.append(rest.get_client())
+
+        with patch("app.sources.client.gcs.gcs.storage.Client", side_effect=slow_client), patch(
+            "app.sources.client.gcs.gcs.service_account.Credentials.from_service_account_info",
+            side_effect=slow_creds,
+        ), patch("app.sources.client.gcs.gcs.check_url_allowed"):
+            threads = [threading.Thread(target=first_call) for _ in range(8)]
+            for t in threads:
+                t.start()
+            for t in threads:
+                t.join()
+
+        assert built == {"client": 1, "creds": 1}
+        assert len(out) == 8 and all(c is out[0] for c in out)
