@@ -236,6 +236,101 @@ class Sampler(unittest.TestCase):
         self.assertIn('ROLLOUT_POLL_INTERVAL:-2}', (HERE / "kind_smoke.sh").read_text())
 
 
+START = "2026-01-01T12:00:00Z"
+BEFORE, INSIDE = "2026-01-01T11:00:00Z", "2026-01-01T12:00:30Z"
+
+
+def oom_pod(uid: str, finished: str, restarts: int = 1, container: str = "qdrant") -> dict:
+    return {"metadata": {"uid": uid, "name": uid}, "status": {"containerStatuses": [{
+        "name": container, "restartCount": restarts,
+        "lastState": {"terminated": {"reason": "OOMKilled", "finishedAt": finished}}}]}}
+
+
+def eviction(stamp: str) -> dict:
+    return {"reason": "Evicted", "lastTimestamp": stamp, "involvedObject": {"name": "p"}}
+
+
+class Window(unittest.TestCase):
+    """Eviction and OOM checks look at the rollout window only: history from the install is not a finding."""
+
+    state = {"start": START, "pods": {"store": {"qdrant": 1}, "app": {"pipeshub-ai": 0}}}
+
+    def test_an_install_time_oom_that_recovered_passes(self) -> None:
+        self.assertEqual(rollout_gap.window_findings(self.state, [], [oom_pod("store", BEFORE)]), [])
+
+    def test_an_oom_inside_the_window_fails_for_any_pod_store_pods_included(self) -> None:
+        found = rollout_gap.window_findings(self.state, [], [oom_pod("store", INSIDE, restarts=2)])
+        self.assertEqual(len(found), 1)
+        self.assertIn("qdrant", found[0])
+
+    def test_a_restart_count_that_grew_after_an_oom_fails_even_if_the_stamp_is_old(self) -> None:
+        self.assertEqual(len(rollout_gap.window_findings(self.state, [], [oom_pod("store", BEFORE, restarts=2)])), 1)
+
+    def test_a_pod_new_in_the_window_that_is_oomkilled_fails(self) -> None:
+        self.assertEqual(len(rollout_gap.window_findings(self.state, [], [oom_pod("fresh", BEFORE, restarts=0)])), 1)
+
+    def test_a_termination_without_a_time_is_not_waved_through(self) -> None:
+        pod = oom_pod("store", BEFORE)
+        del pod["status"]["containerStatuses"][0]["lastState"]["terminated"]["finishedAt"]
+        self.assertEqual(len(rollout_gap.window_findings(self.state, [], [pod])), 1)
+
+    def test_an_eviction_before_the_window_passes_and_inside_it_fails(self) -> None:
+        self.assertEqual(rollout_gap.window_findings(self.state, [eviction(BEFORE)], []), [])
+        self.assertEqual(len(rollout_gap.window_findings(self.state, [eviction(INSIDE)], [])), 1)
+
+    def test_other_events_and_other_terminations_are_ignored(self) -> None:
+        pod = oom_pod("store", INSIDE)
+        pod["status"]["containerStatuses"][0]["lastState"]["terminated"]["reason"] = "Completed"
+        self.assertEqual(rollout_gap.window_findings(self.state, [{"reason": "Killing", "lastTimestamp": INSIDE}], [pod]), [])
+
+
+class WindowCli(unittest.TestCase):
+    """snapshot and window-check against a fake kubectl: the exit codes the smoke acts on."""
+
+    def run_tool(self, d: Path, *args: str) -> subprocess.CompletedProcess:
+        env = {**os.environ, "PATH": f"{d}:{os.environ['PATH']}", "FAKE_DIR": str(d)}
+        return subprocess.run([sys.executable, TOOL, *args], env=env, capture_output=True, text=True, timeout=60)
+
+    def setup_dir(self, tmp: str, events: list, pods: list) -> Path:
+        d = Path(tmp)
+        (d / "kubectl").write_text(
+            "#!/usr/bin/env bash\n"
+            'if [[ -e "$FAKE_DIR/fail" ]]; then echo down >&2; exit 1; fi\n'
+            'case "$*" in *"get events"*) cat "$FAKE_DIR/events.json";; *) cat "$FAKE_DIR/pods.json";; esac\n')
+        (d / "kubectl").chmod(0o755)
+        (d / "events.json").write_text(json.dumps({"items": events}))
+        (d / "pods.json").write_text(json.dumps({"items": pods}))
+        return d
+
+    def test_snapshot_then_window_check_end_to_end(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            old_oom = oom_pod("store", BEFORE)
+            d = self.setup_dir(tmp, [eviction(BEFORE)], [old_oom, pod("app")])
+            snap = d / "snap.json"
+            self.assertEqual(self.run_tool(d, "snapshot", "ns", str(snap)).returncode, 0)
+            state = json.loads(snap.read_text())
+            self.assertEqual(state["pods"]["store"], {"qdrant": 1})
+            self.assertEqual(self.run_tool(d, "window-check", "ns", str(snap)).returncode, 0)  # history only
+            # An OOM now, after the snapshot: the pod's restart count grew and the termination is recent.
+            now = "2999-01-01T00:00:00Z"
+            (d / "pods.json").write_text(json.dumps({"items": [oom_pod("store", now, restarts=2), pod("app")]}))
+            done = self.run_tool(d, "window-check", "ns", str(snap))
+            self.assertEqual(done.returncode, 1)
+            self.assertIn("OOMKilled", done.stderr)
+            (d / "pods.json").write_text(json.dumps({"items": [pod("app")]}))
+            (d / "events.json").write_text(json.dumps({"items": [eviction(now)]}))
+            self.assertEqual(self.run_tool(d, "window-check", "ns", str(snap)).returncode, 1)
+
+    def test_a_kubectl_failure_is_not_observed_not_a_pass(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            d = self.setup_dir(tmp, [], [pod("app")])
+            snap = d / "snap.json"
+            self.assertEqual(self.run_tool(d, "snapshot", "ns", str(snap)).returncode, 0)
+            (d / "fail").write_text("")
+            self.assertEqual(self.run_tool(d, "window-check", "ns", str(snap)).returncode, 2)
+            self.assertEqual(self.run_tool(d, "snapshot", "ns", str(d / "other.json")).returncode, 2)
+
+
 class SmokeStep(unittest.TestCase):
     """What the shell does with the tool: the parts a unit test of the tool cannot reach."""
 
@@ -305,8 +400,6 @@ FAKE_KUBECTL_SMOKE = """#!/usr/bin/env bash
 echo "kubectl $*" >> "$FAKE_DIR/calls"
 case "$*" in
   "rollout status"*) [[ -n "$STATUS_FAIL" ]] && [[ "$(grep -c '^kubectl rollout status' "$FAKE_DIR/calls")" == "$STATUS_FAIL" ]] && exit 1; exit 0 ;;
-  *"--field-selector reason=Evicted"*) echo "$EVENTS"; exit 0 ;;
-  *"-o jsonpath"*) echo "$REASONS"; exit 0 ;;
 esac
 exec "$FAKE_DIR/pods" "$@"
 """
@@ -315,10 +408,15 @@ exec "$FAKE_DIR/pods" "$@"
 FAKE_TOOL = """#!/usr/bin/env python3
 import os, sys, time
 open(os.path.join(os.environ["FAKE_DIR"], "calls"), "a").write("tool " + " ".join(sys.argv[1:]) + "\\n")
+if sys.argv[1] == "snapshot":
+    open(sys.argv[3], "w").write("{}")
+    sys.exit(int(os.environ.get("SNAPSHOT_RC", "0")))
 if sys.argv[1] == "sample":
     while not os.path.exists(sys.argv[5]):
         time.sleep(0.05)
     sys.exit(int(os.environ.get("SAMPLE_RC", "0")))
+if sys.argv[1] == "window-check":
+    sys.exit(int(os.environ.get("WINDOW_RC", "0")))
 sys.exit(int(os.environ.get("CHECK_RC", "0")))
 """
 
@@ -347,7 +445,7 @@ class SmokeBehaviour(unittest.TestCase):
                 'HELM_TIMEOUT=1m\nWORK="$FAKE_DIR/work"\n' + self.scale + self.body + "rollout_keeps_ready\n"
             )
             run_env = {
-                **os.environ, "PATH": f"{d}:{os.environ['PATH']}", "FAKE_DIR": str(d), "EVENTS": "", "REASONS": "",
+                **os.environ, "PATH": f"{d}:{os.environ['PATH']}", "FAKE_DIR": str(d), 
                 "ROLLOUT_POLL_INTERVAL": "0.02", "ROLLOUT_MIN_POLLS": "3",
                 "ROLLOUT_GAP_TOOL": str(d / "faketool") if tool == "fake" else TOOL, **env,
             }
@@ -389,11 +487,19 @@ class SmokeBehaviour(unittest.TestCase):
                 self.assertIn(f"exit {rc}", proc.stderr)
         self.assertEqual(self.run_step("fake")[0].returncode, 0)
 
-    def test_an_eviction_or_an_oomkill_fails_the_step(self) -> None:
-        proc, _ = self.run_step("fake", EVENTS="event/pipeshub-ai.x")
-        self.assertIn("evicted", proc.stderr)
-        proc, _ = self.run_step("fake", REASONS="Completed\nOOMKilled")
-        self.assertIn("OOMKilled", proc.stderr)
+    def test_the_window_check_decides_and_runs_after_a_snapshot_taken_before_the_upgrade(self) -> None:
+        proc, calls = self.run_step("fake", WINDOW_RC="1")
+        self.assertNotEqual(proc.returncode, 0)
+        self.assertIn("evicted or OOMKilled during the rollout", proc.stderr)
+        tools = [c.split()[1] for c in calls if c.startswith("tool ")]
+        self.assertLess(tools.index("snapshot"), tools.index("sample"))
+        self.assertLess(tools.index("sample"), tools.index("window-check"))
+        self.assertEqual(self.run_step("fake", WINDOW_RC="0")[0].returncode, 0)
+
+    def test_a_failed_snapshot_fails_the_step(self) -> None:
+        proc, _ = self.run_step("fake", SNAPSHOT_RC="2")
+        self.assertNotEqual(proc.returncode, 0)
+        self.assertIn("snapshot", proc.stderr)
 
     def test_the_check_gets_the_polls_floor_the_step_sets_and_the_sampler_the_interval(self) -> None:
         _, calls = self.run_step("fake", ROLLOUT_MIN_POLLS="7", ROLLOUT_POLL_INTERVAL="0.5")

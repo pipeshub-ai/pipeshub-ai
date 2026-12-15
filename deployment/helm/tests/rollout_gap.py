@@ -11,12 +11,16 @@ Terminating (or after SETTLE more seconds, so a stuck pod cannot hang the run).
 
 When the settle cap is hit a `{"settle_cap": true}` row is written and `check` says so.
 
+`snapshot` records the window start and per-pod restart counts; `window-check` fails (1) on an Evicted event or
+an OOMKilled container inside that window, and returns 2 when it cannot tell.
+
 `check` exits 0 when the app always had a Ready pod and no app container restarted, 1 for a real finding (a sample with
 no Ready pod, or a restart, of any pod seen, old ones included), and 2 when the run cannot be trusted: malformed
 input, an errored poll, too few polls, or no Ready pod in the first poll.
 """
 
 import argparse
+from datetime import datetime, timezone
 import json
 import os
 import subprocess
@@ -79,6 +83,75 @@ def sample(namespace: str, selector: str, out: str, stop_file: str, interval: fl
             time.sleep(interval)
 
 
+def _when(text) -> "datetime":
+    return datetime.fromisoformat(str(text).replace("Z", "+00:00"))
+
+
+def _kubectl_json(namespace: str, *args: str) -> dict:
+    out = subprocess.run(["kubectl", "get", *args, "-n", namespace, "-o", "json"],
+                         capture_output=True, text=True, timeout=60, check=True).stdout
+    return json.loads(out)
+
+
+def snapshot(namespace: str, out: str) -> int:
+    """The moment the rollout window opens, and each container's restart count by pod UID, for `window-check`."""
+    try:
+        pods = _kubectl_json(namespace, "pods")["items"]
+    except Exception as exc:  # noqa: BLE001
+        print(f"rollout_gap: cannot snapshot pods: {exc}", file=sys.stderr)
+        return 2
+    state = {
+        "start": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+        "pods": {p["metadata"]["uid"]: {c["name"]: c.get("restartCount", 0) for c in p.get("status", {}).get("containerStatuses", [])}
+                 for p in pods},
+    }
+    with open(out, "w", encoding="utf-8") as handle:
+        json.dump(state, handle)
+    return 0
+
+
+def window_findings(state: dict, events: list, pods: list) -> list:
+    """What went wrong inside the window: an Evicted event at or after the start, or an OOMKilled container whose
+    termination is in the window, whose restart count grew in it, or that belongs to a pod created in it. History from
+    before the window (an install-time OOM that recovered, an old eviction) is not a finding."""
+    start = _when(state["start"])
+    found = []
+    for event in events:
+        if event.get("reason") != "Evicted":
+            continue
+        stamp = event.get("lastTimestamp") or event.get("eventTime") or event.get("metadata", {}).get("creationTimestamp")
+        if stamp is None or _when(stamp) >= start:
+            found.append(f"eviction of {event.get('involvedObject', {}).get('name')}")
+    for pod in pods:
+        uid, name = pod["metadata"]["uid"], pod["metadata"].get("name")
+        before = state["pods"].get(uid)
+        for status in pod.get("status", {}).get("containerStatuses", []):
+            terminated = [t for t in (status.get("lastState", {}).get("terminated"), status.get("state", {}).get("terminated"))
+                          if t and t.get("reason") == "OOMKilled"]
+            if not terminated:
+                continue
+            grew = before is not None and status.get("restartCount", 0) > before.get(status["name"], 0)
+            in_window = any(t.get("finishedAt") is None or _when(t["finishedAt"]) >= start for t in terminated)
+            if before is None or grew or in_window:
+                found.append(f"OOMKilled {status['name']} in {name}")
+    return found
+
+
+def window_check(namespace: str, path: str) -> int:
+    try:
+        with open(path, encoding="utf-8") as handle:
+            state = json.load(handle)
+        events = _kubectl_json(namespace, "events")["items"]
+        pods = _kubectl_json(namespace, "pods")["items"]
+        found = window_findings(state, events, pods)
+    except Exception as exc:  # noqa: BLE001
+        print(f"rollout_gap: cannot check the window: {exc}", file=sys.stderr)
+        return 2
+    for item in found:
+        print(f"rollout_gap: {item} during the rollout", file=sys.stderr)
+    return 1 if found else 0
+
+
 def judge(rows: list, min_samples: int = DEFAULT_MIN_SAMPLES) -> tuple:
     """(exit code, message)."""
     capped = any(isinstance(r, dict) and r.get("settle_cap") for r in rows)
@@ -138,9 +211,17 @@ def main(argv: list) -> int:
     c = sub.add_parser("check")
     c.add_argument("samples")
     c.add_argument("--min-samples", type=int, default=DEFAULT_MIN_SAMPLES)
+    n = sub.add_parser("snapshot")
+    n.add_argument("namespace"), n.add_argument("out")
+    w = sub.add_parser("window-check")
+    w.add_argument("namespace"), w.add_argument("snapshot")
     args = parser.parse_args(argv[1:])
     if args.cmd == "sample":
         return sample(args.namespace, args.selector, args.out, args.stop_file, args.interval, args.settle)
+    if args.cmd == "snapshot":
+        return snapshot(args.namespace, args.out)
+    if args.cmd == "window-check":
+        return window_check(args.namespace, args.snapshot)
     return check(args.samples, args.min_samples)
 
 

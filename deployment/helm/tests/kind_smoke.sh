@@ -488,7 +488,7 @@ if [[ "$VARIANT" == "neo4j-kafka" ]]; then parsing_liveness; fi
 # a second node to use.
 rollout_keeps_ready() {
   local label="app.kubernetes.io/instance=${RELEASE},app.kubernetes.io/component=main"
-  local samples="$WORK/rollout.jsonl" stop="$WORK/rollout.stop" tool
+  local samples="$WORK/rollout.jsonl" stop="$WORK/rollout.stop" window="$WORK/rollout.window.json" tool
   tool="${ROLLOUT_GAP_TOOL:-$(dirname "${BASH_SOURCE[0]}")/rollout_gap.py}"
   local interval="${ROLLOUT_POLL_INTERVAL:-2}" min_polls="${ROLLOUT_MIN_POLLS:-10}"
   helm upgrade "$RELEASE" "$CHART" --namespace "$NAMESPACE" --reuse-values \
@@ -497,6 +497,7 @@ rollout_keeps_ready() {
   kubectl rollout status "deploy/${RELEASE}" -n "$NAMESPACE" --timeout "$HELM_TIMEOUT" >/dev/null \
     || die "rollout_keeps_ready: the 2-replica app did not settle"
   rm -f "$samples" "$stop"
+  python3 "$tool" snapshot "$NAMESPACE" "$window" || die "rollout_keeps_ready: cannot snapshot the pods"
   python3 "$tool" sample "$NAMESPACE" "$label" "$samples" "$stop" --interval "$interval" &
   local sampler=$! rc=0
   # Disk and memory at the rollout's peak: a runner that is short of either shows up here, not as a mystery timeout.
@@ -519,11 +520,9 @@ rollout_keeps_ready() {
   wait "$sampler" || die "rollout_keeps_ready: the sampler failed"
   [[ "$rc" -eq 0 ]] || die "rollout_keeps_ready: the upgrade did not complete (${rc})"
   python3 "$tool" check "$samples" --min-samples "$min_polls" || die "rollout_keeps_ready: the rollout was not available or not observed (exit $?)"
-  [[ -z "$(kubectl get events -n "$NAMESPACE" --field-selector reason=Evicted -o name 2>/dev/null)" ]] \
-    || die "rollout_keeps_ready: a pod was evicted during the rollout"
-  if kubectl get pods -n "$NAMESPACE" -o jsonpath='{range .items[*].status.containerStatuses[*]}{.lastState.terminated.reason}{"\n"}{end}' 2>/dev/null | grep -qx OOMKilled; then
-    die "rollout_keeps_ready: a container was OOMKilled during the rollout"
-  fi
+  # Only this window counts: an install-time OOM that recovered, or an old eviction event, is history.
+  python3 "$tool" window-check "$NAMESPACE" "$window" \
+    || die "rollout_keeps_ready: a pod was evicted or OOMKilled during the rollout (exit $?)"
   echo "${LOG_PREFIX}: rollout_keeps_ready ok"
 }
 if [[ "$VARIANT" == "eks" || "${SMOKE_ROLLOUT:-}" == "1" ]]; then rollout_keeps_ready; fi
