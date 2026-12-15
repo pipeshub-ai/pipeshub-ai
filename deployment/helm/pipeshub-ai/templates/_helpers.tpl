@@ -940,7 +940,7 @@ storeTlsCaPath in every pod that connects to a store; a store with TLS on verifi
 {{- end }}
 {{- end }}
 {{- range $store := list "neo4j" "qdrant" }}
-{{- if include (printf "pipeshub-ai.%sTls" $store) $ }}
+{{- if eq $store "neo4j" | ternary (include "pipeshub-ai.neo4jTls" $) (include "pipeshub-ai.qdrantTls" $) }}
 {{- if not (index $.Values $store).tls.certSecretName }}
 {{- fail (printf "%s.tls.enabled needs %s.tls.certSecretName: a kubernetes.io/tls Secret (tls.crt, tls.key) for the server" $store $store) }}
 {{- end }}
