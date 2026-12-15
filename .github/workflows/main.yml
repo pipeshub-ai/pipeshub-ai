@@ -327,6 +327,16 @@ jobs:
             echo "No Docker Compose deployment files changed, skipping validation."
           fi
 
+          # The store telemetry guard reads every Compose file in the tree (integration-test stacks included),
+          # so any changed YAML file can break it.
+          COMPOSE_FILES=$(git diff --name-only "$MERGE_BASE" -- \
+            '*.yml' '*.yaml' 'deployment/docker-compose/tests/store_telemetry_test.py' || true)
+          if [ -n "$COMPOSE_FILES" ]; then
+            echo "compose=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "compose=false" >> "$GITHUB_OUTPUT"
+          fi
+
       - name: Validate MongoDB compose stability settings
         if: steps.changes.outputs.changed == 'true'
         run: bash deployment/docker-compose/tests/mongodb_stability_test.sh
@@ -338,6 +348,21 @@ jobs:
       - name: Validate code-sandbox variables
         if: steps.changes.outputs.changed == 'true'
         run: bash deployment/docker-compose/tests/compose_sandbox_env_test.sh
+
+      - name: Set up Python
+        if: steps.changes.outputs.compose == 'true'
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.12'
+
+      # The runner's python3 has no PyYAML, and the telemetry guard imports it.
+      - name: Install PyYAML
+        if: steps.changes.outputs.compose == 'true'
+        run: backend/python/requirements/install.sh tools
+
+      - name: Store telemetry is off in every Compose file
+        if: steps.changes.outputs.compose == 'true'
+        run: python3 deployment/docker-compose/tests/store_telemetry_test.py
 
       # installer_test.sh has existed with ~184 assertions and was not run by
       # any workflow. It needs neither Docker nor network, so there is no

@@ -61,6 +61,8 @@ services:
   qdrant:
     image: qdrant/qdrant:v1.20.2@sha256:d277592721d2e3b73f9b797b53cf05e6a5bb2134f6d13fdbda4ca51782afbcac
     environment:
+      # Qdrant reports anonymous usage to telemetry.qdrant.io unless this is set.
+      - QDRANT__TELEMETRY_DISABLED=true
       - QDRANT__SERVICE__GRPC_PORT=6334
       - QDRANT__SERVICE__HTTP_PORT=6333
     ports:

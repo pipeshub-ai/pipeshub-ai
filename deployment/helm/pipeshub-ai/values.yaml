@@ -1074,6 +1074,18 @@ mongodb:
     size: 8Gi
   arbiter:
     enabled: true  # Provides the quorum vote without storing a full data copy
+    # Its setup script runs mongosh too (see mongodb.extraVolumes below).
+    extraVolumes:
+      - name: mongosh-config
+        configMap:
+          name: '{{ .Release.Name }}-mongosh-config'
+    extraVolumeMounts:
+      - name: mongosh-config
+        mountPath: /etc/mongosh.conf
+        subPath: mongosh.conf
+        readOnly: true
+    podAnnotations:
+      checksum/mongosh-config: '{{ .Values.mongoshTelemetry | toString | sha256sum }}'
   podSecurityContext:
     enabled: true
     runAsNonRoot: true
@@ -1089,6 +1101,38 @@ mongodb:
   # subchart's admits any source and allows all egress, which would widen it.
   networkPolicy:
     enabled: false
+  # mongosh's usage reporting, for every MongoDB container this chart or the subchart runs (probes, setup
+  # scripts, the initiate job, an operator's shell). false writes forceDisableTelemetry: true into the
+  # chart's mongosh-config (templates/mongosh-config.yaml); true turns reporting back on.
+  mongoshTelemetry: false
+  # /etc/mongosh.conf is a subPath mount, which a running pod never re-reads: this annotation replaces the
+  # members' pods when mongoshTelemetry changes (likewise under arbiter and hidden). Keep it when adding your own.
+  podAnnotations:
+    checksum/mongosh-config: '{{ .Values.mongoshTelemetry | toString | sha256sum }}'
+  # The subchart's probes and setup scripts run mongosh; this mounts the chart's mongosh-config. Keep it when
+  # adding your own.
+  extraVolumes:
+    - name: mongosh-config
+      configMap:
+        name: '{{ .Release.Name }}-mongosh-config'
+  extraVolumeMounts:
+    - name: mongosh-config
+      mountPath: /etc/mongosh.conf
+      subPath: mongosh.conf
+      readOnly: true
+  # Hidden members (hidden.enabled) read only these, not mongodb.extraVolumes above.
+  hidden:
+    extraVolumes:
+      - name: mongosh-config
+        configMap:
+          name: '{{ .Release.Name }}-mongosh-config'
+    extraVolumeMounts:
+      - name: mongosh-config
+        mountPath: /etc/mongosh.conf
+        subPath: mongosh.conf
+        readOnly: true
+    podAnnotations:
+      checksum/mongosh-config: '{{ .Values.mongoshTelemetry | toString | sha256sum }}'
 
 redis:
   # The API needs Redis 6.2 or later: it takes single-use sign-in codes with GETDEL.
@@ -1216,6 +1260,9 @@ arango:
     tag: 3.12.4
     digest: "sha256:b7cc8dbf5f24c0fe235b6e50a26dbcfaebaf9abe0d322acefcf3dab63b5a0102"
     pullPolicy: IfNotPresent
+  # ArangoDB before 3.12.10 serves deployment telemetrics that arangosh fetches and sends to the vendor; false
+  # switches the server API off (--server.telemetrics-api), so no shell has anything to send.
+  telemetricsApi: false
   resources:
     limits:
       cpu: 2000m
@@ -1517,6 +1564,8 @@ qdrant:
     QDRANT__STORAGE__OPTIMIZERS__MEMMAP_THRESHOLD: "10000"  # KB, not points: memory-map any segment over 10 MB
     QDRANT__STORAGE__WAL__WAL_CAPACITY_MB: "32"
     QDRANT__CLUSTER__CONSENSUS__MAX_MESSAGE_QUEUE_SIZE: "1000"
+    # Qdrant reports anonymous usage to telemetry.qdrant.io unless this is set. "false" turns reporting back on.
+    QDRANT__TELEMETRY_DISABLED: "true"
   # Empty follows `hardened` (pipeshub-ai.qdrantPodSecurityContext): hardened
   # runs the -unprivileged image as uid 1000 (SEC-D-10), non-root from the start,
   # so use it on a new volume; compatibility runs it as root, as the chart's
@@ -1598,6 +1647,10 @@ neo4j:
     NEO4J_dbms_cypher_min__replan__interval: "30m"
     # Transaction logs are read only to recover after a crash: keep two files, not the default of days of them.
     NEO4J_db_tx__log_rotation_retention__policy: "2 files"
+    # Both default to true in Neo4j 5: the server's usage report to Neo4j, and Neo4j Browser's usage analytics.
+    # Setting names are checked at start (strict validation): a misspelled one stops Neo4j.
+    NEO4J_dbms_usage__report_enabled: "false"
+    NEO4J_client_allow__telemetry: "false"
 
 # Parsing in its own pods (off by default; the chart then renders exactly as
 # without this block). When enabled, a Deployment and ClusterIP Service named

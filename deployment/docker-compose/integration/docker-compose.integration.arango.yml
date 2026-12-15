@@ -743,6 +743,8 @@ services:
   arango:
     <<: *hardened
     image: arangodb:3.12.4@sha256:b7cc8dbf5f24c0fe235b6e50a26dbcfaebaf9abe0d322acefcf3dab63b5a0102
+    # ArangoDB before 3.12.10 serves telemetrics that arangosh sends to the vendor; this switches the API off.
+    command: ["arangod", "--server.telemetrics-api=false"]
     ulimits:
       nofile:
         soft: 65536
@@ -983,6 +985,8 @@ services:
       - qdrant-storage-guard
       - ./entrypoint.sh
     environment:
+      # Qdrant reports anonymous usage to telemetry.qdrant.io unless this is set.
+      - QDRANT__TELEMETRY_DISABLED=true
       - PIPESHUB_QDRANT_STORAGE_VERSION=${PIPESHUB_QDRANT_STORAGE_VERSION:-}
       - QDRANT__SERVICE__API_KEY=${QDRANT_API_KEY:-your_qdrant_secret_api_key}
       # Performance optimizations

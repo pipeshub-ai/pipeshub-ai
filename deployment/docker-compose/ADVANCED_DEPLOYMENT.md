@@ -140,6 +140,18 @@ All variables are optional. When set, they suppress the corresponding interactiv
 | `QDRANT_MEMORY_LIMIT` | memory ceiling for the Qdrant container; size it from [vector DB sizing](../../docs/deployment/vector-db-sizing.md) | `6G` |
 | `TELEMETRY_COLLECTION_FLAG` | `true` \| `false` — product metrics/event collection in every service; `false` turns all telemetry code off | empty: on |
 
+The stores' own usage reporting is off in every Compose file, whatever `TELEMETRY_COLLECTION_FLAG` says: Qdrant
+(`QDRANT__TELEMETRY_DISABLED=true`), Neo4j (`NEO4J_dbms_usage__report_enabled=false`, `NEO4J_client_allow__telemetry=false`),
+ArangoDB (`arangod --server.telemetrics-api=false`) and mongosh: scripted runs such as the healthcheck skip it in
+any Docker container, and the MongoDB service in `docker-compose.yml` (and every file that extends it) writes
+`/etc/mongosh.conf` with `forceDisableTelemetry: true` so an interactive shell reports nothing either. Redis has none. To turn one back on, override the variable or command in a Compose
+override file. `tests/store_telemetry_test.py` checks every Compose file.
+
+Next.js reports nothing either. The image builds the dashboard with `next build` and the hot-reload container runs
+`next dev`; both set `NEXT_TELEMETRY_DISABLED=1`, so building an image sends no usage data to Vercel. The installed app
+serves the built pages from the Node service and runs no Next.js process. `scripts/test_next_telemetry.py` checks every
+Dockerfile stage and script that runs Next.js.
+
 ### App container memory
 
 On a fresh install the installer sizes `APP_MEMORY_LIMIT` from what the machine
