@@ -1020,6 +1020,17 @@ dockerProxyToken: ""
 secretKeyNext: ""
 secretKeyPrevious: ""
 
+# TLS to the data stores. The CA that signed the stores' server certificates, mounted read-only at
+# /etc/pipeshub/store-tls/ca.crt in every pod that connects to a store (and in the chart's own Redis and
+# MongoDB, which verify each other's replication links with it). Required by mongodb.builtin.tls and
+# redis.builtin.tls; for an external Redis, redis.clientTls.caPath defaults to this file once it is set.
+# Clients refuse anything below TLS 1.2 and verify the server's certificate and name.
+storeTls:
+  ca:
+    secretName: ""      # a Secret holding the CA certificate (a cert-manager Certificate's Secret works)
+    configMapName: ""   # or a ConfigMap; set one of the two
+    key: ca.crt
+
 mongodb:
   # Bitnami subchart. Existing installs keep this. New AWS installs set it false
   # and use mongodb.builtin instead (official mongo image, chart-owned StatefulSet).
@@ -1039,6 +1050,16 @@ mongodb:
     # `hardened`; off keeps the chart's earlier pods, whose entrypoint starts as
     # root and drops to mongodb itself.
     nonRoot: null
+    # TLS only (requireTLS, TLS 1.2 and later). certSecretName is a kubernetes.io/tls Secret (tls.crt,
+    # tls.key) signed by the storeTls.ca CA, whose certificate names, as DNS SANs:
+    #   <release>-mongodb, <release>-mongodb.<namespace>.svc.cluster.local,
+    #   <release>-mongodb-headless, <release>-mongodb-headless.<namespace>.svc.cluster.local,
+    #   *.<release>-mongodb-headless.<namespace>.svc.cluster.local (each member)
+    # Rotation: update the Secret, then restart the StatefulSet (mongod reads the file at start).
+    # The app's MONGO_URI then carries tls=true and that CA.
+    tls:
+      enabled: false
+      certSecretName: ""
     resources: {}
     nodeSelector: {}
     tolerations: []
@@ -1113,6 +1134,15 @@ redis:
       pullPolicy: IfNotPresent
     maxmemory: 2gb
     maxmemoryPolicy: noeviction
+    # TLS only on 6379 (no plaintext port; replication over TLS too; TLS 1.2 and 1.3). certSecretName is a
+    # kubernetes.io/tls Secret (tls.crt, tls.key) signed by the storeTls.ca CA, whose certificate names, as DNS SANs:
+    #   <release>-redis-master, <release>-redis-master.<namespace>.svc.cluster.local,
+    #   *.<release>-redis-replicas-headless.<namespace>.svc.cluster.local (each replica)
+    # Rotation: update the Secret, then restart the StatefulSets (redis-server reads the files at start).
+    # Every client then connects with rediss:// and verifies against that CA.
+    tls:
+      enabled: false
+      certSecretName: ""
     resources: {}
     persistence:
       size: 8Gi

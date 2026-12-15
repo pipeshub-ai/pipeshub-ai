@@ -4,6 +4,7 @@ import { readFileSync } from 'fs';
 import { hardenedProfile, securityProfile } from '../utils/security-profile';
 import { usesMongo } from '../repositories/store-select';
 import { usesInProcessCache } from '../services/redis.service';
+import { STORE_TLS_MIN_VERSION } from './store-tls';
 
 /**
  * SEC-D-06: every store the app uses must refuse a client without a credential. Compose and Helm start the bundled
@@ -190,6 +191,7 @@ export function redisAnonymousProbe(env: Env): AnonymousProbe {
             port,
             servername: host,
             ca,
+            minVersion: STORE_TLS_MIN_VERSION,
             rejectUnauthorized:
               (env.REDIS_TLS_REJECT_UNAUTHORIZED ?? 'true') !== 'false',
           })

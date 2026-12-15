@@ -103,6 +103,15 @@ describe('ClusterRedisProvider', () => {
     });
   });
 
+  it('refuses anything below TLS 1.2', () => {
+    const provider = new ClusterRedisProvider(
+      config({ tls: true, clusterEndpoints: ['clustercfg.example.amazonaws.com:6379'] }),
+    );
+    provider.createClient();
+    const [, clusterOptions] = capture.capturedClusterArgs[0];
+    expect(clusterOptions.redisOptions.tls.minVersion).to.equal('TLSv1.2');
+  });
+
   describe('dnsLookup under TLS', () => {
     it('passes the startup hostname through unresolved so SNI / cert checks see it', () => {
       const provider = new ClusterRedisProvider(

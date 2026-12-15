@@ -892,6 +892,74 @@ The volume and mount behind etcdEnv. Call the volume with (dict "root" . "client
 {{- end -}}
 
 {{/*
+TLS to the data stores. The CA that signed the stores' server certificates, from storeTls.ca, is mounted at
+storeTlsCaPath in every pod that connects to a store; a store with TLS on verifies its server against it.
+*/}}
+{{- define "pipeshub-ai.storeTlsCaDir" -}}/etc/pipeshub/store-tls{{- end -}}
+{{- define "pipeshub-ai.storeTlsCaPath" -}}{{ include "pipeshub-ai.storeTlsCaDir" . }}/ca.crt{{- end -}}
+
+{{- define "pipeshub-ai.storeTlsCaSet" -}}
+{{- $ca := (.Values.storeTls | default dict).ca | default dict -}}
+{{- if or $ca.secretName $ca.configMapName }}true{{ end -}}
+{{- end -}}
+
+{{- define "pipeshub-ai.redisBuiltinTls" -}}
+{{- if and .Values.redis.builtin.enabled ((.Values.redis.builtin.tls | default dict).enabled) }}true{{ end -}}
+{{- end -}}
+
+{{- define "pipeshub-ai.mongodbBuiltinTls" -}}
+{{- if and .Values.mongodb.builtin.enabled ((.Values.mongodb.builtin.tls | default dict).enabled) }}true{{ end -}}
+{{- end -}}
+
+{{/* Fails the render on a TLS setting that would start pods unable to connect, or connect without verifying. */}}
+{{- define "pipeshub-ai.validateStoreTls" -}}
+{{- $ca := (.Values.storeTls | default dict).ca | default dict -}}
+{{- if and $ca.secretName $ca.configMapName }}
+{{- fail "storeTls.ca: set secretName or configMapName, not both" }}
+{{- end }}
+{{- if and (include "pipeshub-ai.redisBuiltinTls" .) (eq (toString .Values.redis.clientTls.rejectUnauthorized) "false") }}
+{{- fail "redis.clientTls.rejectUnauthorized=false with redis.builtin.tls: the clients always verify the chart's Redis against storeTls.ca" }}
+{{- end }}
+{{- range $store := list "redis" "mongodb" }}
+{{- $builtin := (index $.Values $store).builtin }}
+{{- if and $builtin.enabled (($builtin.tls | default dict).enabled) }}
+{{- if not $builtin.tls.certSecretName }}
+{{- fail (printf "%s.builtin.tls.enabled needs %s.builtin.tls.certSecretName: a kubernetes.io/tls Secret (tls.crt, tls.key) for the server" $store $store) }}
+{{- end }}
+{{- if not (include "pipeshub-ai.storeTlsCaSet" $) }}
+{{- fail (printf "%s.builtin.tls.enabled needs storeTls.ca (secretName or configMapName): the CA the clients verify the server against" $store) }}
+{{- end }}
+{{- end }}
+{{- end }}
+{{- end -}}
+
+{{- define "pipeshub-ai.storeTlsMount" -}}
+{{- if include "pipeshub-ai.storeTlsCaSet" . }}
+- name: store-tls-ca
+  mountPath: {{ include "pipeshub-ai.storeTlsCaDir" . }}
+  readOnly: true
+{{- end }}
+{{- end -}}
+
+{{- define "pipeshub-ai.storeTlsVolume" -}}
+{{- if include "pipeshub-ai.storeTlsCaSet" . }}
+{{- $ca := .Values.storeTls.ca }}
+- name: store-tls-ca
+  {{- if $ca.secretName }}
+  secret:
+    secretName: {{ $ca.secretName | quote }}
+  {{- else }}
+  configMap:
+    name: {{ $ca.configMapName | quote }}
+  {{- end }}
+    items:
+      - key: {{ $ca.key | default "ca.crt" | quote }}
+        path: ca.crt
+    defaultMode: 0444
+{{- end }}
+{{- end -}}
+
+{{/*
 Redis client settings, for every process that reads the KV store or the broker.
 */}}
 {{- define "pipeshub-ai.redisEnv" -}}
@@ -929,7 +997,8 @@ component derives its own Redis ACL login from its key.
 {{- else if $ext.enabled }}
 {{- $_ := set $redis "host" "" }}
 {{- end }}
-{{- if and $ext.enabled $root.Values.redis.clientTls.enabled }}
+{{- $clientTls := or (and $ext.enabled $root.Values.redis.clientTls.enabled) (include "pipeshub-ai.redisBuiltinTls" $root) }}
+{{- if $clientTls }}
 {{- $_ := set $redis "scheme" "rediss" }}
 {{- end }}
 {{- $_ := set $redis "target" (printf "%s:%s" (get $redis "host") (get $redis "port")) }}
@@ -981,11 +1050,11 @@ component derives its own Redis ACL login from its key.
 - name: REDIS_PROVIDER_MODULE
   value: {{ $root.Values.redis.providerModule | default "" | quote }}
 - name: REDIS_TLS_ENABLED
-  value: {{ $root.Values.redis.clientTls.enabled | default false | quote }}
+  value: {{ or $root.Values.redis.clientTls.enabled (eq (include "pipeshub-ai.redisBuiltinTls" $root) "true") | quote }}
 - name: REDIS_TLS_REJECT_UNAUTHORIZED
   value: {{ $root.Values.redis.clientTls.rejectUnauthorized | default true | quote }}
 - name: REDIS_TLS_CA_PATH
-  value: {{ $root.Values.redis.clientTls.caPath | default "" | quote }}
+  value: {{ $root.Values.redis.clientTls.caPath | default (ternary (include "pipeshub-ai.storeTlsCaPath" $root) "" (eq (include "pipeshub-ai.storeTlsCaSet" $root) "true")) | quote }}
 {{- end -}}
 
 {{/*
@@ -2069,9 +2138,15 @@ adds what is specific to its role after it (the main pod: Node and the agent har
                 secretKeyRef:
                   name: {{ include "pipeshub-ai.mongodbSecretName" . }}
                   key: mongodb-password
+            {{- if include "pipeshub-ai.mongodbBuiltinTls" . }}
+            {{- $mongoRsParam = printf "%s&tls=true&tlsCAFile=%s" $mongoRsParam (include "pipeshub-ai.storeTlsCaPath" .) }}
+            {{- end }}
             - name: MONGO_URI
               value: "mongodb://$(MONGO_USERNAME):$(MONGO_PASSWORD)@{{ $mongoHost }}:27017/?authSource=admin{{ $mongoRsParam }}"
             {{- else }}
+            {{- if include "pipeshub-ai.mongodbBuiltinTls" . }}
+            {{- $mongoRsParam = printf "%s&tls=true&tlsCAFile=%s" $mongoRsParam (include "pipeshub-ai.storeTlsCaPath" .) }}
+            {{- end }}
             - name: MONGO_URI
               value: "mongodb://{{ $mongoHost }}:27017/{{ if $mongoRsParam }}?{{ trimPrefix "&" $mongoRsParam }}{{ end }}"
             {{- end }}
