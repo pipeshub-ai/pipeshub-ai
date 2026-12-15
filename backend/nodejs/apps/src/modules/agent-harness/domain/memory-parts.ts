@@ -94,20 +94,21 @@ const LONE_SURROGATE =
 
 /**
  * Every string (and key) of `value` with each lone surrogate replaced by U+FFFD, as both stores' UTF-8 encoders write
- * it: canonical JSON refuses a lone surrogate, and one message must never stop its conversation's registration. Values
- * that are not plain (a date, an id with `toJSON`) pass as they are.
+ * it, and U+0000 removed, as the stores compare text (PostgreSQL cannot keep it): canonical JSON refuses a lone
+ * surrogate, and one message must never stop its conversation's registration. Values that are not plain (a date, an
+ * id with `toJSON`) pass as they are.
  */
+const textOf = (text: string): string =>
+  text.replace(LONE_SURROGATE, '\uFFFD').replaceAll('\u0000', '');
+
 function wellFormed(value: unknown): unknown {
-  if (typeof value === 'string') return value.replace(LONE_SURROGATE, '\uFFFD');
+  if (typeof value === 'string') return textOf(value);
   if (Array.isArray(value)) return value.map(wellFormed);
   if (value === null || typeof value !== 'object') return value;
   const proto: unknown = Object.getPrototypeOf(value);
   if (proto !== Object.prototype && proto !== null) return value;
   return Object.fromEntries(
-    Object.entries(value).map(([k, v]) => [
-      k.replace(LONE_SURROGATE, '\uFFFD'),
-      wellFormed(v),
-    ]),
+    Object.entries(value).map(([k, v]) => [textOf(k), wellFormed(v)]),
   );
 }
 

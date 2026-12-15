@@ -176,6 +176,11 @@ describe('memory parts (MEM-V2 V1.1 PR 3)', () => {
       expect(registrationOf('s', 'u', { messageId: 'm', messageType: 'user_query', content: 'x', createdAt: 1, foreignTurn: true }, state)).to.equal(null);
       expect(registrationOf('s', 'u', { messageId: 'm', messageType: 'user_query', content: 'x' }, state)).to.equal(null);
       expect(contentHashOf({ content: 'x', parts: [] })).to.equal(contentHashOf({ content: 'x' }));
+      // U+0000 is not text: the stores compare without it and PostgreSQL cannot keep it (review of #8109).
+      expect(contentHashOf({ content: 'edi\u0000ted' })).to.equal(contentHashOf({ content: 'edited' }));
+      expect(contentKeyOf({ authorId: 'u', speaker: 'user', saidAt: 1, text: 'a\u0000b' })).to.equal(
+        contentKeyOf({ authorId: 'u', speaker: 'user', saidAt: 1, text: 'ab' }),
+      );
     });
   });
 

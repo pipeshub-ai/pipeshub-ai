@@ -2,12 +2,12 @@
  "generatedBy": "scripts/harness_test_inventory.py",
  "componentMap": "docs/test-plan/data/components.json",
  "harnessTestFiles": 2160,
- "claimedTestFiles": 4590,
- "claimedTests": 50202,
+ "claimedTestFiles": 4591,
+ "claimedTests": 50208,
  "claimedFilesByLevel": {
   "cohesion": 64,
   "component": 41,
-  "contract": 152,
+  "contract": 153,
   "deployment": 86,
   "e2e-browser": 105,
   "e2e-client": 1,
@@ -9978,15 +9978,15 @@
    "id": "MEM",
    "name": "Governed memory",
    "status": "built, off by default (policy unset)",
-   "files": 29,
-   "tests": 265,
+   "files": 30,
+   "tests": 271,
    "filesByLevel": {
-    "contract": 1,
+    "contract": 2,
     "integration": 6,
     "unit": 22
    },
    "testsByLevel": {
-    "contract": 16,
+    "contract": 22,
     "integration": 7,
     "unit": 242
    },
@@ -10118,6 +10118,12 @@
      "level": "contract",
      "markers": [],
      "tests": 16
+    },
+    {
+     "path": "backend/nodejs/apps/tests/modules/agent-harness/support/part-registry-contract.ts",
+     "level": "contract",
+     "markers": [],
+     "tests": 6
     },
     {
      "path": "backend/nodejs/apps/tests/modules/agent-harness/turn-memories-controller.test.ts",
@@ -33284,7 +33290,6 @@
   "backend/nodejs/apps/tests/contracts/golden-normalize.test.ts",
   "backend/nodejs/apps/tests/contracts/ma1-child-spawned.test.ts",
   "backend/nodejs/apps/tests/contracts/uxrb1-planned-run.test.ts",
-  "backend/nodejs/apps/tests/modules/agent-harness/support/part-registry-contract.ts",
   "backend/python/tests/cohesion/test_ai_mode_contract.py",
   "backend/python/tests/cohesion/test_ai_mode_provider_targets.py",
   "backend/python/tests/cohesion/test_c24_selection_parity.py",

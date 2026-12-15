@@ -295,15 +295,26 @@ export class ConversationWriteAnalysis {
     const module = symbol && symbol.flags & ts.SymbolFlags.Alias ? this.checker.getAliasedSymbol(symbol) : symbol;
     if (module === undefined || !(module.flags & ts.SymbolFlags.Module)) return false;
     return this.checker.getExportsOfModule(module).some((e) => {
+      // `export type { … }`: the alias resolves to the model's value symbol, but nothing at run time names it.
+      if (this.typeOnlyAlias(e)) return false;
       const value = e.flags & ts.SymbolFlags.Alias ? this.checker.getAliasedSymbol(e) : e;
       return (value.flags & ts.SymbolFlags.Value) !== 0 && this.isModelType(this.checker.getTypeOfSymbolAtLocation(value, at));
     });
   }
 
+  /** An alias declared type-only anywhere along its re-export chain. */
+  private typeOnlyAlias(symbol: ts.Symbol): boolean {
+    for (let at: ts.Symbol | undefined = symbol, depth = 0; at && at.flags & ts.SymbolFlags.Alias && depth < 16; depth += 1) {
+      if ((at.declarations ?? []).some((d) => ts.isTypeOnlyImportOrExportDeclaration(d))) return true;
+      at = this.checker.getImmediateAliasedSymbol(at);
+    }
+    return false;
+  }
+
   /** Whether `id` names, past any re-export, a conversation model value (not a type). */
   private isModelValue(id: ts.Identifier): boolean {
     const symbol = this.checker.getSymbolAtLocation(id);
-    if (symbol === undefined) return false;
+    if (symbol === undefined || this.typeOnlyAlias(symbol)) return false;
     const aliased = symbol.flags & ts.SymbolFlags.Alias ? this.checker.getAliasedSymbol(symbol) : symbol;
     return (aliased.flags & ts.SymbolFlags.Value) !== 0 && this.isModelType(this.checker.getTypeOfSymbolAtLocation(aliased, id));
   }
