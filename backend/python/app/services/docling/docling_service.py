@@ -29,6 +29,7 @@ from app.modules.parsers.pdf.docling_processor import (
     lanes_active,
     lease_scope,
     models_state,
+    pdfs_convert_in_worker_processes,
     preload_enabled,
     preload_seconds,
 )
@@ -106,6 +107,11 @@ class DoclingService:
             return
         if docling_worker_count() > 1:
             self.logger.warning("DOCLING_PRELOAD_MODELS is ignored: DOCLING_UVICORN_WORKERS is above 1, each worker loads its own")
+            return
+        if pdfs_convert_in_worker_processes():
+            self.logger.warning(
+                "DOCLING_PRELOAD_MODELS is ignored: LOCAL_DOCLING_PARSE_WORKERS is above 1, each PDF worker loads its own"
+            )
             return
         task = spawn_detached(self.processor.warm_up(), name="docling-preload")
 

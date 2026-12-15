@@ -118,6 +118,28 @@ async def test_more_than_one_docling_worker_turns_the_preload_off(monkeypatch: p
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(("parse_workers", "preloaded"), [(2, False), (1, True)])
+async def test_pdfs_converted_in_worker_processes_turn_the_preload_off(
+    monkeypatch: pytest.MonkeyPatch, parse_workers: int, preloaded: bool,
+) -> None:
+    """With the spawn pool every PDF converts in a worker that loads its own models: the service's copy would only hold
+    memory. One uvicorn worker converting in process keeps the preload."""
+    monkeypatch.setenv(dp.PRELOAD_ENV, "true")
+    monkeypatch.setenv("DOCLING_UVICORN_WORKERS", "1")
+    monkeypatch.setattr(dp, "LOCAL_DOCLING_PARSE_WORKERS", parse_workers)
+    calls: list[int] = []
+
+    async def warm() -> None:
+        calls.append(1)
+
+    _processor_with(monkeypatch, warm)
+    service = _service(warm)
+    await service.initialize()
+    assert calls == ([1] if preloaded else [])
+    assert service.logger.warning.called is not preloaded
+
+
+@pytest.mark.asyncio
 async def test_the_warm_up_runs_off_the_loop_and_marks_the_models_loaded(monkeypatch: pytest.MonkeyPatch) -> None:
     seen: dict[str, object] = {}
     converter = MagicMock()

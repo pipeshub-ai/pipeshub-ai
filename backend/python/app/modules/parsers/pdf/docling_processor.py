@@ -352,6 +352,12 @@ def preload_seconds() -> float:
     return value if value > 0 else DEFAULT_PRELOAD_SECONDS
 
 
+def pdfs_convert_in_worker_processes() -> bool:
+    """Whether this process sends its PDF conversions to the spawned pool (``LOCAL_DOCLING_PARSE_WORKERS`` above 1). Each
+    pool worker builds its own converter, so PDF models loaded here would serve no conversion."""
+    return LOCAL_DOCLING_PARSE_WORKERS > 1
+
+
 def docling_worker_count() -> int:
     try:
         return max(1, int(os.environ.get("DOCLING_UVICORN_WORKERS", "1")))
