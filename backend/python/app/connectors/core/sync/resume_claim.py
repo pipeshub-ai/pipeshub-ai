@@ -384,6 +384,11 @@ class ResumeClaimStore:
                 self._recoveries += 1
                 self._errors = 0
                 self._mark = self._last_ok = time.monotonic()
+                # A lease that lapsed while the store was down lapsed because its holder could not renew or finish, not
+                # because the holder died: its finish is queued behind the store's answer. Trouble is counted from the
+                # moment the store answers again, not from its last failed call (which is one trip ago), so a claim that
+                # wins such a lease in the lease's length after this is given back for the holder to write its marker.
+                self._last_error_at = self._mark
                 self._tripped = False
                 self.logger.warning("Boot resume claim store answers again; the connectors that waited carry on with the claim")
                 event.set()

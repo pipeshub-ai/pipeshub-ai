@@ -705,6 +705,34 @@ async def test_a_store_that_stops_answering_for_a_few_seconds_is_ridden_out_and_
     assert not [m for m in messages if "are parked for up to" in m], "the breaker stayed shut"
 
 
+@pytest.mark.timeout(300)
+async def test_a_primary_that_turns_read_only_for_a_few_seconds_is_ridden_out_and_resumes_nothing_twice(
+    redis_config, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """``REPLICAOF`` on the real server: it answers reads and refuses every write with ``READONLY``, as a primary does
+    while a failover demotes it. The claim, renew and finish scripts all write, so each fails with a server error on a
+    live connection, not a refused one; the calls are asked again until the server is a primary again."""
+    config, client, created = redis_config
+    monkeypatch.setenv("CONNECTOR_RESUME_LEASE_SECONDS", "20")
+    ids = _ids(created, 160)
+    pods = _Pods()
+    async with _DelayProxy(config.host, config.port, delay=0.5) as port:
+        async def demote() -> None:
+            await asyncio.sleep(4)
+            await client.execute_command("REPLICAOF", "127.0.0.1", 1)  # nothing answers there: stays a replica
+            await asyncio.sleep(5)
+            await client.execute_command("REPLICAOF", "NO", "ONE")
+
+        demoter = asyncio.create_task(demote())
+        try:
+            await asyncio.wait_for(pods.boot(RedisConfig(host="127.0.0.1", port=port), ids, processes=2, orgs=8), 250)
+        finally:
+            await demoter
+            await client.execute_command("REPLICAOF", "NO", "ONE")
+    duplicated = len(pods.runs) - len(set(pods.runs))
+    assert set(pods.runs) == set(ids) and duplicated == 0, f"{duplicated} connectors started twice"
+
+
 @pytest.mark.timeout(400)
 @pytest.mark.parametrize(
     ("leg", "outage", "trigger", "duplicates_allowed"),

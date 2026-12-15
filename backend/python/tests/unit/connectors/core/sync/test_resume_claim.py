@@ -1596,6 +1596,22 @@ class TestParkedConnectors:
                 handle.heartbeat.cancel()
             await store.close()
 
+    async def test_trouble_is_counted_from_the_moment_the_store_answers_again(self) -> None:
+        """The last failed call is one trip ago by then: a claim that takes a lease lapsed during the outage in the
+        lease's length after the answer must still be given back, or it starts what its holder already started."""
+        with patch("app.connectors.core.sync.resume_claim._PARK_GRACE_SECONDS", 3.0), patch(
+            "app.connectors.core.sync.resume_claim._PROBE_EVERY_SECONDS", 0.02
+        ):
+            store = self._store(down_for=0.3)
+            store.lease_seconds = 5
+            for i in range(3):
+                await store.claim(f"c{i}", "t", 0)
+            store._last_error_at = time.monotonic() - 100  # the last failed call, long before the park ends
+            assert not store.had_trouble_within(store.lease_seconds)
+            assert await asyncio.wait_for(store.wait_recovered(), 3) is True
+            assert store.had_trouble_within(store.lease_seconds)
+            await store.close()
+
     async def test_a_store_silent_for_the_whole_grace_sends_them_on_unclaimed_and_says_so_once(
         self, caplog: pytest.LogCaptureFixture
     ) -> None:
@@ -1615,6 +1631,7 @@ class TestParkedConnectors:
             "app.connectors.core.sync.resume_claim._MAX_CONNECTORS_IN_FLIGHT", 1
         ):
             store = self._store(down_for=0.5)
+            store.lease_seconds = 0.2  # a claim right after the store answers waits half a lease once
             claim = ResumeClaim(_LOG, store)
             claim._admit = asyncio.Semaphore(1)
             order: list[str] = []
