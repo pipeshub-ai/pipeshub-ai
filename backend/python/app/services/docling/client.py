@@ -5,6 +5,8 @@ import logging
 import os
 from typing import TYPE_CHECKING, Any, Optional
 
+from app.config.constants.service import TokenScopes
+from app.core.org_context import bound_org_id
 from app.exceptions.indexing_exceptions import DocumentProcessingError, IndexingError
 from app.models.blocks import BlocksContainer
 from app.services.base_client import (
@@ -27,6 +29,7 @@ if TYPE_CHECKING:
 
     import httpx
 
+    from app.config.configuration_service import ConfigurationService
     from app.services.messaging.backpressure import BackpressureCoordinator
 from docling_core.types.doc.document import DoclingDocument
 
@@ -172,6 +175,7 @@ class DoclingClient(BaseServiceClient):
         max_retries: int = 3,
         retry_delay: float = 1.0,
         backpressure_coordinator: "BackpressureCoordinator | None" = None,
+        config_service: "ConfigurationService | None" = None,
     ) -> None:
         from app.modules.parse_engine import wiring as parse_wiring
 
@@ -194,6 +198,8 @@ class DoclingClient(BaseServiceClient):
             backpressure_coordinator=(
                 None if isolated else backpressure_coordinator or get_default_backpressure_coordinator()
             ),
+            config_service=config_service,
+            service_scope=TokenScopes.DOCUMENT_PARSE,
         )
         self.timeout = timeout
         self._limiter = None
@@ -237,6 +243,7 @@ class DoclingClient(BaseServiceClient):
             files={"file": (record_name, pdf_binary, "application/pdf")},
             data=form_data,
             operation="parse_pdf",  # no name: this text rides on the cause of every failure
+            org_id=bound_org_id(),
             extra_headers=self._class_headers() if self._limiter is not None else None,
         )
         if self._limiter is not None:
