@@ -2,6 +2,7 @@
 
 import asyncio
 import json
+import os
 import signal
 import sys
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -10,6 +11,12 @@ import pytest
 from fastapi.responses import JSONResponse
 
 from tests.support.log_capture import assert_not_logged_mock
+
+
+def _clear_artifacts_path(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Drop ``DOCLING_ARTIFACTS_PATH`` under every casing: the code that reads it matches the name case-insensitively."""
+    for key in [k for k in os.environ if k.upper() == "DOCLING_ARTIFACTS_PATH"]:
+        monkeypatch.delenv(key)
 
 
 @pytest.fixture(autouse=True)
@@ -262,7 +269,7 @@ class TestLifespan:
         from app.ai_mode.prefetch import PREFETCH_COMMAND
         from app.docling_main import lifespan
 
-        monkeypatch.delenv("DOCLING_ARTIFACTS_PATH", raising=False)
+        _clear_artifacts_path(monkeypatch)
         if offline:
             monkeypatch.setenv("HF_HUB_OFFLINE", "1")
         else:
@@ -296,6 +303,7 @@ class TestLifespan:
         from app.docling_main import lifespan
 
         monkeypatch.setenv("HF_HUB_OFFLINE", "1")
+        _clear_artifacts_path(monkeypatch)
         monkeypatch.setenv("DOCLING_ARTIFACTS_PATH", "/srv/models")
         mock_container = _make_container()
         mock_container.config_service.return_value.close = AsyncMock()
