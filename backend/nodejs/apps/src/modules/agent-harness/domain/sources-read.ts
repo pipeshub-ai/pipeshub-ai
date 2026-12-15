@@ -8,6 +8,7 @@
  * Public web results name no record and are left out. An item that names no record, a list past `MAX_SOURCES_READ`, or
  * a child run too deep to read leaves it incomplete: another person's answer is then unconfirmed for them.
  */
+import { isChatCitation } from '../../../libs/repositories/conversation/citation-fields';
 import type { JournalEvent } from './journal';
 
 export interface SourcesRead {
@@ -51,6 +52,8 @@ class Collector {
     const meta = isObject(value.metadata) ? value.metadata : value;
     // A public web result names no record anyone could lose.
     if (meta.sourceKind === 'web' || meta.origin === 'WEB_SEARCH') return;
+    // Nor does a chat message: it is a conversation's, never a graph record a deletion takes away.
+    if (isChatCitation(meta)) return;
     const id = firstText(meta, ['recordId', 'record_id', 'id', '_key']);
     if (id === undefined) this.complete = false;
     else this.ids.add(id);

@@ -97,6 +97,9 @@ describe('conversation record redaction', () => {
     expect(namesGraphRecord('vectordb|document', { recordId: 'live:drive:1' })).to.equal(false);
     expect(namesGraphRecord('vectordb|document', { recordId: '' })).to.equal(false);
     expect(namesGraphRecord('vectordb|document', null)).to.equal(false);
+    // A chat citation names a conversation, never a graph record: the deletion sweep must not wipe it (MEM-V2-CIT-1a).
+    expect(namesGraphRecord('vectordb|document', { recordId: 'chat-1', sourceKind: 'chat' })).to.equal(false);
+    expect(namesGraphRecord('vectordb|document', { recordId: 'chat-1', sourceKind: ' Chat ' })).to.equal(false);
   });
 
   it("the sweep's cursor may be any stored record id, a web citation's long address included", () => {

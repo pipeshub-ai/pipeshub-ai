@@ -12,6 +12,7 @@
  *   ref becomes an inline placeholder that still decodes as a result, so a fold, a replay or a later turn reads
  *   "unavailable" instead of failing; previews, views, an engine transcript and the retrieval measurement go.
  */
+import { isChatCitation } from '../../../libs/repositories/conversation/citation-fields';
 import {
   namesGraphRecord,
   redactedCitationMetadata,
@@ -88,6 +89,8 @@ function entryRecordId(entry: unknown): string | undefined {
   if (!isObject(entry)) return undefined;
   const meta = isObject(entry.metadata) ? entry.metadata : entry;
   if (meta.sourceKind === 'web' || meta.sourceKind === 'live') return undefined;
+  // A chat message is a conversation's, never a graph record a deletion takes away.
+  if (isChatCitation(meta)) return undefined;
   if (meta.origin === 'WEB_SEARCH' || meta.origin === 'REPOSITORY')
     return undefined;
   const id = firstText(meta, ['recordId', 'record_id', 'id', '_key']);

@@ -7,6 +7,7 @@
  * (`sourcesRead`), or has no `sourcesRead` and sits in a conversation where a row cites it, loses the results of its
  * tool calls: a preview cannot be split by record. The answer's own text is left as it is.
  */
+import { isChatCitation } from './citation-fields';
 import { isObj, type Obj } from './stored-shapes';
 
 /** The most record ids one call redacts. */
@@ -91,6 +92,8 @@ export function namesGraphRecord(citationType: unknown, m: unknown): boolean {
     return false;
   if (m.origin === 'WEB_SEARCH' || m.origin === 'REPOSITORY') return false;
   if (m.sourceKind === 'web' || m.sourceKind === 'live') return false;
+  // A chat citation names a conversation, not a graph record: the sweep would read it as deleted.
+  if (isChatCitation(m)) return false;
   return !m.recordId.startsWith('live:');
 }
 
