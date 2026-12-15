@@ -1428,6 +1428,12 @@ disk failure is wrapped the same way. Only the S3 settings check reads `vendorTe
 carry it.
 
 - Each upload, update, read, copy, rename and removal is DEBUG, with the object path and never its URL.
+- The S3 client (`storage/providers/s3-client.ts`, service `S3Client`) writes one WARNING per process, on first storage use,
+  when storage takes its endpoint from an old variable (`AWS_ENDPOINT_URL_S3`, or `AWS_ENDPOINT_URL`) instead of
+  `PIPESHUB_STORAGE_S3_ENDPOINT`, or when one of those is set next to it while other AWS SDKs in the container (boto3, so the
+  S3 connector) still read it. The message is fixed (`LEGACY_ENDPOINT_WARNINGS`): `variable` names the old variable and
+  `storage_variable` the new one; the endpoint's value is never logged. With `AWS_IGNORE_CONFIGURED_ENDPOINT_URLS=true` an old
+  variable next to the new one is not warned about, and the fallback warning says storage is its only reader.
 - A document whose saved S3 URL names a host the store is not configured with (an endpoint since renamed or moved) is read
   from the configured store. The first such read of each document in a process writes one WARNING `A stored S3 URL names a
   host the store is not configured with; its key is read from the configured store` with `document_id` and the URL's `host`,
