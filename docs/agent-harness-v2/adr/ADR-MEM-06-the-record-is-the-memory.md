@@ -402,9 +402,11 @@ memory context shaper applies and re-checks it on every model call, the response
 
 Invariants:
 
-- On every run of a person who has memory, without any cue word: the standing layer, with a line saying that
-  memory exists; the cards that pass a relevance floor, or a statement that it looked and found none; and the
-  memory tools.
+- On every top-level run of a person who has memory that the serve gate allows (the built-in assistant, or an
+  agent the person opted in for, under a readable policy), without any cue word: the standing layer, with a line
+  saying that memory exists; once the pollution gate has passed, the cards that pass a relevance floor, or a
+  statement that it looked and found none; and the memory tools. The rules below narrow this: no agent without
+  opt-in, the hook deadline, child runs and engines.
 - A card is the typed text of the person's own message part, or a claim that is an event, a state, a total or a
   typed preference; first-party, not contextual, not a destination or endorsement. Pasted and unmarked text
   inside a part is left out. Episodes count, not only stated preferences.
@@ -421,10 +423,13 @@ Invariants:
   conversation first. The packet says which of three things it is: every item matching an exact predicate; what
   a search found, with a warning that items worded differently may be missing; or a cursor for more. A search
   result is never called complete. Nothing is said about items the gate denied.
-- A time filter never empties a result on its own; matches outside the period are returned and marked. Relative
-  phrases are resolved by a stated convention and the resolved range is shown.
-- When the request asks for a count, a sum, an order or a time, the pre-run step runs the typed query's first
-  step itself and gives the candidate rows.
+- A time filter never empties a search result on its own; there, matches outside the period are returned and
+  marked. An exact result holds only rows inside the period. Relative phrases are resolved by a stated
+  convention and the resolved range is shown.
+- When the request asks for a count, a sum, a list, an order or a time, the pre-run step runs the typed query
+  through both steps (candidate rows, then confirmation) and gives the confirmed result, never a ranked sample
+  to count from. If the deadline does not allow both steps, it says so ("did not look", with the reason) and
+  the tool stays available; it never gives unconfirmed candidates as if they were the answer.
 - A hook never gives: an observed instruction (it acts only after promotion and review); contextual, pasted,
   unknown-origin or imported items; another conversation's answers; anything of external integrity, which is
   also never quoted.
