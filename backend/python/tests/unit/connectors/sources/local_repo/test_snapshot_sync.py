@@ -857,6 +857,36 @@ def test_a_delete_from_another_thread_that_lands_as_the_build_starts_leaves_no_f
     assert not world.dir.exists(), sorted(p.name for p in world.dir.rglob("*"))
 
 
+def test_a_delete_from_another_thread_that_lands_as_the_first_folder_of_the_tree_is_placed_leaves_no_folder(world, monkeypatch):
+    """The DELETE lands between the build's start and its first file: the folders of the tree are made below the build folder, never above it."""
+    push(world, **{"a.py": "abc\n"})
+    world.store([{"path": "src/deep/b.py", "sha256": sha("b\n"), "content": "b\n"}])
+    real = store.Repo._progress
+    fired = []
+
+    def progress_that_deletes_first(*args, **kwargs):  # ``_progress`` is a static method
+        inner = real(*args, **kwargs)
+
+        def report(done, copied):
+            if not fired and done >= 1:  # a.py (in the build folder itself) is placed; src/deep/ is the next folder to make
+                fired.append(1)
+                deleter = threading.Thread(target=store.Repo("org-1", "u1", KEY).destroy)
+                deleter.start()
+                deleter.join(60)
+            return inner(done, copied)
+
+        return report
+
+    monkeypatch.setattr(store.Repo, "_progress", staticmethod(progress_that_deletes_first))
+    status = world.request_commit()
+    with pytest.raises(FileNotFoundError):
+        world.wait_commit(status["requestedEpoch"], 60)
+    with store._builds_guard:
+        run = store._builds.get(str(world.dir))
+    assert run is None or run.done.wait(10)
+    assert fired and not world.dir.exists(), sorted(p.name for p in world.dir.rglob("*"))
+
+
 @pytest.mark.parametrize("seed", range(20))
 def test_a_delete_from_another_thread_at_a_random_moment_of_the_commit_leaves_no_folder(world, seed):
     rng = random.Random(seed)
@@ -904,6 +934,32 @@ def test_a_removal_during_a_commit_is_logged_as_a_removal_and_not_as_a_failure(w
     mine = [r for r in caplog.records if r.name == store.logger.name and "commit_" in r.getMessage()]
     assert any("local_repo.commit_removed" in r.getMessage() and r.levelno == logging.INFO for r in mine), [r.getMessage() for r in mine]
     assert not [r for r in mine if r.levelno >= logging.WARNING or r.exc_info], [(r.levelname, r.getMessage()) for r in mine]
+
+
+@pytest.mark.parametrize("kind", ["file_not_found", "store_error", "os_error"])
+def test_a_build_failure_of_a_repository_that_still_exists_is_logged_as_a_failure(world, monkeypatch, caplog, kind):
+    """Only a removal goes to INFO: a FileNotFoundError (or any failure) of a repository that is still there stays an ERROR."""
+    import logging
+
+    push(world, **{"a.py": "abc\n"})
+    world.store([{"path": "b.py", "sha256": sha("b\n"), "content": "b\n"}])
+
+    def broken(self, *args, **kwargs):
+        if kind == "file_not_found":
+            raise FileNotFoundError("an object of a repository that is still there")
+        if kind == "store_error":
+            raise store.StoreError("staged_bytes_missing")
+        raise OSError(5, "io")
+
+    monkeypatch.setattr(store.Repo, "_build_generation", broken)
+    with caplog.at_level(logging.INFO, logger=store.logger.name):
+        status = world.request_commit()
+        with pytest.raises((FileNotFoundError, store.StoreError, OSError)):
+            world.wait_commit(status["requestedEpoch"], 30)
+    assert world.exists()
+    mine = [r for r in caplog.records if r.name == store.logger.name and "commit_" in r.getMessage()]
+    assert any("local_repo.commit_failed" in r.getMessage() and r.levelno >= logging.ERROR for r in mine), [(r.levelname, r.getMessage()) for r in mine]
+    assert not any("commit_removed" in r.getMessage() for r in mine)
 
 
 def test_an_io_error_from_a_database_that_went_under_a_transaction_is_a_removed_repository(world):

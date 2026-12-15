@@ -383,6 +383,21 @@ def is_ignored(path: str) -> bool:
     return _DEFAULT_IGNORE.path_ignored(path)
 
 
+def _make_dirs_below(root: str, folder: str) -> None:
+    """``os.makedirs(folder, exist_ok=True)`` that creates only what lies below ``root``, one level at a time without parents: when ``root`` is gone
+    (the repository was removed while its build ran) it raises ``FileNotFoundError`` and makes nothing, where ``makedirs`` would make the path again."""
+    node = root
+    for part in folder[len(root):].strip("/").split("/"):
+        if not part:
+            continue
+        node = f"{node}/{part}"
+        try:
+            os.mkdir(node)
+        except FileExistsError:
+            if not os.path.isdir(node):
+                raise
+
+
 def _lock_for(key: str) -> threading.RLock:
     with _locks_guard:
         return _locks.setdefault(key, threading.RLock())
@@ -1362,7 +1377,7 @@ class Repo:
         self._attach(epoch, on_published)
         queued = {"state": "queued", "epoch": epoch, "committedEpoch": 0, "reason": None, "heartbeatAt": None, "progress": {"done": 0, "total": 0}}
         try:
-            out = self.commit_status()
+            out = self._status_of_a_repository_that_may_be_going()
         except FileNotFoundError:
             out = queued
         if out["epoch"] < epoch:
@@ -1371,6 +1386,16 @@ class Repo:
             out = queued
         out["requestedEpoch"] = epoch  # the one this call asked for: another commit may have queued a later one by now, and this call waits for its own
         return out
+
+    def _status_of_a_repository_that_may_be_going(self) -> dict[str, Any]:
+        """``commit_status``, with what a read of a repository whose removal is half made raises (its database gone under the read: an I/O error)
+        reported as the removal it is, ``FileNotFoundError``."""
+        try:
+            return self.commit_status()
+        except sqlite3.Error:
+            if self.exists():
+                raise
+            raise FileNotFoundError(str(self.dir)) from None
 
     def wait_commit(self, epoch: int, timeout: float | None = None) -> bool:
         """Wait until ``epoch`` is published; True when it is. A build that failed raises the error that stopped it. A caller is woken when its epoch
@@ -1382,7 +1407,7 @@ class Repo:
             with run.cond:
                 while not run.done.is_set():
                     try:
-                        if self.commit_status()["committedEpoch"] >= epoch:
+                        if self._status_of_a_repository_that_may_be_going()["committedEpoch"] >= epoch:
                             break
                     except FileNotFoundError:
                         pass  # removed while it builds: the worker ends with its own failure, which is raised below once it is done (not while the removal is half made)
@@ -1493,7 +1518,7 @@ class Repo:
         except BaseException as exc:  # the failure is recorded and raised to whoever waits; the thread must not die silently
             run.error = exc
             if isinstance(exc, FileNotFoundError) and not self.exists():
-                logger.info("local_repo.commit_removed | repo_key=%s outcome=removed", self.key)  # a removal the user asked for, not a failure: no traceback
+                logger.info("local_repo.commit_removed", extra={"repo_key": self.key, "outcome": "removed"})  # a removal the user asked for, not a failure: no traceback
             else:
                 log_failure(logger, "local_repo.commit_failed", exc, include_error_text=False, repo_key=self.key, reason=exc.reason if isinstance(exc, StoreError) else None)  # no text: it can be the repository directory (the org and the user) or a driver's
             try:
@@ -1792,7 +1817,7 @@ class Repo:
                     dest = f"{build_root}/{path}"
                     folder = dest.rpartition("/")[0]
                     if folder not in made_dirs:
-                        os.makedirs(folder, exist_ok=True)
+                        _make_dirs_below(build_root, folder)  # never above the build folder: a repository removed meanwhile is not made again
                         if not os.path.realpath(folder).startswith(real_build + os.sep) and os.path.realpath(folder) != real_build:
                             raise StoreError("invalid_path")
                         made_dirs.add(folder)
