@@ -8,7 +8,6 @@ import contextlib
 import os
 import random
 import threading
-import time
 from unittest.mock import AsyncMock, patch
 
 import pytest
@@ -16,7 +15,9 @@ import pytest
 from app.connectors.sources.local_folder import scan
 from app.connectors.sources.local_repo import snapshot_walk, store
 from app.connectors.sources.local_repo.connector import LocalRepoConnector
+from app.utils.error_class import classify_error
 from tests.support.eventually import until
+from tests.support.log_capture import assert_event_absent, failure_line, logged_line
 from tests.support.read_while_held import returns_while_held
 from tests.unit.connectors.sources.local_folder.harness import FilterCollection, mod
 from tests.unit.connectors.sources.local_repo.test_connector import (
@@ -889,23 +890,55 @@ def test_a_delete_from_another_thread_that_lands_as_the_first_folder_of_the_tree
 
 
 @pytest.mark.parametrize("seed", range(20))
-def test_a_delete_from_another_thread_at_a_random_moment_of_the_commit_leaves_no_folder(world, seed):
+def test_a_delete_from_another_thread_at_a_random_moment_of_the_commit_leaves_no_folder(world, monkeypatch, seed):
+    """The DELETE is released, from another thread, at a build boundary the seed picks: before the request, as the build starts, after its k-th
+    placed file, or as the build returns. The build does not wait for it, so the two still race from there."""
     rng = random.Random(seed)
     push(world, **{"a.py": "abc\n"})
-    for k in range(rng.randint(1, 40)):
+    files = rng.randint(1, 40)
+    for k in range(files):
         world.store([{"path": f"src/f{k}.py", "sha256": sha(f"x = {k}\n"), "content": f"x = {k}\n"}])
-    delay = rng.random() * 0.03
-    deleter = threading.Thread(target=lambda: (time.sleep(delay), store.Repo("org-1", "u1", KEY).destroy()))
+    boundary = rng.choice(["request", "build_start", "file", "build_end"])
+    after_file = rng.randint(1, files + 1)
+    go = threading.Event()
+    real_build, real_progress = store.Repo._build_generation, store.Repo._progress
+
+    def build(self, *args, **kwargs):
+        if boundary == "build_start":
+            go.set()
+        try:
+            return real_build(self, *args, **kwargs)
+        finally:
+            if boundary == "build_end":
+                go.set()
+
+    def progress(*args, **kwargs):  # ``_progress`` is a static method
+        inner = real_progress(*args, **kwargs)
+
+        def report(done, copied=0):
+            if boundary == "file" and done >= after_file:
+                go.set()
+            return inner(done, copied)
+
+        return report
+
+    monkeypatch.setattr(store.Repo, "_build_generation", build)
+    monkeypatch.setattr(store.Repo, "_progress", staticmethod(progress))
+    deleter = threading.Thread(target=lambda: go.wait(30) and store.Repo("org-1", "u1", KEY).destroy())
     deleter.start()
+    if boundary == "request":
+        go.set()
+        deleter.join(60)
     with contextlib.suppress(FileNotFoundError):  # the delete may land before the request, or while it builds
         status = world.request_commit()
         with contextlib.suppress(FileNotFoundError):
             assert world.wait_commit(status["requestedEpoch"], 30) in (True,)
+    go.set()  # a boundary the build did not reach (a delete before it ran, or fewer reports than ``after_file``): release the DELETE now
     deleter.join(60)
     with store._builds_guard:
         run = store._builds.get(str(world.dir))
     assert run is None or run.done.wait(30)
-    assert not world.dir.exists(), (seed, sorted(p.name for p in world.dir.rglob("*")))
+    assert not world.dir.exists(), (seed, boundary, sorted(p.name for p in world.dir.rglob("*")))
 
 
 def test_a_wait_on_a_repository_that_does_not_exist_and_has_no_build_raises(tmp_path, monkeypatch):
@@ -918,7 +951,8 @@ def test_a_wait_on_a_repository_that_does_not_exist_and_has_no_build_raises(tmp_
 
 def test_a_status_read_that_meets_a_half_removed_repository_as_an_io_error_is_reported_as_its_removal(world, monkeypatch):
     """repo.json is gone (the removal is under way) and the database under the read raises an I/O error: ``request_commit`` still answers with the epoch
-    it queued, and ``wait_commit`` raises ``FileNotFoundError``, not the driver's error."""
+    it queued, ``wait_commit`` answers not yet (False) while the build still runs, and ``FileNotFoundError`` once it has ended, never the driver's
+    error."""
     import sqlite3
 
     push(world, **{"a.py": "abc\n"})
@@ -940,6 +974,11 @@ def test_a_status_read_that_meets_a_half_removed_repository_as_an_io_error_is_re
         (world.dir / "repo.json").rename(world.dir / "repo.json.away")
         queued = world.request_commit()  # an I/O error here was raised to the caller
         assert queued["requestedEpoch"] >= 1
+        assert world.wait_commit(queued["requestedEpoch"], 1) is False  # its build is still running
+        release.set()
+        with store._builds_guard:
+            run = store._builds.get(str(world.dir))
+        assert run is None or run.done.wait(60)
         with pytest.raises(FileNotFoundError):
             world.wait_commit(queued["requestedEpoch"], 1)
     finally:
@@ -962,9 +1001,11 @@ def test_a_removal_during_a_commit_is_logged_as_a_removal_and_not_as_a_failure(w
         with store._builds_guard:
             run = store._builds.get(str(world.dir))
         assert run is None or run.done.wait(10)
-    mine = [r for r in caplog.records if r.name == store.logger.name and "commit_" in r.getMessage()]
-    assert any("local_repo.commit_removed" in r.getMessage() and r.levelno == logging.INFO for r in mine), [r.getMessage() for r in mine]
-    assert not [r for r in mine if r.levelno >= logging.WARNING or r.exc_info], [(r.levelname, r.getMessage()) for r in mine]
+    mine = [r for r in caplog.records if r.name == store.logger.name]
+    removed = logged_line(mine, logging.INFO, "local_repo.commit_removed")
+    assert removed.getMessage() == "local_repo.commit_removed" and not removed.exc_info and not removed.exc_text
+    assert_event_absent(mine, "local_repo.commit_failed")
+    assert not [r for r in mine if r.levelno >= logging.WARNING], [(r.levelname, r.getMessage()) for r in mine]
 
 
 @pytest.mark.parametrize("kind", ["file_not_found", "store_error", "os_error"])
@@ -975,12 +1016,14 @@ def test_a_build_failure_of_a_repository_that_still_exists_is_logged_as_a_failur
     push(world, **{"a.py": "abc\n"})
     world.store([{"path": "b.py", "sha256": sha("b\n"), "content": "b\n"}])
 
+    errors = {
+        "file_not_found": FileNotFoundError("an object of a repository that is still there"),
+        "store_error": store.StoreError("staged_bytes_missing"),
+        "os_error": OSError(5, "a driver's io text"),
+    }
+
     def broken(self, *args, **kwargs):
-        if kind == "file_not_found":
-            raise FileNotFoundError("an object of a repository that is still there")
-        if kind == "store_error":
-            raise store.StoreError("staged_bytes_missing")
-        raise OSError(5, "io")
+        raise errors[kind]
 
     monkeypatch.setattr(store.Repo, "_build_generation", broken)
     with caplog.at_level(logging.INFO, logger=store.logger.name):
@@ -988,9 +1031,11 @@ def test_a_build_failure_of_a_repository_that_still_exists_is_logged_as_a_failur
         with pytest.raises((FileNotFoundError, store.StoreError, OSError)):
             world.wait_commit(status["requestedEpoch"], 30)
     assert world.exists()
-    mine = [r for r in caplog.records if r.name == store.logger.name and "commit_" in r.getMessage()]
-    assert any("local_repo.commit_failed" in r.getMessage() and r.levelno >= logging.ERROR for r in mine), [(r.levelname, r.getMessage()) for r in mine]
-    assert not any("commit_removed" in r.getMessage() for r in mine)
+    mine = [r for r in caplog.records if r.name == store.logger.name]
+    fields = failure_line(mine, "local_repo.commit_failed", classify_error(errors[kind]), logging.ERROR,
+                          "an object of a repository that is still there", "a driver's io text", str(world.dir))
+    assert fields["repo_key"] == world.key
+    assert_event_absent(mine, "local_repo.commit_removed")
 
 
 def test_an_io_error_from_a_database_that_went_under_a_transaction_is_a_removed_repository(world):

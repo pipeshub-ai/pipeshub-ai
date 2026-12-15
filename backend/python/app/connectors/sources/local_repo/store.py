@@ -1415,7 +1415,14 @@ class Repo:
                     if remaining is not None and remaining <= 0:
                         break
                     run.cond.wait(1.0 if remaining is None else min(remaining, 1.0))  # bounded: another process may publish without telling this one
-        status = self._status_of_a_repository_that_may_be_going()
+        try:
+            status = self._status_of_a_repository_that_may_be_going()
+        except FileNotFoundError:
+            if run is not None and not run.done.is_set():
+                return False  # timed out while the removal is half made and its build still runs: not done yet, as in the loop above
+            if run is not None and run.error is not None:
+                raise run.error from None
+            raise
         if status["committedEpoch"] >= epoch:
             return True
         if run is not None and run.done.is_set() and run.error is not None:

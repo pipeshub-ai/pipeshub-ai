@@ -89,7 +89,7 @@ WRITERS: dict[tuple[str, str, str], int] = {
     # (``commit_reason``, written to the manifest's meta and read back by ``commit_status``). A record's ``indexingStatus``/``reason`` pair and its
     # parked flag are not involved, so there is no sanctioned record writer to go through, and the UI never shows them as a record's wait text.
     ('connectors/sources/local_repo/store.py', 'dict', "'insufficient_space'"): 2,
-    ('connectors/sources/local_repo/store.py', 'dict', 'None'): 1,                         # the commit state's reason when none is recorded
+    ('connectors/sources/local_repo/store.py', 'dict', 'None'): 2,                         # the commit state's reason when none is recorded (idle, and a queued commit whose repository went under the read)
     ('connectors/sources/local_repo/store.py', 'dict', "get('commit_reason', '') or None"): 1,
     ('connectors/sources/local_repo/store.py', 'attribute', 'reason'): 1,
     ('connectors/sources/local_repo/store.py', 'dict', "'ignored'"): 1,
