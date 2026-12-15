@@ -90,6 +90,8 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     try:
         app_container = await get_initialized_container()
         app.container = app_container
+        # The routes live on the mounted sub-app, where the auth dependency looks for the container.
+        docling_app.container = app_container
 
         # Initialize Docling service with proper dependencies
         config_service = app_container.config_service()
@@ -273,7 +275,8 @@ async def health_check() -> JSONResponse:
 
 def run(host: str | None = None, port: int | None = None, *, reload: bool = False) -> None:
     """Run the Docling service"""
-    host = host or bind_host()
+    # Only processes in this container call Docling, and its parse route is costly work for whoever reaches it.
+    host = host or bind_host("127.0.0.1")
     port = port if port is not None else bind_port(8081)
     workers = max(1, int(os.getenv("DOCLING_UVICORN_WORKERS", "1")))
     if reload and workers > 1:

@@ -103,9 +103,11 @@ SERVICE_REPINNED = {
     "DoclingService.health_check": "e116845d3e06f371",
     "_parse_task_done": "aebc5d2734270fc3",
 }
-# Added: the table-structure endpoint (``/table-structure``) and the helpers only it uses. They touch none of the
+# Added: the parse route's service-token check (#7977), a dependency of the endpoint ahead of the lane code it leaves
+# alone; and the table-structure endpoint (``/table-structure``) with the helpers only it uses. They touch none of the
 # conversion routes above; the endpoint's own tests are tests/unit/services/docling/test_table_structure_endpoint.py.
 SERVICE_ADDED: set[str] = {
+    "require_parse_token",
     "_table_error", "_table_permit", "table_structure_endpoint", "_read_table_form", "_TABLE_BODY_LIMIT",
     "_table_body_limited", "_TableBodyTooLarge",
 }

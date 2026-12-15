@@ -8,6 +8,7 @@ from typing import Any
 from docling_core.types.doc.document import DoclingDocument
 from fastapi import (
     BackgroundTasks,
+    Depends,
     FastAPI,
     File,
     Form,
@@ -21,8 +22,10 @@ from pydantic import BaseModel, ValidationError
 from starlette.datastructures import FormData
 from starlette.types import Message
 
+from app.api.middlewares.auth import authMiddleware, require_service_token
 from app.capacity.admission import docling_demand, parse_class, reserve_or_adopt
 from app.capacity.member_budget import AdmissionTimeout, Permit
+from app.config.constants.service import TokenScopes
 from app.core.org_context import spawn_in_request
 from app.modules.parsers.pdf.docling_processor import (
     DoclingProcessor,
@@ -255,7 +258,15 @@ def serialize_docling_doc(doc: DoclingDocument) -> str:
         raise TypeError(f"Failed to serialize DoclingDocument: {e}") from e
 
 
-@app.post("/parse-pdf", response_model=ParseResponse)
+require_parse_token = require_service_token(TokenScopes.DOCUMENT_PARSE)
+
+
+# The parsing service's token, as on its own parse route: refused before any conversion starts.
+@app.post(
+    "/parse-pdf",
+    response_model=ParseResponse,
+    dependencies=[Depends(authMiddleware), Depends(require_parse_token)],
+)
 async def parse_pdf_endpoint(
     background_tasks: BackgroundTasks,
     file: UploadFile = File(...),
