@@ -165,16 +165,28 @@ export class ConversationCreateAnalysis {
     return type.isStringLiteral() ? type.value : undefined;
   }
 
-  /** A repository type, or one that extends one (a subtype that redeclares the method still is one). */
+  /** A repository type, or one that extends or implements one (a subtype that redeclares the method still is one). */
   private isOwner(type: ts.Type, seen = new Set<ts.Type>()): boolean {
     if (seen.has(type)) return false;
     seen.add(type);
-    const name = type.getSymbol()?.getName();
-    if (name !== undefined && OWNERS.has(name)) return true;
-    const declared = type.isClassOrInterface() ? type : undefined;
-    return (declared ? this.checker.getBaseTypes(declared) : []).some((base) =>
-      this.isOwner(base, seen),
+    const symbol = type.getSymbol();
+    if (symbol !== undefined && OWNERS.has(symbol.getName())) return true;
+    const bases = type.isClassOrInterface()
+      ? this.checker.getBaseTypes(type)
+      : [];
+    // `getBaseTypes` gives what a class extends, not what it implements.
+    const implemented = (symbol?.declarations ?? []).flatMap((decl) =>
+      ts.isClassDeclaration(decl)
+        ? (decl.heritageClauses ?? [])
+            .filter(
+              (clause) => clause.token === ts.SyntaxKind.ImplementsKeyword,
+            )
+            .flatMap((clause) =>
+              clause.types.map((t) => this.checker.getTypeAtLocation(t)),
+            )
+        : [],
     );
+    return [...bases, ...implemented].some((base) => this.isOwner(base, seen));
   }
 
   /** Whether a value of `type` can carry `copyOf`: any union member or intersection part, or an index signature, may. */

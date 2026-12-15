@@ -1021,6 +1021,8 @@ describe('ProjectService', () => {
         orgId: new mongoose.Types.ObjectId(ORG_ID),
         projectId: new mongoose.Types.ObjectId(project._id),
         isDeleted: { $ne: true },
+        // only the chats it read
+        _id: { $in: [new mongoose.Types.ObjectId(String(chatId))] },
       });
       const update = softDelete?.args[1] as { $set: Record<string, unknown> };
       expect(update.$set).to.include({ isDeleted: true });

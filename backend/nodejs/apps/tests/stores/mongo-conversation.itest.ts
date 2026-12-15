@@ -450,6 +450,31 @@ describe('MongoConversationRepository against a real MongoDB', function () {
       expect((await ChatSession.findById(deleted._id).lean())?.isDeleted, 'deleted').to.equal(true);
     });
 
+  if (rsAvailable)
+    it("a Compare-branch cleanup that fails undoes neither an archive nor a delete made in the caller's unit", async () => {
+      const repo = new MongoConversationRepository();
+      const org = new mongoose.Types.ObjectId().toHexString();
+      const user = new mongoose.Types.ObjectId().toHexString();
+      const make = () => repo.createSession({ orgId: org, userId: user, initiator: user, title: 't', lastActivityAt: 1, status: 'Complete', sessionType: 'chat' });
+      const [archived, deleted] = [await make(), await make()];
+      const cleanup = sinon.stub(MongoConversationRepository.prototype, 'discardBranches').callsFake((async (...args: unknown[]) => {
+        const session = sessionOf(args[3] as never);
+        if (session?.inTransaction()) await session.abortTransaction();
+        throw new Error('branch cleanup failed');
+      }) as never);
+      try {
+        await inOrg(org, () => new MongoUnitOfWork(true).run(async (tx) => {
+          await repo.setArchived({ kind: 'chat' }, archived._id, org, { by: user }, tx);
+          await repo.softDelete(deleted._id, { orgId: org, userId: user }, tx);
+        }), user);
+      } finally {
+        cleanup.restore();
+      }
+      expect(cleanup.callCount, 'the cleanup ran for both, after the commit').to.equal(2);
+      expect((await ChatSession.findById(archived._id).lean())?.isArchived, 'archived').to.equal(true);
+      expect((await ChatSession.findById(deleted._id).lean())?.isDeleted, 'deleted').to.equal(true);
+    });
+
   it('a positional text write moves the revision and tells readers; unsetting an index past the end changes nothing', async () => {
     const repo = new MongoConversationRepository();
     const org = new mongoose.Types.ObjectId().toHexString();
@@ -540,6 +565,60 @@ describe('MongoConversationRepository against a real MongoDB', function () {
     const kinds = (await OutboxEvent.find({ orderingKey: `conversation:${org}:${s._id}` }).sort({ createdAt: 1, _id: 1 }).lean())
       .map((r) => (JSON.parse(r.value) as { payload: ConversationChange }).payload.kind);
     expect(kinds).to.deep.equal(['messages.added', 'messages.rewritten', 'messages.rewritten']);
+  });
+
+  it('an unshare of a chat whose stored share rows the schema would cast differently (no _id, an undeclared field, no accessLevel) still writes', async () => {
+    const repo = new MongoConversationRepository();
+    const org = new mongoose.Types.ObjectId().toHexString();
+    const user = new mongoose.Types.ObjectId().toHexString();
+    const bob = new mongoose.Types.ObjectId();
+    const s = await repo.createSession({ orgId: org, userId: user, initiator: user, title: 't', lastActivityAt: 1, status: 'Complete', sessionType: 'chat' });
+    // As an edition or an older build stored them: raw, past the schema.
+    await ChatSession.collection.updateOne(
+      { _id: new mongoose.Types.ObjectId(s._id) },
+      // one row with a field the schema does not declare, one from before `accessLevel` was stored
+      { $set: { isShared: true, sharedWith: [{ userId: bob, accessLevel: 'read', grantedVia: 'team-1' }, { userId: new mongoose.Types.ObjectId() }] } },
+    );
+    const cleared = await inOrg(org, () => repo.setSharing({ kind: 'chat' }, s._id, { isShared: false, sharedWith: [], orgId: org }), user);
+    expect(cleared, 'the unshare answers').to.not.equal(null);
+    expect((await ChatSession.findById(s._id).lean())?.sharedWith ?? []).to.deep.equal([]);
+  });
+
+  // Standalone only: on a replica set the bulk delete reads and writes one snapshot.
+  if (!rsAvailable)
+  it('a bulk delete deletes only the chats it read, so each deleted chat has its notice', async () => {
+    const repo = new MongoConversationRepository();
+    const org = new mongoose.Types.ObjectId().toHexString();
+    const user = new mongoose.Types.ObjectId().toHexString();
+    const make = () => repo.createSession({ orgId: org, userId: user, initiator: user, title: 't', lastActivityAt: 1, status: 'Complete', sessionType: 'chat' });
+    await make();
+    let late: { _id: string } | undefined;
+    // A chat of the same owner appears after the delete read its chats, before its write.
+    const write = ChatSession.updateMany.bind(ChatSession);
+    const stub = sinon.stub(ChatSession, 'updateMany').callsFake(((...args: Parameters<typeof ChatSession.updateMany>) => {
+      stub.restore();
+      const query = write(...args);
+      const exec = query.exec.bind(query);
+      query.exec = (async () => {
+        late = await make();
+        return exec();
+      }) as typeof query.exec;
+      return query;
+    }) as never);
+    try {
+      await inOrg(org, () => repo.softDeleteByOwner(org, user, Date.now()), user);
+    } finally {
+      stub.restore();
+    }
+    const deleted = (await ChatSession.find({ orgId: org, isDeleted: true }, { _id: 1 }).lean()).map((r) => String(r._id));
+    const told = new Set(
+      (await OutboxEvent.find({ value: { $regex: 'session.deleted' } }).lean())
+        .map((r) => (JSON.parse(r.value) as { payload: ConversationChange }).payload)
+        .filter((p) => p.orgId === org)
+        .map((p) => p.sessionId),
+    );
+    expect(late, 'the late chat was made').to.not.equal(undefined);
+    expect(deleted.filter((id) => !told.has(id)), 'deleted without a notice').to.deep.equal([]);
   });
 
   // Standalone only: on a replica set the share's transaction holds the chat until it commits.

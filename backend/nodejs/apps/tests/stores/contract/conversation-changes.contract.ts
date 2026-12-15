@@ -210,6 +210,19 @@ export function describeConversationChangeContract(fx: ConversationChangeFixture
         expect((await fx.changeRowsOf(w.org, w.s._id)).at(-1)).to.deep.include({ kind: 'messages.removed', messageIds: [empty!._id] });
       });
 
+      it('a share adds the first reader, a second share replaces it, and an unshare clears it: each write answers and is stored', async () => {
+        const w = await chat();
+        const [bob, carol] = [fx.newId(), fx.newId()];
+        const shared = await repo.setSharing({ kind: 'chat' }, w.s._id, { isShared: true, sharedWith: [{ userId: bob, accessLevel: 'read' }], orgId: w.org });
+        expect(shared?.sharedWith?.map((m) => m.userId), 'first share').to.deep.equal([bob]);
+        const moved = await repo.setSharing({ kind: 'chat' }, w.s._id, { isShared: true, sharedWith: [{ userId: carol, accessLevel: 'write' }], orgId: w.org });
+        expect(moved?.sharedWith?.map((m) => m.userId), 'replaced').to.deep.equal([carol]);
+        const cleared = await repo.setSharing({ kind: 'chat' }, w.s._id, { isShared: false, sharedWith: [], orgId: w.org, clearShareLink: true });
+        expect(cleared, 'the unshare answers').to.not.equal(null);
+        expect(cleared!.isShared).to.equal(false);
+        expect(cleared!.sharedWith ?? []).to.deep.equal([]);
+      });
+
       it('writes that change nothing a reader sees write no change row: a share as it was, a second erasure request', async () => {
         const w = await chat();
         const bob = fx.newId();

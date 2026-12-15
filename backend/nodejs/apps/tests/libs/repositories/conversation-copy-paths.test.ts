@@ -128,6 +128,10 @@ export const make = (orgId: string) => { const repo = getConversationRepository(
   b17_redeclared_in_subtype: `import { type ConversationRepository } from '../libs/repositories/conversation';
 interface SubRepo extends ConversationRepository { createSession: ConversationRepository['createSession'] }
 export const make = (sub: SubRepo, orgId: string) => sub.createSession({ orgId } as never);`,
+  b18_class_implements: `import { type ConversationRepository } from '../libs/repositories/conversation';
+// @ts-ignore: a fixture names only the method it calls (a real repository class has them all)
+declare class MyRepo implements ConversationRepository { createSession: ConversationRepository['createSession'] }
+export const make = (repo: MyRepo, orgId: string) => repo.createSession({ orgId } as never);`,
   ok_string_key: `import { getConversationRepository } from '../libs/repositories/conversation';
 export const copier = (orgId: string, src: string) => getConversationRepository().createSession({ orgId, 'copyOf': src } as never);`,
   ok_copy: `import { getConversationRepository } from '../libs/repositories/conversation';
@@ -149,6 +153,7 @@ const EXPECTED: Record<string, RegExp> = {
   b15_constant_key: /make.*is not listed/,
   b16_computed_destructure: /used without being called/,
   b17_redeclared_in_subtype: /make.*is not listed/,
+  b18_class_implements: /make.*is not listed/,
   b14_optional_element_access: /make.*is not listed/,
   b12_fresh_index_signature:
     /starter.*starts a conversation but its copyOf is unknown/,
@@ -263,6 +268,7 @@ describe('every path that copies a conversation names its source', function () {
       'b15_constant_key',
       'b16_computed_destructure',
       'b17_redeclared_in_subtype',
+      'b18_class_implements',
     ]) {
       it(`catches ${name}`, () => {
         expect(fixtures.get(fixturePath(name)), `${name} found no create`).to
