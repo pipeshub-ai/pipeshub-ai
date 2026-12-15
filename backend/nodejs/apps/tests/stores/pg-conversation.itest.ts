@@ -27,8 +27,20 @@ for (const bin of PG_BINS.length ? PG_BINS : ['none']) {
     let stack: PgStack;
     const ledger = new OrgLedger();
 
+    // The function's body, and the tables the view reads (its deparsed text changes once it is a branch of a UNION).
+    const seams = (): Promise<{ fn: string; view: string; tables: string[] }> =>
+      stack.admin(async (c) =>
+        (await c.query<{ fn: string; view: string; tables: string[] }>(
+          `SELECT p.prosrc AS fn, pg_get_viewdef('conversation.session_members'::regclass) AS view,
+              ARRAY(SELECT u.table_schema || '.' || u.table_name FROM information_schema.view_table_usage u
+                WHERE u.view_schema = 'conversation' AND u.view_name = 'session_members' ORDER BY 1) AS tables
+            FROM pg_proc p WHERE p.oid = 'conversation.share_rows(text, text)'::regprocedure`,
+        )).rows[0]!,
+      );
+    let installed = { fn: '', view: '', tables: [] as string[] };
     before(async () => {
       stack = await startPgStack(bin, undefined, { jobs: true }); // the jobs login reads the harness sweeps across orgs
+      installed = await seams(); // the share seams as this build installed them
     });
     after(async () => {
       await stack?.stop();
@@ -77,28 +89,32 @@ for (const bin of PG_BINS.length ? PG_BINS : ['none']) {
             );
             return rows.map((row) => (JSON.parse(row.value) as { payload: ConversationChange }).payload);
           }),
-        // As an edition binds the two share seams (conversation_0017) to share rows of its own: the defaults, plus the
-        // people (the view) and teams (the function) of a table this test keeps in place of the edition's.
+        // As an edition binds the two share seams (conversation_0017) to share rows of its own: the seams this build
+        // installed, plus the people (the view) and teams (the function) of a table this test keeps in place of the
+        // edition's. Wrapped, not replaced, so the build's own share writes still read in the cases after this one.
         shareAsEdition: (orgId, sessionId, share) =>
           stack.admin(async (c) => {
             await c.query(`CREATE TABLE IF NOT EXISTS conversation.test_edition_principals (
               org_id text NOT NULL, session_id text NOT NULL, user_id text, team_id text)`);
             await c.query('GRANT SELECT ON conversation.test_edition_principals TO pipeshub_node, pipeshub_jobs');
-            await c.query(`CREATE OR REPLACE FUNCTION conversation.share_rows(p_org text, p_session text) RETURNS jsonb
-              LANGUAGE sql STABLE SET search_path = pg_catalog, pg_temp AS $$
-                SELECT COALESCE(jsonb_agg(r ORDER BY n), '[]'::jsonb) FROM (
-                  SELECT jsonb_build_object('userId', m.user_id, 'accessLevel', m.access_level, '_id', m.entry_id) AS r, m.pos AS n
-                    FROM conversation.chat_session_members m WHERE m.org_id = p_org AND m.session_id = p_session
-                  UNION ALL
-                  SELECT jsonb_build_object('teamId', t.team_id, 'accessLevel', 'read'), 1000000
+            const { rows: [seams] } = await c.query<{ fn: string; view: string }>(
+              `SELECT p.prosrc AS fn, pg_get_viewdef('conversation.session_members'::regclass) AS view
+                FROM pg_proc p WHERE p.oid = 'conversation.share_rows(text, text)'::regprocedure`,
+            );
+            if (!seams!.view.includes('test_edition_principals')) {
+              const bare = (sql: string) => sql.trim().replace(/;$/, '');
+              await c.query(`CREATE OR REPLACE FUNCTION conversation.share_rows(p_org text, p_session text) RETURNS jsonb
+                LANGUAGE sql STABLE SET search_path = pg_catalog, pg_temp AS $seam$
+                  SELECT (${bare(seams!.fn)}) || COALESCE((SELECT jsonb_agg(jsonb_build_object('teamId', t.team_id, 'accessLevel', 'read'))
                     FROM conversation.test_edition_principals t
-                    WHERE t.org_id = p_org AND t.session_id = p_session AND t.team_id IS NOT NULL) rows
-              $$`);
-            await c.query(`CREATE OR REPLACE VIEW conversation.session_members WITH (security_invoker = true) AS
-              SELECT m.org_id, m.session_id, m.user_id, m.access_level FROM conversation.chat_session_members m
-              UNION ALL
-              SELECT t.org_id, t.session_id::conversation.oid24, t.user_id::conversation.oid24, 'read'
-                FROM conversation.test_edition_principals t WHERE t.user_id IS NOT NULL`);
+                    WHERE t.org_id = p_org AND t.session_id = p_session AND t.team_id IS NOT NULL), '[]'::jsonb)
+                $seam$`);
+              await c.query(`CREATE OR REPLACE VIEW conversation.session_members WITH (security_invoker = true) AS
+                ${bare(seams!.view)}
+                UNION ALL
+                SELECT t.org_id, t.session_id::conversation.oid24, t.user_id::conversation.oid24, 'read'
+                  FROM conversation.test_edition_principals t WHERE t.user_id IS NOT NULL`);
+            }
             await c.query(
               'INSERT INTO conversation.test_edition_principals (org_id, session_id, user_id, team_id) VALUES ($1, $2, $3, NULL), ($1, $2, NULL, $4)',
               [orgId, sessionId, share.userId, share.teamId],
@@ -130,6 +146,18 @@ for (const bin of PG_BINS.length ? PG_BINS : ['none']) {
             spy.restore();
           }
         },
+      });
+    });
+
+    // The edition fixture of the change-row contract (`shareAsEdition`) ran above: the seams the build installed must
+    // still be what they read, so an edition that binds them to its own share rows keeps that binding for later cases.
+    describe('the share seams after the edition fixture', () => {
+      it("still read through the build's own seams, wrapped, never replaced", async () => {
+        const flat = (sql: string): string => sql.replace(/\s+/g, ' ').trim().replace(/;$/, '');
+        const now = await seams();
+        expect(now.view, 'the fixture ran').to.include('test_edition_principals');
+        expect(flat(now.fn)).to.include(flat(installed.fn));
+        expect(now.tables).to.include.members(installed.tables);
       });
     });
 
