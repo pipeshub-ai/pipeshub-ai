@@ -273,6 +273,11 @@ class ParsingNodeEndpoint(unittest.TestCase):
         for entry in ("/api/v1/document/internal/", "/api/v1/org/internal/trial\\,/api/v1/document/internal/paid-results/"):
             with self.subTest(rendered=entry):
                 parsing_pod(*ON, *sets(*self.DENY, self.CIDR, self.NP, "config.internalRoutesTrustedPaths=" + entry))
+        # An unset or blank mode is deny to the guard, so it is held to the same coverage whatever `hardened` is.
+        for mode in (("config.internalRoutesPublicAccess=",), ("config.internalRoutesPublicAccess=null",)):
+            with self.subTest(mode=mode):
+                err = render_error(*ON, *sets(*mode, self.CIDR, self.NP, "config.internalRoutesTrustedPaths=/api/v1/org/internal/trial"))
+                self.assertIn("does not cover the paid-result prefix", err)
         parsing_pod(*ON, *sets("config.internalRoutesPublicAccess=log", self.CIDR, self.NP, "config.internalRoutesTrustedPaths=/api/v1/org/internal/trial"))
         self.assertEqual(app_env(*sets(*self.DENY, self.CIDR, "config.internalRoutesTrustedPaths=/api/v1/org/internal/trial"))["INTERNAL_ROUTES_TRUSTED_PATHS"], "/api/v1/org/internal/trial")
 
