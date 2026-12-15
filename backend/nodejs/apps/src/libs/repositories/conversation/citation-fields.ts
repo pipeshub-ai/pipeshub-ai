@@ -57,9 +57,13 @@ const token = (v: unknown): string | undefined =>
 function numberOf(v: unknown): unknown {
   if (!isObj(v)) return v;
   const kind = v._bsontype;
-  if (kind === 'Int32' || kind === 'Double') return Number(v.valueOf());
-  if (kind === 'Long' && typeof v.toNumber === 'function')
-    return (v.toNumber as () => number).call(v);
+  // Read only through a real method: a look-alike object is malformed (dropped), never a thrown write.
+  const read = kind === 'Long' ? v.toNumber : v.valueOf;
+  if (
+    (kind === 'Int32' || kind === 'Double' || kind === 'Long') &&
+    typeof read === 'function'
+  )
+    return Number((read as () => unknown).call(v));
   return v;
 }
 const offset = (raw: unknown): number | undefined => {
@@ -223,6 +227,16 @@ const isCitationBody = (key: string): boolean =>
   key === 'content' || key === 'metadata' || key.startsWith(META);
 
 /**
+ * An upsert inserts its filter's equality fields: a filter on a citation's text or metadata could put text into a new
+ * chat citation that no update rule sees, so such an upsert is refused.
+ */
+export function assertCitationUpsertFilter(filter: unknown): void {
+  if (!isObj(filter)) return;
+  if (Object.keys(filter).some((k) => isCitationBody(k)))
+    throw new Error('citation.upsert_filter_refused');
+}
+
+/**
  * A MongoDB update of a citation, cleaned as `cleanCitation` cleans a whole one. `replacement` is set for
  * `replaceOne`-style writes; an operator-free update is otherwise a `$set` (as Mongoose reads it), never a new metadata.
  *
@@ -248,6 +262,17 @@ export function cleanCitationUpdate(
       out.content = r.content;
     return { update: out, dropped: r.dropped };
   }
+  if (isObj(update.$unset))
+    for (const key of Object.keys(update.$unset)) {
+      const [top = '', ...rest] = key.startsWith(META)
+        ? key.slice(META.length).split('.')
+        : [''];
+      if (
+        rest.length > 0 &&
+        (CITATION_VERIFICATION_FIELDS as readonly string[]).includes(top)
+      )
+        throw new Error('citation.partial_field_update_refused');
+    }
   for (const [op, body] of Object.entries(update)) {
     if (CLEANED_OPERATORS.includes(op) || !isObj(body)) continue;
     const paths = [

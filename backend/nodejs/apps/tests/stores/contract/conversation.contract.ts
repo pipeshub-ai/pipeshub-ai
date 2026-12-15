@@ -2531,6 +2531,24 @@ export function describeConversationContract(fx: ConversationFixture): void {
         expect((await repo.listCitedRecordIds(org, null, 100)).recordIds).to.deep.equal(['r1', 'r3']);
         expect(await repo.listCitedRecordIds(fx.newId(), null, 100)).to.deep.equal({ recordIds: [], next: null });
       });
+
+      it('a chat citation never ends a page, so a graph citation of the same record id is still listed (MEM-V2-CIT-1a)', async () => {
+        const org = fx.newId();
+        await repo.createCitations([
+          { content: '', chunkIndex: 0, citationType: 'vectordb|document', metadata: meta(org, 'shared-id', { sourceKind: 'chat', recordName: '' }) },
+          { content: 'c', chunkIndex: 1, citationType: 'vectordb|document', metadata: meta(org, 'shared-id') },
+          { content: 'c', chunkIndex: 2, citationType: 'vectordb|document', metadata: meta(org, 'z-last') },
+        ]);
+        const seen: string[] = [];
+        let after: string | null = null;
+        for (let i = 0; i < 5; i += 1) {
+          const page: { recordIds: string[]; next: string | null } = await repo.listCitedRecordIds(org, after, 1);
+          seen.push(...page.recordIds);
+          if (page.next === null) break;
+          after = page.next;
+        }
+        expect(seen).to.deep.equal(['shared-id', 'z-last']);
+      });
     });
 
     it("a person's deletion: their own sessions with whether they are shared; a shared one moves to an admin, who no longer holds a share", async () => {

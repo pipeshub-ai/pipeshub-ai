@@ -3961,6 +3961,7 @@ export class PgConversationRepository
           FROM conversation.citations c
           WHERE c.org_id = $1 AND ($2::text IS NULL OR c.record_id > $2::text)
             AND NOT c.metadata @> '{"recordDeleted": true}'::jsonb
+            AND NOT c.metadata @> '{"sourceKind": "chat"}'::jsonb
           ORDER BY c.record_id LIMIT $3`,
         [k.orgId, after, limit],
       );

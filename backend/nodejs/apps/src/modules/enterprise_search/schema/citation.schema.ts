@@ -1,5 +1,6 @@
 import mongoose, { Document, Schema, Model } from 'mongoose';
 import {
+  assertCitationUpsertFilter,
   CITATION_VERIFICATION_FIELDS,
   cleanCitation,
   cleanCitationUpdate,
@@ -263,8 +264,11 @@ citationSchema.pre('bulkWrite', function (ops: unknown) {
     ? (ops as Record<string, Record<string, unknown>>[])
     : []) {
     if (op.insertOne) cleanRaw(op.insertOne.document);
-    for (const write of [op.updateOne, op.updateMany])
-      if (write) write.update = cleanedUpdate(write.update);
+    for (const write of [op.updateOne, op.updateMany]) {
+      if (!write) continue;
+      if (write.upsert === true) assertCitationUpsertFilter(write.filter);
+      write.update = cleanedUpdate(write.update);
+    }
     if (op.replaceOne) cleanRaw(op.replaceOne.replacement);
   }
 });
@@ -274,6 +278,8 @@ for (const [ops, replacement] of [
   [['replaceOne', 'findOneAndReplace'], true],
 ] as const)
   citationSchema.pre([...ops], { document: false, query: true }, function () {
+    if (this.getOptions().upsert === true)
+      assertCitationUpsertFilter(this.getFilter());
     this.setUpdate(
       cleanedUpdate(
         this.getUpdate(),

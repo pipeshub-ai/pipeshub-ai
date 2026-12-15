@@ -36,6 +36,7 @@ import { MESSAGE_LABEL_FIELDS } from './message-label-fields';
 import * as answerShares from './answer-shares/mongo';
 import * as rows from './row-writer/mongo';
 import * as lists from './list/mongo';
+import { CHAT_SOURCE_KIND } from './citation-fields';
 import { unusedCitationIds } from './citations';
 import {
   REDACT_PAGE,
@@ -3153,6 +3154,8 @@ export class MongoConversationRepository implements ConversationRepository {
         'metadata.recordId':
           after === null ? { $exists: true } : { $gt: after },
         'metadata.recordDeleted': { $ne: true },
+        // Before the limit: a page ending on a chat citation would skip a graph citation with the same record id.
+        'metadata.sourceKind': { $ne: CHAT_SOURCE_KIND },
       },
       {
         _id: 0,

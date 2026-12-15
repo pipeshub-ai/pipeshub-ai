@@ -182,6 +182,16 @@ async function seed(): Promise<mongoose.Types.ObjectId> {
       expect(JSON.stringify(await Citation.collection.findOne({ _id: id }))).to.not.include('SECRET');
     });
 
+    it('refuses an upsert that would insert text from its filter into a chat citation (review)', async () => {
+      const refused = async (work: Promise<unknown>) => work.then(() => false, () => true);
+      const insert = { $setOnInsert: { 'metadata.sourceKind': 'chat', chunkIndex: 0, citationType: 't' } };
+      expect(await refused(M.updateOne({ content: 'SECRET', 'metadata.orgId': 'o-upsert' }, insert, { upsert: true }).exec())).to.equal(true);
+      expect(
+        await refused(M.bulkWrite([{ updateOne: { filter: { content: 'SECRET' }, update: insert as never, upsert: true } }])),
+      ).to.equal(true);
+      expect(await Citation.collection.countDocuments({ content: 'SECRET' })).to.equal(0);
+    });
+
     it('refuses text written without naming the kind, and changes nothing', async () => {
       const id = await seed();
       const refused = async (work: Promise<unknown>) => work.then(() => false, () => true);

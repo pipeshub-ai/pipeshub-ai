@@ -2,6 +2,7 @@ import { expect } from 'chai';
 import sinon from 'sinon';
 import { BSON } from 'mongodb';
 import {
+  assertCitationUpsertFilter,
   citationSourceKind,
   cleanCitation,
   cleanCitationUpdate,
@@ -86,6 +87,12 @@ describe('conversation citation fields (MEM-V2-CIT-1a)', () => {
       ) as { span: unknown; x: unknown };
       expect(cleanCitation('', { span: parsed.span }).metadata.span).to.deep.equal({ start: 4, end: 16 });
       expect(cleanCitation('', { span: parsed.x }).dropped).to.deep.equal(['span']);
+    });
+
+    it('drops a span whose offsets only look like BSON numbers, never throwing', () => {
+      const fake = { span: { start: { _bsontype: 'Int32', valueOf: 1 }, end: 5 } };
+      expect(() => cleanCitation('', fake)).to.not.throw();
+      expect(cleanCitation('', fake).dropped).to.deep.equal(['span']);
     });
 
     it('counts lengths in code points, as the contract does', () => {
@@ -208,6 +215,18 @@ describe('conversation citation fields (MEM-V2-CIT-1a)', () => {
       ])
         expect(() => cleanCitationUpdate(u), JSON.stringify(u)).to.throw('citation.operator_update_refused');
       expect(cleanCitationUpdate({ $inc: { __v: 1 } }).update).to.deep.equal({ $inc: { __v: 1 } });
+    });
+
+    it('refuses a partial $unset inside a verification field and allows removing a whole one', () => {
+      for (const u of [{ $unset: { 'metadata.span.start': '' } }, { $unset: { 'metadata.quote.exact': '' } }])
+        expect(() => cleanCitationUpdate(u), JSON.stringify(u)).to.throw('citation.partial_field_update_refused');
+      expect(cleanCitationUpdate({ $unset: { 'metadata.span': '' } }).update).to.deep.equal({ $unset: { 'metadata.span': '' } });
+    });
+
+    it('refuses an upsert whose filter names the citation text or metadata', () => {
+      for (const f of [{ content: 'SECRET' }, { 'metadata.quote.exact': 'S' }, { metadata: { recordId: 'r' } }])
+        expect(() => assertCitationUpsertFilter(f), JSON.stringify(f)).to.throw('citation.upsert_filter_refused');
+      expect(() => assertCitationUpsertFilter({ _id: 'x', isDeleted: false })).to.not.throw();
     });
 
     it('passes updates that write no citation text unchanged (what the repositories send today)', () => {
