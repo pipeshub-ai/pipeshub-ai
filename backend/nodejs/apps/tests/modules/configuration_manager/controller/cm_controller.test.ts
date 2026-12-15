@@ -366,15 +366,14 @@ describe('ConfigurationManager Controller', () => {
         expect(kvs.set.called).to.be.false
       })
 
-      it('does not read the stored settings when no placeholder is sent', async () => {
-        const kvs = createMockKeyValueStore()
+      it('uses a typed secret as it is, whatever is stored', async () => {
+        const kvs = storedS3({ accessKeyId: 'AKIAOLD', secretAccessKey: 'old-secret', region: 'us-east-1', bucketName: 'b' })
 
         await createStorageConfig(kvs, { endpoint: 'http://localhost:3003' } as any)(
           createMockRequest({ body: s3Body({ s3SecretAccessKey: 'typed-secret' }) }), createMockResponse(), createMockNext(),
         )
 
-        expect(kvs.get.called).to.be.false
-        expect(validateS3Stub.firstCall.args[0]).to.include({ secretAccessKey: 'typed-secret' })
+        expect(validateS3Stub.firstCall.args[0]).to.include({ accessKeyId: 'AKIAOLD', secretAccessKey: 'typed-secret' })
       })
     })
 
