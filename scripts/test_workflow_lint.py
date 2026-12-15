@@ -400,9 +400,10 @@ class TestTriggersAndOwners(LintCase):
         self.assertIn("needs no excuse", self.assertOnly("WF-TRIGGER")[0].message)
 
     def test_sec_d_12_a_comment_trigger_cannot_be_excused(self) -> None:
-        self.workflow("on: [issue_comment]\npermissions: {}\njobs: {}\n", "prt.yml")
+        comment = "on: [issue_comment]\npermissions: {}\njobs: {}\n"
+        self.workflow(comment, "prt.yml")
         self.write("contracts/supply-chain/workflow-exceptions.json", self.EXCUSE)
-        self.pins(self.PRT_SHA256)
+        self.pins(hashlib.sha256(comment.encode("utf-8")).hexdigest())  # reason and pin both hold: the trigger alone is refused
         self.assertIn("runs with secrets", self.assertOnly("WF-TRIGGER")[0].message)
 
     def test_sec_d_12_workflow_run_may_follow_only_a_workflow_a_pr_cannot_start(self) -> None:
