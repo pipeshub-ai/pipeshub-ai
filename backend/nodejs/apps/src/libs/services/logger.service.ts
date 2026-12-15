@@ -14,6 +14,7 @@ import { BaseError } from '../errors/base.error';
 import {
   axiosErrorForLog,
   redactLogMetadata,
+  SAFE_LOG_FIELD_NAMES,
   redactSecretsInText,
 } from '../utils/log-redaction.utils';
 import { getProvider } from './structured-logging';
@@ -73,16 +74,9 @@ const SENSITIVE_KEY_FRAGMENTS = [
   'salt',
 ];
 
-/** Decoded claims and scope lists are not credentials and stay useful in logs. */
-const SAFE_KEY_EXCEPTIONS = new Set([
-  'tokenpayload',
-  'tokenscopes',
-  'tokenusage',
-]);
-
 function isSensitiveKey(key: string): boolean {
   const normalized = key.toLowerCase().replace(/[^a-z0-9]/g, '');
-  if (SAFE_KEY_EXCEPTIONS.has(normalized)) {
+  if (SAFE_LOG_FIELD_NAMES.has(normalized)) {
     return false;
   }
   return SENSITIVE_KEY_FRAGMENTS.some((fragment) =>

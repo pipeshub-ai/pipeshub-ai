@@ -568,14 +568,14 @@ class TestTestConnectionAndAccess:
             ConnectorInitError,
         )
 
-        with pytest.raises(ConnectorInitError, match="Access denied"):
+        with pytest.raises(ConnectorInitError, match="Could not list buckets"):
             await s3_connector.test_connection_and_access()
 
     @pytest.mark.asyncio
     async def test_exception(self, s3_connector):
         s3_connector.data_source = MagicMock()
         s3_connector.data_source.list_buckets = AsyncMock(side_effect=Exception("err"))
-        with pytest.raises(ConnectorInitError, match="err"):
+        with pytest.raises(ConnectorInitError, match="Exception"):
             await s3_connector.test_connection_and_access()
 
 
@@ -1438,6 +1438,7 @@ class TestRunIncrementalSync:
         notice = s3_connector.notify.await_args.kwargs
         assert notice["type"] == NotificationType.CONNECTOR_SYNC_ERROR
         assert notice["title"] == s3_connector._notification_title("Failed to list buckets")
+        assert "s3:ListAllMyBuckets" in notice["message"]
         s3_connector._sync_buckets.assert_not_awaited()
 
     @pytest.mark.asyncio
@@ -1781,7 +1782,7 @@ class TestTestConnectionAndAccessFullCoverage:
     async def test_exception(self, connector):
         connector.data_source = MagicMock()
         connector.data_source.list_buckets = AsyncMock(side_effect=Exception("timeout"))
-        with pytest.raises(ConnectorInitError, match="timeout"):
+        with pytest.raises(ConnectorInitError, match="could not check access"):
             await connector.test_connection_and_access()
 
 
@@ -2735,7 +2736,7 @@ class TestRunSyncAdvanced:
         connector.data_source = MagicMock()
         connector.data_source.list_buckets = AsyncMock(return_value=_resp(True, {}))
         # No "Buckets" key is a broken answer, not an account without buckets.
-        with pytest.raises(ConnectionError, match="no bucket list"):
+        with pytest.raises(ConnectionError, match="InvalidResponse"):
             await connector.run_sync()
 
     @pytest.mark.asyncio

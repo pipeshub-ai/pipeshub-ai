@@ -292,6 +292,7 @@ export class OAuthTokenService {
     if (opts?.recheckAppScopes) {
       await this.revokeIfAppChanged(
         app.clientId,
+        app.clientSecretEncrypted,
         scopes,
         // A personal access token's own limit is not the app's to change.
         opts.knowledgeLimit === undefined ? { knowledgeLimit } : undefined,
@@ -316,10 +317,13 @@ export class OAuthTokenService {
    * the insert closes the gap: if this read still sees the old values, the
    * save and its revocation come later and catch these tokens; if it sees the
    * new ones, they are revoked here. A limit that only widened keeps the
-   * tokens, which reach no more than the user agreed to.
+   * tokens, which reach no more than the user agreed to. A rotated client
+   * secret revokes every token the same way: a grant that read the old
+   * secret must not keep tokens stored after the rotation's revocation.
    */
   private async revokeIfAppChanged(
     clientId: string,
+    secretAtGrant: string | undefined,
     scopes: string[],
     signed: { knowledgeLimit: KnowledgeLimit | undefined } | undefined,
     tokens: GeneratedTokens,
@@ -328,6 +332,7 @@ export class OAuthTokenService {
       await getOAuthAppRepository().findLiveAllowedScopes(clientId);
     if (
       current &&
+      current.clientSecretEncrypted === secretAtGrant &&
       isGrantCoveredBy(scopes, current.allowedScopes) &&
       (signed === undefined ||
         isKnowledgeLimitWithin(signed.knowledgeLimit, current.knowledgeLimit))
@@ -1273,8 +1278,8 @@ export class OAuthTokenService {
     }
     const touch = (): Promise<void> =>
       getOAuthTokenRepository().touchAccessLastUsed(token._id, new Date());
-    // this runs after authentication, outside a request's org: PostgreSQL needs the token's
-    await (token.orgId ? forOrg(token.orgId, 'oauth.touch', touch) : touch());
+    // this runs after authentication, outside a request's org: the write runs as the token's (a token naming none is not stamped)
+    if (token.orgId) await forOrg(token.orgId, 'oauth.touch', touch);
   }
 
   /**

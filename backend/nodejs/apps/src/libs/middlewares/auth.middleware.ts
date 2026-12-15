@@ -249,6 +249,11 @@ export class AuthMiddleware {
     const orgId = payload.orgId;
     let { fullName, accountType } = payload;
 
+    // A token is minted for an account of an org; one naming none is refused before anything is read for it.
+    if (typeof orgId !== 'string' || orgId === '') {
+      throw new UnauthorizedError('Token names no organization');
+    }
+
     // for client_credentials tokens (userId === client_id), resolve the
     // identity the token acts as.
     //
