@@ -58,7 +58,13 @@ from app.connectors.core.base.data_store.graph_data_store import GraphDataStore
 from app.connectors.core.base.token_service.startup_service import startup_service
 from app.connectors.core.constants import ConnectorStateKeys, SyncRunOutcome
 from app.connectors.core.factory.connector_factory import ConnectorFactory
-from app.connectors.core.sync.resume_claim import OWED_ALWAYS, Claim, ResumeClaim, ResumeClaimStore, StartOutcome
+from app.connectors.core.sync.resume_claim import (  # noqa: E402 - after set_service_suffix(), like the imports around it
+    OWED_ALWAYS,
+    Claim,
+    ResumeClaim,
+    ResumeClaimStore,
+    StartOutcome,
+)
 from app.connectors.core.sync.sync_coordinator import (
     connector_processes,
     executor_identity,

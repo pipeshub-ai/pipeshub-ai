@@ -703,7 +703,7 @@ class TestResumeClaimHelpers:
             calls.append(raise_on_error)
             if raise_on_error:
                 raise RuntimeError("store down")
-            return  # what a swallowed failure looks like
+            # otherwise it answers None, as a swallowed failure does
 
         config_service = MagicMock()
         config_service.get_config = get_config
