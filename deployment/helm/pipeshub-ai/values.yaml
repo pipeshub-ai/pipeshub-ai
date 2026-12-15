@@ -9,9 +9,9 @@ terminationGracePeriodSeconds: 300
 # store identity, root filesystem or wire protocol, and the services keep their earlier behaviour (the table in
 # docs/agent-harness-v2/guides/HARNESS-OFF.md, "Security profile"). true adopts the hardened set: set it on a new
 # install (--set hardened=true), or on an existing one once you have read what flips. Each item that follows it
-# (networkPolicy.enabled and namespaceDefaultDeny, securityContext.readOnlyRootFilesystem, config.sandboxMode,
-# kafka.auth.enabled, mongodb.builtin.nonRoot, qdrant.podSecurityContext/securityContext) is left empty here; a value
-# you give it wins.
+# (networkPolicy.enabled and namespaceDefaultDeny, securityContext.readOnlyRootFilesystem,
+# storeSecurity.readOnlyRootFilesystem, config.sandboxMode, kafka.auth.enabled, mongodb.builtin.nonRoot,
+# qdrant.podSecurityContext/securityContext) is left empty here; a value you give it wins.
 hardened: false
 
 # Global configuration
@@ -130,6 +130,17 @@ securityContext:
   capabilities:
     drop:
       - ALL
+
+# The data stores the chart runs itself (Neo4j, Qdrant, ArangoDB, etcd, and the chart-owned MongoDB and Redis of
+# mongodb.builtin / redis.builtin). With a read-only root filesystem, every path a store writes outside its data volume
+# is an emptyDir: Neo4j's conf (seeded from the image on every start), plugins, run and /tmp; Qdrant's snapshots and
+# /tmp (its start marker goes there); ArangoDB's /tmp and Foxx apps; MongoDB's /tmp (its socket) and /data/configdb.
+# Redis and etcd write only to their data volumes. readOnlyRootFilesystem unset (null) follows `hardened`; a store's
+# own securityContext.readOnlyRootFilesystem (neo4j, qdrant, arango, etcd) wins over it. The Bitnami MongoDB and Redis
+# subcharts already run read-only with their own emptyDirs (their containerSecurityContext.readOnlyRootFilesystem,
+# true by default) on either profile; this switch does not reach them.
+storeSecurity:
+  readOnlyRootFilesystem: null
 
 service:
   type: ClusterIP

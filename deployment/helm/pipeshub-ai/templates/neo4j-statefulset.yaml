@@ -2,6 +2,7 @@
 {{- /* The store sizes its heap, page cache and transactions from this limit (files/neo4j-memory-entrypoint.sh): without one it cannot, and the pod is refused. */ -}}
 {{- $_ := required "neo4j.resources.limits.memory is required: Neo4j derives its heap, page cache and transaction memory from the container's memory limit (at least 3977Mi; 8Gi by default)" (dig "limits" "memory" "" (.Values.neo4j.resources | default dict)) -}}
 {{- include "pipeshub-ai.validateNeo4jMemory" . -}}
+{{- $readOnlyRoot := include "pipeshub-ai.storeReadOnlyRoot" (dict "root" . "securityContext" .Values.neo4j.securityContext) -}}
 apiVersion: v1
 kind: ConfigMap
 metadata:
@@ -109,6 +110,20 @@ spec:
       tolerations:
         {{- toYaml . | nindent 8 }}
       {{- end }}
+      {{- if $readOnlyRoot }}
+      initContainers:
+        # The image's entrypoint rewrites $NEO4J_HOME/conf on every start. With a read-only root it is an emptyDir, and
+        # the entrypoint fills it from /conf, which holds the image's own files, copied here once per pod.
+        - name: neo4j-conf
+          image: {{ include "pipeshub-ai.image" (dict "image" .Values.neo4j.image "global" .Values.global) | quote }}
+          imagePullPolicy: {{ .Values.neo4j.image.pullPolicy }}
+          command: ["/bin/sh", "-c", "cp /var/lib/neo4j/conf/* /conf/"]
+          volumeMounts:
+            - name: conf-seed
+              mountPath: /conf
+          securityContext:
+            {{- include "pipeshub-ai.storeSecurityContext" (dict "root" . "securityContext" .Values.neo4j.securityContext) | nindent 12 }}
+      {{- end }}
       containers:
         - name: neo4j
           image: {{ include "pipeshub-ai.image" (dict "image" .Values.neo4j.image "global" .Values.global) | quote }}
@@ -162,10 +177,25 @@ spec:
               mountPath: /data
             - name: logs
               mountPath: /logs
+            {{- if $readOnlyRoot }}
+            # What the entrypoint and Neo4j write outside /data and /logs: the conf it renders from NEO4J_* settings,
+            # the plugins it copies in (NEO4J_PLUGINS), the run directory, and temporary files (its own and the JVM's).
+            - name: conf-seed
+              mountPath: /conf
+              readOnly: true
+            - name: conf
+              mountPath: /var/lib/neo4j/conf
+            - name: plugins
+              mountPath: /var/lib/neo4j/plugins
+            - name: run
+              mountPath: /var/lib/neo4j/run
+            - name: tmp
+              mountPath: /tmp
+            {{- end }}
           resources:
             {{- toYaml .Values.neo4j.resources | nindent 12 }}
           securityContext:
-            {{- toYaml .Values.neo4j.securityContext | nindent 12 }}
+            {{- include "pipeshub-ai.storeSecurityContext" (dict "root" . "securityContext" .Values.neo4j.securityContext) | nindent 12 }}
           readinessProbe:
             tcpSocket:
               port: 7687
@@ -181,6 +211,18 @@ spec:
           configMap:
             name: {{ include "pipeshub-ai.fullname" . }}-neo4j-memory
             defaultMode: 0555
+        {{- if $readOnlyRoot }}
+        - name: conf-seed
+          emptyDir: {}
+        - name: conf
+          emptyDir: {}
+        - name: plugins
+          emptyDir: {}
+        - name: run
+          emptyDir: {}
+        - name: tmp
+          emptyDir: {}
+        {{- end }}
   volumeClaimTemplates:
     - metadata:
         name: data
