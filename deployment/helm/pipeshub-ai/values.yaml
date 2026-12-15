@@ -1055,6 +1055,8 @@ mongodb:
     #   <release>-mongodb, <release>-mongodb.<namespace>.svc.cluster.local,
     #   <release>-mongodb-headless, <release>-mongodb-headless.<namespace>.svc.cluster.local,
     #   *.<release>-mongodb-headless.<namespace>.svc.cluster.local (each member)
+    # Members also present this certificate to each other as clients, so if it carries an
+    # extendedKeyUsage it must list both serverAuth and clientAuth (no extendedKeyUsage works too).
     # Rotation: update the Secret, then restart the StatefulSet (mongod reads the file at start).
     # The app's MONGO_URI then carries tls=true and that CA.
     tls:
