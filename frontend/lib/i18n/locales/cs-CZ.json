@@ -4148,8 +4148,8 @@
         "title": "Verze",
         "description": "Při hlášení problému je sdělte podpoře.",
         "product": {
-          "community": "PipesHub Edice Community",
-          "enterprise": "PipesHub Edice Enterprise"
+          "community": "PipesHub Community Edition",
+          "enterprise": "PipesHub Enterprise Edition"
         },
         "version": "Verze",
         "commit": "Commit",

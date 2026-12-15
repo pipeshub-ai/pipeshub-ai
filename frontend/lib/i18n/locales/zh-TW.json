@@ -3985,8 +3985,8 @@
         "title": "版本",
         "description": "回報問題時，請將這些資訊提供給支援團隊。",
         "product": {
-          "community": "PipesHub 社群版",
-          "enterprise": "PipesHub 企業版"
+          "community": "PipesHub Community Edition",
+          "enterprise": "PipesHub Enterprise Edition"
         },
         "version": "版本",
         "commit": "提交",

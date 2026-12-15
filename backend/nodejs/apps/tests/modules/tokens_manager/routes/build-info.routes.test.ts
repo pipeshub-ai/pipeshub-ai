@@ -10,6 +10,7 @@ import {
 import { userAdminCheck } from '../../../../src/modules/user_management/middlewares/userAdminCheck';
 import { NotFoundError } from '../../../../src/libs/errors/http.errors';
 import { BUILD_EDITION, buildInfoOffered } from '../../../../src/edition';
+import { createMockRequest } from '../../../helpers/mock-request';
 
 const authenticate = sinon.stub();
 
@@ -45,7 +46,7 @@ describe('GET /api/v1/build-info', () => {
     expect((handlers[1] as any).requiredScopes).to.deep.equal(['config:read']);
     const run = (user: Record<string, unknown>) =>
       new Promise<unknown>((resolve) =>
-        handlers[1]!({ user } as any, {} as Response, resolve as NextFunction),
+        handlers[1]!(createMockRequest({ user }), fakeRes(), resolve as NextFunction),
       );
     expect(await run({ isOAuth: true, oauthScopes: ['kb:read'] }), 'a token without config:read').to.be.an('error');
     expect(await run({ isOAuth: true, oauthScopes: ['config:read'] }), 'a token with config:read').to.equal(undefined);
@@ -60,7 +61,7 @@ describe('GET /api/v1/build-info', () => {
     });
     const res = fakeRes();
     const next = sinon.stub();
-    handlers[3]!({} as Request, res, next);
+    handlers[3]!(createMockRequest(), res, next);
     expect(next.called).to.equal(false);
     expect(res.status.calledWith(200)).to.equal(true);
     expect(res.json.firstCall.args[0]).to.deep.equal({
@@ -78,7 +79,7 @@ describe('GET /api/v1/build-info', () => {
       build: () => ({ version: null, commitId: 'abc1234' }),
     });
     const res = fakeRes();
-    handlers[3]!({} as Request, res, sinon.stub());
+    handlers[3]!(createMockRequest(), res, sinon.stub());
     expect(res.json.firstCall.args[0]).to.include({ version: null, commitId: 'abc1234' });
   });
 
@@ -90,7 +91,7 @@ describe('GET /api/v1/build-info', () => {
     });
     const res = fakeRes();
     const next = sinon.stub();
-    handlers[3]!({} as Request, res, next);
+    handlers[3]!(createMockRequest(), res, next);
     expect(next.firstCall.args[0]).to.be.instanceOf(NotFoundError);
     expect(res.json.called).to.equal(false);
   });
