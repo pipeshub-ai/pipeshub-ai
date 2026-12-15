@@ -36,6 +36,14 @@ def ocr_models(monkeypatch) -> list[str]:
 
 
 @pytest.fixture(autouse=True)
+def no_host_docling_models(monkeypatch) -> None:
+    """Docling's models come from the cache unless a test bakes them: the host's own bake or artifacts path must not
+    change what ``missing`` reports."""
+    monkeypatch.setenv("PIPESHUB_DOCLING_MODELS_DIR", "off")
+    monkeypatch.delenv("DOCLING_ARTIFACTS_PATH", raising=False)
+
+
+@pytest.fixture(autouse=True)
 def saved_settings(monkeypatch) -> dict:
     """The install's saved AI model settings as the prefetch reads them; bge-m3 saved unless a test says otherwise."""
     box = {"settings": SAVED_BGE_M3}
@@ -651,7 +659,7 @@ def test_docling_models_in_the_cache_only_are_not_missing(hub, baked) -> None:
 def test_an_incomplete_baked_directory_falls_back_to_the_cache_as_the_parser_does(hub, baked) -> None:
     _fill(hub)
     _bake_docling(baked)
-    next(baked.rglob("*.safetensors")).unlink()
+    (baked / "docling-project--docling-layout-heron" / "model.safetensors").unlink()  # a file the active mode requires
     import shutil
 
     shutil.rmtree(hub / "models--docling-project--docling-layout-heron")
