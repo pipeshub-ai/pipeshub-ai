@@ -667,6 +667,7 @@ class PipesHubEngineAssembler:
                 # As the loop assembler: before the tools load and the first in-process model call, what this
                 # attempt's spend is recorded as beyond its ledger account, and whether it may spend (``RunUsagePort``).
                 usage = await run_usage().begin(run, model, log)
+                env.usage = usage
                 # Before the tools load: who the run's writes are from (OWD-18, an extension point).
                 await write_identity_port().prepare(run, env, policy, log)
                 # QA6-F7: a run whose pin grants a memory write scope proposes through the gateway, whatever runs it.
