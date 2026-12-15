@@ -21,6 +21,7 @@ FRONTEND = re.compile(
 )
 # A script reaches the frontend tree by cd-ing into it or by copying it elsewhere first (the native bundle builds a copy).
 FRONTEND_REF = re.compile(r"(^|[\s\"'/}])frontend(/|\b)")
+EXPORT = re.compile(r"\s*export\s+NEXT_TELEMETRY_DISABLED=[\"']?1\b")
 
 
 def _tracked(pattern: str) -> list[Path]:
@@ -79,21 +80,22 @@ def dockerfile_findings(name: str, text: str) -> list[str]:
 
 
 def script_findings(name: str, text: str) -> list[str]:
-    """Each line of a script that runs Next.js on the frontend tree without the flag, unless the script exports it."""
-    code = "\n".join(
-        line for line in text.splitlines() if not line.lstrip().startswith("#")
-    )
-    if not FRONTEND_REF.search(code) or re.search(
-        r"^\s*export\s+NEXT_TELEMETRY_DISABLED=[\"']?1\b", text, re.MULTILINE
-    ):
-        return []
-    return [
-        f"{name}:{number}"
+    """Each line of a script that runs Next.js on the frontend tree before the script exports the flag, unless the line sets it."""
+    lines = [
+        (number, line)
         for number, line in enumerate(text.splitlines(), 1)
         if not line.lstrip().startswith("#")
-        and NEXT_RUN.search(line)
-        and not FLAG.search(line)
     ]
+    if not FRONTEND_REF.search("\n".join(line for _, line in lines)):
+        return []
+    findings = []
+    exported = False
+    for number, line in lines:
+        if EXPORT.match(line):
+            exported = True
+        elif NEXT_RUN.search(line) and not (exported or FLAG.search(line)):
+            findings.append(f"{name}:{number}")
+    return findings
 
 
 class FindingsTest(unittest.TestCase):
@@ -131,6 +133,10 @@ class FindingsTest(unittest.TestCase):
         )
         inline = "#!/bin/bash\n(cd frontend && NEXT_TELEMETRY_DISABLED=1 npm run build)\n# `next build` writes out/\n"
         self.assertEqual(script_findings("e2e.sh", inline), [])
+
+    def test_an_export_after_the_next_run_does_not_cover_it(self) -> None:
+        script = "#!/bin/bash\ncd frontend\nnpm run build\nexport NEXT_TELEMETRY_DISABLED=1\nnpm run dev\n"
+        self.assertEqual(script_findings("late.sh", script), ["late.sh:3"])
 
     def test_a_script_that_builds_a_copy_of_the_frontend_must_set_the_flag(
         self,
