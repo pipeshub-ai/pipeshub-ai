@@ -56625,10 +56625,24 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+        '404':
+          description: |
+            No chat attachment of the caller's has this id: it names no record, a
+            record that is not a chat attachment, another organization's record, or
+            another member's upload. All four get the same answer, so an id is never
+            confirmed. Forwarded from the query service with its reason.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
         '409':
           description: >
             A sent message carries the attachment, so it is kept and removed with that
-            conversation instead. Forwarded from the query service with an empty body.
+            conversation instead. Forwarded from the query service with its reason.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
         '500':
           description: |
             Internal server error.
@@ -56638,15 +56652,28 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+        '502':
+          description: |
+            The query service failed while deleting the attachment (it answered `500` or
+            another server error). The attachment may still be there; try again.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
         '503':
           description: |
-            The graph store could not be read while checking that the caller uploaded the
-            attachment, so nothing was deleted. Forwarded from the query service with an empty
-            body; try again later.
+            A store, or the check that no sent message carries the attachment, could not
+            answer, so nothing was deleted. Forwarded from the query service with its
+            reason; try again later.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
         default:
           description: >
-            Other status codes are forwarded from the query service (e.g. 404) with an **empty**
-            response body from this route.
+            Another status the query service answers is forwarded. A `4xx` carries the
+            query service's reason when the gateway keeps its status, and has no body
+            otherwise.
   /conversations:
     get:
       tags:
@@ -65955,13 +65982,21 @@ paths:
         '409':
           description: >
             A sent message carries the attachment, so it is kept and removed with that
-            conversation instead. Forwarded from the query service with an empty body.
+            conversation instead. Forwarded from the query service with its reason.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
         '404':
           description: |
-            The record exists but is not a chat attachment, or is not owned by
-            the caller (for example another member's upload). Forwarded from
-            the query service with an empty body. An id that names no record
-            answers 204.
+            No chat attachment of the caller's has this id: it names no record, a
+            record that is not a chat attachment, another organization's record, or
+            another member's upload. All four get the same answer, so an id is never
+            confirmed. Forwarded from the query service with its reason.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
         '500':
           description: |
             Internal server error.
@@ -65971,15 +66006,28 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+        '502':
+          description: |
+            The query service failed while deleting the attachment (it answered `500` or
+            another server error). The attachment may still be there; try again.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
         '503':
           description: |
-            The graph store could not be read while checking that the caller uploaded the
-            attachment, so nothing was deleted. Forwarded from the query service with an empty
-            body; try again later.
+            A store, or the check that no sent message carries the attachment, could not
+            answer, so nothing was deleted. Forwarded from the query service with its
+            reason; try again later.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
         default:
           description: >
-            Other status codes are forwarded from the query service (e.g. 404) with an **empty**
-            response body from this route.
+            Another status the query service answers is forwarded. A `4xx` carries the
+            query service's reason when the gateway keeps its status, and has no body
+            otherwise.
   /agents/{agentKey}/conversations/stream:
     post:
       tags:
