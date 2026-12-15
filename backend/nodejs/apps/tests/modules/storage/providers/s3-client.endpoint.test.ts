@@ -12,6 +12,7 @@ import {
   resetLegacyEndpointWarning,
   resolveStorageS3Endpoint,
   resolveStorageS3ForcePathStyle,
+  s3Addressing,
 } from '../../../../src/modules/storage/providers/s3-client'
 import AmazonS3Adapter from '../../../../src/modules/storage/providers/s3.provider'
 import { envGuard } from '../../../helpers/env-guard'
@@ -47,6 +48,15 @@ describe('createS3Service storage endpoint variables', () => {
     const url = new URL(await svc.getSignedUrlPromise('getObject', { Bucket: 'bkt', Key: 'k', Expires: 60 }))
     return url
   }
+
+  it('gives the adapter, which builds object URLs from s3Addressing, the same endpoint as the client', () => {
+    process.env.PIPESHUB_STORAGE_S3_ENDPOINT = 'http://minio.internal:9000/'
+    process.env.PIPESHUB_STORAGE_S3_FORCE_PATH_STYLE = 'true'
+    process.env.AWS_ENDPOINT_URL_S3 = 'http://other.example:9000'
+    process.env.AWS_IGNORE_CONFIGURED_ENDPOINT_URLS = 'true'
+    expect(s3Addressing()).to.deep.equal({ endpoint: 'http://minio.internal:9000', forcePathStyle: true })
+    expect(warn.called).to.equal(false)
+  })
 
   it('uses PIPESHUB_STORAGE_S3_ENDPOINT without a warning', async () => {
     process.env.PIPESHUB_STORAGE_S3_ENDPOINT = 'http://minio.internal:9000'
