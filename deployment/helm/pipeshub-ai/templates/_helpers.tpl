@@ -795,7 +795,7 @@ value may be one item or two. (Redis refuses to start on a "--name=value" flag, 
 {{- $value := "" -}}
 {{- range $lines -}}
 {{- $fields := regexSplit "\\s+" (trim .) -1 -}}
-{{- if and (ge (len $fields) 2) (eq (lower (index $fields 0)) $name) -}}
+{{- if and (ge (len $fields) 2) (eq (lower (trimAll "\"'" (index $fields 0))) $name) -}}
 {{- $value = trimAll "\"'" (index $fields 1) -}}
 {{- end -}}
 {{- end -}}
@@ -871,14 +871,11 @@ resources is unset); for the chart-owned Redis it is redis.builtin.maxmemory and
 {{- $conf := printf "%s\n%s" ($redis.commonConfiguration | default "" | toString) ($role.configuration | default "" | toString) -}}
 {{- /* The subchart renders its configuration as a template, with the Redis chart and its own defaults, which this
 chart does not see; so a maxmemory setting written as a template cannot be checked here, and is refused. */ -}}
-{{- /* A directive on a line that opens a template, or on any line between an if/range/with and its end, is refused:
-the guard reads the last literal, but the subchart runs the branch its own defaults select. */ -}}
-{{- $open := dict "depth" 0 -}}
-{{- range (splitList "\n" $conf) -}}
-{{- if and (or (contains "{{" .) (gt (int (get $open "depth")) 0)) (contains "maxmemory" (lower .)) -}}
-{{- fail (printf "messageBroker.type=redis keeps queued events in Redis, but the Redis configuration sets maxmemory or maxmemory-policy through a template (%q), which this chart cannot evaluate as the Redis subchart will: write maxmemory and maxmemory-policy as literal values. %s" (trim .) $fix) -}}
-{{- end -}}
-{{- $_ := set $open "depth" (max 0 (sub (add (int (get $open "depth")) (len (regexFindAll "{{-?\\s*(if|range|with)\\b" . -1))) (len (regexFindAll "{{-?\\s*end\\b" . -1)))) -}}
+{{- /* The guard reads the text; the subchart runs it. Any template action beside a maxmemory setting (an if, a comment
+or trim marker that joins lines, an action split over lines, a quoted "{{ end }}") can change which setting is active,
+so such a configuration is refused as a whole rather than parsed line by line. */ -}}
+{{- if and (contains "{{" $conf) (contains "maxmemory" (lower $conf)) -}}
+{{- fail (printf "messageBroker.type=redis keeps queued events in Redis, but the Redis configuration has maxmemory settings and a template action (\"{{\"): it sets or can change maxmemory or maxmemory-policy through a template, which this chart cannot evaluate as the Redis subchart will. Write maxmemory and maxmemory-policy as literal values, with no template actions in that configuration. %s" $fix) -}}
 {{- end -}}
 {{- /* The pod's memory limit: resources when set, else the subchart's resourcesPreset (its default nano; none: no limit). */ -}}
 {{- $limit := include "pipeshub-ai.memoryLimit" $role -}}

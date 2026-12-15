@@ -213,27 +213,40 @@ class RedisBrokerMustNotEvict(unittest.TestCase):
         self.assertIn("the replica has maxmemory 1gb, above its memory limit 768Mi", err)
         self.assertEqual(render("--set", "redis.master.resources=null", "--set", "redis.master.resourcesPreset=small", "--set", "redis.master.extraFlags={--maxmemory 700mb}").returncode, 0)
 
-    def test_a_maxmemory_setting_written_as_a_template_is_refused(self) -> None:
-        """The subchart renders its configuration with the Redis chart and its own defaults, which this chart cannot see:
-        a maxmemory or maxmemory-policy written as a template is refused rather than read wrong. A template elsewhere in
-        the configuration is left alone."""
+    def test_a_maxmemory_setting_beside_a_template_action_is_refused(self) -> None:
+        """The subchart renders its configuration with the Redis chart and its own defaults, which this chart cannot see.
+        Whatever the form (a conditional on one line or several, a block that hides an end in a comment or a string, an
+        action split over lines, trim markers that join lines), a configuration that has both a template action and a
+        maxmemory setting is refused as a whole, and a literal one is read."""
+        persist = "{{ if .Values.master.persistence }}"
         for conf in (
             'appendonly yes\nmaxmemory {{ printf "768mb" }}\nmaxmemory-policy noeviction',
             # Renders allkeys-lru in the subchart (master.persistence is a subchart default), noeviction in this chart.
-            'appendonly yes\nmaxmemory 768mb\nmaxmemory-policy {{ if .Values.master.persistence }}allkeys-lru{{ else }}noeviction{{ end }}',
-            # The same, with each branch on its own line: no line holds both a template and a directive.
-            'appendonly yes\nmaxmemory 768mb\n{{ if .Values.master.persistence }}\nmaxmemory-policy allkeys-lru\n{{ else }}\nmaxmemory-policy noeviction\n{{ end }}',
-            'appendonly yes\n{{ if .Values.master.persistence }}\nmaxmemory 64gb\n{{ else }}\nmaxmemory 768mb\n{{ end }}\nmaxmemory-policy noeviction',
+            f'appendonly yes\nmaxmemory 768mb\nmaxmemory-policy {persist}allkeys-lru{{{{ else }}}}noeviction{{{{ end }}}}',
+            # Safe branch last, each branch on its own line; and the safe branch first.
+            f'appendonly yes\nmaxmemory 768mb\n{persist}\nmaxmemory-policy allkeys-lru\n{{{{ else }}}}\nmaxmemory-policy noeviction\n{{{{ end }}}}',
+            f'appendonly yes\nmaxmemory 768mb\n{{{{ if not .Values.master.persistence }}}}\nmaxmemory-policy noeviction\n{{{{ else }}}}\nmaxmemory-policy allkeys-lru\n{{{{ end }}}}',
+            f'appendonly yes\n{persist}\nmaxmemory 64gb\n{{{{ else }}}}\nmaxmemory 768mb\n{{{{ end }}}}\nmaxmemory-policy noeviction',
             'maxmemory 768mb\nmaxmemory-policy noeviction\n{{- range .Values.master.extraFlags }}\nmaxmemory-policy allkeys-lru\n{{- end }}',
+            # An end hidden in a comment or a string does not close the if.
+            f'maxmemory 768mb\n{persist}\n{{{{/* {{{{ end }}}} */}}}}\nmaxmemory-policy allkeys-lru\n{{{{ else }}}}\nmaxmemory-policy noeviction\n{{{{ end }}}}',
+            f'maxmemory 768mb\n{persist}\n{{{{ printf "{{{{ end }}}}" }}}}\nmaxmemory-policy allkeys-lru\n{{{{ else }}}}\nmaxmemory-policy noeviction\n{{{{ end }}}}',
+            # An action split over lines, and trim markers that join the next directive onto a comment.
+            f'maxmemory 768mb\n{{{{\nif .Values.master.persistence }}}}\nmaxmemory-policy allkeys-lru\n{{{{ else }}}}\nmaxmemory-policy noeviction\n{{{{ end }}}}',
+            'maxmemory 768mb\nmaxmemory-policy allkeys-lru\n# {{- /* */ -}}\nmaxmemory-policy noeviction',
         ):
             with self.subTest(conf=conf):
                 err = self.refused("--set-string", f"redis.commonConfiguration={conf}")
-                self.assertIn("through a template", err)
+                self.assertIn("template action", err)
                 self.assertIn("literal values", err)
-        self.assertIn("through a template", self.refused("--set-string", "redis.master.configuration=maxmemory {{ .Values.x }}"))
-        # A block that does not wrap a directive is left alone, and a directive after its end is a literal.
-        self.assertEqual(render("--set-string", 'redis.commonConfiguration=appendonly yes\n{{ if .Values.master.persistence }}\nsave 60 1\n{{ end }}\nmaxmemory 768mb\nmaxmemory-policy noeviction').returncode, 0)
-        self.assertEqual(render("--set-string", 'redis.commonConfiguration=appendonly {{ "yes" }}\nmaxmemory 768mb\nmaxmemory-policy noeviction').returncode, 0)
+        self.assertIn("template action", self.refused("--set-string", "redis.master.configuration=maxmemory {{ .Values.x }}"))
+        self.assertEqual(render("--set-string", "redis.commonConfiguration=appendonly yes\nmaxmemory 768mb\nmaxmemory-policy noeviction").returncode, 0)
+
+    def test_a_quoted_directive_name_is_read_as_redis_reads_it(self) -> None:
+        """Redis drops the quotes around a directive name, so a quoted allkeys-lru policy is still an evicting policy."""
+        err = self.refused("--set-string", 'redis.commonConfiguration=maxmemory 768mb\n"maxmemory-policy" allkeys-lru')
+        self.assertIn("allkeys-lru", err)
+        self.assertEqual(render("--set-string", 'redis.commonConfiguration=maxmemory 768mb\n"maxmemory-policy" noeviction').returncode, 0)
 
     def test_the_default_and_cloud_redis_keep_the_subcharts_ephemeral_storage_request_and_limit(self) -> None:
         for preset in ("values.yaml", "values-local.yaml", "values-cloud.yaml"):
