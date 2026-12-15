@@ -35,7 +35,12 @@ SECRETS = [
     "--set", "persistence.accessModes={ReadWriteMany}",
 ]
 
-ONE_REPLICA = ["--set", "autoscaling.enabled=false", "--set", "replicaCount=1"]
+ONE_REPLICA = ["--set", "replicaCount=1"]
+
+
+def floor(pods: int) -> list[str]:
+    """A pod range whose floor is `pods` (something outside the Deployment sets the count between it and 6)."""
+    return ["--set-string", f"replicaRange.min={pods}", "--set-string", "replicaRange.max=6"]
 
 
 def helm(*args: str, template: str = "templates/pdb.yaml") -> subprocess.CompletedProcess[str]:
@@ -93,10 +98,10 @@ class AppPdb(unittest.TestCase):
     def test_a_budget_that_blocks_every_drain_is_refused(self) -> None:
         blocking = [
             ("podDisruptionBudget.minAvailable=1", ONE_REPLICA),
-            ("podDisruptionBudget.minAvailable=2", ["--set", "autoscaling.minReplicas=2"]),
+            ("podDisruptionBudget.minAvailable=2", floor(2)),
             ("podDisruptionBudget.minAvailable=50%", ONE_REPLICA),
-            ("podDisruptionBudget.minAvailable=51%", ["--set", "autoscaling.minReplicas=2"]),
-            ("podDisruptionBudget.minAvailable=99%", ["--set", "autoscaling.minReplicas=2"]),
+            ("podDisruptionBudget.minAvailable=51%", floor(2)),
+            ("podDisruptionBudget.minAvailable=99%", floor(2)),
             ("podDisruptionBudget.minAvailable=100%", []),
             ("podDisruptionBudget.maxUnavailable=0", []),
             ("podDisruptionBudget.maxUnavailable=0.0", []),
@@ -109,7 +114,7 @@ class AppPdb(unittest.TestCase):
                 err = self.refused("--set-json", f"{path}={json.dumps(raw) if '%' in raw else raw}", *extra, message="would allow no voluntary disruption")
                 field = "minAvailable" if "minAvailable" in setting else "maxUnavailable"
                 self.assertIn(f"podDisruptionBudget.{field}", err)
-                self.assertIn("autoscaling.minReplicas", err)
+                self.assertIn("replicaRange.min", err)
         hint = self.refused("--set", "podDisruptionBudget.minAvailable=1", *ONE_REPLICA,
                             message="--set podDisruptionBudget.minAvailable=null")
         self.assertIn("--reuse-values", hint)
@@ -123,26 +128,25 @@ class AppPdb(unittest.TestCase):
                                        message="is not an integer or N%")
                     self.assertNotIn("would allow no voluntary disruption", err)
 
-    def test_the_floor_follows_the_hpa_that_renders(self) -> None:
-        # hpa.yaml renders on Go truthiness, so "false" (a string), 1 and "True" all turn the HPA on.
-        for enabled in ('"false"', "1", '"True"'):
-            with self.subTest(enabled=enabled):
-                args = ["--set-json", f"autoscaling.enabled={enabled}", "--set", "replicaCount=3",
-                        "--set", "autoscaling.minReplicas=1", "--set", "podDisruptionBudget.minAvailable=1"]
-                self.refused(*args, message="would allow no voluntary disruption")
-        off = ["--set", "autoscaling.enabled=false", "--set", "replicaCount=3",
-               "--set", "autoscaling.minReplicas=1", "--set", "podDisruptionBudget.minAvailable=1"]
-        self.assertEqual(spec(*off).get("minAvailable"), 1)
+    def test_the_floor_follows_the_replica_range(self) -> None:
+        # The range wins over replicaCount.
+        self.refused("--set-string", "replicaRange.min=1", "--set-string", "replicaRange.max=6",
+                     "--set", "replicaCount=3", "--set", "podDisruptionBudget.minAvailable=1",
+                     message="would allow no voluntary disruption")
+        # An empty range is not set: replicaCount is the floor.
+        unset = ["--set-string", "replicaRange.min=", "--set-string", "replicaRange.max=",
+                 "--set", "replicaCount=3", "--set", "podDisruptionBudget.minAvailable=1"]
+        self.assertEqual(spec(*unset).get("minAvailable"), 1)
 
     def test_a_budget_that_allows_a_drain_is_kept(self) -> None:
         allowed: list[tuple[str, Any, list[str]]] = [
-            ("maxUnavailable", "40%", ["--set", "autoscaling.minReplicas=2"]),
-            ("maxUnavailable", "25%", ["--set", "autoscaling.minReplicas=3"]),
+            ("maxUnavailable", "40%", floor(2)),
+            ("maxUnavailable", "25%", floor(3)),
             ("maxUnavailable", "1%", ONE_REPLICA),
-            ("maxUnavailable", "50%", ["--set", "autoscaling.minReplicas=2"]),
-            ("minAvailable", 1, ["--set", "autoscaling.minReplicas=3"]),
-            ("minAvailable", "50%", ["--set", "autoscaling.minReplicas=2"]),
-            ("minAvailable", "50%", ["--set", "autoscaling.minReplicas=4"]),
+            ("maxUnavailable", "50%", floor(2)),
+            ("minAvailable", 1, floor(3)),
+            ("minAvailable", "50%", floor(2)),
+            ("minAvailable", "50%", floor(4)),
         ]
         for field, value, extra in allowed:
             with self.subTest(field=field, value=value, extra=extra):
@@ -156,7 +160,7 @@ class AppPdb(unittest.TestCase):
                 for value in (0, 1, replicas, "0%", "1%", "25%", "33%", "34%", "49%", "50%", "51%", "99%", "100%"):
                     with self.subTest(field=field, replicas=replicas, value=value):
                         done = helm("--set-json", f"podDisruptionBudget.{field}={json.dumps(value)}",
-                                    "--set", "autoscaling.enabled=false", "--set", f"replicaCount={replicas}")
+                                    "--set", f"replicaCount={replicas}")
                         blocks = controller_allows(field, value, replicas) <= 0
                         self.assertEqual(done.returncode != 0, blocks, f"{field}={value}@{replicas}: {done.stderr}")
 
@@ -179,7 +183,7 @@ class ParsingPdb(unittest.TestCase):
                 done = self.render("--set-json", f"parsing.podDisruptionBudget.maxUnavailable={value}")
                 self.assertNotEqual(done.returncode, 0, done.stdout)
                 self.assertIn("parsing.podDisruptionBudget.maxUnavailable", done.stderr)
-                self.assertNotIn("autoscaling", done.stderr)
+                self.assertNotIn("replicaRange", done.stderr)
         done = self.render("--set-json", 'parsing.podDisruptionBudget.maxUnavailable="x"')
         self.assertIn("is not an integer or N%", done.stderr)
 
@@ -202,7 +206,7 @@ class ParsingPdb(unittest.TestCase):
         self.assertEqual(self.pdb("--set", "parsing.replicas=0").get("maxUnavailable"), 1)
         done = self.render("--set", "parsing.replicas=0", "--set", "parsing.podDisruptionBudget.maxUnavailable=0")
         self.assertNotEqual(done.returncode, 0, done.stdout)
-        self.assertNotIn("autoscaling", done.stderr)
+        self.assertNotIn("replicaRange", done.stderr)
 
 
 @unittest.skipUnless(shutil.which("helm"), "helm is not on PATH")
@@ -272,7 +276,7 @@ class Sources(unittest.TestCase):
         self.assertNotIn("Without `--reuse-values` nothing needs to change", note)
         self.assertIn("Adding any `--set` turns that copying off", note)
         self.assertIn("pass your previous values again (`-f values.yaml`)", note)
-        self.assertIn("where the replica floor is 1 (`autoscaling.minReplicas` with autoscaling on, otherwise `replicaCount`;", note)
+        self.assertIn("where the replica floor is 1 (`replicaRange.min` when it is set, otherwise `replicaCount`;", note)
         self.assertNotIn("at `replicaCount: 1` the upgrade", note)
         self.assertIn("`podDisruptionBudget.maxUnavailable: 0`", note)
         self.assertIn("`--set podDisruptionBudget.maxUnavailable=1`", note)

@@ -11,7 +11,7 @@ import { useInertWriteState } from '../../../support/inert-write-state'
 import { withTokenOrg } from '../../../helpers/request-org-context'
 import { envGuard } from '../../../helpers/env-guard'
 
-// A knowledge-base upload to an S3-compatible store (AWS_ENDPOINT_URL_S3, path style): storage answers with a signed URL,
+// A knowledge-base upload to an S3-compatible store (PIPESHUB_STORAGE_S3_ENDPOINT, path style): storage answers with a signed URL,
 // saves the object URL on the placeholder, and every later read turns that saved URL back into the key the file went to.
 // The SDK client is real (signing is local); only its object calls are stubbed.
 
@@ -32,9 +32,13 @@ describe('A direct upload to an S3-compatible endpoint reads back', () => {
     ['virtual-hosted', false, 'http://pipeshub.seaweedfs.pipeshub-local.svc:8333/'],
   ] as const) {
     it(`saves a ${style} endpoint URL whose key every read finds`, async () => {
-      process.env.AWS_ENDPOINT_URL_S3 = ENDPOINT
-      if (pathStyle) process.env.AWS_S3_FORCE_PATH_STYLE = 'true'
-      else delete process.env.AWS_S3_FORCE_PATH_STYLE
+      // The resolver falls back to the older variables, so a value left in the environment would choose the style.
+      delete process.env.AWS_S3_FORCE_PATH_STYLE
+      delete process.env.AWS_ENDPOINT_URL_S3
+      delete process.env.AWS_ENDPOINT_URL
+      process.env.PIPESHUB_STORAGE_S3_ENDPOINT = ENDPOINT
+      if (pathStyle) process.env.PIPESHUB_STORAGE_S3_FORCE_PATH_STYLE = 'true'
+      else delete process.env.PIPESHUB_STORAGE_S3_FORCE_PATH_STYLE
 
       const provider = new AmazonS3Adapter({
         accessKeyId: 'AKIAIOSFODNN7EXAMPLE',

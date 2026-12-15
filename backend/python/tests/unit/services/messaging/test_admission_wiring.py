@@ -78,13 +78,13 @@ async def test_a_record_waiting_for_an_index_permit_is_counted_at_the_gate_until
     try:
         consumer.message_handler = quick_handler
         gate = consumer.governor.gate(Pool.INDEX_HEAVY)
-        for _ in range(consumer.governor.limit(Pool.INDEX_HEAVY)):
-            assert await gate.acquire()
+        held = [await gate.acquire() for _ in range(consumer.governor.limit(Pool.INDEX_HEAVY))]
+        assert all(held)
         token = cc.GateWaiterToken(consumer, H, message_of("r1"))
         task = start(kind, consumer, "r1", token)
         await settle()
         assert consumer.admission_explain()["backlog"]["tiers"]["heavy"]["atGate"] == 1
-        gate.release()
+        gate.release(permit=held[0])
         await asyncio.wait_for(task, 5)
         assert consumer.admission_explain()["backlog"]["tiers"]["heavy"]["atGate"] == 0
         assert consumer.gate_waiters.count() == 0
