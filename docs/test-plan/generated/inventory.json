@@ -3,7 +3,7 @@
  "componentMap": "docs/test-plan/data/components.json",
  "harnessTestFiles": 2153,
  "claimedTestFiles": 4584,
- "claimedTests": 50166,
+ "claimedTests": 50185,
  "claimedFilesByLevel": {
   "cohesion": 64,
   "component": 41,
@@ -31105,7 +31105,7 @@
    "name": "Deployment, migrations and upgrade",
    "status": "built",
    "files": 155,
-   "tests": 581,
+   "tests": 600,
    "filesByLevel": {
     "cohesion": 17,
     "deployment": 86,
@@ -31124,7 +31124,7 @@
     "gate-slow": 1,
     "integration": 11,
     "integration-docker": 27,
-    "unit": 389
+    "unit": 408
    },
    "markers": {
     "docker": 2,
@@ -32089,7 +32089,7 @@
      "path": "scripts/test_supply_chain.py",
      "level": "unit",
      "markers": [],
-     "tests": 100
+     "tests": 119
     },
     {
      "path": "scripts/test_workflow_lint.py",
