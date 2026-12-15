@@ -85438,11 +85438,12 @@ paths:
         - Storage Configuration
       summary: Get current storage configuration
       description: |
-        Meant to return the current storage backend configuration, but for every caller of
-        this route the answer is an empty object, whichever storage type is active (Local, S3
-        or Azure Blob): the handler returns the stored fields only to a caller that has no
-        user id, and every bearer or OAuth token accepted here carries one. The stored values
-        cannot be read back through the public API.
+        Returns the active storage backend (Local, S3 or Azure Blob) and its settings, under
+        the field names the save takes, so an admin can see and change them. A stored secret
+        is never returned: the S3 secret access key, the Azure account key and an Azure
+        connection string are each replaced by the placeholder `****************` when one is
+        stored, whatever the server's secret-hiding setting. Send that placeholder back on a
+        save to keep the stored secret.
 
         The request carries no parameters: the query string is not read.
       operationId: getStorageConfig
@@ -85451,14 +85452,71 @@ paths:
         - oauth2: [config:read]
       responses:
         '200':
-          description: A storage configuration is stored. The body is always an empty object.
+          description: The stored storage settings, with every secret replaced by the placeholder.
           content:
             application/json:
               schema:
-                type: object
-                additionalProperties: false
-                description: Always empty; no field of the stored configuration is returned.
-              example: {}
+                oneOf:
+                  - type: object
+                    required: [storageType, useIamRole]
+                    properties:
+                      storageType:
+                        type: string
+                        enum: [s3]
+                      s3Region:
+                        type: string
+                      s3BucketName:
+                        type: string
+                      useIamRole:
+                        type: boolean
+                        description: True when no access key pair is stored, so storage authenticates with the IAM role of the pod or instance.
+                      s3AccessKeyId:
+                        type: string
+                        description: The stored access key ID. Absent when `useIamRole` is true.
+                      s3SecretAccessKey:
+                        type: string
+                        enum: ['****************']
+                        description: The placeholder, present when a secret access key is stored.
+                  - type: object
+                    required: [storageType]
+                    properties:
+                      storageType:
+                        type: string
+                        enum: [azureBlob]
+                      endpointProtocol:
+                        type: string
+                        enum: [http, https]
+                      accountName:
+                        type: string
+                      endpointSuffix:
+                        type: string
+                      containerName:
+                        type: string
+                      accountKey:
+                        type: string
+                        enum: ['****************']
+                        description: The placeholder, present when an account key is stored.
+                      azureBlobConnectionString:
+                        type: string
+                        enum: ['****************']
+                        description: The placeholder, present (alone) when the settings were saved as a connection string.
+                  - type: object
+                    required: [storageType]
+                    properties:
+                      storageType:
+                        type: string
+                        enum: [local]
+                      mountName:
+                        type: string
+                      baseUrl:
+                        type: string
+              example:
+                storageType: s3
+                s3Region: us-east-1
+                s3BucketName: acme-files
+                useIamRole: false
+                s3AccessKeyId: AKIAIOSFODNN7EXAMPLE
+                s3SecretAccessKey: '****************'
         '400':
           description: |
             The stored configuration has no storage type or lacks the settings for its type
@@ -85515,6 +85573,17 @@ paths:
         validates bucket access, upload, read, presigned URL generation (GET and PUT).
         If any capability check fails, the request is rejected with a 400 error containing
         detailed diagnostics per capability.
+
+        A secret sent as the placeholder `****************` (what the GET returns for a stored
+        secret) keeps the stored one: `s3SecretAccessKey` when `s3AccessKeyId` is the stored
+        access key ID, `accountKey` when `accountName` is the stored account, and
+        `azureBlobConnectionString` when a connection string is stored. Otherwise the
+        placeholder is refused with `400` ("No secret access key is stored for this access key
+        ID. Enter the secret access key.", "No account key is stored for this account. Enter
+        the account key." or "No connection string is stored. Enter the connection string.").
+
+        Files already stored are not moved: after a change of storage type or location, files
+        saved before it are not served from the new location.
       operationId: createStorageConfig
       security:
         - bearerAuth: []

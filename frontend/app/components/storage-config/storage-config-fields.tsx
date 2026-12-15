@@ -1,0 +1,263 @@
+'use client';
+
+import React, { useId, useState } from 'react';
+import { Flex, Text, TextField } from '@radix-ui/themes';
+import { useTranslation } from 'react-i18next';
+import { PasswordRevealButton } from '@/app/components/ui/password-reveal-button';
+import { SecretTextField } from '@/app/components/ui/secret-text-field';
+import { canKeepStoredAccountKey, canKeepStoredS3Secret, s3CredentialMode } from './storage-form';
+import type { SavedStorage, StorageFormData, StorageProviderType } from './types';
+
+const selectStyle: React.CSSProperties = {
+  backgroundColor: 'var(--gray-2)',
+  color: 'var(--gray-12)',
+  border: '1px solid var(--gray-5)',
+  borderRadius: 'var(--radius-2)',
+  padding: '0 8px',
+  height: '36px',
+  fontSize: '14px',
+  width: '100%',
+  outline: 'none',
+  appearance: 'auto',
+};
+
+const labelStyle: React.CSSProperties = { color: 'var(--gray-12)' };
+
+const S3_REGIONS: ReadonlyArray<[string, string]> = [
+  ['us-east-1', 'US East (N. Virginia)'],
+  ['us-east-2', 'US East (Ohio)'],
+  ['us-west-1', 'US West (N. California)'],
+  ['us-west-2', 'US West (Oregon)'],
+  ['eu-west-1', 'EU (Ireland)'],
+  ['eu-west-2', 'EU (London)'],
+  ['eu-central-1', 'EU (Frankfurt)'],
+  ['ap-northeast-1', 'AP Northeast (Tokyo)'],
+  ['ap-northeast-2', 'AP Northeast (Seoul)'],
+  ['ap-southeast-1', 'AP Southeast (Singapore)'],
+  ['ap-southeast-2', 'AP Southeast (Sydney)'],
+  ['ap-south-1', 'AP South (Mumbai)'],
+  ['sa-east-1', 'SA East (São Paulo)'],
+  ['ca-central-1', 'Canada (Central)'],
+];
+
+export interface StorageConfigFieldsProps {
+  form: StorageFormData;
+  onChange: <K extends keyof StorageFormData>(field: K, value: StorageFormData[K]) => void;
+  /** What the form was loaded from: a secret stored there is kept while its field is blank. */
+  saved: SavedStorage | null;
+  /** The providers offered. The saved provider is always offered. */
+  providers: ReadonlyArray<Exclude<StorageProviderType, ''>>;
+  disabled?: boolean;
+}
+
+/** The storage settings form shared by onboarding and Workspace settings. Secret fields are write-only. */
+export function StorageConfigFields({ form, onChange, saved, providers, disabled }: StorageConfigFieldsProps) {
+  const { t } = useTranslation();
+  const id = useId();
+  const [showSecret, setShowSecret] = useState(false);
+  const [showAccountKey, setShowAccountKey] = useState(false);
+
+  const offered = saved && !providers.includes(saved.providerType) ? [...providers, saved.providerType] : providers;
+  const providerLabel: Record<Exclude<StorageProviderType, ''>, string> = {
+    local: t('onboarding.stepStorage.providerLocal'),
+    s3: t('onboarding.stepStorage.providerS3'),
+    azureBlob: t('onboarding.stepStorage.providerAzure'),
+  };
+
+  const s3Mode = s3CredentialMode(form, saved);
+  const s3SecretKept = canKeepStoredS3Secret(form, saved);
+  const accountKeyKept = canKeepStoredAccountKey(form, saved);
+  const s3Hint =
+    s3Mode === 'partial'
+      ? t('onboarding.stepStorage.credentialsPartialError')
+      : s3SecretKept
+        ? t('onboarding.stepStorage.credentialsKeepHint')
+        : t('onboarding.stepStorage.credentialsHint');
+
+  const field = (name: string) => `${id}-${name}`;
+
+  return (
+    <Flex direction="column" gap="5">
+      <Flex direction="column" gap="1">
+        <Text as="label" htmlFor={field('provider')} size="2" weight="medium" style={labelStyle}>
+          {t('onboarding.stepStorage.providerTypeLabel')}
+        </Text>
+        <select
+          id={field('provider')}
+          value={form.providerType}
+          onChange={(e) => onChange('providerType', e.target.value as StorageProviderType)}
+          disabled={disabled}
+          style={selectStyle}
+        >
+          {offered.map((provider) => (
+            <option key={provider} value={provider}>
+              {providerLabel[provider]}
+            </option>
+          ))}
+        </select>
+      </Flex>
+
+      {form.providerType === 's3' && (
+        <>
+          <Flex gap="3" direction={{ initial: 'column', sm: 'row' }}>
+            <Flex direction="column" gap="1" style={{ flex: 1 }}>
+              <Text as="label" htmlFor={field('s3-access-key')} size="2" weight="medium" style={labelStyle}>
+                {t('onboarding.stepStorage.accessKeyLabel')}
+              </Text>
+              <TextField.Root
+                id={field('s3-access-key')}
+                placeholder={t('onboarding.stepStorage.accessKeyPlaceholder')}
+                value={form.s3AccessKeyId ?? ''}
+                onChange={(e) => onChange('s3AccessKeyId', e.target.value)}
+                disabled={disabled}
+                autoComplete="off"
+              />
+            </Flex>
+            <Flex direction="column" gap="1" style={{ flex: 1 }}>
+              <Text as="label" htmlFor={field('s3-secret-key')} size="2" weight="medium" style={labelStyle}>
+                {t('onboarding.stepStorage.secretKeyLabel')}
+              </Text>
+              <SecretTextField
+                id={field('s3-secret-key')}
+                masked={!showSecret}
+                placeholder={
+                  s3SecretKept
+                    ? t('onboarding.stepStorage.storedSecretPlaceholder')
+                    : t('onboarding.stepStorage.secretKeyPlaceholder')
+                }
+                value={form.s3SecretAccessKey ?? ''}
+                onChange={(e) => onChange('s3SecretAccessKey', e.target.value)}
+                disabled={disabled}
+              >
+                <TextField.Slot side="right">
+                  <PasswordRevealButton shown={showSecret} onToggle={() => setShowSecret((v) => !v)} />
+                </TextField.Slot>
+              </SecretTextField>
+            </Flex>
+          </Flex>
+          <Text
+            size="1"
+            role={s3Mode === 'partial' ? 'alert' : undefined}
+            style={{ color: s3Mode === 'partial' ? 'var(--red-11)' : 'var(--gray-11)', marginTop: '-12px' }}
+          >
+            {s3Hint}
+          </Text>
+          <Flex direction="column" gap="1">
+            <Text as="label" htmlFor={field('s3-bucket')} size="2" weight="medium" style={labelStyle}>
+              {t('onboarding.stepStorage.bucketLabel')}
+            </Text>
+            <TextField.Root
+              id={field('s3-bucket')}
+              placeholder={t('onboarding.stepStorage.bucketPlaceholder')}
+              value={form.s3BucketName ?? ''}
+              onChange={(e) => onChange('s3BucketName', e.target.value)}
+              disabled={disabled}
+            />
+          </Flex>
+          <Flex direction="column" gap="1">
+            <Text as="label" htmlFor={field('s3-region')} size="2" weight="medium" style={labelStyle}>
+              {t('onboarding.stepStorage.regionLabel')}
+            </Text>
+            <select
+              id={field('s3-region')}
+              value={form.s3Region ?? ''}
+              onChange={(e) => onChange('s3Region', e.target.value)}
+              disabled={disabled}
+              style={selectStyle}
+            >
+              <option value="">{t('onboarding.stepStorage.regionSelectPlaceholder')}</option>
+              {form.s3Region && !S3_REGIONS.some(([code]) => code === form.s3Region) && (
+                <option value={form.s3Region}>{form.s3Region}</option>
+              )}
+              {S3_REGIONS.map(([code, name]) => (
+                <option key={code} value={code}>
+                  {name}
+                </option>
+              ))}
+            </select>
+          </Flex>
+        </>
+      )}
+
+      {form.providerType === 'azureBlob' && (
+        <>
+          <Flex direction="column" gap="1">
+            <Text as="label" htmlFor={field('azure-account')} size="2" weight="medium" style={labelStyle}>
+              {t('onboarding.stepStorage.accountNameLabel')}
+            </Text>
+            <TextField.Root
+              id={field('azure-account')}
+              placeholder={t('onboarding.stepStorage.accountNamePlaceholder')}
+              value={form.accountName ?? ''}
+              onChange={(e) => onChange('accountName', e.target.value)}
+              disabled={disabled}
+              autoComplete="off"
+            />
+          </Flex>
+          <Flex direction="column" gap="1">
+            <Text as="label" htmlFor={field('azure-key')} size="2" weight="medium" style={labelStyle}>
+              {t('onboarding.stepStorage.accountKeyLabel')}
+            </Text>
+            <SecretTextField
+              id={field('azure-key')}
+              masked={!showAccountKey}
+              placeholder={
+                accountKeyKept
+                  ? t('onboarding.stepStorage.storedSecretPlaceholder')
+                  : t('onboarding.stepStorage.accountKeyPlaceholder')
+              }
+              value={form.accountKey ?? ''}
+              onChange={(e) => onChange('accountKey', e.target.value)}
+              disabled={disabled}
+            >
+              <TextField.Slot side="right">
+                <PasswordRevealButton shown={showAccountKey} onToggle={() => setShowAccountKey((v) => !v)} />
+              </TextField.Slot>
+            </SecretTextField>
+          </Flex>
+          <Flex direction="column" gap="1">
+            <Text as="label" htmlFor={field('azure-container')} size="2" weight="medium" style={labelStyle}>
+              {t('onboarding.stepStorage.containerLabel')}
+            </Text>
+            <TextField.Root
+              id={field('azure-container')}
+              placeholder={t('onboarding.stepStorage.containerPlaceholder')}
+              value={form.containerName ?? ''}
+              onChange={(e) => onChange('containerName', e.target.value)}
+              disabled={disabled}
+            />
+          </Flex>
+        </>
+      )}
+
+      {form.providerType === 'local' && (
+        <>
+          <Flex direction="column" gap="1">
+            <Text as="label" htmlFor={field('local-mount')} size="2" weight="medium" style={labelStyle}>
+              {t('onboarding.stepStorage.mountNameLabel')}
+            </Text>
+            <TextField.Root
+              id={field('local-mount')}
+              placeholder={t('onboarding.stepStorage.mountNamePlaceholder')}
+              value={form.mountName ?? ''}
+              onChange={(e) => onChange('mountName', e.target.value)}
+              disabled={disabled}
+            />
+          </Flex>
+          <Flex direction="column" gap="1">
+            <Text as="label" htmlFor={field('local-base-url')} size="2" weight="medium" style={labelStyle}>
+              {t('onboarding.stepStorage.baseUrlLabel')}
+            </Text>
+            <TextField.Root
+              id={field('local-base-url')}
+              placeholder={t('onboarding.stepStorage.baseUrlPlaceholder')}
+              value={form.baseUrl ?? ''}
+              onChange={(e) => onChange('baseUrl', e.target.value)}
+              disabled={disabled}
+            />
+          </Flex>
+        </>
+      )}
+    </Flex>
+  );
+}

@@ -30,6 +30,7 @@ flowchart LR
 | `controller/cm_controller.ts` | The handlers: storage, SMTP, sign-in, platform, Slack bots, web search, AI models, public URLs |
 | `utils/config-audit.ts` | `configSection`, `auditedConfigStore`, `auditConfigChange`, `auditSettingsChange` |
 | `utils/maskConfigSecrets.ts` | `CONFIG_SECRET_PLACEHOLDER`, the `mask*Config` helpers, `restoreSecretPlaceholders` |
+| `utils/storageSettings.ts` | `decodeStoredStorageSettings`, `storageSettingsForAdmin` (the admin's read of the storage settings), `restoreStorageSecretPlaceholders` |
 | `utils/secretReveal.ts` | `canRevealSecrets`: the admin's `?reveal=true`, refused for an OAuth-app token |
 | `services/aiModelsConfig.repository.ts` | `AiModelsConfigRepository`: `read`, `readWithDigest`, `mutate` and `mutateIfDigest` of the AI models document |
 | `paths/paths.ts` | `configPaths`, the store key of each setting |
@@ -64,7 +65,7 @@ Slack bots, web search providers and the AI models document hold many entries in
 The document holds more than the model lists: the role assignments and the stored AI mode (`aiMode`, written only by `PUT /ai-mode`) live in it too. A writer that saved a document built from its own body would drop them, and a Private org would be read as cloud. So every writer, including the bulk `POST /aiModelsConfig`, changes only its keys inside `mutate`, and the repository has no whole-document replace. Pinned by `tests/modules/ai_mode/ai-mode-preserved.test.ts`.
 
 **Secrets leave masked unless the admin asked to see them.**
-Unless `HIDE_SECRET_CONFIG` is `false` (unset hides them), a read masks secret fields with `CONFIG_SECRET_PLACEHOLDER` unless `canRevealSecrets(req)`, which an OAuth-app token never passes. A save that gets the placeholder back keeps the stored value (`restoreSecretPlaceholders`) and refuses a placeholder with nothing to restore. Pinned by `cm_controller.authSecrets.test.ts`.
+Unless `HIDE_SECRET_CONFIG` is `false` (unset hides them), a read masks secret fields with `CONFIG_SECRET_PLACEHOLDER` unless `canRevealSecrets(req)`, which an OAuth-app token never passes. A save that gets the placeholder back keeps the stored value (`restoreSecretPlaceholders`) and refuses a placeholder with nothing to restore. Pinned by `cm_controller.authSecrets.test.ts`. Storage secrets (the S3 secret access key, the Azure account key or connection string) are never revealed, whatever `HIDE_SECRET_CONFIG` says, and a placeholder keeps the stored secret only for the identity it was stored with (the same access key ID, the same account), so an old secret is never paired with a new key (`restoreStorageSecretPlaceholders`). Pinned by `cm_controller.test.ts` ("a secret sent back as the placeholder").
 
 **Every route says who may call it.**
 `/internal/` routes check a scoped service token first and never take a user session; every other route needs a signed-in user and `userAdminCheck`, except the routes in `MEMBER_ROUTES` and `PUBLIC_ROUTES` of `cm_routes.guards.test.ts`, which walks the real router.

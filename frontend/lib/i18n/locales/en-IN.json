@@ -321,7 +321,7 @@
       "accessKeyPlaceholder": "Enter access key",
       "secretKeyLabel": "Secret key (optional)",
       "secretKeyPlaceholder": "Enter secret key",
-      "credentialsHint": "Leave both keys blank to authenticate with the EC2/ECS instance IAM role.",
+      "credentialsHint": "Leave both keys blank to use the IAM role of the pod or instance PipesHub runs on (EKS, ECS or EC2).",
       "credentialsPartialError": "Enter both the access key and the secret key, or leave both blank to use the instance IAM role.",
       "bucketLabel": "Bucket*",
       "bucketPlaceholder": "Enter bucket",
@@ -338,7 +338,10 @@
       "baseUrlLabel": "Base URL (optional)",
       "baseUrlPlaceholder": "eg: http://localhost:3000/files",
       "saveSuccessFallback": "Storage configuration saved.",
-      "saveErrorFallback": "Could not save storage configuration."
+      "saveErrorFallback": "Could not save storage configuration.",
+      "providerAzure": "Azure Blob Storage",
+      "storedSecretPlaceholder": "Stored. Leave blank to keep it",
+      "credentialsKeepHint": "The stored secret key is kept while the access key stays the same. Clear both keys to use the IAM role of the pod or instance instead."
     },
     "stepSmtp": {
       "stepName": "SMTP",
@@ -3617,7 +3620,8 @@
         "memories": "Memories",
         "aiSettings": "AI settings",
         "agentActivity": "Agent activity",
-        "license": "License"
+        "license": "License",
+        "storage": "Storage"
       }
     },
     "actions": {
@@ -6995,6 +6999,39 @@
           "no_subscription": "No purchased key is installed here.",
           "generic": "Something went wrong. Try again."
         }
+      }
+    },
+    "storage": {
+      "title": "Storage",
+      "subtitle": "Where PipesHub keeps uploaded files and their versions.",
+      "loading": "Loading storage settings",
+      "loadFailed": "The storage settings could not be loaded.",
+      "retry": "Try again",
+      "currentTitle": "Current storage",
+      "noneSaved": "No storage is saved yet. Files go to local storage until you save one.",
+      "notSet": "Not set",
+      "editTitle": "Change storage",
+      "editDescription": "Amazon S3 settings are checked against the bucket before they are saved. Secret keys are never shown; leave a secret blank to keep the stored one.",
+      "save": "Save",
+      "saving": "Saving…",
+      "saved": "Storage settings saved",
+      "summary": {
+        "provider": "Provider",
+        "bucket": "Bucket",
+        "region": "Region",
+        "credentials": "Credentials",
+        "accessKey": "Access key {{accessKeyId}}",
+        "iamRole": "IAM role of the pod or instance",
+        "account": "Account",
+        "connectionString": "Connection string (stored)",
+        "container": "Container",
+        "mountName": "Mount name",
+        "baseUrl": "Base URL"
+      },
+      "switchDialog": {
+        "title": "Change where files are stored?",
+        "message": "Files already uploaded stay where they are now: they are not moved or copied. New files go to the new storage, and files in the current storage cannot be opened or downloaded from PipesHub until you switch back to it.",
+        "confirm": "Change storage"
       }
     }
   },

@@ -8,6 +8,11 @@ import { KeyValueStoreService } from '../../../libs/services/keyValueStore.servi
 import { Logger } from '../../../libs/services/logger.service';
 import { readJanitorStatus } from '../../../libs/services/janitor/status';
 import { parseKvObject } from '../../../libs/utils/kv-object.utils';
+import {
+  decodeStoredStorageSettings,
+  restoreStorageSecretPlaceholders,
+  storageSettingsForAdmin,
+} from '../utils/storageSettings';
 import { configPaths } from '../paths/paths';
 import {
   BadRequestError,
@@ -310,10 +315,24 @@ export const createStorageConfig =
   async (req: AuthenticatedUserRequest, res: Response, next: NextFunction) => {
     try {
       const storageType = req.body.storageType;
-      let config: Record<string, any> = {};
-      // config coming from file
-      config = req.body;
       const configManagerConfig = loadConfigurationManagerConfig();
+      const encryption = EncryptionService.getInstance(
+        configManagerConfig.algorithm,
+        configManagerConfig.secretKey,
+      );
+      // A secret sent back as the placeholder the read gave keeps the stored one.
+      const config: Record<string, any> = await restoreStorageSecretPlaceholders(
+        req.body,
+        async () =>
+          decodeStoredStorageSettings(
+            parseKvObject(
+              (await keyValueStoreService.get<string>(
+                configPaths.storageService,
+              )) || '{}',
+            ),
+            (cipherText) => encryption.decrypt(cipherText),
+          ),
+      );
       // Process configuration based on storage type
       switch (storageType.toLowerCase()) {
         case storageTypes.S3.toLowerCase(): {
@@ -478,14 +497,30 @@ export const getStorageConfig =
 
       const configManagerConfig = loadConfigurationManagerConfig();
 
+      const knownType = [
+        storageTypes.S3,
+        storageTypes.AZURE_BLOB,
+        storageTypes.LOCAL,
+      ].includes(storageType);
+      if (userId && knownType) {
+        // An admin gets every setting but no secret: each stored one is the placeholder.
+        const stored = decodeStoredStorageSettings(parsedConfig, (cipherText) =>
+          EncryptionService.getInstance(
+            configManagerConfig.algorithm,
+            configManagerConfig.secretKey,
+          ).decrypt(cipherText),
+        );
+        if (!stored) {
+          throw new BadRequestError('Storage config not found');
+        }
+        res.status(200).json(storageSettingsForAdmin(stored)).end();
+        return;
+      }
+
       if (storageType === storageTypes.S3) {
         const encryptedS3Config = parsedConfig.s3;
 
         if (encryptedS3Config) {
-          if (userId) {
-            res.status(200).json({}).end();
-            return;
-          }
           const s3Config = EncryptionService.getInstance(
             configManagerConfig.algorithm,
             configManagerConfig.secretKey,
@@ -515,10 +550,6 @@ export const getStorageConfig =
       if (storageType === storageTypes.AZURE_BLOB) {
         const encryptedAzureBlobConfig = parsedConfig.azureBlob;
         if (encryptedAzureBlobConfig) {
-          if (userId) {
-            res.status(200).json({}).end();
-            return;
-          }
           const azureBlobConfig = JSON.parse(
             EncryptionService.getInstance(
               configManagerConfig.algorithm,
@@ -551,10 +582,6 @@ export const getStorageConfig =
       }
 
       if (storageType === storageTypes.LOCAL) {
-        if (userId) {
-          res.status(200).json({}).end();
-          return;
-        }
         const localConfig = parsedConfig.local;
         res
           .status(200)

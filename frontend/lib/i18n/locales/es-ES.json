@@ -330,7 +330,7 @@
       "accessKeyPlaceholder": "Ingresa la clave de acceso",
       "secretKeyLabel": "Clave secreta (opcional)",
       "secretKeyPlaceholder": "Ingresa la clave secreta",
-      "credentialsHint": "Deja ambas claves vacías para autenticarte con el rol de IAM de la instancia EC2/ECS.",
+      "credentialsHint": "Deja ambas claves en blanco para usar el rol de IAM del pod o la instancia donde se ejecuta PipesHub (EKS, ECS o EC2).",
       "credentialsPartialError": "Introduce la clave de acceso y la clave secreta juntas, o deja ambas vacías para usar el rol de IAM de la instancia.",
       "bucketLabel": "Bucket*",
       "bucketPlaceholder": "Ingresa el bucket",
@@ -347,7 +347,10 @@
       "baseUrlLabel": "URL base (opcional)",
       "baseUrlPlaceholder": "ej: http://localhost:3000/files",
       "saveSuccessFallback": "Configuración de almacenamiento guardada.",
-      "saveErrorFallback": "No se pudo guardar la configuración de almacenamiento."
+      "saveErrorFallback": "No se pudo guardar la configuración de almacenamiento.",
+      "providerAzure": "Azure Blob Storage",
+      "storedSecretPlaceholder": "Guardada. Déjala en blanco para conservarla",
+      "credentialsKeepHint": "La clave secreta guardada se conserva mientras la clave de acceso no cambie. Vacía ambas claves para usar en su lugar el rol de IAM del pod o la instancia."
     },
     "stepSmtp": {
       "stepName": "SMTP",
@@ -3678,7 +3681,8 @@
         "memories": "Recuerdos",
         "aiSettings": "Ajustes de IA",
         "agentActivity": "Actividad de agentes",
-        "license": "Licencia"
+        "license": "Licencia",
+        "storage": "Almacenamiento"
       }
     },
     "actions": {
@@ -7082,6 +7086,39 @@
           "no_subscription": "No hay ninguna clave comprada instalada aquí.",
           "generic": "Algo ha salido mal. Inténtalo de nuevo."
         }
+      }
+    },
+    "storage": {
+      "title": "Almacenamiento",
+      "subtitle": "Dónde guarda PipesHub los archivos subidos y sus versiones.",
+      "loading": "Cargando la configuración de almacenamiento",
+      "loadFailed": "No se pudo cargar la configuración de almacenamiento.",
+      "retry": "Reintentar",
+      "currentTitle": "Almacenamiento actual",
+      "noneSaved": "Aún no hay almacenamiento guardado. Los archivos van al almacenamiento local hasta que guardes uno.",
+      "notSet": "Sin definir",
+      "editTitle": "Cambiar almacenamiento",
+      "editDescription": "La configuración de Amazon S3 se comprueba contra el bucket antes de guardarse. Las claves secretas nunca se muestran; deja un secreto en blanco para conservar el guardado.",
+      "save": "Guardar",
+      "saving": "Guardando…",
+      "saved": "Configuración de almacenamiento guardada",
+      "summary": {
+        "provider": "Proveedor",
+        "bucket": "Bucket",
+        "region": "Región",
+        "credentials": "Credenciales",
+        "accessKey": "Clave de acceso {{accessKeyId}}",
+        "iamRole": "Rol de IAM del pod o la instancia",
+        "account": "Cuenta",
+        "connectionString": "Cadena de conexión (guardada)",
+        "container": "Contenedor",
+        "mountName": "Nombre del montaje",
+        "baseUrl": "URL base"
+      },
+      "switchDialog": {
+        "title": "¿Cambiar dónde se guardan los archivos?",
+        "message": "Los archivos ya subidos se quedan donde están: no se mueven ni se copian. Los archivos nuevos van al nuevo almacenamiento, y los del almacenamiento actual no se pueden abrir ni descargar desde PipesHub hasta que vuelvas a él.",
+        "confirm": "Cambiar almacenamiento"
       }
     }
   },
