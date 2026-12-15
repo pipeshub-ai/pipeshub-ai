@@ -926,6 +926,9 @@ services:
       - bash
       - -ec
       - |
+        # mongosh reports usage to its vendor; finding /.dockerenv stops that only for scripted runs such as the healthcheck,
+        # not for an interactive shell in this container. A user that cannot write /etc keeps the image's default.
+        { printf 'mongosh:\n  forceDisableTelemetry: true\n' > /etc/mongosh.conf; } 2>/dev/null || true
         key=/mongodb-keyfile/keyfile
         if [ ! -s "$$key" ]; then
           umask 077
@@ -1459,6 +1462,8 @@ services:
       - qdrant-storage-guard
       - ./qdrant
     environment:
+      # Qdrant reports anonymous usage to telemetry.qdrant.io unless this is set.
+      - QDRANT__TELEMETRY_DISABLED=true
       - PIPESHUB_QDRANT_STORAGE_VERSION=${PIPESHUB_QDRANT_STORAGE_VERSION:-}
       - QDRANT__STORAGE__ON_DISK_PAYLOAD=true
       # Empty (an .env from before SEC-D-06): no API key, as before (compatibility); a hardened app refuses it.
@@ -1917,6 +1922,8 @@ services:
     <<: *hardened
     profiles: ["graph-arango"]
     image: arangodb:3.12.4
+    # ArangoDB before 3.12.10 serves telemetrics that arangosh sends to the vendor; this switches the API off.
+    command: ["arangod", "--server.telemetrics-api=false"]
     ulimits:
       nofile:
         soft: 65536
@@ -1963,6 +1970,9 @@ services:
         hard: 60000
     restart: always
     environment:
+      # Neo4j's usage report and Neo4j Browser's usage analytics, both on by default.
+      - NEO4J_dbms_usage__report_enabled=false
+      - NEO4J_client_allow__telemetry=false
       - NEO4J_AUTH=neo4j/${NEO4J_PASSWORD:-}
       - NEO4J_PLUGINS=["apoc"]
       - NEO4J_dbms_security_procedures_unrestricted=apoc.*

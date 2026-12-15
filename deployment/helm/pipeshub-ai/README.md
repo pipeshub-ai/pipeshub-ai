@@ -972,6 +972,19 @@ Node serves its event-loop utilization on the container port named `node-metrics
 
 **Agent harness metrics.** Node's merged harness route (its own counters such as `pipeshub_auth_attempts_total`, the gateways', the sandbox broker's and the run store's gauges; the alert rules in `deployment/monitoring/prometheus/agent-harness.rules.yml`) listens only on the pod's loopback (`config.agentHarnessInternalPort`) and takes a scrape credential Node rotates, so no Prometheus outside the pod can read it. Set `metrics.harness.enabled=true` and `metrics.harness.remoteWrite.url` (a Prometheus started with `--web.enable-remote-write-receiver`, or any remote-write receiver): each pod then runs a Prometheus agent that scrapes its own Node with the credential Node writes to a memory-backed volume only the two containers share, and remote-writes every series with `pod` and `namespace` labels. Replicas are separate series: the rules add counters with `sum` and read gauges with `max`, which is right for both per-pod and shared series (the sandbox broker and the run store appear once per pod). With NetworkPolicy on and an in-cluster receiver, list it in `metrics.harness.remoteWrite.peers` (and `remoteWrite.port`); `remoteWrite.bearerTokenSecret` names a Secret key for a receiver that wants a token. Design: ADR-OPS-05.
 
+## Store usage reporting
+
+Every store the chart runs starts with its vendor's usage reporting off, so a cluster without internet access makes no
+lookups for it. `deployment/helm/tests/test_store_telemetry.py` checks each rendered store container.
+
+| Store | What reports | Switch (default) | Turn it back on |
+| --- | --- | --- | --- |
+| Qdrant | anonymous usage to telemetry.qdrant.io | `qdrant.env.QDRANT__TELEMETRY_DISABLED: "true"` | `"false"` |
+| Neo4j 5 | the server's usage report; Neo4j Browser's usage analytics | `neo4j.env.NEO4J_dbms_usage__report_enabled: "false"`, `neo4j.env.NEO4J_client_allow__telemetry: "false"` | `"true"`. Neo4j refuses to start on a setting name it does not know |
+| ArangoDB (before 3.12.10) | telemetrics that arangosh fetches from the server and sends | `arango.telemetricsApi: false` (`--server.telemetrics-api=false`) | `true` |
+| MongoDB | mongosh (probes, the initiate job, an operator's shell); mongod 7.0 and later has no free monitoring | `/etc/mongosh.conf` with `forceDisableTelemetry: true` from the `<release>-mongosh-config` ConfigMap, mounted through `mongodb.extraVolumes` / `mongodb.arbiter.extraVolumes` for the subchart | keep those entries when you set your own `extraVolumes` |
+| Redis | nothing: the server has no usage reporting | — | — |
+
 ## Validation
 
 ```bash

@@ -34,6 +34,7 @@ spec:
         - name: arango
           image: {{ include "pipeshub-ai.image" (dict "image" .Values.arango.image "global" .Values.global) | quote }}
           imagePullPolicy: {{ .Values.arango.image.pullPolicy }}
+          args: ["arangod", "--server.telemetrics-api={{ .Values.arango.telemetricsApi | default false }}"]
           ports:
             - containerPort: 8529
               name: arango

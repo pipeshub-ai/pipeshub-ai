@@ -153,6 +153,10 @@ run shell "eks install profile tests" \
   'exists deployment/helm/tests/aws_install_profile_test.sh' \
   bash deployment/helm/tests/aws_install_profile_test.sh
 
+run shell "compose store telemetry" \
+  'exists deployment/docker-compose/tests/store_telemetry_test.py' \
+  python3 deployment/docker-compose/tests/store_telemetry_test.py
+
 run shell "release tooling tests" \
   'exists deployment/docker-compose/tests/release_tooling_test.sh' \
   bash deployment/docker-compose/tests/release_tooling_test.sh

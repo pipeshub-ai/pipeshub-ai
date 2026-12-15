@@ -184,6 +184,10 @@ spec:
               mountPath: /data/db
             - name: keyfile
               mountPath: /keyfile
+            - name: mongosh-config
+              mountPath: /etc/mongosh.conf
+              subPath: mongosh.conf
+              readOnly: true
           readinessProbe:
             tcpSocket:
               port: mongo
@@ -207,6 +211,9 @@ spec:
             defaultMode: 0400
         - name: keyfile
           emptyDir: {}
+        - name: mongosh-config
+          configMap:
+            name: {{ .Release.Name }}-mongosh-config
   volumeClaimTemplates:
     - metadata:
         name: data
@@ -323,4 +330,13 @@ spec:
                   }
                 }
               '
+          volumeMounts:
+            - name: mongosh-config
+              mountPath: /etc/mongosh.conf
+              subPath: mongosh.conf
+              readOnly: true
+      volumes:
+        - name: mongosh-config
+          configMap:
+            name: {{ .Release.Name }}-mongosh-config
 {{- end }}
