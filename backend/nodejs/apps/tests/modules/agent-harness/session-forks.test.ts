@@ -1,5 +1,5 @@
 import { expect } from 'chai';
-import { registrationOf } from '../../../src/modules/agent-harness/domain/memory-parts';
+import { PART_AUTHOR_FIELD, registrationOf } from '../../../src/modules/agent-harness/domain/memory-parts';
 import { randomUUID } from 'crypto';
 import { Types } from 'mongoose';
 import { InMemoryJournalStore } from '../../../src/modules/agent-harness/adapters/in-memory-journal-store';
@@ -99,6 +99,13 @@ describe('SS3 fork transcript (FK-1) and artifact markers (FK-2)', () => {
         expect(copy[i]!.fields.confidence, 'the copied fields stay').to.equal('High');
       });
     }
+    // A turn whose author a hand-over recorded keeps that author through a fork (review of #8109).
+    const handedOver = [
+      { ...message('user_query', null, 'q'), fields: { metadata: { [PART_AUTHOR_FIELD]: CAROL } } },
+      { ...message('bot_response', null, 'a'), fields: { metadata: { [PART_AUTHOR_FIELD]: CAROL } } },
+    ];
+    for (const m of forkTranscript(handedOver, BOB, OWNER, new Set(['1'])))
+      expect(m.fields.metadata?.[PART_AUTHOR_FIELD]).to.equal(CAROL);
     // The forker's own turn needs no author: the fork's owner is its author.
     const own = forkTranscript([message('user_query', BOB, 'mine'), message('bot_response', BOB, 'ok')], BOB, OWNER);
     for (const m of own) expect(m.fields).to.deep.equal({ confidence: 'High' });

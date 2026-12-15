@@ -130,6 +130,9 @@ const REFERENCES_ONLY: Record<string, string> = {
   r03_collection_name_only: `export const name = 'chatSessionMessages';`,
   r04_namespace_only: `export const ns = (db: string) => \`\${db}.chatSessions\`;`,
   r05_barrel_read: `import { ChatSession } from './barrel';\nexport const f = () => ChatSession.findOne({}).lean();`,
+  // A barrel of a barrel: its own inventory entry is required, whatever form the re-export takes (review of #8109).
+  r06_star_barrel: `export * from './barrel';`,
+  r07_namespace_barrel: `export * as models from './barrel';`,
 };
 
 /** Shapes that are not writes: reads, types, comments, other tables, a module path. */

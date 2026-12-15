@@ -20,7 +20,10 @@ export interface PartRegistry {
   putHolders(
     orgId: string,
     items: readonly PartRegistration[],
-    /** The holders the caller has just read of these conversations: the store does not read them again. */
+    /**
+     * The holders the caller has just read of these conversations: a hint for deciding that nothing changed. A store
+     * may ignore it, and reads the holders it replaces again inside its write (a snapshot may be stale by then).
+     */
     known?: readonly StoredHolder[],
   ): Promise<void>;
   /** Removes the holders of `sessionId` (only `messageIds` when given); how many it removed. */

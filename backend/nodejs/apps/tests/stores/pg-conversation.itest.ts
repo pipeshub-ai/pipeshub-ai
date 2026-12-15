@@ -10,7 +10,8 @@ import { PgConversationRepository } from '../../src/libs/repositories/conversati
 import { PgSemanticSearchRepository } from '../../src/libs/repositories/semantic-search/pg';
 import { describeConversationContract } from './contract/conversation.contract';
 import { describeConversationChangeContract } from './contract/conversation-changes.contract';
-import { describeMemoryPartsContract } from './contract/memory-parts.contract';
+import { describePartRegistryContract } from '../modules/agent-harness/support/part-registry-contract';
+import { describeMemoryPartsContract, type MemoryPartsFixture } from './contract/memory-parts.contract';
 import { PgPartRegistry } from '../../src/libs/repositories/agent-harness/memory-parts/pg';
 import sinon from 'sinon';
 import { Client } from 'pg';
@@ -183,7 +184,7 @@ const shareAsEdition = (orgId: string, sessionId: string, share: { userId: strin
     });
 
     describe('the parts registry over PostgreSQL conversations', () => {
-      describeMemoryPartsContract({
+      const partsFixture: MemoryPartsFixture = {
         repo: new PgConversationRepository(),
         registry: new PgPartRegistry(),
         docStore: 'postgres',
@@ -214,7 +215,9 @@ const shareAsEdition = (orgId: string, sessionId: string, share: { userId: strin
             ]);
             expect(rowCount).to.equal(1);
           }),
-      });
+      };
+      describeMemoryPartsContract(partsFixture);
+      describePartRegistryContract(partsFixture);
     });
 
     describe('a discarded chat', () => {

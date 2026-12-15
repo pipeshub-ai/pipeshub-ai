@@ -21,7 +21,8 @@ import type { Tx } from '../../src/libs/repositories/uow';
 import { MongoConversationRepository, UNLINK_BATCH } from '../../src/libs/repositories/conversation/mongo';
 import { describeConversationContract } from './contract/conversation.contract';
 import { describeConversationChangeContract } from './contract/conversation-changes.contract';
-import { describeMemoryPartsContract } from './contract/memory-parts.contract';
+import { describePartRegistryContract } from '../modules/agent-harness/support/part-registry-contract';
+import { describeMemoryPartsContract, type MemoryPartsFixture } from './contract/memory-parts.contract';
 import { MongoPartRegistry } from '../../src/libs/repositories/agent-harness/memory-parts/mongo';
 import { OutboxEvent } from '../../src/libs/repositories/outbox/schema/outbox.schema';
 import { copySessionUpToMessage } from '../../src/modules/enterprise_search/utils/fork-conversation';
@@ -193,7 +194,7 @@ describe('MongoConversationRepository against a real MongoDB', function () {
     },
   });
 
-  describeMemoryPartsContract({
+  const partsFixture: MemoryPartsFixture = {
     repo: new MongoConversationRepository(),
     registry: new MongoPartRegistry(),
     docStore: 'mongo',
@@ -205,6 +206,13 @@ describe('MongoConversationRepository against a real MongoDB', function () {
       );
       expect(modifiedCount).to.equal(1);
     },
+    dropContentRow: async (orgId, contentKey) => {
+      const { deletedCount } = await mongoose.connection
+        .collection<{ _id: string }>('agentMemoryParts')
+        .deleteOne({ _id: `${orgId}:${contentKey}` });
+      expect(deletedCount).to.equal(1);
+    },
+    standalone: () => process.env.REPLICA_SET_AVAILABLE !== 'true',
     dropHolderRow: async (orgId, sessionId, messageId) => {
       const { deletedCount } = await mongoose.connection
         .collection<{ _id: string }>('agentMemoryPartHolders')
@@ -218,7 +226,9 @@ describe('MongoConversationRepository against a real MongoDB', function () {
       );
       expect(modifiedCount).to.equal(1);
     },
-  });
+  };
+  describeMemoryPartsContract(partsFixture);
+  describePartRegistryContract(partsFixture);
 
   it("the audience descriptor names an edition's team share rows, and a row with neither a person nor a team names nobody", async () => {
     const repo = new MongoConversationRepository();

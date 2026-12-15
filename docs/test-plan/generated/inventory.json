@@ -1,9 +1,9 @@
 {
  "generatedBy": "scripts/harness_test_inventory.py",
  "componentMap": "docs/test-plan/data/components.json",
- "harnessTestFiles": 2153,
- "claimedTestFiles": 4584,
- "claimedTests": 50168,
+ "harnessTestFiles": 2160,
+ "claimedTestFiles": 4590,
+ "claimedTests": 50202,
  "claimedFilesByLevel": {
   "cohesion": 64,
   "component": 41,
@@ -13,12 +13,12 @@
   "e2e-client": 1,
   "fault": 23,
   "gate-slow": 16,
-  "integration": 170,
+  "integration": 174,
   "integration-docker": 95,
   "live": 6,
   "perf": 3,
   "replay": 17,
-  "unit": 3805
+  "unit": 3807
  },
  "components": [
   {
@@ -9978,23 +9978,24 @@
    "id": "MEM",
    "name": "Governed memory",
    "status": "built, off by default (policy unset)",
-   "files": 23,
-   "tests": 233,
+   "files": 29,
+   "tests": 265,
    "filesByLevel": {
     "contract": 1,
-    "integration": 2,
-    "unit": 20
+    "integration": 6,
+    "unit": 22
    },
    "testsByLevel": {
     "contract": 16,
-    "integration": 5,
-    "unit": 212
+    "integration": 7,
+    "unit": 242
    },
    "markers": {
     "memory_extraction": 1
    },
    "unmatchedTestGlobs": [
-    "backend/nodejs/apps/tests/modules/agent-harness/fixtures/memory-recall-golden.json"
+    "backend/nodejs/apps/tests/modules/agent-harness/fixtures/memory-recall-golden.json",
+    "backend/nodejs/apps/tests/modules/agent-harness/support/memory-parts-e2e.ts"
    ],
    "unmatchedSourceGlobs": [],
    "testFiles": [
@@ -10021,6 +10022,42 @@
      "level": "unit",
      "markers": [],
      "tests": 13
+    },
+    {
+     "path": "backend/nodejs/apps/tests/modules/agent-harness/memory-parts-classify.test.ts",
+     "level": "unit",
+     "markers": [],
+     "tests": 9
+    },
+    {
+     "path": "backend/nodejs/apps/tests/modules/agent-harness/memory-parts-e2e.redis.itest.ts",
+     "level": "integration",
+     "markers": [],
+     "tests": 0
+    },
+    {
+     "path": "backend/nodejs/apps/tests/modules/agent-harness/memory-parts-lag.perf.itest.ts",
+     "level": "integration",
+     "markers": [],
+     "tests": 0
+    },
+    {
+     "path": "backend/nodejs/apps/tests/modules/agent-harness/memory-parts-poison.redis.itest.ts",
+     "level": "integration",
+     "markers": [],
+     "tests": 1
+    },
+    {
+     "path": "backend/nodejs/apps/tests/modules/agent-harness/memory-parts.pg.itest.ts",
+     "level": "integration",
+     "markers": [],
+     "tests": 1
+    },
+    {
+     "path": "backend/nodejs/apps/tests/modules/agent-harness/memory-parts.test.ts",
+     "level": "unit",
+     "markers": [],
+     "tests": 21
     },
     {
      "path": "backend/nodejs/apps/tests/modules/agent-harness/memory-personal-switch.test.ts",
@@ -17795,7 +17832,7 @@
    "name": "Shared sessions",
    "status": "built (collaborator turns off by default)",
    "files": 35,
-   "tests": 317,
+   "tests": 319,
    "filesByLevel": {
     "contract": 3,
     "gate-slow": 1,
@@ -17803,10 +17840,10 @@
     "unit": 22
    },
    "testsByLevel": {
-    "contract": 58,
+    "contract": 59,
     "gate-slow": 1,
     "integration": 66,
-    "unit": 192
+    "unit": 193
    },
    "markers": {
     "docker": 1,
@@ -17879,7 +17916,7 @@
      "path": "backend/nodejs/apps/tests/modules/agent-harness/session-forks.test.ts",
      "level": "unit",
      "markers": [],
-     "tests": 7
+     "tests": 8
     },
     {
      "path": "backend/nodejs/apps/tests/modules/agent-harness/session-import.mongo.itest.ts",
@@ -17957,7 +17994,7 @@
      "path": "backend/nodejs/apps/tests/modules/agent-harness/support/session-fork-contract.ts",
      "level": "contract",
      "markers": [],
-     "tests": 21
+     "tests": 22
     },
     {
      "path": "backend/nodejs/apps/tests/modules/agent-harness/support/session-participant-recorder-contract.ts",
@@ -33247,6 +33284,7 @@
   "backend/nodejs/apps/tests/contracts/golden-normalize.test.ts",
   "backend/nodejs/apps/tests/contracts/ma1-child-spawned.test.ts",
   "backend/nodejs/apps/tests/contracts/uxrb1-planned-run.test.ts",
+  "backend/nodejs/apps/tests/modules/agent-harness/support/part-registry-contract.ts",
   "backend/python/tests/cohesion/test_ai_mode_contract.py",
   "backend/python/tests/cohesion/test_ai_mode_provider_targets.py",
   "backend/python/tests/cohesion/test_c24_selection_parity.py",

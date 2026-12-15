@@ -248,7 +248,10 @@ export class ConversationWriteAnalysis {
           ? this.importedModelNames(clause, true)
           : ts.isExportDeclaration(node) && node.exportClause && ts.isNamedExports(node.exportClause)
             ? node.exportClause.elements.filter((e) => !e.isTypeOnly && ts.isIdentifier(e.name) && this.isModelValue(e.name)).map((e) => e.name.text)
-            : [];
+            : // `export *` and `export * as ns`: the module counts when what it re-exports holds a model.
+              ts.isExportDeclaration(node) && this.moduleExportsModel(this.checker.getSymbolAtLocation(spec), spec)
+              ? [node.exportClause ? '* as namespace' : '*']
+              : [];
         if (names.length > 0) found(`import of a conversation model through ${spec.text} (${names.join(', ')})`);
         return;
       }
@@ -285,12 +288,15 @@ export class ConversationWriteAnalysis {
 
   /** Whether the module a namespace import names exports a conversation model value. */
   private exportsModel(id: ts.Identifier): boolean {
-    const symbol = this.checker.getSymbolAtLocation(id);
+    return this.moduleExportsModel(this.checker.getSymbolAtLocation(id), id);
+  }
+
+  private moduleExportsModel(symbol: ts.Symbol | undefined, at: ts.Node): boolean {
     const module = symbol && symbol.flags & ts.SymbolFlags.Alias ? this.checker.getAliasedSymbol(symbol) : symbol;
     if (module === undefined || !(module.flags & ts.SymbolFlags.Module)) return false;
     return this.checker.getExportsOfModule(module).some((e) => {
       const value = e.flags & ts.SymbolFlags.Alias ? this.checker.getAliasedSymbol(e) : e;
-      return (value.flags & ts.SymbolFlags.Value) !== 0 && this.isModelType(this.checker.getTypeOfSymbolAtLocation(value, id));
+      return (value.flags & ts.SymbolFlags.Value) !== 0 && this.isModelType(this.checker.getTypeOfSymbolAtLocation(value, at));
     });
   }
 

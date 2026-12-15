@@ -27,6 +27,7 @@ import {
 } from '../../../src/modules/agent-harness/application/memory-parts/part-change-consumer';
 import { PartReconciler } from '../../../src/modules/agent-harness/application/memory-parts/part-reconciler';
 import { erasedAuthorsVia } from '../../../src/modules/agent-harness/binders/memory-parts';
+import { describePartRegistryContract } from './support/part-registry-contract';
 import { withMemoryParts } from '../../../src/modules/agent-harness/application/memory-parts/part-erasure';
 import { silentHarnessLogger } from '../../../src/modules/agent-harness/application/harness-log';
 import type { IMessageConsumer } from '../../../src/libs/types/messaging.types';
@@ -109,6 +110,7 @@ class FakeConversations implements PartSourceStore {
           messageId: m.id,
           sessionId,
           contentRev: m.rev,
+          content: m.content,
           removed: m.removed === true,
           session: {
             live: true,
@@ -137,6 +139,11 @@ const turn = (id: string, at: number, q = 'I live in Pune', a = 'Noted'): FakeSe
 ];
 
 const ALWAYS = { tryAcquire: () => Promise.resolve(true), release: () => Promise.resolve() };
+
+describePartRegistryContract({
+  registry: new InMemoryPartRegistry(),
+  newId: () => Math.random().toString(16).slice(2).padEnd(24, '0').slice(0, 24),
+});
 
 describe('memory parts (MEM-V2 V1.1 PR 3)', () => {
   let store: FakeConversations;
@@ -225,6 +232,15 @@ describe('memory parts (MEM-V2 V1.1 PR 3)', () => {
       expect(await ingestion.syncSession(ORG, 's1')).to.deep.include({ put: 1, removed: 0 }); // the owner's answer only
       expect(await registry.counts(ORG)).to.deep.equal({ parts: 1, holders: 1 });
       expect(asked.every((ids) => ids.length > 0)).to.equal(true);
+      // Memory off registers nothing, but an erased member's holders still go (review of #8109).
+      store.sessions.set('s2', { messages: turn('m2', 2000) });
+      store.sessions.get('s2')!.messages[0]!.authorUserId = CAROL;
+      erased.delete(CAROL);
+      await ingestion.syncSession(ORG, 's2');
+      store.sessions.get('s2')!.memoryOff = true;
+      erased.add(CAROL);
+      await ingestion.syncSession(ORG, 's2');
+      expect((await registry.holdersOfSession(ORG, 's2')).map((h) => [h.authorId, h.suspended])).to.deep.equal([[OWNER, true]]);
     });
 
     it('erasedAuthorsVia: a person the user store no longer has live is erased; a non-person id never is', async () => {
@@ -262,6 +278,22 @@ describe('memory parts (MEM-V2 V1.1 PR 3)', () => {
         await new PartIngestion(store, registry).syncSession(ORG, 's1');
         expect(await check(), what).to.equal(true);
       }
+    });
+
+    it('review #8109: the text registered is the one its revision was read with, so an older text never takes a newer revision', async () => {
+      store.sessions.set('s1', { messages: turn('m1', 1000, 'I live in Pune') });
+      const list = store.listMessages.bind(store);
+      // The message rows are read, then the question is edited (text and revision together) before the revisions are read.
+      store.listMessages = (...args: Parameters<typeof list>) => {
+        const rows = list(...args);
+        const q = store.sessions.get('s1')!.messages[0]!;
+        q.content = 'I live in Delhi';
+        q.rev = 1;
+        return rows;
+      };
+      await ingestion.syncSession(ORG, 's1');
+      const [held] = (await registry.holdersOfSession(ORG, 's1')).filter((h) => h.messageId === 'm1q');
+      expect([held!.contentRev, held!.contentHash]).to.deep.equal([1, contentHashOf({ content: 'I live in Delhi' })]);
     });
 
     it('a targeted change reads only its rows; a removed one leaves, the content row with it', async () => {

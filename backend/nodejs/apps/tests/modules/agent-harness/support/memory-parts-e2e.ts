@@ -487,22 +487,31 @@ export function describePartsE2e(
       }
       const bulkRegistryMs = Date.now() - c0 + rowsOutMs;
 
-      await sleep(4000);
+      const readGroups = async () =>
+        (
+          (await redis.xinfo('GROUPS', 'conversation-changes')) as unknown[][]
+        ).map((row) => {
+          const o: Record<string, unknown> = {};
+          for (let i = 0; i < row.length; i += 2)
+            o[String(row[i])] = row[i + 1];
+          return {
+            name: o['name'],
+            pending: o['pending'],
+            lag: o['lag'],
+            consumers: o['consumers'],
+          };
+        });
+      // Every group has acknowledged what it was given (XACK follows the handler) and has nothing left to read.
+      let g = await readGroups();
+      await until(
+        `the stream's groups settled (${JSON.stringify(g)})`,
+        async () => {
+          g = await readGroups();
+          return g.every((x) => Number(x.pending) === 0 && Number(x.lag) === 0);
+        },
+        200,
+      );
       const xlen = await redis.xlen('conversation-changes');
-      const groups = (await redis.xinfo(
-        'GROUPS',
-        'conversation-changes',
-      )) as unknown[][];
-      const g = groups.map((row) => {
-        const o: Record<string, unknown> = {};
-        for (let i = 0; i < row.length; i += 2) o[String(row[i])] = row[i + 1];
-        return {
-          name: o['name'],
-          pending: o['pending'],
-          lag: o['lag'],
-          consumers: o['consumers'],
-        };
-      });
       await consumer.stop();
       await other.disconnect();
       await Promise.all([all.stop(), lane.stop()]);

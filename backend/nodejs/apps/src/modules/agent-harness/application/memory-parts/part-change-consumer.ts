@@ -163,6 +163,12 @@ export class PartChangeConsumer {
   private readonly tails = new Map<string, Promise<void>>();
   private readonly ready: Ready[] = [];
   private flushTimer: NodeJS.Timeout | null = null;
+  private stopping = false;
+  private stopped!: () => void;
+  /** Settles on stop: held changes stop retrying, and their deliveries are left for another consumer. */
+  private readonly onStop = new Promise<void>(
+    (resolve) => (this.stopped = resolve),
+  );
 
   constructor(
     private readonly ingestion: Pick<PartIngestion, 'syncMany'>,
@@ -184,14 +190,24 @@ export class PartChangeConsumer {
     if (this.consumers.length > 0) return;
     for (let i = 0; i < this.concurrency; i += 1) {
       const consumer = this.createConsumer(i);
-      await consumer.connect();
-      await consumer.subscribe([BrokerTopic.CONVERSATION_CHANGES], true);
-      await consumer.consume((message) => this.handle(message));
+      // Tracked before its setup, so a setup that fails part-way still lets it go.
       this.consumers.push(consumer);
+      try {
+        await consumer.connect();
+        await consumer.subscribe([BrokerTopic.CONVERSATION_CHANGES], true);
+        await consumer.consume((message) => this.handle(message));
+      } catch (error) {
+        this.consumers.pop();
+        if (consumer.isConnected())
+          await consumer.disconnect().catch(() => undefined);
+        throw error;
+      }
     }
   }
 
   async stop(): Promise<void> {
+    this.stopping = true;
+    this.stopped();
     const consumers = this.consumers;
     this.consumers = [];
     await Promise.all(
@@ -212,7 +228,13 @@ export class PartChangeConsumer {
             DELIVERY_HEARTBEAT_MS,
           );
     try {
-      await this.apply(change);
+      // On stop the delivery is not acknowledged: another consumer takes it (a broker's disconnect waits for this).
+      await Promise.race([
+        this.apply(change),
+        this.onStop.then(() => {
+          throw new Error('part consumer stopping');
+        }),
+      ]);
     } finally {
       clearInterval(timer);
     }
@@ -326,9 +348,13 @@ export class PartChangeConsumer {
           this.park(orgId, item.batch, 'poison', errorType);
           return;
         }
+        if (this.stopping) return;
         if (!(await this.storeAnswers())) {
           this.onParked('outage_wait', errorType);
-          await this.wait(outageWaitMs(outageWaits));
+          await Promise.race([
+            this.wait(outageWaitMs(outageWaits)),
+            this.onStop,
+          ]);
           outageWaits += 1;
           continue;
         }

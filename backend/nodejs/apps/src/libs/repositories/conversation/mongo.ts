@@ -2317,9 +2317,9 @@ export class MongoConversationRepository implements ConversationRepository {
         newContent,
         unit,
         opts?.sealed,
-        (ids, changed) => {
+        (ids, changed, said) => {
           previous = ids;
-          text.changed = changed;
+          text.changed = changed || said;
         },
       );
       if (replaced) {
@@ -3089,7 +3089,14 @@ export class MongoConversationRepository implements ConversationRepository {
     if (ids.length === 0) return [];
     const rows = await ChatSessionMessage.find(
       { _id: { $in: oids(ids) }, orgId: org },
-      { _id: 1, sessionId: 1, contentRev: 1, removedAt: 1 },
+      {
+        _id: 1,
+        sessionId: 1,
+        contentRev: 1,
+        removedAt: 1,
+        content: 1,
+        parts: 1,
+      },
     )
       .read('primary')
       .lean<
@@ -3098,6 +3105,8 @@ export class MongoConversationRepository implements ConversationRepository {
           sessionId: mongoose.Types.ObjectId;
           contentRev?: number;
           removedAt?: Date;
+          content?: string;
+          parts?: unknown;
         }>
       >();
     if (rows.length === 0) return [];
@@ -3154,6 +3163,10 @@ export class MongoConversationRepository implements ConversationRepository {
           messageId: String(row._id),
           sessionId: String(row.sessionId),
           contentRev: row.contentRev ?? 0,
+          content: row.content ?? '',
+          ...(row.parts !== undefined && row.parts !== null
+            ? { parts: row.parts }
+            : {}),
           removed: row.removedAt != null,
           session: {
             live: session.isDeleted !== true,
@@ -3823,15 +3836,7 @@ export class MongoConversationRepository implements ConversationRepository {
           .lean()
       ).map((r) => String(r._id));
       if (ids.length === 0) return 0;
-      const result = await ChatSession.updateMany(
-        owned,
-        {
-          $set: { userId: to, initiator: to },
-          $pull: { sharedWith: { userId: to } },
-        },
-        opts(unit),
-      );
-      // row-writer-exempt: who wrote the turns that name no author, kept for the memory parts registry only (their text, revision and readers do not change)
+      // row-writer-exempt: who wrote the turns that name no author, kept for the memory parts registry only (their text, revision and readers do not change); before the owner moves, so a standalone retry still finds the old owner
       await ChatSessionMessage.collection.updateMany(
         {
           orgId: oid(orgId),
@@ -3856,6 +3861,14 @@ export class MongoConversationRepository implements ConversationRepository {
           },
         ],
         opts(unit) ?? {},
+      );
+      const result = await ChatSession.updateMany(
+        owned,
+        {
+          $set: { userId: to, initiator: to },
+          $pull: { sharedWith: { userId: to } },
+        },
+        opts(unit),
       );
       await this.sessionsChanged(orgId, 'session.owner', ids, unit);
       return result.matchedCount;

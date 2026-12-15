@@ -12,7 +12,8 @@ import { setConversationRepository } from '../../../src/libs/repositories/conver
 import { PgPartRegistry } from '../../../src/libs/repositories/agent-harness/memory-parts/pg';
 import { registrationOf } from '../../../src/modules/agent-harness/domain/memory-parts';
 import { newObjectId } from '../../../src/libs/repositories/ids';
-import { describeMemoryPartsContract } from '../../stores/contract/memory-parts.contract';
+import { describePartRegistryContract } from './support/part-registry-contract';
+import { describeMemoryPartsContract, type MemoryPartsFixture } from '../../stores/contract/memory-parts.contract';
 import { PgStack, hexOrg, inOrg, pgBins, pgSuite, resetHarnessPg, startHarnessPg } from './support/harness-pg';
 
 for (const bin of pgBins()) {
@@ -28,7 +29,7 @@ for (const bin of pgBins()) {
       await stack?.stop();
     });
 
-    describeMemoryPartsContract({
+    const partsFixture: MemoryPartsFixture = {
       repo: new PgConversationRepository(),
       registry: new PgPartRegistry(),
     docStore: 'postgres',
@@ -59,7 +60,9 @@ for (const bin of pgBins()) {
           ]);
           expect(rowCount).to.equal(1);
         }),
-    });
+    };
+    describeMemoryPartsContract(partsFixture);
+    describePartRegistryContract(partsFixture);
 
     describe('erasure and org isolation', () => {
       beforeEach(() => resetHarnessPg(stack));

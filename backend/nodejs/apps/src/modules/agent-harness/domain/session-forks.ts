@@ -114,13 +114,22 @@ function withPeopleOfSenderOnly(
  * theirs, and erasing that member reaches it. The fields a reader is judged by (`senderId`, `authorUserId`,
  * `requestedBy`) stay unset, so the forker still reads the copy as a turn of their own conversation.
  */
+const recordedAuthor = (fields: ForkedMessageFields): string | undefined => {
+  const value = fields.metadata?.[PART_AUTHOR_FIELD];
+  return typeof value === 'string' && value !== '' ? value : undefined;
+};
+
 function withPartAuthor(
   fields: ForkedMessageFields,
   authorId: string,
 ): ForkedMessageFields {
   return {
     ...fields,
-    metadata: { ...fields.metadata, [PART_AUTHOR_FIELD]: authorId },
+    metadata: {
+      ...fields.metadata,
+      // An author already recorded (a hand-over) stays: the conversation's owner then is not who said it.
+      [PART_AUTHOR_FIELD]: recordedAuthor(fields) ?? authorId,
+    },
   };
 }
 
