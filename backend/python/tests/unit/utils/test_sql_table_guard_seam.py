@@ -142,7 +142,7 @@ class _PgClient:
 
 
 @pytest.mark.parametrize("limited", [False, True])
-async def test_the_postgres_path_runs_the_text_the_guard_reads(limited: bool) -> None:  # noqa: FBT001
+async def test_the_postgres_path_runs_the_text_the_guard_reads(limited: bool) -> None:
     # What the table check reads (``sql_statement_run``) is exactly what runs, on a plain and on a limited connector.
     from app.utils import execute_query as eq
 
