@@ -10,6 +10,7 @@ import { PgConversationRepository } from '../../src/libs/repositories/conversati
 import { PgSemanticSearchRepository } from '../../src/libs/repositories/semantic-search/pg';
 import { describeConversationContract } from './contract/conversation.contract';
 import { describeConversationChangeContract } from './contract/conversation-changes.contract';
+import { describeChatRecordsContract } from './contract/chat-records.contract';
 import { describeMemoryPartsContract } from './contract/memory-parts.contract';
 import { PgPartRegistry } from '../../src/libs/repositories/agent-harness/memory-parts/pg';
 import sinon from 'sinon';
@@ -75,6 +76,10 @@ for (const bin of PG_BINS.length ? PG_BINS : ['none']) {
             return { rev: Number(rows[0]?.rev), changeRev: Number(rows[0]?.change_rev), updatedAt: rows[0]?.updated_at.getTime() };
           }),
       });
+    });
+
+    describe('chat records', () => {
+      describeChatRecordsContract({ repo: scoped(new PgConversationRepository(), ledger, CONVERSATION_ORG_ARGS), newId });
     });
 
     describe('ConversationRepository change rows', () => {

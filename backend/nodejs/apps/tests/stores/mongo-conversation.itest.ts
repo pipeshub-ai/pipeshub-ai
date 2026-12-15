@@ -21,6 +21,7 @@ import type { Tx } from '../../src/libs/repositories/uow';
 import { MongoConversationRepository, UNLINK_BATCH } from '../../src/libs/repositories/conversation/mongo';
 import { describeConversationContract } from './contract/conversation.contract';
 import { describeConversationChangeContract } from './contract/conversation-changes.contract';
+import { describeChatRecordsContract } from './contract/chat-records.contract';
 import { describeMemoryPartsContract } from './contract/memory-parts.contract';
 import { MongoPartRegistry } from '../../src/libs/repositories/agent-harness/memory-parts/mongo';
 import { OutboxEvent } from '../../src/libs/repositories/outbox/schema/outbox.schema';
@@ -67,6 +68,10 @@ describe('MongoConversationRepository against a real MongoDB', function () {
 
   // Each call runs as a request of its org does, as on PostgreSQL: methods that name no org act for the bound one.
   const ledger = new OrgLedger();
+  describeChatRecordsContract({
+    repo: scoped(new MongoConversationRepository(), ledger, CONVERSATION_ORG_ARGS),
+    newId: () => new mongoose.Types.ObjectId().toHexString(),
+  });
   describeConversationContract({
     repo: scoped(new MongoConversationRepository(), ledger, CONVERSATION_ORG_ARGS),
     unbound: new MongoConversationRepository(),

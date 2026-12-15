@@ -532,6 +532,25 @@ export function describeConversationChangeContract(fx: ConversationChangeFixture
       });
     });
 
+    describe('currentSessionStates', () => {
+      it("is the state currentPartVersions gives, the edition's teams included, and stands with no live message", async () => {
+        const w = await chat();
+        const [person, team] = [fx.newId(), `team-${fx.newId()}`];
+        await fx.shareAsEdition(w.org, w.s._id, { userId: person, teamId: team });
+        const { session } = (await versionOf(w.org, w.answer))!;
+        expect(await repo.currentSessionStates(w.org, [w.s._id, w.s._id])).to.deep.equal([{ sessionId: w.s._id, ...session }]);
+        await repo.retireMessages(w.s._id, w.org, [w.question, w.answer], w.user);
+        expect((await repo.currentSessionStates(w.org, [w.s._id]))[0]?.audience.shareTeams).to.deep.equal([team]);
+      });
+
+      it("answers the org's conversations only, and leaves out unknown and malformed ids", async () => {
+        const a = await chat(), b = await chat();
+        const got = await repo.currentSessionStates(a.org, [a.s._id, b.s._id, fx.newId(), 'not-an-id']);
+        expect(got.map((g) => g.sessionId)).to.deep.equal([a.s._id]);
+        expect(await repo.currentSessionStates(a.org, [])).to.deep.equal([]);
+      });
+    });
+
     describe('currentPartVersions', () => {
       it("an edition's shares, people and teams, are in the audience: the read goes through the share seams", async () => {
         const w = await chat();

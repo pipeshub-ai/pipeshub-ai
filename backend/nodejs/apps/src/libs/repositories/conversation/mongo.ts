@@ -71,6 +71,7 @@ import type {
   MessageDto,
   ConversationChangeKind,
   PartVersionDto,
+  SessionStateDto,
   MessageLabelRow,
   MessageRow,
   NewCitation,
@@ -3068,13 +3069,38 @@ export class MongoConversationRepository implements ConversationRepository {
         }>
       >();
     if (rows.length === 0) return [];
-    const sessions = await ChatSession.find(
-      {
-        _id: {
-          $in: [...new Set(rows.map((r) => String(r.sessionId)))].map(oid),
+    const byId = new Map(
+      (
+        await this.currentSessionStates(
+          orgId,
+          rows.map((r) => String(r.sessionId)),
+        )
+      ).map(({ sessionId, ...state }) => [sessionId, state]),
+    );
+    return rows.flatMap((row) => {
+      const session = byId.get(String(row.sessionId));
+      if (session === undefined) return [];
+      return [
+        {
+          messageId: String(row._id),
+          sessionId: String(row.sessionId),
+          contentRev: row.contentRev ?? 0,
+          removed: row.removedAt != null,
+          session,
         },
-        orgId: org,
-      },
+      ];
+    });
+  }
+
+  async currentSessionStates(
+    orgId: string,
+    sessionIds: readonly string[],
+  ): Promise<SessionStateDto[]> {
+    const org = oid(orgOfCall(orgId));
+    const ids = [...new Set(sessionIds)].filter((id) => validIds(id));
+    if (ids.length === 0) return [];
+    const sessions = await ChatSession.find(
+      { _id: { $in: oids(ids) }, orgId: org },
       {
         _id: 1,
         userId: 1,
@@ -3110,43 +3136,33 @@ export class MongoConversationRepository implements ConversationRepository {
           projectVisibility?: string;
         }>
       >();
-    const byId = new Map(sessions.map((s) => [String(s._id), s]));
-    return rows.flatMap((row) => {
-      const session = byId.get(String(row.sessionId));
-      if (session === undefined) return [];
+    return sessions.map((session) => {
       const projectId =
         session.projectId == null ? null : String(session.projectId);
-      return [
-        {
-          messageId: String(row._id),
-          sessionId: String(row.sessionId),
-          contentRev: row.contentRev ?? 0,
-          removed: row.removedAt != null,
-          session: {
-            live: session.isDeleted !== true,
-            temporary: session.isTemporary === true,
-            memoryOn: session.memoryOn !== false,
-            ownerId: String(session.userId),
-            agentKey: session.agentKey ?? null,
-            projectId,
-            audience: audienceOf({
-              ownerId: String(session.userId),
-              isShared: session.isShared === true,
-              isArchived: session.isArchived === true,
-              agentChat:
-                session.sessionType === 'agent' || session.agentKey != null,
-              shareUserIds: (session.sharedWith ?? []).flatMap((m) =>
-                m?.userId == null ? [] : [m.userId.toString()],
-              ),
-              shareTeamIds: (session.sharedWith ?? []).flatMap((m) =>
-                typeof m?.teamId === 'string' ? [m.teamId] : [],
-              ),
-              projectId,
-              projectVisibility: session.projectVisibility ?? null,
-            }),
-          },
-        },
-      ];
+      return {
+        sessionId: String(session._id),
+        live: session.isDeleted !== true,
+        temporary: session.isTemporary === true,
+        memoryOn: session.memoryOn !== false,
+        ownerId: String(session.userId),
+        agentKey: session.agentKey ?? null,
+        projectId,
+        audience: audienceOf({
+          ownerId: String(session.userId),
+          isShared: session.isShared === true,
+          isArchived: session.isArchived === true,
+          agentChat:
+            session.sessionType === 'agent' || session.agentKey != null,
+          shareUserIds: (session.sharedWith ?? []).flatMap((m) =>
+            m?.userId == null ? [] : [m.userId.toString()],
+          ),
+          shareTeamIds: (session.sharedWith ?? []).flatMap((m) =>
+            typeof m?.teamId === 'string' ? [m.teamId] : [],
+          ),
+          projectId,
+          projectVisibility: session.projectVisibility ?? null,
+        }),
+      };
     });
   }
 
