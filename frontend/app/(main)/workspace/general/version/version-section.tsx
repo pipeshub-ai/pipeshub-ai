@@ -46,7 +46,6 @@ export function WorkspaceVersionSection() {
                   <Code
                     variant="ghost"
                     tabIndex={0}
-                    aria-label={t('workspace.general.version.commit')}
                     onFocus={(e) => window.getSelection()?.selectAllChildren(e.currentTarget)}
                     style={{ wordBreak: 'break-all', userSelect: 'all' }}
                   >

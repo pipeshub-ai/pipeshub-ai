@@ -69,6 +69,8 @@ describe('WorkspaceVersionSection', () => {
     renderFresh(<WorkspaceVersionSection />);
     const commit = await screen.findByText(FULL);
     expect(commit.tabIndex).toBe(0);
+    // A label would replace the hash as what a screen reader announces on focus.
+    expect(commit.getAttribute('aria-label')).toBeNull();
     fireEvent.focus(commit);
     expect(window.getSelection()?.toString()).toBe(FULL);
   });
