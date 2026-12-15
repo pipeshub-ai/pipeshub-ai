@@ -155,7 +155,14 @@ async def withdraw_unconfirmed_accounts(
     if lost:
         # The link is the connector's only gate for these connectors, so the user's own grants stay: an account restored
         # or confirmed again is linked by the next listing and has its access back at once.
-        await processor.withdraw_app_user_access(connector.connector_id, lost)
+        try:
+            await processor.withdraw_app_user_access(connector.connector_id, lost)
+        except Exception as e:
+            # The group and grant rewrites that follow still run; an owed notice stays owed (saved above), and the next
+            # sync finds these accounts linked and withdraws them again.
+            log.error(f"Withdrawing {len(lost)} gone or disabled account(s) failed; tried again next sync: {e}",
+                      exc_info=True)
+            return False
     if closed:
         asked_ids = {u.source_user_id for u in asked}
         read_gone = sum(u.source_user_id in asked_ids for u in gone)

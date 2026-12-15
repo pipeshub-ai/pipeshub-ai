@@ -6,6 +6,7 @@ can confirm loses it after ``UNCONFIRMED_SYNCS_BEFORE_CLOSE`` syncs in a row.
 """
 
 import contextlib
+import json
 import logging
 from collections.abc import Callable
 from typing import Any
@@ -79,6 +80,7 @@ class World:
         proc.org_id = "org"
         proc.on_new_app_users = AsyncMock()
         proc.on_new_user_groups = AsyncMock()
+        proc.withdraw_reported_unusable = AsyncMock()
         proc.get_all_active_users = AsyncMock(return_value=[])
         proc.get_app_user_links = AsyncMock(side_effect=lambda *a, **k: list(self.stored.values()))
 
@@ -198,6 +200,21 @@ async def test_a_failed_listing_still_reads_every_stored_account(world: Callable
     w.fail_listing()
     await w.sync()
     assert set(w.stored) == {"a"}
+
+
+@pytest.mark.asyncio
+async def test_a_failed_withdrawal_does_not_stop_the_user_sync_or_tell_the_owner(world: Callable[[list[str]], World]) -> None:
+    w = world(["a", "off", "x"])
+    w.status.update(off="disabled", x=_odata(500))
+    w.c.user_sync_point.data[ACCOUNT_CHECK_KEY] = {"streaks": json.dumps({"x": UNCONFIRMED_SYNCS_BEFORE_CLOSE - 1})}
+    w.c.data_entities_processor.withdraw_app_user_access.side_effect = RuntimeError("graph unavailable")
+    w.list(["a"], complete=False)
+
+    await w.c._sync_users()   # raises nothing, so the group sync and the drives that follow still run
+
+    assert set(w.stored) == {"a", "off", "x"}
+    assert not _closing_notices(w), "x still has access, so the owner is not told it lost it"
+    assert "x" in json.loads(w.c.user_sync_point.data[ACCOUNT_CHECK_KEY]["pending_notice"])
 
 
 @pytest.mark.asyncio
