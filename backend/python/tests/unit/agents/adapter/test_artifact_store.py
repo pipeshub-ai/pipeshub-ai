@@ -2,7 +2,7 @@
 
 Covers:
 1. RegistryBackedStore.store() — registry path + L1 cache population
-2. RegistryBackedStore.store() — fallback to InMemoryArtifactStore on failure
+2. RegistryBackedStore.store() — failure preserves the caller's full result
 3. RegistryBackedStore.get() — L1 hit, L2 blob fallback
 4. _convert_conversation_turn — artifact_id reconstruction into compact ref
 5. End-to-end: store → persist → cold get on follow-up turn
@@ -26,7 +26,9 @@ from app.agent_loop_lib.core.messages import (
 )
 from app.agents.agent_loop.artifact_store import RegistryBackedStore
 from app.services.artifact_registry.models import Actor, ArtifactMetadata
-from app.models.entities import ArtifactType, LifecycleStatus
+from app.models.entities import ArtifactType, ArtifactVisibility
+from app.services.artifact_registry.registry import ArtifactRegistryService
+from tests.unit.services.artifact_registry.fakes import FakeBlobStore, FakeGraphProvider
 
 
 def _mock_registry(artifact_id: str = "aaaaaaaa-1111-2222-3333-bbbbbbbbbbbb"):
@@ -87,17 +89,15 @@ class TestRegistryBackedStore:
         assert store.get_schema(aid) == schema
 
     @pytest.mark.asyncio
-    async def test_store_fallback_on_registry_failure(self):
+    async def test_store_propagates_registry_failure(self):
         registry = AsyncMock()
         registry.register.side_effect = RuntimeError("blob down")
         store = RegistryBackedStore(
             registry=registry, actor=_actor(), conversation_id="conv_1",
         )
-        aid = await store.store("data", tool_name="t")
-        # Fallback IDs are plain uuid4 strings (InMemoryArtifactStore), not a
-        # prefixed format.
-        assert uuid.UUID(aid).version == 4
-        assert await store.get(aid) == "data"
+        with pytest.raises(RuntimeError, match="blob down"):
+            await store.store("data", tool_name="t")
+        assert not store._l1._data
 
     @pytest.mark.asyncio
     async def test_get_falls_back_to_registry_on_l1_miss(self):
@@ -147,6 +147,7 @@ class TestRegistryBackedStore:
         call_kwargs = registry.register.call_args.kwargs
         assert call_kwargs["artifact_type"] == ArtifactType.TOOL_RESULT
         assert call_kwargs["is_temporary"] is True
+        assert call_kwargs["visibility"] == ArtifactVisibility.STAGING
 
 
 class TestConversationTurnArtifactReconstruction:
@@ -276,3 +277,18 @@ class TestConversationTurnArtifactReconstruction:
         tool_msg = messages[1]
         assert "Found 25 Jira issues" in tool_msg.content
         assert "raw preview" not in tool_msg.content
+
+
+class TestDeletedToolResult:
+    async def test_a_later_turn_replaying_a_deleted_tool_result_gets_none(self) -> None:
+        """Deleting a chat removes its tool-result artifacts; a turn that still
+        holds one's id must carry on without it, not fail."""
+        graph = FakeGraphProvider()
+        graph.add_user("user-1")
+        actor = Actor(org_id="org-1", user_id="user-1")
+        registry = ArtifactRegistryService(graph, FakeBlobStore())
+        artifact_id = await RegistryBackedStore(registry, actor, "conv-1").store('{"rows": 1}', tool_name="sql")
+
+        await registry.delete_for_conversation(actor=actor, conversation_id="conv-1")
+
+        assert await RegistryBackedStore(registry, actor, "conv-1").get(artifact_id) is None

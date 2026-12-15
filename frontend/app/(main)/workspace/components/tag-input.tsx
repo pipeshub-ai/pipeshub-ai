@@ -3,6 +3,7 @@
 import React, { useState, useRef, useCallback, useEffect } from 'react';
 import { Flex, Box, Text } from '@radix-ui/themes';
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
+import { useFormFieldControl } from './form-field';
 
 // ========================================
 // Types
@@ -27,11 +28,27 @@ interface TagInputProps {
   validate?: (value: string) => string | null;
   /** Error message to display below */
   error?: string;
+  /**
+   * A non-blocking note for a tag, keyed by the tag's lowercase value. A valid tag
+   * with a note turns amber (the value is allowed, but the reader should know).
+   */
+  warnings?: Record<string, string>;
+  /** The line shown instead of each note when more than one tag has one. */
+  warningsSummary?: string;
   /** When true, tags are read-only — no adding, removing, or editing */
   disabled?: boolean;
   /** Single-line-ish field for forms that stack several tag inputs (vs. the tall email-invite box). */
   compact?: boolean;
+  /**
+   * Values are free text that may contain spaces and commas (e.g. folder paths):
+   * only Enter or Tab ends a tag, a paste splits on newlines, and duplicates are
+   * compared case-sensitively.
+   */
+  freeText?: boolean;
 }
+
+/** What ends one address and starts the next. */
+const SEPARATORS = /[\s,;]+/;
 
 // ========================================
 // Component
@@ -43,8 +60,11 @@ export function TagInput({
   placeholder = 'Enter a value',
   validate,
   error,
+  warnings,
+  warningsSummary,
   disabled = false,
   compact = false,
+  freeText = false,
 }: TagInputProps) {
   // No-op fallback when disabled or no handler provided
   const handleTagsChange = onTagsChange ?? (() => {});
@@ -61,29 +81,48 @@ export function TagInput({
     }
   }, [tags]);
 
-  const addTag = useCallback(
-    (value: string) => {
-      const trimmed = value.trim();
-      if (!trimmed) return;
+  const isDuplicate = useCallback(
+    (a: string, b: string) => (freeText ? a === b : a.toLowerCase() === b.toLowerCase()),
+    [freeText]
+  );
 
-      // Check for duplicates
-      if (tags.some((t) => t.value.toLowerCase() === trimmed.toLowerCase())) {
-        setInputValue('');
-        return;
+  /** One tag per value, skipping blanks and anything already listed. */
+  const addTags = useCallback(
+    (values: string[]) => {
+      const added: TagItem[] = [];
+      for (const value of values) {
+        const trimmed = value.trim();
+        if (!trimmed) continue;
+        if (
+          tags.some((t) => isDuplicate(t.value, trimmed)) ||
+          added.some((t) => isDuplicate(t.value, trimmed))
+        ) {
+          continue;
+        }
+        added.push({
+          id: `tag-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+          value: trimmed,
+          isValid: validate ? validate(trimmed) === null : true,
+        });
       }
+      if (added.length > 0) handleTagsChange([...tags, ...added]);
+    },
+    [tags, onTagsChange, validate, isDuplicate]
+  );
 
-      const isValid = validate ? validate(trimmed) === null : true;
-      const newTag: TagItem = {
-        id: `tag-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
-        value: trimmed,
-        isValid,
-      };
-
-      handleTagsChange([...tags, newTag]);
+  /**
+   * Turns typed or filled text into tags. Addresses are separated by white space,
+   * commas or semicolons, so text that arrived without key presses (an IME, a
+   * fill, an autofill) cannot leave a separator inside a tag. Free text splits
+   * on nothing: it is one value.
+   */
+  const addTag = useCallback(
+    (text: string) => {
+      addTags(freeText ? [text] : text.split(SEPARATORS));
       setInputValue('');
       setEditingTagId(null);
     },
-    [tags, onTagsChange, validate]
+    [addTags, freeText]
   );
 
   const removeTag = useCallback(
@@ -95,7 +134,13 @@ export function TagInput({
 
   const handleKeyDown = useCallback(
     (e: React.KeyboardEvent<HTMLInputElement>) => {
-      if (e.key === 'Enter' || e.key === ',' || e.key === 'Tab' || e.key === ' ') {
+      // Keys that confirm an IME candidate (CJK input) belong to the IME; Safari
+      // reports the confirming Enter with isComposing false but keyCode 229.
+      if (e.nativeEvent.isComposing || e.keyCode === 229) return;
+      const endsTag = freeText
+        ? e.key === 'Enter' || e.key === 'Tab'
+        : e.key === 'Enter' || e.key === ',' || e.key === 'Tab' || e.key === ' ';
+      if (endsTag) {
         e.preventDefault();
         addTag(inputValue);
       } else if (
@@ -122,40 +167,16 @@ export function TagInput({
         }
       }
     },
-    [inputValue, tags, addTag, removeTag, onTagsChange]
+    [inputValue, tags, addTag, removeTag, onTagsChange, freeText]
   );
 
   const handlePaste = useCallback(
     (e: React.ClipboardEvent<HTMLInputElement>) => {
       e.preventDefault();
       const pastedText = e.clipboardData.getData('text');
-      // Split by commas, spaces, newlines
-      const values = pastedText.split(/[,\s\n]+/).filter((v) => v.trim());
-      const newTags: TagItem[] = [];
-
-      for (const val of values) {
-        const trimmed = val.trim();
-        if (!trimmed) continue;
-        if (
-          tags.some((t) => t.value.toLowerCase() === trimmed.toLowerCase()) ||
-          newTags.some((t) => t.value.toLowerCase() === trimmed.toLowerCase())
-        ) {
-          continue;
-        }
-
-        const isValid = validate ? validate(trimmed) === null : true;
-        newTags.push({
-          id: `tag-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
-          value: trimmed,
-          isValid,
-        });
-      }
-
-      if (newTags.length > 0) {
-        handleTagsChange([...tags, ...newTags]);
-      }
+      addTags(pastedText.split(freeText ? /[\r\n]+/ : SEPARATORS));
     },
-    [tags, handleTagsChange, validate]
+    [addTags, freeText]
   );
 
   // Handle click-to-edit on a pill
@@ -179,6 +200,11 @@ export function TagInput({
     if (!disabled) inputRef.current?.focus();
   };
 
+  // Inside a FormField the label names the input; the error and note lines below
+  // describe it, and it is marked invalid while an address is.
+  const control = useFormFieldControl();
+  const errorId = `${control.id ?? 'tag-input'}-tag-error`;
+  const warningId = `${control.id ?? 'tag-input'}-tag-warning`;
   const hasInvalidTags = tags.some((t) => t.isValid === false);
   const hasError = !!error || hasInvalidTags;
   const borderColor = hasError
@@ -188,6 +214,14 @@ export function TagInput({
       : 'var(--slate-a5)';
   const borderWidth = isFocused || hasError ? 2 : 1;
   const paddingCompensation = isFocused || hasError ? 3 : 4;
+
+  // A note only counts on a tag that is still listed and valid.
+  const notes = tags.flatMap((tag) => {
+    const note = tag.isValid === false ? undefined : warnings?.[tag.value.toLowerCase()];
+    return note ? [note] : [];
+  });
+  const warningLine =
+    notes.length === 0 ? undefined : notes.length === 1 ? notes[0] : (warningsSummary ?? notes[0]);
 
   // Build the error message
   const errorMessage = error || (hasInvalidTags
@@ -224,6 +258,7 @@ export function TagInput({
             <TagPill
               key={tag.id}
               tag={tag}
+              warning={warnings?.[tag.value.toLowerCase()]}
               onRemove={() => removeTag(tag.id)}
               onEdit={handleEditTag}
               disabled={disabled}
@@ -233,8 +268,18 @@ export function TagInput({
           {/* Input — hidden when disabled */}
           {!disabled && (
             <input
+            {...control}
             ref={inputRef}
             type="text"
+            id={control.id}
+            aria-required={control['aria-required']}
+            aria-invalid={errorMessage ? true : undefined}
+            // The field's help text, then this input's own error and note lines.
+            aria-describedby={
+              [control['aria-describedby'], errorMessage ? errorId : null, warningLine ? warningId : null]
+                .filter(Boolean)
+                .join(' ') || undefined
+            }
             value={inputValue}
             onChange={(e) => setInputValue(e.target.value)}
             onKeyDown={handleKeyDown}
@@ -266,8 +311,13 @@ export function TagInput({
       </Box>
 
       {errorMessage && (
-        <Text size="1" style={{ color: 'var(--red-a11)', lineHeight: '16px' }}>
+        <Text id={errorId} size="1" style={{ color: 'var(--red-a11)', lineHeight: '16px' }}>
           {errorMessage}
+        </Text>
+      )}
+      {warningLine && (
+        <Text id={warningId} size="1" role="status" style={{ color: 'var(--amber-11)', lineHeight: '16px' }}>
+          {warningLine}
         </Text>
       )}
     </Flex>
@@ -280,11 +330,14 @@ export function TagInput({
 
 function TagPill({
   tag,
+  warning,
   onRemove,
   onEdit,
   disabled = false,
 }: {
   tag: TagItem;
+  /** A note about this value: the tag is allowed, and shown amber. */
+  warning?: string;
   onRemove: () => void;
   onEdit: (id: string) => void;
   disabled?: boolean;
@@ -302,10 +355,15 @@ function TagPill({
     bgColor = 'var(--red-a3)';
     border = 'none';
     textColor = 'var(--slate-12)';
-    iconColor = 'var(--red-9)';
+    iconColor = 'var(--red-11)';
   } else if (isHighlighted) {
     bgColor = 'var(--accent-surface)';
     border = '1px solid var(--accent-a7)';
+  } else if (warning) {
+    bgColor = 'var(--amber-a3)';
+    border = '1px solid var(--amber-a7)';
+    textColor = 'var(--amber-11)';
+    iconColor = 'var(--amber-11)';
   } else if (isEditing) {
     bgColor = 'transparent';
     border = '1px dashed var(--accent-a8)';
@@ -344,7 +402,7 @@ function TagPill({
           textOverflow: 'ellipsis',
           whiteSpace: 'nowrap',
         }}
-        title={tag.value}
+        title={warning ? `${tag.value}: ${warning}` : tag.value}
       >
         {tag.value}
       </Text>

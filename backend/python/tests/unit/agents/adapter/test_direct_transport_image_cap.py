@@ -51,7 +51,7 @@ class _RecordingTransport:
         self.args: tuple = ()
 
     async def complete(self, messages, tools=None, system=None, model=None,
-                       thinking_budget=None, effort=None, system_blocks=None) -> str:
+                       thinking_budget=None, effort=None, system_blocks=None, *, tool_choice: object = None) -> str:
         self.seen = messages
         self.args = (tools, system, model, thinking_budget, effort, system_blocks)
         return "response"
@@ -62,7 +62,7 @@ class _RecordingTransport:
         return "structured"
 
     def stream(self, messages, tools=None, system=None, model=None,
-               thinking_budget=None, effort=None, system_blocks=None) -> iter:
+               thinking_budget=None, effort=None, system_blocks=None, *, tool_choice: object = None) -> iter:
         self.seen = messages
         self.args = (tools, system, model, thinking_budget, effort, system_blocks)
         return iter(())
@@ -137,6 +137,9 @@ class TestFactoryWiring:
         source = inspect.getsource(factory.PipesHubAgentFactory.create)
         arm = source[source.index("def _direct_or_langchain"):]
         arm = arm[: arm.index("transport_registry.register(")]
+        builder = source[source.index("def _langchain_transport"):]
+        builder = builder[: builder.index("transport_registry = TransportRegistry()")]
 
         assert "with_image_cap(direct, image_cap)" in arm
-        assert "max_images_per_request=image_cap" in arm
+        assert "_langchain_transport()" in arm
+        assert "max_images_per_request=image_cap" in builder

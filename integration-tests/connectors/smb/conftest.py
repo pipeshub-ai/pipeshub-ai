@@ -39,6 +39,20 @@ def _require_smb_creds() -> dict[str, str]:
     }
 
 
+def smb_connector_config() -> dict[str, Any]:
+    creds = _require_smb_creds()
+    return {
+        "auth": {
+            "server": creds["connector_host"],
+            "username": creds["username"],
+            "password": creds["password"],
+            "share": creds["share"],
+            "port": creds["connector_port"],
+            "domain": creds["domain"],
+        }
+    }
+
+
 @pytest.fixture(scope="session")
 def smb_storage() -> SmbStorageHelper:
     creds = _require_smb_creds()
@@ -59,16 +73,7 @@ async def smb_connector(
     sample_data_root,
 ) -> AsyncGenerator[Dict[str, Any], None]:
     creds = _require_smb_creds()
-    config = {
-        "auth": {
-            "server": creds["connector_host"],
-            "username": creds["username"],
-            "password": creds["password"],
-            "share": creds["share"],
-            "port": creds["connector_port"],
-            "domain": creds["domain"],
-        }
-    }
+    config = smb_connector_config()
     state = await constructor(
         smb_storage,
         pipeshub_client,
@@ -77,6 +82,8 @@ async def smb_connector(
         storage_name="SMB share",
         connector_type="SMB",
         connector_config=config,
+        # The test share is on a private address, which personal connectors cannot reach.
+        scope="team",
         resource_name_override=creds["share"],
     )
     state["share_name"] = creds["share"]

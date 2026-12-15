@@ -25,20 +25,48 @@ from typing import Any
 
 from app.agent_loop_lib.tools.base import ParameterType, Tag, ToolParameter
 from app.agent_loop_lib.tools.decorators import tool
+from app.agent_loop_lib.tools.tags import TAG_SINK_NONE
 from app.agents.agent_loop.protocol.formatter import AGUI_FORMATTER, LEGACY_FORMATTER, ArtifactSSEPayload
 from app.connectors.core.registry.auth_builder import AuthBuilder
-from app.connectors.core.registry.tool_builder import ToolsetBuilder, ToolsetCategory
+from app.connectors.core.registry.tool_builder import (
+    ToolProvider,
+    ToolsetBuilder,
+    ToolsetCategory,
+)
+from app.models.entities import RecordType
+from app.modules.agents.context.told_files import told_files_in
 from app.modules.agents.qna.chat_state import ChatState
 from app.sandbox.artifact_upload import infer_artifact_type
-from app.services.artifact_registry import Actor, ArtifactMetadata, ArtifactVisibility, VersionConflictError
+from app.services.artifact_registry import (
+    Actor,
+    ArtifactMetadata,
+    ArtifactVisibility,
+    VersionConflictError,
+    artifact_owner,
+)
 from app.services.artifact_registry.access import AccessDeniedError, ArtifactNotFoundError
 from app.utils.conversation_tasks import register_task
+from app.utils.error_class import log_failure
+from app.web.own_files import remember_download_link
 
 logger = logging.getLogger(__name__)
 
 
 def _result(success: bool, payload: dict[str, Any]) -> tuple[bool, str]:
     return success, json.dumps(payload, default=str)
+
+
+def _is_artifact(record: Any) -> bool:  # noqa: ANN401
+    record_type = getattr(record, "record_type", None)
+    return getattr(record_type, "value", record_type) == RecordType.ARTIFACT.value
+
+
+async def _opens_every_version(graph_provider: Any, actor: Actor, record: Any) -> bool:  # noqa: ANN401
+    """Whether `actor` opens every version of the artifact `record` through their own edge (its owner), not version
+    by version through the chat's check."""
+    from app.services.artifact_registry.access import AccessPolicy
+
+    return await AccessPolicy(graph_provider).opens_every_version(actor, str(getattr(record, "id", "") or ""))
 
 
 # Ceiling on artifact text returned to the model in one call. Generous enough
@@ -56,8 +84,36 @@ _MAX_ARTIFACT_CONTENT_CHARS = 40_000
 # through a legitimately long program.
 _MAX_ARTIFACT_FETCH_BYTES = 5_000_000
 
+# Binary document formats a model can name but cannot write as text: their
+# files must start with these bytes, or the saved file will not open.
+_ZIP_MAGIC = b"PK\x03\x04"
+_BINARY_DOCUMENT_FORMATS: dict[str, tuple[str, bytes, str, str]] = {
+    ".docx": ("application/vnd.openxmlformats-officedocument.wordprocessingml.document", _ZIP_MAGIC, "Word", "docx"),
+    ".xlsx": ("application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", _ZIP_MAGIC, "Excel", "exceljs"),
+    ".pptx": ("application/vnd.openxmlformats-officedocument.presentationml.presentation", _ZIP_MAGIC, "PowerPoint", "pptxgenjs"),
+    ".pdf": ("application/pdf", b"%PDF-", "PDF", "pdfkit"),
+}
 
-@ToolsetBuilder("Artifact Manager")\
+
+def _not_a_real_document(name: str | None, mime_type: str | None, raw: bytes) -> str | None:
+    """The error for content that is not every binary document its name and MIME type claim."""
+    lowered = (name or "").lower()
+    media_type = (mime_type or "").split(";", 1)[0].strip().lower()
+    for extension, (document_mime, magic, label, library) in _BINARY_DOCUMENT_FORMATS.items():
+        if not (lowered.endswith(extension) or media_type == document_mime):
+            continue
+        if raw.startswith(magic):
+            continue
+        return (
+            f"This content is not a real {label} file, so it would not open in {label}. "
+            f"To make a {extension} file, generate it with run_code (language='typescript', "
+            f"packages=['{library}']); the file it writes is attached automatically. To save "
+            "the text itself, use a .md or .txt name with mime_type 'text/markdown' or 'text/plain'."
+        )
+    return None
+
+
+@ToolsetBuilder("Artifact Manager", provider=ToolProvider.PLATFORM)\
     .in_group("Internal Tools")\
     .with_description("Save, update, list, and share versioned artifacts generated in this conversation - always available, no authentication required")\
     .with_category(ToolsetCategory.UTILITY)\
@@ -84,7 +140,24 @@ class ArtifactManager:
         return ArtifactRegistryService(graph_provider, blob_store)
 
     def _actor(self) -> Actor:
-        return Actor(org_id=self.chat_state.get("org_id", ""), user_id=self.chat_state.get("user_id", ""))
+        """Who this chat's artifacts are made and read as."""
+        return artifact_owner(self.chat_state)
+
+    def _record_actor(self) -> Actor:
+        """Who knowledge records are read as: the run's user, whose access the agent has."""
+        return Actor.from_state(self.chat_state)
+
+    def _provenance(self, task_id: str) -> Any:  # noqa: ANN401 - ArtifactProvenance
+        """What the content can carry: the records this request showed the model (SS0)."""
+        from app.agents.agent_loop.artifact_provenance import request_provenance
+
+        return request_provenance(self.chat_state, task_id=task_id)
+
+    @staticmethod
+    async def _record_provenance(registry: Any, artifact_id: str, version: int, provenance: Any) -> None:  # noqa: ANN401
+        from app.agents.agent_loop.artifact_provenance import record_output_provenance
+
+        await record_output_provenance(registry, artifact_id, version, provenance)
 
     def _decode(self, content: str, is_base64: bool) -> bytes | str:
         try:
@@ -139,7 +212,7 @@ class ArtifactManager:
                 ),
             ),
         ],
-        tags=[Tag(key="category", value="utility"), Tag(key="type", value="action")],
+        tags=[Tag(key="category", value="utility"), Tag(key="type", value="action"), Tag(key="effect", value="write"), TAG_SINK_NONE],
     )
     async def save_artifact(
         self,
@@ -159,16 +232,21 @@ class ArtifactManager:
         if isinstance(raw, str):
             return _result(False, {"success": False, "error": raw.removeprefix("__error__:")})
 
+        refusal = _not_a_real_document(name, mime_type, raw)
+        if refusal:
+            return _result(False, {"success": False, "error": refusal})
+
         try:
             vis = ArtifactVisibility(visibility.upper())
         except ValueError:
             return _result(False, {"success": False, "error": f"Invalid visibility {visibility!r}; must be 'VISIBLE' or 'STAGING'"})
 
+        provenance = self._provenance("artifacts.save_artifact")
         try:
             metadata, version = await registry.register_output(
                 actor=self._actor(),
                 name=name,
-                artifact_type=infer_artifact_type(mime_type),
+                artifact_type=infer_artifact_type(mime_type, name),
                 mime_type=mime_type,
                 content=raw,
                 conversation_id=conversation_id,
@@ -182,6 +260,7 @@ class ArtifactManager:
             logger.exception("[save_artifact] failed for %s", name)
             return _result(False, {"success": False, "error": "Failed to save artifact"})
 
+        await self._record_provenance(registry, metadata.artifact_id, metadata.version, provenance)
         self._schedule_marker(conversation_id, metadata)
         # Use metadata.visibility (the ACTUAL state in the registry) for
         # the response message, not the caller's `vis` parameter — when
@@ -243,7 +322,7 @@ class ArtifactManager:
                 description="The version you last saw for this artifact. If it no longer matches the current version, the update is rejected rather than silently overwritten.",
             ),
         ],
-        tags=[Tag(key="category", value="utility"), Tag(key="type", value="action")],
+        tags=[Tag(key="category", value="utility"), Tag(key="type", value="action"), Tag(key="effect", value="write"), TAG_SINK_NONE],
     )
     async def update_artifact(
         self,
@@ -261,7 +340,12 @@ class ArtifactManager:
         if isinstance(raw, str):
             return _result(False, {"success": False, "error": raw.removeprefix("__error__:")})
 
+        provenance = self._provenance("artifacts.update_artifact")
         try:
+            current = await registry.resolve(actor=self._actor(), ref=artifact_id)
+            refusal = _not_a_real_document(current.name, mime_type or current.mime_type, raw)
+            if refusal:
+                return _result(False, {"success": False, "error": refusal})
             version, metadata = await registry.add_version(
                 actor=self._actor(),
                 artifact_id=artifact_id,
@@ -270,7 +354,7 @@ class ArtifactManager:
                 expected_version=expected_version,
             )
         except ArtifactNotFoundError:
-            return _result(False, {"success": False, "error": f"No artifact found with id {artifact_id!r}"})
+            return _result(False, {"success": False, "error": f"No artifact found with id {artifact_id!r}; it may have been deleted"})
         except AccessDeniedError:
             return _result(False, {"success": False, "error": "You do not have permission to update this artifact"})
         except VersionConflictError as e:
@@ -281,6 +365,9 @@ class ArtifactManager:
             logger.exception("[update_artifact] failed for %s", artifact_id)
             return _result(False, {"success": False, "error": "Failed to update artifact"})
 
+        # Viewers are checked against every version's sources, so this one's
+        # adds to the earlier versions' rather than replacing them.
+        await self._record_provenance(registry, metadata.artifact_id, metadata.version, provenance)
         conversation_id = self.chat_state.get("conversation_id")
         if conversation_id:
             self._schedule_marker(conversation_id, metadata)
@@ -323,7 +410,7 @@ class ArtifactManager:
                 description="The artifact's ID.",
             ),
         ],
-        tags=[Tag(key="category", value="utility"), Tag(key="type", value="action")],
+        tags=[Tag(key="category", value="utility"), Tag(key="type", value="action"), Tag(key="effect", value="read")],
     )
     async def get_artifact_download_url(self, artifact_id: str) -> tuple[bool, str]:
         registry = self._registry()
@@ -332,7 +419,7 @@ class ArtifactManager:
         try:
             url = await registry.get_download_url(actor=self._actor(), artifact_id=artifact_id)
         except ArtifactNotFoundError:
-            return _result(False, {"success": False, "error": f"No artifact found with id {artifact_id!r}"})
+            return _result(False, {"success": False, "error": f"No artifact found with id {artifact_id!r}; it may have been deleted"})
         except AccessDeniedError:
             return _result(False, {"success": False, "error": "You do not have permission to access this artifact"})
         except Exception:
@@ -379,7 +466,7 @@ class ArtifactManager:
                 description="Character offset to start reading from — use with max_chars to page through a long file.",
             ),
         ],
-        tags=[Tag(key="category", value="utility"), Tag(key="type", value="action")],
+        tags=[Tag(key="category", value="utility"), Tag(key="type", value="action"), Tag(key="effect", value="read")],
     )
     async def get_artifact_content(
         self,
@@ -419,7 +506,7 @@ class ArtifactManager:
                 })
             raw = await registry.get_content(actor=actor, artifact_id=metadata.artifact_id)
         except ArtifactNotFoundError:
-            return _result(False, {"success": False, "error": f"No artifact found for {artifact_id!r}"})
+            return _result(False, {"success": False, "error": f"No artifact found for {artifact_id!r}; it may have been deleted"})
         except AccessDeniedError:
             return _result(False, {"success": False, "error": "You do not have permission to read this artifact"})
         except Exception:
@@ -473,7 +560,9 @@ class ArtifactManager:
             "For uploaded files (chat attachments, KB uploads), returns a short-lived signed "
             "download URL you can embed directly in artifacts. For connector records (Google "
             "Drive, Slack, etc.), returns the external source URL. Do NOT use this for "
-            "artifacts you created — use get_artifact_download_url for those."
+            "artifacts you created — use get_artifact_download_url for those. Do NOT use it to "
+            "read a file's content: read the record with the knowledge base tools, so the answer "
+            "cites the file itself."
         ),
         parameters=[
             ToolParameter(
@@ -481,7 +570,7 @@ class ArtifactManager:
                 description="The PipesHub record ID of the file.",
             ),
         ],
-        tags=[Tag(key="category", value="utility"), Tag(key="type", value="action")],
+        tags=[Tag(key="category", value="utility"), Tag(key="type", value="action"), Tag(key="effect", value="read")],
     )
     async def get_record_download_url(self, record_id: str) -> tuple[bool, str]:
         graph_provider = self.chat_state.get("graph_provider")
@@ -490,38 +579,69 @@ class ArtifactManager:
         if graph_provider is None or blob_store is None:
             return _result(False, {"success": False, "error": "Storage is unavailable in this context"})
         try:
-            record = await graph_provider.get_record_by_id(record_id)
-        except Exception:
-            logger.exception("[get_record_download_url] lookup failed for %s", record_id)
+            record = await graph_provider.get_record_by_id(record_id, raise_on_error=True)
+        except Exception as exc:
+            # No text: a client's own error (reconnect failed) is not hidden, but its driver cause names the server.
+            log_failure(logger, "artifact.download_url.failed", exc, record_id=record_id, include_error_text=False)
             return _result(False, {"success": False, "error": "Failed to look up record"})
+        # Missing, another org's and denied read the same: the id comes from the
+        # model, and the answer must not say which ids exist.
+        not_found = _result(False, {"success": False, "error": f"No record found with id {record_id!r}"})
         if record is None:
-            return _result(False, {"success": False, "error": f"No record found with id {record_id!r}"})
+            return not_found
 
+        from app.agents.actions.knowledge_graph.ops.scope import ids_outside_scope
         from app.config.constants.arangodb import OriginTypes
         from app.services.record_content import (
             RecordAccessDeniedError,
+            RecordNotFoundError,
             TieredRecordAuthorizer,
         )
 
         # A signed URL needs no bearer token, so this is the only permission
         # check between the caller and the bytes.
         try:
-            await TieredRecordAuthorizer(graph_provider).authorize(self._actor(), record)
+            served = await TieredRecordAuthorizer(graph_provider).authorize(
+                self._record_actor(), record,
+                conversation_id=(self.chat_state or {}).get("conversation_id"),
+            )
+        except RecordNotFoundError:
+            return _result(False, {"success": False, "error": f"Record {record_id!r} was deleted, so it can no longer be downloaded"})
         except RecordAccessDeniedError:
-            return _result(False, {"success": False, "error": "You do not have permission to access this record"})
+            return not_found
         except Exception:
             logger.exception("[get_record_download_url] access check failed for %s", record_id)
             return _result(False, {"success": False, "error": "Failed to check access to this record"})
+        try:
+            outside = await ids_outside_scope(
+                self.chat_state, graph_provider, self.chat_state.get("user_id", ""), org_id, [record_id],
+            )
+        except Exception:
+            logger.exception("[get_record_download_url] scope check failed for %s", record_id)
+            return _result(False, {"success": False, "error": "Failed to check access to this record"})
+        if outside:
+            return not_found
+        from app.modules.agents.privacy.ledger import note_shown
+
+        # The link and the file name both come from this record.
+        note_shown(records=[record_id])
 
         if record.origin == OriginTypes.UPLOAD:
             if not record.external_record_id:
                 return _result(False, {"success": False, "error": "This record has no downloadable content"})
+            # A signed URL serves the current object to whoever holds it, and that object takes every later version
+            # of a chat file. Someone else's file gets the signed-in link instead, which serves each viewer a version
+            # they may open when it is opened.
             try:
-                url = await blob_store.get_download_url(org_id, record.external_record_id)
+                signed = not _is_artifact(record) or (
+                    served is None and await _opens_every_version(graph_provider, self._record_actor(), record)
+                )
+                url = await blob_store.get_download_url(org_id, record.external_record_id) if signed else None
             except Exception:
                 logger.exception("[get_record_download_url] signed URL failed for %s", record_id)
                 return _result(False, {"success": False, "error": "Failed to generate a download URL"})
             if url:
+                remember_download_link(self.chat_state, url, record_id=record_id, file_name=record.record_name)
                 return _result(True, {
                     "success": True,
                     "record_id": record_id,
@@ -531,10 +651,12 @@ class ArtifactManager:
                     "url_type": "direct_download",
                     "note": "Short-lived signed URL for an uploaded file. Can be embedded directly in artifacts.",
                 })
+            stream_url = await blob_store.get_record_stream_url(record_id)
+            remember_download_link(self.chat_state, stream_url, record_id=record_id, file_name=record.record_name)
             return _result(True, {
                 "success": True,
                 "record_id": record_id,
-                "download_url": await blob_store.get_record_stream_url(record_id),
+                "download_url": stream_url,
                 "file_name": record.record_name,
                 "mime_type": record.mime_type,
                 "url_type": "authenticated_link",
@@ -551,7 +673,7 @@ class ArtifactManager:
                 "is available. To use this content in an artifact, use the text already "
                 "provided in search results rather than trying to link to the source file."
             ),
-            "source_url": record.weburl or None,
+            "source_url": None if record.hide_weburl else (record.weburl or None),
             "file_name": record.record_name,
             "hint": (
                 "source_url is a link to the file in its source system (e.g. Google Drive). "
@@ -573,7 +695,7 @@ class ArtifactManager:
             "run_code's input_artifacts and re-run to regenerate this output from updated code."
         ),
         parameters=[],
-        tags=[Tag(key="category", value="utility"), Tag(key="type", value="action")],
+        tags=[Tag(key="category", value="utility"), Tag(key="type", value="action"), Tag(key="effect", value="read")],
     )
     async def list_artifacts(self) -> tuple[bool, str]:
         registry = self._registry()
@@ -582,7 +704,7 @@ class ArtifactManager:
             return _result(False, {"success": False, "error": "Artifact storage is unavailable in this context"})
         try:
             artifacts: list[ArtifactMetadata] = await registry.list_for_conversation(
-                actor=self._actor(), conversation_id=conversation_id,
+                actor=self._actor(), conversation_id=conversation_id, told=told_files_in(self.chat_state),
             )
         except Exception:
             logger.exception("[list_artifacts] failed for conversation=%s", conversation_id)
@@ -628,7 +750,7 @@ class ArtifactManager:
                 description="The artifact_id returned by save_artifact or a run_code result block.",
             ),
         ],
-        tags=[Tag(key="category", value="utility"), Tag(key="type", value="action")],
+        tags=[Tag(key="category", value="utility"), Tag(key="type", value="action"), Tag(key="effect", value="write"), TAG_SINK_NONE],
     )
     async def promote_artifact(self, artifact_id: str) -> tuple[bool, str]:
         registry = self._registry()
@@ -638,7 +760,7 @@ class ArtifactManager:
         try:
             metadata = await registry.promote_to_visible(actor=self._actor(), artifact_id=artifact_id)
         except ArtifactNotFoundError:
-            return _result(False, {"success": False, "error": f"No artifact found with id {artifact_id!r}"})
+            return _result(False, {"success": False, "error": f"No artifact found with id {artifact_id!r}; it may have been deleted"})
         except AccessDeniedError:
             return _result(False, {"success": False, "error": "You do not have permission to promote this artifact"})
         except Exception:
@@ -668,7 +790,7 @@ class ArtifactManager:
         """Emit a live SSE artifact event for a just-promoted artifact.
 
         The `event_sink` is available in `chat_state` when streaming is active
-        (stored by `stream_bridge.py` / `bridge.py` at context construction).
+        (stored by `stream_bridge.py` at context construction).
         """
         event_sink = self.chat_state.get("event_sink")
         if event_sink is None:

@@ -19,6 +19,7 @@ from fastapi.responses import Response, StreamingResponse
 
 from app.config.constants.arangodb import (
     AppStatus,
+    CollectionNames,
     Connectors,
     OriginTypes,
 )
@@ -38,6 +39,8 @@ from app.connectors.api.router import (
 )
 from app.connectors.core.registry.connector_builder import ConnectorScope
 from app.models.entities import RecordType
+from app.utils.user_messages import action_failed, not_found
+from tests.support.record_access import InMemoryRecordAccess
 
 # ============================================================================
 # Helpers
@@ -126,6 +129,15 @@ class TestGetMimeTypeFromRecord:
     def test_returns_stored_mime_type(self):
         record = _mock_record(mime_type="text/plain")
         assert get_mime_type_from_record(record) == "text/plain"
+
+    def test_a_folded_stored_type_keeps_its_charset_only(self) -> None:
+        record = _mock_record(mime_type="text/plain;\r\n name=a.txt; charset=iso-8859-1")
+        assert get_mime_type_from_record(record) == "text/plain; charset=iso-8859-1"
+
+    def test_a_stored_type_that_is_not_text_falls_back_to_the_name(self) -> None:
+        # A record whose mime_type is unset on a mock, or not a string, never raises.
+        record = _mock_record(mime_type=MagicMock(), record_name="book.epub")
+        assert get_mime_type_from_record(record) == "application/epub+zip"
 
     def test_fallback_to_guess_from_record_name(self):
         record = _mock_record(mime_type=None, record_name="slides.pptx")
@@ -537,6 +549,21 @@ class TestEncodeDecodeState:
         encoded = base64.urlsafe_b64encode(b"not json").decode()
         with pytest.raises(ValueError, match="Invalid state format"):
             _decode_state_with_instance(encoded)
+
+    @pytest.mark.parametrize("payload", [
+        ["s"], "s", None, 7, {"state": "s"}, {"connector_id": "c"}, {"state": 1, "connector_id": "c"},
+        {"state": "s", "connector_id": ["c"]},
+    ], ids=["list", "string", "null", "number", "no_connector_id", "no_state", "state_not_a_string",
+            "connector_id_not_a_string"])
+    def test_decode_wrong_shape_raises_valueerror(self, payload: object) -> None:
+        encoded = base64.urlsafe_b64encode(json.dumps(payload).encode()).decode()
+        with pytest.raises(ValueError, match="Invalid state format"):
+            _decode_state_with_instance(encoded)
+
+    def test_decode_keeps_the_other_keys_of_a_user_sign_in_state(self) -> None:
+        encoded = base64.urlsafe_b64encode(
+            json.dumps({"state": "s", "connector_id": "c", "userAccess": True}).encode()).decode()
+        assert _decode_state_with_instance(encoded) == {"state": "s", "connector_id": "c", "userAccess": True}
 
     def test_encode_special_characters(self):
         encoded = _encode_state_with_instance("state/with+special=chars", "conn-id")
@@ -980,44 +1007,6 @@ class TestGetValidatedConnectorInstance:
 
 
 # ============================================================================
-# handle_record_deletion
-# ============================================================================
-
-
-class TestHandleRecordDeletion:
-    """Tests for handle_record_deletion route handler."""
-
-    async def test_successful_deletion(self):
-        from app.connectors.api.router import handle_record_deletion
-
-        gp = AsyncMock()
-        gp.delete_records_and_relations = AsyncMock(return_value={"deleted": True})
-
-        result = await handle_record_deletion("rec-1", request=MagicMock(), graph_provider=gp)
-        assert result["status"] == "success"
-
-    async def test_not_found_raises_404(self):
-        from app.connectors.api.router import handle_record_deletion
-
-        gp = AsyncMock()
-        gp.delete_records_and_relations = AsyncMock(return_value=None)
-
-        with pytest.raises(HTTPException) as exc_info:
-            await handle_record_deletion("rec-missing", request=MagicMock(), graph_provider=gp)
-        assert exc_info.value.status_code == HttpStatusCode.NOT_FOUND.value
-
-    async def test_unexpected_error_raises_500(self):
-        from app.connectors.api.router import handle_record_deletion
-
-        gp = AsyncMock()
-        gp.delete_records_and_relations = AsyncMock(side_effect=RuntimeError("boom"))
-
-        with pytest.raises(HTTPException) as exc_info:
-            await handle_record_deletion("rec-1", request=MagicMock(), graph_provider=gp)
-        assert exc_info.value.status_code == HttpStatusCode.INTERNAL_SERVER_ERROR.value
-
-
-# ============================================================================
 # get_signed_url
 # ============================================================================
 
@@ -1032,7 +1021,7 @@ class TestGetSignedUrl:
         handler.get_signed_url = AsyncMock(return_value="https://signed.url/file")
         gp = AsyncMock()
         gp.get_record_by_id = AsyncMock(return_value=_mock_record(org_id="org-1"))
-        gp.check_record_access_with_details = AsyncMock(return_value={"role": "READER"})
+        InMemoryRecordAccess().readable("user-1", "org-1", "rec-1").serve(gp)
 
         result = await get_signed_url(
             _mock_request(), "org-1", "user-1", "googledrive", "rec-1", handler, gp
@@ -1049,6 +1038,8 @@ class TestGetSignedUrl:
         handler.get_signed_url = AsyncMock(return_value="https://signed.url/file")
         gp = AsyncMock()
         gp.get_record_by_id = AsyncMock(return_value=_mock_record(org_id="org-1"))
+        access = InMemoryRecordAccess().user("record-owner", "org-1").record("rec-1", "org-1")
+        access.serve(gp)
         request = _mock_request(
             user={"orgId": "org-1", "token_type": "scoped", "scopes": ["connector:signedUrl"]}
         )
@@ -1057,7 +1048,7 @@ class TestGetSignedUrl:
             request, "org-1", "record-owner", "googledrive", "rec-1", handler, gp
         )
         assert result["signedUrl"] == "https://signed.url/file"
-        gp.check_record_access_with_details.assert_not_called()
+        assert access.asked_about == []
         args, kwargs = handler.get_signed_url.await_args
         assert args[2] == "record-owner"
         assert kwargs["additional_claims"]["org_id"] == "org-1"
@@ -1111,7 +1102,7 @@ class TestGetSignedUrl:
         handler = AsyncMock()
         gp = AsyncMock()
         gp.get_record_by_id = AsyncMock(return_value=_mock_record(org_id="org-1"))
-        gp.check_record_access_with_details = AsyncMock(return_value=None)
+        InMemoryRecordAccess().user("user-1", "org-1").record("rec-1", "org-1").serve(gp)
         with pytest.raises(HTTPException) as exc_info:
             await get_signed_url(
                 _mock_request(), "org-1", "user-1", "drive", "rec-1", handler, gp
@@ -1126,7 +1117,7 @@ class TestGetSignedUrl:
         handler.get_signed_url = AsyncMock(side_effect=Exception("fail"))
         gp = AsyncMock()
         gp.get_record_by_id = AsyncMock(return_value=_mock_record(org_id="org-1"))
-        gp.check_record_access_with_details = AsyncMock(return_value={"role": "READER"})
+        InMemoryRecordAccess().readable("user-1", "org-1", "rec-1").serve(gp)
 
         with pytest.raises(HTTPException) as exc_info:
             await get_signed_url(
@@ -1140,137 +1131,6 @@ class TestGetSignedUrl:
 # ============================================================================
 
 
-class TestGetRecords:
-    """Tests for get_records route handler."""
-
-    async def test_success(self):
-        from app.connectors.api.router import get_records
-
-        gp = AsyncMock()
-        gp.get_user_by_user_id = AsyncMock(return_value={"_key": "uk-1"})
-        gp.get_records = AsyncMock(return_value=(
-            [{"id": "rec-1"}],
-            1,
-            {"recordTypes": ["FILE"]},
-        ))
-
-        container = MagicMock()
-        container.logger = MagicMock(return_value=MagicMock())
-        request = _mock_request(container=container)
-
-        result = await get_records(
-            request=request,
-            graph_provider=gp,
-            page=1,
-            limit=20,
-            search=None,
-            record_types=None,
-            origins=None,
-            connectors=None,
-            indexing_status=None,
-            permissions=None,
-            date_from=None,
-            date_to=None,
-            sort_by="createdAtTimestamp",
-            sort_order="desc",
-            source="all",
-        )
-        assert result["records"] == [{"id": "rec-1"}]
-        assert result["pagination"]["totalCount"] == 1
-
-    async def test_user_not_found(self):
-        from app.connectors.api.router import get_records
-
-        gp = AsyncMock()
-        gp.get_user_by_user_id = AsyncMock(return_value=None)
-
-        container = MagicMock()
-        container.logger = MagicMock(return_value=MagicMock())
-        request = _mock_request(container=container)
-
-        result = await get_records(
-            request=request,
-            graph_provider=gp,
-            page=1,
-            limit=20,
-            search=None,
-            record_types=None,
-            origins=None,
-            connectors=None,
-            indexing_status=None,
-            permissions=None,
-            date_from=None,
-            date_to=None,
-            sort_by="createdAtTimestamp",
-            sort_order="desc",
-            source="all",
-        )
-        assert result["success"] is False
-        assert result["code"] == 404
-
-    async def test_exception_returns_500(self):
-        from app.connectors.api.router import get_records
-
-        gp = AsyncMock()
-        gp.get_user_by_user_id = AsyncMock(side_effect=Exception("db error"))
-
-        container = MagicMock()
-        container.logger = MagicMock(return_value=MagicMock())
-        request = _mock_request(container=container)
-
-        with pytest.raises(HTTPException) as exc_info:
-            await get_records(
-                request=request,
-                graph_provider=gp,
-                page=1,
-                limit=20,
-                search=None,
-                record_types=None,
-                origins=None,
-                connectors=None,
-                indexing_status=None,
-                permissions=None,
-                date_from=None,
-                date_to=None,
-                sort_by="createdAtTimestamp",
-                sort_order="desc",
-                source="all",
-            )
-        assert exc_info.value.status_code == HttpStatusCode.INTERNAL_SERVER_ERROR.value
-
-    async def test_sort_order_normalization(self):
-        from app.connectors.api.router import get_records
-
-        gp = AsyncMock()
-        gp.get_user_by_user_id = AsyncMock(return_value={"_key": "uk-1"})
-        gp.get_records = AsyncMock(return_value=([], 0, {}))
-
-        container = MagicMock()
-        container.logger = MagicMock(return_value=MagicMock())
-        request = _mock_request(container=container)
-
-        await get_records(
-            request=request,
-            graph_provider=gp,
-            page=1,
-            limit=20,
-            search=None,
-            record_types="FILE,MAIL",
-            origins=None,
-            connectors=None,
-            indexing_status=None,
-            permissions=None,
-            date_from=None,
-            date_to=None,
-            sort_by="invalidField",
-            sort_order="INVALID",
-            source="all",
-        )
-        # sort_order should default to "desc" and sort_by to "createdAtTimestamp"
-        call_kwargs = gp.get_records.call_args[1]
-        assert call_kwargs["sort_order"] == "desc"
-        assert call_kwargs["sort_by"] == "createdAtTimestamp"
-
 
 # ============================================================================
 # get_record_by_id
@@ -1281,23 +1141,61 @@ class TestGetRecordById:
     """Tests for get_record_by_id route handler."""
 
     async def test_success(self):
-        from app.connectors.api.router import get_record_by_id
+        from app.connectors.api.router import (
+            RECORD_FIELDS_ANSWERED_AS_NULL,
+            get_record_by_id,
+        )
 
         gp = AsyncMock()
-        gp.check_record_access_with_details = AsyncMock(return_value={"record": "data"})
+        access = InMemoryRecordAccess().readable("user-1", "org-1", "rec-1")
+        access.serve(gp)
 
         container = MagicMock()
         container.logger = MagicMock(return_value=MagicMock())
         request = _mock_request(container=container)
 
         result = await get_record_by_id("rec-1", request, gp)
-        assert result == {"record": "data"}
+        details = await access.check_record_access_with_details("user-1", "org-1", "rec-1")
+        # No revision on the record, so no stage states.
+        assert result == {
+            **details,
+            "record": {**dict.fromkeys(RECORD_FIELDS_ANSWERED_AS_NULL), **details["record"]},
+            "stageStates": [],
+        }
+
+    async def test_the_record_leaves_out_internal_bookkeeping(self) -> None:
+        """The response schema rejects fields it does not list, and these are
+        the services' own bookkeeping, so the stored record is returned without
+        them; documented fields beside them stay."""
+        from app.connectors.api.router import get_record_by_id
+        from app.services.graph_db.common.utils import INTERNAL_RECORD_FIELDS
+
+        documented = {
+            "recordName": "notes.md",
+            "indexingStatus": "QUEUED",
+            "retryNotBefore": 1_700_000_060_000,
+            "restoredAtTimestamp": 1_700_000_000_000,
+            "deletedByUserId": None,
+        }
+        gp = AsyncMock()
+        access = InMemoryRecordAccess().readable(
+            "user-1", "org-1", "rec-1", **documented, **dict.fromkeys(INTERNAL_RECORD_FIELDS, 1),
+        )
+        access.serve(gp)
+        container = MagicMock()
+        container.logger = MagicMock(return_value=MagicMock())
+
+        result = await get_record_by_id("rec-1", _mock_request(container=container), gp)
+
+        assert INTERNAL_RECORD_FIELDS.isdisjoint(result["record"])
+        assert documented.items() <= result["record"].items()
+        assert INTERNAL_RECORD_FIELDS <= set(access.records["rec-1"]), "the stored record itself is not changed"
 
     async def test_no_access_raises_404(self):
         from app.connectors.api.router import get_record_by_id
 
         gp = AsyncMock()
-        gp.check_record_access_with_details = AsyncMock(return_value=None)
+        InMemoryRecordAccess().user("user-1", "org-1").record("rec-1", "org-1").serve(gp)
 
         container = MagicMock()
         container.logger = MagicMock(return_value=MagicMock())
@@ -1317,10 +1215,32 @@ class TestGetRecordById:
 class TestDeleteRecord:
     """Tests for delete_record route handler."""
 
+    async def test_a_connector_record_is_not_deleted(self) -> None:
+        from app.connectors.api.router import delete_record
+
+        gp = AsyncMock()
+        InMemoryRecordAccess().readable("user-1", "org-1", "rec-1", origin="CONNECTOR").serve(gp)
+        with pytest.raises(HTTPException) as exc_info:
+            await delete_record("rec-1", _mock_request(), gp, AsyncMock())
+        assert exc_info.value.status_code == 403
+        gp.delete_record.assert_not_called()
+
+    async def test_a_record_of_another_org_is_not_found(self) -> None:
+        from app.connectors.api.router import delete_record
+
+        gp = AsyncMock()
+        access = InMemoryRecordAccess().user("user-1", "org-1").record("rec-1", "org-2", origin="UPLOAD")
+        access.grant("rec-1", user="user-1").serve(gp)
+        with pytest.raises(HTTPException) as exc_info:
+            await delete_record("rec-1", _mock_request(), gp, AsyncMock())
+        assert exc_info.value.status_code == 404
+        gp.delete_record.assert_not_called()
+
     async def test_success_with_event(self):
         from app.connectors.api.router import delete_record
 
         gp = AsyncMock()
+        InMemoryRecordAccess().readable("user-1", "org-1", "rec-1", origin="UPLOAD").serve(gp)
         gp.delete_record = AsyncMock(return_value={
             "success": True,
             "eventData": {
@@ -1344,10 +1264,33 @@ class TestDeleteRecord:
         assert result["success"] is True
         kafka.publish_event.assert_called_once()
 
+    async def test_a_never_indexed_file_takes_its_title_point_with_it(self) -> None:
+        """No virtual record means no deleteRecord, which is what removes the title point of an indexed one."""
+        from app.connectors.api.router import delete_record
+        from app.services.messaging.config import Topic
+
+        container = MagicMock()
+        container.logger = MagicMock(return_value=MagicMock())
+        for event_data, titles in ((None, 1), ({"eventType": "deleteRecord", "topic": "record-events", "payload": {"recordId": "rec-1"}}, 0)):
+            gp = AsyncMock()
+            InMemoryRecordAccess().readable("user-1", "org-1", "rec-1", origin="UPLOAD").serve(gp)
+            gp.delete_record = AsyncMock(return_value={"success": True, "eventData": event_data, "connectorId": "kb-1"})
+            kafka = AsyncMock()
+            kafka.publish_event = AsyncMock()
+            kafka.publish_events = AsyncMock(return_value=[True])
+            result = await delete_record("rec-1", _mock_request(container=container), gp, kafka)
+            assert result["success"] is True
+            assert kafka.publish_events.await_count == titles
+            if titles:
+                topic, events = kafka.publish_events.await_args.args
+                assert topic == Topic.RECORD_TITLE_EVENTS.value
+                assert [e["payload"]["recordId"] for e in events] == ["rec-1"]
+
     async def test_failure_raises_with_code(self):
         from app.connectors.api.router import delete_record
 
         gp = AsyncMock()
+        InMemoryRecordAccess().readable("user-1", "org-1", "rec-1", origin="UPLOAD").serve(gp)
         gp.delete_record = AsyncMock(return_value={
             "success": False,
             "code": 404,
@@ -1367,6 +1310,7 @@ class TestDeleteRecord:
         from app.connectors.api.router import delete_record
 
         gp = AsyncMock()
+        InMemoryRecordAccess().readable("user-1", "org-1", "rec-1", origin="UPLOAD").serve(gp)
         gp.delete_record = AsyncMock(return_value={
             "success": True,
             "eventData": {
@@ -1391,6 +1335,35 @@ class TestDeleteRecord:
         assert result["vectorCleanupFailedRecordIds"] == ["rec-1"]
         assert kafka.publish_event.await_count == 3  # retried before giving up (#3008)
 
+    async def test_an_event_the_broker_refuses_flags_pending(self) -> None:
+        """publish_event answers False without raising when the broker refuses an event."""
+        from app.connectors.api.router import delete_record
+
+        gp = AsyncMock()
+        InMemoryRecordAccess().readable("user-1", "org-1", "rec-1", origin="UPLOAD").serve(gp)
+        gp.delete_record = AsyncMock(return_value={
+            "success": True,
+            "eventData": {
+                "eventType": "record.deleted",
+                "topic": "sync-events",
+                "payload": {"recordId": "rec-1"},
+            },
+        })
+
+        kafka = AsyncMock()
+        kafka.publish_event = AsyncMock(return_value=False)
+
+        container = MagicMock()
+        container.logger = MagicMock(return_value=MagicMock())
+        request = _mock_request(container=container)
+
+        with patch("app.connectors.api.router.get_epoch_timestamp_in_ms", return_value=999), \
+             patch("app.utils.retry.asyncio.sleep", new_callable=AsyncMock):
+            result = await delete_record("rec-1", request, gp, kafka)
+        assert result["success"] is True
+        assert result["vectorCleanupPending"] is True
+        assert result["vectorCleanupFailedRecordIds"] == ["rec-1"]
+
     async def test_malformed_event_data_skips_publish_and_flags_pending(self):
         """eventData missing a required field (eventType/topic/payload) must not
         crash a completed deletion via KeyError — skip publishing and flag
@@ -1398,6 +1371,7 @@ class TestDeleteRecord:
         from app.connectors.api.router import delete_record
 
         gp = AsyncMock()
+        InMemoryRecordAccess().readable("user-1", "org-1", "rec-1", origin="UPLOAD").serve(gp)
         gp.delete_record = AsyncMock(return_value={
             "success": True,
             "eventData": {"payload": {"recordId": "rec-1"}},  # missing eventType/topic
@@ -1414,12 +1388,41 @@ class TestDeleteRecord:
         assert result["vectorCleanupFailedRecordIds"] == ["rec-1"]
         kafka.publish_event.assert_not_called()
 
+    async def test_a_folder_delete_publishes_one_event_per_deleted_record(self) -> None:
+        """A KB folder goes with its contents, so the delete carries several
+        payloads; each is published, and only the unpublished ones are flagged."""
+        from app.connectors.api.router import delete_record
+
+        gp = AsyncMock()
+        InMemoryRecordAccess().readable("user-1", "org-1", "folder-1", origin="UPLOAD").serve(gp)
+        gp.delete_record = AsyncMock(return_value={
+            "success": True,
+            "eventData": {
+                "eventType": "deleteRecord",
+                "topic": "record-events",
+                "payloads": [{"recordId": "folder-1"}, {"recordId": "file-1"}, {"recordId": "file-2"}],
+            },
+        })
+
+        kafka = AsyncMock()
+        kafka.publish_event = AsyncMock(side_effect=[True, True, Exception("down")] + [Exception("down")] * 5)
+        container = MagicMock()
+        container.logger = MagicMock(return_value=MagicMock())
+        request = _mock_request(container=container)
+
+        with patch("app.utils.retry.asyncio.sleep", new_callable=AsyncMock):
+            result = await delete_record("folder-1", request, gp, kafka)
+        published = [c.args[1]["payload"]["recordId"] for c in kafka.publish_event.await_args_list]
+        assert published[:3] == ["folder-1", "file-1", "file-2"]
+        assert result["vectorCleanupFailedRecordIds"] == ["file-2"]
+
     async def test_transient_event_publish_failure_recovers(self):
         """A broker hiccup that clears on retry must not be reported as a
         cleanup gap — this is the common case #3008 flags as fixable."""
         from app.connectors.api.router import delete_record
 
         gp = AsyncMock()
+        InMemoryRecordAccess().readable("user-1", "org-1", "rec-1", origin="UPLOAD").serve(gp)
         gp.delete_record = AsyncMock(return_value={
             "success": True,
             "eventData": {
@@ -1538,14 +1541,14 @@ class TestGetConnectorStatsEndpoint:
         from app.connectors.api.router import get_connector_stats_endpoint
 
         gp = AsyncMock()
-        gp.get_document = AsyncMock(return_value={"type": "Slack"})
+        gp.get_document = AsyncMock(return_value={"type": "Slack", "orgId": "org-1"})
         gp.get_connector_stats = AsyncMock(return_value={
             "success": True,
             "data": {"totalRecords": 100},
         })
 
         connector_registry = AsyncMock()
-        connector_registry.can_user_view_connector = AsyncMock(return_value=True)
+        connector_registry.get_connector_instance = AsyncMock(return_value={"_key": "conn-1"})
 
         container = MagicMock()
         container.logger = MagicMock(return_value=MagicMock())
@@ -1569,11 +1572,11 @@ class TestGetConnectorStatsEndpoint:
         from app.connectors.api.router import get_connector_stats_endpoint
 
         gp = AsyncMock()
-        gp.get_document = AsyncMock(return_value={"type": "Slack"})
+        gp.get_document = AsyncMock(return_value={"type": "Slack", "orgId": "org-1"})
         gp.get_connector_stats = AsyncMock(return_value={"success": False})
 
         connector_registry = AsyncMock()
-        connector_registry.can_user_view_connector = AsyncMock(return_value=True)
+        connector_registry.get_connector_instance = AsyncMock(return_value={"_key": "conn-1"})
 
         container = MagicMock()
         container.logger = MagicMock(return_value=MagicMock())
@@ -1870,7 +1873,7 @@ class TestGetConnectorInstance:
         from app.connectors.api.router import get_connector_instance
 
         registry = AsyncMock()
-        registry.get_connector_instance = AsyncMock(return_value=None)
+        registry.get_connector_instance_for_view = AsyncMock(return_value=None)
         container = MagicMock()
         container.logger = MagicMock(return_value=MagicMock())
 
@@ -1954,11 +1957,12 @@ class TestGetConnectorInstanceConfig:
             "type": "slack",
             "name": "My Slack",
             "scope": "personal",
+            "createdBy": "user-1",
             "authType": "OAUTH",
         })
 
         config_service = MagicMock()
-        config_service.get_config = AsyncMock(side_effect=Exception("not found"))
+        config_service.get_config = AsyncMock(return_value=None)
 
         container = MagicMock()
         container.logger = MagicMock(return_value=MagicMock())
@@ -1988,6 +1992,54 @@ class TestGetConnectorInstanceConfig:
         with pytest.raises(HTTPException) as exc_info:
             await get_connector_instance_config("c1", request)
         assert exc_info.value.status_code == HttpStatusCode.UNAUTHORIZED.value
+
+    @pytest.mark.parametrize("is_admin", [False, True], ids=["member", "admin"])
+    async def test_personal_connector_config_is_for_its_creator_only(self, is_admin):
+        from app.connectors.api.router import get_connector_instance_config
+
+        registry = AsyncMock()
+        registry.get_connector_instance = AsyncMock(return_value={
+            "type": "confluence", "name": "Theirs", "scope": "personal",
+            "createdBy": "someone-else", "authType": "API_TOKEN",
+        })
+        config_service = MagicMock()
+        config_service.get_config = AsyncMock(return_value={"auth": {"apiToken": "secret"}})
+        container = MagicMock()
+        container.logger = MagicMock(return_value=MagicMock())
+        container.config_service = MagicMock(return_value=config_service)
+        request = _mock_request(container=container, connector_registry=registry, is_admin=is_admin)
+
+        with patch("app.connectors.api.router.check_beta_connector_access", new_callable=AsyncMock):
+            with pytest.raises(HTTPException) as exc_info:
+                await get_connector_instance_config("c1", request)
+
+        assert exc_info.value.status_code == HttpStatusCode.FORBIDDEN.value
+        config_service.get_config.assert_not_awaited()
+
+    @pytest.mark.parametrize(
+        ("created_by", "is_admin"),
+        [("someone-else", True), ("user-1", False)],
+        ids=["admin-not-creator", "creator-not-admin"],
+    )
+    async def test_team_connector_config_still_readable(self, created_by, is_admin):
+        from app.connectors.api.router import get_connector_instance_config
+
+        registry = AsyncMock()
+        registry.get_connector_instance = AsyncMock(return_value={
+            "type": "confluence", "name": "Team", "scope": "team",
+            "createdBy": created_by, "authType": "API_TOKEN",
+        })
+        config_service = MagicMock()
+        config_service.get_config = AsyncMock(return_value={"auth": {"apiToken": "t"}, "sync": {}, "filters": {}})
+        container = MagicMock()
+        container.logger = MagicMock(return_value=MagicMock())
+        container.config_service = MagicMock(return_value=config_service)
+        request = _mock_request(container=container, connector_registry=registry, is_admin=is_admin)
+
+        with patch("app.connectors.api.router.check_beta_connector_access", new_callable=AsyncMock):
+            result = await get_connector_instance_config("c1", request)
+
+        assert result["success"] is True
 
 
 # ============================================================================
@@ -2060,6 +2112,7 @@ class TestUpdateConnectorInstanceName:
         with pytest.raises(HTTPException) as exc_info:
             await update_connector_instance_name("c1", request, gp)
         assert exc_info.value.status_code == HttpStatusCode.NOT_FOUND.value
+        assert exc_info.value.detail == not_found("This connector")
 
     async def test_team_scope_non_admin_raises_403(self):
         from app.connectors.api.router import update_connector_instance_name
@@ -2104,7 +2157,7 @@ class TestUpdateConnectorInstanceName:
             await update_connector_instance_name("c1", request, gp)
         assert exc_info.value.status_code == HttpStatusCode.UNAUTHORIZED.value
 
-    async def test_update_failure_raises_500(self):
+    async def test_update_of_a_gone_connector_answers_404(self):
         from app.connectors.api.router import update_connector_instance_name
 
         registry = AsyncMock()
@@ -2129,7 +2182,8 @@ class TestUpdateConnectorInstanceName:
         with patch("app.connectors.api.router.check_beta_connector_access", new_callable=AsyncMock):
             with pytest.raises(HTTPException) as exc_info:
                 await update_connector_instance_name("c1", request, gp)
-        assert exc_info.value.status_code == HttpStatusCode.INTERNAL_SERVER_ERROR.value
+        assert exc_info.value.status_code == HttpStatusCode.NOT_FOUND.value
+        assert exc_info.value.detail == not_found("This connector")
 
     async def test_name_uniqueness_validation_error_raises_400(self):
         from app.connectors.api.router import update_connector_instance_name
@@ -2172,6 +2226,7 @@ class TestReindexRecordGroup:
         from app.connectors.api.router import reindex_record_group
 
         gp = AsyncMock()
+        gp.get_document = AsyncMock(return_value=None)
         gp.reindex_record_group_records = AsyncMock(return_value={
             "success": True,
             "connectorId": "conn-1",
@@ -2216,6 +2271,7 @@ class TestReindexRecordGroup:
         from app.connectors.api.router import reindex_record_group
 
         gp = AsyncMock()
+        gp.get_document = AsyncMock(return_value=None)
         gp.reindex_record_group_records = AsyncMock(return_value={
             "success": True,
             "connectorId": "conn-1",
@@ -2234,6 +2290,134 @@ class TestReindexRecordGroup:
             with pytest.raises(HTTPException) as exc_info:
                 await reindex_record_group("rg-1", request, gp, kafka)
             assert exc_info.value.status_code == 500
+
+
+def _route_dependency_calls(path: str) -> list:
+    from app.connectors.api.router import router
+
+    route = next(r for r in router.routes if getattr(r, "path", None) == path and "POST" in r.methods)
+    return [d.dependency for d in route.dependencies]
+
+
+class TestReindexAccessBeforeLock:
+    """H-5: the lock 409 must not reach a caller the provider refuses (403),
+    and H-17: eventPublished reports whether the publish actually happened."""
+
+    @staticmethod
+    def _locked_connector_record_gp() -> AsyncMock:
+        gp = AsyncMock()
+
+        async def get_document(key, collection, *_a, **_k) -> dict[str, str]:
+            if collection == CollectionNames.RECORDS.value:
+                return {"origin": OriginTypes.CONNECTOR.value, "connectorId": "conn-1"}
+            if collection == CollectionNames.RECORD_GROUPS.value:
+                return {"connectorId": "conn-1"}
+            return {"isLocked": True, "status": AppStatus.FULL_SYNCING.value}
+
+        gp.get_document = AsyncMock(side_effect=get_document)
+        return gp
+
+    @staticmethod
+    def _request() -> "MagicMock":
+        container = MagicMock()
+        container.logger = MagicMock(return_value=MagicMock())
+        return _mock_request(container=container)
+
+    def test_lock_is_not_a_route_dependency(self) -> None:
+        from app.connectors.api.router import (
+            require_connector_not_locked_for_record,
+            require_connector_not_locked_for_record_group,
+        )
+
+        assert require_connector_not_locked_for_record not in _route_dependency_calls(
+            "/api/v1/records/{record_id}/reindex"
+        )
+        assert require_connector_not_locked_for_record_group not in _route_dependency_calls(
+            "/api/v1/record-groups/{record_group_id}/reindex"
+        )
+
+    async def test_record_without_access_is_403_even_when_locked(self) -> None:
+        from app.connectors.api.router import reindex_single_record
+
+        gp = self._locked_connector_record_gp()
+        gp.reindex_single_record = AsyncMock(return_value={"success": False, "code": 403, "reason": "no"})
+        kafka = AsyncMock()
+
+        with pytest.raises(HTTPException) as exc_info:
+            await reindex_single_record("rec-1", self._request(), gp, kafka)
+        assert exc_info.value.status_code == 403
+        gp.get_document.assert_not_awaited()
+
+    async def test_record_with_access_on_locked_connector_is_409_and_not_published(self) -> None:
+        from app.connectors.api.router import reindex_single_record
+
+        gp = self._locked_connector_record_gp()
+        gp.reindex_single_record = AsyncMock(return_value={
+            "success": True,
+            "eventData": {"eventType": "drive.reindex", "topic": "sync-events", "payload": {}},
+        })
+        kafka = AsyncMock()
+
+        with pytest.raises(HTTPException) as exc_info:
+            await reindex_single_record("rec-1", self._request(), gp, kafka)
+        assert exc_info.value.status_code == HttpStatusCode.CONFLICT.value
+        kafka.publish_event.assert_not_awaited()
+
+    async def test_record_group_with_access_on_locked_connector_is_409_and_not_published(self) -> None:
+        from app.connectors.api.router import reindex_record_group
+
+        gp = self._locked_connector_record_gp()
+        gp.reindex_record_group_records = AsyncMock(return_value={
+            "success": True, "connectorId": "conn-1", "connectorName": "Drive", "userKey": "uk", "depth": 0,
+        })
+        kafka = AsyncMock()
+
+        with pytest.raises(HTTPException) as exc_info:
+            await reindex_record_group("rg-1", self._request(), gp, kafka)
+        assert exc_info.value.status_code == HttpStatusCode.CONFLICT.value
+        kafka.publish_event.assert_not_awaited()
+
+    async def test_record_group_without_access_is_403_even_when_locked(self) -> None:
+        from app.connectors.api.router import reindex_record_group
+
+        gp = self._locked_connector_record_gp()
+        gp.reindex_record_group_records = AsyncMock(return_value={"success": False, "code": 403, "reason": "no"})
+
+        with pytest.raises(HTTPException) as exc_info:
+            await reindex_record_group("rg-1", self._request(), gp, AsyncMock())
+        assert exc_info.value.status_code == 403
+        gp.get_document.assert_not_awaited()
+
+    async def test_failed_publish_reports_event_not_published(self) -> None:
+        from app.connectors.api.router import reindex_single_record
+
+        gp = AsyncMock()
+        gp.get_document = AsyncMock(return_value=None)
+        gp.reindex_single_record = AsyncMock(return_value={
+            "success": True,
+            "eventData": {"eventType": "newRecord", "topic": "record-events", "payload": {}},
+        })
+        kafka = AsyncMock()
+        kafka.publish_event = AsyncMock(side_effect=RuntimeError("broker down"))
+
+        result = await reindex_single_record("rec-1", self._request(), gp, kafka)
+        assert result["eventPublished"] is False
+        gp.compare_and_set_indexing_status.assert_not_awaited()
+
+    async def test_successful_publish_reports_event_published(self) -> None:
+        from app.connectors.api.router import reindex_single_record
+
+        gp = AsyncMock()
+        gp.get_document = AsyncMock(return_value=None)
+        gp.reindex_single_record = AsyncMock(return_value={
+            "success": True,
+            "eventData": {"eventType": "drive.reindex", "topic": "sync-events", "payload": {}},
+        })
+        kafka = AsyncMock()
+
+        result = await reindex_single_record("rec-1", self._request(), gp, kafka)
+        assert result["eventPublished"] is True
+        kafka.publish_event.assert_awaited_once()
 
 
 # ============================================================================
@@ -2284,7 +2468,7 @@ class TestConvertToPdf:
             with patch("asyncio.create_subprocess_exec", return_value=mock_process):
                 with pytest.raises(HTTPException) as exc_info:
                     await convert_to_pdf(input_path, tmpdir)
-                assert "timed out" in exc_info.value.detail.lower()
+                assert "timed out" in exc_info.value.detail["message"].lower()
 
     async def test_nonzero_return_code_raises(self):
         from app.connectors.api.router import convert_to_pdf
@@ -2318,7 +2502,7 @@ class TestConvertToPdf:
             with patch("asyncio.create_subprocess_exec", return_value=mock_process):
                 with pytest.raises(HTTPException) as exc_info:
                     await convert_to_pdf(input_path, tmpdir)
-                assert "not found" in exc_info.value.detail.lower()
+                assert "not found" in exc_info.value.detail["message"].lower()
 
 
 # ============================================================================
@@ -2361,7 +2545,7 @@ class TestConvertBufferToPdfStream:
         with pytest.raises(HTTPException) as exc_info:
             await convert_buffer_to_pdf_stream(12345, "doc.pptx", "pptx")
         assert exc_info.value.status_code == HttpStatusCode.INTERNAL_SERVER_ERROR.value
-        assert "Unsupported buffer type" in exc_info.value.detail
+        assert exc_info.value.detail == action_failed("open this file")
 
     async def test_response_with_empty_body_raises(self):
         from app.connectors.api.router import convert_buffer_to_pdf_stream
@@ -2442,7 +2626,8 @@ class TestPrepareConnectorConfig:
         ])
         logger = MagicMock()
 
-        with patch("app.connectors.api.router._get_oauth_field_names_from_registry", return_value=["clientId", "clientSecret"]):
+        with patch("app.connectors.api.router._get_oauth_field_names_from_registry", return_value=["clientId", "clientSecret"]), \
+             patch("app.connectors.api.router.resolve_oauth_base_url", new_callable=AsyncMock, return_value="https://app.example.com"):
             result = await _prepare_connector_config(
                 config=config,
                 connector_type="googledrive",
@@ -2485,7 +2670,7 @@ class TestPrepareConnectorConfig:
         }
         config_service = AsyncMock()
         config_service.get_config = AsyncMock(return_value=[
-            {"_id": "oc-1", "orgId": "org-1"}
+            {"_id": "oc-1", "orgId": "org-1", "config": {"instanceUrl": "https://gitlab.mycompany.com"}}
         ])
         logger = MagicMock()
 
@@ -2941,14 +3126,14 @@ class TestStreamRecordInternal:
             "app.connectors.api.router.generate_jwt", new_callable=AsyncMock, return_value="jwt-tok"
         ) as mock_generate_jwt:
             with patch(
-                "app.connectors.api.router.make_api_call",
+                "app.connectors.api.router.relay_stored_file",
                 new_callable=AsyncMock,
-                return_value={"data": b"file-data"},
+                return_value=Response(content=b"file-data"),
             ):
                 result = await stream_record_internal(
                     request, "rec-1", gp, config_service, claims=self._CLAIMS
                 )
-        assert isinstance(result, Response)
+        assert isinstance(result, Response) and result.body == b"file-data"
         mock_generate_jwt.assert_awaited_once_with(
             config_service, {"orgId": "org-1", "scopes": ["storage:token"]}
         )
@@ -2993,6 +3178,39 @@ class TestStreamRecordInternal:
             )
         assert exc_info.value.status_code == HttpStatusCode.CONFLICT.value
 
+    async def test_the_connector_is_told_the_stream_is_for_indexing(self) -> None:
+        """A connector may treat indexing's bulk fetches differently from a
+        person opening a file (GitHub keeps its quota reserve for the former)."""
+        from app.connectors.api.router import stream_record_internal
+        from app.connectors.core.base.connector.stream_purpose import (
+            is_streaming_for_indexing,
+        )
+
+        seen: list[bool] = []
+
+        async def stream_record(record: object, user_id: str | None = None) -> Response:
+            seen.append(is_streaming_for_indexing())
+            return Response(content=b"x")
+
+        connector_obj = MagicMock()
+        connector_obj.get_app_name = MagicMock(return_value=Connectors.GOOGLE_DRIVE)
+        connector_obj.stream_record = AsyncMock(side_effect=stream_record)
+        gp = AsyncMock()
+        gp.get_record_by_id = AsyncMock(return_value=_mock_record(org_id="org-1"))
+        gp.get_document = AsyncMock(side_effect=[{"_key": "org-1"}, {"_key": "conn-1", "isActive": True}])
+        request = _mock_request(container=MagicMock())
+        request.app.state.connector_registry = MagicMock()
+
+        with patch(
+            "app.connectors.api.router._get_streaming_connector",
+            new_callable=AsyncMock,
+            return_value=connector_obj,
+        ):
+            await stream_record_internal(request, "rec-1", gp, AsyncMock(), claims=self._CLAIMS)
+
+        assert seen == [True]
+        assert is_streaming_for_indexing() is False
+
 
 # ============================================================================
 # download_file
@@ -3008,7 +3226,8 @@ class TestDownloadFile:
         handler = MagicMock()
         payload = MagicMock()
         payload.record_id = "other-rec"
-        payload.user_id = "u1"
+        payload.user_id = "user-1"
+        payload.additional_claims = {"org_id": "org-1"}
         handler.validate_token = MagicMock(return_value=payload)
 
         gp = AsyncMock()
@@ -3024,7 +3243,7 @@ class TestDownloadFile:
         handler = MagicMock()
         payload = MagicMock()
         payload.record_id = "rec-1"
-        payload.user_id = "u1"
+        payload.user_id = "user-1"
         payload.additional_claims = {"org_id": "org-1"}
         handler.validate_token = MagicMock(return_value=payload)
 
@@ -3044,7 +3263,7 @@ class TestDownloadFile:
         handler = MagicMock()
         payload = MagicMock()
         payload.record_id = "rec-1"
-        payload.user_id = "u1"
+        payload.user_id = "user-1"
         payload.additional_claims = {"org_id": "org-b"}
         handler.validate_token = MagicMock(return_value=payload)
 
@@ -3064,7 +3283,8 @@ class TestDownloadFile:
         handler = MagicMock()
         payload = MagicMock()
         payload.record_id = "rec-1"
-        payload.user_id = "u1"
+        payload.user_id = "user-1"
+        payload.additional_claims = {"org_id": "org-1"}
         handler.validate_token = MagicMock(return_value=payload)
 
         gp = AsyncMock()
@@ -3082,7 +3302,8 @@ class TestDownloadFile:
         handler = MagicMock()
         payload = MagicMock()
         payload.record_id = "rec-1"
-        payload.user_id = "u1"
+        payload.user_id = "user-1"
+        payload.additional_claims = {"org_id": "org-1"}
         handler.validate_token = MagicMock(return_value=payload)
 
         gp = AsyncMock()
@@ -3101,7 +3322,8 @@ class TestDownloadFile:
         handler = MagicMock()
         payload = MagicMock()
         payload.record_id = "rec-1"
-        payload.user_id = "u1"
+        payload.user_id = "user-1"
+        payload.additional_claims = {"org_id": "org-1"}
         handler.validate_token = MagicMock(return_value=payload)
 
         record = _mock_record(connector_name=Connectors.GOOGLE_DRIVE)
@@ -3124,7 +3346,8 @@ class TestDownloadFile:
         handler = MagicMock()
         payload = MagicMock()
         payload.record_id = "rec-1"
-        payload.user_id = "u1"
+        payload.user_id = "user-1"
+        payload.additional_claims = {"org_id": "org-1"}
         handler.validate_token = MagicMock(return_value=payload)
 
         record = _mock_record(connector_name=Connectors.GOOGLE_DRIVE)
@@ -3151,7 +3374,8 @@ class TestDownloadFile:
         handler = MagicMock()
         payload = MagicMock()
         payload.record_id = "rec-1"
-        payload.user_id = "u1"
+        payload.user_id = "user-1"
+        payload.additional_claims = {"org_id": "org-1"}
         handler.validate_token = MagicMock(return_value=payload)
 
         record = _mock_record(connector_name=Connectors.SLACK)
@@ -3181,7 +3405,7 @@ class TestDownloadFile:
         handler = MagicMock()
         payload = MagicMock()
         payload.record_id = "rec-1"
-        payload.user_id = "u1"
+        payload.user_id = "user-1"
         payload.additional_claims = {"org_id": "org-1"}
         handler.validate_token = MagicMock(return_value=payload)
 
@@ -3199,38 +3423,91 @@ class TestDownloadFile:
         assert exc_info.value.status_code == HttpStatusCode.NOT_FOUND.value
         gp.get_document.assert_not_called()
 
-    async def test_legacy_token_without_org_id_claim_still_downloads(self):
-        """Tokens minted before org_id was added to additional_claims still
-        download until expiry; ACL is not re-checked on this path."""
-        from app.connectors.api.router import download_file
-
+    def _redeemable(self, *, token_user="user-1", token_claims=None):
         handler = MagicMock()
         payload = MagicMock()
         payload.record_id = "rec-1"
-        payload.user_id = "u1"
-        payload.additional_claims = {}
+        payload.user_id = token_user
+        payload.additional_claims = {"org_id": "org-1"} if token_claims is None else token_claims
         handler.validate_token = MagicMock(return_value=payload)
 
-        record = _mock_record(connector_name=Connectors.SLACK)
-        connector_instance = {"_key": "conn-1", "type": "slack", "name": "My Slack", "isActive": True}
         gp = AsyncMock()
-        gp.get_document = AsyncMock(side_effect=[
-            {"_key": "org-1"},
-            connector_instance,
-            connector_instance,
-        ])
-        gp.get_record_by_id = AsyncMock(return_value=record)
+        gp.get_document = AsyncMock(return_value={"_key": "org-1"})
+        gp.get_record_by_id = AsyncMock(return_value=_mock_record(connector_name=Connectors.SLACK))
+        return handler, gp
+
+    async def test_token_without_org_id_claim_is_404(self):
+        from app.connectors.api.router import download_file
+
+        handler, gp = self._redeemable(token_claims={})
+        with pytest.raises(HTTPException) as exc_info:
+            await download_file(_mock_request(), "org-1", "rec-1", "drive", "tok", handler, gp)
+        assert exc_info.value.status_code == HttpStatusCode.NOT_FOUND.value
+        gp.get_document.assert_awaited_once()
+
+    async def test_same_org_user_other_than_minter_is_404(self):
+        """GHSA-cf48: a leaked URL must not work under a colleague's session."""
+        from app.connectors.api.router import download_file
+
+        handler, gp = self._redeemable(token_user="minter")
+        with pytest.raises(HTTPException) as exc_info:
+            await download_file(_mock_request(), "org-1", "rec-1", "drive", "tok", handler, gp)
+        assert exc_info.value.status_code == HttpStatusCode.NOT_FOUND.value
+        gp.get_record_by_id.assert_not_called()
+
+    async def test_minter_who_lost_record_access_is_404(self):
+        from app.connectors.api.router import download_file
+
+        handler, gp = self._redeemable()
+        access = InMemoryRecordAccess().user("user-1", "org-1").record("rec-1", "org-1")
+        access.serve(gp)
+        with pytest.raises(HTTPException) as exc_info:
+            await download_file(_mock_request(), "org-1", "rec-1", "drive", "tok", handler, gp)
+        assert exc_info.value.status_code == HttpStatusCode.NOT_FOUND.value
+        assert access.asked_about == [("user-1", "org-1", "rec-1")]
+
+    async def test_purpose_claim_is_required(self):
+        from app.connectors.api.router import download_file
+        from app.core.signed_url import SIGNED_URL_PURPOSE
+
+        handler, gp = self._redeemable()
+        handler.validate_token.side_effect = HTTPException(status_code=401)
+        with pytest.raises(HTTPException):
+            await download_file(_mock_request(), "org-1", "rec-1", "drive", "tok", handler, gp)
+        handler.validate_token.assert_called_once_with(
+            "tok", required_claims={"purpose": SIGNED_URL_PURPOSE}
+        )
+
+    async def test_unauthenticated_caller_is_401(self):
+        from app.connectors.api.router import download_file
+
+        handler, gp = self._redeemable()
+        request = _mock_request()
+        request.state.user = None
+        with pytest.raises(HTTPException) as exc_info:
+            await download_file(request, "org-1", "rec-1", "drive", "tok", handler, gp)
+        assert exc_info.value.status_code == HttpStatusCode.UNAUTHORIZED.value
+
+    async def test_indexing_service_token_skips_user_binding_and_acl(self):
+        from app.connectors.api.router import download_file
+
+        handler, gp = self._redeemable(token_user="minter")
+        access = InMemoryRecordAccess().user("minter", "org-1").record("rec-1", "org-1")
+        access.serve(gp)
+        connector_instance = {"_key": "conn-1", "type": "slack", "name": "My Slack", "isActive": True}
+        gp.get_document = AsyncMock(side_effect=[{"_key": "org-1"}, connector_instance, connector_instance])
 
         mock_connector = MagicMock()
         mock_connector.get_app_name = MagicMock(return_value=Connectors.SLACK)
         mock_connector.stream_record = AsyncMock(return_value=Response(content=b"data"))
-
         container = MagicMock()
         container.connectors_map = {"conn-1": mock_connector}
-        request = _mock_request(container=container)
+        request = _mock_request(user={"orgId": "org-1"}, container=container)
 
-        result = await download_file(request, "org-1", "rec-1", "drive", "tok", handler, gp)
+        with patch("app.connectors.api.router.has_service_scope", return_value=True):
+            result = await download_file(request, "org-1", "rec-1", "drive", "tok", handler, gp)
         assert isinstance(result, Response)
+        assert access.asked_about == []
 
 
 # ============================================================================
@@ -3269,7 +3546,7 @@ class TestStreamRecord:
             await stream_record(request, "rec-1", convertTo=None, version=None, graph_provider=gp, config_service=config_service)
         assert exc_info.value.status_code == HttpStatusCode.NOT_FOUND.value
 
-    async def test_no_access_raises_403(self):
+    async def test_no_access_raises_404(self) -> None:
         from app.connectors.api.router import stream_record
 
         record = _mock_record()
@@ -3279,14 +3556,14 @@ class TestStreamRecord:
             {"_key": "conn-1", "name": "drive"},  # connector instance
         ])
         gp.get_record_by_id = AsyncMock(return_value=record)
-        gp.check_record_access_with_details = AsyncMock(return_value=None)
+        InMemoryRecordAccess().user("user-1", "org-1").record("rec-1", "org-1").serve(gp)
 
         config_service = AsyncMock()
         request = _mock_request()
 
         with pytest.raises(HTTPException) as exc_info:
             await stream_record(request, "rec-1", convertTo=None, version=None, graph_provider=gp, config_service=config_service)
-        assert exc_info.value.status_code == HttpStatusCode.FORBIDDEN.value
+        assert exc_info.value.status_code == HttpStatusCode.NOT_FOUND.value
 
     async def test_connector_instance_not_found_raises_404(self):
         from app.connectors.api.router import stream_record
@@ -3298,7 +3575,7 @@ class TestStreamRecord:
             None,  # connector instance not found
         ])
         gp.get_record_by_id = AsyncMock(return_value=record)
-        gp.check_record_access_with_details = AsyncMock(return_value={"hasAccess": True})
+        InMemoryRecordAccess().readable("user-1", "org-1", "rec-1").serve(gp)
 
         config_service = AsyncMock()
         request = _mock_request()
@@ -3317,7 +3594,7 @@ class TestStreamRecord:
             {"_key": "conn-1", "name": "Drive", "isActive": True},  # connector instance
         ])
         gp.get_record_by_id = AsyncMock(return_value=record)
-        gp.check_record_access_with_details = AsyncMock(return_value={"hasAccess": True})
+        InMemoryRecordAccess().readable("user-1", "org-1", "rec-1").serve(gp)
 
         mock_connector = MagicMock()
         mock_connector.get_app_name = MagicMock(return_value=Connectors.SLACK)
@@ -3374,6 +3651,24 @@ class TestCreateConnectorInstance:
         with pytest.raises(HTTPException) as exc_info:
             await create_connector_instance(request, gp)
         assert exc_info.value.status_code == HttpStatusCode.BAD_REQUEST.value
+
+    @pytest.mark.parametrize("auth", ["secret", ["a"], 5])
+    async def test_auth_that_is_not_an_object_is_a_400_before_oauth_checks(self, auth: object) -> None:
+        from app.connectors.api.router import create_connector_instance
+
+        gp = AsyncMock()
+        container = MagicMock()
+        container.logger = MagicMock(return_value=MagicMock())
+        container.config_service = MagicMock(return_value=AsyncMock())
+        request = _mock_request(
+            container=container,
+            body={"connectorType": "GOOGLE_DRIVE", "instanceName": "drive", "authType": "OAUTH", "config": {"auth": auth}},
+        )
+
+        with pytest.raises(HTTPException) as exc_info:
+            await create_connector_instance(request, gp)
+        assert exc_info.value.status_code == HttpStatusCode.BAD_REQUEST.value
+        assert exc_info.value.detail == "Auth configuration must be an object."
 
     async def test_invalid_scope_raises_400(self):
         from app.connectors.api.router import create_connector_instance
@@ -3716,3 +4011,79 @@ class TestUpdateConnectorInstanceAuthConfig:
         # saving credentials records who supplied them
         updates = registry.update_connector_instance.await_args.kwargs["updates"]
         assert updates["authenticatedBy"] == "user-1"
+
+
+class TestRecordStageStates:
+    """Record detail carries the pipeline stage states of the record's current revision."""
+
+    @staticmethod
+    def _request() -> MagicMock:
+        container = MagicMock()
+        container.logger = MagicMock(return_value=MagicMock())
+        return _mock_request(container=container)
+
+    async def test_the_current_revisions_stage_states_are_included(self) -> None:
+        from unittest.mock import patch
+
+        from app.config.constants.arangodb import ProgressStatus
+        from app.connectors.api.router import get_record_by_id
+        from app.modules.pipeline.models import StageStateSummary
+
+        gp = AsyncMock()
+        InMemoryRecordAccess().readable("user-1", "org-1", "rec-1", _key="rec-1", virtualRecordId="vr-1", contentRev="rev-a").serve(gp)
+        # not a demo connector's record, so the demo-data check lets it through
+        gp.get_document = AsyncMock(return_value={"_key": "rec-1"})
+        summary = StageStateSummary(stage="classify", status=ProgressStatus.FAILED, reason="LLM quota", attempt=3)
+        with patch("app.connectors.api.router.stage_summaries", AsyncMock(return_value=[summary])) as summaries:
+            result = await get_record_by_id("rec-1", self._request(), gp)
+        summaries.assert_awaited_once_with(gp, "vr-1", "rev-a")
+        assert result["stageStates"] == [{
+            "stage": "classify", "status": "FAILED", "reason": "LLM quota", "attempt": 3,
+            "startedAtMs": None, "finishedAtMs": None, "updatedAtMs": None,
+        }]
+
+    async def test_a_stage_read_failure_still_returns_the_record(self) -> None:
+        from unittest.mock import patch
+
+        from app.connectors.api.router import get_record_by_id
+
+        gp = AsyncMock()
+        InMemoryRecordAccess().readable("user-1", "org-1", "rec-1", _key="rec-1", virtualRecordId="vr-1", contentRev="rev-a").serve(gp)
+        # not a demo connector's record, so the demo-data check lets it through
+        gp.get_document = AsyncMock(return_value={"_key": "rec-1"})
+        with patch("app.connectors.api.router.stage_summaries", AsyncMock(side_effect=RuntimeError("graph down"))):
+            result = await get_record_by_id("rec-1", self._request(), gp)
+        assert result["stageStates"] == [] and result["record"]["_key"] == "rec-1"
+
+
+class TestParseStages:
+    def test_absent_means_no_stage_rerun(self) -> None:
+        from app.connectors.api.router import _parse_stages
+
+        assert _parse_stages(None) is None
+        assert _parse_stages({"statusFilters": ["FAILED"]}) is None
+
+    def test_known_stages_pass_once_each(self) -> None:
+        from app.connectors.api.router import _parse_stages
+
+        assert _parse_stages({"stages": ["classify", "classify"]}) == ["classify"]
+        assert _parse_stages({"stages": ["entities"]}) == ["entities"]
+
+    @pytest.mark.parametrize("raw", [None, [], "classify", [1], ["embed"], ["classify", "entities"]])
+    def test_anything_else_is_a_400(self, raw) -> None:
+        from fastapi import HTTPException
+
+        from app.connectors.api.router import _parse_stages
+
+        with pytest.raises(HTTPException) as raised:
+            _parse_stages({"stages": raw})
+        assert raised.value.status_code == 400
+
+    def test_the_reindex_event_carries_the_stages(self) -> None:
+        from app.connectors.services.reindex_events import build_reindex_event
+
+        event = build_reindex_event(
+            event_type="gmail.reindex", org_id="o", connector_id="c", status_filters=["FAILED"], stages=["classify"]
+        )
+        assert event["payload"]["stages"] == ["classify"]
+        assert "stages" not in build_reindex_event(event_type="gmail.reindex", org_id="o", connector_id="c")["payload"]

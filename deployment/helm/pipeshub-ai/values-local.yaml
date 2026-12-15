@@ -12,7 +12,8 @@
 #     --set secretKey="$(openssl rand -hex 32)" \
 #     --set mongodb.auth.rootPassword="..." \
 #     --set redis.auth.password="..." \
-#     --set neo4j.auth.password="..."
+#     --set neo4j.auth.password="..." \
+#     --set qdrant.apiKey="$(openssl rand -hex 32)"
 #
 # Swap to the slim image (smaller, models download on first use):
 #   ... --set image.tag=slim
@@ -51,25 +52,10 @@ persistence:
     - ReadWriteOnce
   storageClass: ""  # use cluster default
 
-# ----- App pod runs as root for local convenience -----
-# (matches docker-compose; production cloud preset locks this back to non-root)
-# Both pod-level AND container-level securityContext must be overridden,
-# because the container-level setting in values.yaml (runAsUser: 1000,
-# runAsNonRoot: true) wins over the pod-level setting. Running as 1000
-# breaks the entrypoint because /app/process_monitor.log (and other
-# build-time paths under /app) are owned by root and not writable.
-podSecurityContext:
-  runAsUser: 0
-  runAsNonRoot: false
-  fsGroup: 0
-securityContext:
-  runAsUser: 0
-  runAsNonRoot: false
-  allowPrivilegeEscalation: false
-  readOnlyRootFilesystem: false
-  capabilities:
-    drop:
-      - ALL
+# ----- App pod security -----
+# Inherits the non-root contexts from values.yaml (uid/gid/fsGroup 1000). The
+# image's entrypoint drops to uid 1000 itself when started as root, which needs
+# CAP_SETUID that these contexts drop, so forcing root here crash-loops the app.
 
 # ----- Public URLs / CORS for local browser access -----
 # Port-forward from your laptop:
@@ -78,27 +64,41 @@ securityContext:
 config:
   allowedOrigins: "http://localhost:3001,http://127.0.0.1:3001,http://localhost:3000,http://127.0.0.1:3000"
   frontendPublicUrl: "http://localhost:3001"
-  # A kind/minikube node has no Docker socket mounted into the pod, so the
-  # chart default of "docker" would fail `run_code` at provision. Chosen
+  # A kind/minikube node has no Docker daemon for the chart default of
+  # "broker" (the chart refuses to render it without one). Chosen
   # explicitly here rather than inherited: on this preset generated code runs
   # as a subprocess of the query service (no network namespace, no filesystem
   # boundary beyond rlimits), which is acceptable for a local dev cluster and
   # is NOT acceptable for a shared or internet-reachable one.
   sandboxMode: "local"
+  sandboxAllowLocal: true
 
-# ----- MongoDB: single standalone node -----
+# ----- MongoDB: single-node replica set -----
 mongodb:
-  # Standalone mongod does not support multi-document transactions. The API
-  # branch is controlled by REPLICA_SET_AVAILABLE, which the chart derives
-  # from this architecture value — no separate flag needed.
-  architecture: standalone
+  # One member, no arbiter: multi-document transactions work on a single node.
+  # REPLICA_SET_AVAILABLE and the replicaSet URI follow from this architecture
+  # value. The subchart generates the internal-auth key (auth.replicaSetKey).
+  # A release installed from the old standalone preset refuses to upgrade until
+  # its data is moved; see the chart README.
+  architecture: replicaset
+  replicaSetName: rs0
   replicaCount: 1
   arbiter:
     enabled: false
+  extraFlags:
+    - "--oplogSize=1024"
   auth:
     enabled: true
     rootUser: root
     # rootPassword/usernames/passwords MUST be supplied via --set or another -f file.
+  # The stores keep their earlier, smaller sizes here so they fit on a laptop cluster.
+  resources:
+    limits:
+      cpu: 750m
+      memory: 768Mi
+    requests:
+      cpu: 500m
+      memory: 512Mi
 
 # ----- Redis: single master, no sentinel -----
 redis:
@@ -129,22 +129,45 @@ kafka:
 zookeeper:
   replicaCount: 1
 
+# ----- ArangoDB (when arango.enabled): the earlier, smaller size -----
+arango:
+  resources:
+    limits:
+      cpu: 1000m
+      memory: 1Gi
+    requests:
+      cpu: 500m
+      memory: 512Mi
+
 # ----- Qdrant + Neo4j: single node -----
 qdrant:
   replicaCount: 1
+  resources:
+    limits:
+      cpu: 2000m
+      memory: 4Gi
+    requests:
+      cpu: 1000m
+      memory: 2Gi
 
 neo4j:
   enabled: true
   replicaCount: 1
   # auth.password MUST be supplied via --set.
+  # The heap and page cache are derived from this limit at start (see neo4j in values.yaml).
+  resources:
+    limits:
+      cpu: 2000m
+      memory: 4Gi
+    requests:
+      cpu: 1000m
+      memory: 2Gi
 
 # ----- No ingress; use `kubectl port-forward` for local access -----
 ingress:
   enabled: false
 
-# ----- Quiet the monitoring extras for local -----
-monitoring:
-  serviceMonitor:
-    enabled: false
+# Follows `hardened` (ADR-OPS-04, ADR-OPS-07). kind's default CNI may not enforce it; a
+# cluster with Calico or Cilium does, and the app still answers port-forward.
 networkPolicy:
-  enabled: false
+  enabled: null

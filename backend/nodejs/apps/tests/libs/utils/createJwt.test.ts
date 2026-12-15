@@ -1,7 +1,7 @@
 import 'reflect-metadata'
 import { expect } from 'chai'
 import sinon from 'sinon'
-import jwt from 'jsonwebtoken'
+import jwt, { type JwtPayload } from 'jsonwebtoken'
 import {
   mailJwtGenerator,
   jwtGeneratorForForgotPasswordLink,
@@ -12,15 +12,21 @@ import {
   iamUserLookupJwtGenerator,
   authJwtGenerator,
   fetchConfigJwtGenerator,
+  entityUserWriteJwtGenerator,
   scopedStorageServiceJwtGenerator,
   jwtGeneratorForValidateEmailLink,
   jwtGeneratorForOrgEmailVerification,
   jwtGeneratorForOtpMail,
   jwtGeneratorForEmailVerified,
   jwtGeneratorForMailAuth,
+  describeLinkLifetime,
+  parseLinkLifetime,
+  passwordResetLinkLifetime,
 } from '../../../src/libs/utils/createJwt'
 import { TokenScopes } from '../../../src/libs/enums/token-scopes.enum'
 import { deriveUserActionSecret } from '../../../src/libs/utils/jwtKeys'
+
+type SignedLifetime = JwtPayload & { exp: number; iat: number }
 
 describe('createJwt', () => {
   const secret = 'test-secret-key-12345'
@@ -88,6 +94,71 @@ describe('createJwt', () => {
       )
       const decoded = jwt.verify(passwordResetToken, userActionSecret) as any
       expect(decoded.exp - decoded.iat).to.equal(20 * 60)
+    })
+
+    describe('with PASSWORD_RESET_LINK_EXPIRY set', () => {
+      const original = process.env.PASSWORD_RESET_LINK_EXPIRY
+
+      afterEach(() => {
+        if (original === undefined) {
+          delete process.env.PASSWORD_RESET_LINK_EXPIRY
+        } else {
+          process.env.PASSWORD_RESET_LINK_EXPIRY = original
+        }
+      })
+
+      it('uses the configured lifetime for the link', () => {
+        process.env.PASSWORD_RESET_LINK_EXPIRY = '60s'
+        const { passwordResetToken } = jwtGeneratorForForgotPasswordLink(
+          'user@example.com',
+          'user-123',
+          'org-456',
+          secret,
+        )
+        const decoded = jwt.verify(passwordResetToken, userActionSecret) as SignedLifetime
+        expect(decoded.exp - decoded.iat).to.equal(60)
+      })
+
+      it('falls back to 20 minutes when the value is blank', () => {
+        process.env.PASSWORD_RESET_LINK_EXPIRY = '  '
+        expect(passwordResetLinkLifetime()).to.deep.equal({
+          seconds: 1200,
+          description: '20 minutes',
+        })
+      })
+
+      const lifetimeOf = (): number => {
+        const { passwordResetToken } = jwtGeneratorForForgotPasswordLink(
+          'user@example.com',
+          'user-123',
+          'org-456',
+          secret,
+        )
+        const decoded = jwt.verify(passwordResetToken, userActionSecret) as SignedLifetime
+        return decoded.exp - decoded.iat
+      }
+
+      it('reads a bare number as seconds, not milliseconds', () => {
+        process.env.PASSWORD_RESET_LINK_EXPIRY = '90'
+        expect(lifetimeOf()).to.equal(90)
+        expect(passwordResetLinkLifetime().description).to.equal('90 seconds')
+      })
+
+      it('still reads a duration with a unit', () => {
+        process.env.PASSWORD_RESET_LINK_EXPIRY = '30m'
+        expect(lifetimeOf()).to.equal(30 * 60)
+        expect(passwordResetLinkLifetime().description).to.equal('30 minutes')
+      })
+
+      for (const unusable of ['abc', '0', '-5', '10ms', '0.2s', '0.5s', '9'.repeat(400), '20 fortnights']) {
+        it(`refuses ${JSON.stringify(unusable)} with an error naming the variable`, () => {
+          process.env.PASSWORD_RESET_LINK_EXPIRY = unusable
+          expect(() => passwordResetLinkLifetime()).to.throw(
+            /^PASSWORD_RESET_LINK_EXPIRY: .* is not a usable link lifetime/,
+          )
+          expect(() => lifetimeOf()).to.throw(/PASSWORD_RESET_LINK_EXPIRY/)
+        })
+      }
     })
 
     it('should embed correct claims in mailAuthToken', () => {
@@ -161,6 +232,12 @@ describe('createJwt', () => {
   })
 
   describe('refreshTokenJwtGenerator', () => {
+    it('starts the session now at a sign-in', () => {
+      const before = Date.now()
+      const fresh = jwt.verify(refreshTokenJwtGenerator('user-1', 'org-1', secret), userActionSecret) as any
+      expect(fresh.sst).to.be.within(before - 5, Date.now() + 5)
+    })
+
     it('should generate a token with userId, orgId, and TOKEN_REFRESH scope', () => {
       const token = refreshTokenJwtGenerator('user-1', 'org-1', secret)
       const decoded = jwt.verify(token, userActionSecret) as any
@@ -228,6 +305,30 @@ describe('createJwt', () => {
       const decoded = jwt.verify(token, secret) as any
       expect(decoded.exp - decoded.iat).to.equal(3600)
     })
+
+    it('should embed configId so the gateway can resolve the org itself', () => {
+      const token = slackJwtGenerator('slack@example.com', secret, undefined, {
+        configId: 'cfg-1',
+      })
+      const decoded = jwt.verify(token, secret) as any
+      expect(decoded.configId).to.equal('cfg-1')
+    })
+
+    it('should omit configId when no claims are passed', () => {
+      const token = slackJwtGenerator('slack@example.com', secret)
+      const decoded = jwt.verify(token, secret) as any
+      expect(decoded).to.not.have.property('configId')
+    })
+
+    it('should put an orgId on the token only when the bot names the org it serves', () => {
+      const without = jwt.verify(slackJwtGenerator('slack@example.com', secret, undefined, { configId: 'cfg-1' }), secret) as any
+      expect(without).to.not.have.property('orgId')
+      const named = jwt.verify(
+        slackJwtGenerator('slack@example.com', secret, undefined, { configId: 'cfg-1', orgId: 'org-1' }),
+        secret,
+      ) as any
+      expect(named.orgId).to.equal('org-1')
+    })
   })
 
   describe('iamUserLookupJwtGenerator', () => {
@@ -247,6 +348,12 @@ describe('createJwt', () => {
   })
 
   describe('authJwtGenerator', () => {
+    it('starts the session now at a sign-in', () => {
+      const before = Date.now()
+      const fresh = jwt.verify(authJwtGenerator(secret, 'a@b.c', 'u', 'o', 'N', 'p', 'member'), secret) as any
+      expect(fresh.sst).to.be.within(before - 5, Date.now() + 5)
+    })
+
     it('should generate a token with all provided claims', () => {
       const token = authJwtGenerator(
         secret,
@@ -330,6 +437,22 @@ describe('createJwt', () => {
       const token = fetchConfigJwtGenerator('user-1', 'org-1', secret)
       const decoded = jwt.verify(token, secret) as any
       expect(decoded.exp - decoded.iat).to.equal(3600)
+    })
+  })
+
+  describe('entityUserWriteJwtGenerator', () => {
+    it('should generate a token with userId, orgId, and ENTITY_USER_WRITE scope', () => {
+      const token = entityUserWriteJwtGenerator('user-1', 'org-1', secret)
+      const decoded = jwt.verify(token, secret) as any
+      expect(decoded.userId).to.equal('user-1')
+      expect(decoded.orgId).to.equal('org-1')
+      expect(decoded.scopes).to.deep.equal([TokenScopes.ENTITY_USER_WRITE])
+    })
+
+    it('should set expiry to 5 minutes', () => {
+      const token = entityUserWriteJwtGenerator('user-1', 'org-1', secret)
+      const decoded = jwt.verify(token, secret) as any
+      expect(decoded.exp - decoded.iat).to.equal(300)
     })
   })
 
@@ -603,6 +726,22 @@ describe('createJwt', () => {
         expect(() => jwt.verify(token, secret)).to.throw(jwt.JsonWebTokenError, 'invalid signature')
         expect(() => jwt.verify(token, userActionSecret)).to.not.throw()
       })
+    })
+  })
+
+  describe('describeLinkLifetime', () => {
+    it('spells out minutes, hours, days and seconds', () => {
+      expect(describeLinkLifetime('20m')).to.equal('20 minutes')
+      expect(describeLinkLifetime('1h')).to.equal('1 hour')
+      expect(describeLinkLifetime('2 days')).to.equal('2 days')
+      expect(describeLinkLifetime('1.5h')).to.equal('1.5 hours')
+      expect(describeLinkLifetime('90')).to.equal('90 seconds')
+      expect(describeLinkLifetime(90)).to.equal('90 seconds')
+    })
+
+    it('agrees with the seconds the token is signed for', () => {
+      expect(parseLinkLifetime('1.5h').seconds).to.equal(5400)
+      expect(parseLinkLifetime(' 2 days ').seconds).to.equal(172800)
     })
   })
 })

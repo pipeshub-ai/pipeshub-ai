@@ -3,11 +3,17 @@
 import { useCallback, useLayoutEffect, useRef, useState, type CSSProperties } from 'react';
 import { Box, Flex, Tabs, Text, Tooltip } from '@radix-ui/themes';
 import { useTranslation } from 'react-i18next';
+import { indexingReasonFor } from '@/app/(main)/knowledge-base/utils/indexing-reason';
+import { useIndexingReasonReader } from '@/app/(main)/knowledge-base/hooks/use-indexing-reason-reader';
 import { formatDate } from '@/lib/utils/formatters';
 import { formatFileSize } from '@/app/components/file-preview/utils';
+import { OpenInGraphLink } from '@/app/components/file-preview/open-in-graph-link';
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
 import { ConnectorIcon, resolveConnectorType } from '@/app/components/ui/ConnectorIcon';
 import type { RecordDetailsResponse } from '@/app/(main)/knowledge-base/types';
+import { buildStageTrackSteps } from './stage-track-steps';
+import { indexingStatusHint } from './indexing-reason-hint';
+import { useRecordDetailsExtras } from '@/config';
 
 interface RecordMetadataPanelProps {
   recordDetails: RecordDetailsResponse;
@@ -38,11 +44,9 @@ const ROW_LAST_STYLE: CSSProperties = {
 };
 
 const LABEL_STYLE: CSSProperties = {
-  color: 'var(--olive-10)',
+  color: 'var(--olive-11)',
   minWidth: '38%',
   flexShrink: 0,
-  textTransform: 'uppercase',
-  letterSpacing: '0.04em',
 };
 
 /** Scales with viewport so narrow panels truncate; wide screens show more text before ellipsis. Tooltip when truncated: TruncatingText. */
@@ -115,9 +119,28 @@ function humanizeMetadataKey(key: string): string {
   return words.charAt(0).toUpperCase() + words.slice(1);
 }
 
-function humanizeIndexingStatus(status: string | undefined): string {
+const INDEXING_STATUS_KEYS: Record<string, string> = {
+  COMPLETED: 'kb.indexingStatus.completed',
+  IN_PROGRESS: 'kb.indexingStatus.inProgress',
+  FAILED: 'kb.indexingStatus.failed',
+  FILE_TYPE_NOT_SUPPORTED: 'kb.indexingStatus.fileTypeNotSupported',
+  NOT_STARTED: 'kb.indexingStatus.notStarted',
+  QUEUED: 'kb.indexingStatus.queued',
+  AUTO_INDEX_OFF: 'kb.indexingStatus.manualIndexing',
+  EMPTY: 'kb.indexingStatus.empty',
+  PAUSED: 'kb.indexingStatus.paused',
+  ENABLE_MULTIMODAL_MODELS: 'kb.indexingStatus.needsMultimodalModel',
+  SKIPPED: 'kb.indexingStatus.skipped',
+  PASSWORD_PROTECTED: 'kb.indexingStatus.passwordProtected',
+};
+
+/** The translated status, or an unknown one in sentence case ("SOME_STATE" → "Some state"). */
+function humanizeIndexingStatus(status: string | undefined, t: (key: string) => string): string {
   if (!status) return '—';
-  return status.replace(/_/g, ' ');
+  const key = INDEXING_STATUS_KEYS[status];
+  if (key) return t(key);
+  const words = status.replace(/_/g, ' ').toLowerCase();
+  return words.charAt(0).toUpperCase() + words.slice(1);
 }
 
 type IndexingStatusColors = { bg: string; text: string; border: string };
@@ -132,6 +155,7 @@ function indexingStatusColors(status: string | undefined): IndexingStatusColors 
     case 'FAILED':
       return { bg: 'var(--red-3)', text: 'var(--red-11)', border: 'var(--red-6)' };
     case 'FILE_TYPE_NOT_SUPPORTED':
+    case 'PASSWORD_PROTECTED':
       return { bg: 'var(--orange-3)', text: 'var(--orange-11)', border: 'var(--orange-6)' };
     case 'AUTO_INDEX_OFF':
     case 'NOT_STARTED':
@@ -142,7 +166,8 @@ function indexingStatusColors(status: string | undefined): IndexingStatusColors 
 }
 
 function IndexingStatusChip({ status }: { status: string | undefined }) {
-  const label = humanizeIndexingStatus(status);
+  const { t } = useTranslation();
+  const label = humanizeIndexingStatus(status, t);
   const { bg, text, border } = indexingStatusColors(status);
   return (
     <Box
@@ -159,7 +184,7 @@ function IndexingStatusChip({ status }: { status: string | undefined }) {
       <Text
         size="2"
         weight="medium"
-        style={{ color: text, whiteSpace: 'nowrap', textTransform: 'uppercase', letterSpacing: '0.04em' }}
+        style={{ color: text, whiteSpace: 'nowrap' }}
       >
         {label}
       </Text>
@@ -167,13 +192,51 @@ function IndexingStatusChip({ status }: { status: string | undefined }) {
   );
 }
 
-function shouldShowIndexingReasonTooltip(status: string | undefined, reason: string | undefined): boolean {
-  if (!reason?.trim()) return false;
+function ReasonHintButton({ content, ariaLabel }: { content: string; ariaLabel: string }) {
   return (
-    status === 'FAILED' ||
-    status === 'AUTO_INDEX_OFF' ||
-    status === 'FILE_TYPE_NOT_SUPPORTED' ||
-    status === 'NOT_STARTED'
+    <Tooltip content={content} delayDuration={200}>
+      <button
+        type="button"
+        aria-label={ariaLabel}
+        style={{
+          border: 'none',
+          background: 'transparent',
+          padding: 0,
+          cursor: 'pointer',
+          display: 'inline-flex',
+          alignItems: 'center',
+          flexShrink: 0,
+        }}
+      >
+        <MaterialIcon name="info" size={16} color="var(--olive-11)" />
+      </button>
+    </Tooltip>
+  );
+}
+
+function StageStep({
+  label,
+  status,
+  hint,
+  hintAriaLabel,
+}: {
+  label: string;
+  status: string | null | undefined;
+  hint?: string;
+  hintAriaLabel: string;
+}) {
+  return (
+    <Flex align="center" gap="1" style={{ minWidth: 0 }}>
+      <Text
+        size="1"
+        weight="medium"
+        style={{ color: 'var(--olive-11)', whiteSpace: 'nowrap' }}
+      >
+        {label}
+      </Text>
+      <IndexingStatusChip status={status || 'NOT_STARTED'} />
+      {hint ? <ReasonHintButton content={hint} ariaLabel={hintAriaLabel} /> : null}
+    </Flex>
   );
 }
 
@@ -290,11 +353,14 @@ function DetailRow({
   value,
   monospace,
   isLast,
+  wrap,
 }: {
   label: string;
   value: string | null | undefined;
   monospace?: boolean;
   isLast?: boolean;
+  /** Break long unbroken values (file names) onto several lines instead of clipping them. */
+  wrap?: boolean;
 }) {
   const display = value?.trim() ? value.trim() : '—';
   return (
@@ -302,11 +368,17 @@ function DetailRow({
       <Text size="2" weight="medium" style={LABEL_STYLE}>
         {label}
       </Text>
+      {wrap ? (
+        <Text size="2" style={{ color: 'var(--olive-12)', minWidth: 0, flex: 1, overflowWrap: 'anywhere' }}>
+          {display}
+        </Text>
+      ) : (
       <TruncatingText
         text={display}
         size="2"
         style={monospace ? { fontFamily: 'ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace' } : undefined}
       />
+      )}
     </Flex>
   );
 }
@@ -339,15 +411,46 @@ function MetadataSection({
         size="2"
         weight="medium"
         style={{
-          color: 'var(--olive-10)',
-          textTransform: 'uppercase',
-          letterSpacing: '0.04em',
+          color: 'var(--olive-11)',
         }}
       >
         {title}
       </Text>
       <MetadataChipRow items={items} />
     </Box>
+  );
+}
+
+function StageTrack({
+  record,
+  stageStates,
+}: {
+  record: RecordDetailsResponse['record'];
+  stageStates: RecordDetailsResponse['stageStates'];
+}) {
+  const { t } = useTranslation();
+  const steps = buildStageTrackSteps(record, stageStates, t);
+
+  return (
+    // The steps drop under the label when the panel is too narrow for both side by side.
+    <Flex style={{ ...ROW_STYLE, alignItems: 'center', flexWrap: 'wrap' }}>
+      <Text size="2" weight="medium" style={LABEL_STYLE}>
+        {t('recordView.stageTrackLabel')}
+      </Text>
+      <Flex align="center" gap="2" wrap="wrap" style={{ minWidth: 0, flex: '1 1 12rem' }}>
+        {steps.map((step, i) => (
+          <Flex key={step.key} align="center" gap="2" style={{ minWidth: 0 }}>
+            {i > 0 ? <MaterialIcon name="chevron_right" size={16} color="var(--olive-11)" /> : null}
+            <StageStep
+              label={step.label}
+              status={step.status}
+              hint={step.hint}
+              hintAriaLabel={t('recordView.stageDetailsAria')}
+            />
+          </Flex>
+        ))}
+      </Flex>
+    </Flex>
   );
 }
 
@@ -365,6 +468,7 @@ const RECORD_METADATA_TAB_CONTENT_STYLE: CSSProperties = {
 export function RecordMetadataPanel({ recordDetails }: RecordMetadataPanelProps) {
   const { t } = useTranslation();
   const { record, knowledgeBase, folder, permissions, metadata } = recordDetails;
+  const extras = useRecordDetailsExtras(recordDetails);
 
   const createdDate = formatTimestamp(
     record.sourceCreatedAtTimestamp ?? record.createdAtTimestamp,
@@ -373,7 +477,8 @@ export function RecordMetadataPanel({ recordDetails }: RecordMetadataPanelProps)
     record.sourceLastModifiedTimestamp ?? record.updatedAtTimestamp,
   );
 
-  const showReasonHint = shouldShowIndexingReasonTooltip(record.indexingStatus, record.reason);
+  const statusHint = indexingStatusHint(record);
+  const reasonReader = useIndexingReasonReader(record.uploadedBy, statusHint?.kind === 'reason' ? statusHint.content : null);
   const isAttachment = record.connectorName?.toUpperCase() === 'ATTACHMENTS';
   const connectorIconType = resolveConnectorType(record.connectorId || 'generic');
   const shortConnectorId =
@@ -452,11 +557,11 @@ export function RecordMetadataPanel({ recordDetails }: RecordMetadataPanelProps)
           <Flex direction="column" gap="4" style={{ minWidth: 0 }}>
 
             {/* Document Summary */}
-            <Text size="2" weight="medium" style={{ color: 'var(--olive-11)', textTransform: 'uppercase', letterSpacing: '0.05em' }}>
+            <Text size="2" weight="medium" style={{ color: 'var(--olive-11)' }}>
               {t('recordView.sections.documentFields')}
             </Text>
             <Box style={SECTION_GROUP_STYLE}>
-              <DetailRow label={primaryLabel} value={primaryValue} />
+              <DetailRow label={primaryLabel} value={primaryValue} wrap />
               <DetailRow label={t('recordView.labels.recordType')} value={typeDisplay} />
               <DetailRow label={t('recordView.labels.recordId')} value={record.id} monospace />
               <Flex style={{ ...ROW_STYLE, alignItems: 'center' }}>
@@ -465,27 +570,19 @@ export function RecordMetadataPanel({ recordDetails }: RecordMetadataPanelProps)
                 </Text>
                 <Flex align="center" gap="2" style={{ minWidth: 0, flex: 1 }}>
                   <IndexingStatusChip status={record.indexingStatus} />
-                  {showReasonHint ? (
-                    <Tooltip content={record.reason} delayDuration={200}>
-                      <button
-                        type="button"
-                        aria-label={t('recordView.indexingReasonAria')}
-                        style={{
-                          border: 'none',
-                          background: 'transparent',
-                          padding: 0,
-                          cursor: 'pointer',
-                          display: 'inline-flex',
-                          alignItems: 'center',
-                          flexShrink: 0,
-                        }}
-                      >
-                        <MaterialIcon name="info" size={16} color="var(--olive-11)" />
-                      </button>
-                    </Tooltip>
+                  {statusHint ? (
+                    <ReasonHintButton
+                      content={
+                        statusHint.kind === 'reason'
+                          ? indexingReasonFor(statusHint.content, t, reasonReader)
+                          : statusHint.content
+                      }
+                      ariaLabel={t(statusHint.kind === 'note' ? 'recordView.indexingNoteAria' : 'recordView.indexingReasonAria')}
+                    />
                   ) : null}
                 </Flex>
               </Flex>
+              <StageTrack record={record} stageStates={recordDetails.stageStates} />
               {fileSizeDisplay ? (
                 <DetailRow label={t('recordView.labels.fileSize')} value={fileSizeDisplay} />
               ) : null}
@@ -501,6 +598,8 @@ export function RecordMetadataPanel({ recordDetails }: RecordMetadataPanelProps)
                 isLast
               />
             </Box>
+
+            {extras}
 
             {/* Document Fields */}
 
@@ -544,7 +643,7 @@ export function RecordMetadataPanel({ recordDetails }: RecordMetadataPanelProps)
                       />
                       {shortConnectorId ? (
                         <Tooltip content={record.connectorId} delayDuration={200}>
-                          <Text size="2" style={{ color: 'var(--olive-10)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                          <Text size="2" style={{ color: 'var(--olive-11)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
                             {t('recordView.labels.connectorId')}: {shortConnectorId}
                           </Text>
                         </Tooltip>
@@ -553,14 +652,14 @@ export function RecordMetadataPanel({ recordDetails }: RecordMetadataPanelProps)
                   </Flex>
                 ) : isAttachment ? (
                   <Flex align="center" gap="2" style={{ minWidth: 0, flex: 1 }}>
-                    <MaterialIcon name="attach_file" size={20} color="var(--accent-9)" />
+                    <MaterialIcon name="attach_file" size={20} color="var(--accent-11)" />
                     <Text size="2" style={{ color: 'var(--olive-12)' }}>
                       Chat Attachment
                     </Text>
                   </Flex>
                 ) : (
                   <Flex align="center" gap="2" style={{ minWidth: 0, flex: 1 }}>
-                    <MaterialIcon name="folder" size={20} color="var(--accent-9)" />
+                    <MaterialIcon name="folder" size={20} color="var(--accent-11)" />
                     <Text size="2" style={{ color: 'var(--olive-12)' }}>
                       {t('recordView.collectionUpload')}
                     </Text>
@@ -576,6 +675,7 @@ export function RecordMetadataPanel({ recordDetails }: RecordMetadataPanelProps)
               <DetailRow label={t('recordView.labels.updatedAt')} value={updatedDate} isLast />
             </Box>
 
+            <OpenInGraphLink recordId={record.id} />
           </Flex>
         </Tabs.Content>
 
@@ -588,7 +688,7 @@ export function RecordMetadataPanel({ recordDetails }: RecordMetadataPanelProps)
                 {mailCc ? <DetailRow label={t('recordView.mail.cc')} value={mailCc} /> : null}
                 {mailLabels?.length ? (
                   <Box style={{ display: 'flex', flexDirection: 'column', gap: 'var(--space-2)', minWidth: 0 }}>
-                    <Text size="2" weight="medium" style={{ color: 'var(--olive-10)', textTransform: 'uppercase', letterSpacing: '0.04em' }}>
+                    <Text size="2" weight="medium" style={{ color: 'var(--olive-11)' }}>
                       {t('recordView.mail.labels')}
                     </Text>
                     <MetadataChipRow

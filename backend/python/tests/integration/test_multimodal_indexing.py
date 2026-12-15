@@ -30,8 +30,16 @@ from tests.integration.vector_db.conftest import (  # noqa: F401  (fixtures)
     redis_service,
 )
 from tests.integration.vector_db.helpers import DIM
+from tests.support.mock_config_ai_mode import (  # noqa: F401  (fixture)
+    _ai_mode_of_a_mock_config_is_cloud,
+)
 
-pytestmark = [pytest.mark.integration, pytest.mark.asyncio(loop_scope="module")]
+# The image path resolves the AI mode before it builds the model; the VectorStore here has a mock configuration service.
+pytestmark = [
+    pytest.mark.integration,
+    pytest.mark.asyncio(loop_scope="module"),
+    pytest.mark.usefixtures("_ai_mode_of_a_mock_config_is_cloud"),
+]
 
 from app.models.blocks import BlockType  # noqa: E402
 from app.services.embeddings.multimodal.interface import (  # noqa: E402
@@ -128,7 +136,7 @@ def _image_chunk(description: str, uri: str) -> dict:
 
 async def _index_and_upsert_images(vs, vector_db_service, collection: str, chunks, uris):
     with patch(
-        "app.modules.transformers.vectorstore.MultimodalEmbeddingFactory.create",
+        "app.services.embeddings.multimodal.factory.MultimodalEmbeddingFactory.create",
         return_value=FakeMultimodalProvider(dim=DIM),
     ):
         points = await vs._process_image_embeddings(chunks, uris, record_id="rec-1")
@@ -137,7 +145,7 @@ async def _index_and_upsert_images(vs, vector_db_service, collection: str, chunk
 
 
 class TestQdrantMultimodalIndexing:
-    async def test_image_points_stored_with_blocktype_metadata_and_retrievable(self, qdrant_service):
+    async def test_image_points_stored_with_blocktype_metadata_and_retrievable(self, qdrant_service):  # noqa: F811  (fixture imported above)
         pytest.importorskip("qdrant_client", reason="qdrant_client not installed")
         from app.services.vector_db.models import CollectionConfig, DistanceMetric, HybridSearchRequest
 
@@ -174,7 +182,7 @@ class TestQdrantMultimodalIndexing:
         finally:
             await qdrant_service.delete_collection(col)
 
-    async def test_dimension_mismatch_dropped_before_upsert(self, qdrant_service):
+    async def test_dimension_mismatch_dropped_before_upsert(self, qdrant_service):  # noqa: F811  (fixture imported above)
         """An image embedding whose dimension doesn't match the collection
         must never reach upsert_points — it would corrupt cosine similarity
         for the whole collection or be rejected outright by the DB."""
@@ -194,7 +202,7 @@ class TestQdrantMultimodalIndexing:
         try:
             await qdrant_service.create_collection(col, cfg)
             with patch(
-                "app.modules.transformers.vectorstore.MultimodalEmbeddingFactory.create",
+                "app.services.embeddings.multimodal.factory.MultimodalEmbeddingFactory.create",
                 return_value=FakeMultimodalProvider(dim=DIM, bad_dim_indices=frozenset({1})),
             ):
                 points = await vs._process_image_embeddings(chunks, uris, record_id="rec-1")
@@ -209,7 +217,7 @@ class TestQdrantMultimodalIndexing:
 
 
 class TestRedisMultimodalIndexing:
-    async def test_image_points_stored_with_blocktype_metadata_and_retrievable(self, redis_service):
+    async def test_image_points_stored_with_blocktype_metadata_and_retrievable(self, redis_service):  # noqa: F811  (fixture imported above)
         import asyncio
 
         from app.services.vector_db.models import CollectionConfig, DistanceMetric, HybridSearchRequest

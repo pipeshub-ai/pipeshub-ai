@@ -6,13 +6,15 @@ import { normalizeDisplayName, normalizePaletteLabel } from '../display-utils';
 import {
   collectActiveToolsetTypeKeysFromNodes,
   findMergeTargetToolsetNode,
-  normalizeToolsetTypeKey,
+  isToolsetTypeConflict,
 } from '../sidebar-toolset-utils';
+import { useToolIdentityStore } from '@/app/(main)/toolsets/api/tool-identity';
 import { NODE_TYPES_WITHOUT_INPUT_HANDLES } from './node-constants';
 import {
-  collectActiveMcpInstanceIdsFromNodes,
   collectActiveMcpTypeIdsFromNodes,
-  isMcpTypeIdConflict,
+  isMcpAttachConflict,
+  mergeMcpDropIntoConfig,
+  type McpFlowTool,
 } from '../sidebar-mcp-utils';
 import { applyAutoConnectToEdges } from '../connection-rules';
 import { resolvePremiumDropPosition } from '../drop-position';
@@ -53,16 +55,17 @@ function findExistingToolsetNodeForMerge(
   return findMergeTargetToolsetNode(nodes, toolsetName, instanceIdRaw) as Node<FlowNodeData> | undefined;
 }
 
-/** If the canvas already has this toolset type, notify and return true (caller should return). */
+/** If the canvas already has this toolset type (and may hold only one), notify and return true (caller should return). */
 function rejectIfDuplicateToolsetType(
   nodes: Node<FlowNodeData>[],
   toolsetName: string,
+  instanceId: string | undefined,
   fallbackName: string,
   t: TFunction,
   onError?: (message: string) => void
 ): boolean {
-  const droppedToolsetTypeKey = normalizeToolsetTypeKey(toolsetName);
-  if (droppedToolsetTypeKey && collectActiveToolsetTypeKeysFromNodes(nodes).has(droppedToolsetTypeKey)) {
+  const instanceScoped = useToolIdentityStore.getState().instanceToolIds;
+  if (isToolsetTypeConflict(collectActiveToolsetTypeKeysFromNodes(nodes), toolsetName, instanceId, instanceScoped)) {
     onError?.(
       t('agentBuilder.toolsetDuplicateNotify', {
         name: normalizePaletteLabel(toolsetName || fallbackName || ''),
@@ -73,22 +76,30 @@ function rejectIfDuplicateToolsetType(
   return false;
 }
 
+type DropContext = {
+  /** Drop point in flow coordinates (from `screenToFlowPosition`). */
+  flowPointer: { x: number; y: number };
+  nodes: Node<FlowNodeData>[];
+  setNodes: SetNodes;
+  setEdges: SetEdges;
+  nodeTemplates: NodeTemplate[];
+  configuredConnectors: Connector[];
+  activeAgentConnectors: Connector[];
+  readOnly: boolean;
+  t: TFunction;
+  onError?: (message: string) => void;
+  /** Set while the agent's MCP servers couldn't be read: a save leaves them out, so an MCP
+   * server dropped now would be lost without a word. */
+  mcpDropBlockedMessage?: string;
+};
+
+/** The part of a drop event the handler reads, so a tap can stand in for a drag. */
+type DropEventLike = { preventDefault: () => void; dataTransfer: { getData: (key: string) => string } };
+
 /** Call from onDrop with event + deps */
 export function handleFlowCanvasDrop(
-  event: React.DragEvent,
-  ctx: {
-    /** Drop point in flow coordinates (from `screenToFlowPosition`). */
-    flowPointer: { x: number; y: number };
-    nodes: Node<FlowNodeData>[];
-    setNodes: SetNodes;
-    setEdges: SetEdges;
-    nodeTemplates: NodeTemplate[];
-    configuredConnectors: Connector[];
-    activeAgentConnectors: Connector[];
-    readOnly: boolean;
-    t: TFunction;
-    onError?: (message: string) => void;
-  }
+  event: DropEventLike,
+  ctx: DropContext
 ): void {
   if (ctx.readOnly) return;
   event.preventDefault();
@@ -224,7 +235,7 @@ export function handleFlowCanvasDrop(
       return;
     }
 
-    if (rejectIfDuplicateToolsetType(nodes, toolsetName, toolsetDisplayName || '', t, onError)) return;
+    if (rejectIfDuplicateToolsetType(nodes, toolsetName, toolsetInstanceId, toolsetDisplayName || '', t, onError)) return;
 
     const resolvedSelectedNames =
       selectedTools.length > 0
@@ -353,7 +364,7 @@ export function handleFlowCanvasDrop(
       return;
     }
 
-    if (rejectIfDuplicateToolsetType(nodes, toolsetName, toolsetDisplayName || '', t, onError)) return;
+    if (rejectIfDuplicateToolsetType(nodes, toolsetName, toolsetInstanceId, toolsetDisplayName || '', t, onError)) return;
 
     const tsId = `toolset-${toolsetName}-${Date.now()}`;
     const tsTypeSingle = `toolset-${toolsetName}`;
@@ -393,15 +404,23 @@ export function handleFlowCanvasDrop(
     return;
   }
 
-  if (type === 'mcp-server' || type.startsWith('mcp-')) {
+  if (type.startsWith('mcp-')) {
     const mcpInstanceId = event.dataTransfer.getData('instanceId');
     const mcpName = event.dataTransfer.getData('name');
     const mcpDisplayName = event.dataTransfer.getData('displayName') || mcpName;
     const mcpTypeId = event.dataTransfer.getData('typeId');
     const mcpIsAuthenticated = event.dataTransfer.getData('isAuthenticated') === 'true';
     const mcpToolsStr = event.dataTransfer.getData('tools');
+    const droppedTool =
+      toolsetType === 'mcp-tool' ? parseJson<McpFlowTool | null>(event.dataTransfer.getData('tool'), null) : null;
+    if (toolsetType === 'mcp-tool' && !droppedTool?.name) return;
 
     if (!mcpInstanceId || !mcpName) return;
+
+    if (ctx.mcpDropBlockedMessage) {
+      onError?.(ctx.mcpDropBlockedMessage);
+      return;
+    }
 
     if (!mcpIsAuthenticated) {
       onError?.(
@@ -414,16 +433,44 @@ export function handleFlowCanvasDrop(
     }
 
     if (
-      collectActiveMcpInstanceIdsFromNodes(nodes).has(mcpInstanceId) ||
-      isMcpTypeIdConflict(collectActiveMcpTypeIdsFromNodes(nodes), mcpInstanceId, mcpTypeId || undefined)
+      isMcpAttachConflict(
+        collectActiveMcpTypeIdsFromNodes(nodes),
+        mcpInstanceId,
+        mcpTypeId || undefined,
+        useToolIdentityStore.getState().instanceToolIds
+      )
     ) {
       onError?.(t('agentBuilder.mcpServerAlreadyAttachedNotify', { name: mcpDisplayName }));
       return;
     }
 
-    const mcpTools = mcpToolsStr
-      ? parseJson<{ name: string; fullName: string; description?: string }[]>(mcpToolsStr, [])
-      : [];
+    const serverTools = mcpToolsStr ? parseJson<McpFlowTool[]>(mcpToolsStr, []) : [];
+
+    const existingMcpNode = nodes.find(
+      (n) => n.data?.type?.startsWith('mcp-') && n.data.config?.instanceId === mcpInstanceId
+    );
+    if (existingMcpNode) {
+      setNodes((nds) =>
+        nds.map((node) =>
+          node.id === existingMcpNode.id
+            ? {
+                ...node,
+                data: {
+                  ...node.data,
+                  config: mergeMcpDropIntoConfig(node.data.config || {}, serverTools, droppedTool),
+                },
+              }
+            : node
+        )
+      );
+      return;
+    }
+
+    const mcpTools = droppedTool ? [droppedTool] : serverTools;
+    const availableTools =
+      droppedTool && !serverTools.some((tool) => tool.name === droppedTool.name)
+        ? [...serverTools, droppedTool]
+        : serverTools;
 
     const mcpNodeType = `mcp-${mcpInstanceId}`;
     const mcpNodeId = `${mcpNodeType}-${Date.now()}`;
@@ -443,7 +490,9 @@ export function handleFlowCanvasDrop(
           name: mcpName,
           displayName: mcpDisplayName,
           typeId: mcpTypeId || undefined,
+          allTools: !droppedTool,
           tools: mcpTools,
+          availableTools,
           isAuthenticated: mcpIsAuthenticated,
         },
         inputs: [],
@@ -716,7 +765,7 @@ export function handleFlowCanvasDrop(
       // Model names (e.g. "gpt-5.6-luna") already have their own official
       // casing — normalizeDisplayName's snake_case title-casing would mangle
       // them (-> "gpt-5.6-luna"), so only apply it to identifier-style labels.
-      label: NODE_TYPES_WITHOUT_INPUT_HANDLES.LLM_MODELS(template.type)
+      label: NODE_TYPES_WITHOUT_INPUT_HANDLES.LLM_MODELS(template.type) || template.type.startsWith('skill-')
         ? template.label
         : normalizeDisplayName(template.label),
       description: template.description,
@@ -745,4 +794,38 @@ export function handleFlowCanvasDrop(
           : false,
     },
   });
+}
+
+/** A palette row's drag payload, read back the way a drop reads `dataTransfer`. */
+export function buildTapDropPayload(data: Record<string, string>): { getData: (key: string) => string } {
+  return { getData: (key) => data[key] ?? '' };
+}
+
+/** Tap-to-add: drop a palette row's payload at the centre of the visible canvas. */
+export function addNodeAtViewportCenter(args: {
+  data: Record<string, string>;
+  reactFlow: { screenToFlowPosition: (p: { x: number; y: number }) => { x: number; y: number } };
+  canvas: Element;
+  nodes: Node<FlowNodeData>[];
+  edges: Edge[];
+  drop: Omit<DropContext, 'flowPointer' | 'nodes' | 'setNodes' | 'setEdges'>;
+}): { nodes: Node<FlowNodeData>[]; edges: Edge[] } {
+  let nodes = args.nodes;
+  let edges = args.edges;
+  const r = args.canvas.getBoundingClientRect();
+  handleFlowCanvasDrop(
+    { preventDefault: () => {}, dataTransfer: buildTapDropPayload(args.data) },
+    {
+      ...args.drop,
+      flowPointer: args.reactFlow.screenToFlowPosition({ x: r.left + r.width / 2, y: r.top + r.height / 2 }),
+      nodes,
+      setNodes: (u) => {
+        nodes = typeof u === 'function' ? u(nodes) : u;
+      },
+      setEdges: (u) => {
+        edges = typeof u === 'function' ? u(edges) : u;
+      },
+    }
+  );
+  return { nodes, edges };
 }

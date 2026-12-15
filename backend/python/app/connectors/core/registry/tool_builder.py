@@ -26,8 +26,16 @@ from app.connectors.core.registry.auth_utils import (
     auto_add_oauth_fields,
 )
 from app.connectors.core.registry.connector_builder import CommonFields
+from app.connectors.core.registry.oauth_config_registry import TOOLSET_SOURCE
 from app.edition_services import get_oauth_config_registry
 from app.connectors.core.registry.types import AuthField, DocumentationLink
+from harness_core.tools.tags import TAG_PROVIDER_CONNECTOR, TAG_PROVIDER_PLATFORM
+
+
+class ToolProvider(str, Enum):
+    """Who provides a toolset's tools (KN2): the platform's own, or a configured connector's (granted per instance)."""
+    PLATFORM = TAG_PROVIDER_PLATFORM.value
+    CONNECTOR = TAG_PROVIDER_CONNECTOR.value
 
 
 class ToolsetCategory(str, Enum):
@@ -340,8 +348,9 @@ class ToolsetConfigBuilder:
 class ToolsetBuilder:
     """Main builder for creating toolsets with the decorator"""
 
-    def __init__(self, name: str) -> None:
+    def __init__(self, name: str, *, provider: ToolProvider) -> None:
         self.name = name
+        self.provider = ToolProvider(provider)
         self.app_group = ""
         self.supported_auth_types: List[str] = ["API_TOKEN"]  # Supported auth types (user selects one during creation)
         self.description = ""
@@ -514,10 +523,10 @@ class ToolsetBuilder:
             # Ensure connector/toolset name matches final builder name
             if oauth_config.connector_name != self.name:
                 # Remove old registration if name changed
-                old_config = oauth_registry.get_config(oauth_config.connector_name)
+                old_config = oauth_registry.get_config(oauth_config.connector_name, source=TOOLSET_SOURCE)
                 if old_config == oauth_config:
                     # Only remove if it's the same object (not just same name)
-                    del oauth_registry._configs[oauth_config.connector_name]
+                    oauth_registry.remove_config(oauth_config.connector_name, source=TOOLSET_SOURCE)
                 oauth_config.connector_name = self.name
 
             # Auto-populate metadata from toolset builder if not already set
@@ -550,8 +559,7 @@ class ToolsetBuilder:
                     for link in config.get("documentationLinks", [])
                 ]
 
-            # Register with final name (overwrites if already registered - allows sharing between connector/toolset)
-            oauth_registry.register(oauth_config, source="toolset")
+            oauth_registry.register(oauth_config, source=TOOLSET_SOURCE)
 
         # Validate OAuth requirements for all OAuth supported auth types
         for auth_type in self.supported_auth_types:
@@ -571,6 +579,7 @@ class ToolsetBuilder:
             tools=self.tools,
             internal=self.is_internal,
             essential=self.is_essential,
+            provider=self.provider,
         )
 
     def _validate_oauth_requirements(self, config: Dict[str, Any], auth_type: str = "OAUTH") -> None:

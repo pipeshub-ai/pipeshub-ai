@@ -9,6 +9,24 @@ import type {
   ToolsetReference,
 } from './types';
 import type { WebSearchProviderType } from '../../workspace/web-search/types';
+import { isEngineProfile } from './agent-account';
+import { roleModelsPayload } from './role-models';
+import { agentGatesPayload } from '../agent-gates';
+import { agentEnvironmentPayload } from '../agent-environment';
+import { changedAttachments, isApiToolsetNode } from './api-toolset-attachments';
+
+/**
+ * The agent's engine narrowing as edited (or as loaded). An edited null on an
+ * engine agent removes its engine; a loop agent's payload stays as it was.
+ */
+function engineProfilePayload(edited: unknown, stored: unknown): Pick<AgentFormPayload, 'engineProfile'> {
+  if (isEngineProfile(edited)) return { engineProfile: edited };
+  if (!isEngineProfile(stored)) return {};
+  return edited === null ? { engineProfile: null } : { engineProfile: stored };
+}
+
+/** The toolset `name` an agent payload carries (`Jira Data Center` -> `jiradatacenter`); the API validates it against a fixed list. */
+export const toolsetPayloadName = (toolsetName: string): string => toolsetName.toLowerCase().replace(/[^a-z0-9]/g, '');
 
 interface ToolsetDataInternal {
   name: string;
@@ -36,11 +54,18 @@ export function extractAgentConfigFromFlow(
   }[],
   currentAgent?: AgentDetail | null,
   shareWithOrg?: boolean,
-  isServiceAccount?: boolean
+  isServiceAccount?: boolean,
+  /**
+   * The service account to search as, by `userId`; `null` clears an existing
+   * binding. `undefined` leaves whatever is stored alone, which is what every
+   * caller that does not offer the choice wants.
+   */
+  serviceAccountUserId?: string | null
 ): AgentFormPayload {
   const toolsetsInternal: ToolsetDataInternal[] = [];
   const knowledgeInternal: KnowledgeDataInternal[] = [];
   const models: { provider: string; modelName: string; isReasoning: boolean; modelKey: string }[] = [];
+  const apiToolsetTools: string[] = [];
 
   const addToolsetWithTools = (
     toolsetName: string,
@@ -51,7 +76,7 @@ export function extractAgentConfigFromFlow(
     instanceName?: string
   ) => {
     if (!toolsetName || toolsToAdd.length === 0) return;
-    const normalizedName = toolsetName.toLowerCase().replace(/[^a-z0-9]/g, '');
+    const normalizedName = toolsetPayloadName(toolsetName);
     const existingIndex = instanceId
       ? toolsetsInternal.findIndex((ts) => ts.instanceId === instanceId)
       : toolsetsInternal.findIndex((ts) => ts.name === normalizedName);
@@ -164,7 +189,9 @@ export function extractAgentConfigFromFlow(
         }
       });
     }
-    if (toolsFromConfig.length > 0) {
+    if (isApiToolsetNode(toolsetConfig)) {
+      apiToolsetTools.push(...toolsFromConfig.map((tool) => tool.fullName));
+    } else if (toolsFromConfig.length > 0) {
       addToolsetWithTools(toolsetName, productDisplayName, toolsetType, toolsFromConfig, instanceId, instanceName);
     }
   });
@@ -335,11 +362,13 @@ export function extractAgentConfigFromFlow(
         name,
         displayName: (cfg.displayName as string) || undefined,
         typeId: (cfg.typeId as string) || undefined,
+        allTools: cfg.allTools === true,
         tools: toolsCfg
           .filter((tool) => tool.name)
           .map((tool) => ({
             name: tool.name!,
-            fullName: tool.fullName || `${name}.${tool.name}`,
+            // Empty when unknown: the server fills in the name discovery gives the tool.
+            fullName: tool.fullName || '',
             description: tool.description || '',
           })),
       });
@@ -385,10 +414,20 @@ export function extractAgentConfigFromFlow(
     sendUserContext: agentCoreNode
       ? (coreCfg.sendUserContext as boolean | undefined) !== false
       : currentAgent?.sendUserContext !== false,
+    ...engineProfilePayload(agentCoreNode ? coreCfg.engineProfile : undefined, currentAgent?.engineProfile),
+    ...roleModelsPayload(agentCoreNode ? coreCfg.roleModels : currentAgent?.roleModels, currentAgent?.roleModels),
+    ...agentGatesPayload(agentCoreNode ? coreCfg.gates : currentAgent?.gates, currentAgent?.gates),
+    ...agentEnvironmentPayload(
+      agentCoreNode ? coreCfg.environment : currentAgent?.environment,
+      currentAgent?.environment,
+    ),
     toolsets,
     knowledge,
     skills,
-    mcpServers,
+    // When the server couldn't read them, the canvas never showed the agent's MCP servers:
+    // sending the empty list would detach them all. Left out, the save keeps what is stored.
+    ...(currentAgent?.mcpServersUnavailable ? {} : { mcpServers }),
+    ...changedAttachments(apiToolsetTools, currentAgent?.apiToolsetTools),
     models,
     webSearch,
     tags: currentAgent?.tags?.length ? currentAgent.tags : ['flow-based', 'visual-workflow'],
@@ -399,5 +438,13 @@ export function extractAgentConfigFromFlow(
         : isServiceAccount !== undefined
           ? isServiceAccount
           : false,
+    // Only a service agent has an identity to bind, and only when the choice
+    // was actually offered. Sent as null to clear, omitted to leave alone —
+    // sending undefined-as-empty would unbind an agent whose builder never
+    // showed the control.
+    ...(serviceAccountUserId !== undefined &&
+    (currentAgent?.isServiceAccount === true || isServiceAccount === true)
+      ? { serviceAccountUserId }
+      : {}),
   };
 }

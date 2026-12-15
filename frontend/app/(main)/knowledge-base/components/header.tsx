@@ -3,16 +3,36 @@
 import React, { useMemo, useState, useRef, useEffect } from 'react';
 import { Flex, Text, Button, IconButton, Box, DropdownMenu, SegmentedControl } from '@radix-ui/themes';
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
-import { useIsMobile } from '@/lib/hooks/use-is-mobile';
-import { MOBILE_HAMBURGER_GUTTER_PX } from '@/app/components/sidebar';
+import { IconMenuItem } from '@/app/components/ui/icon-menu-item';
+import { useIsMobile, useIsBelowDesktop } from '@/lib/hooks/use-is-mobile';
+import { SidebarExpandButton } from '@/app/components/sidebar/sidebar-expand-button';
 import { useKnowledgeBaseStore } from '../store';
-import type { ViewMode, PageViewMode, Breadcrumb } from '../types';
+import type { ViewMode, PageViewMode, Breadcrumb, NodeType } from '../types';
+import { KbNodeNameIcon } from '../utils/kb-node-name-icon';
 import { FolderIcon } from '@/app/components/ui';
 import { useTranslation } from 'react-i18next';
 import { ShareHeaderGroup } from '@/app/components/share';
 import type { SharedAvatarMember } from '@/app/components/share';
 import { PermissionLockIcon } from '@/config';
+import { HeaderOverflowMenu } from '@/app/(main)/workspace/components/header-overflow-menu';
 
+
+// Radix offsets ghost buttons by their own padding; these set their own, so the
+// offset only pushes the hover box into the neighbouring control.
+const HEADER_TEXT_BUTTON: React.CSSProperties = {
+  cursor: 'pointer',
+  height: 28,
+  minHeight: 28,
+  boxSizing: 'border-box',
+  padding: '0 8px',
+  gap: 6,
+  margin: 0,
+  fontSize: '13px',
+  fontWeight: 400,
+  color: 'var(--neutral-11)',
+  borderRadius: 'var(--radius-2)',
+};
+const HEADER_ICON_BUTTON: React.CSSProperties = { cursor: 'pointer', margin: 0 };
 interface KBHeaderProps {
   pageViewMode: PageViewMode;
   breadcrumbs?: Breadcrumb[];
@@ -31,21 +51,44 @@ interface KBHeaderProps {
   onCreateFolder?: () => void;
   onUpload?: () => void;
   onShare?: () => void;
+  /** Knowledge publications (P2.13): only passed while the org's Labs flag is on. */
+  onPublish?: () => void;
   createPermissionDenied?: boolean;
+  folderPermissionDenied?: boolean;
+  uploadPermissionDenied?: boolean;
   sharePermissionDenied?: boolean;
   sharedMembers?: SharedAvatarMember[];
   onRename?: (nodeId: string, nodeType: string, newName: string) => Promise<void>;
   isSearchActive?: boolean;
 }
 
+/** Same mark the node's row carries; crumbs below an app inherit its connector. */
+function CrumbIcon({ crumb, connector, size }: { crumb: Breadcrumb; connector?: string; size: number }) {
+  if (crumb.nodeType === 'all-records') {
+    return <FolderIcon variant="default" size={size} color="var(--emerald-11)" />;
+  }
+  return (
+    <KbNodeNameIcon
+      isKnowledgeHub
+      nodeType={crumb.nodeType as NodeType}
+      connector={crumb.nodeType === 'app' ? crumb.subType : connector}
+      subType={crumb.subType}
+      name={crumb.name}
+      size={size}
+    />
+  );
+}
+
 function BreadcrumbItem({
   crumb,
+  connector,
   isLast,
   onClick,
   onInfoClick,
   onRename,
 }: {
   crumb: Breadcrumb;
+  connector?: string;
   isLast: boolean;
   onClick?: () => void;
   onInfoClick?: () => void;
@@ -95,12 +138,12 @@ function BreadcrumbItem({
   };
 
   return (
-    <Flex align="center" gap="2" style={{ flexShrink: 0 }}>
-      {crumb.nodeType === 'all-records' ? (
-        <FolderIcon variant="default" size={18} color="var(--emerald-11)" />
-      ) : (
-        <FolderIcon variant="default" size={18} color="var(--emerald-11)" />
-      )}
+    // A long name ends in "…": an ancestor's past 192px, the current one's when the row runs out of room. Icons and
+    // the info button never shrink, so they always show.
+    <Flex align="center" gap="2" style={{ flex: '0 1 auto', minWidth: 0 }}>
+      <Flex style={{ flexShrink: 0 }}>
+        <CrumbIcon crumb={crumb} connector={connector} size={18} />
+      </Flex>
       {isEditing ? (
         <input
           ref={inputRef}
@@ -125,11 +168,14 @@ function BreadcrumbItem({
         <Text
           size="2"
           weight="medium"
+          truncate
+          title={crumb.name}
           onClick={canRename ? startEditing : (isClickable ? onClick : undefined)}
           style={{
             color: isLast ? 'var(--slate-12)' : 'var(--slate-11)',
             cursor: canRename ? 'text' : (isClickable ? 'pointer' : 'default'),
-            whiteSpace: 'nowrap',
+            minWidth: 0,
+            maxWidth: isLast ? undefined : 'calc(var(--space-9) * 3)',
           }}
           onMouseEnter={(e) => {
             if (isClickable) {
@@ -166,7 +212,7 @@ function BreadcrumbItem({
 }
 
 function BreadcrumbSeparator() {
-  return <MaterialIcon name="chevron_right" size={16} color="var(--slate-8)" style={{ flexShrink: 0 }} />;
+  return <MaterialIcon name="chevron_right" size={16} color="var(--slate-11)" style={{ flexShrink: 0 }} />;
 }
 
 export function Header({
@@ -182,7 +228,10 @@ export function Header({
   onCreateFolder,
   onUpload,
   onShare,
+  onPublish,
   createPermissionDenied,
+  folderPermissionDenied,
+  uploadPermissionDenied,
   sharePermissionDenied,
   sharedMembers = [],
   onRename,
@@ -190,6 +239,9 @@ export function Header({
 }: KBHeaderProps) {
   const { t } = useTranslation();
   const isMobile = useIsMobile();
+  const isDrawerLayout = useIsBelowDesktop();
+  // Tablets fold the secondary actions too, so the collection name keeps room.
+  const foldActions = useIsBelowDesktop();
   const { viewMode, setViewMode, tableData } = useKnowledgeBaseStore();
   const isCollectionsMode = pageViewMode === 'collections';
 
@@ -210,6 +262,8 @@ export function Header({
   }, [breadcrumbs]);
 
 
+  const trailConnector = breadcrumbs?.find((c) => c.nodeType === 'app')?.subType;
+
   const renderBreadcrumbs = () => {
     // if (!breadcrumbs || breadcrumbs.length === 0) {
     //   return (
@@ -222,6 +276,15 @@ export function Header({
     //   );
     // }
 
+    // The root has no trail; name the page so the toolbar is not blank.
+    if (!breadcrumbs || breadcrumbs.length === 0) {
+      return (
+        <Text size="2" weight="medium" style={{ color: 'var(--slate-12)', whiteSpace: 'nowrap' }}>
+          {isCollectionsMode ? t('nav.collections') : t('nav.allRecords')}
+        </Text>
+      );
+    }
+
     const items: React.ReactNode[] = [];
 
     // Render visible before (first item, or all items if <= 4)
@@ -231,6 +294,7 @@ export function Header({
         <BreadcrumbItem
           key={crumb.id}
           crumb={crumb}
+          connector={trailConnector}
           isLast={isLast}
           onClick={() => onBreadcrumbClick?.(crumb)}
           onInfoClick={onInfoClick}
@@ -271,7 +335,7 @@ export function Header({
                 key={crumb.id}
                 onClick={() => onBreadcrumbClick?.(crumb)}
               >
-                <FolderIcon variant="default" size={16} color="var(--emerald-11)" />
+                <CrumbIcon crumb={crumb} connector={trailConnector} size={16} />
                 {crumb.name}
               </DropdownMenu.Item>
             ))}
@@ -288,6 +352,7 @@ export function Header({
         <BreadcrumbItem
           key={crumb.id}
           crumb={crumb}
+          connector={trailConnector}
           isLast={isLast}
           onClick={() => onBreadcrumbClick?.(crumb)}
           onInfoClick={onInfoClick}
@@ -309,88 +374,73 @@ export function Header({
       gap={isMobile ? '2' : '3'}
       style={{
         height: '40px',
-        // Leave room on the left for the fixed mobile hamburger button so the
-        // breadcrumb does not sit underneath it.
-        padding: isMobile ? `0 var(--space-2) 0 ${MOBILE_HAMBURGER_GUTTER_PX}px` : '0 var(--space-3)',
+        padding: isDrawerLayout ? '0 var(--space-2) 0 var(--space-3)' : '0 var(--space-3)',
         borderBottom: '1px solid var(--olive-3)',
-        backdropFilter: 'blur(8px)',
+        backdropFilter: 'var(--frost-filter-subtle)',
         backgroundColor: 'var(--effects-translucent)',
         flexShrink: 0,
       }}
     >
-      {/* Left: Breadcrumbs — on mobile, scroll horizontally so every ancestor
-          stays tappable instead of getting clipped by overflow: hidden. */}
-      <Flex
-        align="center"
-        gap="2"
-        wrap="nowrap"
-        className={isMobile ? 'no-scrollbar' : undefined}
-        style={{
-          overflowX: isMobile ? 'auto' : 'hidden',
-          overflowY: 'hidden',
-          minWidth: 0,
-          flex: 1,
-        }}
-      >
-        {isSearchActive ? (
-          <Flex align="center" gap="2">
-            <Text size="2" weight="medium" style={{ color: 'var(--slate-12)' }}>
-              Results
-            </Text>
-          </Flex>
-        ) : (
-          renderBreadcrumbs()
-        )}
+      {/* Left: the sidebar toggle leads the row, 8px before the trail and outside its scroll. */}
+      <Flex align="center" gap="2" style={{ minWidth: 0, flex: 1 }}>
+        <SidebarExpandButton placement="inline" />
+        {/* Breadcrumbs — on mobile, scroll horizontally so every ancestor
+            stays tappable instead of getting clipped by overflow: hidden. */}
+        <Flex
+          align="center"
+          gap="2"
+          wrap="nowrap"
+          className={isMobile ? 'no-scrollbar' : undefined}
+          style={{
+            overflowX: isMobile ? 'auto' : 'hidden',
+            overflowY: 'hidden',
+            minWidth: isMobile ? 0 : 160,
+            flex: 1,
+          }}
+        >
+          {isSearchActive ? (
+            <Flex align="center" gap="2">
+              <Text size="2" weight="medium" style={{ color: 'var(--slate-12)' }}>
+                {t('kb.searchResults')}
+              </Text>
+            </Flex>
+          ) : (
+            renderBreadcrumbs()
+          )}
+        </Flex>
       </Flex>
 
       {/* Right: Actions */}
       <Flex align="center" gap={isMobile ? '1' : '4'} style={{ flexShrink: 0 }}>
         {/* Common actions - always shown. Icon-only on mobile to save room. */}
-        <Flex align="center" gap={isMobile ? '1' : '5'}>
+        <Flex align="center" gap={isMobile ? '1' : '2'}>
           {isMobile ? (
-            <IconButton variant="ghost" size="2" color="gray" onClick={onFind} style={{ cursor: 'pointer' }} aria-label={t('action.find')}>
+            <IconButton className="touch-hit" variant="ghost" size="3" color="gray" onClick={onFind} style={HEADER_ICON_BUTTON} aria-label={t('action.find')}>
               <MaterialIcon name="search" size={18} color="var(--slate-11)" />
             </IconButton>
           ) : (
-            <Button variant="ghost" size="1" color="gray" onClick={onFind} style={{ cursor: 'pointer', fontSize: '14px' }}>
-              <MaterialIcon name="search" size={16} color="var(--slate-11)" />
+            <Button variant="ghost" size="1" color="gray" onClick={onFind} style={HEADER_TEXT_BUTTON}>
+              <MaterialIcon name="search" size={14} color="var(--neutral-11)" />
               {t('action.find')}
             </Button>
           )}
-          {isMobile ? (
-            <IconButton variant="ghost" size="2" color="gray" onClick={onRefresh} style={{ cursor: 'pointer' }} aria-label={t('action.refresh')}>
-              <MaterialIcon name="refresh" size={18} color="var(--slate-11)" />
-            </IconButton>
-          ) : (
-            <Button variant="ghost" size="1" color="gray" onClick={onRefresh} style={{ cursor: 'pointer', fontSize: '14px' }}>
-              <MaterialIcon name="refresh" size={16} color="var(--slate-11)" />
+          {!foldActions && (
+            <Button variant="ghost" size="1" color="gray" onClick={onRefresh} style={HEADER_TEXT_BUTTON}>
+              <MaterialIcon name="refresh" size={14} color="var(--neutral-11)" />
               {t('action.refresh')}
             </Button>
           )}
-          {showIndexingStatus && onIndexingStatusClick && (
-            isMobile ? (
-              <IconButton
-                variant="ghost"
-                size="2"
-                color="gray"
-                onClick={onIndexingStatusClick}
-                style={{ cursor: 'pointer' }}
-                aria-label={t('collections.stats.menuLabel', { defaultValue: 'Analytics' })}
-              >
-                <MaterialIcon name="analytics" size={18} color="var(--slate-11)" />
-              </IconButton>
-            ) : (
-              <Button
-                variant="ghost"
-                size="1"
-                color="gray"
-                onClick={onIndexingStatusClick}
-                style={{ cursor: 'pointer', fontSize: '14px' }}
-              >
-                <MaterialIcon name="analytics" size={16} color="var(--slate-11)" />
-                {t('collections.stats.menuLabel', { defaultValue: 'Analytics' })}
-              </Button>
-            )
+          {!foldActions && showIndexingStatus && onIndexingStatusClick && (
+            <Button
+              variant="ghost"
+              size="1"
+              color="gray"
+              onClick={onIndexingStatusClick}
+              style={HEADER_TEXT_BUTTON}
+            >
+              <MaterialIcon name="analytics" size={14} color="var(--slate-11)" />
+              {t('collections.stats.menuLabel', { defaultValue: 'Analytics' })}
+            </Button>
           )}
         </Flex>
 
@@ -404,14 +454,16 @@ export function Header({
                 <DropdownMenu.Trigger>
                   {isMobile ? (
                     <IconButton
+                      className="touch-hit"
                       variant="solid"
-                      size="2"
+                      size="3"
                       style={{ cursor: createPermissionDenied ? 'not-allowed' : 'pointer' }}
                       aria-label={t('action.new')}
                       data-testid="new-dropdown-trigger"
                       disabled={createPermissionDenied}
                     >
                       <MaterialIcon name="add" size={18} color="white" />
+                      {createPermissionDenied && <PermissionLockIcon />}
                     </IconButton>
                   ) : (
                     <Button
@@ -429,23 +481,62 @@ export function Header({
                 </DropdownMenu.Trigger>
                 <DropdownMenu.Content align="end">
                   {onCreateFolder && (
-                    <DropdownMenu.Item onClick={() => onCreateFolder()}>
-                      <MaterialIcon name="create_new_folder" size={16} color="var(--slate-11)" />
+                    <IconMenuItem
+                      icon="create_new_folder"
+                      textValue={t('kb.newFolder')}
+                      disabled={folderPermissionDenied}
+                      onClick={() => {
+                        if (folderPermissionDenied) return;
+                        onCreateFolder();
+                      }}
+                    >
                       {t('kb.newFolder')}
-                    </DropdownMenu.Item>
+                      {folderPermissionDenied && <PermissionLockIcon />}
+                    </IconMenuItem>
                   )}
                   {onUpload && (
-                    <DropdownMenu.Item onClick={() => onUpload()}>
-                      <MaterialIcon name="file_upload" size={16} color="var(--slate-11)" />
+                    <IconMenuItem
+                      icon="file_upload"
+                      textValue={t('dialog.uploadData')}
+                      disabled={uploadPermissionDenied}
+                      onClick={() => {
+                        if (uploadPermissionDenied) return;
+                        onUpload();
+                      }}
+                    >
                       {t('dialog.uploadData')}
-                    </DropdownMenu.Item>
+                      {uploadPermissionDenied && <PermissionLockIcon />}
+                    </IconMenuItem>
                   )}
                 </DropdownMenu.Content>
               </DropdownMenu.Root>
             )}
 
-            {/* Share group — hide on mobile to avoid cramming; users can share from item menu */}
-            {onShare && !isMobile && (
+            {onPublish && (
+              <Button type="button" variant="soft" size="2" onClick={onPublish} aria-label={t('publications.open')}>
+                <MaterialIcon name="campaign" size={16} />
+                {t('publications.open')}
+              </Button>
+            )}
+
+            {/* Share: the full avatar group on desktop, a single icon button on phones */}
+            {onShare && (isMobile ? (
+              <Flex align="center" gap="1">
+                <IconButton
+                  className="touch-hit"
+                  variant="ghost"
+                  size="3"
+                  color="gray"
+                  onClick={sharePermissionDenied ? () => undefined : onShare}
+                  aria-disabled={sharePermissionDenied || undefined}
+                  style={HEADER_ICON_BUTTON}
+                  aria-label={t('dialog.shareCollection')}
+                >
+                  <MaterialIcon name="person_add" size={18} color="var(--slate-11)" />
+                </IconButton>
+                {sharePermissionDenied && <PermissionLockIcon />}
+              </Flex>
+            ) : (
               <Flex align="center" gap="1">
                 <ShareHeaderGroup
                   members={sharedMembers}
@@ -453,27 +544,42 @@ export function Header({
                 />
                 {sharePermissionDenied && <PermissionLockIcon />}
               </Flex>
-            )}
+            ))}
           </>
         )}
 
-        {/* View toggle - shown in both modes */}
-        <SegmentedControl.Root
-          value={viewMode}
-          onValueChange={(value) => setViewMode(value as ViewMode)}
-          size="1"
-        >
-          <SegmentedControl.Item value="grid">
-            <Flex align="center" justify="center">
-              <MaterialIcon name="grid_on" size={16} />
-            </Flex>
-          </SegmentedControl.Item>
-          <SegmentedControl.Item value="list">
-            <Flex align="center" justify="center">
-              <MaterialIcon name="view_list" size={16} />
-            </Flex>
-          </SegmentedControl.Item>
-        </SegmentedControl.Root>
+        {/* Below desktop: secondary actions and the view toggle live in one overflow menu so the title keeps room */}
+        {foldActions ? (
+          <HeaderOverflowMenu
+            items={[
+              { label: t('action.refresh'), icon: 'refresh', onSelect: onRefresh },
+              ...(showIndexingStatus && onIndexingStatusClick
+                ? [{ label: t('collections.stats.menuLabel', { defaultValue: 'Analytics' }), icon: 'analytics', onSelect: onIndexingStatusClick }]
+                : []),
+              viewMode === 'grid'
+                ? { label: t('artifacts.listView'), icon: 'view_list', onSelect: () => setViewMode('list') }
+                : { label: t('artifacts.gridView'), icon: 'grid_on', onSelect: () => setViewMode('grid') },
+            ]}
+          />
+        ) : (
+          <SegmentedControl.Root
+            value={viewMode}
+            onValueChange={(value) => setViewMode(value as ViewMode)}
+            size="1"
+            data-icon-only=""
+          >
+            <SegmentedControl.Item value="grid" aria-label={t('artifacts.gridView')}>
+              <Flex align="center" justify="center">
+                <MaterialIcon name="grid_on" size={16} />
+              </Flex>
+            </SegmentedControl.Item>
+            <SegmentedControl.Item value="list" aria-label={t('artifacts.listView')}>
+              <Flex align="center" justify="center">
+                <MaterialIcon name="view_list" size={16} />
+              </Flex>
+            </SegmentedControl.Item>
+          </SegmentedControl.Root>
+        )}
       </Flex>
     </Flex>
   );

@@ -15,13 +15,18 @@ import asyncio
 import io
 import logging
 import os
+import re
+import tempfile
+from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
 
+import httpx
 import pytest
-from fastapi import HTTPException
+from fastapi import FastAPI, HTTPException
 from fastapi.responses import Response, StreamingResponse
+from fastapi.testclient import TestClient
 
 from app.config.constants.arangodb import (
     CollectionNames,
@@ -38,6 +43,8 @@ from app.connectors.api.router import (
 )
 from app.connectors.core.registry.connector_builder import ConnectorScope
 from app.models.entities import RecordType
+from app.utils.user_messages import action_failed
+from tests.support.record_access import InMemoryRecordAccess
 
 # ---------------------------------------------------------------------------
 # Shared helpers
@@ -119,7 +126,8 @@ def _make_upload_file(filename="slides.pptx", content=b"fake-pptx-data"):
     """Build a mock UploadFile."""
     uf = MagicMock()
     uf.filename = filename
-    uf.read = AsyncMock(return_value=content)
+    # The handler reads in bounded chunks until EOF: content once, then b"".
+    uf.read = AsyncMock(side_effect=[content, b""])
     uf.close = AsyncMock()
     return uf
 
@@ -154,6 +162,7 @@ class TestGetRecordStream:
         with (
             patch("asyncio.create_subprocess_exec", new_callable=AsyncMock, return_value=mock_process),
             patch("os.path.exists", return_value=True),
+            patch(f"{_ROUTER}.owned_mkdtemp", return_value=tempfile.gettempdir()),
             patch("builtins.open", create=True) as mock_open,
             patch(f"{_ROUTER}.create_stream_record_response") as mock_stream,
         ):
@@ -170,7 +179,7 @@ class TestGetRecordStream:
 
     @pytest.mark.asyncio
     async def test_pdf_conversion_timeout(self):
-        """LibreOffice hangs -> TimeoutError -> 500."""
+        """LibreOffice hangs -> TimeoutError -> 504 conversion_timed_out, kept by the route."""
         req = _mock_request(query_params={"from": "pptx", "to": MimeTypes.PDF.value})
         file = _make_upload_file()
 
@@ -188,10 +197,9 @@ class TestGetRecordStream:
 
             with pytest.raises(HTTPException) as exc:
                 await get_record_stream(req, file)
-            assert exc.value.status_code == HttpStatusCode.INTERNAL_SERVER_ERROR.value
-            # the person is told what failed and what to do, not the exception text
-            assert exc.value.detail.lower() == "we couldn't open this file. please try again; if it keeps failing, contact your admin."
-            assert "timed out" not in exc.value.detail
+            assert exc.value.status_code == HttpStatusCode.GATEWAY_TIMEOUT.value
+            # the reason code the web app reads, with a message written for the person, not the exception text
+            assert exc.value.detail == {"reasonCode": "conversion_timed_out", "message": "PDF conversion timed out"}
 
     @pytest.mark.asyncio
     async def test_pdf_conversion_nonzero_returncode(self):
@@ -284,8 +292,8 @@ class TestConvertToPdf:
         with patch("asyncio.create_subprocess_exec", new_callable=AsyncMock, return_value=mock_process):
             with pytest.raises(HTTPException) as exc:
                 await convert_to_pdf("/tmp/file.pptx", "/tmp")
-            assert exc.value.status_code == HttpStatusCode.INTERNAL_SERVER_ERROR.value
-            assert "timed out" in exc.value.detail.lower()
+            assert exc.value.status_code == HttpStatusCode.GATEWAY_TIMEOUT.value
+            assert "timed out" in exc.value.detail["message"].lower()
             mock_process.kill.assert_called_once()
 
     @pytest.mark.asyncio
@@ -300,7 +308,7 @@ class TestConvertToPdf:
         with patch("asyncio.create_subprocess_exec", new_callable=AsyncMock, return_value=mock_process):
             with pytest.raises(HTTPException) as exc:
                 await convert_to_pdf("/tmp/file.pptx", "/tmp")
-            assert "timed out" in exc.value.detail.lower()
+            assert "timed out" in exc.value.detail["message"].lower()
             mock_process.kill.assert_not_called()
 
     @pytest.mark.asyncio
@@ -314,7 +322,7 @@ class TestConvertToPdf:
             with pytest.raises(HTTPException) as exc:
                 await convert_to_pdf("/tmp/file.pptx", "/tmp")
             assert exc.value.status_code == HttpStatusCode.INTERNAL_SERVER_ERROR.value
-            assert "Failed" in exc.value.detail or "failed" in exc.value.detail.lower()
+            assert exc.value.detail["reasonCode"] == "conversion_failed"
 
     @pytest.mark.asyncio
     async def test_output_file_not_found(self):
@@ -430,7 +438,8 @@ class TestConvertBufferToPdfStream:
             )
 
         input_path = mock_convert.await_args.args[0]
-        assert input_path.endswith("Quarterly review.pptx")
+        assert input_path.endswith(".pptx")
+        assert "Quarterly" not in input_path
 
     @pytest.mark.asyncio
     async def test_streaming_response_buffer(self):
@@ -575,7 +584,7 @@ class TestConvertBufferToPdfStream:
             with pytest.raises(HTTPException) as exc:
                 await convert_buffer_to_pdf_stream(buffer, "file.pptx", "pptx")
             assert exc.value.status_code == HttpStatusCode.INTERNAL_SERVER_ERROR.value
-            assert "Unsupported buffer type" in exc.value.detail
+            assert exc.value.detail == action_failed("open this file")
 
     @pytest.mark.asyncio
     async def test_pdf_path_not_found_fallback_to_listdir(self):
@@ -704,7 +713,7 @@ class TestHandleOauthConfigCreation:
             base_url="http://localhost",
             logger=logging.getLogger("test"),
         )
-        assert result is None
+        assert result.app_id is None
 
     @pytest.mark.asyncio
     async def test_no_credentials_with_existing_id_returns_id(self):
@@ -723,7 +732,7 @@ class TestHandleOauthConfigCreation:
                 base_url="http://localhost",
                 logger=logging.getLogger("test"),
             )
-        assert result == "existing-id"
+        assert result.app_id == "existing-id"
 
     @pytest.mark.asyncio
     async def test_no_credentials_no_id_returns_none(self):
@@ -742,7 +751,7 @@ class TestHandleOauthConfigCreation:
                 base_url="http://localhost",
                 logger=logging.getLogger("test"),
             )
-        assert result is None
+        assert result.app_id is None
 
     @pytest.mark.asyncio
     async def test_new_config_creation(self):
@@ -768,7 +777,7 @@ class TestHandleOauthConfigCreation:
                 base_url="http://localhost",
                 logger=logging.getLogger("test"),
             )
-        assert result == "new-id"
+        assert result.app_id == "new-id"
         mock_conflict.assert_called_once()
         mock_create.assert_awaited_once()
 
@@ -799,7 +808,7 @@ class TestHandleOauthConfigCreation:
                 base_url="http://localhost",
                 logger=logging.getLogger("test"),
             )
-        assert result == "oauth-1"
+        assert result.app_id == "oauth-1"
         # Name didn't change, so no conflict check on update
         mock_conflict.assert_not_called()
 
@@ -830,7 +839,7 @@ class TestHandleOauthConfigCreation:
                 base_url="http://localhost",
                 logger=logging.getLogger("test"),
             )
-        assert result == "oauth-1"
+        assert result.app_id == "oauth-1"
         mock_conflict.assert_called_once()
         # Verify exclude_index was passed
         _, kwargs = mock_conflict.call_args
@@ -862,7 +871,7 @@ class TestHandleOauthConfigCreation:
                 base_url="http://localhost",
                 logger=logging.getLogger("test"),
             )
-        assert result == "new-id"
+        assert result.app_id == "new-id"
         mock_conflict.assert_called_once()
         # oauth_app_id should have been reset to None for the create call
         call_kwargs = mock_create.call_args[1]
@@ -895,7 +904,7 @@ class TestHandleOauthConfigCreation:
                 base_url="http://localhost",
                 logger=logging.getLogger("test"),
             )
-        assert result == "oauth-1"
+        assert result.app_id == "oauth-1"
         # Verify create was called with existing name
         call_kwargs = mock_create.call_args[1]
         assert call_kwargs["instance_name"] == "Existing Name" or mock_create.call_args[0][2] == "Existing Name"
@@ -924,7 +933,7 @@ class TestHandleOauthConfigCreation:
                 base_url="http://localhost",
                 logger=logging.getLogger("test"),
             )
-        assert result == "new-id"
+        assert result.app_id == "new-id"
 
 
 # ============================================================================
@@ -958,7 +967,7 @@ class TestStreamRecordInternalEdgeCases:
             "isActive": True if has_connector_obj else False,
         }
 
-        async def _get_doc(doc_id, collection):
+        async def _get_doc(doc_id, collection, *, raise_on_error=False):
             if collection == CollectionNames.ORGS.value:
                 return {"_key": "org-1"}
             return connector_instance_doc
@@ -1011,24 +1020,25 @@ class TestStreamRecordInternalEdgeCases:
 
         with (
             patch(f"{_ROUTER}.generate_jwt", new_callable=AsyncMock, return_value="storage-token") as mock_generate_jwt,
-            patch(f"{_ROUTER}.make_api_call", new_callable=AsyncMock, return_value={"data": b"file-bytes"}),
+            patch(f"{_ROUTER}.relay_stored_file", new_callable=AsyncMock, return_value=Response(content=b"file-bytes")) as relay,
         ):
             result = await stream_record_internal(
                 req, "rec-1", graph_provider, config_service, claims=self._CLAIMS
             )
-        assert isinstance(result, Response)
+        assert isinstance(result, Response) and result.body == b"file-bytes"
         mock_generate_jwt.assert_awaited_once_with(
             config_service, {"orgId": "org-1", "scopes": ["storage:token"]}
         )
+        assert relay.await_args.args[1] == "storage-token"
 
     @pytest.mark.asyncio
     async def test_knowledge_base_stream_dict_response(self):
-        """KB stream with dict data -> extracts buffer."""
+        """The KB stream relays what the storage helper answers, status and body untouched."""
         req, config_service, graph_provider = self._kb_setup()
 
         with (
             patch(f"{_ROUTER}.generate_jwt", new_callable=AsyncMock, return_value="token"),
-            patch(f"{_ROUTER}.make_api_call", new_callable=AsyncMock, return_value={"data": {"data": [0x50, 0x44, 0x46]}}),
+            patch(f"{_ROUTER}.relay_stored_file", new_callable=AsyncMock, return_value=Response(content=b"PDF")),
         ):
             result = await stream_record_internal(
                 req, "rec-1", graph_provider, config_service, claims=self._CLAIMS
@@ -1081,7 +1091,7 @@ class TestStreamRecordInternalEdgeCases:
         """Connector instance deleted -> 404."""
         record = _mock_record(org_id="org-1")
 
-        async def get_doc_side_effect(doc_id, collection):
+        async def get_doc_side_effect(doc_id, collection, *, raise_on_error=False):
             if collection == CollectionNames.ORGS.value:
                 return {"_key": "org-1"}
             return None  # connector not found
@@ -1142,12 +1152,13 @@ class TestStreamRecordInternalEdgeCases:
     @pytest.mark.asyncio
     async def test_unexpected_error_raises_500(self):
         """Generic exception -> 500."""
-        graph_provider = AsyncMock()
-        graph_provider.get_record_by_id = AsyncMock(side_effect=RuntimeError("boom"))
+        req, _, config_service, graph_provider = self._setup()
 
-        with pytest.raises(HTTPException) as exc:
+        with patch(
+            "app.connectors.api.router._get_streaming_connector", AsyncMock(side_effect=RuntimeError("boom"))
+        ), pytest.raises(HTTPException) as exc:
             await stream_record_internal(
-                MagicMock(), "rec-1", graph_provider, AsyncMock(), claims=self._CLAIMS
+                req, "rec-1", graph_provider, config_service, claims=self._CLAIMS
             )
         assert exc.value.status_code == HttpStatusCode.INTERNAL_SERVER_ERROR.value
 
@@ -1177,7 +1188,7 @@ class TestDownloadFileDeepPaths:
 
         signed_url_handler = MagicMock()
         signed_url_handler.validate_token = MagicMock(return_value=SimpleNamespace(
-            user_id="u1", record_id="rec-1",
+            user_id="u1", record_id="rec-1", additional_claims={"org_id": "org-1"},
         ))
 
         req = MagicMock()
@@ -1251,7 +1262,7 @@ class TestDownloadFileDeepPaths:
         req, handler, gp, record = self._setup()
 
         call_count = [0]
-        async def get_doc(doc_id, collection):
+        async def get_doc(doc_id, collection, *, raise_on_error=False):
             call_count[0] += 1
             if collection == CollectionNames.ORGS.value:
                 return {"_key": "org-1"}
@@ -1312,7 +1323,7 @@ class TestStreamRecordDeepPaths:
             "isActive": True if has_connector_obj else False,
         }
 
-        async def _get_doc(doc_id, collection):
+        async def _get_doc(doc_id, collection, *, raise_on_error=False):
             if collection == CollectionNames.ORGS.value:
                 return {"_key": "org-1"}
             return connector_instance_doc
@@ -1320,7 +1331,7 @@ class TestStreamRecordDeepPaths:
         graph_provider = AsyncMock()
         graph_provider.get_record_by_id = AsyncMock(return_value=record)
         graph_provider.get_document = AsyncMock(side_effect=_get_doc)
-        graph_provider.check_record_access_with_details = AsyncMock(return_value=True)
+        InMemoryRecordAccess().readable("u1", "org-1", "rec-1").serve(graph_provider)
 
         config_service = AsyncMock()
 
@@ -1431,35 +1442,48 @@ class TestStreamRecordDeepPaths:
         assert exc.value.status_code == HttpStatusCode.NOT_FOUND.value
 
     @pytest.mark.asyncio
-    async def test_org_mismatch_retries_with_record_org(self):
-        """JWT org_id differs from record org_id -> retry with record's org."""
+    async def test_org_mismatch_is_404_without_widening(self):
+        """JWT org_id differs from record org_id -> 404; the record's org is never used."""
         req, record, gp, cs, conn_obj = self._setup(is_google=False)
         record.org_id = "org-2"
-
-        call_count = [0]
-        async def get_doc(doc_id, collection):
-            call_count[0] += 1
-            if collection == CollectionNames.ORGS.value:
-                return {"_key": doc_id}
-            return {"_key": "conn-1", "name": "Drive", "type": "GD", "isActive": True}
-
-        gp.get_document = AsyncMock(side_effect=get_doc)
-
-        from app.connectors.api.router import stream_record
-        result = await stream_record(req, "rec-1", convertTo=None, version=None, graph_provider=gp, config_service=cs)
-        # Should have fetched org-2 after mismatch
-        assert call_count[0] >= 2
-
-    @pytest.mark.asyncio
-    async def test_access_denied_raises_403(self):
-        """User has no access to record -> 403."""
-        req, record, gp, cs, conn_obj = self._setup()
-        gp.check_record_access_with_details = AsyncMock(return_value=False)
+        access = InMemoryRecordAccess().readable("u1", "org-1", "rec-1")
+        access.serve(gp)
 
         from app.connectors.api.router import stream_record
         with pytest.raises(HTTPException) as exc:
             await stream_record(req, "rec-1", convertTo=None, version=None, graph_provider=gp, config_service=cs)
-        assert exc.value.status_code == HttpStatusCode.FORBIDDEN.value
+        assert exc.value.status_code == HttpStatusCode.NOT_FOUND.value
+        assert access.asked_about == []
+        org_lookups = [
+            c for c in gp.get_document.await_args_list
+            if CollectionNames.ORGS.value in c.args
+        ]
+        assert all("org-2" not in c.args for c in org_lookups)
+
+    @pytest.mark.asyncio
+    async def test_record_without_org_is_404(self):
+        """A record with no org_id cannot be confined to the caller's org -> 404."""
+        req, record, gp, cs, conn_obj = self._setup(is_google=False)
+        record.org_id = ""
+        access = InMemoryRecordAccess().readable("u1", "org-1", "rec-1")
+        access.serve(gp)
+
+        from app.connectors.api.router import stream_record
+        with pytest.raises(HTTPException) as exc:
+            await stream_record(req, "rec-1", convertTo=None, version=None, graph_provider=gp, config_service=cs)
+        assert exc.value.status_code == HttpStatusCode.NOT_FOUND.value
+        assert access.asked_about == []
+
+    @pytest.mark.asyncio
+    async def test_access_denied_raises_404(self) -> None:
+        """User has no access to record -> 404."""
+        req, record, gp, cs, conn_obj = self._setup()
+        InMemoryRecordAccess().user("u1", "org-1").record("rec-1", "org-1").serve(gp)
+
+        from app.connectors.api.router import stream_record
+        with pytest.raises(HTTPException) as exc:
+            await stream_record(req, "rec-1", convertTo=None, version=None, graph_provider=gp, config_service=cs)
+        assert exc.value.status_code == HttpStatusCode.NOT_FOUND.value
 
     @pytest.mark.asyncio
     async def test_connector_disabled_raises_unhealthy(self):
@@ -1495,7 +1519,7 @@ class TestStreamRecordDeepPaths:
         req, record, gp, cs, conn_obj = self._setup()
 
         call_count = [0]
-        async def get_doc(doc_id, collection):
+        async def get_doc(doc_id, collection, *, raise_on_error=False):
             call_count[0] += 1
             if collection == CollectionNames.ORGS.value:
                 return {"_key": "org-1"}
@@ -1534,11 +1558,115 @@ class TestStreamRecordDeepPaths:
 
     @pytest.mark.asyncio
     async def test_outer_generic_exception_raises_500(self):
-        """Top-level generic exception -> 500."""
+        """Top-level generic exception -> 500 (a failed access check is a 503: test_record_read_outage.py)."""
         req, record, gp, cs, conn_obj = self._setup()
-        gp.get_record_by_id = AsyncMock(side_effect=RuntimeError("db down"))
 
+        from app.connectors.api import router as router_mod
         from app.connectors.api.router import stream_record
-        with pytest.raises(HTTPException) as exc:
+        with patch.object(router_mod, "refuse_outside_connection", new=AsyncMock(side_effect=RuntimeError("boom"))), \
+                pytest.raises(HTTPException) as exc:
             await stream_record(req, "rec-1", convertTo=None, version=None, graph_provider=gp, config_service=cs)
         assert exc.value.status_code == HttpStatusCode.INTERNAL_SERVER_ERROR.value
+
+
+# ============================================================================
+# get_record_stream — multipart filename hardening (GHSA-6m7x-v2x9-47jv,
+# GHSA-f5vc-fp3q-27q7, GHSA-xxg6-rf88-hf87), exercised over HTTP so the raw
+# Content-Disposition filename reaches the handler exactly as a client sends it.
+# ============================================================================
+
+
+def _convert_client() -> TestClient:
+    app = FastAPI()
+    app.add_api_route("/api/v1/record/buffer/convert", get_record_stream, methods=["POST"])
+    return TestClient(app)
+
+
+def _multipart(filename: str, content: bytes) -> tuple[bytes, str]:
+    """Hand-built body so an empty or path-like filename is sent verbatim."""
+    boundary = "pipeshub-test-boundary"
+    head = (
+        f"--{boundary}\r\n"
+        f'Content-Disposition: form-data; name="file"; filename="{filename}"\r\n'
+        "Content-Type: application/octet-stream\r\n\r\n"
+    ).encode()
+    return head + content + f"\r\n--{boundary}--\r\n".encode(), f"multipart/form-data; boundary={boundary}"
+
+
+def _post_convert(filename: str, content: bytes = b"pptx-bytes") -> httpx.Response:
+    body, content_type = _multipart(filename, content)
+    return _convert_client().post(
+        "/api/v1/record/buffer/convert",
+        params={"to": MimeTypes.PDF.value},
+        content=body,
+        headers={"Content-Type": content_type},
+    )
+
+
+class TestConvertRouteFilenameHardening:
+    @pytest.mark.parametrize(
+        "bad_name",
+        ["../../outside.pptx", "/tmp/abs.pptx", "..\\..\\win.pptx", "%2e%2e/enc.pptx", ""],
+    )
+    def test_path_like_or_empty_filename_is_400_and_nothing_is_written_or_run(self, bad_name):
+        opened: list[str] = []
+        real_open = open
+
+        def spy_open(path, *args, **kwargs) -> io.IOBase:
+            if isinstance(path, str) and args and "w" in args[0]:
+                opened.append(path)
+            return real_open(path, *args, **kwargs)
+
+        with (
+            patch("asyncio.create_subprocess_exec", new_callable=AsyncMock) as exec_mock,
+            patch("builtins.open", side_effect=spy_open),
+        ):
+            resp = _post_convert(bad_name)
+
+        assert resp.status_code == HttpStatusCode.BAD_REQUEST.value, resp.text
+        assert opened == []
+        exec_mock.assert_not_called()
+
+    def test_disallowed_extension_is_400(self):
+        with patch("asyncio.create_subprocess_exec", new_callable=AsyncMock) as exec_mock:
+            resp = _post_convert("deck.exe")
+        assert resp.status_code == HttpStatusCode.BAD_REQUEST.value
+        exec_mock.assert_not_called()
+
+    def test_normal_filename_converts_from_a_random_path_inside_tmpdir(self):
+        commands: list[tuple[str, ...]] = []
+
+        async def fake_libreoffice(*cmd, **_kwargs) -> AsyncMock:
+            commands.append(cmd)
+            outdir = cmd[cmd.index("--outdir") + 1]
+            input_path = cmd[-1]
+            assert os.path.isfile(input_path)
+            with open(input_path, "rb") as f:
+                assert f.read() == b"pptx-bytes"
+            pdf_name = os.path.splitext(os.path.basename(input_path))[0] + ".pdf"
+            with open(os.path.join(outdir, pdf_name), "wb") as f:
+                f.write(b"%PDF-1.4 fake")
+            proc = AsyncMock()
+            proc.communicate = AsyncMock(return_value=(b"", b""))
+            proc.returncode = 0
+            return proc
+
+        with patch("asyncio.create_subprocess_exec", side_effect=fake_libreoffice):
+            resp = _post_convert("deck.pptx")
+
+        assert resp.status_code == HttpStatusCode.OK.value, resp.text
+        assert resp.content == b"%PDF-1.4 fake"
+        assert resp.headers["content-disposition"] == 'attachment; filename="deck.pdf"'
+
+        assert len(commands) == 1
+        cmd = commands[0]
+        outdir = cmd[cmd.index("--outdir") + 1]
+        input_path = cmd[-1]
+        assert os.path.dirname(os.path.realpath(input_path)) == os.path.realpath(outdir)
+        assert os.path.realpath(outdir).startswith(os.path.realpath(tempfile.gettempdir()))
+        assert re.fullmatch(r"[0-9a-f]{32}\.pptx", os.path.basename(input_path))
+        assert "deck" not in os.path.basename(input_path)
+        profile_args = [a for a in cmd if a.startswith("-env:UserInstallation=")]
+        assert profile_args == [
+            "-env:UserInstallation=" + Path(os.path.join(outdir, ".libreoffice-profile")).as_uri()
+        ]

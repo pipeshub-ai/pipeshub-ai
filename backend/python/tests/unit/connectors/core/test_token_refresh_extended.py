@@ -16,6 +16,18 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 
 
+@pytest.fixture(autouse=True)
+def _refresh_lock_stays_held(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The config mocks here keep no lock key, so the shared refresh lock would read as lost before every save. The lock
+    itself is tested in tests/unit/utils/test_cluster_refresh_lock.py and test_refresh_persist_guards.py."""
+    from app.utils.cluster_refresh_lock import HeldLock
+
+    async def held(_self: HeldLock) -> bool:
+        return True
+
+    monkeypatch.setattr(HeldLock, "held", held)
+
+
 def _make_service():
     """Create a TokenRefreshService with mocked dependencies."""
     from app.connectors.core.base.token_service.token_refresh_service import (
@@ -214,10 +226,9 @@ class TestBuildOAuthFlowFromAuthConfig:
 
 class TestBuildCompleteOAuthConfigSharedPath:
     @pytest.mark.asyncio
-    async def test_shared_config_propagates_instance_url_for_ee(self):
-        """GitLab EE with shared OAuth config: instanceUrl from auth_config must
-        be carried into the resulting oauth_flow_config so get_oauth_config()
-        can swap the SaaS host out for the user's instance during refresh."""
+    async def test_instance_url_only_on_auth_config_is_not_used_with_shared_app(self):
+        """With a shared OAuth app, the host for a refresh comes from the app. A value
+        kept only on the connector must not send the app's secret somewhere else."""
         svc, _, _ = _make_service()
         shared_oauth_config = {
             "_id": "oauth-shared-1",
@@ -233,7 +244,7 @@ class TestBuildCompleteOAuthConfigSharedPath:
             "instanceUrl": "https://gitlab.mycompany.com",
         }
         result = await svc._build_complete_oauth_config("conn1", "GITLAB", auth_config)
-        assert result["instanceUrl"] == "https://gitlab.mycompany.com"
+        assert "instanceUrl" not in result
         assert result["clientId"] == "cid"
         assert result["clientSecret"] == "csecret"
 
@@ -282,7 +293,7 @@ class TestBuildCompleteOAuthConfigSharedPath:
         assert result["instanceUrl"] == "https://git.acmecorp.com"
 
     @pytest.mark.asyncio
-    async def test_instance_url_on_auth_config_overrides_shared(self):
+    async def test_instance_url_on_auth_config_does_not_override_shared(self):
         svc, _, _ = _make_service()
         shared_oauth_config = {
             "_id": "oauth-shared-1",
@@ -302,7 +313,7 @@ class TestBuildCompleteOAuthConfigSharedPath:
             "instanceUrl": "https://instance.example.com",
         }
         result = await svc._build_complete_oauth_config("conn1", "GITLAB", auth_config)
-        assert result["instanceUrl"] == "https://instance.example.com"
+        assert result["instanceUrl"] == "https://shared.example.com"
 
 
 # ============================================================================
@@ -367,11 +378,11 @@ class TestRefreshAllTokens:
             mock_internal.assert_awaited_once()
 
 
-from app.connectors.core.base.token_service.token_refresh_service import (  # noqa: E402
-    MAX_REFRESH_TOKEN_INVALID_FAILURES,
-)
 from app.connectors.core.base.token_service.oauth_service import (  # noqa: E402
     RefreshTokenInvalidError,
+)
+from app.connectors.core.base.token_service.token_refresh_service import (  # noqa: E402
+    MAX_REFRESH_TOKEN_INVALID_FAILURES,
 )
 
 
@@ -385,6 +396,8 @@ class TestConcurrentRefreshRace:
     def _rotating_config_service(store):
         """Config service whose stored credentials rotate on every set_config."""
         cs = MagicMock()
+        cs.create_config_if_absent = AsyncMock(return_value=True)  # the shared refresh lock, free
+        cs.delete_config = AsyncMock(return_value=True)
 
         async def _get(key, **_kwargs):
             return {
@@ -417,7 +430,7 @@ class TestConcurrentRefreshRace:
 
         calls = []
 
-        async def _refresh(used_token):
+        async def _refresh(used_token, **_kwargs):
             calls.append(used_token)
             if used_token != store["credentials"]["refresh_token"]:
                 raise RefreshTokenInvalidError("refresh token is invalid")

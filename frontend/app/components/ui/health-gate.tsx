@@ -3,7 +3,7 @@
 import { useEffect, useRef } from 'react';
 import { useRouter } from 'next/navigation';
 import { useTranslation } from 'react-i18next';
-import { Flex, Text, Heading } from '@radix-ui/themes';
+import { Flex, Text, Heading, Button } from '@radix-ui/themes';
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
 import { LottieLoader } from '@/app/components/ui/lottie-loader';
 import {
@@ -14,13 +14,14 @@ import {
   selectInfraServices,
   selectInfraServiceNames,
   APP_SERVICE_LABELS,
-  formatServiceList,
   type AppServices,
   type InfraServices,
 } from '@/lib/store/services-health-store';
 import { toast } from '@/lib/store/toast-store';
 import { useUserStore, selectIsAdmin } from '@/lib/store/user-store';
 import { useFeatureFlagsStore } from '@/lib/store/feature-flags-store';
+import { useShouldPollServiceHealth, logoutAndRedirect, logoutFromWorkspaceMenu } from '@/config';
+import { isElectron } from '@/lib/electron';
 
 const CRITICAL_APP_SERVICES = new Set(['query', 'connector']);
 const NON_CRITICAL_TOAST_INTERVAL = 60 * 60 * 1000; // 1 hour
@@ -57,15 +58,32 @@ function classifyUnhealthyServices(
   return { critical, nonCritical };
 }
 
+/**
+ * The app shell (and its workspace menu) is hidden behind this screen, so it
+ * must carry its own way out: a dead desktop server URL would otherwise trap
+ * the user here with no logout and no way to point at another server.
+ */
+function leaveUnreachableServer(): void {
+  // The flag is global; left false, the next HealthGate mount (after signing in
+  // to another server) would block until the first retry succeeds.
+  useServicesHealthStore.setState({ apiServerReachable: true });
+  if (isElectron()) {
+    logoutFromWorkspaceMenu();
+  } else {
+    logoutAndRedirect();
+  }
+}
+
 function BackendUnavailableScreen() {
   const { t } = useTranslation();
+  const electron = isElectron();
 
   return (
     <Flex
       align="center"
       justify="center"
+      className="viewport-height"
       style={{
-        height: '100vh',
         width: '100%',
         backgroundColor: 'var(--olive-2)',
       }}
@@ -86,26 +104,39 @@ function BackendUnavailableScreen() {
             backgroundColor: 'var(--amber-a3)',
           }}
         >
-          <MaterialIcon name="cloud_off" size={32} color="var(--amber-9)" />
+          <MaterialIcon name="cloud_off" size={32} color="var(--amber-11)" />
         </Flex>
 
         <Heading size="5" style={{ color: 'var(--slate-12)' }}>
           {t('healthGate.title')}
         </Heading>
 
-        <Text size="2" style={{ color: 'var(--slate-10)', lineHeight: 1.6 }}>
+        <Text size="2" style={{ color: 'var(--slate-11)', lineHeight: 1.6 }}>
           {t('healthGate.description')}
         </Text>
 
-        <Text size="2" style={{ color: 'var(--slate-10)', lineHeight: 1.6 }}>
+        <Text size="2" style={{ color: 'var(--slate-11)', lineHeight: 1.6 }}>
           {t('healthGate.contactAdmin')}
         </Text>
 
         <LottieLoader variant="loader" size={48} />
+
+        <Button
+          type="button"
+          size="2"
+          variant="soft"
+          onClick={leaveUnreachableServer}
+          style={{ cursor: 'pointer' }}
+        >
+          {electron ? t('electron.serverUrlSetup.changeServer') : t('workspaceMenu.logOut')}
+        </Button>
       </Flex>
     </Flex>
   );
 }
+
+/** How old the feature flags may be before a return to the tab reads them again. */
+const FEATURE_FLAGS_MAX_AGE_MS = 60_000;
 
 /**
  * Non-blocking health monitor for the authenticated app, with a blocking
@@ -123,7 +154,9 @@ function BackendUnavailableScreen() {
  */
 export function HealthGate({ children }: { children: React.ReactNode }) {
   const router = useRouter();
+  const { t, i18n } = useTranslation();
   const isAdmin = useUserStore(selectIsAdmin);
+  const shouldPoll = useShouldPollServiceHealth();
 
   const startBackgroundPolling = useServicesHealthStore((s) => s.startBackgroundPolling);
   const stopBackgroundPolling = useServicesHealthStore((s) => s.stopBackgroundPolling);
@@ -140,10 +173,30 @@ export function HealthGate({ children }: { children: React.ReactNode }) {
   const retryTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const wasUnreachableRef = useRef(false);
 
-  // ── Start background polling on mount ────────────────────────────────────
   useEffect(() => {
-    startBackgroundPolling();
     fetchFeatureFlags();
+  }, [fetchFeatureFlags]);
+
+  // An admin may turn a Labs feature on or off while this tab is open. Coming back to the tab reads
+  // the flags again, at most once a minute, so what the page offers follows the switch without a reload.
+  useEffect(() => {
+    if (typeof document === 'undefined') return;
+    const refresh = () => {
+      if (document.visibilityState !== 'visible') return;
+      void useFeatureFlagsStore.getState().refreshIfStale(FEATURE_FLAGS_MAX_AGE_MS);
+    };
+    document.addEventListener('visibilitychange', refresh);
+    window.addEventListener('focus', refresh);
+    return () => {
+      document.removeEventListener('visibilitychange', refresh);
+      window.removeEventListener('focus', refresh);
+    };
+  }, []);
+
+  // ── Background polling, only while this user is allowed to watch health ──
+  useEffect(() => {
+    if (!shouldPoll) return;
+    startBackgroundPolling();
     return () => {
       stopBackgroundPolling();
       if (criticalToastIdRef.current) {
@@ -151,7 +204,7 @@ export function HealthGate({ children }: { children: React.ReactNode }) {
         criticalToastIdRef.current = null;
       }
     };
-  }, [startBackgroundPolling, stopBackgroundPolling, fetchFeatureFlags]);
+  }, [shouldPoll, startBackgroundPolling, stopBackgroundPolling]);
 
   // ── Refresh data on server recovery to clear stale state ────────────────
   useEffect(() => {
@@ -176,15 +229,19 @@ export function HealthGate({ children }: { children: React.ReactNode }) {
       return;
     }
 
+    // A retry that succeeds re-renders and cleans this effect up while it is still awaited:
+    // without the flag it would schedule one more timer that nothing ever clears.
+    let active = true;
     const scheduleRetry = () => {
       retryTimerRef.current = setTimeout(async () => {
         await retryServerConnection();
-        scheduleRetry();
+        if (active) scheduleRetry();
       }, SERVER_RETRY_INTERVAL);
     };
     scheduleRetry();
 
     return () => {
+      active = false;
       if (retryTimerRef.current) {
         clearTimeout(retryTimerRef.current);
         retryTimerRef.current = null;
@@ -223,21 +280,21 @@ export function HealthGate({ children }: { children: React.ReactNode }) {
       // member.
       const description =
         isAdmin === true
-          ? `Affected: ${critical.join(', ')}`
-          : "Some features are temporarily unavailable. We'll reconnect automatically; if it lasts, contact your admin.";
+          ? t('healthGate.toasts.affected', { services: critical.join(', ') })
+          : t('healthGate.toasts.featuresUnavailableReconnect');
       // The profile often resolves after the first failed health check, so the
       // action is set on every pass: an admin who was still "unknown" when the
       // toast appeared would otherwise never get the button.
       const adminAction =
         isAdmin === true
           ? {
-              label: 'View status',
+              label: t('healthGate.toasts.viewStatus'),
               onClick: () => router.push('/workspace/services'),
             }
           : undefined;
       if (criticalToastIdRef.current === null) {
         criticalToastIdRef.current = toast.error(
-          'Some services are unavailable',
+          t('healthGate.toasts.servicesUnavailableTitle'),
           {
             description,
             duration: null,
@@ -246,6 +303,7 @@ export function HealthGate({ children }: { children: React.ReactNode }) {
         );
       } else {
         toast.update(criticalToastIdRef.current, {
+          title: t('healthGate.toasts.servicesUnavailableTitle'),
           description,
           action: adminAction,
         });
@@ -262,12 +320,15 @@ export function HealthGate({ children }: { children: React.ReactNode }) {
         lastNonCriticalToastRef.current = now;
         toast.warning(
           isAdmin === true
-            ? `${formatServiceList(nonCritical)} ${nonCritical.length === 1 ? 'is' : 'are'} currently unavailable`
-            : 'Some features are temporarily unavailable',
+            ? t('healthGate.toasts.servicesDown', {
+                count: nonCritical.length,
+                services: new Intl.ListFormat(i18n.language, { type: 'conjunction' }).format(nonCritical),
+              })
+            : t('healthGate.toasts.featuresUnavailable'),
           {
             ...(isAdmin === true && {
               action: {
-                label: 'View status',
+                label: t('healthGate.toasts.viewStatus'),
                 onClick: () => router.push('/workspace/services'),
               },
             }),
@@ -275,7 +336,7 @@ export function HealthGate({ children }: { children: React.ReactNode }) {
         );
       }
     }
-  }, [apiServerReachable, backgroundCheckFailed, appServices, infraServices, infraServiceNames, isAdmin, router]);
+  }, [apiServerReachable, backgroundCheckFailed, appServices, infraServices, infraServiceNames, isAdmin, router, t, i18n.language]);
 
   if (!apiServerReachable) {
     return <BackendUnavailableScreen />;

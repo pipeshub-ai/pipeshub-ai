@@ -12,11 +12,14 @@ import { CrawlingWorkerService } from '../../../../src/modules/crawling_manager/
 import { ConnectorsCrawlingService } from '../../../../src/modules/crawling_manager/services/connectors/connectors'
 import { SyncEventProducer } from '../../../../src/modules/knowledge_base/services/sync_events.service'
 import { AuthMiddleware } from '../../../../src/libs/middlewares/auth.middleware'
+// The router resolves AuthMiddleware through src/config; bind it under that key.
+import { AuthMiddleware as ConfiguredAuthMiddleware } from '../../../../src/config'
 import { AuthTokenService } from '../../../../src/libs/services/authtoken.service'
 import { ErrorMiddleware } from '../../../../src/libs/middlewares/error.middleware'
 import { INVALID_PATH_SEGMENT_MESSAGE } from '../../../../src/libs/middlewares/safe-path-params.middleware'
 import { Logger } from '../../../../src/libs/services/logger.service'
 import { Users } from '../../../../src/modules/user_management/schema/users.schema'
+import { Org } from '../../../../src/modules/user_management/schema/org.schema'
 import { UserActivities } from '../../../../src/modules/auth/schema/userActivities.schema'
 import { OAuthTokenService } from '../../../../src/modules/oauth_provider/services/oauth_token.service'
 import { AppConfig } from '../../../../src/modules/tokens_manager/config/config'
@@ -28,6 +31,8 @@ import {
   errorMessage,
 } from '../../tokens_manager/routes/connectors-http-harness'
 import { FakeCrawlingQueue, FakeJob, FakeQueueStore, schedulerOver } from '../fake-crawling-queue'
+import { registerUpstreams } from '../../../../src/libs/http/upstream-call'
+import { registerAppUpstreams } from '../../../../src/modules/tokens_manager/config/config'
 
 const JWT_SECRET = 'connectors-http-test-jwt-secret'
 const SCOPED_JWT_SECRET = 'connectors-http-test-scoped-secret'
@@ -50,20 +55,22 @@ const ADMIN_B: FakeUser = { _id: '64b0000000000000000000b1', orgId: ORG_B, email
 const USERS = [ADMIN_A, MEMBER_A, OTHER_A, ADMIN_B]
 
 interface FakeConnector {
+  type: string
   orgId: string
   scope: 'team' | 'personal'
   createdBy: string
 }
 
+const CONNECTOR = 'Google Drive'
+
 /** What the connector service holds; it only ever shows a caller the connectors of their own org. */
 const CONNECTORS: Record<string, FakeConnector> = {
-  'drive-team': { orgId: ORG_A, scope: 'team', createdBy: ADMIN_A._id },
-  'drive-max': { orgId: ORG_A, scope: 'personal', createdBy: MEMBER_A._id },
-  'drive-olga': { orgId: ORG_A, scope: 'personal', createdBy: OTHER_A._id },
+  'drive-team': { type: CONNECTOR, orgId: ORG_A, scope: 'team', createdBy: ADMIN_A._id },
+  'drive-max': { type: CONNECTOR, orgId: ORG_A, scope: 'personal', createdBy: MEMBER_A._id },
+  'drive-olga': { type: CONNECTOR, orgId: ORG_A, scope: 'personal', createdBy: OTHER_A._id },
 }
 
 const BASE = '/api/v1/crawlingManager'
-const CONNECTOR = 'Google Drive'
 const TYPE = encodeURIComponent(CONNECTOR)
 
 const daily = (hour = 2, minute = 30) => ({
@@ -98,6 +105,9 @@ const query = <T>(value: T): Query<T> => {
 }
 
 describe('Crawling manager over HTTP', () => {
+  beforeEach(() => registerAppUpstreams(config))
+  afterEach(() => registerUpstreams({}))
+
   const backend = new FakeBackend()
   const tokens = new AuthTokenService(JWT_SECRET, SCOPED_JWT_SECRET)
   const oauthGrants = new Map<string, { userId: string; orgId: string; scope: string }>()
@@ -177,7 +187,7 @@ describe('Crawling manager over HTTP', () => {
       },
     } as unknown as OAuthTokenService
     const container = new Container()
-    container.bind(AuthMiddleware).toConstantValue(new AuthMiddleware(Logger.getInstance(), tokens, () => oauthService))
+    container.bind<AuthMiddleware>(ConfiguredAuthMiddleware).toConstantValue(new AuthMiddleware(Logger.getInstance(), tokens, () => oauthService))
     container.bind<AppConfig>('AppConfig').toConstantValue(config)
     container.bind(CrawlingSchedulerService).toConstantValue(service)
     const app = express()
@@ -213,6 +223,8 @@ describe('Crawling manager over HTTP', () => {
         ) ?? null,
       )) as unknown as typeof Users.findOne)
     sinon.stub(UserActivities, 'findOne').callsFake((() => query(null)) as unknown as typeof UserActivities.findOne)
+    // the worker binds a job's org only while the org exists and is active
+    sinon.stub(Org, 'findOne').callsFake((() => query({ _id: 'org' })) as unknown as typeof Org.findOne)
     backend.reset()
     stubConnectorService()
     store = new FakeQueueStore()
@@ -277,6 +289,13 @@ describe('Crawling manager over HTTP', () => {
       expect(await repeatables()).to.have.length(1)
     })
 
+    it('schedules under the connector type, whatever name the path carries', async () => {
+      const res = await send('POST', `/web.delete/drive-max/schedule`, session(MEMBER_A), daily())
+      expect(res.status).to.equal(201)
+      expect(res.body.data).to.include({ connector: CONNECTOR })
+      expect(pendingRuns().map((run) => run.data.connector)).to.deep.equal([CONNECTOR])
+    })
+
     it('lets a member schedule their own personal connector', async () => {
       const res = await send('POST', `/${TYPE}/drive-max/schedule`, session(MEMBER_A), daily())
       expect(res.status).to.equal(201)
@@ -332,10 +351,22 @@ describe('Crawling manager over HTTP', () => {
       await send('POST', `/${TYPE}/drive-olga/schedule`, session(OTHER_A), daily(6, 0))
 
       const res = await send('DELETE', '/schedule/all', session(MEMBER_A))
-      expect(res.status).to.equal(400)
-      expect(errorMessage(res)).to.equal('Admin access required')
+      expect(res.status).to.equal(403)
+      expect(errorMessage(res)).to.equal('You need admin access to do this. Ask an admin in your organisation.')
       expect(await repeatables()).to.have.length(2)
       expect(pendingRuns()).to.have.length(2)
+    })
+
+    it('does not let a member list every schedule in the org, but still shows them their own', async () => {
+      await send('POST', `/${TYPE}/drive-team/schedule`, session(ADMIN_A), daily())
+      await send('POST', `/${TYPE}/drive-max/schedule`, session(MEMBER_A), daily(6, 0))
+
+      const all = await send('GET', '/schedule/all', session(MEMBER_A))
+      expect(all.status).to.equal(403)
+      expect(errorMessage(all)).to.equal('You need admin access to do this. Ask an admin in your organisation.')
+
+      const own = await send('GET', `/${TYPE}/drive-max/schedule`, session(MEMBER_A))
+      expect(own.status).to.equal(200)
     })
   })
 
@@ -388,7 +419,7 @@ describe('Crawling manager over HTTP', () => {
       expect((status.body.data as { state: string }).state).to.equal('paused')
 
       const again = await send('POST', `/${TYPE}/drive-team/pause`, session(ADMIN_A))
-      expect(again.status).to.equal(400)
+      expect(again.status).to.equal(409)
       expect(errorMessage(again)).to.equal('Job is already paused')
 
       const resumed = await send('POST', `/${TYPE}/drive-team/resume`, session(ADMIN_A))
@@ -397,7 +428,7 @@ describe('Crawling manager over HTTP', () => {
       expect(pendingRuns()).to.have.length(1)
 
       const twice = await send('POST', `/${TYPE}/drive-team/resume`, session(ADMIN_A))
-      expect(twice.status).to.equal(400)
+      expect(twice.status).to.equal(409)
       expect(errorMessage(twice)).to.equal('No paused job found to resume')
     })
 
@@ -406,15 +437,15 @@ describe('Crawling manager over HTTP', () => {
       const off = daily()
       off.scheduleConfig.isEnabled = false
       const res = await send('POST', `/${TYPE}/drive-team/schedule`, session(ADMIN_A), off)
-      expect(res.status).to.equal(400)
-      expect(errorMessage(res)).to.equal('Cannot schedule a disabled job')
+      expect(res.status).to.equal(200)
+      expect(res.body).to.deep.include({ success: true, message: 'Schedule turned off', data: null })
       expect(await repeatables()).to.have.length(0)
       expect(pendingRuns()).to.have.length(0)
     })
 
     it('says there is nothing to pause when no schedule exists', async () => {
       const res = await send('POST', `/${TYPE}/drive-team/pause`, session(ADMIN_A))
-      expect(res.status).to.equal(400)
+      expect(res.status).to.equal(404)
       expect(errorMessage(res)).to.equal('No active job found to pause')
     })
 
@@ -662,6 +693,47 @@ describe('Crawling manager over HTTP', () => {
       const res = await send('DELETE', '/schedule/all', session(ADMIN_A))
       expect(res.status).to.equal(200)
     })
+
+    it('counts a schedule whose run is due but not yet picked up', async () => {
+      await scheduleBothAndPromote()
+      const res = await send('GET', '/stats', session(ADMIN_A))
+      expect(res.status).to.equal(200)
+      expect(res.body.data).to.include({ repeatable: 1 })
+    })
+  })
+
+  describe('queue statistics', () => {
+    it("counts only the caller's own org, even when another org picked the same time", async () => {
+      await send('POST', `/${TYPE}/drive-team/schedule`, session(ADMIN_A), daily())
+      await send('POST', `/${TYPE}/drive-max/schedule`, session(MEMBER_A), daily(6, 0))
+      await scheduler.scheduleJob(CONNECTOR, 'globex-drive', daily().scheduleConfig as never, ORG_B, ADMIN_B._id)
+
+      const globex = await send('GET', '/stats', session(ADMIN_B))
+      expect(globex.status).to.equal(200)
+      expect(globex.body.data).to.include({ delayed: 1, repeatable: 1, total: 1 })
+
+      const acme = await send('GET', '/stats', session(ADMIN_A))
+      expect(acme.body.data).to.include({ delayed: 2, repeatable: 2, total: 2 })
+    })
+
+    it("lets a member read their own org's counts", async () => {
+      await send('POST', `/${TYPE}/drive-team/schedule`, session(ADMIN_A), daily())
+      await scheduler.scheduleJob(CONNECTOR, 'globex-drive', daily(4, 0).scheduleConfig as never, ORG_B, ADMIN_B._id)
+
+      const res = await send('GET', '/stats', session(MEMBER_A))
+      expect(res.status).to.equal(200)
+      expect(res.body.data).to.include({ delayed: 1, repeatable: 1, total: 1 })
+    })
+
+    it('counts a paused schedule only in its own org', async () => {
+      await send('POST', `/${TYPE}/drive-team/schedule`, session(ADMIN_A), daily())
+      expect((await send('POST', `/${TYPE}/drive-team/pause`, session(ADMIN_A))).status).to.equal(200)
+
+      const acme = await send('GET', '/stats', session(ADMIN_A))
+      expect(acme.body.data).to.include({ paused: 1, repeatable: 0, total: 1 })
+      const globex = await send('GET', '/stats', session(ADMIN_B))
+      expect(globex.body.data).to.include({ paused: 0, total: 0 })
+    })
   })
 
   describe('when something goes wrong', () => {
@@ -775,6 +847,17 @@ describe('Crawling manager over HTTP', () => {
       expect(pendingRuns()).to.have.length(0)
     })
 
+    it('refuses with 409 while the previous one-time run is still going, and queues nothing', async () => {
+      await send('POST', `/${TYPE}/drive-team/schedule`, session(ADMIN_A), once(new Date(Date.now() + 60_000)))
+      const [first] = pendingRuns()
+      first!.state = 'active' // a worker took it and is still running it
+
+      const res = await send('POST', `/${TYPE}/drive-team/schedule`, session(ADMIN_A), once(new Date(Date.now() + 2 * 60 * 60 * 1000)))
+      expect(res.status).to.equal(409)
+      expect(errorMessage(res)).to.include('wait for it to finish')
+      expect(pendingRuns()).to.have.length(0)
+    })
+
     it('does not treat a finished one-time run as cleared when its state cannot be read', async () => {
       await send('POST', `/${TYPE}/drive-team/schedule`, session(ADMIN_A), once(new Date(Date.now() + 60_000)))
       const [first] = pendingRuns()
@@ -792,8 +875,63 @@ describe('Crawling manager over HTTP', () => {
         body: { detail: 'arangodb: connection refused at arango-0.internal:8529' },
       })
       const res = await send('POST', `/${TYPE}/drive-team/schedule`, session(ADMIN_A), daily())
-      expect(res.status).to.equal(500)
+      expect(res.status).to.equal(502)
       expect(errorMessage(res)).to.not.include('arango')
+      expect(errorMessage(res)).to.include('tried to load this connector')
+      expect(await repeatables()).to.have.length(0)
+    })
+  })
+
+  describe('when the connector service answers the connector read', () => {
+    const readAnswers = (id: string, status: number, body?: Record<string, unknown>) =>
+      backend.on('GET', `/api/v1/connectors/${id}`, body === undefined ? { status, raw: '' } : { status, body })
+    const withConnector = (id: string) => ({ success: true, connector: { _key: id, ...CONNECTORS[id] } })
+
+    for (const status of [201, 202, 203]) {
+      it(`schedules the job when the read answers ${status} with the connector`, async () => {
+        readAnswers('drive-team', status, withConnector('drive-team'))
+        const res = await send('POST', `/${TYPE}/drive-team/schedule`, session(ADMIN_A), daily())
+        expect(res.status, errorMessage(res)).to.equal(201)
+        expect(await repeatables()).to.have.length(1)
+      })
+    }
+
+    it('reads the schedule when the read answers 201', async () => {
+      readAnswers('drive-team', 201, withConnector('drive-team'))
+      const res = await send('GET', `/${TYPE}/drive-team/schedule`, session(ADMIN_A))
+      expect(res.status).to.equal(404)
+      expect(res.body.message).to.equal('No scheduled job found for this connector')
+    })
+
+    for (const id of ['drive-team', 'drive-olga']) {
+      it(`still checks access on a 201: a member cannot schedule ${id}`, async () => {
+        readAnswers(id, 201, withConnector(id))
+        const res = await send('POST', `/${TYPE}/${id}/schedule`, session(MEMBER_A), daily())
+        expect(res.status).to.equal(403)
+        expect(errorMessage(res)).to.equal('You are not authorized to schedule this connector')
+        expect(await repeatables()).to.have.length(0)
+      })
+    }
+
+    for (const [what, status, body] of [
+      ['a 204 with no body', 204, undefined],
+      ['a 200 without the connector', 200, { success: true }],
+    ] as const) {
+      it(`refuses ${what} and queues nothing`, async () => {
+        readAnswers('drive-team', status, body)
+        const res = await send('POST', `/${TYPE}/drive-team/schedule`, session(ADMIN_A), daily())
+        expect(res.status).to.equal(500)
+        expect((res.body.error as { code?: string }).code).to.equal('HTTP_INTERNAL_SERVER_ERROR')
+        expect(errorMessage(res)).to.equal('Failed to fetch connector state')
+        expect(await repeatables()).to.have.length(0)
+      })
+    }
+
+    it("relays the service's words for a 404 and queues nothing", async () => {
+      readAnswers('drive-team', 404, { detail: 'This connector was not found.' })
+      const res = await send('POST', `/${TYPE}/drive-team/schedule`, session(ADMIN_A), daily())
+      expect(res.status).to.equal(404)
+      expect(errorMessage(res)).to.equal('This connector was not found.')
       expect(await repeatables()).to.have.length(0)
     })
   })

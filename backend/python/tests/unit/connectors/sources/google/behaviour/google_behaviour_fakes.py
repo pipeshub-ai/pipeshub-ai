@@ -23,15 +23,27 @@ import re
 from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING, Any, Optional
+from types import SimpleNamespace
+from typing import TYPE_CHECKING, Any
 from urllib.parse import parse_qs, unquote, urlsplit
 
 import httplib2
 
+from app.connectors.core.base.connector.source_user_listing import Presence
+from app.connectors.core.base.data_processor.data_source_entities_processor import (
+    AuthenticatorLink,
+    AuthenticatorLinkResult,
+)
+from app.models.entities import Record
+from app.models.permission import EntityType, PermissionType
+from app.services.graph_db.common.record_visibility import (
+    RecordVisibility,
+    is_live_record,
+    matches_visibility,
+)
+
 if TYPE_CHECKING:
     import pytest
-
-    from app.models.entities import Record
 
 TOKEN_URI = "https://oauth2.googleapis.com/token"
 TOKEN_HOST = "oauth2.googleapis.com"
@@ -39,7 +51,7 @@ TOKEN_HOST = "oauth2.googleapis.com"
 GOOGLE_API_HOSTS = frozenset({"www.googleapis.com", "admin.googleapis.com", "gmail.googleapis.com", TOKEN_HOST})
 
 
-def google_error(status: int, reason: Optional[str | list[str]], message: str = "") -> tuple[int, dict]:
+def google_error(status: int, reason: str | list[str] | None, message: str = "") -> tuple[int, dict]:
     """A Google API error body in the shape googleapiclient parses into ``HttpError``.
 
     ``reason=None`` sends only a message, as some Google errors do; googleapiclient then
@@ -61,7 +73,7 @@ class ApiRequest:
     query: dict[str, str]
     headers: dict[str, str]
     body: bytes
-    identity: Optional[str]
+    identity: str | None
 
     def json(self) -> object:
         return json.loads(self.body or b"{}")
@@ -73,8 +85,8 @@ class _Fault:
     pattern: re.Pattern[str]
     status: int
     body: Any
-    remaining: Optional[int]
-    when: Optional[Callable[[ApiRequest], bool]] = None
+    remaining: int | None
+    when: Callable[[ApiRequest], bool] | None = None
 
 
 @dataclass
@@ -119,10 +131,10 @@ class FakeGoogleHttp:
         method: str,
         path_regex: str,
         status: int,
-        reason: Optional[str | list[str]],
+        reason: str | list[str] | None,
         *,
-        times: Optional[int] = None,
-        when: Optional[Callable[[ApiRequest], bool]] = None,
+        times: int | None = None,
+        when: Callable[[ApiRequest], bool] | None = None,
     ) -> None:
         """Answer matching calls with a Google error, ``times`` times (``None`` = always)."""
         _, body = google_error(status, reason)
@@ -159,7 +171,7 @@ class FakeGoogleHttp:
             uri: str,
             method: str = "GET",
             body: object = None,
-            headers: Optional[dict[str, str]] = None,
+            headers: dict[str, str] | None = None,
             redirections: int = 5,
             connection_type: object = None,
         ) -> tuple[httplib2.Response, bytes]:
@@ -282,14 +294,21 @@ class FakeEntitiesProcessor:
     call fails loudly.
     """
 
+    async def skips_permission_writes(self, connector_id: str | None) -> bool:
+        return False  # licensed: the licence gate has its own tests
+
     def __init__(self, org_id: str = "org-1") -> None:
         self.org_id = org_id
         self.records: dict[str, Any] = {}
         self.permissions: dict[str, list[Any]] = {}
+        self.stopped_inheriting: set[str] = set()
         self.record_groups: dict[str, Any] = {}
         self.record_group_permissions: dict[str, list[Any]] = {}
         self.app_users: dict[str, Any] = {}
         self.user_groups: dict[str, tuple[Any, list[Any]]] = {}
+        self.kept_user_groups: list[str] = []
+        self.kept_record_groups: list[str] = []
+        self.external_app_users: set[str] = set()
         self.active_users: list[Any] = []
         self.deleted: list[str] = []
         self.metadata_updates: list[Any] = []
@@ -298,27 +317,199 @@ class FakeEntitiesProcessor:
         self.relations: list[tuple[str, str, str]] = []
         self.new_record_batches: list[list[str]] = []
         self.fail_writes_for: set[str] = set()
+        self.fail_record_listing = False
+        self.fail_owner_lookup = False
+        self.fail_permission_lookup = False
+        self.fail_group_permission_lookup = False
+        self.linked_authenticators: list[tuple[str, str, str, str]] = []
+        # The link now stored per connector: (created_by, source email, source user id); and who each creator is.
+        self.authenticator_links: dict[str, tuple[str, str, str]] = {}
+        # Per connector, the users (by id) a listing once named: the processor's listed-authenticators marker.
+        self.listed_authenticators: dict[str, set[str]] = {}
+        self.authenticator_emails: dict[str, str] = {}
+        self.deleted_groups: list[str] = []
+        # The record ids the running full sync wrote or noted kept; None when no full sync runs.
+        self.full_sync_seen: set[str] | None = None
 
-    def _check_write(self, external_id: Optional[str]) -> None:
+    def _check_write(self, external_id: str | None) -> None:
         if external_id in self.fail_writes_for:
             raise RuntimeError(f"database unavailable while writing {external_id}")
 
-    def by_id(self, record_id: str) -> Optional[Record]:
+    # A full sync the runner started: what it writes is noted, and once it has run to the end the runner removes
+    # the grants of every record it did not write nor note kept (`unlink_missed_by_full_sync`).
+    def begin_full_sync_run(self, connector_id: str) -> set[str]:
+        self.full_sync_seen = set()
+        return self.full_sync_seen
+
+    def full_sync_running(self, connector_id: str) -> bool:
+        return self.full_sync_seen is not None
+
+    def note_kept_records(self, connector_id: str, record_ids: list[str]) -> None:
+        if self.full_sync_seen is not None:
+            self.full_sync_seen.update(record_ids)
+
+    def _note_written(self, record: Record) -> None:
+        if self.full_sync_seen is not None and record.id:
+            self.full_sync_seen.add(record.id)
+
+    def unlink_missed_by_full_sync(self) -> set[str]:
+        """End the full sync as the runner does: the records it missed lose their grants. Returns their ids."""
+        seen, self.full_sync_seen = self.full_sync_seen or set(), None
+        missed = {r.id for r in self.records.values() if r.id not in seen}
+        for record in self.records.values():
+            if record.id in missed:
+                self.permissions[record.external_record_id] = []
+        return missed
+
+    def by_id(self, record_id: str) -> Record | None:
         return next((r for r in self.records.values() if r.id == record_id), None)
+
+    async def inheritance_when_unreadable(self, collection: str, stored_id: str | None) -> bool:
+        """Whether the stored record inherits. The fake keeps that as the flag it was saved with."""
+        stored = self.by_id(stored_id) if stored_id else None
+        return bool(stored is not None and stored.inherit_permissions)
 
     def perm_emails(self, external_id: str) -> set[str]:
         return {p.email for p in self.permissions.get(external_id, []) if p.email}
 
     # lookups
-    async def get_record_by_external_id(self, connector_id: str, external_record_id: str) -> Optional[Record]:
-        return self.records.get(external_record_id)
+    @staticmethod
+    def _plain(record: Record) -> Record:
+        """Both graph stores answer these lookups with a plain Record, never a FileRecord."""
+        return Record.model_validate(record.model_dump(include=set(Record.model_fields)))
 
-    async def get_records_by_parent(self, connector_id: str, parent_external_record_id: str, record_type: Optional[str] = None) -> list[Any]:
+    async def get_record_by_external_id(
+        self, connector_id: str, external_record_id: str, *, raise_on_error: bool = False
+    ) -> Record | None:
+        stored = self.records.get(external_record_id)
+        return self._plain(stored) if stored is not None else None
+
+    async def get_records_by_parent(
+        self, connector_id: str, parent_external_record_id: str, record_type: str | None = None,
+        *, visibility: RecordVisibility = RecordVisibility.LIVE,
+    ) -> list[Any]:
         return [
-            r for r in self.records.values()
+            self._plain(r) for r in self.records.values()
             if r.parent_external_record_id == parent_external_record_id
             and (record_type is None or str(getattr(r.record_type, "value", r.record_type)) == str(getattr(record_type, "value", record_type)))
+            and matches_visibility(r, visibility)
         ]
+
+    async def get_records_by_status(
+        self,
+        connector_id: str,
+        status_filters: list[str] | None,
+        limit: int | None = None,
+        offset: int = 0,
+        record_group_id: str | None = None,
+        is_placeholder: bool | None = None,
+        after_key: str | None = None,
+        exclude_statuses: list[str] | None = None,
+        visibility: RecordVisibility = RecordVisibility.LIVE,
+    ) -> list[Any]:
+        """Keyset pages ordered by id, typed as stored, live only unless asked, as both graph stores return them."""
+        assert not exclude_statuses, "not modelled"
+        if self.fail_record_listing:
+            raise RuntimeError("graph unavailable while listing records")
+        found = sorted(
+            (
+                r for r in self.records.values()
+                if getattr(r, "connector_id", None) == connector_id
+                and (not status_filters or r.indexing_status in status_filters)
+                and (is_placeholder is None or bool(getattr(r, "is_placeholder", False)) == is_placeholder)
+                and (record_group_id is None or getattr(r, "record_group_id", None) == record_group_id)
+                and (after_key is None or r.id > after_key)
+                and matches_visibility(r, visibility)
+            ),
+            key=lambda r: r.id,
+        )[offset:]
+        return found[:limit] if limit else found
+
+    async def get_records_in_record_group(
+        self, connector_id: str, external_group_id: str, limit: int, after_key: str | None = None,
+        *, visibility: RecordVisibility = RecordVisibility.LIVE,
+    ) -> list[Any]:
+        """The real processor: the group by external id, then a keyset page of its records."""
+        group = await self.get_record_group_by_external_id(connector_id, external_group_id)
+        if group is None:
+            return []
+        return [r for r in self.records.values() if getattr(r, "external_record_group_id", None) == external_group_id
+                and getattr(r, "connector_id", None) == connector_id and matches_visibility(r, visibility)
+                and (after_key is None or r.id > after_key)][:limit]
+
+    async def get_record_owner_source_user_email(self, record_id: str, *, raise_on_error: bool = False) -> str | None:
+        if self.fail_owner_lookup:
+            # Both stores log the failure and answer None unless asked to raise.
+            if raise_on_error:
+                raise RuntimeError("graph unavailable while reading the record's owner")
+            return None
+        record = self.by_id(record_id)
+        if record is None:
+            return None
+        return next(
+            (
+                p.email for p in self.permissions.get(record.external_record_id, [])
+                if p.type == PermissionType.OWNER and p.entity_type == EntityType.USER and p.email
+            ),
+            None,
+        )
+
+    async def get_record_group_by_external_id(self, connector_id: str, external_group_id: str) -> Any | None:
+        group = self.record_groups.get(external_group_id)
+        if group is not None and getattr(group, "connector_id", None) not in (None, connector_id):
+            return None
+        return group
+
+    async def on_record_group_deleted(
+        self, external_group_id: str, connector_id: str, *, trash_live_records: bool = False
+    ) -> bool:
+        self.record_groups.pop(external_group_id, None)
+        self.record_group_permissions.pop(external_group_id, None)
+        self.deleted_groups.append(external_group_id)
+        return True
+
+    async def link_authenticator_to_source_user(
+        self, connector_id: str, created_by: str, email: str | None, source_user_id: str | None, app_name: object,
+        *, presence: Presence, listing: object = None,
+    ) -> AuthenticatorLinkResult:
+        """The real processor's rule: an authenticator the listing shows PRESENT, or the marker holds, is never
+        linked and loses an existing link; only one proved ABSENT is linked."""
+        if listing is not None:
+            # As the processor: what the listing shows about the authenticator it resolves decides.
+            presence = listing.presence(self.authenticator_emails.get(created_by))
+        creator = (self.authenticator_emails.get(created_by) or "").strip().lower()
+        # Keyed by the user, as the marker is: an email change does not make them unlisted.
+        remembered = self.listed_authenticators.setdefault(connector_id, set())
+        if creator and (presence is Presence.PRESENT or created_by in remembered):
+            if presence is Presence.PRESENT:
+                remembered.add(created_by)
+            had = self.authenticator_links.pop(connector_id, None)
+            return AuthenticatorLinkResult(AuthenticatorLink.UNLINKED if had else AuthenticatorLink.UNCHANGED)
+        if not email or not source_user_id:
+            return AuthenticatorLinkResult(AuthenticatorLink.UNCHANGED)
+        if creator == email.strip().lower():
+            had = self.authenticator_links.pop(connector_id, None)
+            return AuthenticatorLinkResult(AuthenticatorLink.UNLINKED if had else AuthenticatorLink.UNCHANGED)
+        if presence is not Presence.ABSENT:
+            return AuthenticatorLinkResult(AuthenticatorLink.UNCHANGED)
+        self.linked_authenticators.append((connector_id, created_by, email, source_user_id))
+        before = self.authenticator_links.get(connector_id)
+        self.authenticator_links[connector_id] = (created_by, email, source_user_id)
+        if before == self.authenticator_links[connector_id] or not creator:
+            return AuthenticatorLinkResult(AuthenticatorLink.UNCHANGED)
+        return AuthenticatorLinkResult(AuthenticatorLink.LINKED, created_by, email)
+
+    async def get_app_authenticator_user(self, connector_id: str, created_by: str | None) -> dict[str, Any]:
+        email = self.authenticator_emails.get(created_by or "")
+        return {"_key": created_by, "email": email} if email else {}
+
+    async def authenticator_has_source_account(self, connector_id: str, created_by: str | None) -> bool:
+        """TRANSITIONAL, as the processor's: a stored source user of this connector with the authenticator's email."""
+        creator = (self.authenticator_emails.get(created_by) or "").strip().lower()
+        return bool(creator) and creator in {
+            (u.email or "").strip().lower() for u in self.app_users.values()
+            if getattr(u, "source_user_id", None) and getattr(u, "connector_id", connector_id) == connector_id
+        }
 
     async def get_placeholder_records(self, connector_id: str, *_: object, **__: object) -> list[Any]:
         return [r for r in self.records.values() if getattr(r, "is_placeholder", False)]
@@ -326,25 +517,78 @@ class FakeEntitiesProcessor:
     async def get_all_active_users(self) -> list[Any]:
         return list(self.active_users)
 
-    async def get_user_by_user_id(self, user_id: str) -> Optional[object]:
+    async def get_user_by_user_id(self, user_id: str, **_: object) -> object | None:
         return next((u for u in self.active_users if getattr(u, "id", None) == user_id), None)
 
-    async def get_users_with_permission_to_node(self, node_id: str, node_collection: str) -> list[Any]:
+    async def get_users_with_permission_to_node(
+        self, node_id: str, node_collection: str, *, raise_on_error: bool = False
+    ) -> list[Any]:
+        if self.fail_permission_lookup:
+            # Both stores log the failure and answer [] unless asked to raise.
+            if raise_on_error:
+                raise RuntimeError("graph unavailable while reading the record's permissions")
+            return []
+        if node_collection == "groups":  # a group's members
+            return next((list(members) for group, members in self.user_groups.values() if group.id == node_id), [])
         record = self.by_id(node_id)
         if record is None:
             return []
         emails = self.perm_emails(record.external_record_id)
         return [u for u in self.active_users if u.email in emails]
 
+    async def get_groups_with_permission_to_node(
+        self, node_id: str, node_collection: str, *, raise_on_error: bool = False
+    ) -> list[Any]:
+        if self.fail_group_permission_lookup:
+            if raise_on_error:
+                raise RuntimeError("graph unavailable while reading the record's group grants")
+            return []
+        record = self.by_id(node_id)
+        if record is None:
+            return []
+        # A group grant only has an edge when the group was stored, as both stores write them.
+        granted = {
+            p.external_id for p in self.permissions.get(record.external_record_id, [])
+            if p.entity_type == EntityType.GROUP and p.external_id
+        }
+        return [group for key, (group, _) in self.user_groups.items() if key in granted]
+
+    async def get_roles_on_record(self, record_id: str) -> tuple[dict[str, str], dict[str, str]]:
+        if self.fail_permission_lookup or self.fail_group_permission_lookup:
+            raise RuntimeError("graph unavailable while reading the record's grants")
+        record = self.by_id(record_id)
+        if record is None:
+            return {}, {}
+        perms = self.permissions.get(record.external_record_id, [])
+        groups = {group.source_user_group_id for group, _ in self.user_groups.values()}
+        # A person outside the users is stored as a Person, by address, as the stores do.
+        return (
+            {p.email.lower(): p.type.value for p in perms if p.entity_type != EntityType.GROUP and p.email},
+            {p.external_id: p.type.value for p in perms if p.entity_type == EntityType.GROUP and p.external_id in groups},
+        )
+
+    async def delete_principal_permission_from_record(self, record_id: str, email: str, connector_id: str) -> None:
+        await self.delete_permission_from_record(record_id, email, connector_id)
+
     # writes
-    async def on_new_records(self, records_with_permissions: list[tuple[Any, list[Any]]]) -> None:
+    async def on_new_records(
+        self,
+        records_with_permissions: list[tuple[Any, list[Any]]],
+        *,
+        replace_permissions: bool = False,
+    ) -> None:
+        del replace_permissions
         for record, _ in records_with_permissions:
             self._check_write(record.external_record_id)
         self.new_record_batches.append([r.external_record_id for r, _ in records_with_permissions])
         for record, permissions in records_with_permissions:
+            group = self.record_groups.get(record.external_record_group_id)
+            if group is not None and not record.record_group_id:
+                record.record_group_id = group.id
             self.records[record.external_record_id] = record
             self._upsert_permissions(record.external_record_id, permissions)
             self._ensure_parent(record)
+            self._note_written(record)
 
     def _upsert_permissions(self, external_id: str, permissions: list[Any]) -> None:
         existing = self.permissions.setdefault(external_id, [])
@@ -375,26 +619,73 @@ class FakeEntitiesProcessor:
         self._check_write(record.external_record_id)
         self.metadata_updates.append(record)
         self.records[record.external_record_id] = record
+        self._note_written(record)
+        # The real processor routes this through _process_record -> _handle_parent_record.
+        self._ensure_parent(record)
 
     async def on_record_content_update(self, record: Record) -> None:
         self._check_write(record.external_record_id)
         self.content_updates.append(record)
         self.records[record.external_record_id] = record
+        self._note_written(record)
 
     async def on_updated_record_permissions(self, record: Record, permissions: list[Any]) -> None:
         self._check_write(record.external_record_id)
         self.permissions[record.external_record_id] = list(permissions)
+        self._note_written(record)
 
     async def add_permission_to_record(self, record: Record, permissions: list[Any]) -> None:
         self._check_write(record.external_record_id)
         self._upsert_permissions(record.external_record_id, permissions)
 
-    async def delete_permission_from_record(self, record_id: str, user_email: str) -> None:
+    async def delete_permission_from_record(
+        self, record_id: str, user_email: str, connector_id: str | None = None
+    ) -> None:
         record = self.by_id(record_id)
         if record is not None:
             self.permissions[record.external_record_id] = [
                 p for p in self.permissions.get(record.external_record_id, []) if p.email != user_email
             ]
+
+    async def remove_user_grants_from_records(
+        self, record_ids: list[str], user_emails: set[str], connector_id: str, *, batch: int = 500
+    ) -> int:
+        removed = 0
+        emails = {e.lower() for e in user_emails}
+        for record_id in record_ids:
+            record = self.by_id(record_id)
+            if record is None:
+                continue
+            perms = self.permissions.get(record.external_record_id, [])
+            kept = [p for p in perms if not (p.entity_type == EntityType.USER and (p.email or "").lower() in emails)]
+            removed += len(perms) - len(kept)
+            self.permissions[record.external_record_id] = kept
+        return removed
+
+    async def stop_inheriting_permissions(self, record_id: str, connector_id: str) -> None:
+        record = self.by_id(record_id)
+        if record is not None:
+            self.stopped_inheriting.add(record.external_record_id)
+
+    async def delete_group_permission_from_record(self, record_id: str, group_external_id: str, connector_id: str) -> None:
+        record = self.by_id(record_id)
+        if record is not None:
+            self.permissions[record.external_record_id] = [
+                p for p in self.permissions.get(record.external_record_id, [])
+                if not (p.entity_type == EntityType.GROUP and p.external_id == group_external_id)
+            ]
+
+    async def get_groups_with_access_to_record(self, record: Record) -> list[Any]:
+        """The groups granted on the record and the records above it, by parent."""
+        out: list[Any] = []
+        node: Record | None = record
+        while node is not None:
+            out += [
+                SimpleNamespace(source_user_group_id=p.external_id)
+                for p in self.permissions.get(node.external_record_id, []) if p.entity_type == EntityType.GROUP
+            ]
+            node = self.records.get(node.parent_external_record_id) if node.parent_external_record_id else None
+        return out
 
     async def on_record_deleted(self, record_id: str, **_: object) -> None:
         record = self.by_id(record_id)
@@ -404,25 +695,38 @@ class FakeEntitiesProcessor:
             self.permissions.pop(record.external_record_id, None)
         self.deleted.append(record_id)
 
-    async def on_records_deleted_cascade(self, record_ids: list[str], connector_id: str) -> dict[str, Any]:
+    async def on_records_deleted_cascade(
+        self, record_ids: list[str], connector_id: str, cascade_children: bool = True,
+        *, include_trashed_roots: bool = False, **_: object,
+    ) -> dict[str, Any]:
+        """Like the real processor, a root in the trash is left alone unless ``include_trashed_roots``."""
         deleted: list[str] = []
-        pending = list(record_ids)
+        for record_id in record_ids:
+            record = self.by_id(record_id)
+            if record is not None:
+                self._check_write(record.external_record_id)
+        roots = [self.by_id(record_id) for record_id in record_ids]
+        pending = [r.id for r in roots if r is not None and (include_trashed_roots or is_live_record(r))]
         while pending:
             record = self.by_id(pending.pop())
             if record is None:
                 continue
             deleted.append(record.id)
-            pending.extend(
-                r.id for r in self.records.values()
-                if r.parent_external_record_id == record.external_record_id
-            )
+            if cascade_children:
+                pending.extend(
+                    r.id for r in self.records.values()
+                    if r.parent_external_record_id == record.external_record_id
+                )
             del self.records[record.external_record_id]
             self.permissions.pop(record.external_record_id, None)
         self.deleted.extend(deleted)
-        return {"deleted_records": deleted}
+        return {"deleted_records": deleted, "successfully_deleted": len(deleted)}
 
     async def on_new_record_groups(self, groups: list[tuple[Any, list[Any]]]) -> None:
         for group, permissions in groups:
+            existing = self.record_groups.get(group.external_group_id)
+            if existing is not None:
+                group.id = existing.id
             self.record_groups[group.external_group_id] = group
             self.record_group_permissions[group.external_group_id] = list(permissions)
 
@@ -430,9 +734,66 @@ class FakeEntitiesProcessor:
         for user in users:
             self.app_users[user.email] = user
 
-    async def on_new_user_groups(self, groups: list[tuple[Any, list[Any]]]) -> None:
+    async def note_kept_user_group(self, connector_id: str, external_group_id: str) -> None:
+        self.kept_user_groups.append(external_group_id)
+
+    def note_kept_user_groups(self, connector_id: str, groups: list[Any]) -> None:
+        self.kept_user_groups.extend(g.source_user_group_id for g in groups)
+
+    async def note_kept_record_group(self, connector_id: str, external_group_id: str) -> None:
+        self.kept_record_groups.append(external_group_id)
+
+    async def on_new_user_groups(self, groups: list[tuple[Any, list[Any]]], *, replace_members: bool = True) -> None:
         for group, members in groups:
-            self.user_groups[group.source_user_group_id] = (group, list(members))
+            stored = self.user_groups.get(group.source_user_group_id)
+            if stored is not None and not replace_members:  # the stored group keeps its id and its people
+                have = {(m.email or "").lower() for m in stored[1]}
+                self.user_groups[group.source_user_group_id] = (
+                    stored[0], [*stored[1], *(m for m in members if (m.email or "").lower() not in have)]
+                )
+            else:
+                self.user_groups[group.source_user_group_id] = (group, list(members))
+
+    async def on_user_group_member_removed(self, external_group_id: str, user_email: str, connector_id: str) -> bool:
+        stored = self.user_groups.get(external_group_id)
+        if stored is None:
+            return False
+        kept = [m for m in stored[1] if (m.email or "").lower() != user_email.lower()]
+        self.user_groups[external_group_id] = (stored[0], kept)
+        return len(kept) != len(stored[1])
+
+    async def get_all_user_groups(self, connector_id: str, *, raise_on_error: bool = False) -> list[Any]:
+        return [group for group, _ in self.user_groups.values()]
+
+    async def on_user_group_deleted(self, external_group_id: str, connector_id: str) -> bool:
+        self.user_groups.pop(external_group_id, None)
+        self.deleted_groups.append(external_group_id)
+        return True
+
+    async def remove_user_access_to_connector(self, connector_id: str, user_email: str) -> int:
+        """Drop the user's own grants on records and record groups, and their group memberships."""
+        removed = 0
+        email = user_email.lower()
+        for store in (self.permissions, self.record_group_permissions):
+            for key, perms in store.items():
+                kept = [p for p in perms if (getattr(p, "email", None) or "").lower() != email]
+                removed += len(perms) - len(kept)
+                store[key] = kept
+        for key, (group, members) in list(self.user_groups.items()):
+            kept_members = [m for m in members if (getattr(m, "email", None) or "").lower() != email]
+            removed += len(members) - len(kept_members)
+            self.user_groups[key] = (group, kept_members)
+        return removed
+
+    async def on_external_app_users(self, emails: list[str], connector_id: str) -> None:
+        self.external_app_users.update(e.lower() for e in emails)
+
+    async def reap_external_app_users(self, connector_id: str) -> int:
+        """Drop the collaborators no stored grant names any more, as the real processor does."""
+        granted = {(p.email or "").lower() for perms in self.permissions.values() for p in perms if p.email}
+        gone = self.external_app_users - granted
+        self.external_app_users -= gone
+        return len(gone)
 
     async def reindex_existing_records(self, records: list[Any]) -> None:
         self.reindexed.extend(records)
@@ -453,8 +814,9 @@ class FakeSyncPointStore:
     def __init__(self) -> None:
         self.sync_points: dict[str, dict[str, Any]] = {}
         self.writes: list[tuple[str, dict[str, Any]]] = []
+        self.status_changes: list[tuple[list[str], str, str]] = []
 
-    async def get_sync_point(self, key: str, raise_on_error: bool = False) -> Optional[dict[str, Any]]:
+    async def get_sync_point(self, key: str, raise_on_error: bool = False) -> dict[str, Any] | None:
         return self.sync_points.get(key)
 
     async def update_sync_point(self, key: str, data: dict[str, Any]) -> None:
@@ -466,13 +828,16 @@ class FakeSyncPointStore:
     async def delete_sync_point(self, key: str) -> None:
         self.sync_points.pop(key, None)
 
-    def value(self, key_suffix: str) -> Optional[dict[str, Any]]:
+    def value(self, key_suffix: str) -> dict[str, Any] | None:
         matches = [v for k, v in self.sync_points.items() if k.endswith(key_suffix)]
         assert len(matches) <= 1, f"ambiguous sync point suffix {key_suffix}: {list(self.sync_points)}"
         return matches[0] if matches else None
 
+    async def compare_and_set_indexing_status(self, record_ids: list[str], expected: str, new: str) -> None:
+        self.status_changes.append((list(record_ids), expected, new))
+
     @asynccontextmanager
-    async def transaction(self) -> AsyncIterator["FakeSyncPointStore"]:
+    async def transaction(self, explicit: bool | None = None) -> AsyncIterator["FakeSyncPointStore"]:
         yield self
 
 
@@ -484,17 +849,20 @@ class FakeConfigService:
     the app to this method, it would flag each place the app logs config.
     """
 
-    def __init__(self, connector_id: str, config: dict[str, Any], shared_apps: Optional[dict[str, list[dict[str, Any]]]] = None) -> None:
+    def __init__(self, connector_id: str, config: dict[str, Any], shared_apps: dict[str, list[dict[str, Any]]] | None = None) -> None:
         self.connector_id = connector_id
         self.config = config
         self.shared_apps = shared_apps or {}
         self.writes: list[dict[str, Any]] = []
+        self.locks: dict[str, object] = {}
 
     async def get_config(self, path: str, default: object = None, **_: object) -> object:
         if path == f"/services/connectors/{self.connector_id}/config":
             return self.config
         if path.startswith("/services/oauth/"):
             return self.shared_apps.get(path.rsplit("/", 1)[-1], default)
+        if path in self.locks:
+            return copy.deepcopy(self.locks[path])
         return default
 
     async def set_config(self, path: str, value: dict[str, Any]) -> bool:
@@ -505,3 +873,13 @@ class FakeConfigService:
         self.config.clear()
         self.config.update(copy.deepcopy(written))
         return True
+
+    async def create_config_if_absent(self, path: str, value: object, **_: object) -> bool:
+        """The refresh lock: a key nobody else reads."""
+        if path in self.locks:
+            return False
+        self.locks[path] = copy.deepcopy(value)
+        return True
+
+    async def delete_config(self, path: str) -> bool:
+        return self.locks.pop(path, None) is not None

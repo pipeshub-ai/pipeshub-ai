@@ -9,6 +9,8 @@ from unittest.mock import AsyncMock, MagicMock, PropertyMock, patch
 
 import pytest
 
+from tests.support.log_capture import assert_text_free
+
 # ---------------------------------------------------------------------------
 # Helpers
 # ---------------------------------------------------------------------------
@@ -16,7 +18,7 @@ import pytest
 _TEST_SECRET_KEY = "test-secret-key-for-unit-tests"
 
 
-def _build_service(store=None, kv_store_type="etcd"):
+def _build_service(store=None, kv_store_type="etcd", extra_env=None):
     """Construct a ConfigurationService with mocked internals.
 
     We must patch several things that happen during __init__:
@@ -36,6 +38,7 @@ def _build_service(store=None, kv_store_type="etcd"):
         mock_getenv.side_effect = lambda key, default=None: {
             "SECRET_KEY": _TEST_SECRET_KEY,
             "KV_STORE_TYPE": kv_store_type,
+            **(extra_env or {}),
         }.get(key, default)
         mock_enc.return_value = MagicMock()
 
@@ -92,6 +95,66 @@ class TestGetConfig:
 
         assert result == "fresh"
         store.get_key.assert_awaited_once()
+
+    @pytest.mark.asyncio
+    async def test_max_age_rereads_a_cached_value_older_than_the_bound(self) -> None:
+        """The invalidation subscription can die silently: a key that is acted on bounds its staleness."""
+        store = AsyncMock()
+        store.get_key = AsyncMock(side_effect=["first", "second"])
+        svc = _build_service(store)
+        clock = [1000.0]
+
+        with patch("app.config.configuration_service.time.monotonic", side_effect=lambda: clock[0]):
+            assert await svc.get_config("/k", use_cache=True, max_age_seconds=30) == "first"
+            clock[0] += 29
+            assert await svc.get_config("/k", use_cache=True, max_age_seconds=30) == "first"
+            assert store.get_key.await_count == 1
+            clock[0] += 2
+            assert await svc.get_config("/k", use_cache=True, max_age_seconds=30) == "second"
+            assert store.get_key.await_count == 2
+            # The re-read restarts the clock; a caller without a bound still takes the cached value.
+            clock[0] += 29
+            assert await svc.get_config("/k", use_cache=True, max_age_seconds=30) == "second"
+            clock[0] += 1000
+            assert await svc.get_config("/k", use_cache=True) == "second"
+
+    @pytest.mark.asyncio
+    async def test_max_age_with_a_dropped_invalidation_is_seen_within_the_bound(self) -> None:
+        """Control for the bound: with no bound a stale value stays for ever."""
+        store = AsyncMock()
+        store.get_key = AsyncMock(side_effect=["flag-off", "flag-on"])
+        svc = _build_service(store)
+        clock = [0.0]
+
+        with patch("app.config.configuration_service.time.monotonic", side_effect=lambda: clock[0]):
+            await svc.get_config("/settings", use_cache=True, max_age_seconds=30)
+            clock[0] = 31.0
+            assert await svc.get_config("/settings", use_cache=True, max_age_seconds=30) == "flag-on"
+
+        store.get_key = AsyncMock(side_effect=["flag-off", "flag-on"])
+        unbounded = _build_service(store)
+        await unbounded.get_config("/settings", use_cache=True)
+        assert await unbounded.get_config("/settings", use_cache=True) == "flag-off"
+
+    @pytest.mark.asyncio
+    async def test_an_invalidation_drops_the_entry_at_once(self) -> None:
+        store = AsyncMock()
+        store.get_key = AsyncMock(side_effect=["old", "new"])
+        svc = _build_service(store)
+        await svc.get_config("/k", use_cache=True, max_age_seconds=30)
+
+        svc.cache.pop("/k")
+
+        assert await svc.get_config("/k", use_cache=True, max_age_seconds=30) == "new"
+
+    @pytest.mark.asyncio
+    async def test_a_value_read_without_keeping_it_stays_out_of_the_cache(self) -> None:
+        store = AsyncMock()
+        store.get_key = AsyncMock(return_value={"tools": []})
+        svc = _build_service(store)
+
+        assert await svc.get_config("/catalog", keep_in_cache=False) == {"tools": []}
+        assert "/catalog" not in svc.cache
 
     @pytest.mark.asyncio
     async def test_store_returns_none_falls_through_to_default(self):
@@ -334,6 +397,15 @@ class TestGetEnvFallback:
         assert result["grpcPort"] == 6334
         assert result["apiKey"] == "qdrant"
 
+    def test_qdrant_fallback_blank_grpc_port_is_unset(self) -> None:
+        svc = _build_service()
+
+        env = {"QDRANT_HOST": "q", "QDRANT_GRPC_PORT": ""}
+        with patch("app.config.configuration_service.os.getenv", side_effect=lambda k, d=None: env.get(k, d)):
+            result = svc._get_env_fallback("/services/qdrant")
+
+        assert result["grpcPort"] == 6334
+
     def test_qdrant_fallback_no_host_returns_none(self):
         svc = _build_service()
 
@@ -367,6 +439,26 @@ class TestSetConfig:
         assert result is True
         store.create_key.assert_awaited_once_with("/my/key", "value1", overwrite=True)
         assert svc.cache["/my/key"] == "value1"
+
+    @pytest.mark.asyncio
+    async def test_a_ttl_reaches_the_store(self) -> None:
+        store = AsyncMock()
+        store.create_key = AsyncMock(return_value=True)
+        svc = _build_service(store)
+
+        assert await svc.set_config("/my/key", {"v": 1}, ttl_seconds=86400) is True
+
+        store.create_key.assert_awaited_once_with("/my/key", {"v": 1}, overwrite=True, ttl=86400)
+
+    @pytest.mark.asyncio
+    async def test_a_value_written_without_keeping_it_leaves_no_stale_copy(self) -> None:
+        store = AsyncMock()
+        store.create_key = AsyncMock(return_value=True)
+        svc = _build_service(store)
+        svc.cache["/catalog"] = "older"
+
+        assert await svc.set_config("/catalog", {"tools": []}, keep_in_cache=False) is True
+        assert "/catalog" not in svc.cache
 
     @pytest.mark.asyncio
     async def test_set_publishes_invalidation_for_redis(self):
@@ -411,10 +503,126 @@ class TestSetConfig:
 
         assert result is False
 
+    @pytest.mark.asyncio
+    async def test_without_asking_a_store_failure_is_false_and_logged_once(self, caplog) -> None:
+        store = AsyncMock()
+        store.create_key = AsyncMock(side_effect=ConnectionError("kv down"))
+        svc = _build_service(store)
+
+        with caplog.at_level(logging.DEBUG, logger="test-config"):
+            assert await svc.set_config("/k", "v") is False
+
+        assert [r.levelno for r in caplog.records if getattr(r, "event_name", None) == "config.set.failed"] == [logging.ERROR]
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("failure", [ConnectionError("kv down"), TimeoutError()], ids=["connection", "timeout"])
+    async def test_a_caller_that_asks_gets_the_store_failure_unlogged(self, caplog, failure) -> None:
+        store = AsyncMock()
+        store.create_key = AsyncMock(side_effect=failure)
+        svc = _build_service(store)
+
+        with caplog.at_level(logging.DEBUG, logger="test-config"), pytest.raises(type(failure)) as raised:
+            await svc.set_config("/k", "v", raise_on_error=True)
+
+        assert raised.value is failure
+        assert "/k" not in svc.cache
+        assert not [r for r in caplog.records if r.getMessage() == "config.set.failed" or r.levelno >= logging.WARNING]
+        assert_text_free(caplog.records, "kv down")
+
+    @pytest.mark.asyncio
+    async def test_a_store_that_answers_false_is_false_even_when_asked(self) -> None:
+        store = AsyncMock()
+        store.create_key = AsyncMock(return_value=False)
+        svc = _build_service(store)
+
+        assert await svc.set_config("/k", "v", raise_on_error=True) is False
+        assert "/k" not in svc.cache
+
 
 # =========================================================================
 # update_config
 # =========================================================================
+class TestCreateConfigIfAbsentTtl:
+    @pytest.mark.asyncio
+    async def test_ttl_is_passed_to_the_store(self) -> None:
+        store = AsyncMock()
+        store.create_key = AsyncMock(return_value=True)
+        svc = _build_service(store)
+
+        assert await svc.create_config_if_absent("/lock", {"owner": "a"}, ttl_seconds=60) is True
+
+        store.create_key.assert_awaited_once_with("/lock", {"owner": "a"}, overwrite=False, ttl=60)
+
+    @pytest.mark.asyncio
+    async def test_no_ttl_by_default(self) -> None:
+        store = AsyncMock()
+        store.create_key = AsyncMock(return_value=False)
+        svc = _build_service(store)
+
+        assert await svc.create_config_if_absent("/k", "v") is False
+
+        store.create_key.assert_awaited_once_with("/k", "v", overwrite=False, ttl=None)
+
+
+class TestCompareAndSetConfig:
+    @pytest.mark.asyncio
+    async def test_a_win_evicts_the_cached_value_and_publishes(self) -> None:
+        """Not cached: a later writer's invalidation can land while this call waits for the store, and caching
+        ``new`` after it would serve the older value until the next change."""
+        store = AsyncMock()
+        store.compare_and_set = AsyncMock(return_value=True)
+        svc = _build_service(store)
+        svc.cache["/k"] = {"n": 1}
+
+        assert await svc.compare_and_set_config("/k", {"n": 1}, {"n": 2}) is True
+
+        store.compare_and_set.assert_awaited_once_with("/k", {"n": 1}, {"n": 2})
+        store.publish_change.assert_awaited_once_with("/k")
+        assert "/k" not in svc.cache
+
+    @pytest.mark.asyncio
+    async def test_a_loss_drops_the_cached_value_and_publishes_nothing(self) -> None:
+        store = AsyncMock()
+        store.compare_and_set = AsyncMock(return_value=False)
+        svc = _build_service(store)
+        svc.cache["/k"] = {"n": 1}
+
+        assert await svc.compare_and_set_config("/k", {"n": 1}, {"n": 2}) is False
+
+        assert "/k" not in svc.cache
+        store.publish_change.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    async def test_a_store_failure_raises_instead_of_reading_as_a_lost_race(self) -> None:
+        store = AsyncMock()
+        store.compare_and_set = AsyncMock(side_effect=ConnectionError("down"))
+        svc = _build_service(store)
+        svc.cache["/k"] = {"n": 1}
+
+        with pytest.raises(ConnectionError):
+            await svc.compare_and_set_config("/k", {"n": 1}, {"n": 2})
+        assert svc.cache["/k"] == {"n": 1}
+
+    @pytest.mark.asyncio
+    async def test_a_read_modify_write_loop_keeps_both_writers_updates(self) -> None:
+        """What the primitive is for: two writers append to one list, and neither entry is lost."""
+        from app.config.providers.in_memory_store import InMemoryKeyValueStore
+
+        svc = _build_service(InMemoryKeyValueStore(MagicMock()))
+        await svc.set_config("/list", [])
+
+        async def append(item: str) -> None:
+            while True:
+                current = await svc.get_config("/list", use_cache=False, raise_on_error=True)
+                await asyncio.sleep(0)  # let the other writer read the same value
+                if await svc.compare_and_set_config("/list", current, [*current, item]):
+                    return
+
+        await asyncio.gather(append("a"), append("b"))
+
+        assert sorted(await svc.get_config("/list", use_cache=False)) == ["a", "b"]
+
+
 class TestUpdateConfig:
     """Tests for ConfigurationService.update_config."""
 
@@ -453,6 +661,22 @@ class TestUpdateConfig:
         result = await svc.update_config("/k", "new")
 
         assert result is False
+
+    @pytest.mark.asyncio
+    async def test_update_store_failure_logs_one_classified_error(self, caplog) -> None:
+        store = AsyncMock()
+        store.get_key = AsyncMock(return_value="old")
+        store.update_value = AsyncMock(side_effect=ConnectionError("Failed to create key: etcd down"))
+        svc = _build_service(store)
+        caplog.set_level(logging.DEBUG, logger="test-config")
+
+        assert await svc.update_config("/k", "new") is False
+
+        errors = [r for r in caplog.records if r.levelno >= logging.WARNING]
+        assert [r.getMessage() for r in errors] == ["config.update.failed"]
+        assert errors[0].error_class == "unavailable"
+        assert errors[0].config_path == "/k"
+        assert errors[0].exc_text
 
     @pytest.mark.asyncio
     async def test_update_publishes_invalidation_for_redis(self):
@@ -506,6 +730,64 @@ class TestDeleteConfig:
         assert result is False
 
     @pytest.mark.asyncio
+    async def test_delete_absent_key_logs_debug_not_error(self, caplog) -> None:
+        store = AsyncMock()
+        store.delete_key = AsyncMock(return_value=False)
+        svc = _build_service(store)
+        caplog.set_level(logging.DEBUG, logger="test-config")
+
+        assert await svc.delete_config("/missing") is False
+
+        assert [r for r in caplog.records if r.levelno >= logging.WARNING] == []
+        assert any(r.levelno == logging.DEBUG and "/missing" in r.getMessage() for r in caplog.records)
+        store.publish_change.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    async def test_delete_store_failure_logs_one_classified_error(self, caplog) -> None:
+        store = AsyncMock()
+        store.delete_key = AsyncMock(side_effect=ConnectionError("Failed to delete key: Error 111 connecting"))
+        svc = _build_service(store)
+        svc.cache["/k"] = "val"
+        caplog.set_level(logging.DEBUG, logger="test-config")
+
+        assert await svc.delete_config("/k") is False
+
+        errors = [r for r in caplog.records if r.levelno >= logging.ERROR]
+        assert len(errors) == 1
+        assert errors[0].getMessage() == "config.delete.failed"
+        assert errors[0].error_class == "unavailable"
+        assert errors[0].config_path == "/k"
+        assert errors[0].exc_text
+        # The store may have deleted it before the reply was lost: the copy cached here is dropped.
+        assert "/k" not in svc.cache
+
+    @pytest.mark.asyncio
+    async def test_delete_absent_key_drops_a_stale_cached_copy(self) -> None:
+        from app.config.providers.in_memory_store import InMemoryKeyValueStore
+
+        svc = _build_service(InMemoryKeyValueStore(logging.getLogger("test-config-store")))
+        svc.cache["/k"] = "stale"
+
+        assert await svc.delete_config("/k") is False
+
+        assert "/k" not in svc.cache
+        assert await svc.get_config("/k", use_cache=True) is None
+
+    @pytest.mark.asyncio
+    async def test_delete_twice_on_real_store_errors_never(self, caplog) -> None:
+        from app.config.providers.in_memory_store import InMemoryKeyValueStore
+
+        store = InMemoryKeyValueStore(logging.getLogger("test-config-store"))
+        await store.create_key("/k", {"a": 1})
+        svc = _build_service(store)
+        caplog.set_level(logging.DEBUG, logger="test-config")
+
+        assert await svc.delete_config("/k") is True
+        assert await svc.delete_config("/k") is False
+
+        assert [r for r in caplog.records if r.levelno >= logging.WARNING] == []
+
+    @pytest.mark.asyncio
     async def test_delete_publishes_invalidation_for_redis(self):
         store = AsyncMock()
         store.delete_key = AsyncMock(return_value=True)
@@ -514,6 +796,84 @@ class TestDeleteConfig:
         await svc.delete_config("/k")
 
         store.publish_change.assert_awaited_once_with("/k")
+
+    @pytest.mark.asyncio
+    async def test_the_cached_copy_is_gone_before_the_invalidation_is_published(self) -> None:
+        store = AsyncMock()
+        store.delete_key = AsyncMock(return_value=True)
+        svc = _build_service(store, kv_store_type="redis")
+        svc.cache["/k"] = {"a": 1}
+        seen: list[object] = []
+
+        async def publish(key: str) -> None:
+            seen.append(svc.cache.get(key))  # what a cached read would get while the publish is awaited
+
+        store.publish_change = AsyncMock(side_effect=publish)
+
+        await svc.delete_config("/k")
+
+        assert seen == [None]
+
+
+class TestDeleteConfigConfirmed:
+    """delete_config_confirmed: True when the key is gone after the call, whatever delete_config answered."""
+
+    @pytest.mark.asyncio
+    async def test_a_delete_the_store_confirms_is_not_read_back(self) -> None:
+        from app.config.configuration_service import delete_config_confirmed
+
+        store = AsyncMock()
+        store.delete_key = AsyncMock(return_value=True)
+
+        assert await delete_config_confirmed(_build_service(store), "/k") is True
+        store.get_key.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    async def test_a_false_answer_for_a_key_that_is_gone_is_done(self) -> None:
+        """etcd: a delete retried after its answer was lost finds nothing and answers False."""
+        from app.config.configuration_service import delete_config_confirmed
+        from app.config.providers.in_memory_store import InMemoryKeyValueStore
+
+        svc = _build_service(InMemoryKeyValueStore(logging.getLogger("test-config-store")))
+
+        assert await delete_config_confirmed(svc, "/k") is True
+
+    @pytest.mark.asyncio
+    async def test_a_delete_whose_reply_was_lost_leaves_no_cached_copy(self) -> None:
+        """The store deleted the key but the call raised: the read-back finds it gone, and the copy
+        cached before the delete must not be served afterwards."""
+        from app.config.configuration_service import delete_config_confirmed
+
+        store = AsyncMock()
+        store.delete_key = AsyncMock(side_effect=ConnectionError("reply lost"))
+        store.get_key = AsyncMock(return_value=None)
+        svc = _build_service(store)
+        svc.cache["/k"] = "stale"
+
+        assert await delete_config_confirmed(svc, "/k") is True
+        assert await svc.get_config("/k", use_cache=True) is None
+
+    @pytest.mark.asyncio
+    async def test_a_key_still_there_is_not_done(self) -> None:
+        from app.config.configuration_service import delete_config_confirmed
+
+        store = AsyncMock()
+        store.delete_key = AsyncMock(return_value=False)
+        store.get_key = AsyncMock(return_value={"a": 1})
+
+        assert await delete_config_confirmed(_build_service(store), "/k") is False
+        store.get_key.assert_awaited_once_with("/k", raise_on_error=True)
+
+    @pytest.mark.asyncio
+    async def test_a_read_back_the_store_cannot_answer_raises(self) -> None:
+        from app.config.configuration_service import delete_config_confirmed
+
+        store = AsyncMock()
+        store.delete_key = AsyncMock(return_value=False)
+        store.get_key = AsyncMock(side_effect=ConnectionError("store down"))
+
+        with pytest.raises(ConnectionError):
+            await delete_config_confirmed(_build_service(store), "/k")
 
 
 # =========================================================================
@@ -579,6 +939,83 @@ class TestInvalidationCallback:
 
         # Should not raise
         svc._invalidation_callback("/a")
+
+
+class TestCacheLock:
+    """The LRU cache is shared by every event loop's thread and the watch thread, and even
+    a read reorders it, so every access must hold ``_cache_lock``."""
+
+    @staticmethod
+    def _spy_cache(svc, items) -> tuple[list[str], list[str]]:
+        from cachetools import LRUCache
+
+        lock = svc._cache_lock
+        seen: list[str] = []
+        unguarded: list[str] = []
+
+        class _Spy(LRUCache):
+            armed = False
+
+            def _check(self, op) -> None:
+                if self.armed:
+                    seen.append(op)
+                    if not lock.locked():
+                        unguarded.append(op)
+
+            def __contains__(self, key) -> bool:
+                self._check("contains")
+                return super().__contains__(key)
+
+            def __getitem__(self, key) -> object:
+                self._check("get")
+                return super().__getitem__(key)
+
+            def __setitem__(self, key, value) -> None:
+                self._check("set")
+                super().__setitem__(key, value)
+
+            def __delitem__(self, key) -> None:
+                self._check("del")
+                super().__delitem__(key)
+
+        spy = _Spy(maxsize=10)
+        for key, value in items.items():
+            spy[key] = value
+        spy.armed = True
+        svc.cache = spy
+        return seen, unguarded
+
+    @pytest.mark.asyncio
+    async def test_every_cache_access_holds_the_lock(self) -> None:
+        store = AsyncMock()
+        store.get_key = AsyncMock(return_value="stored")
+        store.create_key = AsyncMock(return_value=True)
+        store.delete_key = AsyncMock(return_value=True)
+        svc = _build_service(store)
+        seen, unguarded = self._spy_cache(svc, {"/hit": "cached"})
+
+        assert await svc.get_config("/hit", use_cache=True) == "cached"
+        assert await svc.get_config("/miss", use_cache=True) == "stored"
+        store.get_key.return_value = None
+        with patch.object(svc, "_get_env_fallback", return_value={"from": "env"}):
+            assert await svc.get_config("/env") == {"from": "env"}
+        store.get_key.return_value = "old"
+        assert await svc.set_config("/a", 1)
+        assert await svc.update_config("/a", 2)
+        assert await svc.delete_config("/a")
+        assert await svc.create_config_if_absent("/b", 1)
+        store.create_key.return_value = False
+        assert not await svc.create_config_if_absent("/b", 1)
+        store.compare_and_set = AsyncMock(return_value=True)
+        assert await svc.compare_and_set_config("/c", None, 1)
+        store.compare_and_set.return_value = False
+        assert not await svc.compare_and_set_config("/c", None, 2)
+        svc._invalidation_callback("/hit")
+        svc._invalidation_callback("__CLEAR_ALL__")
+        svc.clear_cache()
+
+        assert {"contains", "get", "set", "del"} <= set(seen)
+        assert unguarded == []
 
 
 # =========================================================================
@@ -881,7 +1318,7 @@ class TestConfigServiceInit:
 class TestStartWatch:
     """Tests for ConfigurationService._start_watch."""
 
-    def _run_watch_sync(self, svc, timeout: float = 1.0) -> None:
+    def _run_watch_sync(self, svc, timeout: float = 10.0) -> None:
         svc._start_watch()
         svc.watch_thread.join(timeout=timeout)
 
@@ -1066,7 +1503,7 @@ class TestWatchWorkerMigrationFlag:
     ``None`` for a flag it never wrote.
     """
 
-    def _run_watch_sync(self, svc, timeout: float = 1.0) -> None:
+    def _run_watch_sync(self, svc, timeout: float = 10.0) -> None:
         svc._start_watch()
         svc.watch_thread.join(timeout=timeout)
 
@@ -1133,3 +1570,44 @@ class TestWatchWorkerMigrationFlag:
 
         underlying.get_key.assert_awaited_once_with("/migrations/etcd_to_redis")
         assert svc.clear_cache.call_count == 1
+
+
+class TestComponentSubscription:
+    """R38IDENT-FU-9: on the sandbox plane the change subscription names the component's own keys, which is all its
+    etcd role (and its Redis ACL user) may read."""
+
+    def test_a_component_subscribes_to_its_own_document_only(self) -> None:
+        store = AsyncMock()
+        store.store = None
+        store.subscribe_changes = AsyncMock(return_value="handle-1")
+        svc = _build_service(store, kv_store_type="etcd")
+        svc._component_keys = frozenset({"/services/agentHarness/components/sandboxBroker"})
+        svc.clear_cache = MagicMock()
+        svc._start_watch()
+        svc.watch_thread.join(timeout=10)
+        store.subscribe_changes.assert_awaited_once_with(
+            svc._invalidation_callback, keys=frozenset({"/services/agentHarness/components/sandboxBroker"})
+        )
+
+
+class TestSetConfigLogging:
+    async def test_a_write_logs_at_debug_only(self, caplog) -> None:
+        """a caller that writes a key per organisation every pass does not write two INFO lines each time."""
+        store = AsyncMock()
+        store.create_key = AsyncMock(return_value=True)
+        service = _build_service(store)
+        caplog.set_level(logging.DEBUG, logger="test-config")
+        assert await service.set_config("/services/test/key", {"a": 1}, keep_in_cache=False)
+        assert [r for r in caplog.records if "set_config" in r.getMessage() or "Set config" in r.getMessage()]
+        assert not [r for r in caplog.records if r.levelno >= logging.INFO]
+
+
+class TestStartupRefusesBracedKeyNamespace:
+    """Every service builds a ConfigurationService first, so a namespace Redis Cluster cannot hash stops the start here with the clear error."""
+
+    def test_a_braced_namespace_stops_the_start(self) -> None:
+        with pytest.raises(ValueError, match=r"REDIS_KEY_NAMESPACE=.*curly brace"):
+            _build_service(kv_store_type="postgres", extra_env={"REDIS_KEY_NAMESPACE": "{team}"})
+
+    def test_a_plain_namespace_starts(self) -> None:
+        assert _build_service(extra_env={"REDIS_KEY_NAMESPACE": "team-a"}) is not None

@@ -12,6 +12,8 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
+from app.services.graph_db.interface.graph_db_provider import AccessCheck
+
 # conftest.py may register a MagicMock for ``langchain_core`` when the package is
 # absent, which breaks ``@tool`` on fetch_slack_nearby_messages. Provide a stub.
 _LC_SHIMMED = False
@@ -325,8 +327,34 @@ class TestResolveSlackWorkspaceInfo:
         assert team_id is None
 
 
+def _graph(accessible: bool = True, group_org: str = "org-1") -> AsyncMock:
+    """Graph mock where channel C123 of conn-1 is an indexed group in ``group_org``."""
+    graph = AsyncMock()
+    graph.get_record_group_by_external_id = AsyncMock(
+        return_value=types.SimpleNamespace(id="rg-c123", org_id=group_org),
+    )
+    graph.get_user_by_user_id = AsyncMock(return_value={"id": "user-key"})
+    graph.check_access = AsyncMock(
+        side_effect=lambda user_key, org_id, node_ids=(), **_: AccessCheck(
+            node_ids=frozenset(node_ids) if accessible else frozenset(),
+        ),
+    )
+    return graph
+
+
+_ACCESS = {"org_id": "org-1", "user_id": "u1"}
+
+
 @pytest.mark.asyncio
 class TestFetchNearbyMessagesImpl:
+    @pytest.fixture(autouse=True)
+    def _allow_channel_access(self):
+        with patch.object(
+            fsn, "_user_can_read_channel", AsyncMock(return_value=True),
+        ) as mock_access:
+            self.mock_access = mock_access
+            yield
+
     async def test_missing_config_service(self):
         out = await fsn._fetch_nearby_messages_impl(
             "2023-11-14T22:13:20Z",
@@ -334,6 +362,8 @@ class TestFetchNearbyMessagesImpl:
             "C123",
             "conn-1",
             config_service=None,
+            graph_provider=_graph(),
+            **_ACCESS,
         )
         assert out.ok is False
 
@@ -345,6 +375,8 @@ class TestFetchNearbyMessagesImpl:
             "C123",
             "",
             config_service=config,
+            graph_provider=_graph(),
+            **_ACCESS,
         )
         assert out.ok is False
         assert "connector_id" in out.error
@@ -379,6 +411,8 @@ class TestFetchNearbyMessagesImpl:
                     "C123",
                     "conn-1",
                     config_service=config,
+                    graph_provider=_graph(),
+                    **_ACCESS,
                 )
 
         assert out.ok is True, getattr(out, "error", None)
@@ -400,6 +434,8 @@ class TestFetchNearbyMessagesImpl:
             "  ",
             "conn-1",
             config_service=config,
+            graph_provider=_graph(),
+            **_ACCESS,
         )
         assert out.ok is False
         assert "channel_id" in out.error
@@ -412,6 +448,8 @@ class TestFetchNearbyMessagesImpl:
             "C123",
             "conn-1",
             config_service=config,
+            graph_provider=_graph(),
+            **_ACCESS,
         )
         assert out.ok is False
         assert "Invalid timestamp" in out.error
@@ -428,6 +466,8 @@ class TestFetchNearbyMessagesImpl:
                 "C123",
                 "conn-1",
                 config_service=config,
+                graph_provider=_graph(),
+                **_ACCESS,
             )
         assert out.ok is False
         assert "Failed to connect to Slack" in out.error
@@ -448,9 +488,159 @@ class TestFetchNearbyMessagesImpl:
                     "C123",
                     "conn-1",
                     config_service=config,
+                    graph_provider=_graph(),
+                    **_ACCESS,
                 )
         assert out.ok is False
         assert out.error == "rate_limited"
+
+    async def test_denied_channel_never_builds_slack_client(self):
+        self.mock_access.return_value = False
+        graph = _graph()
+        with patch.object(fsn, "SlackClient") as mock_client_cls:
+            mock_client_cls.build_from_services = AsyncMock()
+            out = await fsn._fetch_nearby_messages_impl(
+                "2023-11-14T22:13:20Z",
+                "before",
+                "C-private",
+                "someone-elses-connector",
+                config_service=MagicMock(),
+                graph_provider=graph,
+                **_ACCESS,
+            )
+        assert out.ok is False
+        assert "don't have access" in out.error
+        mock_client_cls.build_from_services.assert_not_awaited()
+        self.mock_access.assert_awaited_once_with(
+            graph,
+            connector_id="someone-elses-connector",
+            channel_id="C-private",
+            user_id="u1",
+            org_id="org-1",
+            scope_state=None,
+        )
+
+    async def test_missing_graph_provider(self):
+        out = await fsn._fetch_nearby_messages_impl(
+            "2023-11-14T22:13:20Z",
+            "before",
+            "C123",
+            "conn-1",
+            config_service=MagicMock(),
+            org_id="org1",
+            user_id="user1",
+        )
+        assert out.ok is False
+        assert "graph_provider" in out.error
+
+    async def test_missing_org_id(self):
+        out = await fsn._fetch_nearby_messages_impl(
+            "2023-11-14T22:13:20Z",
+            "before",
+            "C123",
+            "conn-1",
+            config_service=MagicMock(),
+            graph_provider=MagicMock(),
+            user_id="user1",
+        )
+        assert out.ok is False
+        assert "org_id" in out.error
+
+
+@pytest.mark.asyncio
+class TestUserCanReadChannel:
+    async def _call(self, graph, user_id="u1"):
+        return await fsn._user_can_read_channel(
+            graph,
+            connector_id="conn-1",
+            channel_id="C123",
+            user_id=user_id,
+            org_id="org-1",
+        )
+
+    @patch("app.utils.fetch_slack_thread.user_can_access_node", new_callable=AsyncMock)
+    @patch("app.utils.fetch_slack_thread.resolve_user_key", new_callable=AsyncMock)
+    async def test_checks_access_on_channel_record_group(self, mock_key, mock_access):
+        mock_key.return_value = "ukey"
+        mock_access.return_value = True
+        graph = _graph()
+        graph.get_record_group_by_external_id = AsyncMock(
+            return_value={"_key": "rg-1", "orgId": "org-1"},
+        )
+        assert await self._call(graph) is True
+        graph.get_record_group_by_external_id.assert_awaited_once_with(
+            connector_id="conn-1", external_id="C123",
+        )
+        mock_access.assert_awaited_once_with(graph, "rg-1", "ukey", "org-1")
+
+    @patch("app.utils.fetch_slack_thread.user_can_access_node", new_callable=AsyncMock)
+    @patch("app.utils.fetch_slack_thread.resolve_user_key", new_callable=AsyncMock)
+    async def test_denied_when_batch_check_denies(self, mock_key, mock_access):
+        mock_key.return_value = "ukey"
+        mock_access.return_value = True
+        assert await self._call(_graph(accessible=False)) is False
+
+    @patch("app.utils.fetch_slack_thread.user_can_access_node", new_callable=AsyncMock)
+    @patch("app.utils.fetch_slack_thread.resolve_user_key", new_callable=AsyncMock)
+    async def test_denied_when_user_lacks_access(self, mock_key, mock_access):
+        mock_key.return_value = "ukey"
+        mock_access.return_value = False
+        graph = _graph()
+        assert await self._call(graph) is False
+        graph.check_access.assert_not_called()
+
+    @pytest.mark.parametrize(("inside", "expected"), [(set(), False), ({"rg-c123"}, True)])
+    @patch("app.utils.fetch_slack_thread.user_can_access_node", new_callable=AsyncMock)
+    @patch("app.utils.fetch_slack_thread.resolve_user_key", new_callable=AsyncMock)
+    async def test_a_channel_outside_the_turns_scope_is_denied(self, mock_key, mock_access, inside, expected):
+        mock_key.return_value = "ukey"
+        mock_access.return_value = True
+        graph = _graph()
+        graph.get_selection_nodes = AsyncMock(return_value={"groups": [], "records": []})
+        graph.check_access = AsyncMock(side_effect=lambda user_key, org_id, node_ids=(), scopes=(), **_: AccessCheck(
+            node_ids=frozenset(node_ids),
+            node_ids_in_scope=frozenset(node_ids) & inside if scopes else frozenset(node_ids),
+        ))
+        state = {"filters": {"apps": [], "kb": [], "recordGroups": ["other-channel"]}}
+        assert await fsn._user_can_read_channel(
+            graph, connector_id="conn-1", channel_id="C123", user_id="u1", org_id="org-1", scope_state=state,
+        ) is expected
+
+    @patch("app.utils.fetch_slack_thread.user_can_access_node", new_callable=AsyncMock)
+    @patch("app.utils.fetch_slack_thread.resolve_user_key", new_callable=AsyncMock)
+    async def test_live_messages_are_not_read_under_the_turns_people(self, mock_key, mock_access):
+        """Live channel messages are not records the turn's people can be checked against: none are read."""
+        mock_key.return_value = "ukey"
+        mock_access.return_value = True
+        state = {"filters": {"kb": [], "people": [{"roles": ["author"], "ids": ["u-1"]}]}}
+        assert await fsn._user_can_read_channel(
+            _graph(), connector_id="conn-1", channel_id="C123", user_id="u1", org_id="org-1", scope_state=state,
+        ) is False
+        assert await fsn._user_can_read_channel(
+            _graph(), connector_id="conn-1", channel_id="C123", user_id="u1", org_id="org-1",
+            scope_state={"filters": {"kb": []}},
+        ) is True
+
+    @patch("app.utils.fetch_slack_thread.resolve_user_key", new_callable=AsyncMock)
+    async def test_denied_when_channel_not_indexed(self, mock_key):
+        mock_key.return_value = "ukey"
+        graph = AsyncMock()
+        graph.get_record_group_by_external_id = AsyncMock(return_value=None)
+        assert await self._call(graph) is False
+
+    @patch("app.utils.fetch_slack_thread.resolve_user_key", new_callable=AsyncMock)
+    async def test_denied_when_user_unknown(self, mock_key):
+        mock_key.return_value = None
+        graph = AsyncMock()
+        assert await self._call(graph, user_id=None) is False
+        graph.get_record_group_by_external_id.assert_not_awaited()
+
+    @patch("app.utils.fetch_slack_thread.resolve_user_key", new_callable=AsyncMock)
+    async def test_denied_when_lookup_raises(self, mock_key):
+        mock_key.return_value = "ukey"
+        graph = AsyncMock()
+        graph.get_record_group_by_external_id = AsyncMock(side_effect=RuntimeError("db"))
+        assert await self._call(graph) is False
 
 
 @pytest.mark.asyncio
@@ -617,10 +807,65 @@ class TestFetchMessagesFromSlack:
 
 
 @pytest.mark.asyncio
+class TestNearbyMessagesChannelAccess:
+    """The model picks the connector and channel, and the read uses the
+    connector's credentials, so the user's access to the channel decides."""
+
+    async def _call(self, graph, **access):
+        with patch.object(fsn, "SlackClient") as mock_client_cls:
+            mock_client_cls.build_from_services = AsyncMock(return_value=MagicMock())
+            out = await fsn._fetch_nearby_messages_impl(
+                "2023-11-14T22:13:20Z", "before", "C123", "conn-1",
+                config_service=MagicMock(), graph_provider=graph, **access,
+            )
+        return out, mock_client_cls.build_from_services
+
+    async def test_a_channel_the_user_cannot_access_is_not_read(self):
+        out, build = await self._call(_graph(accessible=False), **_ACCESS)
+        assert out.ok is False and "don't have access" in out.error
+        build.assert_not_called()
+
+    async def test_a_channel_of_another_org_is_not_read(self):
+        graph = _graph(group_org="org-2")
+        out, build = await self._call(graph, **_ACCESS)
+        assert out.ok is False
+        build.assert_not_called()
+        graph.check_access.assert_not_called()
+
+    async def test_an_unindexed_channel_is_not_read(self):
+        graph = _graph()
+        graph.get_record_group_by_external_id = AsyncMock(return_value=None)
+        out, build = await self._call(graph, **_ACCESS)
+        assert out.ok is False
+        build.assert_not_called()
+
+    async def test_no_user_reads_nothing(self):
+        out, build = await self._call(_graph(), org_id="org-1")
+        assert out.ok is False
+        build.assert_not_called()
+
+    async def test_no_graph_reads_nothing(self):
+        out, build = await self._call(None, **_ACCESS)
+        assert out.ok is False and "graph_provider" in out.error
+        build.assert_not_called()
+
+    async def test_the_channel_group_is_what_gets_checked(self):
+        graph = _graph()
+        await self._call(graph, **_ACCESS)
+        graph.get_record_group_by_external_id.assert_awaited_once_with(
+            connector_id="conn-1", external_id="C123",
+        )
+        call = graph.check_access.await_args
+        assert call.args == ("user-key", "org-1") and list(call.kwargs["node_ids"]) == ["rg-c123"]
+
+
+@pytest.mark.asyncio
 class TestCreateFetchSlackNearbyMessagesTool:
     async def test_tool_delegates_to_impl(self):
         config = MagicMock()
-        tool_fn = fsn.create_fetch_slack_nearby_messages_tool(config_service=config)
+        tool_fn = fsn.create_fetch_slack_nearby_messages_tool(
+            config_service=config, graph_provider=_anchor_graph(), org_id=ORG, user_id="u1",
+        )
         expected = fsn.FetchSlackNearbyMessagesSuccess(
             messages=[],
             message_count=0,
@@ -635,33 +880,199 @@ class TestCreateFetchSlackNearbyMessagesTool:
             fsn,
             "_fetch_nearby_messages_impl",
             AsyncMock(return_value=expected),
-        ) as mock_impl:
+        ) as mock_impl, patch.object(fsn, "RecordReadGate", MagicMock(return_value=_Gate(frozenset({"rec-1"})))):
             result = await tool_fn.ainvoke(
                 {
+                    "record_id": "rec-1",
                     "timestamp": "2023-11-14T22:13:20Z",
                     "direction": "before",
-                    "channel_id": "C123",
-                    "connector_id": "conn-1",
                 },
             )
         assert result == expected
         mock_impl.assert_awaited_once()
 
+    async def test_factory_forwards_access_context(self):
+        """The channel check in the implementation runs as the tool's user, after the anchor's own check."""
+        graph = _anchor_graph()
+        tool_fn = fsn.create_fetch_slack_nearby_messages_tool(
+            config_service=MagicMock(),
+            graph_provider=graph,
+            org_id=ORG,
+            user_id="user1",
+        )
+        with patch.object(
+            fsn, "_fetch_nearby_messages_impl", AsyncMock(),
+        ) as mock_impl, patch.object(fsn, "RecordReadGate", MagicMock(return_value=_Gate(frozenset({"rec-1"})))):
+            await tool_fn.ainvoke(
+                {
+                    "record_id": "rec-1",
+                    "timestamp": "2023-11-14T22:13:20Z",
+                    "direction": "before",
+                },
+            )
+        kwargs = mock_impl.await_args.kwargs
+        assert kwargs["graph_provider"] is graph
+        assert kwargs["org_id"] == ORG
+        assert kwargs["user_id"] == "user1"
+
+    async def test_a_failed_access_check_keeps_the_graph_error_out_of_the_tool_result(self):
+        """The tool result goes to the model; the graph's text (host, query, values) must not. The anchor's access
+        check failing reads as the one refusal (SN-8), so nothing about the graph reaches the result."""
+        secret = "neo4j://graph-db.internal.example:7687 MATCH (u:User {id: 'gk-7f3a9c'})"
+        gate = MagicMock()
+        gate.decide = AsyncMock(side_effect=ConnectionError(secret))
+        tool_fn = fsn.create_fetch_slack_nearby_messages_tool(
+            config_service=MagicMock(), graph_provider=_anchor_graph(), **_ACCESS,
+        )
+        with patch.object(fsn, "SlackClient") as mock_client_cls, \
+                patch.object(fsn, "RecordReadGate", MagicMock(return_value=gate)):
+            mock_client_cls.build_from_services = AsyncMock(return_value=MagicMock())
+            result = await tool_fn.ainvoke({"record_id": "rec-1", "timestamp": "2023-11-14T22:13:20Z", "direction": "before"})
+        assert result.ok is False and result.error == fsn.anchor_refusal("rec-1")
+        assert "graph-db.internal" not in result.error
+        mock_client_cls.build_from_services.assert_not_called()
+
     async def test_tool_catches_unexpected_exception(self):
         config = MagicMock()
-        tool_fn = fsn.create_fetch_slack_nearby_messages_tool(config_service=config)
+        tool_fn = fsn.create_fetch_slack_nearby_messages_tool(
+            config_service=config, graph_provider=_anchor_graph(), org_id=ORG, user_id="u1",
+        )
         with patch.object(
             fsn,
             "_fetch_nearby_messages_impl",
             AsyncMock(side_effect=RuntimeError("boom")),
-        ):
+        ), patch.object(fsn, "RecordReadGate", MagicMock(return_value=_Gate(frozenset({"rec-1"})))):
             result = await tool_fn.ainvoke(
                 {
+                    "record_id": "rec-1",
                     "timestamp": "2023-11-14T22:13:20Z",
                     "direction": "before",
-                    "channel_id": "C123",
-                    "connector_id": "conn-1",
                 },
             )
         assert result.ok is False
         assert "Failed to fetch nearby Slack messages" in result.error
+
+
+ORG = "org-1"
+SLACK_MESSAGE = {
+    "id": "rec-1", "org_id": ORG, "connector_name": "SLACK", "connector_id": "conn-k",
+    "external_record_group_id": "C1",
+}
+
+
+class _Gate:
+    """``RecordReadGate``'s decisions: ``own`` for the ids in ``own``, the rest as given or ``denied``."""
+
+    def __init__(self, own: frozenset[str] = frozenset(), other: str = "denied", fail: bool = False) -> None:
+        self.own, self.other, self.fail = own, other, fail
+        self.asked: list[str] = []
+
+    async def decide(self, record_id: str) -> str:
+        self.asked.append(record_id)
+        if self.fail:
+            raise ConnectionError("graph down")
+        return "own" if record_id in self.own else self.other
+
+    async def decide_many(self, record_ids: list[str]) -> dict[str, str]:
+        return {rid: await self.decide(rid) for rid in record_ids}
+
+
+def _anchor_graph(record: dict[str, Any] | None = SLACK_MESSAGE) -> MagicMock:
+    graph = MagicMock()
+    graph.get_record_by_id = AsyncMock(return_value=dict(record) if record is not None else None)
+    return graph
+
+
+@pytest.mark.asyncio
+class TestNearbyAccess:
+    """H2 SN-1..SN-9: every call is anchored on an indexed Slack message the user may read themselves, and reads
+    that message's own channel through its own connector; anything else answers as a record that does not exist."""
+
+    async def _invoke(
+        self, gate: _Gate | None, graph: MagicMock | None = None, *, user: str | None = "u1", **args: Any
+    ) -> tuple[Any, AsyncMock]:
+        impl = AsyncMock(return_value=fsn.FetchSlackNearbyMessagesSuccess(
+            messages=[], message_count=0, anchor_iso_timestamp="2023-11-14T22:13:20Z", new_anchor_iso_timestamp=None,
+            channel_id="C1", direction="before", limit=5, connector_id="conn-k",
+        ))
+        tool_fn = fsn.create_fetch_slack_nearby_messages_tool(
+            config_service=MagicMock(), graph_provider=graph if graph is not None else _anchor_graph(), org_id=ORG,
+            user_id=user, caller_user_id="caller-1", tool_state=args.pop("tool_state", None),
+        )
+        call = {"record_id": "rec-1", "timestamp": "2023-11-14T22:13:20Z", "direction": "before", **args}
+        with patch.object(fsn, "_fetch_nearby_messages_impl", impl), patch.object(
+            fsn, "RecordReadGate", MagicMock(return_value=gate)
+        ) as built:
+            result = await tool_fn.ainvoke(call)
+        self.built = built
+        return result, impl
+
+    def _refused(self, result: Any, impl: AsyncMock) -> None:
+        assert result.ok is False
+        assert result.error == fsn.anchor_refusal("rec-1")
+        impl.assert_not_awaited()
+
+    async def test_sn1_a_readable_message_reads_its_own_channel_and_connector(self) -> None:
+        result, impl = await self._invoke(_Gate(frozenset({"rec-1"})))
+        assert result.ok is True
+        kwargs = impl.await_args.kwargs
+        assert (kwargs["channel_id"], kwargs["connector_id"]) == ("C1", "conn-k")
+        # The model may repeat them; they must be the record's.
+        _, impl = await self._invoke(_Gate(frozenset({"rec-1"})), channel_id="C1", connector_id="conn-k")
+        impl.assert_awaited_once()
+
+    async def test_sn2_a_record_the_user_cannot_read_answers_as_one_that_does_not_exist(self) -> None:
+        denied, impl = await self._invoke(_Gate())
+        self._refused(denied, impl)
+        missing, impl = await self._invoke(_Gate(frozenset({"rec-1"})), _anchor_graph(None))
+        self._refused(missing, impl)
+        assert denied.error == missing.error
+
+    async def test_sn3_a_full_publication_does_not_open_the_channel(self) -> None:
+        result, impl = await self._invoke(_Gate(other="published_full"))
+        self._refused(result, impl)
+
+    @pytest.mark.parametrize("args", [{"channel_id": "C2"}, {"connector_id": "conn-other"}, {"channel_id": "C2", "connector_id": "conn-k"}])
+    async def test_sn4_another_channel_or_connector_than_the_record_s_is_refused(self, args: dict[str, str]) -> None:
+        result, impl = await self._invoke(_Gate(frozenset({"rec-1"})), **args)
+        self._refused(result, impl)
+
+    async def test_sn5_a_thread_reply_reads_its_channel(self) -> None:
+        reply = {**SLACK_MESSAGE, "external_record_group_id": "thread_C9_1700000000.000100"}
+        _, impl = await self._invoke(_Gate(frozenset({"rec-1"})), _anchor_graph(reply))
+        assert impl.await_args.kwargs["channel_id"] == "C9"
+
+    @pytest.mark.parametrize(
+        "record",
+        [
+            {**SLACK_MESSAGE, "connector_name": "CONFLUENCE"},
+            {**SLACK_MESSAGE, "external_record_group_id": None},
+            {**SLACK_MESSAGE, "connector_id": ""},
+            {**SLACK_MESSAGE, "org_id": "org-other"},
+        ],
+    )
+    async def test_sn6_a_record_that_is_not_a_slack_message_of_the_org_is_refused(self, record: dict[str, Any]) -> None:
+        result, impl = await self._invoke(_Gate(frozenset({"rec-1"})), _anchor_graph(record))
+        self._refused(result, impl)
+
+    async def test_sn7_without_a_user_nothing_is_read(self) -> None:
+        result, impl = await self._invoke(_Gate(frozenset({"rec-1"})), user=None)
+        self._refused(result, impl)
+        self.built.assert_not_called()
+
+    async def test_sn8_a_failed_check_reads_nothing(self) -> None:
+        result, impl = await self._invoke(_Gate(fail=True))
+        self._refused(result, impl)
+
+    async def test_sn9_a_short_record_label_is_resolved_first(self) -> None:
+        shortener = MagicMock()
+        shortener.resolve = MagicMock(return_value="rec-1")
+        gate = _Gate(frozenset({"rec-1"}))
+        result, _ = await self._invoke(gate, record_id="R3", tool_state={"record_id_shortener": shortener})
+        assert result.ok is True and gate.asked == ["rec-1"]
+        shortener.resolve.assert_called_once_with("R3")
+
+    async def test_sn10_the_gate_is_the_request_s_user_and_caller(self) -> None:
+        graph = _anchor_graph()
+        await self._invoke(_Gate(frozenset({"rec-1"})), graph)
+        self.built.assert_called_once_with(graph, ORG, "u1", caller_user_id="caller-1")

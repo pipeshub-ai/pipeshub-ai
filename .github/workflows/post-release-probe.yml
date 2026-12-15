@@ -26,7 +26,6 @@ on:
 
 permissions:
   contents: read
-  issues: write
 
 concurrency:
   group: post-release-probe
@@ -39,9 +38,15 @@ jobs:
   probe:
     name: Probe deployment
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      # Opens or updates the failure issue.
+      issues: write
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
 
       - name: Check the probe is configured
         id: cfg
@@ -76,7 +81,7 @@ jobs:
       # updated, rather than a new one every 30 minutes.
       - name: Open or update an alert issue
         if: failure() && steps.cfg.outputs.configured == 'true'
-        uses: actions/github-script@v7
+        uses: actions/github-script@f28e40c7f34bde8b3046d885e986cb6290c5673b # v7
         env:
           # The summary contains text from the probed deployment — service names
           # out of its health JSON, and curl's error output. Interpolating that
@@ -121,7 +126,7 @@ jobs:
 
       - name: Close the alert once healthy again
         if: success() && steps.cfg.outputs.configured == 'true'
-        uses: actions/github-script@v7
+        uses: actions/github-script@f28e40c7f34bde8b3046d885e986cb6290c5673b # v7
         with:
           script: |
             const open = await github.rest.issues.listForRepo({

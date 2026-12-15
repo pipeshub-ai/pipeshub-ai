@@ -4,7 +4,10 @@ Tests all route handler functions by using the FastAPI TestClient approach
 with mocked dependencies (KnowledgeBaseService, KafkaService).
 """
 
+import json
+
 import pytest
+from collections.abc import Iterator
 from unittest.mock import AsyncMock, MagicMock, patch
 
 from fastapi import FastAPI, HTTPException
@@ -31,7 +34,6 @@ def _mock_kb_service():
     svc.get_knowledge_base = AsyncMock()
     svc.update_knowledge_base = AsyncMock()
     svc.delete_knowledge_base = AsyncMock()
-    svc.create_records_in_kb = AsyncMock()
     svc.upload_records_to_kb = AsyncMock()
     svc.upload_records_to_folder = AsyncMock()
     svc.create_folder_in_kb = AsyncMock()
@@ -39,14 +41,12 @@ def _mock_kb_service():
     svc.get_folder_contents = AsyncMock()
     svc.updateFolder = AsyncMock()
     svc.delete_folder = AsyncMock()
-    svc.list_kb_records = AsyncMock()
     svc.get_kb_children = AsyncMock()
     svc.get_folder_children = AsyncMock()
     svc.create_kb_permissions = AsyncMock()
     svc.update_kb_permission = AsyncMock()
     svc.remove_kb_permission = AsyncMock()
     svc.list_kb_permissions = AsyncMock()
-    svc.create_records_in_folder = AsyncMock()
     svc.update_record = AsyncMock()
     svc.delete_record = AsyncMock()
     return svc
@@ -124,6 +124,14 @@ def _build_test_app(kb_service=None, kafka_service=None):
 # ===========================================================================
 # _parse_comma_separated_str tests
 # ===========================================================================
+@pytest.fixture(autouse=True)
+def _upload_grant_is_checked_elsewhere() -> Iterator[None]:
+    """These tests are about the handlers' plumbing with a mocked service. The grant check itself
+    (a missing, forged, expired or mis-bound grant is refused) is tested in test_kb_upload_grant.py."""
+    with patch("app.connectors.sources.localKB.api.kb_router._granted_documents", AsyncMock(return_value=frozenset())):
+        yield
+
+
 class TestParseCommaSeparatedStr:
     def test_none_returns_none(self):
         assert _parse_comma_separated_str(None) is None
@@ -167,7 +175,7 @@ def _make_request(body=None, user=None):
     if body is not None:
         request.json = AsyncMock(return_value=body)
     else:
-        request.json = AsyncMock(side_effect=Exception("No body"))
+        request.json = AsyncMock(side_effect=json.JSONDecodeError("Expecting value", "", 0))  # what an empty body raises
 
     # Mock container
     mock_container = MagicMock()
@@ -423,28 +431,6 @@ class TestDeleteKnowledgeBase:
         assert result.message == "Knowledge base deleted successfully"
 
 
-class TestCreateRecordsInKB:
-    @pytest.mark.asyncio
-    async def test_success(self):
-        from app.connectors.sources.localKB.api.kb_router import create_records_in_kb
-        kb_svc = _mock_kb_service()
-        kb_svc.create_records_in_kb.return_value = {
-            "success": True, "records": [], "message": "ok"
-        }
-        request = _make_request(body={"records": [{"name": "r1"}]})
-        result = await create_records_in_kb(kb_id="kb-1", request=request, kb_service=kb_svc)
-        assert result["success"] is True
-
-    @pytest.mark.asyncio
-    async def test_invalid_body(self):
-        from app.connectors.sources.localKB.api.kb_router import create_records_in_kb
-        kb_svc = _mock_kb_service()
-        request = _make_request()
-        with pytest.raises(HTTPException) as exc_info:
-            await create_records_in_kb(kb_id="kb-1", request=request, kb_service=kb_svc)
-        assert exc_info.value.status_code == 400
-
-
 class TestUploadRecordsToKB:
     @pytest.mark.asyncio
     async def test_success_with_events(self):
@@ -592,37 +578,6 @@ class TestCreateNestedFolder:
         assert exc_info.value.status_code == 400
 
 
-class TestGetFolderContents:
-    @pytest.mark.asyncio
-    async def test_success(self):
-        from app.connectors.sources.localKB.api.kb_router import get_folder_contents
-        kb_svc = _mock_kb_service()
-        kb_svc.get_folder_contents.return_value = {
-            "success": True, "folders": [], "records": []
-        }
-        request = _make_request()
-        result = await get_folder_contents(
-            kb_id="kb-1", folder_id="fold-1",
-            request=request, kb_service=kb_svc
-        )
-        assert result["success"] is True
-
-    @pytest.mark.asyncio
-    async def test_failure(self):
-        from app.connectors.sources.localKB.api.kb_router import get_folder_contents
-        kb_svc = _mock_kb_service()
-        kb_svc.get_folder_contents.return_value = {
-            "success": False, "code": 404, "reason": "Not found"
-        }
-        request = _make_request()
-        with pytest.raises(HTTPException) as exc_info:
-            await get_folder_contents(
-                kb_id="kb-1", folder_id="fold-bad",
-                request=request, kb_service=kb_svc
-            )
-        assert exc_info.value.status_code == 404
-
-
 class TestUpdateFolder:
     @pytest.mark.asyncio
     async def test_success(self):
@@ -684,21 +639,6 @@ class TestDeleteFolder:
                 request=request, kb_service=kb_svc, kafka_service=kafka_svc
             )
         assert exc_info.value.status_code == 403
-
-
-class TestListKBRecords:
-    @pytest.mark.asyncio
-    async def test_success(self):
-        from app.connectors.sources.localKB.api.kb_router import list_kb_records
-        kb_svc = _mock_kb_service()
-        kb_svc.list_kb_records.return_value = {
-            "success": True, "records": [], "total": 0
-        }
-        request = _make_request()
-        result = await list_kb_records(
-            kb_id="kb-1", request=request, kb_service=kb_svc
-        )
-        assert result["success"] is True
 
 
 class TestGetKBChildren:
@@ -969,7 +909,6 @@ def _mock_kb_service():
     svc.get_knowledge_base = AsyncMock()
     svc.update_knowledge_base = AsyncMock()
     svc.delete_knowledge_base = AsyncMock()
-    svc.create_records_in_kb = AsyncMock()
     svc.upload_records_to_kb = AsyncMock()
     svc.upload_records_to_folder = AsyncMock()
     svc.create_folder_in_kb = AsyncMock()
@@ -977,14 +916,12 @@ def _mock_kb_service():
     svc.get_folder_contents = AsyncMock()
     svc.updateFolder = AsyncMock()
     svc.delete_folder = AsyncMock()
-    svc.list_kb_records = AsyncMock()
     svc.get_kb_children = AsyncMock()
     svc.get_folder_children = AsyncMock()
     svc.create_kb_permissions = AsyncMock()
     svc.update_kb_permission = AsyncMock()
     svc.remove_kb_permission = AsyncMock()
     svc.list_kb_permissions = AsyncMock()
-    svc.create_records_in_folder = AsyncMock()
     svc.update_record = AsyncMock()
     svc.delete_record = AsyncMock()
     return svc
@@ -1105,7 +1042,7 @@ def _make_request(body=None, user=None):
     if body is not None:
         request.json = AsyncMock(return_value=body)
     else:
-        request.json = AsyncMock(side_effect=Exception("No body"))
+        request.json = AsyncMock(side_effect=json.JSONDecodeError("Expecting value", "", 0))  # what an empty body raises
 
     # Mock container
     mock_container = MagicMock()
@@ -1361,28 +1298,6 @@ class TestDeleteKnowledgeBaseCoverage:
         assert result.message == "Knowledge base deleted successfully"
 
 
-class TestCreateRecordsInKBCoverage:
-    @pytest.mark.asyncio
-    async def test_success(self):
-        from app.connectors.sources.localKB.api.kb_router import create_records_in_kb
-        kb_svc = _mock_kb_service()
-        kb_svc.create_records_in_kb.return_value = {
-            "success": True, "records": [], "message": "ok"
-        }
-        request = _make_request(body={"records": [{"name": "r1"}]})
-        result = await create_records_in_kb(kb_id="kb-1", request=request, kb_service=kb_svc)
-        assert result["success"] is True
-
-    @pytest.mark.asyncio
-    async def test_invalid_body(self):
-        from app.connectors.sources.localKB.api.kb_router import create_records_in_kb
-        kb_svc = _mock_kb_service()
-        request = _make_request()
-        with pytest.raises(HTTPException) as exc_info:
-            await create_records_in_kb(kb_id="kb-1", request=request, kb_service=kb_svc)
-        assert exc_info.value.status_code == 400
-
-
 class TestUploadRecordsToKBCoverage:
     @pytest.mark.asyncio
     async def test_success_with_events(self):
@@ -1530,37 +1445,6 @@ class TestCreateNestedFolderCoverage:
         assert exc_info.value.status_code == 400
 
 
-class TestGetFolderContentsCoverage:
-    @pytest.mark.asyncio
-    async def test_success(self):
-        from app.connectors.sources.localKB.api.kb_router import get_folder_contents
-        kb_svc = _mock_kb_service()
-        kb_svc.get_folder_contents.return_value = {
-            "success": True, "folders": [], "records": []
-        }
-        request = _make_request()
-        result = await get_folder_contents(
-            kb_id="kb-1", folder_id="fold-1",
-            request=request, kb_service=kb_svc
-        )
-        assert result["success"] is True
-
-    @pytest.mark.asyncio
-    async def test_failure(self):
-        from app.connectors.sources.localKB.api.kb_router import get_folder_contents
-        kb_svc = _mock_kb_service()
-        kb_svc.get_folder_contents.return_value = {
-            "success": False, "code": 404, "reason": "Not found"
-        }
-        request = _make_request()
-        with pytest.raises(HTTPException) as exc_info:
-            await get_folder_contents(
-                kb_id="kb-1", folder_id="fold-bad",
-                request=request, kb_service=kb_svc
-            )
-        assert exc_info.value.status_code == 404
-
-
 class TestUpdateFolderCoverage:
     @pytest.mark.asyncio
     async def test_success(self):
@@ -1622,21 +1506,6 @@ class TestDeleteFolderCoverage:
                 request=request, kb_service=kb_svc, kafka_service=kafka_svc
             )
         assert exc_info.value.status_code == 403
-
-
-class TestListKBRecordsCoverage:
-    @pytest.mark.asyncio
-    async def test_success(self):
-        from app.connectors.sources.localKB.api.kb_router import list_kb_records
-        kb_svc = _mock_kb_service()
-        kb_svc.list_kb_records.return_value = {
-            "success": True, "records": [], "total": 0
-        }
-        request = _make_request()
-        result = await list_kb_records(
-            kb_id="kb-1", request=request, kb_service=kb_svc
-        )
-        assert result["success"] is True
 
 
 class TestGetKBChildrenCoverage:

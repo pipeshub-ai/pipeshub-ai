@@ -12,6 +12,7 @@ import { UserDisplayPicture } from '../../../../src/modules/user_management/sche
 import { AuthMiddleware } from '../../../../src/libs/middlewares/auth.middleware'
 import { AuthTokenService } from '../../../../src/libs/services/authtoken.service'
 import { ErrorMiddleware } from '../../../../src/libs/middlewares/error.middleware'
+import { SERVICE_UNAVAILABLE_MESSAGE } from '../../../../src/libs/errors/backend-error'
 import { INVALID_PATH_SEGMENT_MESSAGE } from '../../../../src/libs/middlewares/safe-path-params.middleware'
 import { Logger } from '../../../../src/libs/services/logger.service'
 import { Users } from '../../../../src/modules/user_management/schema/users.schema'
@@ -26,6 +27,8 @@ import {
   errorMessage,
   single,
 } from '../../tokens_manager/routes/connectors-http-harness'
+import { registerUpstreams } from '../../../../src/libs/http/upstream-call'
+import { registerAppUpstreams } from '../../../../src/modules/tokens_manager/config/config'
 
 const JWT_SECRET = 'connectors-http-test-jwt-secret'
 const SCOPED_JWT_SECRET = 'connectors-http-test-scoped-secret'
@@ -78,12 +81,16 @@ const team = (members = [member(OWNER, 'OWNER'), member(READER, 'READER')]) => (
 })
 
 describe('Teams over HTTP', () => {
+  beforeEach(() => registerAppUpstreams(config))
+  afterEach(() => registerUpstreams({}))
+
   const backend = new FakeBackend()
   const tokens = new AuthTokenService(JWT_SECRET, SCOPED_JWT_SECRET)
   const oauthGrants = new Map<string, { userId: string; orgId: string; scope: string }>()
   const pictureLookups: Array<Record<string, unknown>> = []
   let server: http.Server
   let origin = ''
+  let config: AppConfig
 
   const session = (user: FakeUser): string =>
     tokens.generateToken({
@@ -138,7 +145,7 @@ describe('Teams over HTTP', () => {
 
   before(async () => {
     await backend.start()
-    const config: AppConfig = buildConfig(backend.url)
+    config = buildConfig(backend.url)
     const oauthService = {
       verifyAccessToken: async (token: string) => {
         const grant = oauthGrants.get(token)
@@ -390,7 +397,7 @@ describe('Teams over HTTP', () => {
     it('hides what the team service said when it failed on its side', async () => {
       backend.on('DELETE', TEAM_PATH, { status: 500, body: { detail: 'arangodb: write-write conflict on permission/8812 at 10.2.0.4' } })
       const res = await send('DELETE', `/${TEAM_ID}`, session(OWNER))
-      expect(res.status).to.equal(500)
+      expect(res.status).to.equal(502)
       expect(errorMessage(res)).to.not.match(/arango|10\.2\.0\.4|permission\//)
       expect(JSON.stringify(res.body)).to.not.include('stack')
     })
@@ -440,10 +447,38 @@ describe('Teams over HTTP', () => {
     }
 
     it('shows an empty first page when the team service cannot list teams', async () => {
-      backend.on('GET', '/api/v1/entity/user/teams', { status: 503, body: { detail: 'down' } })
+      backend.on('GET', '/api/v1/entity/user/teams', { status: 500, body: { detail: 'down' } })
       const res = await send('GET', '/user/teams', session(READER))
       expect(res.status).to.equal(200)
       expect(res.body).to.deep.equal({ teams: [], pagination: { page: 1, limit: 10, total: 0, pages: 0 } })
+    })
+
+    it('passes a 503 on, so an unreadable database does not look like no teams', async () => {
+      const detail = "We couldn't reach PipesHub's database just now. Please try again in a few seconds."
+      backend.on('GET', '/api/v1/entity/user/teams', { status: 503, body: { detail }, headers: { 'retry-after': '5' } })
+      const res = await fetch(`${origin}/api/v1/teams/user/teams`, { headers: { authorization: `Bearer ${session(READER)}` } })
+      expect(res.status).to.equal(503)
+      expect(res.headers.get('retry-after')).to.equal('5')
+      expect(await res.text()).to.contain(detail)
+    })
+
+    // While the connectors service is starting, calls to it fail before any answer.
+    it('answers 503 when the team service is not listening, not 500', async () => {
+      // Holds the port and drops every connection, so no other process can answer on it.
+      const dropping = http.createServer()
+      dropping.on('connection', (socket) => socket.destroy())
+      await new Promise<void>((resolve) => dropping.listen(0, '127.0.0.1', resolve))
+      const live = config.connectorBackend
+      config.connectorBackend = `http://127.0.0.1:${(dropping.address() as AddressInfo).port}`
+      registerAppUpstreams(config)
+      try {
+        const res = await send('GET', '/user/teams', session(READER))
+        expect(res.status).to.equal(503)
+        expect(errorMessage(res)).to.equal(SERVICE_UNAVAILABLE_MESSAGE)
+      } finally {
+        config.connectorBackend = live
+        await new Promise<void>((resolve) => dropping.close(() => resolve()))
+      }
     })
   })
 

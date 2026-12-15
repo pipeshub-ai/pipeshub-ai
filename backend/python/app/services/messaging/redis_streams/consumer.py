@@ -3,25 +3,27 @@ import json
 from logging import Logger
 from typing import TYPE_CHECKING, Optional
 
+from pydantic import ValidationError
+
 from app.services.messaging.config import (
     MessageHandler,
     RedisStreamsConfig,
     StreamMessage,
     messaging_env,
 )
+from app.core.envelope import DuplicateEnvelope, EnvelopeRejected, Inbox, decode_message, open_configured, record_processed
+from app.core.org_context import spawn_detached
+from app.services.messaging import message_log
 from app.services.messaging.error_classifier import MessageErrorClassifier, MessageErrorType
 from app.services.messaging.interface.consumer import IMessagingConsumer
 from app.services.messaging.redis_streams.stream_read_planner import StreamReadPlanner
 from app.services.distributed.interface import IRetryTracker
 from app.services.redis.config import ClientOptions, RedisConnectionConfig
 from app.services.redis.connection_provider_factory import get_redis_provider
-from app.utils.request_context import (
-    context_from_envelope,
-    reset_context,
-    set_context,
-)
 
 if TYPE_CHECKING:
+    from collections.abc import Callable
+
     from app.services.redis.connection_provider import IRedisConnectionProvider, RedisClient as Redis
 
 MAX_CONCURRENT_TASKS = 5
@@ -45,10 +47,12 @@ class RedisStreamsConsumer(IMessagingConsumer):
         config: RedisStreamsConfig,
         retry_manager: Optional[IRetryTracker] = None,
         provider: "Optional[IRedisConnectionProvider]" = None,
+        inbox: Inbox | None = None,
     ) -> None:
         self.logger = logger
         self.config = config
         self.retry_manager = retry_manager
+        self.inbox = inbox  # skips events this group already finished (see app.services.messaging.inbox)
         # Constructor accepts an explicit provider so callers sharing one
         # connection provider process-wide can inject it (R11); otherwise
         # one is looked up/created from this config, so behaviour for
@@ -63,6 +67,13 @@ class RedisStreamsConsumer(IMessagingConsumer):
         self.message_handler: Optional[MessageHandler] = None
         self._consecutive_empty_polls = 0
         self._idle_threshold = 3  # Drain pending after N consecutive empty polls
+        # Returns False while this consumer is full. Redis Streams needs no
+        # pause API: simply not calling XREADGROUP leaves the message for another
+        # consumer that does have room, which is what balances work across the group.
+        # Distinct consumer names alone balance nothing — the handler returns as
+        # soon as a sync task spawns, so a busy consumer asks just as fast as an
+        # idle one.
+        self.capacity_gate: "Callable[[], bool] | None" = None
 
     async def initialize(self) -> None:
         try:
@@ -82,42 +93,44 @@ class RedisStreamsConsumer(IMessagingConsumer):
                 )
             )
             await self.redis.ping()
-
-            for topic in self.config.topics:
-                try:
-                    await self.redis.xgroup_create(  # type: ignore
-                        topic,
-                        self.config.group_id,
-                        # "0" replays everything retained. A disposable group is new on
-                        # every process start, so that would re-deliver the whole stream
-                        # each time; it only cares about what happens from now on.
-                        id="$" if self.config.ephemeral_group else "0",
-                        mkstream=True,
-                    )
-                    self.logger.info(
-                        "Created consumer group %s for stream %s",
-                        self.config.group_id,
-                        topic,
-                    )
-                except Exception as e:
-                    if _BUSYGROUP_ERROR in str(e):
-                        self.logger.debug(
-                            "Consumer group %s already exists for stream %s",
-                            self.config.group_id,
-                            topic,
-                        )
-                    else:
-                        raise
-
+            await self._join()
             self.logger.info("Successfully initialized Redis Streams consumer")
         except Exception as e:
             self.logger.error("Failed to create consumer: %s", e)
             raise
 
+    async def _join(self) -> None:
+        """Makes the group on each topic, from the head: a new group sees what is retained."""
+        for topic in self.config.topics:
+            try:
+                await self.redis.xgroup_create(  # type: ignore
+                    topic,
+                    self.config.group_id,
+                    id="0",
+                    mkstream=True,
+                )
+                self.logger.info(
+                    "Created consumer group %s for stream %s",
+                    self.config.group_id,
+                    topic,
+                )
+            except Exception as e:
+                if _BUSYGROUP_ERROR in str(e):
+                    self.logger.debug(
+                        "Consumer group %s already exists for stream %s",
+                        self.config.group_id,
+                        topic,
+                    )
+                else:
+                    raise
+
     async def cleanup(self) -> None:
         try:
             if self.redis:
-                await self._destroy_ephemeral_group()
+                # The group and this consumer's name stay: XGROUP DELCONSUMER would
+                # discard its pending entries, and a stable name lets a restarted
+                # process take its own unacked messages back at once (`_drain_pending`
+                # phase 2) instead of waiting out claim_min_idle_ms.
                 await self.redis.aclose()
                 # Null it so a second call (stop() after the loop's own finally) is a
                 # no-op rather than issuing commands on a closed client.
@@ -137,7 +150,7 @@ class RedisStreamsConsumer(IMessagingConsumer):
             if not self.redis:
                 await self.initialize()
 
-            self.consume_task = asyncio.create_task(self._consume_loop())
+            self.consume_task = spawn_detached(self._consume_loop())
             self.logger.info("Started Redis Streams consumer task")
         except Exception as e:
             self.logger.error("Failed to start Redis Streams consumer: %s", e)
@@ -145,7 +158,7 @@ class RedisStreamsConsumer(IMessagingConsumer):
 
     async def stop(
         self,
-        message_handler: Optional[MessageHandler] = None,
+        message_handler: MessageHandler | None = None,
     ) -> None:
         self.running = False
 
@@ -157,27 +170,6 @@ class RedisStreamsConsumer(IMessagingConsumer):
                 pass
 
         await self.cleanup()
-
-    async def _destroy_ephemeral_group(self) -> None:
-        """Drop this process's disposable group; Redis never expires groups itself.
-
-        Stable groups are left alone. Their consumer name is also left alone -- both
-        because XGROUP DELCONSUMER would discard that consumer's pending entries (the
-        group's last-delivered-id has already moved past them, so nothing would ever
-        redeliver them) and because a stable name is what lets a restarted process
-        recover its own unacked messages immediately, via `_drain_pending`'s phase 2,
-        instead of waiting out claim_min_idle_ms for XAUTOCLAIM.
-        """
-        if not (self.config.ephemeral_group and self.redis):
-            return
-        for topic in self.config.topics:
-            try:
-                await self.redis.xgroup_destroy(topic, self.config.group_id)  # type: ignore
-            except Exception as exc:
-                self.logger.warning(
-                    "Could not destroy consumer group %s on %s: %s",
-                    self.config.group_id, topic, exc,
-                )
 
     def is_running(self) -> bool:
         return self.running
@@ -218,15 +210,11 @@ class RedisStreamsConsumer(IMessagingConsumer):
         # Use RetryManager for failure-based retry counting if available
         if self.retry_manager is not None:
             failure_count = await self._get_retry_count(message_id)
+            message_log.note(attempt=failure_count + 1)
             if failure_count >= max_attempts:
                 await self.redis.xack(topic, self.config.group_id, message_id)  # type: ignore
                 await self._clear_retry_tracking(message_id)
-                self.logger.warning(
-                    "Dead-lettered %s after %d transient failures (max %d) via RetryManager",
-                    message_id,
-                    failure_count,
-                    max_attempts,
-                )
+                message_log.end("dead_letter", reason="attempts_exhausted")
                 return True
             return False
 
@@ -243,15 +231,11 @@ class RedisStreamsConsumer(IMessagingConsumer):
             )
             if details:
                 times_delivered = details[0].get("times_delivered", 0)
+                # Read after this delivery's claim or own-PEL read, which already counted it.
+                message_log.note(attempt=times_delivered)
                 if times_delivered >= max_attempts:
                     await self.redis.xack(topic, self.config.group_id, message_id)  # type: ignore
-                    self.logger.warning(
-                        "Dead-lettered message %s on stream %s after %d delivery attempts (max %d) via native PEL",
-                        message_id,
-                        topic,
-                        times_delivered,
-                        max_attempts,
-                    )
+                    message_log.end("dead_letter", reason="attempts_exhausted")
                     return True
         except Exception as e:
             self.logger.error(
@@ -277,13 +261,7 @@ class RedisStreamsConsumer(IMessagingConsumer):
             if self.retry_manager:
                 await self._clear_retry_tracking(message_id)
             await self.redis.xack(stream_name, self.config.group_id, message_id)  # type: ignore
-            self.logger.info(
-                "Acknowledged message %s on stream %s (success=%s, terminal=%s)",
-                message_id,
-                stream_name,
-                success,
-                is_terminal,
-            )
+            message_log.end("ack" if success else "dead_letter")
         else:
             # Transient error
             if self.retry_manager:
@@ -292,25 +270,35 @@ class RedisStreamsConsumer(IMessagingConsumer):
                 if should_dead_letter:
                     await self.redis.xack(stream_name, self.config.group_id, message_id)  # type: ignore
                     await self._clear_retry_tracking(message_id)
-                    self.logger.warning(
-                        "Dead-lettered %s after %d transient failures (max %d) via RetryManager",
-                        message_id,
-                        failure_count,
-                        messaging_env.max_delivery_attempts,
-                    )
+                    message_log.end("dead_letter", attempt=failure_count)
                 else:
-                    self.logger.warning(
-                        "Transient error for %s, will retry (%d/%d) via RetryManager",
-                        message_id,
-                        failure_count,
-                        messaging_env.max_delivery_attempts,
-                    )
+                    message_log.end("retry", attempt=failure_count)
             else:
                 # No RetryManager: leave message unacked for PEL-based retry
-                self.logger.warning(
-                    "Failed to process message %s, will retry via native PEL",
-                    message_id,
+                message_log.end("retry")
+
+    async def _handle_entry(
+        self, topic: str, message_id: str, fields: dict[str, str], *, recovered: bool
+    ) -> None:
+        """One delivery of one entry: a new read, or a pending entry recovered from the PEL.
+
+        Raises only what the loop's own fallback raises (new reads) and CancelledError.
+        """
+        with message_log.delivery(
+            self.logger, topic=topic, message_id=message_id, attempt=None if recovered else 1
+        ):
+            try:
+                if recovered and await self._should_dead_letter(topic, message_id):
+                    return
+                success, is_terminal = await self._process_message_with_classification(
+                    topic, message_id, fields
                 )
+                await self._finalize_message(topic, message_id, success, is_terminal)
+            except Exception as e:
+                message_log.note(reason="exception", exc=e)
+                if not recovered:
+                    # Treat as transient error for retry
+                    await self._finalize_message(topic, message_id, False, False)
 
     async def _drain_pending(self) -> bool:
         """Re-process messages left in the Pending Entries List (PEL).
@@ -341,21 +329,8 @@ class RedisStreamsConsumer(IMessagingConsumer):
                     if not claimed:
                         break
                     for message_id, fields in claimed:
-                        try:
-                            if await self._should_dead_letter(topic, message_id):
-                                processed_any = True
-                                continue
-                            processed_any = True
-                            success, is_terminal = await self._process_message_with_classification(
-                                topic, message_id, fields
-                            )
-                            await self._finalize_message(topic, message_id, success, is_terminal)
-                        except Exception as e:
-                            self.logger.error(
-                                "Error recovering pending message %s: %s",
-                                message_id,
-                                e,
-                            )
+                        processed_any = True
+                        await self._handle_entry(topic, message_id, fields, recovered=True)
                     start_id = next_id
                     if next_id == b"0-0" or next_id == "0-0":
                         break
@@ -384,21 +359,8 @@ class RedisStreamsConsumer(IMessagingConsumer):
                         for message_id, fields in messages:
                             drained_any = True
                             last_pending_id = message_id
-                            try:
-                                if await self._should_dead_letter(topic, message_id):
-                                    processed_any = True
-                                    continue
-                                processed_any = True
-                                success, is_terminal = await self._process_message_with_classification(
-                                    topic, message_id, fields
-                                )
-                                await self._finalize_message(topic, message_id, success, is_terminal)
-                            except Exception as e:
-                                self.logger.error(
-                                    "Error recovering own pending message %s: %s",
-                                    message_id,
-                                    e,
-                                )
+                            processed_any = True
+                            await self._handle_entry(topic, message_id, fields, recovered=True)
 
                     if not drained_any:
                         break
@@ -411,7 +373,7 @@ class RedisStreamsConsumer(IMessagingConsumer):
                     break
 
         if processed_any:
-            self.logger.info("Processed pending messages from PEL")
+            self.logger.debug("Processed pending messages from PEL")
         return processed_any
 
     async def _read_new_messages(self) -> list:
@@ -518,6 +480,13 @@ class RedisStreamsConsumer(IMessagingConsumer):
             await self._drain_pending()
             while self.running:
                 try:
+                    if self.capacity_gate is not None and not self.capacity_gate():
+                        # Sleep rather than `continue`: the loop normally idles
+                        # inside XREADGROUP's block, so spinning here would burn
+                        # a core on a box that is already CPU-bound.
+                        await asyncio.sleep(min(self.config.block_ms / 1000, 0.5))
+                        continue
+
                     results = await self._read_new_messages()
 
                     if not results:
@@ -534,23 +503,7 @@ class RedisStreamsConsumer(IMessagingConsumer):
 
                     for stream_name, messages in results:
                         for message_id, fields in messages:
-                            try:
-                                self.logger.debug(
-                                    "Received message: stream=%s, id=%s",
-                                    stream_name,
-                                    message_id,
-                                )
-                                success, is_terminal = await self._process_message_with_classification(
-                                    stream_name, message_id, fields
-                                )
-                                await self._finalize_message(stream_name, message_id, success, is_terminal)
-                            except Exception as e:
-                                self.logger.error(
-                                    "Error processing individual message: %s", e
-                                )
-                                # Treat as transient error for retry
-                                await self._finalize_message(stream_name, message_id, False, False)
-                                continue
+                            await self._handle_entry(stream_name, message_id, fields, recovered=False)
 
                 except asyncio.CancelledError:
                     self.logger.info("Redis Streams consumer task cancelled")
@@ -580,82 +533,49 @@ class RedisStreamsConsumer(IMessagingConsumer):
         """
         try:
             if _MESSAGE_VALUE_FIELD not in fields:
-                self.logger.debug(
-                    "Skipping message %s without value field (likely init message)",
-                    message_id,
-                )
+                message_log.note(outcome="skipped", reason="no_value")
                 return True, False
 
             value_str = fields[_MESSAGE_VALUE_FIELD]
             try:
-                raw = json.loads(value_str)
-                if isinstance(raw, str):
-                    raw = json.loads(raw)
-            except json.JSONDecodeError as e:
-                self.logger.error(
-                    "JSON parsing failed for message %s: %s", message_id, e
-                )
+                raw = decode_message(value_str)
+            except json.JSONDecodeError:
+                message_log.note(reason="unparseable", size_bytes=len(value_str))
                 # JSON decode error is terminal
                 return False, True
 
             if not self.message_handler:
-                self.logger.error("No message handler set for %s", message_id)
+                message_log.note(reason="no_handler")
                 return False, True
 
-            if raw is None:
-                self.logger.error(
-                    "Parsed message is None for %s, skipping", message_id
-                )
-                return False, True
-
-            parsed_message = StreamMessage(**raw)
+            if not isinstance(raw, dict):
+                message_log.note(reason="unparseable", size_bytes=len(value_str))
+                return False, True  # JSON that is not an object never becomes an envelope
 
             # Carry the producer's trace id into consumer-side logs.
-            envelope = raw if isinstance(raw, dict) else {}
-            ctx = context_from_envelope(envelope)
-            token = set_context(ctx.root_id)
+            message_log.bind_envelope(raw)
             try:
-                result = await self.message_handler(parsed_message)
-                return result, False
-            except Exception as e:
-                self.logger.error(
-                    "Error in message handler for %s: %s",
-                    message_id,
-                    e,
-                    exc_info=True,
-                )
-
-                # Classify the exception
-                error_type = MessageErrorClassifier.classify_by_exception(e)
-                is_terminal = error_type == MessageErrorType.TERMINAL
-
-                if is_terminal:
-                    self.logger.warning(
-                        "Terminal error in handler for %s: %s",
-                        message_id,
-                        type(e).__name__,
-                    )
-                else:
-                    self.logger.warning(
-                        "Transient error in handler for %s: %s, will retry",
-                        message_id,
-                        type(e).__name__,
-                    )
-
-                return False, is_terminal
-            finally:
-                reset_context(token)
+                opened = await open_configured(stream_name, raw, inbox=self.inbox, consumer=self.config.group_id)
+            except DuplicateEnvelope:
+                message_log.note(outcome="skipped", reason="duplicate")
+                return True, False
+            except EnvelopeRejected as e:
+                message_log.note(reason="envelope_rejected", code=e.reason, **e.facts())
+                return False, True
+            message_log.bind_opened(opened.ctx, opened.message)
+            try:
+                message = StreamMessage(**opened.message)
+            except ValidationError as e:
+                message_log.note(reason="unparseable", exc=e)
+                return False, True
+            result = await self.message_handler(message)
+            if not result:
+                message_log.note(reason="handler_false")
+            else:
+                await record_processed(self.inbox, self.config.group_id, opened.ctx)
+            return result, False
 
         except Exception as e:
-            self.logger.error(
-                "Unexpected error processing message %s: %s",
-                message_id,
-                e,
-                exc_info=True,
-            )
-
-            # Classify the exception
+            message_log.note(reason="exception", exc=e)
             error_type = MessageErrorClassifier.classify_by_exception(e)
-            is_terminal = error_type == MessageErrorType.TERMINAL
-
-            return False, is_terminal
+            return False, error_type == MessageErrorType.TERMINAL

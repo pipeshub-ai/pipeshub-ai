@@ -112,7 +112,7 @@ class TestSendMessage:
         data = failure(await slack.send_message(GENERAL, "hi"))
 
         assert data["error"] == code
-        assert "Reconnect the Slack toolset" in explanation(data)
+        assert "Reconnect Slack under Your actions" in explanation(data)
 
     async def test_missing_permission_asks_to_reconnect_and_approve(self, slack, api) -> None:
         api.on("chat.postMessage", slack_error("missing_scope", needed="chat:write"))
@@ -120,7 +120,7 @@ class TestSendMessage:
         data = failure(await slack.send_message(GENERAL, "hi"))
 
         message = explanation(data)
-        assert "permission" in message and "Reconnect the Slack toolset" in message
+        assert "permission" in message and "Reconnect Slack under Your actions" in message
         assert "xoxb" not in message and "bot" not in message.lower()
 
     async def test_not_in_channel_speaks_to_the_user_not_a_bot(self, slack, api) -> None:
@@ -349,7 +349,7 @@ class TestDirectMessages:
         data = failure(await slack.get_dm_history("ann@example.com"))
 
         assert data["error"] == "missing_scope"
-        assert "Reconnect the Slack toolset" in explanation(data)
+        assert "Reconnect Slack under Your actions" in explanation(data)
         assert api.called("conversations.open") == []
 
     @pytest.mark.xfail(strict=True, reason=(
@@ -593,7 +593,7 @@ class TestPeopleAndChannelDetails:
 
         data = failure(await slack.get_user_groups())
 
-        assert "Reconnect the Slack toolset" in explanation(data)
+        assert "Reconnect Slack under Your actions" in explanation(data)
 
     async def test_user_group_info_finds_the_group_by_id(self, slack, api) -> None:
         # Slack has no usergroups.info method; the group comes from usergroups.list.
@@ -819,7 +819,7 @@ class TestPartialListsKeepTheirGuidance:
         ok, data = result(await slack.get_users_list())
 
         assert ok is True
-        assert "only part" in data["message"] and "Reconnect the Slack toolset" in data["message"]
+        assert "only part" in data["message"] and "Reconnect Slack under Your actions" in data["message"]
 
     async def test_partial_search_keeps_the_permission_guidance(self, slack, api) -> None:
         api.on("users.list", members_page([ANN], "c2"), slack_error("missing_scope"))
@@ -935,3 +935,44 @@ class TestRepeatedPagesDoNotFillLimits:
         assert ok is True
         assert [c["id"] for c in data["data"]["channels"]] == [GENERAL]
         assert data["data"]["complete"] is False
+
+
+class TestWp56SignInRejectedWithdrawsTheConnection:
+    """WP56-DEAUTH-1: Slack answers a rejected sign-in with HTTP 200 and ``ok: false``. The tool notes it where the
+    call's scope collects it (``watching_sign_in``), so the saved credential is withdrawn and the next run shows the
+    connect card, as a 401 does for Jira, GitHub or SharePoint (WP62-TS). Other failures note nothing."""
+
+    @pytest.mark.parametrize("code", ["invalid_auth", "not_authed", "token_revoked", "account_inactive"])
+    async def test_wp56_deauth_1_a_rejected_sign_in_is_noted(self, slack, api, code) -> None:
+        from app.agents.actions.util.sign_in_rejected import watching_sign_in
+
+        api.on("chat.postMessage", slack_error(code))
+        with watching_sign_in() as noted:
+            data = failure(await slack.send_message(GENERAL, "hi"))
+        assert noted, code
+        assert "Reconnect Slack under Your actions" in explanation(data)
+
+    @pytest.mark.parametrize("code", ["missing_scope", "channel_not_found", "token_expired", "not_in_channel"])
+    async def test_wp56_deauth_1_other_failures_note_nothing(self, slack, api, code) -> None:
+        from app.agents.actions.util.sign_in_rejected import watching_sign_in
+
+        api.on("chat.postMessage", slack_error(code))
+        with watching_sign_in() as noted:
+            _ = await slack.send_message(GENERAL, "hi")
+        assert not noted, code
+
+    async def test_wp56_deauth_1_rate_limits_note_nothing(self, slack, api) -> None:
+        from app.agents.actions.util.sign_in_rejected import watching_sign_in
+
+        api.on("chat.postMessage", rate_limited(12))
+        with watching_sign_in() as noted:
+            _ = await slack.send_message(GENERAL, "hi")
+        assert not noted
+
+    async def test_wp56_deauth_1_a_list_cut_short_by_a_rejected_sign_in_is_noted(self, slack, api) -> None:
+        from app.agents.actions.util.sign_in_rejected import watching_sign_in
+
+        api.on("users.list", members_page([ANN], "c2"), slack_error("token_revoked"))
+        with watching_sign_in() as noted:
+            _ = await slack.get_users_list()
+        assert noted

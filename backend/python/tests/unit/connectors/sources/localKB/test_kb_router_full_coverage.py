@@ -1,10 +1,12 @@
 import json
+from collections.abc import Iterator
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 from fastapi import FastAPI, HTTPException
 from fastapi.testclient import TestClient
 
+from app.connectors.core.base.connector.connector_service import ConnectorInitError
 from app.connectors.sources.localKB.api.kb_router import (
     HTTP_INTERNAL_SERVER_ERROR,
     HTTP_MAX_STATUS,
@@ -48,6 +50,14 @@ def _make_app(kb_service_mock=None, kafka_service_mock=None, logger_mock=None):
         return await call_next(request)
 
     return app, _kb, _kafka
+
+
+@pytest.fixture(autouse=True)
+def _upload_grant_is_checked_elsewhere() -> Iterator[None]:
+    """These tests are about the handlers' plumbing with a mocked service. The grant check itself
+    (a missing, forged, expired or mis-bound grant is refused) is tested in test_kb_upload_grant.py."""
+    with patch("app.connectors.sources.localKB.api.kb_router._granted_documents", AsyncMock(return_value=frozenset())):
+        yield
 
 
 class TestParseCommaSeparatedStr:
@@ -303,14 +313,30 @@ class TestDeleteKnowledgeBase:
         resp = client.delete("/api/v1/kb/kb1")
         assert resp.status_code == 200
 
+    def test_success_drops_the_kbs_connector_instance(self):
+        app, kb_svc, _ = _make_app()
+        kb_connector = MagicMock()
+        kb_connector.cleanup = AsyncMock()
+        app.container.connectors_map = {"kb1": kb_connector}
+        kb_svc.delete_knowledge_base = AsyncMock(return_value={"success": True})
+
+        resp = TestClient(app).delete("/api/v1/kb/kb1")
+
+        assert resp.status_code == 200
+        assert "kb1" not in app.container.connectors_map
+        kb_connector.cleanup.assert_awaited_once()
+
     def test_failure(self):
         app, kb_svc, _ = _make_app()
+        kb_connector = MagicMock()
+        app.container.connectors_map = {"kb1": kb_connector}
         kb_svc.delete_knowledge_base = AsyncMock(return_value={
             "success": False, "code": 403, "reason": "Not owner"
         })
         client = TestClient(app)
         resp = client.delete("/api/v1/kb/kb1")
         assert resp.status_code == 403
+        assert app.container.connectors_map == {"kb1": kb_connector}
 
     def test_unexpected_exception(self):
         app, kb_svc, _ = _make_app()
@@ -395,34 +421,6 @@ class TestCreateNestedFolder:
         kb_svc.create_nested_folder = AsyncMock(side_effect=RuntimeError("err"))
         client = TestClient(app)
         resp = client.post("/api/v1/kb/kb1/folder/p1/subfolder", json={"name": "Sub"})
-        assert resp.status_code == 500
-
-
-class TestGetFolderContents:
-    def test_success(self):
-        app, kb_svc, _ = _make_app()
-        kb_svc.get_folder_contents = AsyncMock(return_value={
-            "folder": {"id": "f1", "name": "F"},
-            "contents": [], "totalItems": 0
-        })
-        client = TestClient(app)
-        resp = client.get("/api/v1/kb/kb1/folder/f1/user/user1")
-        assert resp.status_code == 200
-
-    def test_failure(self):
-        app, kb_svc, _ = _make_app()
-        kb_svc.get_folder_contents = AsyncMock(return_value={
-            "success": False, "code": 404, "reason": "Not found"
-        })
-        client = TestClient(app)
-        resp = client.get("/api/v1/kb/kb1/folder/f1/user/user1")
-        assert resp.status_code == 404
-
-    def test_unexpected_exception(self):
-        app, kb_svc, _ = _make_app()
-        kb_svc.get_folder_contents = AsyncMock(side_effect=RuntimeError("err"))
-        client = TestClient(app)
-        resp = client.get("/api/v1/kb/kb1/folder/f1/user/user1")
         assert resp.status_code == 500
 
 
@@ -617,22 +615,75 @@ class TestUploadRecordsToFolder:
 
 
 class TestKbRouterDependencyWiring:
-    @pytest.mark.asyncio
-    async def test_get_kb_service_wires_dependencies(self):
-        """get_kb_service injects graph provider, processor, and config from app state."""
+    @staticmethod
+    async def _service_with_kb_connector(connector, kb_doc=None, init_error=None):
         from app.connectors.sources.localKB.api.kb_router import get_kb_service
 
         request = MagicMock()
-        request.app.container = MagicMock()
-        request.app.container.logger.return_value = MagicMock()
-        request.app.container.kafka_service.return_value = AsyncMock()
-        request.app.container.config_service.return_value = MagicMock()
+        request.state.user = {"userId": "user1", "orgId": "org1"}
         request.app.state.graph_provider = AsyncMock()
-        request.app.state.kb_entities_processor = AsyncMock()
+        request.app.state.graph_provider.get_document = AsyncMock(
+            return_value={"orgId": "org1"} if kb_doc is None else kb_doc
+        )
+        event_service = MagicMock()
+        event_service.get_or_init_connector = AsyncMock(return_value=connector, side_effect=init_error)
+        with patch("app.edition_services.EventService", return_value=event_service, create=True):
+            svc = await get_kb_service(request)
+        return svc, request, event_service
 
-        svc = await get_kb_service(request)
+    @pytest.mark.asyncio
+    async def test_processor_comes_from_the_kbs_connector_instance(self):
+        connector = MagicMock()
+        connector.data_entities_processor.org_id = "org1"
+
+        svc, request, event_service = await self._service_with_kb_connector(connector)
+
         assert svc.graph_provider is request.app.state.graph_provider
-        assert svc.processor is request.app.state.kb_entities_processor
+        assert await svc.processor_for_kb("kb1") is connector.data_entities_processor
+        event_service.get_or_init_connector.assert_awaited_once_with("kb", "kb1")
+        # Entity cleanup runs in the indexing service now (deleteConnectorEntities),
+        # so the KB service no longer needs the entity store on every request.
+        request.app.container.entity_vector_store.assert_not_called()
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        "kb_doc",
+        [{"orgId": "org2"}, {"name": "legacy KB without orgId"}, {}],
+        ids=["other-org", "no-orgId", "missing-doc"],
+    )
+    async def test_refuses_kb_not_owned_by_callers_org_before_building_it(self, kb_doc):
+        svc, _, event_service = await self._service_with_kb_connector(MagicMock(), kb_doc=kb_doc)
+
+        with pytest.raises(PermissionError):
+            await svc.processor_for_kb("kb1")
+        event_service.get_or_init_connector.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    async def test_refuses_instance_bound_to_another_orgs_processor(self):
+        connector = MagicMock()
+        connector.data_entities_processor.org_id = "org2"
+
+        svc, _, _ = await self._service_with_kb_connector(connector)
+
+        with pytest.raises(PermissionError):
+            await svc.processor_for_kb("kb1")
+
+    @pytest.mark.asyncio
+    async def test_fails_when_kb_has_no_connector_instance(self):
+        svc, _, _ = await self._service_with_kb_connector(None)
+
+        with pytest.raises(LookupError):
+            await svc.processor_for_kb("kb1")
+
+    @pytest.mark.asyncio
+    async def test_a_connector_that_fails_to_initialise_is_not_reported_as_missing(self) -> None:
+        """The init failure itself reaches the caller, not LookupError: the push API answers 500, not 404 KB_NOT_FOUND."""
+        error = ConnectorInitError("token revoked")
+        svc, _, _ = await self._service_with_kb_connector(None, init_error=error)
+
+        with pytest.raises(ConnectorInitError) as caught:
+            await svc.processor_for_kb("kb1")
+        assert caught.value is error
 
     @pytest.mark.asyncio
     async def test_get_kafka_service_from_container(self):
@@ -669,7 +720,7 @@ class TestUpdateKnowledgeBaseRouteGaps:
         request.json = AsyncMock(return_value={"name": 12345})
         with pytest.raises(HTTPException) as exc:
             await update_knowledge_base("kb1", request, kb_service=AsyncMock())
-        assert exc.value.status_code == status.HTTP_422_UNPROCESSABLE_ENTITY
+        assert exc.value.status_code == status.HTTP_422_UNPROCESSABLE_CONTENT
 
     @pytest.mark.asyncio
     async def test_update_kb_route_empty_updates_400(self):
@@ -757,86 +808,6 @@ class TestFolderUploadRouteGaps:
         )
         assert result["success"] is True
         logger.error.assert_called()
-
-
-class TestCreateRecordsInKb:
-    def test_success(self):
-        app, kb_svc, _ = _make_app()
-        kb_svc.create_records_in_kb = AsyncMock(return_value={
-            "success": True, "recordCount": 1, "insertedRecordIds": ["r1"],
-            "insertedFileIds": ["f1"], "kbId": "kb1"
-        })
-        client = TestClient(app)
-        resp = client.post("/api/v1/kb/kb1/records", json={"records": [{}], "fileRecords": [{}]})
-        assert resp.status_code == 200
-
-    def test_invalid_body(self):
-        app, kb_svc, _ = _make_app()
-        client = TestClient(app)
-        resp = client.post("/api/v1/kb/kb1/records", content="bad", headers={"content-type": "application/json"})
-        assert resp.status_code == 400
-
-    def test_failure(self):
-        app, kb_svc, _ = _make_app()
-        kb_svc.create_records_in_kb = AsyncMock(return_value={
-            "success": False, "code": 403, "reason": "Forbidden"
-        })
-        client = TestClient(app)
-        resp = client.post("/api/v1/kb/kb1/records", json={"records": [{}], "fileRecords": [{}]})
-        assert resp.status_code == 403
-
-    def test_unexpected_exception(self):
-        app, kb_svc, _ = _make_app()
-        kb_svc.create_records_in_kb = AsyncMock(side_effect=RuntimeError("err"))
-        client = TestClient(app)
-        resp = client.post("/api/v1/kb/kb1/records", json={"records": [{}]})
-        assert resp.status_code == 500
-
-
-class TestCreateRecordsInFolder:
-    def test_success(self):
-        app, kb_svc, _ = _make_app()
-        kb_svc.create_records_in_folder = AsyncMock(return_value={
-            "success": True, "recordCount": 1, "insertedRecordIds": ["r1"],
-            "insertedFileIds": ["f1"], "kbId": "kb1", "folderId": "f1"
-        })
-        client = TestClient(app)
-        resp = client.post("/api/v1/kb/kb1/folder/f1/records", json={"records": [{}], "fileRecords": [{}]})
-        assert resp.status_code == 200
-
-    def test_invalid_body(self):
-        app, kb_svc, _ = _make_app()
-        client = TestClient(app)
-        resp = client.post("/api/v1/kb/kb1/folder/f1/records", content="bad", headers={"content-type": "application/json"})
-        assert resp.status_code == 400
-
-    def test_unexpected_exception(self):
-        app, kb_svc, _ = _make_app()
-        kb_svc.create_records_in_folder = AsyncMock(side_effect=RuntimeError("err"))
-        client = TestClient(app)
-        resp = client.post("/api/v1/kb/kb1/folder/f1/records", json={"records": [{}]})
-        assert resp.status_code == 500
-
-
-class TestListKbRecords:
-    def test_success(self):
-        app, kb_svc, _ = _make_app()
-        kb_svc.list_kb_records = AsyncMock(return_value={
-            "records": [],
-            "pagination": {
-                "page": 1, "limit": 20, "totalCount": 0, "totalPages": 0,
-            },
-            "filters": {
-                "applied": {},
-                "available": {
-                    "recordTypes": [], "origins": [], "connectors": [],
-                    "indexingStatus": [], "permissions": [],
-                },
-            },
-        })
-        client = TestClient(app)
-        resp = client.get("/api/v1/kb/kb1/records")
-        assert resp.status_code == 200
 
 
 class TestGetKbChildren:
@@ -1073,6 +1044,8 @@ class TestUpdateRecord:
         client = TestClient(app)
         resp = client.put("/api/v1/kb/record/r1", json={"updates": {"name": "new"}})
         assert resp.status_code == 200
+        # The person is reloaded in the request's org (a person in two orgs has a record in each).
+        assert gp.get_user_by_user_id.await_args.kwargs.get("org_id") == "org1"
 
     def test_invalid_body(self):
         app, kb_svc, _ = _make_app()
@@ -1110,7 +1083,7 @@ class TestUpdateRecord:
         resp = client.put("/api/v1/kb/record/r1", json={"updates": {"recordName": "new"}})
         assert resp.status_code == 200
         assert resp.json()["location"] == "kb_root"
-        assert resp.json()["userPermission"] == "NONE"
+        assert resp.json()["userPermission"] is None
 
     def test_publishes_event_data_from_service_result(self):
         app, kb_svc, kafka = _make_app()
@@ -1226,6 +1199,8 @@ class TestMoveRecord:
     def test_success(self):
         app, kb_svc, _ = _make_app()
         kb_svc.move_record = AsyncMock(return_value={"success": True})
+        gp = app.state.graph_provider
+        gp.get_document = AsyncMock(return_value=None)
         client = TestClient(app)
         resp = client.put("/api/v1/kb/kb1/record/r1/move", json={"newParentId": "f1"})
         assert resp.status_code == 200
@@ -1233,6 +1208,8 @@ class TestMoveRecord:
     def test_move_to_root(self):
         app, kb_svc, _ = _make_app()
         kb_svc.move_record = AsyncMock(return_value={"success": True})
+        gp = app.state.graph_provider
+        gp.get_document = AsyncMock(return_value=None)
         client = TestClient(app)
         resp = client.put("/api/v1/kb/kb1/record/r1/move", json={"newParentId": None})
         assert resp.status_code == 200

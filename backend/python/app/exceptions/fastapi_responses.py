@@ -12,3 +12,25 @@ class Status(Enum):
     # ACCESSIBLE_RECORDS_NOT_FOUND, which tells a user to go add content — the
     # wrong advice when their corpus is fine and verification is simply down.
     PERMISSION_CHECK_UNAVAILABLE = "permission_check_unavailable"
+    # A filter the search cannot run as given: malformed, or matching too many records.
+    INVALID_FILTER = "invalid_filter"
+    # The vector store timed out or could not be reached, after a retry. Not
+    # EMPTY_RESPONSE: nothing was searched, so nothing is known to be missing.
+    SEARCH_INDEX_UNAVAILABLE = "search_index_unavailable"
+    # The embedding model's provider account has no credit left, so the query could not be embedded. Not ERROR: the
+    # reader is told what to fix, and trying again does not fix it.
+    EMBEDDING_OUT_OF_CREDIT = "embedding_out_of_credit"
+    # The embedding model's provider was rate limiting the query, after any retries. Unlike an empty balance,
+    # trying again later fixes it.
+    EMBEDDING_RATE_LIMITED = "embedding_rate_limited"
+    # The search ran past its deadline (SEARCH_DEADLINE_SECONDS) outside the
+    # vector store, and was stopped so its caller hears why instead of timing out.
+    SEARCH_TIMED_OUT = "search_timed_out"
+    # A selection below app level (record groups, folders, records) that
+    # cannot be searched as asked: too many nodes, a source not yet prepared
+    # for it, or nothing in it the user can read.
+    SELECTION_TOO_LARGE = "selection_too_large"
+    SELECTION_NOT_READY = "selection_not_ready"
+    SELECTION_EMPTY = "selection_empty"
+    # ``codeVectorScope: summary`` before the code files already indexed are marked for it (symbol_unit_kind): nothing was searched.
+    CODE_VECTOR_SCOPE_NOT_READY = "code_vector_scope_not_ready"

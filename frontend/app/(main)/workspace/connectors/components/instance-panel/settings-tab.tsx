@@ -10,6 +10,7 @@ import { useUserDirectoryEntry } from '@/lib/hooks/use-user-directory-entry';
 import { DotSeparator } from '../instance-card/primitives';
 import { getSyncStrategyLabel, getSyncIntervalLabel } from '../instance-card/utils';
 import type { ConnectorInstance, ConnectorConfig } from '../../types';
+import { useIsMobile } from '@/lib/hooks/use-is-mobile';
 
 // ========================================
 // Props
@@ -43,12 +44,9 @@ export function SettingsTab({
   const syncInterval = getSyncIntervalLabel(t, config ?? undefined);
   const isScheduled = config?.config?.sync?.selectedStrategy === 'SCHEDULED';
 
-  const creatorEntry = useUserDirectoryEntry(instance.createdBy);
-  const creatorNameFromDirectory =
-    creatorEntry?.fullName.trim() ? creatorEntry.fullName.trim() : null;
-  const creatorAvatarUrl = creatorEntry?.resolvedUserId
-    ? `/api/v1/users/${creatorEntry.resolvedUserId}/dp`
-    : null;
+  const creator = useUserDirectoryEntry(instance.createdBy);
+  const creatorNameFromDirectory = creator?.name?.trim() || null;
+  const creatorAvatarUrl = creator?.profilePicture ?? null;
 
   const displayCreatorName =
     creatorNameFromDirectory ?? instance.enabledBy?.name ?? null;
@@ -195,7 +193,7 @@ export function SettingsTab({
               </Text>
               <ReadOnlyField value={syncStrategy} />
             </Flex>
-            <Text size="1" weight="medium" style={{ color: 'var(--gray-10)' }}>
+            <Text size="1" weight="medium" style={{ color: 'var(--gray-11)' }}>
               <Trans
                 i18nKey="workspace.connectors.settingsTab.syncStrategySettingsHint"
                 values={{
@@ -217,7 +215,7 @@ export function SettingsTab({
                 </Text>
                 <ReadOnlyField value={syncInterval} />
               </Flex>
-              <Text size="1" weight="medium" style={{ color: 'var(--gray-10)' }}>
+              <Text size="1" weight="medium" style={{ color: 'var(--gray-11)' }}>
                 {t('workspace.connectors.configTab.syncIntervalHelper', { name: instance.name })}
               </Text>
             </Flex>
@@ -263,7 +261,6 @@ function SectionCard({ title, children }: { title: string; children: React.React
         border: '1px solid var(--olive-3)',
         borderRadius: 'var(--radius-2)',
         padding: 16,
-        minWidth: 325,
       }}
     >
       <Flex direction="column" gap="4">
@@ -284,14 +281,15 @@ function SectionCard({ title, children }: { title: string; children: React.React
 }
 
 function InfoRow({ label, value }: { label: string; value: React.ReactNode }) {
+  const isMobile = useIsMobile();
   return (
-    <Flex align="center" gap="4">
+    <Flex direction={isMobile ? 'column' : 'row'} align={isMobile ? 'start' : 'center'} gap={isMobile ? '1' : '4'}>
       <Text
         size="1"
         weight="medium"
         style={{
-          color: 'var(--gray-10)',
-          width: 164,
+          color: 'var(--gray-11)',
+          width: isMobile ? 'auto' : 164,
           flexShrink: 0,
         }}
       >

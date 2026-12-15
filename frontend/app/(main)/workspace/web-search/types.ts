@@ -2,7 +2,16 @@
 // Web Search Configuration — Types
 // ============================================================
 
-export type WebSearchProviderType = 'duckduckgo' | 'serper' | 'tavily' | 'exa';
+export type WebSearchProviderType =
+  | 'duckduckgo'
+  | 'serper'
+  | 'tavily'
+  | 'exa'
+  | 'brave'
+  | 'searxng'
+  | 'firecrawl'
+  | 'crawl4ai'
+  | 'keenable';
 
 export const DUCKDUCKGO_PROVIDER_ID: WebSearchProviderType = 'duckduckgo';
 
@@ -15,6 +24,9 @@ export interface ConfiguredWebSearchProvider {
   isDefault: boolean;
 }
 
+/** The most images the server reads from one page (`MAX_IMAGES_PER_PAGE`). */
+export const MAX_IMAGES_PER_PAGE = 50;
+
 export interface WebSearchSettings {
   includeImages: boolean;
   maxImages: number;
@@ -22,7 +34,12 @@ export interface WebSearchSettings {
 
 export interface WebSearchConfigData {
   providers: ConfiguredWebSearchProvider[];
-  settings: WebSearchSettings;
+  /** A provider that can search is the default. Left out when the settings could not be read. */
+  configured?: boolean;
+  /** False when an admin switched web search off; the providers stay stored. Missing means on. */
+  enabled?: boolean;
+  /** Left out when the settings could not be read: a default would then be editable and saved over the stored value. */
+  settings?: WebSearchSettings;
   inherited?: boolean;
 }
 
@@ -44,9 +61,18 @@ export interface WebSearchProviderData {
 
 // ── Panel state ──────────────────────────────────────────────
 
-export type ConfigurableProvider = Extract<WebSearchProviderType, 'serper' | 'tavily' | 'exa'>;
+export type ConfigurableProvider = Exclude<WebSearchProviderType, 'duckduckgo'>;
 
 // ── Per-provider display metadata ────────────────────────────
+
+/** One setting a provider's form asks for. `apiKey` is the only secret, masked once saved. */
+export interface WebSearchProviderField {
+  key: 'apiKey' | 'baseUrl';
+  label: string;
+  placeholder: string;
+  required: boolean;
+  helperText?: string;
+}
 
 export interface WebSearchProviderMeta {
   type: WebSearchProviderType;
@@ -56,19 +82,35 @@ export interface WebSearchProviderMeta {
   iconType: 'material' | 'image';
   configurable: boolean;
   docUrl: string;
-  apiKeyHelperText?: string;
-  apiKeyPlaceholder?: string;
+  /** False for a provider that only reads pages: it backs up page reading and is never the default. */
+  searches: boolean;
+  /** i18n key of a caution shown under the description. */
+  warningKey?: string;
+  fields: WebSearchProviderField[];
+}
+
+function apiKeyField(label: string, url: string, required = true): WebSearchProviderField {
+  return {
+    key: 'apiKey',
+    label: 'API Key',
+    placeholder: `Enter your ${label} API key`,
+    required,
+    helperText: `Get your API key from ${url}`,
+  };
 }
 
 export const WEB_SEARCH_PROVIDER_META: WebSearchProviderMeta[] = [
   {
     type: 'duckduckgo',
     label: 'DuckDuckGo',
-    description: 'Built-in, no configuration required',
+    description: 'Free, no API key',
     icon: '/icons/web-search/duckduckgo.svg',
     iconType: 'image',
     configurable: false,
     docUrl: 'https://duckduckgo.com/about',
+    searches: true,
+    warningKey: 'workspace.webSearch.duckduckgoWarning',
+    fields: [],
   },
   {
     type: 'serper',
@@ -78,8 +120,8 @@ export const WEB_SEARCH_PROVIDER_META: WebSearchProviderMeta[] = [
     iconType: 'image',
     configurable: true,
     docUrl: 'https://serper.dev/docs',
-    apiKeyHelperText: 'Get your API key from https://serper.dev',
-    apiKeyPlaceholder: 'Enter your Serper API key',
+    searches: true,
+    fields: [apiKeyField('Serper', 'https://serper.dev')],
   },
   {
     type: 'tavily',
@@ -89,8 +131,8 @@ export const WEB_SEARCH_PROVIDER_META: WebSearchProviderMeta[] = [
     iconType: 'image',
     configurable: true,
     docUrl: 'https://docs.tavily.com',
-    apiKeyHelperText: 'Get your API key from https://tavily.com',
-    apiKeyPlaceholder: 'Enter your Tavily API key',
+    searches: true,
+    fields: [apiKeyField('Tavily', 'https://tavily.com')],
   },
   {
     type: 'exa',
@@ -100,14 +142,105 @@ export const WEB_SEARCH_PROVIDER_META: WebSearchProviderMeta[] = [
     iconType: 'image',
     configurable: true,
     docUrl: 'https://docs.exa.ai',
-    apiKeyHelperText: 'Get your API key from https://dashboard.exa.ai/api-keys',
-    apiKeyPlaceholder: 'Enter your Exa API key',
+    searches: true,
+    fields: [apiKeyField('Exa', 'https://dashboard.exa.ai/api-keys')],
+  },
+  {
+    type: 'brave',
+    label: 'Brave Search',
+    description: 'Independent web index with its own API',
+    icon: 'travel_explore',
+    iconType: 'material',
+    configurable: true,
+    docUrl: 'https://api-dashboard.search.brave.com/app/documentation',
+    searches: true,
+    fields: [apiKeyField('Brave Search', 'https://api-dashboard.search.brave.com')],
+  },
+  {
+    type: 'searxng',
+    label: 'SearXNG',
+    description: 'Self-hosted metasearch, no API key needed',
+    icon: 'dns',
+    iconType: 'material',
+    configurable: true,
+    docUrl: 'https://docs.searxng.org',
+    searches: true,
+    fields: [
+      {
+        key: 'baseUrl',
+        label: 'Server URL',
+        placeholder: 'http://searxng:8080',
+        required: true,
+        helperText: 'Its settings.yml must list json under search.formats.',
+      },
+    ],
+  },
+  {
+    type: 'firecrawl',
+    label: 'Firecrawl',
+    description: 'Searches and reads pages, including JavaScript-heavy sites',
+    icon: 'local_fire_department',
+    iconType: 'material',
+    configurable: true,
+    docUrl: 'https://docs.firecrawl.dev',
+    searches: true,
+    fields: [
+      {
+        key: 'baseUrl',
+        label: 'Server URL',
+        placeholder: 'https://api.firecrawl.dev',
+        required: false,
+        helperText: 'Leave empty for Firecrawl Cloud; set it for a self-hosted server.',
+      },
+      apiKeyField('Firecrawl', 'https://www.firecrawl.dev/app/api-keys', false),
+    ],
+  },
+  {
+    type: 'keenable',
+    label: 'Keenable',
+    description: 'Web search API; works without a key, a key raises rate limits',
+    icon: 'travel_explore',
+    iconType: 'material',
+    configurable: true,
+    docUrl: 'https://keenable.ai',
+    searches: true,
+    fields: [apiKeyField('Keenable', 'https://keenable.ai', false)],
+  },
+  {
+    type: 'crawl4ai',
+    label: 'Crawl4AI',
+    description: 'Self-hosted page reader for JavaScript-heavy sites',
+    icon: 'article',
+    iconType: 'material',
+    configurable: true,
+    docUrl: 'https://docs.crawl4ai.com',
+    searches: false,
+    fields: [
+      {
+        key: 'baseUrl',
+        label: 'Server URL',
+        placeholder: 'http://crawl4ai:11235',
+        required: true,
+        helperText: 'Version 0.9.4 or later.',
+      },
+      {
+        key: 'apiKey',
+        label: 'API Token',
+        placeholder: 'Enter the server token',
+        required: false,
+        helperText: 'The token the server was started with, if any.',
+      },
+    ],
   },
 ];
 
-export const ALL_WEB_SEARCH_PROVIDER_TYPES: WebSearchProviderType[] = [
-  'duckduckgo',
-  'serper',
-  'tavily',
-  'exa',
-];
+export const ALL_WEB_SEARCH_PROVIDER_TYPES: WebSearchProviderType[] = WEB_SEARCH_PROVIDER_META.map((m) => m.type);
+
+/** The label of the provider marked default, or null when none is (web search is then off). */
+export function defaultProviderLabel(
+  providers: Pick<ConfiguredWebSearchProvider, 'provider' | 'isDefault'>[],
+): string | null {
+  const type = providers.find((p) => p.isDefault)?.provider;
+  if (!type) return null;
+  return WEB_SEARCH_PROVIDER_META.find((m) => m.type === type)?.label ?? type;
+}

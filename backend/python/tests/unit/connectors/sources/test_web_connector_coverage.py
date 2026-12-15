@@ -6,6 +6,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 
 from app.config.constants.arangodb import Connectors, MimeTypes, OriginTypes, ProgressStatus
+from app.connectors.core.base.connector.connector_service import ConnectorInitError
 from app.connectors.core.registry.filters import (
     FilterCollection,
     MultiselectOperator,
@@ -37,6 +38,7 @@ def _make_connector():
     dep.on_new_record_groups = AsyncMock()
     dep.on_new_records = AsyncMock()
     dep.get_record_by_external_id = AsyncMock(return_value=None)
+    dep.get_records_in_record_group = AsyncMock(return_value=[])
     dep.on_record_deleted = AsyncMock()
     dep.on_record_metadata_update = AsyncMock()
     dep.on_record_content_update = AsyncMock()
@@ -420,7 +422,7 @@ class TestNormalizeUrl:
     def test_lowercases_netloc(self):
         c = _make_connector()
         result = c._normalize_url("https://EXAMPLE.COM/path")
-        assert "example.com" in result
+        assert result == "https://example.com/path"
 
     def test_root_path_preserved(self):
         c = _make_connector()
@@ -551,7 +553,7 @@ class TestFetchAndParseConfigEdgeCases:
     async def test_missing_config_raises(self):
         c = _make_connector()
         c.config_service.get_config = AsyncMock(return_value={"other": {}})
-        with pytest.raises(ValueError):
+        with pytest.raises(ConnectorInitError, match="no URL configured"):
             await c._fetch_and_parse_config()
 
 

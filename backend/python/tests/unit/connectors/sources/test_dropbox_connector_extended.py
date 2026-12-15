@@ -30,7 +30,7 @@ import re
 import uuid
 from contextlib import asynccontextmanager
 from datetime import datetime, timezone
-from unittest.mock import AsyncMock, MagicMock, patch
+from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 from dropbox.files import DeletedMetadata, FileMetadata, FolderMetadata
@@ -66,6 +66,7 @@ def _make_connector():
     dep.on_new_app_users = AsyncMock()
     dep.on_new_records = AsyncMock()
     dep.on_new_record_groups = AsyncMock()
+    dep.skips_permission_writes = AsyncMock(return_value=False)
     dep.on_new_user_groups = AsyncMock()
     dep.on_record_deleted = AsyncMock()
     dep.on_record_metadata_update = AsyncMock()
@@ -94,6 +95,16 @@ def _make_connector():
     c.data_entities_processor.upsert_permission_edge = AsyncMock()
     c.data_entities_processor.get_first_user_with_permission_to_node = AsyncMock(return_value=None)
     c.data_entities_processor.get_file_record_by_id = AsyncMock(return_value=None)
+    c.data_entities_processor.get_records_by_file_path = AsyncMock(return_value=[])
+    c.data_entities_processor.get_records_in_record_group = AsyncMock(return_value=[])
+    c.data_entities_processor.get_all_app_users = AsyncMock(return_value=[])
+    c.data_entities_processor.withdraw_app_user_access = AsyncMock()
+    c.data_entities_processor.on_external_app_users = AsyncMock()
+    c.data_entities_processor.reap_external_app_users = AsyncMock(return_value=0)
+    c.data_entities_processor.get_nodes_by_filters = AsyncMock(return_value=[])
+    c.data_entities_processor.on_records_deleted_cascade = AsyncMock(return_value={"success": True})
+    c.data_entities_processor.batch_update_nodes = AsyncMock()
+    c.data_entities_processor.get_records_by_parent = AsyncMock(return_value=[])
     c.sync_filters = FilterCollection()
     c.indexing_filters = FilterCollection()
     c.data_source = AsyncMock()
@@ -322,95 +333,6 @@ class TestGetDateFiltersExtended:
 # _handle_record_updates
 # ===========================================================================
 
-class TestHandleRecordUpdates:
-    @pytest.mark.asyncio
-    async def test_deleted_record(self):
-        c = _make_connector()
-        update = MagicMock()
-        update.is_deleted = True
-        update.external_record_id = "ext-1"
-        update.record = MagicMock()
-        update.record.record_name = "deleted"
-        update.is_new = False
-        update.is_updated = False
-        c.data_entities_processor.get_record_by_external_id = AsyncMock(return_value=MagicMock(id="rec-key"))
-        await c._handle_record_updates(update)
-        c.data_entities_processor.get_record_by_external_id.assert_awaited_once_with(c.connector_id, "ext-1")
-        c.data_entities_processor.on_record_deleted.assert_awaited_once_with(record_id="rec-key")
-
-    @pytest.mark.asyncio
-    async def test_new_record(self):
-        c = _make_connector()
-        update = MagicMock()
-        update.is_deleted = False
-        update.is_new = True
-        update.is_updated = False
-        update.record = MagicMock()
-        update.record.record_name = "new"
-        # Should just log, no processor calls
-        await c._handle_record_updates(update)
-
-    @pytest.mark.asyncio
-    async def test_metadata_changed(self):
-        c = _make_connector()
-        update = MagicMock()
-        update.is_deleted = False
-        update.is_new = False
-        update.is_updated = True
-        update.metadata_changed = True
-        update.permissions_changed = False
-        update.content_changed = False
-        update.record = MagicMock()
-        update.record.record_name = "meta"
-        await c._handle_record_updates(update)
-        c.data_entities_processor.on_record_metadata_update.assert_called_once()
-
-    @pytest.mark.asyncio
-    async def test_permissions_changed(self):
-        c = _make_connector()
-        update = MagicMock()
-        update.is_deleted = False
-        update.is_new = False
-        update.is_updated = True
-        update.metadata_changed = False
-        update.permissions_changed = True
-        update.content_changed = False
-        update.record = MagicMock()
-        update.record.record_name = "perms"
-        update.new_permissions = []
-        await c._handle_record_updates(update)
-        c.data_entities_processor.on_updated_record_permissions.assert_called_once()
-
-    @pytest.mark.asyncio
-    async def test_content_changed(self):
-        c = _make_connector()
-        update = MagicMock()
-        update.is_deleted = False
-        update.is_new = False
-        update.is_updated = True
-        update.metadata_changed = False
-        update.permissions_changed = False
-        update.content_changed = True
-        update.record = MagicMock()
-        update.record.record_name = "content"
-        await c._handle_record_updates(update)
-        c.data_entities_processor.on_record_content_update.assert_called_once()
-
-    @pytest.mark.asyncio
-    async def test_error_handling(self):
-        c = _make_connector()
-        c.data_entities_processor.get_record_by_external_id = AsyncMock(return_value=MagicMock(id="rec-key"))
-        c.data_entities_processor.on_record_deleted = AsyncMock(side_effect=Exception("fail"))
-        update = MagicMock()
-        update.is_deleted = True
-        update.external_record_id = "ext-1"
-        update.record = MagicMock()
-        update.record.record_name = "err"
-        update.is_new = False
-        update.is_updated = False
-        # Should not raise
-        await c._handle_record_updates(update)
-        c.data_entities_processor.on_record_deleted.assert_awaited_once_with(record_id="rec-key")
 
 
 # ===========================================================================
@@ -467,14 +389,14 @@ class TestTestConnectionAndAccess:
     @pytest.mark.asyncio
     async def test_success(self):
         c = _make_connector()
-        c.data_source.team_get_info = AsyncMock(return_value=MagicMock(success=True))
+        c.data_source.team_token_get_authenticated_admin = AsyncMock(return_value=MagicMock(success=True))
         result = await c.test_connection_and_access()
         assert result is True
 
     @pytest.mark.asyncio
     async def test_failure(self):
         c = _make_connector()
-        c.data_source.users_get_current_account = AsyncMock(side_effect=Exception("connection failed"))
+        c.data_source.team_token_get_authenticated_admin = AsyncMock(side_effect=Exception("connection failed"))
         result = await c.test_connection_and_access()
         assert result is False
 
@@ -499,10 +421,9 @@ class TestHandleWebhookNotification:
     @pytest.mark.asyncio
     async def test_no_exception(self):
         c = _make_connector()
-        c.run_incremental_sync = AsyncMock()
-        with patch("asyncio.create_task") as mock_create_task:
-            c.handle_webhook_notification({"type": "test"})
-            mock_create_task.assert_called_once()
+        c.request_sync = MagicMock()
+        c.handle_webhook_notification({"type": "test"})
+        c.request_sync.assert_called_once_with()
 
 
 # ===========================================================================
@@ -523,6 +444,67 @@ class TestReindexRecords:
         record.id = "r1"
         await c.reindex_records([record])
         c.data_entities_processor.reindex_existing_records.assert_called_once()
+
+
+class TestReindexExternalMembership:
+    """A reindex writes grants outside a sync, so it records their external membership itself."""
+
+    @staticmethod
+    def _connector(memberships: set[str]) -> DropboxConnector:
+        c = _make_connector()
+        c._team_emails = {"member@team.com"}
+
+        async def ensure(emails, _connector_id) -> None:
+            memberships.update(emails)
+
+        c.data_entities_processor.on_external_app_users = AsyncMock(side_effect=ensure)
+        grants = [
+            Permission(email="Partner@Other.org", type=PermissionType.READ, entity_type=EntityType.USER),
+            Permission(email="member@team.com", type=PermissionType.WRITE, entity_type=EntityType.USER),
+        ]
+        update = MagicMock(record=MagicMock(), new_permissions=grants, is_new=False, content_changed=False)
+        c._check_and_fetch_updated_record = AsyncMock(return_value=update)
+        return c
+
+    @pytest.mark.asyncio
+    async def test_a_reindex_grant_written_while_the_reaper_runs_keeps_the_membership(self) -> None:
+        memberships = {"partner@other.org"}
+        c = self._connector(memberships)
+
+        async def grant_while_reaping(_batch) -> None:
+            # A sync's reaper judged the membership before this grant committed, and dropped it.
+            memberships.discard("partner@other.org")
+
+        c.data_entities_processor.on_new_records = AsyncMock(side_effect=grant_while_reaping)
+
+        await c.reindex_records([MagicMock(id="r1")])
+
+        assert memberships == {"partner@other.org"}
+        c.data_entities_processor.on_external_app_users.assert_awaited_once_with(["partner@other.org"], c.connector_id)
+
+    @pytest.mark.asyncio
+    async def test_a_first_share_made_only_by_a_reindex_gets_a_membership_right_away(self) -> None:
+        memberships: set[str] = set()
+        c = self._connector(memberships)
+        calls = MagicMock()
+        calls.attach_mock(c.data_entities_processor.on_new_records, "grant")
+        calls.attach_mock(c.data_entities_processor.on_external_app_users, "member")
+
+        await c.reindex_records([MagicMock(id="r1")])
+
+        assert memberships == {"partner@other.org"}
+        # Membership resolves the principal the grant created, so it comes second.
+        assert [call[0] for call in calls.mock_calls] == ["grant", "member"]
+
+    @pytest.mark.asyncio
+    async def test_a_reindex_before_any_team_listing_writes_no_membership(self) -> None:
+        c = self._connector(set())
+        c._team_emails = set()
+
+        await c.reindex_records([MagicMock(id="r1")])
+
+        # Every grant would look external: the team members among them must not be flagged as outsiders.
+        c.data_entities_processor.on_external_app_users.assert_not_awaited()
 
 
 # ===========================================================================
@@ -581,7 +563,7 @@ class TestConvertDropboxPermissions:
             file_or_folder_id="id:f1",
             is_file=True,
         )
-        assert result == []
+        assert result is None  # unread, so the stored grants are kept
 
 
 # ===========================================================================
@@ -686,20 +668,18 @@ class TestGetSignedUrl:
     async def test_file_record(self):
         c = _make_connector()
 
-        mock_user = MagicMock()
-        mock_user.email = "user@test.com"
         mock_file_record = MagicMock()
         mock_file_record.path = "/test.pdf"
 
-        c.data_entities_processor.get_first_user_with_permission_to_node = AsyncMock(return_value=mock_user)
         c.data_entities_processor.get_file_record_by_id = AsyncMock(return_value=mock_file_record)
-
-        # Mock team_members_get_info_v2
-        team_member_info = MagicMock()
-        member_info = MagicMock()
-        member_info.profile.team_member_id = "tm-1"
-        team_member_info.data.members_info = [MagicMock(get_member_info=MagicMock(return_value=member_info))]
-        c.data_source.team_members_get_info_v2 = AsyncMock(return_value=team_member_info)
+        c.data_entities_processor.get_users_with_permission_to_node = AsyncMock(return_value=[
+            MagicMock(email="gone@test.com"), MagicMock(email="user@test.com"),
+        ])
+        c.data_entities_processor.get_app_user_by_email = AsyncMock(side_effect=[
+            MagicMock(source_user_id="tm-0", is_active=False),
+            MagicMock(source_user_id="tm-1", is_active=True),
+        ])
+        c.data_entities_processor.get_groups_with_access_to_record = AsyncMock(return_value=[])
 
         # Mock files_get_temporary_link
         temp_link = MagicMock()
@@ -716,6 +696,37 @@ class TestGetSignedUrl:
 
         result = await c.get_signed_url(record)
         assert result == "https://dl.dropbox.com/file"
+        c.data_source.files_get_temporary_link.assert_awaited_once_with(
+            path="/test.pdf", team_folder_id="group-1", team_member_id="tm-1", raise_on_error=True,
+        )
+        c.data_entities_processor.get_groups_with_access_to_record.assert_not_called()
+
+    @pytest.mark.asyncio
+    async def test_group_members_are_asked_when_no_user_is_granted(self) -> None:
+        c = _make_connector()
+        c.data_entities_processor.get_file_record_by_id = AsyncMock(return_value=MagicMock(path="/test.pdf"))
+        c.data_entities_processor.get_users_with_permission_to_node = AsyncMock(return_value=[])
+        c.data_entities_processor.get_groups_with_access_to_record = AsyncMock(
+            return_value=[MagicMock(source_user_group_id="g:1")]
+        )
+        inactive = MagicMock()
+        inactive.profile.team_member_id = "tm-off"
+        inactive.profile.status.is_active.return_value = False
+        active = MagicMock()
+        active.profile.team_member_id = "tm-on"
+        active.profile.status.is_active.return_value = True
+        c._fetch_group_members = AsyncMock(return_value=[inactive, active])
+        c.data_source.files_get_temporary_link = AsyncMock(
+            return_value=MagicMock(success=True, data=MagicMock(link="https://dl.dropbox.com/g"))
+        )
+        record = MagicMock(external_record_group_id="dbmid:owner")
+
+        result = await c.get_signed_url(record)
+        assert result == "https://dl.dropbox.com/g"
+        assert c._fetch_group_members.call_args.args[0] == "g:1"
+        c.data_source.files_get_temporary_link.assert_awaited_once_with(
+            path="/test.pdf", team_folder_id=None, team_member_id="tm-on", raise_on_error=True,
+        )
 
     @pytest.mark.asyncio
     async def test_folder_record(self):
@@ -809,34 +820,3 @@ class TestProcessDropboxEntry:
         )
         assert result is None
 
-    @pytest.mark.asyncio
-    async def test_shared_link_already_exists(self):
-        c = _make_connector()
-        entry = _make_file_metadata(name="exists.pdf", file_id="id:ex1", path="/exists.pdf")
-
-        temp_link = MagicMock(success=True)
-        temp_link.data = MagicMock()
-        temp_link.data.link = "https://dl.dropbox.com/exists.pdf"
-        c.data_source.files_get_temporary_link = AsyncMock(return_value=temp_link)
-
-        # First call fails with shared_link_already_exists
-        first_result = MagicMock(success=False)
-        first_result.error = "shared_link_already_exists"
-
-        # Second call also has shared_link_already_exists with URL in error
-        second_result = MagicMock(success=False)
-        second_result.error = "shared_link_already_exists: SharedLinkAlreadyExistsMetadata(url='https://dropbox.com/preview')"
-
-        c.data_source.sharing_create_shared_link_with_settings = AsyncMock(
-            side_effect=[first_result, second_result]
-        )
-
-        parent_meta = MagicMock(success=False)
-        c.data_source.files_get_metadata = AsyncMock(return_value=parent_meta)
-        c._convert_dropbox_permissions_to_permissions = AsyncMock(return_value=[])
-
-        result = await c._process_dropbox_entry(
-            entry, "user-1", "user@test.com", "group-1", False
-        )
-        assert result is not None
-        assert result.record.weburl == "https://dropbox.com/preview"

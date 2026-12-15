@@ -18,14 +18,20 @@ Run with:
 
 from __future__ import annotations
 
-from typing import Any, Dict, List
+from typing import TYPE_CHECKING, Any, Dict, List
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
+from app.modules.indexing.stored_content_cleanup import StoredContentCleanup
 from app.services.vector_db.collection_manifest import CollectionManifestStore
 from app.services.vector_db.collection_registry import CollectionRegistry
-from app.services.vector_db.filters import build_filter_expression, canonical_filter_key
+from app.services.vector_db.filters import (
+    ScopeFilterUnsupported,
+    build_filter_expression,
+    canonical_filter_key,
+    require_filter_org,
+)
 from app.services.vector_db.interface.vector_db import IVectorDBService
 from app.services.vector_db.models import (
     CollectionConfig,
@@ -46,10 +52,18 @@ from app.services.vector_db.strategy import (
     DeleteContext,
     RecordContext,
 )
+from tests.support.bound_org import bind_test_org
+
+if TYPE_CHECKING:
+    from collections.abc import Iterator
 
 # ---------------------------------------------------------------------------
 # In-memory fake IVectorDBService
 # ---------------------------------------------------------------------------
+@pytest.fixture(autouse=True)
+def _bound_org() -> Iterator[str]:
+    """The consumer binds the event's org; membership writes act for it."""
+    yield from bind_test_org("org-1")
 
 
 def _get_path(payload: dict, dotted_key: str) -> Any:
@@ -195,10 +209,15 @@ class FakeVectorDBService(IVectorDBService):
         scroll_filter: FilterExpression,
         limit: int,
         offset: str | None = None,
+        with_payload: list[str] | None = None,
     ) -> ScrollResult:
         points = self.collections.get(collection_name, [])
         matched = [p for p in points if _filter_matches(p.payload, scroll_filter)]
         return ScrollResult(points=matched[:limit], next_offset=None)
+
+    async def retrieve_points(self, collection_name: str, ids: List[str]) -> List[VectorPoint]:
+        wanted = set(ids)
+        return [p for p in self.collections.get(collection_name, []) if p.id in wanted]
 
     async def query_nearest_points(
         self, collection_name: str, requests: List[HybridSearchRequest]
@@ -206,6 +225,8 @@ class FakeVectorDBService(IVectorDBService):
         points = self.collections.get(collection_name, [])
         batches: List[List[SearchResult]] = []
         for req in requests:
+            if req.scope_filter is not None:          # a double that ignored the filter would answer more than the real stores do
+                raise ScopeFilterUnsupported(f"{type(self).__name__} does not evaluate a scope filter")
             candidates = [p for p in points if _filter_matches(p.payload, req.filter)]
             scored = sorted(
                 (
@@ -226,6 +247,7 @@ class FakeVectorDBService(IVectorDBService):
         self.collections[collection_name] = list(by_id.values())
 
     async def delete_points(self, collection_name: str, filter: FilterExpression) -> None:
+        require_filter_org(filter)  # as every real provider: a delete names its organisation
         points = self.collections.get(collection_name, [])
         self.collections[collection_name] = [
             p for p in points if not _filter_matches(p.payload, filter)
@@ -234,28 +256,52 @@ class FakeVectorDBService(IVectorDBService):
     async def overwrite_payload(
         self, collection_name: str, payload: dict, points: FilterExpression
     ) -> None:
+        require_filter_org(points)
         for p in self.collections.get(collection_name, []):
             if _filter_matches(p.payload, points):
                 p.payload = dict(payload)
 
     async def set_payload(self, collection_name: str, payload: dict, filter: FilterExpression) -> None:
+        require_filter_org(filter)
         for p in self.collections.get(collection_name, []):
             if _filter_matches(p.payload, filter):
+                p.payload.update(payload)
+
+    async def update_payload_by_ids(self, collection_name: str, point_ids: List[str], payload: dict, *, org_id) -> None:
+        wanted = set(point_ids)
+        for p in self.collections.get(collection_name, []):
+            if p.id in wanted and p.payload.get("metadata", {}).get("orgId") == org_id:  # another org's point is not reachable
                 p.payload.update(payload)
 
 
 def _make_config_service():
     store: dict = {}
 
-    async def get_config(key, default=None, raise_on_error=False):
+    async def get_config(key, default=None, raise_on_error=False, **_):  # use_cache, keep_in_cache: no cache here
         return store.get(key, default)
 
-    async def set_config(key, value):
+    async def set_config(key, value, **_):  # ttl_seconds, keep_in_cache: no expiry and no cache here
         store[key] = value
+        return True
+
+    async def create_config_if_absent(key, value, **_) -> bool:
+        if key in store:
+            return False
+        store[key] = value
+        return True
+
+    async def delete_config(key, **_) -> bool:
+        return store.pop(key, None) is not None
+
+    async def list_keys_in_directory(directory) -> list[str]:
+        return [key for key in store if key.startswith(directory)]
 
     svc = MagicMock()
     svc.get_config = AsyncMock(side_effect=get_config)
     svc.set_config = AsyncMock(side_effect=set_config)
+    svc.create_config_if_absent = AsyncMock(side_effect=create_config_if_absent)
+    svc.delete_config = AsyncMock(side_effect=delete_config)
+    svc.list_keys_in_directory = AsyncMock(side_effect=list_keys_in_directory)
     return svc
 
 
@@ -281,6 +327,30 @@ def _point(point_id: str, org_id: str, vrid: str, connector_id: str, vector: Lis
             "connectorIds": [connector_id],
         },
     )
+
+
+class TestTheFakeRefusesWhatTheRealProvidersRefuse:
+    """A fake that let a cross-org write through could not catch one in the code under test."""
+
+    @pytest.mark.asyncio
+    async def test_writes_without_an_org_fail_and_updates_by_id_stay_inside_the_org(self) -> None:
+        from app.services.vector_db.errors import OrgRequired
+
+        vdb = FakeVectorDBService()
+        await vdb.upsert_points("c", [
+            _point("a", "org-1", "vr-1", "conn", [1.0, 0.0, 0.0, 0.0]),
+            _point("b", "org-2", "vr-1", "conn", [0.0, 1.0, 0.0, 0.0]),
+        ])
+        no_org = await vdb.filter_collection(must={"virtualRecordId": "vr-1"})
+        with pytest.raises(OrgRequired):
+            await vdb.delete_points("c", no_org)
+        with pytest.raises(OrgRequired):
+            await vdb.set_payload("c", {"x": 1}, no_org)
+        with pytest.raises(OrgRequired):
+            await vdb.overwrite_payload("c", {"x": 1}, no_org)
+        await vdb.update_payload_by_ids("c", ["a", "b"], {"x": 1}, org_id="org-1")
+        by_id = {p.id: p for p in vdb.collections["c"]}
+        assert by_id["a"].payload.get("x") == 1 and "x" not in by_id["b"].payload
 
 
 # ---------------------------------------------------------------------------
@@ -317,8 +387,7 @@ class TestConnectorDeletionPreservesOtherConnectors:
             config_service=_make_config_service(),
             graph_provider=graph_provider,
             collection_registry=registry,
-            vector_db_service=vdb,
-        )
+            vector_db_service=vdb, stored_content=StoredContentCleanup(MagicMock(), graph_provider, AsyncMock()))
 
         ctx = DeleteContext(org_id="org-1", connector_id="conn-drive", connector_name="GOOGLE_DRIVE")
         import app.modules.indexing.run as run_mod
@@ -370,8 +439,7 @@ class TestConnectorDeletionPreservesOtherConnectors:
             config_service=_make_config_service(),
             graph_provider=graph_provider,
             collection_registry=registry,
-            vector_db_service=vdb,
-        )
+            vector_db_service=vdb, stored_content=StoredContentCleanup(MagicMock(), graph_provider, AsyncMock()))
 
         ctx = DeleteContext(org_id="org-1", connector_id="conn-drive")
         result = await pipeline.purge_connector_by_virtual_record_ids(ctx, ["vr-shared"])

@@ -11,8 +11,10 @@ from app.config.constants.arangodb import Connectors, MimeTypes, OriginTypes, Pr
 from app.config.constants.http_status_code import HttpStatusCode
 from app.connectors.core.registry.filters import FilterCollection, FilterOperator, SyncFilterKey
 from app.connectors.sources.atlassian.confluence_cloud.connector import (
-    PSEUDO_USER_GROUP_PREFIX,
     ConfluenceConnector,
+)
+from app.ee.permission_sync.confluence_cloud import (
+    PSEUDO_USER_GROUP_PREFIX,
 )
 from app.models.entities import (
     AppUser,
@@ -36,6 +38,7 @@ def _make_mock_deps():
     dep.on_new_user_groups = AsyncMock()
     dep.on_new_records = AsyncMock()
     dep.on_new_record_groups = AsyncMock()
+    dep.skips_permission_writes = AsyncMock(return_value=False)
     dep.on_record_deleted = AsyncMock()
     dep.on_record_content_update = AsyncMock()
     dep.on_updated_record_permissions = AsyncMock()
@@ -46,6 +49,7 @@ def _make_mock_deps():
     dep.get_all_app_users = AsyncMock(return_value=[])
     dep.migrate_group_to_user_by_external_id = AsyncMock()
     dep.get_user_by_source_id = AsyncMock(return_value=None)
+    dep.holds_source_account = AsyncMock(return_value=False)
     dep.get_user_group_by_external_id = AsyncMock(return_value=None)
 
     dsp = MagicMock()
@@ -236,7 +240,7 @@ class TestTransformToWebpageRecord:
         rec = c._transform_to_webpage_record(data, RecordType.CONFLUENCE_PAGE)
         assert rec is not None
         assert rec.record_name == "Test Page"
-        assert rec.mime_type == MimeTypes.HTML.value
+        assert rec.mime_type == MimeTypes.BLOCKS.value
         assert rec.external_record_group_id == "100"
         assert rec.parent_external_record_id == "p0"
 
@@ -250,7 +254,7 @@ class TestTransformToWebpageRecord:
         }
         rec = c._transform_to_webpage_record(data, RecordType.CONFLUENCE_BLOGPOST)
         assert rec is not None
-        assert rec.mime_type == MimeTypes.HTML.value
+        assert rec.mime_type == MimeTypes.BLOCKS.value
         assert rec.parent_external_record_id == "parent1"
 
     def test_no_space(self):
@@ -273,7 +277,7 @@ class TestTransformToWebpageRecord:
         existing = MagicMock()
         existing.id = "existing-id"
         existing.version = 2
-        existing.external_revision_id = "4"
+        existing.external_revision_id = "4:c1"
         data = {"id": "p1", "title": "Page", "version": {"number": 4}, "spaceId": 1, "_links": {}}
         rec = c._transform_to_webpage_record(data, RecordType.CONFLUENCE_PAGE, existing)
         assert rec.version == 2
@@ -528,10 +532,11 @@ class TestGetAppUsersByEmails:
         assert await c._get_app_users_by_emails([]) == []
 
     @pytest.mark.asyncio
-    async def test_error(self):
+    async def test_error_propagates(self):
         c = _c()
         c.data_entities_processor.get_all_app_users = AsyncMock(side_effect=Exception("fail"))
-        assert await c._get_app_users_by_emails(["a@t.com"]) == []
+        with pytest.raises(Exception, match="fail"):
+            await c._get_app_users_by_emails(["a@t.com"])
 
 
 class TestGetSignedUrl:

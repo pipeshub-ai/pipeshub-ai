@@ -2,6 +2,7 @@ import asyncio
 import itertools
 import json
 import time
+from collections.abc import Collection
 from dataclasses import dataclass
 from typing import Any, Callable, Generic, List, Optional, TypeVar
 
@@ -9,7 +10,7 @@ import etcd3
 import grpc
 from etcd3.events import DeleteEvent, PutEvent
 
-from app.config.key_value_store import KeyValueStore
+from app.config.key_value_store import KeyValueStore, decode_for_compare
 from app.config.providers.etcd.etcd3_connection_manager import (
     ConnectionConfig,
     Etcd3ConnectionManager,
@@ -307,19 +308,19 @@ class Etcd3DistributedKeyValueStore(KeyValueStore[T], Generic[T]):
             if watch is not None and watch.client is not None and not watch.dead:
                 await self._cancel_on_owner(watch)
 
+    @staticmethod
+    def _encode(value: object) -> bytes:
+        # json.dumps, not str(): str() of a dict or list is a Python repr (single quotes), not JSON.
+        return (value if isinstance(value, str) else json.dumps(value, default=str)).encode()
+
     async def create_key(self, key: str, value: T, overwrite: bool = True, ttl: Optional[int] = None) -> bool:
         """Create a new key in etcd."""
         logger.debug("🔄 Creating key in ETCD: %s", key)
         logger.debug("📋 TTL: %s seconds", ttl if ttl else "None")
 
         try:
-            # Serialize to a JSON-compatible string.  str() on dicts/lists
-            # produces Python repr (single quotes) which is not valid JSON.
-            if isinstance(value, str):
-                value_str = value
-            else:
-                value_str = json.dumps(value, default=str)
-            logger.debug("📋 Serialized value: %s", value_str)
+            value_bytes = self._encode(value)
+            logger.debug("📋 Serialized value (%d bytes)", len(value_bytes))
 
             if not overwrite:
                 # One transaction, not get-then-put: with a separate read, every
@@ -327,7 +328,7 @@ class Etcd3DistributedKeyValueStore(KeyValueStore[T], Generic[T]):
                 # told it owns the value it then overwrites.
                 lease = await self._run(lambda c: c.lease(ttl)) if ttl else None
                 created = await self._run(
-                    lambda c: c.put_if_not_exists(key, value_str.encode(), lease)
+                    lambda c: c.put_if_not_exists(key, value_bytes, lease)
                 )
                 if not created and lease is not None:
                     await self._run(lambda c: c.revoke_lease(lease.id))
@@ -337,30 +338,30 @@ class Etcd3DistributedKeyValueStore(KeyValueStore[T], Generic[T]):
             logger.debug("🔍 Checking if key exists")
             existing_value = await self._run(lambda c: c.get(key))
 
-            if existing_value[0] is not None:
+            if existing_value[0] is not None and not ttl:
                 logger.debug("📋 Key exists, updating value")
-                success = await self._run(lambda c: c.put(key, value_str.encode()))
+                success = await self._run(lambda c: c.put(key, value_bytes))
+            elif ttl:
+                # A plain put on an existing key would drop its expiry (it leaves the old lease).
+                logger.debug("🔄 Writing with a lease of %s seconds", ttl)
+                lease = await self._run(lambda c: c.lease(ttl))
+                success = await self._run(lambda c: c.put(key, value_bytes, lease=lease))
             else:
                 logger.debug("📋 Key doesn't exist, creating new")
                 if ttl:
                     logger.debug("🔄 Creating lease with TTL: %s seconds", ttl)
                     lease = await self._run(lambda c: c.lease(ttl))
                     success = await self._run(
-                        lambda c: c.put(key, value_str.encode(), lease=lease)
+                        lambda c: c.put(key, value_bytes, lease=lease)
                     )
                 else:
-                    success = await self._run(lambda c: c.put(key, value_str.encode()))
+                    success = await self._run(lambda c: c.put(key, value_bytes))
 
             logger.debug("✅ Key operation successful: %s", success is not None)
             return success is not None
 
         except Exception as e:
-            logger.error("❌ Failed to create key %s: %s", key, str(e))
-            logger.error("📋 Error details:")
-            logger.error("   - Type: %s", type(e).__name__)
-            logger.error("   - Message: %s", str(e))
-            logger.exception("Detailed error stack:")
-            raise ConnectionError(f"Failed to create key: {str(e)}")
+            raise ConnectionError(f"Failed to create key: {e}") from e
 
     async def update_value(self, key: str, value: T, ttl: Optional[int] = None) -> None:
         # Check if key exists
@@ -412,29 +413,42 @@ class Etcd3DistributedKeyValueStore(KeyValueStore[T], Generic[T]):
                     raise ValueError("Stored value could not be decoded")
                 return deserialized
             except json.JSONDecodeError as e:
-                logger.error("❌ Failed to deserialize value: %s", str(e))
-                logger.error("📋 Value that failed: %s", value_bytes)
                 # A stored value that cannot be read is not an absent one.
                 # Surfaces as ConnectionError via the handler below, as every
                 # failed read from this store does.
                 if raise_on_error:
                     raise
+                logger.error("Failed to deserialize value (%d bytes): %s", len(value_bytes), e)
                 return None
 
         except Exception as e:
-            logger.error("❌ Failed to get key %s: %s", key, str(e))
-            logger.error("📋 Error details:")
-            logger.error("   - Type: %s", type(e).__name__)
-            logger.error("   - Message: %s", str(e))
-            logger.exception("Detailed error stack:")
-            raise ConnectionError(f"Failed to get key: {str(e)}")
+            raise ConnectionError(f"Failed to get key: {e}") from e
+
+    async def compare_and_set(self, key: str, expected: Optional[T], new: T) -> bool:
+        try:
+            raw, _ = await self._run(lambda c: c.get(key))
+        except Exception as e:
+            raise ConnectionError(f"Failed to read key for compare-and-set: {e}") from e
+        current = decode_for_compare(self.deserializer, raw) if raw else None
+        if current != expected:
+            return False
+        data = self._encode(new)
+        try:
+            # Both are one Txn, which etcd applies atomically
+            # (https://etcd.io/docs/v3.5/learning/api/#transaction): put_if_not_exists compares
+            # create_revision == 0, replace compares the value with the bytes read above.
+            if raw is None:
+                return bool(await self._run(lambda c: c.put_if_not_exists(key, data)))
+            return bool(await self._run(lambda c: c.replace(key, raw, data)))
+        except Exception as e:
+            raise ConnectionError(f"Failed to compare-and-set key: {e}") from e
 
     async def delete_key(self, key: str) -> bool:
         try:
-            result = await self._run(lambda c: c.delete(key))
-            return result is not None
+            # The client answers deleted >= 1: False for a key that was not there.
+            return bool(await self._run(lambda c: c.delete(key)))
         except Exception as e:
-            raise ConnectionError(f"Failed to delete key: {str(e)}")
+            raise ConnectionError(f"Failed to delete key: {e}") from e
 
     async def get_all_keys(self) -> List[str]:
         """Get all keys from etcd."""
@@ -445,12 +459,7 @@ class Etcd3DistributedKeyValueStore(KeyValueStore[T], Generic[T]):
             decoded_keys = [key[1].key.decode("utf-8") for key in keys]
             return decoded_keys
         except Exception as e:
-            logger.error("❌ Failed to get all keys: %s", str(e))
-            logger.error("📋 Error details:")
-            logger.error("   - Type: %s", type(e).__name__)
-            logger.error("   - Message: %s", str(e))
-            logger.exception("Detailed error stack:")
-            raise ConnectionError(f"Failed to get all keys: {str(e)}")
+            raise ConnectionError(f"Failed to get all keys: {e}") from e
 
     async def watch_key(
         self,
@@ -495,18 +504,17 @@ class Etcd3DistributedKeyValueStore(KeyValueStore[T], Generic[T]):
             logger.debug("✅ Watch setup complete. ID: %s", watch_id)
             return watch_id
         except Exception as e:
-            logger.error("❌ Failed to setup watch: %s", str(e))
-            logger.exception("Detailed error stack:")
-            raise ConnectionError(f"Failed to watch key: {str(e)}")
+            raise ConnectionError(f"Failed to watch key: {e}") from e
 
     async def list_keys_in_directory(self, directory: str) -> List[str]:
         try:
             # Ensure directory ends with '/' for proper prefix matching
             prefix = directory if directory.endswith("/") else f"{directory}/"
-            results = await self._run(lambda c: list(c.get_prefix(prefix)))
-            return [key.decode("utf-8") for key, _ in results]
+            # get_prefix yields (value, metadata) pairs; the key is on the metadata.
+            results = await self._run(lambda c: list(c.get_prefix(prefix, keys_only=True)))
+            return [metadata.key.decode("utf-8") for _, metadata in results]
         except Exception as e:
-            raise ConnectionError(f"Failed to list keys in directory: {str(e)}")
+            raise ConnectionError(f"Failed to list keys in directory: {e}") from e
 
     async def cancel_watch(self, key: str, watch_id: str) -> None:
         await self._cancel(watch_id)
@@ -518,7 +526,9 @@ class Etcd3DistributedKeyValueStore(KeyValueStore[T], Generic[T]):
     # the same three methods every store implements, so callers never check
     # `hasattr(self.store, 'client')` / branch on KV_STORE_TYPE to reach it.
 
-    async def subscribe_changes(self, callback: Callable[[str], None]) -> int:
+    async def subscribe_changes(
+        self, callback: Callable[[str], None], *, keys: Collection[str] | None = None
+    ) -> int | tuple[int, ...]:
         # There is no error callback here, so every cached value is dropped
         # once when the watch stops, which makes the next cached read reach
         # the store and register it again, and once more when it is back,
@@ -539,13 +549,32 @@ class Etcd3DistributedKeyValueStore(KeyValueStore[T], Generic[T]):
             except Exception as e:
                 logger.error("Error in etcd prefix-watch adapter: %s", str(e))
 
-        return await self._add_watch(
-            "add_watch_prefix_callback",
-            "/",
-            _prefix_watch_adapter,
-            keep_alive=True,
-            on_missed_changes=lambda: callback(CLEAR_ALL),
-        )
+        if keys is None:
+            return await self._add_watch(
+                "add_watch_prefix_callback",
+                "/",
+                _prefix_watch_adapter,
+                keep_alive=True,
+                on_missed_changes=lambda: callback(CLEAR_ALL),
+            )
+        # A sandbox-plane component's etcd role reads only its own keys (R38IDENT-FU-9): a watch of every key
+        # would be refused, so each key gets its own.
+        handles: list[int] = []
+        try:
+            for key in sorted(set(keys)):
+                handle = await self._add_watch(
+                    "add_watch_callback",
+                    key,
+                    _prefix_watch_adapter,
+                    keep_alive=True,
+                    on_missed_changes=lambda: callback(CLEAR_ALL),
+                )
+                handles.append(handle)
+        except BaseException:
+            for handle in handles:
+                await self._cancel(handle)
+            raise
+        return tuple(handles)
 
     async def publish_change(self, key: str) -> None:  # noqa: ARG002
         """No-op: etcd's own watch above already notifies other processes."""
@@ -554,7 +583,8 @@ class Etcd3DistributedKeyValueStore(KeyValueStore[T], Generic[T]):
     async def unsubscribe_changes(self, handle: object) -> None:
         if handle is None:
             return
-        await self._cancel(handle)
+        for one in handle if isinstance(handle, tuple) else (handle,):
+            await self._cancel(one)
 
     async def close(self) -> None:
         """Clean up resources and close connection."""

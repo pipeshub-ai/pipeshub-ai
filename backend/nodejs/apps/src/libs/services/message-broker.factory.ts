@@ -18,32 +18,43 @@ import {
   BaseRedisStreamsProducerConnection,
   BaseRedisStreamsConsumerConnection,
   RedisStreamsAdminService,
+  RedisStreamsBroadcastConsumer,
 } from './redis-streams.service';
+import {
+  BasePgQueueProducerConnection,
+  BasePgQueueConsumerConnection,
+  PgQueueAdminService,
+  PgQueueConsumerConfig,
+} from './pg-queue.service';
 import { AppConfig } from '../../modules/tokens_manager/config/config';
+import { MAIL_CONSUMER_LIVENESS_MS } from '../../modules/mail/types/mail-event.types';
 import { loadMessagingEnv } from '../config/messaging.env';
 import { MESSAGING_ERRORS } from '../constants/messaging.constants';
 
 export { REQUIRED_TOPICS } from './kafka-admin.service';
 
 export type ResolvedMessageBrokerConfig =
+  | { type: MessageBrokerType.POSTGRES }
   | { type: MessageBrokerType.KAFKA; kafka: KafkaConfig }
   | { type: MessageBrokerType.REDIS; redis: RedisBrokerConfig };
 
 export function getMessageBrokerType(): MessageBrokerType {
   const { messageBrokerRaw } = loadMessagingEnv();
   const brokerType = messageBrokerRaw.toLowerCase();
-  if (
-    brokerType !== MessageBrokerType.KAFKA &&
-    brokerType !== MessageBrokerType.REDIS
-  ) {
+  const known = Object.values(MessageBrokerType).find((t) => t === brokerType);
+  if (known === undefined) {
     throw new Error(MESSAGING_ERRORS.unsupportedBrokerType(brokerType));
   }
-  return brokerType as MessageBrokerType;
+  return known;
 }
 
 class ConcreteKafkaProducer extends BaseKafkaProducerConnection {}
 
 class ConcreteKafkaConsumer extends BaseKafkaConsumerConnection {}
+
+class ConcretePgProducer extends BasePgQueueProducerConnection {}
+
+class ConcretePgConsumer extends BasePgQueueConsumerConnection {}
 
 class ConcreteRedisProducer extends BaseRedisStreamsProducerConnection {}
 
@@ -55,6 +66,9 @@ function createMessageProducerByParts(
   redisConfig: RedisBrokerConfig | undefined,
   logger: Logger,
 ): IMessageProducer {
+  if (brokerType === MessageBrokerType.POSTGRES) {
+    return new ConcretePgProducer(logger);
+  }
   if (brokerType === MessageBrokerType.KAFKA) {
     if (!kafkaConfig) {
       throw new Error(MESSAGING_ERRORS.kafkaConfigRequired);
@@ -72,7 +86,11 @@ function createMessageConsumerByParts(
   kafkaConfig: KafkaConfig | undefined,
   redisConfig: RedisBrokerConfig | undefined,
   logger: Logger,
+  pgConfig: PgQueueConsumerConfig = {},
 ): IMessageConsumer {
+  if (brokerType === MessageBrokerType.POSTGRES) {
+    return new ConcretePgConsumer(pgConfig, logger);
+  }
   if (brokerType === MessageBrokerType.KAFKA) {
     if (!kafkaConfig) {
       throw new Error(MESSAGING_ERRORS.kafkaConfigRequired);
@@ -91,6 +109,9 @@ function createMessageAdminByParts(
   redisConfig: RedisBrokerConfig | undefined,
   logger: Logger,
 ): IMessageAdmin {
+  if (brokerType === MessageBrokerType.POSTGRES) {
+    return new PgQueueAdminService();
+  }
   if (brokerType === MessageBrokerType.KAFKA) {
     if (!kafkaConfig) {
       throw new Error(MESSAGING_ERRORS.kafkaConfigRequired);
@@ -117,6 +138,9 @@ export function resolveMessageBrokerConfig(
     };
     return { type: MessageBrokerType.KAFKA, kafka };
   }
+  if (brokerType === MessageBrokerType.POSTGRES) {
+    return { type: MessageBrokerType.POSTGRES };
+  }
   if (appConfig.redis.host === '') {
     throw new Error(MESSAGING_ERRORS.redisHostRequired);
   }
@@ -131,6 +155,13 @@ function resolvedToParts(resolved: ResolvedMessageBrokerConfig): {
   kafka: KafkaConfig | undefined;
   redis: RedisBrokerConfig | undefined;
 } {
+  if (resolved.type === MessageBrokerType.POSTGRES) {
+    return {
+      brokerType: MessageBrokerType.POSTGRES,
+      kafka: undefined,
+      redis: undefined,
+    };
+  }
   if (resolved.type === MessageBrokerType.KAFKA) {
     return {
       brokerType: MessageBrokerType.KAFKA,
@@ -161,20 +192,87 @@ export function createMessageConsumer(
   return createMessageConsumerByParts(brokerType, kafka, redis, logger);
 }
 
-const NOTIFICATION_CONSUMER_GROUP = 'notification-consumer-group';
-const NOTIFICATION_CLIENT_ID = 'notification-consumer';
+/**
+ * A subscriber that sees every message of its topics, whatever else
+ * subscribes (a work-queue consumer shares them with its group instead).
+ * Redis Streams: it holds no consumer group, so a process that dies leaves
+ * nothing on the server. Kafka: a group of its own, `identity`, which must
+ * differ per process; the broker removes it once the process is gone and its
+ * offsets expire. PostgreSQL: an ephemeral group `identity`, which the queue's
+ * sweep removes once its consumer stops polling.
+ */
+export function createBroadcastMessageConsumer(
+  resolved: ResolvedMessageBrokerConfig,
+  logger: Logger,
+  identity: string,
+): IMessageConsumer {
+  if (resolved.type === MessageBrokerType.KAFKA) {
+    return new ConcreteKafkaConsumer(
+      { ...resolved.kafka, clientId: identity, groupId: identity },
+      logger,
+    );
+  }
+  if (resolved.type === MessageBrokerType.POSTGRES) {
+    // An ephemeral group of its own: it starts at the tail and the queue drops it once the process stops polling.
+    return new ConcretePgConsumer(
+      { clientId: identity, groupId: identity, ephemeral: true },
+      logger,
+    );
+  }
+  return new RedisStreamsBroadcastConsumer(
+    { ...resolved.redis, clientId: identity },
+    logger,
+  );
+}
 
-/** Dedicated consumer group/stream group for the notification topic (Kafka + Redis). */
-export function createNotificationMessageConsumer(
+export function createMessageAdmin(
+  resolved: ResolvedMessageBrokerConfig,
+  logger: Logger,
+): IMessageAdmin {
+  const { brokerType, kafka, redis } = resolvedToParts(resolved);
+  return createMessageAdminByParts(brokerType, kafka, redis, logger);
+}
+
+/** The notification consumer's group on every broker; the consumer opens a message sent as text under it too. */
+export const NOTIFICATION_CONSUMER_GROUP = 'notification-consumer-group';
+const NOTIFICATION_CLIENT_ID = 'notification-consumer';
+// Above the longest one message can take: the consumer retries a failed
+// delivery for about 30 s, then tries once more and re-queues it.
+const NOTIFICATION_CONSUMER_LIVENESS_MS = 120_000;
+
+/** Settings a dedicated consumer adds to its broker's (none by default). */
+export interface DedicatedConsumerTuning {
+  kafka?: Partial<KafkaConfig>;
+  redis?: Partial<RedisBrokerConfig>;
+}
+
+/** A consumer in its own consumer group (Kafka) / stream group (Redis), so it sees every message. */
+export function createDedicatedMessageConsumer(
   appConfig: AppConfig,
   logger: Logger,
+  clientId: string,
+  groupId: string,
+  tuning: DedicatedConsumerTuning = {},
 ): IMessageConsumer {
   const resolved = resolveMessageBrokerConfig(appConfig);
+  if (resolved.type === MessageBrokerType.POSTGRES) {
+    return createMessageConsumerByParts(
+      MessageBrokerType.POSTGRES,
+      undefined,
+      undefined,
+      logger,
+      {
+        clientId: NOTIFICATION_CLIENT_ID,
+        groupId: NOTIFICATION_CONSUMER_GROUP,
+      },
+    );
+  }
   if (resolved.type === MessageBrokerType.KAFKA) {
     const kafka: KafkaConfig = {
       ...resolved.kafka,
-      clientId: NOTIFICATION_CLIENT_ID,
-      groupId: NOTIFICATION_CONSUMER_GROUP,
+      clientId,
+      groupId,
+      ...tuning.kafka,
     };
     return createMessageConsumerByParts(
       MessageBrokerType.KAFKA,
@@ -183,15 +281,40 @@ export function createNotificationMessageConsumer(
       logger,
     );
   }
-  const redis = buildRedisBrokerConfig(appConfig.redis, {
-    clientId: NOTIFICATION_CLIENT_ID,
-    groupId: NOTIFICATION_CONSUMER_GROUP,
-  });
+  const redis: RedisBrokerConfig = {
+    ...buildRedisBrokerConfig(appConfig.redis, { clientId, groupId }),
+    ...tuning.redis,
+  };
   return createMessageConsumerByParts(
     MessageBrokerType.REDIS,
     undefined,
     redis,
     logger,
+  );
+}
+
+/** Dedicated consumer group/stream group for the notification topic (Kafka + Redis). */
+export function createNotificationMessageConsumer(
+  appConfig: AppConfig,
+  logger: Logger,
+): IMessageConsumer {
+  return createDedicatedMessageConsumer(
+    appConfig,
+    logger,
+    NOTIFICATION_CLIENT_ID,
+    NOTIFICATION_CONSUMER_GROUP,
+    {
+      kafka: {
+        manualCommit: true,
+        sessionTimeout: NOTIFICATION_CONSUMER_LIVENESS_MS,
+        rebalanceTimeout: NOTIFICATION_CONSUMER_LIVENESS_MS,
+      },
+      redis: {
+        claimMinIdleMs: NOTIFICATION_CONSUMER_LIVENESS_MS,
+        // As for mail: a batch would idle later entries into a reclaim while one is retried.
+        readCount: 1,
+      },
+    },
   );
 }
 
@@ -225,6 +348,62 @@ function rejectNamespacedRedisStreams(): void {
   }
 }
 
+const MAIL_CONSUMER_GROUP = 'mail-consumer-group';
+const MAIL_CLIENT_ID = 'mail-consumer';
+
+/** Dedicated consumer group/stream group for the mail topic (Kafka + Redis). */
+export function createMailMessageConsumer(
+  appConfig: AppConfig,
+  logger: Logger,
+): IMessageConsumer {
+  const resolved = resolveMessageBrokerConfig(appConfig);
+  if (resolved.type === MessageBrokerType.POSTGRES) {
+    return createMessageConsumerByParts(
+      MessageBrokerType.POSTGRES,
+      undefined,
+      undefined,
+      logger,
+      {
+        clientId: MAIL_CLIENT_ID,
+        groupId: MAIL_CONSUMER_GROUP,
+        claimMinIdleMs: MAIL_CONSUMER_LIVENESS_MS,
+        readCount: 1,
+      },
+    );
+  }
+  if (resolved.type === MessageBrokerType.KAFKA) {
+    const kafka: KafkaConfig = {
+      ...resolved.kafka,
+      clientId: MAIL_CLIENT_ID,
+      groupId: MAIL_CONSUMER_GROUP,
+      sessionTimeout: MAIL_CONSUMER_LIVENESS_MS,
+      rebalanceTimeout: MAIL_CONSUMER_LIVENESS_MS,
+    };
+    return createMessageConsumerByParts(
+      MessageBrokerType.KAFKA,
+      kafka,
+      undefined,
+      logger,
+    );
+  }
+  const redis: RedisBrokerConfig = {
+    ...buildRedisBrokerConfig(appConfig.redis, {
+      clientId: MAIL_CLIENT_ID,
+      groupId: MAIL_CONSUMER_GROUP,
+    }),
+    claimMinIdleMs: MAIL_CONSUMER_LIVENESS_MS,
+    // A batch would idle later entries past claimMinIdleMs while earlier
+    // sends run, letting a replica that starts up reclaim and resend them.
+    readCount: 1,
+  };
+  return createMessageConsumerByParts(
+    MessageBrokerType.REDIS,
+    undefined,
+    redis,
+    logger,
+  );
+}
+
 export function buildRedisBrokerConfig(
   redisConfig: RedisConfig,
   options?: { clientId?: string; groupId?: string },
@@ -237,7 +416,10 @@ export function buildRedisBrokerConfig(
     port: redisConfig.port,
     password: redisConfig.password,
     db: redisConfig.db,
-    maxLen: env.redisStreamsMaxLen,
+    maxLen:
+      env.redisStreamsRetentionMode === 'maxlen'
+        ? env.redisStreamsMaxLen
+        : undefined,
     clientId: options?.clientId,
     groupId: options?.groupId,
   };
@@ -255,9 +437,9 @@ export async function ensureMessageTopicsExist(
   logger: Logger,
   topics?: TopicDefinition[],
 ): Promise<void> {
-  const { brokerType, kafka, redis } = resolvedToParts(resolved);
-  const admin = createMessageAdminByParts(brokerType, kafka, redis, logger);
-  await admin.ensureTopicsExist(topics ?? REQUIRED_TOPICS);
+  await createMessageAdmin(resolved, logger).ensureTopicsExist(
+    topics ?? REQUIRED_TOPICS,
+  );
 }
 
 export async function ensureMessageTopicsExistFromConfig(

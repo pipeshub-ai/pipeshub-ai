@@ -3,23 +3,35 @@ import { expect } from 'chai';
 import sinon from 'sinon';
 import mongoose from 'mongoose';
 import { ServiceAccountsService } from '../../../../src/modules/user_management/services/service-accounts.service';
+import { principalErasers } from '../support/principal-erasers';
 import { Users } from '../../../../src/modules/user_management/schema/users.schema';
 import { UserGroups } from '../../../../src/modules/user_management/schema/userGroup.schema';
+import { setUserRepository } from '../../../../src/libs/repositories/user';
+import { setGroupRepository } from '../../../../src/libs/repositories/group';
+
+/** The account as main's user and group repositories hold it: removal marks it deleted there. */
+const storesHold = (account: { isDeleted: boolean }): void => {
+  setUserRepository({
+    getServiceAccount: async () => account,
+    markDeleted: async () => {
+      account.isDeleted = true;
+      return account;
+    },
+  } as never);
+  setGroupRepository({ removeFromAll: async () => undefined } as never);
+};
 
 function makeService() {
-  const logger = {
-    info: sinon.stub(),
-    debug: sinon.stub(),
-    warn: sinon.stub(),
-    error: sinon.stub(),
-  };
   const events = {
     start: sinon.stub().resolves(),
     stop: sinon.stub().resolves(),
     publishEvent: sinon.stub().resolves(),
   };
-  const revoker = { revokeAllForServiceAccount: sinon.stub().resolves() };
-  const service = new ServiceAccountsService(logger as any, events as any);
+  const revoker = {
+    revokeAllForServiceAccount: sinon.stub().resolves(),
+    revokeDelegatedTokensForServiceAccount: sinon.stub().resolves(),
+  };
+  const service = new ServiceAccountsService(events as any);
   service.setTokenRevoker(revoker as any);
   return { service, events, revoker };
 }
@@ -28,7 +40,11 @@ describe('ServiceAccountsService', () => {
   const orgId = new mongoose.Types.ObjectId().toString();
   const id = new mongoose.Types.ObjectId().toString();
 
-  afterEach(() => sinon.restore());
+  afterEach(() => {
+    sinon.restore();
+    setUserRepository();
+    setGroupRepository();
+  });
 
   describe('create', () => {
     it('rejects a name that would not make a valid address, before touching the database', async () => {
@@ -71,7 +87,7 @@ describe('ServiceAccountsService', () => {
       const deleted = {
         _id: id,
         email: `svc-nightly-sync-${orgId}@service.pipeshub.internal`,
-        orgId: { toString: () => orgId },
+        orgId,
         isDeleted: true,
         kind: 'service',
       };
@@ -171,7 +187,7 @@ describe('ServiceAccountsService', () => {
       const deleted = {
         _id: id,
         email: `svc-nightly-sync-${orgId}@service.pipeshub.internal`,
-        orgId: { toString: () => orgId },
+        orgId,
         kind: 'service',
         isDeleted: true,
       };
@@ -203,7 +219,7 @@ describe('ServiceAccountsService', () => {
       const deleted = {
         _id: id,
         email: `svc-nightly-sync-${orgId}@service.pipeshub.internal`,
-        orgId: { toString: () => orgId },
+        orgId,
         kind: 'service',
         isDeleted: true,
       };
@@ -229,7 +245,7 @@ describe('ServiceAccountsService', () => {
       ).to.equal(true);
       // And it comes back disabled, so no pre-deletion token can authenticate
       // in the interval before revocation finishes.
-      expect(restore.firstCall.args[1].$set.isDisabled).to.equal(true);
+      expect(restore.firstCall.args[1]!.$set.isDisabled).to.equal(true);
     });
 
     it('puts the account back to deleted if revocation fails after the restore', async () => {
@@ -237,7 +253,7 @@ describe('ServiceAccountsService', () => {
       const deleted = {
         _id: id,
         email: `svc-nightly-sync-${orgId}@service.pipeshub.internal`,
-        orgId: { toString: () => orgId },
+        orgId,
         kind: 'service',
         isDeleted: true,
       };
@@ -252,6 +268,7 @@ describe('ServiceAccountsService', () => {
         .returns({ exec: sinon.stub().resolves({}) } as any);
       (service as unknown as { setTokenRevoker: (r: unknown) => void }).setTokenRevoker({
         revokeAllForServiceAccount: sinon.stub().rejects(new Error('broker down')),
+        revokeDelegatedTokensForServiceAccount: sinon.stub().resolves(),
       });
 
       try {
@@ -277,12 +294,6 @@ describe('ServiceAccountsService', () => {
     });
 
     it('refuses to restore at all when no revoker is wired', async () => {
-      const logger = {
-        info: sinon.stub(),
-        debug: sinon.stub(),
-        warn: sinon.stub(),
-        error: sinon.stub(),
-      };
       const events = {
         start: sinon.stub().resolves(),
         stop: sinon.stub().resolves(),
@@ -290,12 +301,12 @@ describe('ServiceAccountsService', () => {
       };
       // Deliberately no setTokenRevoker: its absence means something is wrong
       // at startup, not that there is nothing to revoke.
-      const bare = new ServiceAccountsService(logger as any, events as any);
+      const bare = new ServiceAccountsService(events as any);
       sinon.stub(Users, 'findOne').returns({
         exec: sinon.stub().resolves({
           _id: id,
           email: `svc-nightly-sync-${orgId}@service.pipeshub.internal`,
-          orgId: { toString: () => orgId },
+          orgId,
           kind: 'service',
           isDeleted: true,
         }),
@@ -323,7 +334,7 @@ describe('ServiceAccountsService', () => {
       const deleted = {
         _id: id,
         email: `svc-nightly-sync-${orgId}@service.pipeshub.internal`,
-        orgId: { toString: () => orgId },
+        orgId,
         kind: 'service',
         isDeleted: true,
       };
@@ -364,7 +375,7 @@ describe('ServiceAccountsService', () => {
         exec: sinon.stub().resolves({
           _id: id,
           email: `svc-nightly-sync-${orgId}@service.pipeshub.internal`,
-          orgId: { toString: () => orgId },
+          orgId,
           kind: 'service',
           isDeleted: true,
         }),
@@ -485,17 +496,144 @@ describe('ServiceAccountsService', () => {
         orgId,
         email: `svc-x-${orgId}@service.pipeshub.internal`,
         isDeleted: false,
-        save: sinon.stub().resolvesThis(),
       };
-      sinon
-        .stub(Users, 'findOne')
-        .returns({ exec: sinon.stub().resolves(account) } as any);
+      sinon.stub(Users, 'findOne').returns({
+        exec: () => Promise.resolve(account),
+      } as any);
+      const remove = sinon.stub(Users, 'findOneAndUpdate').returns({
+        exec: () => Promise.resolve({ ...account, isDeleted: true }),
+      } as any);
       sinon.stub(UserGroups, 'updateMany').resolves({} as any);
 
       await service.remove(orgId, id);
 
-      expect(account.isDeleted).to.equal(true);
+      const [filter, update] = remove.firstCall.args as any[];
+      expect(filter).to.deep.equal({ orgId, _id: id, isDeleted: { $ne: true } });
+      expect(update.$set.isDeleted).to.equal(true);
+      expect(update.$set.deletedAt).to.be.instanceOf(Date);
       expect(revoker.revokeAllForServiceAccount.calledOnce).to.equal(true);
+    });
+
+    it('of two deletes at once, the one that finds the account already removed answers not found and announces nothing', async () => {
+      const { service, events, revoker } = makeService();
+      const account = { _id: id, orgId, email: `svc-x-${orgId}@service.pipeshub.internal`, isDeleted: false };
+      const markDeleted = sinon.stub().resolves(null);
+      setUserRepository({ getServiceAccount: async () => account, markDeleted } as never);
+      setGroupRepository({ removeFromAll: async () => undefined } as never);
+
+      let failed: unknown;
+      try {
+        await service.remove(orgId, id);
+      } catch (error) {
+        failed = error;
+      }
+
+      expect(String(failed)).to.include('Service account not found');
+      expect(markDeleted.firstCall.args[2]).to.deep.equal({ onlyLive: true });
+      expect(events.publishEvent.called).to.equal(false);
+      expect(revoker.revokeAllForServiceAccount.called).to.equal(false);
+    });
+
+    it('QA15-10: every principal store listed for a service account removal is erased before it is marked deleted', async () => {
+      const account: any = {
+        _id: id,
+        orgId,
+        email: `svc-x-${orgId}@service.pipeshub.internal`,
+        isDeleted: false,
+        save: sinon.stub().resolvesThis(),
+      };
+      const erasers = principalErasers(
+        'modules/user_management/services/service-accounts.service.ts#remove',
+        () => account.isDeleted,
+      );
+      expect(erasers.stores).to.deep.equal(['modelAccounts', 'agentMemories', 'personalInstances']);
+      const { modelAccounts, memories, personalInstances } = erasers.byField as Record<string, any>;
+      const events = { start: sinon.stub().resolves(), stop: sinon.stub().resolves(), publishEvent: sinon.stub().resolves() };
+      const service = new ServiceAccountsService(events as any, modelAccounts, memories, null, personalInstances, null);
+      storesHold(account);
+
+      await service.remove(orgId, id);
+
+      expect(erasers.calls.map((c) => c.store)).to.deep.equal(erasers.stores);
+      for (const call of erasers.calls) {
+        expect(call, call.store).to.deep.include({ hook: 'eraseUser', principalDeleted: false });
+        expect(call.args.map(String)).to.deep.equal([orgId, id]);
+      }
+      expect(account.isDeleted).to.equal(true);
+    });
+
+    it("FOLLOWUPS1-2: the account's own toolset instances and MCP servers go, and a failure leaves it undeleted to retry", async () => {
+      const account: any = {
+        _id: id,
+        orgId,
+        email: `svc-x-${orgId}@service.pipeshub.internal`,
+        isDeleted: false,
+        save: sinon.stub().resolvesThis(),
+      };
+      const erasers = principalErasers(
+        'modules/user_management/services/service-accounts.service.ts#remove',
+        () => account.isDeleted,
+        { failing: 'personalInstances' },
+      );
+      const { modelAccounts, memories, personalInstances } = erasers.byField as Record<string, any>;
+      const events = { start: sinon.stub().resolves(), stop: sinon.stub().resolves(), publishEvent: sinon.stub().resolves() };
+      const service = new ServiceAccountsService(events as any, modelAccounts, memories, null, personalInstances);
+      storesHold(account);
+
+      let failed: unknown;
+      try {
+        await service.remove(orgId, id);
+      } catch (error) {
+        failed = error;
+      }
+
+      expect(String(failed)).to.include('personalInstances unavailable');
+      const call = erasers.calls.find((c) => c.store === 'personalInstances');
+      expect(call?.args.map(String)).to.deep.equal([orgId, id]);
+      expect(account.isDeleted).to.equal(false);
+      expect(account.save.called).to.equal(false);
+      expect(events.publishEvent.called).to.equal(false);
+    });
+
+    it('CLEANUP-G2: removing a service account hands its conversations over, as the remover, before it is marked deleted', async () => {
+      const account: any = { _id: id, orgId, email: `svc-y-${orgId}@service.pipeshub.internal`, isDeleted: false, save: sinon.stub().resolvesThis() };
+      const handOverUser = sinon.stub().callsFake(async () => {
+        expect(account.isDeleted).to.equal(false);
+        return { erased: 0, transferred: 0 };
+      });
+      const events = { start: sinon.stub().resolves(), stop: sinon.stub().resolves(), publishEvent: sinon.stub().resolves() };
+      const service = new ServiceAccountsService(events as any, null, null, { handOverUser } as any);
+      storesHold(account);
+
+      await service.remove(orgId, id, 'admin-1');
+
+      expect(handOverUser.calledOnceWith(orgId, id, 'admin-1')).to.be.true;
+      expect(account.isDeleted).to.equal(true);
+    });
+
+    it("ER-3: erases the account's model keys before it is marked deleted", async () => {
+      const account: any = {
+        _id: id,
+        orgId,
+        email: `svc-x-${orgId}@service.pipeshub.internal`,
+        isDeleted: false,
+        save: sinon.stub().resolvesThis(),
+      };
+      const eraser = {
+        eraseOrg: sinon.stub(),
+        eraseUser: sinon.stub().callsFake(async () => {
+          expect(account.isDeleted).to.equal(false);
+          return 1;
+        }),
+      };
+      const events = { start: sinon.stub().resolves(), stop: sinon.stub().resolves(), publishEvent: sinon.stub().resolves() };
+      const service = new ServiceAccountsService(events as any, eraser);
+      storesHold(account);
+
+      await service.remove(orgId, id);
+
+      expect(eraser.eraseUser.calledOnceWith(orgId, id)).to.equal(true);
+      expect(account.isDeleted).to.equal(true);
     });
   });
 
@@ -582,7 +720,90 @@ describe('ServiceAccountsService', () => {
       });
     });
 
-    it('tells the permission graph about a rename, but not about a disable', async () => {
+    // Disabling used to stop at this collection, and that was the behaviour
+    // pinned here. It no longer is: an agent bound to a service account
+    // searches as that identity on the permission graph alone, so an account
+    // switched off here has to be switched off there too.
+    const stubAccount = (isDisabled: boolean) => {
+      const account: any = {
+        _id: id,
+        email: `svc-x-${orgId}@service.pipeshub.internal`,
+        fullName: 'Old name',
+        isDisabled,
+        save: sinon.stub().resolvesThis(),
+      };
+      sinon
+        .stub(Users, 'findOne')
+        .returns({ exec: sinon.stub().resolves(account) } as any);
+      sinon.stub(Users, 'updateOne').returns({ exec: sinon.stub().resolves({}) } as any);
+      sinon.stub(Users, 'findOneAndUpdate').returns({
+        exec: sinon.stub().resolves({ ...account, isDisabled: false }),
+      } as any);
+      return account;
+    };
+
+    it('tells the permission graph when an account is switched off', async () => {
+      stubAccount(false);
+
+      const { service, events } = makeService();
+      await service.update(orgId, id, { isDisabled: true });
+
+      expect(events.publishEvent.calledOnce).to.equal(true);
+      const { eventType, payload } = events.publishEvent.firstCall.args[0];
+      expect(eventType).to.equal('userUpdated');
+      expect(payload.isDisabled).to.equal(true);
+    });
+
+    it('tells it again when the account is switched back on', async () => {
+      // A flag written only on the way down would stay set afterwards.
+      stubAccount(true);
+
+      const { service, events } = makeService();
+      await service.update(orgId, id, { isDisabled: false });
+
+      expect(events.publishEvent.calledOnce).to.equal(true);
+      expect(events.publishEvent.firstCall.args[0].payload.isDisabled).to.equal(
+        false,
+      );
+    });
+
+    it('carries the current state on a rename rather than leaving it stale', async () => {
+      stubAccount(true);
+
+      const { service, events } = makeService();
+      await service.update(orgId, id, { fullName: 'New name' });
+
+      expect(events.publishEvent.calledOnce).to.equal(true);
+      const { eventType, payload } = events.publishEvent.firstCall.args[0];
+      expect(eventType).to.equal('userUpdated');
+      expect(payload.fullName).to.equal('New name');
+      expect(payload.isDisabled).to.equal(true);
+    });
+
+    it('tells it again when a disable is retried over an already-off account', async () => {
+      // An earlier attempt can write Mongo and then fail before publishing —
+      // token revocation throws, or the broker is down. By the time the retry
+      // arrives the account is already off, so nothing has changed; publishing
+      // only on a change would leave the graph holding an account that is
+      // switched off everywhere else, and a bound agent still searching with
+      // it.
+      stubAccount(true);
+
+      const { service, events } = makeService();
+      await service.update(orgId, id, { isDisabled: true });
+
+      expect(events.publishEvent.calledOnce).to.equal(true);
+      expect(events.publishEvent.firstCall.args[0].payload.isDisabled).to.equal(
+        true,
+      );
+    });
+
+    it('says nothing when the account was deleted while the write was in flight', async () => {
+      // `stubAccount` reads the account, then the write matches nothing
+      // because it was deleted in between. Nothing was stored, so telling the
+      // graph what we meant to store would leave it holding a state no
+      // database agrees with — and on a deleted account that is the state a
+      // bound agent is checked against.
       const account: any = {
         _id: id,
         email: `svc-x-${orgId}@service.pipeshub.internal`,
@@ -593,18 +814,29 @@ describe('ServiceAccountsService', () => {
       sinon
         .stub(Users, 'findOne')
         .returns({ exec: sinon.stub().resolves(account) } as any);
-      sinon.stub(Users, 'updateOne').returns({ exec: sinon.stub().resolves({}) } as any);
+      sinon.stub(Users, 'updateOne').returns({
+        exec: sinon.stub().resolves({ matchedCount: 0 }),
+      } as any);
 
-      const disabling = makeService();
-      await disabling.service.update(orgId, id, { isDisabled: true });
-      expect(disabling.events.publishEvent.called).to.equal(false);
+      const { service, events } = makeService();
+      let threw = false;
+      try {
+        await service.update(orgId, id, { isDisabled: true });
+      } catch {
+        threw = true;
+      }
 
-      const renaming = makeService();
-      await renaming.service.update(orgId, id, { fullName: 'New name' });
-      expect(renaming.events.publishEvent.calledOnce).to.equal(true);
-      expect(renaming.events.publishEvent.firstCall.args[0].eventType).to.equal(
-        'userUpdated',
-      );
+      expect(threw).to.equal(true);
+      expect(events.publishEvent.called).to.equal(false);
+    });
+
+    it('says nothing when neither the name nor the switch moved', async () => {
+      stubAccount(false);
+
+      const { service, events } = makeService();
+      await service.update(orgId, id, { description: 'Just a note' });
+
+      expect(events.publishEvent.called).to.equal(false);
     });
   });
 });

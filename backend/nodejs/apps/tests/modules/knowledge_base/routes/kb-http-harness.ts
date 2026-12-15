@@ -9,10 +9,13 @@ import { createKnowledgeBaseRouter } from '../../../../src/modules/knowledge_bas
 import { AuthMiddleware } from '../../../../src/libs/middlewares/auth.middleware'
 import { AuthTokenService } from '../../../../src/libs/services/authtoken.service'
 import { ErrorMiddleware } from '../../../../src/libs/middlewares/error.middleware'
+import { requestContextMiddleware } from '../../../../src/libs/middlewares/request.context'
+import { accessLog } from '../../../../src/libs/middlewares/access-log.middleware'
 import { Logger } from '../../../../src/libs/services/logger.service'
 import { Users } from '../../../../src/modules/user_management/schema/users.schema'
 import { UserActivities } from '../../../../src/modules/auth/schema/userActivities.schema'
-import { AppConfig } from '../../../../src/modules/tokens_manager/config/config'
+import { AppConfig, registerAppUpstreams } from '../../../../src/modules/tokens_manager/config/config'
+import { registerUpstreams } from '../../../../src/libs/http/upstream-call'
 import { OAuthTokenService } from '../../../../src/modules/oauth_provider/services/oauth_token.service'
 import { KeyValueStoreService } from '../../../../src/libs/services/keyValueStore.service'
 import { EncryptionService } from '../../../../src/libs/encryptor/encryptor'
@@ -120,7 +123,7 @@ export const startKbHarness = async (): Promise<KbHarness> => {
   const previousConnectorBackend = process.env.CONNECTOR_BACKEND
   process.env.CONNECTOR_BACKEND = backend.url
   const previousSecretKey = process.env.SECRET_KEY
-  process.env.SECRET_KEY = previousSecretKey ?? 'kb-http-test-secret-key'
+  process.env.SECRET_KEY = previousSecretKey ?? 'f8fb87101d013045a4df449d5bb16c28a82902657614fc37ead6ebd791cd8f15'
 
   const config = {
     jwtSecret: JWT_SECRET,
@@ -131,6 +134,7 @@ export const startKbHarness = async (): Promise<KbHarness> => {
     aiBackend: backend.url,
     storage: { storageType: 'local', endpoint: backend.url },
   } as unknown as AppConfig
+  registerAppUpstreams(config)
 
   const kv = new FakeKeyValueStore()
   kv.values.set(ENDPOINTS_KEY, JSON.stringify({ storage: { endpoint: backend.url } }))
@@ -165,6 +169,8 @@ export const startKbHarness = async (): Promise<KbHarness> => {
 
   const router = createKnowledgeBaseRouter(container)
   const app = express()
+  app.use(requestContextMiddleware)
+  app.use(accessLog())
   app.use(express.json())
   app.use('/api/v1/knowledgeBase', router)
   app.use(ErrorMiddleware.handleError())
@@ -193,6 +199,7 @@ export const startKbHarness = async (): Promise<KbHarness> => {
     close: async () => {
       await new Promise<void>((resolve) => server.close(() => resolve()))
       await backend.stop()
+      registerUpstreams({})
       if (previousConnectorBackend === undefined) delete process.env.CONNECTOR_BACKEND
       else process.env.CONNECTOR_BACKEND = previousConnectorBackend
       if (previousSecretKey === undefined) delete process.env.SECRET_KEY
@@ -358,6 +365,8 @@ export const KB_ROUTES: KbRoute[] = [
   { method: 'GET', pattern: '/record/:recordId', path: `/record/${RECORD_ID}`, scope: 'kb:read', forwards: `GET /api/v1/records/${RECORD_ID}`, reply: { status: 200, body: { record: { id: RECORD_ID } } } },
   { method: 'PUT', pattern: '/record/:recordId', path: `/record/${RECORD_ID}`, json: { recordName: 'Renamed' }, scope: 'kb:write', forwards: `PUT /api/v1/kb/record/${RECORD_ID}`, reply: { status: 200, body: { updatedRecord: { id: RECORD_ID, recordName: 'Renamed' } } } },
   { method: 'DELETE', pattern: '/record/:recordId', path: `/record/${RECORD_ID}`, scope: 'kb:delete', forwards: `DELETE /api/v1/records/${RECORD_ID}`, reply: { status: 200, body: { success: true } } },
+  { method: 'POST', pattern: '/record/:recordId/restore', path: `/record/${RECORD_ID}/restore`, scope: 'kb:delete', forwards: `POST /api/v1/kb/record/${RECORD_ID}/restore`, reply: { status: 200, body: { success: true, message: 'Restored 1 item(s).', restoredRecords: [{ recordId: RECORD_ID }] } } },
+  { method: 'POST', pattern: '/records/restore', path: '/records/restore', json: { recordIds: [RECORD_ID] }, scope: 'kb:delete', forwards: 'POST /api/v1/kb/records/restore', reply: { status: 200, body: { success: true, restoredCount: 1, failedCount: 0, results: [] } } },
   { method: 'GET', pattern: '/stream/record/:recordId', path: `/stream/record/${RECORD_ID}`, scope: 'kb:read', forwards: `GET /api/v1/stream/record/${RECORD_ID}`, reply: { status: 200, raw: 'file bytes' } },
   { method: 'POST', pattern: '/reindex/record/:recordId', path: `/reindex/record/${RECORD_ID}`, json: {}, scope: 'kb:write', forwards: `POST /api/v1/records/${RECORD_ID}/reindex`, reply: { status: 200, body: { success: true } } },
   { method: 'POST', pattern: '/reindex/record-group/:recordGroupId', path: `/reindex/record-group/${RECORD_GROUP_ID}`, json: {}, scope: 'kb:write', forwards: `POST /api/v1/record-groups/${RECORD_GROUP_ID}/reindex`, reply: { status: 200, body: { success: true } } },
@@ -367,12 +376,17 @@ export const KB_ROUTES: KbRoute[] = [
   { method: 'DELETE', pattern: '/:kbId', path: `/${KB_ID}`, scope: 'kb:delete', forwards: `DELETE /api/v1/kb/${KB_ID}`, reply: { status: 200, body: { success: true } } },
   { method: 'POST', pattern: '/:kbId/upload', path: `/${KB_ID}/upload`, form: () => pdfForm('a.pdf'), scope: 'kb:upload', forwards: `GET /api/v1/kb/${KB_ID}`, reply: { status: 200, body: { id: KB_ID, userRole: 'OWNER' } } },
   { method: 'POST', pattern: '/:kbId/folder', path: `/${KB_ID}/folder`, json: { folderName: 'Specs' }, scope: 'kb:write', forwards: `POST /api/v1/kb/${KB_ID}/folder`, reply: { status: 201, body: { id: FOLDER_ID } } },
+  // The folderId in the URL is a path parameter; the handler must forward it to
+  // the connector subfolder endpoint rather than falling back to the root-folder
+  // endpoint (which would create under the KB root instead of the parent folder).
+  { method: 'POST', pattern: '/:kbId/folder/:folderId/subfolder', path: `/${KB_ID}/folder/${FOLDER_ID}/subfolder`, json: { folderName: 'Child' }, scope: 'kb:write', forwards: `POST /api/v1/kb/${KB_ID}/folder/${FOLDER_ID}/subfolder`, reply: { status: 200, body: { id: 'new-child-id' } } },
   { method: 'PUT', pattern: '/:kbId/folder/:folderId', path: `/${KB_ID}/folder/${FOLDER_ID}`, json: { folderName: 'Specs v2' }, scope: 'kb:write', forwards: `PUT /api/v1/kb/${KB_ID}/folder/${FOLDER_ID}`, reply: { status: 200, body: { success: true } } },
   { method: 'DELETE', pattern: '/:kbId/folder/:folderId', path: `/${KB_ID}/folder/${FOLDER_ID}`, scope: 'kb:delete', forwards: `DELETE /api/v1/kb/${KB_ID}/folder/${FOLDER_ID}`, reply: { status: 200, body: { success: true } } },
   { method: 'POST', pattern: '/:kbId/permissions', path: `/${KB_ID}/permissions`, json: { userIds: [MEMBER._id], teamIds: [], role: 'READER' }, scope: 'kb:write', forwards: `POST /api/v1/kb/${KB_ID}/permissions`, reply: { status: 201, body: { success: true } } },
   { method: 'GET', pattern: '/:kbId/permissions', path: `/${KB_ID}/permissions`, scope: 'kb:read', forwards: `GET /api/v1/kb/${KB_ID}/permissions`, reply: { status: 200, body: { permissions: [], totalCount: 0 } } },
   { method: 'PUT', pattern: '/:kbId/permissions', path: `/${KB_ID}/permissions`, json: { userIds: [MEMBER._id], teamIds: [], role: 'WRITER' }, scope: 'kb:write', forwards: `PUT /api/v1/kb/${KB_ID}/permissions`, reply: { status: 200, body: { userIds: [MEMBER._id], teamIds: [], newRole: 'WRITER' } } },
   { method: 'DELETE', pattern: '/:kbId/permissions', path: `/${KB_ID}/permissions`, json: { userIds: [MEMBER._id], teamIds: [] }, scope: 'kb:delete', forwards: `DELETE /api/v1/kb/${KB_ID}/permissions`, reply: { status: 200, body: { userIds: [MEMBER._id], teamIds: [] } } },
+  { method: 'GET', pattern: '/:kbId/trash', path: `/${KB_ID}/trash`, scope: 'kb:delete', forwards: `GET /api/v1/kb/${KB_ID}/trash`, reply: { status: 200, body: { success: true, items: [], pagination: { page: 1, limit: 25, totalCount: 0, totalPages: 0 }, retention: { minAgeMs: 1209600000 } } } },
   { method: 'PUT', pattern: '/:kbId/record/:recordId/move', path: `/${KB_ID}/record/${RECORD_ID}/move`, json: { newParentId: FOLDER_ID }, scope: 'kb:write', forwards: `PUT /api/v1/kb/${KB_ID}/record/${RECORD_ID}/move`, reply: { status: 200, body: { success: true } } },
 ]
 

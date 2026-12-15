@@ -4,32 +4,69 @@ import asyncio
 import hashlib
 import os
 import tempfile
+from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
 from app.config.constants.arangodb import Connectors
+from app.models.entities import ArtifactType
 from app.sandbox.artifact_upload import (
     MAX_ARTIFACT_BYTES,
     _read_file_bytes,
     create_artifact_record,
+    infer_artifact_type,
     save_query_result_csv,
     schedule_artifact_upload_task,
     upload_artifacts_to_blob,
     upload_bytes_artifact,
 )
 from app.sandbox.models import ArtifactOutput, ExecutionResult
+from app.sandbox.roots import DOCKER, LOCAL, ensure_private_dir
+from app.sandbox.roots import sandbox_root as root_of
+
+
+@pytest.fixture(autouse=True)
+def _per_test_sandbox_tempdir(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Each test gets its own temp dir, so the sandbox roots it creates die with it."""
+    monkeypatch.setattr(tempfile, "tempdir", str(tmp_path))
+
+
+class TestInferArtifactType:
+    def test_source_file_is_code_whatever_its_mime(self) -> None:
+        # mimetypes guesses ".ts" as video/mp2t or text/vnd.trolltech.linguist.
+        assert infer_artifact_type("video/mp2t", "app.ts") is ArtifactType.CODE
+        assert infer_artifact_type("text/x-python", "main.PY") is ArtifactType.CODE
+
+    def test_non_code_file_still_goes_by_mime(self) -> None:
+        assert infer_artifact_type("text/csv", "data.csv") is ArtifactType.SPREADSHEET
+        assert infer_artifact_type("text/html", "report.html") is ArtifactType.DOCUMENT
+        assert infer_artifact_type("application/octet-stream", "blob.bin") is ArtifactType.OTHER
 
 
 class TestReadFileBytes:
     def test_reads_file_under_sandbox_root(self, monkeypatch):
-        sandbox_root = os.path.join(tempfile.gettempdir(), "pipeshub_sandbox")
+        sandbox_root = ensure_private_dir(root_of(LOCAL))
         os.makedirs(sandbox_root, exist_ok=True)
         test_file = os.path.join(sandbox_root, "test_read.txt")
         try:
             with open(test_file, "wb") as f:
                 f.write(b"hello world")
             assert _read_file_bytes(test_file) == b"hello world"
+        finally:
+            if os.path.exists(test_file):
+                os.unlink(test_file)
+
+    def test_cleanup_2_reads_a_broker_run_output(self) -> None:
+        """CLEANUP-2: SANDBOX_MODE=broker (the shipped default) copies a run's output under its own root."""
+        from app.sandbox.broker_executor import BrokerExecutor
+
+        root = ensure_private_dir(BrokerExecutor(broker=AsyncMock()).work_root)
+        test_file = os.path.join(root, "cleanup2_read.txt")
+        try:
+            with open(test_file, "wb") as f:
+                f.write(b"chart bytes")
+            assert _read_file_bytes(test_file) == b"chart bytes"
         finally:
             if os.path.exists(test_file):
                 os.unlink(test_file)
@@ -42,9 +79,26 @@ class TestReadFileBytes:
         f.write_bytes(b"sensitive data")
         assert _read_file_bytes(str(f)) is None
 
+    def test_rejects_symlinked_artifact(self, tmp_path) -> None:
+        """An artifact that is a symlink to a host file must be refused (SB-5),
+        even when the link itself sits under the sandbox root."""
+        sandbox_root = ensure_private_dir(root_of(LOCAL))
+        os.makedirs(sandbox_root, exist_ok=True)
+        secret = tmp_path / "host_secret.txt"
+        secret.write_bytes(b"TOP-SECRET-HOST")
+        link = os.path.join(sandbox_root, "artifact_link.txt")
+        try:
+            if os.path.lexists(link):
+                os.unlink(link)
+            os.symlink(str(secret), link)
+            assert _read_file_bytes(link) is None
+        finally:
+            if os.path.lexists(link):
+                os.unlink(link)
+
     def test_rejects_file_exceeding_size_cap(self):
         """A file larger than max_bytes must be refused without being loaded into memory."""
-        sandbox_root = os.path.join(tempfile.gettempdir(), "pipeshub_sandbox")
+        sandbox_root = ensure_private_dir(root_of(LOCAL))
         os.makedirs(sandbox_root, exist_ok=True)
         test_file = os.path.join(sandbox_root, "test_oversize.bin")
         try:
@@ -57,7 +111,7 @@ class TestReadFileBytes:
                 os.unlink(test_file)
 
     def test_allows_file_at_size_cap(self):
-        sandbox_root = os.path.join(tempfile.gettempdir(), "pipeshub_sandbox")
+        sandbox_root = ensure_private_dir(root_of(LOCAL))
         os.makedirs(sandbox_root, exist_ok=True)
         test_file = os.path.join(sandbox_root, "test_atcap.bin")
         try:
@@ -74,7 +128,7 @@ class TestReadFileBytes:
         assert 1024 * 1024 <= MAX_ARTIFACT_BYTES <= 1024 * 1024 * 1024
 
     def test_reads_file_under_docker_sandbox_root(self):
-        sandbox_root = os.path.join(tempfile.gettempdir(), "pipeshub_sandbox_docker")
+        sandbox_root = ensure_private_dir(root_of(DOCKER))
         os.makedirs(sandbox_root, exist_ok=True)
         test_file = os.path.join(sandbox_root, "test_read_docker.txt")
         try:
@@ -101,7 +155,7 @@ class TestUploadArtifactsToBlob:
 
     @pytest.mark.asyncio
     async def test_uploads_artifacts(self):
-        sandbox_root = os.path.join(tempfile.gettempdir(), "pipeshub_sandbox")
+        sandbox_root = ensure_private_dir(root_of(LOCAL))
         os.makedirs(sandbox_root, exist_ok=True)
         file_path = os.path.join(sandbox_root, "test_upload_chart.png")
         file_data = b"\x89PNG" + b"\x00" * 100
@@ -167,7 +221,7 @@ class TestUploadArtifactsToBlob:
 
     @pytest.mark.asyncio
     async def test_continues_on_upload_error(self):
-        sandbox_root = os.path.join(tempfile.gettempdir(), "pipeshub_sandbox")
+        sandbox_root = ensure_private_dir(root_of(LOCAL))
         os.makedirs(sandbox_root, exist_ok=True)
         f1_path = os.path.join(sandbox_root, "test_bad.png")
         f2_path = os.path.join(sandbox_root, "test_good.csv")
@@ -385,7 +439,7 @@ class TestUploadArtifactsToBlobWithRecord:
 
     @pytest.mark.asyncio
     async def test_creates_record_and_handles_failure(self):
-        sandbox_root = os.path.join(tempfile.gettempdir(), "pipeshub_sandbox")
+        sandbox_root = ensure_private_dir(root_of(LOCAL))
         os.makedirs(sandbox_root, exist_ok=True)
         f1 = os.path.join(sandbox_root, "t_rec_ok.png")
         f2 = os.path.join(sandbox_root, "t_rec_fail.png")
@@ -451,7 +505,7 @@ class TestReadFileBytesErrorPaths:
     """Cover the getsize OSError, open OSError, and TOCTOU grow-past-cap branches."""
 
     def test_stat_oserror(self):
-        sandbox_root = os.path.join(tempfile.gettempdir(), "pipeshub_sandbox")
+        sandbox_root = ensure_private_dir(root_of(LOCAL))
         os.makedirs(sandbox_root, exist_ok=True)
         test_file = os.path.join(sandbox_root, "stat_error.txt")
         try:
@@ -467,7 +521,7 @@ class TestReadFileBytesErrorPaths:
                 os.unlink(test_file)
 
     def test_open_oserror(self):
-        sandbox_root = os.path.join(tempfile.gettempdir(), "pipeshub_sandbox")
+        sandbox_root = ensure_private_dir(root_of(LOCAL))
         os.makedirs(sandbox_root, exist_ok=True)
         test_file = os.path.join(sandbox_root, "open_error.txt")
         try:
@@ -488,7 +542,7 @@ class TestReadFileBytesErrorPaths:
 
     def test_grew_past_cap_during_read(self):
         """File stat-ed at cap but delivered more bytes during streaming read."""
-        sandbox_root = os.path.join(tempfile.gettempdir(), "pipeshub_sandbox")
+        sandbox_root = ensure_private_dir(root_of(LOCAL))
         os.makedirs(sandbox_root, exist_ok=True)
         test_file = os.path.join(sandbox_root, "grew_past_cap.bin")
         try:
@@ -594,7 +648,7 @@ class TestScheduleArtifactUploadTask:
     async def test_uses_blob_storage_fallback(self):
         """When blob_store is None, the helper must build a BlobStorage from
         config_service + graph_provider and run the upload through it."""
-        sandbox_root = os.path.join(tempfile.gettempdir(), "pipeshub_sandbox")
+        sandbox_root = ensure_private_dir(root_of(LOCAL))
         os.makedirs(sandbox_root, exist_ok=True)
         file_path = os.path.join(sandbox_root, "test_schedule_fallback.csv")
         try:
@@ -814,3 +868,31 @@ class TestSaveQueryResultCsv:
 
         assert "/api/v1/document/" not in repr(result)
         assert "downloadUrl" not in result["artifacts"][0]
+
+
+class TestRunIdStamping:
+    @pytest.mark.asyncio
+    async def test_upload_artifacts_to_blob_passes_run_id_to_the_record(self) -> None:
+        # The local executor's own folder, as run_code writes its files there.
+        sandbox_root = ensure_private_dir(root_of(LOCAL))
+        os.makedirs(sandbox_root, exist_ok=True)
+        path = os.path.join(sandbox_root, "t_runid.png")
+        try:
+            with open(path, "wb") as f:
+                f.write(b"x")
+            art = ArtifactOutput(file_name="r.png", file_path=path, mime_type="image/png", size_bytes=1)
+            blob_store = AsyncMock()
+            blob_store.save_conversation_file_to_storage = AsyncMock(return_value={"documentId": "doc-1"})
+
+            with patch(
+                "app.sandbox.artifact_upload.create_artifact_record", AsyncMock(return_value="rec-1"),
+            ) as create:
+                await upload_artifacts_to_blob(
+                    [art], blob_store=blob_store, org_id="o", conversation_id="c",
+                    user_id="u", graph_provider=AsyncMock(), run_id="run-9",
+                )
+        finally:
+            if os.path.exists(path):
+                os.remove(path)
+
+        assert create.await_args.kwargs["run_id"] == "run-9"

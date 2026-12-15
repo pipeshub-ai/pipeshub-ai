@@ -6,7 +6,9 @@ import { ChatStarIcon } from '@/app/components/ui/chat-star-icon';
 import { ConnectorIcon } from '@/app/components/ui/ConnectorIcon';
 import { isLocalFsConnectorType } from '@/app/(main)/workspace/connectors/utils/local-fs-helpers';
 import { openRecordSource } from '@/chat/utils/open-record-source';
-import { getConnectorConfig, formatSyncLabel } from './utils';
+import { safeRecordUrl } from '@/lib/utils/safe-record-url';
+import { getConnectorConfig } from './utils';
+import { RecordProvenance } from '../../../search-results/record-provenance';
 import { DemoSourceBadge } from '@/app/(main)/workspace/connectors/demo-data/components';
 import { FileIcon } from '@/app/components/ui/file-icon';
 import { renderInlineMarkdown } from '@/app/components/ui/inline-markdown';
@@ -20,7 +22,7 @@ import type { CitationData, CitationCallbacks } from './types';
 //
 // Structure:
 //   ┌─ HEADER ──────────────────────────────────────────────────────────────┐
-//   │  [connector icon + label]          [sync badge?] [Open in…] [Preview]│
+//   │  [connector icon + label]                        [Open in…] [Preview]│
 //   ├─ BODY ────────────────────────────────────────────────────────────────┤
 //   │  [file icon + record name]                                           │
 //   │  │ blockquote of cited text                                          │
@@ -55,7 +57,7 @@ export function ReferenceCard({
   const isCitationsTab = currentTab === 'citation';
   const isMobile = useIsMobile();
 
-  const config = getConnectorConfig(citation.connector);
+  const config = getConnectorConfig(citation.connector, citation.connectorInstanceName);
 
   // Determine if this is a collection (UPLOAD) or external connector source
   const isCollectionSource = citation.origin === 'UPLOAD';
@@ -72,7 +74,7 @@ export function ReferenceCard({
     !isAttachment &&
     (isCollectionSource ||
       isLocalFsSource ||
-      (!citation.hideWeburl && !!citation.webUrl));
+      (!citation.hideWeburl && !!safeRecordUrl(citation.webUrl)));
 
   // ── handlers ──────────────────────────────────────────────────────────
   const handleOpenInSource = async () => {
@@ -94,7 +96,6 @@ export function ReferenceCard({
   const showPreview =
     citation.recordType?.toUpperCase() === 'FILE' &&
     citation.connector?.toUpperCase() !== 'WEB';
-  const syncLabel = isSourcesTab ? formatSyncLabel(citation.updatedAt) : undefined;
   const hasLocationBadges =
     isCitationsTab && (citation.pageNum?.length || citation.blockNum?.length);
 
@@ -103,8 +104,8 @@ export function ReferenceCard({
     <Flex
       direction="column"
       style={{
-        backgroundColor: 'var(--olive-2)',
-        border: '1px solid var(--olive-3)',
+        backgroundColor: 'var(--surface-subtle)',
+        border: '1px solid var(--border-subtle)',
         borderRadius: 'var(--radius-1)',
         padding: 'var(--space-4)',
         gap: 'var(--space-6)',
@@ -126,40 +127,31 @@ export function ReferenceCard({
             <Text
               size="2"
               style={{
-                color: 'var(--slate-a11)',
+                color: 'var(--text-secondary)',
                 lineHeight: 'var(--line-height-2)',
                 overflow: 'hidden',
                 textOverflow: 'ellipsis',
                 whiteSpace: 'nowrap',
               }}
             >
-              {config.label}
+              {config.sourceLabel}
             </Text>
             <DemoSourceBadge connectorId={citation.connectorId} />
           </Flex>
 
-          {/* Right: sync badge + action buttons (desktop).
+          {/* Right: action buttons (desktop).
               flexWrap:'wrap' + minWidth:0 means the group wraps as a unit when
               the card is narrow, and individual buttons wrap within the group if
               even the group alone is too wide for the row. */}
-          {!isMobile && (syncLabel || canOpenSource || showPreview) && (
+          {!isMobile && (canOpenSource || showPreview) && (
             <Flex align="center" gap="2" style={{ flexWrap: 'wrap', minWidth: 0 }}>
-              {syncLabel && (
-                <Badge
-                  size="2"
-                  variant="soft"
-                  style={{ fontWeight: 500, backgroundColor: 'var(--slate-a3)', color: 'var(--slate-a11)', flexShrink: 0 }}
-                >
-                  {syncLabel}
-                </Badge>
-              )}
               {canOpenSource && (
                 <Button
                   size="1"
                   variant="outline"
                   color="gray"
                   onClick={handleOpenInSource}
-                  style={{ cursor: 'pointer', border: '0px solid var(--slate-a7)', color: 'var(--slate-11)', flexShrink: 0 }}
+                  style={{ cursor: 'pointer', border: '0px solid var(--gray-a7)', color: 'var(--text-secondary)', flexShrink: 0 }}
                 >
                   {openInLabel}
                 </Button>
@@ -189,7 +181,7 @@ export function ReferenceCard({
               size="3"
               weight="medium"
               style={{
-                color: 'var(--slate-12)',
+                color: 'var(--text-primary)',
                 lineHeight: 'var(--line-height-3)',
                 overflow: 'hidden',
                 textOverflow: 'ellipsis',
@@ -199,6 +191,16 @@ export function ReferenceCard({
               {citation.recordName}
             </Text>
           </Flex>
+
+          {/* Sources tab: where it lives and who made it; the sync time is in a tooltip, not a badge */}
+          {isSourcesTab && (
+            <RecordProvenance
+              metadata={citation}
+              sourceLabel={config.sourceLabel}
+              onPickAuthor={callbacks?.onPickAuthor}
+              onPickModifier={callbacks?.onPickModifier}
+            />
+          )}
 
           {/* Cited text as blockquote */}
           {citation.content && (
@@ -211,7 +213,7 @@ export function ReferenceCard({
               <Text
                 size="2"
                 style={{
-                  color: 'var(--slate-12)',
+                  color: 'var(--text-primary)',
                   lineHeight: 'var(--line-height-2)',
                   display: '-webkit-box',
                   WebkitLineClamp: 4,
@@ -280,7 +282,7 @@ export function ReferenceCard({
                     size="2"
                     variant="soft"
                     color="gray"
-                    style={{ fontWeight: 500, backgroundColor: 'var(--slate-a3)', color: 'var(--slate-a11)' }}
+                    style={{ fontWeight: 500, backgroundColor: 'var(--fill-ghost-hover)', color: 'var(--text-secondary)' }}
                   >
                     {t('filePreview.page', { number: p })}
                   </Badge>
@@ -291,7 +293,7 @@ export function ReferenceCard({
                     size="2"
                     variant="soft"
                     color="gray"
-                    style={{ fontWeight: 500, backgroundColor: 'var(--slate-a3)', color: 'var(--slate-a11)' }}
+                    style={{ fontWeight: 500, backgroundColor: 'var(--fill-ghost-hover)', color: 'var(--text-secondary)' }}
                   >
                     {t('filePreview.paragraph', { number: b })}
                   </Badge>

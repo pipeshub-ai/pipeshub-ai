@@ -6,7 +6,18 @@ import re
 from dataclasses import dataclass
 from typing import Any
 
-from app.agent_loop_lib.core.messages import AssistantMessage, Message, ToolMessage, UserMessage
+from app.agent_loop_lib.context.protection import (
+    current_request_index,
+    current_request_text,
+)
+from app.agent_loop_lib.core.messages import (
+    AssistantMessage,
+    Message,
+    ToolMessage,
+    UserMessage,
+)
+from app.utils.logging_fields import log_event
+from harness_core.kernel.agent.user_request import with_user_request
 
 """Deterministic parent -> child data handoff.
 
@@ -35,7 +46,9 @@ __all__ = [
     "collect_parent_tool_results",
     "extract_dependency_results",
     "format_parent_results_digest",
+    "parent_request",
     "parent_results_as_json",
+    "with_user_request",
 ]
 
 logger = logging.getLogger(__name__)
@@ -47,6 +60,14 @@ DEFAULT_EXCLUDED_TOOL_NAMES: frozenset[str] = frozenset({
 _DEFAULT_PER_RESULT_CHAR_CAP = 8_000
 _DEFAULT_TOTAL_CHAR_CAP = 48_000
 _DEFAULT_JSON_MAX_BYTES = 2 * 1024 * 1024
+
+
+async def parent_request(agent: Any) -> str | None:
+    """The spawning agent's current request: its last human message."""
+    context = getattr(agent, "context", None)
+    if context is None:
+        return None
+    return current_request_text(await context.messages())
 
 
 @dataclass(frozen=True)
@@ -117,7 +138,9 @@ def extract_dependency_results(
     messages: list[Message],
 ) -> list[ParentToolResult]:
     """Extract dependency data that ``spawn_scheduler._augment_goal``
-    injected into the first ``UserMessage`` of the conversation.
+    injected into the run's current request (its last human ``UserMessage``).
+    On a child that is its goal; on an agent seeded with chat history the
+    first ``UserMessage`` is the conversation's first question instead.
 
     When a sub-agent is spawned with ``depends_on``, the scheduler
     prepends the prerequisite agents' outputs to the goal in a known
@@ -139,12 +162,11 @@ def extract_dependency_results(
     grandchild agents (e.g. ``coding_agent``) via the existing digest +
     JSON file pipeline.
     """
-    for msg in messages:
-        if isinstance(msg, UserMessage):
-            goal_text = msg.content if isinstance(msg.content, str) else str(msg.content)
-            break
-    else:
+    index = current_request_index(messages)
+    if index is None:
         return []
+    request = messages[index]
+    goal_text = request.content if isinstance(request.content, str) else str(request.content)
 
     header_pos = goal_text.find(_DEPENDENCY_HEADER)
     if header_pos < 0:
@@ -332,11 +354,9 @@ def parent_results_as_json(
     payload["results"] = truncated_entries
     result_bytes = json.dumps(payload, default=str, indent=2).encode("utf-8")
 
-    logger.warning(
-        "parent_results_as_json: payload %d bytes exceeds %d cap, truncated "
-        "(%d full, %d truncated, %d skipped of %d total results)",
-        len(encoded), max_bytes, included_full, included_truncated,
-        skipped, len(results),
+    log_event(
+        logger, "parent_results.truncated", level=logging.WARNING, bytes=len(encoded), cap=max_bytes,
+        full=included_full, truncated=included_truncated, skipped=skipped, total=len(results),
     )
 
     return result_bytes

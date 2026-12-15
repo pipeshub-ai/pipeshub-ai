@@ -14,13 +14,17 @@ import {
   snapshotOAuthCredentialFieldValues,
 } from '../../utils/auth-helpers';
 import { DocumentationSection } from './documentation-section';
+import { ConnectionCheckError, EgressIpNotice } from './connection-check';
 import { OAuthAppSelector } from '@/config';
 import { resolveAuthFields, formatAuthTypeName } from './helpers';
 import { WorkspaceRightPanelBodyPortalContext } from '@/app/(main)/workspace/components/workspace-right-panel';
 import { useUserStore, selectIsAdmin, selectIsProfileInitialized } from '@/lib/store/user-store';
 import { useToastStore } from '@/lib/store/toast-store';
+import { useFrontendPublicUrl } from '@/lib/hooks/use-frontend-public-url';
+import { joinRedirectUri } from '@/lib/api/frontend-public-url';
 import { ConnectorsApi } from '../../api';
-import { FormField } from '@/app/(main)/workspace/components/form-field';
+import { FormField, useFormFieldControl } from '@/app/(main)/workspace/components/form-field';
+import { whenPressEnds } from '@/app/(main)/workspace/components/use-form-validation';
 import {
   nestedConfigFromOAuthRegistrationDoc,
   readAuthValueFromFlatRecord,
@@ -32,12 +36,17 @@ import {
   personalConnectorHref,
 } from '../../utils/admin-access-helpers';
 import { useTranslation } from 'react-i18next';
+import { useCanEditLinkedOAuthApp, useCanEnterOAuthClient } from './use-can-enter-oauth-client';
 
 export function AuthenticateTab() {
   const panelBodyPortal = useContext(WorkspaceRightPanelBodyPortalContext);
   const isAdmin = useUserStore(selectIsAdmin);
+  const mayEnterOAuthClient = useCanEnterOAuthClient();
+  const mayEditLinkedOAuthApp = useCanEditLinkedOAuthApp();
+  const revealedOAuthAppId = useConnectorsStore((s) => s.revealedOAuthAppId);
   const isProfileInitialized = useUserStore(selectIsProfileInitialized);
   const addToast = useToastStore((s) => s.addToast);
+  const frontendPublicUrl = useFrontendPublicUrl();
   const {
     connectorSchema,
     panelConnector,
@@ -53,8 +62,10 @@ export function AuthenticateTab() {
     instanceNameError,
     setAuthFormValue,
     setInstanceName,
+    setInstanceNameError,
     setSelectedAuthType,
     oauthCredentialBaselineTick,
+    connectionCheck,
   } = useConnectorsStore();
 
   const { t } = useTranslation();
@@ -88,8 +99,14 @@ export function AuthenticateTab() {
     [connectorSchema, selectedAuthType]
   );
   const { linkedOAuthAppId, oauthFieldVisibility } = useMemo(
-    () => resolveOAuthFieldVisibility(formData.auth, connectorConfig, isCreateMode, isAdmin, disableCredentialEditWhenLinked),
-    [formData.auth, connectorConfig, isCreateMode, isAdmin, disableCredentialEditWhenLinked]
+    () => resolveOAuthFieldVisibility(
+        formData.auth,
+        connectorConfig,
+        isCreateMode,
+        { mayEditLinkedOAuthApp, mayEnterOAuthClient },
+        disableCredentialEditWhenLinked
+      ),
+    [formData.auth, connectorConfig, isCreateMode, mayEditLinkedOAuthApp, mayEnterOAuthClient, disableCredentialEditWhenLinked]
   );
 
   const authFieldsForForm = useMemo(() => {
@@ -234,6 +251,20 @@ export function AuthenticateTab() {
     disableCredentialEditWhenLinked,
   ]);
 
+  // Above the early return below: hooks must run on every render, including while the drawer is closing.
+  const emailVisibilityDocUrl = useMemo(() => {
+    if (!panelConnector || (panelConnector.type !== 'Confluence' && panelConnector.type !== 'Jira')) {
+      return null;
+    }
+    const fromRegistry = registryConnectors.find((c) => c.type === panelConnector.type);
+    const baseUrl = getConnectorDocumentationUrl(
+      fromRegistry ?? panelConnector,
+      connectorSchema?.documentationLinks ?? []
+    );
+    if (!baseUrl) return null;
+    return `${baseUrl}#prerequisite-email-visibility`;
+  }, [panelConnector, registryConnectors, connectorSchema?.documentationLinks]);
+
   if (!connectorSchema || !panelConnector) {
     return null;
   }
@@ -242,8 +273,14 @@ export function AuthenticateTab() {
   const supportedAuthTypes = authConfig?.supportedAuthTypes ?? [];
   const showAuthTypeSelector = isCreateMode && supportedAuthTypes.length > 1;
 
+  const isCheckingConnection = connectionCheck.status === 'checking';
+  // Locked while a check runs, so what gets saved is what was tested.
   const authFieldsDisabled =
-    isProfileInitialized && !isCreateMode && isAdmin === false;
+    // A person may change the OAuth client of their own personal connector: it is their own app.
+    (isProfileInitialized &&
+      !isCreateMode &&
+      (selectedAuthType === 'OAUTH' ? mayEnterOAuthClient === false : isAdmin === false)) ||
+    isCheckingConnection;
 
   const redirectPath =
     (authConfig?.schemas?.[selectedAuthType] as { redirectUri?: string } | undefined)?.redirectUri ||
@@ -252,21 +289,9 @@ export function AuthenticateTab() {
     (authConfig?.schemas?.[selectedAuthType] as { displayRedirectUri?: boolean } | undefined)
       ?.displayRedirectUri ?? authConfig?.displayRedirectUri;
   const callbackUrl =
-    redirectPath && typeof window !== 'undefined'
-      ? `${window.location.origin.replace(/\/$/, '')}/${redirectPath.replace(/^\//, '')}`
-      : null;
+    redirectPath && frontendPublicUrl ? joinRedirectUri(frontendPublicUrl, redirectPath) : null;
 
   const docLinks = connectorSchema.documentationLinks ?? [];
-
-  const emailVisibilityDocUrl = useMemo(() => {
-    if (!panelConnector || (panelConnector.type !== 'Confluence' && panelConnector.type !== 'Jira')) {
-      return null;
-    }
-    const fromRegistry = registryConnectors.find((c) => c.type === panelConnector.type);
-    const baseUrl = getConnectorDocumentationUrl(fromRegistry ?? panelConnector, docLinks);
-    if (!baseUrl) return null;
-    return `${baseUrl}#prerequisite-email-visibility`;
-  }, [panelConnector, registryConnectors, docLinks]);
 
   const showOAuthConnectionCard =
     isOAuthType(selectedAuthType) &&
@@ -291,7 +316,7 @@ export function AuthenticateTab() {
             <Text size="2" weight="medium" style={{ color: 'var(--gray-12)' }}>
               {t('workspace.connectors.authTab.redirectCallbackUrlLabel')}
             </Text>
-            <Text size="1" style={{ color: 'var(--gray-10)', lineHeight: 1.55 }}>
+            <Text size="1" style={{ color: 'var(--gray-11)', lineHeight: 1.55 }}>
               {t('workspace.connectors.authTab.redirectUrlDescription')}
             </Text>
           </Flex>
@@ -325,7 +350,7 @@ export function AuthenticateTab() {
               <code>{callbackUrl}</code>
             </Box>
             <Tooltip content={t('workspace.connectors.authTab.copyRedirectCallbackUrl')}>
-              <IconButton
+              <IconButton className="touch-hit"
                 type="button"
                 size="1"
                 variant="ghost"
@@ -343,6 +368,7 @@ export function AuthenticateTab() {
                       duration: 2500,
                     });
                   } catch {
+                    // eslint-disable-next-line api-errors/no-toast-without-error -- a clipboard write failed in the browser, not an API call
                     addToast({
                       variant: 'error',
                       title: 'Could not copy',
@@ -366,12 +392,12 @@ export function AuthenticateTab() {
       {selectedAuthType === 'OAUTH' && (
         <>
           <OAuthAppSelector />
-          <Text size="1" style={{ color: 'var(--gray-10)', lineHeight: 1.55 }}>
+          <Text size="1" style={{ color: 'var(--gray-11)', lineHeight: 1.55 }}>
             {isCreateMode
-              ? isAdmin === true
+              ? mayEnterOAuthClient === true
                 ? t('workspace.connectors.authTab.oauthCreateHelperAdmin')
                 : t('workspace.connectors.authTab.oauthCreateHelperNonAdmin')
-              : isAdmin === true
+              : mayEnterOAuthClient === true
                 ? t('workspace.connectors.authTab.oauthEditHelperAdmin')
                 : t('workspace.connectors.authTab.oauthEditHelperNonAdmin')}
           </Text>
@@ -379,7 +405,7 @@ export function AuthenticateTab() {
       )}
 
       {selectedAuthType !== 'OAUTH' && callbackUrl && displayRedirect !== false && (
-        <Text size="1" style={{ color: 'var(--gray-10)', lineHeight: 1.55 }}>
+        <Text size="1" style={{ color: 'var(--gray-11)', lineHeight: 1.55 }}>
           {t('workspace.connectors.authTab.redirectUrlHelperNonOauth')}
         </Text>
       )}
@@ -388,12 +414,12 @@ export function AuthenticateTab() {
 
   const credentialsSubtext = (() => {
     if (isOAuthType(selectedAuthType) && isProfileInitialized) {
-      if (isAdmin === true) {
+      if (mayEnterOAuthClient === true) {
         return t('workspace.connectors.authTab.oauthCredentialsSubtextAdmin', {
           name: panelConnector.name,
         });
       }
-      if (isAdmin === false || isAdmin === null) {
+      if (mayEnterOAuthClient === false || mayEnterOAuthClient === null) {
         return t('workspace.connectors.authTab.oauthCredentialsSubtextNonAdmin');
       }
     }
@@ -409,10 +435,14 @@ export function AuthenticateTab() {
               name: formatAuthTypeName(selectedAuthType),
             })}
           </Text>
-          <Text size="1" style={{ color: 'var(--gray-10)', lineHeight: 1.55 }}>
+          <Text size="1" style={{ color: 'var(--gray-11)', lineHeight: 1.55 }}>
             {credentialsSubtext}
           </Text>
         </Flex>
+
+        {connectorSchema.supportsConnectionCheck && (
+          <EgressIpNotice connectorName={connectorTypeName} />
+        )}
 
         <Flex direction="column" gap="5">
           {visibleAuthFields.map((field) => (
@@ -423,6 +453,7 @@ export function AuthenticateTab() {
               onChange={setAuthFormValue}
               error={formErrors[field.name]}
               disabled={authFieldsDisabled}
+              revealed={Boolean(linkedOAuthAppId) && revealedOAuthAppId === linkedOAuthAppId}
             />
           ))}
         </Flex>
@@ -499,12 +530,19 @@ export function AuthenticateTab() {
             required
             error={instanceNameError ?? undefined}
           >
-            <input
+            <FormFieldInput
               type="text"
               data-ph-connector-instance-name
               value={instanceName}
+              disabled={isCheckingConnection}
               onChange={(e) => setInstanceName(e.target.value)}
-              placeholder={t('workspace.actions.instanceNamePlaceholder', { name: connectorTypeName })}
+              onBlur={() => {
+                if (!instanceName.trim()) {
+                  // Shown once the press that left the field is over, so the press still lands.
+                  whenPressEnds(() => setInstanceNameError(t('workspace.actions.errors.instanceNameRequired')));
+                }
+              }}
+              placeholder={t('workspace.connectors.authTab.instanceNamePlaceholder', { name: connectorTypeName })}
               aria-invalid={instanceNameError ? true : undefined}
               style={{
                 height: 32,
@@ -530,13 +568,14 @@ export function AuthenticateTab() {
             <Text size="3" weight="medium" style={{ color: 'var(--gray-12)' }}>
               Authentication method
             </Text>
-            <Text size="1" style={{ color: 'var(--gray-10)', lineHeight: 1.55 }}>
+            <Text size="1" style={{ color: 'var(--gray-11)', lineHeight: 1.55 }}>
               Choose how this connector instance will authenticate to {panelConnector.name}.
             </Text>
           </Flex>
           <Select.Root
             value={supportedAuthTypes.includes(selectedAuthType) ? selectedAuthType : undefined}
             onValueChange={setSelectedAuthType}
+            disabled={isCheckingConnection}
           >
             <Select.Trigger
               style={{ width: '100%', height: 32 }}
@@ -583,6 +622,10 @@ export function AuthenticateTab() {
         </>
       )}
 
+      {connectionCheck.status === 'failed' && connectionCheck.message && (
+        <ConnectionCheckError connectorName={connectorTypeName} message={connectionCheck.message} />
+      )}
+
       {isNoneAuthType(selectedAuthType) && (
         <Flex
           align="center"
@@ -601,4 +644,9 @@ export function AuthenticateTab() {
       )}
     </Flex>
   );
+}
+
+/** An input that takes its id from the enclosing FormField, so the label names it. */
+function FormFieldInput(props: React.InputHTMLAttributes<HTMLInputElement>) {
+  return <input {...useFormFieldControl()} {...props} />;
 }

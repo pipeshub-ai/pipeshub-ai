@@ -1,7 +1,6 @@
 import { injectable, inject } from 'inversify';
 import crypto from 'crypto';
 import { Request, Response, NextFunction } from 'express';
-import { Types } from 'mongoose';
 import { OAuthTokenService } from '../services/oauth_token.service';
 import { ScopeValidatorService } from '../services/scope.validator.service';
 import {
@@ -11,12 +10,23 @@ import {
   JWK,
 } from '../types/oauth.types';
 import { AppConfig } from '../../tokens_manager/config/config';
-import { Users } from '../../user_management/schema/users.schema';
+import { getUserRepository } from '../../../libs/repositories/user';
 import {
   OAuthRequest,
   buildWwwAuthenticateHeader,
 } from '../middlewares/oauth.auth.middleware';
 import { FirstPartyDeviceAppService } from '../services/oauth.first_party_device.service';
+import {
+  agentAuthEnabled,
+  AGENT_CLAIM_GRANT,
+  JWT_BEARER_GRANT,
+} from '../constants/agent-auth.constants';
+import { AgentMcpScopes, mcpDiscoveryScopes } from '../config/scopes.config';
+import {
+  CLIENT_ASSERTION_ALGORITHMS,
+  cimdEnabled,
+} from '../services/client_metadata_document';
+import { renderAuthMd } from '../utils/auth-md';
 
 /**
  * OpenID Connect Provider Controller
@@ -38,6 +48,8 @@ export class OIDCProviderController {
     @inject('AppConfig') private appConfig: AppConfig,
     @inject('FirstPartyDeviceAppService')
     private firstPartyDeviceAppService: FirstPartyDeviceAppService,
+    /** Whether this edition offers delegation; see `config.ts`. */
+    @inject('DelegationAvailable') private delegationAvailable: boolean,
   ) {}
 
   /**
@@ -56,7 +68,7 @@ export class OIDCProviderController {
     const userId = oauth!.payload.userId;
 
     // Get user info
-    const user = await Users.findById(userId);
+    const user = await getUserRepository().getAnyById(userId);
     if (!user) {
       res.setHeader(
         'WWW-Authenticate',
@@ -70,14 +82,24 @@ export class OIDCProviderController {
     }
 
     const userInfo: Record<string, unknown> = {
-      user_id: (user._id as Types.ObjectId).toString(),
+      user_id: user._id,
     };
 
     // Add claims based on scopes
     if (scopes.includes('profile')) {
-      userInfo.name = `${user.firstName || ''} ${user.lastName || ''}`.trim();
-      userInfo.given_name = user.firstName;
-      userInfo.family_name = user.lastName;
+      // Sign-up stores only fullName; it is not split into given/family names
+      // because a split guess is wrong for many names.
+      const givenName = user.firstName ?? '';
+      const familyName = user.lastName ?? '';
+      const joinedName = `${givenName} ${familyName}`.trim();
+      userInfo.name =
+        joinedName !== '' ? joinedName : (user.fullName ?? '').trim();
+      if (givenName !== '') {
+        userInfo.given_name = givenName;
+      }
+      if (familyName !== '') {
+        userInfo.family_name = familyName;
+      }
       const userDoc = user as unknown as { updatedAt?: Date };
       if (userDoc.updatedAt) {
         userInfo.updated_at = Math.floor(userDoc.updatedAt.getTime() / 1000);
@@ -106,11 +128,14 @@ export class OIDCProviderController {
   ): Promise<void> {
     const backendUrl = this.appConfig.oauthIssuer;
     const baseUrl = `${backendUrl}/api/v1/oauth2`;
-    const dcrEnabled = process.env.PIPESHUB_ENABLE_DCR === 'true';
+    const dcrEnabled = process.env.PIPESHUB_ENABLE_DCR !== 'false';
     const deviceEnabled = process.env.PIPESHUB_ENABLE_DEVICE_GRANT !== 'false';
     const deviceClientId = deviceEnabled
       ? await this.firstPartyDeviceAppService.getOrCreate()
       : null;
+
+    // Registration follows first-party device login, and needs the app it signs in as.
+    const agentAuth = agentAuthEnabled() && deviceClientId !== null;
 
     const config: OpenIDConfiguration = {
       issuer: this.appConfig.oauthIssuer,
@@ -121,11 +146,22 @@ export class OIDCProviderController {
       introspection_endpoint: `${baseUrl}/introspect`,
       jwks_uri: `${backendUrl}/.well-known/jwks.json`,
       ...(dcrEnabled ? { registration_endpoint: `${baseUrl}/register` } : {}),
+      ...(cimdEnabled() ? { client_id_metadata_document_supported: true } : {}),
       ...(deviceEnabled
         ? { device_authorization_endpoint: `${baseUrl}/device_authorization` }
         : {}),
       ...(deviceClientId
         ? { pipeshub_device_client_id: deviceClientId }
+        : {}),
+      ...(agentAuth
+        ? {
+            agent_auth: {
+              skill: `${backendUrl}/auth.md`,
+              identity_endpoint: `${backendUrl}/api/v1/agent/identity`,
+              claim_endpoint: `${backendUrl}/api/v1/agent/identity/claim`,
+              identity_types_supported: ['service_auth'],
+            },
+          }
         : {}),
       scopes_supported: this.scopeValidatorService
         .getAllScopes()
@@ -138,8 +174,36 @@ export class OIDCProviderController {
         ...(deviceEnabled
           ? ['urn:ietf:params:oauth:grant-type:device_code']
           : []),
+        ...(agentAuth ? [JWT_BEARER_GRANT, AGENT_CLAIM_GRANT] : []),
+        // Service-account delegation, advertised only where it exists.
+        // Listing a grant the token endpoint will always refuse would send
+        // integrators down a road that ends in an error, and discovery is
+        // precisely what they read to decide what to build against.
+        ...(this.delegationAvailable
+          ? ['urn:ietf:params:oauth:grant-type:token-exchange']
+          : []),
       ],
       token_endpoint_auth_methods_supported: [
+        'none',
+        'client_secret_basic',
+        'client_secret_post',
+        // Only metadata document clients can use it: registration takes none or a secret.
+        ...(cimdEnabled() ? ['private_key_jwt'] : []),
+      ],
+      ...(cimdEnabled()
+        ? {
+            token_endpoint_auth_signing_alg_values_supported: [
+              ...CLIENT_ASSERTION_ALGORITHMS,
+            ],
+          }
+        : {}),
+      // A public client revokes or introspects with its client_id alone.
+      revocation_endpoint_auth_methods_supported: [
+        'none',
+        'client_secret_basic',
+        'client_secret_post',
+      ],
+      introspection_endpoint_auth_methods_supported: [
         'none',
         'client_secret_basic',
         'client_secret_post',
@@ -161,10 +225,47 @@ export class OIDCProviderController {
         'email_verified',
         'picture',
       ],
-      code_challenge_methods_supported: ['S256', 'plain'],
+      code_challenge_methods_supported: ['S256'],
     };
 
     res.json(config);
+  }
+
+  /**
+   * GET /auth.md and /.well-known/auth.md: how an agent gets a credential for
+   * this instance and uses it (Markdown). Built from the same settings as
+   * discovery, so the two never disagree.
+   */
+  async authMd(
+    _req: Request,
+    res: Response,
+    next: NextFunction,
+    extraSections: (origin: string) => string[],
+  ): Promise<void> {
+    try {
+      const origin = this.appConfig.oauthIssuer;
+      const deviceEnabled =
+        process.env.PIPESHUB_ENABLE_DEVICE_GRANT !== 'false';
+      const offered = new Set(this.appConfig.mcpScopes);
+      const deviceClientId = deviceEnabled
+        ? await this.firstPartyDeviceAppService.getOrCreate()
+        : null;
+      res.type('text/markdown; charset=utf-8').send(
+        renderAuthMd({
+          origin,
+          deviceClientId,
+          dcrEnabled: process.env.PIPESHUB_ENABLE_DCR !== 'false',
+          // Same condition as the agent_auth block in discovery.
+          agentSignup: agentAuthEnabled() && deviceClientId !== null,
+          agentScopes: AgentMcpScopes.filter((s) => offered.has(s)),
+          // The device app's preset adds offline_access where MCP_SCOPES allows it.
+          deviceRefreshes: deviceEnabled && offered.has('offline_access'),
+          extraSections: extraSections(origin),
+        }),
+      );
+    } catch (error) {
+      next(error);
+    }
   }
 
   /**
@@ -185,9 +286,9 @@ export class OIDCProviderController {
       : null;
 
     const metadata: OAuthProtectedResourceMetadata = {
-      resource: `${backendUrl}/mcp`,
+      resource: this.oauthTokenService.mcpResource,
       authorization_servers: [backendUrl],
-      scopes_supported: this.appConfig.mcpScopes,
+      scopes_supported: mcpDiscoveryScopes(this.appConfig.mcpScopes),
       bearer_methods_supported: ['header'],
       resource_documentation: `${backendUrl}/api/v1/docs`,
       ...(deviceClientId

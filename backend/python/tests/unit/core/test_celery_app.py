@@ -1,12 +1,16 @@
 """Unit tests for app.core.celery_app module."""
 
 import threading
+from typing import TYPE_CHECKING
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
 from app.core.celery_app import CeleryApp
 from app.services.messaging.config import RedisConfig
+
+if TYPE_CHECKING:
+    from app.utils.request_context import RequestContext
 
 
 def _make_config_service(host="redis-host", port=6380, password=None, db=1):
@@ -184,6 +188,19 @@ class TestConfigureApp:
         config_service.get_redis_config.assert_not_called()
 
     @pytest.mark.asyncio
+    async def test_configure_app_refuses_a_braced_namespace_on_an_explicit_broker(self, monkeypatch) -> None:
+        """The explicit-broker path reads REDIS_KEY_NAMESPACE directly; it must refuse a brace like the config does."""
+        monkeypatch.setenv("CELERY_BROKER_URL", "redis://standalone-broker:6379/0")
+        monkeypatch.setenv("CELERY_RESULT_BACKEND", "redis://standalone-broker:6379/1")
+        monkeypatch.setenv("REDIS_KEY_NAMESPACE", "{team}")
+
+        celery_app = CeleryApp(logger=MagicMock(), config_service=MagicMock())
+        celery_app.app = MagicMock()
+
+        with pytest.raises(ValueError, match="curly brace"):
+            await celery_app.configure_app()
+
+    @pytest.mark.asyncio
     async def test_configure_app_cluster_mode_without_override_raises(self, monkeypatch):
         monkeypatch.delenv("CELERY_BROKER_URL", raising=False)
         monkeypatch.delenv("CELERY_RESULT_BACKEND", raising=False)
@@ -318,3 +335,37 @@ class TestStartBeat:
             app=celery_app.app, loglevel="INFO"
         )
         mock_beat_instance.run.assert_called_once()
+
+
+class TestTaskTraceContext:
+    """task_prerun seeds the log context from the enqueuer's kwargs."""
+
+    def _context_for(self, kwargs: dict[str, object]) -> "RequestContext | None":
+        from app.core.celery_app import (
+            _celery_reset_trace_context,
+            _celery_set_trace_context,
+        )
+        from app.utils.request_context import get_context
+
+        _celery_set_trace_context(task_id="t1", kwargs=kwargs)
+        try:
+            return get_context()
+        finally:
+            _celery_reset_trace_context(task_id="t1")
+
+    def test_request_id_and_org_are_honored(self) -> None:
+        ctx = self._context_for({"requestId": "root-1", "orgId": "org-1"})
+        assert ctx is not None
+        assert (ctx.root_id, ctx.org_id) == ("root-1", "org-1")
+
+    def test_org_survives_without_a_request_id(self) -> None:
+        ctx = self._context_for({"orgId": "org-1"})
+        assert ctx is not None
+        assert ctx.root_id.startswith("sys-")
+        assert ctx.org_id == "org-1"
+
+    def test_no_kwargs_gets_a_system_root(self) -> None:
+        ctx = self._context_for({})
+        assert ctx is not None
+        assert ctx.root_id.startswith("sys-")
+        assert ctx.org_id is None

@@ -1,5 +1,7 @@
 'use client';
 
+import type { RecordPerson } from '@/chat/types';
+
 /**
  * Origin type for citations — indicates where the record came from
  */
@@ -25,6 +27,8 @@ export interface CitationData {
   connector: string;
   /** Connector instance the record came from; absent on older saved answers */
   connectorId?: string;
+  /** Name the admin gave that instance, e.g. "Marketing Drive"; absent on older saved answers */
+  connectorInstanceName?: string;
   /** Record type e.g. "FILE" */
   recordType: string;
   /** Direct URL to the source document */
@@ -49,6 +53,19 @@ export interface CitationData {
   boundingBox?: Array<{ x: number; y: number }>;
   /** ISO timestamp of when the citation chunk was last updated (used for "Synced X ago") */
   updatedAt?: string;
+  /** Source dates (epoch ms), folder trail and people, worked out for the viewer; null when not recorded. */
+  sourceCreatedAtTimestamp?: number | null;
+  sourceLastModifiedTimestamp?: number | null;
+  location?: string[] | null;
+  author?: RecordPerson | null;
+  lastModifiedBy?: RecordPerson | null;
+  /**
+   * The viewer of a shared conversation cannot read this source now: the
+   * backend sent only the `[N]` number, nothing about the record.
+   */
+  unavailable?: boolean;
+  /** The record was deleted: shown as unavailable, saying so, with nothing of it left. */
+  deleted?: boolean;
 }
 
 /**
@@ -75,6 +92,8 @@ export interface CitationMaps {
 export interface StreamingCitationData {
   content: string;
   chunkIndex: number;
+  /** A source the shared viewer cannot read; it carries no content or metadata. */
+  unavailable?: boolean;
   metadata: {
     orgId: string;
     recordId: string;
@@ -85,6 +104,7 @@ export interface StreamingCitationData {
     origin: CitationOrigin;
     connector: string;
     connectorId?: string;
+    connectorInstanceName?: string;
     blockText: string;
     blockType: string;
     bounding_box?: Array<{ x: number; y: number }>;
@@ -95,6 +115,12 @@ export interface StreamingCitationData {
     webUrl?: string;
     previewRenderable: boolean;
     hideWeburl: boolean;
+    updatedAt?: string;
+    sourceCreatedAtTimestamp?: number | null;
+    sourceLastModifiedTimestamp?: number | null;
+    location?: string[] | null;
+    author?: RecordPerson | null;
+    lastModifiedBy?: RecordPerson | null;
   };
   citationType: string;
 }
@@ -103,8 +129,10 @@ export interface StreamingCitationData {
  * Connector display configuration for icons and labels.
  */
 export interface ConnectorConfig {
-  /** Friendly display name */
+  /** Readable connector type, e.g. "Sharepoint Online" */
   label: string;
+  /** Where the record came from: the instance name when known, else `label` */
+  sourceLabel: string;
   /** Path to the connector SVG icon */
   icon: string;
 }
@@ -115,4 +143,7 @@ export interface ConnectorConfig {
 export interface CitationCallbacks {
   onPreview?: (citation: CitationData, citationMaps?: CitationMaps) => void;
   onOpenInCollection?: (citation: CitationData) => void;
+  /** A name on a source card was clicked: narrow the Sources list to that person. */
+  onPickAuthor?: (person: RecordPerson) => void;
+  onPickModifier?: (person: RecordPerson) => void;
 }

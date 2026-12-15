@@ -16,6 +16,7 @@ import {
 import { AuthMiddleware } from '../../../config';
 import { AppConfig } from '../../tokens_manager/config/config';
 import { requireScopes } from '../../../libs/middlewares/require-scopes.middleware';
+import { requireSessionAuth } from '../../../libs/middlewares/require-session-auth.middleware';
 import { OAuthScopeNames } from '../../../libs/enums/oauth-scopes.enum';
 import { guardPathParams } from '../../../libs/middlewares/safe-path-params.middleware';
 import { userAdminCheck } from '../../user_management/middlewares/userAdminCheck';
@@ -47,10 +48,13 @@ export function createCrawlingManagerRouter(container: Container): Router {
   );
 
   // GET /api/v1/crawlingManager/schedule/all - Get all job statuses for organization
+  // Admin only: it lists other members' connectors, which a member cannot
+  // read one at a time either.
   router.get(
     '/schedule/all',
     authMiddleware.authenticate,
     requireScopes(OAuthScopeNames.CRAWL_READ),
+    userAdminCheck,
     getAllCrawlingJobStatus(crawlingService),
   );
 
@@ -60,6 +64,7 @@ export function createCrawlingManagerRouter(container: Container): Router {
   router.delete(
     '/schedule/all',
     authMiddleware.authenticate,
+    requireSessionAuth,
     requireScopes(OAuthScopeNames.CRAWL_DELETE),
     userAdminCheck,
     removeAllCrawlingJob(crawlingService),

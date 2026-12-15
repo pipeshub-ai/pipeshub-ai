@@ -44,8 +44,11 @@ import {
   useWorkspaceRightPanelBodyRefresh,
   WORKSPACE_DRAWER_POPPER_Z_INDEX,
 } from '@/app/(main)/workspace/components/workspace-right-panel';
+import { browserOAuthBaseUrl } from '@/lib/api/frontend-public-url';
 
 export interface UserToolsetConfigDialogProps {
+  /** False while it closes, kept mounted so it closes with its animation. Default true. */
+  open?: boolean;
   toolset: BuilderSidebarToolset;
   instanceId: string;
   onClose: () => void;
@@ -67,6 +70,7 @@ export function UserToolsetConfigDialog({
   onSuccess,
   onNotify,
   embedded = false,
+  open = true,
 }: UserToolsetConfigDialogProps) {
   const { t } = useTranslation();
   const authType = (toolset.authType || 'NONE').toUpperCase();
@@ -260,18 +264,16 @@ export function UserToolsetConfigDialog({
   const handleOAuthAuthenticate = async () => {
     setError(null);
     await beginOAuth(
+      'oauth_user_toolset',
       async () => {
         const result = await ToolsetsApi.getInstanceOAuthAuthorizationUrl(
           instanceId,
-          typeof window !== 'undefined' ? window.location.origin : undefined
+          browserOAuthBaseUrl()
         );
         if (!result.success || !result.authorizationUrl) {
           throw new Error(t('agentBuilder.oauthUrlFailed'));
         }
-        return {
-          authorizationUrl: result.authorizationUrl,
-          windowName: 'oauth_user_toolset',
-        };
+        return result.authorizationUrl;
       },
       {
         onTimeout: () => setError(t('agentBuilder.authTimeout')),
@@ -546,7 +548,7 @@ export function UserToolsetConfigDialog({
       {embedded ? (
         mainBody
       ) : (
-        <Dialog.Root open onOpenChange={handleMainOpenChange}>
+        <Dialog.Root open={open} onOpenChange={handleMainOpenChange}>
           <Dialog.Content style={{ ...toolsetDialogPanelStyle, maxHeight: 'min(90vh, 44rem)', overflow: 'auto' }}>
             {mainBody}
           </Dialog.Content>

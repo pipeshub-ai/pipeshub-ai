@@ -1,19 +1,26 @@
 """Tests for BlobStorage upload_next_version, save_reconciliation_metadata,
 _create_metadata_document, and get_reconciliation_metadata paths."""
 
+import json
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
-from app.modules.transformers.blob_storage import BlobStorage
+from app.modules.transformers.blob_storage import (
+    BlobStorage,
+    ReconciliationMappingGoneError,
+)
 
 
 def _make_bs(*, config_service=None, graph_provider=None):
-    return BlobStorage(
+    bs = BlobStorage(
         logger=MagicMock(),
         config_service=config_service or AsyncMock(),
         graph_provider=graph_provider or AsyncMock(),
     )
+    # No document left unmapped by an earlier attempt, unless a test says so.
+    bs._find_unmapped_record_document = AsyncMock(return_value=None)
+    return bs
 
 
 def _configure_auth(bs, storage_type="s3"):
@@ -30,6 +37,7 @@ def _resp(status=200, json_value=None):
     r = AsyncMock()
     r.status = status
     r.json = AsyncMock(return_value=json_value or {})
+    r.read = AsyncMock(return_value=json.dumps(json_value or {}).encode())
     r.__aenter__ = AsyncMock(return_value=r)
     r.__aexit__ = AsyncMock(return_value=False)
     return r
@@ -54,7 +62,7 @@ class TestUploadNextVersionLocal:
         mock_session.__aexit__ = AsyncMock(return_value=False)
 
         with patch(
-            "app.modules.transformers.blob_storage.aiohttp.ClientSession",
+            "app.modules.transformers.blob_storage.get_shared_session",
             return_value=mock_session,
         ):
             doc_id, size = await bs.upload_next_version(
@@ -77,7 +85,7 @@ class TestUploadNextVersionLocal:
         mock_session.__aexit__ = AsyncMock(return_value=False)
 
         with patch(
-            "app.modules.transformers.blob_storage.aiohttp.ClientSession",
+            "app.modules.transformers.blob_storage.get_shared_session",
             return_value=mock_session,
         ):
             with pytest.raises(Exception, match="Failed to upload next version"):
@@ -107,7 +115,7 @@ class TestUploadNextVersionLocal:
         mock_session.__aexit__ = AsyncMock(return_value=False)
 
         with patch(
-            "app.modules.transformers.blob_storage.aiohttp.ClientSession",
+            "app.modules.transformers.blob_storage.get_shared_session",
             return_value=mock_session,
         ):
             with pytest.raises(Exception, match="This document cannot be versioned"):
@@ -135,7 +143,7 @@ class TestUploadNextVersionCloud:
         mock_session.__aexit__ = AsyncMock(return_value=False)
 
         with patch(
-            "app.modules.transformers.blob_storage.aiohttp.ClientSession",
+            "app.modules.transformers.blob_storage.get_shared_session",
             return_value=mock_session,
         ):
             doc_id, size = await bs.upload_next_version(
@@ -163,7 +171,7 @@ class TestUploadNextVersionCloud:
         mock_session.__aexit__ = AsyncMock(return_value=False)
 
         with patch(
-            "app.modules.transformers.blob_storage.aiohttp.ClientSession",
+            "app.modules.transformers.blob_storage.get_shared_session",
             return_value=mock_session,
         ):
             doc_id, size = await bs.upload_next_version(
@@ -193,7 +201,7 @@ class TestUploadNextVersionCloud:
         mock_session.__aexit__ = AsyncMock(return_value=False)
 
         with patch(
-            "app.modules.transformers.blob_storage.aiohttp.ClientSession",
+            "app.modules.transformers.blob_storage.get_shared_session",
             return_value=mock_session,
         ):
             with pytest.raises(Exception, match="This document cannot be versioned"):
@@ -222,7 +230,12 @@ class TestSaveReconciliationMetadata:
 
         assert result == "meta-new"
         bs._create_metadata_document.assert_awaited_once()
-        graph_provider.batch_upsert_nodes.assert_awaited_once()
+        # A first mapping is created with its org, never upserted bare.
+        graph_provider.batch_upsert_nodes.assert_not_awaited()
+        key, collection, node = graph_provider.create_node_if_absent.await_args.args
+        assert (key, collection) == ("vr", "virtualRecordToDocIdMapping")
+        assert node["orgId"] == "org"
+        assert (node["id"], node["virtualRecordId"], node["record_metadata_doc_id"]) == ("vr", "vr", "meta-new")
 
     @pytest.mark.asyncio
     async def test_existing_mapping_uploads_next_version(self):
@@ -232,27 +245,115 @@ class TestSaveReconciliationMetadata:
         )
         graph_provider.batch_upsert_nodes = AsyncMock()
         bs = _make_bs(graph_provider=graph_provider)
-        bs.upload_next_version = AsyncMock(return_value=("existing", 123))
+        bs._update_metadata_buffer = AsyncMock(return_value=("existing", 123))
 
         result = await bs.save_reconciliation_metadata(
             "org", "rec", "vr", {"a": 1},
         )
         assert result == "existing"
-        bs.upload_next_version.assert_awaited_once()
+        bs._update_metadata_buffer.assert_awaited_once()
 
     @pytest.mark.asyncio
-    async def test_lookup_error_falls_back_to_create(self):
-        """If graph lookup fails, creation path is still taken."""
+    async def test_lookup_error_fails_without_creating(self) -> None:
+        # Creating here left the existing metadata document unreferenced.
         graph_provider = AsyncMock()
         graph_provider.get_document = AsyncMock(side_effect=RuntimeError("db err"))
         graph_provider.batch_upsert_nodes = AsyncMock()
         bs = _make_bs(graph_provider=graph_provider)
         bs._create_metadata_document = AsyncMock(return_value="fresh")
 
-        result = await bs.save_reconciliation_metadata(
-            "org", "rec", "vr", {},
-        )
-        assert result == "fresh"
+        with pytest.raises(RuntimeError, match="db err"):
+            await bs.save_reconciliation_metadata("org", "rec", "vr", {})
+        bs._create_metadata_document.assert_not_awaited()
+        graph_provider.batch_upsert_nodes.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    async def test_unmapped_metadata_document_is_reused(self) -> None:
+        # A worker stored the metadata, then died before recording it.
+        graph_provider = AsyncMock()
+        graph_provider.get_document = AsyncMock(return_value={"record_doc_id": "rec-doc"})
+        graph_provider.batch_upsert_nodes = AsyncMock()
+        bs = _make_bs(graph_provider=graph_provider)
+        bs._find_unmapped_record_document = AsyncMock(return_value="meta-left-behind")
+        bs._update_metadata_buffer = AsyncMock(return_value=("meta-left-behind", 9))
+        bs._create_metadata_document = AsyncMock()
+
+        result = await bs.save_reconciliation_metadata("org", "rec", "vr", {"a": 1})
+
+        assert result == "meta-left-behind"
+        bs._find_unmapped_record_document.assert_awaited_once_with("org", "vr", kind="metadata")
+        bs._create_metadata_document.assert_not_awaited()
+        graph_provider.batch_upsert_nodes.assert_not_awaited()
+        # The existing row named no org: the org goes in with the metadata id, in one
+        # write that expects it still absent.
+        key, collection, updates, expected = graph_provider.update_node_fields_if_match.await_args.args
+        assert (key, collection, expected) == ("vr", "virtualRecordToDocIdMapping", {"orgId": None})
+        assert (updates["record_metadata_doc_id"], updates["orgId"]) == ("meta-left-behind", "org")
+        graph_provider.batch_update_nodes.assert_not_awaited()
+
+    @staticmethod
+    def _reusing(mapping: dict) -> tuple[AsyncMock, BlobStorage]:
+        graph_provider = AsyncMock()
+        graph_provider.get_document = AsyncMock(return_value=mapping)
+        bs = _make_bs(graph_provider=graph_provider)
+        bs._find_unmapped_record_document = AsyncMock(return_value="meta-left-behind")
+        bs._update_metadata_buffer = AsyncMock(return_value=("meta-left-behind", 9))
+        bs._create_metadata_document = AsyncMock()
+        return graph_provider, bs
+
+    @pytest.mark.asyncio
+    async def test_a_switched_mapping_without_an_org_gets_it(self) -> None:
+        # A stored write switched an old org-less row before this reconciliation ran.
+        graph_provider, bs = self._reusing({"documentId": "doc-1", "switchSeq": 3})
+        graph_provider.update_node_fields_if_match = AsyncMock(return_value=True)
+
+        assert await bs.save_reconciliation_metadata("org", "rec", "vr", {"a": 1}) == "meta-left-behind"
+
+        _, _, updates, expected = graph_provider.update_node_fields_if_match.await_args.args
+        assert expected == {"documentId": "doc-1", "switchSeq": 3, "orgId": None}
+        assert (updates["record_metadata_doc_id"], updates["orgId"]) == ("meta-left-behind", "org")
+        graph_provider.update_node_fields_if_match.assert_awaited_once()
+
+    @pytest.mark.asyncio
+    async def test_a_null_org_counts_as_missing(self) -> None:
+        graph_provider, bs = self._reusing({"documentId": "doc-1", "switchSeq": 3, "orgId": None})
+        graph_provider.update_node_fields_if_match = AsyncMock(return_value=True)
+
+        await bs.save_reconciliation_metadata("org", "rec", "vr", {"a": 1})
+
+        _, _, updates, expected = graph_provider.update_node_fields_if_match.await_args.args
+        assert (updates["orgId"], expected["orgId"]) == ("org", None)
+
+    @pytest.mark.asyncio
+    async def test_a_mapping_that_names_its_org_is_not_touched_again(self) -> None:
+        graph_provider, bs = self._reusing({"documentId": "doc-1", "switchSeq": 3, "orgId": "org"})
+        graph_provider.update_node_fields_if_match = AsyncMock(return_value=True)
+
+        await bs.save_reconciliation_metadata("org", "rec", "vr", {"a": 1})
+
+        _, _, updates, expected = graph_provider.update_node_fields_if_match.await_args.args
+        assert "orgId" not in updates and "orgId" not in expected
+
+    @pytest.mark.asyncio
+    async def test_a_mapping_removed_before_the_metadata_is_named_fails_the_save(self) -> None:
+        # The record's delete took the mapping between the read and the write.
+        graph_provider, bs = self._reusing({"record_doc_id": "rec-doc", "orgId": "org"})
+        graph_provider.batch_update_nodes = AsyncMock(return_value=False)
+        bs._delete_replaced_document = AsyncMock()
+
+        with pytest.raises(ReconciliationMappingGoneError):
+            await bs.save_reconciliation_metadata("org", "rec", "vr", {"a": 1})
+
+        bs._delete_replaced_document.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    async def test_an_org_less_mapping_removed_before_the_write_fails_the_save(self) -> None:
+        graph_provider, bs = self._reusing({"record_doc_id": "rec-doc"})
+        graph_provider.update_node_fields_if_match = AsyncMock(return_value=False)
+        graph_provider.batch_update_nodes = AsyncMock(return_value=False)
+
+        with pytest.raises(ReconciliationMappingGoneError):
+            await bs.save_reconciliation_metadata("org", "rec", "vr", {"a": 1})
 
     @pytest.mark.asyncio
     async def test_failure_in_create_propagates(self):
@@ -268,7 +369,7 @@ class TestSaveReconciliationMetadata:
     async def test_existing_non_versioned_metadata_falls_back_to_create(self):
         graph_provider = AsyncMock()
         graph_provider.get_document = AsyncMock(
-            return_value={"record_metadata_doc_id": "legacy-meta"}
+            return_value={"record_metadata_doc_id": "legacy-meta", "orgId": "org"}
         )
         graph_provider.batch_upsert_nodes = AsyncMock()
         bs = _make_bs(graph_provider=graph_provider)
@@ -283,7 +384,8 @@ class TestSaveReconciliationMetadata:
 
         assert result == "meta-new"
         bs._create_metadata_document.assert_awaited_once()
-        graph_provider.batch_upsert_nodes.assert_awaited_once()
+        graph_provider.batch_upsert_nodes.assert_not_awaited()
+        graph_provider.batch_update_nodes.assert_awaited_once()
 
 
 # ---------------------------------------------------------------------------
@@ -547,3 +649,34 @@ class TestGetReconciliationMetadata:
 
         result = await bs.get_reconciliation_metadata("vr", "org")
         assert result is None
+
+
+class TestSwitchMappingOrg:
+    """A switch of an existing mapping names a missing org in the same compare-and-set."""
+
+    @pytest.mark.asyncio
+    async def test_an_org_less_mapping_gets_its_org_with_the_switch(self) -> None:
+        graph_provider = AsyncMock()
+        graph_provider.update_node_fields_if_match = AsyncMock(return_value=True)
+        bs = _make_bs(graph_provider=graph_provider)
+
+        assert await bs._switch_mapping(
+            "org", "vr", {"documentId": "doc-1", "switchSeq": 2}, {"documentId": "doc-2", "updatedAt": 5},
+        )
+
+        _, _, updates, expected = graph_provider.update_node_fields_if_match.await_args.args
+        assert updates == {"documentId": "doc-2", "updatedAt": 5, "orgId": "org"}
+        assert expected == {"documentId": "doc-1", "switchSeq": 2, "orgId": None}
+
+    @pytest.mark.asyncio
+    async def test_a_mapping_that_names_its_org_switches_without_it(self) -> None:
+        graph_provider = AsyncMock()
+        graph_provider.update_node_fields_if_match = AsyncMock(return_value=True)
+        bs = _make_bs(graph_provider=graph_provider)
+
+        await bs._switch_mapping(
+            "org", "vr", {"documentId": "doc-1", "switchSeq": 2, "orgId": "org"}, {"documentId": "doc-2"},
+        )
+
+        _, _, updates, expected = graph_provider.update_node_fields_if_match.await_args.args
+        assert "orgId" not in updates and "orgId" not in expected

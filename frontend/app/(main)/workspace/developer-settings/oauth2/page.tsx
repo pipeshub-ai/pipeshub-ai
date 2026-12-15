@@ -1,23 +1,29 @@
 'use client';
 
+import { CardGridSkeleton } from '@/app/components/data-display/page-skeletons';
 import React, { Suspense, useCallback, useEffect, useState } from 'react';
 import { Flex, Grid, Text, Button } from '@radix-ui/themes';
 import { useTranslation } from 'react-i18next';
-import { useUserStore, selectIsProfileInitialized } from '@/lib/store/user-store';
-import { useBreakpoint } from '@/lib/hooks/use-breakpoint';
-import { LottieLoader } from '@/app/components/ui/lottie-loader';
+import {
+  useUserStore,
+  selectIsAdmin,
+  selectIsProfileInitialized,
+} from '@/lib/store/user-store';
+import { pagePaddingX } from '@/app/components/ui/responsive';
 import { EntityEmptyState, EntityPagination } from '../../components';
+import { loadFailureText } from '@/app/(main)/workspace/components/load-failure-text';
 import { Oauth2Api } from './api';
 import type { OAuthClient, OAuthClientsPagination } from './types';
 import { Oauth2PageHeader } from './components/oauth2-page-header';
 import { CreateOAuthApplicationPanel } from './components/create-oauth-application-panel';
 import { ManageOAuthApplicationPanel } from './components/manage-oauth-application-panel';
 import { OAuthApplicationCard } from './components/oauth-application-card';
+import { PAGE_PADDING_TOP } from '@/app/(main)/workspace/components/settings-page-container';
 
 function Oauth2PageContent() {
   const { t } = useTranslation();
-  const breakpoint = useBreakpoint();
   const isProfileInitialized = useUserStore(selectIsProfileInitialized);
+  const isAdmin = useUserStore(selectIsAdmin);
 
   const [clients, setClients] = useState<OAuthClient[]>([]);
   const [pagination, setPagination] = useState<OAuthClientsPagination | null>(null);
@@ -61,9 +67,7 @@ function Oauth2PageContent() {
         }
       );
     } catch (err: unknown) {
-      const message =
-        err instanceof Error ? err.message : t('workspace.oauth2.errorGeneric');
-      setError(message);
+      setError(loadFailureText(t('workspace.oauth2.errorGeneric'), err));
     } finally {
       setIsLoading(false);
     }
@@ -107,7 +111,6 @@ function Oauth2PageContent() {
     return null;
   }
 
-  const pagePaddingX = 'clamp(var(--space-4), 4vw, 40px)';
   const totalCount = pagination?.total ?? 0;
 
   const isEmpty =
@@ -119,22 +122,21 @@ function Oauth2PageContent() {
       style={{
         height: '100%',
         width: '100%',
-        paddingLeft: pagePaddingX,
-        paddingRight: pagePaddingX,
+        paddingInline: pagePaddingX(40),
+        // Same gap below the table frame as above the page title
+        paddingBottom: PAGE_PADDING_TOP,
         boxSizing: 'border-box',
         minWidth: 0,
       }}
     >
       <Oauth2PageHeader
         title={t('workspace.oauth2.title')}
-        subtitle={t('workspace.oauth2.subtitle')}
+        subtitle={t(isAdmin ? 'workspace.oauth2.subtitleAdmin' : 'workspace.oauth2.subtitle')}
         searchPlaceholder={t('workspace.oauth2.searchPlaceholder')}
         searchValue={searchQuery}
         onSearchChange={setSearchQuery}
         newApplicationLabel={t('workspace.oauth2.newApplication')}
         onNewApplication={handleNewApplication}
-        docsOpenLabel={t('workspace.oauth2.docsOpenLabel')}
-        breakpoint={breakpoint}
       />
 
       <Flex
@@ -147,9 +149,7 @@ function Oauth2PageContent() {
         }}
       >
         {isLoading && (
-          <Flex align="center" justify="center" style={{ flex: 1, padding: 'var(--space-6)' }}>
-            <LottieLoader variant="loader" size={48} showLabel />
-          </Flex>
+          <CardGridSkeleton variant="oauth" columns={{ initial: '2', md: '3', lg: '3' }} />
         )}
 
         {!isLoading && error && (

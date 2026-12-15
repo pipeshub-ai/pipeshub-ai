@@ -21,6 +21,85 @@ class DocumentProcessingError(IndexingError):
         self.doc_id = doc_id
 
 
+class ProviderRateLimitedTooLongError(DocumentProcessingError):
+    """A model provider kept rate-limiting one record for longer than ``RATE_LIMIT_MAX_WAIT_S`` in all (the waits it was
+    handed back for added up). A terminal error (a document processing one): the record is failed with this message as its reason, not retried."""
+
+    def __init__(self, message: str, doc_id: str | None = None, details: dict | None = None) -> None:
+        super().__init__(message, doc_id, details)
+        self.doc_id = doc_id
+
+
+class DependencyUnavailableTooLongError(ProviderRateLimitedTooLongError):
+    """A service the record needs (the parsing service) stayed unavailable for longer than ``RATE_LIMIT_MAX_WAIT_S`` in all.
+    Terminal, as its base: the record is failed with this message as its reason, and the waits were never counted as attempts."""
+
+
+class PasswordProtectedError(DocumentProcessingError):
+    """The file is encrypted and needs a password to open.
+
+    Raised only on positive evidence from the file itself (a PDF library's
+    password error, an Office encryption container), never from the wording of
+    another error. Terminal like every ``DocumentProcessingError``: a retry
+    reads the same bytes, so the record ends ``PASSWORD_PROTECTED`` instead of
+    ``FAILED``.
+    """
+
+    def __init__(
+        self,
+        message: str = "The file is password-protected",
+        doc_id: str = None,
+        details: dict = None,
+    ) -> None:
+        super().__init__(message, doc_id, details)
+
+
+class MultimodalModelNotConfiguredError(DocumentProcessingError):
+    """No AI model that can read images is set up, so OCR cannot read the file.
+
+    A fact about the workspace's AI settings, not an outage: a retry fails the
+    same way until an admin adds such a model, so it is terminal like every
+    ``DocumentProcessingError``. Failing to *read* the settings is not this
+    error; that is ``AISettingsUnavailableError``.
+    """
+
+
+class AISettingsUnavailableError(IndexingError):
+    """The workspace's AI settings could not be read (the store did not answer).
+
+    An outage, not a fact about the file, so it is retried: deliberately not a
+    ``DocumentProcessingError``, which the message classifier treats as final.
+    Raised from the store's own error, which stays the cause.
+    """
+
+
+class RecordDeletedError(IndexingError):
+    """The record was deleted (or moved to the trash) while it was being indexed.
+
+    An expected outcome, not a fault: there is no record left to write a status
+    to. Terminal, since a retry finds the record gone too. Deliberately
+    not a ``DocumentProcessingError``: that writes FAILED onto the record and
+    sends its queued MD5 duplicates to FAILED with it. Raise it only from a
+    read that propagates graph errors (``raise_on_error=True``), so an outage
+    is never mistaken for a deletion.
+    """
+
+    def __init__(self, record_id: str) -> None:
+        super().__init__(f"record {record_id} was deleted while it was being indexed", record_id)
+
+
+class SupersededRun(RecordDeletedError):
+    """This run's replacement copy can no longer be committed: the record's status was changed under it (an edit saved
+    mid-run stores NOT_STARTED) or another run took over the record's pending virtual record.
+
+    An expected outcome, handled as :class:`RecordDeletedError` is (terminal, no FAILED write): the follow-up event the
+    change published redoes the work. The run removes its own pending copy before it raises this.
+    """
+
+    def __init__(self, record_id: str) -> None:
+        IndexingError.__init__(self, f"the replacement copy of record {record_id} was superseded", record_id)
+
+
 class RecordStatusUpdateError(IndexingError):
     """Raised when persisting a record's status fields to the graph DB fails.
 
@@ -48,6 +127,12 @@ class EmbeddingModelUnavailableError(IndexingError):
     pass
 
 
+class EmbeddingPrecisionUnknownError(EmbeddingModelUnavailableError):
+    """The embedding server did not say which weights computed a response, or two responses of one call disagreed."""
+
+    pass
+
+
 class EmbeddingNotConfiguredError(EmbeddingModelUnavailableError):
     """No embedding model is configured and the local fallback is unavailable."""
 
@@ -56,6 +141,29 @@ class EmbeddingNotConfiguredError(EmbeddingModelUnavailableError):
 
 class VectorStoreError(IndexingError):
     """Raised when there's an error interacting with the vector store"""
+
+    pass
+
+
+class EntityLookupUnavailableError(IndexingError):
+    """An entity-resolution lookup (vector or graph) could not run.
+
+    Never the same as "no match": answering it with a new node is how
+    duplicates are minted. Always retryable, whatever the underlying cause,
+    since the record's content is fine; the record's resolution runs again on
+    redelivery.
+    """
+
+    pass
+
+
+class EntityLookupStoreUnavailableError(EntityLookupUnavailableError):
+    """The lookup could not run because the store behind it timed out or could not be reached.
+
+    Not the record's failure and not a bug: running the job again soon only
+    adds the same slow searches to a store that is already failing, so the
+    classify stage waits it out without spending attempts (a PAUSED outcome).
+    """
 
     pass
 

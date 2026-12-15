@@ -1,27 +1,30 @@
 import asyncio
 import base64
 import binascii
+import contextvars
 import hashlib
 import json
+import logging
 import os
 import re
-import tempfile
 import traceback
 import urllib.parse
 import uuid
-from dataclasses import dataclass
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from enum import Enum
 from http import HTTPStatus
 from logging import Logger
-from typing import Any, AsyncGenerator, Callable, Dict, List, Optional, Tuple
-from urllib.parse import quote, unquote, urlparse
+from typing import Any, AsyncGenerator, Awaitable, Callable, Dict, List, Optional, Tuple, TypeVar, override
+from urllib.parse import unquote, urlparse
 
-import aiohttp
 import httpx
 from aiolimiter import AsyncLimiter
 from azure.core.exceptions import (
     ClientAuthenticationError,
+    ServiceRequestError,
+    ServiceResponseError,
 )
 from azure.identity import CredentialUnavailableError
 from azure.identity.aio import CertificateCredential, ClientSecretCredential
@@ -30,32 +33,45 @@ from fastapi import HTTPException
 from fastapi.responses import StreamingResponse
 from msgraph import GraphServiceClient
 from msgraph.generated.models.drive_item import DriveItem
-from msgraph.generated.models.group import Group
 from msgraph.generated.models.list_item import ListItem
 from msgraph.generated.models.site import Site
 from msgraph.generated.models.site_page import SitePage
 from msgraph.generated.models.subscription import Subscription
-from msgraph.generated.sites.item.pages.pages_request_builder import PagesRequestBuilder
 
 from app.config.configuration_service import ConfigurationService
 from app.config.constants.arangodb import (
+    CollectionNames,
     Connectors,
     MimeTypes,
     OriginTypes,
     ProgressStatus,
 )
 from app.config.constants.http_status_code import HttpStatusCode
-from app.connectors.core.constants import IconPaths
-from app.connectors.core.base.connector.connector_service import BaseConnector
+from app.connectors.core.base.source_metadata import (
+    ItemMetadata,
+    apply_source_metadata,
+    held_metadata,
+    source_metadata,
+)
+from app.connectors.core.base.connector.connector_service import BaseConnector, ConnectorInitError
 from app.connectors.core.base.data_processor.data_source_entities_processor import (
     DataSourceEntitiesProcessor,
 )
 from app.connectors.core.base.data_store.data_store import DataStoreProvider
+from app.connectors.core.base.error.stream_errors import (
+    connector_not_ready,
+    is_source_outage,
+    map_source_status,
+    not_downloadable,
+    not_found_at_source,
+    to_stream_error,
+)
 from app.connectors.core.base.sync_point.sync_point import (
     SyncDataPointType,
     SyncPoint,
     generate_record_sync_point_key,
 )
+from app.connectors.core.constants import CONNECTOR_EMAIL_IDENTITY_INFO, IconPaths
 from app.connectors.core.registry.auth_builder import AuthBuilder, AuthType
 from app.connectors.core.registry.connector_builder import (
     AuthField,
@@ -65,8 +81,6 @@ from app.connectors.core.registry.connector_builder import (
     DocumentationLink,
     SyncStrategy,
 )
-from app.connectors.core.constants import CONNECTOR_EMAIL_IDENTITY_INFO
-from app.connectors.core.registry.types import FileContentValidationRule, ValidationRuleType
 from app.connectors.core.registry.filters import (
     FilterCategory,
     FilterCollection,
@@ -74,26 +88,98 @@ from app.connectors.core.registry.filters import (
     FilterOperator,
     FilterOption,
     FilterOptionsResponse,
+    FilterSettingsUnavailableError,
     FilterType,
     IndexingFilterKey,
     OptionSourceType,
+    SyncFilterCheck,
     SyncFilterKey,
     load_connector_filters,
+    read_saved_filters,
 )
+from app.connectors.core.registry.folder_id_scope import (
+    Ancestry,
+    FolderIdScope,
+    FolderIdScoped,
+    ScopeOutcome,
+    check_records,
+    forget_applied_scope,
+    remove_contents_first,
+    scope_applied,
+)
+from app.connectors.core.registry.types import (
+    FileContentValidationRule,
+    ValidationRuleType,
+)
+from app.connectors.core.sync.full_sync_coverage import FullSyncCoverage
 from app.connectors.sources.microsoft.common.apps import SharePointOnlineApp
+from app.connectors.sources.microsoft.common.graph_people import source_person
 from app.connectors.sources.microsoft.common.msgraph_client import (
     MSGraphClient,
     RecordUpdate,
-    map_msgraph_role_to_permission_type,
+    list_deleted_users,
+)
+from app.connectors.sources.microsoft.common.sharepoint_permission_scope import (
+    SHAREPOINT_REST_HEADERS,
+    SHAREPOINT_REST_MAX_ATTEMPTS,
+    SHAREPOINT_REST_MAX_RETRY_AFTER_S,
+    SHAREPOINT_REST_RETRY_STATUSES,
+    ListPermissionScope,
+)
+from app.connectors.sources.microsoft.common.sign_in_errors import (
+    describe_sign_in_error,
+    known_sign_in_problem,
+)
+from app.connectors.sources.microsoft.sharepoint_online.container_tracker import (
+    ContainerTracker,
+)
+from app.connectors.sources.microsoft.sharepoint_online.created_by_scope import (
+    CREATED_BY_FILTER,
+    CreatedByScope,
+    applied_key,
+    creator_keys,
+    is_drive_file,
+    entry_positions,
+    resolved_key,
+    save_applied_key,
+    save_resolved_key,
+    user_keys,
+)
+from app.connectors.sources.microsoft.sharepoint_online.created_by_scope import (
+    value_problems as created_by_value_problems,
+)
+from app.connectors.sources.microsoft.sharepoint_online.drive_reconciler import (
+    DriveReconciler,
+    Unlisted,
+)
+from app.connectors.sources.microsoft.sharepoint_online.everyone_groups import (
+    everyone_groups,
+)
+from app.connectors.sources.microsoft.sharepoint_online import folder_picker
+from app.connectors.sources.microsoft.sharepoint_online.folder_scope import (
+    FolderPlaces,
+    folder_value,
+    match_key,
+    matched_as_placed,
+    parse_folder_value,
+)
+from app.connectors.sources.microsoft.sharepoint_online.graph_permission_check import (
+    GRAPH_PERMISSION,
+    graph_sites_fullcontrol_missing,
+)
+from app.connectors.sources.microsoft.sharepoint_online.sync_health import (
+    SharePointSyncIncomplete,
+    SyncHealth,
 )
 from app.connectors.sources.microsoft.sharepoint_online.utils import (
     clean_html_output,
     get_sharepoint_auth_notification,
     sanitize_azure_error,
 )
+from app.ee.permission_sync.sharepoint_online import SharePointPermissionsMixin
+from app.exceptions.graph_db_exceptions import GraphQueryError
 from app.models.entities import (
     AppUser,
-    AppUserGroup,
     FileRecord,
     Record,
     RecordGroup,
@@ -103,22 +189,28 @@ from app.models.entities import (
     SharePointListRecord,
     SharePointPageRecord,
 )
-from app.services.notification.types import NotificationSeverity, NotificationType
-from app.models.permission import EntityType, Permission, PermissionType
+from app.models.permission import Permission
+from app.sources.client.microsoft.send_safe_middleware import credential_graph_adapter
+from app.services.graph_db.common.record_visibility import RecordVisibility
+from app.services.notification.types import NotificationOutcome, NotificationSeverity, NotificationType
+from app.utils import error_class
+from app.utils.logging_fields import log_event
 from app.utils.streaming import create_stream_record_response, stream_content
-from app.utils.time_conversion import get_epoch_timestamp_in_ms
-from app.connectors.core.base.error.stream_errors import (
-    connector_not_ready,
-    map_source_status,
-    not_downloadable,
-    not_found_at_source,
-    to_stream_error,
+from app.utils.temp_sweep import (
+    SHAREPOINT_PEM_PREFIX,
+    drop_owner_marker,
+    owned_named_tempfile,
+    remove_owned,
 )
+
 
 # Constants for SharePoint site ID composite format
 # A composite site ID has the format: "hostname,site-id,web-id"
 COMPOSITE_SITE_ID_COMMA_COUNT = 2
 COMPOSITE_SITE_ID_PARTS_COUNT = 3
+
+# Stored records of a kept record group read per page while noting them kept
+KEPT_RECORDS_PAGE_SIZE = 1000
 
 
 def _sharepoint_filter_options_graph_batch_size(filtered_page_limit: int) -> int:
@@ -210,6 +302,146 @@ class SiteMetadata:
     parent_site_id: Optional[str] = None
     created_at: Optional[datetime] = None
     updated_at: Optional[datetime] = None
+
+
+# Stored records written before version 2 carry a copy of every inherited grant. Their next
+# run reads every item again so those copies are replaced (see run_sync).
+PERMISSION_MODEL_VERSION = 2
+PERMISSION_MODEL_SYNC_POINT_KEY = "sharepoint-permission-model"
+SITES_SYNC_POINT_KEY = "sharepoint-known-sites"
+INACTIVE_USERS_SYNC_POINT_KEY = "sharepoint-inactive-users"
+GRAPH_PERMISSION_SYNC_POINT_KEY = "sharepoint-graph-permission"
+FILTERED_SITES_SYNC_POINT_KEY = "sharepoint-filtered-out-sites"
+GRAPH_NOT_FOUND = HTTPStatus.NOT_FOUND
+# Graph's answers to a read by ids that name no item: 404, or 400 for text that is not an id at all.
+GRAPH_NO_SUCH_ITEM = frozenset({HTTPStatus.BAD_REQUEST, HTTPStatus.NOT_FOUND})
+T = TypeVar("T")
+GRAPH_RESYNC_REQUIRED = HTTPStatus.GONE
+# The Graph SDK retries 429, 503 and 504 itself; a listing also gets another try after these, and
+# after a dropped connection, before a run gives up on what it lists.
+GRAPH_TRANSIENT_STATUSES = frozenset({HTTPStatus.INTERNAL_SERVER_ERROR, HTTPStatus.BAD_GATEWAY})
+GRAPH_READ_ATTEMPTS = 3
+
+# Yielded by _process_drive_delta after each page: what came before it must be stored before the
+# library's delta token moves past it.
+DRIVE_CHECKPOINT = ("drive-checkpoint",)
+
+# Answered by _check_and_fetch_updated_record for a record the reindex must not send for indexing: one gone at the
+# source or out of the sync's scope (removed), or one that cannot be placed now (left as it is).
+NOT_REINDEXED = ("not-reindexed",)
+
+# What a sync run, or a reindex, has read of where folders are. Per task: a reindex can run beside a sync.
+_FOLDER_PLACES: contextvars.ContextVar[FolderPlaces | None] = contextvars.ContextVar(
+    "sharepoint_folder_places", default=None
+)
+# The files the reindex's filter check just read at the source, by record id. Left set for the same task's
+# reindex_records of that batch, which then does not read them again; the next check replaces it.
+_REINDEX_READS: contextvars.ContextVar[dict[str, DriveItem] | None] = contextvars.ContextVar(
+    "sharepoint_reindex_reads", default=None
+)
+# The same check's reads of where folders are now, left set with _REINDEX_READS: the batch's reindex_records places
+# each file with them, so a folder is read once per batch and both steps place it alike.
+_REINDEX_PLACES: contextvars.ContextVar[FolderPlaces | None] = contextvars.ContextVar(
+    "sharepoint_reindex_places", default=None
+)
+
+
+class FolderNotPlaced(RuntimeError):
+    """A drive item whose folders could not all be read: it is neither written nor removed, and the delta token
+    stays where it was, so the next run reads it again."""
+
+
+class KeptPathMoved(FolderNotPlaced):
+    """Under In, a folder on the path to a chosen one sits elsewhere than where the run located it. A folder now above
+    it may have been left out on an earlier page whose token is saved, so the library is listed in full next run."""
+
+
+@dataclass
+class _ListedBelow:
+    """What one library's run listed itself under folders it writes as new (``_list_below``), and whether a change
+    it could not write leaves a record it cannot protect from removal."""
+
+    # Processed by delta or a listing in this run, by external id: a listing does not write these again. Cleared with
+    # ``folders`` by a found-outside removal, which may have taken them: a folder back in scope later in the run is
+    # listed again, with what is under it.
+    seen: set[str] = field(default_factory=set)
+    # The folders whose children were listed.
+    folders: set[str] = field(default_factory=set)
+    # Folders written in this run where the filter leaves them out, while it holds, by external id: their children
+    # were not listed. A listing that meets one in scope lists them.
+    owed: set[str] = field(default_factory=set)
+    # Listed in this run and left out by the folder filter, by external id. A listing still places these: a folder
+    # reported back on a later page puts them in scope again, and delta does not report them again.
+    left_out: set[str] = field(default_factory=set)
+    # A change was not written and the store could not say what it holds for that item, so the record cannot be kept
+    # out of a removal (_keep_unwritten): no found-outside removal runs for the rest of the library's run. The token
+    # stays, so the next run reads these changes again and removes then.
+    unprotected: bool = False
+
+
+@dataclass
+class _Listing:
+    """How the listing under one folder went."""
+
+    # Something under it could not be written in this run.
+    failed: bool = False
+    # Its children, or those of a folder under it, could not be listed.
+    unlisted: bool = False
+
+
+@dataclass(frozen=True)
+class _ReindexScope:
+    """The saved sync filters one reindex applies, and its own reads of where folders are."""
+
+    sync_filters: FilterCollection
+    folder_scope: FolderIdScope
+    # Whether a sync applied this folder filter, having found every entry: only then is what it leaves out removed.
+    applied: bool
+    places: FolderPlaces
+    # The Created by filter, located among the stored users, and whether a sync applied it in full.
+    created_by: CreatedByScope = field(default_factory=CreatedByScope)
+    created_by_applied: bool = False
+
+
+class _ReindexFilters:
+    """The saved sync filters of one reindex, read once and strictly, when the first record needs them. Where each
+    folder is, is read afresh at the source, none trusted as stored; ``places``: the filter check's reads of them."""
+
+    def __init__(self, connector: "SharePointConnector", places: FolderPlaces | None = None) -> None:
+        self._connector = connector
+        self._places = places
+        self._scope: _ReindexScope | None = None
+
+    async def get(self) -> _ReindexScope:
+        if self._scope is None:
+            connector = self._connector
+            sync_filters, _ = await read_saved_filters(connector.config_service, connector.connector_id, connector.logger)
+            folder_scope = connector.folder_scope(sync_filters)
+            applied = folder_scope.is_everything or await scope_applied(
+                connector.config_service, connector.connector_id, folder_scope,
+                filter_key=connector.folder_scope_filter,
+            )
+            places = self._places
+            if places is None or places.excluded != frozenset(map(match_key, folder_scope.folder_ids)):
+                places = connector._new_folder_places(folder_scope, afresh=True)
+            created_by, created_by_applied = await connector._reindex_created_by_scope(sync_filters)
+            self._scope = _ReindexScope(sync_filters, folder_scope, applied, places, created_by, created_by_applied)
+        return self._scope
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
 
 class MicrosoftRegion(str, Enum):
     """Microsoft 365 Multi-Geo region codes for Search API."""
@@ -339,11 +571,19 @@ class CountryToRegionMapper:
         """Get all supported country codes."""
         return list(cls._COUNTRY_TO_REGION.keys())
 
+
 @ConnectorBuilder("SharePoint Online")\
     .in_group("Microsoft 365")\
     .with_description("Sync documents and lists from SharePoint Online")\
     .with_categories(["Storage", "Documentation"])\
     .with_scopes([ConnectorScope.TEAM.value])\
+    .with_resilience_config(
+        # The vendor's quota is the org's shared budget (app.services.rate_budget.families), which this policy
+        # takes from; the rate is this process's own cap when that budget is unreachable. Retries stay the
+        # connector's own (max_retries 0), as before.
+        rate_limit=10,
+        max_retries=0,
+    )\
     .with_auth([
         AuthBuilder.type(AuthType.OAUTH_ADMIN_CONSENT).fields([
             AuthField(
@@ -469,6 +709,28 @@ class CountryToRegionMapper:
             default_value=[],
             option_source_type=OptionSourceType.DYNAMIC
         ))
+        .add_filter_field(FilterField(
+            name=SyncFilterKey.FOLDER_IDS.value,
+            display_name="Folders",
+            description="Sync only these folders (In) or skip them (Not in). Search by name, or paste a folder link.",
+            filter_type=FilterType.LIST,
+            category=FilterCategory.SYNC,
+            default_value=[],
+            default_operator=FilterOperator.NOT_IN,
+            allowed_operators=[FilterOperator.IN, FilterOperator.NOT_IN],
+            option_source_type=OptionSourceType.DYNAMIC
+        ))
+        .add_filter_field(FilterField(
+            name=CREATED_BY_FILTER,
+            display_name="Created by",
+            description="Sync only files created by these people (In) or skip them (Not in).",
+            filter_type=FilterType.LIST,
+            category=FilterCategory.SYNC,
+            default_value=[],
+            default_operator=FilterOperator.IN,
+            allowed_operators=[FilterOperator.IN, FilterOperator.NOT_IN],
+            option_source_type=OptionSourceType.DYNAMIC
+        ))
         .add_filter_field(CommonFields.file_extension_filter())
         .add_filter_field(CommonFields.modified_date_filter("Filter pages and blogposts by modification date."))
         .add_filter_field(CommonFields.created_date_filter("Filter pages and blogposts by creation date."))
@@ -503,7 +765,7 @@ class CountryToRegionMapper:
         .with_agent_support(True)
     )\
     .build_decorator()
-class SharePointConnector(BaseConnector):
+class SharePointConnector(SharePointPermissionsMixin, FolderIdScoped, BaseConnector):
     """
     Complete SharePoint Online Connector implementation with robust error handling,
     proper URL encoding, and comprehensive data synchronization.
@@ -537,6 +799,9 @@ class SharePointConnector(BaseConnector):
         self.user_sync_point = _create_sync_point(SyncDataPointType.USERS)
         self.user_group_sync_point = _create_sync_point(SyncDataPointType.GROUPS)
         self.connector_id = connector_id
+        self.source_accounts = data_entities_processor.source_accounts(
+            connector_id, deleted_users=lambda: list_deleted_users(self.client)
+        )
 
         self.filters = {"exclude_onedrive_sites": True, "exclude_pages": True, "exclude_lists": True, "exclude_document_libraries": False}
         # Batch processing configuration
@@ -546,10 +811,44 @@ class SharePointConnector(BaseConnector):
 
         # Cache for site metadata
         self.site_cache: Dict[str, SiteMetadata] = {}
+        # What the folder picker read lately, so a scroll reads each site and listing once
+        self._picker_cache = folder_picker.PickerCache()
+
+        self._reset_permission_caches()
+        self._health = SyncHealth()
+        # Emails of accounts the tenant has disabled or deleted, from this run's user list.
+        self._inactive_emails: set[str] = set()
+        # Emails the user listing showed as active; the only users granted directly while no disabled set is known.
+        self._confirmed_active_emails: set[str] = set()
+        self._drive_roots: dict[str, str] = {}
+        self._discovered_site_ids: set[str] = set()
+        # Sites the sync filters excluded this run; what PipesHub stores for them is deleted.
+        self._filtered_out_site_ids: set[str] = set()
+        # Every SharePoint REST read asks for a token, so a credential that stopped working is reported once a run.
+        self._token_failure_notified = False
+        self._discovery_complete = False
+        # Set for a run that has to read every item again (see PERMISSION_MODEL_VERSION).
+        self._rewrite_all_items = False
+        # Set for a run that has to read every Entra group's members again.
+        self._refresh_all_groups = False
+        # Set for a run whose user listing is not trusted and that has no earlier disabled set to fall back on.
+        self._disabled_set_unknown = False
+        # Whether this run's disabled set comes from a trusted listing, and so may become the stored one.
+        self._listing_trusted = True
 
         self.tenant_region: str = None
         self.sync_filters: FilterCollection = FilterCollection()
         self.indexing_filters: FilterCollection = FilterCollection()
+        # The folder filter of this run, and whether it holds: an entry was not found, so nothing is removed.
+        self._folder_scope = FolderIdScope()
+        self._folder_scope_held = False
+        # Records this run removed because the folder filter leaves them out.
+        self._folder_scope_removed = 0
+        # The In entries found this run, with the library each is in: (position, entry, drive id).
+        self._chosen_libraries: list[tuple[int, str, str]] = []
+        # The libraries this run syncs (listed, and passed by the site and library filters), by ``match_key``.
+        self._synced_drive_keys: set[str] = set()
+        self._reset_created_by()
 
         # Configuration flags
         self.enable_subsite_discovery = True
@@ -564,17 +863,50 @@ class SharePointConnector(BaseConnector):
             'errors_encountered': 0
         }
 
+    def _reset_permission_caches(self) -> None:
+        """Per-run caches of permission lookups that every item of a site or library repeats."""
+        # None marks a lookup that failed, so it is not retried for every item.
+        self._library_scopes: dict[str, ListPermissionScope | None] = {}
+        self._site_pages_scopes: dict[str, ListPermissionScope | None] = {}
+        self._m365_group_owners: dict[str, list[dict]] = {}
+        self._unified_groups: dict[str, bool | None] = {}
+        self._directory_object_types: dict[str, str | None] = {}
+        self._directory_role_members: dict[str, list[dict]] = {}
+        # Whether this run left out a direct grant because the user's status was not known.
+        self._withheld_unknown_user = False
+        # Per site, the site groups (ids as strings) that hold a tenant-wide claim, and which one.
+        # Rebuilt by _sync_user_groups; empty at the start of every run, so a run that does not read the
+        # groups cannot grant from an earlier run's.
+        self._org_wide_site_groups: dict[str, dict[str, set[str]]] = {}
+        # Per site, the site groups whose members this run could not read.
+        self._unreadable_site_groups: dict[str, set[str]] = {}
+        # Sites whose SharePoint groups this run listed in full; a group grant elsewhere is unknown.
+        self._site_groups_read: set[str] = set()
+
+    @staticmethod
+    def _build_credential(credential_cls: type, **kwargs: str) -> object:
+        try:
+            return credential_cls(**kwargs)
+        except ValueError as error:
+            # azure-identity checks the tenant ID's format here, before any request; other ValueErrors
+            # (such as a certificate it cannot parse) are not about the tenant.
+            if "tenant" not in str(error).lower():
+                raise
+            raise ConnectorInitError(
+                "The Directory (Tenant) ID is not valid. Check it in the app registration."
+            ) from error
+
     async def init(self) -> bool:
         config = await self.config_service.get_config(f"/services/connectors/{self.connector_id}/config")
 
         if not config:
             self.logger.error("❌ SharePoint Online credentials not found")
-            raise ValueError("SharePoint Online credentials not found")
+            raise ConnectorInitError("SharePoint Online credentials not found")
 
         credentials_config = config.get("auth", {})
         if not credentials_config:
             self.logger.error("❌ SharePoint Online credentials not found")
-            raise ValueError("SharePoint Online credentials not found")
+            raise ConnectorInitError("SharePoint Online credentials not found")
 
         # Load credentials from config
         tenant_id = credentials_config.get("tenantId")
@@ -614,7 +946,7 @@ class SharePointConnector(BaseConnector):
         # Validation
         if not all((tenant_id, client_id, sharepoint_domain)):
             self.logger.error("❌ Incomplete SharePoint Online credentials. Ensure tenantId, clientId, and sharepointDomain are configured.")
-            raise ValueError("Incomplete SharePoint Online credentials. Ensure tenantId, clientId, and sharepointDomain are configured.")
+            raise ConnectorInitError("Incomplete SharePoint Online credentials. Ensure tenantId, clientId, and sharepointDomain are configured.")
 
         # Check for one valid authentication method
         has_certificate = certificate_data and private_key_data
@@ -622,7 +954,7 @@ class SharePointConnector(BaseConnector):
 
         if not (has_certificate or has_client_secret):
             self.logger.error("❌ Authentication credentials missing. Provide either clientSecret or certificate + private key.")
-            raise ValueError("Authentication credentials missing. Provide either clientSecret or certificate + private key.")
+            raise ConnectorInitError("Authentication credentials missing. Provide either clientSecret or certificate + private key.")
 
         credentials = SharePointCredentials(
             tenant_id=tenant_id,
@@ -675,7 +1007,7 @@ class SharePointConnector(BaseConnector):
                 combined_pem = f"{private_key_pem.strip()}\n{certificate_pem.strip()}\n"
 
                 # Create a single temporary file with both private key and certificate
-                self.temp_cert_file = tempfile.NamedTemporaryFile(mode='w', suffix='.pem', delete=False)
+                self.temp_cert_file = owned_named_tempfile(prefix=SHAREPOINT_PEM_PREFIX, suffix='.pem')
 
                 # Write combined PEM to temp file
                 self.temp_cert_file.write(combined_pem)
@@ -685,7 +1017,8 @@ class SharePointConnector(BaseConnector):
                 self.logger.info(f"✅ Created combined PEM file at: {self.temp_cert_file.name}")
 
                 # Create credential with the combined certificate file
-                self.credential = CertificateCredential(
+                self.credential = self._build_credential(
+                    CertificateCredential,
                     tenant_id=credentials.tenant_id,
                     client_id=credentials.client_id,
                     certificate_path=self.temp_cert_file.name,
@@ -701,14 +1034,17 @@ class SharePointConnector(BaseConnector):
                 self.logger.error(f"Traceback: {traceback.format_exc()}")
                 # Clean up temp file if created
                 if self.temp_cert_file:
-                    try:
-                        os.unlink(self.temp_cert_file.name)
-                    except OSError:  # <--- The fix
-                        pass
-                raise ValueError(f"Failed to set up certificate authentication: {cert_error}")
+                    remove_owned(self.temp_cert_file.name)
+                if isinstance(cert_error, ConnectorInitError):
+                    raise
+                raise ConnectorInitError(
+                    "The certificate or private key in the connector's settings could not be read. Paste the "
+                    "certificate and its private key in PEM format, then try again."
+                ) from cert_error
 
         elif has_client_secret:
-            self.credential = ClientSecretCredential(
+            self.credential = self._build_credential(
+                ClientSecretCredential,
                 tenant_id=credentials.tenant_id,
                 client_id=credentials.client_id,
                 client_secret=credentials.client_secret,
@@ -728,28 +1064,33 @@ class SharePointConnector(BaseConnector):
         except Exception as token_error:
             sanitized_error = sanitize_azure_error(token_error)
             self.logger.error(f"❌ Failed to initialize credential: {sanitized_error}")
+            await self._notify_token_failure(*self._token_failure_notice(token_error, for_sharepoint=False))
             # Clean up temp certificate file if it was created
             if self.temp_cert_file:
-                try:
-                    os.unlink(self.temp_cert_file.name)
-                except OSError:
-                    pass
+                remove_owned(self.temp_cert_file.name)
+            # An AADSTS code not in the table may be transient (e.g. AADSTS90033), so it stays a 5xx.
+            problem = known_sign_in_problem(token_error)
+            if problem:
+                raise ConnectorInitError(problem) from token_error
             raise ValueError(
                 f"Failed to initialize SharePoint credential: {sanitized_error}"
             )
         
-        sharepoint_token = await self._get_sharepoint_access_token()
-        if not sharepoint_token:
-            self.logger.error("❌ Failed to obtain SharePoint access token during initialization")
-            raise ValueError(
-                "Unable to acquire a SharePoint access token. Please verify "
-                "SharePoint host URL and authentication settings."
-            )
+        try:
+            await self._get_sharepoint_access_token(raise_errors=True)
+        except Exception as token_error:
+            sanitized_error = sanitize_azure_error(token_error)
+            self.logger.error(f"❌ Failed to obtain SharePoint access token during initialization: {sanitized_error}")
+            problem = known_sign_in_problem(token_error, resource_setting="SharePoint domain")
+            if problem:
+                raise ConnectorInitError(
+                    f"Could not get a SharePoint access token for {self.sharepoint_domain}. {problem}"
+                ) from token_error
+            raise ValueError(f"Unable to acquire a SharePoint access token: {sanitized_error}") from token_error
 
         # Initialize Graph Client
         self.client = GraphServiceClient(
-            self.credential,
-            scopes=["https://graph.microsoft.com/.default"]
+            request_adapter=credential_graph_adapter(self.credential, resilience=self.resilience)
         )
         self.msgraph_client = MSGraphClient(self.connector_name, self.connector_id, self.client, self.logger)
 
@@ -864,14 +1205,17 @@ class SharePointConnector(BaseConnector):
 
         return site_id
 
-    async def _safe_api_call(self, api_call, max_retries: int = 3, retry_delay: float = 1.0) -> None:
+    async def _safe_api_call(self, api_call: Callable[[], Awaitable[T]], max_retries: int = 3, retry_delay: float = 1.0) -> T | None:
         """
         Enhanced safe API call execution with intelligent retry logic and error handling.
+
+        ``api_call`` is a zero-argument callable returning a fresh awaitable, because a
+        coroutine object can only be awaited once and each retry needs a new request.
         """
 
         for attempt in range(max_retries + 1):
             try:
-                result = await api_call
+                result = await api_call()
                 return result
 
             except Exception as e:
@@ -912,512 +1256,1649 @@ class SharePointConnector(BaseConnector):
 
         return None
 
+    def _cache_site(self, site: Site, *, is_root: bool = False, parent_site_id: str | None = None) -> None:
+        self.site_cache[site.id] = SiteMetadata(
+            site_id=site.id,
+            site_url=site.web_url,
+            site_name=site.display_name or site.name,
+            is_root=is_root,
+            parent_site_id=parent_site_id,
+            created_at=site.created_date_time,
+            updated_at=site.last_modified_date_time
+        )
+
+    def _is_personal_site(self, site: Site) -> bool:
+        hostname = urllib.parse.urlparse(getattr(site, 'web_url', None) or '').hostname
+        return bool(hostname and re.fullmatch(r"[a-zA-Z0-9-]+-my\.sharepoint\.com", hostname))
+
+    @staticmethod
+    def _is_embedded_container(site: Site) -> bool:
+        """A SharePoint Embedded container (the storage of Loop and similar apps), which Graph's site search
+        lists. Sites.* application permissions can't read it: a live tenant answered 403 for its subsites."""
+        return '/contentstorage/' in (getattr(site, 'web_url', None) or '')
+
+    async def _discover_sites(self) -> tuple[list[Site], bool]:
+        """Every site of the tenant but OneDrive sites, subsites at any depth included, and whether the
+        listing is complete. Graph's site list leaves subsites out, so each site's subsites are walked."""
+        sites: dict[str, Site] = {}
+        complete = True
+        try:
+            root_site = await self._graph_read(self.client.sites.by_site_id("root").get)
+            if root_site:
+                sites[root_site.id] = root_site
+                self._cache_site(root_site, is_root=True)
+        except Exception as e:
+            self.logger.warning(f"⚠️ Root site access failed: {e}")
+            complete = False
+
+        try:
+            response = await self._graph_read(self.client.sites.get)
+            while response is not None:
+                for site in response.value or []:
+                    if self.filters.get('exclude_onedrive_sites') and self._is_personal_site(site):
+                        continue
+                    if self._is_embedded_container(site):
+                        continue
+                    if site.id not in sites:
+                        sites[site.id] = site
+                        self._cache_site(site)
+                next_link = getattr(response, 'odata_next_link', None)
+                if not next_link:
+                    break
+                response = await self._graph_read(self.client.sites.with_url(next_link).get)
+        except Exception as e:
+            self.logger.warning(f"⚠️ Site listing failed: {e}")
+            complete = False
+
+        if self.enable_subsite_discovery:
+            pending = list(sites.values())
+            while pending:
+                parent = pending.pop()
+                subsites = await self._get_subsites(parent.id)
+                if subsites is None:
+                    complete = False
+                    continue
+                for subsite in subsites:
+                    if subsite.id not in sites:
+                        sites[subsite.id] = subsite
+                        pending.append(subsite)
+        return list(sites.values()), complete
+
     async def _get_all_sites(self) -> List[Site]:
-        """
-        Return SharePoint sites that belong in the sync scope.
+        """Sites in the sync's scope: valid ids that pass the site filter. A site that could not be listed is
+        reported to the run's health."""
+        sites, complete = await self._discover_sites()
+        if not complete:
+            self._health.skipped("site discovery", "part of the site listing failed")
+        valid_sites = []
+        self._filtered_out_site_ids = set()
+        for site in sites:
+            if not self._validate_site_id(site.id):
+                self.logger.warning(f"⚠️ Invalid site ID format, skipping: '{site.id}' ({site.display_name or site.name})")
+                continue
+            if not self._pass_site_ids_filters(site.id):
+                self.logger.info(f"⏭️ Skipping excluded site: '{site.display_name or site.name}' (ID: {site.id})")
+                self._filtered_out_site_ids.add(site.id)
+                continue
+            valid_sites.append(site)
+        self.logger.info(f"SharePoint sites in sync scope: {len(valid_sites)} (from {len(sites)} discovered)")
+        self._discovered_site_ids = {site.id for site in sites}
+        self._discovery_complete = complete
+        return valid_sites
 
-        Discovery walks the root site, the sites search API, and optionally subsites.
-        Results are validated and SITE_IDS sync filters are applied.
-        Permission failures during discovery are logged; reachable sites are still returned.
-        """
-        sites = []
-
+    async def _get_subsites(self, site_id: str) -> List[Site] | None:
+        """The direct subsites of a site, every page of them; None when they can't be listed."""
+        subsites = []
+        builder = self.client.sites.by_site_id(self._construct_site_url(site_id)).sites
         try:
-            self.logger.info("✅ Discovering SharePoint sites...")
-
-            # Get root site using tenant root endpoint
-            async with self.rate_limiter:
-                try:
-                    root_site = await self._safe_api_call(
-                        self.client.sites.by_site_id("root").get()
-                    )
-                    if root_site:
-                        sites.append(root_site)
-                        self.logger.info(f"Root site found: '{root_site.display_name or root_site.name}' - ID: '{root_site.id}'")
-
-                        self.site_cache[root_site.id] = SiteMetadata(
-                            site_id=root_site.id,
-                            site_url=root_site.web_url,
-                            site_name=root_site.display_name or root_site.name,
-                            is_root=True,
-                            created_at=root_site.created_date_time,
-                            updated_at=root_site.last_modified_date_time
-                        )
-                    else:
-                        self.logger.warning("Could not fetch root site. Continuing with site search...")
-                except Exception as root_error:
-                    self.logger.warning(f"⚠️ Root site access failed: {root_error}. Continuing with site search...")
-
-            # Get all sites using search
-            # Pagination: fetch all sites using nextLink (same pattern as groups/users)
-            total_found = 0
-            existing_site_ids = {s.id for s in sites}
-            try:
-                async with self.rate_limiter:
-                    search_results = await self._safe_api_call(
-                        self.client.sites.get()
-                    )
-
-                while True:
-                    if not search_results or not getattr(search_results, 'value', None):
-                        if total_found == 0:
-                            self.logger.info("No additional sites found from search endpoint")
-                        break
-                    for site in search_results.value:
-                        self.logger.debug(f"Checking site: '{site.display_name or site.name}' - URL: '{site.web_url}'")
-                        self.logger.debug(f"exclude_onedrive_sites: {self.filters.get('exclude_onedrive_sites')}")
-                        parsed_url = urllib.parse.urlparse(site.web_url)
-                        hostname = parsed_url.hostname
-                        contains_onedrive = (
-                            hostname is not None and
-                            re.fullmatch(r"[a-zA-Z0-9-]+-my\.sharepoint\.com", hostname)
-                        )
-                        if contains_onedrive:
-                            self.logger.debug(f"Hostname matches expected OneDrive pattern: {bool(contains_onedrive)}")
-
-                        if self.filters.get('exclude_onedrive_sites') and contains_onedrive:
-                            self.logger.debug(f"Skipping OneDrive site: '{site.display_name or site.name}'")
-                            continue
-
-                        self.logger.debug(f"Site found: '{site.display_name or site.name}' - ID: '{site.id}'")
-                        # Avoid duplicates
-                        if site.id not in existing_site_ids:
-                            sites.append(site)
-                            existing_site_ids.add(site.id)
-                            self.site_cache[site.id] = SiteMetadata(
-                                site_id=site.id,
-                                site_url=site.web_url,
-                                site_name=site.display_name or site.name,
-                                is_root=False,
-                                created_at=site.created_date_time,
-                                updated_at=site.last_modified_date_time
-                            )
-                            total_found += 1
-                    # Pagination: follow nextLink using the same pattern as groups/users
-                    if hasattr(search_results, 'odata_next_link') and search_results.odata_next_link:
-                        self.logger.info(f"Following nextLink for more sites (found {total_found} so far)...")
-                        async with self.rate_limiter:
-                            search_results = await self._safe_api_call(
-                                self.client.sites.with_url(search_results.odata_next_link).get()
-                            )
-                    else:
-                        break
-                self.logger.info(f"Found {total_found} additional sites from search (pagination)")
-            except Exception as search_error:
-                self.logger.warning(f"⚠️ Site search failed: {search_error}. Continuing with available sites...")
-
-            # Get subsites for each site (optional)
-            subsite_count = 0
-            if self.enable_subsite_discovery and sites:
-                self.logger.info("Discovering subsites...")
-                for site in list(sites):
-                    try:
-                        subsites = await self._get_subsites(site.id)
-                        if subsites:
-                            for subsite in subsites:
-                                if not any(existing_site.id == subsite.id for existing_site in sites):
-                                    sites.append(subsite)
-                                    subsite_count += 1
-                    except Exception as subsite_error:
-                        self.logger.debug(f"Subsite discovery failed for {site.display_name or site.name}: {subsite_error}")
-
-            if subsite_count > 0:
-                self.logger.info(f"Found {subsite_count} additional subsites")
-
-            # Validate sites, apply SITE_IDS sync filters, and build in-scope list
-            pre_scope_count = len(sites)
-            valid_sites = []
-            for site in sites:
-                if not self._validate_site_id(site.id):
-                    self.logger.warning(f"⚠️ Invalid site ID format, skipping: '{site.id}' ({site.display_name or site.name})")
-                    continue
-                if not self._pass_site_ids_filters(site.id):
-                    self.logger.info(f"⏭️ Skipping excluded site: '{site.display_name or site.name}' (ID: {site.id})")
-                    continue
-                valid_sites.append(site)
-
-            self.logger.info(
-                f"SharePoint sites in sync scope: {len(valid_sites)} "
-                f"(from {pre_scope_count} discovered before validation and site ID filters)"
-            )
-            if pre_scope_count > 0 and len(valid_sites) == 0:
-                self.logger.warning(
-                    "⚠️ No sites remain after validation and site ID filters — check filters and permissions"
-                )
-            return valid_sites
-
-        except Exception as e:
-            self.logger.error(f"❌ Critical error during site discovery: {e}")
-            return sites  # Return whatever we managed to collect
-
-    async def _get_subsites(self, site_id: str) -> List[Site]:
-        """
-        Get all subsites for a given site with comprehensive error handling.
-        """
-        try:
-            subsites = []
-            encoded_site_id = self._construct_site_url(site_id)
-
-            async with self.rate_limiter:
-                result = await self._safe_api_call(
-                    self.client.sites.by_site_id(encoded_site_id).sites.get()
-                )
-
-            if result and result.value:
-                for subsite in result.value:
+            response = await self._graph_read(builder.get)
+            while response is not None:
+                for subsite in response.value or []:
                     subsites.append(subsite)
-                    self.site_cache[subsite.id] = SiteMetadata(
-                        site_id=subsite.id,
-                        site_url=subsite.web_url,
-                        site_name=subsite.display_name or subsite.name,
-                        is_root=False,
-                        parent_site_id=site_id,
-                        created_at=subsite.created_date_time,
-                        updated_at=subsite.last_modified_date_time
-                    )
-
-            return subsites
-
+                    self._cache_site(subsite, parent_site_id=site_id)
+                next_link = getattr(response, 'odata_next_link', None)
+                if not next_link:
+                    break
+                response = await self._graph_read(builder.with_url(next_link).get)
         except Exception as e:
-            self.logger.debug(f"⚠️ Subsite discovery failed for site {site_id}: {e}")
-            return []
+            self.logger.warning(f"⚠️ Subsite discovery failed for site {site_id}: {e}")
+            return None
+        return subsites
+
+    async def _remove_deleted_sites(self) -> None:
+        """Remove the sites the last complete discovery had and Graph now answers 404 for.
+
+        On a full sync, which forgets the remembered sites, the stored ones stand in for them, and one kept
+        is noted kept.
+        """
+        if not getattr(self, '_discovery_complete', False):
+            return
+        tracker = ContainerTracker(self.drive_delta_sync_point, SITES_SYNC_POINT_KEY)
+        known = await tracker.known()
+        if self.data_entities_processor.full_sync_running(self.connector_id) is True:
+            try:
+                known |= (await self._stored_record_groups({"groupType": RecordGroupType.SHAREPOINT_SITE.value})).keys()
+            except Exception as e:
+                self._health.skipped("stored sites", e)
+        keep = set(self._discovered_site_ids)
+        for site_id in known - self._discovered_site_ids:
+            if await self._graph_says_gone(lambda s=site_id: self.client.sites.by_site_id(s).get()):
+                self.logger.info(f"🗑️ Site {site_id} is gone at the source; removing it")
+                await self.data_entities_processor.on_record_group_deleted(site_id, self.connector_id)
+            else:
+                keep.add(site_id)
+                if self._pass_site_ids_filters(site_id):
+                    await self._keep_stored_site(site_id)
+        await tracker.remember(keep)
+
+    async def _keep_stored_site(self, site_id: str) -> None:
+        """Note a stored site as seen by a full sync in progress: its record group with its pages, its stored
+        libraries with their records, and its SharePoint groups. When they cannot be noted, the run is marked
+        incomplete so nothing is unlinked."""
+        if self.data_entities_processor.full_sync_running(self.connector_id) is not True:
+            return
+        await self._keep_stored_record_group(site_id)
+        try:
+            libraries = await self._stored_record_groups(
+                {"groupType": RecordGroupType.DRIVE.value, "parentExternalGroupId": site_id}
+            )
+            for drive_id, url in libraries.items():
+                if not self._stored_library_filtered_out(url):
+                    await self._keep_stored_record_group(drive_id)
+            groups = await self.data_entities_processor.get_nodes_by_filters(
+                CollectionNames.GROUPS.value,
+                {"connectorId": self.connector_id},
+                return_fields=["externalGroupId"],
+                raise_on_error=True,
+            )
+            for group in groups:
+                external_id = group.get("externalGroupId") or ""
+                # The ids _site_groups_with_members gives a site's SharePoint groups.
+                if external_id.startswith(f"{site_id}-"):
+                    await self.data_entities_processor.note_kept_user_group(self.connector_id, external_id)
+        except Exception as e:
+            self._health.skipped(f"stored site {site_id}", e)
 
     async def _sync_site_content(self, site_record_group: RecordGroup) -> None:
+        """Sync a site's libraries and pages.
+
+        Records are stored before the delta cursor that covers them moves on: the delta generator yields a
+        checkpoint after each page, and the batch is written at that checkpoint. A write that fails stops
+        this site's run where it is, so the next run reads that page again.
         """
-        Sync all content from a SharePoint site with comprehensive error tracking.
-        """
-        try:
-            site_id = site_record_group.external_group_id
-            site_name = site_record_group.name
+        site_id = site_record_group.external_group_id
+        site_name = site_record_group.name
+        self.logger.info(f"Starting sync for site: '{site_name}' (ID: {site_id})")
+        batch_records: list[tuple[Record, list[Permission]]] = []
+        total_processed = 0
 
-            self.logger.info(f"Starting sync for site: '{site_name}' (ID: {site_id})")
-            # Process all content types
-            batch_records = []
-            total_processed = 0
-
-            modified_after, modified_before, created_after, created_before = self._get_date_filters()
-
-            # Process drives (document libraries)
-            self.logger.info(f"Processing drives for site: {site_name}")
-            async for record, permissions, record_update in self._process_site_drives(site_id, internal_site_record_group_id=site_record_group.id, modified_after=modified_after, modified_before=modified_before, created_after=created_after, created_before=created_before):
-                if record_update.is_deleted:
-                    await self._handle_record_updates(record_update)
-                    continue
-                elif record_update.is_updated:
-                    await self._handle_record_updates(record_update)
-                    continue
-                elif record:
-                    batch_records.append((record, permissions))
-                    total_processed += 1
-
-                    if len(batch_records) >= self.batch_size:
-
-                        await self.data_entities_processor.on_new_records(batch_records)
-                        batch_records = []
-                        await asyncio.sleep(0.1)  # Brief pause
-
-            # # Process lists
-            # self.logger.info(f"Processing lists for site: {site_name}")
-            # async for record, permissions, record_update in self._process_site_lists(site_id):
-            #     if record_update.is_deleted:
-            #         await self._handle_record_updates(record_update)
-            #     elif record_update.is_updated:
-            #         await self._handle_record_updates(record_update)
-            #         continue
-            #     elif record:
-            #         batch_records.append((record, permissions))
-            #         total_processed += 1
-
-            #         if len(batch_records) >= self.batch_size:
-            #             await self.data_entities_processor.on_new_records(batch_records)
-            #             batch_records = []
-            #             await asyncio.sleep(0.1)
-
-            # Process pages
-            self.logger.info(f"Processing pages for site: {site_name}")
-            async for record, permissions, record_update in self._process_site_pages(site_id, site_name, modified_after, modified_before, created_after, created_before):
-                if record_update.is_deleted:
-                    await self._handle_record_updates(record_update)
-                    continue
-                elif record_update.is_updated:
-                    await self._handle_record_updates(record_update)
-                    continue
-                elif record:
-                    batch_records.append((record, permissions))
-                    total_processed += 1
-
-                    if len(batch_records) >= self.batch_size:
-                        await self.data_entities_processor.on_new_records(batch_records)
-                        batch_records = []
-                        await asyncio.sleep(0.1)
-
-            # # Process remaining records
+        async def flush() -> None:
+            nonlocal batch_records
             if batch_records:
                 await self.data_entities_processor.on_new_records(batch_records)
-                pass
+                batch_records = []
 
+        async def consume(item_tuple: tuple) -> None:
+            nonlocal total_processed
+            if item_tuple is DRIVE_CHECKPOINT:
+                await flush()
+                return
+            record, permissions, record_update = item_tuple
+            if record_update.is_deleted or record_update.is_updated:
+                await flush()
+                await self._handle_record_updates(record_update)
+                # A content change is indexed by its own event; a metadata-only update does not decide indexing.
+                if record_update.is_deleted or record_update.content_changed or not self._reopens_indexing(
+                    record, record_update
+                ):
+                    return
+            elif record and await self._replace_unchanged_record_permissions(record, permissions, record_update):
+                if not self._reopens_indexing(record, record_update):
+                    return
+            elif not record:
+                return
+            batch_records.append((record, permissions))
+            total_processed += 1
+            if len(batch_records) >= self.batch_size:
+                await flush()
+
+        try:
+            modified_after, modified_before, created_after, created_before = self._get_date_filters()
+            async for item_tuple in self._process_site_drives(site_id, internal_site_record_group_id=site_record_group.id, modified_after=modified_after, modified_before=modified_before, created_after=created_after, created_before=created_before):
+                await consume(item_tuple)
+            await flush()
+            async for item_tuple in self._process_site_pages(site_id, site_name, modified_after, modified_before, created_after, created_before):
+                await consume(item_tuple)
+            await flush()
             self.logger.info(f"Completed sync for site '{site_name}' - processed {total_processed} items")
             self.stats['sites_processed'] += 1
-
         except Exception as e:
-            site_name = site_record_group.name
             self.logger.error(f"❌ Failed to sync site '{site_name}': {e}")
             self.stats['sites_failed'] += 1
             raise
+
+    @staticmethod
+    def _reopens_indexing(record: Record | None, record_update: RecordUpdate) -> bool:
+        """Whether a stored record left unindexed (AUTO_INDEX_OFF) is now to be indexed, so it must be saved.
+
+        The save decides indexing again for a record stored AUTO_INDEX_OFF. A record whose eTag is unchanged is
+        otherwise not saved, so turning Enable Manual Indexing off, or a Documents or Pages switch on, never
+        reached the records synced before: they stayed unindexed through every full sync.
+        """
+        return (
+            record is not None
+            and record_update.stored_indexing_status == ProgressStatus.AUTO_INDEX_OFF.value
+            # Parked when the connector was turned off (CONNECTOR_OFF) too: the requeue on enable leaves those to the
+            # full sync when the indexing filters changed meanwhile. Otherwise the save keeps a record the requeue
+            # already queued, and the requeue reads only records still parked. A record both read while still parked
+            # (the requeue's page between its read and its write) can get a second event. The indexing consumer runs
+            # one at a time per record and drops the second once the first has completed (already_indexed); after
+            # any other outcome the second runs as a retry.
+            and record.indexing_status != ProgressStatus.AUTO_INDEX_OFF.value
+        )
+
+    async def _replace_unchanged_record_permissions(
+        self, record: Record, permissions: list[Permission], record_update: RecordUpdate
+    ) -> bool:
+        """Replace the stored grants of a stored record the source reports with an unchanged eTag.
+
+        A sharing-only change leaves the eTag alone, and on_new_records only adds
+        grant edges, so a grant revoked at the source would never be removed.
+        Returns False when the record must go through on_new_records instead.
+        """
+        if record_update.is_new or not record_update.permissions_changed:
+            return False
+        await self.data_entities_processor.on_updated_record_permissions(record, permissions)
+        return True
+
+    async def _list_site_drives(self, site_id: str) -> list | None:
+        """Every document library Graph lists for the site, following @odata.nextLink; None when the listing fails."""
+        drives = []
+        builder = self.client.sites.by_site_id(self._normalize_site_id(site_id)).drives
+        try:
+            response = await self._graph_read(builder.get)
+            while response is not None:
+                drives.extend(response.value or [])
+                next_link = getattr(response, 'odata_next_link', None)
+                if not next_link:
+                    break
+                response = await self._graph_read(builder.with_url(next_link).get)
+        except Exception as e:
+            self.logger.warning(f"⚠️ Could not list the libraries of site {site_id}: {e}")
+            return None
+        return drives
+
+    async def _graph_read(self, call: Callable[[], Awaitable[T]]) -> T:
+        """A Graph read, tried again after a transient server error or a dropped connection."""
+        for attempt in range(1, GRAPH_READ_ATTEMPTS + 1):
+            try:
+                async with self.rate_limiter:
+                    return await call()
+            except Exception as e:
+                status = getattr(e, 'response_status_code', None)
+                transient = status in GRAPH_TRANSIENT_STATUSES or (
+                    status is None and isinstance(e, (httpx.TransportError, asyncio.TimeoutError))
+                )
+                if not transient or attempt == GRAPH_READ_ATTEMPTS:
+                    raise
+                await asyncio.sleep(attempt)
+        # Reached only when a context manager swallowed the error: the read gave no answer.
+        raise RuntimeError(f"Graph read gave no answer after {GRAPH_READ_ATTEMPTS} attempts")
+
+    async def _graph_says_gone(self, call: Callable[[], Any]) -> bool:
+        """Whether Graph answers 404 for a container: the one answer that lets a missing container be removed."""
+        gone, _ = await self._graph_probe(call)
+        return gone
+
+    async def _graph_probe(self, call: Callable[[], Any]) -> tuple[bool, Any]:
+        """Graph's answer for something a listing left out: (gone, payload). Gone is a 404; the payload is
+        what the read returned, None when it failed, so the sync filters can be applied to what is still there."""
+        try:
+            async with self.rate_limiter:
+                return False, await call()
+        except Exception as e:
+            return getattr(e, 'response_status_code', None) == GRAPH_NOT_FOUND, None
+
+    async def _remove_filtered_out(
+        self, tracker_key: str, excluded_ids: set[str], forget: Callable[[str], Awaitable[None]]
+    ) -> None:
+        """Delete what PipesHub stores for sites or libraries the sync filters now exclude.
+
+        They still exist at the source, so nothing reports them gone, and a full sync only unlinks what it did
+        not see. Each is deleted once, when it becomes excluded: the tracker remembers the ones already removed,
+        and forgets one the filters include again, so a later exclusion deletes it again. ``forget`` drops the
+        container's delta tokens, so including it again lists it in full instead of reading changes only.
+        """
+        tracker = ContainerTracker(self.drive_delta_sync_point, tracker_key)
+        removed = await tracker.known() & excluded_ids
+        for group_id in sorted(excluded_ids - removed):
+            await self.data_entities_processor.on_record_group_deleted(group_id, self.connector_id)
+            await forget(group_id)
+            self.logger.info(f"🗑️ Removed {group_id}: the sync filters exclude it")
+            removed.add(group_id)
+        await tracker.remember(removed)
+
+    async def _forget_library(self, site_id: str, drive_id: str) -> None:
+        await self.drive_delta_sync_point.delete_sync_point(
+            generate_record_sync_point_key(SharePointRecordType.DOCUMENT_LIBRARY.value, site_id, drive_id)
+        )
+
+    async def _forget_site(self, site_id: str) -> None:
+        tracker = ContainerTracker(self.drive_delta_sync_point, f"sharepoint-known-libraries/{site_id}")
+        for drive_id in await tracker.known():
+            await self._forget_library(site_id, drive_id)
+        await tracker.remember(set())
+
+    async def _stored_record_groups(self, filters: dict) -> dict[str, str | None]:
+        """The stored record groups of this connector that match ``filters``, as external id to web URL."""
+        nodes = await self.data_entities_processor.get_nodes_by_filters(
+            CollectionNames.RECORD_GROUPS.value,
+            {"connectorId": self.connector_id, **filters},
+            return_fields=["externalGroupId", "webUrl"],
+            raise_on_error=True,
+        )
+        return {node["externalGroupId"]: node.get("webUrl") for node in nodes if node.get("externalGroupId")}
+
+    async def _keep_stored_record_group(self, external_group_id: str) -> None:
+        """Note a stored record group and all its records as seen by a full sync in progress.
+
+        Soft-deleted records too, so a restored item comes back with its edges. When they cannot be noted,
+        the run is marked incomplete so nothing is unlinked.
+        """
+        try:
+            if self.data_entities_processor.full_sync_running(self.connector_id) is not True:
+                return
+            await self.data_entities_processor.note_kept_record_group(self.connector_id, external_group_id)
+            page_size = KEPT_RECORDS_PAGE_SIZE
+            after_key: str | None = None
+            while True:
+                page = await self.data_entities_processor.get_records_in_record_group(
+                    self.connector_id, external_group_id, page_size, after_key, visibility=RecordVisibility.ALL,
+                )
+                self.data_entities_processor.note_kept_records(self.connector_id, [record.id for record in page])
+                if len(page) < page_size:
+                    return
+                after_key = page[-1].id
+        except Exception as e:
+            self._health.skipped(f"stored record group {external_group_id}", e)
+
+    async def _remove_deleted_libraries(self, site_id: str, listed_drive_ids: set[str]) -> None:
+        """Remove the libraries of a site that its last listing had and Graph now says are gone.
+
+        On a full sync, which forgets the remembered libraries, the stored ones stand in for them, and one
+        kept is noted kept.
+        """
+        tracker = ContainerTracker(self.drive_delta_sync_point, f"sharepoint-known-libraries/{site_id}")
+        known = await tracker.known()
+        stored: dict[str, str | None] = {}
+        if self.data_entities_processor.full_sync_running(self.connector_id) is True:
+            try:
+                stored = await self._stored_record_groups(
+                    {"groupType": RecordGroupType.DRIVE.value, "parentExternalGroupId": site_id}
+                )
+                known |= stored.keys()
+            except Exception as e:
+                self._health.skipped(f"stored libraries of site {site_id}", e)
+        keep = set(listed_drive_ids)
+        for drive_id in known - listed_drive_ids:
+            if await self._graph_says_gone(lambda d=drive_id: self.client.drives.by_drive_id(d).get()):
+                self.logger.info(f"🗑️ Library {drive_id} of site {site_id} is gone at the source; removing it")
+                await self.data_entities_processor.on_record_group_deleted(drive_id, self.connector_id)
+            else:
+                keep.add(drive_id)
+                if not self._stored_library_filtered_out(stored.get(drive_id)):
+                    await self._keep_stored_record_group(drive_id)
+        await tracker.remember(keep)
+
+    def _stored_library_filtered_out(self, url: str | None) -> bool:
+        """Whether the current drive filters exclude a stored library, judged by its stored URL. One with
+        no stored URL cannot be judged and is not excluded."""
+        return bool(url) and not self._pass_drive_key_filters(self._normalize_document_library_url(url))
+
+    @staticmethod
+    def _is_site_pages_library(drive: object) -> bool:
+        """The Site Pages library: its pages are synced as pages, not as .aspx files."""
+        web_url = getattr(drive, 'web_url', None) or ''
+        return urllib.parse.unquote(urllib.parse.urlparse(web_url).path).rstrip('/').lower().endswith('/sitepages')
 
     async def _process_site_drives(self, site_id: str, internal_site_record_group_id: str, modified_after: Optional[datetime] = None, modified_before: Optional[datetime] = None, created_after: Optional[datetime] = None, created_before: Optional[datetime] = None) -> AsyncGenerator[Tuple[Record, List[Permission], RecordUpdate], None]:
         """
         Process all document libraries (drives) in a SharePoint site.
         """
-        try:
-            async with self.rate_limiter:
-                encoded_site_id = self._normalize_site_id(site_id)
-                drives_response = await self._safe_api_call(
-                    self.client.sites.by_site_id(encoded_site_id).drives.get()
-                )
+        drives = await self._list_site_drives(site_id)
+        if drives is None:
+            self._health.skipped(f"libraries of site {site_id}", "listing failed")
+            return
 
-            if not drives_response or not drives_response.value:
-                self.logger.debug(f"No drives found for site {site_id}")
-                return
+        listed_drive_ids = {drive.id for drive in drives if getattr(drive, 'id', None)}
+        await self._remove_deleted_libraries(site_id, listed_drive_ids)
 
-            drives = drives_response.value
+        drive_record_groups_with_permissions = []
+        filtered_out_drive_ids: set[str] = set()
+        for drive in drives:
+            drive_name = getattr(drive, 'name', 'Unknown Drive')
+            drive_id = getattr(drive, 'id', None)
+            if not drive_id:
+                self.logger.warning(f"⚠️ No drive ID found for drive {drive_name}")
+                continue
+            if self._is_site_pages_library(drive):
+                continue
 
-            drive_record_groups_with_permissions = []
-            for drive in drives:
-                    drive_name = getattr(drive, 'name', 'Unknown Drive')
-                    drive_id = getattr(drive, 'id', None)
+            normalized_url = self._normalize_document_library_url(getattr(drive, 'web_url', None))
+            if not self._pass_drive_key_filters(normalized_url):
+                self.logger.debug(f"Skipping drive (Document Library filter) '{normalized_url}' {drive_name}")
+                filtered_out_drive_ids.add(drive_id)
+                continue
 
-                    if not drive_id:
-                        self.logger.warning(f"⚠️ No drive ID found for drive {drive_name}")
-                        continue
+            self._synced_drive_keys.add(match_key(drive_id))
+            drive_record_group = self._create_document_library_record_group(drive, site_id, internal_site_record_group_id)
+            if drive_record_group:
+                drive_record_group.inherit_permissions, library_grants = await self._get_library_access(site_id, drive)
+                if library_grants is None:
+                    self._health.skipped(f"permissions of library {drive_id}", "unreadable")
+                drive_record_groups_with_permissions.append((drive_record_group, library_grants))
 
-                    drive_web_url = getattr(drive, 'web_url', None)
-                    normalized_url = self._normalize_document_library_url(drive_web_url)
-
-                    if not self._pass_drive_key_filters(normalized_url):
-                        self.logger.debug(f"Skipping drive (Document Library filter) '{normalized_url}' {drive_name}")
-                        continue
-
-                    # Create document library record
-                    drive_record_group = self._create_document_library_record_group(drive, site_id, internal_site_record_group_id)
-                    if drive_record_group:
-                        drive_record_groups_with_permissions.append((drive_record_group, []))
-                        # permissions = await self._get_drive_permissions(site_id, drive_id)
-
-            self.logger.info(f"Found {len(drive_record_groups_with_permissions)} drive record groups to process.")
+        await self._remove_filtered_out(
+            f"sharepoint-filtered-out-libraries/{site_id}", filtered_out_drive_ids,
+            lambda drive_id: self._forget_library(site_id, drive_id),
+        )
+        self.logger.info(f"Found {len(drive_record_groups_with_permissions)} drive record groups to process.")
+        if drive_record_groups_with_permissions:
             await self.data_entities_processor.on_new_record_groups(drive_record_groups_with_permissions)
 
-            for drive_record_group, _permissions in drive_record_groups_with_permissions:
-                # Process items in the drive using delta
-                item_count = 0
-                self.logger.info(f"Drive record group: {drive_record_group}")
-                async for item_tuple in self._process_drive_delta(site_id, drive_record_group.external_group_id, modified_after=modified_after, modified_before=modified_before, created_after=created_after, created_before=created_before):
-                    yield item_tuple
-                    item_count += 1
+        for drive_record_group, _permissions in drive_record_groups_with_permissions:
+            async for item_tuple in self._process_drive_delta(site_id, drive_record_group.external_group_id, modified_after=modified_after, modified_before=modified_before, created_after=created_after, created_before=created_before):
+                yield item_tuple
 
-        except Exception:
-            self.logger.exception(f"❌ Error processing drives for site {site_id}")
+    async def _drive_root_id(self, drive_id: str) -> str | None:
+        """The id of a library's root folder item, read once per run (delta's order does not put it first)."""
+        if drive_id not in self._drive_roots:
+            try:
+                root = await self._graph_read(self.client.drives.by_drive_id(drive_id).root.get)
+                self._drive_roots[drive_id] = getattr(root, 'id', None)
+            except Exception as e:
+                self.logger.warning(f"⚠️ Could not read the root folder of library {drive_id}: {e}")
+                return None
+        return self._drive_roots[drive_id]
+
+    @staticmethod
+    def _delta_external_id(item: DriveItem, drive_id: str) -> str:
+        if getattr(item, 'root', None) is not None:
+            return f"{drive_id}:root:{item.id}"
+        return item.id
 
     async def _process_drive_delta(self, site_id: str, drive_id: str, modified_after: Optional[datetime] = None, modified_before: Optional[datetime] = None, created_after: Optional[datetime] = None, created_before: Optional[datetime] = None) -> AsyncGenerator[Tuple[FileRecord, List[Permission], RecordUpdate], None]:
+        """Items of one library changed since its delta token, or all of them when there is none.
+
+        After every page it yields DRIVE_CHECKPOINT; the consumer stores what it has before the token is
+        saved. A page that could not be read or stored leaves the stored token where it was, so the next
+        run reads it again. A listing without a token that runs to the end without an error also says
+        what the library no longer has, and those records are removed (DriveReconciler).
         """
-        Process drive items using delta API for a specific drive.
-        """
-        try:
-            sync_point_key = generate_record_sync_point_key(
-                SharePointRecordType.DOCUMENT_LIBRARY.value,
-                site_id,
-                drive_id
-            )
-            sync_point = await self.drive_delta_sync_point.read_sync_point(sync_point_key)
+        sync_point_key = generate_record_sync_point_key(
+            SharePointRecordType.DOCUMENT_LIBRARY.value,
+            site_id,
+            drive_id
+        )
+        root_url = f"https://graph.microsoft.com/v1.0/sites/{self._construct_site_url(site_id)}/drives/{drive_id}/root/delta"
+        sync_point = await self.drive_delta_sync_point.read_sync_point(sync_point_key)
+        delta_url = None if self._rewrite_all_items or self._created_by_relist else (
+            (sync_point.get('deltaLink') or sync_point.get('nextLink')) if sync_point else None
+        )
+        if delta_url:
+            parsed_url = urllib.parse.urlparse(delta_url)
+            if not (parsed_url.scheme == 'https' and parsed_url.hostname == 'graph.microsoft.com'):
+                self.logger.error(f"❌ Invalid delta URL format for drive {drive_id}; starting a full listing")
+                delta_url = None
 
-            users = await self.data_entities_processor.get_all_active_users()
+        if await self._drive_root_id(drive_id) is None:
+            # Without the root's id, the items at the top of the library can't be placed under it, and
+            # stored ones would be moved under a placeholder; the library waits for the next run.
+            self._health.skipped(f"root folder of library {drive_id}", "unreadable")
+            return
+        users = await self.data_entities_processor.get_all_active_users()
+        # Only a listing that starts without a token in this very run sees every item.
+        listing_everything = delta_url is None
+        listed: set[str] = set()
+        resynced = False
+        # An item that could not be processed keeps the token where it was, so the next run reads it
+        # again; the items after it are still processed in this one.
+        item_failed = False
+        unreadable_noted: set[str] = set()
+        url = delta_url or root_url
+        filtered = not self._folder_scope.is_everything
+        places = self._folder_places()
+        places.know_root(drive_id, self._drive_roots.get(drive_id))
+        # Where this library's folders are stored, read by the store alone (_may_hold_unlisted_records).
+        stored_places = self._new_folder_places(stored_only=True)
+        stored_places.know_root(drive_id, self._drive_roots.get(drive_id))
+        # Stored records this page found in a folder the filter leaves out, by external id; removed once the page is
+        # stored. Graph may list an item twice: where it was listed last decides. A record that could not be placed
+        # stays here for the rest of the run, until a later report places it: a later page that moves the folder it
+        # is still stored under keeps both.
+        found_outside: dict[str, tuple[Record, Ancestry]] = {}
+        # What this run listed itself under folders it writes as new (_list_below).
+        below = _ListedBelow()
+        # A folder whose children could not be listed: this library is listed in full by the next run instead, and
+        # no token of this run is kept.
+        relist = False
+        dates: dict[str, Any] = {"modified_after": modified_after, "modified_before": modified_before,
+                                 "created_after": created_after, "created_before": created_before}
 
-            # Determine starting point
-            delta_url = None
-            if sync_point:
-                delta_url = sync_point.get('deltaLink') or sync_point.get('nextLink')
-
-            if delta_url:
-                # Continue from previous sync point - use the URL as-is
-
-                # Ensure we're not accidentally processing this URL
-                self.logger.debug(f"Delta URL for drive_id: {drive_id} is {delta_url}")
-                parsed_url = urllib.parse.urlparse(delta_url)
-                self.logger.debug(f"Parsed URL for drive_id: {drive_id} is {parsed_url}")
-                if not (
-                    parsed_url.scheme == 'https' and
-                    parsed_url.hostname == 'graph.microsoft.com'
-                ):
-                    self.logger.error(f"❌ Invalid delta URL format: {delta_url}")
-                    # Clear the sync point and start fresh
-                    await self.drive_delta_sync_point.update_sync_point(
-                        sync_point_key,
-                        sync_point_data={"nextLink": None, "deltaLink": None}
-                    )
-                    delta_url = None
-                else:
-                    result = await self.msgraph_client.get_delta_response_sharepoint(delta_url)
-
-            if not delta_url:
-                self.logger.info(f"No delta URL found for drive_id: {drive_id}, starting fresh delta sync")
-                # Start fresh delta sync
-                encoded_site_id = self._construct_site_url(site_id)
-                root_url = f"https://graph.microsoft.com/v1.0/sites/{encoded_site_id}/drives/{drive_id}/root/delta"
-                result = await self.msgraph_client.get_delta_response_sharepoint(root_url)
-
-                if not result:
-                    return
-
-            # Process delta changes
-            while result:
-                drive_items = result.get('drive_items', [])
-                if not drive_items:
-                    break
-
-                for item in drive_items:
-                    try:
-                        record_update = await self._process_drive_item(item, site_id, drive_id, users, modified_after=modified_after, modified_before=modified_before, created_after=created_after, created_before=created_before)
-                        if record_update:
-                            if record_update.is_deleted:
-                                yield (None, [], record_update)
-                            elif record_update.record:
-                                if not self.indexing_filters.is_enabled(IndexingFilterKey.DOCUMENTS, default=True):
-                                    record_update.record.indexing_status = ProgressStatus.AUTO_INDEX_OFF.value
-
-                                yield (record_update.record, record_update.new_permissions or [], record_update)
-                                self.stats['items_processed'] += 1
-                    except Exception as item_error:
-                        self.logger.error(f"❌ Error processing drive item: {item_error}")
-                        continue
-
-                    await asyncio.sleep(0)
-
-                # Handle pagination
-                next_link = result.get('next_link')
-                if next_link:
-                    await self.drive_delta_sync_point.update_sync_point(
-                        sync_point_key,
-                        sync_point_data={"nextLink": next_link}
-                    )
-                    result = await self.msgraph_client.get_delta_response_sharepoint(next_link)
-                else:
-                    delta_link = result.get('delta_link')
-                    await self.drive_delta_sync_point.update_sync_point(
-                        sync_point_key,
-                        sync_point_data={
-                            "nextLink": None,
-                            "deltaLink": delta_link
-                        }
-                    )
-                    break
-
-        except Exception as e:
-            self.logger.error(f"❌ Error processing drive delta for drive {drive_id}: {e}")
-            # Clear the sync point to force a fresh start on next attempt
+        while url:
             try:
-                await self.drive_delta_sync_point.update_sync_point(
-                    sync_point_key,
-                    sync_point_data={"nextLink": None, "deltaLink": None}
+                result = await self._graph_read(lambda u=url: self.msgraph_client.get_delta_response_sharepoint(u))
+            except Exception as e:
+                if getattr(e, 'response_status_code', None) == GRAPH_RESYNC_REQUIRED and not resynced:
+                    self.logger.warning(f"⚠️ Graph refused the delta token of library {drive_id}; listing it in full")
+                    resynced, listing_everything, listed, url = True, True, set(), root_url
+                    continue
+                self._health.skipped(f"changes of library {drive_id}", e)
+                return
+
+            page_items = result.get('drive_items', [])
+            if filtered:
+                # Delta's order puts no folder before what is in it, so the whole page places its items.
+                for item in page_items:
+                    places.saw(drive_id, item)
+            for item in page_items:
+                if not getattr(item, 'id', None):
+                    continue
+                external_id = self._delta_external_id(item, drive_id)
+                listed.add(external_id)
+                # Processed again when a listing wrote it in this run: a sharing-only change leaves the eTag alone,
+                # and only this read of its permissions sees one made after the listing.
+                below.seen.add(external_id)
+                try:
+                    if filtered and getattr(item, 'deleted', None) is None and await self._left_out_by_folder_filter(
+                        item, drive_id, places, found_outside, below
+                    ):
+                        below.left_out.add(external_id)
+                        continue
+                    below.left_out.discard(external_id)
+                    if await self._left_out_by_created_by(item, drive_id):
+                        continue
+                    record_update = await self._process_drive_item(item, site_id, drive_id, users, **dates)
+                    list_below = (
+                        filtered and not listing_everything and not relist and record_update is not None
+                        and await self._may_hold_unlisted_records(item, drive_id, record_update, places, stored_places)
+                    )
+                except Exception as item_error:
+                    self._health.skipped(f"item {item.id} of library {drive_id}", item_error)
+                    item_failed = True
+                    if isinstance(item_error, KeptPathMoved) and not relist:
+                        # A page before this one may hold the folder now above it, and its token may be saved.
+                        relist = True
+                        await self._forget_library(site_id, drive_id)
+                    if filtered and getattr(item, 'deleted', None) is None:
+                        await self._keep_unwritten(external_id, found_outside, below)
+                    continue
+                if record_update is None:
+                    continue
+                if list_below:
+                    listing = _Listing()
+                    async for written in self._list_below(
+                        item, site_id, drive_id, users, places, found_outside, listed, below, unreadable_noted,
+                        listing, dates,
+                    ):
+                        yield written
+                    if listing.unlisted:
+                        # Before the folder is written: a run that stops after the write still lists the library in
+                        # full. What was not listed is missing until then, so the run is not complete.
+                        relist = True
+                        self._health.skipped(f"what is under folder {item.id} of library {drive_id}", "not listed")
+                        await self._forget_library(site_id, drive_id)
+                    elif listing.failed:
+                        # The folder is written only after what is under it: left unwritten, it is listed again by
+                        # the next run, which reads this page again.
+                        item_failed = True
+                        await self._keep_unwritten(external_id, found_outside, below)
+                        continue
+                    else:
+                        # Stored before the folder: a run that stops between leaves it a stand-in, listed again.
+                        yield DRIVE_CHECKPOINT
+                if not record_update.permissions_known:
+                    item_failed = True
+                    if drive_id not in unreadable_noted:
+                        unreadable_noted.add(drive_id)
+                        self._health.skipped(f"permissions in library {drive_id}", "unreadable")
+                written = self._to_write(record_update)
+                if written is not None:
+                    yield written
+                await asyncio.sleep(0)
+
+            yield DRIVE_CHECKPOINT
+            if self._created_by_outside and not await self._remove_left_out_by_created_by():
+                # Delta reports these changes again from the token kept, and what is left goes then. The run says it
+                # is not complete: a file the filter leaves out is still stored.
+                item_failed = True
+                self._health.skipped(
+                    f"removal of files the Created by filter leaves out in library {drive_id}", "not all removed",
                 )
-                self.logger.info(f"✅ Cleared sync point for drive {drive_id} due to error")
-            except Exception as clear_error:
-                self.logger.error(f"Failed to clear sync point: {clear_error}")
-
-    async def _process_drive_item(self, item: DriveItem, site_id: str, drive_id: str, users: List[AppUser], modified_after: Optional[str] = None, modified_before: Optional[str] = None, created_after: Optional[str] = None, created_before: Optional[str] = None) -> Optional[RecordUpdate]:
-        """
-        Process a single drive item from SharePoint.
-        """
-        try:
-            item_name = getattr(item, 'name', 'Unknown Item')
-            item_id = getattr(item, 'id', None)
-
-            if not item_id:
-                return None
-
-            is_root = hasattr(item, 'root') and item.root is not None
-
-            external_record_id = None
-            # Create a composite ID that includes drive_id for root folders
-            if is_root:
-                external_record_id = f"{drive_id}:root:{item_id}"
-            else:
-                external_record_id = item_id
-
-
-            # Check if item is deleted
-            if hasattr(item, 'deleted') and item.deleted is not None:
-                return RecordUpdate(
-                    record=None,
-                    external_record_id=external_record_id,
-                    is_new=False,
-                    is_updated=False,
-                    is_deleted=True,
-                    metadata_changed=False,
-                    content_changed=False,
-                    permissions_changed=False
+            # A folder kept only as it holds a chosen one (PASS_THROUGH, under In) and moved may hold what is now out
+            # of scope: the removal looks below it too.
+            removes = any(
+                self._folder_scope.outcome(place) in (ScopeOutcome.SKIP, ScopeOutcome.PASS_THROUGH)
+                for _, place in found_outside.values()
+            )
+            if below.unprotected and removes:
+                item_failed = True
+                log_event(self.logger, "sharepoint.folder_filter.removal_deferred", level=logging.WARNING,
+                          drive_id=drive_id)
+            elif removes:
+                # The page's moves in scope are stored now, so a folder they left no longer holds them. The library's
+                # token goes first: delta does not report what a removal took again, so a removal cut short (a failed
+                # delete, a stop or a restart mid-way) followed by the folder moving back would leave it gone. The
+                # page's own token save below puts it back once the removal is complete; otherwise the next run lists
+                # the library in full. The records the run could not place go along, so they are kept, with the
+                # folders they are still stored under.
+                if not relist:
+                    await self._forget_library(site_id, drive_id)
+                removal = await self.remove_records_found_outside(self._folder_scope, list(found_outside.values()))
+                below.seen.clear()
+                below.folders.clear()
+                self._folder_scope_removed += removal.removed
+                if not removal.complete:
+                    item_failed = True
+                    relist = True
+                if removal.failed:
+                    # A delete the store refuses again would make every run a full listing: the run says so.
+                    self._health.skipped(
+                        f"removal of records the folder filter leaves out in library {drive_id}",
+                        f"{removal.failed} not removed",
+                    )
+            found_outside = {
+                external_id: entry for external_id, entry in found_outside.items()
+                if self._folder_scope.outcome(entry[1]) is ScopeOutcome.UNKNOWN
+            }
+            next_link = result.get('next_link')
+            if next_link:
+                if not item_failed and not relist:
+                    await self.drive_delta_sync_point.update_sync_point(sync_point_key, sync_point_data={"nextLink": next_link, "deltaLink": None})
+                url = next_link
+                continue
+            if listing_everything:
+                await DriveReconciler(self.data_entities_processor, self.connector_id, self.logger).remove_unlisted(
+                    drive_id, listed, lambda external_id: self._probe_unlisted_drive_item(drive_id, external_id)
                 )
+            if listing_everything and not item_failed:
+                await self._remove_root_placeholder(drive_id)
+            if not item_failed and not relist:
+                await self.drive_delta_sync_point.update_sync_point(sync_point_key, sync_point_data={"nextLink": None, "deltaLink": result.get('delta_link')})
+            url = None
 
+    def _parent_external_id(self, item: DriveItem, drive_id: str) -> str | None:
+        """The external id of the item's parent record. Delta never returns parentReference.path, so a child
+        of the library's root folder is told by the root's id; the path is a fallback for other reads."""
+        reference = getattr(item, 'parent_reference', None)
+        if getattr(item, 'root', None) is not None or not reference:
+            return None
+        parent_id = getattr(reference, 'id', None)
+        path = getattr(reference, 'path', None)
+        root_id = self._drive_roots.get(drive_id)
+        if parent_id and ((root_id and parent_id == root_id) or (path and (path.endswith('/root:') or path == '/drive/root:'))):
+            return f"{drive_id}:root:{parent_id}"
+        return parent_id
 
-            if not self._pass_drive_date_filters(item):
+    async def _remove_root_placeholder(self, drive_id: str) -> None:
+        """Remove the placeholder older runs left for the library's root folder under its bare id."""
+        root_id = self._drive_roots.get(drive_id)
+        if not root_id:
+            return
+        stale = await self.data_entities_processor.get_record_by_external_id(self.connector_id, root_id)
+        if stale is not None and stale.is_placeholder:
+            await self.data_entities_processor.on_record_deleted(record_id=stale.id)
+
+    async def _probe_unlisted_drive_item(self, drive_id: str, external_id: str) -> Unlisted:
+        """An item a complete listing left out: gone on a 404, out of scope when the item Graph returns is one
+        the sync filters exclude, kept otherwise (also when the read fails)."""
+        item_id = external_id.split(":root:")[-1]
+        gone, item = await self._graph_probe(
+            lambda: self.client.drives.by_drive_id(drive_id).items.by_drive_item_id(item_id).get()
+        )
+        if gone:
+            return Unlisted.GONE
+        if item is not None and self._drive_item_out_of_scope(item):
+            return Unlisted.OUT_OF_SCOPE
+        if item is not None and not self._folder_scope.is_everything and not self._folder_scope_held and (
+            self._folder_scope.outcome(await self._folder_places().place_item(drive_id, item)) is ScopeOutcome.SKIP
+        ):
+            return Unlisted.OUT_OF_SCOPE
+        if item is not None and not self._created_by.held and self._created_by.outcome(item) is ScopeOutcome.SKIP:
+            return Unlisted.OUT_OF_SCOPE
+        return Unlisted.KEPT
+
+    def _drive_item_out_of_scope(self, item: DriveItem, filters: FilterCollection | None = None) -> bool:
+        """Whether the sync filters (dates, extensions) exclude the item, or it is a file with no extension.
+
+        ``filters`` are the run's own unless given (a reindex passes the saved ones)."""
+        is_root = getattr(item, 'root', None) is not None
+        return not self._pass_drive_date_filters(item, filters) or not self._pass_extension_filter(item, filters) or (
+            getattr(item, 'folder', None) is None and not is_root and '.' not in (getattr(item, 'name', None) or '')
+        )
+
+    # ---- the folder filter (folder_ids) ------------------------------------------------------------------------
+
+    def _new_folder_places(
+        self, scope: FolderIdScope | None = None, *, afresh: bool = False, stored_only: bool = False,
+    ) -> FolderPlaces:
+        """Reads of where folders are. ``afresh``: every folder is read at the source, none trusted as stored.
+        ``stored_only``: where the store has them, and nothing is read at the source, so a folder the store does not
+        place leaves what is under it unknown."""
+        async def stored(external_id: str) -> Record | None:
+            if afresh:
                 return None
-
-            if not self._pass_extension_filter(item):
-                return None
-
-            existing_record = await self.data_entities_processor.get_record_by_external_id(
-                self.connector_id, external_record_id
+            return await self.data_entities_processor.get_record_by_external_id(
+                self.connector_id, external_id, raise_on_error=True
             )
 
-            is_new = existing_record is None
-            is_updated = False
-            metadata_changed = False
-            content_changed = False
+        async def fetch(drive_id: str, item_id: str) -> DriveItem | None:
+            if stored_only:
+                return None
+            return await self._graph_read(self.client.drives.by_drive_id(drive_id).items.by_drive_item_id(item_id).get)
 
+        return FolderPlaces(stored, fetch, self.logger, (scope or self._folder_scope).folder_ids)
+
+    def _folder_places(self) -> FolderPlaces:
+        """This run's, or this reindex's, folder reads; fresh ones for a call outside both."""
+        return _FOLDER_PLACES.get() or self._new_folder_places()
+
+    @override
+    def folder_scope(self, sync_filters: FilterCollection | None) -> FolderIdScope:
+        """The folder filter, its values in ``match_key`` form."""
+        return matched_as_placed(super().folder_scope(sync_filters))
+
+    async def _folder_filter_held(self, scope: FolderIdScope) -> bool:
+        """Whether the folder filter holds this run: an entry is not a folder SharePoint has, or could not be read,
+        or (under In) the folders above it could not all be read.
+
+        Under In the run's scope is located here (``FolderIdScope.locate``): each chosen folder with every folder
+        above it, which are kept for their access (PASS_THROUGH). A held filter removes nothing: a mistyped entry
+        must not decide what is deleted. New content the filter may leave out is still left out, and what is stored
+        is kept up to date. The admin is told once which entries were not found."""
+        if scope.is_everything:
+            return False
+        # Every folder above a chosen one, read at the source to the root of its library: no folder stops the walk up,
+        # and none is trusted where the store has it. A folder moved since the last sync (a parent of the chosen one
+        # now under a new folder) would otherwise leave that new folder out of the kept path, and its access unwritten.
+        above = self._new_folder_places(FolderIdScope(), afresh=True)
+        found: dict[str, Ancestry | None] = {}
+        self._chosen_libraries = []
+        chosen = self.sync_filters.get(self.folder_scope_filter)
+        entries = [value for value in (chosen.as_list() if chosen else []) if isinstance(value, str) and value.strip()]
+        not_found: list[tuple[int, str]] = []
+        unread = False
+        for position, value in enumerate(entries, start=1):
+            parsed = parse_folder_value(value)
+            if parsed is None:
+                not_found.append((position, value.strip()))
+                continue
+            drive_id, item_id = parsed
+            try:
+                item = await self._graph_read(self.client.drives.by_drive_id(drive_id).items.by_drive_item_id(item_id).get)
+            except Exception as e:
+                if getattr(e, 'response_status_code', None) in GRAPH_NO_SUCH_ITEM:
+                    not_found.append((position, value.strip()))
+                else:
+                    unread = True
+                    self._health.skipped(f"entry {position} of the folder filter", e)
+                continue
+            if (getattr(item, 'folder', None) is None and getattr(item, 'root', None) is None) or not self._names_item(
+                drive_id, item_id, item
+            ):
+                not_found.append((position, value.strip()))
+            elif not scope.exclude:
+                found[match_key(value.strip())] = await above.place_item(drive_id, item)
+                read_drive = getattr(getattr(item, 'parent_reference', None), 'drive_id', None) or drive_id
+                self._chosen_libraries.append((position, value.strip(), read_drive))
+        if not scope.exclude:
+            self._folder_scope = scope = scope.locate(found)
+            unread = unread or bool(scope.missing and not not_found)
+        await self._tell_folders_not_found(not_found)
+        if not_found or unread:
+            log_event(self.logger, "sharepoint.folder_filter.held", level=logging.WARNING,
+                      connector_id=self.connector_id, not_found=len(not_found), unread=unread)
+        return bool(not_found) or unread
+
+    @staticmethod
+    def _names_item(drive_id: str, item_id: str, item: DriveItem | None) -> bool:
+        """Whether the item read is the one the ids name, as delta will report it. Graph also reads an item by an
+        alias ("root"), which no item delta lists has as its id, so such an entry would match nothing."""
+        read_drive = getattr(getattr(item, 'parent_reference', None), 'drive_id', None)
+        return match_key(getattr(item, 'id', None) or "") == match_key(item_id) and (
+            read_drive is None or match_key(read_drive) == match_key(drive_id)
+        )
+
+    def _folders_not_found_path(self) -> str:
+        return f"/services/connectors/{self.connector_id}/sharepoint/folder_filter_not_found"
+
+    async def _tell_folders_not_found(self, not_found: list[tuple[int, str]]) -> None:
+        """Tell the admin once which folder filter entries were not found; again only when that set changes."""
+        path = self._folders_not_found_path()
+        try:
+            state = await self.config_service.get_config(path, use_cache=False, keep_in_cache=False, raise_on_error=True)
+        except Exception as e:  # the notice waits for a run that can read what was told
+            error_class.log_failure(self.logger, "sharepoint.folder_filter.notice_unread", e, level=logging.WARNING,
+                                    include_error_text=False, connector_id=self.connector_id)
+            return
+        state = state if isinstance(state, dict) else {}
+        told = state.get("told")
+        now = sorted(value for _, value in not_found)
+        if (told or []) == now:
+            return
+        if not_found:
+            entries = ", ".join(f"entry {position} ({value})" for position, value in not_found)
+            outcome = await self.notify_and_wait(
+                type=NotificationType.CONNECTOR_WARNING,
+                severity=NotificationSeverity.WARNING,
+                title="SharePoint: folders in the folder filter were not found",
+                message=(
+                    f"In the folder filter of {self.display_name}, {entries} is not a folder SharePoint has. Until "
+                    "every entry is found the filter removes nothing: new content in the folders found is still "
+                    "left out, and content already synced there stays readable as SharePoint allows. Fix or remove "
+                    "the entry to apply the filter."
+                ),
+            )
+            if outcome is not NotificationOutcome.SENT:
+                return
+        await self.config_service.set_config(path, {**state, "told": now}, keep_in_cache=False)
+
+    async def _keep_unwritten(
+        self, external_id: str, found_outside: dict[str, tuple[Record, Ancestry]], below: _ListedBelow,
+    ) -> None:
+        """For every listed item, from delta or a listing, whose change was not written in this run: it may still be
+        stored under the folder it left. Its stored record goes in ``found_outside`` as not placed, so no removal in
+        this run takes it, or a folder that still holds it, along with them. When that record cannot be read, no
+        removal runs for the rest of the library's run (``below.unprotected``)."""
+        entry = found_outside.get(external_id)
+        if entry is not None and self._folder_scope.outcome(entry[1]) is ScopeOutcome.UNKNOWN:
+            return
+        try:
+            stored = await self.data_entities_processor.get_record_by_external_id(
+                self.connector_id, external_id, raise_on_error=True
+            )
+        except Exception as e:
+            error_class.log_failure(self.logger, "sharepoint.unwritten_record_unread", e, level=logging.WARNING,
+                                    include_error_text=False, item_id=external_id)
+            below.unprotected = True
+            return
+        if stored is not None:
+            found_outside[external_id] = (stored, Ancestry(None, complete=False))
+
+    async def _left_out_by_folder_filter(
+        self, item: DriveItem, drive_id: str, places: FolderPlaces, found_outside: dict[str, tuple[Record, Ancestry]],
+        below: _ListedBelow,
+    ) -> bool:
+        """Whether the folder filter leaves this listed drive item out, so it is not written.
+
+        A stored record of an item left out goes, with what is stored under it, once the page's writes are stored
+        (``found_outside``); while the filter holds, it is written as before. So does what is stored under a folder
+        kept only because it holds a chosen folder (PASS_THROUGH, under In) and listed where it is not stored: it is
+        written, and what it holds may have been in scope only through the folder it left. An item that cannot be
+        placed raises FolderNotPlaced: it is never taken as in scope, nor removed. Its stored record goes in
+        ``found_outside`` as not placed, so a folder it is still stored under keeps it, and is kept too. While an In
+        entry is not found, a folder placed under none of those found is held like an item left out."""
+        scope = self._folder_scope
+        external_id = self._delta_external_id(item, drive_id)
+        place = await places.place_item(drive_id, item)
+        outcome = scope.outcome(place)
+        if outcome.in_scope and self._moved_since_located(item, drive_id, place):
+            # The kept path was located before this run read its changes: a folder on it now sits elsewhere, and a
+            # new folder above it was left out as SKIP, on this page or an earlier one. Not written, and the library
+            # is listed in full by the next run, which locates the path again and writes both.
+            raise KeptPathMoved("a folder on the path to a chosen one moved after the run located that path")
+        if outcome is not ScopeOutcome.SKIP:
+            found_outside.pop(external_id, None)
+        if outcome is ScopeOutcome.KEEP:
+            return False
+        if outcome is ScopeOutcome.PASS_THROUGH:
+            stored = await self.data_entities_processor.get_record_by_external_id(
+                self.connector_id, external_id, raise_on_error=True
+            )
+            if (
+                not self._folder_scope_held and stored is not None
+                and stored.parent_external_record_id != self._parent_external_id(item, drive_id)
+            ):
+                found_outside[external_id] = (stored, place)
+            return False
+        stored = await self.data_entities_processor.get_record_by_external_id(
+            self.connector_id, external_id, raise_on_error=True
+        )
+        if outcome is ScopeOutcome.UNKNOWN and not (self._folder_scope_held and place.complete):
+            if stored is not None:
+                found_outside[external_id] = (stored, place)
+            raise FolderNotPlaced("the folders above it could not all be read")
+        if stored is None:
+            return True
+        if self._folder_scope_held:
+            if getattr(item, 'folder', None) is not None or getattr(item, 'package', None) is not None:
+                below.owed.add(external_id)
+            return False
+        found_outside[external_id] = (stored, place)
+        return True
+
+    def _moved_since_located(self, item: DriveItem, drive_id: str, place: Ancestry) -> bool:
+        """Whether a chosen folder, or a folder above one, is now under another folder than where the run located it
+        (``_folder_filter_held``, under In)."""
+        scope = self._folder_scope
+        own = place.folder_id
+        if scope.exclude or not scope.located or own is None or getattr(item, 'root', None) is not None:
+            return False
+        known, parent = scope.located_parent(own)
+        if not known:
+            return False
+        parent_id = getattr(getattr(item, 'parent_reference', None), 'id', None)
+        return parent != (match_key(folder_value(drive_id, parent_id)) if parent_id else None)
+
+    async def _may_hold_unlisted_records(
+        self, item: DriveItem, drive_id: str, record_update: RecordUpdate, places: FolderPlaces,
+        stored_places: FolderPlaces,
+    ) -> bool:
+        """Whether a folder delta places in scope may hold what was never synced, which delta does not report.
+
+        - One written as new may have been moved out of an excluded folder.
+        - So may one stored only as a stand-in: something under it was written before it.
+        - So may one stored under an excluded folder: a run that held the filter wrote it there, and left out what
+          was new under it (_left_out_by_folder_filter).
+        - So may one stored only as a folder above a chosen one (PASS_THROUGH, under In) that is now in a chosen
+          folder: what else it holds was left out until now.
+
+        Where it is stored is read by the store alone. A folder the store does not place in scope is listed, so a
+        doubt costs a listing, never content. One that holds nothing has nothing to miss, and one not written in
+        this run is read again by the next."""
+        folder = getattr(item, 'folder', None)
+        if (
+            folder is None or getattr(item, 'root', None) is not None or getattr(folder, 'child_count', None) == 0
+            or record_update.is_deleted or record_update.record is None
+        ):
+            return False
+        scope = self._folder_scope
+        now = scope.outcome(await places.place_item(drive_id, item))
+        if not now.in_scope:
+            # Written where the filter leaves it out, while the filter holds: what is under it stays out too.
+            return False
+        if record_update.is_new:
+            return True
+        stored = await self.data_entities_processor.get_record_by_external_id(
+            self.connector_id, item.id, raise_on_error=True
+        )
+        if stored is None or stored.is_placeholder or stored.is_deleted:
+            # In the trash, what was under it may be too: the listing writes it back.
+            return True
+        before = scope.outcome(await stored_places.place_record(stored))
+        return not before.in_scope or (before is ScopeOutcome.PASS_THROUGH and now is ScopeOutcome.KEEP)
+
+    async def _list_below(
+        self, folder: DriveItem, site_id: str, drive_id: str, users: list[AppUser], places: FolderPlaces,
+        found_outside: dict[str, tuple[Record, Ancestry]], listed: set[str], below: _ListedBelow,
+        unreadable_noted: set[str], listing: _Listing, dates: dict[str, Any],
+    ) -> AsyncGenerator[tuple[FileRecord | None, list[Permission], RecordUpdate], None]:
+        """What is under a folder written as new, from the children of each folder in it at the source.
+
+        So the cost is the folder's, not the library's. What the folder filter leaves out is neither written nor
+        listed; what delta reported and wrote in this run is not written again here. ``listing`` says whether something
+        under the folder could not be written, or a listing failed. The caller writes the folder after all this.
+        """
+        pending = [folder.id]
+        while pending:
+            folder_id = pending.pop()
+            if folder_id in below.folders:
+                continue
+            below.folders.add(folder_id)
+            children = self.client.drives.by_drive_id(drive_id).items.by_drive_item_id(folder_id).children
+            next_link: str | None = None
+            while True:
+                try:
+                    response = await self._graph_read(children.with_url(next_link).get if next_link else children.get)
+                except Exception as e:
+                    error_class.log_failure(self.logger, "sharepoint.folder_children_unread", e, level=logging.WARNING,
+                                            include_error_text=False, drive_id=drive_id, item_id=folder_id)
+                    listing.unlisted = True
+                    return
+                items = list(getattr(response, 'value', None) or [])
+                for child in items:
+                    places.saw(drive_id, child)
+                for child in items:
+                    external_id = self._delta_external_id(child, drive_id) if getattr(child, 'id', None) else None
+                    if external_id is None:
+                        continue
+                    if external_id in below.seen and external_id not in below.left_out:
+                        if external_id in below.owed:
+                            # Written in this run where the filter left it out, without its children.
+                            pending.append(child.id)
+                        continue
+                    listed.add(external_id)
+                    below.seen.add(external_id)
+                    try:
+                        if await self._left_out_by_folder_filter(child, drive_id, places, found_outside, below):
+                            below.left_out.add(external_id)
+                            continue
+                        below.left_out.discard(external_id)
+                        if await self._left_out_by_created_by(child, drive_id):
+                            continue
+                        record_update = await self._process_drive_item(child, site_id, drive_id, users, **dates)
+                    except Exception as item_error:
+                        self._health.skipped(f"item {child.id} of library {drive_id}", item_error)
+                        listing.failed = True
+                        await self._keep_unwritten(external_id, found_outside, below)
+                        continue
+                    if getattr(child, 'package', None) is not None or (
+                        getattr(child, 'folder', None) is not None and getattr(child.folder, 'child_count', None) != 0
+                    ):
+                        # A notebook (a package) is not written itself, but what is in it is.
+                        pending.append(child.id)
+                    if record_update is None:
+                        continue
+                    if not record_update.permissions_known:
+                        listing.failed = True
+                        if drive_id not in unreadable_noted:
+                            unreadable_noted.add(drive_id)
+                            self._health.skipped(f"permissions in library {drive_id}", "unreadable")
+                    written = self._to_write(record_update)
+                    if written is not None:
+                        yield written
+                    await asyncio.sleep(0)
+                next_link = getattr(response, 'odata_next_link', None)
+                if not next_link:
+                    break
+
+    def _to_write(self, record_update: RecordUpdate) -> tuple[FileRecord | None, list[Permission], RecordUpdate] | None:
+        """What the site's consumer writes for a processed drive item; None when nothing is written."""
+        if record_update.is_deleted:
+            return (None, [], record_update)
+        if record_update.record is None:
+            return None
+        if not self.indexing_filters.is_enabled(IndexingFilterKey.DOCUMENTS, default=True):
+            record_update.record.indexing_status = ProgressStatus.AUTO_INDEX_OFF.value
+        self.stats['items_processed'] += 1
+        return (record_update.record, record_update.new_permissions or [], record_update)
+
+    async def _apply_folder_scope(self) -> None:
+        """Remove what a changed folder filter leaves out, once per change of the filter (the mark kept in KV).
+
+        A cleared filter is a change too: it is applied by the full sync that clearing it queues, so a later return
+        to the same filter removes again. A held filter removes nothing. The admin is told what was removed, and once
+        which In entries are in a library or site this connector does not sync: such a folder is found, so the
+        filter applies, but nothing in it is synced (``_tell_folders_not_synced``)."""
+        scope = self._folder_scope
+        if self._folder_scope_held:
+            return
+        if scope.is_everything and self.data_entities_processor.full_sync_running(self.connector_id) is not True:
+            return
+        removal = await self.remove_records_outside_folder_scope(scope)
+        if removal is not None:
+            self._folder_scope_removed += removal.removed
+        if await self._tell_folders_not_synced() or removal is None:
+            return
+        if self._folder_scope_removed:
+            await self.notify(
+                type=NotificationType.CONNECTOR_INFO,
+                severity=NotificationSeverity.INFO,
+                title="SharePoint: content the folder filter leaves out was removed",
+                message=(
+                    f"{self._folder_scope_removed} item(s) that the folder filter of {self.display_name} now leaves "
+                    "out were removed from PipesHub."
+                ),
+            )
+
+    async def _tell_folders_not_synced(self) -> bool:
+        """Under In, after a run that listed every site and library: tell the admin once which entries are folders of
+        a library or site this connector does not sync (another filter leaves it out, or it is not one of this
+        connector's), with what this run removed: each entry told once while it stays so. True when told now."""
+        if self._folder_scope.exclude or self._folder_scope.is_everything:
+            return False
+        outside = [(position, value) for position, value, drive_id in self._chosen_libraries
+                   if match_key(drive_id) not in self._synced_drive_keys]
+        path = self._folders_not_found_path()
+        try:
+            state = await self.config_service.get_config(path, use_cache=False, keep_in_cache=False, raise_on_error=True)
+        except Exception as e:  # the notice waits for a run that can read what was told
+            error_class.log_failure(self.logger, "sharepoint.folder_filter.notice_unread", e, level=logging.WARNING,
+                                    include_error_text=False, connector_id=self.connector_id)
+            return False
+        state = state if isinstance(state, dict) else {}
+        now = sorted(value for _, value in outside)
+        told_before = state.get("not_synced") or []
+        if told_before == now:
+            return False
+        new = [(position, value) for position, value in outside if value not in told_before]
+        told = False
+        if new:
+            entries = ", ".join(f"entry {position} ({value})" for position, value in new)
+            log_event(self.logger, "sharepoint.folder_filter.not_synced", level=logging.WARNING,
+                      connector_id=self.connector_id, entries=len(new), removed=self._folder_scope_removed)
+            outcome = await self.notify_and_wait(
+                type=NotificationType.CONNECTOR_WARNING,
+                severity=NotificationSeverity.WARNING,
+                title="SharePoint: folders in the folder filter are in libraries not synced",
+                message=(
+                    f"In the folder filter of {self.display_name}, {entries} is a folder of a library or site this "
+                    "connector does not sync, so nothing in it is synced. The filter still applies: content outside "
+                    f"the folders it names is not synced, and {self._folder_scope_removed} item(s) synced before "
+                    "were removed from PipesHub. Check the site and library filters, or the entry."
+                ),
+            )
+            if outcome is not NotificationOutcome.SENT:
+                return False
+            told = True
+        await self.config_service.set_config(path, {**state, "not_synced": now}, keep_in_cache=False)
+        return told
+
+    @override
+    async def folder_ancestry(self, records: Sequence[Record]) -> Mapping[str, Ancestry | None]:
+        """Each stored record's place among the folders of its library, by record id (``FolderIdScoped``)."""
+        places = self._folder_places()
+        return {record.id: await places.place_record(record) for record in records}
+
+    @override
+    async def records_outside_sync_filters(
+        self, records: list[Record], sync_filters: FilterCollection,
+    ) -> SyncFilterCheck:
+        """The mixin's check, made where each file is now: every reindex mode asks it before it sends anything, and
+        the stage re-runs and the re-queue read nothing else at the source.
+
+        A file is read at the source and placed with every folder above it read afresh, so one moved into an
+        excluded folder since the last sync, or under a folder moved there, is out of scope in each mode. One Graph
+        says is gone is placed by its stored parents (the modes that read the source remove it); one that cannot be
+        read now is unsure (``_place_now``). Nothing is outside until a sync applied this filter, having found every entry;
+        until then (an entry mistyped, a run that held, or the filter not synced yet) those records are unsure. The
+        Created by filter is checked on the same reads, under the same rule (``_created_by_check``), and so are the
+        date and file-type filters (``_file_filter_check``): the stage re-runs send what passes without the file
+        check a reindex makes."""
+        scope = self.folder_scope(sync_filters)
+        created_by, created_by_applied = await self._reindex_created_by_scope(sync_filters)
+        by_file = self._narrows_files(sync_filters)
+        if scope.is_everything and created_by.is_everything and not by_file:
+            return SyncFilterCheck()
+        reads: dict[str, DriveItem] = {}
+        places: FolderPlaces | None = None
+        check = SyncFilterCheck()
+        if not scope.is_everything:
+            places = self._new_folder_places(scope, afresh=True)
+            ancestries = {record.id: await self._place_now(record, places, reads) for record in records}
+            check = check_records(scope, records, ancestries)
+            if check.outside and not await scope_applied(
+                self.config_service, self.connector_id, scope, filter_key=self.folder_scope_filter,
+            ):
+                check = SyncFilterCheck(unsure=check.unsure | check.outside)
+        if not created_by.is_everything:
+            by_creator = await self._created_by_check(records, created_by, reads, applied=created_by_applied)
+            outside = check.outside | by_creator.outside
+            check = SyncFilterCheck(outside, (check.unsure | by_creator.unsure) - outside)
+        if by_file:
+            by_dates = await self._file_filter_check(records, sync_filters, reads)
+            outside = check.outside | by_dates.outside
+            check = SyncFilterCheck(outside, (check.unsure | by_dates.unsure) - outside)
+        _REINDEX_READS.set(reads)
+        _REINDEX_PLACES.set(places)
+        return check
+
+    async def _place_now(self, record: Record, places: FolderPlaces, reads: dict[str, DriveItem]) -> Ancestry:
+        """Where a stored record is now: a file as read at the source, kept in ``reads``; one Graph says is gone, by
+        its stored parents (the modes that read the source remove it). A file whose read failed otherwise is not
+        placed: it may have moved since it was stored, so its stored parents decide neither a removal nor a send."""
+        drive_id = record.external_record_group_id
+        item_id = (record.external_record_id or "").split(":root:")[-1]
+        if getattr(record.record_type, "value", record.record_type) == RecordType.FILE.value and drive_id and item_id:
+            gone, item = await self._graph_probe(
+                lambda: self.client.drives.by_drive_id(drive_id).items.by_drive_item_id(item_id).get()
+            )
+            if item is not None and getattr(item, 'deleted', None) is None:
+                reads[record.id] = item
+                return await places.place_item(drive_id, item)
+            if not gone and item is None:
+                return Ancestry(None, (), complete=False)
+        return await places.place_record(record)
+
+    # ---- the Created by filter (created_by) ---------------------------------------------------------------------
+
+    @classmethod
+    @override
+    def sync_filter_problems(cls, sync_values: dict[str, Any]) -> list[str]:
+        return [*super().sync_filter_problems(sync_values), *created_by_value_problems(sync_values)]
+
+    def _reset_created_by(self) -> None:
+        # This run's Created by filter, located among the users once they are synced.
+        self._created_by = CreatedByScope()
+        # Set when the filter changed since a run last applied it: every library is listed in full.
+        self._created_by_relist = False
+        # Stored files a listing found left out by it, by external id; removed after each page.
+        self._created_by_outside: dict[str, Record] = {}
+        # A removal of those that did not finish: the filter is not marked applied.
+        self._created_by_unfinished = False
+        self._created_by_removed = 0
+        # Sign-in names by object ID from this run's user listing: the store keeps a user's mail only.
+        self._principal_names: dict[str, str] = {}
+        # Whether this run's user listing was complete, and the object IDs it named (``_sync_users``).
+        self._users_complete = True
+        self._listed_user_ids: frozenset[str] = frozenset()
+        # Under Not in, while a value names nobody and the user listing was cut: every key of the users known. A
+        # creator outside them may be the person the value names.
+        self._known_creators: frozenset[str] | None = None
+        # A new file left out for that reason: the next run lists every library in full.
+        self._created_by_owes_listing = False
+
+    async def _load_created_by_scope(self, sync_filters: FilterCollection) -> CreatedByScope:
+        """The Created by filter, read strictly: a value that is neither a user ID nor an email stops the sync."""
+        try:
+            return CreatedByScope.from_filters(sync_filters)
+        except FilterSettingsUnavailableError:
+            await self.notify(
+                type=NotificationType.CONNECTOR_SYNC_ERROR,
+                severity=NotificationSeverity.ERROR,
+                title="SharePoint sync stopped: the Created by filter cannot be read",
+                message=(
+                    f"An entry in the Created by filter of {self.display_name} is not a sign-in name, an email or an "
+                    "Entra user object ID. Nothing was synced or removed. Fix or remove the entry."
+                ),
+            )
+            raise
+
+    async def _creator_users(self) -> list[AppUser]:
+        try:
+            return await self.data_entities_processor.get_all_app_users(self.connector_id, raise_on_error=True)
+        except Exception as e:
+            raise FilterSettingsUnavailableError(
+                f"The users the Created by filter of connector {self.connector_id} names could not be read"
+            ) from e
+
+    async def _prepare_created_by(self) -> None:
+        """Resolve the filter among the synced users, and decide whether this run lists every library in full.
+
+        A change of the filter, or of the users its values resolve to, is applied by a full listing, as delta does
+        not report the files it now leaves out or brings back. The mark of the filter applied is cleared before
+        anything is written, so a run that stops midway, or a return to the old filter, still lists in full. While
+        the filter holds (a user it names under In is not found) it removes nothing and the mark stays cleared: the
+        run that finds every user lists in full.
+
+        A value keeps every user it resolved to under this filter (D-14): what this run's listing resolves is added to
+        what earlier runs kept, never put in its place, so a cut listing, a rename or a person no longer listed never
+        narrows Not in, holds In, or lists in full. What is kept is saved before anything is written, and forgotten
+        once the filter is cleared."""
+        scope = self._created_by
+        applied = await applied_key(self.config_service, self.connector_id)
+        if not scope.is_everything:
+            kept = await resolved_key(self.config_service, self.connector_id)
+            users = await self._creator_users()
+            scope = scope.located(users, self._principal_names)
+            # The applied mark stands in only where nothing was ever kept (a filter applied before what is resolved
+            # was kept on its own); once the filter was cleared, nothing does.
+            before = scope.as_applied(kept) if kept is not None else scope.as_applied(applied)
+            scope = self._created_by = scope.kept_with(before)
+            if scope.key() != kept and not await save_resolved_key(self.config_service, self.connector_id, scope.key()):
+                raise FilterSettingsUnavailableError(
+                    f"What the Created by filter of connector {self.connector_id} resolved to could not be saved"
+                )
+            if scope.exclude and scope.unmatched and not self._users_complete:
+                # Only the users this listing named: one stored from an earlier run and left out of this listing may be
+                # the person an unresolved value names.
+                self._known_creators = frozenset(
+                    key for user in users if getattr(user, "source_user_id", None) in self._listed_user_ids
+                    for key in user_keys(user, self._principal_names.get(user.source_user_id))
+                )
+        elif await resolved_key(self.config_service, self.connector_id) not in (None, "") or applied:
+            # Cleared: a filter set again later is a change, and resolves afresh (a value may name someone else now).
+            # '' says so before the applied mark is cleared, so a run that stops between the two reuses neither.
+            if not await save_resolved_key(self.config_service, self.connector_id, ""):
+                raise FilterSettingsUnavailableError(
+                    f"What the Created by filter of connector {self.connector_id} resolved to could not be cleared"
+                )
+        await self._tell_creators_not_found(scope)
+        if scope.held:
+            log_event(self.logger, "sharepoint.created_by.held", level=logging.WARNING,
+                      connector_id=self.connector_id, not_found=len(scope.missing))
+            if applied is not None and not await save_applied_key(self.config_service, self.connector_id, None):
+                raise FilterSettingsUnavailableError(
+                    f"The Created by filter connector {self.connector_id} last applied could not be cleared"
+                )
+            return
+        if applied == scope.key():
+            return
+        if applied is not None and not await save_applied_key(self.config_service, self.connector_id, None):
+            raise FilterSettingsUnavailableError(
+                f"The Created by filter connector {self.connector_id} last applied could not be cleared"
+            )
+        self._created_by_relist = True
+
+    async def _left_out_by_created_by(self, item: DriveItem, drive_id: str) -> bool:
+        """Whether the Created by filter leaves this listed drive item out, so it is not written.
+
+        A stored record of a file left out goes once the page's writes are stored (``_created_by_outside``); while
+        the filter holds, it is written as before, and only a file not stored is left out."""
+        scope = self._created_by
+        if scope.is_everything:
+            return False
+        external_id = self._delta_external_id(item, drive_id)
+        if getattr(item, 'deleted', None) is not None or scope.outcome(item) is not ScopeOutcome.SKIP:
+            self._created_by_outside.pop(external_id, None)
+            if getattr(item, 'deleted', None) is not None or not self._creator_maybe_unlisted(item):
+                return False
+            if await self.data_entities_processor.get_record_by_external_id(
+                self.connector_id, external_id, raise_on_error=True
+            ) is not None:
+                return False
+            await self._owe_created_by_listing()
+            return True
+        stored = await self.data_entities_processor.get_record_by_external_id(
+            self.connector_id, external_id, raise_on_error=True
+        )
+        if stored is None:
+            return True
+        if scope.held:
+            return False
+        self._created_by_outside[external_id] = stored
+        return True
+
+    def _creator_maybe_unlisted(self, item: DriveItem) -> bool:
+        """Under Not in, after a cut user listing that left a value naming nobody: whether this file's creator is a
+        user the listing did not name, who may be the person that value names."""
+        known = self._known_creators
+        if known is None or not is_drive_file(item):
+            return False
+        keys = creator_keys(getattr(item, 'created_by', None))
+        return bool(keys) and not known.intersection(keys)
+
+    async def _owe_created_by_listing(self) -> None:
+        """A new file was left out only because the user listing was cut: the mark is cleared before the run's token
+        moves past it, so the next run lists every library in full and decides it then."""
+        self._created_by_unfinished = True
+        if self._created_by_owes_listing:
+            return
+        if not await save_applied_key(self.config_service, self.connector_id, None):
+            raise FilterSettingsUnavailableError(
+                f"The Created by filter connector {self.connector_id} last applied could not be cleared"
+            )
+        self._created_by_owes_listing = True
+        log_event(self.logger, "sharepoint.created_by.unlisted_creator", level=logging.WARNING,
+                  connector_id=self.connector_id)
+
+    async def _remove_left_out_by_created_by(self) -> bool:
+        """Remove the stored files this page found left out by the Created by filter; False when some are left."""
+        records = list(self._created_by_outside.values())
+        self._created_by_outside = {}
+        done = await remove_contents_first(self.data_entities_processor, self.connector_id, records, self.logger)
+        self._created_by_removed += done.removed
+        if done.failed or done.kept_back:
+            self._created_by_unfinished = True
+            return False
+        return True
+
+    async def _finish_created_by(self) -> None:
+        """Mark the filter applied after a run that listed every library in full and removed all it left out, and
+        tell the admin what was removed."""
+        if self._created_by_removed:
+            log_event(self.logger, "sharepoint.created_by.removed", connector_id=self.connector_id,
+                      removed=self._created_by_removed)
+            await self.notify(
+                type=NotificationType.CONNECTOR_INFO,
+                severity=NotificationSeverity.INFO,
+                title="SharePoint: files the Created by filter leaves out were removed",
+                message=(
+                    f"{self._created_by_removed} file(s) that the Created by filter of {self.display_name} leaves out "
+                    "were removed from PipesHub."
+                ),
+            )
+        if not self._created_by_relist or not self._health.complete or self._created_by_unfinished:
+            return
+        if not await save_applied_key(self.config_service, self.connector_id, self._created_by.key()):
+            # The mark stays cleared: the next run lists in full again and finds nothing left to remove.
+            log_event(self.logger, "sharepoint.created_by.applied_not_saved", level=logging.WARNING,
+                      connector_id=self.connector_id)
+
+    def _creators_not_found_path(self) -> str:
+        return f"/services/connectors/{self.connector_id}/sharepoint/created_by_not_found"
+
+    async def _tell_creators_not_found(self, scope: CreatedByScope) -> None:
+        """Tell the admin once which Created by entries name no synced user; again when that set changes, also after
+        the filter was cleared. Best effort: a notice that cannot be read or recorded does not stop the sync. Entries
+        are named by their position in the saved list, as the save check names them: a value may be an email."""
+        path = self._creators_not_found_path()
+        try:
+            state = await self.config_service.get_config(path, use_cache=False, keep_in_cache=False, raise_on_error=True)
+        except Exception as e:  # the notice waits for a run that can read what was told
+            error_class.log_failure(self.logger, "sharepoint.created_by.notice_unread", e, level=logging.WARNING,
+                                    include_error_text=False, connector_id=self.connector_id)
+            return
+        state = state if isinstance(state, dict) else {}
+        now = sorted(scope.unmatched)
+        if (state.get("told") or []) == now and (not now or bool(state.get("not_in")) == scope.exclude):
+            return
+        if now:
+            chosen = self.sync_filters.get(CREATED_BY_FILTER) if self.sync_filters else None
+            positions = entry_positions(chosen.as_list() if chosen else [], now)
+            entries = ", ".join(f"entry {n}" for n in positions)
+            outcome = await self.notify_and_wait(
+                type=NotificationType.CONNECTOR_WARNING,
+                severity=NotificationSeverity.WARNING,
+                title="SharePoint: people in the Created by filter were not found",
+                message=(
+                    f"In the Created by filter of {self.display_name}, {entries} matches no user of this tenant, so "
+                    "it may leave out nothing. Check the entry: type the person's sign-in name, email or Entra user "
+                    "object ID."
+                ) if scope.exclude else (
+                    f"In the Created by filter of {self.display_name}, {entries} is not a user of this tenant. Until "
+                    "every entry is found the filter removes nothing: new files by others are still left out, and "
+                    "files already synced stay readable as SharePoint allows. Fix or remove the entry to apply the "
+                    "filter."
+                ),
+                # The record below decides what is told once; a repeat after a change must not wait out a back-off.
+                suppress_repeats=False,
+            )
+            if outcome is not NotificationOutcome.SENT:
+                return
+        try:
+            await self.config_service.set_config(path, {"told": now, "not_in": scope.exclude}, keep_in_cache=False)
+        except Exception as e:  # told again by the next run, which is the lesser harm
+            error_class.log_failure(self.logger, "sharepoint.created_by.notice_unsaved", e, level=logging.WARNING,
+                                    include_error_text=False, connector_id=self.connector_id)
+
+    async def _reindex_created_by_scope(self, sync_filters: FilterCollection) -> tuple[CreatedByScope, bool]:
+        """The saved Created by filter, and whether a sync applied it in full.
+
+        Once applied, it is resolved as that sync resolved it (the mark holds the resolution), so the reindex leaves
+        out what the sync did; it is not applied while a value under In no longer names a stored user (held). Before,
+        it is resolved among the stored users and what a sync resolved so far, and what it leaves out is only
+        unsure."""
+        scope = CreatedByScope.from_filters(sync_filters)
+        if scope.is_everything:
+            return scope, True
+        users = await self._creator_users()
+        applied = scope.as_applied(await applied_key(self.config_service, self.connector_id))
+        if applied is None:
+            # What a sync resolved so far counts too: it found sign-in names the store does not keep.
+            kept = scope.as_applied(await resolved_key(self.config_service, self.connector_id))
+            return scope.located(users).kept_with(kept), False
+        return applied, applied.found_among(users)
+
+    @staticmethod
+    def _narrows_files(sync_filters: FilterCollection) -> bool:
+        """Whether a date or file-type filter is saved."""
+        return any(
+            (f := sync_filters.get(key)) is not None and not f.is_empty()
+            for key in (SyncFilterKey.CREATED, SyncFilterKey.MODIFIED, SyncFilterKey.FILE_EXTENSIONS)
+        )
+
+    async def _file_filter_check(
+        self, records: list[Record], sync_filters: FilterCollection, reads: dict[str, DriveItem],
+    ) -> SyncFilterCheck:
+        """The date and file-type filters' answer for records about to be reindexed, as a sync applies them (it
+        removes what they leave out). A file, and a page while a date filter is saved, is checked as read at the source
+        now (a file's read kept in ``reads``): one that cannot be read is unsure, one Graph says is gone is left to
+        the reindex."""
+        outside: set[str] = set()
+        unsure: set[str] = set()
+        by_date = any(
+            (f := sync_filters.get(key)) is not None and not f.is_empty()
+            for key in (SyncFilterKey.CREATED, SyncFilterKey.MODIFIED)
+        )
+        for record in records:
+            kind = getattr(record.record_type, "value", record.record_type)
+            if kind == RecordType.SHAREPOINT_PAGE.value:
+                if not by_date or not (record.external_record_group_id and record.external_record_id):
+                    continue
+                gone, page = await self._graph_probe(
+                    lambda s=record.external_record_group_id, p=record.external_record_id: self.client.sites.by_site_id(
+                        self._construct_site_url(s)
+                    ).pages.by_base_site_page_id(p).get()
+                )
+                if gone:
+                    continue
+                if page is None:
+                    unsure.add(record.id)
+                elif not self._pass_page_date_filters(page, sync_filters):
+                    outside.add(record.id)
+                continue
+            drive_id = record.external_record_group_id
+            item_id = (record.external_record_id or "").split(":root:")[-1]
+            if kind != RecordType.FILE.value or record.mime_type == MimeTypes.FOLDER.value or not (
+                drive_id and item_id
+            ):
+                continue
+            item = reads.get(record.id)
+            if item is None:
+                gone, item = await self._graph_probe(
+                    lambda d=drive_id, i=item_id: self.client.drives.by_drive_id(d).items.by_drive_item_id(i).get()
+                )
+                if gone or (item is not None and getattr(item, 'deleted', None) is not None):
+                    continue
+                if item is None:
+                    unsure.add(record.id)
+                    continue
+                reads[record.id] = item
+            if self._drive_item_out_of_scope(item, sync_filters):
+                outside.add(record.id)
+        return SyncFilterCheck(frozenset(outside), frozenset(unsure))
+
+    async def _created_by_check(
+        self, records: list[Record], scope: CreatedByScope, reads: dict[str, DriveItem], *, applied: bool,
+    ) -> SyncFilterCheck:
+        """The Created by filter's answer for records about to be reindexed, each file as read at the source now
+        (kept in ``reads``). One left out is outside once a sync applied the filter, unsure before; one that cannot be
+        read is unsure; one Graph says is gone is left to the reindex, which removes it."""
+        outside: set[str] = set()
+        unsure: set[str] = set()
+        for record in records:
+            drive_id = record.external_record_group_id
+            item_id = (record.external_record_id or "").split(":root:")[-1]
+            if getattr(record.record_type, "value", record.record_type) != RecordType.FILE.value or not (
+                drive_id and item_id
+            ):
+                continue
+            item = reads.get(record.id)
+            if item is None:
+                gone, item = await self._graph_probe(
+                    lambda d=drive_id, i=item_id: self.client.drives.by_drive_id(d).items.by_drive_item_id(i).get()
+                )
+                if gone or (item is not None and getattr(item, 'deleted', None) is not None):
+                    continue
+                if item is None:
+                    unsure.add(record.id)
+                    continue
+                reads[record.id] = item
+            if scope.outcome(item) is ScopeOutcome.SKIP:
+                (outside if applied else unsure).add(record.id)
+        return SyncFilterCheck(frozenset(outside), frozenset(unsure))
+
+    async def _process_drive_item(self, item: DriveItem, site_id: str, drive_id: str, users: List[AppUser], modified_after: Optional[str] = None, modified_before: Optional[str] = None, created_after: Optional[str] = None, created_before: Optional[str] = None, *, sync_filters: FilterCollection | None = None) -> Optional[RecordUpdate]:
+        """What a delta item means for its record. Raises when it can't be told, so the run does not move
+        past it; None when the item is out of scope and nothing is stored for it. ``sync_filters`` are the run's
+        own unless given.
+
+        An item that inherits stores no grants of its own: it reaches its folder's, and the library's and
+        the site's through them, so a grant removed above it is gone for it too. Only an item with its own
+        permissions stores its role assignments, plus the people a sharing link lists.
+        """
+        item_id = getattr(item, 'id', None)
+        if not item_id:
+            return None
+        is_root = getattr(item, 'root', None) is not None
+        external_record_id = self._delta_external_id(item, drive_id)
+
+        if getattr(item, 'deleted', None) is not None:
+            return RecordUpdate(record=None, external_record_id=external_record_id, is_new=False, is_updated=False,
+                                is_deleted=True, metadata_changed=False, content_changed=False,
+                                permissions_changed=False)
+
+        existing_record = await self.data_entities_processor.get_record_by_external_id(
+            self.connector_id, external_record_id
+        )
+        if self._drive_item_out_of_scope(item, sync_filters):
             if existing_record:
-                # Detect changes
-                current_etag = getattr(item, 'e_tag', None)
-                if existing_record.external_revision_id != current_etag:
-                    metadata_changed = True
+                # The item is still there but no longer in the sync's scope (a rename to an excluded
+                # extension, say): it leaves PipesHub like a deleted one.
+                return RecordUpdate(record=None, external_record_id=external_record_id, is_new=False,
+                                    is_updated=False, is_deleted=True, metadata_changed=False,
+                                    content_changed=False, permissions_changed=False)
+            return None
+
+        is_new = existing_record is None
+        is_updated = False
+        metadata_changed = False
+        content_changed = False
+        if existing_record:
+            # A parent that moved without the item changing: records written before the library's root
+            # folder was recognised in delta hang under a placeholder of the root's bare id.
+            if existing_record.external_revision_id != getattr(item, 'e_tag', None) or (
+                existing_record.parent_external_record_id != self._parent_external_id(item, drive_id)
+            ):
+                metadata_changed = True
+                is_updated = True
+            if getattr(item, 'file', None) and getattr(item.file, 'hashes', None):
+                current_hash = getattr(item.file.hashes, 'quick_xor_hash', None)
+                # The lookup above returns a base Record, which has no file hashes. If the file
+                # node is missing or can't be read, the content can't be shown to be unchanged, so re-index.
+                try:
+                    existing_file_record = await self.data_entities_processor.get_file_record_by_id(existing_record.id)
+                except GraphQueryError as read_error:
+                    self.logger.warning(f"Re-indexing {item_id}: its stored file record could not be read: {read_error}")
+                    existing_file_record = None
+                if existing_file_record is None or existing_file_record.quick_xor_hash != current_hash:
+                    content_changed = True
                     is_updated = True
 
-                # Check content changes for files
-                if hasattr(item, 'file') and item.file and hasattr(item.file, 'hashes') and item.file.hashes:
-                    current_hash = getattr(item.file.hashes, 'quick_xor_hash', None)
-                    if getattr(existing_record, 'quick_xor_hash', None) != current_hash:
-                        content_changed = True
-                        is_updated = True
+        if is_root:
+            access: tuple[bool, list[Permission]] | None = (True, [])
+        else:
+            access = await self._drive_item_access(item, drive_id, site_id)
+        if access is None and (is_new or not is_updated):
+            # Nothing can be written without its permissions: a new item would be stored with the
+            # wrong access, and an unchanged one has nothing else to write.
+            return RecordUpdate(record=None, external_record_id=external_record_id, is_new=is_new,
+                                is_updated=False, is_deleted=False, metadata_changed=False, content_changed=False,
+                                permissions_changed=False, permissions_known=False)
 
-            # Create file record
-            file_record = await self._create_file_record(item, drive_id, existing_record)
-            if not file_record:
-                return None
-
-            # Get permissions currently fetching permissions via site record group
-            permissions = await self._get_item_permissions(site_id, drive_id, item_id)
-
-            # Todo: Get permissions for the record
-            # for user in users:
-            #     permissions.append(Permission(
-            #         email=user.email,
-            #         type=PermissionType.READ,
-            #         entity_type=EntityType.USER
-            #     ))
-
-            return RecordUpdate(
-                record=file_record,
-                is_new=is_new,
-                is_updated=is_updated,
-                is_deleted=False,
-                metadata_changed=metadata_changed,
-                content_changed=content_changed,
-                permissions_changed=True,
-                new_permissions=permissions
+        file_record = await self._create_file_record(item, drive_id, existing_record)
+        if not file_record:
+            raise RuntimeError(f"item {item_id} could not be mapped to a record")
+        held = held_metadata(existing_record)
+        fields = await self._metadata_reader().fields_for(
+            drive_id, item_id, held, changed=file_record.is_file and (is_new or is_updated)
+        )
+        if apply_source_metadata(file_record, existing_record, fields):
+            is_updated = True
+            metadata_changed = True
+        if access is None:
+            # An edit is still synced; the record keeps its stored access and inheritance.
+            file_record.inherit_permissions = await self._inheritance_when_unreadable(
+                CollectionNames.RECORDS.value, existing_record.id
             )
+            permissions: list[Permission] = []
+        else:
+            file_record.inherit_permissions, permissions = access
 
-        except Exception as e:
-            item_name = getattr(item, 'name', 'unknown')
-            self.logger.error(f"❌ Error processing drive item '{item_name}': {e}")
-            return None
+        return RecordUpdate(
+            record=file_record,
+            is_new=is_new,
+            is_updated=is_updated,
+            is_deleted=False,
+            metadata_changed=metadata_changed,
+            content_changed=content_changed,
+            permissions_changed=access is not None,
+            new_permissions=permissions,
+            permissions_known=access is not None,
+            stored_indexing_status=existing_record.indexing_status if existing_record else None,
+        )
+
 
     async def _create_file_record(self, item: DriveItem, drive_id: str, existing_record: Optional[Record]) -> Optional[FileRecord]:
         """
@@ -1471,27 +2952,8 @@ class SharePointConnector(BaseConnector):
                     'sha256_hash': getattr(file_hashes, 'sha256_hash', None)
                 }
 
-            # Get download URL for files
-            signed_url = None
-            if is_file:
-                try:
-                    signed_url = await self.msgraph_client.get_signed_url(drive_id, item_id)
-                except Exception:
-                    pass  # Download URL is optional
-
-            # Get parent reference
-            parent_id = None
-            path = None
-            if hasattr(item, 'parent_reference') and item.parent_reference:
-                parent_id = getattr(item.parent_reference, 'id', None)
-                path = getattr(item.parent_reference, 'path', None)
-
-                # Check if parent is root - if path ends with '/root:' or is '/drive/root:', parent is root
-                # Convert parent_id to composite format if parent is root
-                if parent_id and path:
-                    # Check if parent is at root level (path ends with '/root:' or '/drive/root:')
-                    if path.endswith('/root:') or path == '/drive/root:':
-                        parent_id = f"{drive_id}:root:{parent_id}"
+            parent_id = self._parent_external_id(item, drive_id)
+            path = getattr(item.parent_reference, 'path', None) if getattr(item, 'parent_reference', None) else None
 
             return FileRecord(
                 id=existing_record.id if existing_record else str(uuid.uuid4()),
@@ -1511,7 +2973,8 @@ class SharePointConnector(BaseConnector):
                 source_created_at=created_at,
                 source_updated_at=updated_at,
                 weburl=getattr(item, 'web_url', None),
-                signed_url=signed_url,
+                # A download URL is a credential for an hour; it is read when the file is opened.
+                signed_url=None,
                 mime_type=item.file.mime_type if item.file else MimeTypes.FOLDER.value,
                 parent_external_record_id=parent_id,
                 external_record_group_id=drive_id,
@@ -1525,17 +2988,20 @@ class SharePointConnector(BaseConnector):
                 crc32_hash=hashes.get('crc32_hash'),
                 sha1_hash=hashes.get('sha1_hash'),
                 sha256_hash=hashes.get('sha256_hash'),
+                authored_by=source_person(getattr(item, 'created_by', None)),
+                last_modified_by=source_person(getattr(item, 'last_modified_by', None)),
             )
 
         except Exception as e:
             self.logger.error(f"❌ Error creating file record: {e}")
             return None
 
-    def _pass_drive_date_filters(self, item: DriveItem) -> bool:
+    def _pass_drive_date_filters(self, item: DriveItem, filters: FilterCollection | None = None) -> bool:
         """
         Checks if the DriveItem passes the configured CREATED and MODIFIED date filters.
         Relies on client-side filtering since OneDrive Delta API does not support $filter.
         """
+        sync_filters = filters if filters is not None else self.sync_filters
         # 1. ALWAYS Allow Folders
         # We must sync folders regardless of date to ensure the directory structure
         # exists for any new files that might be inside them.
@@ -1543,7 +3009,7 @@ class SharePointConnector(BaseConnector):
             return True
 
         # 2. Check Created Date Filter
-        created_filter = self.sync_filters.get(SyncFilterKey.CREATED)
+        created_filter = sync_filters.get(SyncFilterKey.CREATED)
         if created_filter:
             created_after_iso, created_before_iso = created_filter.get_datetime_iso()
 
@@ -1559,7 +3025,7 @@ class SharePointConnector(BaseConnector):
                     return False
 
         # 3. Check Modified Date Filter
-        modified_filter = self.sync_filters.get(SyncFilterKey.MODIFIED)
+        modified_filter = sync_filters.get(SyncFilterKey.MODIFIED)
         if modified_filter:
             modified_after_iso, modified_before_iso = modified_filter.get_datetime_iso()
 
@@ -1576,7 +3042,7 @@ class SharePointConnector(BaseConnector):
 
         return True
 
-    def _pass_extension_filter(self, item: DriveItem) -> bool:
+    def _pass_extension_filter(self, item: DriveItem, filters: FilterCollection | None = None) -> bool:
         """
         Checks if the DriveItem passes the configured file extensions filter.
 
@@ -1591,7 +3057,7 @@ class SharePointConnector(BaseConnector):
             return True
 
         # 2. Get the extensions filter
-        extensions_filter = self.sync_filters.get(SyncFilterKey.FILE_EXTENSIONS)
+        extensions_filter = (filters if filters is not None else self.sync_filters).get(SyncFilterKey.FILE_EXTENSIONS)
 
         # If no filter configured or filter is empty, allow all files
         if extensions_filter is None or extensions_filter.is_empty():
@@ -1644,7 +3110,7 @@ class SharePointConnector(BaseConnector):
 
             async with self.rate_limiter:
                 lists_response = await self._safe_api_call(
-                    self.client.sites.by_site_id(encoded_site_id).lists.get()
+                    lambda: self.client.sites.by_site_id(encoded_site_id).lists.get()
                 )
 
             if not lists_response or not lists_response.value:
@@ -1812,15 +3278,15 @@ class SharePointConnector(BaseConnector):
                     async with self.rate_limiter:
                         if skip_token:
                             items_response = await self._safe_api_call(
-                                self.client.sites.by_site_id(encoded_site_id).lists.by_list_id(list_id).items.get(
+                                lambda token=skip_token: self.client.sites.by_site_id(encoded_site_id).lists.by_list_id(list_id).items.get(
                                     request_configuration={
-                                        "query_parameters": {"$skiptoken": skip_token}
+                                        "query_parameters": {"$skiptoken": token}
                                     }
                                 )
                             )
                         else:
                             items_response = await self._safe_api_call(
-                                self.client.sites.by_site_id(encoded_site_id).lists.by_list_id(list_id).items.get()
+                                lambda: self.client.sites.by_site_id(encoded_site_id).lists.by_list_id(list_id).items.get()
                             )
 
                     if not items_response or not items_response.value:
@@ -1935,155 +3401,138 @@ class SharePointConnector(BaseConnector):
                 weburl=getattr(item, 'web_url', None),
                 parent_external_record_id=list_id,
                 external_record_group_id=site_id,
-                semantic_metadata=metadata
+                semantic_metadata=metadata,
+                authored_by=source_person(getattr(item, 'created_by', None)),
+                last_modified_by=source_person(getattr(item, 'last_modified_by', None)),
             )
 
         except Exception as e:
             self.logger.debug(f"❌ Error creating list item record: {e}")
             return None
 
-    async def _process_site_pages(self, site_id: str, site_name: str, modified_after: Optional[str] = None, modified_before: Optional[str] = None, created_after: Optional[str] = None, created_before: Optional[str] = None) -> AsyncGenerator[Tuple[Record, List[Permission], RecordUpdate], None]:
+    async def _list_site_pages(self, site_id: str) -> list | None:
+        """Every page of the site, following @odata.nextLink; None when the listing fails.
+
+        The whole list is read on every run. A filter on lastModifiedDateTime compared the source's
+        timestamps with this server's clock, so an edit stamped a moment before the last run's start was
+        never read, and it could not tell a deleted page from an unchanged one.
         """
-        Process all pages in a SharePoint site.
-        """
+        pages = []
+        builder = self.client.sites.by_site_id(self._construct_site_url(site_id)).pages
         try:
-            encoded_site_id = self._construct_site_url(site_id)
-
-            # Get sync point for pages
-            sync_point_key = generate_record_sync_point_key(
-                SharePointRecordType.PAGE.value,
-                RecordGroupType.SHAREPOINT_SITE.value,
-                site_id
-            )
-
-            sync_point = await self.page_sync_point.read_sync_point(sync_point_key)
-            last_sync_time = sync_point.get('lastSyncTime') if sync_point else None
-
-
-            sync_start_time = datetime.now(timezone.utc).isoformat()
-
-
-            # Build OData filter for modified pages
-            request_config = None
-            if last_sync_time:
-                query_params = PagesRequestBuilder.PagesRequestBuilderGetQueryParameters(
-                    filter=f"lastModifiedDateTime ge {last_sync_time}",
-                    orderby=["lastModifiedDateTime asc"]
-                )
-                request_config = PagesRequestBuilder.PagesRequestBuilderGetRequestConfiguration(
-                    query_parameters=query_params
-                )
-
-            async with self.rate_limiter:
-                try:
-                    pages_response = await self._safe_api_call(
-                        self.client.sites.by_site_id(encoded_site_id).pages.get(
-                            request_configuration=request_config
-                        )
-                    )
-
-                except Exception as pages_error:
-                    if any(term in str(pages_error).lower() for term in [HttpStatusCode.FORBIDDEN.value, "accessdenied", HttpStatusCode.NOT_FOUND.value, "notfound"]):
-                        self.logger.debug(f"Pages not accessible for site {site_id}: {pages_error}")
-                        return
-                    else:
-                        raise pages_error
-
-            if not pages_response or not pages_response.value:
-                self.logger.debug(f"No pages found for site {site_id}")
-                # Still update sync point even if no pages found
-                await self.page_sync_point.update_sync_point(
-                    sync_point_key,
-                    sync_point_data={"lastSyncTime": sync_start_time}
-                )
-                return
-
-            pages = pages_response.value
-            self.logger.debug(f"Found {len(pages)} pages in site")
-
-            pages_processed_count = 0
-
-            for page in pages:
-                try:
-                    page_id = getattr(page, 'id', None)
-                    page_name = getattr(page, 'title', getattr(page, 'name', 'unknown'))
-
-                    if not page_id:
-                        self.logger.debug(f"Skipping page with missing ID in site {site_id}")
-                        continue
-
-                    # Apply date filters
-                    if not self._pass_page_date_filters(page):
-                        self.logger.debug(f"⏭️ Skipping page (date filter) '{page_id}' {page_name}")
-                        continue
-
-                    # Check the 'created_by' field to skip System Account created pages
-                    is_system_page = False
-                    created_by = getattr(page, 'created_by', None)
-
-                    if created_by:
-                        user_identity = getattr(created_by, 'user', None)
-                        display_name = getattr(user_identity, 'display_name', '').lower() if user_identity else ''
-
-                        if display_name == 'system account':
-                            is_system_page = True
-
-                    if is_system_page:
-                        self.logger.info(f"⏭️ Skipping System Account/Template page: '{page_name}'")
-                        continue
-
-                    existing_record = await self.data_entities_processor.get_record_by_external_id(
-                        self.connector_id, page_id
-                    )
-
-                    is_new = existing_record is None
-                    is_updated = False
-                    metadata_changed = False
-                    content_changed = False
-
-                    if existing_record:
-                        # Use eTag for change detection (same pattern as drive items)
-                        current_etag = getattr(page, 'e_tag', None)
-                        if existing_record.external_revision_id != current_etag:
-                            is_updated = True
-                            content_changed = True
-
-
-                    page_record = await self._create_page_record(page, site_id, site_name, existing_record)
-
-                    if page_record:
-                        permissions = await self._get_page_permissions(site_id, page.id)
-                        if not self.indexing_filters.is_enabled(IndexingFilterKey.PAGES, default=True):
-                            page_record.indexing_status = ProgressStatus.AUTO_INDEX_OFF.value
-
-                        yield (page_record, permissions, RecordUpdate(
-                            record=page_record,
-                            is_new=is_new,
-                            is_updated=is_updated,
-                            is_deleted=False,
-                            metadata_changed=metadata_changed,
-                            content_changed=content_changed,
-                            permissions_changed=False,
-                            new_permissions=permissions
-                        ))
-                        self.stats['pages_processed'] += 1
-                        pages_processed_count += 1
-
-                except Exception as page_error:
-                    page_name = getattr(page, 'title', getattr(page, 'name', 'unknown'))
-                    self.logger.warning(f"Error processing page '{page_name}': {page_error}")
-                    continue
-
-            # ✅ Save sync point with the time we captured BEFORE starting
-            await self.page_sync_point.update_sync_point(
-                sync_point_key,
-                sync_point_data={"lastSyncTime": sync_start_time}
-            )
-            self.logger.info(f"✅ Processed {pages_processed_count} pages for site {site_name}")
-
+            response = await self._graph_read(builder.get)
+            while response is not None:
+                pages.extend(response.value or [])
+                next_link = getattr(response, 'odata_next_link', None)
+                if not next_link:
+                    break
+                response = await self._graph_read(builder.with_url(next_link).get)
         except Exception as e:
-            self.logger.error(f"❌ Error processing pages for site {site_id}: {e}")
-            # Don't update sync point on error - will retry from last successful point
+            self.logger.warning(f"⚠️ Could not list the pages of site {site_id}: {e}")
+            return None
+        return pages
+
+    async def _remove_deleted_pages(self, site_id: str, listed_page_ids: set[str]) -> None:
+        """Remove the stored pages of a site that its complete page listing no longer has.
+
+        One the source still has is noted kept for a full sync in progress, unless the date filters or the
+        system-page rule now exclude it, as they exclude a listed page.
+        """
+        stored = []
+        after_key = None
+        while True:
+            page = await self.data_entities_processor.get_records_in_record_group(
+                self.connector_id, site_id, 500, after_key=after_key
+            )
+            stored.extend(page)
+            if len(page) < 500:
+                break
+            after_key = page[-1].id
+        pages = self.client.sites.by_site_id(self._construct_site_url(site_id)).pages
+        for record in stored:
+            if record.record_type != RecordType.SHAREPOINT_PAGE or record.external_record_id in listed_page_ids:
+                continue
+            # Out of the listing is a candidate; only Graph's 404 for the page itself removes it.
+            gone, source_page = await self._graph_probe(
+                lambda p=record.external_record_id: pages.by_base_site_page_id(p).get()
+            )
+            if gone:
+                self.logger.info(f"🗑️ Page {record.record_name} is gone at the source; removing it")
+                await self.data_entities_processor.on_record_deleted(record_id=record.id)
+            elif source_page is None or self._page_in_scope(source_page):
+                self.data_entities_processor.note_kept_records(self.connector_id, [record.id])
+
+    def _page_in_scope(self, page: SitePage) -> bool:
+        return self._pass_page_date_filters(page) and not self._is_system_page(page)
+
+    @staticmethod
+    def _is_system_page(page: SitePage) -> bool:
+        created_by = getattr(page, 'created_by', None)
+        user_identity = getattr(created_by, 'user', None) if created_by else None
+        display_name = getattr(user_identity, 'display_name', '') or '' if user_identity else ''
+        return display_name.lower() == 'system account'
+
+    async def _process_site_pages(self, site_id: str, site_name: str, modified_after: Optional[str] = None, modified_before: Optional[str] = None, created_after: Optional[str] = None, created_before: Optional[str] = None) -> AsyncGenerator[Tuple[Record, List[Permission], RecordUpdate], None]:
+        """The site's pages: new and changed ones (by eTag), and deletions once the listing is complete."""
+        pages = await self._list_site_pages(site_id)
+        if pages is None:
+            self._health.skipped(f"pages of site {site_id}", "listing failed")
+            return
+
+        pages_scope = await self._get_site_pages_scope(site_id)
+        listed: set[str] = set()
+        pages_processed_count = 0
+        for page in pages:
+            page_id = getattr(page, 'id', None)
+            page_name = getattr(page, 'title', getattr(page, 'name', 'unknown'))
+            if not page_id:
+                continue
+            listed.add(page_id)
+            if not self._page_in_scope(page):
+                continue
+
+            existing_record = await self.data_entities_processor.get_record_by_external_id(self.connector_id, page_id)
+            is_new = existing_record is None
+            is_updated = bool(existing_record) and existing_record.external_revision_id != getattr(page, 'e_tag', None)
+
+            page_access = await self._get_page_access(site_id, page_id, pages_scope)
+            if page_access is None:
+                self._health.skipped(f"permissions of page {page_name}", "unreadable")
+                if not existing_record or not is_updated:
+                    continue
+            page_record = await self._create_page_record(page, site_id, site_name, existing_record)
+            if not page_record:
+                self._health.skipped(f"page {page_name}", "could not be mapped to a record")
+                continue
+            if page_access is None:
+                # An edit is still synced; the page keeps its stored access and inheritance.
+                page_record.inherit_permissions = await self._inheritance_when_unreadable(
+                    CollectionNames.RECORDS.value, existing_record.id
+                )
+                permissions = []
+            else:
+                page_record.inherit_permissions, permissions = page_access
+            if not self.indexing_filters.is_enabled(IndexingFilterKey.PAGES, default=True):
+                page_record.indexing_status = ProgressStatus.AUTO_INDEX_OFF.value
+
+            yield (page_record, permissions, RecordUpdate(
+                record=page_record,
+                is_new=is_new,
+                is_updated=is_updated,
+                is_deleted=False,
+                metadata_changed=is_updated,
+                content_changed=is_updated,
+                permissions_changed=page_access is not None,
+                new_permissions=permissions,
+                permissions_known=page_access is not None,
+                stored_indexing_status=existing_record.indexing_status if existing_record else None,
+            ))
+            self.stats['pages_processed'] += 1
+            pages_processed_count += 1
+
+        yield DRIVE_CHECKPOINT
+        await self._remove_deleted_pages(site_id, listed)
+        self.logger.info(f"✅ Processed {pages_processed_count} pages for site {site_name}")
 
     async def _create_page_record(self, page: SitePage, site_id: str, site_name: str, existing_record: Optional[SharePointPageRecord] = None) -> Optional[SharePointPageRecord]:
         """
@@ -2135,56 +3584,36 @@ class SharePointConnector(BaseConnector):
                 inherit_permissions=True,
                 semantic_metadata=metadata,
                 preview_renderable=False,
+                authored_by=source_person(getattr(page, 'created_by', None)),
+                last_modified_by=source_person(getattr(page, 'last_modified_by', None)),
             )
 
         except Exception as e:
             self.logger.debug(f"❌ Error creating page record: {e}")
             return None
 
-    def _pass_page_date_filters(self, page: SitePage) -> bool:
-        """
-        Checks if the SitePage passes the configured CREATED and MODIFIED date filters.
-        Client-side filtering since SharePoint Pages API may have limited $filter support.
+    def _pass_page_date_filters(self, page: SitePage, filters: FilterCollection | None = None) -> bool:
+        """Whether the SitePage passes the CREATED and MODIFIED date filters (the run's own unless ``filters`` are
+        given). Client-side filtering since SharePoint Pages API may have limited $filter support."""
+        return self._dates_pass(
+            self._parse_datetime(getattr(page, 'created_date_time', None)),
+            self._parse_datetime(getattr(page, 'last_modified_date_time', None)),
+            filters if filters is not None else self.sync_filters,
+        )
 
-        Args:
-            page: SitePage object from Microsoft Graph API
-
-        Returns:
-            bool: True if page passes all date filters, False otherwise
-        """
-        # 1. Check Created Date Filter
-        created_filter = self.sync_filters.get(SyncFilterKey.CREATED)
-        if created_filter:
-            created_after_iso, created_before_iso = created_filter.get_datetime_iso()
-
-            item_ts = self._parse_datetime(getattr(page, 'created_date_time', None))
-            start_ts = self._parse_datetime(created_after_iso)
-            end_ts = self._parse_datetime(created_before_iso)
-
-            if item_ts is not None:
-                if start_ts and item_ts < start_ts:
-                    return False
-                if end_ts and item_ts > end_ts:
-                    return False
-
-        # 2. Check Modified Date Filter
-        modified_filter = self.sync_filters.get(SyncFilterKey.MODIFIED)
-        if modified_filter:
-            modified_after_iso, modified_before_iso = modified_filter.get_datetime_iso()
-
-            item_ts = self._parse_datetime(getattr(page, 'last_modified_date_time', None))
-            start_ts = self._parse_datetime(modified_after_iso)
-            end_ts = self._parse_datetime(modified_before_iso)
-
-            if item_ts is not None:
-                if start_ts and item_ts < start_ts:
-                    return False
-                if end_ts and item_ts > end_ts:
-                    return False
-
+    def _dates_pass(self, created_ms: int | None, modified_ms: int | None, filters: FilterCollection) -> bool:
+        """Whether these creation and modification times (epoch ms) pass the date filters; an unknown one passes."""
+        for key, ts in ((SyncFilterKey.CREATED, created_ms), (SyncFilterKey.MODIFIED, modified_ms)):
+            date_filter = filters.get(key)
+            if not date_filter or ts is None:
+                continue
+            after_iso, before_iso = date_filter.get_datetime_iso()
+            start_ts, end_ts = self._parse_datetime(after_iso), self._parse_datetime(before_iso)
+            if (start_ts and ts < start_ts) or (end_ts and ts > end_ts):
+                return False
         return True
 
-    def _pass_site_ids_filters(self, site_id: str) -> bool:
+    def _pass_site_ids_filters(self, site_id: str, filters: FilterCollection | None = None) -> bool:
         """
         Checks if the site passes the configured site IDs filter.
 
@@ -2199,7 +3628,7 @@ class SharePointConnector(BaseConnector):
             True if the site should be synced, False if it should be skipped
         """
         # Get the site IDs filter
-        site_ids_filter = self.sync_filters.get(SyncFilterKey.SITE_IDS)
+        site_ids_filter = (filters if filters is not None else self.sync_filters).get(SyncFilterKey.SITE_IDS)
 
         # If no filter configured or filter is empty, allow all sites
         if site_ids_filter is None or site_ids_filter.is_empty():
@@ -2230,7 +3659,7 @@ class SharePointConnector(BaseConnector):
         self.logger.warning(f"Unknown filter operator '{operator_str}' for SITE_IDS filter, allowing site")
         return True
 
-    def _pass_drive_key_filters(self, drive_key: str) -> bool:
+    def _pass_drive_key_filters(self, drive_key: str, filters: FilterCollection | None = None) -> bool:
         """
         Checks if the drive passes the configured drive IDs filter.
 
@@ -2245,7 +3674,7 @@ class SharePointConnector(BaseConnector):
             True if the drive should be synced, False if it should be skipped
         """
         # Get the drive IDs filter
-        drive_ids_filter = self.sync_filters.get(SyncFilterKey.DRIVE_IDS)
+        drive_ids_filter = (filters if filters is not None else self.sync_filters).get(SyncFilterKey.DRIVE_IDS)
 
         # If no filter configured or filter is empty, allow all drives
         if drive_ids_filter is None or drive_ids_filter.is_empty():
@@ -2354,679 +3783,127 @@ class SharePointConnector(BaseConnector):
 
         return modified_after, modified_before, created_after, created_before
 
-    async def _get_sharepoint_access_token(self, resource_host: str = None) -> Optional[str]:
-        """Get access token for SharePoint REST API."""
-        from azure.identity.aio import CertificateCredential, ClientSecretCredential
+    async def _get_sharepoint_access_token(
+        self, resource_host: str = None, *, raise_errors: bool = False
+    ) -> Optional[str]:
+        """An app-only token for SharePoint REST on a host (default: the tenant's SharePoint domain).
 
+        The connector's credential keeps its tokens until they are close to expiring, so this asks the
+        token endpoint once per host per hour instead of once per SharePoint call. A failure returns None,
+        or with ``raise_errors`` is raised as it came, so the caller can tell its cause.
+        """
+        parsed = urllib.parse.urlparse(resource_host or self.sharepoint_domain or "")
+        host = parsed.hostname or (self.sharepoint_domain or "").replace('https://', '').replace('http://', '').strip('/')
+        resource = f"https://{host}"
         try:
-            # Use the same authentication method as the main Graph API client
-            if self.certificate_path:
-                # Certificate-based authentication
-                async with CertificateCredential(
-                    tenant_id=self.tenant_id,
-                    client_id=self.client_id,
-                    certificate_path=self.certificate_path,
-                    password=self.certificate_password  # Will be None if no password
-                ) as credential:
-                    self.logger.debug("Using CertificateCredential for SharePoint REST API")
-
-                    # Parse domain to ensure correct format
-                    parsed = None
-                    if resource_host:
-                        parsed = urllib.parse.urlparse(resource_host)
-                    else:
-                        parsed = urllib.parse.urlparse(self.sharepoint_domain)
-
-                    if parsed.hostname:
-                        resource_host = parsed.hostname
-                    else:
-                        resource_host = self.sharepoint_domain.replace('https://', '').replace('http://', '').strip('/')
-
-                    # Construct SharePoint resource URL
-                    resource = f"https://{resource_host}"
-
-                    self.logger.debug(f"Requesting SharePoint token for resource: {resource}/.default")
-
-                    # Request token specifically for SharePoint API (NOT Graph API)
-                    token = await credential.get_token(f"{resource}/.default")
-
-                    self.logger.info("✅ Successfully obtained SharePoint access token")
-
-                    return token.token
-
-            elif self.client_secret:
-                # Client secret authentication
-                async with ClientSecretCredential(
-                    tenant_id=self.tenant_id,
-                    client_id=self.client_id,
-                    client_secret=self.client_secret
-                ) as credential:
-                    self.logger.debug("Using ClientSecretCredential for SharePoint REST API")
-
-                    # Parse domain to ensure correct format
-                    parsed = None
-                    if resource_host:
-                        parsed = urllib.parse.urlparse(resource_host)
-                    else:
-                        parsed = urllib.parse.urlparse(self.sharepoint_domain)
-
-                    if parsed.hostname:
-                        resource_host = parsed.hostname
-                    else:
-                        resource_host = self.sharepoint_domain.replace('https://', '').replace('http://', '').strip('/')
-
-                    # Construct SharePoint resource URL
-                    resource = f"https://{resource_host}"
-
-                    self.logger.debug(f"Requesting SharePoint token for resource: {resource}/.default")
-
-                    # Request token specifically for SharePoint (NOT Graph API)
-                    token = await credential.get_token(f"{resource}/.default")
-
-                    self.logger.info("✅ Successfully obtained SharePoint access token")
-
-                    return token.token
-            else:
-                self.logger.error("❌ No valid authentication method available (neither certificate nor client secret)")
-                return None
-
-        except CredentialUnavailableError as credential_error:
-            sanitized_error = sanitize_azure_error(credential_error)
-            self.logger.error(
-                f"❌ SharePoint credential unavailable for token request: {sanitized_error}"
-            )
-            self.logger.error(
-                f"   Resource URL: {resource if 'resource' in locals() else 'N/A'}"
-            )
-            await self.notify(
-                type=NotificationType.CONNECTOR_AUTH_ERROR,
-                severity=NotificationSeverity.ERROR,
-                title="SharePoint authentication failed",
-                message=(
-                    "Unable to authenticate using current credentials. Please verify the connector authentication credentials."
-                ),
-                recipient_user_ids=[self.created_by],
-            )
-            return None
-        except ClientAuthenticationError as auth_error:
-            sanitized_error = sanitize_azure_error(auth_error)
-            title, message = get_sharepoint_auth_notification(auth_error)
-            self.logger.error(f"❌ Error getting SharePoint token: {sanitized_error}")
-            self.logger.error(
-                f"   Resource URL: {resource if 'resource' in locals() else 'N/A'}"
-            )
-            await self.notify(
-                type=NotificationType.CONNECTOR_AUTH_ERROR,
-                severity=NotificationSeverity.ERROR,
-                title=title,
-                message=message,
-                recipient_user_ids=[self.created_by],
-            )
-            return None
-        except Exception as e:
-            sanitized_error = sanitize_azure_error(e)
-            self.logger.error(
-                f"❌ Unexpected error getting SharePoint token: {sanitized_error}"
-            )
-            self.logger.error(
-                f"   Resource URL: {resource if 'resource' in locals() else 'N/A'}"
-            )
-            await self.notify(
-                type=NotificationType.CONNECTOR_AUTH_ERROR,
-                severity=NotificationSeverity.ERROR,
-                title="SharePoint authentication Failed",
-                message=(
-                    "Unable to acquire a SharePoint access token. Please verify SharePoint host URL "
-                    "and connector authentication credentials."
-                ),
-                recipient_user_ids=[self.created_by],
-            )
+            return (await self.credential.get_token(f"{resource}/.default")).token
+        except Exception as error:
+            self.logger.error(f"❌ Failed to get a SharePoint token for {resource}: {sanitize_azure_error(error)}")
+            await self._notify_token_failure(*self._token_failure_notice(error, for_sharepoint=True))
+            if raise_errors:
+                raise
             return None
 
-    async def _get_site_permissions(self, site_id: str) -> List[Permission]:
-        permissions_dict = {} # Key: Email, Value: Permission Object
+    @staticmethod
+    def _token_failure_notice(error: Exception, *, for_sharepoint: bool) -> tuple[str, str]:
+        """The title and message of the notice telling the connector's creator a token request failed.
 
-        try:
-            # 1. Get Site URL from your existing cache
-            site_metadata = self.site_cache.get(site_id)
-            if not site_metadata or not site_metadata.site_url:
-                self.logger.error(f"❌ Site metadata/URL not found for {site_id}")
-                return []
+        ``for_sharepoint`` says the token was for the SharePoint host rather than Microsoft Graph, so only
+        then can the SharePoint host URL be to blame.
+        """
+        if isinstance(error, (ServiceRequestError, ServiceResponseError)):
+            return (
+                "SharePoint could not reach Microsoft",
+                "Unable to reach Microsoft to get an access token. This is usually a temporary network problem, "
+                "not a problem with the connector's settings. If it keeps happening, check that the PipesHub "
+                "server can reach login.microsoftonline.com.",
+            )
+        if isinstance(error, CredentialUnavailableError):
+            return (
+                "SharePoint authentication failed",
+                "Unable to authenticate using current credentials. Please verify the connector authentication credentials.",
+            )
+        if not for_sharepoint:
+            return (
+                "SharePoint authentication failed",
+                describe_sign_in_error(error) or "Unable to acquire a Microsoft Graph access token. Please verify "
+                "the connector authentication credentials.",
+            )
+        if isinstance(error, ClientAuthenticationError):
+            return get_sharepoint_auth_notification(error)
+        return (
+            "SharePoint authentication Failed",
+            "Unable to acquire a SharePoint access token. Please verify SharePoint host URL "
+            "and connector authentication credentials.",
+        )
 
-            site_url = site_metadata.site_url
+    async def _notify_token_failure(self, title: str, message: str) -> None:
+        if self._token_failure_notified:
+            return
+        self._token_failure_notified = True
+        await self.notify(
+            type=NotificationType.CONNECTOR_AUTH_ERROR,
+            severity=NotificationSeverity.ERROR,
+            title=f"{self.display_name}: {title}",
+            message=message,
+            recipient_user_ids=[self.created_by],
+        )
 
-            self.logger.info(f"🔍 Getting site permissions for site ({site_url})")
 
-            # 2. Get SharePoint REST Token
-            access_token = await self._get_sharepoint_access_token()
+    async def _sharepoint_rest_pages(self, url: str, *, follow_next: bool = False) -> AsyncGenerator[dict, None]:
+        """The ``d`` body of a SharePoint REST GET; with ``follow_next``, of every page of the collection.
+
+        Raises on any answer but 200, so a failed read can't pass for "nothing is unique".
+        Callers must exhaust the generator so its HTTP client is closed.
+        """
+        host = urlparse(url).netloc
+        next_url: str | None = url
+        async with httpx.AsyncClient(timeout=30.0) as http_client:
+            while next_url:
+                if urlparse(next_url).netloc != host:
+                    # The bearer token is for this host only.
+                    raise RuntimeError(f"SharePoint REST paged to another host: {urlparse(next_url).netloc}")
+                payload = (await self._sharepoint_rest_get(http_client, next_url, host)).json()
+                body = payload.get('d', {})
+                yield body
+                next_url = (body.get('__next') or payload.get('odata.nextLink')) if follow_next else None
+
+    async def _sharepoint_rest_get(self, http_client: httpx.AsyncClient, url: str, host: str) -> httpx.Response:
+        """A SharePoint REST GET with a current token, tried again after throttling, a dropped connection,
+        or a 401 (a token that expired while a long listing ran)."""
+        attempt = 1
+        while True:
+            access_token = await self._get_sharepoint_access_token(resource_host=f"https://{host}")
             if not access_token:
-                self.logger.warning("❌ Could not get SharePoint access token")
-                return []
-
-            # Helper to check if user exists to avoid downgrading WRITE to READ
-            def add_or_update_permission(user_email, user_id, perm_type) -> None:
-                if not user_email:
-                    return
-
-                # If user exists and is already WRITE, don't downgrade to READ
-                if user_email in permissions_dict:
-                    if permissions_dict[user_email].type == PermissionType.WRITE:
-                        return
-
-                permissions_dict[user_email] = Permission(
-                    external_id=str(user_id),
-                    email=user_email,
-                    type=perm_type,
-                    entity_type=EntityType.USER
-                )
-
-            # Security Group Type constant (Pricipal type=4 means Security group) done to pass lint checks
-            SECURITY_GROUP_TYPE = 4
-
-            # ==================================================================
-            # STEP 1 & 2: Process Associated Groups (Owners & Members) -> WRITE
-            # ==================================================================
-            for group_type in ['associatedownergroup', 'associatedmembergroup']:
-                sp_users = await self._get_sharepoint_group_users(site_url, group_type, access_token)
-                for sp_user in sp_users:
-                    login_name = sp_user.get('LoginName', '')
-
-                    # CASE A: It's an M365 Group (The "True" Team)
-                    if 'federateddirectoryclaimprovider' in login_name:
-                        # Extract GUID
-                        match = re.search(r'([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})', login_name)
-                        if match:
-                            group_id = match.group(1)
-                            group_title = sp_user.get('Title', 'M365 Group')
-
-                            # Create edge with the M365 group itself instead of expanding members
-                            group_key = f"M365_GROUP_{group_id}"
-
-                            self.logger.info(f"      🔵 Found M365 Group: {group_title} (ID: {group_id})")
-
-                            permissions_dict[group_key] = Permission(
-                                external_id=group_id,
-                                email=None,
-                                type=PermissionType.WRITE,
-                                entity_type=EntityType.GROUP
-                            )
-
-                    # CASE B: It's the "Everyone" Claim (Public Site)
-                    elif 'spo-grid-all-users' in login_name:
-                        self.logger.info(f"🌍 Site {site_id} is Public (Everyone claim found)")
-                        # Add org relation for public sites
-                        permissions_dict['ORGANIZATION_ACCESS'] = Permission(
-                            type=PermissionType.READ, # Default to READ for public access
-                            entity_type=EntityType.ORG,
-                            external_id=self.data_entities_processor.org_id
-                        )
-
-                    # CASE C: It's an AD Security Group (PrincipalType == 4)
-                    elif sp_user.get('PrincipalType') == SECURITY_GROUP_TYPE:
-                        # Security Group LoginNames often look like: "c:0t.c|tenant|32537252-0676-4c47-a372-2d93563456"
-                        # We need to extract that GUID at the end.
-                        group_title = sp_user.get('Title', 'Security Group')
-                        self.logger.info(f"🔒 Found Security Group: {group_title} ({login_name})")
-
-                        # Regex to capture the GUID after 'tenant|'
-                        match = re.search(r'\|tenant\|([0-9a-fA-F-]{36})', login_name)
-
-                        if match:
-                            group_id = match.group(1)
-
-                            # This ID is a virtual claim, not a real Graph Group.
-                            if group_id == '9908e57b-4444-4a0e-af96-e8ca83c0a0e5':
-                                self.logger.info("     -> Found 'Everyone except external users' claim. Skipping.")
-                                continue
-
-                            self.logger.info(f"   -> Extracted Group ID: {group_id}")
-
-                            # Create edge with the Security group itself instead of expanding members
-                            group_key = f"SECURITY_GROUP_{group_id}"
-
-                            permissions_dict[group_key] = Permission(
-                                external_id=group_id,
-                                email=None,
-                                type=PermissionType.WRITE,
-                                entity_type=EntityType.GROUP
-                            )
-                        else:
-                            self.logger.warning(f"   -> ⚠️ Could not extract GUID from Security Group LoginName: {login_name}")
-
-                    # CASE D: It's a direct individual user (Rare in modern sites, but possible)
-                    elif sp_user.get('PrincipalType') == 1: # 1 = User
-                        email = sp_user.get('Email') or sp_user.get('UserPrincipalName')
-                        add_or_update_permission(email, sp_user.get('Id'), PermissionType.WRITE)
-
-            # ==================================================================
-            # STEP 3: Process Explicit Visitors -> READ
-            # ==================================================================
-            visitors = await self._get_sharepoint_group_users(site_url, 'associatedvisitorgroup', access_token)
-
-            # The standard GUID for "Everyone except external users"
-            EVERYONE_EXCEPT_EXTERNAL_ID = '9908e57b-4444-4a0e-af96-e8ca83c0a0e5'
-
-            for v in visitors:
-                login_name = v.get('LoginName', '')
-                principal_type = v.get('PrincipalType')
-                title = v.get('Title', '')
-
-                # CASE A: Standard User (Type 1)
-                if principal_type == 1:
-                    email = v.get('Email') or v.get('UserPrincipalName')
-                    add_or_update_permission(email, v.get('Id'), PermissionType.READ)
-
-                # CASE B: M365 Group in visitors
-                elif 'federateddirectoryclaimprovider' in login_name:
-                    match = re.search(r'([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})', login_name)
-                    if match:
-                        group_id = match.group(1)
-                        group_key = f"M365_GROUP_{group_id}"
-
-                        self.logger.info(f"      🔵 Found M365 Group in visitors: {title} (ID: {group_id})")
-
-                        permissions_dict[group_key] = Permission(
-                            external_id=group_id,
-                            email=None,
-                            type=PermissionType.READ,
-                            entity_type=EntityType.GROUP
-                        )
-
-                # CASE C: "Everyone" Claims (Modern)
-                elif 'spo-grid-all-users' in login_name or 'c:0(.s|true' in login_name:
-                    self.logger.info(f"🌍 Site {site_id} is Public (Everyone claim found)")
-                    permissions_dict['ORGANIZATION_ACCESS'] = Permission(
-                        type=PermissionType.READ,
-                        entity_type=EntityType.ORG,
-                        external_id=self.data_entities_processor.org_id
-                    )
-
-                # CASE D: Security Groups (Type 4)
-                elif principal_type == SECURITY_GROUP_TYPE:
-                    # Check GUID or Title for "Everyone except external users"
-                    if EVERYONE_EXCEPT_EXTERNAL_ID in login_name or 'Everyone except external users' in title:
-                        self.logger.info(f"🌍 Site {site_id} is Public ('Everyone' Group found)")
-                        permissions_dict['ORGANIZATION_ACCESS'] = Permission(
-                            type=PermissionType.READ,
-                            entity_type=EntityType.ORG,
-                            external_id=self.data_entities_processor.org_id
-                        )
-                    else:
-                        # Handle other security groups in visitors
-                        self.logger.info(f"      🔒 Found Security Group in visitors: {title} ({login_name})")
-                        match = re.search(r'\|tenant\|([0-9a-fA-F-]{36})', login_name)
-                        if match:
-                            group_id = match.group(1)
-                            group_key = f"SECURITY_GROUP_{group_id}"
-
-                            self.logger.info(f"         -> Extracted Group ID: {group_id}")
-
-                            permissions_dict[group_key] = Permission(
-                                external_id=group_id,
-                                email=None,
-                                type=PermissionType.READ,
-                                entity_type=EntityType.GROUP
-                            )
-                        else:
-                            self.logger.warning(f"         -> ⚠️ Could not extract GUID from Security Group LoginName: {login_name}")
-
-            # ==================================================================
-            # STEP 4: Process Custom SharePoint Groups -> GROUP entity type
-            # ==================================================================
-            self.logger.info("📋 Fetching custom SharePoint groups")
-            custom_groups = await self._get_custom_sharepoint_groups(site_url, access_token)
-            self.logger.info(f"   Found {len(custom_groups)} custom groups")
-
-            for group in custom_groups:
-                group_id = group.get('id')
-                group_title = group.get('title', '')
-                permission_level = group.get('permission_level', PermissionType.READ)
-
-                # Create a unique key for the group (use group_id as identifier)
-                group_key = f"GROUP_{group_id}"
-
-                # Skip if already processed (avoid duplicating default groups)
-                if group_key in permissions_dict:
-                    self.logger.debug(f"      Skipping already processed group: {group_title}")
-                    continue
-
-                self.logger.info(f"    👥 Found custom group: {group_title} (ID: {group_id}, Permission: {permission_level.value})")
-
-                # Add group permission with entity type GROUP
-                # Use site_id-group_id format to match the format used elsewhere (line 2924)
-                unique_group_id = f"{site_id}-{group_id}"
-
-                permissions_dict[group_key] = Permission(
-                    external_id=unique_group_id,
-                    email=None,  # Groups don't have emails in SharePoint
-                    type=permission_level,
-                    entity_type=EntityType.GROUP
-                )
-
-            self.logger.info(f"Found {len(permissions_dict)} unique permissions for site {site_id}")
-            return list(permissions_dict.values())
-
-        except Exception as e:
-            self.logger.error(f"❌ Error resolving site permissions: {e}")
-            return []
-
-    async def _get_sharepoint_group_users(self, site_url: str, group_type: str, access_token: str) -> List[dict]:
-        """
-        Fetches users/groups from the associated SharePoint security groups.
-        group_type options: 'associatedownergroup', 'associatedmembergroup', 'associatedvisitorgroup'
-        """
-
-        # Construct the endpoint: e.g. .../sites/MySite/_api/web/associatedownergroup/users
-        endpoint = f"{site_url}/_api/web/{group_type}/users"
-
-        headers = {
-            "Authorization": f"Bearer {access_token}",
-            "Accept": "application/json;odata=verbose"
-        }
-
-        try:
-            self.logger.debug(f"📡 Fetching SharePoint group: {group_type}")
-
-            async with aiohttp.ClientSession() as session:
-                async with session.get(endpoint, headers=headers) as response:
-                    if response.status == HTTPStatus.OK:
-                        data = await response.json()
-                        results = data.get('d', {}).get('results', [])
-                        self.logger.debug(f"✅ Found {len(results)} entries in {group_type}")
-                        return results
-                    else:
-                        # 404 is common if the group is empty/doesn't exist (e.g. no visitors)
-                        if response.status != HTTPStatus.NOT_FOUND:
-                            error_text = await response.text()
-                            self.logger.warning(f"⚠️ Failed to fetch {group_type}: {response.status} - {error_text}")
-                        return []
-
-        except Exception as e:
-            self.logger.error(f"❌ Error in _get_sharepoint_group_users: {e}")
-            return []
-
-    async def _get_custom_sharepoint_groups(self, site_url: str, access_token: str) -> List[dict]:
-        """
-        Fetches custom SharePoint groups via role assignments API.
-        This includes groups that are not part of the default associated groups.
-        Returns list of dicts with group info: {'id', 'title', 'login_name', 'permission_level'}
-        """
-        # Construct the endpoint to get role assignments
-        endpoint = f"{site_url}/_api/web/roleassignments?$expand=RoleDefinitionBindings,Member"
-
-        headers = {
-            "Authorization": f"Bearer {access_token}",
-            "Accept": "application/json;odata=verbose"
-        }
-
-        SHAREPOINT_GROUP_TYPE = 8
-
-        try:
-            self.logger.debug("📡 Fetching custom SharePoint groups via role assignments")
-
-            async with aiohttp.ClientSession() as session:
-                async with session.get(endpoint, headers=headers) as response:
-                    if response.status == HTTPStatus.OK:
-                        data = await response.json()
-                        results = data.get('d', {}).get('results', [])
-
-                        custom_groups = []
-                        for assignment in results:
-                            member = assignment.get('Member', {})
-                            principal_type = member.get('PrincipalType')
-
-                            # PrincipalType 8 = SharePoint Group
-                            if principal_type == SHAREPOINT_GROUP_TYPE:
-                                login_name = member.get('LoginName', '')
-                                title = member.get('Title', '')
-                                group_id = member.get('Id')
-
-                                # Get permission level (highest level if multiple)
-                                role_bindings = assignment.get('RoleDefinitionBindings', {}).get('results', [])
-                                permission_levels = [r.get('Name', '') for r in role_bindings]
-
-                                # Determine permission type based on role name
-                                perm_type = PermissionType.READ
-                                if any(level in ['Full Control', 'Design'] for level in permission_levels):
-                                    perm_type = PermissionType.OWNER
-                                elif any(level in ['Edit', 'Contribute'] for level in permission_levels):
-                                    perm_type = PermissionType.WRITE
-
-                                custom_groups.append({
-                                    'id': group_id,
-                                    'title': title,
-                                    'login_name': login_name,
-                                    'permission_level': perm_type
-                                })
-
-                        self.logger.debug(f"✅ Found {len(custom_groups)} custom SharePoint groups")
-                        return custom_groups
-                    else:
-                        error_text = await response.text()
-                        self.logger.warning(f"⚠️ Failed to fetch role assignments: {response.status} - {error_text}")
-                        return []
-
-        except Exception as e:
-            self.logger.error(f"❌ Error in _get_custom_sharepoint_groups: {e}")
-            return []
-
-    async def _fetch_graph_group_members(self, group_id: str, is_owner: bool = False) -> List[dict]:
-        """
-        Fetches ALL user members from an M365 Group via Graph API, handling pagination.
-        """
-        users = []
-        try:
-            self.logger.debug(f"🔍 Expanding M365 Group {group_id} (Is Owner: {is_owner})")
-
-            # 1. Initial Request
-            if is_owner:
-                response = await self.client.groups.by_group_id(group_id).owners.get()
-            else:
-                response = await self.client.groups.by_group_id(group_id).transitive_members.get()
-
-            # 2. Pagination Loop
-            while response:
-                # Process current page
-                if response.value:
-                    for item in response.value:
-                        # Extract user details (same logic as before)
-                        odata_type = getattr(item, 'odata_type', '').lower()
-
-                        # We only want real users (#microsoft.graph.user)
-                        if 'user' in odata_type or hasattr(item, 'user_principal_name'):
-                            email = getattr(item, 'mail', None) or getattr(item, 'user_principal_name', None)
-                            user_id = getattr(item, 'id', None)
-
-                            if email and user_id:
-                                users.append({
-                                    'id': user_id,
-                                    'email': email,
-                                    'name': getattr(item, 'display_name', 'Unknown')
-                                })
-
-                # Check if there is a next page
-                next_link = getattr(response, 'odata_next_link', None)
-
-                if next_link:
-                    self.logger.debug(f"🔄 Fetching next page for group {group_id}...")
-                    if is_owner:
-                        # Use .with_url() to fetch the exact next page URL
-                        response = await self.client.groups.by_group_id(group_id).owners.with_url(next_link).get()
-                    else:
-                        response = await self.client.groups.by_group_id(group_id).transitive_members.with_url(next_link).get()
-                else:
-                    # No more pages
-                    response = None
-
-            self.logger.info(f"✅ Extracted {len(users)} unique users from M365 Group {group_id}")
-            return users
-
-        except Exception as e:
-            self.logger.warning(f"⚠️ Failed to expand M365 Group {group_id}: {e}")
-            return users # Return whatever we found so far
-
-    async def _get_drive_permissions(self, site_id: str, drive_id: str) -> List[Permission]:
-        """Get permissions for a document library."""
-        try:
-            permissions = []
-            encoded_site_id = self._construct_site_url(site_id)
-
-            async with self.rate_limiter:
-                # Use the correct Graph API structure for drive permissions
-                # For SharePoint, we need to get the root item first, then its permissions
-                root_item = await self._safe_api_call(
-                    self.client.sites.by_site_id(encoded_site_id).drives.by_drive_id(drive_id).root.get()
-                )
-                if root_item:
-                    perms_response = await self._safe_api_call(
-                        self.client.sites.by_site_id(encoded_site_id).drives.by_drive_id(drive_id).items.by_drive_item_id(root_item.id).permissions.get()
-                    )
-                else:
-                    perms_response = None
-
-            if perms_response and perms_response.value:
-                permissions = await self._convert_to_permissions(perms_response.value)
-
-            return permissions
-
-        except Exception as e:
-            self.logger.debug(f"❌ Could not get drive permissions: {e}")
-            return []
-
-    async def _get_item_permissions(self, site_id: str, drive_id: str, item_id: str) -> List[Permission]:
-        """Get permissions for a drive item."""
-        try:
-            permissions = []
-
-            async with self.rate_limiter:
-                # Use the drives endpoint directly without going through sites
-                perms_response = await self._safe_api_call(
-                    self.client.drives.by_drive_id(drive_id)
-                        .items.by_drive_item_id(item_id)
-                        .permissions.get()
-                )
-
-            if perms_response and perms_response.value:
-                permissions = await self._convert_to_permissions(perms_response.value)
-
-            return permissions
-
-        except Exception as e:
-            self.logger.debug(f"❌ Could not get item permissions for item {item_id}: {e}")
-            return []
-
-    async def _get_list_permissions(self, site_id: str, list_id: str) -> List[Permission]:
-        """Get permissions for a SharePoint list."""
-        try:
-            # SharePoint lists don't have direct permissions endpoint
-            # Instead, we'll return site-level permissions or empty list
-            # This is a limitation of the Microsoft Graph API for SharePoint lists
-            self.logger.debug(f"List permissions not directly accessible via Graph API for list {list_id}")
-            return []
-
-        except Exception as e:
-            self.logger.debug(f"❌ Could not get list permissions: {e}")
-            return []
-
-    async def _get_list_item_permissions(self, site_id: str, list_id: str, item_id: str) -> List[Permission]:
-        """Get permissions for a list item."""
-        try:
-            # SharePoint list items don't have direct permissions endpoint
-            # Instead, we'll return site-level permissions or empty list
-            # This is a limitation of the Microsoft Graph API for SharePoint list items
-            self.logger.debug(f"List item permissions not directly accessible via Graph API for item {item_id}")
-            return []
-
-        except Exception as e:
-            self.logger.debug(f"❌ Could not get list item permissions: {e}")
-            return []
-
-    async def _get_page_permissions(self, site_id: str, page_id: str) -> List[Permission]:
-        """Get permissions for a SharePoint page."""
-        try:
-            # SharePoint pages don't have direct permissions endpoint
-            # Instead, we'll return site-level permissions or empty list
-            # This is a limitation of the Microsoft Graph API for SharePoint pages
-            self.logger.debug(f"Page permissions not directly accessible via Graph API for page {page_id}")
-            return []
-
-        except Exception as e:
-            self.logger.debug(f"❌ Could not get page permissions: {e}")
-            return []
-
-    async def _convert_to_permissions(self, msgraph_permissions: List) -> List[Permission]:
-        """
-        Convert Microsoft Graph permissions to our Permission model.
-        Handles both user and group permissions.
-        """
-        permissions = []
-
-
-        for perm in msgraph_permissions:
+                raise RuntimeError(f"no SharePoint access token for {host}")
+            headers = {**SHAREPOINT_REST_HEADERS, 'Authorization': f'Bearer {access_token}'}
             try:
-                # Handle user permissions
-                if hasattr(perm, 'granted_to_v2') and perm.granted_to_v2:
-                    if hasattr(perm.granted_to_v2, 'user') and perm.granted_to_v2.user:
-                        user = perm.granted_to_v2.user
-                        permissions.append(Permission(
-                            external_id=user.id,
-                            email=user.additional_data.get("email", None) if hasattr(user, 'additional_data') else None,
-                            type=map_msgraph_role_to_permission_type(perm.roles[0] if perm.roles else "read"),
-                            entity_type=EntityType.USER
-                        ))
-                    if hasattr(perm.granted_to_v2, 'group') and perm.granted_to_v2.group:
-                        group = perm.granted_to_v2.group
-                        permissions.append(Permission(
-                            external_id=group.id,
-                            email=group.additional_data.get("email", None) if hasattr(group, 'additional_data') else None,
-                            type=map_msgraph_role_to_permission_type(perm.roles[0] if perm.roles else "read"),
-                            entity_type=EntityType.GROUP
-                        ))
-
-
-                # Handle group permissions
-                if hasattr(perm, 'granted_to_identities_v2') and perm.granted_to_identities_v2:
-                    for identity in perm.granted_to_identities_v2:
-                        if hasattr(identity, 'group') and identity.group:
-                            group = identity.group
-                            permissions.append(Permission(
-                                external_id=group.id,
-                                email=group.additional_data.get("email", None) if hasattr(group, 'additional_data') else None,
-                                type=map_msgraph_role_to_permission_type(perm.roles[0] if perm.roles else "read"),
-                                entity_type=EntityType.GROUP
-                            ))
-                        elif hasattr(identity, 'user') and identity.user:
-                            user = identity.user
-                            permissions.append(Permission(
-                                external_id=user.id,
-                                email=user.additional_data.get("email", None) if hasattr(user, 'additional_data') else None,
-                                type=map_msgraph_role_to_permission_type(perm.roles[0] if perm.roles else "read"),
-                                entity_type=EntityType.USER
-                            ))
-
-                # Handle link permissions (anyone with link)
-                if hasattr(perm, 'link') and perm.link:
-                    link = perm.link
-                    if link.scope == "anonymous":
-                        permissions.append(Permission(
-                            external_id="anyone_with_link",
-                            email=None,
-                            type=map_msgraph_role_to_permission_type(link.type),
-                            entity_type=EntityType.ANYONE_WITH_LINK
-                        ))
-                    elif link.scope == "organization":
-                        permissions.append(Permission(
-                            external_id="anyone_in_org",
-                            email=None,
-                            type=map_msgraph_role_to_permission_type(link.type),
-                            entity_type=EntityType.ORG
-                        ))
-
-            except Exception as e:
-                self.logger.error(f"❌ Error converting permission: {e}", exc_info=True)
+                async with self.rate_limiter:
+                    response = await http_client.get(url, headers=headers)
+            except httpx.TransportError as e:
+                if attempt >= SHAREPOINT_REST_MAX_ATTEMPTS:
+                    raise RuntimeError(f"SharePoint REST unreachable for {url}: {e}") from e
+                await asyncio.sleep(2 ** attempt)
+                attempt += 1
                 continue
+            if response.status_code == HTTPStatus.OK:
+                return response
+            retryable = response.status_code in SHAREPOINT_REST_RETRY_STATUSES or (
+                response.status_code == HTTPStatus.UNAUTHORIZED and attempt == 1
+            )
+            if not retryable or attempt >= SHAREPOINT_REST_MAX_ATTEMPTS:
+                raise RuntimeError(f"SharePoint REST answered {response.status_code} for {url}")
+            retry_after = response.headers.get('Retry-After', '')
+            delay = int(retry_after) if retry_after.isdigit() else 2 ** attempt
+            if response.status_code != HTTPStatus.UNAUTHORIZED:
+                await asyncio.sleep(min(delay, SHAREPOINT_REST_MAX_RETRY_AFTER_S))
+            attempt += 1
 
-        return permissions
+
+    async def _inheritance_when_unreadable(self, collection: str, stored_id: str | None) -> bool:
+        """``inherit_permissions`` when the scope can't be read: a stored node keeps its inheritance edge, a new one gets none."""
+        return await self.data_entities_processor.inheritance_when_unreadable(collection, stored_id)
+
 
     def _parse_datetime(self, dt_obj) -> Optional[int]:
         """
@@ -3049,621 +3926,65 @@ class SharePointConnector(BaseConnector):
         except Exception:
             return None
 
-    # User and group sync methods
-    # TODO: rn sharepoint group doesnt direcctly support incremental sync need to add the logic to remove members from group if removed
-    async def _sync_user_groups(self) -> None:
-        """Sync SharePoint groups and their members."""
-        try:
-            self.logger.info("Starting SharePoint group synchronization")
 
-            # Part 1: Sync Azure AD groups
-            try:
-                await self._sync_azure_ad_groups()
-            except Exception as groups_error:
-                self.logger.error(f"❌ Error syncing Azure AD Groups with delta: {groups_error}")
-
-            # Part 2: Sync SharePoint groups
-            self.logger.info("Starting SharePoint Site Groups fetch...")
-
-            sharepoint_groups_with_members = []
-            total_groups = 0
-
-            # Create credential context manager based on authentication method
-            credential_context = (
-                CertificateCredential(
-                    tenant_id=self.tenant_id,
-                    client_id=self.client_id,
-                    certificate_path=self.certificate_path,
-                )
-                if self.certificate_path
-                else ClientSecretCredential(
-                    tenant_id=self.tenant_id,
-                    client_id=self.client_id,
-                    client_secret=self.client_secret
-                )
-            )
-
-            try:
-                async with credential_context as credential:
-                    # Get all sites
-                    sites = await self._get_all_sites()
-                    SECURITY_GROUP_TYPE = 4
-
-                    async with httpx.AsyncClient(timeout=30.0) as http_client:
-                        for site in sites:
-                            try:
-                                site_id = site.id
-                                site_name = site.display_name or site.name
-                                self.logger.info(f"Fetching site groups for site: {site_name}")
-
-                                async with self.rate_limiter:
-                                    site_details = await self.client.sites.by_site_id(site_id).get()
-
-                                if not site_details or not site_details.web_url:
-                                    self.logger.debug(f"No web URL available for site: {site_name}")
-                                    continue
-
-                                site_web_url = site_details.web_url
-                                rest_api_url = f"{site_web_url}/_api/web/sitegroups"
-                                parsed_url = urlparse(site_web_url)
-                                sharepoint_resource = f"https://{parsed_url.netloc}"
-
-                                # Reuse credential to get a specific token for this site
-                                access_token = await self._get_sharepoint_access_token(resource_host=sharepoint_resource)
-
-                                headers = {
-                                    'Authorization': f'Bearer {access_token}',
-                                    'Accept': 'application/json;odata=verbose',
-                                    'Content-Type': 'application/json;odata=verbose'
-                                }
-
-                                # Reuse http_client
-                                response = await http_client.get(rest_api_url, headers=headers)
-
-                                if response.status_code == HTTPStatus.OK:
-                                    data = response.json()
-                                    site_groups = data.get('d', {}).get('results', [])
-
-                                    self.logger.info(f"\n{'='*180}")
-                                    self.logger.info(f"Site Groups for: {site_name} (Total: {len(site_groups)})")
-                                    self.logger.info(f"{'='*100}")
-
-                                    for idx, group in enumerate(site_groups, 1):
-                                        group_title = group.get('Title', 'N/A')
-                                        group_id = group.get('Id', 'N/A')
-                                        description = group.get('Description', 'N/A')
-
-                                        # Combine Site ID and Group ID to ensure global uniqueness across the tenant
-                                        # Format: {SiteGUID}-{GroupID}
-                                        unique_source_id = f"{site_id}-{group_id}"
-
-                                        user_group = AppUserGroup(
-                                            id=str(uuid.uuid4()),
-                                            source_user_group_id=unique_source_id,
-                                            app_name=self.connector_name,
-                                            connector_id=self.connector_id,
-                                            name=group_title,
-                                            description=description if description != 'N/A' else None,
-                                        )
-
-                                        app_users = []
-                                        users_url = f"{site_web_url}/_api/web/sitegroups/GetById({group_id})/users"
-
-                                        try:
-                                            # Reuse http_client
-                                            users_response = await http_client.get(users_url, headers=headers)
-
-                                            if users_response.status_code == HTTPStatus.OK:
-                                                users_data = users_response.json()
-                                                users = users_data.get('d', {}).get('results', [])
-
-                                                if users:
-                                                    self.logger.info(f"   - Raw Entities found: {len(users)}")
-
-                                                    for user in users:
-                                                        login_name = user.get('LoginName', '')
-                                                        principal_type = user.get('PrincipalType')
-
-                                                        # CASE A: M365 Unified Group (The "True" Team)
-                                                        # Looks for 'federateddirectoryclaimprovider' in LoginName
-                                                        if 'federateddirectoryclaimprovider' in login_name:
-                                                            # Extract GUID
-                                                            match = re.search(r'([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})', login_name)
-                                                            if match:
-                                                                m365_id = match.group(1)
-                                                                self.logger.info(f"     -> Expanding M365 Group: {m365_id}")
-
-                                                                # Determine if we want Owners or Members based on the SP Group Title
-                                                                is_owner_check = 'Owner' in group_title
-
-                                                                # Call helper to get actual humans from Graph
-                                                                expanded_users = await self._fetch_graph_group_members(m365_id, is_owner=is_owner_check)
-
-                                                                for exp_u in expanded_users:
-                                                                    app_users.append(AppUser(
-                                                                        source_user_id=exp_u['id'],
-                                                                        email=exp_u['email'],
-                                                                        full_name=exp_u['name'],
-                                                                        app_name=self.connector_name,
-                                                                        connector_id=self.connector_id,
-                                                                    ))
-
-                                                        # CASE B: AD Security Group (PrincipalType == 4)
-                                                        elif principal_type == SECURITY_GROUP_TYPE:
-                                                            # Security Group LoginNames often look like: "c:0t.c|tenant|GUID"
-                                                            match = re.search(r'\|tenant\|([0-9a-fA-F-]{36})', login_name)
-                                                            if match:
-                                                                group_id = match.group(1)
-
-                                                                # This ID is a virtual claim, not a real Graph Group.
-                                                                if group_id == '9908e57b-4444-4a0e-af96-e8ca83c0a0e5':
-                                                                    self.logger.info("     -> Found 'Everyone except external users' claim. Skipping.")
-                                                                    continue
-
-
-                                                                self.logger.info(f"     -> Expanding Security Group: {group_id}")
-                                                                # Security groups imply members (is_owner=False)
-                                                                expanded_users = await self._fetch_graph_group_members(group_id, is_owner=False)
-
-                                                                for exp_u in expanded_users:
-                                                                    app_users.append(AppUser(
-                                                                        source_user_id=exp_u['id'],
-                                                                        email=exp_u['email'],
-                                                                        full_name=exp_u['name'],
-                                                                        app_name=self.connector_name,
-                                                                        connector_id=self.connector_id,
-                                                                    ))
-
-                                                        # CASE C: Standard Individual User
-                                                        else:
-                                                            user_id = user.get('Id')
-                                                            user_title = user.get('Title', 'N/A')
-                                                            user_email = user.get('Email') or user.get('UserPrincipalName')
-
-                                                            if user_email or user.get('UserPrincipalName'):
-                                                                app_users.append(AppUser(
-                                                                    source_user_id=str(user_id) if user_id else None,
-                                                                    email=user_email or user.get('UserPrincipalName'),
-                                                                    full_name=user_title if user_title != 'N/A' else None,
-                                                                    app_name=self.connector_name,
-                                                                    connector_id=self.connector_id,
-                                                                ))
-
-                                                else:
-                                                    self.logger.info("   - No entities in this group")
-                                            else:
-                                                self.logger.info(f"   - Error fetching users: {users_response.status_code}")
-
-                                        except Exception as user_error:
-                                            self.logger.info(f"   - Exception fetching users: {user_error}")
-
-                                        sharepoint_groups_with_members.append((user_group, app_users))
-                                        total_groups += 1
-                                    self.logger.info(f"\n{'='*180}\n")
-
-                                elif response.status_code == HTTPStatus.UNAUTHORIZED:
-                                    self.logger.info(" 401 Unauthorized Error")
-                                else:
-                                    self.logger.info(f" Error: {response.status_code}")
-
-                            except Exception as site_error:
-                                self.logger.error(
-                                    f"❌ Error processing site {site_name}: "
-                                    f"{sanitize_azure_error(site_error)}"
-                                )
-                                self.logger.debug(
-                                    f"Traceback processing site {site_name}: {traceback.format_exc()}"
-                                )
-                                continue
-
-                    # Process all SharePoint site groups
-                    if sharepoint_groups_with_members:
-                        self.logger.info(f"Processing {len(sharepoint_groups_with_members)} SharePoint site groups")
-
-                        await self.data_entities_processor.on_new_user_groups(
-                            sharepoint_groups_with_members
-                        )
-
-                self.logger.info(f"Completed SharePoint group synchronization - processed {total_groups} groups")
-
-            except Exception as outer_error:
-                self.logger.debug(f"Site groups fetch wrapper error: {outer_error}")
-
-        except Exception as e:
-            self.logger.error(f"❌ Error syncing SharePoint groups: {e}")
-
-    async def _sync_azure_ad_groups(self) -> None:
-        """
-        Unified Azure AD groups synchronization.
-        - First sync: Uses standard /groups API for clean current state
-        - Subsequent syncs: Uses Graph Delta API for incremental changes
-        """
-        try:
-            sync_point_key = generate_record_sync_point_key(
-                SyncDataPointType.GROUPS.value,
-                "organization",
-                self.data_entities_processor.org_id
-            )
-            sync_point = await self.user_group_sync_point.read_sync_point(sync_point_key)
-
-            delta_link = sync_point.get('deltaLink') if sync_point else None
-
-            if delta_link is None:
-                self.logger.info("No sync point found, performing initial full sync...")
-
-                # IMPORTANT: Get delta link BEFORE full sync to avoid missing changes
-                # that occur during the sync
-                delta_link = await self._get_initial_delta_link()
-
-                # Perform the full sync
-                await self._perform_initial_full_sync()
-
-                # Only save the delta link if full sync succeeded
-                if delta_link:
-                    await self.user_group_sync_point.update_sync_point(
-                        sync_point_key,
-                        {"nextLink": None, "deltaLink": delta_link}
-                    )
-                    self.logger.info("Initial sync completed and delta link saved for future syncs")
-                else:
-                    self.logger.warning("Initial sync completed but no delta link was obtained")
-            else:
-                self.logger.info("Sync point found, performing incremental delta sync...")
-                await self._perform_delta_sync(delta_link, sync_point_key)
-
-        except Exception as e:
-            self.logger.error(f"❌ Error in Azure AD groups sync: {e}", exc_info=True)
-            raise
-
-    async def _get_initial_delta_link(self) -> Optional[str]:
-        """
-        Consumes the delta API to obtain a deltaLink checkpoint.
-        Called BEFORE initial full sync to ensure no changes are missed.
-
-        Returns:
-            The deltaLink string, or None if unable to obtain one.
-        """
-        self.logger.info("Obtaining delta link checkpoint before full sync...")
-
-        url = "https://graph.microsoft.com/v1.0/groups/delta"
-
-        try:
-            while True:
-                result = await self.msgraph_client.get_groups_delta_response(url)
-
-                # We ignore the data - just consuming to get the deltaLink
-                groups_count = len(result.get('groups', []))
-                self.logger.debug(f"Delta initialization: skipping page with {groups_count} groups")
-
-                if result.get('next_link'):
-                    url = result.get('next_link')
-                elif result.get('delta_link'):
-                    self.logger.info("Delta link obtained successfully")
-                    return result.get('delta_link')
-                else:
-                    self.logger.warning("Delta initialization: no next_link or delta_link received")
-                    return None
-        except Exception as e:
-            self.logger.error(f"❌ Error obtaining initial delta link: {e}", exc_info=True)
-            return None
-
-    async def _perform_initial_full_sync(self) -> None:
-        """
-        Performs initial full sync using the standard /groups API.
-        Gets current state of all groups and their members.
-        """
-        self.logger.info("Starting initial full Azure AD group synchronization")
-
-        groups = await self.msgraph_client.get_all_user_groups()
-
-        # Process all groups concurrently using asyncio.gather
-        results = await asyncio.gather(
-            *[self._process_single_group(group) for group in groups],
-            return_exceptions=True
-        )
-
-        # Filter out None results (failed groups) and exceptions
-        group_with_members = []
-        for result in results:
-            if isinstance(result, Exception):
-                self.logger.error(f"❌ Error processing group: {result}", exc_info=True)
-            elif result is not None:
-                group_with_members.append(result)
-
-        if group_with_members:
-            await self.data_entities_processor.on_new_user_groups(group_with_members)
-
-        self.logger.info(f"Initial full sync completed: processed {len(groups)} Azure AD groups")
-
-    async def _process_single_group(self, group) -> Optional[Tuple[AppUserGroup, List[AppUser]]]:
-        """
-        Processes a single group and returns a tuple of (user_group, app_users).
-        Returns None if processing fails.
-        """
-        try:
-            members = await self.msgraph_client.get_group_members(group.id)
-
-            user_group = AppUserGroup(
-                source_user_group_id=group.id,
-                app_name=self.connector_name,
-                connector_id=self.connector_id,
-                name=group.display_name,
-                description=group.description,
-                source_created_at=group.created_date_time.timestamp() if group.created_date_time else get_epoch_timestamp_in_ms(),
-            )
-
-            app_users = []
-            for member in members:
-                odata_type = getattr(member, 'odata_type', None) or (member.additional_data or {}).get('@odata.type', '')
-
-                if '#microsoft.graph.user' in odata_type:
-                    app_user = self._create_app_user_from_member(member)
-                    if app_user:
-                        app_users.append(app_user)
-                elif '#microsoft.graph.group' in odata_type:
-                    nested_users = await self._get_users_from_nested_group(member)
-                    app_users.extend(nested_users)
-                else:
-                    self.logger.debug(f"Skipping member type '{odata_type}' for member {member.id}")
-
-            return (user_group, app_users)
-
-        except Exception as e:
-            self.logger.error(f"❌ Error processing group {group.display_name}: {e}", exc_info=True)
-            return None
-
-    async def _perform_delta_sync(self, url: str, sync_point_key: str) -> None:
-        """
-        Performs incremental sync using the Graph Delta API.
-        Processes only changes since the last sync.
-        """
-
-        if not url:
-            self.logger.warning("No valid URL in sync point, falling back to full delta sync")
-            url = "https://graph.microsoft.com/v1.0/groups/delta"
-
-        self.logger.info("Starting incremental delta sync...")
-
-        while True:
-            result = await self.msgraph_client.get_groups_delta_response(url)
-            groups = result.get('groups', [])
-
-            self.logger.info(f"Fetched delta page with {len(groups)} group changes")
-
-            for group in groups:
-                # Handle group DELETION
-                if hasattr(group, 'additional_data') and group.additional_data and '@removed' in group.additional_data:
-                    self.logger.info(f"[DELTA] 🗑️ REMOVE Group: {group.id}")
-                    success = await self._handle_delete_group(group.id)
-                    if not success:
-                        self.logger.error(f"❌ Error handling group delete for {group.id}")
-                    continue
-
-                # Handle ADD/UPDATE
-                self.logger.info(f"[DELTA] ✅ ADD/UPDATE Group: {getattr(group, 'display_name', 'N/A')} ({group.id})")
-                success = await self._handle_group_create(group)
-                if not success:
-                    self.logger.error(f"❌ Error handling group create for {group.id}")
-                    continue
-
-                # Handle MEMBER changes
-                member_changes = (group.additional_data or {}).get('members@delta', [])
-
-                if member_changes:
-                    self.logger.info(f"    -> [DELTA] 👥 Processing {len(member_changes)} member changes for group: {group.id}")
-
-                for member_change in member_changes:
-                    await self._process_member_change(group.id, member_change)
-
-            # Handle pagination and completion
-            if result.get('next_link'):
-                url = result.get('next_link')
-                await self.user_group_sync_point.update_sync_point(
-                    sync_point_key,
-                    {"nextLink": url, "deltaLink": None}
-                )
-            elif result.get('delta_link'):
-                await self.user_group_sync_point.update_sync_point(
-                    sync_point_key,
-                    {"nextLink": None, "deltaLink": result.get('delta_link')}
-                )
-                self.logger.info("Delta sync completed, delta link saved for next run")
-                break
-            else:
-                self.logger.warning("Received response with neither next_link nor delta_link")
-                break
-
-    async def _process_member_change(self, group_id: str, member_change: dict) -> None:
-        """
-        Processes a single member change from the delta response.
-        """
-        user_id = member_change.get('id')
-        email = await self.msgraph_client.get_user_email(user_id)
-
-        if not email:
-            return
-
-        if '@removed' in member_change:
-            self.logger.info(f"    -> [DELTA] 👤⛔ REMOVING member: {email} ({user_id}) from group {group_id}")
-            success = await self.data_entities_processor.on_user_group_member_removed(
-                external_group_id=group_id,
-                user_email=email,
-                connector_id=self.connector_id
-            )
-            if not success:
-                self.logger.error(f"❌ Error removing member {email} from group {group_id}")
-        else:
-            self.logger.info(f"    -> [DELTA] 👤✨ ADDING member: {email} ({user_id}) to group {group_id}")
-
-    async def _handle_group_create(self, group: Group) -> bool:
-        """
-        Handles the creation or update of a single user group.
-        Fetches members and sends to data processor.
-
-        Supported member types:
-        - User: Added directly
-        - Group (nested): Fetch its users and add them (only one level deep)
-        - Device, Service Principal, Org Contact: Ignored
-
-        Returns:
-            True if group creation/update was successful, False otherwise.
-        """
-        try:
-            # 1. Fetch latest members for this group
-            members = await self.msgraph_client.get_group_members(group.id)
-
-            # 2. Create AppUserGroup entity
-            user_group = AppUserGroup(
-                source_user_group_id=group.id,
-                app_name=self.connector_name,
-                connector_id=self.connector_id,
-                name=group.display_name,
-                description=group.description,
-                source_created_at=group.created_date_time.timestamp() if group.created_date_time else get_epoch_timestamp_in_ms(),
-            )
-
-            # 3. Create AppUser entities for members (filter by type)
-            app_users = []
-            for member in members:
-                # Check the odata type to determine member type
-                odata_type = getattr(member, 'odata_type', None) or (member.additional_data or {}).get('@odata.type', '')
-
-                if '#microsoft.graph.user' in odata_type:
-                    # Direct user member
-                    app_user = self._create_app_user_from_member(member)
-                    if app_user:
-                        app_users.append(app_user)
-
-                elif '#microsoft.graph.group' in odata_type:
-                    # Nested group - fetch its users (one level deep only)
-                    nested_users = await self._get_users_from_nested_group(member)
-                    app_users.extend(nested_users)
-
-                else:
-                    self.logger.debug(f"Skipping member type '{odata_type}' for member {member.id}")
-
-            # 4. Send to processor (wrapped in list as expected by on_new_user_groups)
-            await self.data_entities_processor.on_new_user_groups([(user_group, app_users)])
-
-            self.logger.info(f"Processed group creation/update for: {group.display_name} with {len(app_users)} user members")
-            return True
-
-        except Exception as e:
-            self.logger.error(f"❌ Error handling group create for {getattr(group, 'id', 'unknown')}: {e}", exc_info=True)
+    async def _withdraw_unlisted_app_users(self, listed: list[AppUser]) -> bool:
+        """Take the connector away from stored users (guest accounts included) the complete
+        user read lists disabled, or no longer lists and that Microsoft confirms are gone (a 404
+        on the user itself): a stale listing cannot withdraw anyone unlisted, nor can a failed or
+        throttled read of the user. Only called after a complete read; an empty list withdraws nobody (the
+        directory always has users), and so does a failed read of the stored users.
+        Restoring the account saves the user again.
+
+        Returns whether the listing can be trusted: every stored account it does not list was
+        confirmed gone. An empty listing, a failed read of the stored users, and an unlisted
+        account that was found or whose read failed make it untrusted."""
+        if not listed:
             return False
-
-
-    async def _get_users_from_nested_group(self, nested_group) -> List[AppUser]:
-        """
-        Fetches users from a nested group (one level deep only).
-
-        Args:
-            nested_group: A group member object from Microsoft Graph API
-
-        Returns:
-            List of AppUser entities from the nested group
-        """
-        nested_group_name = getattr(nested_group, 'display_name', nested_group.id)
-        self.logger.info(f"Processing nested group member: {nested_group_name}")
-
-        app_users = []
-
         try:
-            nested_members = await self.msgraph_client.get_group_members(nested_group.id)
-
-            for nested_member in nested_members:
-                nested_odata_type = getattr(nested_member, 'odata_type', None) or (nested_member.additional_data or {}).get('@odata.type', '')
-
-                if '#microsoft.graph.user' in nested_odata_type:
-                    app_user = self._create_app_user_from_member(nested_member)
-                    if app_user:
-                        app_users.append(app_user)
-                else:
-                    self.logger.debug(f"Skipping non-user member '{nested_odata_type}' in nested group {nested_group_name}")
-
+            stored = await self.data_entities_processor.get_app_user_links(self.connector_id)
         except Exception as e:
-            self.logger.warning(f"Failed to fetch members from nested group {nested_group_name}: {e}")
-
-        return app_users
-
-
-    def _create_app_user_from_member(self, member) -> Optional[AppUser]:
-        """
-        Helper method to create an AppUser from a Graph API user member.
-
-        Args:
-            member: A user object from Microsoft Graph API
-
-        Returns:
-            AppUser if successful, None if user has no valid email
-        """
-        email = getattr(member, 'mail', None) or getattr(member, 'user_principal_name', None)
-
-        if not email:
-            self.logger.warning(f"User {member.id} has no email or user_principal_name, skipping")
-            return None
-
-        return AppUser(
-            app_name=self.connector_name,
-            source_user_id=member.id,
-            email=email,
-            full_name=getattr(member, 'display_name', None),
-            source_created_at=member.created_date_time.timestamp() if hasattr(member, 'created_date_time') and member.created_date_time else get_epoch_timestamp_in_ms(),
-            connector_id=self.connector_id,
-        )
-
-    async def _handle_delete_group(self, group_id: str) -> bool:
-        """
-        Handles the deletion of a single user group.
-        Calls the data processor to remove it from the database.
-
-        Args:
-            group_id: The external ID of the group to be deleted.
-
-        Returns:
-            True if group deletion was successful, False otherwise.
-        """
-        try:
-            self.logger.info(f"Handling group deletion for: {group_id}")
-
-            # Call the data entities processor to handle the deletion logic
-            success = await self.data_entities_processor.on_user_group_deleted(
-                external_group_id=group_id,
-                connector_id=self.connector_id
-            )
-
-            if not success:
-                self.logger.error(f"❌ Error handling group delete for {group_id}")
+            self.logger.error(f"Could not read the stored users; no user loses access this run: {e}")
+            return False
+        # A disabled account ("`true` if the account is enabled; otherwise, `false`", accountEnabled,
+        # https://learn.microsoft.com/en-us/graph/api/resources/user) is withdrawn as in OneDrive: the listing says so.
+        kept = {u.source_user_id for u in listed if u.is_active is not False}
+        disabled = {u.source_user_id for u in listed} - kept
+        gone = []
+        trusted = True
+        for u in stored:
+            if not u.source_user_id or u.source_user_id in kept:
+                continue
+            if u.source_user_id in disabled:
+                gone.append(u)
+                continue
+            try:
+                if await self.msgraph_client.get_user_status(u.source_user_id) != "gone":
+                    trusted = False
+                    continue
+            except Exception as e:
+                self.logger.error(f"Could not confirm user {u.source_user_id} is gone; keeping the access: {e}")
+                trusted = False
+                continue
+            gone.append(u)
+        if gone:
+            try:
+                await self.data_entities_processor.withdraw_app_user_access(self.connector_id, gone)
+            except Exception as e:
+                # The run goes on to its group and grant rewrites; the listing is not trusted, so nothing else is
+                # taken as withdrawn, and the next sync tries again.
+                self.logger.error(f"Withdrawing deleted or disabled accounts failed; tried again next sync: {e}",
+                                  exc_info=True)
                 return False
-
-            return True
-
-        except Exception as e:
-            self.logger.error(f"❌ Error handling group delete for {group_id}: {e}", exc_info=True)
-            return False
-
-    def _map_group_to_permission_type(self, group_name: str) -> PermissionType:
-        """Map SharePoint group names to permission types."""
-        if not group_name:
-            return PermissionType.READ
-
-        group_name_lower = group_name.lower()
-
-        if any(term in group_name_lower for term in ['owner', 'admin', 'full control']):
-            return PermissionType.WRITE
-        elif any(term in group_name_lower for term in ['member', 'contributor', 'editor']):
-            return PermissionType.WRITE
-        else:
-            return PermissionType.READ
+        return trusted
 
     async def _sync_users(self) -> None:
-        """
-        Syncs SharePoint users.
+        """Sync the tenant's users, note who is disabled, and rewrite the tenant-wide claim groups.
+
+        When the set of disabled accounts changes, every Entra group's members are read again, so an
+        account that can no longer sign in drops out of the groups that gave it access.
         """
         try:
             users = await self.msgraph_client.get_all_users()
-            await self.data_entities_processor.on_new_app_users(users)
-            self.logger.info(f"✅ Successfully synced {len(users)} users")
         except Exception as user_error:
             self.logger.error(f"❌ Error syncing users: {user_error}")
             await self.notify(
@@ -3675,36 +3996,76 @@ class SharePointConnector(BaseConnector):
                 ),
                 recipient_user_ids=[self.created_by],
             )
-            raise 
-        
+            raise
+        # A disabled account is not linked, as in OneDrive: Entra keeps the UPN and the proxy addresses each unique
+        # ("These two attributes are required to be unique across all User, Group, or Contact objects",
+        # https://learn.microsoft.com/en-us/entra/identity/hybrid/connect/how-to-connect-syncservice-duplicate-attribute-resiliency)
+        # but says nothing of one account's mail against another's UPN, and the address here is either. Linked, a
+        # disabled account sharing an enabled one's address reads as that address changing hands. Enabled again, it
+        # is linked on the next listing; one linked before is withdrawn after a complete listing.
+        enabled = [u for u in users if u.is_active is not False]
+        if enabled:
+            await self.data_entities_processor.on_new_app_users(enabled)
+        self._principal_names = dict(getattr(users, "principal_names", None) or {})
+        self._users_complete = bool(getattr(users, "complete", True))
+        self._listed_user_ids = frozenset(u.source_user_id for u in users if getattr(u, "source_user_id", None))
+        self._confirmed_active_emails = {u.email.lower() for u in users if u.email and u.is_active is not False}
+        if not getattr(users, "complete", True):
+            # A cut listing takes nobody for gone, but an account it lists disabled is withdrawn.
+            await self.data_entities_processor.withdraw_reported_unusable(
+                self.connector_id, {u.source_user_id for u in users if u.is_active is False})
+        trusted = getattr(users, "complete", True) and await self._withdraw_unlisted_app_users(users)
+        stored = await self.user_sync_point.read_sync_point(INACTIVE_USERS_SYNC_POINT_KEY)
+        stored_emails = set((stored or {}).get("emails") or [])
+        if trusted:
+            self._inactive_emails = {user.email.lower() for user in users if user.email and user.is_active is False}
+            # Saved once every group has been read with the new set (_sync_azure_ad_groups).
+            self._refresh_all_groups = stored_emails != self._inactive_emails
+            self._disabled_set_unknown = False
+            self._listing_trusted = True
+            await self.data_entities_processor.on_new_user_groups(
+                everyone_groups(self.connector_name, self.connector_id, users)
+            )
+        else:
+            # Unknown is not empty: a listing that may be cut or stale replaces no membership and no disabled set.
+            self.logger.warning("User listing is not trusted; no user loses access and the claim groups keep their members this run")
+            # The accounts a cut listing shows as disabled are disabled; the rest is the last good set. Used this run, never saved.
+            self._inactive_emails = stored_emails | {user.email.lower() for user in users if user.email and user.is_active is False}
+            self._refresh_all_groups = False
+            self._listing_trusted = False
+            # Without an earlier set nobody is known to be enabled either: no group is read until a trusted listing.
+            # A key never saved reads as {} (not None); a saved empty set is {"emails": []}.
+            self._disabled_set_unknown = "emails" not in (stored or {})
+            self._health.skipped("user listing", "not trusted; the claim groups and the disabled set were not rewritten")
+        self.logger.info(f"✅ Successfully synced {len(users)} users")
 
     # Record update handling
     async def _handle_record_updates(self, record_update: RecordUpdate) -> None:
-        """Handle different types of record updates."""
-        try:
-            if record_update.is_deleted:
-                # Graph reports the item's own id; records are deleted by their key.
-                db_record = await self.data_entities_processor.get_record_by_external_id(
-                    self.connector_id, record_update.external_record_id
+        """Apply a change to a stored record. Raises on failure, so the delta token does not move past it."""
+        if record_update.is_deleted:
+            # Graph reports the item's own id; records are deleted by their key. A folder takes what
+            # is under it: Graph may report the folder alone when it is deleted.
+            db_record = await self.data_entities_processor.get_record_by_external_id(
+                self.connector_id, record_update.external_record_id
+            )
+            if db_record:
+                result = await self.data_entities_processor.on_records_deleted_cascade(
+                    [db_record.id], self.connector_id, cascade_children=True, include_trashed_roots=True
                 )
-                if db_record:
-                    await self.data_entities_processor.on_record_deleted(record_id=db_record.id)
-            elif record_update.is_updated:
-
-                if record_update.metadata_changed:
-                    self.logger.info(f"Metadata changed for record: {record_update.record.record_name}")
-                    await self.data_entities_processor.on_record_metadata_update(record_update.record)
-                if record_update.permissions_changed:
-                    self.logger.info(f"Permissions changed for record: {record_update.record.record_name}")
-                    await self.data_entities_processor.on_updated_record_permissions(
-                        record_update.record,
-                        record_update.new_permissions
-                    )
-                if record_update.content_changed:
-                    self.logger.info(f"Content changed for record: {record_update.record.record_name}")
-                    await self.data_entities_processor.on_record_content_update(record_update.record)
-        except Exception as e:
-            self.logger.error(f"❌ Error handling record updates: {e}")
+                if not (result or {}).get("success", False):
+                    raise RuntimeError(f"deleting record {db_record.id} failed: {(result or {}).get('reason')}")
+        elif record_update.is_updated:
+            if record_update.metadata_changed:
+                self.logger.info(f"Metadata changed for record: {record_update.record.record_name}")
+                await self.data_entities_processor.on_record_metadata_update(record_update.record)
+            if record_update.permissions_changed:
+                await self.data_entities_processor.on_updated_record_permissions(
+                    record_update.record,
+                    record_update.new_permissions
+                )
+            if record_update.content_changed:
+                self.logger.info(f"Content changed for record: {record_update.record.record_name}")
+                await self.data_entities_processor.on_record_content_update(record_update.record)
 
     async def _reinitialize_credential_if_needed(self) -> None:
         """
@@ -3752,18 +4113,29 @@ class SharePointConnector(BaseConnector):
 
             # Recreate Graph client with new credential
             self.client = GraphServiceClient(
-                self.credential,
-                scopes=["https://graph.microsoft.com/.default"]
+                request_adapter=credential_graph_adapter(self.credential, resilience=self.resilience)
             )
             self.msgraph_client = MSGraphClient(self.connector_name, self.connector_id, self.client, self.logger)
 
             self.logger.info("✅ Credential successfully reinitialized")
 
-    async def run_sync(self) -> None:
-        """Main entry point for the SharePoint connector."""
-        start_time = datetime.now()
+    def _metadata_reader(self) -> ItemMetadata:
+        """The source metadata reads of this connector's files, through its current Graph client."""
+        reader = getattr(self, "_item_metadata", None)
+        if reader is None:
+            reader = source_metadata().item_metadata(lambda: self.msgraph_client, self.logger)
+            self._item_metadata = reader
+        return reader
 
-        # Reset statistics for this sync run
+    async def run_sync(self) -> None:
+        """One sync run: users, groups, sites, then each site's libraries and pages.
+
+        The run goes on past a part of the source it cannot read, then fails if there was one: a sync
+        that did not read everything must not report success, and a full sync that did not must not
+        remove what it did not see (full_sync_coverage).
+        """
+        self._metadata_reader().new_sync()
+        start_time = datetime.now()
         self.stats = {
             'sites_processed': 0,
             'sites_failed': 0,
@@ -3773,56 +4145,87 @@ class SharePointConnector(BaseConnector):
             'items_processed': 0,
             'errors_encountered': 0
         }
+        self._health = SyncHealth()
+        self._drive_roots = {}
+        self._filtered_out_site_ids = set()
+        self._token_failure_notified = False
+        self.last_sync_summary = None
+        self._folder_scope = FolderIdScope()
+        self._folder_scope_held = False
+        self._folder_scope_removed = 0
+        self._chosen_libraries = []
+        self._synced_drive_keys = set()
+        self._reset_created_by()
+        places: contextvars.Token[FolderPlaces | None] | None = None
 
         try:
             self.logger.info("🚀 Starting SharePoint connector sync")
-
-            # Reinitialize credential to prevent "HTTP transport has already been closed" errors
-            # This is necessary because the connector instance may be reused across multiple
-            # scheduled runs that are days apart, causing the HTTP session to timeout
             await self._reinitialize_credential_if_needed()
-
+            self._reset_permission_caches()
+            # Strict: a store that cannot be read stops the sync, rather than syncing what the filters exclude.
             self.sync_filters, self.indexing_filters = await load_connector_filters(
-                self.config_service, "sharepointonline", self.connector_id, self.logger
+                self.config_service, "sharepointonline", self.connector_id, self.logger, strict=True
+            )
+            self._folder_scope = self.folder_scope(self.sync_filters)
+            self._created_by = await self._load_created_by_scope(self.sync_filters)
+            places = _FOLDER_PLACES.set(self._new_folder_places())
+            self._folder_scope_held = await self._folder_filter_held(self._folder_scope)
+            if self._folder_scope_held:
+                # A held run writes what it finds, where the filter would leave some of it out. Before any write, so
+                # the next run that applies the filter removes that in full: delta does not report it again.
+                await forget_applied_scope(self.config_service, self.connector_id, filter_key=self.folder_scope_filter)
+            model = await self.drive_delta_sync_point.read_sync_point(PERMISSION_MODEL_SYNC_POINT_KEY)
+            # Only a run that reads the source's access rewrites every item: an unlicensed one keeps using its delta
+            # links, and the first licensed run lists in full once and stamps the version.
+            self._rewrite_all_items = (
+                int((model or {}).get("version") or 0) < PERMISSION_MODEL_VERSION
+                and not await self._copies_no_source_access()
             )
 
-            # Step 1: Sync users
-            self.logger.info("Syncing users...")
-            await self._sync_users()
-
-            # Step 2: Sync user groups
-            self.logger.info("Syncing SharePoint groups...")
             try:
-                await self._sync_user_groups()
-                self.logger.info("✅ Successfully synced SharePoint groups")
-            except Exception as group_error:
-                self.logger.error(f"❌ Error syncing groups: {group_error}")
+                await self._report_missing_graph_permission()
+            except Exception as e:
+                # A warning about the app's permissions must not stop the sync it is about.
+                self.logger.warning(f"⚠️ Could not check the app's Microsoft Graph permissions: {e}")
+            await self._sync_users()
+            # The saved marker, read now: a listing that admits and withdraws nobody never reads it, and deleted_pending
+            # would stay at its default while the items still withhold grants.
+            await self.source_accounts.ensure_loaded([])
+            # While the deleted accounts are unread, a SharePoint principal (no Entra id) is withheld too (may_grant).
+            # Taken once: a later ensure_loaded may clear deleted_pending after earlier items already withheld grants.
+            withheld = self._disabled_set_unknown or self.source_accounts.deleted_pending
+            if withheld:
+                # A grant may be withheld this run (_user_may_be_granted), and an item's grants and the drives' delta
+                # tokens are saved as the run goes. Mark every item for reading again before any of that, so a run
+                # that stops anywhere after this point still leaves the next run to write what was withheld. If this
+                # write fails, the run stops here and nothing has moved.
+                await self.drive_delta_sync_point.update_sync_point(
+                    PERMISSION_MODEL_SYNC_POINT_KEY, sync_point_data={"version": 0}
+                )
 
-            # Step 3: Discover and sync sites
+            # Before any record is written: the users it names are found, and a change of it lists every library.
+            await self._prepare_created_by()
             sites = await self._get_all_sites()
-
-            if not sites:
-                return
-
-            self.logger.info(f"📁 Found {len(sites)} SharePoint sites to sync")
+            if self._disabled_set_unknown:
+                self.logger.warning("The disabled accounts are not known yet; no group is read until a trusted user listing")
+            else:
+                await self._sync_user_groups(sites)
+            await self._remove_deleted_sites()
+            await self._remove_filtered_out(FILTERED_SITES_SYNC_POINT_KEY, self._filtered_out_site_ids, self._forget_site)
 
             site_record_groups_with_permissions = []
             for site in sites:
                 if not site.name and not site.display_name:
                     self.logger.warning(f"Site name is empty: '{site.id}'")
+                    await self._keep_stored_site(site.id)
                     continue
-
-                site_name = site.display_name or site.name
-                site_id = site.id
                 source_created_at = int(site.created_date_time.timestamp() * 1000) if site.created_date_time else None
                 source_updated_at = int(site.last_modified_date_time.timestamp() * 1000) if site.last_modified_date_time else source_created_at
-
-                # Create site record group
                 site_record_group = RecordGroup(
-                    name=site_name,
+                    name=site.display_name or site.name,
                     short_name=site.name,
                     description=getattr(site, 'description', None),
-                    external_group_id=site_id,
+                    external_group_id=site.id,
                     connector_name=self.connector_name,
                     connector_id=self.connector_id,
                     web_url=site.web_url,
@@ -3830,88 +4233,131 @@ class SharePointConnector(BaseConnector):
                     source_created_at=source_created_at,
                     source_updated_at=source_updated_at
                 )
-
-                # Get site permissions
-                site_permissions = await self._get_site_permissions(site_id)
+                site_permissions = await self._get_site_permissions(site.id)
+                if site_permissions is None:
+                    self._health.skipped(f"permissions of site {site.display_name or site.name}", "unreadable")
                 site_record_groups_with_permissions.append((site_record_group, site_permissions))
 
-            await self.data_entities_processor.on_new_record_groups(site_record_groups_with_permissions)
+            if site_record_groups_with_permissions:
+                await self.data_entities_processor.on_new_record_groups(site_record_groups_with_permissions)
 
-            # Step 4: Process sites in batches
-            for i in range(0, len(site_record_groups_with_permissions), self.max_concurrent_batches):
-                batch = site_record_groups_with_permissions[i:i + self.max_concurrent_batches]
-                batch_start = i + 1
-                batch_end = min(i + len(batch), len(site_record_groups_with_permissions))
+            for site_record_group, _permissions in site_record_groups_with_permissions:
+                try:
+                    await self._sync_site_content(site_record_group)
+                except Exception as site_error:
+                    self._health.skipped(f"site {site_record_group.name}", site_error)
 
-                self.logger.info(f"📊 Processing site batch {batch_start}-{batch_end} of {len(site_record_groups_with_permissions)}")
+            # After the listing, so stored records are where this run found them; only after a run that read every
+            # part, as a record in a part it could not read may have moved since it was stored.
+            if self._health.complete:
+                await self._apply_folder_scope()
+            await self._finish_created_by()
 
+            # While the deleted accounts are unread, some grants were withheld: the items stay marked for reading again.
+            # Checked again: a licence that lapsed partway left items unread.
+            if (self._health.complete and self._rewrite_all_items and not withheld
+                    and not await self._copies_no_source_access()):
+                await self.drive_delta_sync_point.update_sync_point(
+                    PERMISSION_MODEL_SYNC_POINT_KEY, sync_point_data={"version": PERMISSION_MODEL_VERSION}
+                )
 
-                # Process batch
-                tasks = [self._sync_site_content(site_record_group) for site_record_group, _permissions in batch]
-                results = await asyncio.gather(*tasks, return_exceptions=True)
-
-                # Count results
-                for idx, result in enumerate(results):
-                    if isinstance(result, Exception):
-                        self.logger.error(f"❌ Site sync failed: {batch[idx][0].name}")
-                    else:
-                        self.logger.info(f"✅ Site sync completed: {batch[idx][0].name}")
-
-                # Brief pause between batches
-                if batch_end < len(site_record_groups_with_permissions):
-                    await asyncio.sleep(2)
-
-            # Final statistics
             duration = datetime.now() - start_time
+            self.last_sync_summary = {
+                **self.stats,
+                "skipped_parts": len(self._health.problems),
+                "skipped": self._health.summary() if not self._health.complete else "",
+            }
             self.logger.info(f"🎉 SharePoint connector sync completed in {duration}")
             self.logger.info(f"📈 Statistics: {self.stats}")
+            if not self._health.complete:
+                await self.notify(
+                    type=NotificationType.CONNECTOR_SYNC_ERROR,
+                    severity=NotificationSeverity.ERROR,
+                    title="SharePoint sync could not read everything",
+                    message=(
+                        f"{len(self._health.problems)} part(s) of SharePoint could not be read and were left as they "
+                        f"were in PipesHub: {self._health.summary(3)}"
+                    ),
+                    recipient_user_ids=[self.created_by],
+                )
+            self._health.raise_if_incomplete()
 
-            # await self.notify(
-            #     type=NotificationType.CONNECTOR_SUCCESS,
-            #     severity=NotificationSeverity.SUCCESS,
-            #     title="SharePoint connector sync complete",
-            #     message=(
-            #         "SharePoint connector sync completed successfully. "
-            #     ),
-            #     recipient_user_ids=[self.created_by],
-            # )
-
+        except SharePointSyncIncomplete:
+            raise
         except Exception as e:
             duration = datetime.now() - start_time
             self.logger.error(f"💥 Critical error in SharePoint connector after {duration}: {e}")
             raise
+        finally:
+            if places is not None:
+                _FOLDER_PLACES.reset(places)
+
+    full_sync_deletes_unseen = True
+
+    def full_sync_coverage(self) -> FullSyncCoverage:
+        """A run that skipped part of the source removes nothing it did not see."""
+        return FullSyncCoverage(complete=self._health.complete)
 
     async def run_incremental_sync(self) -> None:
-        """Run incremental sync for SharePoint content."""
-        try:
-            self.logger.info("🔄 Starting SharePoint incremental sync")
-
-            # Reinitialize credential to prevent session timeout issues
-            await self._reinitialize_credential_if_needed()
-
-            sites = await self._get_all_sites()
-
-            for site in sites:
-                try:
-                    await self._sync_site_content(site)
-                except Exception as site_error:
-                    self.logger.error(f"❌ Error in incremental sync for site {site.display_name or site.name}: {site_error}")
-                    continue
-
-            self.logger.info("✅ SharePoint incremental sync completed")
-
-        except Exception as e:
-            self.logger.error(f"❌ Error in SharePoint incremental sync: {e}")
-            raise
+        """Every run reads the changes since the last one (delta tokens, page eTags), so this is run_sync."""
+        await self.run_sync()
 
     async def test_connection_and_access(self) -> bool:
-        """Test connection and access to SharePoint."""
+        """Whether the app can read what a sync needs: the sites (Graph) and site permissions (SharePoint REST).
+
+        Raises ConnectorInitError naming the Graph permission when the app is found without it.
+        """
         try:
-            self.logger.info("Testing connection and access to SharePoint")
-            return True
+            async with self.rate_limiter:
+                root_site = await self.client.sites.by_site_id("root").get()
+            root_url = (getattr(root_site, 'web_url', None) or self.sharepoint_domain or '').rstrip('/')
+            async with self.rate_limiter:
+                await self.client.sites.get()
+            async for _ in self._sharepoint_rest_pages(f"{root_url}/_api/web/roleassignments?$top=1"):
+                pass
         except Exception as e:
-            self.logger.error(f"❌ Error testing connection and access to SharePoint: {e}")
+            if is_source_outage(e):
+                raise
+            self.logger.error(f"❌ SharePoint connection test failed: {sanitize_azure_error(e)}")
             return False
+        if await graph_sites_fullcontrol_missing(self.client, self.rate_limiter):
+            self.logger.error(
+                f"❌ SharePoint connection test failed: the app lacks the Microsoft Graph application permission "
+                f"{GRAPH_PERMISSION}; without it changes to who can open uniquely shared items are not reported"
+            )
+            raise ConnectorInitError(
+                f"The app lacks the Microsoft Graph application permission {GRAPH_PERMISSION}. Without it, "
+                "Microsoft does not report changes to who can open items that have their own permissions. "
+                "Grant it in the app registration with admin consent."
+            )
+        return True
+
+    async def _report_missing_graph_permission(self) -> None:
+        """Tells the admin once, when the app is found without Graph Sites.FullControl.All, and again only
+        after it was granted and later removed."""
+        missing = await graph_sites_fullcontrol_missing(self.client, self.rate_limiter)
+        if missing is None:
+            return
+        known = await self.drive_delta_sync_point.read_sync_point(GRAPH_PERMISSION_SYNC_POINT_KEY)
+        if bool((known or {}).get("missing")) == missing:
+            return
+        await self.drive_delta_sync_point.update_sync_point(
+            GRAPH_PERMISSION_SYNC_POINT_KEY, sync_point_data={"missing": missing}
+        )
+        if missing:
+            self.logger.error(f"❌ The app lacks the Microsoft Graph application permission {GRAPH_PERMISSION}")
+            await self.notify(
+                type=NotificationType.CONNECTOR_WARNING,
+                severity=NotificationSeverity.WARNING,
+                title=f"SharePoint: grant Microsoft Graph {GRAPH_PERMISSION}",
+                message=(
+                    f"The SharePoint app lacks the Microsoft Graph application permission {GRAPH_PERMISSION}. "
+                    "Without it, Microsoft does not report when someone is added to or removed from an item that "
+                    "has its own permissions, so PipesHub keeps that item's old access. Grant the permission "
+                    "with admin consent."
+                ),
+                recipient_user_ids=[self.created_by],
+            )
 
     async def stream_record(self, record: Record) -> StreamingResponse:
         """Stream record content (file or page) from SharePoint."""
@@ -3965,8 +4411,8 @@ class SharePointConnector(BaseConnector):
 
     async def _get_page_content(self, site_id: str, page_id: str) -> str:
         """
-        Fetches SharePoint page content via REST API using the page's UniqueId (GUID).
-        Parses dynamic content (Web Parts), downloads images, and performs aggressive cleanup.
+        Fetches SharePoint page content via REST API using the page's UniqueId (GUID), and cleans it up.
+        Images and list web parts become labels; their content is not fetched.
         """
         try:
             # 1. Resolve Site URL via Graph
@@ -4022,76 +4468,28 @@ class SharePointConnector(BaseConnector):
                 for c in soup.find_all(string=lambda text: isinstance(text, Comment)):
                     c.extract()
 
-                # --- 4a. PROCESS IMAGES ---
-                images = soup.find_all('img')
-
-                for img in images:
-                    src = img.get('src')
-                    if not src or "data:image" in src or src.lower().startswith(('http:', 'https:')):
+                # Images and list web parts are not fetched. The app reads with rights to the whole tenant;
+                # an image or a list's rows inlined here would reach every reader of the page, including
+                # people SharePoint does not let open that image or list.
+                for img in soup.find_all('img'):
+                    src = img.get('src') or ''
+                    if src.startswith('data:'):
                         continue
-
-                    try:
-                        clean_path = unquote(src.split('?')[0])
-                        image_api_url = f"{site_url}/_api/web/GetFileByServerRelativeUrl('{quote(clean_path)}')/$value"
-
-                        img_resp = await http_client.get(image_api_url, headers=headers)
-
-                        if img_resp.status_code == HTTPStatus.OK.value:
-                            content_type = img_resp.headers.get('Content-Type', 'image/jpeg')
-                            b64_str = base64.b64encode(img_resp.content).decode('utf-8')
-                            img['src'] = f"data:{content_type};base64,{b64_str}"
-                    except Exception as img_error:
-                        self.logger.warning(f"Failed to process image {src}: {img_error}")
-
-                # --- 4b. PROCESS DYNAMIC WEB PARTS (Lists, Docs, Events) ---
-                webparts = soup.find_all("div", attrs={"data-sp-webpartdata": True})
-
-                for wp in webparts:
+                    label = img.get('alt') or unquote(src.split('?')[0]).rsplit('/', 1)[-1] or 'image'
+                    img.replace_with(soup.new_string(f"[image: {label}]"))
+                for wp in soup.find_all("div", attrs={"data-sp-webpartdata": True}):
                     try:
                         wp_data = json.loads(wp["data-sp-webpartdata"])
-                        props = wp_data.get("properties", {})
-
-                        list_id = props.get("selectedListId")
-
-                        if list_id:
-                            searchable = wp_data.get("serverProcessedContent", {}).get("searchablePlainTexts", {})
-                            list_title = (
-                                searchable.get("listTitle") or
-                                searchable.get("title") or
-                                searchable.get("displayTitle") or
-                                props.get("webPartTitle") or
-                                wp_data.get("title") or
-                                "Embedded List"
-                            )
-
-                            self.logger.info(f"Found WebPart: '{list_title}' (ID: {list_id})")
-
-                            list_api_url = f"{site_url}/_api/web/lists(guid'{list_id}')/items"
-                            list_resp = await http_client.get(list_api_url, headers=headers, timeout=10)
-
-                            if list_resp.status_code == HTTPStatus.OK.value:
-                                items = list_resp.json().get('d', {}).get('results', [])
-
-                                if items:
-                                    table_html = f"<h3>{list_title}</h3><table border='1' style='border-collapse: collapse; width: 100%;'><thead><tr><th style='padding: 8px;'>Title</th><th style='padding: 8px;'>Info</th></tr></thead><tbody>"
-
-                                    for row_item in items:
-                                        text_main = row_item.get('Title') or row_item.get('FileLeafRef') or "Untitled"
-                                        text_sub = row_item.get('Description') or row_item.get('EventDate') or row_item.get('Created') or ""
-                                        table_html += f"<tr><td style='padding: 8px;'>{text_main}</td><td style='padding: 8px;'>{text_sub}</td></tr>"
-
-                                    table_html += "</tbody></table>"
-
-                                    new_tag = soup.new_tag("div")
-                                    new_tag.append(BeautifulSoup(table_html, 'html.parser'))
-
-                                    wp.clear()
-                                    wp.append(new_tag)
-                            else:
-                                self.logger.warning(f"⚠️ Failed to fetch list items for {list_title}: {list_resp.status_code}")
-
-                    except Exception as wp_error:
-                        self.logger.warning(f"Failed to process web part: {wp_error}")
+                    except (ValueError, TypeError):
+                        continue
+                    props = wp_data.get("properties", {}) or {}
+                    if not props.get("selectedListId"):
+                        continue
+                    searchable = (wp_data.get("serverProcessedContent", {}) or {}).get("searchablePlainTexts", {}) or {}
+                    list_title = (searchable.get("listTitle") or searchable.get("title") or props.get("webPartTitle")
+                                  or wp_data.get("title") or "Embedded list")
+                    wp.clear()
+                    wp.append(soup.new_string(f"[embedded list: {list_title}]"))
 
                 # HTML cleanup - remove unnecessary attributes and clean up structure
                 cleaned_html = clean_html_output(soup, logger=self.logger)
@@ -4125,11 +4523,13 @@ class SharePointConnector(BaseConnector):
 
                     async with self.rate_limiter:
                         site = await self._safe_api_call(
-                            self.client.sites.by_site_id(site_id).get()
+                            lambda: self.client.sites.by_site_id(site_id).get()
                         )
 
                     if site:
-                        await self._sync_site_content(site)
+                        # A change notification can't say what changed at which depth; a run
+                        # reads every library's changes since its delta token.
+                        await self.request_sync()
 
             self.logger.info("✅ SharePoint webhook notification processed")
 
@@ -4203,6 +4603,7 @@ class SharePointConnector(BaseConnector):
                     if os.path.exists(self.certificate_path):
                         os.remove(self.certificate_path)
                         self.logger.info(f"✅ Removed temporary certificate file: {self.certificate_path}")
+                    drop_owner_marker(self.certificate_path)
                 except Exception as cert_error:
                     self.logger.warning(f"⚠️ Error removing temporary certificate: {cert_error}")
 
@@ -4212,13 +4613,19 @@ class SharePointConnector(BaseConnector):
             self.logger.error(f"❌ Error during SharePoint connector cleanup: {e}")
 
     async def reindex_records(self, records: List[Record]) -> None:
-        """Reindex records for SharePoint."""
+        """Reindex records for SharePoint.
+
+        Each record is read again at the source, against the saved sync filters: an instance that has not synced
+        holds none. One changed there is written again and one unchanged is sent for indexing. One gone at the
+        source, or out of the sync's scope, is removed instead of sent; one that cannot be placed now is neither.
+        """
         try:
             if not records:
                 self.logger.info("No records to reindex")
                 return
 
             self.logger.info(f"Starting reindex for {len(records)} SharePoint records")
+            self._reset_permission_caches()
 
             if not self.msgraph_client:
                 self.logger.error("MS Graph client not initialized. Call init() first.")
@@ -4226,6 +4633,10 @@ class SharePointConnector(BaseConnector):
 
             # Get all active users for permissions
             users = await self.data_entities_processor.get_all_active_users()
+            within = _ReindexFilters(self, _REINDEX_PLACES.get())
+            reads = _REINDEX_READS.get() or {}
+            _REINDEX_READS.set(None)
+            _REINDEX_PLACES.set(None)
 
             # Check records at source for updates
             updated_records = []
@@ -4233,18 +4644,26 @@ class SharePointConnector(BaseConnector):
 
             for record in records:
                 try:
-                    updated_record_data = await self._check_and_fetch_updated_record(record, users)
+                    updated_record_data = await self._check_and_fetch_updated_record(
+                        record, users, within=within, read=reads.get(record.id)
+                    )
+                    if updated_record_data is NOT_REINDEXED:
+                        continue
                     if updated_record_data:
                         updated_record, permissions = updated_record_data
                         updated_records.append((updated_record, permissions))
                     else:
                         non_updated_records.append(record)
+                except FilterSettingsUnavailableError:
+                    raise
                 except Exception as e:
                     self.logger.error(f"Error checking record {record.id} at source: {e}")
                     continue
 
             # Update DB only for records that changed at source
             if updated_records:
+                # judged while the batch was read; an account admitted meanwhile must not be handed them
+                updated_records = [(r, await self.source_accounts.recheck(p)) for r, p in updated_records]
                 await self.data_entities_processor.on_new_records(updated_records)
                 self.logger.info(f"Updated {len(updated_records)} records in DB that changed at source")
 
@@ -4258,9 +4677,12 @@ class SharePointConnector(BaseConnector):
             raise
 
     async def _check_and_fetch_updated_record(
-        self, record: Record, users: List[AppUser]
-    ) -> Optional[Tuple[Record, List[Permission]]]:
-        """Fetch record from MS Graph and return data for reindexing if changed."""
+        self, record: Record, users: List[AppUser], *, within: "_ReindexFilters | None" = None,
+        read: DriveItem | None = None,
+    ) -> Optional[Tuple[Record, List[Permission]]] | tuple[str]:
+        """Fetch record from MS Graph and return data for reindexing if changed; NOT_REINDEXED for a record the
+        reindex must not send. Saved filters that cannot be read stop the reindex. ``read``: a file's item, as the
+        reindex's filter check just read it."""
         try:
             record_type = record.record_type
             external_record_id = record.external_record_id
@@ -4271,45 +4693,74 @@ class SharePointConnector(BaseConnector):
 
             # Handle different record types
             if record_type == RecordType.FILE:
-                return await self._check_and_fetch_updated_file_record(record, users)
+                return await self._check_and_fetch_updated_file_record(record, users, within=within, read=read)
             elif record_type == RecordType.SHAREPOINT_PAGE:
-                return await self._check_and_fetch_updated_page_record(record)
+                return await self._check_and_fetch_updated_page_record(record, within=within)
             elif record_type == RecordType.SHAREPOINT_LIST_ITEM:
                 return await self._check_and_fetch_updated_list_item_record(record)
             else:
                 self.logger.warning(f"Unsupported record type for reindex: {record_type}")
                 return None
 
+        except FilterSettingsUnavailableError:
+            raise
         except Exception as e:
             self.logger.error(f"Error checking SharePoint record {record.id} at source: {e}")
             return None
 
     async def _check_and_fetch_updated_file_record(
-        self, record: Record, users: List[AppUser]
-    ) -> Optional[Tuple[Record, List[Permission]]]:
-        """Check and fetch updated file record from a SharePoint drive."""
+        self, record: Record, users: List[AppUser], *, within: "_ReindexFilters | None" = None,
+        read: DriveItem | None = None,
+    ) -> Optional[Tuple[Record, List[Permission]]] | tuple[str]:
+        """Check and fetch updated file record from a SharePoint drive.
+
+        Against the filters ``within`` reads (the saved ones), else this instance's own. None for a record that did
+        not change, or could not be read (it is sent as stored). NOT_REINDEXED for one Graph says is gone, or that
+        the sync filters leave out, which is removed instead; and for one whose folders cannot all be read now,
+        which is left as it is.
+        """
         try:
             drive_id = record.external_record_group_id
-            item_id = record.external_record_id
+            # The root folder's record is keyed by the library too; Graph knows the item by its own id.
+            item_id = (record.external_record_id or "").split(":root:")[-1]
 
             if not drive_id or not item_id:
                 self.logger.warning(f"Missing drive_id or item_id for file record {record.id}")
                 return None
 
-            # Fetch fresh item from MS Graph
-            async with self.rate_limiter:
-                item = await self._safe_api_call(
-                    self.client.drives.by_drive_id(drive_id).items.by_drive_item_id(item_id).get()
-                )
+            def read_item() -> Awaitable[DriveItem | None]:
+                return self.client.drives.by_drive_id(drive_id).items.by_drive_item_id(item_id).get()
+
+            # Fetch fresh item from MS Graph, unless the reindex's filter check just did
+            item = read
+            if item is None:
+                async with self.rate_limiter:
+                    item = await self._safe_api_call(read_item)
 
             if not item:
-                self.logger.warning(f"File item {item_id} not found at source")
-                return None
+                # The read answers nothing for an outage too: only Graph's 404 says the item is gone. A second read
+                # that succeeds is checked like the first.
+                gone, item = await self._graph_probe(read_item)
+                if gone:
+                    self.logger.info(f"File item {item_id} is gone at the source; removing it instead of reindexing")
+                    return await self._remove_reindexed_record(record)
+                if not item:
+                    self.logger.warning(f"File item {item_id} could not be read at the source")
+                    return None
 
             # Check if item is deleted
             if hasattr(item, 'deleted') and item.deleted is not None:
                 self.logger.info(f"File item {item_id} has been deleted at source")
-                return None
+                return await self._remove_reindexed_record(record)
+
+            saved = await within.get() if within is not None else None
+            if saved is not None and not saved.folder_scope.is_everything:
+                not_reindexed = await self._reindex_folder_check(record, drive_id, item, saved)
+                if not_reindexed is not None:
+                    return not_reindexed
+            if saved is not None and saved.created_by.outcome(item) is ScopeOutcome.SKIP:
+                # Removed only once a sync applied this filter, having found every user it names.
+                return await self._remove_reindexed_record(record) if saved.created_by_applied else NOT_REINDEXED
 
             # Get the site_id from the drive to fetch permissions
             # We need to extract site_id from parent_reference or use a cached mapping
@@ -4322,11 +4773,13 @@ class SharePointConnector(BaseConnector):
                 item=item,
                 site_id=site_id or "",
                 drive_id=drive_id,
-                users=users
+                users=users,
+                sync_filters=saved.sync_filters if saved is not None else None,
             )
 
             if not record_update or record_update.is_deleted:
-                return None
+                # Out of the sync's scope (dates, extensions), or deleted: it leaves PipesHub as the sync removes it.
+                return await self._remove_reindexed_record(record)
 
             # Only return data if there's an actual update
             if record_update.is_updated:
@@ -4337,14 +4790,54 @@ class SharePointConnector(BaseConnector):
 
             return None
 
+        except FilterSettingsUnavailableError:
+            raise
         except Exception as e:
             self.logger.error(f"Error checking SharePoint file record {record.id} at source: {e}")
             return None
 
+    async def _remove_reindexed_record(self, record: Record) -> tuple[str]:
+        """Remove a record the reindex found gone or out of scope: the record alone, once nothing is stored under it.
+        What is stored under a folder may have moved out of it before it was deleted, and only the sync places that;
+        so a folder that still holds records is left for the sync, as a delta consumer waits for a folder to be
+        empty. A removal that fails leaves it for the next sync; either way it is not sent for indexing."""
+        try:
+            await remove_contents_first(self.data_entities_processor, self.connector_id, [record], self.logger)
+        except Exception as e:
+            error_class.log_failure(self.logger, "sharepoint.reindex_remove_failed", e, level=logging.WARNING,
+                                    include_error_text=False, record_id=record.id)
+        return NOT_REINDEXED
+
+    async def _reindex_folder_check(
+        self, record: Record, drive_id: str, item: DriveItem, within: "_ReindexScope",
+    ) -> tuple[str] | None:
+        """The folder filter, where the item is now: None for an item in scope. One out of scope is removed with
+        what is stored under it, once a sync applied this filter (every entry found); one whose folders cannot all
+        be read is left as it is. Neither is sent for indexing."""
+        try:
+            place = await within.places.place_item(drive_id, item)
+        except Exception as e:  # a store or source outage places nothing
+            error_class.log_failure(self.logger, "sharepoint.reindex_place_failed", e, level=logging.WARNING,
+                                    include_error_text=False, record_id=record.id)
+            return NOT_REINDEXED
+        outcome = within.folder_scope.outcome(place)
+        if outcome is ScopeOutcome.KEEP:
+            return None
+        if outcome is ScopeOutcome.SKIP and within.applied:
+            # The record alone, once nothing is stored under it, as the check before the reindex removes: what is
+            # stored under a folder may have moved elsewhere since, and the sync places it.
+            try:
+                await remove_contents_first(self.data_entities_processor, self.connector_id, [record], self.logger)
+            except Exception as e:
+                error_class.log_failure(self.logger, "sharepoint.reindex_remove_failed", e, level=logging.WARNING,
+                                        include_error_text=False, record_id=record.id)
+        return NOT_REINDEXED
+
     async def _check_and_fetch_updated_page_record(
-        self, record: Record
-    ) -> Optional[Tuple[Record, List[Permission]]]:
-        """Check and fetch updated page record from SharePoint."""
+        self, record: Record, *, within: "_ReindexFilters | None" = None,
+    ) -> Optional[Tuple[Record, List[Permission]]] | tuple[str]:
+        """Check and fetch updated page record from SharePoint. A page the saved date filters (``within``) leave out
+        as it is now is removed, not sent, as the sync removes it."""
         try:
             site_id = record.external_record_group_id
             page_id = record.external_record_id
@@ -4359,7 +4852,7 @@ class SharePointConnector(BaseConnector):
             async with self.rate_limiter:
                 try:
                     page = await self._safe_api_call(
-                        self.client.sites.by_site_id(encoded_site_id).pages.by_base_site_page_id(page_id).get()
+                        lambda: self.client.sites.by_site_id(encoded_site_id).pages.by_base_site_page_id(page_id).get()
                     )
                 except Exception as page_error:
                     if any(term in str(page_error).lower() for term in [HttpStatusCode.FORBIDDEN.value, "accessdenied", HttpStatusCode.NOT_FOUND.value, "notfound"]):
@@ -4370,6 +4863,10 @@ class SharePointConnector(BaseConnector):
             if not page:
                 self.logger.warning(f"Page {page_id} not found at source")
                 return None
+
+            saved = await within.get() if within is not None else None
+            if saved is not None and not self._pass_page_date_filters(page, saved.sync_filters):
+                return await self._remove_reindexed_record(record)
 
             # Check for changes using eTag
             current_etag = getattr(page, 'e_tag', None)
@@ -4382,13 +4879,15 @@ class SharePointConnector(BaseConnector):
 
             # Get site name for page record creation
             site_name = ""
+            site_web_url = None
             try:
                 async with self.rate_limiter:
                     site_response = await self._safe_api_call(
-                        self.client.sites.by_site_id(encoded_site_id).get()
+                        lambda: self.client.sites.by_site_id(encoded_site_id).get()
                     )
                 if site_response:
                     site_name = getattr(site_response, 'display_name', '') or getattr(site_response, 'name', '')
+                    site_web_url = getattr(site_response, 'web_url', None)
             except Exception as e:
                 self.logger.warning(f"Could not fetch site name for site {site_id}: {e}")
 
@@ -4398,14 +4897,23 @@ class SharePointConnector(BaseConnector):
             if not page_record:
                 return None
 
-            # Get permissions
-            permissions = await self._get_page_permissions(site_id, page_id)
+            pages_scope = await self._get_site_pages_scope(site_id, web_url=site_web_url)
+            page_access = await self._get_page_access(site_id, page_id, pages_scope)
+            if page_access is None:
+                page_record.inherit_permissions = await self._inheritance_when_unreadable(
+                    CollectionNames.RECORDS.value, record.id
+                )
+                permissions = await self._get_page_permissions(site_id, page_id)
+            else:
+                page_record.inherit_permissions, permissions = page_access
 
             # Ensure we keep the internal DB ID
             page_record.id = record.id
 
             return (page_record, permissions)
 
+        except FilterSettingsUnavailableError:
+            raise
         except Exception as e:
             self.logger.error(f"Error checking SharePoint page record {record.id} at source: {e}")
             return None
@@ -4431,7 +4939,7 @@ class SharePointConnector(BaseConnector):
             async with self.rate_limiter:
                 try:
                     item = await self._safe_api_call(
-                        self.client.sites.by_site_id(encoded_site_id).lists.by_list_id(list_id).items.by_list_item_id(item_id).get()
+                        lambda: self.client.sites.by_site_id(encoded_site_id).lists.by_list_id(list_id).items.by_list_item_id(item_id).get()
                     )
                 except Exception as item_error:
                     if any(term in str(item_error).lower() for term in [HttpStatusCode.FORBIDDEN.value, "accessdenied", HttpStatusCode.NOT_FOUND.value, "notfound"]):
@@ -4478,14 +4986,75 @@ class SharePointConnector(BaseConnector):
         search: Optional[str] = None,
         cursor: Optional[str] = None
     ) -> FilterOptionsResponse:
-        """Get dynamic filter options for SharePoint sites and pages."""
+        """Get dynamic filter options for SharePoint sites, libraries, folders and people."""
 
         if filter_key == SyncFilterKey.SITE_IDS:
             return await self._get_site_options(page, limit, search, cursor)
         elif filter_key == SyncFilterKey.DRIVE_IDS:
             return await self._get_document_library_options(page, limit, search, cursor)
+        elif filter_key == SyncFilterKey.FOLDER_IDS:
+            return await self._get_folder_options(page, limit, search, cursor)
+        elif filter_key == SyncFilterKey.CREATED_BY:
+            return await self._get_people_options(page, limit, search, cursor)
         else:
             raise ValueError(f"Unsupported filter key: {filter_key}")
+
+    async def get_filter_option_labels(self, filter_key: str, values: list[str]) -> list[FilterOption] | None:
+        """Labels of saved Created by values (an Entra object ID or a sign-in name) and folder values, read from
+        Graph now; a value naming nothing is left out, so it shows as not found. The other filters keep the labels
+        they saved."""
+        if filter_key == SyncFilterKey.FOLDER_IDS:
+            return await folder_picker.folder_labels(self, values)
+        if filter_key != SyncFilterKey.CREATED_BY:
+            return None
+        labels = []
+        for value in values:
+            if not isinstance(value, str) or not value.strip():
+                continue
+            user = await self.msgraph_client.read_user(value.strip())
+            if user is not None:
+                labels.append(FilterOption(id=value, label=_person_label(user)))
+        return labels
+
+    async def _get_people_options(
+        self, page: int, limit: int, search: str | None, cursor: str | None,
+    ) -> FilterOptionsResponse:
+        """The directory's users for Created by, searched in Graph now and valued by Entra object ID. Graph pages
+        with a skip token, which travels as the cursor."""
+        limit = max(1, min(limit, 100))
+        users, next_token = await self.msgraph_client.search_users(search or "", limit, cursor or None)
+        options = [FilterOption(id=u["id"], label=_person_label(u)) for u in users]
+        return FilterOptionsResponse(
+            success=True, options=options, page=max(page, 1), limit=limit,
+            has_more=next_token is not None, cursor=next_token,
+        )
+
+    async def _get_folder_options(
+        self, page: int, limit: int, search: str | None, cursor: str | None = None,
+    ) -> FilterOptionsResponse:
+        """Folders of the libraries the sync reaches, for the folder filter, labelled ``path (library · site)``.
+
+        Listed as the sync lists them, a page at a time, under the saved site and library filters; search text
+        goes to Microsoft Search, and a typed folder ID or link is read directly (``folder_picker``). Saved filters
+        that cannot be read raise: what they leave out is unknown.
+        """
+        filters, _ = await load_connector_filters(
+            self.config_service, "sharepointonline", self.connector_id, self.logger, strict=True
+        )
+        return await folder_picker.folder_options(self, filters, page, limit, search, cursor)
+
+    async def _library_of_link(self, link: str) -> tuple[str | None, str]:
+        """The stored library a link's path is in, and the folder's path inside it; (None, "") when none is."""
+        best: tuple[str | None, str] = (None, "")
+        longest = -1
+        stored = await self._stored_record_groups({"groupType": RecordGroupType.DRIVE.value})
+        for drive_id, web_url in stored.items():
+            library = self._normalize_document_library_url(web_url or "")
+            if library and link.lower().startswith(f"{library}/") and len(library) > longest:
+                relative = link[len(library) + 1:].strip("/")
+                if relative and not relative.lower().startswith("forms/"):
+                    best, longest = (drive_id, relative), len(library)
+        return best
 
     async def _paginate_filter_options_search(
         self,
@@ -5031,3 +5600,11 @@ class SharePointSubscriptionManager:
 
         except Exception as e:
             self.logger.error(f"❌ Error during subscription cleanup: {e}")
+
+
+def _person_label(user: dict[str, str]) -> str:
+    name = (user.get("name") or "").strip()
+    login = (user.get("login") or "").strip()
+    if name and login and name.lower() != login.lower():
+        return f"{name} ({login})"
+    return login or name or user.get("id") or ""

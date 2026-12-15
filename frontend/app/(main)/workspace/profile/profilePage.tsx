@@ -1,5 +1,6 @@
 "use client";
 
+import { ProfileSkeleton } from '@/app/(main)/workspace/components/settings-skeletons';
 import React from 'react';
 import { useTranslation } from 'react-i18next';
 import { Box, Flex, Text, Heading } from '@radix-ui/themes';
@@ -11,10 +12,12 @@ import {
   RolesPermissionsSection,
   PasswordSecuritySection,
   DemoDataSection,
+  ChatPanelSection,
 } from "./components";
-import { LottieLoader } from "@/app/components/ui/lottie-loader";
+import { ProfileExtraSections } from "@/config";
 import { useProfilePage } from "./hooks/use-profile-page";
 import { USER_ROLES } from "../constants";
+import { SettingsPageContainer } from '@/app/(main)/workspace/components/settings-page-container';
 
 // ========================================
 // Main Page
@@ -26,6 +29,14 @@ export default function ProfilePage() {
     avatarInputRef,
     userId,
     changePasswordOpen,
+    hasPassword,
+    passwordStatusFailed,
+    retryPasswordStatus,
+    settingPassword,
+    setPasswordDialogOpen,
+    setSetPasswordDialogOpen,
+    handleSetPasswordClick,
+    handleSetPasswordConfirm,
     setChangePasswordOpen,
     changeEmailOpen,
     setChangeEmailOpen,
@@ -54,13 +65,7 @@ export default function ProfilePage() {
 
   if (isLoading) {
     return (
-      <Flex
-        align="center"
-        justify="center"
-        style={{ height: "100%", width: "100%" }}
-      >
-        <LottieLoader variant="loader" size={48} showLabel />
-      </Flex>
+      <ProfileSkeleton />
     );
   }
 
@@ -76,13 +81,13 @@ export default function ProfilePage() {
       />
 
       {/* Page content */}
-      <Box style={{ padding: "64px 100px" }}>
+      <SettingsPageContainer>
         {/* ── Page header ── */}
         <Box style={{ marginBottom: 'var(--space-6)' }}>
           <Heading size="5" weight="medium" style={{ color: 'var(--gray-12)' }}>
             {t('workspace.profile.title')}
           </Heading>
-          <Text size="2" style={{ color: 'var(--gray-10)', marginTop: 'var(--space-1)', display: 'block' }}>
+          <Text size="2" style={{ color: 'var(--gray-11)', marginTop: 'var(--space-1)', display: 'block' }}>
             {t('workspace.profile.subtitle')}
           </Text>
         </Box>
@@ -114,23 +119,44 @@ export default function ProfilePage() {
           <RolesPermissionsSection role={role} />
         </Box>
 
+        {/* ── Chat section: how the context panel starts ── */}
+        <ChatPanelSection />
+
         {/* ── Demo data section (only while the Acme Corp demo exists) ── */}
         <DemoDataSection isAdmin={role === USER_ROLES.ADMIN} />
+
+        <ProfileExtraSections />
 
         {/* ── Password & Security section ── */}
         {/* Extra bottom padding so save bar doesn't overlap last section */}
         <Box style={{ marginBottom: 80 }}>
           <PasswordSecuritySection
             onChangePasswordClick={() => setChangePasswordOpen(true)}
+            hasPassword={hasPassword}
+            statusFailed={passwordStatusFailed}
+            onRetryStatus={retryPasswordStatus}
+            onSetPasswordClick={handleSetPasswordClick}
           />
         </Box>
-      </Box>
+      </SettingsPageContainer>
 
       {/* ── Change Password Dialog ── */}
       <ChangePasswordDialog
         open={changePasswordOpen}
         onOpenChange={setChangePasswordOpen}
         onSuccess={handlePasswordChangeSuccess}
+      />
+
+      {/* ── Set Password Confirmation Dialog ── */}
+      <ConfirmationDialog
+        open={setPasswordDialogOpen}
+        onOpenChange={setSetPasswordDialogOpen}
+        title={t('workspace.profile.passwordSecurity.setPasswordDialogTitle')}
+        message={t('workspace.profile.passwordSecurity.setPasswordDialogMessage')}
+        confirmLabel={t('workspace.profile.passwordSecurity.setPasswordDialogConfirm')}
+        confirmVariant="primary"
+        isLoading={settingPassword}
+        onConfirm={handleSetPasswordConfirm}
       />
 
       {/* ── Change Email Dialog ── */}

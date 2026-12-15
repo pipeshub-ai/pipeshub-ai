@@ -15,9 +15,8 @@ export const CONVERSATION_STATUS = {
   FAILED: 'Failed' as const,
   INPROGRESS: 'Inprogress' as const,
   NONE: 'None' as const,
-  /** Cooperatively cancelled (Phase 3) or ended by a passive disconnect
-   * before completion (Phase 2) — the persisted message carries whatever
-   * partial answer the user had already seen. */
+  /** Cooperatively cancelled by the user, or abandoned after the detached-run
+   * cap — the persisted message carries whatever partial answer had streamed. */
   STOPPED: 'Stopped' as const,
 } as const;
 
@@ -62,8 +61,8 @@ export const REASONING_EFFORT_VALUES = [
 
 export type ReasoningEffort = (typeof REASONING_EFFORT_VALUES)[number];
 
-// `chatSessions` discriminator predicates. Applied at buildFilter /
-// buildAgentConversationFilter call sites and at every id-only mutation
+// `chatSessions` discriminator predicates. Applied at buildFilter call
+// sites and at every id-only mutation
 // (findByIdAndUpdate → findOneAndUpdate) now that both session types share
 // one collection — without this, a plain-chat route could mutate an agent
 // session (or vice versa) purely by guessing/reusing an _id.

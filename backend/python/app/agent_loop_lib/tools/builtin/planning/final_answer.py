@@ -25,11 +25,20 @@ from __future__ import annotations
 
 from typing import Any
 
-from app.agent_loop_lib.core.types import Artifact, Confidence, ToolCall
+from app.agent_loop_lib import composition
+from app.agent_loop_lib.core.types import Confidence, ToolCall
 from app.agent_loop_lib.core.types import ToolResult as CoreToolResult
-from app.agent_loop_lib.tools.base import ParameterType, Tag, Tool, ToolOutput, ToolParameter
-from app.agent_loop_lib.tools.builtin.planning.task_complete import TaskCompletionOutcome
-from app.agent_loop_lib.tools.tags import TAG_LIFECYCLE_TERMINAL
+from app.agent_loop_lib.tools.base import (
+    ParameterType,
+    Tag,
+    Tool,
+    ToolOutput,
+    ToolParameter,
+)
+from app.agent_loop_lib.tools.builtin.planning.task_complete import (
+    TaskCompletionOutcome,
+)
+from app.agent_loop_lib.tools.tags import TAG_EFFECT_READ, TAG_LIFECYCLE_TERMINAL
 
 
 def _answer_markdown_description() -> str:
@@ -42,9 +51,9 @@ def _answer_markdown_description() -> str:
         "- State findings directly. Render dates/times as 'Mon, Jul 27, 3:45 PM PDT' "
         "using the user's time zone.\n"
         "- Render tool output as markdown tables or prose — never raw JSON.\n"
-        "- When a tool result item has a real URL (a Jira issue, a Drive file, a Slack "
-        "message, …), render it as `[display name or key](url)`. Include every URL that "
-        "exists in the data; a Citation ID is NOT a URL — see Citation Rules below.\n"
+        "- Link every tool result item with a real URL: by its key alone if it has one "
+        "(`[PP-421](url)`, `[#1234](url)`) and do not write its title next to it; else by its "
+        "name. A Citation ID is NOT a URL — see Citation Rules below.\n"
         "- For people fields, format as 'Name (email)' when an email address is available.\n"
         "- **Multiple items (3+)**: use a markdown table with columns chosen for comparison "
         "and action. Include the most relevant fields; omit internal IDs, avatar URLs, and "
@@ -67,8 +76,8 @@ def _answer_markdown_description() -> str:
         "- Use a Citation ID ONLY inside `[source](...)` — it is an opaque system token, "
         "not a URL the user can open. The system replaces `[source](...)` with a numbered "
         "citation carrying the real link.\n"
-        "- Cite the block each fact actually came from; use a distinct ID for each distinct "
-        "claim.\n"
+        "- Cite the block each fact actually came from, only for what it states; use a distinct "
+        "ID for each distinct claim.\n"
         "- One ID per link, inline right after the key claim it supports. Omit the citation "
         "when no Citation ID is available for a fact.\n"
         "- Keep prose readable: cite the specific claim it backs, not every clause or sentence "
@@ -80,8 +89,6 @@ def _answer_markdown_description() -> str:
 
 def _build_parameters() -> list[ToolParameter]:
     """Build the parameter list, optionally including the confidence field."""
-    from app.agents.agent_loop.confidence import confidence_enabled
-
     params: list[ToolParameter] = [
         ToolParameter(
             name="answer_markdown",
@@ -113,8 +120,7 @@ def _build_parameters() -> list[ToolParameter]:
         ),
     ]
 
-    if confidence_enabled():
-        from app.agents.agent_loop.confidence import CONFIDENCE_LEVELS, rubric_text
+    if composition.confidence_enabled():
         params += [
             ToolParameter(
                 name="confidence",
@@ -122,11 +128,11 @@ def _build_parameters() -> list[ToolParameter]:
                 description=(
                     "Your confidence that answer_markdown fully and correctly addresses the "
                     "user's request. Required when the confidence feature is enabled.\n\n"
-                    + rubric_text()
+                    + composition.confidence_rubric()
                 ),
                 required=False,
                 default=None,
-                enum=list(CONFIDENCE_LEVELS),
+                enum=list(composition.confidence_levels()),
             ),
             ToolParameter(
                 name="confidence_reason",
@@ -146,8 +152,9 @@ def _build_parameters() -> list[ToolParameter]:
 class FinalAnswerTool(Tool):
     """Delivers the agent's answer as a structured call, stopping the loop.
 
-    Parameters are built lazily so the confidence field is included only when
-    ``PIPESHUB_ENABLE_CONFIDENCE`` is set — avoiding parameter-list churn on
+    Parameters are built lazily so the confidence field follows
+    ``confidence_enabled()`` (on unless ``PIPESHUB_ENABLE_CONFIDENCE`` is set
+    to something other than ``"true"``) — avoiding parameter-list churn on
     every import.
     """
 
@@ -173,7 +180,8 @@ class FinalAnswerTool(Tool):
 
     @property
     def tags(self) -> list[Tag]:
-        return [TAG_LIFECYCLE_TERMINAL]
+        # Returns its own arguments: nothing outside the run changes.
+        return [TAG_LIFECYCLE_TERMINAL, TAG_EFFECT_READ]
 
     @property
     def parameters(self) -> list[ToolParameter]:
@@ -218,8 +226,7 @@ class FinalAnswerTool(Tool):
         confidence: Confidence | None = None
         raw_confidence = c.get("confidence") if isinstance(c, dict) else None
         if raw_confidence:
-            from app.agents.agent_loop.confidence import normalize as _normalize_confidence
-            normalised = _normalize_confidence(str(raw_confidence))
+            normalised = composition.normalize_confidence(str(raw_confidence))
             if normalised is not None:
                 key = normalised.lower().replace(" ", "_")
                 try:
@@ -250,5 +257,4 @@ def final_answer_enabled() -> bool:
     Set to 'true' only for frontier-model deployments that benefit from
     fully structured terminal output.
     """
-    from app.agents.agent_loop.env_utils import env_bool
-    return env_bool("PIPESHUB_ENABLE_FINAL_ANSWER", False)
+    return composition.final_answer_flag()

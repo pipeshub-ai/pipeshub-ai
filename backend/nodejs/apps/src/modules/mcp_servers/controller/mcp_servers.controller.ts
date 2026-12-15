@@ -20,14 +20,32 @@
 import { Response, NextFunction } from 'express';
 import { AuthenticatedUserRequest } from '../../../libs/middlewares/types';
 import { Logger } from '../../../libs/services/logger.service';
-import { UnauthorizedError } from '../../../libs/errors/http.errors';
+import {
+  BadGatewayError,
+  GatewayTimeoutError,
+  HttpError,
+  UnauthorizedError,
+} from '../../../libs/errors/http.errors';
+import { withCause } from '../../../libs/errors/base.error';
+import { REASON_CODE_PATTERN } from '../../../libs/errors/backend-error';
+import {
+  isReaderWritten,
+  markClientSafe,
+} from '../../../libs/errors/reader-friendly';
+import { ConnectorServiceResponse } from '../../../libs/commands/connector_service/connector.service.command';
 import { AppConfig } from '../../tokens_manager/config/config';
 import { HttpMethod } from '../../../libs/enums/http-methods.enum';
+import { redactSensitiveQueryParams } from '../../../libs/utils/log-redaction.utils';
 import {
   executeConnectorCommand,
   handleBackendError,
   handleConnectorResponse,
 } from '../../tokens_manager/utils/connector.utils';
+import { revealQuery } from '../../configuration_manager/utils/secretReveal';
+import {
+  auditSettingsChange,
+  ConfigAction,
+} from '../../configuration_manager/utils/config-audit';
 
 const logger = Logger.getInstance({
   service: 'McpServersController',
@@ -76,6 +94,17 @@ function encTypeId(req: AuthenticatedUserRequest): string {
   return encodeURIComponent(String(req.params.typeId));
 }
 
+function auditMcpServer(
+  req: AuthenticatedUserRequest,
+  action: ConfigAction,
+  reason?: string,
+): void {
+  auditSettingsChange('mcp_server', action, {
+    target: String(req.params.instanceId),
+    reason,
+  });
+}
+
 /** Builds `?k=v&...` from selected query keys, skipping undefined/empty values. */
 function queryString(query: Record<string, unknown>, keys: string[]): string {
   const params = new URLSearchParams();
@@ -93,7 +122,63 @@ function queryString(query: Record<string, unknown>, keys: string[]): string {
  * Factory for the common case: forward method + path + (optional) body to
  * the Python connectors backend, return its response verbatim.
  */
-function proxyMcp(method: HttpMethodValue, pathBuilder: PathBuilder, action: string) {
+// Above the longest Python-side MCP work, so Python's own error arrives before this fires.
+// The longest is one server's tool discovery after an expired token: a refresh (15 s token
+// request) then a connect (at most 45 s, `connectTimeoutSeconds`) plus listing (15 s) — 75 s.
+// Listings that cover several servers cap each one at 10 s.
+export const MCP_PROXY_TIMEOUT_MS = 90_000;
+
+/**
+ * Python's MCP routes answer 502 when an MCP server or its sign-in provider failed and 504 when
+ * one timed out. The status is kept (the shared mapping would make it a 500 about PipesHub
+ * itself); the words are passed on only when they are on the reader-written allowlist, as for
+ * any upstream 5xx, and otherwise replaced by a fixed sentence.
+ */
+function mcpServerFailure(
+  response: ConnectorServiceResponse<unknown>,
+  action: string,
+): HttpError | null {
+  const { statusCode } = response;
+  if (statusCode !== 502 && statusCode !== 504) return null;
+  const detail = (response.data as { detail?: unknown } | undefined)?.detail;
+  const coded =
+    detail !== null && typeof detail === 'object'
+      ? (detail as { reasonCode?: unknown; message?: unknown })
+      : undefined;
+  const text = coded ? coded.message : detail;
+  const message =
+    typeof text === 'string' && isReaderWritten(text)
+      ? text
+      : `The MCP server didn't answer while PipesHub tried to ${action.charAt(0).toLowerCase()}${action.slice(1)}. Please try again in a moment.`;
+  const reasonCode = coded?.reasonCode;
+  const metadata =
+    typeof reasonCode === 'string' && REASON_CODE_PATTERN.test(reasonCode)
+      ? { reasonCode }
+      : undefined;
+  const error =
+    statusCode === 502
+      ? new BadGatewayError(message, metadata)
+      : new GatewayTimeoutError(message, metadata);
+  // The status as the cause lets the log class it as the upstream's failure, not ours.
+  return withCause(markClientSafe(error), { status: statusCode });
+}
+
+/**
+ * `sendsOnce`: a GET that changes state (an OAuth state claimed or created) — never resent.
+ * `audit`: for a settings save, writes its audit line once the service answered 2xx (its answer is passed).
+ */
+function proxyMcp(
+  method: HttpMethodValue,
+  pathBuilder: PathBuilder,
+  action: string,
+  {
+    sendsOnce = method !== HttpMethod.GET,
+    audit,
+  }: {
+    sendsOnce?: boolean;
+    audit?: (req: AuthenticatedUserRequest, data: unknown) => void;
+  } = {},
+) {
   return (appConfig: AppConfig) =>
     async (
       req: AuthenticatedUserRequest,
@@ -106,7 +191,10 @@ function proxyMcp(method: HttpMethodValue, pathBuilder: PathBuilder, action: str
           throw new UnauthorizedError('User authentication required');
         }
 
-        logger.debug(`MCP servers proxy: ${action}`, { userId, path: pathBuilder(req) });
+        // The OAuth callback's path carries the authorization code and state.
+        logger.debug(`MCP servers proxy: ${action}`, {
+          path: redactSensitiveQueryParams(pathBuilder(req)),
+        });
 
         const headers = buildProxyHeaders(req);
 
@@ -115,16 +203,15 @@ function proxyMcp(method: HttpMethodValue, pathBuilder: PathBuilder, action: str
           method,
           headers,
           BODY_METHODS.has(method) ? req.body : undefined,
+          // A resent write could create a second instance or start a second authorization.
+          { timeoutMs: MCP_PROXY_TIMEOUT_MS, retries: sendsOnce ? 1 : 3 },
         );
 
+        const upstreamFailure = mcpServerFailure(connectorResponse, action);
+        if (upstreamFailure) throw upstreamFailure;
         handleConnectorResponse(connectorResponse, res, action, `${action} failed`);
+        audit?.(req, connectorResponse.data);
       } catch (error: any) {
-        logger.error(`Error in MCP servers proxy: ${action}`, {
-          error: error.message,
-          userId: req.user?.userId,
-          status: error.response?.status || error.statusCode,
-          data: error.response?.data || error.data,
-        });
         next(handleBackendError(error, action));
       }
     };
@@ -136,8 +223,15 @@ function proxyMcp(method: HttpMethodValue, pathBuilder: PathBuilder, action: str
 
 export const listMcpCatalog = proxyMcp(
   HttpMethod.GET,
-  (req) => `/catalog${queryString(req.query as Record<string, unknown>, ['page', 'limit', 'search'])}`,
+  (req) => `/catalog${queryString(req.query as Record<string, unknown>, ['page', 'limit', 'search', 'category'])}`,
   'List MCP catalog',
+);
+
+/** The organization's servers people signed in to, most used first: counts only, never who. */
+export const listPopularMcpServers = proxyMcp(
+  HttpMethod.GET,
+  (req) => `/popular${queryString(req.query, ['limit'])}`,
+  'List popular MCP servers',
 );
 
 export const getMcpCatalogTemplate = proxyMcp(
@@ -147,12 +241,27 @@ export const getMcpCatalogTemplate = proxyMcp(
 );
 
 // ============================================================================
-// Instances (admin-managed, org-scoped)
+// Instances — an admin's (org-wide) or a user's own (personal)
 // ============================================================================
 
-export const listMcpInstances = proxyMcp(HttpMethod.GET, () => '/instances', 'List MCP server instances');
+export const listMcpInstances = proxyMcp(
+  HttpMethod.GET,
+  (req) => `/instances${revealQuery(req)}`,
+  'List MCP server instances',
+);
 
-export const createMcpInstance = proxyMcp(HttpMethod.POST, () => '/instances', 'Create MCP server instance');
+export const createMcpInstance = proxyMcp(
+  HttpMethod.POST,
+  () => '/instances',
+  'Create MCP server instance',
+  {
+    audit: (_req, data) => {
+      auditSettingsChange('mcp_server', 'create', {
+        target: (data as { _id?: string } | undefined)?._id,
+      });
+    },
+  },
+);
 
 export const getMcpInstance = proxyMcp(
   HttpMethod.GET,
@@ -164,12 +273,38 @@ export const updateMcpInstance = proxyMcp(
   HttpMethod.PUT,
   (req) => `/instances/${encInstanceId(req)}`,
   'Update MCP server instance',
+  { audit: (req) => auditMcpServer(req, 'update', 'settings') },
 );
 
 export const deleteMcpInstance = proxyMcp(
   HttpMethod.DELETE,
   (req) => `/instances/${encInstanceId(req)}`,
   'Delete MCP server instance',
+  { audit: (req) => auditMcpServer(req, 'delete') },
+);
+
+// ============================================================================
+// Logos — custom servers only
+// ============================================================================
+
+export const getMcpLogos = proxyMcp(
+  HttpMethod.GET,
+  () => '/logos',
+  'Get MCP server logos',
+);
+
+export const setMcpInstanceLogo = proxyMcp(
+  HttpMethod.PUT,
+  (req) => `/instances/${encInstanceId(req)}/logo`,
+  'Set MCP server logo',
+  { audit: (req) => auditMcpServer(req, 'update', 'logo') },
+);
+
+export const removeMcpInstanceLogo = proxyMcp(
+  HttpMethod.DELETE,
+  (req) => `/instances/${encInstanceId(req)}/logo`,
+  'Remove MCP server logo',
+  { audit: (req) => auditMcpServer(req, 'update', 'logo') },
 );
 
 // ============================================================================
@@ -212,14 +347,16 @@ export const reauthenticateMcpInstance = proxyMcp(
 
 export const getMcpOAuthAuthorizationUrl = proxyMcp(
   HttpMethod.GET,
-  (req) => `/instances/${encInstanceId(req)}/oauth/authorize${queryString(req.query as Record<string, unknown>, ['baseUrl'])}`,
+  (req) => `/instances/${encInstanceId(req)}/oauth/authorize${queryString(req.query as Record<string, unknown>, ['baseUrl', 'desktop'])}`,
   'Get MCP OAuth authorization URL',
+  { sendsOnce: true },
 );
 
 export const handleMcpOAuthCallback = proxyMcp(
   HttpMethod.GET,
   (req) => `/oauth/callback${queryString(req.query as Record<string, unknown>, ['code', 'state', 'error'])}`,
   'Handle MCP OAuth callback',
+  { sendsOnce: true },
 );
 
 export const refreshMcpOAuthToken = proxyMcp(
@@ -230,7 +367,8 @@ export const refreshMcpOAuthToken = proxyMcp(
 
 export const getMcpOAuthConfig = proxyMcp(
   HttpMethod.GET,
-  (req) => `/instances/${encInstanceId(req)}/oauth-config`,
+  (req) =>
+    `/instances/${encInstanceId(req)}/oauth-config${revealQuery(req)}`,
   'Get MCP OAuth client configuration',
 );
 
@@ -238,6 +376,7 @@ export const updateMcpOAuthConfig = proxyMcp(
   HttpMethod.PUT,
   (req) => `/instances/${encInstanceId(req)}/oauth-config`,
   'Update MCP OAuth client configuration',
+  { audit: (req) => auditMcpServer(req, 'update', 'oauth_app') },
 );
 
 export const discoverMcpOAuthMetadata = proxyMcp(
@@ -258,7 +397,7 @@ export const getMyMcpServers = proxyMcp(
 
 export const getMcpInstanceTools = proxyMcp(
   HttpMethod.GET,
-  (req) => `/instances/${encInstanceId(req)}/tools`,
+  (req) => `/instances/${encInstanceId(req)}/tools${queryString(req.query as Record<string, unknown>, ['cached'])}`,
   'Get MCP server instance tools',
 );
 
@@ -275,6 +414,20 @@ export const getMcpInstanceTools = proxyMcp(
 function encAgentKey(req: AuthenticatedUserRequest): string {
   return encodeURIComponent(String(req.params.agentKey));
 }
+
+// Tool approvals: a person's own rules for a server's tools. Python checks the server is theirs to see.
+
+export const getMyMcpToolRules = proxyMcp(
+  HttpMethod.GET,
+  (req) => `/instances/${encInstanceId(req)}/my-tool-rules`,
+  'Get my MCP tool rules',
+);
+
+export const updateMyMcpToolRules = proxyMcp(
+  HttpMethod.PUT,
+  (req) => `/instances/${encInstanceId(req)}/my-tool-rules`,
+  'Update my MCP tool rules',
+);
 
 export const getAgentMcpServers = proxyMcp(
   HttpMethod.GET,
@@ -310,6 +463,7 @@ export const reauthenticateAgentMcpInstance = proxyMcp(
 export const getAgentMcpOAuthAuthorizationUrl = proxyMcp(
   HttpMethod.GET,
   (req) =>
-    `/agents/${encAgentKey(req)}/instances/${encInstanceId(req)}/oauth/authorize${queryString(req.query as Record<string, unknown>, ['baseUrl'])}`,
+    `/agents/${encAgentKey(req)}/instances/${encInstanceId(req)}/oauth/authorize${queryString(req.query as Record<string, unknown>, ['baseUrl', 'desktop'])}`,
   'Get agent MCP OAuth authorization URL',
+  { sendsOnce: true },
 );

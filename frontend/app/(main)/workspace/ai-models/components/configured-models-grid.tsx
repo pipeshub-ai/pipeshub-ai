@@ -10,7 +10,11 @@ import { ThemeableAssetIcon } from '@/app/components/ui/themeable-asset-icon';
 import { aiModelsCapabilityLabel } from '../capability-i18n';
 import type { AIModelProvider, ConfiguredModel } from '../types';
 import type { CapabilitySection } from '../types';
-import { LLM_SECTION_MODEL_TYPES, registryCapabilityForModelType } from '../types';
+import {
+  modelTypesForSection,
+  registryCapabilityForModelType,
+  supportsIdentityForwarding,
+} from '../types';
 import { MODEL_ROW_ICON_CONTAINER_STYLE, modelRowCardStyle } from './model-row-layout';
 
 const EMBEDDING_BUILTIN_PLACEHOLDER_MODEL_KEY = 'builtin-default' as const;
@@ -36,14 +40,6 @@ function isEmbeddingBuiltinPlaceholder(model: ConfiguredModel): boolean {
   );
 }
 
-function modelTypesForSection(section: CapabilitySection): readonly string[] {
-  if (section === 'text_generation') return LLM_SECTION_MODEL_TYPES;
-  if (section === 'embedding') return ['embedding'];
-  if (section === 'tts') return ['tts'];
-  if (section === 'stt') return ['stt'];
-  return ['imageGeneration'];
-}
-
 function capabilityLabelForModelType(mt: string, t: TFunction): string {
   const cap = registryCapabilityForModelType(mt);
   return aiModelsCapabilityLabel(t, cap);
@@ -57,6 +53,8 @@ interface ConfiguredModelsGridProps {
   onEdit: (provider: AIModelProvider, capability: string, model: ConfiguredModel) => void;
   onSetDefault: (modelType: string, modelKey: string) => Promise<void>;
   onDelete: (modelType: string, modelKey: string, modelName: string) => void;
+  onRotate?: (model: ConfiguredModel) => void;
+  onIdentityForwarding?: (model: ConfiguredModel) => void;
   isLoading?: boolean;
   /** When true (default), empty embedding shows the system built-in row. Disable on onboarding. */
   showEmbeddingBuiltinPlaceholder?: boolean;
@@ -70,6 +68,8 @@ export function ConfiguredModelsGrid({
   onEdit,
   onSetDefault,
   onDelete,
+  onRotate,
+  onIdentityForwarding,
   isLoading = false,
   showEmbeddingBuiltinPlaceholder = true,
 }: ConfiguredModelsGridProps) {
@@ -121,7 +121,7 @@ export function ConfiguredModelsGrid({
   if (isLoading) {
     return (
       <Flex align="center" justify="center" style={{ width: '100%', paddingTop: 80 }}>
-        <Text size="2" style={{ color: 'var(--gray-9)' }}>
+        <Text size="2" style={{ color: 'var(--gray-11)' }}>
           {t('workspace.aiModels.loadingModels')}
         </Text>
       </Flex>
@@ -137,7 +137,7 @@ export function ConfiguredModelsGrid({
         gap="2"
         style={{ width: '100%', paddingTop: 80 }}
       >
-        <MaterialIcon name="tune" size={48} color="var(--gray-9)" />
+        <MaterialIcon name="tune" size={48} color="var(--gray-11)" />
         <Text size="2" style={{ color: 'var(--gray-11)' }}>
           {t('workspace.aiModels.emptyConfiguredCategory')}
         </Text>
@@ -155,6 +155,8 @@ export function ConfiguredModelsGrid({
           onEdit={onEdit}
           onSetDefault={onSetDefault}
           onDelete={onDelete}
+          onRotate={onRotate}
+          onIdentityForwarding={onIdentityForwarding}
         />
       ))}
     </Flex>
@@ -167,12 +169,16 @@ function ConfiguredModelRow({
   onEdit,
   onSetDefault,
   onDelete,
+  onRotate,
+  onIdentityForwarding,
 }: {
   model: ConfiguredModel;
   provider: AIModelProvider | undefined;
   onEdit: (provider: AIModelProvider, capability: string, model: ConfiguredModel) => void;
   onSetDefault: (modelType: string, modelKey: string) => Promise<void>;
   onDelete: (modelType: string, modelKey: string, modelName: string) => void;
+  onRotate?: (model: ConfiguredModel) => void;
+  onIdentityForwarding?: (model: ConfiguredModel) => void;
 }) {
   const { t } = useTranslation();
   const [hover, setHover] = useState(false);
@@ -207,7 +213,7 @@ function ConfiguredModelRow({
               variant="flat"
             />
           ) : (
-            <MaterialIcon name="smart_toy" size={24} color="var(--gray-9)" />
+            <MaterialIcon name="smart_toy" size={24} color="var(--gray-11)" />
           )}
         </Flex>
 
@@ -216,7 +222,7 @@ function ConfiguredModelRow({
             {modelName}
           </Text>
           <Flex align="center" gap="2" wrap="wrap">
-            <Text size="1" style={{ color: 'var(--gray-10)' }}>
+            <Text size="1" style={{ color: 'var(--gray-11)' }}>
               {provider?.name ?? model.provider}
             </Text>
             <Text
@@ -243,6 +249,20 @@ function ConfiguredModelRow({
                 }}
               >
                 {t('workspace.aiModels.chipDefault')}
+              </Text>
+            )}
+            {model.locality === 'local' && (
+              <Text
+                size="1"
+                style={{
+                  color: 'var(--gray-11)',
+                  backgroundColor: 'var(--gray-a3)',
+                  padding: '2px 8px',
+                  borderRadius: "2px",
+                  fontWeight: 500,
+                }}
+              >
+                {t('workspace.aiModels.locality.chip')}
               </Text>
             )}
           </Flex>
@@ -305,10 +325,32 @@ function ConfiguredModelRow({
                   }}
                 />
               )}
+              {model.connectionId && onRotate ? (
+                <PopoverMenuItem
+                  icon="key"
+                  label={t('workspace.aiModels.rotateCredentials')}
+                  disabled={settingDefault}
+                  onClick={() => {
+                    setPopoverOpen(false);
+                    onRotate(model);
+                  }}
+                />
+              ) : null}
+              {model.connectionId && onIdentityForwarding && supportsIdentityForwarding(model.provider) ? (
+                <PopoverMenuItem
+                  icon="badge"
+                  label={t('workspace.aiModels.identity.menuItem')}
+                  disabled={settingDefault}
+                  onClick={() => {
+                    setPopoverOpen(false);
+                    onIdentityForwarding(model);
+                  }}
+                />
+              ) : null}
               <PopoverMenuItem
                 icon="delete"
                 label={t('workspace.aiModels.actionDelete')}
-                color="var(--red-9)"
+                color="var(--red-11)"
                 disabled={!provider || settingDefault}
                 onClick={() => {
                   setPopoverOpen(false);

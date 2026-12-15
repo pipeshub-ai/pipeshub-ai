@@ -2,31 +2,38 @@
 
 from __future__ import annotations
 
+from dataclasses import dataclass, field
 from typing import TYPE_CHECKING
 
 from fastapi import HTTPException
 
+from app.config.constants.arangodb import ProgressStatus
 from app.config.constants.http_status_code import HttpStatusCode
 from app.connectors.core.base.error.stream_errors import (
     connector_not_ready,
+    map_source_status,
     not_downloadable,
+    not_found_at_source,
     to_stream_error,
 )
 from app.connectors.core.base.sync_point.sync_point import (
     SyncPoint,
     generate_record_sync_point_key,
 )
-from app.connectors.core.registry.filters import (
-    FilterCollection,
-    FilterOption,
-    FilterOptionsResponse,
-    IndexingFilterKey,
+from app.connectors.core.registry.filters import FilterCollection, IndexingFilterKey
+from app.connectors.core.registry.folder_filter_action_item import (
+    unmatched_folder_patterns_item,
 )
-from app.connectors.core.registry.folder_scope import FolderScope, clean_up_scope
-from app.connectors.sources.network_share.errors import ShareListingError
-from app.connectors.sources.network_share.permissions import app_level_permissions
+from app.connectors.core.registry.folder_scope import clean_up_scope
+from app.connectors.core.sync.full_sync_coverage import FullSyncCoverage
+from app.connectors.sources.network_share.errors import (
+    AccessDeniedError,
+    NetworkShareAuthError,
+)
+from app.connectors.sources.network_share.filters import share_folder_scope
 from app.connectors.sources.network_share.record_mapper import (
     RecordMapper,
+    is_on_disk,
     revision_id,
 )
 from app.connectors.sources.network_share.walker import ShareWalker, WalkResult
@@ -37,7 +44,10 @@ from app.models.entities import (
     RecordGroupType,
     RecordType,
 )
-from app.utils.streaming import create_stream_record_response
+from app.utils.streaming import (
+    create_stream_record_response,
+    stream_with_eager_first_chunk,
+)
 
 if TYPE_CHECKING:
     from logging import Logger
@@ -45,50 +55,12 @@ if TYPE_CHECKING:
     from fastapi.responses import StreamingResponse
 
     from app.config.constants.arangodb import Connectors
+    from app.connectors.core.base.connector.connector_service import ActionItem
     from app.connectors.core.base.data_processor.data_source_entities_processor import (
         DataSourceEntitiesProcessor,
     )
-    from app.connectors.sources.network_share.entry import ShareInfo
     from app.connectors.sources.network_share.protocol import INetworkShareDataSource
     from app.models.permission import Permission
-
-
-def _disk_shares(shares: list[ShareInfo]) -> list[str]:
-    names: list[str] = []
-    for share in shares:
-        if share.share_type in {"ipc", "print", "device"}:
-            continue
-        name = share.name.strip()
-        if not name:
-            continue
-        names.append(name)
-    return names
-
-
-def _is_admin_share(name: str) -> bool:
-    """Windows admin shares: ADMIN$, IPC$, and a drive letter plus $ (C$, D$)."""
-    upper = name.upper()
-    if upper in {"IPC$", "ADMIN$"}:
-        return True
-    return len(upper) == 2 and upper[0].isalpha() and upper[1] == "$"
-
-
-def _drop_admin_shares(shares: list[ShareInfo]) -> list[ShareInfo]:
-    return [share for share in shares if not _is_admin_share(share.name)]
-
-
-async def resolve_shares(
-    sync_filters: FilterCollection,
-    configured_share: str | None,
-) -> list[str]:
-    """Names to crawl. An empty filter uses the configured share, not every listed disk."""
-    share_filter = sync_filters.get("shares")
-    selected = share_filter.value if share_filter and share_filter.value else []
-    if selected:
-        return [str(name) for name in selected if name]
-    if configured_share:
-        return [configured_share]
-    return []
 
 
 async def create_share_groups(
@@ -97,19 +69,12 @@ async def create_share_groups(
     processor: DataSourceEntitiesProcessor,
     connector_name: Connectors,
     connector_id: str,
-    scope: str,
-    created_by: str,
-    creator_email: str | None,
+    permissions: list[Permission] | None,
     description_prefix: str,
 ) -> None:
+    """``permissions`` None keeps each share's stored grants."""
     if not share_names:
         return
-    permissions = app_level_permissions(
-        scope=scope,
-        org_id=processor.org_id,
-        creator_email=creator_email,
-        created_by=created_by,
-    )
     groups = [
         (
             RecordGroup(
@@ -130,14 +95,26 @@ async def create_share_groups(
         await processor.on_new_record_groups(groups)
 
 
+def _under_any(external_id: str | None, roots: set[str]) -> bool:
+    if not external_id:
+        return False
+    return any(external_id == root or external_id.startswith(f"{root}/") for root in roots)
+
+
 async def prune_unseen(
     processor: DataSourceEntitiesProcessor,
     connector_id: str,
     seen: set[str],
     logger: Logger,
+    unread: set[str] | None = None,
 ) -> None:
+    """Delete the records this sync did not see, except those under ``unread``."""
+    keep = unread or set()
     records = await processor.get_records_by_record_type(connector_id, RecordType.FILE)
-    stale = [r for r in records if r.external_record_id not in seen]
+    stale = [
+        r for r in records
+        if r.external_record_id not in seen and not _under_any(r.external_record_id, keep)
+    ]
     if not stale:
         return
     logger.info("Removing %s records no longer in the synced shares", len(stale))
@@ -161,13 +138,19 @@ def make_walker(
     created_by: str,
     creator_email: str | None,
 ) -> ShareWalker:
-    async def get_by_external_id(ext_id: str) -> FileRecord | None:
-        record = await processor.get_record_by_external_id(connector_id, ext_id)
-        return record if isinstance(record, FileRecord) else None
+    # Both stores hand back a plain Record here, never a FileRecord, so an
+    # isinstance(FileRecord) check drops every hit and turns a rename into a
+    # new record plus a prune of the old one.
+    def _file_only(record: Record | None) -> Record | None:
+        return record if record is not None and record.record_type == RecordType.FILE else None
 
-    async def get_by_revision(rev: str) -> FileRecord | None:
-        record = await processor.get_record_by_external_revision_id(connector_id, rev)
-        return record if isinstance(record, FileRecord) else None
+    async def get_by_external_id(ext_id: str) -> Record | None:
+        return _file_only(await processor.get_record_by_external_id(connector_id, ext_id))
+
+    async def get_by_revision(rev: str) -> Record | None:
+        return _file_only(
+            await processor.get_record_by_external_revision_id(connector_id, rev)
+        )
 
     async def flush_upserts(batch: list[tuple[FileRecord, list[Permission]]]) -> None:
         await processor.on_new_records(batch)
@@ -175,13 +158,9 @@ def make_walker(
     async def flush_moves(batch: list[tuple[str, FileRecord, list[Permission]]]) -> None:
         await processor.on_records_moved(batch)
 
-    def permissions_for(_record: FileRecord) -> list[Permission]:
-        return app_level_permissions(
-            scope=scope,
-            org_id=processor.org_id,
-            creator_email=creator_email,
-            created_by=created_by,
-        )
+    def permissions_for(record: FileRecord) -> list[Permission]:
+        record.rewrite_permissions = True
+        return []
 
     return ShareWalker(
         data_source=data_source,
@@ -222,6 +201,36 @@ async def _save_share_checkpoint(
     await record_sync_point.update_sync_point(key, {"last_sync_time": watermark})
 
 
+@dataclass(frozen=True)
+class ShareWalkReport:
+    """What a walk of the shares could not read."""
+
+    # Shares where nothing at all could be listed.
+    unreadable: list[str] = field(default_factory=list)
+    # Ids of the folders and files that failed to be read; what was stored under them was kept.
+    unread: frozenset[str] = frozenset()
+    # The folder patterns of the filter, and those that matched a folder in some share.
+    patterns: frozenset[str] = frozenset()
+    matched: frozenset[str] = frozenset()
+    exclude: bool = False
+
+    @property
+    def complete(self) -> bool:
+        return not self.unreadable and not self.unread
+
+    def unmatched_patterns_item(self) -> ActionItem | None:
+        """The card's note of folder patterns that matched nothing in any share.
+
+        Only a complete walk knows; call it only when ``complete``.
+        """
+        unmatched = self.patterns - self.matched
+        return unmatched_folder_patterns_item(unmatched, exclude=self.exclude) if unmatched else None
+
+    def coverage(self) -> FullSyncCoverage:
+        """For the full-sync unlink: a walk that skipped something must unlink nothing."""
+        return FullSyncCoverage(complete=self.complete)
+
+
 async def walk_shares(
     *,
     data_source: INetworkShareDataSource,
@@ -239,7 +248,11 @@ async def walk_shares(
     indexing_filters: FilterCollection,
     record_sync_point: SyncPoint,
     prune: bool,
-) -> None:
+) -> ShareWalkReport:
+    """Walk and reconcile ``shares``. Returns what could not be read.
+
+    Raises NetworkShareAuthError, before anything is removed, when the server refuses the account.
+    """
     walker = make_walker(
         data_source=data_source,
         processor=processor,
@@ -253,8 +266,10 @@ async def walk_shares(
         creator_email=creator_email,
     )
     seen: set[str] = set()
-    complete = True
-    folder_scope = FolderScope.from_filters(sync_filters)
+    unread: set[str] = set()
+    unreadable: list[str] = []
+    matched: set[str] = set()
+    folder_scope = share_folder_scope(sync_filters)
     for share_name in shares:
         if not share_name:
             continue
@@ -263,7 +278,10 @@ async def walk_shares(
                 share_name, sync_filters, indexing_filters
             )
             seen |= result.seen
-            complete = complete and result.complete
+            unread |= result.unread
+            matched |= result.matched
+            if not result.complete and result.seen == {share_name}:
+                unreadable.append(share_name)
             if result.complete:
                 await clean_up_scope(
                     processor,
@@ -279,15 +297,30 @@ async def walk_shares(
                 await _save_share_checkpoint(
                     record_sync_point, share_name, result.max_timestamp_ms
                 )
+        except NetworkShareAuthError:
+            raise
         except Exception:
-            complete = False
+            # Nothing tells which of its records the walk got to, so all of them stay.
+            unread.add(share_name)
+            unreadable.append(share_name)
             logger.exception("Error syncing share %s", share_name)
-    if prune and complete:
-        await prune_unseen(processor, connector_id, seen, logger)
-    elif prune and not complete:
+    if unread:
         logger.warning(
-            "Some listings failed; not removing records that were not seen this sync"
+            "Could not read %d paths; keeping the records stored under them: %s",
+            len(unread),
+            ", ".join(sorted(unread)[:20]),
         )
+    if prune:
+        # A folder that failed to list keeps its own records only, so one
+        # unreadable folder does not stop removals everywhere else on the share.
+        await prune_unseen(processor, connector_id, seen, logger, unread)
+    return ShareWalkReport(
+        unreadable=unreadable,
+        unread=frozenset(unread),
+        patterns=frozenset(p.raw for p in folder_scope.patterns),
+        matched=frozenset(matched),
+        exclude=folder_scope.exclude,
+    )
 
 
 def io_share_and_path(record: Record) -> tuple[str, str] | None:
@@ -318,6 +351,7 @@ async def stream_file(
     data_source: INetworkShareDataSource | None,
     record: Record,
     display_name: str,
+    logger: Logger,
 ) -> StreamingResponse:
     if isinstance(record, FileRecord) and not record.is_file:
         raise HTTPException(
@@ -334,15 +368,33 @@ async def stream_file(
         )
     share_name, file_path = path_info
     try:
+        if await data_source.stat(share_name, file_path) is None:
+            raise not_found_at_source(display_name)
+        # read_file opens the file on its first chunk. Pulled after this function returned,
+        # a file the account may not read would become a generic 500, retried by indexing.
+        content = await stream_with_eager_first_chunk(data_source.read_file(share_name, file_path))
         return create_stream_record_response(
-            data_source.read_file(share_name, file_path),
+            content,
             filename=record.record_name,
             mime_type=record.mime_type or "application/octet-stream",
             fallback_filename=f"record_{record.id}",
         )
     except HTTPException:
         raise
+    except (NetworkShareAuthError, AccessDeniedError, FileNotFoundError) as exc:
+        # An expected refusal: the server's own error (the NT status the client translated), no traceback.
+        logger.warning(
+            "Streaming record %s from %s was refused: %s", record.id, display_name, exc.__cause__ or exc
+        )
+        if isinstance(exc, NetworkShareAuthError):
+            # The source's 401: a reconnect message, never a 401 of our own, which signs the user out.
+            raise map_source_status(HttpStatusCode.UNAUTHORIZED.value, connector=display_name) from exc
+        if isinstance(exc, AccessDeniedError):
+            raise map_source_status(HttpStatusCode.FORBIDDEN.value, connector=display_name) from exc
+        raise not_found_at_source(display_name) from exc
     except Exception as exc:
+        # The router logs only failures that reach it unmapped, and an open failure no longer does.
+        logger.error("Error streaming record %s from %s: %s", record.id, display_name, exc, exc_info=True)
         raise to_stream_error(exc, connector=display_name) from exc
 
 
@@ -399,13 +451,8 @@ async def reindex_records(
             )
             if existing:
                 built.id = existing.id
-            perms = app_level_permissions(
-                scope=scope,
-                org_id=processor.org_id,
-                creator_email=creator_email,
-                created_by=created_by,
-            )
-            updated.append((built, perms))
+            built.rewrite_permissions = True
+            updated.append((built, []))
         except Exception:
             logger.exception("Error checking record %s at source", record.id)
     if updated:
@@ -414,47 +461,40 @@ async def reindex_records(
         await processor.reindex_existing_records(unchanged)
 
 
-async def share_filter_options(
+async def requeue_parked_records(
     *,
-    data_source: INetworkShareDataSource | None,
-    configured_share: str | None,
-    page: int,
-    limit: int,
-    search: str | None,
-) -> FilterOptionsResponse:
-    if not data_source:
-        return FilterOptionsResponse(
-            success=False,
-            options=[],
-            page=page,
-            limit=limit,
-            has_more=False,
-            message="Connector is not initialized",
-        )
-    try:
-        shares = _drop_admin_shares(await data_source.list_shares())
-        names = _disk_shares(shares)
-    except ShareListingError as exc:
-        if configured_share:
-            names = [configured_share]
-        else:
-            return FilterOptionsResponse(
-                success=False,
-                options=[],
-                page=page,
-                limit=limit,
-                has_more=False,
-                message=str(exc),
-            )
-    if search:
-        needle = search.lower()
-        names = [n for n in names if needle in n.lower()]
-    start = max(page - 1, 0) * limit
-    window = names[start : start + limit]
-    return FilterOptionsResponse(
-        success=True,
-        options=[FilterOption(id=name, label=name) for name in window],
-        page=page,
-        limit=limit,
-        has_more=start + limit < len(names),
-    )
+    data_source: INetworkShareDataSource,
+    processor: DataSourceEntitiesProcessor,
+    records: list[Record],
+    indexing_filters: FilterCollection,
+    logger: Logger,
+) -> list[str]:
+    """Send back to indexing the parked records (AUTO_INDEX_OFF, no reason) whose files are on disk.
+
+    A file moved to slower storage, one the share no longer lists, or one that cannot be read stays
+    parked: reading it would make the server recall it. Each file read is taken from AUTO_INDEX_OFF
+    to NOT_STARTED before its event is sent, so a lost event leaves it to the stranded-record sweep.
+    Returns the ids whose event was sent.
+    """
+    if not records or not indexing_filters.is_enabled(IndexingFilterKey.FILES, default=True):
+        return []
+    on_disk: list[Record] = []
+    for record in records:
+        try:
+            io_path = io_share_and_path(record)
+            if not io_path:
+                continue
+            entry = await data_source.stat(*io_path)
+            if entry is not None and not entry.is_directory and is_on_disk(entry):
+                on_disk.append(record)
+        except Exception:
+            logger.warning("Could not check record %s at the share; it stays for manual indexing", record.id, exc_info=True)
+    if not on_disk:
+        return []
+    moved = set(await processor.data_store_provider.compare_and_set_indexing_status(
+        [r.id for r in on_disk], ProgressStatus.AUTO_INDEX_OFF.value, ProgressStatus.NOT_STARTED.value,
+    ))
+    ready = [r for r in on_disk if r.id in moved]
+    for record in ready:
+        record.indexing_status = ProgressStatus.NOT_STARTED.value
+    return await processor.reindex_existing_records(ready) if ready else []

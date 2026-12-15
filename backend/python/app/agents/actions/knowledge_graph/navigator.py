@@ -8,19 +8,44 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
-from app.config.constants.arangodb import RecordRelations
+from app.config.constants.arangodb import FOLDER_MIME_TYPES, RecordRelations
+from app.connectors.sources.localKB.api.knowledge_hub_models import OriginType
 from app.connectors.sources.localKB.handlers.knowledge_hub_service import (
-    FOLDER_MIME_TYPES,
+    MAX_PAGE_WALK,
     KnowledgeHubService,
 )
+from app.exceptions.graph_db_exceptions import PermissionVerificationUnavailableError
 from app.models.entities import resolve_weburl
 from app.services.graph_db.interface.graph_db_provider import IGraphDBProvider
 
 from .models import NavigationView, NodeRef, NodeRow, PaginationInfo
 
+if TYPE_CHECKING:
+    from app.config.configuration_service import ConfigurationService
+    from app.connectors.sources.localKB.api.knowledge_hub_models import (
+        KnowledgeHubNodesResponse,
+    )
+
 logger = logging.getLogger(__name__)
+
+
+class ListingFailedError(RuntimeError):
+    """The listing under a node did not complete. Rendered as an empty listing, it read as "(no children)"."""
+
+    def __init__(self, message: str, status_code: int | None = None) -> None:
+        super().__init__(message)
+        self.status_code = status_code
+
+
+def cursor_keeps_to(response: KnowledgeHubNodesResponse, source_ids: list[str]) -> bool:
+    """Whether a page read by cursor stayed inside ``source_ids``. The cursor's own
+    filters decide the page, so one issued for wider sources must not resume here."""
+    applied = getattr(getattr(response, "filters", None), "applied", None)
+    issued = getattr(applied, "connectorIds", None)
+    return bool(issued) and set(issued) <= set(source_ids)
+
 
 # All RecordRelations that represent containment (excluded from "Related" section)
 _CONTAINMENT_RELATIONS = frozenset({
@@ -93,6 +118,7 @@ def _node_item_to_row(item: Any) -> NodeRow:
         indexing_status=status,
         source_created_at=created_at,
         source_modified_at=updated_at,
+        upload_dated=getattr(item, "origin", None) == OriginType.COLLECTION.value and node_type == "record",
     )
 
 
@@ -155,6 +181,7 @@ class GraphNavigator:
         org_id: str,
         frontend_url: str | None = None,
         excluded_app_ids: frozenset[str] = frozenset(),
+        config_service: ConfigurationService | None = None,
     ) -> None:
         self._graph = graph_provider
         self._user_id = user_id
@@ -166,6 +193,8 @@ class GraphNavigator:
             logger=logger,
             graph_provider=graph_provider,
             excluded_app_ids=excluded_app_ids,
+            # Signs the cursors a page hands out; without it pages go by number only.
+            config_service=config_service,
         )
 
     async def _context_block(self, node_id: str) -> str | None:
@@ -211,7 +240,7 @@ class GraphNavigator:
             if not row.is_record or row.id not in typed_records:
                 continue
             record = typed_records[row.id]
-            if not row.web_url and getattr(record, "weburl", None):
+            if not row.web_url and getattr(record, "weburl", None) and not getattr(record, "hide_weburl", False):
                 row.web_url = resolve_weburl(record.weburl, self._frontend_url)
             if not row.source_modified_at and getattr(record, "source_updated_at", None):
                 row.source_modified_at = record.source_updated_at
@@ -237,19 +266,41 @@ class GraphNavigator:
         updated_at: dict[str, int | None] | None = None,
         node_types: list[str] | None = None,
         app_names: dict[str, str] | None = None,
+        cursor: str | None = None,
+        author_ids: list[str] | None = None,
+        *,
+        everywhere: bool = False,
     ) -> NavigationView:
         """Build a NavigationView for the given node.
 
         node_id=None → root (list of connected apps).
-        depth > 1 (record/folder parents) fetches descendants up to
-        `depth` levels via get_nodes(flattened=True, depth=...).
+        depth == 1 lists the direct children (browse mode, cursor paged);
+        depth > 1 fetches descendants up to `depth` levels via
+        get_nodes(flattened=True, depth=...).
 
         `created_at`/`updated_at` are optional `{"gte": epoch_ms|None,
         "lte": epoch_ms|None}` filters on the child's source timestamps.
+
+        `cursor` is a previous page's `next_cursor`: it decides the page, the
+        filters and the sort, and `page` is ignored.
+
+        `author_ids` lists only records below the node, at any depth, an
+        author of which is one of these graph nodes (the listing's `authorIds`
+        filter); `depth` then bounds nothing. It may not be empty or hold a
+        blank id: the listing reads those as no author filter.
         """
+        if author_ids is not None and (not author_ids or not all(isinstance(i, str) and i.strip() for i in author_ids)):
+            raise ValueError("author_ids must name at least one author")
         limit = min(max(_MIN_LIMIT, limit), _MAX_LIMIT)
         page = max(1, page)
         depth = min(max(1, depth), _MAX_DEPTH)
+        if page > MAX_PAGE_WALK and not cursor:
+            raise ListingFailedError(
+                f"Page {page} is past the last page reached by number ({MAX_PAGE_WALK}). Pass the cursor "
+                "printed with a previous page to go further; a larger limit "
+                f"(up to {_MAX_LIMIT}) or a created or modified date range also reaches the children in fewer pages.",
+                400,
+            )
 
         current: NodeRef | None = None
         breadcrumbs: list[NodeRef] = []
@@ -308,29 +359,15 @@ class GraphNavigator:
                 indexing_status = node_info.get("indexingStatus")
                 connector = node_info.get("connector")
 
-            # Breadcrumbs and record metadata only on page 1 to save tokens.
-            # Gathered so the extra record read costs no extra latency.
-            if page == 1:
-                crumbs = self._graph.get_knowledge_hub_breadcrumbs(node_id=node_id)
-                if parent_type in ("record", "folder"):
-                    raw_crumbs, context_block = await asyncio.gather(
-                        crumbs, self._context_block(node_id)
-                    )
-                else:
-                    raw_crumbs = await crumbs
-                breadcrumbs = [
-                    _node_ref(
-                        bc.get("id", ""),
-                        bc.get("name", ""),
-                        bc.get("nodeType", ""),
-                        bc.get("subType"),
-                    )
-                    for bc in (raw_crumbs or [])
-                    if bc.get("id") and bc.get("id") != node_id
-                ]
+        # Breadcrumbs and record metadata only on page 1 to save tokens. The
+        # breadcrumbs are the placement trail the listing computes for this
+        # user: the raw hierarchy would name ancestors they cannot open.
+        # A cursor page is never the first one.
+        first_page = page == 1 and not cursor
+        crumbs_wanted = first_page and node_id is not None
 
         # ── Fetch children via unified get_nodes() ────────────────────
-        response = await self._service.get_nodes(
+        nodes = self._service.get_nodes(
             user_id=self._user_id,
             org_id=self._org_id,
             parent_id=node_id,
@@ -342,11 +379,33 @@ class GraphNavigator:
             record_group_ids=record_group_ids,
             created_at=created_at,
             updated_at=updated_at,
-            flattened=True,
-            depth=depth,
+            # An Author filter lists records from the whole subtree, as the listing's own Author filter does: a depth
+            # bound would cut it to the levels the browse reaches (none below the Apps at the root).
+            # everywhere: a name search over everything the caller may open, at any depth.
+            flattened=True if author_ids or everywhere else depth > 1,
+            depth=None if author_ids or everywhere else depth,
             include_typed_records=True,
             node_types=node_types,
+            include=["breadcrumbs"] if crumbs_wanted else None,
+            cursor=cursor,
+            **({"author_ids": author_ids} if author_ids is not None else {}),
         )
+        # Gathered so the extra record read costs no extra latency.
+        if crumbs_wanted and parent_type in ("record", "folder"):
+            response, context_block = await asyncio.gather(nodes, self._context_block(node_id))
+        else:
+            response = await nodes
+        if not response.success:
+            raise ListingFailedError(response.error or "The listing did not complete.", response.errorCode)
+        if cursor and connector_ids and not cursor_keeps_to(response, connector_ids):
+            # The cursor's own filters decide the page, so one issued for wider sources must not resume here.
+            raise ListingFailedError("Invalid cursor: issued for a different listing", 400)
+        if crumbs_wanted:
+            breadcrumbs = [
+                _node_ref(crumb.id, crumb.name, crumb.nodeType, crumb.subType)
+                for crumb in (response.breadcrumbs or [])
+                if crumb.id and crumb.id != node_id
+            ]
 
         rows: list[NodeRow] = [_node_item_to_row(item) for item in (response.items or [])]
 
@@ -368,11 +427,15 @@ class GraphNavigator:
         pagination: PaginationInfo | None = None
         if pag_raw:
             pagination = PaginationInfo(
-                page=pag_raw.page,
+                # A page reached by cursor has no number: after a short page, one worked out from its position would be wrong.
+                page=None if cursor else pag_raw.page,
+                start_index=pag_raw.startIndex,
                 limit=pag_raw.limit,
                 total=pag_raw.totalItems,
+                total_capped=pag_raw.totalCapped,
                 has_next=pag_raw.hasNext,
                 has_prev=pag_raw.hasPrev,
+                next_cursor=pag_raw.nextCursor,
             )
 
         # Enrich rows with typed record context
@@ -380,7 +443,7 @@ class GraphNavigator:
             self._enrich_rows_from_typed_records(rows, response.typed_records)
 
         # ── Linked records (page 1, record/folder nodes only) ──────────
-        if page == 1 and node_id and parent_type in ("record", "folder"):
+        if first_page and node_id and parent_type in ("record", "folder"):
             try:
                 linked = await self._graph.get_linked_records(
                     record_id=node_id,
@@ -390,8 +453,12 @@ class GraphNavigator:
                     limit=_MAX_RELATED,
                 )
                 related = [_linked_dict_to_row(d) for d in linked if d.get("id")]
+            except PermissionVerificationUnavailableError:
+                # Fail closed like the listing itself: an unanswerable access
+                # check must not look like "no linked records".
+                raise
             except Exception as e:
-                logger.warning("get_linked_records failed for %s: %s", node_id, e)
+                logger.error("get_linked_records failed for %s: %s", node_id, e, exc_info=True)
 
         return NavigationView(
             current=current,
@@ -403,4 +470,5 @@ class GraphNavigator:
             indexing_status=indexing_status,
             connector=connector,
             context_block=context_block,
+            preparing=getattr(response, "preparing", None) is True,
         )

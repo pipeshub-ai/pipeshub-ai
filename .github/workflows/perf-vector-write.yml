@@ -1,0 +1,234 @@
+name: Vector Write Performance
+
+# The gates of the vector write path that a developer machine cannot decide: timing, memory, the 4-CPU baselines
+# (backend/python/tests/perf/indexing_throughput/). A shared host's load moves the same arm 2.6x between runs, so the
+# comparisons against a baseline (a 5% bound on points/s) are decided here, on the runner of perf-indexing.yml.
+#
+# Three jobs:
+#   harness-selftest  the pure rules of the harness (the W1 A/B decision, pair validity, the disk guard) and this workflow's own
+#                     manifest; on a pull request that touches them. Cheap, no store.
+#   w1-store-ab       the store-level A/B of the membership rewrite (w1_store_ab.py): 6 valid pairs against a real Qdrant on the 4-CPU
+#                     runner, decided by the rules in w1_ab.py (the same code the self-tests pin). On a pull request that touches the driver,
+#                     the rule or this file, and by dispatch with gate = w1-ab. The result is the last line of the log ("W1 A/B RESULT") and the
+#                     job summary; a run that cannot get 6 valid pairs reports not_decided and still passes (it is a measurement).
+#   gates             the gate tests of one tier (smoke, nightly or weekly), by hand. Which test files exist is read from
+#                     vector_write_gates.json: a file marked built that is missing fails the job (it is never skipped), a file not yet built
+#                     is reported as a notice. The PR that adds a gate test flips its flag and, with the first smoke test, adds the Qdrant
+#                     service (pinned by digest) and enables the schedule below.
+#
+# Scheduled triggers are not enabled yet: there is no gate test to run on a schedule (nightly: memory gate, weekly: timing and the
+# W1 A/B). Enable them in the PR that adds the test.
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/perf-vector-write.yml'
+      - 'backend/python/tests/perf/indexing_throughput/w1_ab.py'
+      - 'backend/python/tests/perf/indexing_throughput/w1_store_ab.py'
+      - 'backend/python/tests/perf/indexing_throughput/vector_write_harness.py'
+      - 'backend/python/tests/perf/indexing_throughput/gate_manifest.py'
+      - 'backend/python/tests/perf/indexing_throughput/vector_write_gates.json'
+      - 'backend/python/tests/unit/perf_tools/test_w1_ab_rule.py'
+      - 'backend/python/tests/unit/perf_tools/test_perf_vector_write_workflow.py'
+      - 'backend/python/tests/perf/indexing_throughput/test_vector_write_client_cpu.py'
+      - 'backend/python/app/modules/transformers/point_writer.py'
+      - 'backend/python/app/modules/transformers/vectorstore.py'
+      - 'backend/python/app/modules/transformers/vector_budget.py'
+      - 'backend/python/app/services/vector_db/qdrant/utils.py'
+  workflow_dispatch:
+    inputs:
+      gate:
+        description: 'Which tier of gate tests to run'
+        required: true
+        type: choice
+        options:
+          - smoke
+          - nightly
+          - weekly
+          - w1-ab
+        default: smoke
+
+permissions:
+  contents: read
+
+concurrency:
+  group: perf-vector-write-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  harness-selftest:
+    name: Harness self-tests
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.12'
+
+      - name: Install the Python dependencies
+        working-directory: backend/python
+        run: requirements/install.sh dev --project . --editable
+
+      - name: Rules and workflow self-tests
+        working-directory: backend/python
+        run: |
+          args=(tests/unit/perf_tools/test_w1_ab_rule.py tests/unit/perf_tools/test_perf_vector_write_workflow.py tests/perf/indexing_throughput/test_vector_write_client_cpu.py -p no:cacheprovider)
+          # fails when a file does not import or holds no selected case
+          python "$GITHUB_WORKSPACE/scripts/assert_no_skips.py" --collect "$RUNNER_TEMP/selftest-collected" "${args[@]}"
+          python -m pytest "${args[@]}" -rs --junitxml="$RUNNER_TEMP/selftest-junit.xml"
+
+      - name: No skipped case, and every case ran
+        if: always()
+        run: python3 scripts/assert_no_skips.py "$RUNNER_TEMP/selftest-junit.xml" --collected "$RUNNER_TEMP/selftest-collected"
+
+  gates:
+    name: Gate tests (${{ github.event.inputs.gate }})
+    if: github.event_name == 'workflow_dispatch' && github.event.inputs.gate != 'w1-ab'
+    # The 4-CPU runner of perf-indexing.yml: budgets are only comparable on it.
+    runs-on: runs-on=${{ github.run_id }}/runner=4cpu-linux-x64/volume=100gb
+    timeout-minutes: 180
+    env:
+      # Routed through env (never interpolated into the shell); checked against the manifest's gate names before use.
+      GATE_INPUT: ${{ github.event.inputs.gate }}
+      # The writer's gate cells (test_vector_write_gates.py) run only with this switch and need the Qdrant started below.
+      VECTOR_WRITE_PERF: '1'
+      VECTOR_WRITE_PERF_OUT: ${{ github.workspace }}/vector-write-gates.jsonl
+      QDRANT_IMAGE: qdrant/qdrant:v1.20.2@sha256:d277592721d2e3b73f9b797b53cf05e6a5bb2134f6d13fdbda4ca51782afbcac
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.12'
+
+      - name: Install the Python dependencies
+        working-directory: backend/python
+        run: requirements/install.sh dev --project . --editable
+
+      - name: Start Qdrant (one container, 2 CPUs, 2 GB)
+        run: |
+          docker run -d --name vw-qdrant --cpus 2 --memory 2g -p 6333:6333 -p 6334:6334 "$QDRANT_IMAGE"
+          for _ in $(seq 1 60); do
+            if curl -fs http://localhost:6333/readyz > /dev/null; then exit 0; fi
+            sleep 1
+          done
+          echo "Qdrant did not become ready" >&2
+          docker logs vw-qdrant | tail -n 30 >&2
+          exit 1
+
+      - name: Select the gate's tests
+        working-directory: backend/python
+        run: |
+          python -m tests.perf.indexing_throughput.gate_manifest "$GATE_INPUT" > "$RUNNER_TEMP/gate-tests.txt"
+          echo "Tests to run:"
+          cat "$RUNNER_TEMP/gate-tests.txt"
+
+      - name: Run the gate tests
+        working-directory: backend/python
+        run: |
+          mapfile -t files < "$RUNNER_TEMP/gate-tests.txt"
+          if [ "${#files[@]}" -eq 0 ]; then
+            echo "::notice::no gate test of '$GATE_INPUT' is built yet"
+            exit 0
+          fi
+          python "$GITHUB_WORKSPACE/scripts/assert_no_skips.py" --collect "$RUNNER_TEMP/gate-collected" "${files[@]}" -p no:cacheprovider
+          python -m pytest "${files[@]}" -p no:cacheprovider -rs --timeout=3000 --junitxml="$RUNNER_TEMP/gate-junit.xml"
+
+      - name: No skipped case, and every case ran
+        if: always()
+        run: |
+          [ -f "$RUNNER_TEMP/gate-collected" ] || exit 0    # nothing was built, so nothing was collected
+          python3 scripts/assert_no_skips.py "$RUNNER_TEMP/gate-junit.xml" --collected "$RUNNER_TEMP/gate-collected"
+
+      - name: Remove the container
+        if: always()
+        run: docker rm -fv vw-qdrant || true
+
+      - name: Upload the gate rows
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: vector-write-gates-${{ github.run_id }}
+          path: ${{ github.workspace }}/vector-write-gates.jsonl
+          if-no-files-found: ignore
+          retention-days: 30
+
+  w1-store-ab:
+    name: W1 store-level A/B (real Qdrant)
+    # A fork's pull request never reaches the 4-CPU runner.
+    if: (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository) || (github.event_name == 'workflow_dispatch' && github.event.inputs.gate == 'w1-ab')
+    runs-on: runs-on=${{ github.run_id }}/runner=4cpu-linux-x64/volume=100gb
+    timeout-minutes: 150
+    env:
+      # Pinned by digest, as the compose file pins it.
+      QDRANT_IMAGE: qdrant/qdrant:v1.20.2@sha256:d277592721d2e3b73f9b797b53cf05e6a5bb2134f6d13fdbda4ca51782afbcac
+      W1_OUT: ${{ github.workspace }}/w1-out
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.12'
+
+      - name: Install the Python dependencies
+        working-directory: backend/python
+        run: requirements/install.sh dev --project . --editable
+
+      - name: Start Qdrant (one container, 2 CPUs, 2 GB)
+        run: |
+          mkdir -p "$W1_OUT"
+          df -h / | tee "$W1_OUT/disk-before.txt"
+          docker run -d --name w1-qdrant --cpus 2 --memory 2g -p 6333:6333 -p 6334:6334 "$QDRANT_IMAGE"
+          for _ in $(seq 1 60); do
+            if curl -fs http://localhost:6333/readyz > /dev/null; then exit 0; fi
+            sleep 1
+          done
+          echo "Qdrant did not become ready" >&2
+          docker logs w1-qdrant | tail -n 30 >&2
+          exit 1
+
+      - name: Run the A/B
+        working-directory: backend/python
+        run: |
+          python -m tests.perf.indexing_throughput.w1_store_ab \
+            --port 6333 --grpc-port 6334 --container w1-qdrant --out "$W1_OUT/rows.jsonl" 2>&1 | tee "$W1_OUT/run.log"
+          exit "${PIPESTATUS[0]}"
+
+      - name: Job summary
+        if: ${{ !cancelled() }}
+        run: |
+          {
+            echo '### W1 store-level A/B'
+            echo
+            grep -h 'W1 A/B RESULT' "$W1_OUT/run.log" || echo 'no result line: the run did not finish'
+            echo
+            echo '| pair | arm | CPU-s per 1k | load before / after | set_payload calls |'
+            echo '| --- | --- | --- | --- | --- |'
+            jq -r 'select(.cell == "arm") | "| \(.pair) | \(.arm) | \(.qdrant_cpu_s_per_1k) | \(.load1_before) / \(.load1_after) | \(.set_payload_calls) |"' "$W1_OUT/rows.jsonl" || true
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Remove the container
+        if: always()
+        run: docker rm -fv w1-qdrant || true
+
+      - name: Upload rows
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: w1-store-ab-${{ github.run_id }}
+          path: ${{ github.workspace }}/w1-out
+          retention-days: 30

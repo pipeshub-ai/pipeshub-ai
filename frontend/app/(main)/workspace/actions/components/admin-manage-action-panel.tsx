@@ -16,14 +16,18 @@ import {
   TextField,
 } from '@radix-ui/themes';
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
+import { FootNote } from '@/app/components/ui/foot-note';
+import { ShowStoredValuesButton } from '@/app/components/ui/show-stored-values-button';
 import { LottieLoader } from '@/app/components/ui/lottie-loader';
+import { useRevealScope, useSecretRevealAvailable } from '@/lib/hooks/use-secret-reveal-available';
+import { SERVICE_SECRET_PLACEHOLDER } from '@/lib/constants/config-secret-placeholder';
 import {
   ToolsetsApi,
   type BuilderSidebarToolset,
   type ToolsetOauthConfigListRow,
 } from '@/app/(main)/toolsets/api';
 import { SchemaFormField } from '@/app/(main)/workspace/connectors/components/schema-form-field';
-import { FormField } from '@/app/(main)/workspace/components/form-field';
+import { FormField, FormFieldSelectTrigger, FormFieldTextField } from '@/app/(main)/workspace/components/form-field';
 import type { AuthSchemaField, SchemaField } from '@/app/(main)/workspace/connectors/types';
 import {
   apiErrorDetail,
@@ -33,13 +37,16 @@ import {
   stableStringifyRecord,
 } from '@/app/(main)/agents/agent-builder/components/toolset-agent-auth-helpers';
 import { toolNamesFromSchema } from '../utils/tool-names-from-schema';
+import { ToolsetToolRulesDialog } from '@/config';
 import { isNoneAuthType, isOAuthType } from '@/app/(main)/workspace/connectors/utils/auth-helpers';
 import { toolsetRedirectUri } from '../utils/toolset-redirect-uri';
+import { useFrontendPublicUrl } from '@/lib/hooks/use-frontend-public-url';
 import { useToolsetOauthPopupFlow } from '@/app/(main)/agents/agent-builder/hooks/use-toolset-oauth-popup-flow';
 import {
   useWorkspaceDrawerNestedModalHost,
   WORKSPACE_DRAWER_POPPER_Z_INDEX,
 } from '@/app/(main)/workspace/components/workspace-right-panel';
+import { browserOAuthBaseUrl } from '@/lib/api/frontend-public-url';
 
 /** Pick the OAuth app row for this instance when id is missing or stale. */
 function resolveLinkedOauthConfig(
@@ -102,6 +109,8 @@ export function AdminManageActionPanel({
 
   const [schemaRaw, setSchemaRaw] = useState<unknown>(null);
   const [schemaLoading, setSchemaLoading] = useState(false);
+  const [schemaFailed, setSchemaFailed] = useState(false);
+  const [toolRulesOpen, setToolRulesOpen] = useState(false);
   const [oauthConfigs, setOauthConfigs] = useState<ToolsetOauthConfigListRow[]>([]);
   const [oauthConfigsLoading, setOauthConfigsLoading] = useState(false);
 
@@ -115,6 +124,7 @@ export function AdminManageActionPanel({
   /** Instance document `auth` from GET /instances/:id (admin); my-toolsets rows often omit this. */
   const [instanceAuthFromGet, setInstanceAuthFromGet] = useState<Record<string, unknown> | null>(null);
   const [instanceAuthLoading, setInstanceAuthLoading] = useState(false);
+  const [instanceAuthFailed, setInstanceAuthFailed] = useState(false);
 
   const [initialNonOauthSnapshot, setInitialNonOauthSnapshot] = useState(stableStringifyRecord({}));
   const [initialOauthConfigId, setInitialOauthConfigId] = useState(instance.oauthConfigId ?? '');
@@ -151,10 +161,11 @@ export function AdminManageActionPanel({
     );
   }, [oauth, authType, authConfigSchema]);
 
+  const frontendPublicUrl = useFrontendPublicUrl();
   const redirectUri = useMemo(() => {
-    if (typeof window === 'undefined') return '';
-    return toolsetRedirectUri(window.location.origin, toolsetType);
-  }, [toolsetType]);
+    if (!frontendPublicUrl) return '';
+    return toolsetRedirectUri(frontendPublicUrl, toolsetType);
+  }, [frontendPublicUrl, toolsetType]);
 
   // Reset selected OAuth app when the panel switches to a different instance.
   useEffect(() => {
@@ -198,6 +209,7 @@ export function AdminManageActionPanel({
   }, [instance.instanceName, instance.displayName]);
 
   useEffect(() => {
+    setInstanceAuthFailed(false);
     if (!instanceId) {
       setInstanceAuthLoading(false);
       setInstanceAuthFromGet(null);
@@ -211,7 +223,10 @@ export function AdminManageActionPanel({
         if (cancelled) return;
         setInstanceAuthFromGet(asAuthRecord(doc.auth));
       } catch {
-        if (!cancelled) setInstanceAuthFromGet(null);
+        if (!cancelled) {
+          setInstanceAuthFromGet(null);
+          setInstanceAuthFailed(true);
+        }
       } finally {
         if (!cancelled) setInstanceAuthLoading(false);
       }
@@ -222,6 +237,7 @@ export function AdminManageActionPanel({
   }, [instanceId]);
 
   useEffect(() => {
+    setSchemaFailed(false);
     if (!toolsetType) {
       setSchemaRaw(null);
       setSchemaLoading(false);
@@ -235,7 +251,10 @@ export function AdminManageActionPanel({
         const s = await ToolsetsApi.getToolsetRegistrySchema(toolsetType);
         if (!cancelled) setSchemaRaw(s);
       } catch {
-        if (!cancelled) setSchemaRaw(null);
+        if (!cancelled) {
+          setSchemaRaw(null);
+          setSchemaFailed(true);
+        }
       } finally {
         if (!cancelled) setSchemaLoading(false);
       }
@@ -353,6 +372,86 @@ export function AdminManageActionPanel({
     [selectedOauthRow, t]
   );
 
+  const revealAvailable = useSecretRevealAvailable();
+  const [revealing, setRevealing] = useState(false);
+  const [revealedConfigId, setRevealedConfigId] = useState('');
+  // The instance GET only carries the OAuth app it is linked to, so a different
+  // app picked in the dropdown has nothing to reveal until it is saved.
+  const canReveal =
+    revealAvailable &&
+    !!selectedOauthRow &&
+    (selectedOauthRow as { inherited?: boolean }).inherited !== true &&
+    selectedOauthRow._id === instance.oauthConfigId &&
+    revealedConfigId !== selectedOauthRow._id;
+  const beginReveal = useRevealScope(`${instanceId}:${selectedOauthConfigId}`);
+
+  const handleReveal = async () => {
+    if (!selectedOauthRow) return;
+    const stillCurrent = beginReveal();
+    setRevealing(true);
+    try {
+      const doc = await ToolsetsApi.getToolsetInstance(instanceId, { reveal: true });
+      const stored = asAuthRecord(doc.oauthConfig);
+      if (!stillCurrent() || !stored || stored._id !== selectedOauthRow._id) return;
+      const next = { ...oauthFieldValues };
+      for (const field of oauthFields) {
+        const current = next[field.name];
+        const value = stored[field.name];
+        const isBlank =
+          current === undefined || current === null || current === '' || current === SERVICE_SECRET_PLACEHOLDER;
+        if (isBlank && typeof value === 'string' && value) next[field.name] = value;
+      }
+      // Showing what is stored is not an edit: keep an untouched form clean.
+      if (stableStringifyRecord(oauthFieldValues) === initialOauthSnapshot) {
+        setInitialOauthSnapshot(stableStringifyRecord(next));
+      }
+      setOauthFieldValues(next);
+      setRevealedConfigId(selectedOauthRow._id);
+    } catch {
+      // The fields stay blank, which still saves as "keep the stored value".
+    } finally {
+      setRevealing(false);
+    }
+  };
+
+  const [inlineRevealed, setInlineRevealed] = useState(false);
+  const canRevealInline =
+    revealAvailable &&
+    !oauth &&
+    !inlineRevealed &&
+    Object.values(nonOauthValues).some((value) => value === SERVICE_SECRET_PLACEHOLDER);
+  const beginInlineReveal = useRevealScope(instanceId);
+
+  useEffect(() => {
+    setInlineRevealed(false);
+  }, [instanceId]);
+
+  // Swaps the masked inline credentials (API tokens, passwords) for the stored values.
+  const handleRevealInline = async () => {
+    const stillCurrent = beginInlineReveal();
+    setRevealing(true);
+    try {
+      const doc = await ToolsetsApi.getToolsetInstance(instanceId, { reveal: true });
+      const stored = asAuthRecord(doc.auth);
+      if (!stillCurrent() || !stored) return;
+      const next = { ...nonOauthValues };
+      for (const [name, value] of Object.entries(nonOauthValues)) {
+        if (value === SERVICE_SECRET_PLACEHOLDER && typeof stored[name] === 'string') {
+          next[name] = stored[name];
+        }
+      }
+      if (stableStringifyRecord(nonOauthValues) === initialNonOauthSnapshot) {
+        setInitialNonOauthSnapshot(stableStringifyRecord(next));
+      }
+      setNonOauthValues(next);
+      setInlineRevealed(true);
+    } catch {
+      // The fields keep their placeholders, which still save as "keep the stored value".
+    } finally {
+      setRevealing(false);
+    }
+  };
+
   const showOauthImpactCallout =
     oauth && oauthFields.length > 0 && stableStringifyRecord(oauthFieldValues) !== initialOauthSnapshot;
   const credentialsSectionLoading =
@@ -360,6 +459,8 @@ export function AdminManageActionPanel({
     (oauth && oauthConfigsLoading) ||
     (!oauth && instanceAuthLoading);
   const showPersonalActionsCta = !isNoneAuthType(authType) && !oauth && Boolean(toolsetType);
+  const setupFieldsMissing = schemaFailed && !isNoneAuthType(authType);
+  const savedSettingsMissing = instanceAuthFailed && !oauth && !isNoneAuthType(authType);
 
   const hasChanges = useMemo(() => {
     const originalName = instance.instanceName || instance.displayName || '';
@@ -592,18 +693,16 @@ export function AdminManageActionPanel({
   const handleAuthenticate = useCallback(async () => {
     setError(null);
     await beginOAuth(
+      'oauth_admin_toolset',
       async () => {
         const result = await ToolsetsApi.getInstanceOAuthAuthorizationUrl(
           instanceId,
-          typeof window !== 'undefined' ? window.location.origin : undefined
+          browserOAuthBaseUrl()
         );
         if (!result.success || !result.authorizationUrl) {
           throw new Error(t('agentBuilder.oauthUrlFailed'));
         }
-        return {
-          authorizationUrl: result.authorizationUrl,
-          windowName: 'oauth_admin_toolset',
-        };
+        return result.authorizationUrl;
       },
       {
         onTimeout: () => setError(t('agentBuilder.authTimeout')),
@@ -640,7 +739,7 @@ export function AdminManageActionPanel({
                 style={{ flex: 1 }}
                 onClick={() => void copyRedirect()}
               />
-              <IconButton type="button" variant="soft" color="gray" onClick={() => void copyRedirect()}>
+              <IconButton aria-label={t('workspace.actions.copyRedirectUri')} type="button" variant="soft" color="gray" onClick={() => void copyRedirect()}>
                 <MaterialIcon name="content_copy" size={16} color="var(--gray-11)" />
               </IconButton>
             </Flex>
@@ -669,7 +768,7 @@ export function AdminManageActionPanel({
                   setSelectedOauthConfigId(val);
                 }}
               >
-                <Select.Trigger style={{ width: '100%' }} />
+                <FormFieldSelectTrigger style={{ width: '100%' }} />
                 <Select.Content
                   position="popper"
                   container={nestedModalHost ?? undefined}
@@ -693,7 +792,7 @@ export function AdminManageActionPanel({
           required
           error={instanceNameError ?? undefined}
         >
-          <TextField.Root
+          <FormFieldTextField
             value={instanceName}
             onChange={(e) => {
               setInstanceName(e.target.value);
@@ -716,6 +815,14 @@ export function AdminManageActionPanel({
             </Flex>
           ) : oauthFields.length > 0 ? (
             <Flex direction="column" gap="3" mt="1">
+              {canReveal ? (
+                <Flex justify="end">
+                  <ShowStoredValuesButton
+                    loading={revealing}
+                    onClick={() => void handleReveal()}
+                  />
+                </Flex>
+              ) : null}
               {oauthFields.map((field) => (
                 <SchemaFormField
                   key={field.name}
@@ -732,13 +839,12 @@ export function AdminManageActionPanel({
                   }}
                   error={fieldErrors[field.name]}
                   selectPortalZIndex={WORKSPACE_DRAWER_POPPER_Z_INDEX}
+                  revealed={Boolean(selectedOauthRow) && revealedConfigId === selectedOauthRow?._id}
                 />
               ))}
             </Flex>
-          ) : (
-            <Callout.Root color="amber" variant="surface" size="1">
-              <Callout.Text size="1">{t('agentBuilder.noCredentialFields')}</Callout.Text>
-            </Callout.Root>
+          ) : schemaFailed ? null : (
+            <FootNote icon="warning">{t('agentBuilder.noCredentialFields')}</FootNote>
           )}
         </>
       ) : credentialsSectionLoading ? (
@@ -747,9 +853,14 @@ export function AdminManageActionPanel({
         </Flex>
       ) : nonOauthConfigureFields.length > 0 ? (
         <Flex direction="column" gap="3" mt="1">
-          <Text size="2" weight="medium" style={{ color: 'var(--gray-12)' }}>
-            {t('workspace.actions.configurationHeading')}
-          </Text>
+          <Flex align="center" justify="between" gap="3">
+            <Text size="2" weight="medium" style={{ color: 'var(--gray-12)' }}>
+              {t('workspace.actions.configurationHeading')}
+            </Text>
+            {canRevealInline ? (
+              <ShowStoredValuesButton loading={revealing} onClick={() => void handleRevealInline()} />
+            ) : null}
+          </Flex>
           {nonOauthConfigureFields.map((field) => (
             <SchemaFormField
               key={field.name}
@@ -766,10 +877,11 @@ export function AdminManageActionPanel({
               }}
               error={fieldErrors[field.name]}
               selectPortalZIndex={WORKSPACE_DRAWER_POPPER_Z_INDEX}
+              revealed={inlineRevealed}
             />
           ))}
         </Flex>
-      ) : !isNoneAuthType(authType) ? (
+      ) : !isNoneAuthType(authType) && !schemaFailed ? (
         <Callout.Root color="blue">
           <Callout.Icon>
             <MaterialIcon name="info" size={16} />
@@ -787,11 +899,32 @@ export function AdminManageActionPanel({
         </Callout.Root>
       ) : null}
 
+      {setupFieldsMissing ? (
+        <Text size="2" color="red" role="alert">
+          {t('workspace.actions.errors.schemaLoadFailed', {
+            name: instance.displayName || toolsetType,
+          })}
+        </Text>
+      ) : null}
+      {savedSettingsMissing ? (
+        <Text size="2" color="red" role="alert">
+          {t('workspace.actions.errors.savedSettingsLoadFailed')}
+        </Text>
+      ) : null}
+
       {toolNames.length > 0 ? (
         <Flex direction="column" gap="2">
-          <Text size="2" weight="medium" style={{ color: 'var(--gray-12)' }}>
-            {t('workspace.actions.availableActions')} ({toolNames.length})
-          </Text>
+          <Flex align="center" justify="between" gap="3" wrap="wrap">
+            <Text size="2" weight="medium" style={{ color: 'var(--gray-12)' }}>
+              {t('workspace.actions.availableActions')} ({toolNames.length})
+            </Text>
+            {instanceId ? (
+              <Button type="button" size="1" variant="soft" color="gray" onClick={() => setToolRulesOpen(true)}>
+                <MaterialIcon name="rule" size={16} color="var(--gray-11)" />
+                {t('workspace.actions.toolRules.open')}
+              </Button>
+            ) : null}
+          </Flex>
           <Flex gap="2" wrap="wrap">
             {toolNames.map((n) => (
               <Badge key={n} size="1" variant="soft" color="gray">
@@ -876,7 +1009,7 @@ export function AdminManageActionPanel({
           type="button"
           color="jade"
           loading={saving}
-          disabled={!hasChanges}
+          disabled={!hasChanges || (oauth && (setupFieldsMissing || schemaLoading)) || savedSettingsMissing || (!oauth && instanceAuthLoading)}
           onClick={() => void handleSave()}
         >
           {t('action.save')}
@@ -902,6 +1035,17 @@ export function AdminManageActionPanel({
             </Flex>
           </AlertDialog.Content>
         </AlertDialog.Root>
+      ) : null}
+
+      {instanceId ? (
+        <ToolsetToolRulesDialog
+          open={toolRulesOpen}
+          onOpenChange={setToolRulesOpen}
+          instanceId={instanceId}
+          instanceName={instance.instanceName || instance.displayName || toolsetType}
+          toolsetType={toolsetType}
+          container={nestedModalHost}
+        />
       ) : null}
     </Flex>
   );

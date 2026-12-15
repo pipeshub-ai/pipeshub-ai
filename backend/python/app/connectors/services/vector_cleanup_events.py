@@ -21,6 +21,14 @@ Two events, chosen by whether the connector's points carry membership arrays:
     alone cannot distinguish a healthy connector from one whose points it never
     managed to tag.
 
+``deleteConnectorEntities`` — ``{orgId, connectorId, connectorName, recordGroupIds}``
+    Always published, last (``build_connector_cleanup_events``): the
+    connector's footprint in the entities collection. A connector or KB can
+    have entity points with no indexed record (a synced record group), when
+    neither event above is sent. ``recordGroupIds`` is null when the graph
+    did not say or the connector has more groups than fit in one event,
+    which lets the store recover them from its own points.
+
 Consumers route on ``eventType``, never on which keys a payload happens to
 carry. That matters during a rolling upgrade: an old consumer meets an event
 type it does not know, fails the message and dead-letters it, which is visible
@@ -47,6 +55,10 @@ from app.utils.time_conversion import get_epoch_timestamp_in_ms
 # ~195 KB of ids per message, well inside the 1 MiB default request cap with
 # room for the envelope.
 MAX_VIRTUAL_RECORD_IDS_PER_EVENT = 5000
+# Record groups named in one connector event, for the same cap. A connector
+# with more (Salesforce makes one per Case and Deal) names none; see
+# _bounded_groups.
+MAX_RECORD_GROUP_IDS_PER_EVENT = 5000
 
 
 def build_connector_vector_cleanup_events(
@@ -73,7 +85,10 @@ def build_connector_vector_cleanup_events(
                     "orgId": org_id,
                     "connectorId": connector_id,
                     "connectorName": connector_name,
-                    "recordGroupIds": _unique_non_empty(record_group_ids),
+                    # Over the cap, shared points keep the deleted groups'
+                    # ids, which no user can reach any more; an event over
+                    # Kafka's cap would leave every embedding behind instead.
+                    "recordGroupIds": _bounded_groups(record_group_ids) or [],
                 },
             )
         ]
@@ -102,12 +117,116 @@ def build_connector_vector_cleanup_events(
     ]
 
 
+STORED_DOCUMENTS_REASON_UPLOAD_ABANDONED = "uploadAbandoned"
+STORED_DOCUMENTS_REASON_ABANDONED_UPLOAD = "abandonedUpload"
+STORED_DOCUMENTS_RECHECK_ANY_LINK = "anyLink"
+
+
+def build_stored_document_cleanup_events(
+    *,
+    org_id: str,
+    document_ids: Sequence[str] | None,
+    connector_id: str | None,
+    reason: str | None = None,
+    recheck: str | None = None,
+) -> list[dict[str, Any]]:
+    """``deleteStoredDocuments`` events for uploaded files that should go.
+
+    For a knowledge base being deleted they are published before the graph
+    delete, so an event is never lost after the only other handle on the files
+    is gone. ``connectorId`` lets the consumer skip (and retry) any file a
+    record of that knowledge base still lists. ``reason="uploadAbandoned"``
+    makes the consumer keep, without retrying, a file any record or link names;
+    ``recheck="anyLink"`` makes it keep a file that any record or other link
+    references, whatever its connector.
+    """
+    ids = _unique_non_empty(document_ids)
+    extra: dict[str, Any] = {}
+    if connector_id:
+        extra["connectorId"] = connector_id
+    if reason:
+        extra["reason"] = reason
+    if recheck:
+        extra["recheck"] = recheck
+    return [
+        _event(
+            EventTypes.DELETE_STORED_DOCUMENTS.value,
+            {
+                "orgId": org_id,
+                **extra,
+                "documentIds": chunk,
+                # When the retries for files a record still lists run out.
+                "scheduledAt": get_epoch_timestamp_in_ms(),
+            },
+        )
+        for chunk in _chunks(ids, MAX_VIRTUAL_RECORD_IDS_PER_EVENT)
+    ]
+
+
+def build_connector_cleanup_events(
+    *,
+    org_id: str,
+    connector_id: str,
+    vector_membership_backfilled: bool,
+    vector_membership_backfill_exhausted: bool = False,
+    connector_name: str | None = None,
+    record_group_ids: Sequence[str] | None = None,
+    virtual_record_ids: Sequence[str] | None = None,
+) -> list[dict[str, Any]]:
+    """Every event one connector/KB deletion publishes: the record-vector
+    cleanup (``build_connector_vector_cleanup_events``), then the entity
+    cleanup, which the indexing service runs and retries."""
+    events = build_connector_vector_cleanup_events(
+        org_id=org_id,
+        connector_id=connector_id,
+        vector_membership_backfilled=vector_membership_backfilled,
+        vector_membership_backfill_exhausted=vector_membership_backfill_exhausted,
+        connector_name=connector_name,
+        record_group_ids=record_group_ids,
+        virtual_record_ids=virtual_record_ids,
+    )
+    events.append(_event(
+        EventTypes.DELETE_CONNECTOR_ENTITIES.value,
+        {
+            "orgId": org_id,
+            "connectorId": connector_id,
+            "connectorName": connector_name,
+            # None when unknown or over the cap: the store then reads the
+            # groups from the connector's own record and record-group points.
+            "recordGroupIds": _bounded_groups(record_group_ids),
+        },
+    ))
+    return events
+
+
+def build_gone_connector_cleanup_events(
+    *, org_id: str, connector_id: str, connector_name: str | None,
+) -> list[dict[str, Any]]:
+    """What a delete owes when its cascade's answer was lost (or a rival delete took the connector first) and the
+    connector reads as gone. The answer's ids went with it, and the connector-scoped events need none of them: the
+    purge finds the points by their own ``connectorIds`` and the entity store recovers the groups from its points.
+    Points that carry no membership arrays (a KB migrated from the legacy layout, or any connector, whose backfill
+    has not finished or gave up) are not reached; their ids were in the lost answer."""
+    return build_connector_cleanup_events(
+        org_id=org_id, connector_id=connector_id, vector_membership_backfilled=True,
+        connector_name=connector_name, record_group_ids=None,
+    )
+
+
 def _event(event_type: str, payload: dict[str, Any]) -> dict[str, Any]:
     return {
         "eventType": event_type,
         "timestamp": get_epoch_timestamp_in_ms(),
         "payload": payload,
     }
+
+
+def _bounded_groups(record_group_ids: Sequence[str] | None) -> list[str] | None:
+    """The groups to name in one event, or None when unknown or too many to fit."""
+    if record_group_ids is None:
+        return None
+    groups = _unique_non_empty(record_group_ids)
+    return groups if len(groups) <= MAX_RECORD_GROUP_IDS_PER_EVENT else None
 
 
 def _unique_non_empty(values: Sequence[str] | None) -> list[str]:
@@ -140,7 +259,17 @@ def log_cleanup_publish_failure(
     payload = event.get("payload", {}) or {}
     ids = payload.get("virtualRecordIds")
     event_type = event.get("eventType")
-    if ids:
+    if event_type == EventTypes.DELETE_STORED_DOCUMENTS.value:
+        documents = payload.get("documentIds") or []
+        logger.error(
+            f"❌ Failed to publish {event_type} for {subject}: {error}. "
+            f"{len(documents)} uploaded file(s) stay in storage"
+        )
+        logger.debug("Unpublished storage document ids for %s: %s", subject, documents)
+        return
+    if event_type == EventTypes.DELETE_CONNECTOR_ENTITIES.value:
+        where, detail = "entity cleanup", "entity points of this connector"
+    elif ids:
         where = (
             f"chunk {payload.get('chunkIndex', 0) + 1}/"
             f"{payload.get('chunkCount', 1)}"

@@ -5,23 +5,43 @@ actually can. Same machinery, different grouping axis — which is the check tha
 the abstraction is not quietly specialised to per-org.
 """
 
+from collections.abc import Iterator
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
+from app.modules.indexing.stored_content_cleanup import StoredContentCleanup
 from app.services.vector_db.collection_locator import VirtualRecordCollectionLocator
 from app.services.vector_db.collection_manifest import CollectionManifestStore
 from app.services.vector_db.collection_registry import CollectionRegistry
 from app.services.vector_db.membership import (
-    rewrite_or_delete_virtual_record,
+    rewrite_or_delete_virtual_record as _membership_rewrite,
+)
+from app.services.vector_db.membership import (
     sync_vector_membership,
 )
-from app.services.vector_db.models import CollectionConfig, ScrollResult, VectorCollectionInfo
+from app.services.vector_db.models import (
+    CollectionConfig,
+    ScrollResult,
+    VectorCollectionInfo,
+)
 from app.services.vector_db.strategies.per_connector_type import (
     PerConnectorTypeStrategy,
 )
 from app.services.vector_db.strategy import DeleteContext, QueryContext, RecordContext
+from tests.support.bound_org import bind_test_org
+from tests.support.in_memory_vector_db import InMemoryVectorDBService
 from tests.support.vector_db import make_config_service
+
+
+async def rewrite_or_delete_virtual_record(vector_db, locator, graph, vrid, logger, release_mapping=None):  # noqa: ANN201
+    """The release runs the way the pipeline wires it: the mapping row is dropped after the points."""
+
+    async def drop_row(ids):  # noqa: ANN202
+        await graph.delete_nodes(keys=ids, collection="virtualRecordToDocIdMapping")
+
+    return await _membership_rewrite(vector_db, locator, graph, vrid, logger, release_mapping or drop_row)
+
 
 pytestmark = pytest.mark.asyncio
 
@@ -29,8 +49,15 @@ DRIVE = "drive_records"
 SLACK = "slack_records"
 
 
-class FakeVectorDB:
+@pytest.fixture(autouse=True)
+def _bound_org() -> Iterator[str]:
+    """Membership and delete calls act for the bound org (a filter always carries one)."""
+    yield from bind_test_org()
+
+
+class FakeVectorDB(InMemoryVectorDBService):
     def __init__(self) -> None:
+        super().__init__()
         self.live: set[str] = set()
         self.created: list[str] = []
         self.payload_writes: list[str] = []
@@ -57,8 +84,8 @@ class FakeVectorDB:
     async def create_index(self, collection_name, field_name, field_schema) -> None:
         return None
 
-    async def filter_collection(self, must=None, should=None):
-        return {"must": must, "should": should}
+    async def filter_collection(self, must=None, should=None, must_not=None):
+        return {"must": must, "should": should, "must_not": must_not}
 
     async def set_payload(self, collection_name, payload, filter) -> None:
         self.payload_writes.append(collection_name)
@@ -70,7 +97,7 @@ class FakeVectorDB:
         self.searched.append(collection_name)
         return [[] for _ in requests]
 
-    async def scroll(self, collection_name, scroll_filter, limit, offset=None):
+    async def scroll(self, collection_name, scroll_filter, limit, offset=None, with_payload=None):
         return ScrollResult(points=[], next_offset=None)
 
 
@@ -167,8 +194,7 @@ class TestConnectorDeletion:
 
         pipeline = IndexingPipeline(
             logger=MagicMock(), config_service=MagicMock(),
-            graph_provider=graph, collection_registry=registry, vector_db_service=vdb,
-        )
+            graph_provider=graph, collection_registry=registry, vector_db_service=vdb, stored_content=StoredContentCleanup(MagicMock(), graph, AsyncMock()))
 
         await pipeline.purge_connector_by_virtual_record_ids(
             DeleteContext(org_id="org-1", connector_id="inst-1", connector_name="DRIVE"),
@@ -235,7 +261,7 @@ class TestRebuild:
         registry = await _two_connectors(vdb)
         vdb.created.clear()
 
-        recreated = await registry.recreate_all_collections(2048)
+        recreated = await registry.recreate_records_collections(2048)
 
         assert set(recreated) == {DRIVE, SLACK}
 
@@ -379,8 +405,7 @@ class TestConnectorDeleteEndToEnd:
             config_service=MagicMock(),
             graph_provider=graph,
             collection_registry=registry,
-            vector_db_service=vdb,
-        ), graph
+            vector_db_service=vdb, stored_content=StoredContentCleanup(MagicMock(), graph, AsyncMock())), graph
 
     async def test_a_shared_vrid_is_purged_from_the_deleted_connectors_collection(self):
         """Drive is deleted; Slack still has a record for the same content.

@@ -7,8 +7,26 @@ import {
   getAllowedScopeNamesForRole,
   getScopesGroupedByCategoryForRole,
   getScopeDefinition,
+  RetiredTokenScopes,
+  RETIRED_SCOPE_MESSAGE,
+  withoutRetiredScopes,
 } from '../config/scopes.config'
 import { InvalidScopeError } from '../../../libs/errors/oauth.errors'
+
+/**
+ * Split a scope claim into scope names. A missing claim, a non-string, and
+ * a whitespace-only string are all an empty grant — `"".split(" ")` is
+ * `[""]`, which must not be treated as a scope.
+ */
+export function parseScopeString(scope: unknown): string[] {
+  if (typeof scope !== 'string') {
+    return [];
+  }
+  return scope
+    .split(/\s+/)
+    .map((entry) => entry.trim())
+    .filter((entry) => entry.length > 0);
+}
 
 @injectable()
 export class ScopeValidatorService {
@@ -20,6 +38,14 @@ export class ScopeValidatorService {
     requestedScopes: string[],
     allowedScopeNames?: string[],
   ): void {
+    const retired = requestedScopes.filter((scope) =>
+      RetiredTokenScopes.has(scope),
+    );
+    if (retired.length > 0) {
+      throw new InvalidScopeError(RETIRED_SCOPE_MESSAGE, {
+        invalidScopes: retired,
+      });
+    }
     const result = validateScopes(requestedScopes)
     if (!result.valid) {
       throw new InvalidScopeError(
@@ -64,16 +90,44 @@ export class ScopeValidatorService {
   }
 
   /**
+   * Resolve the scopes an authorization request is granted: the requested
+   * scopes the app allows. The rest are dropped rather than rejected
+   * (RFC 6749 §3.3), because MCP clients request every scope in
+   * `scopes_supported` and cannot be told to ask for less.
+   */
+  resolveGrantedScopes(
+    requestedScopes: string[],
+    allowedScopes: string[],
+  ): { granted: string[]; notGranted: string[] } {
+    // A scope repeated in the request would otherwise show twice on the
+    // consent page and be stored twice on the code. A retired scope is
+    // dropped like any other the app does not allow, not refused.
+    const uniqueScopes = withoutRetiredScopes([...new Set(requestedScopes)]);
+    this.validateRequestedScopes(uniqueScopes)
+
+    if (uniqueScopes.length === 0) {
+      return { granted: [], notGranted: [] }
+    }
+
+    const granted = this.getGrantedScopes(uniqueScopes, allowedScopes)
+    if (granted.length === 0) {
+      throw new InvalidScopeError(
+        'None of the requested scopes are allowed for this app',
+        { disallowedScopes: uniqueScopes },
+      )
+    }
+
+    const notGranted = uniqueScopes.filter(
+      (scope) => !allowedScopes.includes(scope),
+    )
+    return { granted, notGranted }
+  }
+
+  /**
    * Parse scope string into array
    */
   parseScopes(scopeString: string): string[] {
-    if (!scopeString || scopeString.trim() === '') {
-      return []
-    }
-    return scopeString
-      .split(/\s+/)
-      .map((s) => s.trim())
-      .filter((s) => s.length > 0)
+    return parseScopeString(scopeString);
   }
 
   /**

@@ -1,6 +1,7 @@
 import { useChatStore, ASSISTANT_CTX } from '@/chat/store';
+import { chatModelOptions } from '@/config';
 import { fetchModelsForContext } from './fetch-models-for-context';
-import { normalizeReasoningEffort } from '@/chat/types';
+import { isModelInList } from './model-in-list';
 import type {
   AgentStrategy,
   AvailableLlmModel,
@@ -28,7 +29,7 @@ export function pickModelInfoFromConversationBundle(detail: {
   for (let i = list.length - 1; i >= 0; i -= 1) {
     const m = list[i];
     if (m?.modelInfo) {
-      return m.modelInfo;
+      return chatModelOptions.selectionForAnswer(m.modelInfo);
     }
   }
   return undefined;
@@ -101,6 +102,22 @@ function buildModelOverrideFromInfoAndCatalog(
   return modelInfoToOverride(modelInfo);
 }
 
+/**
+ * The label a message shows for its model: the configured display name from any loaded catalog
+ * (matched by key and model), else what the message stored. Older messages stored the raw model
+ * name as their display name, so the catalog wins when it knows the model.
+ */
+export function modelDisplayLabel(
+  modelInfo: ModelInfo | undefined,
+  models: AvailableLlmModel[]
+): string {
+  if (!modelInfo) return '';
+  const k = modelInfo.modelKey?.trim();
+  const n = modelInfo.modelName?.trim();
+  const found = k && n ? models.find((m) => m.modelKey === k && m.modelName === n) : undefined;
+  return found?.modelFriendlyName?.trim() || modelInfo.modelFriendlyName?.trim() || modelInfo.modelName || '';
+}
+
 /** When the catalog is already loaded, detect conversation models removed from the org/agent list. */
 function isConversationModelInCatalog(
   modelInfo: ModelInfo,
@@ -111,7 +128,7 @@ function isConversationModelInCatalog(
   if (!k || !n || !models?.length) {
     return true;
   }
-  return models.some((m) => m.modelKey === k && m.modelName === n);
+  return isModelInList(models, modelInfo);
 }
 
 function mapApiSegmentToAgentStrategy(
@@ -135,21 +152,9 @@ type ChatStoreState = ReturnType<typeof useChatStore.getState>;
 
 function applyModeAndStrategy(
   store: ChatStoreState,
-  rawMode: string,
+  mode: string,
   isAgentContext: boolean
 ): void {
-  const mode = rawMode === 'web_search' ? 'web-search' : rawMode;
-
-  if (mode === 'web-search') {
-    store.setQueryMode('web-search');
-    return;
-  }
-
-  if (mode === 'image') {
-    store.setQueryMode('image');
-    return;
-  }
-
   const hasAgentPrefix = mode.startsWith('agent:');
   const agentSegment = hasAgentPrefix
     ? mode.slice(6)
@@ -183,7 +188,9 @@ function applyModeAndStrategy(
     return;
   }
 
-  store.setQueryMode('chat');
+  // An older chat (`internal_search`, `web_search`, `image`) opens in agent mode too. Nothing in the app chooses those
+  // modes now, and settings outlive the chat: leaving them here would carry over to the next new chat.
+  store.setQueryMode('agent');
   store.setMode('chat');
 }
 
@@ -193,14 +200,7 @@ async function refreshSelectedModelFromCatalog(
 ): Promise<void> {
   try {
     const models = await fetchModelsForContext(ctxKey);
-    const k = modelInfo.modelKey?.trim();
-    const n = modelInfo.modelName?.trim();
-    const valid =
-      k &&
-      n &&
-      models.some((m) => m.modelKey === k && m.modelName === n);
-
-    if (!valid) {
+    if (!isModelInList(models, modelInfo)) {
       // Conversation still references a model that was removed from the org/agent
       // list — clear selection so the toolbar shows the default from the catalog.
       useChatStore.getState().setSelectedModelForCtx(ctxKey, null);
@@ -248,14 +248,8 @@ export function applyConversationModelInfoToStore(
     store.setSelectedModelForCtx(ctxKey, null);
   }
 
-  // Only overwrite the reasoning effort when the conversation actually has
-  // one persisted — older conversations (created before the feature) have
-  // `reasoningEffort: undefined`, and blindly writing `null` would clear a
-  // valid user/localStorage override, causing the toolbar to snap to the
-  // default ("High") instead of honouring the user's prior explicit choice.
-  if (modelInfo.reasoningEffort != null) {
-    store.setReasoningEffortForCtx(ctxKey, normalizeReasoningEffort(modelInfo.reasoningEffort));
-  }
+  // The conversation's recorded effort is not restored: it is never cleared
+  // when a later turn sends none, so an old "high" would come back for good.
 
   void refreshSelectedModelFromCatalog(modelInfo, ctxKey);
 }

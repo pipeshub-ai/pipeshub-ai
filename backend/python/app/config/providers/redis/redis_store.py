@@ -1,21 +1,46 @@
 import asyncio
 import json
 import random
+import re
 import threading
 import uuid
+from collections.abc import Collection
 from typing import TYPE_CHECKING, Callable, Generic, List, Optional, TypeVar
 
-from app.config.key_value_store import KeyValueStore
+from app.config.key_value_store import KeyValueStore, decode_for_compare
+from app.core.org_context import spawn_detached
 from app.services.redis.config import ClientOptions, RedisConnectionConfig
 from app.services.redis.connection_provider_factory import get_redis_provider
 from app.utils.logger import create_logger
 
 if TYPE_CHECKING:
-    from app.services.redis.connection_provider import IRedisConnectionProvider, RedisClient
+    from app.services.redis.connection_provider import (
+        IRedisConnectionProvider,
+        RedisClient,
+    )
 
 logger = create_logger("redis_store")
 
 T = TypeVar("T")
+
+# Characters SCAN MATCH reads as a glob.
+_GLOB_SPECIAL = re.compile(r"([\\*?\[\]])")
+
+# A script runs with every other command blocked, so the compare and the SET are one step
+# (https://redis.io/docs/latest/develop/programmability/eval-intro/: "Redis guarantees the
+# script's atomic execution"). The key is passed in KEYS so a cluster routes it to its slot.
+_SET_IF_UNCHANGED = """
+if redis.call('GET', KEYS[1]) == ARGV[1] then
+  redis.call('SET', KEYS[1], ARGV[2])
+  return 1
+end
+return 0
+"""
+
+# Keys SCAN examines per round trip. SCAN walks the whole database whatever MATCH is, and
+# Redis' default of 10 made every directory listing one round trip per 10 keys in it, which
+# took seconds on a shared Redis.
+_SCAN_COUNT = 1000
 
 # Retry configuration
 RETRY_BASE_DELAY = 0.5  # seconds
@@ -257,8 +282,7 @@ class RedisDistributedKeyValueStore(KeyValueStore[T], Generic[T]):
             return True
 
         except Exception as e:
-            logger.error("Failed to create key %s: %s", key, str(e))
-            raise ConnectionError(f"Failed to create key: {str(e)}")
+            raise ConnectionError(f"Failed to create key: {e}") from e
 
     async def update_value(
         self, key: str, value: T, ttl: Optional[int] = None
@@ -286,8 +310,7 @@ class RedisDistributedKeyValueStore(KeyValueStore[T], Generic[T]):
         except KeyError:
             raise
         except Exception as e:
-            logger.error("Failed to update key %s: %s", key, str(e))
-            raise ConnectionError(f"Failed to update key: {str(e)}")
+            raise ConnectionError(f"Failed to update key: {e}") from e
 
     async def get_key(self, key: str, *, raise_on_error: bool = False) -> Optional[T]:
         """Get value for key from Redis."""
@@ -312,17 +335,37 @@ class RedisDistributedKeyValueStore(KeyValueStore[T], Generic[T]):
                     raise ValueError("Stored value could not be decoded")
                 return deserialized
             except json.JSONDecodeError as e:
-                logger.error("Failed to deserialize value: %s", str(e))
                 # A stored value that cannot be read is not an absent one.
                 # Surfaces as ConnectionError via the handler below, as every
                 # failed read from this store does.
                 if raise_on_error:
                     raise
+                logger.error("Failed to deserialize value: %s", str(e))
                 return None
 
         except Exception as e:
-            logger.error("Failed to get key %s: %s", key, str(e))
-            raise ConnectionError(f"Failed to get key: {str(e)}")
+            raise ConnectionError(f"Failed to get key: {e}") from e
+
+    async def compare_and_set(self, key: str, expected: Optional[T], new: T) -> bool:
+        full_key = self._build_key(key)
+        try:
+            raw = await self._get_client().get(full_key)
+        except Exception as e:
+            raise ConnectionError(f"Failed to read key for compare-and-set: {e}") from e
+        current = decode_for_compare(self.deserializer, raw) if raw else None
+        if current != expected:
+            return False
+        data = self.serializer(new)
+        try:
+            if raw is None:
+                swapped = bool(await self._get_client().set(full_key, data, nx=True))
+            else:
+                swapped = bool(await self._get_client().eval(_SET_IF_UNCHANGED, 1, full_key, raw, data))
+        except Exception as e:
+            raise ConnectionError(f"Failed to compare-and-set key: {e}") from e
+        if swapped:
+            await self._notify_watchers(key, new)
+        return swapped
 
     async def delete_key(self, key: str) -> bool:
         """Delete a key from Redis."""
@@ -339,8 +382,7 @@ class RedisDistributedKeyValueStore(KeyValueStore[T], Generic[T]):
             return result > 0
 
         except Exception as e:
-            logger.error("Failed to delete key %s: %s", key, str(e))
-            raise ConnectionError(f"Failed to delete key: {str(e)}")
+            raise ConnectionError(f"Failed to delete key: {e}") from e
 
     async def get_all_keys(self) -> List[str]:
         """Get all keys from Redis with the configured prefix."""
@@ -350,7 +392,7 @@ class RedisDistributedKeyValueStore(KeyValueStore[T], Generic[T]):
             pattern = f"{self._key_namespace_prefix}{self.key_prefix}*"
             keys = []
 
-            async for key in self._get_client().scan_iter(match=pattern):
+            async for key in self._get_client().scan_iter(match=pattern, count=_SCAN_COUNT):
                 # Decode if bytes
                 if isinstance(key, bytes):
                     key = key.decode("utf-8")
@@ -360,8 +402,7 @@ class RedisDistributedKeyValueStore(KeyValueStore[T], Generic[T]):
             return keys
 
         except Exception as e:
-            logger.error("Failed to get all keys: %s", str(e))
-            raise ConnectionError(f"Failed to get all keys: {str(e)}")
+            raise ConnectionError(f"Failed to get all keys: {e}") from e
 
     async def _notify_watchers(self, key: str, value: Optional[T]) -> None:
         """Notify all watchers of a key about value changes."""
@@ -422,13 +463,14 @@ class RedisDistributedKeyValueStore(KeyValueStore[T], Generic[T]):
         """List all keys under a specific directory prefix."""
         # Ensure directory ends with appropriate separator
         prefix = directory if directory.endswith("/") else f"{directory}/"
-        pattern = f"{self._key_namespace_prefix}{self.key_prefix}{prefix}*"
+        # A literal *, ?, [ or ] in a key path must not act as a wildcard.
+        pattern = _GLOB_SPECIAL.sub(r"\\\1", f"{self._key_namespace_prefix}{self.key_prefix}{prefix}") + "*"
         logger.debug("Listing keys in directory")
 
         try:
 
             keys = []
-            async for key in self._get_client().scan_iter(match=pattern):
+            async for key in self._get_client().scan_iter(match=pattern, count=_SCAN_COUNT):
                 if isinstance(key, bytes):
                     key = key.decode("utf-8")
                 keys.append(self._strip_prefix(key))
@@ -437,10 +479,7 @@ class RedisDistributedKeyValueStore(KeyValueStore[T], Generic[T]):
             return keys
 
         except Exception as e:
-            logger.error(
-                "Failed to list keys in directory (%s)", type(e).__name__
-            )
-            raise ConnectionError(f"Failed to list keys in directory: {str(e)}")
+            raise ConnectionError(f"Failed to list keys in directory: {e}") from e
 
     async def close(self) -> None:
         """Clean up resources and close connection."""
@@ -618,13 +657,16 @@ class RedisDistributedKeyValueStore(KeyValueStore[T], Generic[T]):
 
             logger.debug("Pub/Sub listener loop exited")
 
-        task = asyncio.create_task(_listen_with_retry())
+        task = spawn_detached(_listen_with_retry())
         self._pubsub_task = task
         return task
 
     # -- KeyValueStore cross-process notification interface (R15) -----------
 
-    async def subscribe_changes(self, callback: Callable[[str], None]) -> asyncio.Task:
+    async def subscribe_changes(
+        self, callback: Callable[[str], None], *, keys: Collection[str] | None = None
+    ) -> asyncio.Task:
+        # One channel carries every key; a component's ACL user may subscribe to it (ADR-KEY-02 D3).
         return await self.subscribe_cache_invalidation(callback)
 
     async def publish_change(self, key: str) -> None:

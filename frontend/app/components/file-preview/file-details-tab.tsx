@@ -4,7 +4,9 @@ import { useTranslation } from 'react-i18next';
 
 import { Flex, Text, Box } from '@radix-ui/themes';
 import { formatDate } from '@/lib/utils/formatters';
+import { safeRecordUrl } from '@/lib/utils/safe-record-url';
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
+import { OpenInGraphLink } from './open-in-graph-link';
 import type { RecordDetailsResponse } from '@/app/(main)/knowledge-base/types';
 
 interface FileDetailsTabProps {
@@ -40,7 +42,7 @@ function DetailRow({ label, value }: DetailRowProps) {
         gap: 'var(--space-1)',
       }}
     >
-      <Text size="1" weight="medium" style={{ color: 'var(--olive-10)' }}>
+      <Text size="1" weight="medium" style={{ color: 'var(--olive-11)' }}>
         {label}
       </Text>
       <Text size="3" style={{ color: 'var(--olive-12)', wordBreak: 'break-all' }}>
@@ -50,8 +52,9 @@ function DetailRow({ label, value }: DetailRowProps) {
   );
 }
 
-function LinkRow({ label, href }: LinkRowProps) {
+function LinkRow({ label, href: raw }: LinkRowProps) {
   const { t } = useTranslation();
+  const href = safeRecordUrl(raw);
   if (!href) return null;
 
   return (
@@ -66,7 +69,7 @@ function LinkRow({ label, href }: LinkRowProps) {
         gap: 'var(--space-1)',
       }}
     >
-      <Text size="1" weight="medium" style={{ color: 'var(--olive-10)' }}>
+      <Text size="1" weight="medium" style={{ color: 'var(--olive-11)' }}>
         {label}
       </Text>
       <Flex align="center" gap="1">
@@ -75,7 +78,7 @@ function LinkRow({ label, href }: LinkRowProps) {
           target="_blank"
           rel="noopener noreferrer"
           style={{
-            color: 'var(--accent-9)',
+            color: 'var(--accent-11)',
             textDecoration: 'none',
             fontSize: 'var(--font-size-3)',
             wordBreak: 'break-all',
@@ -96,11 +99,11 @@ function LinkRow({ label, href }: LinkRowProps) {
             alignItems: 'center',
             justifyContent: 'center',
             flexShrink: 0,
-            color: 'var(--accent-9)',
+            color: 'var(--accent-11)',
             lineHeight: 0,
           }}
         >
-          <MaterialIcon name="open_in_new" size={14} color="var(--accent-9)" />
+          <MaterialIcon name="open_in_new" size={14} color="var(--accent-11)" />
         </a>
       </Flex>
     </Box>
@@ -153,7 +156,7 @@ export function FileDetailsTab({ recordDetails }: FileDetailsTabProps) {
         height: '100%',
         overflowY: 'auto',
       }}
-      className="file-preview-scroll-area"
+      className="file-preview-scroll-area keep-scrollbar"
     >
       {/* Metadata Section */}
       <Flex direction="column" gap="2">
@@ -176,6 +179,8 @@ export function FileDetailsTab({ recordDetails }: FileDetailsTabProps) {
           <DetailRow label={t('recordView.labels.collection')} value={knowledgeBase?.name} />
           <DetailRow label={t('recordView.labels.permissions')} value={permissions?.[0]?.relationship || t('recordView.permissionOwner')} />
         </Flex>
+
+        <OpenInGraphLink recordId={record.id} />
       </Flex>
 
       {/* Record Information Section */}

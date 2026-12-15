@@ -30,10 +30,14 @@ from app.agent_loop_lib.agent.spec import AgentSpec, ModelSpec
 from app.agent_loop_lib.core.types import Goal
 from app.agent_loop_lib.runtime.runtime import AgentRuntime
 from app.agent_loop_lib.tools.registry import ToolRegistry
-from app.agents.agent_loop.prompt_builder import PipesHubPromptBuilder
+from app.agents.agent_loop.connected_sources import (
+    MCP_PARENT,
+    SOURCES_STATE_KEY,
+    group_description,
+)
 from app.agents.agent_loop.context import AgentContext
+from app.agents.agent_loop.prompt_builder import PipesHubPromptBuilder
 from tests.unit.agents.adapter.test_prompt_builder import FakeTool
-
 
 # ---------------------------------------------------------------------------
 # Meta-tools that are always expected to be referenceable even when not in
@@ -52,6 +56,7 @@ _ALWAYS_KNOWN_META_TOOLS: frozenset[str] = frozenset(
         "web_agent",
         "internal_exploration_agent",
         "knowledgegraph__fetch_record",
+        "knowledgegraph__find_records_by_entity",
         "dynamic_fetch_full_record",  # legacy alias kept for backward-compat
         "internaltools__ask_user_question",
     }
@@ -66,7 +71,15 @@ _KNOWLEDGE_ESSENTIAL_TOOLS: frozenset[str] = frozenset(
         "knowledgegraph__navigate",
         "knowledgegraph__lookup_record",
         "knowledgegraph__list_files",
+        "knowledgegraph__search_entities",
+        "knowledgegraph__find_records_by_person",
     }
+)
+
+_CALCULATOR_TOOLS: tuple[str, ...] = (
+    "calculator__evaluate_expression",
+    "calculator__date_difference",
+    "calculator__count_text",
 )
 
 # Backtick identifiers that are parameters / prose, not tools.
@@ -101,12 +114,10 @@ _DIRECTIONAL_RE = re.compile(
 )
 
 # 4-source fixture prompt should stay under this ceiling after consolidation.
-# Updated after the block-token-usage optimization added a one-time "Record &
-# Block Structure" explainer to `_CITATION_RULES` (compact `[idx|refN]`
-# block format, replacing the old per-block scaffolding). Measured size after
-# that change is ~11,338 chars — see test_prompt_size_regression.py for the
-# full per-tier table.
-_KB_PLUS_3_APPS_CHAR_CEILING = 12_500
+# Measured at ~12,816 chars after the entity tools were cut to search_entities
+# + find_records_by_entity — see test_prompt_size_regression.py for the full
+# per-tier table.
+_KB_PLUS_3_APPS_CHAR_CEILING = 13_800
 
 
 # ---------------------------------------------------------------------------
@@ -232,12 +243,101 @@ _FIXTURES: dict[str, dict[str, Any]] = {
         "pinned_toolsets": ["knowledgegraph"],
         "registry_toolsets": {
             "knowledgegraph": ["knowledgegraph__search", "knowledgegraph__navigate",
-                               "knowledgegraph__lookup_record", "knowledgegraph__list_files"],
+                               "knowledgegraph__lookup_record", "knowledgegraph__list_files",
+                               "knowledgegraph__search_entities"],
             "jira": ["jira_search_issues"],
         },
         "tool_names": [
             *sorted(_KNOWLEDGE_ESSENTIAL_TOOLS), "jira_search_issues",
         ],
+    },
+    # Same as lazy_with_pinned plus a still-locked codegraph group.
+    "lazy_with_pinned_and_codegraph": {
+        "agent_knowledge": [_mk_kb("Private KB", KB_ID)],
+        "has_knowledge": True,
+        "available_connectors": [],
+        "tool_disclosure": "lazy",
+        "pinned_toolsets": ["knowledgegraph"],
+        "registry_toolsets": {
+            "knowledgegraph": ["knowledgegraph__search", "knowledgegraph__navigate",
+                               "knowledgegraph__lookup_record", "knowledgegraph__list_files"],
+            "codegraph": [
+                "codegraph__query_code_graph", "codegraph__get_neighbour",
+                "codegraph__read_code", "codegraph__find_symbol_path",
+            ],
+            "jira": ["jira_search_issues"],
+        },
+        "tool_names": [
+            *sorted(_KNOWLEDGE_ESSENTIAL_TOOLS),
+            "codegraph__query_code_graph", "codegraph__get_neighbour",
+            "codegraph__read_code", "codegraph__find_symbol_path",
+            "jira_search_issues",
+        ],
+    },
+    # Codegraph already in visible_tools (unlock / fetch_tools) — must not
+    # appear under "Tools you must load".
+    "lazy_with_bound_codegraph": {
+        "agent_knowledge": [_mk_kb("Private KB", KB_ID)],
+        "has_knowledge": True,
+        "available_connectors": [],
+        "tool_disclosure": "lazy",
+        "pinned_toolsets": ["knowledgegraph"],
+        "bound_tool_names": [
+            "codegraph__query_code_graph", "codegraph__get_neighbour",
+            "codegraph__read_code", "codegraph__find_symbol_path",
+        ],
+        "registry_toolsets": {
+            "knowledgegraph": ["knowledgegraph__search", "knowledgegraph__navigate",
+                               "knowledgegraph__lookup_record", "knowledgegraph__list_files"],
+            "codegraph": [
+                "codegraph__query_code_graph", "codegraph__get_neighbour",
+                "codegraph__read_code", "codegraph__find_symbol_path",
+            ],
+            "jira": ["jira_search_issues"],
+        },
+        "tool_names": [
+            *sorted(_KNOWLEDGE_ESSENTIAL_TOOLS),
+            "codegraph__query_code_graph", "codegraph__get_neighbour",
+            "codegraph__read_code", "codegraph__find_symbol_path",
+            "jira_search_issues",
+        ],
+    },
+    # The calculator, granted eagerly and behind lazy disclosure: the
+    # "## Exact Numbers" rule names its tools only when they are bound.
+    "kb_with_calculator": {
+        "agent_knowledge": [_mk_kb("Private KB", KB_ID)],
+        "has_knowledge": True,
+        "available_connectors": [],
+        "tool_names": [*sorted(_KNOWLEDGE_ESSENTIAL_TOOLS), *_CALCULATOR_TOOLS],
+    },
+    "lazy_with_calculator": {
+        "agent_knowledge": [_mk_kb("Private KB", KB_ID)],
+        "has_knowledge": True,
+        "available_connectors": [],
+        "tool_disclosure": "lazy",
+        "pinned_toolsets": ["knowledgegraph"],
+        "registry_toolsets": {
+            "knowledgegraph": sorted(_KNOWLEDGE_ESSENTIAL_TOOLS),
+            "calculator": list(_CALCULATOR_TOOLS),
+        },
+        "tool_names": [*sorted(_KNOWLEDGE_ESSENTIAL_TOOLS), *_CALCULATOR_TOOLS],
+    },
+    # The default chat with an attached MCP server (R36LIVE-FU-2): lazy
+    # disclosure, the server's group under `mcp` described by its tools, and
+    # its name recorded as the MCP loaders record it.
+    "lazy_with_attached_server": {
+        "agent_knowledge": [_mk_kb("Private KB", KB_ID)],
+        "has_knowledge": True,
+        "available_connectors": [],
+        "tool_disclosure": "lazy",
+        "pinned_toolsets": ["knowledgegraph"],
+        "registry_toolsets": {"knowledgegraph": sorted(_KNOWLEDGE_ESSENTIAL_TOOLS)},
+        "mcp_servers": {
+            "mcp_e2esaas": ("e2esaas", "Tools: create ticket, lookup note.",
+                            ["mcp_e2esaas_create_ticket", "mcp_e2esaas_lookup_note"]),
+            "mcp_tracker": ("Tracker", "", []),
+        },
+        "tool_names": [*sorted(_KNOWLEDGE_ESSENTIAL_TOOLS), "search_tools", "fetch_tools", "call_tool"],
     },
     # Full-record escalation granted — the one fixture where "## Reading
     # Records in Full" is expected to render.
@@ -294,6 +394,12 @@ def _build_registry_for_fixture(fx: dict[str, Any]) -> ToolRegistry:
         for name in names:
             registry.register_tool(FakeTool(name, description=f"Fake {name} tool."))
         registry.register_toolset(group_name, f"{group_name} toolset", list(names))
+    for group_name, (label, summary, names) in (fx.get("mcp_servers") or {}).items():
+        for name in names:
+            registry.register_tool(FakeTool(name, description=f"Fake {name} tool."))
+        registry.register_toolset(group_name, group_description(label, summary), list(names), parent=MCP_PARENT)
+    if fx.get("mcp_servers"):
+        registry.register_toolset(MCP_PARENT, "Attached MCP servers.", [])
     return registry
 
 
@@ -311,6 +417,12 @@ def build_prompt_for_fixture(fixture_name: str) -> str:
             "agent_toolsets": fx.get("agent_toolsets") or [],
         }
     )
+    for group_name, (label, summary, _names) in (fx.get("mcp_servers") or {}).items():
+        context.tool_state.setdefault(SOURCES_STATE_KEY, {})[group_name] = {"name": label, "summary": summary}
+    if fx.get("bound_tool_names"):
+        from app.agents.agent_loop.prompt_builder import BOUND_TOOL_NAMES_KEY
+
+        context.tool_state[BOUND_TOOL_NAMES_KEY] = list(fx["bound_tool_names"])
 
     tool_names = _tool_names_for_fixture(fx)
     spec = AgentSpec(
@@ -360,6 +472,7 @@ _FIXTURES_WITH_XREFS = ["kb_plus_service_tools"]
 _FIXTURES_WITH_TOOL_REFS = [
     "kb_only", "kb_plus_3_apps", "duplicate_apps", "kb_plus_service_tools", "web_search_mode",
     "run_code_no_web", "service_only", "lazy_with_pinned", "kb_with_full_record",
+    "kb_with_calculator", "lazy_with_calculator", "lazy_with_attached_server",
 ]
 _ALL_FIXTURES = list(_FIXTURES.keys())
 
@@ -521,7 +634,7 @@ def test_golden_snapshot_kb_plus_service_tools() -> None:
 def test_invariant_pinned_toolset_tools_listed_under_available_tools() -> None:
     """A toolset named in `spec.pinned_toolsets` is bound at turn 0 —
     its tools must render under "Available Tools", never under the
-    "Tools you must load before calling" block, regardless of it also
+    "Tools outside your tool list" block, regardless of it also
     belonging to a registered toolset group (the Part 0a false-instruction
     bug: claiming a preloaded tool's schema "is NOT loaded")."""
     prompt = build_prompt_for_fixture("lazy_with_pinned")
@@ -538,15 +651,47 @@ def test_invariant_non_pinned_toolset_not_listed_under_available_tools() -> None
 
 def test_invariant_non_pinned_toolset_under_load_first_block() -> None:
     prompt = build_prompt_for_fixture("lazy_with_pinned")
-    assert "Tools you must load before calling" in prompt
-    load_first_section = prompt.split("Tools you must load before calling", 1)[1]
+    assert "Tools outside your tool list" in prompt
+    load_first_section = prompt.split("Tools outside your tool list", 1)[1]
     assert "`jira`" in load_first_section
+
+
+def test_invariant_load_first_block_asks_search_tools_for_capability_keywords() -> None:
+    """`search_tools` scores by query-token overlap, so the user's question
+    passed as the query buries the tool that would answer it."""
+    prompt = build_prompt_for_fixture("lazy_with_pinned")
+    load_first_section = prompt.split("Tools outside your tool list", 1)[1]
+    assert "capability keywords" in load_first_section
+    assert "never the user's question" in load_first_section
 
 
 def test_invariant_pinned_toolset_group_name_not_in_load_first_block() -> None:
     prompt = build_prompt_for_fixture("lazy_with_pinned")
-    load_first_section = prompt.split("Tools you must load before calling", 1)[1]
+    load_first_section = prompt.split("Tools outside your tool list", 1)[1]
     assert "`knowledgegraph`" not in load_first_section
+
+
+def test_invariant_bound_toolset_tools_listed_like_pinned() -> None:
+    """Mid-run grants (fetch_tools / CODE_FILE unlock) write bound names into
+    tool_state — those toolsets must leave the must-load block the same way
+    pinned essentials do, or the prompt contradicts already-bound schemas."""
+    prompt = build_prompt_for_fixture("lazy_with_bound_codegraph")
+    assert "## Available Tools" in prompt
+    available_section = prompt.split("## Available Tools", 1)[1].split("\n## ", 1)[0]
+    assert "codegraph__read_code" in available_section
+    assert "codegraph__get_neighbour" in available_section
+    assert "Tools outside your tool list" in prompt
+    load_first = prompt.split("Tools outside your tool list", 1)[1]
+    assert "`codegraph`" not in load_first
+    assert "`jira`" in load_first  # still lazy
+
+
+def test_invariant_unbound_codegraph_still_under_load_first() -> None:
+    prompt = build_prompt_for_fixture("lazy_with_pinned_and_codegraph")
+    load_first = prompt.split("Tools outside your tool list", 1)[1]
+    assert "`codegraph`" in load_first
+    available_section = prompt.split("## Available Tools", 1)[1].split("\n## ", 1)[0]
+    assert "codegraph__read_code" not in available_section
 
 
 # ---------------------------------------------------------------------------
@@ -639,3 +784,20 @@ def test_source_catalog_cached_on_context() -> None:
     first = context.get_source_catalog()
     second = context.get_source_catalog()
     assert first is second
+
+
+# ---------------------------------------------------------------------------
+# Invariant 8: the calculator is named only in a form the agent can act on
+# ---------------------------------------------------------------------------
+
+def test_invariant_eager_calculator_named_by_its_tools() -> None:
+    section = build_prompt_for_fixture("kb_with_calculator").split("## Exact Numbers", 1)[1]
+    assert "`calculator__evaluate_expression`" in section.split("\n## ", 1)[0]
+
+
+def test_invariant_lazy_calculator_named_by_its_toolset() -> None:
+    prompt = build_prompt_for_fixture("lazy_with_calculator")
+    section = prompt.split("## Exact Numbers", 1)[1].split("\n## ", 1)[0]
+    assert 'fetch_tools("calculator")' in section
+    assert all(name not in prompt for name in _CALCULATOR_TOOLS)
+    assert "`calculator`" in prompt.split("Tools outside your tool list", 1)[1]

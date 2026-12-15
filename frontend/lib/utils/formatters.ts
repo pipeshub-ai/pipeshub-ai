@@ -1,3 +1,5 @@
+import { localDaysBetween } from './local-day';
+
 /**
  * Format file size in bytes to human readable format
  */
@@ -17,6 +19,15 @@ export function formatDate(dateString: string | number): string {
   const month = date.toLocaleDateString('en-US', { month: 'short' });
   const year = date.getFullYear();
   return `${day} ${month} ${year}`;
+}
+
+export function formatDateTime(dateString: string | number): string {
+  const date = new Date(dateString);
+  const time = date.toLocaleTimeString(undefined, {
+    hour: 'numeric',
+    minute: '2-digit',
+  });
+  return `${formatDate(dateString)}, ${time}`;
 }
 
 /**
@@ -94,7 +105,47 @@ export function formatChatMode(chatMode?: string): string {
           : strategy;
     return `Agent (${label})`;
   }
-  return formatSnakeCaseTitle(chatMode);
+  const words = chatMode.split('_').filter(Boolean).join(' ').toLowerCase();
+  return words.charAt(0).toUpperCase() + words.slice(1);
+}
+
+interface ToolActivityPart {
+  type?: string;
+  toolName?: string;
+  status?: string;
+  parts?: ToolActivityPart[];
+}
+
+export type AnswerSearchSource = 'internal' | 'web' | 'internal_and_web';
+
+// Tool names come as `<toolset>.<tool>` or `<toolset>_<tool>`; these are the
+// toolsets the Internal search / Web search toggles turn on and off.
+const INTERNAL_SEARCH_TOOL = /^(retrieval|knowledgehub|knowledge_hub|knowledgegraph|knowledge_graph)([._]|$)/i;
+const WEB_SEARCH_TOOL = /(^|[._])(web_search|fetch_url)$/i;
+// A call refused by policy, still waiting on approval, or that failed fed nothing into the answer.
+const UNUSED_TOOL_STATUSES = new Set(['blocked', 'awaiting_approval', 'failed']);
+
+/**
+ * Which search an assistant answer actually used, read from its tool calls.
+ * Null when it used neither (or the message carries no activity).
+ */
+export function answerSearchSource(parts?: ToolActivityPart[] | null): AnswerSearchSource | null {
+  let internal = false;
+  let web = false;
+  const visit = (list: ToolActivityPart[] | undefined) => {
+    for (const part of list ?? []) {
+      if (part.type === 'tool_call' && part.toolName && !UNUSED_TOOL_STATUSES.has(part.status ?? '')) {
+        if (INTERNAL_SEARCH_TOOL.test(part.toolName)) internal = true;
+        else if (WEB_SEARCH_TOOL.test(part.toolName)) web = true;
+      }
+      if (part.parts?.length) visit(part.parts);
+    }
+  };
+  visit(parts ?? undefined);
+  if (internal && web) return 'internal_and_web';
+  if (internal) return 'internal';
+  if (web) return 'web';
+  return null;
 }
 
 /**
@@ -108,16 +159,18 @@ export function formatRelativeTime(timestamp?: number | null): string {
   const seconds = Math.floor(diff / 1000);
   const minutes = Math.floor(diff / 60000);
   const hours = Math.floor(diff / 3600000);
-  const days = Math.floor(diff / 86400000);
-  const weeks = Math.floor(days / 7);
 
   const rtf = new Intl.RelativeTimeFormat(undefined, { numeric: 'auto' });
 
   if (seconds < 60) return rtf.format(-seconds, 'second');
   if (minutes < 60) return rtf.format(-minutes, 'minute');
   if (hours < 24) return rtf.format(-hours, 'hour');
+
+  // Past a day, count the viewer's calendar days: 11 PM two days back is "2 days ago", not "yesterday".
+  const days = Math.max(1, localDaysBetween(timestamp, now));
   if (days < 7) return rtf.format(-days, 'day');
 
+  const weeks = Math.floor(days / 7);
   if (weeks < 4) return rtf.format(-weeks, 'week');
 
   const date = new Date(timestamp);
@@ -169,4 +222,16 @@ export function toIconSlug(name: string): string {
  */
 export function toIconPath(subfolder: string, name: string): string {
   return `/icons/${subfolder}/${toIconSlug(name)}.svg`;
+}
+
+/** "Ada Lovelace" → "Ada L"; a single name is kept as is. */
+export function shortUserName(fullName: string | null | undefined): string {
+  const parts = (fullName ?? '').trim().split(/\s+/).filter(Boolean);
+  if (parts.length > 1) return `${parts[0]} ${parts[parts.length - 1][0]}`;
+  return parts[0] ?? '';
+}
+
+/** A user's name, else their email, else `null`. */
+export function userDisplayName(user: { name?: string | null; email?: string | null } | null | undefined): string | null {
+  return user?.name?.trim() || user?.email?.trim() || null;
 }

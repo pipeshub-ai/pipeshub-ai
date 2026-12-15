@@ -3,6 +3,7 @@ import { Container } from 'inversify'
 import { ValidationMiddleware } from '../../../libs/middlewares/validation.middleware'
 import { AuthMiddleware } from '../../../libs/middlewares/auth.middleware'
 import { createOAuthClientRateLimiter } from '../../../libs/middlewares/rate-limit.middleware'
+import { requireSessionAuth } from '../../../libs/middlewares/require-session-auth.middleware'
 import { Logger } from '../../../libs/services/logger.service'
 import { PatController } from '../controller/pat.controller'
 import { AppConfig } from '../../tokens_manager/config/config'
@@ -10,6 +11,7 @@ import {
   createPatTokenSchema,
   listAdminPatQuerySchema,
   tokenIdParamsSchema,
+  updatePatKnowledgeLimitSchema,
 } from '../validators/pat.validators'
 import { userAdminCheck } from '../../user_management/middlewares/userAdminCheck'
 import { refuseServiceAccountCaller } from '../../user_management/middlewares/refuseServiceAccountCaller'
@@ -30,6 +32,10 @@ export function createPatRouter(container: Container): Router {
 
   // All routes require authentication — non-admins mint their own tokens.
   router.use(authMiddleware.authenticate.bind(authMiddleware))
+  // ...and an interactive session. createToken caps requested scopes at the
+  // instance's MCP scope set, not at the caller's own, so a PAT or OAuth
+  // token scoped to org:read could otherwise mint a full-scope PAT.
+  router.use(requireSessionAuth)
   router.use(patRateLimiter)
   // Personal access tokens belong to people. A service account holds the
   // credential it was given and does not mint more — otherwise a read-only,
@@ -46,6 +52,12 @@ export function createPatRouter(container: Container): Router {
   )
 
   router.get('/scopes', (req, res, next) => controller.listScopes(req, res, next))
+
+  router.patch(
+    '/:tokenId',
+    ValidationMiddleware.validate(updatePatKnowledgeLimitSchema),
+    (req, res, next) => controller.updateKnowledgeLimit(req, res, next),
+  );
 
   router.delete(
     '/:tokenId',

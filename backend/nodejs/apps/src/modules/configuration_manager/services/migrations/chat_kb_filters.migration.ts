@@ -1,7 +1,8 @@
-import { Model } from 'mongoose';
+import { Model, Types } from 'mongoose';
 import { Logger } from '../../../../libs/services/logger.service';
 import { KeyValueStoreService } from '../../../../libs/services/keyValueStore.service';
 import { EncryptionService } from '../../../../libs/encryptor/encryptor';
+import { storedCiphertext } from '../../../../libs/vault/versioned-secret-documents';
 import { configPaths } from '../../paths/paths';
 import { Conversation } from '../../../enterprise_search/schema/conversation.schema';
 import { AgentConversation } from '../../../enterprise_search/schema/agent.conversation.schema';
@@ -147,9 +148,9 @@ export class ChatKbFiltersMigration {
 
     for await (const doc of cursor) {
       try {
-        let changed = false;
+        const set: Record<string, unknown> = {};
 
-        for (const message of doc.messages as IMessage[]) {
+        for (const [at, message] of (doc.messages as IMessage[]).entries()) {
           const appliedFilters = message.appliedFilters;
           const kb = appliedFilters?.kb;
           if (!kb || kb.length === 0) {
@@ -175,15 +176,19 @@ export class ChatKbFiltersMigration {
               connector: entry.connector,
             })),
           ];
+          set[`messages.${String(at)}.appliedFilters.kb`] = appliedFilters.kb;
+          set[`messages.${String(at)}.appliedFilters.apps`] =
+            appliedFilters.apps;
           messagesUpdated++;
-          changed = true;
         }
 
-        if (changed) {
-          // appliedFilters is a schema-less nested object, not a sub-schema —
-          // mark explicitly so Mongoose persists the deep array reassignment.
-          doc.markModified('messages');
-          await doc.save();
+        if (Object.keys(set).length > 0) {
+          // Only the filter paths: a whole-document save would write back the rest of the messages as read, undoing a
+          // deleted record's redaction of their tool results that ran in between.
+          await Model.collection.updateOne(
+            { _id: doc._id as Types.ObjectId },
+            { $set: set },
+          );
           conversationsUpdated++;
         }
       } catch (err) {
@@ -208,17 +213,15 @@ export class ChatKbFiltersMigration {
 
     for (let attempt = 1; attempt <= this.backoffMaxAttempts; attempt++) {
       try {
-        // Python's raw Redis store JSON-encodes every string value it's given
-        // (even an already-encrypted one) via json.dumps(), so the bytes here
-        // are the ciphertext wrapped in an extra layer of JSON quoting — strip
-        // that first. Then decrypt (AES-256-GCM, "iv:ciphertext:authTag" hex
-        // format, set by Python's EncryptedKeyValueStore) with the same
+        // The ciphertext ("iv:ciphertext:authTag" hex, set by Python's
+        // EncryptedKeyValueStore): bare as the store hands it back, or quoted
+        // as an older reader returned it. Decrypt with the same
         // SECRET_KEY-derived key Python uses, then JSON.parse the plaintext
         // to get { done, ... }.
         const raw = await this.kvStore.get<string>(configPaths.kbAppsMigrationDone);
         let flag: KbAppsMigrationFlag | null = null;
         if (raw) {
-          const encryptedValue: string = JSON.parse(raw);
+          const encryptedValue = storedCiphertext(raw);
           const decrypted = EncryptionService.getInstance(
             this.encryptionAlgorithm,
             this.encryptionSecretKey,

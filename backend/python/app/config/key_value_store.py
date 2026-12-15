@@ -1,4 +1,5 @@
 from abc import ABC, abstractmethod
+from collections.abc import Collection
 from typing import Any, Callable, Generic, List, Optional, TypeVar
 
 T = TypeVar("T")
@@ -82,6 +83,27 @@ class KeyValueStore(ABC, Generic[T]):
         ``raise_on_error=True`` re-raises a failure to read instead of answering
         ``None``, so a caller can tell an unreadable store from a missing key.
         A key that is not set is still ``None``.
+        """
+        pass
+
+    @abstractmethod
+    async def compare_and_set(self, key: str, expected: Optional[T], new: T) -> bool:
+        """
+        Atomically set ``key`` to ``new`` only if its current value equals ``expected``.
+
+        ``expected=None`` means the key must be absent (an expired key counts as absent).
+        The comparison is on the value, not its stored bytes, and the write is made only
+        if the stored bytes are still the ones that value was read from, so a concurrent
+        writer between the read and the write makes this return False (one that wrote the
+        same bytes back is not noticed). The new value has no TTL, as with ``create_key``
+        without one.
+
+        Returns:
+            True if this call wrote ``new``, False if the current value was not ``expected``.
+
+        Raises:
+            ConnectionError: If the store is unavailable; never answered as False.
+            ValueError: If the stored value cannot be decoded.
         """
         pass
 
@@ -180,11 +202,17 @@ class KeyValueStore(ABC, Generic[T]):
     # a ``client`` property to get there.
     # -------------------------------------------------------------------
 
-    async def subscribe_changes(self, callback: Callable[[str], None]) -> Optional[Any]:
+    async def subscribe_changes(
+        self, callback: Callable[[str], None], *, keys: Collection[str] | None = None
+    ) -> Optional[Any]:
         """Subscribe to notifications that some key changed in another process.
 
         ``callback`` receives the changed key, or the sentinel
         ``"__CLEAR_ALL__"`` meaning every cached value should be dropped.
+
+        ``keys`` limits the subscription to these keys where the store can (etcd watches each one instead of every
+        key, which a sandbox-plane component's role may not read: R38IDENT-FU-9). A store whose notifications are one
+        channel ignores it.
 
         Returns an opaque subscription handle to pass to
         :meth:`unsubscribe_changes`, or ``None`` if this store has no
@@ -199,3 +227,15 @@ class KeyValueStore(ABC, Generic[T]):
     async def unsubscribe_changes(self, handle: Any) -> None:  # noqa: ANN401
         """Cancel a subscription returned by :meth:`subscribe_changes`. No-op by default."""
         return None
+
+
+def decode_for_compare(deserializer: Callable[[bytes], Any], raw: bytes) -> Any:  # noqa: ANN401
+    """The value ``raw`` holds, for ``compare_and_set``.
+
+    The store deserializers answer None for bytes they cannot decode; read as "absent",
+    a compare against None would then overwrite a value nobody could read.
+    """
+    value = deserializer(raw)
+    if value is None and raw:
+        raise ValueError("Stored value could not be decoded")
+    return value

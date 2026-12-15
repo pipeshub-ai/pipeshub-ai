@@ -31,7 +31,8 @@ Env vars (first provider with complete credentials wins unless
 ``TEST_AI_MODEL_PROVIDER`` is set; on health-check failure the next configured
 provider is tried):
 
-    TEST_AI_MODEL_PROVIDER       – force provider id: openAI, azureOpenAI, gemini, groq
+    TEST_AI_MODEL_PROVIDER       – force provider id: openAI, azureOpenAI,
+                                   openAICompatible, gemini, groq
 
     OpenAI:
         TEST_OPENAI_API_KEY        – falls back to OPENAI_API_KEY
@@ -46,9 +47,22 @@ provider is tried):
         TEST_AZURE_OPENAI_EMBEDDING_DEPLOYMENT_NAME – optional; falls back to deployment name
         TEST_AZURE_OPENAI_EMBEDDING_MODEL      – optional (default: text-embedding-3-small)
 
+    OpenAI-compatible endpoint (a gateway such as Bifrost or LiteLLM):
+        TEST_OPENAI_COMPATIBLE_ENDPOINT        – base URL the OpenAI SDK appends
+                                                 /chat/completions to, e.g. https://gw.example.com/v1
+        TEST_OPENAI_COMPATIBLE_API_KEY
+        TEST_OPENAI_COMPATIBLE_LLM_MODEL       – the gateway's model id, e.g. openai/gpt-5.6-luna;
+                                                 also used for the reasoning LLM
+        TEST_OPENAI_COMPATIBLE_EMBEDDING_MODEL – e.g. openai/text-embedding-3-small
+
     Gemini / Groq (LLM only):
         TEST_GEMINI_API_KEY, TEST_GEMINI_LLM_MODEL
         TEST_GROQ_API_KEY, TEST_GROQ_LLM_MODEL
+
+    Ollama (no key; tried only when TEST_OLLAMA_ENDPOINT is set):
+        TEST_OLLAMA_ENDPOINT          – as the stack reaches it, e.g. http://ollama:11434
+        TEST_OLLAMA_LLM_MODEL         – default: qwen2.5:0.5b
+        TEST_OLLAMA_EMBEDDING_MODEL   – default: nomic-embed-text
 
 Reasoning LLMs for agent ITs use provider-specific model names when no override
 is passed. On OpenAI that is gpt-5.6-luna, and no env var overrides it —
@@ -69,6 +83,10 @@ from pipeshub_client import PipeshubClient
 logger = logging.getLogger("ai-models-setup")
 
 _PROVIDERS_PATH = "/api/v1/configurationManager/ai-models/providers"
+# Adding a provider waits on its live health check, which Node allows 620 s
+# (AI_SERVICE_TIMEOUT_MS). Scripts load this module with only helper/ on sys.path, so
+# it keeps its own copy of AIModelsClient's limit.
+PROVIDER_HEALTH_CHECK_TIMEOUT_S = 630
 _LLM_BY_TYPE_PATH = "/api/v1/configurationManager/ai-models/llm"
 _EMBEDDING_BY_TYPE_PATH = "/api/v1/configurationManager/ai-models/embedding"
 
@@ -76,33 +94,49 @@ _PROVIDER_OPENAI = "openAI"
 _PROVIDER_AZURE_OPENAI = "azureOpenAI"
 _PROVIDER_GEMINI = "gemini"
 _PROVIDER_GROQ = "groq"
+_PROVIDER_OLLAMA = "ollama"
+_PROVIDER_OPENAI_COMPATIBLE = "openAICompatible"
 
 _DEFAULT_LLM_MODEL_TYPE = "llm"
 _DEFAULT_EMBEDDING_MODEL_TYPE = "embedding"
 _DEFAULT_MODEL_NAME = "gpt-5.4-nano"
 _DEFAULT_REASONING_MODEL_NAME = "gpt-5.6-luna"
 _DEFAULT_EMBEDDING_MODEL_NAME = "text-embedding-3-small"
+# The model PipesHub embeds with when the org has configured none.
+_BUILT_IN_EMBEDDING_MODEL_NAME = "BAAI/bge-large-en-v1.5"
+# Part of the product's refusal to change or delete the embedding model while
+# the vector store holds vectors from it (cm_controller.ts
+# EMBEDDING_MODEL_IN_USE_MESSAGE).
+_EMBEDDING_IN_USE_MARKER = "is embedding your indexed content"
 
 _LLM_PROVIDER_ORDER = (
     _PROVIDER_AZURE_OPENAI,
     _PROVIDER_OPENAI,
+    _PROVIDER_OPENAI_COMPATIBLE,
     _PROVIDER_GEMINI,
     _PROVIDER_GROQ,
+    _PROVIDER_OLLAMA,
 )
 _EMBEDDING_PROVIDER_ORDER = (
     _PROVIDER_AZURE_OPENAI,
     _PROVIDER_OPENAI,
+    _PROVIDER_OPENAI_COMPATIBLE,
+    _PROVIDER_OLLAMA,
 )
 
 
 @dataclass
 class SeededAIModel:
-    """A model configured by a setup helper and pending teardown."""
+    """A model configured by a setup helper and pending teardown.
+
+    ``owned`` is False for a model the org already had, which teardown leaves.
+    """
 
     model_type: str
     provider: str
     model_name: str
     model_key: str
+    owned: bool = True
 
 
 @dataclass
@@ -111,6 +145,15 @@ class SeededIndexingModels:
 
     llm: SeededAIModel
     embedding: SeededAIModel
+
+
+class _ModelRefused(RuntimeError):
+    """The providers POST answered with an error status."""
+
+    def __init__(self, message: str, *, status_code: int, body: str) -> None:
+        super().__init__(message)
+        self.status_code = status_code
+        self.body = body
 
 
 @dataclass(frozen=True)
@@ -176,11 +219,44 @@ def _azure_credentials_complete(*, for_embedding: bool) -> bool:
     return bool(deployment)
 
 
-def _provider_credentials_available(provider: str, *, for_embedding: bool) -> bool:
+def _openai_compatible_model_name(*, for_embedding: bool) -> str | None:
+    # No default: a gateway names its models its own way (Bifrost: openai/gpt-5.6-luna).
+    if for_embedding:
+        return _env("TEST_OPENAI_COMPATIBLE_EMBEDDING_MODEL")
+    return _env("TEST_OPENAI_COMPATIBLE_LLM_MODEL")
+
+
+def _build_openai_compatible_candidate(
+    *, model_name: str | None, for_embedding: bool
+) -> _ProviderCandidate | None:
+    api_key = _env("TEST_OPENAI_COMPATIBLE_API_KEY")
+    endpoint = _env("TEST_OPENAI_COMPATIBLE_ENDPOINT")
+    resolved_name = model_name or _openai_compatible_model_name(for_embedding=for_embedding)
+    if not api_key or not endpoint or not resolved_name:
+        return None
+    return _ProviderCandidate(
+        provider=_PROVIDER_OPENAI_COMPATIBLE,
+        model_name=resolved_name,
+        configuration={"model": resolved_name, "apiKey": api_key, "endpoint": endpoint},
+    )
+
+
+def _provider_credentials_available(
+    provider: str, *, for_embedding: bool, model_name: str | None = None
+) -> bool:
     if provider == _PROVIDER_OPENAI:
         return bool(_openai_api_key())
+    if provider == _PROVIDER_OPENAI_COMPATIBLE:
+        # A caller's model_name stands in for the env model, as it does in the builder.
+        return bool(
+            _env("TEST_OPENAI_COMPATIBLE_API_KEY")
+            and _env("TEST_OPENAI_COMPATIBLE_ENDPOINT")
+            and (model_name or _openai_compatible_model_name(for_embedding=for_embedding))
+        )
     if provider == _PROVIDER_AZURE_OPENAI:
         return _azure_credentials_complete(for_embedding=for_embedding)
+    if provider == _PROVIDER_OLLAMA:
+        return bool(_env("TEST_OLLAMA_ENDPOINT"))
     if for_embedding:
         return False
     if provider == _PROVIDER_GEMINI:
@@ -190,7 +266,7 @@ def _provider_credentials_available(provider: str, *, for_embedding: bool) -> bo
     return False
 
 
-def _provider_order(*, for_embedding: bool) -> List[str]:
+def _provider_order(*, for_embedding: bool, model_name: str | None = None) -> List[str]:
     forced = _forced_provider()
     if forced:
         return [forced]
@@ -198,12 +274,21 @@ def _provider_order(*, for_embedding: bool) -> List[str]:
     return [
         provider
         for provider in base_order
-        if _provider_credentials_available(provider, for_embedding=for_embedding)
+        if _provider_credentials_available(
+            provider, for_embedding=for_embedding, model_name=model_name
+        )
     ]
 
 
 def _build_openai_configuration(api_key: str, model_name: str) -> Dict[str, Any]:
     return {"model": model_name, "apiKey": api_key}
+
+
+def _build_ollama_configuration(model_name: str) -> Optional[Dict[str, Any]]:
+    endpoint = _env("TEST_OLLAMA_ENDPOINT")
+    if not endpoint:
+        return None
+    return {"model": model_name, "endpoint": endpoint}
 
 
 def _build_azure_configuration(
@@ -237,6 +322,9 @@ def _build_llm_candidate(
             configuration=_build_openai_configuration(api_key, resolved_name),
         )
 
+    if provider == _PROVIDER_OPENAI_COMPATIBLE:
+        return _build_openai_compatible_candidate(model_name=model_name, for_embedding=False)
+
     if provider == _PROVIDER_AZURE_OPENAI:
         api_key = _env("TEST_AZURE_OPENAI_API_KEY")
         deployment = _env("TEST_AZURE_OPENAI_DEPLOYMENT_NAME")
@@ -263,6 +351,13 @@ def _build_llm_candidate(
             model_name=resolved_name,
             configuration=_build_openai_configuration(api_key, resolved_name),
         )
+
+    if provider == _PROVIDER_OLLAMA:
+        resolved_name = model_name or _env("TEST_OLLAMA_LLM_MODEL") or "qwen2.5:0.5b"
+        configuration = _build_ollama_configuration(resolved_name)
+        if configuration is None:
+            return None
+        return _ProviderCandidate(provider=provider, model_name=resolved_name, configuration=configuration)
 
     if provider == _PROVIDER_GROQ:
         api_key = _env("TEST_GROQ_API_KEY")
@@ -294,6 +389,9 @@ def _build_embedding_candidate(
             configuration=_build_openai_configuration(api_key, resolved_name),
         )
 
+    if provider == _PROVIDER_OPENAI_COMPATIBLE:
+        return _build_openai_compatible_candidate(model_name=model_name, for_embedding=True)
+
     if provider == _PROVIDER_AZURE_OPENAI:
         api_key = _env("TEST_AZURE_OPENAI_API_KEY")
         deployment = (
@@ -313,6 +411,13 @@ def _build_embedding_candidate(
             ),
         )
 
+    if provider == _PROVIDER_OLLAMA:
+        resolved_name = model_name or _env("TEST_OLLAMA_EMBEDDING_MODEL") or "nomic-embed-text"
+        configuration = _build_ollama_configuration(resolved_name)
+        if configuration is None:
+            return None
+        return _ProviderCandidate(provider=provider, model_name=resolved_name, configuration=configuration)
+
     return None
 
 
@@ -322,7 +427,7 @@ def _llm_provider_candidates(
     model_name: str | None,
 ) -> List[_ProviderCandidate]:
     candidates: List[_ProviderCandidate] = []
-    for provider in _provider_order(for_embedding=False):
+    for provider in _provider_order(for_embedding=False, model_name=model_name):
         candidate = _build_llm_candidate(
             provider,
             is_reasoning=is_reasoning,
@@ -338,11 +443,29 @@ def _embedding_provider_candidates(
     model_name: str | None,
 ) -> List[_ProviderCandidate]:
     candidates: List[_ProviderCandidate] = []
-    for provider in _provider_order(for_embedding=True):
+    for provider in _provider_order(for_embedding=True, model_name=model_name):
         candidate = _build_embedding_candidate(provider, model_name=model_name)
         if candidate is not None:
             candidates.append(candidate)
     return candidates
+
+
+def llm_configuration(
+    *,
+    is_reasoning: bool = False,
+    model_name: str | None = None,
+) -> Optional[tuple[str, str, Dict[str, Any]]]:
+    """``(provider, model_name, configuration)`` for the first LLM provider with
+    credentials, as a providers POST sends it; ``None`` when there is none.
+
+    For tests that add a model themselves (a friendly name, a bad key) rather
+    than through :func:`setup_test_llm_model`.
+    """
+    candidates = _llm_provider_candidates(is_reasoning=is_reasoning, model_name=model_name)
+    if not candidates:
+        return None
+    first = candidates[0]
+    return first.provider, first.model_name, dict(first.configuration)
 
 
 def _missing_credentials_message(*, for_embedding: bool) -> str:
@@ -353,6 +476,8 @@ def _missing_credentials_message(*, for_embedding: bool) -> str:
             "  - Azure OpenAI: TEST_AZURE_OPENAI_API_KEY, TEST_AZURE_OPENAI_ENDPOINT, "
             "and TEST_AZURE_OPENAI_EMBEDDING_DEPLOYMENT_NAME "
             "(or TEST_AZURE_OPENAI_DEPLOYMENT_NAME)\n"
+            "  - OpenAI-compatible endpoint: TEST_OPENAI_COMPATIBLE_ENDPOINT, "
+            "TEST_OPENAI_COMPATIBLE_API_KEY and TEST_OPENAI_COMPATIBLE_EMBEDDING_MODEL\n"
             "Or set TEST_AI_MODEL_PROVIDER to force a specific provider."
         )
     return (
@@ -360,6 +485,8 @@ def _missing_credentials_message(*, for_embedding: bool) -> str:
         "  - OpenAI: TEST_OPENAI_API_KEY (or OPENAI_API_KEY)\n"
         "  - Azure OpenAI: TEST_AZURE_OPENAI_API_KEY, TEST_AZURE_OPENAI_ENDPOINT, "
         "TEST_AZURE_OPENAI_DEPLOYMENT_NAME\n"
+        "  - OpenAI-compatible endpoint: TEST_OPENAI_COMPATIBLE_ENDPOINT, "
+        "TEST_OPENAI_COMPATIBLE_API_KEY and TEST_OPENAI_COMPATIBLE_LLM_MODEL\n"
         "  - Gemini: TEST_GEMINI_API_KEY\n"
         "  - Groq: TEST_GROQ_API_KEY\n"
         "Or set TEST_AI_MODEL_PROVIDER to force a specific provider."
@@ -387,23 +514,60 @@ def _parse_model_name_from_config(entry: Dict[str, Any]) -> str:
     return str(raw).strip() if raw else ""
 
 
-def list_configured_llm_models(client: PipeshubClient) -> List[Dict[str, Any]]:
-    """Return all org-configured LLM entries from Configuration Manager."""
-    url = client._url(_LLM_BY_TYPE_PATH)
+def _list_configured_models(
+    client: PipeshubClient, path: str, kind: str
+) -> List[Dict[str, Any]]:
     resp = requests.get(
-        url,
+        client._url(path),
         headers=_admin_headers(client),
         timeout=client.timeout_seconds,
     )
     if resp.status_code >= 300:
         raise RuntimeError(
-            f"Failed to list LLM models: HTTP {resp.status_code} {resp.text[:500]}"
+            f"Failed to list {kind} models: HTTP {resp.status_code} {resp.text[:500]}"
         )
     data = _as_dict(resp.json())
     models = data.get("models")
     if not isinstance(models, list):
         return []
     return [m for m in models if isinstance(m, dict)]
+
+
+def list_configured_llm_models(client: PipeshubClient) -> List[Dict[str, Any]]:
+    """Return all org-configured LLM entries from Configuration Manager."""
+    return _list_configured_models(client, _LLM_BY_TYPE_PATH, "LLM")
+
+
+def list_configured_embedding_models(client: PipeshubClient) -> List[Dict[str, Any]]:
+    """Return all org-configured embedding entries from Configuration Manager."""
+    return _list_configured_models(client, _EMBEDDING_BY_TYPE_PATH, "embedding")
+
+
+def _active_embedding_entry(entries: List[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
+    """The entry the services embed with: the default one, else the first."""
+    return next((e for e in entries if e.get("isDefault")), entries[0] if entries else None)
+
+
+def _entry_matches(entry: Dict[str, Any], candidate: _ProviderCandidate) -> bool:
+    """Whether ``entry`` is the model ``candidate`` would add.
+
+    Provider and model only. The list response keeps only the public config keys
+    (``AI_PUBLIC_CONFIG_KEYS`` in maskConfigSecrets.ts), so the endpoint and
+    deployment cannot be compared, and the product's own guard treats the same
+    model name as no change. Each CI stack configures one Azure deployment, so
+    a match there is the suite's own model.
+    """
+    if entry.get("provider") != candidate.provider:
+        return False
+    have = _parse_model_name_from_config(entry).strip().lower()
+    return bool(have) and have == candidate.model_name.strip().lower()
+
+
+def _describe_entry(entry: Optional[Dict[str, Any]]) -> str:
+    if entry is None:
+        return f"the built-in model ({_BUILT_IN_EMBEDDING_MODEL_NAME})"
+    model = _parse_model_name_from_config(entry) or entry.get("modelKey") or "?"
+    return f"{entry.get('provider')} {model} (modelKey={entry.get('modelKey')})"
 
 
 def seeded_model_from_config(entry: Dict[str, Any]) -> SeededAIModel:
@@ -445,7 +609,7 @@ def _post_provider_model(
         url,
         headers=_admin_headers(client),
         json=payload,
-        timeout=client.timeout_seconds,
+        timeout=PROVIDER_HEALTH_CHECK_TIMEOUT_S,
     )
 
     if resp.status_code >= 300:
@@ -454,11 +618,13 @@ def _post_provider_model(
             body = resp.text or ""
         except Exception:
             pass
-        raise RuntimeError(
+        raise _ModelRefused(
             f"Failed to configure test {model_type} model "
             f"(provider={candidate.provider}, model={candidate.model_name}, "
             f"isReasoning={is_reasoning}, isMultimodal={is_multimodal}): "
-            f"HTTP {resp.status_code} {body[:500]}"
+            f"HTTP {resp.status_code} {body[:500]}",
+            status_code=resp.status_code,
+            body=body,
         )
 
     try:
@@ -518,6 +684,10 @@ def _seed_model_with_fallback(
                 is_default=is_default,
             )
         except RuntimeError as exc:
+            if isinstance(exc, _ModelRefused) and _EMBEDDING_IN_USE_MARKER in exc.body:
+                # The refusal is about what the vector store holds, so every
+                # other provider would get the same answer.
+                raise
             logger.warning(
                 "Test %s provider %s failed health check / configure: %s",
                 model_type,
@@ -542,8 +712,15 @@ def setup_test_llm_model(
 ) -> SeededAIModel:
     """Add a single LLM model and return its assigned modelKey.
 
-    Tries providers in env order (OpenAI, Azure OpenAI, Gemini, Groq) until one
+    Tries providers in env order (Azure OpenAI, OpenAI, an OpenAI-compatible
+    endpoint, Gemini, Groq, Ollama) until one
     passes the backend health check. Set ``TEST_AI_MODEL_PROVIDER`` to force one.
+
+    When the org's default LLM already is the wanted model (same provider and
+    model name, with every capability asked for), it is reused and teardown
+    leaves it: the stack's own default
+    stays in place, and a model the provider only accepts with the stack's
+    settings (a reasoning-only deployment) is not added again with others.
 
     Raises ``RuntimeError`` if no provider credentials are available or all fail.
     """
@@ -551,6 +728,27 @@ def setup_test_llm_model(
         is_reasoning=is_reasoning,
         model_name=model_name,
     )
+    if is_default:
+        configured = list_configured_llm_models(client)
+        default = next((entry for entry in configured if entry.get("isDefault")), None)
+        capable = default is not None and (
+            (not is_reasoning or bool(default.get("isReasoning")))
+            and (not is_multimodal or bool(default.get("isMultimodal")))
+        )
+        if capable and isinstance(default.get("modelKey"), str):
+            for candidate in candidates:
+                if _entry_matches(default, candidate):
+                    logger.info(
+                        "Reusing the org's default LLM: provider=%s model=%s modelKey=%s",
+                        candidate.provider, candidate.model_name, default["modelKey"],
+                    )
+                    return SeededAIModel(
+                        model_type=_DEFAULT_LLM_MODEL_TYPE,
+                        provider=candidate.provider,
+                        model_name=candidate.model_name,
+                        model_key=default["modelKey"],
+                        owned=False,
+                    )
     return _seed_model_with_fallback(
         client,
         candidates=candidates,
@@ -569,32 +767,74 @@ def setup_test_embedding_model(
     is_default: bool = True,
     model_name: str | None = None,
 ) -> SeededAIModel:
-    """Add a single embedding model and return its assigned modelKey.
+    """Make the wanted embedding model the one the org embeds with.
 
-    Tries OpenAI then Azure OpenAI when credentials are present.
+    When the org already embeds with it (same provider and model name), that entry is
+    reused as it is and teardown leaves it: the stack is shared by every pytest
+    session and the Playwright run, and PipesHub refuses to delete or replace
+    the embedding model while the vector store holds its vectors. Otherwise the
+    model is added, trying Azure OpenAI, OpenAI, an OpenAI-compatible endpoint,
+    then Ollama when credentials are present.
 
-    Raises ``RuntimeError`` if no provider credentials are available or all fail.
+    Raises ``RuntimeError`` if no provider credentials are available, all fail,
+    or another model has already embedded content. The suite does not delete
+    those embeddings itself: Labs' cleanup empties the vector store for every
+    org on the deployment, and refuses while anything is indexing.
     """
     candidates = _embedding_provider_candidates(model_name=model_name)
-    return _seed_model_with_fallback(
-        client,
-        candidates=candidates,
-        model_type=_DEFAULT_EMBEDDING_MODEL_TYPE,
-        is_reasoning=False,
-        is_multimodal=is_multimodal,
-        is_default=is_default,
-        missing_credentials_message=_missing_credentials_message(for_embedding=True),
-    )
+    active = _active_embedding_entry(list_configured_embedding_models(client))
+    if active is not None and isinstance(active.get("modelKey"), str):
+        for candidate in candidates:
+            if _entry_matches(active, candidate):
+                logger.info(
+                    "Reusing the org's embedding model: provider=%s model=%s modelKey=%s",
+                    candidate.provider,
+                    candidate.model_name,
+                    active["modelKey"],
+                )
+                return SeededAIModel(
+                    model_type=_DEFAULT_EMBEDDING_MODEL_TYPE,
+                    provider=candidate.provider,
+                    model_name=candidate.model_name,
+                    model_key=active["modelKey"],
+                    owned=False,
+                )
+    try:
+        return _seed_model_with_fallback(
+            client,
+            candidates=candidates,
+            model_type=_DEFAULT_EMBEDDING_MODEL_TYPE,
+            is_reasoning=False,
+            is_multimodal=is_multimodal,
+            is_default=is_default,
+            missing_credentials_message=_missing_credentials_message(for_embedding=True),
+        )
+    except _ModelRefused as exc:
+        if _EMBEDDING_IN_USE_MARKER not in exc.body:
+            raise
+        wanted = ", ".join(f"{c.provider} {c.model_name}" for c in candidates)
+        raise RuntimeError(
+            f"Cannot configure the test embedding model ({wanted}): this "
+            f"deployment already embeds content with {_describe_entry(active)}, "
+            "and PipesHub refuses to switch models while those vectors are "
+            "stored. Run the suite on a fresh stack, configure the test model "
+            "before anything is indexed, or delete the embeddings in Labs "
+            "(Workspace > Labs > Vector Store) and run it again. "
+            f"PipesHub answered: HTTP {exc.status_code} {exc.body[:300]}"
+        ) from exc
 
 
-def setup_test_indexing_models(client: PipeshubClient) -> SeededIndexingModels:
+def setup_test_indexing_models(client: PipeshubClient, *, multimodal_llm: bool = False) -> SeededIndexingModels:
     """Seed default org LLM + cloud embedding for indexing-heavy integration tests.
+
+    ``multimodal_llm`` marks the LLM as one that reads images, which OCR of scanned pages and of pages without a
+    text layer needs.
 
     The indexing service reads both from org AI model config (KV store), not from
     test-local variables — these helpers only POST/DELETE via the Configuration
     Manager API.
     """
-    llm = setup_test_llm_model(client)
+    llm = setup_test_llm_model(client, is_multimodal=multimodal_llm)
     try:
         embedding = setup_test_embedding_model(client)
     except Exception:
@@ -619,7 +859,14 @@ def teardown_test_llm_model(
     seeded: SeededAIModel,
 ) -> None:
     """DELETE a previously seeded model. Logs (does not raise) on failure so
-    teardown never masks the real test outcome."""
+    teardown never masks the real test outcome. A model the org already had
+    (``owned`` False) is left alone."""
+    if not seeded.owned:
+        logger.info(
+            "Leaving the org's %s model in place: provider=%s model=%s modelKey=%s",
+            seeded.model_type, seeded.provider, seeded.model_name, seeded.model_key,
+        )
+        return
     url = client._url(
         f"{_PROVIDERS_PATH}/{seeded.model_type}/{seeded.model_key}"
     )
@@ -642,6 +889,14 @@ def teardown_test_llm_model(
             body = resp.text or ""
         except Exception:
             pass
+        if _EMBEDDING_IN_USE_MARKER in body:
+            logger.info(
+                "Left the test %s model modelKey=%s configured: its vectors are "
+                "stored, so PipesHub refuses to delete it. The next session on "
+                "this stack reuses it.",
+                seeded.model_type, seeded.model_key,
+            )
+            return
         logger.warning(
             "Failed to delete test %s model modelKey=%s: HTTP %d %s",
             seeded.model_type, seeded.model_key, resp.status_code, body[:300],

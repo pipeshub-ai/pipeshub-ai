@@ -16,6 +16,7 @@ export interface MailBody {
   subject?: string;
   templateData?: Record<string, any>;
   sendCcTo?: string[];
+  replyTo?: string;
   attachments?: any[];
 }
 
@@ -31,4 +32,11 @@ export enum EmailTemplateType {
   DomainLimitReached = 'domainLimitReached',
   JoinRequestNotify = 'joinRequestNotify',
   JoinRequestDecision = 'joinRequestDecision',
+  ScheduledRunEnded = 'scheduledRunEnded',
+  SandboxCapacityAlert = 'sandboxCapacityAlert',
+  ConnectorAccountConnect = 'connectorAccountConnect',
+  LicenseGraceReminder = 'licenseGraceReminder',
+  SupportRequest = 'supportRequest',
+  FeedbackReceived = 'feedbackReceived',
+  FeedbackCopy = 'feedbackCopy',
 }

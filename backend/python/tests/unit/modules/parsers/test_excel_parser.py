@@ -6,6 +6,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 
 from app.exceptions.indexing_exceptions import DocumentProcessingError
+from tests.support.table_model import keyed_answer
 
 from app.modules.parsers.excel.excel_parser import (
     BUILTIN_DATE_FORMATS,
@@ -759,6 +760,25 @@ class TestFindTables:
             assert tables[0]["headers"] == ["Name", "Age"]
 
     @pytest.mark.asyncio
+    async def test_repeated_headers_keep_every_value_with_the_model(self) -> None:
+        """Two columns called Name: each row keeps both values, as the plain path names them (Name, Name_2)."""
+        from unittest.mock import AsyncMock, patch
+
+        from app.modules.parsers.excel.prompt_template import ExcelHeaderDetection
+
+        ep = _make_excel_parser()
+        sheet = self._make_mock_sheet([["Name", "Name", "Total"], ["a", "b", 1], ["c", "d", 2]])
+        detection = ExcelHeaderDetection(has_headers=True, num_header_rows=1, confidence="high", reasoning="row 1")
+
+        with patch.object(ep, "detect_excel_headers_with_llm", new_callable=AsyncMock, return_value=detection):
+            [table] = await ep.find_tables(sheet, AsyncMock())
+
+        assert table["headers"] == ["Name", "Name_2", "Total"]
+        assert [{c["header"]: c["value"] for c in row} for row in table["data"]] == [
+            {"Name": "a", "Name_2": "b", "Total": 1}, {"Name": "c", "Name_2": "d", "Total": 2},
+        ]
+
+    @pytest.mark.asyncio
     async def test_empty_sheet_no_tables(self):
         """Empty sheet produces no tables."""
         from unittest.mock import AsyncMock
@@ -1192,7 +1212,7 @@ class TestProcessCellDeep:
 # ---------------------------------------------------------------------------
 # ExcelParser.process_sheet_with_summaries — integration
 # ---------------------------------------------------------------------------
-class TestProcessSheetWithSummaries:
+class TestProcessSheetWithSummariesEdgeCases:
     """Tests for ExcelParser.process_sheet_with_summaries."""
 
     @pytest.mark.asyncio
@@ -1476,10 +1496,8 @@ class TestExcelGetTableSummary:
         assert result == "Table of employees"
 
     @pytest.mark.asyncio
-    async def test_exception_propagates(self):
-        """When LLM fails, exception propagates (for retry decorator)."""
-        import tenacity
-
+    async def test_a_failed_summary_falls_back_to_a_plain_one(self) -> None:
+        """A model failure never costs the record: the summary is written without the model."""
         ep = _make_excel_parser()
         ep.llm = AsyncMock()
         ep.llm.ainvoke = AsyncMock(side_effect=RuntimeError("LLM failure"))
@@ -1488,8 +1506,7 @@ class TestExcelGetTableSummary:
             "headers": ["Name"],
             "data": [[{"header": "Name", "value": "Alice", "row": 2, "data_type": "s"}]],
         }
-        with pytest.raises((RuntimeError, tenacity.RetryError)):
-            await ep.get_table_summary(table)
+        assert await ep.get_table_summary(table) == "A table with 1 row and columns: Name."
 
 
 # ---------------------------------------------------------------------------
@@ -1499,17 +1516,17 @@ class TestExcelGetRowsText:
     @pytest.mark.asyncio
     async def test_success(self):
         """Rows are converted to natural language text."""
-        from unittest.mock import AsyncMock, MagicMock, patch
+        from unittest.mock import AsyncMock, patch
 
         ep = _make_excel_parser()
         ep.llm = AsyncMock()
 
-        mock_response = MagicMock()
-        mock_response.descriptions = ["Alice is 30.", "Bob is 25."]
+        async def answer(_llm, messages, *_a, **_k) -> object:
+            return keyed_answer(messages, ["Alice is 30.", "Bob is 25."])
 
         with patch(
-            "app.modules.parsers.excel.excel_parser.invoke_with_row_descriptions_and_reflection",
-            new_callable=AsyncMock, return_value=mock_response,
+            "app.utils.table_enrichment.invoke_with_structured_output_and_reflection",
+            side_effect=answer,
         ):
             rows = [
                 [{"header": "Name", "value": "Alice", "row": 2, "data_type": "s"},
@@ -1530,7 +1547,7 @@ class TestExcelGetRowsText:
         ep.llm = AsyncMock()
 
         with patch(
-            "app.modules.parsers.excel.excel_parser.invoke_with_row_descriptions_and_reflection",
+            "app.utils.table_enrichment.invoke_with_structured_output_and_reflection",
             new_callable=AsyncMock, return_value=None,
         ):
             rows = [
@@ -1737,14 +1754,22 @@ class TestProcessSheetWithSummariesDeep:
         with patch.object(ep, "get_tables_in_sheet", new_callable=AsyncMock, return_value=[table]):
             with patch.object(ep, "get_table_summary", new_callable=AsyncMock, return_value="Summary"):
                 with patch.dict("os.environ", {"MAX_TABLE_ROWS_FOR_LLM": "2"}):
+                    import logging
+
+                    from app.utils.indexing_metrics import track_indexing_enrichment
+
                     mock_llm = AsyncMock()
                     cumulative = [0]
-                    result = await ep.process_sheet_with_summaries(
-                        mock_llm, "Sheet1", cumulative
-                    )
+                    with track_indexing_enrichment(logging.getLogger("t")) as counters:
+                        result = await ep.process_sheet_with_summaries(
+                            mock_llm, "Sheet1", cumulative
+                        )
                     # 5 rows should be processed
                     assert cumulative[0] == 5
                     assert len(result["tables"][0]["rows"]) == 5
+                    # The cutoff is configuration: counted on its own, not as degraded rows
+                    assert counters.rows_over_row_budget == 5
+                    assert counters.degraded_rows == 0
                     # Should NOT have called get_rows_text since threshold exceeded
 
     @pytest.mark.asyncio
@@ -1773,7 +1798,7 @@ class TestProcessSheetWithSummariesDeep:
 
         get_rows_text_calls = []
 
-        async def mock_get_rows_text(rows, summary):
+        async def mock_get_rows_text(rows, summary, **_kwargs):
             get_rows_text_calls.append(len(rows))
             return [f"text {i}" for i in range(len(rows))]
 
@@ -2565,13 +2590,12 @@ class TestGetRowsText:
             [{"header": "Name", "value": "Alice"}, {"header": "Age", "value": 30}],
         ]
 
-        mock_response = MagicMock()
-        mock_response.descriptions = ["Alice is a 30-year-old person"]
+        async def answer(_llm, messages, *_a, **_k) -> object:
+            return keyed_answer(messages, ["Alice is a 30-year-old person"])
 
         with patch(
-            "app.modules.parsers.excel.excel_parser.invoke_with_row_descriptions_and_reflection",
-            new_callable=AsyncMock,
-            return_value=mock_response,
+            "app.utils.table_enrichment.invoke_with_structured_output_and_reflection",
+            side_effect=answer,
         ):
             result = await ep.get_rows_text(rows, "Table about people")
 
@@ -2589,7 +2613,7 @@ class TestGetRowsText:
         ]
 
         with patch(
-            "app.modules.parsers.excel.excel_parser.invoke_with_row_descriptions_and_reflection",
+            "app.utils.table_enrichment.invoke_with_structured_output_and_reflection",
             new_callable=AsyncMock,
             return_value=None,
         ):
@@ -2828,11 +2852,9 @@ class TestProcessSheetFormulaCells:
         formula_cell.fill = MagicMock(start_color=None)
         formula_cell.alignment = MagicMock(horizontal=None, vertical=None)
 
-        def iter_rows(min_row=1, max_row=None):
-            if min_row == 1 and max_row == 1:
-                yield [header_cell]
-            else:
-                yield [formula_cell]
+        def iter_rows():
+            yield [header_cell]
+            yield [formula_cell]
 
         sheet.iter_rows = iter_rows
 
@@ -2938,7 +2960,7 @@ class TestGetRowsTextExceptionHandler:
 
         # Pass rows that cause an error in processing (e.g., cell without 'header' key)
         with patch(
-            "app.modules.parsers.excel.excel_parser.format_rows_with_index",
+            "app.utils.table_enrichment.format_rows_with_keys",
             side_effect=RuntimeError("format error"),
         ):
             with pytest.raises(RuntimeError, match="format error"):

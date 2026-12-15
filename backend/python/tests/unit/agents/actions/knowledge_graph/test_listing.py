@@ -8,10 +8,17 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 
 from app.agents.actions.knowledge_graph.ops.listing import (
+    _asks_for_contents,
     _normalize_list,
     _record_ids_in_items,
     _render_flat_text,
+    _wants_flat_listing,
     execute_list_files,
+)
+from app.agents.actions.knowledge_graph.ops.scope import (
+    KnowledgeScope,
+    browsable_app_ids,
+    turn_picked_sources,
 )
 
 
@@ -119,6 +126,30 @@ class TestNormalizeList:
 # _render_flat_text
 # ---------------------------------------------------------------------------
 
+class TestPageInsideBounds:
+    async def test_a_source_still_being_prepared_says_so_through_a_bounded_listing(self) -> None:
+        """A selection search or a partial bound reads its rows a batch at a time and rebuilds the page: a source still being prepared
+        answers an empty first page with no cursor, and the rebuilt page still says it is being prepared, not that nothing matched."""
+        from app.agents.actions.knowledge_graph.ops.listing import _page_inside_bounds
+        from app.connectors.sources.localKB.api.knowledge_hub_models import (
+            KnowledgeHubNodesResponse,
+            PaginationInfo,
+        )
+
+        preparing = KnowledgeHubNodesResponse(success=True, items=[], preparing=True,
+                                              pagination=PaginationInfo(limit=50, totalItems=0, hasNext=False, hasPrev=False))
+
+        async def fetch(_position: object, **_: object) -> KnowledgeHubNodesResponse:
+            return preparing
+
+        async def inside(ids: list[str]) -> set[str]:
+            return set(ids)
+        response, hint = await _page_inside_bounds(fetch, inside, page=1, limit=10)
+
+        assert response.preparing is True and response.items == [] and hint is None
+        assert "still being prepared" in _render_flat_text(response, "budget")
+
+
 class TestRenderFlatText:
     def test_failure_with_error(self) -> None:
         resp = _response(success=False, error="boom")
@@ -135,6 +166,11 @@ class TestRenderFlatText:
     def test_empty_items_with_query(self) -> None:
         resp = _response(items=[])
         assert _render_flat_text(resp, "test") == 'No items found matching "test".'
+
+    def test_a_source_still_being_prepared_says_so_instead_of_no_items(self) -> None:
+        resp = _response(items=[])
+        resp.preparing = True
+        assert "still being prepared" in _render_flat_text(resp, None)
 
     def test_none_items_no_query(self) -> None:
         resp = _response(items=None)
@@ -244,13 +280,11 @@ class TestRenderFlatText:
 # execute_list_files
 # ---------------------------------------------------------------------------
 
-from unittest.mock import AsyncMock, patch
 
 
 class TestExecuteListFiles:
     @pytest.mark.asyncio
     async def test_no_state(self) -> None:
-        from app.agents.actions.knowledge_graph.ops.listing import execute_list_files
 
         ok, msg = await execute_list_files(None)
         assert ok is False
@@ -258,7 +292,6 @@ class TestExecuteListFiles:
 
     @pytest.mark.asyncio
     async def test_no_graph_provider(self) -> None:
-        from app.agents.actions.knowledge_graph.ops.listing import execute_list_files
 
         state: dict[str, Any] = {"graph_provider": None}
         with patch(
@@ -271,7 +304,6 @@ class TestExecuteListFiles:
 
     @pytest.mark.asyncio
     async def test_empty_scope(self) -> None:
-        from app.agents.actions.knowledge_graph.ops.listing import execute_list_files
 
         scope = SimpleNamespace(app_ids=(), kb_ids=(), is_empty=lambda: True)
         state: dict[str, Any] = {
@@ -290,9 +322,8 @@ class TestExecuteListFiles:
 
     @pytest.mark.asyncio
     async def test_happy_path(self) -> None:
-        from app.agents.actions.knowledge_graph.ops.listing import execute_list_files
 
-        scope = SimpleNamespace(app_ids=("app-1",), kb_ids=(), is_empty=lambda: False)
+        scope = KnowledgeScope(app_ids=("app-1",), kb_ids=())
         item = _item_with_enum("record", "rec-1")
         item.name = "Doc A"
         resp = _response(items=[item])
@@ -329,10 +360,39 @@ class TestExecuteListFiles:
         assert "Doc A" in text
 
     @pytest.mark.asyncio
-    async def test_query_too_short_ignored(self) -> None:
-        from app.agents.actions.knowledge_graph.ops.listing import execute_list_files
+    async def test_in_a_turn_others_read_a_source_it_may_not_name_is_left_out_and_counted(self) -> None:
+        from app.modules.agents.context.named_sources import (
+            NAMED_SOURCES_KEY,
+            NamedSources,
+        )
 
-        scope = SimpleNamespace(app_ids=("app-1",), kb_ids=(), is_empty=lambda: False)
+        scope = KnowledgeScope(app_ids=("app-1",), kb_ids=())
+        record = _item_with_enum("record", "rec-1")
+        record.name = "Doc A"
+        app = _item_with_enum("app", "app-private")
+        app.name = "Dana private notes"
+        mock_service = AsyncMock()
+        mock_service.get_nodes = AsyncMock(return_value=_response(items=[record, app]))
+        state: dict[str, Any] = {
+            "graph_provider": AsyncMock(), "org_id": "org-1", "user_id": "u-1", "logger": MagicMock(),
+            NAMED_SOURCES_KEY: NamedSources(limited=True, unnamed=True),
+        }
+        with (
+            patch("app.agents.actions.knowledge_graph.ops.scope.resolve_scope", new_callable=AsyncMock, return_value=scope),
+            patch("app.agents.actions.knowledge_graph.ops.listing.KnowledgeHubService", return_value=mock_service),
+            patch("app.modules.agents.qna.chat_state.remember_record_ids"),
+            patch("app.utils.chat_helpers.get_record_id_shortener_if_enabled", return_value=None),
+        ):
+            ok, text = await execute_list_files(state)
+        assert ok is True
+        assert "Doc A" in text
+        assert "Dana private notes" not in text and "app-private" not in text
+        assert "1 other source not listed" in text
+
+    @pytest.mark.asyncio
+    async def test_query_too_short_ignored(self) -> None:
+
+        scope = KnowledgeScope(app_ids=("app-1",), kb_ids=())
         resp = _response(items=[])
 
         mock_service = AsyncMock()
@@ -367,9 +427,8 @@ class TestExecuteListFiles:
 
     @pytest.mark.asyncio
     async def test_invalid_sort_defaults(self) -> None:
-        from app.agents.actions.knowledge_graph.ops.listing import execute_list_files
 
-        scope = SimpleNamespace(app_ids=("app-1",), kb_ids=(), is_empty=lambda: False)
+        scope = KnowledgeScope(app_ids=("app-1",), kb_ids=())
         resp = _response(items=[])
 
         mock_service = AsyncMock()
@@ -406,11 +465,8 @@ class TestExecuteListFiles:
 
     @pytest.mark.asyncio
     async def test_source_ids_matched(self) -> None:
-        from app.agents.actions.knowledge_graph.ops.listing import execute_list_files
 
-        scope = SimpleNamespace(
-            app_ids=("app-1", "app-2"), kb_ids=("kb-1",), is_empty=lambda: False
-        )
+        scope = KnowledgeScope(app_ids=("app-1", "app-2"), kb_ids=("kb-1",))
         resp = _response(items=[])
 
         mock_service = AsyncMock()
@@ -444,9 +500,8 @@ class TestExecuteListFiles:
 
     @pytest.mark.asyncio
     async def test_exception_returns_error(self) -> None:
-        from app.agents.actions.knowledge_graph.ops.listing import execute_list_files
 
-        scope = SimpleNamespace(app_ids=("app-1",), kb_ids=(), is_empty=lambda: False)
+        scope = KnowledgeScope(app_ids=("app-1",), kb_ids=())
 
         state: dict[str, Any] = {
             "graph_provider": AsyncMock(),
@@ -470,9 +525,8 @@ class TestExecuteListFiles:
 
     @pytest.mark.asyncio
     async def test_page_limit_clamped(self) -> None:
-        from app.agents.actions.knowledge_graph.ops.listing import execute_list_files
 
-        scope = SimpleNamespace(app_ids=("app-1",), kb_ids=(), is_empty=lambda: False)
+        scope = KnowledgeScope(app_ids=("app-1",), kb_ids=())
         resp = _response(items=[])
 
         mock_service = AsyncMock()
@@ -507,9 +561,8 @@ class TestExecuteListFiles:
 
     @pytest.mark.asyncio
     async def test_node_types_filtered(self) -> None:
-        from app.agents.actions.knowledge_graph.ops.listing import execute_list_files
 
-        scope = SimpleNamespace(app_ids=("app-1",), kb_ids=(), is_empty=lambda: False)
+        scope = KnowledgeScope(app_ids=("app-1",), kb_ids=())
         resp = _response(items=[])
 
         mock_service = AsyncMock()
@@ -545,9 +598,8 @@ class TestExecuteListFiles:
 
     @pytest.mark.asyncio
     async def test_query_long_truncated(self) -> None:
-        from app.agents.actions.knowledge_graph.ops.listing import execute_list_files
 
-        scope = SimpleNamespace(app_ids=("app-1",), kb_ids=(), is_empty=lambda: False)
+        scope = KnowledgeScope(app_ids=("app-1",), kb_ids=())
         resp = _response(items=[])
 
         mock_service = AsyncMock()
@@ -580,11 +632,8 @@ class TestExecuteListFiles:
 
     @pytest.mark.asyncio
     async def test_source_ids_no_match_falls_back(self) -> None:
-        from app.agents.actions.knowledge_graph.ops.listing import execute_list_files
 
-        scope = SimpleNamespace(
-            app_ids=("app-1",), kb_ids=("kb-1",), is_empty=lambda: False
-        )
+        scope = KnowledgeScope(app_ids=("app-1",), kb_ids=("kb-1",))
         resp = _response(items=[])
 
         mock_service = AsyncMock()
@@ -615,4 +664,291 @@ class TestExecuteListFiles:
         assert ok is True
         call_kwargs = mock_service.get_nodes.call_args.kwargs
         assert call_kwargs["connector_ids"] == ["app-1", "kb-1"]
-        assert call_kwargs["record_group_ids"] == ["kb-1"]
+        assert "record_group_ids" not in call_kwargs
+        assert call_kwargs["flattened"] is False
+
+
+# ---------------------------------------------------------------------------
+# Knowledge bases are apps: listing what is inside a source
+# ---------------------------------------------------------------------------
+
+class TestBrowsableAppIds:
+    def test_apps_then_kbs_without_duplicates(self) -> None:
+        scope = KnowledgeScope(app_ids=("jira", "kb-a"), kb_ids=("kb-a", "kb-b"))
+        assert browsable_app_ids({}, scope) == ["jira", "kb-a", "kb-b"]
+
+    def test_empty(self) -> None:
+        assert browsable_app_ids({}, KnowledgeScope(app_ids=(), kb_ids=())) == []
+
+    def test_leaves_out_the_turns_readable_attachments(self) -> None:
+        scope = KnowledgeScope(app_ids=("jira",), kb_ids=("vrid-1", "kb-a"))
+        assert browsable_app_ids({"attachment_record_ids": ["vrid-1"]}, scope) == ["jira", "kb-a"]
+
+    def test_client_attachment_metadata_cannot_drop_a_kb(self) -> None:
+        scope = KnowledgeScope(app_ids=(), kb_ids=("kb-a",))
+        state = {"attachments": [{"virtualRecordId": "kb-a"}]}
+        assert browsable_app_ids(state, scope) == ["kb-a"]
+
+
+class TestTurnPickedSources:
+    @pytest.mark.parametrize(
+        ("state", "expected"),
+        [
+            ({}, False),
+            ({"filters": {"apps": [], "kb": []}}, False),
+            ({"filters": {"kb": ["vrid-1"]}, "attachment_record_ids": ["vrid-1"]}, False),
+            ({"filters": {"kb": ["vrid-1"], "strictScope": True}, "attachment_record_ids": ["vrid-1"]}, True),
+            ({"filters": {"kb": ["kb-a"]}}, True),
+            ({"filters": {"apps": ["jira"], "kb": ["vrid-1"]}, "attachment_record_ids": ["vrid-1"]}, True),
+        ],
+    )
+    def test_truth_table(self, state: dict[str, Any], expected: bool) -> None:
+        assert turn_picked_sources(state) is expected
+
+
+class TestWantsFlatListing:
+    @pytest.mark.parametrize(
+        ("query", "matched", "wants_contents", "single_source", "expected"),
+        [
+            ("policy", ["kb-1"], True, True, None),
+            (None, [], False, False, False),
+            (None, [], False, True, False),
+            (None, [], True, False, False),
+            (None, [], True, True, True),
+            (None, ["kb-1"], False, False, True),
+            (None, ["kb-1"], True, False, True),
+        ],
+    )
+    def test_truth_table(
+        self, query: str | None, matched: list[str], wants_contents: bool, single_source: bool,
+        expected: bool | None,
+    ) -> None:
+        assert _wants_flat_listing(
+            query, matched, wants_contents=wants_contents, single_source=single_source,
+        ) is expected
+
+    @pytest.mark.parametrize(
+        ("node_types", "record_types", "expected"),
+        [
+            (None, None, False),
+            (["app"], None, False),
+            (["recordGroup", "app"], None, False),
+            (["record"], None, True),
+            (["app", "folder"], None, True),
+            (None, ["FILE"], True),
+        ],
+    )
+    def test_asks_for_contents(
+        self, node_types: list[str] | None, record_types: list[str] | None, expected: bool,
+    ) -> None:
+        assert _asks_for_contents(node_types, record_types) is expected
+
+
+async def _list_files(
+    scope: KnowledgeScope, state_extra: dict[str, Any] | None = None,
+    response: SimpleNamespace | None = None, **kwargs: object,
+) -> tuple[dict[str, Any] | None, str]:
+    """The service call ``list_files`` makes (None when it makes none) and its text."""
+    mock_service = AsyncMock()
+    mock_service.get_nodes = AsyncMock(return_value=response or _response(items=[]))
+    state: dict[str, Any] = {
+        "graph_provider": AsyncMock(),
+        "org_id": "org-1",
+        "user_id": "u-1",
+        "has_knowledge": True,
+        **(state_extra or {}),
+    }
+    with (
+        patch(
+            "app.agents.actions.knowledge_graph.ops.scope.resolve_scope",
+            new_callable=AsyncMock,
+            return_value=scope,
+        ),
+        patch(
+            "app.agents.actions.knowledge_graph.ops.listing.KnowledgeHubService",
+            return_value=mock_service,
+        ),
+        patch("app.modules.agents.qna.chat_state.remember_record_ids"),
+        patch(
+            "app.utils.chat_helpers.get_record_id_shortener_if_enabled",
+            return_value=None,
+        ),
+    ):
+        ok, text = await execute_list_files(state, **kwargs)
+    assert ok is True
+    call = mock_service.get_nodes.call_args
+    return (call.kwargs if call else None), text
+
+
+_JIRA_AND_KB = KnowledgeScope(app_ids=("jira",), kb_ids=("kb-a",))
+
+
+class TestListFilesInsideKnowledgeBase:
+    @pytest.mark.asyncio
+    async def test_records_of_a_named_kb_are_listed_flat(self) -> None:
+        call, _ = await _list_files(_JIRA_AND_KB, source_ids=["kb-a"], node_types=["record"])
+        assert call["flattened"] is True
+        assert call["connector_ids"] == ["kb-a"]
+        assert call["parent_id"] is None
+        assert "record_group_ids" not in call
+
+    @pytest.mark.asyncio
+    async def test_no_narrowing_lists_the_root(self) -> None:
+        call, text = await _list_files(_JIRA_AND_KB)
+        assert call["flattened"] is False
+        assert call["connector_ids"] == ["jira", "kb-a"]
+        assert "source_ids" not in text
+
+    @pytest.mark.asyncio
+    async def test_app_node_type_only_lists_the_root(self) -> None:
+        call, _ = await _list_files(_JIRA_AND_KB, node_types=["app"])
+        assert call["flattened"] is False
+
+    @pytest.mark.asyncio
+    async def test_records_across_sources_list_the_root_and_ask_for_one(self) -> None:
+        call, text = await _list_files(_JIRA_AND_KB, node_types=["record"])
+        assert call["flattened"] is False
+        assert call["connector_ids"] == ["jira", "kb-a"]
+        assert text.startswith("To list records or folders, name one source")
+        assert call["node_types"] is None
+
+    @pytest.mark.asyncio
+    async def test_records_of_the_only_source_are_listed_flat(self) -> None:
+        call, _ = await _list_files(KnowledgeScope(app_ids=(), kb_ids=("kb-a",)), record_types=["FILE"])
+        assert call["flattened"] is True
+        assert call["connector_ids"] == ["kb-a"]
+
+    @pytest.mark.asyncio
+    async def test_unknown_source_ids_list_the_root_with_a_note(self) -> None:
+        call, text = await _list_files(
+            _JIRA_AND_KB, source_ids=["kb-hr-not-readable"], node_types=["record"], query="policy",
+        )
+        assert call["flattened"] is False
+        assert call["q"] is None
+        assert call["connector_ids"] == ["jira", "kb-a"]
+        assert text.startswith("None of the named sources is available in this conversation")
+
+    @pytest.mark.asyncio
+    async def test_unknown_source_in_a_single_source_scope_is_not_flattened(self) -> None:
+        call, _ = await _list_files(
+            KnowledgeScope(app_ids=(), kb_ids=("kb-a",)), source_ids=["kb-other"], node_types=["record"],
+        )
+        assert call["flattened"] is False
+
+    @pytest.mark.asyncio
+    async def test_query_searches(self) -> None:
+        call, _ = await _list_files(
+            KnowledgeScope(app_ids=(), kb_ids=("kb-a",)), query="contract", source_ids=["kb-a"],
+        )
+        assert call["flattened"] is None
+        assert call["q"] == "contract"
+
+    @pytest.mark.asyncio
+    async def test_too_short_query_with_source_lists_flat(self) -> None:
+        call, _ = await _list_files(
+            KnowledgeScope(app_ids=(), kb_ids=("kb-a",)), query="a", source_ids=["kb-a"],
+        )
+        assert call["flattened"] is True
+        assert call["q"] is None
+
+    @pytest.mark.asyncio
+    async def test_attachment_in_kb_is_not_a_connector_filter(self) -> None:
+        call, _ = await _list_files(
+            KnowledgeScope(app_ids=("jira",), kb_ids=("kb-a", "vrid-1")),
+            {"attachment_record_ids": ["vrid-1"]},
+            source_ids=["kb-a", "vrid-1"],
+        )
+        assert call["connector_ids"] == ["kb-a"]
+
+    @pytest.mark.asyncio
+    async def test_default_chat_with_an_attachment_lists_the_users_sources(self) -> None:
+        call, _ = await _list_files(
+            KnowledgeScope(app_ids=(), kb_ids=("vrid-1",)),
+            {"attachment_record_ids": ["vrid-1"], "filters": {"kb": ["vrid-1"]}},
+        )
+        assert call["connector_ids"] is None
+        assert call["flattened"] is False
+
+    @pytest.mark.asyncio
+    async def test_strict_attachment_only_turn_lists_nothing(self) -> None:
+        call, text = await _list_files(
+            KnowledgeScope(app_ids=(), kb_ids=("vrid-1",)),
+            {"attachment_record_ids": ["vrid-1"], "filters": {"kb": ["vrid-1"], "strictScope": True}},
+            query="report",
+        )
+        assert call is None
+        assert text == "This conversation has no sources to list; only attached files."
+
+    @pytest.mark.asyncio
+    async def test_empty_scope_without_knowledge_is_refused(self) -> None:
+        mock_state = {"graph_provider": AsyncMock(), "org_id": "org-1", "user_id": "u-1"}
+        with patch(
+            "app.agents.actions.knowledge_graph.ops.scope.resolve_scope",
+            new_callable=AsyncMock,
+            return_value=KnowledgeScope(app_ids=(), kb_ids=()),
+        ):
+            ok, text = await execute_list_files(mock_state)
+        assert ok is False
+        assert text == "No knowledge sources configured for this agent."
+
+
+class TestListFilesPagingAndErrors:
+    @pytest.mark.asyncio
+    async def test_more_pages_end_with_the_next_call(self) -> None:
+        response = SimpleNamespace(
+            success=True, error=None, total=None,
+            items=[_item("record", f"rec-{i}", f"file {i}") for i in range(20)],
+            pagination=SimpleNamespace(hasNext=True),
+        )
+        _, text = await _list_files(_JIRA_AND_KB, response=response, source_ids=["kb-a"], page=2)
+        assert "(More items follow: call again with page=3.)" in text
+
+    @pytest.mark.asyncio
+    async def test_last_page_has_no_next_call(self) -> None:
+        response = SimpleNamespace(
+            success=True, error=None, total=None,
+            items=[_item("record", "rec-1")], pagination=SimpleNamespace(hasNext=False),
+        )
+        _, text = await _list_files(_JIRA_AND_KB, response=response, source_ids=["kb-a"])
+        assert "More items follow" not in text
+
+    @pytest.mark.asyncio
+    async def test_too_large_listing_asks_to_narrow(self) -> None:
+        response = SimpleNamespace(
+            success=False, error="Open a folder", errorCode=422, items=[], total=None,
+        )
+        _, text = await _list_files(_JIRA_AND_KB, response=response, source_ids=["jira"])
+        assert text.startswith("Error: This listing is too large to read at once. Name one source")
+
+
+class TestPartialBoundListing:
+    async def test_what_the_bound_listing_names_reaches_the_request_state(self) -> None:
+        """A root listing under a partly shared bound lists the bound's nodes from a copy of the state: the ids it names
+        must still reach the request state, where the harness journals them with the call's citations."""
+        from app.agents.actions.knowledge_graph.ops.listing import plan_listing
+        from app.modules.agents.privacy.ledger import NAMED_STATE_KEY, note_named
+        from app.modules.retrieval.selection_scope import SelectionScope
+
+        calls: list[dict[str, Any]] = []
+
+        async def listed(state: dict[str, Any], *_: Any, **__: Any) -> str | None:  # noqa: ANN401
+            calls.append(state)
+            if len(calls) == 1:
+                return None  # no turn selection
+            note_named(state, nodes=["folder-1"])
+            return "- Folder [folder] id=folder-1"
+
+        bound = SelectionScope(records={"folder-1": ("", "app-1")})
+        state: dict[str, Any] = {"graph_provider": MagicMock(), "filters": {"allowedRecords": ["folder-1"]}, "has_knowledge": True}
+        scope_mod = "app.agents.actions.knowledge_graph.ops.scope"
+        with (
+            patch(f"{scope_mod}.list_selected_nodes", listed),
+            patch(f"{scope_mod}.resolve_scope", AsyncMock(return_value=None)),
+            patch(f"{scope_mod}.browsable_app_ids", return_value=["app-1"]),
+            patch("app.modules.retrieval.selection_scope.resolve_user_key", AsyncMock(return_value="uk")),
+            patch("app.modules.retrieval.selection_scope.resolve_request_scopes", AsyncMock(return_value=(None, [bound]))),
+        ):
+            ok, text = await plan_listing(state)
+
+        assert ok and "folder-1" in text and calls[1] is not state
+        assert state[NAMED_STATE_KEY] == {"folder-1"}

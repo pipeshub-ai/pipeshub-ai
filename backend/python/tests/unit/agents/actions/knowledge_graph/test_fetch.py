@@ -13,6 +13,7 @@ from app.agents.actions.knowledge_graph.ops.fetch import (
     execute_fetch_record,
     resolve_block_cap,
 )
+from app.utils.render_budget import MAX_RENDER_CHARS
 
 
 class TestResolveBlockCap:
@@ -58,7 +59,7 @@ class TestResolveBlockCap:
             assert resolve_block_cap(-1) == 100
 
 
-def _make_context(**overrides: Any) -> SimpleNamespace:
+def _make_context(**overrides: Any) -> SimpleNamespace:  # noqa: ANN401
     defaults: dict[str, Any] = {
         "model_name": "gpt-4",
         "org_id": "org-1",
@@ -75,6 +76,26 @@ def _make_context(**overrides: Any) -> SimpleNamespace:
     }
     defaults.update(overrides)
     return SimpleNamespace(**defaults)
+
+
+class TestThePeopleScopeReachesTheFetchTool:
+    @pytest.mark.asyncio
+    async def test_the_tool_is_built_with_a_check_over_the_turns_state(self) -> None:
+        fake_tool = MagicMock()
+        fake_tool.coroutine = AsyncMock(return_value={"ok": False, "not_available_ids": []})
+        ctx = _make_context(tool_state={"filters": {"people": [{"ids": ["u"]}]}})
+        gate = AsyncMock(return_value={"rec-1"})
+
+        with patch("app.utils.fetch_full_record.create_fetch_full_record_tool", return_value=fake_tool) as build, \
+             patch("app.agents.actions.knowledge_graph.ops.fetch.ids_by_turn_people", gate), \
+             patch("app.utils.chat_helpers.get_record_id_shortener_if_enabled", return_value=None):
+            await execute_fetch_record(
+                context=ctx, virtual_records={}, citation_ref_mapper=MagicMock(), record_ids=["rec-1"],
+            )
+            admit = build.call_args.kwargs["admit_ids"]
+            assert await admit({"rec-1", "rec-2"}) == {"rec-1"}
+
+        gate.assert_awaited_with(ctx.tool_state, ctx.graph_provider, "org-1", {"rec-1", "rec-2"})
 
 
 class TestExecuteFetchRecord:
@@ -146,6 +167,25 @@ class TestExecuteFetchRecord:
         assert output.success is True
         call_kwargs = fake_tool.coroutine.call_args[1]
         assert call_kwargs["record_ids"] == ["single-id"]
+
+    @pytest.mark.parametrize(("user_info", "caller"), [({"callerUserId": "caller-1"}, "caller-1"), (None, None)])
+    @pytest.mark.asyncio
+    async def test_h1_fr9_the_read_is_checked_for_a_service_account_agents_caller(self, user_info, caller) -> None:
+        fake_tool = MagicMock()
+        fake_tool.coroutine = AsyncMock(return_value={"ok": False, "error": "x", "not_available_ids": []})
+        with patch(
+            "app.utils.fetch_full_record.create_fetch_full_record_tool",
+            return_value=fake_tool,
+        ) as created, patch(
+            "app.utils.chat_helpers.get_record_id_shortener_if_enabled",
+            return_value=None,
+        ):
+            ctx = _make_context(user_info=user_info)
+            _ = await execute_fetch_record(
+                context=ctx, virtual_records={}, citation_ref_mapper=MagicMock(), record_ids="r1",
+            )
+        assert created.call_args.kwargs["caller_user_id"] == caller
+        assert created.call_args.kwargs["user_id"] == "user-1"
 
     @pytest.mark.asyncio
     async def test_exception_returns_error(self) -> None:
@@ -390,26 +430,6 @@ class TestExecuteFetchRecordImageDelivery:
         assert isinstance(output.data, str)
 
     @pytest.mark.asyncio
-    async def test_without_native_multipart_support_stashes_fallback(self) -> None:
-        from app.utils.chat_helpers import CitationRefMapper
-
-        ctx = _make_context(is_multimodal_llm=True)
-        ctx.tool_state["supports_multipart_tool_result"] = False
-        with patch(
-            "app.utils.fetch_full_record.create_fetch_full_record_tool",
-            return_value=_fake_tool_returning([_image_record()]),
-        ):
-            output, _ = await execute_fetch_record(
-                context=ctx,
-                virtual_records={"vr-1": _image_record()},
-                citation_ref_mapper=CitationRefMapper(),
-                record_ids=["rec-1"],
-            )
-
-        assert isinstance(output.data, list)
-        assert len(ctx.tool_state["pending_tool_images"]) == 1
-
-    @pytest.mark.asyncio
     async def test_shared_image_budget_is_debited(self) -> None:
         """The fetch must draw on the same conversation-wide budget as
         retrieval/attachments, not a private one."""
@@ -507,4 +527,54 @@ class TestWholeDocumentRequests:
         targeted, _ = await self._run(needs_whole_document=False)
 
         for text in (whole, targeted):
-            assert len(text) > 60_000, "the window was left unused"
+            assert len(text) > 0.8 * MAX_RENDER_CHARS, "the allowance was left unused"
+
+
+class TestFetchTraceForTheOptInFrame:
+    """With the opt-in trace on, a fetch records which blocks the model read."""
+
+    @staticmethod
+    def _text_record() -> dict[str, Any]:
+        return {
+            "id": "rec-1",
+            "virtual_record_id": "vr-1",
+            "record_name": "notes.txt",
+            "block_containers": {
+                "blocks": [
+                    {"index": i, "type": "text", "parent_index": None, "data": f"line {i}"}
+                    for i in range(3)
+                ],
+                "block_groups": [],
+            },
+        }
+
+    async def _fetch(self, **overrides: Any) -> SimpleNamespace:  # noqa: ANN401
+        from app.utils.chat_helpers import CitationRefMapper
+
+        ctx = _make_context(**overrides)
+        with patch(
+            "app.utils.fetch_full_record.create_fetch_full_record_tool",
+            return_value=_fake_tool_returning([self._text_record()]),
+        ):
+            await execute_fetch_record(
+                context=ctx,
+                virtual_records={"vr-1": self._text_record()},
+                citation_ref_mapper=CitationRefMapper(),
+                record_ids=["rec-1"],
+            )
+        return ctx
+
+    @pytest.mark.asyncio
+    async def test_the_outcome_names_the_blocks_read(self) -> None:
+        ctx = await self._fetch(include_retrieval_context=True)
+
+        [outcome] = ctx.tool_state["fetch_render_outcomes"]["rec-1"]
+        assert outcome["shownBlocks"] == [0, 1, 2]
+        assert outcome["complete"] is True
+        assert outcome["tableTruncation"] is None
+
+    @pytest.mark.asyncio
+    async def test_nothing_is_recorded_unless_the_trace_was_asked_for(self) -> None:
+        ctx = await self._fetch()
+
+        assert "fetch_render_outcomes" not in ctx.tool_state

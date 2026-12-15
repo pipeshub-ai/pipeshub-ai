@@ -1,8 +1,10 @@
 'use client';
 
 import React from 'react';
+import { useTranslation } from 'react-i18next';
 import { Flex, Avatar, IconButton, DropdownMenu } from '@radix-ui/themes';
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
+import { IconMenuItem } from '@/app/components/ui/icon-menu-item';
 
 export interface AvatarUploadWidgetProps {
   /** URL of the current image (null = no image) */
@@ -37,6 +39,7 @@ export function AvatarUploadWidget({
   onDeleteClick,
   triggerAriaLabel,
 }: AvatarUploadWidgetProps) {
+  const { t } = useTranslation();
   const showDropdown = !!src && !!onDeleteClick;
 
   return (
@@ -56,6 +59,7 @@ export function AvatarUploadWidget({
               variant="soft"
               color="gray"
               size="2"
+              className="touch-hit"
               disabled={uploading}
               aria-label={triggerAriaLabel}
               style={{ cursor: uploading ? 'wait' : 'pointer' }}
@@ -64,18 +68,12 @@ export function AvatarUploadWidget({
             </IconButton>
           </DropdownMenu.Trigger>
           <DropdownMenu.Content align="end" sideOffset={4}>
-            <DropdownMenu.Item onClick={onEditClick}>
-              <Flex align="center" gap="2">
-                <MaterialIcon name="upload" size={14} color="var(--gray-11)" />
-                Upload
-              </Flex>
-            </DropdownMenu.Item>
-            <DropdownMenu.Item color="red" onClick={onDeleteClick}>
-              <Flex align="center" gap="2">
-                <MaterialIcon name="delete" size={14} color="var(--red-11)" />
-                Remove
-              </Flex>
-            </DropdownMenu.Item>
+            <IconMenuItem icon="upload" onClick={onEditClick}>
+              {t('action.upload')}
+            </IconMenuItem>
+            <IconMenuItem icon="delete" color="red" onClick={onDeleteClick}>
+              {t('action.remove')}
+            </IconMenuItem>
           </DropdownMenu.Content>
         </DropdownMenu.Root>
       ) : (
@@ -83,6 +81,7 @@ export function AvatarUploadWidget({
           variant="soft"
           color="gray"
           size="2"
+          className="touch-hit"
           onClick={onEditClick}
           disabled={uploading}
           aria-label={triggerAriaLabel}

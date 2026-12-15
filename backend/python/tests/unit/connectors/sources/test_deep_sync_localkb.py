@@ -1,16 +1,26 @@
 """Deep sync loop tests for LocalKB service (kb_service.py)."""
 
 import logging
+from collections.abc import Iterator
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
 from app.connectors.sources.localKB.handlers.kb_service import KnowledgeBaseService
-
+from app.core.org_context import for_org
+from app.utils.user_messages import DATABASE_UNREACHABLE
 
 # ---------------------------------------------------------------------------
 # Fixtures
 # ---------------------------------------------------------------------------
+
+@pytest.fixture(autouse=True)
+def _bound_org() -> Iterator[None]:
+    # As in a request, where the auth middleware binds the caller's org: the service reads users in the bound org and
+    # reads none where no org is bound.
+    with for_org("org-1", job="unit"):
+        yield
+
 
 @pytest.fixture
 def mock_logger():
@@ -28,6 +38,8 @@ def mock_graph_provider():
     gp.begin_transaction = AsyncMock(return_value="txn-1")
     gp.commit_transaction = AsyncMock()
     gp.rollback_transaction = AsyncMock()
+    # Synchronous like the real providers; an AsyncMock's coroutine would read as a yes.
+    gp.is_write_conflict = MagicMock(return_value=False)
     gp.batch_upsert_nodes = AsyncMock()
     gp.batch_create_edges = AsyncMock()
     gp.get_user_kb_permission = AsyncMock(return_value="OWNER")
@@ -49,7 +61,7 @@ def kb_service(mock_logger, mock_graph_provider, mock_kafka):
         logger=mock_logger,
         graph_provider=mock_graph_provider,
         kafka_service=mock_kafka,
-        processor=processor,
+        processor_for_kb=AsyncMock(return_value=processor),
     )
 
 
@@ -155,13 +167,12 @@ class TestGetKnowledgeBase:
         assert result["success"] is False
         assert result["code"] == 404
 
-    async def test_exception_handled(self, kb_service):
+    async def test_a_failed_user_read_is_a_503(self, kb_service) -> None:
         kb_service.graph_provider.get_user_by_user_id = AsyncMock(
             side_effect=RuntimeError("db crash")
         )
         result = await kb_service.get_knowledge_base(kb_id="kb-1", user_id="user-1")
-        assert result["success"] is False
-        assert result["code"] == 500
+        assert result == {"success": False, "code": 503, "reason": DATABASE_UNREACHABLE}
 
 
 # ---------------------------------------------------------------------------

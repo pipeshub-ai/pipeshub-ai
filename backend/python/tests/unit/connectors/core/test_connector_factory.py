@@ -6,6 +6,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 
 from app.connectors.core.factory.connector_factory import ConnectorFactory
+from app.utils.logger import log_record_fields
 
 
 # ---------------------------------------------------------------------------
@@ -435,10 +436,11 @@ class TestInitializeConnector:
         )
 
         assert result is None
+        mock_connector.on_background_init_failed.assert_awaited_once_with(None)
 
     @pytest.mark.asyncio
-    async def test_init_exception_returns_none(self):
-        """If init() raises, returns None."""
+    async def test_init_exception_is_reported_disposed_and_raised(self):
+        """If init() raises, the connector hears why and the caller gets the failure (F27)."""
         logger = MagicMock()
         data_store = MagicMock()
         config_service = MagicMock()
@@ -453,18 +455,21 @@ class TestInitializeConnector:
         mock_processor.initialize = AsyncMock()
         mock_processor_cls = MagicMock(return_value=mock_processor)
 
-        result = await ConnectorFactory.initialize_connector(
-            name="test_init_exc",
-            logger=logger,
-            data_store_provider=data_store,
-            config_service=config_service,
-            connector_id="conn-7",
-            scope="personal",
-            created_by="user-123",
-            data_entities_processor_cls=mock_processor_cls,
-        )
+        with pytest.raises(RuntimeError, match="init boom"):
+            await ConnectorFactory.initialize_connector(
+                name="test_init_exc",
+                logger=logger,
+                data_store_provider=data_store,
+                config_service=config_service,
+                connector_id="conn-7",
+                scope="personal",
+                created_by="user-123",
+                data_entities_processor_cls=mock_processor_cls,
+            )
 
-        assert result is None
+        logger.error.assert_not_called()  # the caller logs it once
+        (error,) = mock_connector.on_background_init_failed.await_args.args
+        assert str(error) == "init boom", "the connector hears why it could not start"
 
     @pytest.mark.asyncio
     async def test_create_returns_none_skips_init(self):
@@ -491,6 +496,19 @@ class TestInitializeConnector:
 # ===========================================================================
 
 
+
+def _admitting_coordinator(*, spawn_result="task"):
+    """A coordinator that grants admission and spawns, for the factory tests."""
+    from app.connectors.core.sync.sync_coordinator import Admission, SyncLease
+
+    c = MagicMock()
+    lease = SyncLease("c", "tok", 1)
+    c.begin = AsyncMock(return_value=(Admission.GRANTED, lease))
+    c.spawn = AsyncMock(side_effect=lambda _l, coro: (coro.close(), spawn_result)[1])
+    c.end = AsyncMock()
+    return c
+
+
 class TestCreateAndStartSync:
     """Tests for ConnectorFactory.create_and_start_sync (lines 230-242)."""
 
@@ -514,8 +532,8 @@ class TestCreateAndStartSync:
         assert result is None
 
     @pytest.mark.asyncio
-    @patch("app.connectors.core.factory.connector_factory.sync_task_manager")
-    async def test_start_sync_success(self, mock_stm):
+    @patch("app.connectors.core.factory.connector_factory.get_coordinator")
+    async def test_start_sync_success(self, mock_gc):
         """Connector is created, initialized, and sync started."""
         logger = MagicMock()
         data_store = MagicMock()
@@ -530,7 +548,8 @@ class TestCreateAndStartSync:
         mock_cls.create_connector = AsyncMock(return_value=mock_connector)
         ConnectorFactory.register_connector("test_sync_start", mock_cls)
 
-        mock_stm.start_sync = AsyncMock()
+        coord = _admitting_coordinator()
+        mock_gc.return_value = coord
 
         mock_processor = MagicMock()
         mock_processor.initialize = AsyncMock()
@@ -547,11 +566,11 @@ class TestCreateAndStartSync:
             data_entities_processor_cls=mock_processor_cls,
         )
         assert result is mock_connector
-        mock_stm.start_sync.assert_awaited_once()
+        coord.spawn.assert_awaited_once()
 
     @pytest.mark.asyncio
-    @patch("app.connectors.core.factory.connector_factory.sync_task_manager")
-    async def test_manual_strategy_skips_sync(self, mock_stm):
+    @patch("app.connectors.core.factory.connector_factory.get_coordinator")
+    async def test_manual_strategy_skips_sync(self, mock_gc):
         """Manual sync strategy skips start_sync call."""
         logger = MagicMock()
         data_store = MagicMock()
@@ -565,7 +584,8 @@ class TestCreateAndStartSync:
         mock_cls.create_connector = AsyncMock(return_value=mock_connector)
         ConnectorFactory.register_connector("test_manual_sync", mock_cls)
 
-        mock_stm.start_sync = AsyncMock()
+        coord = _admitting_coordinator()
+        mock_gc.return_value = coord
 
         mock_processor = MagicMock()
         mock_processor.initialize = AsyncMock()
@@ -582,13 +602,14 @@ class TestCreateAndStartSync:
             data_entities_processor_cls=mock_processor_cls,
         )
         assert result is mock_connector
-        mock_stm.start_sync.assert_not_awaited()
+        coord.begin.assert_not_awaited()
 
     @pytest.mark.asyncio
-    @patch("app.connectors.core.factory.connector_factory.sync_task_manager")
-    async def test_sync_exception_returns_none(self, mock_stm):
+    @patch("app.connectors.core.factory.connector_factory.get_coordinator")
+    async def test_sync_exception_returns_none(self, mock_gc, caplog):
         """If start_sync raises, returns None."""
-        logger = MagicMock()
+        logger = logging.getLogger("test.factory.start_failed")
+        caplog.set_level(logging.DEBUG, logger="test.factory.start_failed")
         data_store = MagicMock()
         config_service = AsyncMock()
         config_service.get_config = AsyncMock(return_value={"sync": {"selectedStrategy": "FULL_SYNC"}})
@@ -601,7 +622,9 @@ class TestCreateAndStartSync:
         mock_cls.create_connector = AsyncMock(return_value=mock_connector)
         ConnectorFactory.register_connector("test_sync_fail", mock_cls)
 
-        mock_stm.start_sync = AsyncMock(side_effect=RuntimeError("sync error"))
+        coord = _admitting_coordinator()
+        coord.spawn = AsyncMock(side_effect=RuntimeError("sync error"))
+        mock_gc.return_value = coord
 
         mock_processor = MagicMock()
         mock_processor.initialize = AsyncMock()
@@ -618,7 +641,11 @@ class TestCreateAndStartSync:
             data_entities_processor_cls=mock_processor_cls,
         )
         assert result is None
-        logger.error.assert_called()
+        failed = [r for r in caplog.records if r.getMessage() == "sync_run.start_failed"]
+        assert len(failed) == 1 and failed[0].levelno == logging.ERROR and failed[0].exc_info is not None
+        assert log_record_fields(failed[0])["error_class"] == "internal"
+        # spawn raised before it could own the lease, so nothing else will release it.
+        coord.end.assert_awaited_once_with(coord.begin.return_value[1])
 
     @pytest.mark.asyncio
     async def test_config_none_defaults_safely(self):
@@ -637,8 +664,9 @@ class TestCreateAndStartSync:
         ConnectorFactory.register_connector("test_config_none", mock_cls)
 
         mock_processor_cls = MagicMock(return_value=MagicMock(initialize=AsyncMock()))
-        with patch("app.connectors.core.factory.connector_factory.sync_task_manager") as mock_stm:
-            mock_stm.start_sync = AsyncMock()
+        with patch("app.connectors.core.factory.connector_factory.get_coordinator") as mock_gc:
+            coord = _admitting_coordinator()
+            mock_gc.return_value = coord
             result = await ConnectorFactory.create_and_start_sync(
                 name="test_config_none",
                 logger=logger,
@@ -650,3 +678,16 @@ class TestCreateAndStartSync:
                 data_entities_processor_cls=mock_processor_cls,
             )
         assert result is mock_connector
+
+
+class TestEveryConnectorIsDecorated:
+    def test_every_registered_connector_carries_its_builder_metadata(self) -> None:
+        """A class without ``_connector_metadata`` never reaches the registry, so the
+        connector disappears from the Connectors page with no error. A helper placed
+        between ``@ConnectorBuilder(...).build_decorator()`` and the class takes the
+        decorator instead of the class."""
+        undecorated = sorted(
+            key for key, connector in ConnectorFactory._connector_registry.items()
+            if not getattr(connector, "_connector_metadata", None)
+        )
+        assert undecorated == []

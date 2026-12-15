@@ -1,32 +1,42 @@
 import { NextFunction, Response } from 'express';
 import {
-  BadRequestError,
-  NotFoundError,
+  InternalServerError,
+  ServiceUnavailableError,
 } from '../../../libs/errors/http.errors';
+import { assertSmtpConfigured } from '../utils/smtp-configured';
 
 import { ContainerRequest } from '../../auth/middlewares/types';
-import { AppConfig } from '../../tokens_manager/config/config';
+import { SmtpConfig } from './types';
+import {
+  MailSenderService,
+  SmtpSettingsUnreadableError,
+} from '../services/mail.sender.service';
 
-export const smtpConfigChecker = (
+export const smtpConfigChecker = async (
   req: ContainerRequest,
   _res: Response,
   next: NextFunction,
-) => {
+): Promise<void> => {
   try {
     const container = req.container;
     if (!container) {
-      throw new NotFoundError('Mail container not found');
+      // Our wiring, not something the caller asked for that is missing.
+      throw new InternalServerError('Mail container not found');
     }
-    const config = container.get<AppConfig>('AppConfig');
+    // Not AppConfig: this replica may have missed the reload after email was turned on.
+    let smtp: SmtpConfig | null;
+    try {
+      smtp = await container
+        .get<MailSenderService>(MailSenderService)
+        .getSmtpConfig();
+    } catch (error) {
+      // The settings may well exist; the caller should retry, not be told to set them up.
+      throw error instanceof SmtpSettingsUnreadableError
+        ? new ServiceUnavailableError(error.message)
+        : error;
+    }
 
-    if (
-      !config.smtp ||
-      !config.smtp.port ||
-      !config.smtp.host ||
-      !config.smtp.fromEmail
-    ) {
-      throw new BadRequestError('Smtp not configured properly');
-    }
+    assertSmtpConfigured(smtp);
     next();
   } catch (error) {
     next(error);

@@ -1,17 +1,29 @@
 import { Router, Response, NextFunction } from 'express';
 import { Container } from 'inversify';
-import {
-  adminValidator,
-  userValidator,
-} from '../middlewares/userAuthentication.middleware';
+import { AuthMiddleware } from '../../../libs/middlewares/auth.middleware';
+import { requireSessionAuth } from '../../../libs/middlewares/require-session-auth.middleware';
+import { userAdminCheck } from '../../user_management/middlewares/userAdminCheck';
 import { ValidationMiddleware } from '../../../libs/middlewares/validation.middleware';
 import { z } from 'zod';
-import { AuthMethodType } from '../schema/orgAuthConfiguration.schema';
+import { AuthMethodType } from '../types/auth-method';
 import { AuthSessionRequest } from '../middlewares/types';
 import { attachContainerMiddleware } from '../middlewares/attachContainer.middleware';
 import { UserAccountController } from '../controller/userAccount.controller';
+import {
+  REMOVED_SIGN_IN_METHODS,
+  RENAMED_SIGN_IN_METHODS,
+} from '../../../edition';
+import { findSignInRemovalNotice } from '../services/signInRemoval.service';
+import { getSignInGate } from '../../../libs/edition/sign-in-gate';
+import { currentOrgContext } from '../../../libs/context/orgContext';
+import { getOrgAuthConfigRepository } from '../../../libs/repositories/org-auth-config';
+import { withHeldMethodsKept } from '../utils/removedSignInMethods';
+import {
+  BadRequestError,
+  ForbiddenError,
+} from '../../../libs/errors/http.errors';
 const authMethodSchema = z.object({
-  type: z.nativeEnum(AuthMethodType),
+  type: z.enum(AuthMethodType),
 });
 const authStepSchema = z.object({
   order: z.number(),
@@ -32,6 +44,14 @@ const authStepSchema = z.object({
     }),
 });
 
+export const signInMethodRemoved = (type: string): string =>
+  `"${type}" sign-in was removed in PipesHub 1.0. Use password, email OTP, Google or Microsoft sign-in instead.`;
+export const signInMethodRenamed = (type: string, now: string): string =>
+  `"${type}" sign-in is now "${now}". Use "${now}" instead.`;
+export const signInMethodUnavailable = (type: string): string =>
+  `"${type}" sign-in is not available: the license key here does not cover it. Choose another method, or enter a license key that covers it.`;
+export const SAML_KEPT_IN_ONE_STEP =
+  'This workspace has SAML single sign-on saved, which is held back until a license key covers SSO. While it is held back, the sign-in policy can be changed only when it is one step, before and after the change, so SAML stays exactly where it was. Save a one-step policy, or enter a license key that covers SSO first.';
 export const SAML_IN_MULTI_STEP_POLICY =
   "SAML single sign-on can't be combined with other sign-in steps yet. Use SAML on its own as a one-step sign-in, or remove it from the policy.";
 
@@ -56,6 +76,19 @@ const authStepsSchema = z
 
       // Ensure unique authentication methods across all steps
       for (const method of step.allowedMethods) {
+        if (REMOVED_SIGN_IN_METHODS.includes(method.type)) {
+          ctx.addIssue({
+            code: 'custom',
+            message: signInMethodRemoved(method.type),
+          });
+        }
+        const renamed = RENAMED_SIGN_IN_METHODS[method.type];
+        if (renamed) {
+          ctx.addIssue({
+            code: 'custom',
+            message: signInMethodRenamed(method.type, renamed),
+          });
+        }
         if (globalMethodSet.has(method.type)) {
           ctx.addIssue({
             code: 'custom',
@@ -88,13 +121,18 @@ const authMethodValidationSchema = z.object({
 export function createOrgAuthConfigRouter(container: Container) {
   const router = Router();
   router.use(attachContainerMiddleware(container));
+  // These settings decide how everyone signs in, so only an admin's interactive session may read or change them.
+  const authMiddleware = container.get<AuthMiddleware>('AuthMiddleware');
+  router.use(
+    authMiddleware.authenticate.bind(authMiddleware),
+    requireSessionAuth,
+    userAdminCheck,
+  );
   const userAccountController = container.get<UserAccountController>(
     'UserAccountController',
   );
   router.get(
     '/authMethods',
-    userValidator,
-    adminValidator,
     async (req: AuthSessionRequest, res: Response, next: NextFunction) => {
       try {
         await userAccountController.getAuthMethod(req, res, next);
@@ -103,10 +141,20 @@ export function createOrgAuthConfigRouter(container: Container) {
       }
     },
   );
+  router.get(
+    '/signInRemoval',
+    async (req: AuthSessionRequest, res: Response, next: NextFunction) => {
+      try {
+        res
+          .status(200)
+          .json(await findSignInRemovalNotice(String(req.user?.orgId)));
+      } catch (error) {
+        next(error);
+      }
+    },
+  );
   router.post(
     '/',
-    userValidator,
-    adminValidator,
     async (req: AuthSessionRequest, res: Response, next: NextFunction) => {
       try {
         await userAccountController.setUpAuthConfig(req, res);
@@ -117,11 +165,29 @@ export function createOrgAuthConfigRouter(container: Container) {
   );
   router.post(
     '/updateAuthMethod',
-    userValidator,
-    adminValidator,
     ValidationMiddleware.validate(authMethodValidationSchema),
     async (req: AuthSessionRequest, res: Response, next: NextFunction) => {
       try {
+        const unavailable = await getSignInGate().unavailable();
+        const steps = (req.body as z.infer<typeof authMethodValidationBody>)
+          .authMethod;
+        const held = steps
+          .flatMap((step) => step.allowedMethods)
+          .find((method) => unavailable.includes(method.type));
+        if (held) throw new ForbiddenError(signInMethodUnavailable(held.type));
+        if (unavailable.length > 0) {
+          // The admin never saw the held-back methods, so a save keeps what is stored of them.
+          const stored = await getOrgAuthConfigRepository().get(
+            String(currentOrgContext().orgId),
+          );
+          const kept = withHeldMethodsKept(
+            steps,
+            stored?.authSteps,
+            unavailable,
+          );
+          if (kept === null) throw new BadRequestError(SAML_KEPT_IN_ONE_STEP);
+          (req.body as { authMethod: unknown }).authMethod = kept;
+        }
         await userAccountController.updateAuthMethod(req, res, next);
       } catch (error) {
         next(error);

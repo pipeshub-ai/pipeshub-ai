@@ -48,10 +48,15 @@ describe('enterprise_search/utils/ai-chat-payload', () => {
       })
     })
 
-    it('adds recordIds only when the turn creates the conversation', () => {
-      const body = { query: 'q', recordIds: ['r1'] }
-      expect(buildAiChatRequest({ kind: 'assistant' }, body, context({ isNewConversation: true })).payload.recordIds).to.deep.equal(['r1'])
-      expect(buildAiChatRequest({ kind: 'assistant' }, body, context()).payload).not.to.have.property('recordIds')
+    it('limits every turn to recordIds through filters.records', () => {
+      const body = { query: 'q', recordIds: ['r1', 'r2'], filters: { apps: ['a1'], records: ['r2', 'r0'] } }
+      for (const isNewConversation of [true, false]) {
+        for (const target of [{ kind: 'assistant' as const }, { kind: 'agent' as const, agentKey: 'k' }]) {
+          const { payload } = buildAiChatRequest(target, body, context({ isNewConversation }))
+          expect(payload.filters).to.deep.equal({ apps: ['a1'], records: ['r2', 'r0', 'r1'] })
+          expect(payload).not.to.have.property('recordIds')
+        }
+      }
     })
 
     it('runs an assistant agent turn on the universal agent with tools and capabilities', () => {
@@ -73,6 +78,57 @@ describe('enterprise_search/utils/ai-chat-payload', () => {
       expect(payload).not.to.have.property('agentCapabilities')
     })
 
+    it('forwards includeRetrievalContext on a non-agent assistant turn', () => {
+      const { payload } = buildAiChatRequest(
+        { kind: 'assistant' },
+        { query: 'q', chatMode: 'internal_search', includeRetrievalContext: true },
+        context(),
+      )
+      expect(payload.includeRetrievalContext).to.equal(true)
+    })
+
+    it('forwards keywordSearchBudget on assistant, assistant-agent and agent turns', () => {
+      for (const [target, body] of [
+        [{ kind: 'assistant' }, { query: 'q', chatMode: 'internal_search' }],
+        [{ kind: 'assistant' }, { query: 'q', chatMode: 'agent' }],
+        [{ kind: 'agent', agentKey: 'a1' }, { query: 'q' }],
+      ] as const) {
+        const { payload } = buildAiChatRequest(target, { ...body, keywordSearchBudget: 'short' }, context())
+        expect(payload.keywordSearchBudget).to.equal('short')
+      }
+    })
+
+    it('sends no keywordSearchBudget when the request has none, or an unknown one', () => {
+      const absent = buildAiChatRequest({ kind: 'assistant' }, { query: 'q', chatMode: 'agent' }, context())
+      expect(absent.payload).not.to.have.property('keywordSearchBudget')
+      const unknown = buildAiChatRequest(
+        { kind: 'assistant' }, { query: 'q', chatMode: 'agent', keywordSearchBudget: 'off' }, context(),
+      )
+      expect(unknown.payload).not.to.have.property('keywordSearchBudget')
+    })
+
+    it('forwards codeVectorScope on assistant, assistant-agent and agent turns', () => {
+      for (const [target, body] of [
+        [{ kind: 'assistant' }, { query: 'q', chatMode: 'internal_search' }],
+        [{ kind: 'assistant' }, { query: 'q', chatMode: 'agent' }],
+        [{ kind: 'agent', agentKey: 'a1' }, { query: 'q' }],
+      ] as const) {
+        for (const scope of ['summary', 'units']) {
+          const { payload } = buildAiChatRequest(target, { ...body, codeVectorScope: scope }, context())
+          expect(payload.codeVectorScope).to.equal(scope)
+        }
+      }
+    })
+
+    it('sends no codeVectorScope when the request has none, or an unknown one', () => {
+      const absent = buildAiChatRequest({ kind: 'assistant' }, { query: 'q', chatMode: 'agent' }, context())
+      expect(absent.payload).not.to.have.property('codeVectorScope')
+      const unknown = buildAiChatRequest(
+        { kind: 'assistant' }, { query: 'q', chatMode: 'agent', codeVectorScope: 'all' }, context(),
+      )
+      expect(unknown.payload).not.to.have.property('codeVectorScope')
+    })
+
     it('sends an agent turn to its own route, escaping the key, with caller context', () => {
       const { path, payload } = buildAiChatRequest(
         { kind: 'agent', agentKey: 'a/b c' },
@@ -85,6 +141,24 @@ describe('enterprise_search/utils/ai-chat-payload', () => {
       // agent is quick-only, so an omitted mode must not fall through to it.
       expect(payload).to.include({ chatMode: 'quick', quickMode: true, callerDisplayName: 'Ada', callerEmail: 'ada@example.com' })
       expect(payload.tools, 'an explicit empty list disables tools').to.deep.equal([])
+    })
+
+    it('forwards the answer to a tool approval card on both agent paths', () => {
+      const toolApproval = { approvalId: 'ap-1', decision: 'allow', remember: true }
+      const agent = buildAiChatRequest({ kind: 'agent', agentKey: 'a1' }, { query: 'q', toolApproval }, context())
+      const assistantAgent = buildAiChatRequest({ kind: 'assistant' }, { query: 'q', chatMode: 'agent', toolApproval }, context())
+      const search = buildAiChatRequest({ kind: 'assistant' }, { query: 'q', toolApproval }, context())
+
+      expect(agent.payload.toolApproval).to.deep.equal(toolApproval)
+      expect(assistantAgent.payload.toolApproval).to.deep.equal(toolApproval)
+      // No MCP tools run on the search path.
+      expect(search.payload).not.to.have.property('toolApproval')
+    })
+
+    it('forwards the row of the card the turn guard bound the answer to', () => {
+      const toolApproval = { approvalId: 'ap-1', decision: 'allow', cardRowId: '650000000000000000000a01' }
+      const { payload } = buildAiChatRequest({ kind: 'agent', agentKey: 'a1' }, { query: 'Tool approval: allow', toolApproval }, context())
+      expect(payload.toolApproval).to.deep.equal(toolApproval)
     })
 
     it('omits quickMode on an agent follow-up and tools when none were sent', () => {
@@ -109,6 +183,7 @@ describe('enterprise_search/utils/ai-chat-payload', () => {
       )
 
       expect(payload.projectInstructions).to.equal('Answer as the release team.')
+      expect(payload.projectId).to.equal('p1')
       expect(payload.tools).to.deep.equal(['jira.search'])
     })
   })

@@ -9,23 +9,40 @@ import {
   IconButton,
   Tabs,
   Text,
-  TextArea,
   TextField,
 } from '@radix-ui/themes';
 import { useTranslation } from 'react-i18next';
 import type { CheckedState } from '@radix-ui/react-checkbox';
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
-import { FormField, WorkspaceRightPanel } from '../../../components';
+import {
+  KnowledgeLimitChoice,
+  isKnowledgeLimitValid,
+  knowledgeLimitForApi,
+  type KnowledgeLimitValue,
+} from '@/app/components/knowledge-limit';
+import { ClientCredentialsKnowledgeLimitField, clientCredentialsKnowledgeLimit } from '@/config';
+import {
+  FormField,
+  FormFieldTextArea,
+  LabeledTextField,
+  WorkspaceRightPanel,
+  useFormValidation,
+} from '../../../components';
 import { useToastStore } from '@/lib/store/toast-store';
+import { useUserStore, selectRefreshedIsAdmin } from '@/lib/store/user-store';
+import { toastApiFailure } from '@/lib/api/error-toast';
+import { loadFailureText } from '@/app/(main)/workspace/components/load-failure-text';
 import { Oauth2Api } from '../api';
+import { ServiceAccountsApi } from '../../../service-accounts/api';
 import type {
   OAuthGrantTypeValue,
   OAuthScopeItem,
 } from '../types';
 import {
   isValidHttpUrl,
-  isValidOAuthRedirectUri,
+  redirectUriProblemMessage,
 } from '../redirect-uri-validation';
+import { SecretTextField } from '@/app/components/ui/secret-text-field';
 
 // ========================================
 // Constants
@@ -70,6 +87,24 @@ const CARD_STYLE: React.CSSProperties = {
 
 const MAX_REDIRECT_URIS = 10;
 
+type GeneralField =
+  | 'name'
+  | 'grants'
+  | 'redirectUris'
+  | 'serviceAccount'
+  | 'homepageUrl'
+  | 'privacyPolicyUrl'
+  | 'termsUrl';
+const GENERAL_FIELDS: readonly GeneralField[] = [
+  'name',
+  'grants',
+  'redirectUris',
+  'serviceAccount',
+  'homepageUrl',
+  'privacyPolicyUrl',
+  'termsUrl',
+];
+
 const CREDENTIAL_MONO: React.CSSProperties = {
   fontFamily:
     'ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace',
@@ -101,6 +136,33 @@ export interface CreateOAuthApplicationPanelProps {
 // Component
 // ========================================
 
+type CreateTab = 'general' | 'scopes' | 'granular';
+
+/**
+ * Ticked when the form opens: the least an MCP client needs to search and
+ * chat, with or without an agent. Search needs semantic:write, not read: the
+ * Python route it forwards to requires write. Scopes the instance does not
+ * offer this user are dropped.
+ */
+export const DEFAULT_SELECTED_SCOPES = [
+  'offline_access',
+  'kb:read',
+  'connector:read',
+  'semantic:write',
+  'conversation:chat',
+  'agent:read',
+  'agent:execute',
+] as const;
+
+function defaultScopeSelection(
+  scopes: Record<string, OAuthScopeItem[]>
+): Set<string> {
+  const offered = new Set(
+    Object.values(scopes).flatMap((items) => items.map((i) => i.name))
+  );
+  return new Set(DEFAULT_SELECTED_SCOPES.filter((name) => offered.has(name)));
+}
+
 export function CreateOAuthApplicationPanel({
   open,
   onOpenChange,
@@ -109,8 +171,13 @@ export function CreateOAuthApplicationPanel({
 }: CreateOAuthApplicationPanelProps) {
   const { t } = useTranslation();
   const addToast = useToastStore((s) => s.addToast);
+  // The server refuses a client_credentials app from anyone but an administrator,
+  // and only they may list the service accounts it must name. Until the role is
+  // known (null), treat the person as a member rather than offer a refusal.
+  const isAdmin = useUserStore(selectRefreshedIsAdmin) === true;
 
-  const [activeTab, setActiveTab] = useState<'general' | 'scopes'>('general');
+  const [activeTab, setActiveTab] = useState<CreateTab>('general');
+  const [knowledgeLimit, setKnowledgeLimit] = useState<KnowledgeLimitValue>(null);
   const [name, setName] = useState('');
   const [description, setDescription] = useState('');
   const [grantTypes, setGrantTypes] = useState<Set<OAuthGrantTypeValue>>(
@@ -125,12 +192,20 @@ export function CreateOAuthApplicationPanel({
   const [privacyPolicyUrl, setPrivacyPolicyUrl] = useState('');
   const [termsUrl, setTermsUrl] = useState('');
 
-  const [generalErrors, setGeneralErrors] = useState<{
-    name?: string;
-    redirectUris?: string;
-    grants?: string;
-    optionalUrls?: string;
-  }>({});
+  /**
+   * The service account a client-credentials application acts as.
+   *
+   * Required for that grant, because its tokens carry no person. Without one
+   * the application would act as whoever created it, which for an
+   * administrator means administrator rights for as long as it exists.
+   */
+  const [serviceAccountId, setServiceAccountId] = useState<string>('');
+  const [serviceAccounts, setServiceAccounts] = useState<
+    { id: string; fullName: string; email: string }[] | null
+  >(null);
+  const [serviceAccountsError, setServiceAccountsError] = useState<string | null>(
+    null
+  );
 
   const [scopesByCategory, setScopesByCategory] = useState<Record<
     string,
@@ -140,6 +215,19 @@ export function CreateOAuthApplicationPanel({
   const [scopesError, setScopesError] = useState<string | null>(null);
   const [selectedScopes, setSelectedScopes] = useState<Set<string>>(
     () => new Set()
+  );
+  // Once per opening: the list reloads when `t` changes (a language switch),
+  // and that must not undo the user's edits.
+  const defaultsAppliedRef = useRef(false);
+
+  const applyLoadedScopes = useCallback(
+    (scopes: Record<string, OAuthScopeItem[]>) => {
+      setScopesByCategory(scopes);
+      if (defaultsAppliedRef.current) return;
+      defaultsAppliedRef.current = true;
+      setSelectedScopes(defaultScopeSelection(scopes));
+    },
+    []
   );
 
   const [isCreating, setIsCreating] = useState(false);
@@ -175,6 +263,7 @@ export function CreateOAuthApplicationPanel({
   useEffect(() => {
     if (!open) {
       setActiveTab('general');
+      setKnowledgeLimit(null);
       setName('');
       setDescription('');
       setGrantTypes(
@@ -184,10 +273,16 @@ export function CreateOAuthApplicationPanel({
       setHomepageUrl('');
       setPrivacyPolicyUrl('');
       setTermsUrl('');
-      setGeneralErrors({});
+      // Cleared with the rest, so reopening cannot carry over a selection, or
+      // a list fetched when a different person was signed in.
+      setServiceAccountId('');
+      setServiceAccounts(null);
+      setServiceAccountsError(null);
+      resetValidation();
       setScopesByCategory(null);
       setScopesError(null);
       setSelectedScopes(new Set());
+      defaultsAppliedRef.current = false;
       setIsCreating(false);
       setCreatedCredentials(null);
       setShowClientSecret(false);
@@ -203,10 +298,10 @@ export function CreateOAuthApplicationPanel({
     const loadScopes = async () => {
       try {
         const data = await Oauth2Api.getScopes();
-        if (!cancelled) setScopesByCategory(data.scopes ?? {});
-      } catch {
+        if (!cancelled) applyLoadedScopes(data.scopes ?? {});
+      } catch (err: unknown) {
         if (!cancelled) {
-          setScopesError(t('workspace.oauth2.create.scopesLoadError'));
+          setScopesError(loadFailureText(t('workspace.oauth2.create.scopesLoadError'), err));
         }
       } finally {
         if (!cancelled) setScopesLoading(false);
@@ -218,17 +313,7 @@ export function CreateOAuthApplicationPanel({
     return () => {
       cancelled = true;
     };
-  }, [open, t]);
-
-  useEffect(() => {
-    if (usesAuthorizationCode) return;
-    setGeneralErrors((prev) => {
-      if (!prev.redirectUris) return prev;
-      const next = { ...prev };
-      delete next.redirectUris;
-      return next;
-    });
-  }, [usesAuthorizationCode]);
+  }, [open, t, applyLoadedScopes]);
 
   const handleClose = useCallback(() => {
     onOpenChange(false);
@@ -247,6 +332,7 @@ export function CreateOAuthApplicationPanel({
           duration: 2500,
         });
       } catch {
+        // eslint-disable-next-line api-errors/no-toast-without-error -- a clipboard write failed in the browser, not an API call
         addToast({
           variant: 'error',
           title: t('workspace.oauth2.manageApplication.copyErrorTitle'),
@@ -263,7 +349,7 @@ export function CreateOAuthApplicationPanel({
         setGrantTypes((prev) => new Set(prev).add(value));
         return;
       }
-      // Read latest grants in the event handler ΓÇö never call addToast inside setState updaters.
+      // Read latest grants in the event handler — never call addToast inside setState updaters.
       if (grantTypesRef.current.size <= 1) {
         addToast({
           variant: 'error',
@@ -284,53 +370,96 @@ export function CreateOAuthApplicationPanel({
     [addToast, t]
   );
 
+  // One rule per field, checked as the form is edited. Each message shows under
+  // its field once the person leaves it, and Next stays disabled until none is left.
+  const cleanRedirectUris = redirectUris.map((u) => u.trim()).filter(Boolean);
+  const optionalUrlProblem = (value: string) => {
+    const o = optionalUrlOrEmpty(value);
+    return o && !isValidHttpUrl(o)
+      ? t('workspace.oauth2.create.errorOptionalUrlInvalid')
+      : undefined;
+  };
+  const validation = useFormValidation<GeneralField>({
+    name: name.trim() ? undefined : t('workspace.oauth2.create.errorNameRequired'),
+    grants:
+      grantTypes.size === 0 ? t('workspace.oauth2.create.errorGrantRequired') : undefined,
+    redirectUris: !usesAuthorizationCode
+      ? undefined
+      : cleanRedirectUris.length === 0
+        ? t('workspace.oauth2.create.errorRedirectRequired')
+        : redirectUriProblemMessage(cleanRedirectUris, t),
+    serviceAccount:
+      grantTypes.has('client_credentials') && !serviceAccountId
+        ? t('workspace.oauth2.create.errorServiceAccountRequired')
+        : undefined,
+    homepageUrl: optionalUrlProblem(homepageUrl),
+    privacyPolicyUrl: optionalUrlProblem(privacyPolicyUrl),
+    termsUrl: optionalUrlProblem(termsUrl),
+  });
+  const { touchAll, reset: resetValidation } = validation;
+
+  /** False, with every problem now showing, when the General tab is not ready. */
   const validateGeneral = useCallback((): boolean => {
-    const errors: typeof generalErrors = {};
-    if (!name.trim()) {
-      errors.name = t('workspace.oauth2.create.errorNameRequired');
-    }
+    if (validation.isValid) return true;
+    touchAll(GENERAL_FIELDS);
+    return false;
+  }, [validation.isValid, touchAll]);
 
-    if (usesAuthorizationCode) {
-      const uris = redirectUris.map((u) => u.trim()).filter(Boolean);
-      if (uris.length === 0) {
-        errors.redirectUris = t('workspace.oauth2.create.errorRedirectRequired');
-      } else {
-        const bad = uris.some((u) => !isValidOAuthRedirectUri(u));
-        if (bad) {
-          errors.redirectUris = t('workspace.oauth2.create.errorRedirectInvalid');
-        }
+  /**
+   * Two states, and no flag for "in flight".
+   *
+   * A loading flag set inside this effect is also a dependency of it, so
+   * setting it re-runs the effect, the cleanup cancels the request that was
+   * just started, and the flag never clears — the panel waits for a response
+   * it has already thrown away. The two states below say everything needed
+   * without that: `serviceAccounts` is null until a list arrives, and
+   * `serviceAccountsError` is set only when asking failed.
+   *
+   * A failure leaves the list null and the error set, so this stops rather
+   * than retrying in a loop. Clearing the error is what asks again, which is
+   * what the retry button does.
+   */
+  useEffect(() => {
+    if (!isAdmin || !grantTypes.has('client_credentials')) return;
+    if (serviceAccounts !== null) return;
+    if (serviceAccountsError !== null) return;
+
+    let cancelled = false;
+    void (async () => {
+      try {
+        const { serviceAccounts: list } = await ServiceAccountsApi.list();
+        if (cancelled) return;
+        setServiceAccounts(
+          list
+            .filter((a) => !a.isDisabled)
+            .map((a) => ({ id: a.id, fullName: a.fullName, email: a.email }))
+        );
+      } catch (err: unknown) {
+        if (cancelled) return;
+        // The list is left null, so "we could not ask" stays distinct from
+        // "there are none" — only one of those means go and make one.
+        setServiceAccountsError(
+          loadFailureText(t('workspace.oauth2.create.serviceAccountLoadError'), err)
+        );
       }
-    }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [isAdmin, grantTypes, serviceAccounts, serviceAccountsError, t]);
 
-    if (grantTypes.size === 0) {
-      errors.grants = t('workspace.oauth2.create.errorGrantRequired');
-    }
+  const retryServiceAccounts = useCallback(() => {
+    // Clearing the error is what re-arms the effect above.
+    setServiceAccountsError(null);
+    setServiceAccounts(null);
+  }, []);
 
-    const optFields = [
-      { v: homepageUrl, key: 'home' as const },
-      { v: privacyPolicyUrl, key: 'privacy' as const },
-      { v: termsUrl, key: 'terms' as const },
-    ];
-    for (const { v } of optFields) {
-      const o = optionalUrlOrEmpty(v);
-      if (o && !isValidHttpUrl(o)) {
-        errors.optionalUrls = t('workspace.oauth2.create.errorOptionalUrlInvalid');
-        break;
-      }
-    }
 
-    setGeneralErrors(errors);
-    return Object.keys(errors).length === 0;
-  }, [
-    name,
-    redirectUris,
-    grantTypes,
-    usesAuthorizationCode,
-    homepageUrl,
-    privacyPolicyUrl,
-    termsUrl,
-    t,
-  ]);
+  const usesClientCredentials = grantTypes.has('client_credentials');
+  // A pick made before choosing client_credentials is sent only as that grant allows.
+  const effectiveKnowledgeLimit = usesClientCredentials
+    ? clientCredentialsKnowledgeLimit.onCreate(knowledgeLimit)
+    : knowledgeLimit;
 
   const buildPayload = useCallback(() => {
     const redirectUrisClean = usesAuthorizationCode
@@ -346,6 +475,11 @@ export function CreateOAuthApplicationPanel({
       privacyPolicyUrl: optionalUrlOrEmpty(privacyPolicyUrl),
       termsOfServiceUrl: optionalUrlOrEmpty(termsUrl),
       isConfidential: true as const,
+      knowledgeLimit: knowledgeLimitForApi(effectiveKnowledgeLimit),
+      // Sent only where it means something; the server ignores it otherwise.
+      tokenIdentityUserId: grantTypes.has('client_credentials')
+        ? serviceAccountId
+        : undefined,
     };
   }, [
     name,
@@ -357,6 +491,11 @@ export function CreateOAuthApplicationPanel({
     privacyPolicyUrl,
     termsUrl,
     usesAuthorizationCode,
+    effectiveKnowledgeLimit,
+    // Without this the form validates against the chosen account and then
+    // submits whatever was selected at the last edit of another field —
+    // an empty string, or the account chosen before.
+    serviceAccountId,
   ]);
 
   const handleNext = useCallback(() => {
@@ -372,6 +511,11 @@ export function CreateOAuthApplicationPanel({
       return;
     }
     if (totalScopeCount > 0 && selectedScopeCount === 0) {
+      setActiveTab('scopes');
+      return;
+    }
+    if (!isKnowledgeLimitValid(effectiveKnowledgeLimit)) {
+      setActiveTab('granular');
       return;
     }
     setIsCreating(true);
@@ -396,16 +540,12 @@ export function CreateOAuthApplicationPanel({
             : null,
       });
       onCreated?.();
-    } catch {
-      addToast({
-        variant: 'error',
-        title: t('workspace.oauth2.create.errorCreateTitle'),
-        duration: 5000,
-      });
+    } catch (err: unknown) {
+      toastApiFailure(err, t('workspace.oauth2.create.errorCreateTitle'));
     } finally {
       setIsCreating(false);
     }
-  }, [validateGeneral, buildPayload, addToast, t, onCreated, totalScopeCount, selectedScopeCount]);
+  }, [validateGeneral, buildPayload, addToast, t, onCreated, totalScopeCount, selectedScopeCount, effectiveKnowledgeLimit]);
 
   const onPrimaryClick = useCallback(() => {
     if (createdCredentials) {
@@ -414,6 +554,8 @@ export function CreateOAuthApplicationPanel({
     }
     if (activeTab === 'general') {
       handleNext();
+    } else if (activeTab === 'scopes') {
+      setActiveTab('granular');
     } else {
       void handleCreate();
     }
@@ -428,18 +570,7 @@ export function CreateOAuthApplicationPanel({
     handleClose();
   }, [createdCredentials, onOpenManage, handleClose]);
 
-  const trimmedRedirectUris = useMemo(
-    () => redirectUris.map((u) => u.trim()).filter(Boolean),
-    [redirectUris]
-  );
-  const hasValidRedirect = trimmedRedirectUris.some((u) =>
-    isValidOAuthRedirectUri(u)
-  );
-
-  const primaryDisabledGeneral =
-    !name.trim() ||
-    grantTypes.size === 0 ||
-    (usesAuthorizationCode && !hasValidRedirect);
+  const primaryDisabledGeneral = !validation.isValid;
 
   const primaryTooltipGeneral = primaryDisabledGeneral
     ? t('workspace.oauth2.create.nextDisabledTooltip')
@@ -454,6 +585,9 @@ export function CreateOAuthApplicationPanel({
       ? undefined
       : t('workspace.oauth2.create.createDisabledScopesTooltip')
     : undefined;
+
+  const primaryDisabledGranular =
+    primaryDisabledScopes || !isKnowledgeLimitValid(effectiveKnowledgeLimit);
 
   const documentationAction = (
     <Button
@@ -516,9 +650,9 @@ export function CreateOAuthApplicationPanel({
       primaryLabel={
         createdCredentials
           ? t('workspace.oauth2.create.returnToAppsButton')
-          : activeTab === 'general'
-            ? t('workspace.oauth2.create.next')
-            : t('workspace.oauth2.create.createApp')
+          : activeTab === 'granular'
+            ? t('workspace.oauth2.create.createApp')
+            : t('workspace.oauth2.create.next')
       }
       secondaryLabel={
         createdCredentials
@@ -530,7 +664,9 @@ export function CreateOAuthApplicationPanel({
           ? false
           : activeTab === 'general'
             ? primaryDisabledGeneral
-            : primaryDisabledScopes
+            : activeTab === 'scopes'
+              ? primaryDisabledScopes
+              : primaryDisabledGranular
       }
       primaryLoading={createdCredentials ? false : isCreating}
       primaryTooltip={
@@ -612,10 +748,10 @@ export function CreateOAuthApplicationPanel({
                   {t('workspace.oauth2.create.clientSecretLabel')}
                 </Text>
                 <Flex align="center" gap="2" style={{ width: '100%' }}>
-                  <TextField.Root
+                  <SecretTextField
                     size="2"
                     readOnly
-                    type={showClientSecret ? 'text' : 'password'}
+                    masked={!showClientSecret}
                     value={createdCredentials.clientSecret}
                     style={{ flex: 1, minWidth: 0, ...CREDENTIAL_MONO }}
                   />
@@ -663,7 +799,11 @@ export function CreateOAuthApplicationPanel({
       ) : (
         <Tabs.Root
           value={activeTab}
-          onValueChange={(v) => setActiveTab(v as 'general' | 'scopes')}
+          onValueChange={(v) => {
+            // Leaving General for a later step needs the same check as Next.
+            if (v !== 'general' && !validateGeneral()) return;
+            setActiveTab(v as CreateTab);
+          }}
         >
           <Tabs.List
             style={{
@@ -677,6 +817,9 @@ export function CreateOAuthApplicationPanel({
             <Tabs.Trigger value="scopes">
               {t('workspace.oauth2.create.tabPermissions')}
             </Tabs.Trigger>
+            <Tabs.Trigger value="granular">
+              {t('workspace.oauth2.create.tabGranular')}
+            </Tabs.Trigger>
           </Tabs.List>
 
           <Tabs.Content value="general">
@@ -685,13 +828,14 @@ export function CreateOAuthApplicationPanel({
                 <FormField
                   label={t('workspace.oauth2.create.appNameLabel')}
                   required
-                  error={generalErrors.name}
+                  error={validation.errorFor('name')}
                 >
-                  <TextField.Root
+                  <LabeledTextField
                     size="2"
                     placeholder={t('workspace.oauth2.create.appNamePlaceholder')}
                     value={name}
                     onChange={(e) => setName(e.target.value)}
+                    onBlur={() => validation.touch('name')}
                     style={{ width: '100%' }}
                   />
                 </FormField>
@@ -700,7 +844,7 @@ export function CreateOAuthApplicationPanel({
                     label={t('workspace.oauth2.create.descriptionLabel')}
                     optional
                   >
-                    <TextArea
+                    <FormFieldTextArea
                       size="2"
                       rows={2}
                       placeholder={t(
@@ -726,12 +870,14 @@ export function CreateOAuthApplicationPanel({
                     *
                   </Text>
                 </Text>
-                {generalErrors.grants && (
+                {validation.errorFor('grants') && (
                   <Text
+                    id="oauth-grants-error"
+                    role="alert"
                     size="1"
                     style={{ color: 'var(--red-a11)', marginTop: 4 }}
                   >
-                    {generalErrors.grants}
+                    {validation.errorFor('grants')}
                   </Text>
                 )}
                 <Flex wrap="wrap" gap="3" style={{ marginTop: 'var(--space-2)' }}>
@@ -739,6 +885,10 @@ export function CreateOAuthApplicationPanel({
                     <Flex key={opt.value} align="center" gap="2">
                       <Checkbox
                         checked={grantTypes.has(opt.value)}
+                        // Still removable if the role was lost after it was ticked.
+                        disabled={
+                          opt.value === 'client_credentials' && !isAdmin && !grantTypes.has(opt.value)
+                        }
                         onCheckedChange={(c) =>
                           toggleGrant(opt.value, Boolean(c))
                         }
@@ -749,19 +899,108 @@ export function CreateOAuthApplicationPanel({
                     </Flex>
                   ))}
                 </Flex>
-                {grantTypes.has('client_credentials') && (
-                  <Box
-                    style={{
-                      marginTop: 'var(--space-3)',
-                      backgroundColor: 'var(--amber-2)',
-                      border: '1px solid var(--amber-6)',
-                      borderRadius: 'var(--radius-2)',
-                      padding: 'var(--space-3)',
-                    }}
+                {!isAdmin && (
+                  <Text
+                    as="p"
+                    size="1"
+                    style={{ color: 'var(--slate-11)', marginTop: 'var(--space-2)' }}
                   >
-                    <Text size="2" style={{ color: 'var(--amber-11)' }}>
-                      {t('workspace.oauth2.create.clientCredentialsWarning')}
-                    </Text>
+                    {t('workspace.oauth2.create.clientCredentialsAdminOnly')}
+                  </Text>
+                )}
+                {grantTypes.has('client_credentials') && (
+                  <Box style={{ marginTop: 'var(--space-3)' }}>
+                    <Flex direction="column" gap="1">
+                      <Text size="2" weight="medium" style={{ color: 'var(--slate-12)' }}>
+                        {t('workspace.oauth2.create.serviceAccountHeading')}
+                        <Text
+                          as="span"
+                          weight="medium"
+                          style={{ color: 'var(--red-a11)', marginLeft: 2 }}
+                          aria-hidden
+                        >
+                          *
+                        </Text>
+                      </Text>
+                      <Text size="1" style={{ color: 'var(--slate-11)' }}>
+                        {t('workspace.oauth2.create.serviceAccountHelper')}
+                      </Text>
+                    </Flex>
+
+                    {serviceAccountsError !== null ? (
+                      <Box
+                        style={{
+                          marginTop: 'var(--space-2)',
+                          backgroundColor: 'var(--amber-2)',
+                          border: '1px solid var(--amber-6)',
+                          borderRadius: 'var(--radius-2)',
+                          padding: 'var(--space-3)',
+                        }}
+                      >
+                        <Text size="2" style={{ color: 'var(--amber-11)' }}>
+                          {serviceAccountsError}
+                        </Text>
+                        <Button
+                          size="1"
+                          variant="soft"
+                          type="button"
+                          onClick={retryServiceAccounts}
+                          style={{ marginTop: 'var(--space-2)' }}
+                        >
+                          {t('workspace.oauth2.create.serviceAccountRetry')}
+                        </Button>
+                      </Box>
+                    ) : serviceAccounts === null ? (
+                      <Text size="1" style={{ color: 'var(--slate-11)' }}>
+                        {t('workspace.oauth2.create.serviceAccountLoading')}
+                      </Text>
+                    ) : serviceAccounts.length === 0 ? (
+                      <Box
+                        style={{
+                          marginTop: 'var(--space-2)',
+                          backgroundColor: 'var(--amber-2)',
+                          border: '1px solid var(--amber-6)',
+                          borderRadius: 'var(--radius-2)',
+                          padding: 'var(--space-3)',
+                        }}
+                      >
+                        <Text size="2" style={{ color: 'var(--amber-11)' }}>
+                          {t('workspace.oauth2.create.serviceAccountNone')}
+                        </Text>
+                      </Box>
+                    ) : (
+                      <select
+                        value={serviceAccountId}
+                        onChange={(e) => setServiceAccountId(e.target.value)}
+                        aria-label={t(
+                          'workspace.oauth2.create.serviceAccountHeading'
+                        )}
+                        style={{
+                          marginTop: 'var(--space-2)',
+                          width: '100%',
+                          padding: 'var(--space-2)',
+                          borderRadius: 'var(--radius-2)',
+                          border: '1px solid var(--slate-7)',
+                          background: 'var(--color-surface)',
+                          color: 'var(--slate-12)',
+                        }}
+                      >
+                        <option value="">
+                          {t('workspace.oauth2.create.serviceAccountPlaceholder')}
+                        </option>
+                        {serviceAccounts.map((a) => (
+                          <option key={a.id} value={a.id}>
+                            {a.fullName} — {a.email}
+                          </option>
+                        ))}
+                      </select>
+                    )}
+
+                    {validation.errorFor('serviceAccount') && (
+                      <Text role="alert" size="1" style={{ color: 'var(--red-a11)' }}>
+                        {validation.errorFor('serviceAccount')}
+                      </Text>
+                    )}
                   </Box>
                 )}
               </Box>
@@ -784,12 +1023,14 @@ export function CreateOAuthApplicationPanel({
                       {t('workspace.oauth2.create.redirectHelper')}
                     </Text>
                   </Flex>
-                  {generalErrors.redirectUris && (
+                  {validation.errorFor('redirectUris') && (
                     <Text
+                      id="oauth-redirect-error"
+                      role="alert"
                       size="1"
                       style={{ color: 'var(--red-a11)', marginTop: 4 }}
                     >
-                      {generalErrors.redirectUris}
+                      {validation.errorFor('redirectUris')}
                     </Text>
                   )}
                   <Flex direction="column" gap="2" style={{ marginTop: 'var(--space-3)' }}>
@@ -797,6 +1038,13 @@ export function CreateOAuthApplicationPanel({
                       <Flex key={index} align="center" gap="2">
                         <TextField.Root
                           size="2"
+                          color={validation.errorFor('redirectUris') ? 'red' : undefined}
+                          aria-invalid={validation.errorFor('redirectUris') ? true : undefined}
+                          aria-describedby={
+                            validation.errorFor('redirectUris') ? 'oauth-redirect-error' : undefined
+                          }
+                          aria-label={t('workspace.oauth2.create.redirectHeading')}
+                          onBlur={() => validation.touch('redirectUris')}
                           placeholder={t(
                             'workspace.oauth2.create.redirectPlaceholder'
                           )}
@@ -850,16 +1098,13 @@ export function CreateOAuthApplicationPanel({
 
               <Box style={CARD_STYLE}>
                 <Flex direction="column" gap="3">
-                  {generalErrors.optionalUrls && (
-                    <Text size="1" style={{ color: 'var(--red-a11)' }}>
-                      {generalErrors.optionalUrls}
-                    </Text>
-                  )}
                   <FormField
                     label={t('workspace.oauth2.create.homepageLabel')}
                     optional
+                    error={validation.errorFor('homepageUrl')}
                   >
-                    <TextField.Root
+                    <LabeledTextField
+                      onBlur={() => validation.touch('homepageUrl')}
                       type="url"
                       placeholder={t('workspace.oauth2.create.urlPlaceholder')}
                       value={homepageUrl}
@@ -870,8 +1115,10 @@ export function CreateOAuthApplicationPanel({
                   <FormField
                     label={t('workspace.oauth2.create.privacyLabel')}
                     optional
+                    error={validation.errorFor('privacyPolicyUrl')}
                   >
-                    <TextField.Root
+                    <LabeledTextField
+                      onBlur={() => validation.touch('privacyPolicyUrl')}
                       type="url"
                       value={privacyPolicyUrl}
                       onChange={(e) => setPrivacyPolicyUrl(e.target.value)}
@@ -882,8 +1129,10 @@ export function CreateOAuthApplicationPanel({
                   <FormField
                     label={t('workspace.oauth2.create.termsLabel')}
                     optional
+                    error={validation.errorFor('termsUrl')}
                   >
-                    <TextField.Root
+                    <LabeledTextField
+                      onBlur={() => validation.touch('termsUrl')}
                       type="url"
                       value={termsUrl}
                       onChange={(e) => setTermsUrl(e.target.value)}
@@ -948,9 +1197,9 @@ export function CreateOAuthApplicationPanel({
                       setScopesError(null);
                       setScopesLoading(true);
                       void Oauth2Api.getScopes()
-                        .then((data) => setScopesByCategory(data.scopes ?? {}))
-                        .catch(() =>
-                          setScopesError(t('workspace.oauth2.create.scopesLoadError'))
+                        .then((data) => applyLoadedScopes(data.scopes ?? {}))
+                        .catch((err: unknown) =>
+                          setScopesError(loadFailureText(t('workspace.oauth2.create.scopesLoadError'), err))
                         )
                         .finally(() => setScopesLoading(false));
                     }}
@@ -1037,7 +1286,7 @@ export function CreateOAuthApplicationPanel({
                                 {scope.description}
                               </Text>
                               {scope.requiresUserConsent && (
-                                <Text size="1" style={{ color: 'var(--slate-10)' }}>
+                                <Text size="1" style={{ color: 'var(--slate-11)' }}>
                                   {t('workspace.oauth2.create.requiresConsent')}
                                 </Text>
                               )}
@@ -1049,6 +1298,28 @@ export function CreateOAuthApplicationPanel({
                   );
                 })}
             </Flex>
+          </Tabs.Content>
+
+          <Tabs.Content value="granular">
+            <Box style={CARD_STYLE}>
+              {usesClientCredentials ? (
+                <ClientCredentialsKnowledgeLimitField
+                  appName={name.trim() || t('knowledgeLimit.app.thisApp')}
+                  value={effectiveKnowledgeLimit}
+                  onChange={setKnowledgeLimit}
+                  idPrefix="oauth-app-create"
+                  serviceAccountId={serviceAccountId || undefined}
+                />
+              ) : (
+                <KnowledgeLimitChoice
+                  appName={name.trim() || t('knowledgeLimit.app.thisApp')}
+                  value={knowledgeLimit}
+                  onChange={setKnowledgeLimit}
+                  idPrefix="oauth-app-create"
+                  forApp
+                />
+              )}
+            </Box>
           </Tabs.Content>
         </Tabs.Root>
       )}

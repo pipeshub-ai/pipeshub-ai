@@ -1,5 +1,6 @@
 """Comprehensive tests for Web connector - extended coverage for uncovered methods."""
 
+import asyncio
 import base64
 import hashlib
 from contextlib import asynccontextmanager
@@ -12,6 +13,7 @@ from fastapi import HTTPException
 
 from app.config.constants.arangodb import Connectors, FILE_MIME_TYPES, MimeTypes, OriginTypes, ProgressStatus
 from app.config.constants.http_status_code import HttpStatusCode
+from app.connectors.core.base.error.stream_errors import SOURCE_REFUSAL_HEADER
 from app.connectors.core.registry.connector_builder import ConnectorScope
 from app.connectors.core.registry.filters import (
     FilterCollection,
@@ -29,10 +31,10 @@ from app.connectors.sources.web.connector import (
     WebApp,
     WebConnector,
     _bytes_async_gen,
+    failed_page_reason,
 )
 from app.connectors.sources.web.fetch_strategy import MAX_RATE_LIMIT_BACKOFF, FetchResponse
 from app.models.entities import RecordType
-from app.models.permission import EntityType, Permission, PermissionType
 from PIL import Image as PILImage
 
 _TINY_PNG = base64.b64decode(
@@ -56,6 +58,7 @@ def _make_connector(scope: str = "personal", created_by: str = "test-user-id"):
     dep.on_new_record_groups = AsyncMock()
     dep.on_new_records = AsyncMock()
     dep.get_record_by_external_id = AsyncMock(return_value=None)
+    dep.get_records_in_record_group = AsyncMock(return_value=[])
     dep.get_file_record_by_id = AsyncMock(return_value=None)
     dep.get_user_by_user_id = AsyncMock(return_value=None)
     dep.on_record_deleted = AsyncMock()
@@ -818,34 +821,14 @@ class TestCleanDataUris:
 # ===========================================================================
 class TestCreateWebPermissions:
     @pytest.mark.asyncio
-    async def test_team_scope_org_read(self):
-        c = _make_connector(scope=ConnectorScope.TEAM.value)
+    @pytest.mark.parametrize("scope", [ConnectorScope.TEAM.value, ConnectorScope.PERSONAL.value])
+    async def test_group_inherits_the_app_and_has_no_grants(self, scope):
+        c = _make_connector(scope=scope)
         c.url = "https://example.com"
-        await c.create_record_group([])
-        _, perms = c.data_entities_processor.on_new_record_groups.call_args[0][0][0]
-        assert len(perms) == 1
-        assert perms[0].type == PermissionType.READ
-        assert perms[0].entity_type == EntityType.ORG
-
-    @pytest.mark.asyncio
-    async def test_personal_with_app_users_grants_user_read(self):
-        c = _make_connector()
-        c.url = "https://example.com"
-        app_user = MagicMock()
-        app_user.email = "owner@example.com"
-        await c.create_record_group([app_user])
-        _, perms = c.data_entities_processor.on_new_record_groups.call_args[0][0][0]
-        assert len(perms) == 1
-        assert perms[0].type == PermissionType.READ
-        assert perms[0].entity_type == EntityType.USER
-        assert perms[0].email == "owner@example.com"
-
-    @pytest.mark.asyncio
-    async def test_personal_without_creator_yields_no_permissions(self):
-        c = _make_connector()
-        c.url = "https://example.com"
-        await c.create_record_group([])
-        _, perms = c.data_entities_processor.on_new_record_groups.call_args[0][0][0]
+        await c.create_record_group()
+        group, perms = c.data_entities_processor.on_new_record_groups.call_args[0][0][0]
+        assert group.inherit_permissions is True
+        # [] rather than None, so a re-sync clears grants an older version stored.
         assert perms == []
 
     @pytest.mark.asyncio
@@ -856,18 +839,7 @@ class TestCreateWebPermissions:
             side_effect=RuntimeError("perm fail")
         )
         with pytest.raises(RuntimeError, match="perm fail"):
-            await c.create_record_group([])
-
-
-class TestCreateRecordGroupTeam:
-    @pytest.mark.asyncio
-    async def test_team_without_app_users_uses_org_permission(self):
-        c = _make_connector(scope=ConnectorScope.TEAM.value)
-        c.url = "https://example.com"
-        c.connector_name = Connectors.WEB
-        await c.create_record_group([])
-        _, permissions = c.data_entities_processor.on_new_record_groups.call_args[0][0][0]
-        assert permissions[0].entity_type == EntityType.ORG
+            await c.create_record_group()
 
 
 class TestReloadConfigOrchestration:
@@ -1342,7 +1314,7 @@ class TestFetchAndProcessUrlOrchestration:
             "app.connectors.sources.web.connector.fetch_url_with_fallback",
             new_callable=AsyncMock,
             return_value=None,
-        ):
+        ), patch.object(c, "_ensure_crawl4ai_fetcher", new_callable=AsyncMock, return_value=None):
             result = await c._fetch_and_process_url("https://example.com/page", 0)
         assert result is None
         assert "https://example.com/page" in c.retry_urls
@@ -1433,7 +1405,7 @@ class TestFetchAndProcessUrlOrchestration:
         with patch(
             "app.connectors.sources.web.connector.fetch_url_with_fallback",
             new_callable=AsyncMock,
-        ) as mock_fetch:
+        ) as mock_fetch, patch.object(c, "_ensure_crawl4ai_fetcher", new_callable=AsyncMock, return_value=None):
             mock_fetch.return_value = FetchResponse(
                 status_code=code,
                 content_bytes=b"",
@@ -1444,6 +1416,29 @@ class TestFetchAndProcessUrlOrchestration:
             result = await c._fetch_and_process_url("https://example.com/page", 0)
         assert result is None
         assert c.retry_urls
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("failure", [asyncio.TimeoutError(), RuntimeError("browser crashed")])
+    async def test_a_failed_headless_fallback_still_queues_the_retry(self, failure) -> None:
+        c = _make_connector()
+        c.url = "https://example.com"
+        c.base_domain = "https://example.com"
+        c.session = MagicMock()
+        c.max_size_mb = 10
+        c.retry_urls = {}
+        c._normalize_url = MagicMock(return_value="https://example.com/page")
+        with patch(
+            "app.connectors.sources.web.connector.fetch_url_with_fallback",
+            new_callable=AsyncMock,
+            return_value=FetchResponse(
+                status_code=429, content_bytes=b"", headers={},
+                final_url="https://example.com/page", strategy="aiohttp",
+            ),
+        ), patch.object(c, "_ensure_crawl4ai_fetcher", new_callable=AsyncMock, return_value=MagicMock()), \
+                patch.object(c, "_headless_fetch", new_callable=AsyncMock, side_effect=failure):
+            result = await c._fetch_and_process_url("https://example.com/page", 0)
+        assert result is None
+        assert "https://example.com/page" in c.retry_urls
 
     @pytest.mark.asyncio
     async def test_success_clears_pending_retry(self):
@@ -1608,6 +1603,7 @@ class TestFetchAndProcessUrlOrchestration:
         # Re-crawled unchanged: same name, parent and content hash as what was stored.
         unchanged = MagicMock()
         unchanged.id = "rec-1"
+        unchanged.is_internal = False
         unchanged.version = 7
         unchanged.etag = unchanged.ctag = None
         unchanged.record_name = first.record.record_name
@@ -1622,6 +1618,7 @@ class TestFetchAndProcessUrlOrchestration:
         # Content changed: the stored hash no longer matches what was fetched.
         changed = MagicMock()
         changed.id = "rec-1"
+        changed.is_internal = False
         changed.version = 7
         changed.etag = changed.ctag = None
         changed.record_name = first.record.record_name
@@ -1635,6 +1632,7 @@ class TestFetchAndProcessUrlOrchestration:
         # That is a rewrite, not a change to the page, so the version is carried over.
         legacy = MagicMock()
         legacy.id = "rec-1"
+        legacy.is_internal = False
         legacy.version = 7
         legacy.etag = legacy.ctag = None
         legacy.record_name = first.record.record_name
@@ -1666,6 +1664,7 @@ class TestFetchAndProcessUrlOrchestration:
         html = b"<html><head><title>New</title></head><body>body</body></html>"
         existing = MagicMock()
         existing.id = "rec-1"
+        existing.is_internal = False
         existing.record_name = "Old"
         existing.external_revision_id = "stale"
         existing.etag = existing.ctag = None
@@ -1821,44 +1820,49 @@ class TestRetryAndOrchestrationHelpers:
 # Image / SVG / HTML processing
 # ===========================================================================
 class TestImageProcessingComprehensive:
-    def test_convert_svg_tag_success(self):
+    @pytest.mark.asyncio
+    async def test_convert_svg_tag_success(self):
         c = _make_connector()
         soup = BeautifulSoup(f"<html><body>{_MINIMAL_SVG.decode()}</body></html>", "html.parser")
         svg = soup.find("svg")
         fake_png = base64.b64encode(_TINY_PNG).decode()
         with patch(
-            "app.connectors.sources.web.connector.ImageParser.svg_base64_to_png_base64",
+            "app.connectors.sources.web.connector.ImageParser.svg_base64_to_png_base64_async",
             return_value=fake_png,
         ):
-            assert c._convert_svg_tag_to_png(soup, svg) is True
+            assert await c._convert_svg_tag_to_png(soup, svg) is True
         assert soup.find("img") is not None
 
-    def test_convert_svg_tag_empty_png_decomposes(self):
+    @pytest.mark.asyncio
+    async def test_convert_svg_tag_empty_png_decomposes(self):
         c = _make_connector()
         soup = BeautifulSoup(f"<html><body>{_MINIMAL_SVG.decode()}</body></html>", "html.parser")
         svg = soup.find("svg")
         with patch(
-            "app.connectors.sources.web.connector.ImageParser.svg_base64_to_png_base64",
+            "app.connectors.sources.web.connector.ImageParser.svg_base64_to_png_base64_async",
             return_value="valid",
         ), patch.object(c, "_clean_base64_string", return_value=""):
-            assert c._convert_svg_tag_to_png(soup, svg) is False
+            assert await c._convert_svg_tag_to_png(soup, svg) is False
         assert soup.find("svg") is None
 
-    def test_convert_svg_tag_failure_decomposes(self):
+    @pytest.mark.asyncio
+    async def test_convert_svg_tag_failure_decomposes(self):
         c = _make_connector()
         soup = BeautifulSoup(f"<html><body>{_MINIMAL_SVG.decode()}</body></html>", "html.parser")
         svg = soup.find("svg")
         with patch(
-            "app.connectors.sources.web.connector.ImageParser.svg_base64_to_png_base64",
+            "app.connectors.sources.web.connector.ImageParser.svg_base64_to_png_base64_async",
             side_effect=RuntimeError("convert fail"),
         ):
-            assert c._convert_svg_tag_to_png(soup, svg) is False
+            assert await c._convert_svg_tag_to_png(soup, svg) is False
 
-    def test_process_svg_tags_iterates(self):
+    @pytest.mark.asyncio
+    async def test_process_svg_tags_iterates(self):
         c = _make_connector()
         soup = BeautifulSoup(f"<html><body>{_MINIMAL_SVG.decode()}</body></html>", "html.parser")
-        with patch.object(c, "_convert_svg_tag_to_png", return_value=True):
-            c._process_svg_tags(soup)
+        with patch.object(c, "_convert_svg_tag_to_png", return_value=True) as convert:
+            await c._process_svg_tags(soup)
+        convert.assert_awaited_once()
 
     @pytest.mark.asyncio
     async def test_inline_svg_data_uri_base64_converted(self):
@@ -2153,21 +2157,23 @@ class TestImageProcessingComprehensive:
             resp.headers = {"content-type": "application/octet-stream"}
             assert c._determine_image_content_type(resp, f"https://x.com/a{path}") == expected
 
-    def test_convert_svg_bytes_returns_none_on_failure(self):
+    @pytest.mark.asyncio
+    async def test_convert_svg_bytes_returns_none_on_failure(self):
         c = _make_connector()
         with patch(
-            "app.connectors.sources.web.connector.ImageParser.svg_base64_to_png_base64",
+            "app.connectors.sources.web.connector.ImageParser.svg_base64_to_png_base64_async",
             side_effect=RuntimeError("fail"),
         ):
-            assert c._convert_svg_bytes_to_png_base64(_MINIMAL_SVG, "url") is None
+            assert await c._convert_svg_bytes_to_png_base64(_MINIMAL_SVG, "url") is None
 
-    def test_convert_svg_bytes_empty_after_clean(self):
+    @pytest.mark.asyncio
+    async def test_convert_svg_bytes_empty_after_clean(self):
         c = _make_connector()
         with patch(
-            "app.connectors.sources.web.connector.ImageParser.svg_base64_to_png_base64",
+            "app.connectors.sources.web.connector.ImageParser.svg_base64_to_png_base64_async",
             return_value="x",
         ), patch.object(c, "_clean_base64_string", return_value=""):
-            assert c._convert_svg_bytes_to_png_base64(_MINIMAL_SVG, "url") is None
+            assert await c._convert_svg_bytes_to_png_base64(_MINIMAL_SVG, "url") is None
 
     def test_convert_avif_bytes_via_pillow(self):
         c = _make_connector()
@@ -2289,7 +2295,35 @@ class TestStreamRecordComprehensive:
         ):
             with pytest.raises(HTTPException) as exc:
                 await c.stream_record(record)
-        assert exc.value.status_code == 409
+        # Nor as "reconnect the connector": a page behind a login is refused for good.
+        assert exc.value.status_code == 403
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("site_status", "our_status"),
+        [(400, 422), (401, 403), (403, 403), (404, 404), (429, 429), (500, 502), (503, 502), (None, 502)],
+    )
+    async def test_a_refused_page_says_what_the_site_answered(self, site_status: int | None, our_status: int) -> None:
+        c = _make_connector()
+        c.session = MagicMock()
+        record = MagicMock(
+            weburl="https://example.com/page", record_name="Page", id="r1",
+            mime_type="text/html", storage_document_id=None,
+        )
+        answer = None if site_status is None else FetchResponse(
+            status_code=site_status, content_bytes=b"", headers={},
+            final_url="https://example.com/page", strategy="aiohttp", success=False,
+        )
+        with patch(
+            "app.connectors.sources.web.connector.fetch_url_with_fallback",
+            new_callable=AsyncMock, return_value=answer,
+        ):
+            with pytest.raises(HTTPException) as exc:
+                await c.stream_record(record)
+        assert exc.value.status_code == our_status
+        assert exc.value.detail == failed_page_reason(site_status)
+        # A refusal is marked; the site being down or unreachable is an outage, not a refusal.
+        assert (SOURCE_REFUSAL_HEADER in (exc.value.headers or {})) == (our_status < 500)
 
     @pytest.mark.asyncio
     async def test_failed_fetch_with_2xx_status_is_not_streamed_as_empty(self):
@@ -2591,7 +2625,10 @@ class TestWebConnectorRemainingCoverageGaps:
             "app.connectors.sources.web.connector.fetch_url_with_fallback",
             new_callable=AsyncMock,
             side_effect=RuntimeError("fetch boom"),
-        ), patch("app.connectors.sources.web.connector.asyncio.sleep", new_callable=AsyncMock):
+        ), patch("app.connectors.sources.web.connector.asyncio.sleep", new_callable=AsyncMock), patch(
+            # No backoff: with sleep mocked, a pending backoff would never elapse and the retry loop would spin.
+            "app.connectors.sources.web.connector._BACKOFF_BASE", 0,
+        ):
             results = []
             async for ru in c._crawl_recursive_generator("https://example.com", 0):
                 results.append(ru)
@@ -2709,6 +2746,7 @@ class TestWebConnectorRemainingCoverageGaps:
         c._store_crawled_content = AsyncMock(return_value=None)
         existing = MagicMock()
         existing.id = "rec-1"
+        existing.is_internal = False
         existing.record_name = "Same"
         existing.external_revision_id = content_hash
         existing.etag = existing.ctag = None
@@ -2950,14 +2988,15 @@ class TestWebConnectorRemainingCoverageGaps:
         resp.headers = {"content-type": "application/octet-stream"}
         assert c._determine_image_content_type(resp, "https://x.com/file.unknown") == "image/jpeg"
 
-    def test_convert_svg_bytes_success(self):
+    @pytest.mark.asyncio
+    async def test_convert_svg_bytes_success(self):
         c = _make_connector()
         fake_png = base64.b64encode(_TINY_PNG).decode()
         with patch(
-            "app.connectors.sources.web.connector.ImageParser.svg_base64_to_png_base64",
+            "app.connectors.sources.web.connector.ImageParser.svg_base64_to_png_base64_async",
             return_value=fake_png,
         ):
-            result = c._convert_svg_bytes_to_png_base64(_MINIMAL_SVG, "https://example.com/icon.svg")
+            result = await c._convert_svg_bytes_to_png_base64(_MINIMAL_SVG, "https://example.com/icon.svg")
         assert result == fake_png
 
     def test_convert_avif_bytes_empty_after_clean(self):

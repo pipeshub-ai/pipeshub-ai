@@ -1,12 +1,13 @@
 'use client';
 
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useId, useState } from 'react';
+import { useTranslation } from 'react-i18next';
 import { Flex, Box, Text, Switch, TextField, Callout } from '@radix-ui/themes';
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
+import { MAX_IMAGES_PER_PAGE } from '../types';
 
-// ========================================
-// Types
-// ========================================
+export const MIN_IMAGES = 1;
+export const MAX_IMAGES = MAX_IMAGES_PER_PAGE;
 
 interface SendImagesRowProps {
   enabled: boolean;
@@ -16,9 +17,13 @@ interface SendImagesRowProps {
   disabled?: boolean;
 }
 
-// ========================================
-// Component
-// ========================================
+/** The whole number the server accepts for `maxImages`, or null. */
+export function parseMaxImages(text: string): number | null {
+  const trimmed = text.trim();
+  if (trimmed === '') return null;
+  const parsed = Number(trimmed);
+  return Number.isInteger(parsed) && parsed >= MIN_IMAGES && parsed <= MAX_IMAGES ? parsed : null;
+}
 
 export function SendImagesRow({
   enabled,
@@ -27,33 +32,26 @@ export function SendImagesRow({
   onMaxImagesCommit,
   disabled = false,
 }: SendImagesRowProps) {
+  const { t } = useTranslation();
   const [inputValue, setInputValue] = useState(String(maxImages));
-  const [error, setError] = useState<string | null>(null);
+  const [invalid, setInvalid] = useState(false);
+  const helpId = useId();
+  const switchId = useId();
 
   useEffect(() => {
     setInputValue(String(maxImages));
-    setError(null);
+    setInvalid(false);
   }, [maxImages]);
 
-  const validate = (text: string): number | null => {
-    const trimmed = text.trim();
-    if (trimmed === '') return null;
-    const parsed = Number(trimmed);
-    if (!Number.isInteger(parsed) || parsed < 1 || parsed > 500) return null;
-    return parsed;
-  };
-
   const handleCommit = () => {
-    const parsed = validate(inputValue);
+    const parsed = parseMaxImages(inputValue);
     if (parsed === null) {
-      setError('Enter a whole number between 1 and 500');
+      setInvalid(true);
       setInputValue(String(maxImages));
       return;
     }
-    setError(null);
-    if (parsed !== maxImages) {
-      onMaxImagesCommit(parsed);
-    }
+    setInvalid(false);
+    if (parsed !== maxImages) onMaxImagesCommit(parsed);
   };
 
   return (
@@ -67,7 +65,6 @@ export function SendImagesRow({
         background: 'var(--olive-2)',
       }}
     >
-      {/* Toggle row */}
       <Flex align="center" gap="3">
         <Flex
           align="center"
@@ -84,24 +81,23 @@ export function SendImagesRow({
         </Flex>
 
         <Box style={{ flex: 1, minWidth: 0 }}>
-          <Text size="2" weight="medium" style={{ color: 'var(--slate-12)', display: 'block' }}>
-            Send images to LLM
-          </Text>
           <Text
-            size="1"
-            style={{
-              color: 'var(--slate-10)',
-              display: 'block',
-              marginTop: 2,
-              fontWeight: 300,
-            }}
+            as="label"
+            htmlFor={switchId}
+            size="2"
+            weight="medium"
+            style={{ color: 'var(--slate-12)', display: 'block' }}
           >
-            Control whether images are sent to the LLM during web search
+            {t('workspace.webSearch.sendImages')}
+          </Text>
+          <Text size="1" style={{ color: 'var(--slate-11)', display: 'block', marginTop: 2, fontWeight: 300 }}>
+            {t('workspace.webSearch.sendImagesDescription')}
           </Text>
         </Box>
 
-        <Flex align="center" style={{ flexShrink: 0 }}>
+        <Flex align="center" style={{ flexShrink: 0, minHeight: 44 }}>
           <Switch
+            id={switchId}
             color="jade"
             size="2"
             checked={enabled}
@@ -111,7 +107,6 @@ export function SendImagesRow({
         </Flex>
       </Flex>
 
-      {/* Max images input — shown when enabled */}
       {enabled && (
         <Flex
           direction="column"
@@ -123,35 +118,39 @@ export function SendImagesRow({
             border: '1px solid var(--slate-4)',
           }}
         >
-          <Text size="1" weight="medium" style={{ color: 'var(--slate-12)' }}>
-            Maximum input images per LLM call
+          <Text as="label" size="1" weight="medium" style={{ color: 'var(--slate-12)' }}>
+            {t('workspace.webSearch.maxImages')}
+            <TextField.Root
+              type="number"
+              inputMode="numeric"
+              min={MIN_IMAGES}
+              max={MAX_IMAGES}
+              step={1}
+              value={inputValue}
+              aria-invalid={invalid}
+              aria-describedby={helpId}
+              onChange={(e) => setInputValue(e.target.value)}
+              onBlur={handleCommit}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter') (e.target as HTMLInputElement).blur();
+              }}
+              disabled={disabled}
+              style={{ maxWidth: 220, marginTop: 'var(--space-2)' }}
+            />
           </Text>
-          <TextField.Root
-            type="number"
-            min={1}
-            max={500}
-            step={1}
-            value={inputValue}
-            onChange={(e) => setInputValue(e.target.value)}
-            onBlur={handleCommit}
-            onKeyDown={(e) => {
-              if (e.key === 'Enter') {
-                (e.target as HTMLInputElement).blur();
-              }
-            }}
-            disabled={disabled}
-            style={{ maxWidth: 220 }}
-          />
-          <Text size="1" style={{ color: error ? 'var(--red-10)' : 'var(--slate-10)', fontWeight: 300 }}>
-            {error ?? 'Enter a whole number between 1 and 500'}
+          <Text
+            id={helpId}
+            size="1"
+            role={invalid ? 'alert' : undefined}
+            style={{ color: invalid ? 'var(--red-11)' : 'var(--slate-11)', fontWeight: 300 }}
+          >
+            {invalid ? t('workspace.webSearch.maxImagesInvalid') : t('workspace.webSearch.maxImagesHelp')}
           </Text>
           <Callout.Root color="amber" size="1" variant="soft">
             <Callout.Icon>
               <MaterialIcon name="warning" size={14} color="var(--amber-11)" />
             </Callout.Icon>
-            <Callout.Text>
-              Including images may increase cost and add latency to web search queries.
-            </Callout.Text>
+            <Callout.Text>{t('workspace.webSearch.imagesCostWarning')}</Callout.Text>
           </Callout.Root>
         </Flex>
       )}

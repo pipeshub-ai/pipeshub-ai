@@ -288,6 +288,15 @@ class TestCodeBlocks:
         assert block.code_metadata is not None
         assert block.code_metadata.language == "python"
 
+    def test_a_diff_fence_is_a_code_text_block(self, converter: MarkdownToBlocksConverter) -> None:
+        # The vector store packs code text blocks by line instead of by sentence; it keys on exactly this.
+        container = converter.convert("Diff:\n```diff\n@@ -1,2 +1,2 @@\n-a = 1\n+a = 2\n```\n")
+        code = [b for b in container.blocks if b.sub_type == BlockSubType.CODE]
+        assert len(code) == 1
+        assert code[0].type == BlockType.TEXT
+        assert code[0].format == DataFormat.CODE
+        assert code[0].code_metadata is not None and code[0].code_metadata.language == "diff"
+
     def test_indented_code_block_has_no_language(self, converter: MarkdownToBlocksConverter):
         container = converter.convert("    indented code\n")
         block = container.blocks[0]
@@ -893,41 +902,17 @@ class TestImages:
 
     def test_regex_data_uri_long_spaces_linear_time(self):
         """_MD_IMAGE_RE must match data URIs with long space runs in linear time."""
-        import statistics
-        import time
-
         from app.modules.parsers.markdown.markdown_to_blocks import _MD_IMAGE_RE
+        from tests.support.cpu_budget import thread_cpu
 
-        n_small = 1_000
-        n_large = 100_000
-        iterations = 7
+        text_large = f"![alt](data:image/png;base64,{' ' * 100_000})"
 
-        text_small = f"![alt](data:image/png;base64,{' ' * n_small})"
-        text_large = f"![alt](data:image/png;base64,{' ' * n_large})"
-
-        times_small = []
-        times_large = []
-        for _ in range(iterations):
-            start = time.perf_counter()
-            m_small = _MD_IMAGE_RE.search(text_small)
-            times_small.append(time.perf_counter() - start)
-
-            start = time.perf_counter()
+        with thread_cpu() as cpu:
             m_large = _MD_IMAGE_RE.search(text_large)
-            times_large.append(time.perf_counter() - start)
 
-        assert m_small is not None
         assert m_large is not None
-
-        t_small = statistics.median(times_small)
-        t_large = statistics.median(times_large)
-
-        # 100x input growth should yield at most ~200x time if linear (with overhead).
-        # Quadratic would be ~10000x. Use 500x as a generous bound.
-        assert t_large < t_small * 500 or t_large < 0.1, (
-            f"Regex appears super-linear: {n_small} chars took {t_small*1000:.2f}ms, "
-            f"{n_large} chars took {t_large*1000:.2f}ms (ratio {t_large/max(t_small, 1e-9):.0f}x)"
-        )
+        # Milliseconds when linear; backtracking over the 100 000 spaces is billions of steps (minutes).
+        assert cpu.seconds < 1.0, f"Regex appears super-linear: {cpu.seconds:.2f} s of CPU for 100 000 spaces"
 
 
 class TestBlockquotes:
@@ -1596,3 +1581,94 @@ class TestLongTextSplitting:
         assert containers
         assert len(fragments) >= 2
         assert all(len(block.data) <= 500_000 for block in fragments)
+
+
+class TestImagePayloadsLeftInText:
+    """An image that markdown cannot lift into an IMAGE block (it sits in code,
+    or after a code fence the author never closed) used to stay in a TEXT block,
+    and the validator then failed the whole record. Its payload is now replaced
+    and the record's text kept."""
+
+    @staticmethod
+    def _png_b64() -> str:
+        import base64
+
+        return base64.b64encode(b"\x89PNG\r\n\x1a\n" + bytes(range(256)) * 8).decode()
+
+    @staticmethod
+    def _validate(container: BlocksContainer) -> None:
+        from app.modules.transformers.block_container_validator import (
+            BlockContainerValidator,
+        )
+
+        BlockContainerValidator().validate(container)
+
+    @staticmethod
+    def _text(container: BlocksContainer) -> str:
+        return "\n".join(
+            b.data for b in container.blocks if b.type == BlockType.TEXT and isinstance(b.data, str)
+        )
+
+    def test_an_image_after_an_unclosed_code_fence(self, converter: MarkdownToBlocksConverter) -> None:
+        # The shape of a real GitHub issue: a ```bash fence never closed, then screenshots.
+        md = (
+            "When running a CLI command with JSON output, logs come first.\n\n"
+            "```bash\nairflow dags list -o json\n\n##Screenshots\n\n"
+            f"![Image](data:image/png;base64,{self._png_b64()})\n\n"
+            "### What you think should happen instead?\nOnly JSON on stdout."
+        )
+        container = converter.convert(md)
+        self._validate(container)
+        text = self._text(container)
+        assert "airflow dags list -o json" in text
+        assert "![Image](data:image/png;base64,[image data omitted])" in text
+        assert "Only JSON on stdout." in text
+
+    def test_the_lines_after_an_image_in_a_code_block_are_kept(
+        self, converter: MarkdownToBlocksConverter
+    ) -> None:
+        after = "a" * 64 + "\nwidth=\nkeep"
+        container = converter.convert(f"```\n{self._png_b64()}\n{after}\n```")
+        self._validate(container)
+        assert f"[image data omitted]\n{after}" in self._text(container)
+
+    def test_an_image_in_a_diff(self, converter: MarkdownToBlocksConverter) -> None:
+        md = (
+            "[added file]\n\nDiff:\n@@ -0,0 +1 @@\n"
+            f'+export default "data:image/png;base64,{self._png_b64()}"'
+        )
+        container = converter.convert(md)
+        self._validate(container)
+        assert '+export default "data:image/png;base64,[image data omitted]"' in self._text(container)
+
+    def test_an_image_in_a_fenced_code_block(self, converter: MarkdownToBlocksConverter) -> None:
+        md = f"Style:\n\n```css\n.icon{{background:url(data:image/png;base64,{self._png_b64()})}}\n```\n"
+        container = converter.convert(md)
+        self._validate(container)
+        code = [b for b in container.blocks if b.sub_type == BlockSubType.CODE]
+        assert len(code) == 1
+        assert code[0].data == ".icon{background:url(data:image/png;base64,[image data omitted])}"
+
+    def test_a_payload_longer_than_one_text_block(self, converter: MarkdownToBlocksConverter) -> None:
+        import base64
+
+        from app.modules.parsers.text_splitting import MAX_TEXT_BLOCK_CHARS
+
+        big = base64.b64encode(b"\x89PNG\r\n\x1a\n" + bytes(range(256)) * 300).decode()
+        assert len(big) > MAX_TEXT_BLOCK_CHARS
+        container = converter.convert(f"Before the fixture.\n{big}\nAfter the fixture.")
+        self._validate(container)
+        text = self._text(container)
+        assert big[1000:1100] not in text  # no chunk keeps the payload's tail
+        assert "Before the fixture." in text and "After the fixture." in text
+
+    def test_an_image_on_its_own_still_becomes_an_image_block(
+        self, converter: MarkdownToBlocksConverter
+    ) -> None:
+        uri = f"data:image/png;base64,{self._png_b64()}"
+        container = converter.convert(
+            f"Intro\n\n![Image_1]({uri})\n\nOutro", caption_map={"Image_1": uri}
+        )
+        self._validate(container)
+        images = _blocks_by_type(container, BlockType.IMAGE)
+        assert [b.data["uri"] for b in images] == [uri]

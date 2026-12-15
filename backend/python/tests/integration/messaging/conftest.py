@@ -2,15 +2,16 @@
 
 These tests need Docker services:
 
-  docker compose -f deployment/docker-compose/docker-compose.integration.messaging.yml up -d
-  cd backend/python && pytest tests/integration/messaging -m integration
+  docker compose -f deployment/docker-compose/integration/docker-compose.integration.messaging.yml up -d
+  cd backend/python && REDIS_IT_HOST=localhost KAFKA_IT_BOOTSTRAP=localhost:29192 \
+    pytest tests/integration/messaging -m integration
 
-They skip cleanly when the brokers are not reachable, so a normal unit run is
+A broker whose variable is unset is skipped, so a normal unit run is
 unaffected.
 
 Environment:
-  KAFKA_IT_BOOTSTRAP  (default: localhost:29192)
-  REDIS_IT_HOST       (default: localhost)
+  KAFKA_IT_BOOTSTRAP  (required for Kafka; the compose file's is localhost:29192)
+  REDIS_IT_HOST       (required for Redis; the compose file's is localhost)
   REDIS_IT_PORT       (default: 6389)
 """
 from __future__ import annotations
@@ -20,15 +21,16 @@ import logging
 import os
 import uuid
 from typing import TYPE_CHECKING
+from unittest.mock import patch
 
 import pytest
 
+from tests.support import it_backends
+
 if TYPE_CHECKING:
     import threading
-    from collections.abc import AsyncIterator, Callable
+    from collections.abc import AsyncIterator, Callable, Iterator
 
-KAFKA_BOOTSTRAP = os.environ.get("KAFKA_IT_BOOTSTRAP", "localhost:29192")
-REDIS_HOST = os.environ.get("REDIS_IT_HOST", "localhost")
 REDIS_PORT = int(os.environ.get("REDIS_IT_PORT", "6389"))
 
 # Real brokers are slower than the fakes; give the drain loops room without
@@ -51,34 +53,36 @@ def unique_suffix() -> str:
 @pytest.fixture(scope="session")
 async def kafka_available() -> str:
     """Bootstrap address, or skip the module if no broker answers."""
+    kafka_bootstrap = it_backends.endpoint("KAFKA_IT_BOOTSTRAP")
     aiokafka = pytest.importorskip("aiokafka", reason="aiokafka not installed")
-    client = aiokafka.AIOKafkaProducer(bootstrap_servers=KAFKA_BOOTSTRAP)
+    client = aiokafka.AIOKafkaProducer(bootstrap_servers=kafka_bootstrap)
     try:
         await asyncio.wait_for(client.start(), timeout=15.0)
     except Exception as exc:
-        pytest.skip(f"Kafka not available at {KAFKA_BOOTSTRAP} — {exc}")
+        pytest.skip(f"Kafka not available at {kafka_bootstrap} — {exc}")
     finally:
         try:
             await client.stop()
         except Exception:
             pass
-    return KAFKA_BOOTSTRAP
+    return kafka_bootstrap
 
 
 @pytest.fixture(scope="session")
 async def redis_available() -> tuple[str, int]:
     """Host/port, or skip the module if no Redis answers."""
+    redis_host = it_backends.endpoint("REDIS_IT_HOST")
     pytest.importorskip("redis", reason="redis package not installed")
     from redis.asyncio import Redis
 
-    client = Redis(host=REDIS_HOST, port=REDIS_PORT, decode_responses=True)
+    client = Redis(host=redis_host, port=REDIS_PORT, decode_responses=True)
     try:
         await asyncio.wait_for(client.ping(), timeout=10.0)
     except Exception as exc:
-        pytest.skip(f"Redis not available at {REDIS_HOST}:{REDIS_PORT} — {exc}")
+        pytest.skip(f"Redis not available at {redis_host}:{REDIS_PORT} — {exc}")
     finally:
         await client.aclose()
-    return REDIS_HOST, REDIS_PORT
+    return redis_host, REDIS_PORT
 
 
 async def create_kafka_topic(bootstrap: str, topic: str, partitions: int) -> None:
@@ -212,3 +216,73 @@ async def stop_mid_flight(consumer, gate: threading.Event, parked: list[str]) ->
     finally:
         gate.set()
         await (stopping if stopping is not None else consumer.stop())
+
+
+async def wait_until_held(seen: list[str], parked: list[str]) -> None:
+    """Wait for a ``held_handler`` consumer to settle: some records indexed,
+    the rest parked or still on the broker, and nothing left in motion."""
+    loop = asyncio.get_running_loop()
+    deadline = loop.time() + DRAIN_TIMEOUT_SECONDS
+    while not parked:
+        if loop.time() > deadline:
+            raise AssertionError("no record was ever held")
+        await asyncio.sleep(0.05)
+    settled_at, count = loop.time(), len(seen)
+    while loop.time() - settled_at < 1.0:
+        await asyncio.sleep(0.1)
+        if len(seen) != count:
+            settled_at, count = loop.time(), len(seen)
+
+
+class OneTopicProducer:
+    """Sends events addressed to the production topic to this test's own."""
+
+    def __init__(self, inner, topic: str) -> None:
+        self._inner = inner
+        self._topic = topic
+
+    async def send_event(self, topic: str, event_type: str, payload: dict, key: str | None = None) -> bool:
+        return await self._inner.send_event(
+            topic=self._topic, event_type=event_type, payload=payload, key=key
+        )
+
+
+async def run_stranded_sweep(graph, producer, consumer, topic: str, *, hours_later: float, org_id: str = "org-1") -> int:
+    """The real stranded-record sweep, asking ``consumer`` what is still
+    waiting on ``topic``, run as if ``hours_later`` hours had gone by since."""
+    from app import indexing_main
+    from app.utils.time_conversion import get_epoch_timestamp_in_ms
+
+    async def run_coordination(coro):  # noqa: ANN202
+        return await coro
+
+    def later() -> int:
+        return get_epoch_timestamp_in_ms() + int(hours_later * 3600 * 1000)
+
+    with patch.object(indexing_main, "get_epoch_timestamp_in_ms", later):
+        return await indexing_main._republish_stranded_records(
+            graph_provider=graph,
+            logger=logging.getLogger("it-sweep"),
+            producer=producer,
+            run_coordination=run_coordination,
+            concurrency_manager=None,
+            page_size=100,
+            org_id=org_id,
+            read_backlog=lambda: consumer.lane_backlog(topic),
+        )
+
+
+@pytest.fixture
+def signing(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
+    """Producers sign their messages and consumers verify them, so a delivery carries the envelope event id."""
+    from app.core import envelope
+
+    key = envelope.derive_key("messaging-it-envelope-secret")
+    monkeypatch.setenv("ENVELOPE_SIGN", "true")
+
+    async def keys() -> tuple[bytes]:
+        return (key,)
+
+    envelope.configure(keys, key)
+    yield
+    envelope.configure(None)

@@ -1,18 +1,22 @@
 import { injectable, inject } from 'inversify'
 import { Response, NextFunction } from 'express'
-import { Logger } from '../../../libs/services/logger.service'
 import { DEFAULT_EXPIRY_DAYS, PatService } from '../services/pat.service'
 import { ScopeValidatorService } from '../services/scope.validator.service'
-import { CreatePatRequest } from '../types/oauth.types'
+import { CreatePatRequest, UpdatePatKnowledgeLimitBody } from '../types/oauth.types'
 import { AuthenticatedUserRequest } from '../../../libs/middlewares/types'
-import { recordEvent } from '../../../libs/services/telemetry/event-buffer'
-import { domainFromEmail } from '../../../libs/services/telemetry/identity'
-import { recordServiceActivity } from '../../../libs/services/telemetry/modules/activity-metrics'
+import { currentOrgContext } from '../../../libs/context/orgContext';
+import { knowledgeLimitSize } from '../types/knowledge_limit';
+import { isUserOrgAdmin } from '../../user_management/services/user-admin.service';
+import {
+  clientTags,
+  domainFromEmail,
+  recordEvent,
+  recordServiceActivity,
+} from '../../../libs/services/telemetry/telemetry-impl'
 
 @injectable()
 export class PatController {
   constructor(
-    @inject('Logger') private logger: Logger,
     @inject('PatService') private patService: PatService,
     @inject('ScopeValidatorService')
     private scopeValidatorService: ScopeValidatorService,
@@ -22,7 +26,8 @@ export class PatController {
    * Create a new personal access token for the calling user.
    *
    * Deliberately not admin-gated — any authenticated org member can mint
-   * their own PAT, unlike OAuth-app scope selection.
+   * their own PAT. The scopes it may carry depend on the caller's role
+   * (see `PatService.getAllowedScopes`).
    */
   async createToken(
     req: AuthenticatedUserRequest,
@@ -42,12 +47,6 @@ export class PatController {
         data,
       )
 
-      this.logger.info('Personal access token created via API', {
-        orgId,
-        userId,
-        name: data.name,
-      })
-
       // Activation signal: a token is the first step of every programmatic
       // path (MCP clients, SDKs). Scopes are counted, not listed.
       const email = req.user?.email as string | undefined
@@ -56,8 +55,9 @@ export class PatController {
         userId,
         domain: domainFromEmail(email),
         scope_count: token.scopes.length,
-        // The lifetime the token was actually minted with ('never' stays 'never').
+        // The lifetime the token was actually minted with.
         expiry_days: data.expiryDays ?? DEFAULT_EXPIRY_DAYS,
+        ...clientTags(req.headers),
       })
       recordServiceActivity('pat_created', {
         org: orgId,
@@ -110,12 +110,6 @@ export class PatController {
 
       await this.patService.revokeToken(orgId, userId, tokenId, reason)
 
-      this.logger.info('Personal access token revoked via API', {
-        orgId,
-        userId,
-        tokenId,
-      })
-
       res.json({ message: 'Personal access token revoked successfully' })
     } catch (error) {
       next(error)
@@ -123,18 +117,61 @@ export class PatController {
   }
 
   /**
-   * List the scopes a new personal access token can be granted — the
-   * org's configured MCP scope set, with human-readable labels for the
-   * picker UI.
+   * Change what one of the caller's own personal access tokens may see.
+   * The token keeps its secret; the new limit applies to its next request.
    */
-  async listScopes(
-    _req: AuthenticatedUserRequest,
+  async updateKnowledgeLimit(
+    req: AuthenticatedUserRequest,
     res: Response,
     next: NextFunction,
   ): Promise<void> {
     try {
-      const mcpScopes = await this.patService.getDefaultScopes()
-      const scopes = this.scopeValidatorService.getScopeDefinitions(mcpScopes)
+      const orgId = String(currentOrgContext().orgId);
+      const userId = String(req.user?.userId ?? '');
+      const tokenId = req.params.tokenId ?? '';
+      // Validated by updatePatKnowledgeLimitSchema before this runs.
+      const { knowledgeLimit } = req.body as UpdatePatKnowledgeLimitBody;
+      const token = await this.patService.updateKnowledgeLimit(
+        orgId,
+        userId,
+        tokenId,
+        knowledgeLimit,
+      );
+      // A record of who changed a token's reach. Items are counted, never named.
+      recordEvent('pat_access_changed', {
+        orgId,
+        userId,
+        domain: domainFromEmail(req.user?.email as string | undefined),
+        limited: knowledgeLimit !== null,
+        item_count: knowledgeLimitSize(knowledgeLimit),
+        ...clientTags(req.headers),
+      });
+      res.json({ token });
+    } catch (error) {
+      next(error);
+    }
+  }
+
+  /**
+   * List the scopes the caller may grant a new personal access token (see
+   * `PatService.getAllowedScopes`), with human-readable labels for the
+   * picker UI.
+   */
+  async listScopes(
+    req: AuthenticatedUserRequest,
+    res: Response,
+    next: NextFunction,
+  ): Promise<void> {
+    try {
+      const isAdmin = await isUserOrgAdmin(
+        String(req.user?.userId ?? ''),
+        String(currentOrgContext().orgId),
+      );
+      // offline_access is accepted but not offered: a PAT never gets a refresh token.
+      const allowed = (await this.patService.getAllowedScopes(isAdmin)).filter(
+        (s) => s !== 'offline_access',
+      );
+      const scopes = this.scopeValidatorService.getScopeDefinitions(allowed);
 
       res.json({ scopes })
     } catch (error) {
@@ -185,12 +222,6 @@ export class PatController {
         typeof req.body?.reason === 'string' ? req.body.reason : undefined
 
       await this.patService.adminRevokeToken(orgId, adminUserId, tokenId, reason)
-
-      this.logger.info('Personal access token revoked by admin via API', {
-        orgId,
-        adminUserId,
-        tokenId,
-      })
 
       res.json({ message: 'Personal access token revoked successfully' })
     } catch (error) {

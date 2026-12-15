@@ -1,110 +1,136 @@
 import asyncio
 import json
 import logging
-import os
-import random
 import re
-from collections.abc import AsyncGenerator
+from collections.abc import AsyncGenerator, Callable, Mapping
+from functools import cache
 from typing import (
     Any,
     TypeVar,
 )
 
 import aiohttp
-from fastapi import HTTPException
 from fastapi.responses import StreamingResponse
 from langchain_anthropic import ChatAnthropic
 from langchain_aws import ChatBedrock, ChatBedrockConverse
+from langchain_core.exceptions import OutputParserException
 from langchain_core.language_models.chat_models import BaseChatModel
-from langchain_core.messages import AIMessage, BaseMessage, HumanMessage, ToolMessage
+from langchain_core.messages import AIMessage, BaseMessage, HumanMessage
+from langchain_core.runnables import Runnable, RunnableConfig
 from langchain_google_genai import ChatGoogleGenerativeAI
 from langchain_mistralai import ChatMistralAI
 from langchain_openai import AzureChatOpenAI, ChatOpenAI
 from pydantic import BaseModel, ValidationError
 
+from app.agent_loop_lib.transport.provider_conflicts import (
+    refused_cache_params,
+)
+from app.agents.agent_loop.error_classification import classify_exception
+from app.agents.agent_loop.prompt_cache import (
+    CacheStrategy,
+    NoCacheStrategy,
+    forget_cache_params,
+    without_cache_markers,
+)
+from app.config.constants.arangodb import sanitize_content_type
 from app.config.constants.http_status_code import HttpStatusCode
-from app.connectors.core.base.error.stream_errors import map_source_status
-from app.modules.agents.qna.reference_data import normalize_reference_data_items
-from app.modules.parsers.excel.prompt_template import RowDescriptions
-from app.modules.retrieval.retrieval_service import RetrievalService
-from app.modules.transformers.blob_storage import BlobStorage
+from app.connectors.core.base.error.stream_errors import (
+    map_source_status,
+    not_downloadable,
+)
+from app.exceptions.non_retryable import NonRetryableError
+from app.modules.retrieval import degraded_notice
+from app.services.ai_models.discovery.catalog import lookup_catalog
+from app.services.llm_gateway.gateway import Invocable, get_llm_gateway, provider_key
+from app.services.llm_gateway.wire import forget_last_request
 from app.utils.aimodels import coerce_message_content_to_text
-from app.utils.chat_helpers import (
-    CitationRefMapper,
-    build_message_content_array,
-    count_tokens,
-    flattened_result_sort_key,
-    get_flattened_results,
-    record_to_message_content,
+
+# The sanitizer lives in app.utils.answer_links (imports only ``re``); its names stay importable from here.
+from app.utils.answer_links import (
+    _flatten_unusable_markdown_links as _flatten_unusable_markdown_links,
+)
+from app.utils.answer_links import (
+    _strip_llm_authored_markers as _strip_llm_authored_markers,
+)
+from app.utils.answer_links import (
+    link_workspace_files as link_workspace_files,
+)
+from app.utils.answer_links import (
+    strip_llm_authored_markers_in_parts as strip_llm_authored_markers_in_parts,
 )
 from app.utils.citations import (
     detect_hallucinated_citation_urls,
     normalize_citations_and_chunks,
-    normalize_citations_and_chunks_for_agent,
+    normalize_citations_and_chunks_for_agent,  # noqa: F401  # tests patch this module attribute
 )
-from app.utils.concurrency import indexing_llm_slot
+
+# The trailer parser lives in app.utils.confidence_trailer (imports only ``re``); its names stay importable from here.
+from app.utils.confidence_trailer import (
+    _CONFIDENCE_LINE_RE as _CONFIDENCE_LINE_RE,
+)
+from app.utils.confidence_trailer import (
+    _canonical_confidence_level as _canonical_confidence_level,
+)
+from app.utils.confidence_trailer import (
+    _is_horizontal_rule as _is_horizontal_rule,
+)
+from app.utils.confidence_trailer import (
+    parse_confidence_from_answer as parse_confidence_from_answer,
+)
+from app.utils.confidence_trailer import (
+    strip_partial_confidence_trailer as strip_partial_confidence_trailer,
+)
+from app.utils.error_class import log_failure
 from app.utils.filename_utils import sanitize_filename_for_content_disposition
-from app.utils.indexing_metrics import note_llm_call, note_rate_limit_retry
+from app.utils.is_truncated import TruncatedReplyError, is_truncated
+from app.utils.llm import LLMUnavailableError
 from app.utils.logger import create_logger
-from app.utils.tool_handlers import ContentHandler, ToolHandlerRegistry
+from app.utils.message_chunks import merge_message_chunks_off_loop
+from app.utils.opik import get_llm_invoke_config, get_opik_tracer
+from app.utils.url_fetcher import private_addresses_blocked
+from app.utils.url_redaction import has_signature_query, redact_urls_in_text
 
 CITE_BLOCK_RE = re.compile(r'(?:\s*\[[^\]]*\]\([^\)]*\))+')
-INCOMPLETE_CITE_RE = re.compile(r'\[[^\]]*(?:\]\([^\)]*)?$')
+# search() tries every "[", so a scan stops at the next one: the last "[" before an unfinished
+# citation decides the answer, and scanning on from each earlier one takes quadratic time.
+INCOMPLETE_CITE_RE = re.compile(r'\[[^\[\]]*(?:\]\([^)\[]*(?:\[[^)\[]*){0,8})?$')
 logger = create_logger("streaming")
 
-opik_tracer = None
-api_key = os.getenv("OPIK_API_KEY")
-workspace = os.getenv("OPIK_WORKSPACE")
-if api_key and workspace:
-    try:
-        from opik.integrations.langchain import OpikTracer
-        opik_tracer = OpikTracer()
-    except Exception as e:
-        logger.warning(f"Error configuring Opik: {e}")
-else:
-    logger.info("OPIK_API_KEY and/or OPIK_WORKSPACE not set. Skipping Opik configuration.")
+# Re-export for tests that patch app.utils.streaming.opik_tracer
+opik_tracer = get_opik_tracer()
+
 
 MAX_TOKENS_THRESHOLD = 80000
 TOOL_EXECUTION_TOKEN_RATIO = 0.5
 MAX_REFLECTION_RETRIES_DEFAULT = 2
 MAX_CITATION_REFLECTION_RETRIES = 2
 MAX_TOOL_HOPS = 6
-MAX_RATE_LIMIT_RETRIES = 3
-_RATE_LIMIT_MARKERS = ("rate limit", "rate_limit", "429", "too many requests", "quota exceeded")
 
 
-def _is_rate_limit_error(exc: Exception) -> bool:
-    if getattr(exc, "status_code", None) == HttpStatusCode.TOO_MANY_REQUESTS.value:
-        return True
-    message = str(exc).lower()
-    return any(marker in message for marker in _RATE_LIMIT_MARKERS)
+async def _ainvoke_throttled(
+    runnable: Invocable,
+    messages: list[Any],
+    config: dict | None = None,
+    *,
+    provider: str | None = None,
+    call_timeout: float | None = None,
+    call_kwargs: Mapping[str, Any] | None = None,
+) -> Any:  # noqa: ANN401
+    """Invoke through the indexing LLM gateway: its process-wide cap, the provider's breaker, a
+    ceiling on hangs and jittered 429 retries outside the permit.
 
-
-async def _ainvoke_throttled(llm: BaseChatModel, messages: list[Any]) -> Any:  # noqa: ANN401
-    """Invoke *llm*, holding a slot in the process-wide indexing budget.
-
-    Retries rate-limit errors with jittered backoff. The jitter matters more than the
-    retry: LangChain's own ``max_retries`` has none, so concurrent row batches that get
-    429ed all retry in lockstep.
+    ``provider`` names the base model (a structured-output wrapper hides it); it defaults to
+    ``runnable``'s own. ``call_timeout`` bounds each provider call once the permit is held;
+    waiting for the permit is backpressure, not a hung call, so it is never timed. A timeout
+    is raised as ``TimeoutError``, not retried.
     """
-    delay = 0.0
-    for attempt in range(MAX_RATE_LIMIT_RETRIES):
-        async with indexing_llm_slot():
-            try:
-                result = await llm.ainvoke(messages)
-                note_llm_call()
-                return result
-            except Exception as e:
-                if not _is_rate_limit_error(e) or attempt == MAX_RATE_LIMIT_RETRIES - 1:
-                    raise
-                note_rate_limit_retry()
-                delay = 2 ** attempt + random.uniform(0, 1)
-        logger.warning(
-            f"Rate limited (attempt {attempt + 1}/{MAX_RATE_LIMIT_RETRIES}), "
-            f"retrying in {delay:.1f}s"
-        )
-        # Sleep outside the slot so a backing-off call does not occupy the budget.
-        await asyncio.sleep(delay)
+    kwargs = dict(call_kwargs or {})
+    if config:
+        kwargs["config"] = config
+    return await get_llm_gateway().invoke(
+        runnable, messages, provider=provider or provider_key(runnable), timeout=call_timeout, **kwargs
+    )
+
 
 def _build_citation_reflection_message(
     hallucinated_urls: list[str],
@@ -180,15 +206,19 @@ async def stream_content(
     log_parts.append(f"File path: {file_path_info}")
     log_prefix = " | ".join(log_parts)
 
-    # Log truncated presigned URL for debugging (first 150 chars to see structure)
-    logger.debug(f"Fetching presigned URL (truncated): {signed_url[:150]}...")
+    # Never the query: it carries the signature.
+    logger.debug(f"Fetching presigned URL: {file_path_info}")
 
     try:
         # Use a timeout to prevent hanging requests
-        timeout = aiohttp.ClientTimeout(total=300, connect=10)
+        # No total limit: it would cut off a large file that is still downloading.
+        timeout = aiohttp.ClientTimeout(total=None, connect=10, sock_read=60)
 
-        # Create session - AWS presigned URLs must be used exactly as generated
-        async with aiohttp.ClientSession(timeout=timeout) as session:
+        # The URL comes from the source, whose address a user chose: it gets the deployment's
+        # rule for such hosts. Presigned URLs must be used exactly as generated.
+        from app.connectors.sources.web.address_guard import create_guarded_session
+
+        async with create_guarded_session(allow_private=not private_addresses_blocked(), timeout=timeout) as session:
             # Make request - presigned URLs include all necessary authentication in the URL itself
             # We don't modify headers to avoid breaking the signature
             async with session.get(
@@ -201,8 +231,8 @@ async def stream_content(
                     try:
                         error_body = await response.text()
                         if error_body:
-                            # Truncate long error messages
-                            error_details = f" | Error details: {error_body[:500]}"
+                            # A source may echo the presigned URL, whose query is a credential.
+                            error_details = f" | Error details: {redact_urls_in_text(error_body)[:500]}"
                     except Exception:
                         pass
 
@@ -228,6 +258,12 @@ async def stream_content(
                         logger.error(
                             f"❌ HTTP {response.status}: Failed to fetch file content. {log_prefix}{error_details}"
                         )
+                    if response.headers.get("x-ms-error-code") == "BlobArchived":
+                        raise not_downloadable(
+                            "This file is in the Archive tier in Azure. Rehydrate it to the Hot or "
+                            "Cool tier to read it.",
+                            connector=connector,
+                        )
                     # error_details stays in the log: it can contain presigned
                     # URL internals and bucket names.
                     raise map_source_status(
@@ -246,7 +282,8 @@ async def stream_content(
         ) from e
     except aiohttp.ClientError as e:
         logger.error(
-            f"❌ NETWORK ERROR: Failed to fetch file content from signed URL: {str(e)} | {log_prefix}"
+            # Only the type: the message of a redirect or URL error holds the whole signed URL.
+            f"❌ NETWORK ERROR: Failed to fetch file content from signed URL: {type(e).__name__} | {log_prefix}"
         )
         raise map_source_status(
             HttpStatusCode.BAD_GATEWAY.value, connector=connector
@@ -294,14 +331,14 @@ async def stream_with_eager_first_chunk(
 
     Chunks may be `str` as well as `bytes` — Starlette encodes either.
     """
-    aiter = source.__aiter__()
+    source_iter = source.__aiter__()
     try:
-        first = await aiter.__anext__()
+        first = await source_iter.__anext__()
     except StopAsyncIteration:
         await _aclose(source)
         async def _empty() -> AsyncGenerator[bytes | str, None]:
             return
-            yield b""  # noqa: unreachable — marks function as async generator
+            yield b""  # unreachable; makes this an async generator
         return _empty()
     except Exception:
         await _aclose(source)
@@ -313,7 +350,7 @@ async def stream_with_eager_first_chunk(
         # session. Starlette never closes `body_iterator` itself.
         try:
             yield first
-            async for chunk in aiter:
+            async for chunk in source_iter:
                 yield chunk
         finally:
             await _aclose(source)
@@ -357,7 +394,7 @@ def create_stream_record_response(
     if additional_headers:
         headers.update(additional_headers)
 
-    media_type = mime_type if mime_type else "application/octet-stream"
+    media_type = sanitize_content_type(mime_type) or "application/octet-stream"
 
     return StreamingResponse(
         content_stream,
@@ -419,7 +456,9 @@ def _stringify_content(content: str | list | dict | None) -> str:
         # Fallback to stringification for other types
         return str(content)
 
-async def aiter_llm_stream(llm, messages,parts=None) -> AsyncGenerator[str | dict, None]:
+async def aiter_llm_stream(
+    llm: BaseChatModel, messages: list[Any], parts: list[Any] | None = None,
+) -> AsyncGenerator[str | dict, None]:
     """Async iterator for LLM streaming that normalizes content to text.
 
     The LLM provider may return content as a string or a list of content parts
@@ -428,57 +467,60 @@ async def aiter_llm_stream(llm, messages,parts=None) -> AsyncGenerator[str | dic
     """
     if parts is None:
         parts = []
-    config = {"callbacks": [opik_tracer]} if opik_tracer is not None else {}
-    try:
-        if hasattr(llm, "astream"):
-            # Fix #1710: Manual iteration to catch per-chunk ValidationError
-            # when providers like LiteLLM send role=None on non-first chunks
-            astream_iter = llm.astream(messages, config=config).__aiter__()
-            while True:
-                try:
-                    part = await astream_iter.__anext__()
-                except StopAsyncIteration:
-                    break
-                except ValidationError as e:
-                    # Only suppress the specific validation error related to 'role'
-                    if "role" in str(e).lower():
-                        logger.warning(
-                            f"Skipping chunk due to validation error "
-                            f"(likely role=None from provider): {e}"
-                        )
-                        continue
-                    # Re-raise other validation errors to avoid hiding unexpected issues.
-                    raise
-
-                if not part:
+    config = get_llm_invoke_config(llm)
+    # Keep streaming.opik_tracer in sync for tests that patch this module attr.
+    if opik_tracer is not None:
+        callbacks = list(config.get("callbacks") or [])
+        if all(cb is not opik_tracer for cb in callbacks):
+            callbacks.append(opik_tracer)
+        config = {"callbacks": callbacks}
+    if hasattr(llm, "astream"):
+        # Fix #1710: Manual iteration to catch per-chunk ValidationError
+        # when providers like LiteLLM send role=None on non-first chunks
+        astream_iter = llm.astream(messages, config=config).__aiter__()
+        while True:
+            try:
+                part = await astream_iter.__anext__()
+            except StopAsyncIteration:
+                break
+            except ValidationError as e:
+                # Only suppress the specific validation error related to 'role'
+                if "role" in str(e).lower():
+                    # Type only: pydantic's text quotes the rejected chunk, the model's output.
+                    logger.warning(
+                        "Skipping chunk due to validation error (likely role=None from provider)",
+                        extra={"error_type": type(e).__name__},
+                    )
                     continue
-                parts.append(part)
+                # Re-raise other validation errors to avoid hiding unexpected issues.
+                raise
 
-                if isinstance(part, dict):
-                    yield part
-                    continue
-                else:
-                    content = getattr(part, "content", None)
-                text = _stringify_content(content)
-                if text:
-                    yield text
-        else:
-            logger.info("Using non-streaming mode")
-            response = await llm.ainvoke(messages, config=config)
-            content = getattr(response, "content", response)
-            parts.append(response)
+            if not part:
+                continue
+            parts.append(part)
 
-            if isinstance(content, dict):
-                yield content
+            if isinstance(part, dict):
+                yield part
+                continue
             else:
-                text = _stringify_content(content)
-                if text:
-                    yield text
-                else:
-                    logger.info("No content found in response")
-    except Exception as e:
-        logger.error(f"Error in aiter_llm_stream: {str(e)}", exc_info=True)
-        raise
+                content = getattr(part, "content", None)
+            text = _stringify_content(content)
+            if text:
+                yield text
+    else:
+        logger.info("Using non-streaming mode")
+        response = await llm.ainvoke(messages, config=config)
+        content = getattr(response, "content", response)
+        parts.append(response)
+
+        if isinstance(content, dict):
+            yield content
+        else:
+            text = _stringify_content(content)
+            if text:
+                yield text
+            else:
+                logger.info("No content found in response")
 
 # Configuration for Qdrant limits based on context length.
 VECTOR_DB_LIMIT_TIERS = [
@@ -521,106 +563,6 @@ def extract_json_from_string(input_string: str) -> "dict[str, Any]":
         return json.loads(json_str)
     except json.JSONDecodeError as e:
         raise ValueError(f"Invalid JSON structure: {e}") from e
-
-
-# The confidence trailer asked for by `agent_loop/prompt_builder.py`'s
-# `_ANSWER_CONFIDENCE` and `modules/qna/prompt_templates.py`. Matched leniently
-# because a trailer that fails to parse is not a missing indicator — it is the
-# raw `Confidence: High` line rendered to the user as part of the answer. Models
-# routinely drop the `---` rule entirely, bold the label (`**Confidence:** High`),
-# or separate with a dash, so the rule is optional and emphasis is skipped
-# wherever it can appear.
-_CONFIDENCE_LINE_RE = re.compile(
-    r"^[ \t*_]*confidence(?:[ \t]+(?:level|score))?[ \t*_]*[:\-\u2013][ \t*_]*"
-    r"(very[ \t]+high|high|medium|low)[ \t*_]*[.!]?[ \t*_]*$",
-    re.IGNORECASE,
-)
-
-# Every shape `_CONFIDENCE_LINE_RE` accepts, with emphasis/whitespace squashed
-# out, so a streaming caller can ask "could this line still become a trailer?"
-# by prefix — `re` has no partial-match mode.
-_CONFIDENCE_TRAILER_FORMS = tuple(
-    f"confidence{separator}{level}"
-    for separator in (":", "-", "\u2013", "level:", "score:")
-    for level in ("veryhigh", "high", "medium", "low")
-)
-_EMPHASIS_AND_SPACE_RE = re.compile(r"[*_\s]+")
-
-
-def _canonical_confidence_level(raw: str) -> str:
-    """`"very  high"` / `"HIGH"` -> `"Very High"` / `"High"`, so the frontend
-    gets one spelling regardless of how the model cased or spaced it."""
-    return " ".join(word.capitalize() for word in raw.split())
-
-
-def _is_horizontal_rule(line: str) -> bool:
-    """A markdown rule line (`---`, `***`, `___`) including the partial forms a
-    streaming caller sees (`-`, `--`). A `- item` bullet has other characters,
-    so it never matches."""
-    stripped = line.strip()
-    return bool(stripped) and not stripped.strip("-*_ \t")
-
-
-def parse_confidence_from_answer(answer: str) -> tuple[str, str | None]:
-    """Split the trailing confidence line (plus the optional markdown rule above
-    it) off `answer`, returning `(clean_answer, level)`. `level` is `None` and
-    `answer` comes back untouched when the last non-blank line is not a
-    confidence line — the trailer only counts at the very end, never mid-body."""
-    lines = answer.split("\n")
-    end = len(lines)
-    while end > 0 and not lines[end - 1].strip():
-        end -= 1
-    if end == 0:
-        return answer, None
-
-    match = _CONFIDENCE_LINE_RE.match(lines[end - 1])
-    if match is None:
-        return answer, None
-
-    cut = end - 1
-    while cut > 0 and not lines[cut - 1].strip():
-        cut -= 1
-    if cut > 0 and _is_horizontal_rule(lines[cut - 1]):
-        cut -= 1
-    return "\n".join(lines[:cut]).rstrip(), _canonical_confidence_level(match.group(1))
-
-
-def _could_become_confidence_line(line: str) -> bool:
-    """True when `line` is the start of a confidence line, complete or not:
-    `""`, `"Conf"`, `"**Confidence:"`, `"Confidence: Med"`, ..."""
-    squashed = _EMPHASIS_AND_SPACE_RE.sub("", line).lower().rstrip(".!")
-    return not squashed or any(form.startswith(squashed) for form in _CONFIDENCE_TRAILER_FORMS)
-
-
-def strip_partial_confidence_trailer(text: str) -> str:
-    """Hide a still-being-generated confidence trailer.
-
-    `parse_confidence_from_answer` only matches the COMPLETE trailer, which is
-    all a caller finalizing a finished answer needs. A caller streaming the
-    model's own tokens live (`agent_loop/answer_streamer.py`) sees the trailer
-    arrive a few characters at a time and would flash every partial state on
-    screen, so it also has to drop the incomplete forms.
-
-    Only the final line is considered (plus a rule/blank lines above it), and
-    only while it could still become a confidence line — real content after a
-    rule, or a `- ` list item, is left alone.
-    """
-    lines = text.split("\n")
-    cut = len(lines) - 1
-    if _could_become_confidence_line(lines[cut]):
-        while cut > 0 and not lines[cut - 1].strip():
-            cut -= 1
-        if cut > 0 and _is_horizontal_rule(lines[cut - 1]):
-            cut -= 1
-    elif not _is_horizontal_rule(lines[cut]):
-        return text
-
-    # Nothing but trailing whitespace so far — no trailer to hide yet, and
-    # trimming it would churn the streamed text on every newline token.
-    if all(not line.strip() for line in lines[cut:]):
-        return text
-    return "\n".join(lines[:cut]).rstrip()
-
 
 
 async def handle_simple_mode(
@@ -675,12 +617,12 @@ async def handle_simple_mode(
 
                 yield {
                     "event": "complete",
-                    "data": {
+                    "data": degraded_notice.flag({
                         "answer": normalized,
                         "citations": cites,
                         "reason": None,
                         "confidence": confidence,
-                    },
+                    }),
                 }
                 return
         except Exception as e:
@@ -692,102 +634,6 @@ async def handle_simple_mode(
             ref_to_url=ref_to_url, web_records=web_records,chat_mode=chat_mode,
         ):
             yield event
-
-
-# Markers the frontend interprets as artifact / download cards. These are
-# authored ONLY by the backend (this function) — if an answer from the LLM
-# happens to contain the same syntax (directly or via prompt injection from
-# RAG content), the frontend would render attacker-controlled download cards
-# pointing at arbitrary URLs. Strip any pre-existing matches before we append
-# our own, trusted markers.
-_LLM_ARTIFACT_MARKER_RE = re.compile(
-    r"::artifact\[[^\]]+\]\([^)]+\)\{[^}]*\}",
-)
-# Mid-form: `::artifact[name]{meta}` — has the `{meta}` block but no `(url)`.
-_LLM_ARTIFACT_NO_URL_MARKER_RE = re.compile(
-    r"::artifact\[[^\]]+\]\{[^}]*\}",
-)
-# Short-form variant LLMs sometimes hallucinate (no `(url){meta}` block).
-_LLM_ARTIFACT_SHORT_MARKER_RE = re.compile(
-    r"::artifact\[[^\]]+\](?:\([^)]*\))?(?!\{)",
-)
-_LLM_DOWNLOAD_MARKER_RE = re.compile(
-    r"::download_conversation_task\[[^\]]+\]\([^)]+\)",
-)
-
-# A real, clickable download is ALWAYS delivered via the `::artifact`
-# marker this module appends below — never authored by the model itself.
-# When a generation step doesn't actually deliver a file (e.g. `run_code`
-# wrote outside `$OUTPUT_DIR`, or failed silently) a model can still hand-
-# write an ordinary markdown link like "[Download the report]
-# (sandbox://report.pdf)" claiming success anyway. The frontend's
-# `rehype-sanitize` schema only allows `http`/`https`/`mailto` hrefs
-# (`answer-content.tsx`) and drops anything else outright, so such a link
-# renders styled (colored, underlined) but is inert — worse than plain
-# text since it visually promises something that doesn't work. Flatten
-# markdown links to plain text (dropping the link, keeping the words) only
-# when the URL has an EXPLICIT non-allowed scheme — a genuine citation or
-# search-result link the model quotes always carries a real absolute
-# http(s) URL, and a same-origin relative link (no scheme at all) is left
-# untouched since the sanitizer renders those as-is.
-_MARKDOWN_LINK_RE = re.compile(r"\[([^\]]*)\]\(([^)]*)\)")
-_URL_SCHEME_RE = re.compile(r"^([a-zA-Z][a-zA-Z0-9+.\-]*):")
-_ALLOWED_LINK_SCHEMES = frozenset({"http", "https", "mailto"})
-
-
-def _flatten_unusable_markdown_links(answer: str) -> str:
-    if not answer or "](" not in answer:
-        return answer
-
-    def _flatten_if_unusable(match: "re.Match[str]") -> str:
-        text, url = match.group(1), match.group(2).strip()
-        scheme_match = _URL_SCHEME_RE.match(url)
-        if scheme_match is None or scheme_match.group(1).lower() in _ALLOWED_LINK_SCHEMES:
-            return match.group(0)
-        return text
-
-    return _MARKDOWN_LINK_RE.sub(_flatten_if_unusable, answer)
-
-
-def _strip_llm_authored_markers(answer: str) -> str:
-    """Remove any LLM-authored artifact / download markers from *answer*,
-    and flatten any hand-written markdown link the model composed with a
-    URL scheme the frontend would render as dead (see
-    `_flatten_unusable_markdown_links`).
-
-    The frontend's marker parser runs against the full saved message, so a
-    marker anywhere in the stream is a URL-spoofing primitive. We drop them
-    before the backend appends its own known-good markers.
-    """
-    if not answer:
-        return answer
-    stripped = _LLM_ARTIFACT_MARKER_RE.sub("", answer)
-    stripped = _LLM_ARTIFACT_NO_URL_MARKER_RE.sub("", stripped)
-    stripped = _LLM_ARTIFACT_SHORT_MARKER_RE.sub("", stripped)
-    stripped = _LLM_DOWNLOAD_MARKER_RE.sub("", stripped)
-    stripped = _flatten_unusable_markdown_links(stripped)
-    return stripped
-
-
-def strip_llm_authored_markers_in_parts(parts: list | None) -> None:
-    """Sanitize every `text` part of a transcript in place, recursing into
-    `sub_agent` children.
-
-    :func:`_append_task_markers` only sanitizes the answer string, but the
-    activity timeline renders every OTHER text part as raw markdown with no
-    marker parsing (`agent-activity.tsx`). A marker the model copied out of
-    an earlier turn — they are persisted in message content, so they are in
-    its context — therefore surfaces there verbatim: literal
-    ``::artifact[...]`` text plus an anchor whose ``record:`` href no
-    browser can follow.
-    """
-    for part in parts or []:
-        if not isinstance(part, dict):
-            continue
-        if part.get("type") == "sub_agent":
-            strip_llm_authored_markers_in_parts(part.get("parts"))
-        elif part.get("type") == "text" and part.get("content"):
-            part["content"] = _strip_llm_authored_markers(part["content"])
 
 
 def _append_task_markers(answer: str, conversation_tasks: list | None) -> str:
@@ -822,28 +668,17 @@ def _append_task_markers(answer: str, conversation_tasks: list | None) -> str:
                 artifact_type = art.get("artifactType", "")
                 version = art.get("version", "")
 
-                # PERSISTED markers must never carry a signed URL: it expires
-                # in ~10 min, so it would be permanent dead weight (and a
-                # URL-trust surface the frontend already has to defend
-                # against) in every saved message forever. `recordId` is
-                # the durable identity the frontend already prefers for
-                # streaming/download (`parseArtifactMarkers` in
-                # `parse-download-markers.ts`) — a stable placeholder in the
-                # `(url)` slot keeps that parser's regex (which requires a
-                # non-empty segment there) satisfied without a real URL.
-                # Only fall back to embedding a real URL for the rare
-                # artifact that has none (no recordId to stream through) —
-                # otherwise it would be permanently undownloadable.
-                if record_id:
-                    url = f"record:{record_id}"
-                else:
-                    url = art.get("signedUrl") or art.get("downloadUrl", "")
-                    if not url:
-                        continue
+                # Persisted markers must never carry a signed URL (it expires);
+                # recordId is the durable identity the frontend streams through.
+                # The `(url)` slot must be non-empty for the frontend parser.
+                if not record_id:
+                    logger.info("Skipping artifact marker without recordId: %s", fname)
+                    continue
+                url = f"record:{record_id}"
 
                 # One download card per artifact version, even when two
                 # producers (or a re-run) queued the same artifact twice.
-                dedupe_key = f"{record_id or doc_id or url}:{version}"
+                dedupe_key = f"{record_id}:{version}"
                 if dedupe_key in seen_artifacts:
                     continue
                 seen_artifacts.add(dedupe_key)
@@ -852,7 +687,11 @@ def _append_task_markers(answer: str, conversation_tasks: list | None) -> str:
                 )
         else:
             url = t.get("signedUrl") or t.get("downloadUrl", "")
-            if url:
+            if url and has_signature_query(url):
+                logger.info(
+                    "Skipping download marker with signed URL: %s", t.get("fileName", "Download")
+                )
+            elif url:
                 fname = t.get("fileName", "Download")
                 parts.append(f"::download_conversation_task[{fname}]({url})")
 
@@ -883,16 +722,16 @@ def _initialize_answer_parser_regex() -> tuple[re.Pattern, re.Pattern, re.Patter
     answer_key_re = re.compile(r'"answer"\s*:\s*"')
     # cite_block_re = re.compile(r'(?:\s*(?:\[\d+\]|【\d+】))+')
     cite_block_re = re.compile(r'(?:\s*\[[^\]]*\]\([^\)]*\))+')
-    incomplete_cite_re = re.compile(r'\[[^\]]*(?:\]\([^\)]*)?$')
+    incomplete_cite_re = INCOMPLETE_CITE_RE
     # incomplete_cite_re = re.compile(r'[\[【][^\]】]*$')
     word_iter = re.compile(r'\S+').finditer
     return answer_key_re, cite_block_re, incomplete_cite_re, word_iter
 
 async def call_aiter_llm_stream_simple(
-    llm,
-    messages,
-    final_results,
-    records=None,
+    llm: BaseChatModel,
+    messages: list[Any],
+    final_results: list[dict[str, Any]],
+    records: list[dict[str, Any]] | None = None,
     target_words_per_chunk: int = 1,
     citation_reflection_retry_count: int = 0,
     virtual_record_id_to_result: dict[str, dict[str, Any]] | None = None,
@@ -974,13 +813,8 @@ async def call_aiter_llm_stream_simple(
 
 
         # Tool call detection
-        ai = None
         tool_calls_happened = True
-        for part in parts:
-            if ai is None:
-                ai = part
-            else:
-                ai += part
+        ai = await merge_message_chunks_off_loop(parts) if parts else None
 
         if tool_calls_happened and ai is not None:
             tool_calls = getattr(ai, 'tool_calls', [])
@@ -1033,19 +867,179 @@ async def call_aiter_llm_stream_simple(
         )
         yield {
             "event": "complete",
-            "data": {
+            "data": degraded_notice.flag({
                 "answer": normalized,
                 "citations": cites,
                 "reason": None,
                 "confidence": confidence,
-            },
+            }),
         }
     except Exception as exc:
-        logger.error("Error in call_aiter_llm_stream_simple", exc_info=True)
-        yield {"event": "error", "data": {"error": f"Error in LLM streaming: {exc}"}}
+        log_failure(logger, "llm_stream.failed", exc, include_error_text=False)
+        yield {"event": "error", "data": {"error": classify_exception(exc)[1]}}
         return
 
-def _apply_structured_output(llm: BaseChatModel,schema) -> BaseChatModel:
+_NUMBER_BOUNDS = ("minimum", "maximum", "exclusiveMinimum", "exclusiveMaximum", "multipleOf")
+
+
+#: Keys whose value maps names to schemas: a name there is a field, never a keyword.
+_SCHEMA_NAME_MAPS = ("properties", "$defs", "definitions", "patternProperties")
+
+
+def _drop_number_bounds(node: Any) -> None:  # noqa: ANN401 - any JSON schema node
+    """Removes number-bound keywords from every schema object in *node*, keeping field names."""
+    if isinstance(node, list):
+        for value in node:
+            _drop_number_bounds(value)
+        return
+    if not isinstance(node, dict):
+        return
+    for key in _NUMBER_BOUNDS:
+        if isinstance(node.get(key), (int, float)) and not isinstance(node.get(key), bool):
+            del node[key]
+    for key, value in node.items():
+        if key in _SCHEMA_NAME_MAPS and isinstance(value, dict):
+            for schema in value.values():
+                _drop_number_bounds(schema)
+        else:
+            _drop_number_bounds(value)
+
+
+@cache
+def _without_number_bounds(schema: type[BaseModel]) -> type[BaseModel]:
+    """*schema* as sent without numeric bounds; *schema* itself when it has none.
+
+    OpenAI refuses ``minimum``/``maximum`` in a strict schema for a fine-tuned model with a 400,
+    and neither an Azure deployment name nor an OpenAI-compatible server says which model is
+    behind it. The subclass validates exactly as *schema* does, so bounds the schema's own
+    validators enforce still hold on the reply.
+    """
+    sent = schema.model_json_schema()
+    _drop_number_bounds(sent)
+    if sent == schema.model_json_schema():
+        return schema
+
+    class _Unbounded(schema):  # type: ignore[valid-type, misc]
+        @classmethod
+        def model_json_schema(cls, *args: Any, **kwargs: Any) -> dict[str, Any]:  # noqa: ANN401
+            result = super().model_json_schema(*args, **kwargs)
+            _drop_number_bounds(result)
+            return result
+
+    _Unbounded.__name__ = _Unbounded.__qualname__ = schema.__name__
+    _Unbounded.__doc__ = schema.__doc__
+    return _Unbounded
+
+
+# langchain-aws forces the tool for every Bedrock model id with "claude" in it, and newer Claude models refuse that:
+# 'tool_choice: type "tool" and "any" are not supported for this model'.
+_FORCED_TOOL_REFUSED = re.compile(r'tool_choice\W+type\W+tool\W+and\W+any\W+are not supported', re.IGNORECASE)
+# Bedrock models (id and thinking setting) that refused, so later calls skip the request that cannot work.
+_models_refusing_forced_tool: set[tuple[str, str]] = set()
+
+
+def _refuses_forced_tool(error: BaseException) -> bool:
+    response = getattr(error, "response", None)
+    code = (response.get("Error") or {}).get("Code") if isinstance(response, dict) else None
+    return code == "ValidationException" and bool(_FORCED_TOOL_REFUSED.search(str(error)))
+
+
+def _forced_tool_key(llm: ChatBedrockConverse) -> tuple[str, str]:
+    # Whether a model accepts forced tool use can depend on thinking, which is set per configuration.
+    thinking = ((getattr(llm, "additional_model_request_fields", None) or {}).get("thinking") or {})
+    return str(getattr(llm, "model_id", "") or ""), str(thinking.get("type", "") if isinstance(thinking, dict) else "")
+
+
+def _unforced_structured_output(
+    llm: ChatBedrockConverse, schema: type[BaseModel], *, include_raw: bool = False,
+) -> Runnable[Any, Any]:
+    """The schema offered as a tool, not forced. A reply that calls it is parsed as forced output is; a reply that
+    does not comes back as the message itself, whose text the caller reads as JSON or asks again for. (langchain-aws's
+    own unforced path raises for some model ids instead, and drops an answer sent as text.)"""
+    from langchain_core.output_parsers.openai_tools import PydanticToolsParser
+    from langchain_core.runnables import RunnableLambda
+
+    parser = PydanticToolsParser(tools=[schema], first_tool_only=True)
+
+    def parse(message: AIMessage) -> Any:  # noqa: ANN401
+        if not include_raw:
+            return parser.invoke(message) if message.tool_calls else message
+        if not message.tool_calls:
+            return {"raw": message, "parsed": None, "parsing_error": None}
+        try:
+            return {"raw": message, "parsed": parser.invoke(message), "parsing_error": None}
+        except Exception as e:
+            return {"raw": message, "parsed": None, "parsing_error": e}
+
+    return llm.bind_tools([schema]) | RunnableLambda(parse)
+
+
+class _UnforcedToolFallback(Runnable[Any, Any]):
+    """A Bedrock structured-output call that is sent again without forcing the tool when the model refuses forced
+    tool use."""
+
+    def __init__(self, llm: ChatBedrockConverse, schema: type[BaseModel], *, include_raw: bool) -> None:
+        self._llm = llm
+        self._schema = schema
+        self._include_raw = include_raw
+        self._key = _forced_tool_key(llm)
+        kwargs = {"include_raw": True} if include_raw else {}
+        self._forced = llm.with_structured_output(schema, **kwargs)
+        self._unforced: Runnable[Any, Any] | None = None
+
+    def _fallback(self) -> Runnable[Any, Any]:
+        if self._unforced is None:
+            self._unforced = _unforced_structured_output(self._llm, self._schema, include_raw=self._include_raw)
+        return self._unforced
+
+    def _refused(self, error: BaseException) -> bool:
+        if not _refuses_forced_tool(error):
+            return False
+        # The provider refused the request's shape, and it is sent again changed: not a failed send of this call.
+        forget_last_request()
+        if self._key not in _models_refusing_forced_tool:
+            _models_refusing_forced_tool.add(self._key)
+            logger.warning(
+                "Bedrock model %s refuses forced tool use; structured answers are asked for without forcing it",
+                self._key[0],
+            )
+        return True
+
+    def invoke(self, input: Any, config: RunnableConfig | None = None, **kwargs: Any) -> Any:  # noqa: A002, ANN401
+        if self._key not in _models_refusing_forced_tool:
+            try:
+                return self._forced.invoke(input, config, **kwargs)
+            except Exception as e:
+                if not self._refused(e):
+                    raise
+        return self._fallback().invoke(input, config, **kwargs)
+
+    async def ainvoke(self, input: Any, config: RunnableConfig | None = None, **kwargs: Any) -> Any:  # noqa: A002, ANN401
+        if self._key not in _models_refusing_forced_tool:
+            try:
+                return await self._forced.ainvoke(input, config, **kwargs)
+            except Exception as e:
+                if not self._refused(e):
+                    raise
+        return await self._fallback().ainvoke(input, config, **kwargs)
+
+
+def _bedrock_structured_output(llm: ChatBedrockConverse, schema: type[BaseModel], **kwargs: Any) -> Runnable[Any, Any]:  # noqa: ANN401
+    forced = {"tool", "any"} & set(getattr(llm, "supports_tool_choice_values", None) or ())
+    if not forced or not (isinstance(schema, type) and issubclass(schema, BaseModel)) or set(kwargs) - {"include_raw"}:
+        return llm.with_structured_output(schema, **kwargs)
+    include_raw = bool(kwargs.get("include_raw"))
+    if _forced_tool_key(llm) in _models_refusing_forced_tool:
+        return _unforced_structured_output(llm, schema, include_raw=include_raw)
+    return _UnforcedToolFallback(llm, schema, include_raw=include_raw)
+
+
+def _apply_structured_output(llm: BaseChatModel, schema: type[BaseModel], *, include_raw: bool = False) -> BaseChatModel:
+    if getattr(llm, "native_structured_output", False) is True:
+        # A harness run's model: its own transport chooses how the provider is asked.
+        return llm.with_structured_output(schema, include_raw=include_raw)
+    if isinstance(llm, (ChatOpenAI, AzureChatOpenAI)) and isinstance(schema, type) and issubclass(schema, BaseModel):
+        schema = _without_number_bounds(schema)
     if isinstance(llm, (ChatGoogleGenerativeAI,ChatAnthropic,ChatOpenAI,ChatMistralAI,AzureChatOpenAI,ChatBedrock,ChatBedrockConverse)):
 
         additional_kwargs = {}
@@ -1063,12 +1057,17 @@ def _apply_structured_output(llm: BaseChatModel,schema) -> BaseChatModel:
 
         if not isinstance(llm, (ChatBedrock, ChatBedrockConverse)):
             additional_kwargs["method"] = "json_schema"
+        if include_raw:
+            additional_kwargs["include_raw"] = True
 
         try:
-            model_with_structure = llm.with_structured_output(
-                schema,
-                **additional_kwargs
-            )
+            if isinstance(llm, ChatBedrockConverse):
+                model_with_structure = _bedrock_structured_output(llm, schema, **additional_kwargs)
+            else:
+                model_with_structure = llm.with_structured_output(
+                    schema,
+                    **additional_kwargs
+                )
             logger.debug("Using structured output")
             return model_with_structure
         except Exception as e:
@@ -1098,6 +1097,199 @@ def cleanup_content(response_text: str) -> str:
     if response_text.endswith("```"):
         response_text = response_text.rsplit("```", 1)[0]
     return response_text.strip()
+
+
+class _NoStructuredAnswerError(ValueError):
+    """The model replied without the structured answer: a tool-calling parser yields None for a reply with no tool call."""
+
+
+# An answer that does not fit the schema is the model's doing, not a bug of ours: a WARNING, as before.
+_ANSWER_PARSE_ERRORS = (ValidationError, OutputParserException, _NoStructuredAnswerError)
+
+
+def _require_answer(reply: Any) -> None:  # noqa: ANN401 - whatever the structured model returns
+    if reply is None:
+        raise _NoStructuredAnswerError("the reply did not contain the requested JSON answer")
+
+
+def _is_oversized_number(exc: BaseException) -> bool:
+    """A reply holding a number longer than Python converts (``sys.get_int_max_str_digits()``).
+
+    A model can run an integer field on until its output limit. The JSON parser behind
+    ``with_structured_output`` lets the resulting ``ValueError`` out as is, so without this
+    check the reply reads as a failed call. Pydantic's own JSON parser, which reads a plain
+    model's reply, reports the same number as ``json_invalid``: "number out of range".
+    """
+    if isinstance(exc, ValidationError):
+        try:
+            errors = exc.errors(include_input=False)
+        except Exception:  # an error list that cannot be read is not this reply
+            return False
+        return any(e.get("type") == "json_invalid" and "number out of range" in str(e.get("msg")) for e in errors)
+    return isinstance(exc, ValueError) and "integer string conversion" in str(exc)
+
+
+def _oversized_detail(exc: BaseException) -> str:
+    """What a log line may say of an oversized number: the digit count, never the reply."""
+    return "a JSON number out of range" if isinstance(exc, ValidationError) else str(exc)
+
+
+class OversizedNumberError(OutputParserException):
+    """A reply holding a number too long to read: a reply that ran away, not a failed call."""
+
+
+#: Output tokens added to a per-call cap for a model that may reason: its reasoning counts
+#: against the same limit, and many models reason without being asked (Gemini 2.5 and later,
+#: OpenAI's reasoning families), so without it the visible reply could be cut off early.
+REASONING_OUTPUT_RESERVE = 8192
+
+# Model families known not to reason: ``-chat`` variants (gpt-5.x-chat-latest, deepseek-chat)
+# and these prefixes. A name that says it reasons always gets the reserve; any other model
+# may reason, and gets it too.
+_NON_REASONING_PREFIXES = ("gpt-3.5", "gpt-4", "chatgpt-4o", "gemini-1.", "gemini-2.0")
+_REASONING_WORDS = ("thinking", "reasoning", "reasoner")
+
+# Our provider ids for the model catalog, by model class.
+_CATALOG_PROVIDER = (
+    (ChatGoogleGenerativeAI, "gemini"),
+    (AzureChatOpenAI, "azureOpenAI"),
+    (ChatOpenAI, "openAI"),
+    (ChatAnthropic, "anthropic"),
+    (ChatMistralAI, "mistral"),
+)
+
+
+def _model_name(llm: BaseChatModel) -> str:
+    name = getattr(llm, "model_name", None) or getattr(llm, "model", None) or ""
+    return str(name).lower().rsplit("/", 1)[-1]
+
+
+def _reasoning_reserve(llm: BaseChatModel) -> int:
+    """Output tokens to leave for reasoning on top of a cap; 0 only for a model known not to reason."""
+    thinking = getattr(llm, "thinking", None)
+    if isinstance(llm, ChatAnthropic):
+        # Claude reasons only when asked to. Anthropic requires max_tokens above the thinking budget.
+        if isinstance(thinking, Mapping) and thinking.get("type") not in (None, "disabled"):
+            budget = thinking.get("budget_tokens")
+            return budget if isinstance(budget, int) and budget > 0 else REASONING_OUTPUT_RESERVE
+        return REASONING_OUTPUT_RESERVE if getattr(llm, "reasoning_effort", None) else 0
+    if getattr(llm, "thinking_budget", None) == 0 or getattr(llm, "reasoning_effort", None) == "none":
+        return 0
+    name = _model_name(llm)
+    if any(word in name for word in _REASONING_WORDS):
+        return REASONING_OUTPUT_RESERVE
+    if "-chat" in name or name.startswith(_NON_REASONING_PREFIXES):
+        return 0
+    if isinstance(llm, ChatMistralAI) and "magistral" not in name:
+        return 0
+    return REASONING_OUTPUT_RESERVE
+
+
+def _known_output_limit(llm: BaseChatModel) -> int | None:
+    """The most output tokens the model accepts, when its profile or the model catalog says;
+    None when unknown, as for any model behind an OpenAI-compatible endpoint of its own."""
+    if isinstance(llm, ChatOpenAI) and not isinstance(llm, AzureChatOpenAI):
+        base = getattr(llm, "openai_api_base", None)
+        if base and "api.openai.com" not in str(base):
+            return None
+    profile = getattr(llm, "profile", None)
+    limit = profile.get("max_output_tokens") if isinstance(profile, Mapping) else None
+    if not (isinstance(limit, int) and limit > 0):
+        name = str(getattr(llm, "model_name", None) or getattr(llm, "model", None) or "").rsplit("/", 1)[-1]
+        provider = next((pid for cls, pid in _CATALOG_PROVIDER if isinstance(llm, cls)), None)
+        entry = lookup_catalog(provider, name) if provider and name else None
+        limit = entry.get("max_output_tokens") if entry else None
+    return limit if isinstance(limit, int) and limit > 0 else None
+
+
+def with_output_cap(llm: BaseChatModel, max_output_tokens: int | None) -> BaseChatModel | None:
+    """``llm`` with its replies capped at ``max_output_tokens`` plus a reasoning reserve, never
+    above the most the model accepts; or None for a model this does not know how to cap.
+
+    ``llm`` itself comes back, uncapped, when the model's own limit is already lower or when
+    the most it accepts is unknown (a cap above it is refused with a 400 on every call): the
+    caller still reads the raw reply and can tell a cut-off one. Bedrock is left alone: its
+    thinking budget lives in request fields that a cap here could fall below.
+    """
+    if not max_output_tokens or max_output_tokens <= 0:
+        return None
+    if isinstance(llm, ChatGoogleGenerativeAI):
+        field = "max_output_tokens"
+    elif isinstance(llm, (ChatOpenAI, AzureChatOpenAI, ChatAnthropic, ChatMistralAI)):
+        field = "max_tokens"
+    else:
+        return None
+    reserve = _reasoning_reserve(llm)
+    cap = max_output_tokens + reserve
+    current = getattr(llm, field, None)
+    if isinstance(current, int) and 0 < current <= cap:
+        return llm
+    limit = _known_output_limit(llm)
+    if limit is None:
+        return llm
+    cap = min(cap, limit)
+    if isinstance(llm, ChatAnthropic) and cap <= reserve:
+        # Anthropic refuses max_tokens at or below the thinking budget.
+        return llm
+    try:
+        return llm.model_copy(update={field: cap})
+    except Exception as exc:
+        logger.debug("Output cap not applied to %s: %s", type(llm).__name__, type(exc).__name__)
+        return llm
+
+
+_OUTPUT_LIMIT_REFUSAL = re.compile(
+    r"max_tokens|max_completion_tokens|max_output_tokens|maxoutputtokens|output tokens|completion tokens"
+    r"|context length|context window|maximum context",
+    re.IGNORECASE,
+)
+
+
+def _is_output_limit_refusal(exc: BaseException) -> bool:
+    """A 400 refusing the output-token limit the request carried."""
+    status = getattr(exc, "status_code", None) or getattr(exc, "code", None)
+    text = str(exc)
+    is_400 = status == 400 or (status is None and "400" in text)
+    return is_400 and bool(_OUTPUT_LIMIT_REFUSAL.search(text))
+
+
+def _capped_reply(result: Any, *, check_message: bool) -> Any:  # noqa: ANN401 - whatever the structured model returns
+    """Unwraps an ``include_raw`` result, raising for a cut-off reply or one that did not parse.
+
+    With ``check_message`` a plain message is checked too: a model the structured wrapper could
+    not be built for returns its message as is.
+    """
+    if not (isinstance(result, dict) and "raw" in result and "parsed" in result):
+        if check_message and isinstance(result, BaseMessage) and is_truncated(result):
+            _raise_oversized_number(result)
+            raise TruncatedReplyError("the reply reached its output-token limit")
+        return result
+    error = result.get("parsing_error")
+    # A runaway number often runs on until the cap: it is a runaway, not an ordinary cut-off.
+    if error is not None and _is_oversized_number(error):
+        raise error
+    if is_truncated(result.get("raw")):
+        raise TruncatedReplyError("the reply reached its output-token limit")
+    if error is not None:
+        raise error
+    parsed = result.get("parsed")
+    return parsed if parsed is not None else result.get("raw")
+
+
+def _raise_oversized_number(message: BaseMessage) -> None:
+    """Raises the parser's ``ValueError`` when a cut-off message's JSON stops inside a number too long to read."""
+    try:
+        json.loads(cleanup_content(coerce_message_content_to_text(message.content)))
+    except ValueError as exc:
+        if _is_oversized_number(exc):
+            raise
+    except Exception:  # any other failure is an ordinary cut-off reply
+        pass
+
+
+def answer_error_class(exc: BaseException) -> str | None:
+    """``bad_request`` for a model answer that did not fit the schema; None lets ``classify_error`` decide."""
+    return "bad_request" if isinstance(exc, _ANSWER_PARSE_ERRORS) or _is_oversized_number(exc) else None
 
 
 def _recover_structured_json_from_exception(
@@ -1136,34 +1328,155 @@ async def invoke_with_structured_output_and_reflection(
     messages: list,
     schema: type[SchemaT],
     max_retries: int = MAX_REFLECTION_RETRIES_DEFAULT,
+    *,
+    enable_opik_tracing: bool = True,
+    call_timeout: float | None = None,
+    raise_call_errors: bool = False,
+    prompt_cache: CacheStrategy | None = None,
+    on_cache_rejected: Callable[[frozenset[str]], None] | None = None,
+    raise_unavailable: bool = False,
+    max_output_tokens: int | None = None,
+    raise_truncated: bool = False,
+    raise_oversized_number: bool = False,
 ) -> SchemaT | None:
     """
     Invoke LLM with structured output and automatic reflection on parse failure.
+
+    With ``raise_unavailable`` a provider outage raises ``LLMUnavailableError`` instead of
+    returning None, for callers that must tell an outage from output they cannot use.
+
+    With ``max_output_tokens`` each reply is capped (``with_output_cap``) and its stop reason
+    read. A reply cut off at its limit is not usable and is not asked for again (the same
+    request would stop at the same limit): the call returns None after one warning, or with
+    ``raise_truncated`` raises ``TruncatedReplyError`` for the caller to report.
+
+    A reply holding a number too long to read is not asked for again either: the call returns
+    None, or with ``raise_oversized_number`` raises ``OversizedNumberError``, for a caller that
+    would otherwise read None as "ask again".
 
     Args:
         llm: The LangChain chat model to use
         messages: List of messages to send to the LLM
         schema: Pydantic model class to validate the response against
         max_retries: Maximum number of reflection retries on parse failure
+        enable_opik_tracing: When False, skip Opik callbacks even if configured
+            (the model's own callbacks still run)
+        call_timeout: Optional bound, in seconds, on each provider call (the
+            first and every reflection retry), excluding the wait for an
+            indexing slot. A timed-out call counts as a failed attempt.
+        raise_call_errors: Raise the first call's error (a timeout, an outage),
+            and the last reflection call's timeout, instead of returning None,
+            so a caller can tell a starved call from a reply that did not fit
+            the schema.
+        prompt_cache: The cache strategy ``messages`` were built with (its
+            ``system`` block); its ``finalize`` is applied here. If the provider
+            refuses a cache parameter or marker, that call (the first or a
+            reflection) is resent without the ones the error names, in the
+            kwargs or on the messages, and so is every later call, as
+            ``LangChainTransport`` narrows its strategy.
+        on_cache_rejected: Called with the refused names each time the
+            provider refuses some. Pass the callback that records them under
+            the identity the cache strategy was chosen with; by default they
+            are recorded for ``llm`` with no model name.
 
     Returns:
         Validated Pydantic model instance, or None if parsing fails after all retries
     """
-    llm_with_structured_output = _apply_structured_output(llm, schema=schema)
+    capped = with_output_cap(llm, max_output_tokens)
+    # The raw reply carries the stop reason, which tells a cut-off reply from a whole one.
+    llm_with_structured_output = (
+        _apply_structured_output(capped, schema=schema, include_raw=True)
+        if capped is not None
+        else _apply_structured_output(llm, schema=schema)
+    )
+    cap_sent = capped is not None and capped is not llm
+    provider = provider_key(llm)
+    # Use the base llm: structured-output wrappers drop constructor callbacks;
+    # get_llm_invoke_config reattaches them with Opik.
+    invoke_config = get_llm_invoke_config(llm, include_opik=enable_opik_tracing)
+    cache = prompt_cache or NoCacheStrategy()
+    messages, kwargs = cache.finalize(list(messages))
+    sent = cache.sent_params | frozenset(kwargs)
+    dropped: frozenset[str] = frozenset()
+
+    async def _call(request: list) -> Any:  # noqa: ANN401 - whatever the structured model returns
+        nonlocal cache, dropped, llm_with_structured_output, cap_sent
+        # Each refusal names a parameter this request still carries, and the
+        # resend drops it, so the loop ends.
+        while True:
+            try:
+                return _capped_reply(await _ainvoke_throttled(
+                    llm_with_structured_output, without_cache_markers(request, dropped) if dropped else request,
+                    config=invoke_config, provider=provider, call_timeout=call_timeout,
+                    call_kwargs={name: value for name, value in kwargs.items() if name not in dropped},
+                ), check_message=capped is not None)
+            except Exception as exc:
+                if cap_sent and _is_output_limit_refusal(exc):
+                    # The model's real limit is below the one on record. Sent once more without
+                    # the cap, and every later call of this one too, so this happens once.
+                    logger.warning(
+                        "The %s request's output cap was refused; resending without it", schema.__name__,
+                        extra={"error_type": type(exc).__name__},
+                    )
+                    cap_sent = False
+                    llm_with_structured_output = _apply_structured_output(llm, schema=schema, include_raw=True)
+                    continue
+                refused = refused_cache_params(exc, sent - dropped)
+                if not refused:
+                    raise
+                logger.warning(
+                    "Prompt-cache parameters %s rejected; resending without them", sorted(refused),
+                    extra={"error_type": type(exc).__name__},
+                )
+                if on_cache_rejected is not None:
+                    on_cache_rejected(refused)
+                else:
+                    forget_cache_params(llm, params=refused)
+                # The strategy decides what goes with them: Anthropic's and Bedrock's markers stand or fall together.
+                cache = cache.without(refused)
+                dropped = sent - cache.sent_params
 
     try:
-        response = await _ainvoke_throttled(llm_with_structured_output, messages)
+        response = await _call(messages)
+    except NonRetryableError:
+        raise
     except Exception as e:
+        if raise_unavailable and isinstance(e, LLMUnavailableError):
+            raise
         recovered = _recover_structured_json_from_exception(e, schema)
         if recovered is not None:
             logger.info("Recovered schema-valid structured output from invocation error")
             return recovered
-        logger.error(f"LLM invocation failed: {e}")
+        if _is_oversized_number(e):
+            # A reply that does not fit the schema, not a failed call. It is not asked for
+            # again: there is no reply text to show the model, and a second runaway reply
+            # costs a full output limit again. The message names only the digit count.
+            logger.warning(
+                "The %s reply holds a number too long to read (%s); the reply is discarded",
+                schema.__name__, _oversized_detail(e),
+            )
+            if raise_oversized_number:
+                raise OversizedNumberError(f"the {schema.__name__} reply holds a number too long to read") from e
+            return None
+        if isinstance(e, TruncatedReplyError):
+            if raise_truncated:
+                raise
+            logger.warning("The %s reply was cut off at its output cap; the reply is discarded", schema.__name__)
+            return None
+        if raise_call_errors:
+            raise
+        log_failure(
+            logger, "structured_llm.failed", e, include_error_text=False,
+            error_class=answer_error_class(e), schema=schema.__name__, attempt=0,
+        )
         return None
 
     # Try to parse the response
     parsed_response = None
+    # Unset when there is no reply text to show the model in the reflection turn.
+    response_content = None
     try:
+        _require_answer(response)
 
         if isinstance(response, dict):
             if 'content' in response:
@@ -1204,13 +1517,23 @@ async def invoke_with_structured_output_and_reflection(
         return parsed_response
 
     except Exception as parse_error:
+        if _is_oversized_number(parse_error):
+            # Not reflected: the reflection would resend the runaway digits and ask for them again.
+            logger.warning(
+                "The %s reply holds a number too long to read (%s); the reply is discarded",
+                schema.__name__, _oversized_detail(parse_error),
+            )
+            if raise_oversized_number:
+                raise OversizedNumberError(f"the {schema.__name__} reply holds a number too long to read") from parse_error
+            return None
         # Attempt reflection: ask LLM to correct its response
         logger.warning(f"Initial parse failed: {parse_error}. Attempting reflection...")
 
         reflection_messages = list(messages)  # Copy the original messages
 
         # Add the failed response to context
-        reflection_messages.append(AIMessage(content=response_content))
+        if response_content is not None:
+            reflection_messages.append(AIMessage(content=response_content))
 
         reflection_prompt = f"""Your previous response could not be parsed correctly.
 Error: {str(parse_error)}
@@ -1221,8 +1544,12 @@ Respond only with valid JSON that matches the schema."""
         reflection_messages.append(HumanMessage(content=reflection_prompt))
 
         for attempt in range(max_retries):
+            # Unset when the call itself fails (timeout, network): there is no
+            # reply to show the model on the next attempt.
+            reflection_content = None
             try:
-                reflection_response = await _ainvoke_throttled(llm_with_structured_output, reflection_messages)
+                reflection_response = await _call(reflection_messages)
+                _require_answer(reflection_response)
                 if isinstance(reflection_response, dict):
                     if 'content' in reflection_response:
                         # Response is a dict with 'content' key (e.g., Bedrock non-structured response)
@@ -1252,130 +1579,43 @@ Respond only with valid JSON that matches the schema."""
                 logger.info(f"Reflection successful on attempt {attempt + 1}")
                 return parsed_response
 
+            except NonRetryableError:
+                raise
             except Exception as reflection_error:
+                if raise_unavailable and isinstance(reflection_error, LLMUnavailableError):
+                    raise
+                if raise_truncated and isinstance(reflection_error, TruncatedReplyError):
+                    raise
+                if isinstance(reflection_error, TruncatedReplyError) or _is_oversized_number(reflection_error):
+                    # Asking again would stop at the same cap, or run away again.
+                    logger.warning(
+                        "The %s reflection reply was cut off or holds a number too long to read; giving up",
+                        schema.__name__,
+                    )
+                    if raise_oversized_number and _is_oversized_number(reflection_error):
+                        raise OversizedNumberError(
+                            f"the {schema.__name__} reflection reply holds a number too long to read"
+                        ) from reflection_error
+                    return None
                 recovered = _recover_structured_json_from_exception(reflection_error, schema)
                 if recovered is not None:
                     logger.info(
                         "Recovered schema-valid structured output from reflection invocation error"
                     )
                     return recovered
-                logger.warning(f"Reflection attempt {attempt + 1} failed: {reflection_error}")
-                if attempt < max_retries - 1:
-                    # Update messages for next retry
+                # An earlier timeout still leaves a retry; one that ends the loop means the
+                # last word was a starved call, not a reply that did not fit the schema.
+                if raise_call_errors and isinstance(reflection_error, TimeoutError) and attempt == max_retries - 1:
+                    raise
+                log_failure(
+                    logger, "structured_llm.failed", reflection_error, include_error_text=False,
+                    error_class=answer_error_class(reflection_error), schema=schema.__name__, attempt=attempt + 1,
+                )
+                # A call that failed outright left no reply to correct, and
+                # the pending request already asks for valid JSON.
+                if attempt < max_retries - 1 and reflection_content is not None:
                     reflection_messages.append(AIMessage(content=reflection_content))
                     reflection_messages.append(HumanMessage(content=f"Still incorrect. Error: {str(reflection_error)}. Please try again."))
 
         logger.error("All reflection attempts failed")
         return None
-
-
-async def invoke_with_count_validation_and_reflection(
-    llm: BaseChatModel,
-    messages: list,
-    schema: type[SchemaT],
-    count_field: str,
-    expected_count: int,
-    max_retries: int = MAX_REFLECTION_RETRIES_DEFAULT,
-) -> SchemaT | None:
-    """
-    Invoke LLM with structured output and validate that a list field has the expected length.
-
-    If the LLM returns the wrong number of items, performs one reflection to correct it.
-
-    Args:
-        llm: The LangChain chat model to use
-        messages: List of messages to send to the LLM
-        schema: Pydantic model class to validate the response against
-        count_field: Name of the list field on *schema* whose length must match
-        expected_count: Expected length of that field
-        max_retries: Maximum number of reflection retries on parse failure (default: 2)
-
-    Returns:
-        Validated schema instance with correct count, or None if validation fails
-    """
-    # First, try to get a parsed response using the standard reflection function
-    parsed_response = await invoke_with_structured_output_and_reflection(
-        llm, messages, schema, max_retries
-    )
-
-    if parsed_response is None:
-        logger.warning(f"Failed to parse {schema.__name__} after initial attempts")
-        return None
-
-    # Validate the count matches expected
-    actual_count = len(getattr(parsed_response, count_field) or [])
-
-    if actual_count == expected_count:
-        logger.debug(f"Count validation passed: {actual_count} {count_field}")
-        return parsed_response
-
-    # Count mismatch detected - perform reflection to correct it
-    logger.warning(
-        f"Count mismatch: LLM returned {actual_count} {count_field} "
-        f"but {expected_count} were expected. Attempting reflection..."
-    )
-
-    # Build reflection messages
-    reflection_messages = list(messages)
-    reflection_messages.append(
-        AIMessage(content=json.dumps(parsed_response.model_dump()))
-    )
-
-    reflection_prompt = f"""Your previous response contained {actual_count} {count_field}, but exactly {expected_count} {count_field} are required.
-
-CRITICAL: You must provide EXACTLY {expected_count} {count_field} - one for each row, in the same order they were provided.
-
-Please correct your response to include exactly {expected_count} {count_field}. Do not skip any rows, do not combine rows, and do not split rows.
-
-Respond with a valid JSON object:
-{{
-    "{count_field}": [
-        "Description for row 1",
-        "Description for row 2",
-        ...
-        "Description for row {expected_count}"
-    ]
-}}"""
-
-    reflection_messages.append(HumanMessage(content=reflection_prompt))
-
-    # Try reflection once (per user preference: 1 reflection attempt for count mismatches)
-    try:
-        reflection_response = await invoke_with_structured_output_and_reflection(
-            llm, reflection_messages, schema, max_retries=1
-        )
-
-        if reflection_response is None:
-            logger.error("Reflection failed to parse response")
-            return None
-
-        # Validate the count again
-        reflection_count = len(getattr(reflection_response, count_field) or [])
-
-        if reflection_count == expected_count:
-            logger.info(
-                f"Reflection successful: corrected from {actual_count} to {reflection_count} {count_field}"
-            )
-            return reflection_response
-        else:
-            logger.error(
-                f"Reflection failed: still have {reflection_count} {count_field} "
-                f"instead of {expected_count}"
-            )
-            return None
-
-    except Exception as e:
-        logger.error(f"Reflection attempt failed with error: {e}")
-        return None
-
-
-async def invoke_with_row_descriptions_and_reflection(
-    llm: BaseChatModel,
-    messages: list,
-    expected_count: int,
-    max_retries: int = MAX_REFLECTION_RETRIES_DEFAULT,
-) -> RowDescriptions | None:
-    """Invoke LLM for row descriptions and validate the count matches expected."""
-    return await invoke_with_count_validation_and_reflection(
-        llm, messages, RowDescriptions, "descriptions", expected_count, max_retries
-    )

@@ -11,6 +11,8 @@ from unittest.mock import MagicMock
 import pytest
 from gitlab_world import ALICE, API, BOB, CONNECTOR_ID, WEB, build_acme
 
+from app.connectors.core.base.connector.failure_notices import ReconnectRequiredError
+
 
 def test_the_gitlab_sdk_and_http_clients_are_real_imports_not_test_doubles() -> None:
     import gitlab
@@ -68,7 +70,7 @@ async def test_a_revoked_personal_access_token_fails_the_sync_and_leaves_stored_
     records_before = set(db.records)
 
     gitlab.valid_tokens.clear()
-    with pytest.raises(Exception, match="fetching projects"):
+    with pytest.raises(ReconnectRequiredError, match="GitLab rejected this connector's sign-in"):
         await harness.sync(connector)
 
     assert token_refresher.calls == []
@@ -76,25 +78,33 @@ async def test_a_revoked_personal_access_token_fails_the_sync_and_leaves_stored_
     assert set(db.records) == records_before
 
 
-async def test_a_rate_limited_call_waits_for_retry_after_and_then_succeeds(harness, gitlab, db, sdk_sleeps) -> None:
+async def test_a_rate_limited_call_waits_for_retry_after_and_then_succeeds(
+    harness, gitlab, db, sdk_sleeps, rate_waits, sync_run,
+) -> None:
     build_acme(gitlab)
     gitlab.add_issue(WEB, 1, "Issue", "2026-09-01T10:00:00Z")
     gitlab.fail("GET", rf"^/api/v4/projects/{WEB}/issues$", 429, times=2, headers={"Retry-After": "3"})
 
     await harness.sync()
 
-    assert sdk_sleeps == [3, 3]
+    # Waited on the event loop, as long as GitLab asked (+1 to 2 s), never asleep in a python-gitlab worker.
+    assert sdk_sleeps == []
+    assert len(rate_waits) == 2 and all(4 <= w <= 5 for w in rate_waits)
     assert "11001" in db.records
 
 
-async def test_an_unreasonable_retry_after_is_capped(harness, gitlab, db, sdk_sleeps) -> None:
+async def test_a_long_retry_after_is_waited_out_inside_a_sync_run(
+    harness, gitlab, db, sdk_sleeps, rate_waits, sync_run,
+) -> None:
+    """gitlab.com asks for up to about 40 minutes; a capped retry inside that window is only refused again."""
     build_acme(gitlab)
     gitlab.add_issue(WEB, 1, "Issue", "2026-09-01T10:00:00Z")
-    gitlab.fail("GET", rf"^/api/v4/projects/{WEB}/issues$", 429, times=1, headers={"Retry-After": "3600"})
+    gitlab.fail("GET", rf"^/api/v4/projects/{WEB}/issues$", 429, times=1, headers={"Retry-After": "2452"})
 
     await harness.sync()
 
-    assert sdk_sleeps == [60]
+    assert sdk_sleeps == []
+    assert len(rate_waits) == 1 and 2453 <= rate_waits[0] <= 2454
     assert "11001" in db.records
 
 
@@ -114,6 +124,7 @@ async def test_one_project_that_cannot_be_read_does_not_stop_the_others(harness,
     gitlab.add_issue(API, 1, "Api issue", "2026-09-01T10:00:00Z")
     gitlab.fail("GET", rf"^/api/v4/projects/{WEB}/issues$", 403)
 
+    # A 403 is GitLab's answer (issues switched off, say), not a failure to read.
     await harness.sync()
 
     assert "12001" in db.records
@@ -139,10 +150,11 @@ async def test_an_insecure_instance_url_is_refused_before_any_token_is_sent(harn
 async def test_the_token_is_not_forwarded_when_gitlab_redirects_to_another_host(harness, gitlab, db) -> None:
     build_acme(gitlab)
     harness.use_personal_access_token()
-    gitlab.fail("GET", rf"^/api/v4/projects/{WEB}$", 302, times=1,
-                headers={"Location": f"https://elsewhere.example.net/api/v4/projects/{WEB}"})
+    gitlab.fail("GET", rf"^/api/v4/projects/{WEB}/issues$", 302, times=1,
+                headers={"Location": f"https://elsewhere.example.net/api/v4/projects/{WEB}/issues"})
 
-    await harness.sync()
+    # The other host, sent no token, answers 401: that listing fails, and so does the sync.
+    await harness.sync_incomplete()
 
     offsite = [r for r in gitlab.requests if r.host == "elsewhere.example.net"]
     assert offsite, "the redirect was never followed"

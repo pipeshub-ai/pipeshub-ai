@@ -1,24 +1,41 @@
 import asyncio
+import contextlib
 import io
 import json
+import logging
+from collections.abc import Mapping
 from pathlib import Path
-from typing import Any, AsyncGenerator, Dict, List, Optional, Tuple
+from typing import (
+    TYPE_CHECKING,
+    Any,
+    AsyncGenerator,
+    Dict,
+    List,
+    NamedTuple,
+    Optional,
+    Tuple,
+    cast,
+)
 
 from app.config.constants.ai_models import AzureDocIntelligenceModel, OCRProvider
 from app.config.constants.arangodb import (
     CollectionNames,
-    Connectors,
     ExtensionTypes,
-    OriginTypes,
     ProgressStatus,
+    RecordTypes,
 )
 from app.config.constants.service import config_node_constants
+from app.connectors.sources.localKB.push.contract import parse_revision_id
+from app.events.emptied_record import drop_previous_vectors_of_emptied_record
 from app.exceptions.indexing_exceptions import (
+    AISettingsUnavailableError,
     DocumentProcessingError,
     IndexingError,
+    MultimodalModelNotConfiguredError,
+    RecordDeletedError,
     RecordStatusUpdateError,
 )
-from app.services.messaging.config import IndexingEvent, PipelineEvent, PipelineEventData
+from app.exceptions.non_retryable import NonRetryableError
 from app.models.blocks import (
     Block,
     BlockContainerIndex,
@@ -30,81 +47,179 @@ from app.models.blocks import (
     DataFormat,
     GroupType,
     Point,
+    SemanticMetadata,
 )
-from app.models.entities import Record, RecordType
-from app.modules.parsers.code_parser.lang_config import config_for_extension, detect_language
-from app.modules.parsers.markdown.markdown_parser import MarkdownParser
+from app.models.entities import Record
+from app.models.record_convert import (
+    convert_record_dict_to_record,  # re-exported for existing importers
+    stamp_parse_outcome,  # re-exported: the one place the OCR flag is stamped
+)
+from app.modules.artifacts.reader import (
+    LegacyRecordArtifactReader,
+    record_artifact_reader,
+)
+from app.modules.code_graph import enabled as code_graph_switch
+from app.modules.code_graph.block_projection import (
+    BlockProjectionContext,
+    drop_code_file_blocks,
+    write_code_file_blocks_to_graph,
+)
+from app.modules.indexing import keep_old_copy
+from app.modules.indexing.embed_resume import chain_end_fields
+from app.modules.indexing.parse_now_marker import (
+    run_settings,
+    shape_status_write,
+    store_only_active,
+)
+from app.modules.ocr.images import CAP_REASONS, UnreadableImageError, read_image
+from app.modules.ocr.result import MEMORY_LIMIT
+from app.modules.parsers import parse_pool
+from app.modules.parsers.code_parser import engine as code_parser_engine
+from app.modules.parsers.code_parser.lang_config import detect_language
+from app.modules.parsers.code_parser.routing import (
+    CodeFileRoute,
+    plan_code_file,
+    repository_text_skip,
+)
+from app.modules.parsers.csv.csv_parser import (
+    CSVParser,
+    cap_tables,
+    delimited_text,
+)
+from app.modules.parsers.email.msg_to_html import msg_to_html
 from app.modules.parsers.epub.epub_reader import read_epub
+from app.modules.parsers.excel.excel_parser import ExcelParser
+from app.modules.parsers.lightweight_group_parsers import lightweight_group_parsers
+from app.modules.parsers.loop_offload import HTML_CLEAN_THRESHOLD_BYTES, html_pass
+from app.modules.parsers.markdown.image_references import extract_and_replace_images
+from app.modules.parsers.markdown.markdown_parser import MarkdownParser
 from app.modules.parsers.pdf.docling_processor import DoclingProcessor
 from app.modules.parsers.pdf.ocr_handler import OCRHandler
-from app.modules.parsers.pdf.pdfplumber_opencv_processor import PDFPlumberOpenCVProcessor
+from app.modules.parsers.pdf.pdfplumber_opencv_processor import (
+    PDFPlumberOpenCVProcessor,
+)
+from app.modules.parsers.plain_table_layout import (
+    is_row_cap_note,
+    row_cap_note,
+    table_row_cap,
+)
+from app.modules.parsers.push_origin import (
+    assert_images_inline,
+    content_is_push_origin,
+    record_is_push_origin,
+)
+from app.modules.parsers.text.plain_text_parser import plain_text_to_blocks
+from app.modules.parsers.text.source_text import (
+    is_document_name,
+    is_repository_connector,
+    packs_source_lines,
+)
+from app.modules.parsers.text_decoding import decode_text
+from app.modules.pipeline.ai_mode import TABLE_LLM, indexing_allows, indexing_mode
+from app.modules.pipeline.fingerprint import content_revision
+from app.modules.record_metadata.projection import (
+    DOWNLOADED_REV,
+    NOT_PROVIDED,
+    PROVIDED_PROPERTIES,
+    PUSHED_REVISION_ID,
+)
+from app.modules.record_metadata.push_properties import push_properties
 from app.modules.transformers.pipeline import IndexingPipeline
 from app.modules.transformers.transformer import TransformContext
 from app.services.docling.client import DoclingClient
-from app.services.parsing.interface import ParseError
+from app.services.graph_db.common.record_visibility import indexed_copy_fields
 from app.services.graph_db.interface.graph_db_provider import IGraphDBProvider
-from app.utils.aimodels import is_multimodal_llm
-from app.utils.llm import get_embedding_model_config, get_llm, get_llm_for_role
-from app.utils.image_utils import get_extension_from_mimetype
+from app.services.messaging.config import (
+    IndexingEvent,
+    PipelineEvent,
+    PipelineEventData,
+)
+from app.services.messaging.consumer_concurrency import RequeueWithoutAttempt
+from app.services.parsing.interface import (
+    ParseError,
+    ParseErrorCode,
+    UnreadableFileError,
+    damaged_file_reason,
+)
+from app.services.parsing.text_fallback import (
+    indexed_as_text_note,
+    is_content_rejection,
+    note_parse,
+    read_text,
+    record_text_fallback,
+)
+from app.services.permissions.mode import scope_fields_enabled
+from app.services.permissions.structure_generation import leaving_vrid
+from app.services.resource_governor.kinds import ParseKind
+from app.telemetry.modules.page_ocr_metrics import PARSE_NOTE_WRITE_FAILED
+from app.telemetry.modules.record_storage_metrics import pushed_properties_refused
+from app.utils.aimodels import INDEXING_SDK_RETRIES, is_multimodal_llm
 from app.utils.concurrency import MAX_CONCURRENT_PAGE_BUILDS
+from app.utils.cpu_offload import offload_if_large
+from app.utils.error_class import log_failure
+from app.utils.image_utils import fit_inline_images, get_extension_from_mimetype
+from app.utils.indexing_timing import note
+from app.utils.libreoffice_convert import (
+    LibreOfficeCouldNotReadFileError,
+    convert_with_libreoffice,
+)
+from app.utils.llm import get_embedding_model_config, get_llm, get_llm_for_role
+from app.utils.spool import SpoolHandle
 from app.utils.table_enrichment import enhance_tables_with_llm
 from app.utils.time_conversion import get_epoch_timestamp_in_ms
-from app.utils.user_errors import SCANNED_DOCUMENT_NEEDS_OCR
+from app.utils.user_errors import (
+    IMAGE_HAS_NO_TEXT,
+    IMAGE_TEXT_NOT_READ,
+    IMAGE_TOO_LARGE_FOR_MEMORY,
+    IMAGE_TOO_WIDE,
+    INDEXING_NOTE_FIELD,
+    SCANNED_DOCUMENT_NEEDS_OCR,
+    image_over_its_caps,
+    image_partly_read,
+    page_detection_failed_note,
+    text_file_too_large,
+    unreadable_pages_note,
+)
+
+if TYPE_CHECKING:
+    from app.modules.ocr.limits import OcrLimits
+    from app.modules.ocr.provider import OcrProvider
+    from app.modules.pipeline.ingress import StageIngress
 
 
 SCANNED_PDF_NO_OCR_MESSAGE = SCANNED_DOCUMENT_NEEDS_OCR
 
 
-def convert_record_dict_to_record(record_dict: dict) -> Record:
-    conn_name_value = record_dict.get("connectorName")
-    try:
-        connector_name = (
-            Connectors(conn_name_value)
-            if conn_name_value is not None
-            else Connectors.KNOWLEDGE_BASE
-        )
-    except ValueError:
-        connector_name = Connectors.KNOWLEDGE_BASE
-    origin_value = record_dict.get("origin", OriginTypes.UPLOAD.value)
-    try:
-        origin = OriginTypes(origin_value)
-    except ValueError:
-        origin = OriginTypes.UPLOAD
+class Checkpoint(NamedTuple):
+    """What an interrupted run stored for a revision: its blocks, semantic metadata and whether OCR read it whole."""
 
-    mime_type = record_dict.get("mimeType")
+    blocks: BlocksContainer
+    semantic: Any
+    is_vlm_ocr_processed: bool | None = None
 
-    return Record(
-        id=record_dict.get("_key") or record_dict.get("id"),
-        org_id=record_dict.get("orgId"),
-        record_name=record_dict.get("recordName"),
-        record_type=RecordType(record_dict.get("recordType", "FILE")),
-        record_status=ProgressStatus(record_dict.get("indexingStatus", "NOT_STARTED")),
-        external_record_id=record_dict.get("externalRecordId"),
-        version=record_dict.get("version", 1),
-        origin=origin,
-        summary_document_id=record_dict.get("summaryDocumentId"),
-        created_at=(
-            record_dict["createdAtTimestamp"]
-            if record_dict.get("createdAtTimestamp") is not None
-            else get_epoch_timestamp_in_ms()
-        ),
-        updated_at=(
-            record_dict["updatedAtTimestamp"]
-            if record_dict.get("updatedAtTimestamp") is not None
-            else get_epoch_timestamp_in_ms()
-        ),
-        source_created_at=record_dict.get("sourceCreatedAtTimestamp"),
-        source_updated_at=record_dict.get("sourceLastModifiedTimestamp"),
-        weburl=record_dict.get("webUrl"),
-        mime_type=mime_type,
-        external_revision_id=record_dict.get("externalRevisionId"),
-        connector_name=connector_name,
-        is_vlm_ocr_processed=record_dict.get("isVLMOcrProcessed", False),
-        connector_id=record_dict.get("connectorId"),
-        md5_hash=record_dict.get("md5Checksum"),
-        record_group_id=record_dict.get("recordGroupId"),
-        external_record_group_id=record_dict.get("externalGroupId"),
-    )
+# A mail's worker past this is stuck on the file, not slow.
+MSG_PARSE_TIMEOUT_SECONDS = 60
+
+
+def _downloaded_revision(blocks_data: object) -> str | None:
+    """``contentRev`` of the downloaded bytes, as the run computes it; None when the input is not the bytes.
+
+    Only bytes are the downloaded document: the run hashes bytes for ``contentRev`` (a text it was handed is
+    stripped before it gets here), so a hash of anything else would not be comparable. Never raises.
+    """
+    if isinstance(blocks_data, (bytes, bytearray)):
+        return content_revision(bytes(blocks_data))
+    return None
+
+
+def _dumps_payload(payload: object) -> bytes:
+    return json.dumps(payload, default=str, ensure_ascii=False).encode("utf-8")
+
+
+async def _html_pass(html_parser: object, method: str, html: str) -> str:
+    """See ``loop_offload.html_pass``; the threshold is read here so it can be tuned per module."""
+    return await html_pass(html_parser, method, html, threshold_bytes=HTML_CLEAN_THRESHOLD_BYTES)
+
 
 class Processor:
     def __init__(
@@ -116,15 +231,23 @@ class Processor:
         parsers,
         document_extractor,
         sink_orchestrator,
+        stage_ingress: "StageIngress | None" = None,
     ) -> None:
         self.logger = logger
-        self.logger.info("🚀 Initializing Processor")
+        self.logger.info("Initializing Processor")
         self.indexing_pipeline = indexing_pipeline
         self.graph_provider = graph_provider
         self.parsers = parsers
+        # Records this run wrote a plain-text note for (read by the event processor when the run ends).
+        self.fallback_noted: set[str] = set()
         self.config_service = config_service
         self.document_extraction = document_extractor
         self.sink_orchestrator = sink_orchestrator
+        self.stage_ingress = stage_ingress
+        # The sink releases abandoned copies (a swap that failed, an orphaned write) through the pipeline's one release owner.
+        release = getattr(indexing_pipeline, "release_abandoned_virtual_record", None)
+        if release is not None:
+            sink_orchestrator.bind_release_owner(release)
 
         # Initialize Docling client for external service
         self.docling_client = DoclingClient()
@@ -133,10 +256,19 @@ class Processor:
         # but block construction (incl. LLM table enrichment) always happens here.
         self.docling_processor = DoclingProcessor(logger=self.logger, config=self.config_service)
 
-    async def _get_llm_for_role(self, role: str, *, reasoning_effort: str | None = None):
+    async def _get_llm_for_role(
+        self, role: str, *, reasoning_effort: str | None = None, sdk_retries: int | None = None,
+    ):
         """Resolve LLM for a role."""
         return await get_llm_for_role(
-            self.config_service, role, reasoning_effort=reasoning_effort
+            self.config_service, role, reasoning_effort=reasoning_effort, sdk_retries=sdk_retries,
+        )
+
+    def _pipeline(self) -> IndexingPipeline:
+        return IndexingPipeline(
+            document_extraction=self.document_extraction,
+            sink_orchestrator=self.sink_orchestrator,
+            stage_ingress=self.stage_ingress,
         )
 
     def _convert_record(self, record_dict: dict) -> Record:
@@ -148,33 +280,128 @@ class Processor:
         record,
         event_type: Optional[str] = None,
         prev_virtual_record_id: Optional[str] = None,
+        provided_properties: object = NOT_PROVIDED,
+        downloaded_rev: str | None = None,
+        pushed_revision_id: str | None = None,
+        *,
+        whole_document_ocr: bool = False,
     ) -> TransformContext:
-        """Create TransformContext with per-invocation reconciliation context."""
+        """Create TransformContext with per-invocation reconciliation context.
+
+        ``provided_properties`` is what the pushed content said about the record's values
+        (``push_properties``); ``NOT_PROVIDED`` puts nothing in the settings. ``downloaded_rev`` is the
+        ``contentRev`` of the bytes the run parsed: the sink stores the run's content under it, not under
+        whatever revision the record names when the sink reads it.
+
+        ``whole_document_ocr`` says that OCR read the whole document: the record's ``isVLMOcrProcessed`` is stamped
+        from it, so every indexing writes the flag of the parse it indexes and never a stale one.
+        """
+        stamp_parse_outcome(record, whole_document_ocr=whole_document_ocr)
+        # The parse-now run, if any, rides in the settings (see parse_now_marker).
+        settings = run_settings()
+        if provided_properties is not NOT_PROVIDED:
+            settings[PROVIDED_PROPERTIES] = provided_properties
+        if downloaded_rev is not None:
+            settings[DOWNLOADED_REV] = downloaded_rev
+        if isinstance(pushed_revision_id, str) and pushed_revision_id:
+            settings[PUSHED_REVISION_ID] = pushed_revision_id
+        extra = {"settings": settings} if settings else {}
         return TransformContext(
             record=record,
             event_type=event_type,
             prev_virtual_record_id=prev_virtual_record_id,
+            **extra,
         )
+
+    async def load_checkpoint(
+        self, virtual_record_id: str, org_id: str, rev: str
+    ) -> Checkpoint | None:
+        """The blocks, semantic metadata and OCR flag the interrupted run stored for ``virtual_record_id``.
+
+        Loading is only a shortcut, so anything that stops it (a missing, oversized, truncated or
+        undecodable document, a storage outage, a blob written for another revision than ``rev``)
+        returns ``None`` and the attempt parses as it always did. It never raises: a failure that
+        repeated on every retry would otherwise turn a recoverable record into a failed one.
+        """
+        blob_storage = self.sink_orchestrator.blob_storage
+        try:
+            lookup = await blob_storage.get_document_id_by_virtual_record_id(virtual_record_id)
+            if not lookup or lookup.get("storedRev") != rev:
+                self.logger.debug("No stored blocks of this revision for %s; parsing again", virtual_record_id)
+                return None
+            # The stored record itself, not the configured reader: the checkpoint must be the exact
+            # document this revision wrote, and an artifact fallback would weaken that check.
+            blob = await LegacyRecordArtifactReader(blob_storage).read_record(
+                virtual_record_id, org_id, lookup=lookup, exact=True
+            )
+            containers = blob.get("block_containers") if isinstance(blob, dict) else None
+            if not isinstance(containers, dict) or not (containers.get("blocks") or containers.get("block_groups")):
+                return None
+            container = BlocksContainer.model_validate(containers)
+            raw_semantic = blob.get("semantic_metadata")
+            semantic = SemanticMetadata.model_validate(raw_semantic) if raw_semantic else None
+        except Exception as exc:
+            self.logger.warning(
+                "Stored blocks of %s could not be loaded (%s); parsing again", virtual_record_id, type(exc).__name__
+            )
+            return None
+        return Checkpoint(container, semantic, blob.get("is_vlm_ocr_processed") is True)
+
+    async def load_stored_blocks(self, virtual_record_id: str, org_id: str) -> BlocksContainer | None:
+        """The blocks stored for ``virtual_record_id``, whatever revision wrote them; ``None`` when nothing is stored.
+
+        For the row texts an update keeps (``table_row_memory``), which a stored record of any revision can give. Raises on a
+        read that fails; the caller treats that as no rows.
+        """
+        blob = await record_artifact_reader(self.sink_orchestrator.blob_storage).read_record(virtual_record_id, org_id)
+        containers = blob.get("block_containers") if isinstance(blob, dict) else None
+        return BlocksContainer.model_validate(containers) if isinstance(containers, dict) else None
+
+    async def resume_from_checkpoint(
+        self,
+        record_id: str,
+        checkpoint: Checkpoint,
+        virtual_record_id: str,
+        event_type: Optional[str] = None,
+        prev_virtual_record_id: Optional[str] = None,
+    ) -> AsyncGenerator[PipelineEvent, None]:
+        """Index a record from the blocks an interrupted run stored, without parsing or enriching it again."""
+        container, semantic, whole_document_ocr = checkpoint
+        record_doc = await self.graph_provider.get_document(
+            record_id, CollectionNames.RECORDS.value, raise_on_error=True
+        )
+        if record_doc is None:
+            raise RecordDeletedError(record_id)
+        yield PipelineEvent(event=IndexingEvent.PARSING_COMPLETE, data=PipelineEventData(record_id=record_id))
+
+        record = self._convert_record(record_doc)
+        record.block_containers = container
+        record.virtual_record_id = virtual_record_id
+        if semantic is not None:
+            record.semantic_metadata = semantic
+        ctx = self._create_transform_context(
+            record, event_type, prev_virtual_record_id, whole_document_ocr=whole_document_ocr is True
+        )
+        await self._pipeline().apply(ctx)
+        yield PipelineEvent(event=IndexingEvent.INDEXING_COMPLETE, data=PipelineEventData(record_id=record_id))
 
     async def process_image(self, record_id, content, virtual_record_id, event_type: Optional[str] = None, prev_virtual_record_id: Optional[str] = None) -> AsyncGenerator[Dict[str, Any], None]:
         """Process image content, yielding phase completion events."""
         try:
             # Initialize image parser
-            self.logger.debug("📸 Processing image content")
+            self.logger.debug("Processing image content")
             if not content:
                 raise Exception("No image data provided")
 
             record = await self.graph_provider.get_document(
-                record_id, CollectionNames.RECORDS.value
+                record_id, CollectionNames.RECORDS.value, raise_on_error=True
             )
             if record is None:
-                self.logger.error(f"❌ Record {record_id} not found in database")
-                # Must yield both events to release semaphores properly
-                yield PipelineEvent(event=IndexingEvent.PARSING_COMPLETE, data=PipelineEventData(record_id=record_id))
-                yield PipelineEvent(event=IndexingEvent.INDEXING_COMPLETE, data=PipelineEventData(record_id=record_id))
-                return
+                raise RecordDeletedError(record_id)
 
-            _ , config = await self._get_llm_for_role("indexing", reasoning_effort="low")
+            _ , config = await self._get_llm_for_role(
+                "indexing", reasoning_effort="low", sdk_retries=INDEXING_SDK_RETRIES,
+            )
             is_multimodal_llm = config.get("isMultimodal")
 
             embedding_config = await get_embedding_model_config(self.config_service)
@@ -186,14 +413,18 @@ class Processor:
                         "extractionStatus": ProgressStatus.NOT_STARTED.value,
                         "processingStartedAt": None,
                     }
+                    # Left IN_PROGRESS with processingStartedAt cleared, the record reads as a
+                    # crashed parse and stale recovery requeues it on every pass.
+                    if record.get("parsingStatus") == ProgressStatus.IN_PROGRESS.value:
+                        status_fields["parsingStatus"] = ProgressStatus.ENABLE_MULTIMODAL_MODELS.value
                     success = await self.graph_provider.update_node(
                         record_id,
                         CollectionNames.RECORDS.value,
-                        status_fields,
+                        shape_status_write(status_fields),
                     )
                     if not success:
                         self.logger.warning(
-                            "⚠️ Failed to update indexing status for record %s - record may not exist",
+                            "Failed to update indexing status for record %s - record may not exist",
                             record_id,
                         )
                     # Yield both events since we're skipping processing
@@ -227,24 +458,76 @@ class Processor:
             yield PipelineEvent(event=IndexingEvent.PARSING_COMPLETE, data=PipelineEventData(record_id=record_id))
 
             ctx = self._create_transform_context(record, event_type, prev_virtual_record_id)
-            pipeline = IndexingPipeline(document_extraction=self.document_extraction, sink_orchestrator=self.sink_orchestrator)
+            pipeline = self._pipeline()
             await pipeline.apply(ctx)
 
             # Signal indexing complete
             yield PipelineEvent(event=IndexingEvent.INDEXING_COMPLETE, data=PipelineEventData(record_id=record_id))
 
-            self.logger.info("✅ Image processing completed successfully")
+            self.logger.debug("Image processing completed successfully")
             return
         except IndexingError:
             raise
         except Exception as e:
-            self.logger.error(f"❌ Error processing image: {str(e)}")
             raise DocumentProcessingError(
                 f"Failed to process document: {str(e)}",
                 doc_id=record_id,
                 details={"error": str(e)},
             ) from e
 
+
+    async def process_image_with_ocr(
+        self, record_id: str, content: bytes, virtual_record_id: str, *, provider: "OcrProvider", limits: "OcrLimits",
+        extension: str, event_type: str | None = None, prev_virtual_record_id: str | None = None,
+    ) -> AsyncGenerator[PipelineEvent, None]:
+        """A picture in a Private AI mode: its text read by the org's local OCR provider (``ocr.images``) and indexed
+        as plain text. A picture with no text, or one the caps or the engines left unread, ends EMPTY with a reason."""
+        record = await self.graph_provider.get_document(record_id, CollectionNames.RECORDS.value, raise_on_error=True)
+        if record is None:
+            raise RecordDeletedError(record_id)
+        try:
+            read = await read_image(content, provider, limits, self.logger)
+        except UnreadableImageError:
+            raise UnreadableFileError(extension, damaged_file_reason(extension)) from None
+        content = None
+        text = read.text
+        if not text.strip():
+            reasons = set(read.skipped.values())
+            if reasons == {"image_too_wide"}:
+                reason = IMAGE_TOO_WIDE
+            elif MEMORY_LIMIT in reasons and reasons <= CAP_REASONS:
+                reason = IMAGE_TOO_LARGE_FOR_MEMORY
+            elif reasons and reasons <= CAP_REASONS:
+                reason = image_over_its_caps(reasons, limits.max_page_mpixels, limits.max_pages)
+            elif reasons:
+                reason = IMAGE_TEXT_NOT_READ
+            else:
+                reason = IMAGE_HAS_NO_TEXT
+            await self._mark_record(
+                record_id, ProgressStatus.EMPTY, extra_fields={"reason": reason},
+                event_type=event_type, prev_virtual_record_id=prev_virtual_record_id,
+            )
+            yield PipelineEvent(event=IndexingEvent.PARSING_COMPLETE, data=PipelineEventData(record_id=record_id))
+            yield PipelineEvent(event=IndexingEvent.INDEXING_COMPLETE, data=PipelineEventData(record_id=record_id))
+            return
+        async for event in self.process_plain_text_document(
+            str(record.get("recordName") or "image"), record_id, text, virtual_record_id,
+            event_type=event_type, prev_virtual_record_id=prev_virtual_record_id,
+        ):
+            if event.event == IndexingEvent.INDEXING_COMPLETE and read.skipped:
+                # A fresh note: the end of the run keeps it (a full read later drops it, as a parse's note).
+                # Registered before the write, so a failed write leaves the note already stored in place.
+                self.__dict__.setdefault("fallback_noted", set()).add(record_id)
+                try:
+                    await self.graph_provider.update_node(
+                        record_id, CollectionNames.RECORDS.value,
+                        {INDEXING_NOTE_FIELD: image_partly_read(
+                            read.frames - len(read.skipped), read.frames, read.skipped.values(), limits.max_page_mpixels,
+                        )},
+                    )
+                except Exception as exc:
+                    self.logger.warning("Could not note the unread pages of %s: %s", record_id, type(exc).__name__)
+            yield event
 
     async def process_gmail_message(
         self,
@@ -260,31 +543,30 @@ class Processor:
     ) -> AsyncGenerator[Dict[str, Any], None]:
         """Process Gmail message, yielding phase completion events."""
 
+        async for event in self.process_html_document(
+            recordName=recordName,
+            recordId=recordId,
+            version=version,
+            source=source,
+            orgId=orgId,
+            html_binary=mail_content,
+            virtual_record_id=virtual_record_id,
+            event_type=event_type,
+            prev_virtual_record_id=prev_virtual_record_id,
+        ):
+            yield event
+
+        self.logger.debug("Gmail Message processing completed successfully using HTML processing.")
+
+    async def process_pdf_with_pdf_plumber(self, recordName, recordId, pdf_binary, virtual_record_id, event_type: Optional[str] = None, prev_virtual_record_id: Optional[str] = None, spool_handle: Optional[SpoolHandle] = None) -> AsyncGenerator[Dict[str, Any], None]:
+        """Process PDF using PdfPlumber+OpenCV processor, yielding phase completion events.
+
+        ``spool_handle`` is the record's spool file when its download was large: the parse jobs then carry its path
+        and ``pdf_binary`` is not used. The caller keeps the handle until the parse is done.
+        """
+        self.logger.debug(f"Starting PDF document processing for record: {recordId}")
         try:
-            async for event in self.process_html_document(
-                recordName=recordName,
-                recordId=recordId,
-                version=version,
-                source=source,
-                orgId=orgId,
-                html_binary=mail_content,
-                virtual_record_id=virtual_record_id,
-                event_type=event_type,
-                prev_virtual_record_id=prev_virtual_record_id,
-            ):
-                yield event
-
-            self.logger.info("✅ Gmail Message processing completed successfully using HTML processing.")
-
-        except Exception as e:
-            self.logger.error(f"❌ Error processing Gmail Message document: {str(e)}")
-            raise
-
-    async def process_pdf_with_pdf_plumber(self, recordName, recordId, pdf_binary, virtual_record_id, event_type: Optional[str] = None, prev_virtual_record_id: Optional[str] = None) -> AsyncGenerator[Dict[str, Any], None]:
-        """Process PDF using PdfPlumber+OpenCV processor, yielding phase completion events."""
-        self.logger.info(f"🚀 Starting PDF document processing for record: {recordId}")
-        try:
-            self.logger.debug("📄 Processing PDF binary content using PdfPlumber+OpenCV processor")
+            self.logger.debug("Processing PDF binary content using PdfPlumber+OpenCV processor")
 
             record_name = recordName if recordName.endswith(".pdf") else f"{recordName}.pdf"
 
@@ -294,40 +576,50 @@ class Processor:
             )
 
             # Phase 1: Parse PDF layout (no LLM calls)
-            parsed_data = await processor.parse_document(record_name, pdf_binary)
+            source = spool_handle if spool_handle is not None else pdf_binary
+            # Pages drawn as outlines have no text layer: they are read with OCR, replacing their regions.
+            # Indexing runs the generic OCR route on every PDF in a Private mode before this parse (events.py).
+            parsed = await processor.parse_document_with_page_ocr(record_name, source, private_ocr_done=True)
+            parsed_data = parsed.pages
+            pdf_binary = source = spool_handle = None
+            # Said on the record before indexing starts, so a run that fails later still leaves it true of this parse.
+            if parsed.detection_failed:
+                await self._note_unreadable_pages(recordId, [], note=page_detection_failed_note())
+            elif parsed.unread_pages:
+                await self._note_unreadable_pages(recordId, parsed.unread_pages)
+            parsed = None
 
             # Signal parsing complete
             yield PipelineEvent(event=IndexingEvent.PARSING_COMPLETE, data=PipelineEventData(record_id=recordId))
 
             # Phase 2: Create blocks (involves LLM calls for tables)
             block_containers = await processor.create_blocks(parsed_data)
+            parsed_data = processor = None
 
             record = await self.graph_provider.get_document(
-                recordId, CollectionNames.RECORDS.value
+                recordId, CollectionNames.RECORDS.value, raise_on_error=True
             )
 
             if record is None:
-                self.logger.error(f"❌ Record {recordId} not found in database")
-                yield PipelineEvent(event=IndexingEvent.INDEXING_COMPLETE, data=PipelineEventData(record_id=recordId))
-                return
+                raise RecordDeletedError(recordId)
 
             record = self._convert_record(record)
             record.block_containers = block_containers
             record.virtual_record_id = virtual_record_id
 
             ctx = self._create_transform_context(record, event_type, prev_virtual_record_id)
-            pipeline = IndexingPipeline(document_extraction=self.document_extraction, sink_orchestrator=self.sink_orchestrator)
+            pipeline = self._pipeline()
             await pipeline.apply(ctx)
 
             # Signal indexing complete
             yield PipelineEvent(event=IndexingEvent.INDEXING_COMPLETE, data=PipelineEventData(record_id=recordId))
 
-            self.logger.info(f"✅ PDF processing completed for record: {recordName}, using PdfPlumber+OpenCV processor")
+            self.logger.debug(f"PDF processing completed for record: {recordId}, using PdfPlumber+OpenCV processor")
             return
-        except IndexingError:
+        # A parse that waited out its slot is queue time, handed back by the consumer only as itself.
+        except (IndexingError, RequeueWithoutAttempt):
             raise
         except Exception as e:
-            self.logger.error(f"❌ Error processing PDF document with PdfPlumber+OpenCV: {str(e)}")
             raise DocumentProcessingError(
                 f"Failed to process document: {str(e)}",
                 doc_id=recordId,
@@ -336,79 +628,93 @@ class Processor:
 
     async def process_pdf_with_docling(self, recordName, recordId, pdf_binary, virtual_record_id, event_type: Optional[str] = None, prev_virtual_record_id: Optional[str] = None) -> AsyncGenerator[Dict[str, Any], None]:
         """Process PDF with Docling, yielding phase completion events."""
-        self.logger.info(f"🚀 Starting PDF document processing for record: {recordName}")
+        self.logger.debug(f"Starting PDF document processing for record: {recordId}")
         try:
-            self.logger.debug("📄 Processing PDF binary content using external Docling service")
+            self.logger.debug("Processing PDF binary content using external Docling service")
 
             record_name = recordName if recordName.endswith(".pdf") else f"{recordName}.pdf"
 
             # Phase 1: Parse PDF via the external Docling service (no LLM calls)
             doc = await self.docling_client.parse_pdf_batched(record_name, pdf_binary)
-            if doc is None:
-                self.logger.error(f"❌ External Docling service failed to parse {recordName}")
-                yield PipelineEvent(event=IndexingEvent.DOCLING_FAILED, data=PipelineEventData(record_id=recordId))
-                return
+            # Nothing reads the file again; the caller drops its copy on PARSING_COMPLETE.
+            pdf_binary = None
 
             yield PipelineEvent(event=IndexingEvent.PARSING_COMPLETE, data=PipelineEventData(record_id=recordId))
 
             # Phase 2: Create blocks locally (involves LLM calls for tables)
             block_containers = await self.docling_processor.create_blocks(doc)
+            # The parsed document is not needed once its blocks exist, so it does not live through embedding.
+            doc = None
 
             record = await self.graph_provider.get_document(
-                recordId, CollectionNames.RECORDS.value
+                recordId, CollectionNames.RECORDS.value, raise_on_error=True
             )
 
             if record is None:
-                self.logger.error(f"❌ Record {recordId} not found in database")
-                yield PipelineEvent(event=IndexingEvent.INDEXING_COMPLETE, data=PipelineEventData(record_id=recordId))
-                return
+                raise RecordDeletedError(recordId)
 
             record = self._convert_record(record)
             record.block_containers = block_containers
             record.virtual_record_id = virtual_record_id
 
             ctx = self._create_transform_context(record, event_type, prev_virtual_record_id)
-            pipeline = IndexingPipeline(document_extraction=self.document_extraction, sink_orchestrator=self.sink_orchestrator)
+            pipeline = self._pipeline()
             await pipeline.apply(ctx)
 
             # Signal indexing complete
             yield PipelineEvent(event=IndexingEvent.INDEXING_COMPLETE, data=PipelineEventData(record_id=recordId))
 
-            self.logger.info(f"✅ PDF processing completed for record: {recordName}, using external Docling service")
+            self.logger.debug(f"PDF processing completed for record: {recordId}, using external Docling service")
             return
-        except IndexingError:
+        except (IndexingError, NonRetryableError):
+            # A deliberate stop (a table model call refused for good) is not a Docling failure: reported as one after
+            # PARSING_COMPLETE, it became a retryable error and the classifier never saw the stop.
             raise
         except Exception as e:
-            self.logger.error(f"❌ Error processing PDF document with external Docling service: {str(e)}")
+            # Swallowed (the PdfPlumber path runs next), so logged here once; docling's text can quote the file name.
+            log_failure(
+                self.logger, "index.parse_fallback", e, level=logging.WARNING, parser="docling", include_error_text=False,
+            )
             yield PipelineEvent(event=IndexingEvent.DOCLING_FAILED, data=PipelineEventData(record_id=recordId))
 
     async def process_pdf_document_with_ocr(
         self, recordName, recordId, version, source, orgId, pdf_binary, virtual_record_id, event_type: Optional[str] = None, prev_virtual_record_id: Optional[str] = None
     ) -> AsyncGenerator[Dict[str, Any], None]:
         """Process PDF document with OCR, yielding phase completion events."""
-        self.logger.info(
-            f"🚀 Starting PDF document processing for record: {recordName}"
+        self.logger.debug(
+            f"Starting PDF document processing for record: {recordId}"
         )
 
         try:
-            self.logger.debug("📄 Processing PDF binary content")
-            # Get OCR configurations
-            ai_models = await self.config_service.get_config(
-                config_node_constants.AI_MODELS.value
-            )
-            ocr_configs = ai_models["ocr"]
+            self.logger.debug("Processing PDF binary content")
+            # Get OCR configurations. A store that does not answer is an outage,
+            # retried: AISettingsUnavailableError is an IndexingError, which the
+            # handler below re-raises as it is. Settings never saved read as none.
+            try:
+                ai_models = await self.config_service.get_config(
+                    config_node_constants.AI_MODELS.value, raise_on_error=True
+                )
+            except Exception as e:
+                raise AISettingsUnavailableError(
+                    "Could not read the workspace's AI settings",
+                    record_id=recordId,
+                    details={"error": str(e)},
+                ) from e
+            if not isinstance(ai_models, dict):
+                ai_models = {}
+            ocr_configs = ai_models.get("ocr") or []
 
             # Configure OCR handler
-            self.logger.debug("🛠️ Configuring OCR handler")
+            self.logger.debug("Configuring OCR handler")
             handler = None
 
             provider = None
             for config in ocr_configs:
                 provider = config["provider"]
-                self.logger.info(f"🔧 Checking OCR provider: {provider}")
+                self.logger.debug(f"Checking OCR provider: {provider}")
 
                 if provider == OCRProvider.VLM_OCR.value:
-                    self.logger.debug("🤖 Setting up VLM OCR handler")
+                    self.logger.debug("Setting up VLM OCR handler")
                     handler = OCRHandler(
                         self.logger,
                         OCRProvider.VLM_OCR.value,
@@ -418,7 +724,7 @@ class Processor:
 
             if not handler:
                 # Check if multimodal LLM is available
-                self.logger.debug("🔍 Checking for multimodal LLM availability")
+                self.logger.debug("Checking for multimodal LLM availability")
                 has_multimodal_llm = False
 
                 try:
@@ -426,30 +732,33 @@ class Processor:
                     for llm_config in llm_configs:
                         if is_multimodal_llm(llm_config):
                             has_multimodal_llm = True
-                            self.logger.info(f"✅ Found multimodal LLM: {llm_config.get('provider')}")
+                            self.logger.debug(f"Found multimodal LLM: {llm_config.get('provider')}")
                             break
                 except Exception as e:
-                    self.logger.warning(f"⚠️ Error checking for multimodal LLM: {str(e)}")
+                    self.logger.warning(f"Error checking for multimodal LLM: {str(e)}")
 
                 if has_multimodal_llm:
-                    self.logger.debug("🤖 Setting up VLM OCR handler (multimodal LLM detected)")
+                    self.logger.debug("Setting up VLM OCR handler (multimodal LLM detected)")
                     handler = OCRHandler(self.logger, OCRProvider.VLM_OCR.value, config=self.config_service)
                     provider = OCRProvider.VLM_OCR.value
                 else:
-                    self.logger.warning("⚠️ Scanned PDF detected but no OCR provider (Azure DI or multimodal LLM) is configured")
-                    raise IndexingError(SCANNED_PDF_NO_OCR_MESSAGE, record_id=recordId)
+                    self.logger.warning("Scanned PDF detected but no OCR provider (Azure DI or multimodal LLM) is configured")
+                    # Final on the first try: retrying cannot add a model.
+                    raise MultimodalModelNotConfiguredError(SCANNED_PDF_NO_OCR_MESSAGE, doc_id=recordId)
 
             # Process document
-            self.logger.info("🔄 Processing document with OCR handler")
+            self.logger.debug("Processing document with OCR handler")
             ocr_result = await handler.process_document(pdf_binary)
+            pdf_binary = handler = None
 
-            self.logger.debug("✅ OCR processing completed")
+            self.logger.debug("OCR processing completed")
 
 
 
             if provider == OCRProvider.VLM_OCR.value:
                 pages = ocr_result.get("pages", [])
-                self.logger.info(f"📄 Processing {len(pages)} pages from VLM OCR")
+                unreadable_pages = ocr_result.get("unreadable_pages") or []
+                self.logger.debug(f"Processing {len(pages)} pages from VLM OCR")
 
                 # Phase 1: Parse all pages with Docling (no LLM calls yet)
                 all_conv_results = []
@@ -460,7 +769,7 @@ class Processor:
                     page_markdown = page.get("markdown", "")
 
                     if not page_markdown.strip():
-                        self.logger.debug(f"⏭️ Skipping empty page {page_number}")
+                        self.logger.debug(f"Skipping empty page {page_number}")
                         continue
 
                     # Parse each page through DoclingProcessor (no LLM calls).
@@ -472,8 +781,8 @@ class Processor:
                     try:
                         conv_res = await processor.parse_document(page_filename, md_bytes)
                         all_conv_results.append((page_number, conv_res))
-                    except Exception as e:
-                        self.logger.error(f"❌ Failed to parse page {page_number}: {str(e)}")
+                    except Exception:
+                        note(page=page_number)
                         raise
 
                 # Signal parsing complete after all pages are parsed
@@ -493,10 +802,8 @@ class Processor:
                             return await processor.create_blocks(
                                 conv_res, page_number=page_number
                             )
-                        except Exception as e:
-                            self.logger.error(
-                                f"❌ Failed to create blocks for page {page_number}: {str(e)}"
-                            )
+                        except Exception:
+                            note(page=page_number)
                             raise
 
                 page_build_tasks = [
@@ -506,9 +813,6 @@ class Processor:
                 try:
                     page_block_results = await asyncio.gather(*page_build_tasks)
                 except Exception:
-                    self.logger.error(
-                        "❌ Cancelling remaining page block builds due to failure"
-                    )
                     for task in page_build_tasks:
                         if not task.done():
                             task.cancel()
@@ -519,35 +823,37 @@ class Processor:
                 for page_block_containers in page_block_results:
                     if page_block_containers:
                         combined_block_containers.extend(page_block_containers)
+                # The OCR pages and their parsed documents are not needed once the blocks exist.
+                ocr_result = pages = all_conv_results = page_build_tasks = page_block_results = page_block_containers = None
+                processor = None
 
-                self.logger.info(
-                    f"📦 Combined {len(combined_block_containers.blocks)} blocks and "
+                self.logger.debug(
+                    f"Combined {len(combined_block_containers.blocks)} blocks and "
                     f"{len(combined_block_containers.block_groups)} block groups from all pages"
                 )
 
                 # Get record and run indexing pipeline
-                record = await self.graph_provider.get_document(recordId, CollectionNames.RECORDS.value)
+                record = await self.graph_provider.get_document(recordId, CollectionNames.RECORDS.value, raise_on_error=True)
                 if record is None:
-                    self.logger.error(f"❌ Record {recordId} not found in database")
-                    yield PipelineEvent(event=IndexingEvent.INDEXING_COMPLETE, data=PipelineEventData(record_id=recordId))
-                    return
+                    raise RecordDeletedError(recordId)
 
                 record = self._convert_record(record)
                 record.block_containers = combined_block_containers
                 record.virtual_record_id = virtual_record_id
-                record.is_vlm_ocr_processed = True
 
-                ctx = self._create_transform_context(record, event_type, prev_virtual_record_id)
-                pipeline = IndexingPipeline(
-                    document_extraction=self.document_extraction,
-                    sink_orchestrator=self.sink_orchestrator
+                ctx = self._create_transform_context(
+                    record, event_type, prev_virtual_record_id, whole_document_ocr=True
                 )
+                pipeline = self._pipeline()
                 await pipeline.apply(ctx)
+
+                if unreadable_pages:
+                    await self._note_unreadable_pages(recordId, unreadable_pages)
 
                 # Signal indexing complete
                 yield PipelineEvent(event=IndexingEvent.INDEXING_COMPLETE, data=PipelineEventData(record_id=recordId))
 
-                self.logger.info("✅ PDF processing completed successfully using VLM OCR")
+                self.logger.debug("PDF processing completed successfully using VLM OCR")
                 return
             else:
                 yield PipelineEvent(event=IndexingEvent.PARSING_COMPLETE, data=PipelineEventData(record_id=recordId))
@@ -595,6 +901,7 @@ class Processor:
                             index += 1
 
             block_groups = ocr_result.get("tables", [])
+            ocr_result = blocks_from_ocr = None
             for block_group in block_groups:
                 # Convert list of BlockContainerIndex to BlockGroupChildren
                 block_container_indices = table_rows.get(block_group.index, [])
@@ -604,30 +911,27 @@ class Processor:
                 else:
                     block_group.children = None
             record = await self.graph_provider.get_document(
-                recordId, CollectionNames.RECORDS.value
+                recordId, CollectionNames.RECORDS.value, raise_on_error=True
             )
             if record is None:
-                self.logger.error(f"❌ Record {recordId} not found in database")
-                yield PipelineEvent(event=IndexingEvent.INDEXING_COMPLETE, data=PipelineEventData(record_id=recordId))
-                return
+                raise RecordDeletedError(recordId)
             record = self._convert_record(record)
             record.block_containers = BlocksContainer(blocks=blocks, block_groups=block_groups)
             record.virtual_record_id = virtual_record_id
 
             ctx = self._create_transform_context(record, event_type, prev_virtual_record_id)
-            pipeline = IndexingPipeline(document_extraction=self.document_extraction, sink_orchestrator=self.sink_orchestrator)
+            pipeline = self._pipeline()
             await pipeline.apply(ctx)
 
             # Signal indexing complete
             yield PipelineEvent(event=IndexingEvent.INDEXING_COMPLETE, data=PipelineEventData(record_id=recordId))
 
-            self.logger.info("✅ PDF processing completed successfully")
+            self.logger.debug("PDF processing completed successfully")
             return
 
         except IndexingError:
             raise
         except Exception as e:
-            self.logger.error(f"❌ Error processing PDF document: {str(e)}")
             raise DocumentProcessingError(
                 f"Failed to process document: {str(e)}",
                 doc_id=recordId,
@@ -638,19 +942,19 @@ class Processor:
         self, recordName, recordId, version, source, orgId, doc_binary, virtual_record_id, event_type: Optional[str] = None, prev_virtual_record_id: Optional[str] = None
     ) -> AsyncGenerator[Dict[str, Any], None]:
         """Process DOC document, yielding phase completion events."""
-        self.logger.info(
-            f"🚀 Starting DOC document processing for record: {recordName}"
+        self.logger.debug(
+            f"Starting DOC document processing for record: {recordId}"
         )
         # Convert DOC to DOCX and delegate
         parser = self.parsers[ExtensionTypes.DOC.value]
-        doc_result = parser.convert_doc_to_docx(doc_binary)
+        doc_result = await parser.convert_doc_to_docx_async(doc_binary)
         async for event in self.process_docx_document(
             recordName, recordId, version, source, orgId, doc_result, virtual_record_id, event_type, prev_virtual_record_id
         ):
             yield event
 
     async def process_docx_document(
-        self, recordName, recordId, version, source, orgId, docx_binary, virtual_record_id, event_type: Optional[str] = None, prev_virtual_record_id: Optional[str] = None
+        self, recordName, recordId, version, source, orgId, docx_binary, virtual_record_id, event_type: Optional[str] = None, prev_virtual_record_id: Optional[str] = None, spool_handle: Optional[SpoolHandle] = None
     ) -> AsyncGenerator[Dict[str, Any], None]:
         """Process DOCX document, yielding phase completion events.
 
@@ -661,54 +965,56 @@ class Processor:
             source (str): Source of the document
             orgId (str): Organization ID
             docx_binary (bytes): Binary content of the DOCX file
+            spool_handle: The record's spool file, when its download was large: Docling then reads the file by its
+                path and ``docx_binary`` is not used. The caller keeps the handle until the parse is done.
         """
-        self.logger.info(
-            f"🚀 Starting DOCX document processing for record: {recordName}"
+        self.logger.debug(
+            f"Starting DOCX document processing for record: {recordId}"
         )
 
         try:
             # Convert binary to string if necessary
             # Initialize DocxParser and parse content
-            self.logger.debug("📄 Processing DOCX content")
+            self.logger.debug("Processing DOCX content")
 
             processor = self.docling_processor
 
             # Phase 1: Parse document with Docling (no LLM calls)
-            conv_res = await processor.parse_document(recordName, docx_binary)
+            # Docling falls back to the extension when it cannot tell the format from
+            # the bytes, so the name must say DOCX, as it does for PPTX below.
+            doc_name = recordName if recordName.lower().endswith(".docx") else f"{recordName}.docx"
+            conv_res = await (processor.parse_document(doc_name, docx_binary) if spool_handle is None else processor.parse_spooled(doc_name, spool_handle))
+            docx_binary = spool_handle = None
 
             # Signal parsing complete after Docling parsing
             yield PipelineEvent(event=IndexingEvent.PARSING_COMPLETE, data=PipelineEventData(record_id=recordId))
 
             # Phase 2: Create blocks (involves LLM calls for tables)
             block_containers = await processor.create_blocks(conv_res)
-
+            conv_res = None
 
             record = await self.graph_provider.get_document(
-                recordId, CollectionNames.RECORDS.value
+                recordId, CollectionNames.RECORDS.value, raise_on_error=True
             )
 
             if record is None:
-                self.logger.error(f"❌ Record {recordId} not found in database")
-                # Must yield indexing_complete to release indexing semaphore properly
-                yield PipelineEvent(event=IndexingEvent.INDEXING_COMPLETE, data=PipelineEventData(record_id=recordId))
-                return
+                raise RecordDeletedError(recordId)
             record = self._convert_record(record)
             record.block_containers = block_containers
             record.virtual_record_id = virtual_record_id
 
             ctx = self._create_transform_context(record, event_type, prev_virtual_record_id)
-            pipeline = IndexingPipeline(document_extraction=self.document_extraction, sink_orchestrator=self.sink_orchestrator)
+            pipeline = self._pipeline()
             await pipeline.apply(ctx)
 
             # Signal indexing complete
             yield PipelineEvent(event=IndexingEvent.INDEXING_COMPLETE, data=PipelineEventData(record_id=recordId))
 
-            self.logger.info("✅ Docx/Doc processing completed successfully using docling")
+            self.logger.debug("Docx/Doc processing completed successfully using docling")
 
         except IndexingError:
             raise
         except Exception as e:
-            self.logger.error(f"❌ Error processing DOCX document: {str(e)}")
             raise DocumentProcessingError(
                 f"Failed to process document: {str(e)}",
                 doc_id=recordId,
@@ -734,67 +1040,108 @@ class Processor:
             virtual_record_id (str): Virtual record ID
         """
         self.logger.debug(
-            f"🚀 Starting Blocks Container processing for record: {recordName}"
+            f"Starting Blocks Container processing for record: {recordId}"
         )
 
-        try:
-            # Deserialize blocks_data to BlocksContainer
-            if isinstance(blocks_data, bytes):
-                blocks_data = blocks_data.decode('utf-8')
+        # The revision of the bytes this run downloaded, taken before they are decoded: the pushed values are
+        # accepted only while the record still names this revision (see ``_pushed_properties``).
+        downloaded_rev = _downloaded_revision(blocks_data)
+        downloaded_raw = blocks_data
 
-            if isinstance(blocks_data, str):
-                blocks_dict = json.loads(blocks_data)
-            elif isinstance(blocks_data, dict):
-                blocks_dict = blocks_data
-            else:
-                raise ValueError(f"Invalid blocks_data type: {type(blocks_data)}")
+        # Deserialize blocks_data to BlocksContainer
+        if isinstance(blocks_data, bytes):
+            blocks_data = blocks_data.decode('utf-8')
 
-            # Convert dict to BlocksContainer
-            block_containers = BlocksContainer(**blocks_dict)
+        if isinstance(blocks_data, str):
+            blocks_dict = json.loads(blocks_data)
+        elif isinstance(blocks_data, dict):
+            blocks_dict = blocks_data
+        else:
+            raise ValueError(f"Invalid blocks_data type: {type(blocks_data)}")
 
-            # Process BlockGroups with requires_processing=True via markdown parser
-            block_containers = await self._process_blockgroups(
-                block_containers, recordName
-            )
+        # Convert dict to BlocksContainer
+        block_containers = BlocksContainer(**blocks_dict)
 
-            # Signal parsing complete after blocks are processed
-            yield PipelineEvent(event=IndexingEvent.PARSING_COMPLETE, data=PipelineEventData(record_id=recordId))
+        # Read before the groups are processed: the record's own push marker
+        # decides whether a remote image may be fetched. A failed read raises,
+        # so it is retried and never indexes the images away.
+        record = await self.graph_provider.get_document(
+            recordId, CollectionNames.RECORDS.value, raise_on_error=True
+        )
 
-            # Enhance TABLE BlockGroups with LLM summaries and row descriptions
-            await enhance_tables_with_llm(block_containers, self.config_service, self.logger)
+        if record is None:
+            raise RecordDeletedError(recordId)
 
-            # Get record from database
-            record = await self.graph_provider.get_document(
-                recordId, CollectionNames.RECORDS.value
-            )
+        push_origin = content_is_push_origin(blocks_dict) or record_is_push_origin(record)
 
-            if record is None:
-                self.logger.error(f"❌ Record {recordId} not found in database")
-                # Must yield indexing_complete to release indexing semaphore properly
-                yield PipelineEvent(event=IndexingEvent.INDEXING_COMPLETE, data=PipelineEventData(record_id=recordId))
-                return
+        # Process BlockGroups with requires_processing=True via markdown parser
+        block_containers = await self._process_blockgroups(
+            block_containers, recordName, allow_remote_fetch=not push_origin
+        )
+        if push_origin:
+            assert_images_inline(block_containers)
 
-            # Convert to Record entity and attach blocks
-            record = self._convert_record(record)
-            record.block_containers = block_containers
-            record.virtual_record_id = virtual_record_id
+        # Signal parsing complete after blocks are processed
+        yield PipelineEvent(event=IndexingEvent.PARSING_COMPLETE, data=PipelineEventData(record_id=recordId))
 
-            # Apply indexing pipeline
-            ctx = self._create_transform_context(record, event_type, prev_virtual_record_id)
-            pipeline = IndexingPipeline(
-                document_extraction=self.document_extraction,
-                sink_orchestrator=self.sink_orchestrator
-            )
-            await pipeline.apply(ctx)
+        # Enhance TABLE BlockGroups with LLM summaries and row descriptions
+        await enhance_tables_with_llm(block_containers, self.config_service, self.logger)
 
-            # Signal indexing complete
-            yield PipelineEvent(event=IndexingEvent.INDEXING_COMPLETE, data=PipelineEventData(record_id=recordId))
+        # Read from the row above, before it becomes a Record: it is the row's revision the bytes are held to.
+        provided_properties = (
+            await self._pushed_properties(blocks_dict, record, downloaded_rev, downloaded_raw)
+            if content_is_push_origin(blocks_dict)
+            else NOT_PROVIDED
+        )
+        # The push the values were accepted under: the sink projects them only while the record still names it.
+        accepted_revision_id = record.get("externalRevisionId") if provided_properties is not NOT_PROVIDED else None
 
-            self.logger.info("✅ Blocks Container processing completed successfully")
+        # Convert to Record entity and attach blocks
+        record = self._convert_record(record)
+        record.block_containers = block_containers
+        record.virtual_record_id = virtual_record_id
 
-        except Exception as e:
-            self.logger.error(f"❌ Error processing Blocks Container: {str(e)}")
-            raise
+        # Apply indexing pipeline
+        ctx = self._create_transform_context(
+            record,
+            event_type,
+            prev_virtual_record_id,
+            provided_properties=provided_properties,
+            downloaded_rev=downloaded_rev if content_is_push_origin(blocks_dict) else None,
+            pushed_revision_id=accepted_revision_id,
+        )
+        pipeline = self._pipeline()
+        await pipeline.apply(ctx)
+
+        # Signal indexing complete
+        yield PipelineEvent(event=IndexingEvent.INDEXING_COMPLETE, data=PipelineEventData(record_id=recordId))
+
+        self.logger.debug("Blocks Container processing completed successfully")
+
+    async def _pushed_properties(
+        self, blocks_dict: Mapping[str, Any], record_doc: Mapping[str, Any], downloaded_rev: str | None, downloaded_raw: object,
+    ) -> object:
+        """The values a push stored with these blocks, if this run may use them.
+
+        They are accepted only when the revision of the bytes this run downloaded is the revision the record
+        names now (``externalRevisionId``). A run that downloaded revision 1 and reads a record already at
+        revision 2 would otherwise stamp revision-1 values as the newest. Anything that cannot be compared
+        gives ``NOT_PROVIDED``: nothing is projected and no ``properties.json`` is written.
+
+        Converting a large member is CPU work on the loop every record of this worker shares, so it runs in a
+        thread above the size of the downloaded document (``offload_if_large``).
+        """
+        if downloaded_rev is None:
+            pushed_properties_refused("unbound_input")
+            return NOT_PROVIDED
+        named = parse_revision_id(record_doc.get("externalRevisionId"))
+        if named is None:
+            pushed_properties_refused("unbound")
+            return NOT_PROVIDED
+        if named[2] != downloaded_rev:
+            pushed_properties_refused("superseded")
+            return NOT_PROVIDED
+        return await offload_if_large(push_properties, blocks_dict, sized_arg=downloaded_raw)
 
     def _separate_block_groups_by_index(
         self, block_groups: List[BlockGroup]
@@ -819,8 +1166,18 @@ class Processor:
 
         return block_groups_with_index, block_groups_without_index
 
+    def _group_parsers(self, *, allow_remote_fetch: bool) -> tuple[Any, Any]:
+        """The markdown and HTML parsers for block-group content.
+
+        Pushed content always takes the lightweight classes, so a Docling backend
+        never sees it.
+        """
+        if allow_remote_fetch:
+            return self.parsers.get(ExtensionTypes.MD.value), self.parsers.get(ExtensionTypes.HTML.value)
+        return lightweight_group_parsers(logger=self.logger, config_service=self.config_service)
+
     async def _process_blockgroup_images(
-        self, markdown_data: str, block_group_index: int
+        self, markdown_data: str, block_group_index: int, *, allow_remote_fetch: bool
     ) -> Tuple[str, Dict[str, str]]:
         """
         Extract images from markdown and convert URLs to base64.
@@ -835,18 +1192,22 @@ class Processor:
         caption_map: Dict[str, str] = {}
         modified_markdown = markdown_data
 
-        md_parser = self.parsers.get(ExtensionTypes.MD.value)
+        md_parser, _ = self._group_parsers(allow_remote_fetch=allow_remote_fetch)
         image_parser = self.parsers.get(ExtensionTypes.PNG.value)
 
         if md_parser and image_parser:
-            modified_markdown, images = md_parser.extract_and_replace_images(markdown_data)
+            modified_markdown, images = await offload_if_large(
+                md_parser.extract_and_replace_images, markdown_data
+            )
 
             if images:
                 # Collect all image URLs
                 urls_to_convert = [image["url"] for image in images]
 
                 # Convert URLs to base64
-                base64_urls = await image_parser.urls_to_base64(urls_to_convert)
+                base64_urls = await image_parser.urls_to_base64(
+                    urls_to_convert, allow_remote_fetch=allow_remote_fetch
+                )
 
                 # Create caption map with base64 URLs
                 for i, image in enumerate(images):
@@ -854,7 +1215,7 @@ class Processor:
                         caption_map[image["new_alt_text"]] = base64_urls[i]
 
                 self.logger.debug(
-                    f"📷 Extracted {len(images)} images from BlockGroup {block_group_index}, "
+                    f"Extracted {len(images)} images from BlockGroup {block_group_index}, "
                     f"converted {len([u for u in base64_urls if u])} to base64"
                 )
 
@@ -865,6 +1226,8 @@ class Processor:
         block_group: BlockGroup,
         record_name: str,
         md_parser: MarkdownParser,
+        *,
+        allow_remote_fetch: bool,
     ) -> Tuple[List[BlockGroup], List[Block]]:
         """
         Process a single block group's markdown into blocks.
@@ -889,11 +1252,11 @@ class Processor:
 
         # Extract and replace images from markdown, then convert URLs to base64
         modified_markdown, caption_map = await self._process_blockgroup_images(
-            markdown_data, block_group.index
+            markdown_data, block_group.index, allow_remote_fetch=allow_remote_fetch
         )
 
         self.logger.debug(
-            f"📄 Processing BlockGroup {block_group.index} ({block_group.name})"
+            f"Processing BlockGroup {block_group.index} ({block_group.name})"
         )
         processed_blocks_container = await md_parser.parse_to_blocks(
             modified_markdown,
@@ -902,7 +1265,7 @@ class Processor:
         )
 
         self.logger.debug(
-            f"✅ Processed BlockGroup {block_group.index}: "
+            f"Processed BlockGroup {block_group.index}: "
             f"collected {len(processed_blocks_container.blocks)} blocks, "
             f"{len(processed_blocks_container.block_groups)} block_groups"
         )
@@ -913,6 +1276,8 @@ class Processor:
         self,
         block_group: BlockGroup,
         record_name: str,
+        *,
+        allow_remote_fetch: bool,
     ) -> Tuple[List[BlockGroup], List[Block]]:
         """
         Process a single block group's HTML data into blocks.
@@ -927,25 +1292,29 @@ class Processor:
                 f"BlockGroup {block_group.index} has no valid HTML data"
             )
 
-        html_parser = self.parsers.get(ExtensionTypes.HTML.value)
+        _, html_parser = self._group_parsers(allow_remote_fetch=allow_remote_fetch)
         if not html_parser:
             raise ValueError("HTML parser is not configured")
-        html_content = html_parser.clean_html(html_data)
+        html_content = await _html_pass(html_parser, "clean_html", html_data)
 
         caption_map: Dict[str, str] = {}
-        modified_html, images = html_parser.extract_and_replace_images(html_content)
+        modified_html, images = await offload_if_large(
+            html_parser.extract_and_replace_images, html_content
+        )
 
         if images:
             image_parser = self.parsers.get(ExtensionTypes.PNG.value)
             if image_parser:
                 urls_to_convert = [image["url"] for image in images]
-                base64_urls = await image_parser.urls_to_base64(urls_to_convert)
+                base64_urls = await image_parser.urls_to_base64(
+                    urls_to_convert, allow_remote_fetch=allow_remote_fetch
+                )
                 for i, image in enumerate(images):
                     if base64_urls[i]:
                         caption_map[image["new_alt_text"]] = base64_urls[i]
 
                 self.logger.debug(
-                    f"📷 Extracted {len(images)} images from HTML BlockGroup {block_group.index}, "
+                    f"Extracted {len(images)} images from HTML BlockGroup {block_group.index}, "
                     f"converted {len([u for u in base64_urls if u])} to base64"
                 )
 
@@ -956,7 +1325,7 @@ class Processor:
         )
 
         self.logger.debug(
-            f"✅ Processed HTML BlockGroup {block_group.index}: "
+            f"Processed HTML BlockGroup {block_group.index}: "
             f"collected {len(processed_blocks_container.blocks)} blocks, "
             f"{len(processed_blocks_container.block_groups)} block_groups"
         )
@@ -1195,7 +1564,7 @@ class Processor:
         )
 
     async def _process_blockgroups(
-        self, block_containers: BlocksContainer, record_name: str
+        self, block_containers: BlocksContainer, record_name: str, *, allow_remote_fetch: bool
     ) -> BlocksContainer:
         """
         Process BlockGroups with requires_processing=True via the markdown parser.
@@ -1208,6 +1577,7 @@ class Processor:
         Args:
             block_containers: BlocksContainer to process
             record_name: Name of the record (for parser context)
+            allow_remote_fetch: False for pushed content: a remote image is left out, never fetched
 
         Returns:
             BlocksContainer with processed blocks merged in
@@ -1231,7 +1601,7 @@ class Processor:
             return block_containers
 
         self.logger.debug(
-            f"🔄 Processing {len(block_groups_to_process)} BlockGroups"
+            f"Processing {len(block_groups_to_process)} BlockGroups"
         )
 
         # ========== PHASE 1: Process all BlockGroups and collect results ==========
@@ -1239,7 +1609,7 @@ class Processor:
         processing_results: Dict[int, Tuple[List[BlockGroup], List[Block]]] = {}
         initial_block_count = len(block_containers.blocks)
 
-        md_parser = self.parsers.get(ExtensionTypes.MD.value)
+        md_parser, _ = self._group_parsers(allow_remote_fetch=allow_remote_fetch)
         if md_parser is None:
             raise ValueError("Markdown parser is not configured")
 
@@ -1247,21 +1617,18 @@ class Processor:
             try:
                 if block_group.format == DataFormat.HTML:
                     new_block_groups, new_blocks = await self._process_single_blockgroup_html(
-                        block_group, record_name
+                        block_group, record_name, allow_remote_fetch=allow_remote_fetch
                     )
                 else:
                     new_block_groups, new_blocks = await self._process_single_blockgroup(
-                        block_group, record_name, md_parser
+                        block_group, record_name, md_parser, allow_remote_fetch=allow_remote_fetch
                     )
 
                 # Store results for later merging
                 processing_results[block_group.index] = (new_block_groups, new_blocks)
 
-            except Exception as e:
-                self.logger.error(
-                    f"❌ Error processing BlockGroup {block_group.index}: {e}",
-                    exc_info=True
-                )
+            except Exception:
+                note(block_group=block_group.index)  # a section or table group, not a page
                 # Stop processing if any BlockGroup fails
                 raise
 
@@ -1285,7 +1652,7 @@ class Processor:
         )
 
         self.logger.debug(
-            f"✅ Processed {len(processing_results)} BlockGroups. "
+            f"Processed {len(processing_results)} BlockGroups. "
             f"Total blocks: {len(result.blocks)}, "
             f"Total block_groups: {len(result.block_groups)}"
         )
@@ -1293,57 +1660,78 @@ class Processor:
         return result
 
     async def process_excel_document(
-        self, recordName, recordId, version, source, orgId, excel_binary, virtual_record_id, event_type: Optional[str] = None, prev_virtual_record_id: Optional[str] = None
+        self, recordName, recordId, version, source, orgId, excel_binary, virtual_record_id, event_type: Optional[str] = None, prev_virtual_record_id: Optional[str] = None, spool_handle: Optional[SpoolHandle] = None
     ) -> AsyncGenerator[Dict[str, Any], None]:
-        """Process Excel document, yielding phase completion events."""
-        self.logger.info(
-            f"🚀 Starting Excel document processing for record: {recordName}"
+        """Process Excel document, yielding phase completion events.
+
+        ``spool_handle`` is the record's spool file when its download was large: the load worker then opens it by
+        path and ``excel_binary`` is not used. The caller keeps the handle until the load is done.
+        """
+        self.logger.debug(
+            f"Starting Excel document processing for record: {recordId}"
         )
 
         try:
-            self.logger.debug("📊 Processing Excel content")
-            llm, _ = await self._get_llm_for_role("indexing", reasoning_effort="low")
-            parser = self.parsers[ExtensionTypes.XLSX.value]
-            if not excel_binary:
-                self.logger.info(f"No Excel binary found for record: {recordName}")
-                await self._mark_record(recordId, ProgressStatus.EMPTY)
+            self.logger.debug("Processing Excel content")
+            # An org whose AI mode turns table summaries off indexes plain rows, with no model built or called.
+            llm = None
+            if await indexing_allows(TABLE_LLM, orgId):
+                llm, _ = await self._get_llm_for_role(
+                    "indexing", reasoning_effort="low", sdk_retries=INDEXING_SDK_RETRIES,
+                )
+            parser = cast(ExcelParser, self.parsers[ExtensionTypes.XLSX.value])
+            if not excel_binary and spool_handle is None:
+                self.logger.debug(f"No Excel binary found for record: {recordId}")
+                await self._mark_record(
+                    recordId, ProgressStatus.EMPTY, event_type=event_type, prev_virtual_record_id=prev_virtual_record_id
+                )
                 yield PipelineEvent(event=IndexingEvent.PARSING_COMPLETE, data=PipelineEventData(record_id=recordId))
                 yield PipelineEvent(event=IndexingEvent.INDEXING_COMPLETE, data=PipelineEventData(record_id=recordId))
                 return
 
-            # Phase 1: Load workbook (no LLM calls)
-            parser.load_workbook_from_binary(excel_binary)
+            # Phase 1: Load workbook (no LLM calls), on a parser of its own —
+            # self.parsers is shared by concurrent records.
+            document_parser: ExcelParser = parser.new_document_parser()
+            if spool_handle is not None:
+                await asyncio.to_thread(document_parser.load_workbook_from_spool, spool_handle)
+            else:
+                await asyncio.to_thread(document_parser.load_workbook_from_binary, excel_binary)
+            excel_binary = spool_handle = None
 
             # Signal parsing complete after workbook is loaded
             yield PipelineEvent(event=IndexingEvent.PARSING_COMPLETE, data=PipelineEventData(record_id=recordId))
 
             # Phase 2: Create blocks (involves LLM calls for summaries)
-            blocks_containers = await parser.create_blocks(llm)
+            # The org's mode, not the table-summary setting: a cloud org may turn table summaries off too.
+            private = (await indexing_mode(orgId)).private
+            if llm is None:
+                blocks_containers = await document_parser.create_blocks_plain(private=private)
+            else:
+                # Only a Private mode asks for the row cap's note: the cloud call stays as it was.
+                blocks_containers = await document_parser.create_blocks(llm, **({"private_mode": True} if private else {}))
+            document_parser = None
 
-            record = await self.graph_provider.get_document(
-                recordId, CollectionNames.RECORDS.value
+            record_doc = await self.graph_provider.get_document(
+                recordId, CollectionNames.RECORDS.value, raise_on_error=True
             )
-            if record is None:
-                self.logger.error(f"❌ Record {recordId} not found in database")
-                # Must yield indexing_complete to release indexing semaphore properly
-                yield PipelineEvent(event=IndexingEvent.INDEXING_COMPLETE, data=PipelineEventData(record_id=recordId))
-                return
-            record = self._convert_record(record)
+            if record_doc is None:
+                raise RecordDeletedError(recordId)
+            record = self._convert_record(record_doc)
             record.block_containers = blocks_containers
             record.virtual_record_id = virtual_record_id
 
             ctx = self._create_transform_context(record, event_type, prev_virtual_record_id)
-            pipeline = IndexingPipeline(document_extraction=self.document_extraction, sink_orchestrator=self.sink_orchestrator)
+            pipeline = self._pipeline()
             await pipeline.apply(ctx)
+            await self._note_row_cap(recordId, record_doc, blocks_containers)
 
             # Signal indexing complete
             yield PipelineEvent(event=IndexingEvent.INDEXING_COMPLETE, data=PipelineEventData(record_id=recordId))
 
-            self.logger.info("✅ Excel processing completed successfully.")
+            self.logger.debug("Excel processing completed successfully.")
         except IndexingError:
             raise
         except Exception as e:
-            self.logger.error(f"❌ Error processing Excel document: {str(e)}")
             raise DocumentProcessingError(
                 f"Failed to process document: {str(e)}",
                 doc_id=recordId,
@@ -1354,26 +1742,25 @@ class Processor:
         self, recordName, recordId, version, source, orgId, xls_binary, virtual_record_id, event_type: Optional[str] = None, prev_virtual_record_id: Optional[str] = None
     ) -> AsyncGenerator[Dict[str, Any], None]:
         """Process XLS document, yielding phase completion events."""
-        self.logger.info(
-            f"🚀 Starting XLS document processing for record: {recordName}"
+        self.logger.debug(
+            f"Starting XLS document processing for record: {recordId}"
         )
 
         try:
             # Convert XLS to XLSX binary
             xls_parser = self.parsers[ExtensionTypes.XLS.value]
-            xlsx_binary = xls_parser.convert_xls_to_xlsx(xls_binary)
+            xlsx_binary = await xls_parser.convert_xls_to_xlsx_async(xls_binary)
 
             # Process the converted XLSX using the Excel parser
             async for event in self.process_excel_document(
                 recordName, recordId, version, source, orgId, xlsx_binary, virtual_record_id, event_type, prev_virtual_record_id
             ):
                 yield event
-            self.logger.debug("📑 XLS document processed successfully")
+            self.logger.debug("XLS document processed successfully")
 
         except IndexingError:
             raise
         except Exception as e:
-            self.logger.error(f"❌ Error processing XLS document: {str(e)}")
             raise DocumentProcessingError(
                 f"Failed to process document: {str(e)}",
                 doc_id=recordId,
@@ -1392,105 +1779,134 @@ class Processor:
             virtual_record_id (str): Virtual record ID
             extension (str): File extension type (defaults to CSV if None)
         """
-        self.logger.info(
-            f"🚀 Starting delimited document processing for record: {recordName}"
+        self.logger.debug(
+            f"Starting delimited document processing for record: {recordId}"
         )
 
         try:
             # Initialize parser
-            self.logger.debug("📊 Processing delimited file content")
+            self.logger.debug("Processing delimited file content")
             if extension is None:
-                parser = self.parsers[ExtensionTypes.CSV.value]
+                parser = cast(CSVParser, self.parsers[ExtensionTypes.CSV.value])
             else:
-                parser = self.parsers[extension]
+                parser = cast(CSVParser, self.parsers[extension])
 
-            llm, _ = await self._get_llm_for_role("indexing", reasoning_effort="low")
+            # A Private AI mode reads a long table only up to the row cap, and reads a comma file written with
+            # another separator; the cloud reads it as before.
+            private = (await indexing_mode()).private
+            # A workbook or PDF named .csv decodes to no rows and would read as an empty file: refused here.
+            text = delimited_text(file_binary, extension or ExtensionTypes.CSV.value, private=private)
 
-            # Try different encodings to decode binary data
-            encodings = ["utf-8", "latin1", "cp1252", "iso-8859-1"]
-            all_rows = None
-            for encoding in encodings:
+            # The org bound to the work (this path has no org argument): an AI mode that turns table summaries off
+            # indexes plain rows, with no model built or called.
+            llm = None
+            if await indexing_allows(TABLE_LLM):
+                llm, _ = await self._get_llm_for_role(
+                    "indexing", reasoning_effort="low", sdk_retries=INDEXING_SDK_RETRIES,
+                )
+
+            # A large file is read, and its tables found, in a parse worker
+            # process: both steps hold the GIL, so a thread would not free the loop.
+            in_worker = parse_pool.should_offload(len(file_binary))
+            if in_worker:
+                tables = await parser.read_tables_in_worker(text, recordName, **({"sniff": True} if private else {}))
+                has_rows = tables is not None
+            else:
                 try:
-                    self.logger.debug(
-                        f"Attempting to decode delimited file with {encoding} encoding"
+                    all_rows = await offload_if_large(
+                        parser.read_raw_rows, io.StringIO(text), *((True,) if private else ()), sized_arg=file_binary
                     )
-                    # Decode binary data to string
-                    csv_text = file_binary.decode(encoding)
-
-                    # Create string stream from decoded text
-                    csv_stream = io.StringIO(csv_text)
-
-                    # Read raw rows for table detection
-                    all_rows = parser.read_raw_rows(csv_stream)
-
-
-                    self.logger.info(
-                        f"✅ Successfully parsed delimited file with {encoding} encoding. Rows: {len(all_rows)}"
-                    )
-                    break
-                except UnicodeDecodeError:
-                    self.logger.debug(f"Failed to decode with {encoding} encoding")
-                    continue
+                    self.logger.debug(f"Successfully parsed delimited file. Rows: {len(all_rows)}")
                 except Exception as e:
-                    self.logger.debug(f"Failed to process delimited file with {encoding} encoding: {str(e)}")
-                    continue
+                    self.logger.warning(f"Failed to read rows from delimited file {recordId}: {str(e)}")
+                    all_rows = None
+                has_rows = bool(all_rows)
 
-
-            if all_rows is None or not all_rows:
-                self.logger.info(f"Unable to decode delimited file with any supported encoding or it is empty for record: {recordName}. Setting indexing status to EMPTY.")
+            if not has_rows:
+                self.logger.debug(f"Delimited file could not be read or is empty for record: {recordId}. Setting indexing status to EMPTY.")
 
                 yield PipelineEvent(event=IndexingEvent.PARSING_COMPLETE, data=PipelineEventData(record_id=recordId))
                 yield PipelineEvent(event=IndexingEvent.INDEXING_COMPLETE, data=PipelineEventData(record_id=recordId))
-                await self._mark_record(recordId, ProgressStatus.EMPTY)
+                await self._mark_record(
+                    recordId, ProgressStatus.EMPTY, event_type=event_type, prev_virtual_record_id=prev_virtual_record_id
+                )
 
                 return
 
-            self.logger.debug("📑 Delimited file result processed")
+            self.logger.debug("Delimited file result processed")
 
             # Detect multiple tables
-            tables = parser.find_tables_in_csv(all_rows)
-            self.logger.info(f"🔍 Detected {len(tables)} table(s) in delimited file")
+            if not in_worker:
+                tables = await offload_if_large(
+                    parser.find_tables_in_csv, all_rows, sized_arg=file_binary
+                )
+            self.logger.debug(f"Detected {len(tables)} table(s) in delimited file")
+            # A Private mode indexes the first rows of a very long table: each row is a passage to embed.
+            if private:
+                cap_tables(tables, table_row_cap())
 
-            record = await self.graph_provider.get_document(
-                recordId, CollectionNames.RECORDS.value
+            record_doc = await self.graph_provider.get_document(
+                recordId, CollectionNames.RECORDS.value, raise_on_error=True
             )
-            if record is None:
-                self.logger.error(f"❌ Record {recordId} not found in database")
-                yield PipelineEvent(event=IndexingEvent.PARSING_COMPLETE, data=PipelineEventData(record_id=recordId))
-                yield PipelineEvent(event=IndexingEvent.INDEXING_COMPLETE, data=PipelineEventData(record_id=recordId))
-                return
-            record = self._convert_record(record)
+            if record_doc is None:
+                raise RecordDeletedError(recordId)
+            record = self._convert_record(record_doc)
             record.virtual_record_id = virtual_record_id
 
             # Signal parsing complete after delimited file is parsed (before LLM block creation)
             yield PipelineEvent(event=IndexingEvent.PARSING_COMPLETE, data=PipelineEventData(record_id=recordId))
 
             # Process all tables using unified multi-table logic
-            self.logger.info(f"📊 Processing {len(tables)} table(s)")
-            block_containers = await parser.get_blocks_from_csv_with_multiple_tables(tables, llm)
+            self.logger.debug(f"Processing {len(tables)} table(s)")
+            if llm is None:
+                # Every row of every table becomes a block: off the event loop, as the file's own parse is.
+                block_containers = await asyncio.to_thread(parser.build_plain_blocks, tables, private=private)
+            else:
+                block_containers = await parser.get_blocks_from_csv_with_multiple_tables(tables, llm)
 
             record.block_containers = block_containers
 
             ctx = self._create_transform_context(record, event_type, prev_virtual_record_id)
-            pipeline = IndexingPipeline(document_extraction=self.document_extraction, sink_orchestrator=self.sink_orchestrator)
+            pipeline = self._pipeline()
             await pipeline.apply(ctx)
+            await self._note_row_cap(recordId, record_doc, block_containers)
 
             # Signal indexing complete
             yield PipelineEvent(event=IndexingEvent.INDEXING_COMPLETE, data=PipelineEventData(record_id=recordId))
 
-            self.logger.info("✅ Delimited file processing completed successfully")
+            self.logger.debug("Delimited file processing completed successfully")
 
         except IndexingError:
             raise
         except Exception as e:
-            self.logger.error(f"❌ Error processing delimited document: {str(e)}")
             raise DocumentProcessingError(
                 f"Failed to process document: {str(e)}",
                 doc_id=recordId,
                 details={"error": str(e)},
             ) from e
 
-    async def _mark_record(self, record_id, indexing_status: ProgressStatus) -> None:
+    async def _note_row_cap(self, record_id: str, record_doc: Mapping[str, Any], container: BlocksContainer) -> None:
+        """Say on the record which tables the row cap cut ("Indexed the first N of M rows"), or drop a cap note an
+        earlier version of the file left. Best effort: the record is indexed either way."""
+        note = row_cap_note(container.block_groups)
+        if note is None and not is_row_cap_note(record_doc.get(INDEXING_NOTE_FIELD)):
+            return
+        try:
+            await self.graph_provider.update_node(record_id, CollectionNames.RECORDS.value, {INDEXING_NOTE_FIELD: note})
+        except Exception as exc:
+            self.logger.warning("Could not note the row cap on %s: %s", record_id, type(exc).__name__)
+
+    async def _mark_record(
+        self, record_id, indexing_status: ProgressStatus, reason: str | None = None,
+        extra_fields: Mapping[str, Any] | None = None,
+        *, event_type: str | None = None, prev_virtual_record_id: str | None = None,
+    ) -> None:
+        """Write the record's final status. ``extra_fields`` are merged into the same single write (and win over the
+        derived fields), so a caller can land further fields together with the status.
+
+        For EMPTY, pass the event's type and the VRID it kept for a diff: an update that empties
+        a record reconciled in place still has its old vectors under that VRID, and they go first.
+        """
         record = await self.graph_provider.get_document(
                         record_id, CollectionNames.RECORDS.value
                     )
@@ -1502,33 +1918,66 @@ class Processor:
         timestamp = get_epoch_timestamp_in_ms()
         status_update: dict[str, Any] = {
             "indexingStatus": indexing_status.value,
+            **indexed_copy_fields(indexing_status),
             "processingStartedAt": None,
             "isDirty": False,
             "lastIndexTimestamp": timestamp,
             "extractionStatus": ProgressStatus.EMPTY.value,
             "lastExtractionTimestamp": timestamp,
+            **chain_end_fields(indexing_status.value),
         }
         if indexing_status == ProgressStatus.EMPTY:
             status_update["reason"] = ""
+        elif reason is not None:
+            status_update["reason"] = reason
+        if indexing_status == ProgressStatus.FAILED:
+            status_update["failedAt"] = timestamp
+        # The parsing-service path writes parsingStatus=IN_PROGRESS before it
+        # dispatches. Left there with processingStartedAt cleared, the record
+        # reads as a crashed parse and stale recovery republishes it for ever.
+        if record.get("parsingStatus") == ProgressStatus.IN_PROGRESS.value:
+            status_update["parsingStatus"] = indexing_status.value
+        if extra_fields:
+            status_update.update(extra_fields)
 
-        success = await self.graph_provider.update_node(
-            record_id,
-            CollectionNames.RECORDS.value,
-            status_update,
-        )
+        swap = keep_old_copy.current_swap(record_id) if indexing_status == ProgressStatus.EMPTY else None
+        if swap is not None and getattr(self.sink_orchestrator, "swap", None) is not None:
+            # An empty result replaces the indexed copy: the record moves to the (empty) new copy and the old one is released after
+            # the grace, as the flag-off order deletes it at the start. Without this the record stays on the old copy for good.
+            success = await self.sink_orchestrator.swap.commit_document(record, swap, shape_status_write(status_update))
+        else:
+            if indexing_status == ProgressStatus.EMPTY and prev_virtual_record_id and not store_only_active():
+                await drop_previous_vectors_of_emptied_record(
+                    graph_provider=self.graph_provider,
+                    pipeline=self.indexing_pipeline,
+                    orchestrator=self.sink_orchestrator,
+                    doc=record,
+                    virtual_record_id=prev_virtual_record_id,
+                    event_type=event_type,
+                )
+            success = await self.graph_provider.update_node(
+                record_id,
+                CollectionNames.RECORDS.value,
+                shape_status_write(status_update),
+            )
         if not success:
             self.logger.warning(
-                "⚠️ Failed to update indexing status for record %s - record may not exist",
+                "Failed to update indexing status for record %s - record may not exist",
                 record_id,
             )
             return
 
     async def process_html_document(
-        self, recordName, recordId, version, source, orgId, html_binary, virtual_record_id, event_type: Optional[str] = None, prev_virtual_record_id: Optional[str] = None
+        self, recordName, recordId, version, source, orgId, html_binary, virtual_record_id, event_type: Optional[str] = None, prev_virtual_record_id: Optional[str] = None,
+        *, allow_remote_fetch: bool = True,
     ) -> AsyncGenerator[Dict[str, Any], None]:
-        """Process HTML document, yielding phase completion events."""
+        """Process HTML document, yielding phase completion events.
+
+        ``allow_remote_fetch=False`` leaves remote images unfetched (an email's, whose sender
+        would learn it was opened).
+        """
         self.logger.debug(
-            f"🚀 Starting HTML document processing for record: {recordName}"
+            f"Starting HTML document processing for record: {recordId}"
         )
 
         try:
@@ -1542,8 +1991,10 @@ class Processor:
 
             if not html_content:
                 try:
-                    await self._mark_record(recordId, ProgressStatus.EMPTY)
-                    self.logger.info("✅ HTML processing completed - empty content.")
+                    await self._mark_record(
+                        recordId, ProgressStatus.EMPTY, event_type=event_type, prev_virtual_record_id=prev_virtual_record_id
+                    )
+                    self.logger.debug("HTML processing completed - empty content.")
                     yield PipelineEvent(event=IndexingEvent.PARSING_COMPLETE, data=PipelineEventData(record_id=recordId))
                     yield PipelineEvent(event=IndexingEvent.INDEXING_COMPLETE, data=PipelineEventData(record_id=recordId))
                     return
@@ -1556,64 +2007,184 @@ class Processor:
                         details={"error": str(e)},
                     ) from e
 
-            # Use the unified HTML parser interface
-            self.logger.debug("📄 Processing HTML content")
-            html_parser = self.parsers[ExtensionTypes.HTML.value]
-            html_content = html_parser.clean_html(html_content)
-            html_content = html_parser.replace_relative_image_urls(html_content)
+            note_parse("html")
+            try:
+                # Use the unified HTML parser interface
+                self.logger.debug("Processing HTML content")
+                html_content = await asyncio.to_thread(fit_inline_images, html_content)
+                html_parser = self.parsers[ExtensionTypes.HTML.value]
+                html_content = await _html_pass(html_parser, "clean_html", html_content)
+                html_content = await _html_pass(html_parser, "replace_relative_image_urls", html_content)
 
-            # Extract image URLs and convert to base64 (mirrors the Markdown flow)
-            caption_map: Dict[str, str] = {}
-            modified_html, images = html_parser.extract_and_replace_images(html_content)
-
-            if images:
-                image_parser = self.parsers[ExtensionTypes.PNG.value]
-                urls_to_convert = [image["url"] for image in images]
-                base64_urls = await image_parser.urls_to_base64(urls_to_convert)
-
-                for i, image in enumerate(images):
-                    if base64_urls[i]:
-                        caption_map[image["new_alt_text"]] = base64_urls[i]
-
-                self.logger.debug(
-                    f"📷 Extracted {len(images)} images from HTML, "
-                    f"converted {len([u for u in base64_urls if u])} to base64"
+                # Extract image URLs and convert to base64 (mirrors the Markdown flow)
+                caption_map: Dict[str, str] = {}
+                modified_html, images = await offload_if_large(
+                    html_parser.extract_and_replace_images, html_content
                 )
 
-            block_containers = await html_parser.parse_to_blocks(
-                modified_html,
-                caption_map=caption_map if caption_map else None,
-                name=recordName,
-            )
+                if images:
+                    image_parser = self.parsers[ExtensionTypes.PNG.value]
+                    urls_to_convert = [image["url"] for image in images]
+                    base64_urls = await image_parser.urls_to_base64(
+                        urls_to_convert, allow_remote_fetch=allow_remote_fetch
+                    )
+
+                    for i, image in enumerate(images):
+                        if base64_urls[i]:
+                            caption_map[image["new_alt_text"]] = base64_urls[i]
+
+                    self.logger.debug(
+                        f"Extracted {len(images)} images from HTML, "
+                        f"converted {len([u for u in base64_urls if u])} to base64"
+                    )
+
+                block_containers = await html_parser.parse_to_blocks(
+                    modified_html,
+                    caption_map=caption_map if caption_map else None,
+                    name=recordName,
+                )
+                # Otherwise held through the whole sink, with every image in the page.
+                del html_content, modified_html, images, caption_map
+            except Exception as parse_error:
+                # ``is_content_rejection`` keeps every IndexingError out except a plain DocumentProcessingError (a
+                # reader such as Docling refusing the content).
+                if not is_content_rejection(parse_error):
+                    raise
+                # A page the HTML reader cannot take is still text worth searching.
+                raw = bytes(html_binary) if isinstance(html_binary, (bytes, bytearray)) else str(html_binary).encode("utf-8")
+                text = await read_text(raw, recordName)
+                if not text:
+                    raise
+                async for event in self._read_as_text(
+                    recordName, recordId, text, virtual_record_id, "html", event_type, prev_virtual_record_id, parse_error,
+                ):
+                    yield event
+                return
 
             # Signal parsing complete
             yield PipelineEvent(event=IndexingEvent.PARSING_COMPLETE, data=PipelineEventData(record_id=recordId))
 
             record = await self.graph_provider.get_document(
-                recordId, CollectionNames.RECORDS.value
+                recordId, CollectionNames.RECORDS.value, raise_on_error=True
             )
             if record is None:
-                self.logger.error(f"❌ Record {recordId} not found in database")
-                yield PipelineEvent(event=IndexingEvent.INDEXING_COMPLETE, data=PipelineEventData(record_id=recordId))
-                return
+                raise RecordDeletedError(recordId)
             record = self._convert_record(record)
 
             record.block_containers = block_containers
             record.virtual_record_id = virtual_record_id
 
             ctx = self._create_transform_context(record, event_type, prev_virtual_record_id)
-            pipeline = IndexingPipeline(document_extraction=self.document_extraction, sink_orchestrator=self.sink_orchestrator)
+            pipeline = self._pipeline()
             await pipeline.apply(ctx)
 
             # Signal indexing complete
             yield PipelineEvent(event=IndexingEvent.INDEXING_COMPLETE, data=PipelineEventData(record_id=recordId))
 
-            self.logger.info("✅ HTML processing completed successfully.")
+            self.logger.debug("HTML processing completed successfully.")
 
         except IndexingError:
             raise
         except Exception as e:
-            self.logger.error(f"❌ Error processing HTML document: {str(e)}")
+            raise DocumentProcessingError(
+                f"Failed to process document: {str(e)}",
+                doc_id=recordId,
+                details={"error": str(e)},
+            ) from e
+
+    async def process_msg_document(
+        self, recordName: str, recordId: str, version: int, source: str, orgId: str, msg_binary: bytes | str,
+        virtual_record_id: str, event_type: str | None = None, prev_virtual_record_id: str | None = None,
+    ) -> AsyncGenerator[PipelineEvent, None]:
+        """An Outlook .msg file, read as the HTML page of its headers, body and attachment list."""
+        content = msg_binary.encode("utf-8") if isinstance(msg_binary, str) else bytes(msg_binary)
+        note_parse("msg")
+        try:
+            # A damaged file raises UnreadableFileError, which comes back from the worker intact.
+            html = await asyncio.to_thread(
+                parse_pool.run_blocking, msg_to_html, content,
+                label=recordName, size=len(content), timeout=MSG_PARSE_TIMEOUT_SECONDS, kind=ParseKind.TEXT,
+            )
+        except UnreadableFileError as unreadable:
+            # Not a real .msg: indexed as the text it is when it decodes as text, else the file's own reason stands.
+            text = await read_text(content, recordName)
+            if text is None:
+                raise
+            async for event in self._read_as_text(
+                recordName, recordId, text, virtual_record_id, "msg", event_type, prev_virtual_record_id, unreadable,
+            ):
+                yield event
+            return
+        content = msg_binary = None
+        async for event in self.process_html_document(
+            recordName, recordId, version, source, orgId, html, virtual_record_id, event_type,
+            prev_virtual_record_id, allow_remote_fetch=False,
+        ):
+            yield event
+
+    async def process_libreoffice_document(
+        self, recordName: str, recordId: str, version: int, source: str, orgId: str, binary: bytes,
+        input_ext: str, virtual_record_id: str, event_type: str | None = None,
+        prev_virtual_record_id: str | None = None,
+    ) -> AsyncGenerator[PipelineEvent, None]:
+        """A word-processing file LibreOffice converts to DOCX (.odt, .rtf), read as that DOCX."""
+        try:
+            docx = await convert_with_libreoffice(bytes(binary), input_ext, "docx")
+        except LibreOfficeCouldNotReadFileError as exc:
+            raise UnreadableFileError(input_ext, damaged_file_reason(input_ext)) from exc
+        binary = None
+        async for event in self.process_docx_document(
+            recordName, recordId, version, source, orgId, io.BytesIO(docx), virtual_record_id, event_type,
+            prev_virtual_record_id,
+        ):
+            yield event
+
+    async def process_plain_text_document(
+        self, recordName: str, recordId: str, text_binary: bytes | str, virtual_record_id: str,
+        event_type: str | None = None, prev_virtual_record_id: str | None = None, *, source_lines: bool = False,
+    ) -> AsyncGenerator[PipelineEvent, None]:
+        """A log or configuration file, already capped and decoded to UTF-8, as plain text blocks.
+
+        ``source_lines``: a repository data file read as its own lines (``packs_source_lines``). Its blocks are marked as code
+        text, so the vector store packs whole lines into pieces; as prose, every line would be a sentence point of its own.
+        """
+        data_format = DataFormat.CODE if source_lines else DataFormat.TXT
+        try:
+            text = text_binary.decode("utf-8") if isinstance(text_binary, (bytes, bytearray)) else str(text_binary)
+            text_binary = None
+            if not text.strip():
+                await self._mark_record(
+                    recordId, ProgressStatus.EMPTY, event_type=event_type, prev_virtual_record_id=prev_virtual_record_id
+                )
+                yield PipelineEvent(event=IndexingEvent.PARSING_COMPLETE, data=PipelineEventData(record_id=recordId))
+                yield PipelineEvent(event=IndexingEvent.INDEXING_COMPLETE, data=PipelineEventData(record_id=recordId))
+                return
+            if parse_pool.should_offload(len(text)):
+                block_containers = await parse_pool.submit(
+                    plain_text_to_blocks, text, data_format, label=recordName, size=len(text), kind=ParseKind.TEXT,
+                )
+            else:
+                block_containers = await asyncio.to_thread(plain_text_to_blocks, text, data_format)
+            text = None
+
+            yield PipelineEvent(event=IndexingEvent.PARSING_COMPLETE, data=PipelineEventData(record_id=recordId))
+
+            record = await self.graph_provider.get_document(
+                recordId, CollectionNames.RECORDS.value, raise_on_error=True
+            )
+            if record is None:
+                raise RecordDeletedError(recordId)
+            record = self._convert_record(record)
+            record.block_containers = block_containers
+            record.virtual_record_id = virtual_record_id
+
+            ctx = self._create_transform_context(record, event_type, prev_virtual_record_id)
+            await self._pipeline().apply(ctx)
+
+            yield PipelineEvent(event=IndexingEvent.INDEXING_COMPLETE, data=PipelineEventData(record_id=recordId))
+        except IndexingError:
+            raise
+        except Exception as e:
             raise DocumentProcessingError(
                 f"Failed to process document: {str(e)}",
                 doc_id=recordId,
@@ -1633,7 +2204,7 @@ class Processor:
         prev_virtual_record_id: str | None = None,
     ) -> AsyncGenerator[dict[str, Any], None]:
         """Process an EPUB book as the HTML document its chapters make up."""
-        self.logger.info(f"🚀 Starting EPUB document processing for record: {recordName}")
+        self.logger.debug(f"Starting EPUB document processing for record: {recordId}")
         try:
             book = await asyncio.to_thread(read_epub, epub_binary)
         except ParseError as e:
@@ -1658,8 +2229,8 @@ class Processor:
             orgId (str): Organization ID
             mdx_content (str): Content of the MDX file
         """
-        self.logger.info(
-            f"🚀 Starting MDX document processing for record: {recordName}"
+        self.logger.debug(
+            f"Starting MDX document processing for record: {recordId}"
         )
 
         # Convert MDX to MD using our parser
@@ -1676,8 +2247,8 @@ class Processor:
         self, recordName, recordId, md_binary, virtual_record_id, event_type: Optional[str] = None, prev_virtual_record_id: Optional[str] = None
     ) -> AsyncGenerator[Dict[str, Any], None]:
         """Process Markdown document, yielding phase completion events."""
-        self.logger.info(
-            f"🚀 Starting Markdown document processing for record: {recordName}"
+        self.logger.debug(
+            f"Starting Markdown document processing for record: {recordId}"
         )
 
         try:
@@ -1691,8 +2262,10 @@ class Processor:
 
             if markdown is None or markdown == "":
                 try:
-                    await self._mark_record(recordId, ProgressStatus.EMPTY)
-                    self.logger.info("✅ HTML processing completed successfully using markdown conversion.")
+                    await self._mark_record(
+                        recordId, ProgressStatus.EMPTY, event_type=event_type, prev_virtual_record_id=prev_virtual_record_id
+                    )
+                    self.logger.debug("HTML processing completed successfully using markdown conversion.")
                     yield PipelineEvent(event=IndexingEvent.PARSING_COMPLETE, data=PipelineEventData(record_id=recordId))
                     yield PipelineEvent(event=IndexingEvent.INDEXING_COMPLETE, data=PipelineEventData(record_id=recordId))
                     return
@@ -1706,10 +2279,21 @@ class Processor:
                     ) from e
 
             # Initialize Markdown parser
-            self.logger.debug("📄 Processing Markdown content")
+            self.logger.debug("Processing Markdown content")
+            markdown = await asyncio.to_thread(fit_inline_images, markdown)
             parser = self.parsers[ExtensionTypes.MD.value]
 
-            modified_markdown, images = parser.extract_and_replace_images(markdown)
+            # Each regex pass over a large document is one C call that holds
+            # the GIL, so a thread would not keep the event loop turning.
+            if parse_pool.should_offload(len(markdown)):
+                modified_markdown, images = await parse_pool.submit(
+                    extract_and_replace_images, markdown, label=recordName, size=len(markdown),
+                    kind=ParseKind.TEXT,
+                )
+            else:
+                modified_markdown, images = await offload_if_large(
+                    parser.extract_and_replace_images, markdown
+                )
             caption_map = {}
 
             # Collect all image URLs
@@ -1718,7 +2302,8 @@ class Processor:
             # Convert URLs to base64 if there are any images
             if urls_to_convert:
                 image_parser = self.parsers[ExtensionTypes.PNG.value]
-                base64_urls = await image_parser.urls_to_base64(urls_to_convert)
+                # A markdown file a connector synced: never a pushed blocks document.
+                base64_urls = await image_parser.urls_to_base64(urls_to_convert, allow_remote_fetch=True)
 
                 # Create caption map with base64 URLs
                 for i, image in enumerate(images):
@@ -1730,35 +2315,33 @@ class Processor:
                 caption_map=caption_map or None,
                 name=recordName,
             )
+            # Otherwise held through the whole sink, with every image in the document.
+            del md_content, markdown, modified_markdown, images, caption_map
 
             yield PipelineEvent(event=IndexingEvent.PARSING_COMPLETE, data=PipelineEventData(record_id=recordId))
 
             record = await self.graph_provider.get_document(
-                recordId, CollectionNames.RECORDS.value
+                recordId, CollectionNames.RECORDS.value, raise_on_error=True
             )
             if record is None:
-                self.logger.error(f"❌ Record {recordId} not found in database")
-                # Must yield indexing_complete to release indexing semaphore properly
-                yield PipelineEvent(event=IndexingEvent.INDEXING_COMPLETE, data=PipelineEventData(record_id=recordId))
-                return
+                raise RecordDeletedError(recordId)
             record = self._convert_record(record)
 
             record.block_containers = block_containers
             record.virtual_record_id = virtual_record_id
 
             ctx = self._create_transform_context(record, event_type, prev_virtual_record_id)
-            pipeline = IndexingPipeline(document_extraction=self.document_extraction, sink_orchestrator=self.sink_orchestrator)
+            pipeline = self._pipeline()
             await pipeline.apply(ctx)
 
             # Signal indexing complete
             yield PipelineEvent(event=IndexingEvent.INDEXING_COMPLETE, data=PipelineEventData(record_id=recordId))
 
-            self.logger.info("✅ MD processing completed successfully")
+            self.logger.debug("MD processing completed successfully")
             return
         except IndexingError:
             raise
         except Exception as e:
-            self.logger.error(f"❌ Error processing Markdown document: {str(e)}")
             raise DocumentProcessingError(
                 f"Failed to process document: {str(e)}",
                 doc_id=recordId,
@@ -1776,26 +2359,161 @@ class Processor:
             self.logger.warning(f"Could not read filePath for {record_id}: {e}")
             return None
 
+    async def _skip_code_file(
+        self, record_name: str, record_id: str, size_bytes: int, cause: str, reason: str | None,
+        *, org_id: str, virtual_record_id: str | None,
+    ) -> AsyncGenerator[PipelineEvent, None]:
+        """Mark a repository file as not indexed, with the reason people see."""
+        self.logger.debug(
+            f"Not indexing {record_id} ({size_bytes} bytes): {cause}; marking as not supported"
+        )
+        # A store-only run never touched the code graph or what is stored, so it has nothing to take back.
+        if not store_only_active():
+            await self._drop_code_blocks(record_id)
+            await self._release_skipped_content(org_id, record_id, virtual_record_id)
+        await self._mark_record(record_id, ProgressStatus.FILE_TYPE_NOT_SUPPORTED, reason=reason)
+        note(outcome="skipped", reason="code_file_skipped")
+        yield PipelineEvent(event=IndexingEvent.PARSING_COMPLETE, data=PipelineEventData(record_id=record_id))
+        yield PipelineEvent(event=IndexingEvent.INDEXING_COMPLETE, data=PipelineEventData(record_id=record_id))
+
+    async def _release_skipped_content(
+        self, org_id: str, record_id: str, virtual_record_id: str | None
+    ) -> None:
+        """Remove the vectors and stored content a now-skipped file had indexed.
+
+        Its last version (possibly unredacted) stayed searchable. Detached
+        first: both purges keep whatever a record still references, so a twin
+        sharing the VRID keeps its content. Raises, like the block drop.
+        """
+        if not virtual_record_id:
+            return
+        fenced = leaving_vrid(self.graph_provider, record_id, virtual_record_id, self.logger) if scope_fields_enabled() else contextlib.nullcontext()
+        # The cleanup runs inside the fence: the detach is durable once it is written, and a retry no longer has the id to clean up with.
+        async with fenced as write:
+            if write:
+                await write.renew()      # before the write that matters, and before each long step: a body past its lease would be recovered while it runs
+            detached = await self.graph_provider.update_node(
+                record_id, CollectionNames.RECORDS.value, {"virtualRecordId": None}
+            )
+            if not detached:
+                raise DocumentProcessingError(
+                    "Failed to detach the virtual record of a skipped file", doc_id=record_id
+                )
+            if write:
+                await write.renew()
+            # One awaited release under the copy's guard: points, stored content, then the mapping row.
+            await self.indexing_pipeline.release_abandoned_virtual_record(org_id, virtual_record_id)
+
+    async def _drop_code_blocks(self, record_id: str) -> None:
+        """Remove a code file's previous blocks when it no longer has any.
+
+        A file emptied, made unparseable or skipped kept the blocks of its last
+        version, and the edge builder went on resolving calls into code that no
+        longer exists. Raises, like the projection: the status written next
+        would otherwise claim a state the graph does not have.
+        """
+        if store_only_active():
+            return
+        await drop_code_file_blocks(self.graph_provider, record_id, self.logger)
+
+    async def project_code_blocks_to_graph(
+        self,
+        *,
+        record_id: str,
+        org_id: str,
+        record_group_id: str | None,
+        connector_id: str | None,
+        record_name: str,
+        file_path: str | None = None,
+        language: str | None = None,
+        content: bytes | None = None,
+        block_containers: BlocksContainer | None = None,
+        propagate_failure: bool = False,
+    ) -> None:
+        """Write a code file's blocks to the graph, carrying their unresolved
+        cross-file references for the corpus edge pass to resolve later.
+
+        Every indexing path has to reach this. The blob and the vectors are keyed
+        by virtualRecordId and dedupe safely; these nodes are keyed by record and
+        do not, so any path that skips this leaves the file searchable but absent
+        from the code graph.
+
+        Callers holding a parsed container pass it; the duplicate path passes raw
+        ``content`` and pays for a parse instead.
+
+        Swallows failures by default -- the blocks are already searchable and the
+        edge pass can be re-run. Callers that run this *before* the record is
+        marked COMPLETED pass ``propagate_failure=True``: there, silently losing
+        the blocks would let the edge builder resolve the repo against a symbol
+        table the file is missing from, which yields wrong edges rather than
+        absent ones.
+        """
+        if not code_graph_switch.CODE_GRAPH_ENABLED or store_only_active():
+            return
+        try:
+            if not file_path:
+                file_path = await self._lookup_code_file_path(record_id)
+            file_path = file_path or record_name
+            language = language or detect_language(record_name) or detect_language(file_path)
+            if not language:
+                return
+
+            if block_containers is None:
+                if not content:
+                    return
+                block_containers = await self.parsers[
+                    ExtensionTypes.CODE.value
+                ].parse_to_blocks_off_loop(content, record_name, file_path, language)
+            if block_containers is None:
+                return
+
+            await write_code_file_blocks_to_graph(
+                graph_provider=self.graph_provider,
+                context=BlockProjectionContext(
+                    org_id=org_id,
+                    record_id=record_id,
+                    record_group_id=record_group_id,
+                    connector_id=connector_id,
+                    language=language,
+                    file_path=file_path,
+                ),
+                block_containers=block_containers,
+                logger=self.logger,
+            )
+        except Exception as projection_error:
+            self.logger.error(
+                f"Failed to project code blocks to graph for {record_id}: {projection_error}"
+            )
+            if propagate_failure:
+                raise
+
     async def process_code_document(
         self, recordName, recordId, code_binary, virtual_record_id, extension=None,
         file_path: Optional[str] = None,
         event_type: Optional[str] = None, prev_virtual_record_id: Optional[str] = None
     ) -> AsyncGenerator[Dict[str, Any], None]:
-        """Process a source file into code blocks, yielding phase events."""
-        self.logger.info(f"🚀 Starting code document processing for record: {recordName}")
+        """Process a source file, or any file from a code repository.
+
+        Source with a grammar becomes code blocks and a data file goes to the
+        parser for its format. Anything else is read as text; for a repository
+        file that is capped at the code size limit, and generated files are
+        skipped (see ``plan_code_file``).
+        """
+        self.logger.debug(f"Starting code document processing for record: {recordId}")
 
         try:
             if isinstance(code_binary, str):
                 code_binary = code_binary.encode("utf-8")
 
             record = await self.graph_provider.get_document(
-                recordId, CollectionNames.RECORDS.value
+                recordId, CollectionNames.RECORDS.value, raise_on_error=True
             )
             if record is None:
-                self.logger.error(f"❌ Record {recordId} not found in database")
-                yield PipelineEvent(event=IndexingEvent.PARSING_COMPLETE, data=PipelineEventData(record_id=recordId))
-                yield PipelineEvent(event=IndexingEvent.INDEXING_COMPLETE, data=PipelineEventData(record_id=recordId))
-                return
+                raise RecordDeletedError(recordId)
+            repository_file = record.get("recordType") == RecordTypes.CODE_FILE.value
+            # A repository's text and data files keep their lines: the Markdown and structured readers rewrite them.
+            repository_connector = is_repository_connector(record.get("connectorName"))
+            as_lines = repository_connector and not is_document_name(recordName)
             record = convert_record_dict_to_record(record)
 
             # Preserve the repo-relative path so block metadata remains unique
@@ -1803,19 +2521,67 @@ class Processor:
             if not file_path:
                 file_path = await self._lookup_code_file_path(recordId)
             file_path = file_path or recordName
-            language = detect_language(recordName) or detect_language(file_path)
-            if not language and extension:
-                cfg = config_for_extension(extension)
-                if cfg:
-                    language = cfg.name
-            if not language:
-                self.logger.info(
-                    f"No code grammar for {recordName}; falling back to text parsing"
+
+            plan = plan_code_file(
+                recordName, file_path, extension, code_binary, repository_file=repository_file,
+                repository_connector=repository_connector,
+            )
+
+            if plan.route is CodeFileRoute.SKIP:
+                async for event in self._skip_code_file(
+                    recordName, recordId, len(code_binary), plan.skip_cause.value, plan.skip_reason,
+                    org_id=record.org_id, virtual_record_id=virtual_record_id,
+                ):
+                    yield event
+                return
+
+            if plan.route is CodeFileRoute.DELIMITED:
+                self.logger.debug(f"{recordId} is a data file; reading it as {plan.parser.upper()}")
+                async for event in self.process_delimited_document(
+                    recordName, recordId, code_binary, virtual_record_id,
+                    extension=plan.parser,
+                    event_type=event_type, prev_virtual_record_id=prev_virtual_record_id,
+                ):
+                    yield event
+                return
+
+            if as_lines and repository_file and plan.route is CodeFileRoute.STRUCTURED \
+                    and (skip := repository_text_skip(code_binary)) is not None:
+                # A data file read as lines is held to the limits any repository text file has: the structured reader had its own.
+                async for event in self._skip_code_file(
+                    recordName, recordId, len(code_binary), skip.skip_cause.value, skip.skip_reason,
+                    org_id=record.org_id, virtual_record_id=virtual_record_id,
+                ):
+                    yield event
+                return
+
+            if as_lines and plan.route in (CodeFileRoute.STRUCTURED, CodeFileRoute.TEXT):
+                self.logger.debug(f"{recordId} is a repository file with no code grammar; indexing its lines")
+                async for event in self.process_plain_text_document(
+                    recordName, recordId, decode_text(code_binary), virtual_record_id,
+                    event_type, prev_virtual_record_id, source_lines=packs_source_lines(recordName),
+                ):
+                    yield event
+                return
+
+            if plan.route is CodeFileRoute.STRUCTURED:
+                self.logger.debug(f"{recordId} is a data file; reading it as {plan.parser.upper()}")
+                async for event in self.process_structured_document(
+                    recordName, recordId, code_binary, virtual_record_id,
+                    extension=plan.parser,
+                    event_type=event_type, prev_virtual_record_id=prev_virtual_record_id,
+                ):
+                    yield event
+                return
+
+            if plan.route is CodeFileRoute.TEXT:
+                self.logger.debug(
+                    f"No code grammar for {recordId}; falling back to text parsing"
                 )
                 async for event in self.process_md_document(
                     recordName=recordName,
                     recordId=recordId,
-                    md_binary=code_binary.decode("utf-8", errors="replace"),
+                    md_binary=decode_text(code_binary),
                     virtual_record_id=virtual_record_id,
                     event_type=event_type,
                     prev_virtual_record_id=prev_virtual_record_id,
@@ -1824,41 +2590,83 @@ class Processor:
                 return
 
             parser = self.parsers[ExtensionTypes.CODE.value]
-            block_containers = parser.parse_to_blocks(
-                code_binary, recordName, file_path, language
+            block_containers = await parser.parse_to_blocks_off_loop(
+                code_binary, recordName, file_path, plan.parser
             )
 
+            if block_containers is None and len(code_binary) > code_parser_engine.MAX_FILE_SIZE_BYTES:
+                async for event in self._skip_code_file(
+                    recordName, recordId, len(code_binary), "too_large",
+                    text_file_too_large(
+                        len(code_binary),
+                        code_parser_engine.MAX_FILE_SIZE_BYTES,
+                        repository_file=repository_file,
+                    ),
+                    org_id=record.org_id, virtual_record_id=virtual_record_id,
+                ):
+                    yield event
+                return
+
             if block_containers is None:
-                self.logger.info(
-                    f"Code parser skipped {recordName} (oversized); marking as not supported"
+                # Too many definitions for the code graph (or no grammar build):
+                # still searchable, just not as graph nodes.
+                self.logger.debug(
+                    f"{recordId} has too many definitions for the code graph; indexing it as text"
                 )
-                await self._mark_record(recordId, ProgressStatus.FILE_TYPE_NOT_SUPPORTED)
-                yield PipelineEvent(event=IndexingEvent.PARSING_COMPLETE, data=PipelineEventData(record_id=recordId))
-                yield PipelineEvent(event=IndexingEvent.INDEXING_COMPLETE, data=PipelineEventData(record_id=recordId))
+                await self._drop_code_blocks(recordId)
+                async for event in self.process_md_document(
+                    recordName=recordName,
+                    recordId=recordId,
+                    md_binary=decode_text(code_binary),
+                    virtual_record_id=virtual_record_id,
+                    event_type=event_type,
+                    prev_virtual_record_id=prev_virtual_record_id,
+                ):
+                    yield event
                 return
 
             if not block_containers.blocks and not block_containers.block_groups:
-                await self._mark_record(recordId, ProgressStatus.EMPTY)
+                await self._drop_code_blocks(recordId)
+                await self._mark_record(
+                    recordId, ProgressStatus.EMPTY, event_type=event_type, prev_virtual_record_id=prev_virtual_record_id
+                )
                 yield PipelineEvent(event=IndexingEvent.PARSING_COMPLETE, data=PipelineEventData(record_id=recordId))
                 yield PipelineEvent(event=IndexingEvent.INDEXING_COMPLETE, data=PipelineEventData(record_id=recordId))
                 return
 
             yield PipelineEvent(event=IndexingEvent.PARSING_COMPLETE, data=PipelineEventData(record_id=recordId))
 
+            # Before the pipeline, which marks the record COMPLETED. That status
+            # is what tells the edge builder the repo has drained, so a file
+            # carrying it while its blocks are still missing gets the whole repo
+            # resolved against a symbol table it does not appear in -- wrong
+            # edges, not missing ones. Everything between the two used to run in
+            # that gap: extraction, re-upload, re-embed, graph enrichment.
+            await self.project_code_blocks_to_graph(
+                record_id=recordId,
+                org_id=record.org_id,
+                record_group_id=record.record_group_id,
+                connector_id=record.connector_id,
+                record_name=recordName,
+                file_path=file_path,
+                language=plan.parser,
+                block_containers=block_containers,
+                propagate_failure=True,
+            )
+
             record.block_containers = block_containers
             record.virtual_record_id = virtual_record_id
 
             ctx = self._create_transform_context(record, event_type, prev_virtual_record_id)
-            pipeline = IndexingPipeline(document_extraction=self.document_extraction, sink_orchestrator=self.sink_orchestrator)
+            pipeline = self._pipeline()
             await pipeline.apply(ctx)
 
             yield PipelineEvent(event=IndexingEvent.INDEXING_COMPLETE, data=PipelineEventData(record_id=recordId))
-            self.logger.info("✅ Code processing completed successfully")
+            self.logger.debug("Code processing completed successfully")
             return
         except IndexingError:
             raise
         except Exception as e:
-            self.logger.error(f"❌ Error processing code document: {str(e)}")
             raise DocumentProcessingError(
                 f"Failed to process document: {str(e)}",
                 doc_id=recordId,
@@ -1869,45 +2677,25 @@ class Processor:
         self, recordName, recordId, version, source, orgId, txt_binary, virtual_record_id, recordType, connectorName, origin, event_type: Optional[str] = None, prev_virtual_record_id: Optional[str] = None
     ) -> AsyncGenerator[Dict[str, Any], None]:
         """Process TXT document, yielding phase completion events."""
-        self.logger.info(
-            f"🚀 Starting TXT document processing for record: {recordName}"
+        self.logger.debug(
+            f"Starting TXT document processing for record: {recordId}"
         )
 
         try:
-            # Try different encodings to decode the binary content
-            encodings = ["utf-8", "utf-8-sig", "latin-1", "iso-8859-1"]
-            text_content = None
-
-            for encoding in encodings:
-                try:
-                    text_content = txt_binary.decode(encoding)
-                    self.logger.debug(
-                        f"Successfully decoded text with {encoding} encoding"
-                    )
-                    break
-                except UnicodeDecodeError:
-                    continue
-
-            if text_content is None:
-                raise ValueError(
-                    "Unable to decode text file with any supported encoding"
-                )
-
             async for event in self.process_md_document(
                 recordName=recordName,
                 recordId=recordId,
-                md_binary=text_content,
+                md_binary=decode_text(txt_binary),
                 virtual_record_id=virtual_record_id,
                 event_type=event_type,
                 prev_virtual_record_id=prev_virtual_record_id,
             ):
                 yield event
-            self.logger.info("✅ TXT processing completed successfully")
+            self.logger.debug("TXT processing completed successfully")
             return
         except IndexingError:
             raise
         except Exception as e:
-            self.logger.error(f"❌ Error processing TXT document: {str(e)}")
             raise DocumentProcessingError(
                 f"Failed to process document: {str(e)}",
                 doc_id=recordId,
@@ -1915,7 +2703,7 @@ class Processor:
             ) from e
 
     async def process_pptx_document(
-        self, recordName, recordId, version, source, orgId, pptx_binary, virtual_record_id, event_type: Optional[str] = None, prev_virtual_record_id: Optional[str] = None
+        self, recordName, recordId, version, source, orgId, pptx_binary, virtual_record_id, event_type: Optional[str] = None, prev_virtual_record_id: Optional[str] = None, spool_handle: Optional[SpoolHandle] = None
     ) -> AsyncGenerator[Dict[str, Any], None]:
         """Process PPTX document, yielding phase completion events.
 
@@ -1926,52 +2714,53 @@ class Processor:
             source (str): Source of the document
             orgId (str): Organization ID
             pptx_binary (bytes): Binary content of the PPTX file
+            spool_handle: The record's spool file, when its download was large: Docling then reads the file by its
+                path and ``pptx_binary`` is not used. The caller keeps the handle until the parse is done.
         """
-        self.logger.info(
-            f"🚀 Starting PPTX document processing for record: {recordName}"
+        self.logger.debug(
+            f"Starting PPTX document processing for record: {recordId}"
         )
 
         try:
             # Initialize PPTX parser
-            self.logger.debug("📄 Processing PPTX content")
+            self.logger.debug("Processing PPTX content")
 
             processor = self.docling_processor
 
             # Phase 1: Parse document with Docling (no LLM calls)
             if not recordName.lower().endswith(".pptx"):
                 recordName = f"{recordName}.pptx"
-            conv_res = await processor.parse_document(recordName, pptx_binary)
+            conv_res = await (processor.parse_document(recordName, pptx_binary) if spool_handle is None else processor.parse_spooled(recordName, spool_handle))
+            pptx_binary = spool_handle = None
 
             # Signal parsing complete after Docling parsing
             yield PipelineEvent(event=IndexingEvent.PARSING_COMPLETE, data=PipelineEventData(record_id=recordId))
 
             # Phase 2: Create blocks (involves LLM calls for tables)
             block_containers = await processor.create_blocks(conv_res)
+            conv_res = None
 
             record = await self.graph_provider.get_document(
-                recordId, CollectionNames.RECORDS.value
+                recordId, CollectionNames.RECORDS.value, raise_on_error=True
             )
             if record is None:
-                self.logger.error(f"❌ Record {recordId} not found in database")
-                yield PipelineEvent(event=IndexingEvent.INDEXING_COMPLETE, data=PipelineEventData(record_id=recordId))
-                return
+                raise RecordDeletedError(recordId)
             record = self._convert_record(record)
             record.block_containers = block_containers
             record.virtual_record_id = virtual_record_id
 
             ctx = self._create_transform_context(record, event_type, prev_virtual_record_id)
-            pipeline = IndexingPipeline(document_extraction=self.document_extraction, sink_orchestrator=self.sink_orchestrator)
+            pipeline = self._pipeline()
             await pipeline.apply(ctx)
 
             # Signal indexing complete
             yield PipelineEvent(event=IndexingEvent.INDEXING_COMPLETE, data=PipelineEventData(record_id=recordId))
 
-            self.logger.info("✅ PPTX processing completed successfully using docling")
+            self.logger.debug("PPTX processing completed successfully using docling")
             return
         except IndexingError:
             raise
         except Exception as e:
-            self.logger.error(f"❌ Error processing PPTX document: {str(e)}")
             raise DocumentProcessingError(
                 f"Failed to process document: {str(e)}",
                 doc_id=recordId,
@@ -1991,11 +2780,11 @@ class Processor:
             orgId (str): Organization ID
             ppt_binary (bytes): Binary content of the PPT file
         """
-        self.logger.info(
-            f"🚀 Starting PPT document processing for record: {recordName}"
+        self.logger.debug(
+            f"Starting PPT document processing for record: {recordId}"
         )
         parser = self.parsers[ExtensionTypes.PPT.value]
-        ppt_result = parser.convert_ppt_to_pptx(ppt_binary)
+        ppt_result = await parser.convert_ppt_to_pptx_async(ppt_binary)
         async for event in self.process_pptx_document(
             recordName, recordId, version, source, orgId, ppt_result, virtual_record_id, event_type, prev_virtual_record_id
         ):
@@ -2022,7 +2811,7 @@ class Processor:
             record_type (str): Either "SQL_TABLE" or "SQL_VIEW"
             event_type (str): Event type (newRecord, updateRecord, etc.)
         """
-        self.logger.info(f"🚀 Starting {record_type} processing for record: {recordName}")
+        self.logger.debug(f"Starting {record_type} processing for record: {recordId}")
         
         try:
             # Get the appropriate parser based on record type
@@ -2031,14 +2820,14 @@ class Processor:
             elif record_type == "SQL_VIEW":
                 parser = self.parsers.get(ExtensionTypes.SQL_VIEW.value)
             else:
-                self.logger.error(f"❌ Unknown record type: {record_type}")
+                self.logger.error(f"Unknown record type: {record_type}")
                 await self._mark_record(recordId, ProgressStatus.FAILED)
                 yield PipelineEvent(event=IndexingEvent.PARSING_COMPLETE, data=PipelineEventData(record_id=recordId))
                 yield PipelineEvent(event=IndexingEvent.INDEXING_COMPLETE, data=PipelineEventData(record_id=recordId))
                 return
             
             if not parser:
-                self.logger.error(f"❌ No parser found for {record_type}")
+                self.logger.error(f"No parser found for {record_type}")
                 await self._mark_record(recordId, ProgressStatus.FAILED)
                 yield PipelineEvent(event=IndexingEvent.PARSING_COMPLETE, data=PipelineEventData(record_id=recordId))
                 yield PipelineEvent(event=IndexingEvent.INDEXING_COMPLETE, data=PipelineEventData(record_id=recordId))
@@ -2055,45 +2844,76 @@ class Processor:
             yield PipelineEvent(event=IndexingEvent.PARSING_COMPLETE, data=PipelineEventData(record_id=recordId))
 
             if not block_containers.block_groups and not block_containers.blocks:
-                self.logger.info(f"No content to index for {record_type}: {recordName}")
-                await self._mark_record(recordId, ProgressStatus.EMPTY)
+                self.logger.debug(f"No content to index for {record_type}: {recordId}")
+                await self._mark_record(
+                    recordId, ProgressStatus.EMPTY, event_type=event_type, prev_virtual_record_id=prev_virtual_record_id
+                )
                 yield PipelineEvent(event=IndexingEvent.INDEXING_COMPLETE, data=PipelineEventData(record_id=recordId))
                 return
             
-            self.logger.info(f"📊 Created {len(block_containers.block_groups)} block group(s) and {len(block_containers.blocks)} block(s) for {record_type}: {recordName}")
+            self.logger.debug(f"Created {len(block_containers.block_groups)} block group(s) and {len(block_containers.blocks)} block(s) for {record_type}: {recordId}")
             
             # Get record from database
             record = await self.graph_provider.get_document(
-                recordId, CollectionNames.RECORDS.value
+                recordId, CollectionNames.RECORDS.value, raise_on_error=True
             )
             if record is None:
-                self.logger.error(f"❌ Record {recordId} not found in database")
-                raise DocumentProcessingError(
-                    "Record not found in database", doc_id=recordId
-                )
+                raise RecordDeletedError(recordId)
             
             record = self._convert_record(record)
             record.block_containers = block_containers
             record.virtual_record_id = virtual_record_id
 
             ctx = self._create_transform_context(record, event_type, prev_virtual_record_id)
-            pipeline = IndexingPipeline(document_extraction=self.document_extraction, sink_orchestrator=self.sink_orchestrator)
+            pipeline = self._pipeline()
             await pipeline.apply(ctx)
             
             # Signal indexing complete
             yield PipelineEvent(event=IndexingEvent.INDEXING_COMPLETE, data=PipelineEventData(record_id=recordId))
             
-            self.logger.info(f"✅ {record_type} processing completed successfully for: {recordName} ({len(block_containers.block_groups)} block group(s), {len(block_containers.blocks)} block(s))")
+            self.logger.debug(f"{record_type} processing completed successfully for: {recordId} ({len(block_containers.block_groups)} block group(s), {len(block_containers.blocks)} block(s))")
             
         except IndexingError:
             raise
         except Exception as e:
-            self.logger.error(f"❌ Error processing {record_type} document: {str(e)}")
             raise DocumentProcessingError(
                 f"Failed to process document: {str(e)}",
                 doc_id=recordId,
                 details={"error": str(e)},
             ) from e
+
+    async def _note_unreadable_pages(self, recordId: str, pages: list[int], note: str | None = None) -> None:
+        """Say on the record which pages OCR could not read whole (or *note*); marked fresh so the end of the run keeps it."""
+        self.__dict__.setdefault("fallback_noted", set()).add(recordId)
+        try:
+            await self.graph_provider.update_node(
+                recordId, CollectionNames.RECORDS.value, {"indexingNote": note or unreadable_pages_note(pages)},
+            )
+        except Exception as exc:
+            PARSE_NOTE_WRITE_FAILED.inc("in_process")
+            self.logger.warning(
+                "parse.note_write_failed",
+                extra={"record_id": recordId, "error_type": type(exc).__name__},
+            )
+
+    async def _read_as_text(
+        self, recordName: str, recordId: str, text: str, virtual_record_id: str, extension: str,
+        event_type: Optional[str], prev_virtual_record_id: Optional[str], rejection: BaseException,
+    ) -> AsyncGenerator[dict[str, Any], None]:
+        """Index *text* (a file's bytes a typed reader rejected) as plain text, and note on the record that it was."""
+        record_text_fallback(extension, extension, rejection)
+        self.__dict__.setdefault("fallback_noted", set()).add(recordId)
+        async for event in self.process_plain_text_document(
+            recordName, recordId, text, virtual_record_id, event_type, prev_virtual_record_id,
+        ):
+            if event.event == IndexingEvent.INDEXING_COMPLETE:
+                try:
+                    await self.graph_provider.update_node(
+                        recordId, CollectionNames.RECORDS.value, {"indexingNote": indexed_as_text_note(extension)},
+                    )
+                except Exception as exc:
+                    self.logger.warning("Could not note that %s was indexed as text: %s", recordId, type(exc).__name__)
+            yield event
 
     async def process_structured_document(
         self,
@@ -2106,61 +2926,76 @@ class Processor:
         prev_virtual_record_id: Optional[str] = None,
     ) -> AsyncGenerator[Dict[str, Any], None]:
         """Process a JSON or YAML file using its registered parser."""
-        self.logger.info(f"🚀 Starting {extension.upper()} processing for record: {recordName}")
+        self.logger.debug(f"Starting {extension.upper()} processing for record: {recordId}")
 
         try:
             parser = self.parsers.get(extension)
             if not parser:
-                self.logger.error(f"❌ No parser found for extension: {extension}")
+                self.logger.error(f"No parser found for extension: {extension}")
                 await self._mark_record(recordId, ProgressStatus.FAILED)
                 yield PipelineEvent(event=IndexingEvent.PARSING_COMPLETE, data=PipelineEventData(record_id=recordId))
                 yield PipelineEvent(event=IndexingEvent.INDEXING_COMPLETE, data=PipelineEventData(record_id=recordId))
                 return
 
             if isinstance(file_content, (dict, list)):
-                file_content = json.dumps(file_content, default=str, ensure_ascii=False).encode("utf-8")
+                # A dict or list has no cheap size, so ``offload_if_large`` always hops for it.
+                file_content = await offload_if_large(_dumps_payload, file_content)
             elif isinstance(file_content, str):
                 file_content = file_content.encode("utf-8")
 
-            result = await parser.parse(file_content, recordName)
-            block_containers = result.block_container
+            note_parse(extension)
+            try:
+                result = await parser.parse(file_content, recordName)
+            except ParseError as e:
+                # Whitespace, or a YAML file of comments only: nothing to index, as for an empty text file.
+                if e.code == ParseErrorCode.EMPTY_CONTENT:
+                    result = None
+                elif is_content_rejection(e) and (text := await read_text(bytes(file_content), recordName)) is not None:
+                    # Text the typed parser rejects is indexed as the text it is, as the parsing service does.
+                    async for event in self._read_as_text(
+                        recordName, recordId, text, virtual_record_id, extension, event_type, prev_virtual_record_id, e,
+                    ):
+                        yield event
+                    return
+                else:
+                    raise
             yield PipelineEvent(event=IndexingEvent.PARSING_COMPLETE, data=PipelineEventData(record_id=recordId))
 
-            if not block_containers.block_groups and not block_containers.blocks:
-                self.logger.info(f"No content to index for {extension}: {recordName}")
-                await self._mark_record(recordId, ProgressStatus.EMPTY)
+            block_containers = result.block_container if result is not None else None
+            # A top-level {} or [] parses to one group with no blocks: nothing to index either.
+            if block_containers is None or not block_containers.blocks:
+                self.logger.debug(f"No content to index for {extension}: {recordId}")
+                await self._mark_record(
+                    recordId, ProgressStatus.EMPTY, event_type=event_type, prev_virtual_record_id=prev_virtual_record_id
+                )
                 yield PipelineEvent(event=IndexingEvent.INDEXING_COMPLETE, data=PipelineEventData(record_id=recordId))
                 return
 
-            self.logger.info(
-                f"📊 Created {len(block_containers.block_groups)} block group(s) "
-                f"and {len(block_containers.blocks)} block(s) for {extension}: {recordName}"
+            self.logger.debug(
+                f"Created {len(block_containers.block_groups)} block group(s) "
+                f"and {len(block_containers.blocks)} block(s) for {extension}: {recordId}"
             )
 
             record = await self.graph_provider.get_document(
-                recordId, CollectionNames.RECORDS.value
+                recordId, CollectionNames.RECORDS.value, raise_on_error=True
             )
             if record is None:
-                self.logger.error(f"❌ Record {recordId} not found in database")
-                raise DocumentProcessingError(
-                    "Record not found in database", doc_id=recordId
-                )
+                raise RecordDeletedError(recordId)
 
             record = self._convert_record(record)
             record.block_containers = block_containers
             record.virtual_record_id = virtual_record_id
 
             ctx = self._create_transform_context(record, event_type, prev_virtual_record_id)
-            pipeline = IndexingPipeline(document_extraction=self.document_extraction, sink_orchestrator=self.sink_orchestrator)
+            pipeline = self._pipeline()
             await pipeline.apply(ctx)
 
             yield PipelineEvent(event=IndexingEvent.INDEXING_COMPLETE, data=PipelineEventData(record_id=recordId))
-            self.logger.info(f"✅ {extension.upper()} processing completed for: {recordName}")
+            self.logger.debug(f"{extension.upper()} processing completed for: {recordId}")
 
         except IndexingError:
             raise
         except Exception as e:
-            self.logger.error(f"❌ Error processing {extension} document: {str(e)}")
             raise DocumentProcessingError(
                 f"Failed to process document: {str(e)}",
                 doc_id=recordId,

@@ -1,4 +1,5 @@
 import mongoose, { Schema, Model, Document } from 'mongoose';
+import { appliedFiltersSchema } from './applied-filters.schema';
 import {
   IMessage,
   IFeedback,
@@ -10,6 +11,7 @@ import {
   CONFIDENCE_LEVELS,
   REASONING_EFFORT_VALUES,
 } from '../../enterprise_search/constants/constants';
+import { unavailableToolSchema } from './unavailable-tool.schema';
 
 const followUpQuestionSchema = new Schema<IFollowUpQuestion>(
   {
@@ -178,10 +180,7 @@ const messageSchema = new Schema<IMessage>(
       modelFriendlyName: { type: String },
       reasoningEffort: { type: String, enum: REASONING_EFFORT_VALUES },
     },
-    appliedFilters: {
-      apps: [{ id: String, name: String, nodeType: String, connector: String, _id: false }],
-      kb: [{ id: String, name: String, nodeType: String, connector: String, _id: false }],
-    },
+    appliedFilters: { type: appliedFiltersSchema, default: undefined },
     attachments: [attachmentRefSchema],
     // Reference data for follow-up queries (stores IDs from tool responses)
     referenceData: [referenceDataItemSchema],
@@ -192,6 +191,8 @@ const messageSchema = new Schema<IMessage>(
     // Ordered agent-activity transcript (additive, `agui` protocol only —
     // see the comment above and IMessagePart).
     parts: [Schema.Types.Mixed],
+    // Tools the requester could not use on this turn (additive).
+    unavailableTools: { type: [unavailableToolSchema], default: undefined },
   },
   { timestamps: true },
 );

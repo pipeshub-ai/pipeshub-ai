@@ -3,7 +3,8 @@
 import React, { useState } from 'react';
 import { Flex, Box, Text, Button, Spinner } from '@radix-ui/themes';
 import { submitUserBackgroundSurvey } from '@/app/(main)/onboarding/api';
-import { PipesHubIcon } from '@/app/components/ui';
+import { BrandMark } from '@/config';
+import { useBrand } from '@/lib/branding';
 
 // ===============================
 // DEV FLAG — set to false to hide the survey
@@ -38,6 +39,7 @@ const ROLE_OPTIONS = [
 const SURVEY_DISMISSED_KEY = 'pipeshub:userBackgroundSurveyDismissed';
 
 export function UserBackgroundSurvey() {
+  const brand = useBrand();
   const [isVisible, setIsVisible] = useState(() =>
     isUserBackgroundSurveyActive && !localStorage.getItem(SURVEY_DISMISSED_KEY)
   );
@@ -89,7 +91,7 @@ export function UserBackgroundSurvey() {
           borderRadius: 'var(--radius-2)',
           width: '460px',
           maxWidth: 'calc(100vw - 32px)',
-          maxHeight: 'calc(100vh - 48px)',
+          maxHeight: 'calc(100dvh - 48px)',
           boxShadow: '0 4px 24px 0 rgba(0,0,0,0.32)',
           overflow: 'hidden',
         }}
@@ -98,7 +100,7 @@ export function UserBackgroundSurvey() {
         <Box style={{ padding: '20px 20px 0', flexShrink: 0 }}>
           {/* Logo mark */}
           <Flex justify="center" style={{ marginBottom: '12px' }}>
-            <PipesHubIcon size={36} color="var(--accent-8)" />
+            <BrandMark size={36} color="var(--accent-8)" />
           </Flex>
 
           {/* Title */}
@@ -117,9 +119,9 @@ export function UserBackgroundSurvey() {
             as="div"
             size="1"
             align="center"
-            style={{ color: 'var(--gray-9)', marginBottom: '12px', display: 'block' }}
+            style={{ color: 'var(--gray-11)', marginBottom: '12px', display: 'block' }}
           >
-            This will help us personalise your Pipeshub experience
+            This will help us personalise your {brand.productName} experience
           </Text>
         </Box>
 
@@ -195,7 +197,7 @@ export function UserBackgroundSurvey() {
               height: '34px',
               backgroundColor:
                 !selectedRole || submitting ? 'var(--gray-4)' : 'var(--accent-9)',
-              color: !selectedRole || submitting ? 'var(--gray-9)' : 'white',
+              color: !selectedRole || submitting ? 'var(--gray-11)' : 'white',
               cursor: !selectedRole || submitting ? 'not-allowed' : 'pointer',
             }}
           >

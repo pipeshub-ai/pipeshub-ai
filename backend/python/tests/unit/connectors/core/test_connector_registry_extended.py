@@ -40,6 +40,8 @@ from app.connectors.core.registry.connector_registry import (
 def _make_container():
     container = MagicMock()
     container.logger.return_value = MagicMock()
+    # No licence key in the config store, which counts as licensed.
+    container.config_service.return_value.get_config = AsyncMock(return_value=None)
     return container
 
 
@@ -68,7 +70,9 @@ def _make_connector_class(
 
 
 def _make_graph_provider():
-    return AsyncMock()
+    gp = AsyncMock()
+    gp.get_all_orgs.return_value = [{"_key": "org-1"}]
+    return gp
 
 
 # ===========================================================================
@@ -116,13 +120,13 @@ class TestCanAccessConnector:
     @pytest.mark.asyncio
     async def test_team_scope_admin_can_access(self):
         registry, _ = _make_registry()
-        instance = {"_key": "conn-1", "scope": "team", "createdBy": "other_user"}
+        instance = {"_key": "conn-1", "orgId": "org-1", "scope": "team", "createdBy": "other_user"}
         assert await registry._can_access_connector(instance, "admin_user", "org-1", is_admin=True) is True
 
     @pytest.mark.asyncio
     async def test_team_scope_creator_can_access(self):
         registry, _ = _make_registry()
-        instance = {"_key": "conn-1", "scope": "team", "createdBy": "user1"}
+        instance = {"_key": "conn-1", "orgId": "org-1", "scope": "team", "createdBy": "user1"}
         assert await registry._can_access_connector(instance, "user1", "org-1", is_admin=False) is True
 
     @pytest.mark.asyncio
@@ -134,7 +138,7 @@ class TestCanAccessConnector:
     @pytest.mark.asyncio
     async def test_personal_scope_creator_can_access(self):
         registry, _ = _make_registry()
-        instance = {"_key": "conn-1", "scope": "personal", "createdBy": "user1"}
+        instance = {"_key": "conn-1", "orgId": "org-1", "scope": "personal", "createdBy": "user1"}
         assert await registry._can_access_connector(instance, "user1", "org-1", is_admin=False) is True
 
     @pytest.mark.asyncio
@@ -229,12 +233,12 @@ class TestGetConnectorInstanceFromDb:
         assert result is None
 
     @pytest.mark.asyncio
-    async def test_exception_returns_none(self):
+    async def test_a_data_store_that_cannot_be_built_is_raised(self):
         registry, container = _make_registry()
         container.data_store = AsyncMock(side_effect=Exception("db error"))
 
-        result = await registry._get_connector_instance_from_db("conn1")
-        assert result is None
+        with pytest.raises(Exception, match="db error"):
+            await registry._get_connector_instance_from_db("conn1")
 
 
 # ===========================================================================
@@ -602,15 +606,14 @@ class TestGetAllConnectorInstances:
         assert len(result["connectors"]) == 0
 
     @pytest.mark.asyncio
-    async def test_exception(self):
+    async def test_exception_propagates(self):
         registry, container = _make_registry()
         container.data_store = AsyncMock(side_effect=Exception("db error"))
 
-        result = await registry.get_all_connector_instances(
-            "user1", "org1", is_admin=True
-        )
-        assert result["connectors"] == []
-        assert result["pagination"]["totalCount"] == 0
+        with pytest.raises(Exception, match="db error"):
+            await registry.get_all_connector_instances(
+                "user1", "org1", is_admin=True
+            )
 
 
 # ===========================================================================

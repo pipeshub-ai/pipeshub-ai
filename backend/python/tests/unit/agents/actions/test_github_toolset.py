@@ -32,7 +32,11 @@ from app.agents.actions.github.github import (
     _github_repo_label,
     _github_review_label,
 )
-from app.sources.client.github.github import GitHubClient, GitHubClientViaToken
+from app.sources.client.github.github import (
+    GitHubClient,
+    GitHubClientViaToken,
+    GitHubResponse,
+)
 
 API = "https://api.github.com"
 TOKEN = "ghp_fake-token-must-never-leak"
@@ -232,6 +236,7 @@ class TestOwnersAndRepositories:
     @pytest.mark.asyncio
     async def test_list_repositories_pages_and_trims_payload(self, github, api) -> None:
         repos = [repo("ann", f"r{i}") for i in range(25)]
+        api.on("GET", r"/user", (200, {"login": "me-user", "url": f"{API}/user"}))
         api.on("GET", r"/users/ann", (200, {"login": "ann", "url": f"{API}/users/ann"}))
         api.on("GET", r"/users/ann/repos", (200, repos))
         data = ok(await github.list_repositories("ann", per_page=10, page=2))
@@ -240,7 +245,17 @@ class TestOwnersAndRepositories:
         assert api.calls("GET", r"/users/ann/repos")[0].query["type"] == ["owner"]
 
     @pytest.mark.asyncio
+    async def test_own_login_lists_private_repositories_too(self, github, api) -> None:
+        """/users/{login}/repos is public-only even for the caller; their own come from /user/repos."""
+        api.on("GET", r"/user", (200, {"login": "Ann", "url": f"{API}/user"}))
+        api.on("GET", r"/user/repos", (200, [repo("ann", "secret")]))
+        data = ok(await github.list_repositories("ann", per_page=10, page=1))
+        assert [r["name"] for r in data["data"]] == ["secret"]
+        assert not api.calls("GET", r"/users/ann/repos")
+
+    @pytest.mark.asyncio
     async def test_list_repositories_clamps_page_size(self, github, api) -> None:
+        api.on("GET", r"/user", (200, {"login": "me-user", "url": f"{API}/user"}))
         api.on("GET", r"/users/ann", (200, {"login": "ann", "url": f"{API}/users/ann"}))
         api.on("GET", r"/users/ann/repos", (200, [repo("ann", f"r{i}") for i in range(80)]))
         assert len(ok(await github.list_repositories("ann", per_page=500, page=0))["data"]) == 50
@@ -619,7 +634,7 @@ class TestFailuresInPlainLanguage:
         api.on("GET", REPO_PATH, (401, {"message": "Bad credentials", "documentation_url": "https://docs.github.com/rest"}))
         message = err(await github.get_repository("acme", "web"))
         assert "did not accept the saved sign-in" in message
-        assert "Reconnect the GitHub toolset" in message
+        assert "Reconnect GitHub under Your actions" in message
 
     @pytest.mark.asyncio
     async def test_missing_repository_says_how_to_find_the_right_one(self, github, api) -> None:
@@ -718,6 +733,7 @@ class TestPaging:
 
     @pytest.mark.asyncio
     async def test_full_page_of_repositories_points_to_the_next_page(self, github, api) -> None:
+        api.on("GET", r"/user", (200, {"login": "me-user", "url": f"{API}/user"}))
         api.on("GET", r"/users/ann", (200, {"login": "ann", "url": f"{API}/users/ann"}))
         api.on("GET", r"/users/ann/repos", (200, [repo("ann", f"r{i}") for i in range(25)]))
         data = ok(await github.list_repositories("ann", per_page=10, page=1))
@@ -726,6 +742,7 @@ class TestPaging:
 
     @pytest.mark.asyncio
     async def test_short_page_of_repositories_is_the_last(self, github, api) -> None:
+        api.on("GET", r"/user", (200, {"login": "me-user", "url": f"{API}/user"}))
         api.on("GET", r"/users/ann", (200, {"login": "ann", "url": f"{API}/users/ann"}))
         api.on("GET", r"/users/ann/repos", (200, [repo("ann", f"r{i}") for i in range(25)]))
         data = ok(await github.list_repositories("ann", per_page=10, page=3))
@@ -907,3 +924,63 @@ class TestActivityLabels:
         assert _github_owner_label({}) == "?"
         assert _github_file_change_label({"filename": "a.py", "status": "added"}) == "a.py (added)"
         assert _github_file_change_label({}) == "? (?)"
+
+
+class TestLogsCarryNoUserText:
+    """Titles, bodies, descriptions and commit messages are the user's text and can hold secrets: logs keep lengths."""
+
+    MARKER = "zq-log-marker-5c2e07"
+
+    @pytest.fixture
+    def log_records(self) -> Iterator[list]:
+        import logging
+
+        from app.agents.actions.github import github as github_module
+
+        records: list[logging.LogRecord] = []
+
+        class _Capture(logging.Handler):
+            def emit(self, record: logging.LogRecord) -> None:
+                records.append(record)
+
+        handler = _Capture(level=logging.DEBUG)
+        log = github_module.logger
+        old_level = log.level
+        log.addHandler(handler)
+        log.setLevel(logging.DEBUG)
+        try:
+            yield records
+        finally:
+            log.removeHandler(handler)
+            log.setLevel(old_level)
+
+    @pytest.mark.asyncio
+    async def test_issue_comment_and_pull_request_text_stays_out_of_the_logs(self, github, api, log_records) -> None:
+        from tests.support.log_capture import assert_not_logged
+
+        m = self.MARKER
+        api.on("GET", REPO_PATH, (200, repo()))
+        api.on("POST", rf"{REPO_PATH}/issues", (201, issue(42, "Login fails")))
+        ok(await github.create_issue("acme", "web", f"title {m}", body=f"token is {m}"))
+        assert m in json.dumps(api.calls("POST")[0].body)  # GitHub still gets the text
+
+        api.on("GET", rf"{REPO_PATH}/issues/42", (200, issue(42)), (200, issue(42)), (200, issue(42)))
+        api.on("PATCH", rf"{REPO_PATH}/issues/42", (200, issue(42)))
+        ok(await github.update_issue("acme", "web", 42, title=f"new {m}", body=f"new {m}"))
+
+        api.on("POST", rf"{REPO_PATH}/issues/42/comments", (201, {"id": 10, "body": "x"}))
+        ok(await github.create_issue_comment("acme", "web", 42, f"comment {m}"))
+
+        api.on("POST", rf"{REPO_PATH}/pulls", (201, pull(7)))
+        ok(await github.create_pull_request("acme", "web", f"pr {m}", head="feature", base="main", body=f"pr body {m}"))
+
+        assert_not_logged(log_records, m)
+        assert any("body_len" in r.getMessage() for r in log_records)
+
+
+class TestCutListings:
+    def test_a_cut_listing_says_so(self, github) -> None:
+        body = ok(github._handle_response(GitHubResponse(success=True, data=[{"id": 1}], truncated=True), "Listed"))
+        assert body["truncated"] is True and "GitHub has more" in body["message"]
+        body = ok(github._handle_response(GitHubResponse(success=True, data=[{"id": 1}]), "Listed"))
+        assert "truncated" not in body and body["message"] == "Listed"

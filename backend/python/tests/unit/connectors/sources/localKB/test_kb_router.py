@@ -1,17 +1,23 @@
+import inspect
 import json
+import re
+from collections.abc import Iterator
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 from fastapi import FastAPI, HTTPException
 from fastapi.testclient import TestClient
 
+from app.connectors.sources.localKB.api import kb_router as kb_router_module
 from app.connectors.sources.localKB.api.kb_router import (
     HTTP_INTERNAL_SERVER_ERROR,
     HTTP_MAX_STATUS,
     HTTP_MIN_STATUS,
     _parse_comma_separated_str,
+    _parse_string_id_list,
     kb_router,
 )
+from app.connectors.sources.localKB.handlers.kb_service import KnowledgeBaseService
 
 
 def _make_app(kb_service_mock=None, kafka_service_mock=None, logger_mock=None):
@@ -50,6 +56,14 @@ def _make_app(kb_service_mock=None, kafka_service_mock=None, logger_mock=None):
     return app, _kb, _kafka
 
 
+@pytest.fixture(autouse=True)
+def _upload_grant_is_checked_elsewhere() -> Iterator[None]:
+    """These tests are about the handlers' plumbing with a mocked service. The grant check itself
+    (a missing, forged, expired or mis-bound grant is refused) is tested in test_kb_upload_grant.py."""
+    with patch("app.connectors.sources.localKB.api.kb_router._granted_documents", AsyncMock(return_value=frozenset())):
+        yield
+
+
 class TestParseCommaSeparatedStr:
     def test_none(self):
         assert _parse_comma_separated_str(None) is None
@@ -68,6 +82,19 @@ class TestParseCommaSeparatedStr:
 
     def test_whitespace_only_items(self):
         assert _parse_comma_separated_str(",  ,  ,") == []
+
+
+class TestParseStringIdList:
+    def test_none(self) -> None:
+        assert _parse_string_id_list(None, "writerUserIds") is None
+
+    def test_strips_values(self) -> None:
+        assert _parse_string_id_list([" a ", "b"], "writerUserIds") == ["a", "b"]
+
+    def test_rejects_empty_string(self) -> None:
+        with pytest.raises(HTTPException) as exc:
+            _parse_string_id_list(["ok", ""], "writerUserIds")
+        assert exc.value.status_code == 400
 
 
 class TestConstants:
@@ -187,6 +214,68 @@ class TestCreateKnowledgeBase:
         resp = client.post("/api/v1/kb/", json={"name": "Bad", "isHidden": 1})
         assert resp.status_code == 400
 
+    def test_owner_user_id_rejected_unless_hidden(self) -> None:
+        app, kb_svc, _ = _make_app()
+        client = TestClient(app)
+        resp = client.post(
+            "/api/v1/kb/",
+            json={"name": "Notes", "ownerUserId": "owner-1"},
+        )
+        assert resp.status_code == 400
+        kb_svc.create_knowledge_base.assert_not_called()
+
+    def test_owner_user_id_and_grants_passed_when_hidden(self) -> None:
+        app, kb_svc, _ = _make_app()
+        kb_svc.create_knowledge_base = AsyncMock(return_value={
+            "success": True, "id": "kb1", "name": "Hidden",
+            "createdAtTimestamp": 100, "updatedAtTimestamp": 100, "userRole": "WRITER"
+        })
+        client = TestClient(app)
+        resp = client.post("/api/v1/kb/", json={
+            "name": "Hidden",
+            "isHidden": True,
+            "ownerUserId": "owner-1",
+            "writerUserIds": ["editor-1"],
+            "readerUserIds": ["viewer-1"],
+            "teamIds": ["team-1"],
+        })
+        assert resp.status_code == 200
+        kwargs = kb_svc.create_knowledge_base.call_args.kwargs
+        assert kwargs["is_hidden"] is True
+        assert kwargs["owner_user_id"] == "owner-1"
+        assert kwargs["writer_user_ids"] == ["editor-1"]
+        assert kwargs["reader_user_ids"] == ["viewer-1"]
+        assert kwargs["team_ids"] == ["team-1"]
+
+    def test_writer_user_ids_must_be_strings(self) -> None:
+        app, _, _ = _make_app()
+        client = TestClient(app)
+        resp = client.post(
+            "/api/v1/kb/",
+            json={"name": "Hidden", "isHidden": True, "writerUserIds": [1]},
+        )
+        assert resp.status_code == 400
+
+    def test_empty_owner_user_id_rejected(self) -> None:
+        app, kb_svc, _ = _make_app()
+        client = TestClient(app)
+        resp = client.post(
+            "/api/v1/kb/",
+            json={"name": "Hidden", "isHidden": True, "ownerUserId": "  "},
+        )
+        assert resp.status_code == 400
+        kb_svc.create_knowledge_base.assert_not_called()
+
+    def test_grants_rejected_unless_hidden(self) -> None:
+        app, kb_svc, _ = _make_app()
+        client = TestClient(app)
+        resp = client.post(
+            "/api/v1/kb/",
+            json={"name": "Notes", "writerUserIds": ["editor-1"]},
+        )
+        assert resp.status_code == 400
+        kb_svc.create_knowledge_base.assert_not_called()
+
 
 class TestListUserKnowledgeBases:
     _valid_pagination = {
@@ -218,6 +307,20 @@ class TestListUserKnowledgeBases:
         call_kwargs = kb_svc.list_user_knowledge_bases.call_args.kwargs
         assert call_kwargs["page"] == 2
         assert call_kwargs["permissions"] == ["OWNER", "READER"]
+
+    def test_the_folders_truncated_flag_reaches_the_caller(self) -> None:
+        app, kb_svc, _ = _make_app()
+        kb = {"id": "kb1", "name": "KB", "createdAtTimestamp": 1, "updatedAtTimestamp": 2, "createdBy": "u1",
+              "folders": [{"id": f"f{i:03}", "name": f"f{i:03}"} for i in range(100)]}
+        kb_svc.list_user_knowledge_bases = AsyncMock(return_value={
+            "knowledgeBases": [{**kb, "foldersTruncated": True}, {**kb, "id": "kb2", "folders": []}],
+            "pagination": self._valid_pagination, "filters": self._valid_filters,
+        })
+        resp = TestClient(app).get("/api/v1/kb/")
+        assert resp.status_code == 200
+        first, second = resp.json()["knowledgeBases"]
+        assert len(first["folders"]) == 100 and first["foldersTruncated"] is True
+        assert second["foldersTruncated"] is False          # a store that leaves it out has not truncated
 
     def test_service_failure(self):
         app, kb_svc, _ = _make_app()
@@ -277,6 +380,21 @@ class TestUpdateKnowledgeBase:
         client = TestClient(app)
         resp = client.put("/api/v1/kb/kb1", content="bad", headers={"content-type": "application/json"})
         assert resp.status_code == 400
+
+    def test_a_refused_field_comes_back_without_the_value_sent(self) -> None:
+        # F47: only `input` is dropped; Node logs this body.
+        app, kb_svc, _ = _make_app()
+        description = "F47SEED-kb-description-Ada " + "y" * 2000
+        resp = TestClient(app).put("/api/v1/kb/kb1", json={"description": description})
+        assert resp.status_code == 422
+        (entry,) = resp.json()["detail"]
+        assert "input" not in entry
+        assert entry["loc"] == ["description"]
+        assert entry["msg"] == "String should have at most 2000 characters"
+        assert entry["ctx"] == {"max_length": 2000}
+        assert entry["url"].startswith("https://errors.pydantic.dev/")
+        assert "F47SEED" not in resp.text
+        kb_svc.update_knowledge_base.assert_not_called()
 
     def test_failure(self):
         app, kb_svc, _ = _make_app()
@@ -346,6 +464,77 @@ class TestDeleteKnowledgeBase:
         assert resp.status_code == 500
 
 
+def _oauth(*scopes: str) -> dict:
+    return {"userId": "user1", "orgId": "org1", "isOAuth": True, "oauthScopes": list(scopes)}
+
+
+class TestProjectScopeOnlyOnProjectKb:
+    """Node's project routes call these KB routes with the caller's project-scoped token."""
+
+    OK = {
+        "delete_knowledge_base": {"success": True},
+        "create_kb_permissions": {"success": True, "grantedCount": 1, "grantedUsers": ["u2"],
+                                  "grantedTeams": [], "role": "READER", "kbId": "kb1", "details": {}},
+        "remove_kb_permission": {"success": True, "userIds": ["u2"], "teamIds": [], "kbId": "kb1"},
+    }
+    CALLS = [
+        ("delete", "/api/v1/kb/kb1", None, "delete_knowledge_base", "project:delete", "kb:delete"),
+        ("post", "/api/v1/kb/kb1/permissions", {"userIds": ["u2"], "role": "READER"},
+         "create_kb_permissions", "project:write", "kb:write"),
+        ("delete", "/api/v1/kb/kb1/permissions", {"userIds": ["u2"]},
+         "remove_kb_permission", "project:write", "kb:delete"),
+    ]
+
+    def _call(self, user, kb_doc, method, path, body, service_method) -> tuple:
+        app, kb_svc, _ = _make_app(user=user)
+        app.state.graph_provider.get_document = AsyncMock(return_value=kb_doc)
+        setattr(kb_svc, service_method, AsyncMock(return_value=self.OK[service_method]))
+        resp = TestClient(app).request(method, path, json=body)
+        return resp, getattr(kb_svc, service_method)
+
+    @pytest.mark.parametrize("method,path,body,service_method,project_scope,_", CALLS)
+    def test_project_scope_reaches_project_linked_kb(self, method, path, body, service_method, project_scope, _) -> None:
+        kb_doc = {"id": "kb1", "orgId": "org1", "isHidden": True}
+        resp, called = self._call(_oauth(project_scope), kb_doc, method, path, body, service_method)
+        assert resp.status_code == 200
+        called.assert_awaited_once()
+
+    @pytest.mark.parametrize("kb_doc", [
+        {"id": "kb1", "orgId": "org1", "isHidden": False},
+        {"id": "kb1", "orgId": "org1"},
+        {"id": "kb1", "orgId": "org2", "isHidden": True},
+        None,
+    ])
+    @pytest.mark.parametrize("method,path,body,service_method,project_scope,_", CALLS)
+    def test_project_scope_refused_on_any_other_kb(self, kb_doc, method, path, body, service_method, project_scope, _) -> None:
+        resp, called = self._call(_oauth(project_scope), kb_doc, method, path, body, service_method)
+        assert resp.status_code == 403
+        called.assert_not_awaited()
+
+    @pytest.mark.parametrize("method,path,body,service_method,_,kb_scope", CALLS)
+    def test_kb_scope_unchanged_and_skips_the_lookup(self, method, path, body, service_method, _, kb_scope) -> None:
+        app, kb_svc, _k = _make_app(user=_oauth(kb_scope))
+        setattr(kb_svc, service_method, AsyncMock(return_value=self.OK[service_method]))
+        resp = TestClient(app).request(method, path, json=body)
+        assert resp.status_code == 200
+        app.state.graph_provider.get_document.assert_not_awaited()
+
+    @pytest.mark.parametrize("method,path,body,service_method,_,__", CALLS)
+    def test_token_with_neither_scope_refused(self, method, path, body, service_method, _, __) -> None:
+        resp, called = self._call(_oauth("kb:read"), {"orgId": "org1", "isHidden": True}, method, path, body, service_method)
+        assert resp.status_code == 403
+        called.assert_not_awaited()
+
+    @pytest.mark.parametrize("method,path,body,service_method,project_scope,_", CALLS)
+    def test_failed_kb_read_is_retryable(self, method, path, body, service_method, project_scope, _) -> None:
+        app, kb_svc, _k = _make_app(user=_oauth(project_scope))
+        app.state.graph_provider.get_document = AsyncMock(side_effect=ConnectionError("graph down"))
+        setattr(kb_svc, service_method, AsyncMock(return_value=self.OK[service_method]))
+        resp = TestClient(app).request(method, path, json=body)
+        assert resp.status_code == 503
+        getattr(kb_svc, service_method).assert_not_awaited()
+
+
 class TestCreateFolderInKbRoot:
     def test_success(self):
         app, kb_svc, _ = _make_app()
@@ -393,6 +582,46 @@ class TestCreateFolderInKbRoot:
         resp = client.post("/api/v1/kb/kb1/folder", json={"name": "F"})
         assert resp.status_code == 500
 
+    def test_reject_parent_id_in_body(self) -> None:
+        app, kb_svc, _ = _make_app()
+        client = TestClient(app)
+        resp1 = client.post("/api/v1/kb/kb1/folder", json={"name": "F", "parentId": "p1"})
+        assert resp1.status_code == 400
+        assert "Cannot nest folders via the root endpoint" in resp1.json()["detail"]
+
+        resp2 = client.post("/api/v1/kb/kb1/folder", json={"name": "F", "parent_id": "p1"})
+        assert resp2.status_code == 400
+        assert "Cannot nest folders via the root endpoint" in resp2.json()["detail"]
+        kb_svc.create_folder_in_kb.assert_not_called()
+
+    def test_reject_folder_id_in_body(self) -> None:
+        app, kb_svc, _ = _make_app()
+        client = TestClient(app)
+        resp = client.post("/api/v1/kb/kb1/folder", json={"name": "F", "folderId": "p1"})
+        assert resp.status_code == 400
+        assert "Cannot nest folders via the root endpoint" in resp.json()["detail"]
+        kb_svc.create_folder_in_kb.assert_not_called()
+
+    def test_reject_parent_id_in_query(self) -> None:
+        app, kb_svc, _ = _make_app()
+        client = TestClient(app)
+        resp1 = client.post("/api/v1/kb/kb1/folder?parentId=p1", json={"name": "F"})
+        assert resp1.status_code == 400
+        assert "Cannot nest folders via the root endpoint" in resp1.json()["detail"]
+
+        resp2 = client.post("/api/v1/kb/kb1/folder?parent_id=p1", json={"name": "F"})
+        assert resp2.status_code == 400
+        assert "Cannot nest folders via the root endpoint" in resp2.json()["detail"]
+        kb_svc.create_folder_in_kb.assert_not_called()
+
+    def test_reject_folder_id_in_query(self) -> None:
+        app, kb_svc, _ = _make_app()
+        client = TestClient(app)
+        resp = client.post("/api/v1/kb/kb1/folder?folderId=f1", json={"name": "F"})
+        assert resp.status_code == 400
+        assert "Cannot nest folders via the root endpoint" in resp.json()["detail"]
+        kb_svc.create_folder_in_kb.assert_not_called()
+
 
 class TestCreateNestedFolder:
     def test_success(self):
@@ -403,6 +632,59 @@ class TestCreateNestedFolder:
         client = TestClient(app)
         resp = client.post("/api/v1/kb/kb1/folder/p1/subfolder", json={"name": "Sub"})
         assert resp.status_code == 200
+
+    def test_reject_conflicting_query_params(self) -> None:
+        app, kb_svc, _ = _make_app()
+        client = TestClient(app)
+        resp = client.post(
+            "/api/v1/kb/kb1/folder/p1/subfolder?folderId=other",
+            json={"name": "Sub"}
+        )
+        assert resp.status_code == 400
+        assert "Conflicting folderId" in resp.json()["detail"]
+        kb_svc.create_nested_folder.assert_not_called()
+
+    def test_reject_repeated_conflicting_query_params(self) -> None:
+        app, kb_svc, _ = _make_app()
+        client = TestClient(app)
+        for query in (
+            "folderId=p1&folderId=other",
+            "folderId=other&folderId=p1",
+            "parentId=other&parentId=p1",
+            "parent_id=p1&parent_id=other",
+        ):
+            resp = client.post(
+                f"/api/v1/kb/kb1/folder/p1/subfolder?{query}",
+                json={"name": "Sub"}
+            )
+            assert resp.status_code == 400
+            assert "Conflicting" in resp.json()["detail"]
+        kb_svc.create_nested_folder.assert_not_called()
+
+    def test_accept_matching_query_params(self) -> None:
+        app, kb_svc, _ = _make_app()
+        kb_svc.create_nested_folder = AsyncMock(return_value={
+            "success": True, "id": "f2", "name": "Sub", "webUrl": "/sub"
+        })
+        client = TestClient(app)
+        resp = client.post(
+            "/api/v1/kb/kb1/folder/p1/subfolder?folderId=p1",
+            json={"name": "Sub"}
+        )
+        assert resp.status_code == 200
+
+    def test_accept_repeated_matching_query_params(self) -> None:
+        app, kb_svc, _ = _make_app()
+        kb_svc.create_nested_folder = AsyncMock(return_value={
+            "success": True, "id": "f2", "name": "Sub", "webUrl": "/sub"
+        })
+        client = TestClient(app)
+        resp = client.post(
+            "/api/v1/kb/kb1/folder/p1/subfolder?folderId=p1&folderId=p1&parentId=p1&parent_id=p1",
+            json={"name": "Sub"}
+        )
+        assert resp.status_code == 200
+        kb_svc.create_nested_folder.assert_called_once()
 
     def test_missing_name(self):
         app, kb_svc, _ = _make_app()
@@ -424,32 +706,13 @@ class TestCreateNestedFolder:
         assert resp.status_code == 500
 
 
-class TestGetFolderContents:
-    def test_success(self):
-        app, kb_svc, _ = _make_app()
-        kb_svc.get_folder_contents = AsyncMock(return_value={
-            "folder": {"id": "f1", "name": "F"},
-            "contents": [], "totalItems": 0
-        })
+class TestLegacyFolderContentsRouteIsGone:
+    def test_the_route_no_longer_exists(self):
+        """Decision 89: no caller, broken on Neo4j, replaced by the knowledge hub."""
+        app, _, _ = _make_app()
         client = TestClient(app)
         resp = client.get("/api/v1/kb/kb1/folder/f1/user/user1")
-        assert resp.status_code == 200
-
-    def test_failure(self):
-        app, kb_svc, _ = _make_app()
-        kb_svc.get_folder_contents = AsyncMock(return_value={
-            "success": False, "code": 404, "reason": "Not found"
-        })
-        client = TestClient(app)
-        resp = client.get("/api/v1/kb/kb1/folder/f1/user/user1")
-        assert resp.status_code == 404
-
-    def test_unexpected_exception(self):
-        app, kb_svc, _ = _make_app()
-        kb_svc.get_folder_contents = AsyncMock(side_effect=RuntimeError("err"))
-        client = TestClient(app)
-        resp = client.get("/api/v1/kb/kb1/folder/f1/user/user1")
-        assert resp.status_code == 500
+        assert resp.status_code in (404, 405)
 
 
 class TestUpdateFolder:
@@ -642,84 +905,27 @@ class TestUploadRecordsToFolder:
         assert resp.status_code == 500
 
 
-class TestCreateRecordsInKb:
-    def test_success(self):
-        app, kb_svc, _ = _make_app()
-        kb_svc.create_records_in_kb = AsyncMock(return_value={
-            "success": True, "recordCount": 1, "insertedRecordIds": ["r1"],
-            "insertedFileIds": ["f1"], "kbId": "kb1"
-        })
-        client = TestClient(app)
-        resp = client.post("/api/v1/kb/kb1/records", json={"records": [{}], "fileRecords": [{}]})
-        assert resp.status_code == 200
+class TestRemovedCreateRecordsRoutes:
+    """KB-48: these routes called service methods that no longer exist and answered 500."""
 
-    def test_invalid_body(self):
+    def test_post_kb_records_is_not_routed(self):
         app, kb_svc, _ = _make_app()
         client = TestClient(app)
-        resp = client.post("/api/v1/kb/kb1/records", content="bad", headers={"content-type": "application/json"})
-        assert resp.status_code == 400
+        resp = client.post("/api/v1/kb/kb1/records", json={"records": [], "fileRecords": []})
+        assert resp.status_code == 405
 
-    def test_failure(self):
-        app, kb_svc, _ = _make_app()
-        kb_svc.create_records_in_kb = AsyncMock(return_value={
-            "success": False, "code": 403, "reason": "Forbidden"
-        })
-        client = TestClient(app)
-        resp = client.post("/api/v1/kb/kb1/records", json={"records": [{}], "fileRecords": [{}]})
-        assert resp.status_code == 403
-
-    def test_unexpected_exception(self):
-        app, kb_svc, _ = _make_app()
-        kb_svc.create_records_in_kb = AsyncMock(side_effect=RuntimeError("err"))
-        client = TestClient(app)
-        resp = client.post("/api/v1/kb/kb1/records", json={"records": [{}]})
-        assert resp.status_code == 500
-
-
-class TestCreateRecordsInFolder:
-    def test_success(self):
-        app, kb_svc, _ = _make_app()
-        kb_svc.create_records_in_folder = AsyncMock(return_value={
-            "success": True, "recordCount": 1, "insertedRecordIds": ["r1"],
-            "insertedFileIds": ["f1"], "kbId": "kb1", "folderId": "f1"
-        })
-        client = TestClient(app)
-        resp = client.post("/api/v1/kb/kb1/folder/f1/records", json={"records": [{}], "fileRecords": [{}]})
-        assert resp.status_code == 200
-
-    def test_invalid_body(self):
+    def test_post_folder_records_is_not_routed(self):
         app, kb_svc, _ = _make_app()
         client = TestClient(app)
-        resp = client.post("/api/v1/kb/kb1/folder/f1/records", content="bad", headers={"content-type": "application/json"})
-        assert resp.status_code == 400
+        resp = client.post("/api/v1/kb/kb1/folder/f1/records", json={"records": [], "fileRecords": []})
+        assert resp.status_code == 405
 
-    def test_unexpected_exception(self):
+
+class TestRemovedListRecordsRoute:
+    def test_get_kb_records_is_not_routed(self):
         app, kb_svc, _ = _make_app()
-        kb_svc.create_records_in_folder = AsyncMock(side_effect=RuntimeError("err"))
-        client = TestClient(app)
-        resp = client.post("/api/v1/kb/kb1/folder/f1/records", json={"records": [{}]})
-        assert resp.status_code == 500
-
-
-class TestListKbRecords:
-    def test_success(self):
-        app, kb_svc, _ = _make_app()
-        kb_svc.list_kb_records = AsyncMock(return_value={
-            "records": [],
-            "pagination": {
-                "page": 1, "limit": 20, "totalCount": 0, "totalPages": 0,
-            },
-            "filters": {
-                "applied": {},
-                "available": {
-                    "recordTypes": [], "origins": [], "connectors": [],
-                    "indexingStatus": [], "permissions": [],
-                },
-            },
-        })
-        client = TestClient(app)
-        resp = client.get("/api/v1/kb/kb1/records")
-        assert resp.status_code == 200
+        resp = TestClient(app).get("/api/v1/kb/kb1/records")
+        assert resp.status_code == 405
 
 
 class TestGetKbChildren:
@@ -957,6 +1163,52 @@ class TestUpdateRecord:
         resp = client.put("/api/v1/kb/record/r1", json={"updates": {"name": "new"}})
         assert resp.status_code == 200
 
+    def test_the_person_is_read_in_the_org_the_request_is_bound_to(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        """The org comes from the request's bound context, not from a field of its user payload."""
+        app, kb_svc, _ = _make_app()
+        kb_svc.update_record = AsyncMock(return_value={
+            "success": True, "recordId": "r1",
+            "updatedRecord": {"id": "r1", "name": "new"},
+            "timestamp": 1234567890,
+        })
+        monkeypatch.setattr("app.connectors.sources.localKB.api.kb_router._bound_org_id", lambda: "org-bound")
+        gp = app.state.graph_provider
+        gp._get_kb_context_for_record = AsyncMock(return_value={"kb_id": "kb1", "kb_name": "KB"})
+        gp.get_user_by_user_id = AsyncMock(return_value={"_key": "uk1"})
+        gp.get_user_kb_permission = AsyncMock(return_value="OWNER")
+        gp.get_knowledge_base = AsyncMock(return_value={"id": "kb1", "name": "KB"})
+        gp.get_knowledge_hub_parent_node = AsyncMock(return_value=None)
+
+        resp = TestClient(app).put("/api/v1/kb/record/r1", json={"updates": {"name": "new"}})
+
+        assert resp.status_code == 200
+        gp.get_user_by_user_id.assert_awaited_once_with("user1", org_id="org-bound", raise_on_error=True)
+
+    def test_a_failed_user_read_leaves_the_role_unknown(self) -> None:
+        """The update went through; a store failure while reloading the person is not a revoked role."""
+        app, kb_svc, _ = _make_app()
+        kb_svc.update_record = AsyncMock(return_value={
+            "success": True, "recordId": "r1",
+            "updatedRecord": {"id": "r1", "name": "new"},
+            "timestamp": 1234567890,
+        })
+        gp = app.state.graph_provider
+
+        async def read(_user_id: str, *, org_id: str | None = None, raise_on_error: bool = False) -> dict | None:
+            if raise_on_error:
+                raise RuntimeError("graph down")
+            return {"_key": "uk1", "orgId": org_id}
+
+        gp._get_kb_context_for_record = AsyncMock(return_value={"kb_id": "kb1", "kb_name": "KB"})
+        gp.get_user_by_user_id = AsyncMock(side_effect=read)
+        gp.get_user_kb_permission = AsyncMock(return_value=None)
+        gp.get_knowledge_base = AsyncMock(return_value={"id": "kb1", "name": "KB"})
+        gp.get_knowledge_hub_parent_node = AsyncMock(return_value=None)
+
+        resp = TestClient(app).put("/api/v1/kb/record/r1", json={"updates": {"name": "new"}})
+        assert resp.status_code == 200
+        assert resp.json()["userPermission"] is None
+
     def test_invalid_body(self):
         app, kb_svc, _ = _make_app()
         client = TestClient(app)
@@ -1037,34 +1289,6 @@ class TestDeleteRecordsInFolder:
         assert resp.status_code == 500
 
 
-class TestListAllRecords:
-    # NOTE: The literal "/records" route is shadowed by the "/{kb_id}" route
-    # in the current router definition order. As a result, GET /api/v1/kb/records
-    # is handled by get_knowledge_base(kb_id="records"). These tests mock that
-    # endpoint to avoid ResponseValidationError and verify the request succeeds.
-    _valid_kb_response = {
-        "id": "records", "name": "Records KB",
-        "createdAtTimestamp": 100, "updatedAtTimestamp": 100,
-        "createdBy": "user1",
-    }
-
-    def test_success(self):
-        app, kb_svc, _ = _make_app()
-        kb_svc.get_knowledge_base = AsyncMock(return_value=self._valid_kb_response)
-        client = TestClient(app)
-        resp = client.get("/api/v1/kb/records")
-        assert resp.status_code == 200
-
-    def test_with_comma_separated_params(self):
-        app, kb_svc, _ = _make_app()
-        kb_svc.get_knowledge_base = AsyncMock(return_value=self._valid_kb_response)
-        client = TestClient(app)
-        resp = client.get("/api/v1/kb/records?record_types=FILE,WEBPAGE&origins=local&indexing_status=COMPLETED&permissions=OWNER&source=local")
-        assert resp.status_code == 200
-        # The /{kb_id} route is matched; query params are ignored by get_knowledge_base
-        kb_svc.get_knowledge_base.assert_called_once()
-
-
 class TestMoveRecord:
     def test_success(self):
         app, kb_svc, _ = _make_app()
@@ -1095,6 +1319,18 @@ class TestMoveRecord:
         resp = client.put("/api/v1/kb/kb1/record/r1/move", json={"newParentId": "f1"})
         assert resp.status_code == 403
 
+    def test_a_folder_in_the_trash_is_answered_with_409_and_its_words(self) -> None:
+        app, kb_svc, _ = _make_app()
+        reason = (
+            "'Archive' is in Recently deleted, so you can't move items into it. "
+            "Restore it first, or choose another folder."
+        )
+        kb_svc.move_record = AsyncMock(return_value={"success": False, "code": 409, "reason": reason})
+        client = TestClient(app)
+        resp = client.put("/api/v1/kb/kb1/record/r1/move", json={"newParentId": "f1"})
+        assert resp.status_code == 409
+        assert resp.json()["detail"] == reason
+
     def test_unexpected_exception(self):
         app, kb_svc, _ = _make_app()
         kb_svc.move_record = AsyncMock(side_effect=RuntimeError("err"))
@@ -1106,7 +1342,7 @@ class TestMoveRecord:
 # Merged from test_kb_router_full_coverage.py
 # =============================================================================
 
-def _make_app(kb_service_mock=None, kafka_service_mock=None, logger_mock=None):
+def _make_app(kb_service_mock=None, kafka_service_mock=None, logger_mock=None, user=None):
     app = FastAPI()
     app.include_router(kb_router)
 
@@ -1136,7 +1372,7 @@ def _make_app(kb_service_mock=None, kafka_service_mock=None, logger_mock=None):
 
     @app.middleware("http")
     async def inject_user(request, call_next):
-        request.state.user = {"userId": "user1", "orgId": "org1"}
+        request.state.user = user or {"userId": "user1", "orgId": "org1"}
         return await call_next(request)
 
     return app, _kb, _kafka
@@ -1490,34 +1726,6 @@ class TestCreateNestedFolderFullCoverage:
         assert resp.status_code == 500
 
 
-class TestGetFolderContentsFullCoverage:
-    def test_success(self):
-        app, kb_svc, _ = _make_app()
-        kb_svc.get_folder_contents = AsyncMock(return_value={
-            "folder": {"id": "f1", "name": "F"},
-            "contents": [], "totalItems": 0
-        })
-        client = TestClient(app)
-        resp = client.get("/api/v1/kb/kb1/folder/f1/user/user1")
-        assert resp.status_code == 200
-
-    def test_failure(self):
-        app, kb_svc, _ = _make_app()
-        kb_svc.get_folder_contents = AsyncMock(return_value={
-            "success": False, "code": 404, "reason": "Not found"
-        })
-        client = TestClient(app)
-        resp = client.get("/api/v1/kb/kb1/folder/f1/user/user1")
-        assert resp.status_code == 404
-
-    def test_unexpected_exception(self):
-        app, kb_svc, _ = _make_app()
-        kb_svc.get_folder_contents = AsyncMock(side_effect=RuntimeError("err"))
-        client = TestClient(app)
-        resp = client.get("/api/v1/kb/kb1/folder/f1/user/user1")
-        assert resp.status_code == 500
-
-
 class TestUpdateFolderFullCoverage:
     def test_success(self):
         app, kb_svc, _ = _make_app()
@@ -1706,86 +1914,6 @@ class TestUploadRecordsToFolderFullCoverage:
         client = TestClient(app)
         resp = client.post("/api/v1/kb/kb1/folder/f1/upload", json=self._files_body())
         assert resp.status_code == 500
-
-
-class TestCreateRecordsInKbFullCoverage:
-    def test_success(self):
-        app, kb_svc, _ = _make_app()
-        kb_svc.create_records_in_kb = AsyncMock(return_value={
-            "success": True, "recordCount": 1, "insertedRecordIds": ["r1"],
-            "insertedFileIds": ["f1"], "kbId": "kb1"
-        })
-        client = TestClient(app)
-        resp = client.post("/api/v1/kb/kb1/records", json={"records": [{}], "fileRecords": [{}]})
-        assert resp.status_code == 200
-
-    def test_invalid_body(self):
-        app, kb_svc, _ = _make_app()
-        client = TestClient(app)
-        resp = client.post("/api/v1/kb/kb1/records", content="bad", headers={"content-type": "application/json"})
-        assert resp.status_code == 400
-
-    def test_failure(self):
-        app, kb_svc, _ = _make_app()
-        kb_svc.create_records_in_kb = AsyncMock(return_value={
-            "success": False, "code": 403, "reason": "Forbidden"
-        })
-        client = TestClient(app)
-        resp = client.post("/api/v1/kb/kb1/records", json={"records": [{}], "fileRecords": [{}]})
-        assert resp.status_code == 403
-
-    def test_unexpected_exception(self):
-        app, kb_svc, _ = _make_app()
-        kb_svc.create_records_in_kb = AsyncMock(side_effect=RuntimeError("err"))
-        client = TestClient(app)
-        resp = client.post("/api/v1/kb/kb1/records", json={"records": [{}]})
-        assert resp.status_code == 500
-
-
-class TestCreateRecordsInFolderFullCoverage:
-    def test_success(self):
-        app, kb_svc, _ = _make_app()
-        kb_svc.create_records_in_folder = AsyncMock(return_value={
-            "success": True, "recordCount": 1, "insertedRecordIds": ["r1"],
-            "insertedFileIds": ["f1"], "kbId": "kb1", "folderId": "f1"
-        })
-        client = TestClient(app)
-        resp = client.post("/api/v1/kb/kb1/folder/f1/records", json={"records": [{}], "fileRecords": [{}]})
-        assert resp.status_code == 200
-
-    def test_invalid_body(self):
-        app, kb_svc, _ = _make_app()
-        client = TestClient(app)
-        resp = client.post("/api/v1/kb/kb1/folder/f1/records", content="bad", headers={"content-type": "application/json"})
-        assert resp.status_code == 400
-
-    def test_unexpected_exception(self):
-        app, kb_svc, _ = _make_app()
-        kb_svc.create_records_in_folder = AsyncMock(side_effect=RuntimeError("err"))
-        client = TestClient(app)
-        resp = client.post("/api/v1/kb/kb1/folder/f1/records", json={"records": [{}]})
-        assert resp.status_code == 500
-
-
-class TestListKbRecordsFullCoverage:
-    def test_success(self):
-        app, kb_svc, _ = _make_app()
-        kb_svc.list_kb_records = AsyncMock(return_value={
-            "records": [],
-            "pagination": {
-                "page": 1, "limit": 20, "totalCount": 0, "totalPages": 0,
-            },
-            "filters": {
-                "applied": {},
-                "available": {
-                    "recordTypes": [], "origins": [], "connectors": [],
-                    "indexingStatus": [], "permissions": [],
-                },
-            },
-        })
-        client = TestClient(app)
-        resp = client.get("/api/v1/kb/kb1/records")
-        assert resp.status_code == 200
 
 
 class TestGetKbChildrenFullCoverage:
@@ -2103,34 +2231,6 @@ class TestDeleteRecordsInFolderFullCoverage:
         assert resp.status_code == 500
 
 
-class TestListAllRecordsFullCoverage:
-    # NOTE: The literal "/records" route is shadowed by the "/{kb_id}" route
-    # in the current router definition order. As a result, GET /api/v1/kb/records
-    # is handled by get_knowledge_base(kb_id="records"). These tests mock that
-    # endpoint to avoid ResponseValidationError and verify the request succeeds.
-    _valid_kb_response = {
-        "id": "records", "name": "Records KB",
-        "createdAtTimestamp": 100, "updatedAtTimestamp": 100,
-        "createdBy": "user1",
-    }
-
-    def test_success(self):
-        app, kb_svc, _ = _make_app()
-        kb_svc.get_knowledge_base = AsyncMock(return_value=self._valid_kb_response)
-        client = TestClient(app)
-        resp = client.get("/api/v1/kb/records")
-        assert resp.status_code == 200
-
-    def test_with_comma_separated_params(self):
-        app, kb_svc, _ = _make_app()
-        kb_svc.get_knowledge_base = AsyncMock(return_value=self._valid_kb_response)
-        client = TestClient(app)
-        resp = client.get("/api/v1/kb/records?record_types=FILE,WEBPAGE&origins=local&indexing_status=COMPLETED&permissions=OWNER&source=local")
-        assert resp.status_code == 200
-        # The /{kb_id} route is matched; query params are ignored by get_knowledge_base
-        kb_svc.get_knowledge_base.assert_called_once()
-
-
 class TestMoveRecordFullCoverage:
     def test_success(self):
         app, kb_svc, _ = _make_app()
@@ -2167,3 +2267,12 @@ class TestMoveRecordFullCoverage:
         client = TestClient(app)
         resp = client.put("/api/v1/kb/kb1/record/r1/move", json={"newParentId": "f1"})
         assert resp.status_code == 500
+
+
+def test_router_only_calls_methods_the_kb_service_has() -> None:
+    # The route tests hand the router a bare AsyncMock, which answers any method name, so a
+    # route calling a method the real service lacks passes them and answers 500 when run.
+    called = set(re.findall(r"\bkb_service\.(\w+)\(", inspect.getsource(kb_router_module)))
+    assert len(called) >= 20, f"Only {len(called)} service calls were found; the pattern has stopped matching."
+    missing = sorted(name for name in called if not hasattr(KnowledgeBaseService, name))
+    assert not missing, f"kb_router.py calls methods KnowledgeBaseService does not have: {missing}"

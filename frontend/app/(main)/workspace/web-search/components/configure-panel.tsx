@@ -1,13 +1,17 @@
 'use client';
 
+import { PasswordRevealButton } from '@/app/components/ui/password-reveal-button';
 import { useTranslation } from 'react-i18next';
 import React, { useEffect, useState, useCallback, useRef } from 'react';
 import { Flex, Text, Button, TextField, Callout } from '@radix-ui/themes';
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
+import { ShowStoredValuesButton } from '@/app/components/ui/show-stored-values-button';
 import { WorkspaceRightPanel } from '../../components/workspace-right-panel';
 import { ConfirmationDialog } from '../../components/confirmation-dialog';
 import { InheritedConfigNotice } from '@/config';
-import { isProcessedError } from '@/lib/api';
+import { getUserFacingErrorMessage } from '@/lib/api/api-error';
+import { CONFIG_SECRET_PLACEHOLDER } from '@/lib/constants/config-secret-placeholder';
+import { useRevealScope, useSecretRevealAvailable } from '@/lib/hooks/use-secret-reveal-available';
 import { WebSearchApi } from '../api';
 import type {
   ConfigurableProvider,
@@ -15,6 +19,7 @@ import type {
   ConfiguredWebSearchProvider,
   WebSearchProviderAgentUsage,
 } from '../types';
+import { SecretTextField } from '@/app/components/ui/secret-text-field';
 
 // ========================================
 // Types
@@ -49,8 +54,17 @@ export function ConfigurePanel({
   onDeleteSuccess,
 }: ConfigurePanelProps) {
   const { t } = useTranslation();
-  const [apiKey, setApiKey] = useState('');
+  const [values, setValues] = useState<Record<string, string>>({});
   const [showKey, setShowKey] = useState(false);
+  const apiKey = values.apiKey ?? '';
+  const setApiKey = (update: string | ((prev: string) => string)) =>
+    setValues((prev) => ({
+      ...prev,
+      apiKey: typeof update === 'function' ? update(prev.apiKey ?? '') : update,
+    }));
+  const fields = providerMeta?.fields ?? [];
+  const missingRequired = fields.some((field) => field.required && !(values[field.key] ?? '').trim());
+  const revealAvailable = useSecretRevealAvailable(open);
   const [isSaving, setIsSaving] = useState(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [deleteDialogOpen, setDeleteDialogOpen] = useState(false);
@@ -63,7 +77,7 @@ export function ConfigurePanel({
 
   useEffect(() => {
     if (!open) return;
-    setApiKey(existingProvider?.configuration?.apiKey ?? '');
+    setValues({ ...(existingProvider?.configuration ?? {}) });
     setShowKey(false);
     setErrorMessage(null);
     setIsSaving(false);
@@ -83,16 +97,44 @@ export function ConfigurePanel({
     [onClose, isSaving, isDeleting],
   );
 
+  const [isRevealing, setIsRevealing] = useState(false);
+  const canReveal =
+    revealAvailable && !inherited && Boolean(existingProvider) && apiKey === CONFIG_SECRET_PLACEHOLDER;
+  const beginReveal = useRevealScope(`${open}:${existingProvider?.providerKey ?? ''}`);
+
+  // Swaps the placeholder for the stored key, unless the user already typed a new one.
+  const handleReveal = async () => {
+    if (!existingProvider) return;
+    const stillCurrent = beginReveal();
+    setIsRevealing(true);
+    try {
+      const stored = await WebSearchApi.revealProviderApiKey(existingProvider.providerKey);
+      if (stored && stillCurrent()) {
+        setApiKey((prev) => (prev === CONFIG_SECRET_PLACEHOLDER ? stored : prev));
+        setShowKey(true);
+      }
+    } catch {
+      // The field keeps its placeholder, which still saves correctly.
+    } finally {
+      setIsRevealing(false);
+    }
+  };
+
   const handleSave = async () => {
-    if (!provider || !providerMeta || !apiKey.trim()) return;
+    if (!provider || !providerMeta || missingRequired) return;
 
     setIsSaving(true);
     setErrorMessage(null);
 
     try {
+      const configuration = Object.fromEntries(
+        fields
+          .map((field) => [field.key, (values[field.key] ?? '').trim()] as const)
+          .filter(([, value]) => value),
+      );
       const providerData = {
         provider,
-        configuration: { apiKey: apiKey.trim() },
+        configuration,
         isDefault: existingProvider?.isDefault ?? false,
       };
 
@@ -105,12 +147,7 @@ export function ConfigurePanel({
       onSaveSuccess({ provider, isEdit });
       onClose();
     } catch (err) {
-      const message = isProcessedError(err)
-        ? err.message
-        : err instanceof Error
-          ? err.message
-          : 'Failed to save provider';
-      setErrorMessage(message);
+      setErrorMessage(getUserFacingErrorMessage(err, t('workspace.webSearch.toasts.saveProviderError')));
     } finally {
       setIsSaving(false);
     }
@@ -129,12 +166,7 @@ export function ConfigurePanel({
       setDeleteDialogOpen(false);
       onClose();
     } catch (err) {
-      const message = isProcessedError(err)
-        ? err.message
-        : err instanceof Error
-          ? err.message
-          : 'Failed to delete provider';
-      setErrorMessage(message);
+      setErrorMessage(getUserFacingErrorMessage(err, t('workspace.webSearch.toasts.deleteError')));
       setDeleteDialogOpen(false);
     } finally {
       setIsDeleting(false);
@@ -179,7 +211,7 @@ export function ConfigurePanel({
         headerActions={docButton}
         primaryLabel={isEdit ? 'Update' : 'Save'}
         secondaryLabel="Cancel"
-        primaryDisabled={!apiKey.trim()}
+        primaryDisabled={missingRequired}
         primaryLoading={isSaving}
         onPrimaryClick={handleSave}
         onSecondaryClick={() => handleOpen(false)}
@@ -204,39 +236,65 @@ export function ConfigurePanel({
             </Callout.Root>
           )}
 
-          <Flex direction="column" gap="1">
-            <Text size="1" weight="medium" style={{ color: 'var(--slate-12)' }}>
-              API Key
-            </Text>
-            <TextField.Root
-              type={showKey ? 'text' : 'password'}
-              placeholder={providerMeta.apiKeyPlaceholder}
-              value={apiKey}
-              onChange={(e) => setApiKey(e.target.value)}
-              disabled={isSaving || isDeleting}
-            >
-              <TextField.Slot>
-                <MaterialIcon name="key" size={16} color="var(--slate-9)" />
-              </TextField.Slot>
-              <TextField.Slot side="right">
-                <span
-                  onClick={() => setShowKey((v) => !v)}
-                  style={{ cursor: 'pointer', display: 'flex', alignItems: 'center' }}
+          {fields.map((field) =>
+            field.key === 'apiKey' ? (
+              <Flex key={field.key} direction="column" gap="1">
+                <Flex align="center" justify="between" gap="3">
+                  <Text size="1" weight="medium" style={{ color: 'var(--slate-12)' }}>
+                    {field.label}
+                  </Text>
+                  {canReveal ? (
+                    <ShowStoredValuesButton
+                      loading={isRevealing}
+                      disabled={isSaving || isDeleting}
+                      onClick={() => void handleReveal()}
+                    />
+                  ) : null}
+                </Flex>
+                <SecretTextField
+                  masked={!showKey}
+                  placeholder={field.placeholder}
+                  value={apiKey}
+                  onChange={(e) => setApiKey(e.target.value)}
+                  disabled={isSaving || isDeleting}
                 >
-                  <MaterialIcon
-                    name={showKey ? 'visibility_off' : 'visibility'}
-                    size={16}
-                    color="var(--slate-9)"
-                  />
-                </span>
-              </TextField.Slot>
-            </TextField.Root>
-            {providerMeta.apiKeyHelperText && (
-              <Text size="1" style={{ color: 'var(--slate-10)' }}>
-                {providerMeta.apiKeyHelperText}
-              </Text>
-            )}
-          </Flex>
+                  <TextField.Slot>
+                    <MaterialIcon name="key" size={16} color="var(--slate-11)" />
+                  </TextField.Slot>
+                  <TextField.Slot side="right">
+                    <PasswordRevealButton shown={showKey} onToggle={() => setShowKey((v) => !v)} />
+                  </TextField.Slot>
+                </SecretTextField>
+                {field.helperText && (
+                  <Text size="1" style={{ color: 'var(--slate-11)' }}>
+                    {field.helperText}
+                  </Text>
+                )}
+              </Flex>
+            ) : (
+              <Flex key={field.key} direction="column" gap="1">
+                <Text size="1" weight="medium" style={{ color: 'var(--slate-12)' }}>
+                  {field.label}
+                </Text>
+                <TextField.Root
+                  type="url"
+                  placeholder={field.placeholder}
+                  value={values[field.key] ?? ''}
+                  onChange={(e) => setValues((prev) => ({ ...prev, [field.key]: e.target.value }))}
+                  disabled={isSaving || isDeleting}
+                >
+                  <TextField.Slot>
+                    <MaterialIcon name="link" size={16} color="var(--slate-11)" />
+                  </TextField.Slot>
+                </TextField.Root>
+                {field.helperText && (
+                  <Text size="1" style={{ color: 'var(--slate-11)' }}>
+                    {field.helperText}
+                  </Text>
+                )}
+              </Flex>
+            ),
+          )}
 
           {errorMessage && (
             <Callout.Root color="red" size="1" variant="soft">
@@ -263,8 +321,8 @@ export function ConfigurePanel({
                 Danger zone
               </Text>
               <Text size="1" style={{ color: 'var(--slate-11)', fontWeight: 300 }}>
-                Remove this provider&apos;s configuration. If it is the default, DuckDuckGo will
-                be used instead.
+                Remove this provider&apos;s configuration. If it is the default, the next search
+                provider you added becomes the default, or DuckDuckGo if there is none.
               </Text>
               <Flex>
                 <Button
@@ -314,7 +372,7 @@ export function ConfigurePanel({
         message={
           <Flex direction="column" gap="2">
             {isCheckingUsage && (
-              <Text size="2" style={{ color: 'var(--slate-10)', fontStyle: 'italic' }}>
+              <Text size="2" style={{ color: 'var(--slate-11)', fontStyle: 'italic' }}>
                 Checking agent usage…
               </Text>
             )}
@@ -338,7 +396,7 @@ export function ConfigurePanel({
                     <Text key={agent._key} size="1" style={{ color: 'var(--slate-12)' }}>
                       • <Text weight="medium" size="1">{agent.name}</Text>
                       {agent.creatorName && (
-                        <Text size="1" style={{ color: 'var(--slate-10)' }}>
+                        <Text size="1" style={{ color: 'var(--slate-11)' }}>
                           {' '}(created by {agent.creatorName})
                         </Text>
                       )}
@@ -354,7 +412,7 @@ export function ConfigurePanel({
               <Text size="2" style={{ color: 'var(--slate-12)', lineHeight: '20px' }}>
                 {`This will permanently remove your ${providerMeta.label} API key. ${
                   existingProvider?.isDefault
-                    ? 'DuckDuckGo will become the default web search provider.'
+                    ? 'The next search provider you added will become the default, or DuckDuckGo if there is none.'
                     : 'You can reconfigure it later.'
                 }`}
               </Text>

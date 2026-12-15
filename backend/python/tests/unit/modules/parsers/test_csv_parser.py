@@ -6,6 +6,8 @@ from unittest.mock import AsyncMock, MagicMock
 import pytest
 
 from app.modules.parsers.csv.csv_parser import CSVParser
+from app.utils.indexing_helpers import deduplicate_headers
+from tests.support.table_model import keyed_answer
 
 
 @pytest.fixture
@@ -82,33 +84,36 @@ class TestParseValue:
 
 
 # ---------------------------------------------------------------------------
-# _deduplicate_headers
+# deduplicate_headers
 # ---------------------------------------------------------------------------
 class TestDeduplicateHeaders:
     def test_duplicates_get_suffix(self, parser):
         headers = ["A", "B", "A"]
-        result = parser._deduplicate_headers(headers)
+        result = deduplicate_headers(headers)
         assert result == ["A", "B", "A_2"]
 
     def test_no_duplicates_unchanged(self, parser):
         headers = ["X", "Y", "Z"]
-        result = parser._deduplicate_headers(headers)
+        result = deduplicate_headers(headers)
         assert result == ["X", "Y", "Z"]
 
     def test_triple_duplicate(self, parser):
         headers = ["Col", "Col", "Col"]
-        result = parser._deduplicate_headers(headers)
+        result = deduplicate_headers(headers)
         assert result == ["Col", "Col_2", "Col_3"]
 
     def test_empty_list(self, parser):
-        assert parser._deduplicate_headers([]) == []
+        assert deduplicate_headers([]) == []
 
     def test_single_header(self, parser):
-        assert parser._deduplicate_headers(["Only"]) == ["Only"]
+        assert deduplicate_headers(["Only"]) == ["Only"]
+
+    def test_a_suffix_another_column_already_has_is_skipped(self, parser) -> None:
+        assert deduplicate_headers(["Name", "Name", "Name_2"]) == ["Name", "Name_3", "Name_2"]
 
     def test_multiple_different_duplicates(self, parser):
         headers = ["A", "B", "A", "B", "C"]
-        result = parser._deduplicate_headers(headers)
+        result = deduplicate_headers(headers)
         assert result == ["A", "B", "A_2", "B_2", "C"]
 
 
@@ -969,16 +974,13 @@ class TestGetTableSummary:
         assert result == "Summary text"
 
     @pytest.mark.asyncio
-    async def test_exception_propagates(self, parser):
-        """When LLM raises exception, it propagates (wrapped by tenacity retry)."""
-        import tenacity
-
+    async def test_a_failed_summary_falls_back_to_a_plain_one(self, parser: CSVParser) -> None:
+        """A model failure never costs the record: the summary is written without the model."""
         mock_llm = AsyncMock()
         mock_llm.ainvoke.side_effect = RuntimeError("LLM failure")
 
-        rows = [{"Name": "Alice"}]
-        with pytest.raises((RuntimeError, tenacity.RetryError)):
-            await parser.get_table_summary(mock_llm, rows)
+        rows = [{"Name": "Alice"}, {"Name": "Bob"}]
+        assert await parser.get_table_summary(mock_llm, rows) == "A table with 2 rows and columns: Name."
 
     @pytest.mark.asyncio
     async def test_fallback_for_dict_response(self, parser):
@@ -1000,15 +1002,14 @@ class TestGetRowsText:
     @pytest.mark.asyncio
     async def test_single_batch(self, parser):
         """Single batch of rows processed."""
-        from unittest.mock import AsyncMock, MagicMock, patch
+        from unittest.mock import AsyncMock, patch
 
-        mock_response = MagicMock()
-        mock_response.descriptions = ["Alice is 30 years old.", "Bob is 25 years old."]
+        async def answer(_llm, messages, *_a, **_k) -> object:
+            return keyed_answer(messages, ["Alice is 30 years old.", "Bob is 25 years old."])
 
         with patch(
-            "app.modules.parsers.csv.csv_parser.invoke_with_row_descriptions_and_reflection",
-            new_callable=AsyncMock,
-            return_value=mock_response,
+            "app.utils.table_enrichment.invoke_with_structured_output_and_reflection",
+            side_effect=answer,
         ):
             mock_llm = AsyncMock()
             rows = [{"Name": "Alice", "Age": 30}, {"Name": "Bob", "Age": 25}]
@@ -1019,18 +1020,16 @@ class TestGetRowsText:
     @pytest.mark.asyncio
     async def test_multiple_batches(self, parser):
         """Rows split into multiple batches."""
-        from unittest.mock import AsyncMock, MagicMock, patch
+        from unittest.mock import AsyncMock, patch
 
         call_count = [0]
 
-        async def mock_invoke(llm, messages, expected_count):
+        async def mock_invoke(llm, messages, schema, *_args, **_kwargs):
             call_count[0] += 1
-            response = MagicMock()
-            response.descriptions = [f"Row {i}" for i in range(expected_count)]
-            return response
+            return keyed_answer(messages, lambda i, _row: f"Row {i}")
 
         with patch(
-            "app.modules.parsers.csv.csv_parser.invoke_with_row_descriptions_and_reflection",
+            "app.utils.table_enrichment.invoke_with_structured_output_and_reflection",
             side_effect=mock_invoke,
         ):
             mock_llm = AsyncMock()
@@ -1045,7 +1044,7 @@ class TestGetRowsText:
         from unittest.mock import AsyncMock, patch
 
         with patch(
-            "app.modules.parsers.csv.csv_parser.invoke_with_row_descriptions_and_reflection",
+            "app.utils.table_enrichment.invoke_with_structured_output_and_reflection",
             new_callable=AsyncMock,
             return_value=None,
         ):
@@ -1184,27 +1183,32 @@ class TestCallLlm:
 
         result = await parser._call_llm(mock_llm, ["prompt"])
         assert result == "response text"
-        mock_llm.ainvoke.assert_awaited_once_with(["prompt"])
+        # config carries the usage/Opik callbacks re-merged by get_llm_invoke_config
+        mock_llm.ainvoke.assert_awaited_once_with(["prompt"], config={})
 
     @pytest.mark.asyncio
-    async def test_retry_on_failure(self, parser):
-        """_call_llm is decorated with @retry; it retries on exception."""
-        import tenacity
-
+    async def test_a_request_error_is_not_retried(self, parser: CSVParser) -> None:
+        """Retrying a request the model rejected only repeats the rejection."""
         mock_llm = AsyncMock()
-        mock_llm.ainvoke.side_effect = RuntimeError("transient error")
+        mock_llm.ainvoke.side_effect = RuntimeError("bad request")
 
-        with pytest.raises((RuntimeError, tenacity.RetryError)):
+        with pytest.raises(RuntimeError):
             await parser._call_llm(mock_llm, ["prompt"])
 
-        # Should have been called multiple times due to retry (3 attempts)
-        assert mock_llm.ainvoke.await_count == 3
+        assert mock_llm.ainvoke.await_count == 1
 
     @pytest.mark.asyncio
-    async def test_retry_succeeds_on_second_attempt(self, parser):
-        """Fails once, then succeeds on retry."""
+    async def test_a_rate_limit_is_retried_by_the_gateway(self, parser: CSVParser, monkeypatch: pytest.MonkeyPatch) -> None:
+        """A 429 is retried (jittered, outside the cap) by the LLM gateway."""
+        from app.services.llm_gateway import gateway as gateway_module
+
+        async def no_sleep(_seconds: float) -> None:
+            return None
+
+        monkeypatch.setattr(gateway_module.asyncio, "sleep", no_sleep)
+        rate_limited = RuntimeError("429 Too Many Requests")
         mock_llm = AsyncMock()
-        mock_llm.ainvoke.side_effect = [RuntimeError("fail"), "success"]
+        mock_llm.ainvoke.side_effect = [rate_limited, "success"]
 
         result = await parser._call_llm(mock_llm, ["prompt"])
         assert result == "success"
@@ -1485,7 +1489,7 @@ class TestGetBlocksFromCsvDeep:
 
         get_rows_calls = []
 
-        async def mock_get_rows_text(llm, rows, summary, batch_size=50):
+        async def mock_get_rows_text(llm, rows, summary, batch_size=50, **_kwargs):
             get_rows_calls.append(len(rows))
             return [f"text{i}" for i in range(len(rows))]
 
@@ -1493,7 +1497,15 @@ class TestGetBlocksFromCsvDeep:
             with patch.object(parser, "get_table_summary", new_callable=AsyncMock, return_value="S"):
                 with patch.object(parser, "get_rows_text", side_effect=mock_get_rows_text):
                     with patch.dict("os.environ", {"MAX_TABLE_ROWS_FOR_LLM": "4"}):
-                        result = await parser.get_blocks_from_csv_with_multiple_tables(tables, AsyncMock())
+                        import logging
+
+                        from app.utils.indexing_metrics import track_indexing_enrichment
+
+                        with track_indexing_enrichment(logging.getLogger("t")) as counters:
+                            result = await parser.get_blocks_from_csv_with_multiple_tables(tables, AsyncMock())
+                        # The second table (3 rows) is over the cutoff: counted apart, not degraded
+                        assert counters.rows_over_row_budget == 3
+                        assert counters.degraded_rows == 0
                         # Total 6 blocks across 2 tables
                         assert len(result.blocks) == 6
                         # First table (3 rows) is under threshold, so LLM is used
@@ -1603,3 +1615,247 @@ class TestGetTableSummaryContentCoercion:
 
         result = await parser.get_table_summary(llm=MagicMock(), rows=[{"a": 1}])
         assert result == "Final summary"
+
+
+# ---------------------------------------------------------------------------
+# Large tables: the row loops leave the event loop
+# ---------------------------------------------------------------------------
+class TestLargeTables:
+    @pytest.fixture
+    def single_header(self) -> object:
+        from app.modules.parsers.excel.prompt_template import CSVHeaderDetection
+        return CSVHeaderDetection(
+            has_headers=True, num_header_rows=1, confidence="high", reasoning="first row"
+        )
+
+    @staticmethod
+    def _rows(count: int) -> list[list[str]]:
+        return [["id", "name"]] + [[str(i), f"customer {i}"] for i in range(count)]
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("row_count", [3, 2500])
+    async def test_rows_become_the_same_dicts_inline_or_in_a_thread(
+        self, parser, single_header, row_count: int
+    ) -> None:
+        from app.modules.parsers.csv import csv_parser
+
+        assert (row_count >= csv_parser.ROWS_WORTH_A_THREAD) == (row_count == 2500)
+
+        result, line_numbers = await parser.process_table_with_header_info(
+            self._rows(row_count), single_header, 1, MagicMock()
+        )
+
+        assert result == [{"id": i, "name": f"customer {i}"} for i in range(row_count)]
+        assert line_numbers == list(range(2, row_count + 2))
+
+    @pytest.mark.asyncio
+    async def test_a_table_over_the_llm_row_limit_gets_plain_row_blocks_in_order(
+        self, parser, single_header, monkeypatch
+    ) -> None:
+        monkeypatch.setenv("MAX_TABLE_ROWS_FOR_LLM", "10")
+        parser.detect_headers_with_llm = AsyncMock(return_value=single_header)
+        parser.get_table_summary = AsyncMock(return_value="customers")
+        parser.get_rows_text = AsyncMock()
+        small = {"raw_rows": self._rows(2), "start_row": 1, "end_row": 3}
+        large = {"raw_rows": self._rows(2500), "start_row": 10, "end_row": 2510}
+        parser.get_rows_text.return_value = ["row zero", "row one"]
+
+        container = await parser.get_blocks_from_csv_with_multiple_tables([small, large], MagicMock())
+
+        # The small table went to the LLM, the large one did not.
+        parser.get_rows_text.assert_awaited_once()
+        assert [b.index for b in container.blocks] == list(range(2502))
+        large_group = container.block_groups[1]
+        assert [b.parent_index for b in container.blocks[2:]] == [1] * 2500
+        assert container.blocks[2].data == {
+            "row_natural_language_text": "id: 0, name: customer 0",
+            "row_number": 11,
+        }
+        assert container.blocks[-1].data["row_number"] == 2510
+        assert large_group.table_metadata.num_of_rows == 2500
+
+    @pytest.mark.asyncio
+    async def test_the_event_loop_keeps_ticking_while_a_large_table_becomes_blocks(
+        self, parser, single_header, monkeypatch
+    ) -> None:
+        """Both row loops ran on the event loop, so nothing else on it ran until
+        the last row. Ticks are counted, not timed: a held loop gives zero."""
+        import asyncio
+
+        monkeypatch.setenv("MAX_TABLE_ROWS_FOR_LLM", "10")
+        parser.detect_headers_with_llm = AsyncMock(return_value=single_header)
+        parser.get_table_summary = AsyncMock(return_value="customers")
+        table = {"raw_rows": self._rows(60_000), "start_row": 1, "end_row": 60_001}
+        ticks = 0
+        running = True
+
+        async def heartbeat() -> None:
+            nonlocal ticks
+            while running:
+                await asyncio.sleep(0.01)
+                ticks += 1
+
+        beat = asyncio.create_task(heartbeat())
+        await asyncio.sleep(0)
+        try:
+            ticks = 0
+            container = await parser.get_blocks_from_csv_with_multiple_tables([table], MagicMock())
+            ticks_while_building = ticks
+        finally:
+            running = False
+            await beat
+
+        assert len(container.blocks) == 60_000
+        assert ticks_while_building >= 3
+
+
+class TestTableDetectionModule:
+    def test_read_csv_tables_matches_the_parser_methods(self, parser) -> None:
+        from app.modules.parsers.csv.table_detection import read_csv_tables
+
+        content = "id,name\n1,Ada\n2,Grace\n\n\nx,y\n9,8\n"
+        rows = parser.read_raw_rows(io.StringIO(content))
+
+        assert read_csv_tables(content.encode()) == parser.find_tables_in_csv(rows)
+
+    def test_read_csv_tables_honours_the_delimiter(self) -> None:
+        from app.modules.parsers.csv.table_detection import read_csv_tables
+
+        (table,) = read_csv_tables(b"id\tname\n1\tAda\n", "\t")
+
+        assert table["raw_rows"] == [["id", "name"], ["1", "Ada"]]
+
+    def test_read_csv_tables_is_none_for_a_file_with_no_rows(self) -> None:
+        from app.modules.parsers.csv.table_detection import read_csv_tables
+
+        assert read_csv_tables(b"") is None
+
+    def test_rows_that_cannot_be_read_raise_one_error_type(self) -> None:
+        from app.modules.parsers.csv.table_detection import (
+            DelimitedReadError,
+            read_csv_tables,
+        )
+
+        with pytest.raises(DelimitedReadError, match="field larger than field limit"):
+            read_csv_tables(b'a,b\n"' + b"x" * 200_000)
+
+
+LAYOUTS = [
+    (b"Quarterly sales,,\nRegion,Q1,Q2\nNorth,10,20\n",
+     ["Region: North, Q1: 10, Q2: 20"],
+     ["Quarterly sales: Region, Column_2: Q1, Column_3: Q2", "Quarterly sales: North, Column_2: 10, Column_3: 20"]),
+    (b"Name,Alice\nAge,30\nCity,Oslo\n",
+     ["Name: Alice", "Age: 30", "City: Oslo"],
+     ["Name: Age, Alice: 30", "Name: City, Alice: Oslo"]),
+    (b"Department,2023,,2024,\n,Budget,Actual,Budget,Actual\nSales,100,90,120,130\n",
+     ["Department: Sales, 2023 Budget: 100, 2023 Actual: 90, 2024 Budget: 120, 2024 Actual: 130"],
+     ["Department: null, 2023: Budget, Column_3: Actual, 2024: Budget, Column_5: Actual",
+      "Department: Sales, 2023: 100, Column_3: 90, 2024: 120, Column_5: 130"]),
+]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("content", "private_rows", "cloud_rows"), LAYOUTS, ids=["title-row", "key-value", "two-row-header"])
+async def test_a_private_mode_labels_by_layout_and_the_cloud_reads_the_first_row_as_before(
+    parser: CSVParser, content: bytes, private_rows: list[str], cloud_rows: list[str],
+) -> None:
+    """In a Private mode a title row is a caption, a key-value file labels each row by itself, and a header over two
+    rows names each column by both. The cloud (chat attachments) keeps the first row as header: golden, as base."""
+    from app.models.blocks import BlockType
+
+    def rows(container: object) -> list[str]:
+        return [b.data["row_natural_language_text"] for b in container.blocks if b.type == BlockType.TABLE_ROW]  # type: ignore[attr-defined]
+
+    assert rows(await parser.parse_to_blocks_lightweight(content, private=True)) == private_rows
+    assert rows(await parser.parse_to_blocks_lightweight(content)) == cloud_rows
+
+
+def test_the_title_row_is_the_caption_and_rows_keep_their_line_numbers(parser: CSVParser) -> None:
+    from app.models.blocks import GroupType
+
+    content = "Quarterly sales,,\nRegion,Q1,Q2\nNorth,10,20\nSouth,5,6\n"
+    container = parser.build_plain_blocks(parser.find_tables_in_csv(parser.read_raw_rows(io.StringIO(content))))
+
+    [table] = [g for g in container.block_groups if g.type == GroupType.TABLE]
+    assert table.name == "Quarterly sales"
+    assert table.data["table_summary"] == "Quarterly sales. A table with 2 rows and columns: Region, Q1, Q2."
+    assert [b.data["row_number"] for b in container.blocks] == [3, 4]
+
+
+@pytest.mark.parametrize(
+    ("first_line", "separator"),
+    [("Name;City;Amount", ";"), ("Name\tCity", "\t"), ("Name|City", "|"), ("Name,City;x", ","), ("Notes", ",")],
+)
+def test_a_comma_file_written_with_another_separator_is_read_with_it(first_line: str, separator: str) -> None:
+    from app.modules.parsers.csv.table_detection import comma_or_other
+
+    assert comma_or_other(first_line) == separator
+
+
+def test_a_semicolon_csv_reads_as_columns_in_a_private_mode_only(parser: CSVParser) -> None:
+    text = "Name;City;Amount\nAsha;Pune;1200,50\n"
+    assert parser.read_raw_rows(io.StringIO(text), sniff=True) == [["Name", "City", "Amount"], ["Asha", "Pune", "1200,50"]]
+    # the cloud reads a comma file with commas, as before
+    assert parser.read_raw_rows(io.StringIO(text)) == [["Name;City;Amount"], ["Asha;Pune;1200", "50"]]
+
+
+@pytest.mark.parametrize(
+    ("text", "first"),
+    [
+        ('"Address; line"\n12 Main St; Pune\n"4 Hill Rd; Delhi"\nPlain value\n', ["Address; line"]),
+        ('"Name; full","City; state",Amount\n"Rao; Asha",Pune,12\n', ["Name; full", "City; state", "Amount"]),
+        ('"Name, full";City;Amount\nAsha;Pune;1\n', ["Name, full", "City", "Amount"]),
+    ],
+    ids=["one-quoted-column", "comma-with-quoted-semicolons", "semicolon-with-quoted-comma"],
+)
+def test_a_separator_inside_quotes_does_not_pick_the_separator(parser: CSVParser, text: str, first: list[str]) -> None:
+    assert parser.read_raw_rows(io.StringIO(text), sniff=True)[0] == first
+
+
+async def test_a_one_column_csv_with_a_quoted_semicolon_keeps_its_header(parser: CSVParser) -> None:
+    from app.models.blocks import BlockType
+
+    text = b'"Address; line"\n12 Main St; Pune\n"4 Hill Rd; Delhi"\nPlain value\n'
+    container = await parser.parse_to_blocks_lightweight(text, private=True)
+    rows = [b.data["row_natural_language_text"] for b in container.blocks if b.type == BlockType.TABLE_ROW]
+    assert rows[0] == "Address; line: 12 Main St; Pune"
+
+
+def test_a_tab_parser_keeps_its_own_separator() -> None:
+    tsv = CSVParser(config_service=MagicMock(), delimiter="\t")
+    assert tsv.read_raw_rows(io.StringIO("a;b\tc\n")) == [["a;b", "c"]]
+
+
+@pytest.mark.parametrize(
+    "content",
+    [b"PK\x03\x04\x14\x00\x00\x00\x08\x00" + b"\x00" * 64, b"%PDF-1.7\n\x00\x01\x02 binary"],
+    ids=["workbook", "pdf"],
+)
+async def test_a_binary_file_named_csv_fails_with_its_reason(parser: CSVParser, content: bytes) -> None:
+    from app.services.parsing.interface import ParseErrorCode, UnreadableFileError
+    from app.utils.user_errors import binary_text_file, to_user_reason
+
+    with pytest.raises(UnreadableFileError) as caught:
+        await parser.parse(content, "export.csv")
+    assert caught.value.code == ParseErrorCode.PARSE_FAILED
+    assert to_user_reason(caught.value) == binary_text_file("csv")
+
+
+@pytest.mark.parametrize("encoding", ["utf-16", "utf-8-sig", "cp1252"])
+def test_a_utf16_bom_or_legacy_encoded_csv_is_text_not_binary(encoding: str) -> None:
+    from app.modules.parsers.csv.csv_parser import delimited_text
+
+    assert delimited_text("Name,City\nJosé,São Paulo\n".encode(encoding), "csv").endswith("José,São Paulo\n")
+
+
+@pytest.mark.parametrize("codec", ["utf-16-le", "utf-16-be"])
+def test_utf16_without_a_bom_is_read_in_a_private_mode_and_refused_with_its_encoding_elsewhere(codec: str) -> None:
+    from app.modules.parsers.csv.csv_parser import delimited_text
+    from app.services.parsing.interface import UnreadableFileError
+    from app.utils.user_errors import text_encoding_not_read, to_user_reason
+
+    text = "नाम,शहर,Summe\nZoë 12,Köln,12\nJosé,São Paulo,7\n"
+    assert delimited_text(text.encode(codec), "csv", private=True) == text
+    with pytest.raises(UnreadableFileError) as caught:
+        delimited_text(text.encode(codec), "csv")
+    assert to_user_reason(caught.value) == text_encoding_not_read("csv")

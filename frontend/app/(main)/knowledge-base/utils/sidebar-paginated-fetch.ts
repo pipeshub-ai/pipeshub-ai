@@ -13,7 +13,7 @@ import {
 } from './root-app-list';
 import { loadNextChildrenPage, showFolderChildren } from './folder-children';
 import { kbSessionToken } from './kb-session';
-import { toast } from '@/lib/store/toast-store';
+import { toastApiFailure } from '@/lib/api/error-toast';
 import type { KnowledgeHubNode } from '../types';
 
 function mergeNodesById(existing: KnowledgeHubNode[], incoming: KnowledgeHubNode[]): KnowledgeHubNode[] {
@@ -39,7 +39,7 @@ export async function loadMoreRootAppList(): Promise<void> {
 
   setLoadingRootAppListMore(true);
   try {
-    const response = await fetchRootAppPage(meta.nextPage);
+    const response = await fetchRootAppPage(meta.nextCursor);
     // Stale if a refresh started meanwhile, or one already running when this
     // was clicked has since written its own cursor: its pages replace ours.
     const cursorNow = useKnowledgeBaseStore.getState().appRootListPagination;
@@ -47,7 +47,7 @@ export async function loadMoreRootAppList(): Promise<void> {
       !isCurrent() ||
       isReplacingRootListLoadInFlight() ||
       !cursorNow?.hasNext ||
-      cursorNow.nextPage !== meta.nextPage
+      cursorNow.nextCursor !== meta.nextCursor
     ) {
       return;
     }
@@ -64,9 +64,7 @@ export async function loadMoreRootAppList(): Promise<void> {
     }
   } catch (error) {
     console.error('loadMoreRootAppList failed:', error);
-    toast.error('Could not load more connectors', {
-      description: 'Please try again or refresh the page.',
-    });
+    toastApiFailure(error, 'Could not load more connectors', 'Please try again or refresh the page.');
   } finally {
     setLoadingRootAppListMore(false);
   }
@@ -96,12 +94,13 @@ export async function loadMoreAppChildPage(appId: string): Promise<void> {
   try {
     const response = await KnowledgeHubApi.getNodeChildren('app', appId, {
       onlyContainers: true,
-      page: childMeta.nextPage,
+      cursor: childMeta.nextCursor ?? undefined,
       limit: SIDEBAR_PAGINATION_PAGE_SIZE,
       sortBy: 'name',
       sortOrder: 'asc',
     });
-    if (!stillSignedIn()) return;
+    // A source still being prepared lists nothing yet: the pages read before stay.
+    if (!stillSignedIn() || response.preparing) return;
 
     const previous = useKnowledgeBaseStore.getState().appChildrenCache.get(appId) || [];
     const merged = mergeNodesById(previous, response.items);
@@ -110,12 +109,9 @@ export async function loadMoreAppChildPage(appId: string): Promise<void> {
     const p = response.pagination;
     setAppChildPagination(
       appId,
-      p
-        ? {
-            hasNext: p.hasNext,
-            nextPage: p.hasNext ? p.page + 1 : p.page,
-          }
-        : { hasNext: false, nextPage: 1 }
+      p?.nextCursor
+        ? { hasNext: p.hasNext, nextCursor: p.nextCursor }
+        : { hasNext: false, nextCursor: null }
     );
 
     // Build the tree for BOTH KB and connector apps — see
@@ -125,9 +121,7 @@ export async function loadMoreAppChildPage(appId: string): Promise<void> {
   } catch (error) {
     if (!stillSignedIn()) return;
     console.error('loadMoreAppChildPage failed:', { appId, error });
-    toast.error('Could not load more items', {
-      description: 'Please try again or refresh the page.',
-    });
+    toastApiFailure(error, 'Could not load more items', 'Please try again or refresh the page.');
   } finally {
     setAppLoading(appId, false);
   }
@@ -152,9 +146,7 @@ export async function loadMoreNodeChildrenPage(parentId: string): Promise<void> 
     }
   } catch (error) {
     console.error('loadMoreNodeChildrenPage failed:', { parentId, error });
-    toast.error('Could not load more items', {
-      description: 'Please try again or refresh the page.',
-    });
+    toastApiFailure(error, 'Could not load more items', 'Please try again or refresh the page.');
   } finally {
     setLoadingNodeChildrenMore(parentId, false);
   }

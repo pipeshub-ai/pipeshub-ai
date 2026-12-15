@@ -1,12 +1,14 @@
 'use client';
 
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
-import { Checkbox, Flex, Text } from '@radix-ui/themes';
+import { Flex, Text } from '@radix-ui/themes';
 import { useTranslation } from 'react-i18next';
-import { CollectionLeadingIcon } from '@/chat/components/chat-panel/expansion-panels/connectors-collections/collection-row';
+import { KnowledgeTreeRoot } from '@/chat/components/chat-panel/expansion-panels/connectors-collections/knowledge-tree';
 import { ChatApi, type KnowledgeBaseForChat } from '@/chat/api';
-import type { AppliedFilterNode, AppliedFilters } from '@/chat/types';
+import { useChatStore } from '@/chat/store';
+import type { AppliedFilterNode, AppliedFilters, ChatKnowledgeFilters } from '@/chat/types';
 import type { ProjectKnowledgeScope } from '@/chat/project-types';
+import { CONNECTOR_ICONS } from '@/app/components/ui/ConnectorIcon';
 
 const CONNECTORS_PAGE_LIMIT = 100;
 const CONNECTORS_MAX_PAGES = 10;
@@ -22,20 +24,37 @@ function isCollectionOrigin(item: KnowledgeBaseForChat): boolean {
   return (item.origin ?? '').toString().trim().toUpperCase() === 'COLLECTION';
 }
 
-function toAppliedNode(row: ConnectorRow): AppliedFilterNode {
-  return {
-    id: row.id,
-    name: row.name,
-    nodeType: row.nodeType,
-    connector: row.connector,
-  };
+/**
+ * A connector row's name and icon key. Some connectors name their instance
+ * after a raw URL (RSS, web) and some rows arrive without a `connector`, which
+ * left a generic icon; fall back to the sub-type, then to the name itself.
+ */
+export function connectorRowDisplay(item: Pick<KnowledgeBaseForChat, 'name' | 'connector' | 'subType'>): {
+  name: string;
+  connector: string;
+} {
+  const rawName = (item.name ?? '').trim();
+  let connector = (item.connector ?? '').trim() || (item.subType ?? '').trim();
+  // Only a name that is exactly a connector's ("Zendesk"): a fuzzy match would give "Acme docs" a Google Docs icon.
+  if (!connector && rawName.toLowerCase().replace(/[_\s]+/g, '-') in CONNECTOR_ICONS) connector = rawName;
+  let name = rawName;
+  if (/^https?:\/\//i.test(rawName)) {
+    try {
+      const url = new URL(rawName);
+      const path = url.pathname.replace(/\/+$/, '');
+      name = `${url.hostname.replace(/^www\./, '')}${path}`;
+    } catch {
+      // Not a parseable URL after all; keep the name as given.
+    }
+  }
+  return { name: name || rawName, connector };
 }
 
+const BELOW_APPS = { recordGroups: 'recordGroup', records: 'folder' } as const;
+
 interface ConnectorsCardProps {
-  selectedAppIds: string[];
-  knowledgeScopeKb: string[];
-  appliedFiltersKb: AppliedFilterNode[];
-  previousAppliedApps: AppliedFilterNode[];
+  knowledgeScope: ProjectKnowledgeScope | undefined;
+  appliedFilters: AppliedFilters | undefined;
   canEdit: boolean;
   onChange: (patch: { knowledgeScope: ProjectKnowledgeScope; appliedFilters: AppliedFilters }) => void;
 }
@@ -43,18 +62,12 @@ interface ConnectorsCardProps {
 /**
  * Project connectors picker — hub roots from
  * `GET /api/v1/knowledgeBase/knowledge-hub/nodes`, excluding Collection-origin
- * rows (those live under Files / `knowledgeScope.kb`). Selected ids persist as
- * `knowledgeScope.apps`, the allowlist `applyProjectScope` intersects with
- * each turn's `filters.apps`.
+ * rows (those live under Files / `knowledgeScope.kb`). A connector is ticked
+ * as a whole (`knowledgeScope.apps`) or opened to tick record groups, folders
+ * and records inside it (`knowledgeScope.recordGroups` / `.records`); chats in
+ * the project search only what is ticked.
  */
-export function ConnectorsCard({
-  selectedAppIds,
-  knowledgeScopeKb,
-  appliedFiltersKb,
-  previousAppliedApps,
-  canEdit,
-  onChange,
-}: ConnectorsCardProps) {
+export function ConnectorsCard({ knowledgeScope, appliedFilters, canEdit, onChange }: ConnectorsCardProps) {
   const { t } = useTranslation();
   const [connectors, setConnectors] = useState<ConnectorRow[]>([]);
   const [isLoading, setIsLoading] = useState(true);
@@ -68,24 +81,28 @@ export function ConnectorsCard({
       try {
         const seen = new Set<string>();
         const rows: ConnectorRow[] = [];
-        let page = 1;
-        let hasMore = true;
-        while (hasMore && page <= CONNECTORS_MAX_PAGES) {
-          const res = await ChatApi.listCollectionsForChat({ page, limit: CONNECTORS_PAGE_LIMIT });
+        // The listing pages by cursor, not by number: `nextCursor` is null at
+        // the end of the result, and it is the only thing that resumes at the
+        // right place — a page number names a position inside one ordering.
+        let cursor: string | null = null;
+        for (let page = 0; page < CONNECTORS_MAX_PAGES; page += 1) {
+          const res = await ChatApi.listCollectionsForChat({
+            cursor,
+            limit: CONNECTORS_PAGE_LIMIT,
+          });
           for (const item of res.knowledgeBases) {
             if (seen.has(item.id) || isCollectionOrigin(item)) continue;
             seen.add(item.id);
+            const display = connectorRowDisplay(item);
             rows.push({
               id: item.id,
-              name: item.name,
+              name: display.name,
               nodeType: item.nodeType || 'app',
-              connector: item.connector ?? '',
+              connector: display.connector,
             });
           }
-          hasMore =
-            res.serverPagination?.hasNext === true ||
-            (res.serverPagination == null && res.knowledgeBases.length >= CONNECTORS_PAGE_LIMIT);
-          page += 1;
+          cursor = res.nextCursor;
+          if (!cursor) break;
         }
         if (!cancelled) setConnectors(rows);
       } catch {
@@ -100,41 +117,117 @@ export function ConnectorsCard({
     };
   }, []);
 
-  const selectedSet = useMemo(() => new Set(selectedAppIds), [selectedAppIds]);
+  const metaCache = useChatStore((s) => s.collectionMetaCache);
   const catalogById = useMemo(() => new Map(connectors.map((c) => [c.id, c])), [connectors]);
-  const previousById = useMemo(
-    () => new Map(previousAppliedApps.map((n) => [n.id, n])),
-    [previousAppliedApps],
+
+  // Collections are not picked here; the project's own are kept as they are.
+  // Record groups and records belonging to collections (connector === 'KB') are excluded.
+  const selection = useMemo<ChatKnowledgeFilters>(
+    () => ({
+      apps: knowledgeScope?.apps ?? [],
+      kb: [],
+      recordGroups: (knowledgeScope?.recordGroups ?? []).filter((id) => {
+        const node = appliedFilters?.recordGroups?.find((n) => n.id === id);
+        return node?.connector !== 'KB';
+      }),
+      records: (knowledgeScope?.records ?? []).filter((id) => {
+        const node = appliedFilters?.records?.find((n) => n.id === id);
+        return node?.connector !== 'KB';
+      }),
+    }),
+    [knowledgeScope, appliedFilters],
+  );
+
+  /**
+   * What the project already lists below app level and this session has not
+   * placed in a connector's tree yet: shown as rows of their own, so a saved
+   * limit is visible without opening every connector.
+   * Nodes belonging to collections (connector === 'KB') are excluded so they do
+   * not appear in the Connectors card.
+   */
+  const savedNodes = useMemo(
+    () =>
+      (['recordGroups', 'records'] as const).flatMap((key) =>
+        (knowledgeScope?.[key] ?? [])
+          .filter((id) => !metaCache[id]?.ancestorIds)
+          .map((id) => {
+            const saved = appliedFilters?.[key]?.find((node) => node.id === id);
+            return { id, saved };
+          })
+          .filter(({ saved }) => saved?.connector !== 'KB')
+          .map(({ id, saved }) => ({
+            id,
+            name: saved?.name ?? id,
+            nodeType: saved?.nodeType || BELOW_APPS[key],
+            connector: saved?.connector ?? '',
+          })),
+      ),
+    [knowledgeScope, appliedFilters, metaCache],
   );
 
   const persist = useCallback(
-    (nextIds: string[]) => {
-      const apps = nextIds.map((id) => {
-        const row = catalogById.get(id);
-        if (row) return toAppliedNode(row);
-        return previousById.get(id) ?? { id, name: id, nodeType: 'app', connector: '' };
-      });
-      onChange({
-        knowledgeScope: { apps: nextIds, kb: knowledgeScopeKb },
-        appliedFilters: { apps, kb: appliedFiltersKb },
-      });
-    },
-    [appliedFiltersKb, catalogById, knowledgeScopeKb, onChange, previousById],
-  );
+    (next: ChatKnowledgeFilters) => {
+      const picked = useChatStore.getState().collectionMetaCache;
+      const saved = new Map(
+        (['apps', 'recordGroups', 'records'] as const).flatMap((key) =>
+          (appliedFilters?.[key] ?? []).map((node) => [node.id, node] as const),
+        ),
+      );
+      const nodeOf = (id: string, fallbackType: string): AppliedFilterNode => {
+        const row = catalogById.get(id) ?? picked[id];
+        if (row) return { id, name: row.name, nodeType: row.nodeType, connector: row.connector };
+        return saved.get(id) ?? { id, name: id, nodeType: fallbackType, connector: '' };
+      };
 
-  const toggle = useCallback(
-    (id: string, enabled: boolean) => {
-      const next = new Set(selectedAppIds);
-      if (enabled) next.add(id);
-      else next.delete(id);
-      persist(Array.from(next));
+      // Preserve every collection-owned ID (connector === 'KB')
+      const isCollectionNode = (node: AppliedFilterNode | undefined) => node?.connector === 'KB';
+
+      const preservedRecordGroups = (knowledgeScope?.recordGroups ?? []).filter((id) => {
+        const node = appliedFilters?.recordGroups?.find((n) => n.id === id);
+        return isCollectionNode(node);
+      });
+      const preservedRecords = (knowledgeScope?.records ?? []).filter((id) => {
+        const node = appliedFilters?.records?.find((n) => n.id === id);
+        return isCollectionNode(node);
+      });
+
+      const preservedFilterRecordGroups = (appliedFilters?.recordGroups ?? []).filter(
+        (node) => isCollectionNode(node),
+      );
+      const preservedFilterRecords = (appliedFilters?.records ?? []).filter(
+        (node) => isCollectionNode(node),
+      );
+
+      const connectorRecordGroups = next.recordGroups ?? [];
+      const connectorRecords = next.records ?? [];
+
+      const mergedRecordGroups = Array.from(new Set([...connectorRecordGroups, ...preservedRecordGroups]));
+      const mergedRecords = Array.from(new Set([...connectorRecords, ...preservedRecords]));
+
+      const connectorFilterRecordGroups = connectorRecordGroups.map((id) => nodeOf(id, BELOW_APPS.recordGroups));
+      const connectorFilterRecords = connectorRecords.map((id) => nodeOf(id, BELOW_APPS.records));
+
+      onChange({
+        knowledgeScope: {
+          apps: next.apps,
+          kb: knowledgeScope?.kb ?? [],
+          recordGroups: mergedRecordGroups,
+          records: mergedRecords,
+        },
+        appliedFilters: {
+          apps: next.apps.map((id) => nodeOf(id, 'app')),
+          kb: appliedFilters?.kb ?? [],
+          recordGroups: [...preservedFilterRecordGroups, ...connectorFilterRecordGroups],
+          records: [...preservedFilterRecords, ...connectorFilterRecords],
+        },
+      });
     },
-    [persist, selectedAppIds],
+    [appliedFilters, catalogById, knowledgeScope, onChange],
   );
 
   if (isLoading) {
     return (
-      <Text size="2" style={{ color: 'var(--slate-10)' }}>
+      <Text size="2" style={{ color: 'var(--slate-11)' }}>
         {t('common.loading', { defaultValue: 'Loading…' })}
       </Text>
     );
@@ -148,9 +241,9 @@ export function ConnectorsCard({
       </Text>
     );
   }
-  if (connectors.length === 0) {
+  if (connectors.length === 0 && savedNodes.length === 0) {
     return (
-      <Text size="2" style={{ color: 'var(--slate-10)' }}>
+      <Text size="2" style={{ color: 'var(--slate-11)' }}>
         {t('chat.projects.workspace.noConnectorsAvailable', {
           defaultValue: 'No connectors to add yet.',
         })}
@@ -160,53 +253,49 @@ export function ConnectorsCard({
 
   return (
     <Flex direction="column" gap="1">
-      <Text size="1" style={{ color: 'var(--slate-10)', marginBottom: 'var(--space-1)' }}>
+      <Text size="1" style={{ color: 'var(--slate-11)', marginBottom: 'var(--space-1)' }}>
         {t('chat.projects.workspace.connectorsSubtitle', {
           defaultValue: 'Chats in this project search only these connectors.',
         })}
       </Text>
-      {connectors.map((row) => {
-        const checked = selectedSet.has(row.id);
-        return (
-          <Flex
+      {/* An expanded tree is long and its rows outgrow the 300px column: the tree keeps a
+          fixed height and scrolls inside it, so the setup panel below stays in place. */}
+      <Flex
+        direction="column"
+        gap="1"
+        style={{
+          minHeight: 160,
+          maxHeight: 360,
+          overflow: 'auto',
+          paddingBottom: 'var(--space-1)',
+        }}
+      >
+        {savedNodes.map((node) => (
+          <KnowledgeTreeRoot
+            key={node.id}
+            node={{ ...node, hasChildren: true, ancestorIds: [] }}
+            filters={selection}
+            onSelectionChange={persist}
+            readOnly={!canEdit}
+          />
+        ))}
+        {connectors.map((row) => (
+          <KnowledgeTreeRoot
             key={row.id}
-            align="center"
-            gap="2"
-            style={{
-              padding: 'var(--space-2)',
-              borderRadius: 'var(--radius-2)',
-              background: 'var(--olive-1)',
-              cursor: canEdit ? 'pointer' : 'default',
+            node={{
+              id: row.id,
+              name: row.name,
+              nodeType: 'app',
+              connector: row.connector,
+              hasChildren: true,
+              ancestorIds: [],
             }}
-            onClick={() => canEdit && toggle(row.id, !checked)}
-          >
-            <span style={{ display: 'flex', alignItems: 'center', flexShrink: 0 }}>
-              <Checkbox
-                size="1"
-                checked={checked}
-                disabled={!canEdit}
-                onCheckedChange={(v) => toggle(row.id, v === true)}
-                onClick={(e) => e.stopPropagation()}
-              />
-            </span>
-            <CollectionLeadingIcon sourceType={row.connector || row.nodeType} size={16} />
-            <Text
-              size="2"
-              style={{
-                color: 'var(--slate-12)',
-                flex: 1,
-                minWidth: 0,
-                overflow: 'hidden',
-                textOverflow: 'ellipsis',
-                whiteSpace: 'nowrap',
-              }}
-              truncate
-            >
-              {row.name}
-            </Text>
-          </Flex>
-        );
-      })}
+            filters={selection}
+            onSelectionChange={persist}
+            readOnly={!canEdit}
+          />
+        ))}
+      </Flex>
     </Flex>
   );
 }

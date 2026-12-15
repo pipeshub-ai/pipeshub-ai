@@ -1,5 +1,6 @@
 import type { BuilderSidebarToolset, BuilderToolsetTool } from '@/app/(main)/toolsets/api';
 import { normalizePaletteLabel } from './display-utils';
+import { isApiToolsetNode } from './api-toolset-attachments';
 
 /** @deprecated Prefer {@link normalizePaletteLabel} from `./display-utils`; kept for call-site imports. */
 export function formatToolsetTypeLabel(toolsetTypeValue: string): string {
@@ -26,6 +27,8 @@ export function collectActiveToolsetTypeKeysFromNodes(nodes: ToolsetTypeKeyFlowN
     const nodeType = String(node.data?.type ?? '');
     if (!nodeType.startsWith('toolset-')) continue;
     const config = (node.data?.config || {}) as Record<string, unknown>;
+    // API toolsets share one type but each instance is its own node.
+    if (isApiToolsetNode(config)) continue;
     const raw =
       (config.toolsetType as string) ||
       (config.toolsetName as string) ||
@@ -141,4 +144,20 @@ export function getToolsetSidebarStatus(ts: BuilderSidebarToolset): ToolsetSideb
   if (ts.isConfigured && ts.isAuthenticated) return 'authenticated';
   if (ts.isConfigured && !ts.isAuthenticated) return 'needs_authentication';
   return undefined;
+}
+
+/**
+ * Whether a toolset may not join the canvas because its type is already there.
+ * With instance-scoped tool ids (P2.2, `instanceScoped`) another instance of
+ * the type is its own toolset; only a toolset without an instance keeps the
+ * one-per-type rule (the server keys those by type).
+ */
+export function isToolsetTypeConflict(
+  activeTypeKeys: Set<string>,
+  toolsetName: string,
+  instanceIdRaw: string | undefined,
+  instanceScoped: boolean
+): boolean {
+  if (!activeTypeKeys.has(normalizeToolsetTypeKey(toolsetName))) return false;
+  return !(instanceScoped && Boolean(instanceIdRaw?.trim()));
 }

@@ -1,11 +1,16 @@
 'use client';
 
-import React, { useMemo } from 'react';
-import { Flex, Text } from '@radix-ui/themes';
-import { MaterialIcon, FilterDropdown, DateRangePicker, type DateFilterType } from '@/app/components/ui';
-import { useIsMobile } from '@/lib/hooks/use-is-mobile';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Button, Flex, Text } from '@radix-ui/themes';
+import { MaterialIcon, FilterDropdown, DateRangePicker, type DateFilterType, type FilterOption } from '@/app/components/ui';
+import { PersonMark } from '@/app/components/ui/person-mark';
+import { ConnectorIcon } from '@/app/components/ui/ConnectorIcon';
+import { useIsMobile, useIsBelowDesktop } from '@/lib/hooks/use-is-mobile';
+import { scrollEdgeFade, useScrollEdges } from '@/lib/hooks/use-scroll-edges';
 import { useKnowledgeBaseStore } from '../store';
 import { useTranslation } from 'react-i18next';
+import { useSearchParams } from 'next/navigation';
+import { toast } from '@/lib/store/toast-store';
 import type {
   PageViewMode,
   SizeRange,
@@ -14,17 +19,126 @@ import type {
   RecordType,
   KnowledgeBaseFilter,
   AllRecordsFilter,
+  KnowledgeHubPerson,
 } from '../types';
 import { getIndexStatusIcon } from '@/lib/utils/index-status-icon';
 import { LapTimerIcon } from '@/app/components/ui/lap-timer-icon';
+import { KbSortMenu } from './kb-sort-menu';
+import { MAX_AUTHOR_IDS, PARAM_AUTHOR_IDS, authorIdsOverCap } from '../url-params';
+import { KnowledgeHubApi } from '../api';
+import { authorScopeConnectorIds } from '../utils/author-scope';
+import { PEOPLE_LOOKUP_LIMIT } from '@/app/(main)/chat/types';
 
 interface KBFilterBarProps {
   pageViewMode: PageViewMode;
 }
 
+type StagedFilter = KnowledgeBaseFilter | AllRecordsFilter;
+
+function listKey(values?: readonly string[]): string {
+  return [...(values ?? [])].sort().join('\u0002');
+}
+
+// Empty and omitted values compare equal, and selection order does not.
+function managedFilterKey(filter: StagedFilter): string {
+  return [
+    listKey(filter.recordTypes),
+    listKey(filter.indexingStatus),
+    listKey(filter.origins),
+    listKey(filter.connectorIds),
+    listKey(filter.authorIds),
+    filter.sizeRange ?? '',
+    filter.createdAfter ?? '',
+    filter.createdBefore ?? '',
+    filter.createdDateType ?? '',
+    filter.updatedAfter ?? '',
+    filter.updatedBefore ?? '',
+    filter.updatedDateType ?? '',
+  ].join('\u0001');
+}
+
+function appliedFilterKey(filter: StagedFilter): string {
+  return [
+    managedFilterKey(filter),
+    listKey(filter.nodeTypes),
+    filter.searchQuery ?? '',
+  ].join('\u0001');
+}
+
+function filterHasValues(filter: StagedFilter): boolean {
+  return managedFilterKey(filter).replace(/\u0001/g, '') !== '';
+}
+
+/** The lookup needs two letters; an empty one returns only the caller. */
+const MIN_AUTHOR_QUERY = 2;
+
+/**
+ * The Author filter's options, from the people lookup, asked only when the filter is opened or typed into. A reply
+ * that arrives after a newer query started is dropped, so the list always matches what is typed. People seen in any
+ * reply keep their names, so a chosen person stays named after the list moves on.
+ */
+function useAuthorOptions(connectorIds: string[] | undefined) {
+  const { t } = useTranslation();
+  const [people, setPeople] = useState<KnowledgeHubPerson[]>([]);
+  // Each row with the scope it was looked up in: a name holds everywhere, `linked` only in that scope.
+  const [seen, setSeen] = useState<Record<string, { row: KnowledgeHubPerson; scope: string }>>({});
+  const [loading, setLoading] = useState(false);
+  const [message, setMessage] = useState<string | undefined>(undefined);
+  const latest = useRef<AbortController | null>(null);
+  const scopeKey = (connectorIds ?? []).join(',');
+
+  const search = useCallback(
+    (raw: string) => {
+      const q = raw.trim();
+      latest.current?.abort();
+      if (q.length > 0 && q.length < MIN_AUTHOR_QUERY) {
+        latest.current = null;
+        setPeople([]);
+        setLoading(false);
+        setMessage(t('filter.authorsMinChars'));
+        return;
+      }
+      const controller = new AbortController();
+      latest.current = controller;
+      setLoading(true);
+      setMessage(undefined);
+      KnowledgeHubApi.searchAuthors({ q, connectorIds: scopeKey ? scopeKey.split(',') : undefined }, controller.signal)
+        .then((rows) => {
+          if (latest.current !== controller) return;
+          setPeople(rows);
+          setSeen((known) => ({ ...known, ...Object.fromEntries(rows.map((row) => [row.id, { row, scope: scopeKey }])) }));
+          setMessage(rows.length === 0 ? t('filter.authorsNone') : undefined);
+        })
+        .catch(() => {
+          if (latest.current !== controller || controller.signal.aborted) return;
+          setPeople([]);
+          setMessage(t('filter.authorsError'));
+        })
+        .finally(() => {
+          if (latest.current === controller) setLoading(false);
+        });
+    },
+    [scopeKey, t],
+  );
+
+  useEffect(() => () => latest.current?.abort(), []);
+
+  const named = useMemo(
+    () => Object.fromEntries(Object.entries(seen).map(([id, { row, scope }]) =>
+      [id, scope === scopeKey ? row : { ...row, linked: undefined }])) as Record<string, KnowledgeHubPerson>,
+    [seen, scopeKey],
+  );
+
+  return { people, named, loading, message, search };
+}
+
 export function FilterBar({ pageViewMode }: KBFilterBarProps) {
   const { t } = useTranslation();
   const isMobile = useIsMobile();
+  // Below desktop the chips scroll in one row instead of wrapping a lone chip.
+  const scrollRow = useIsBelowDesktop();
+  const scrollerRef = useRef<HTMLDivElement>(null);
+  const edges = useScrollEdges(scrollerRef);
   const {
     // Collections mode state and actions
     filter,
@@ -37,19 +151,46 @@ export function FilterBar({ pageViewMode }: KBFilterBarProps) {
     // Table data for available filters
     tableData,
     allRecordsTableData,
+    // Sort (shared with the sortable column headers)
+    sort,
+    setSort,
+    allRecordsSort,
+    setAllRecordsSort,
+    categorizedNodes,
   } = useKnowledgeBaseStore();
+  const searchParams = useSearchParams();
+  const rawAuthorIds = searchParams?.get(PARAM_AUTHOR_IDS) ?? null;
 
   const isCollectionsMode = pageViewMode === 'collections';
 
-  // Active filter and actions based on current mode
+  // Applied filter (what the table is showing). Edits stay in `draft` until Apply.
   const activeFilter = isCollectionsMode ? filter : allRecordsFilter;
+  const appliedKey = `${isCollectionsMode ? 'collections' : 'all-records'}:${appliedFilterKey(activeFilter)}`;
+  const activeFilterRef = useRef(activeFilter);
+  activeFilterRef.current = activeFilter;
+  const [draft, setDraft] = useState<StagedFilter>(activeFilter);
+
+  // URL hydration, sidebar selection, mode switch, and Clear replace the draft.
+  useEffect(() => {
+    setDraft(activeFilterRef.current);
+  }, [appliedKey]);
 
   const updateFilter = (patch: Partial<KnowledgeBaseFilter> | Partial<AllRecordsFilter>) => {
-    if (isCollectionsMode) setFilter(patch as Partial<KnowledgeBaseFilter>);
-    else setAllRecordsFilter(patch as Partial<AllRecordsFilter>);
+    setDraft((current) => ({ ...current, ...patch }));
   };
 
-  const resetFilter = isCollectionsMode ? clearFilter : clearAllRecordsFilter;
+  const applyFilters = () => {
+    if (isCollectionsMode) setFilter(draft as KnowledgeBaseFilter);
+    else setAllRecordsFilter(draft as AllRecordsFilter);
+  };
+
+  const resetFilter = () => {
+    if (isCollectionsMode) clearFilter();
+    else clearAllRecordsFilter();
+    setDraft({});
+  };
+
+  const isDirty = managedFilterKey(draft) !== managedFilterKey(activeFilter);
 
   // Get available filters from store (returned by API)
   const availableFilters = isCollectionsMode
@@ -90,15 +231,16 @@ export function FilterBar({ pageViewMode }: KBFilterBarProps) {
       IN_PROGRESS: 'var(--slate-11)',
       FAILED: 'var(--red-11)',
       NOT_STARTED: 'var(--sky-11)',
-      QUEUED: 'var(--blue-9)',
-      PAUSED: 'var(--slate-9)',
+      QUEUED: 'var(--blue-11)',
+      PAUSED: 'var(--slate-11)',
       FILE_TYPE_NOT_SUPPORTED: 'var(--amber-11)',
-      AUTO_INDEX_OFF: 'var(--slate-8)',
-      EMPTY: 'var(--slate-9)',
-      ENABLE_MULTIMODAL_MODELS: 'var(--slate-9)',
-      CONNECTOR_DISABLED: 'var(--slate-9)',
+      AUTO_INDEX_OFF: 'var(--slate-11)',
+      EMPTY: 'var(--slate-11)',
+      ENABLE_MULTIMODAL_MODELS: 'var(--slate-11)',
+      PASSWORD_PROTECTED: 'var(--amber-11)',
+      CONNECTOR_DISABLED: 'var(--slate-11)',
     };
-    return colorMap[status] || 'var(--slate-9)';
+    return colorMap[status] || 'var(--slate-11)';
   };
 
   // Dynamic type options from API
@@ -142,9 +284,71 @@ export function FilterBar({ pageViewMode }: KBFilterBarProps) {
     return availableFilters.connectors.map((opt) => ({
       value: opt.id,
       label: opt.label,
-      icon: 'hub',
+      customIcon: (
+        <span aria-hidden style={{ display: 'inline-flex', flexShrink: 0 }}>
+          <ConnectorIcon type={opt.connectorType || 'generic'} size={16} />
+        </span>
+      ),
     }));
   }, [availableFilters]);
+
+  // The Author options come from the people lookup, kept to the source being viewed, and only once the filter is
+  // opened or typed into: a listing never reads them. A selected id no reply has named, such as one from a link,
+  // gets a neutral label so the chip never prints the raw id.
+  const authorScope = authorScopeConnectorIds({
+    isCollectionsMode,
+    breadcrumbs: (isCollectionsMode ? tableData : allRecordsTableData)?.breadcrumbs,
+    collectionIds: [...(categorizedNodes?.shared ?? []), ...(categorizedNodes?.private ?? [])].map((node) => node.id),
+    urlKbId: searchParams?.get('kbId'),
+    urlNodeType: searchParams?.get('nodeType'),
+    urlNodeId: searchParams?.get('nodeId'),
+    connectorIds: activeFilter.connectorIds,
+  });
+  const { people: authorPeople, named: namedAuthors, loading: authorsLoading, message: authorsMessage, search: searchAuthors } =
+    useAuthorOptions(authorScope);
+  const draftAuthorIds = draft.authorIds;
+  const appliedAuthorIds = activeFilter.authorIds;
+  // People the listed rows already name: the reader can see them, so a chosen id is named before the lookup runs.
+  const listedItems = (isCollectionsMode ? tableData : allRecordsTableData)?.items;
+  const listedAuthors = useMemo(() => {
+    const byId: Record<string, KnowledgeHubPerson> = {};
+    for (const item of listedItems ?? []) {
+      for (const person of [item.lastModifiedBy, item.author]) {
+        if (person?.id && person.name?.trim()) byId[person.id] = person;
+      }
+    }
+    return byId;
+  }, [listedItems]);
+  const authorOptions = useMemo(() => {
+    const label = (person: KnowledgeHubPerson) =>
+      person.isCurrentUser ? t('filter.authorYou', { name: person.name }) : (person.name as string);
+    const chosen = [...new Set([...(draftAuthorIds ?? []), ...(appliedAuthorIds ?? [])])];
+    const seen = new Set<string>(chosen);
+    const option = (id: string, person: KnowledgeHubPerson | undefined): FilterOption =>
+      person?.name?.trim()
+        ? {
+            value: id,
+            label: label(person),
+            customIcon: <PersonMark name={person.name} size={16} />,
+            ...(person.linked === false
+              ? { group: t('filter.otherMembers'), groupNote: t('filter.otherMembersNote') }
+              : {}),
+          }
+        : { value: id, label: t('filter.authorUnlisted') };
+    // Chosen people stay listed (and named) whatever the current lookup returns, first in their group.
+    const chosenOptions = chosen.map((id) => option(id, namedAuthors[id] ?? listedAuthors[id]));
+    const listed = authorPeople
+      .filter((person) => !seen.has(person.id) && person.name?.trim())
+      .map((person) => option(person.id, person));
+    const options = [...chosenOptions, ...listed];
+    // Members with nothing you can read here come after the authors, under their own heading.
+    return [...options.filter((o) => !o.group), ...options.filter((o) => o.group)];
+  }, [authorPeople, namedAuthors, listedAuthors, draftAuthorIds, appliedAuthorIds, t]);
+
+  // A link that names more authors than the filter keeps: say that only the first ones apply.
+  useEffect(() => {
+    if (!isCollectionsMode && authorIdsOverCap(rawAuthorIds)) toast.info(t('filter.authorsLimit', { max: MAX_AUTHOR_IDS }));
+  }, [isCollectionsMode, rawAuthorIds, t]);
 
   // Common size options (hardcoded - not from API)
   const SIZE_OPTIONS = [
@@ -162,6 +366,11 @@ export function FilterBar({ pageViewMode }: KBFilterBarProps) {
 
   const handleConnectorChange = (values: string[]) =>
     updateFilter({ connectorIds: values });
+
+  const handleAuthorChange = (values: string[]) => {
+    if (values.length > MAX_AUTHOR_IDS) toast.info(t('filter.authorsLimit', { max: MAX_AUTHOR_IDS }));
+    updateFilter({ authorIds: values.slice(0, MAX_AUTHOR_IDS) });
+  };
 
   const handleSizeChange = (values: string[]) => updateFilter({ sizeRange: values[0] as SizeRange | undefined });
 
@@ -201,44 +410,77 @@ export function FilterBar({ pageViewMode }: KBFilterBarProps) {
     updateFilter({ updatedAfter: undefined, updatedBefore: undefined, updatedDateType: undefined });
   };
 
-  const hasAnyFilter = !!(
-    (activeFilter.recordTypes?.length ?? 0) > 0 ||
-    (activeFilter.indexingStatus?.length ?? 0) > 0 ||
-    (activeFilter.origins?.length ?? 0) > 0 ||
-    (activeFilter.connectorIds?.length ?? 0) > 0 ||
-    activeFilter.sizeRange ||
-    activeFilter.createdAfter || activeFilter.createdBefore ||
-    activeFilter.updatedAfter || activeFilter.updatedBefore
+  const hasAnyFilter = filterHasValues(draft) || filterHasValues(activeFilter);
+
+  const actions = (
+    <>
+      {isDirty && (
+        <Button
+          type="button"
+          size="1"
+          variant="solid"
+          onClick={applyFilters}
+          style={{
+            height: '26px',
+            minHeight: isMobile ? '44px' : undefined,
+            cursor: 'pointer',
+          }}
+        >
+          {t('filter.applyFilters')}
+        </Button>
+      )}
+
+      {/* Clear Filter */}
+      {hasAnyFilter && (
+        <Flex
+          align="center"
+          gap="1"
+          onClick={resetFilter}
+          style={{
+            height: 32,
+            padding: '0 8px',
+            cursor: 'pointer',
+          }}
+        >
+          <MaterialIcon name="close" size={14} color="var(--neutral-11)" />
+          <Text size="2" style={{ color: 'var(--neutral-11)', fontWeight: 400, lineHeight: '20px', whiteSpace: 'nowrap' }}>
+            {t('filter.clearFilter')}
+          </Text>
+        </Flex>
+      )}
+    </>
   );
 
-  return (
+  const scroller = (
     <Flex
+      ref={scrollerRef}
       align="center"
-      gap={isMobile ? '2' : '3'}
-      className={isMobile ? 'kb-filter-bar-mobile no-scrollbar' : undefined}
-      style={{
-        minHeight: '40px',
-        padding: isMobile ? 'var(--space-2)' : 'var(--space-2) var(--space-4)',
-        borderBottom: '1px solid var(--olive-3)',
-        backgroundColor: 'var(--olive-2)',
-        backdropFilter: 'blur(8px)',
-        // Mobile: single-row horizontal scroll so chips never wrap.
-        // Desktop: keep the wrap behavior.
-        flexWrap: isMobile ? 'nowrap' : 'wrap',
-        overflowX: isMobile ? 'auto' : 'visible',
-      }}
+      gap="2"
+      className={scrollRow ? 'kb-filter-bar-mobile no-scrollbar' : undefined}
+      data-testid="kb-filter-chips"
+      data-more-start={scrollRow && edges.start ? 'true' : undefined}
+      data-more-end={scrollRow && edges.end ? 'true' : undefined}
+      style={
+        scrollRow
+          ? { flex: 1, minWidth: 0, overflowX: 'auto', flexWrap: 'nowrap', ...scrollEdgeFade(edges) }
+          : {
+              minHeight: 0,
+              padding: '8px 16px',
+              borderBottom: '1px solid var(--olive-3)',
+              backgroundColor: 'var(--olive-2)',
+              backdropFilter: 'var(--frost-filter-subtle)',
+              flexWrap: 'wrap',
+            }
+      }
     >
-      {/* Pin chip widths on mobile so they scroll instead of shrinking below
-          their content. Scoped by `.kb-filter-bar-mobile` so desktop is unaffected. */}
-      {isMobile && <style>{`.kb-filter-bar-mobile > * { flex-shrink: 0; }`}</style>}
-      {!isMobile && <MaterialIcon name="filter_list" size={16} color="var(--slate-9)" />}
+      {!isMobile && <MaterialIcon name="filter_list" size={16} color="var(--neutral-11)" />}
 
       {/* Type Filter */}
       <FilterDropdown
         label={t('filter.type')}
         icon="source"
         options={typeOptions}
-        selectedValues={activeFilter.recordTypes || []}
+        selectedValues={draft.recordTypes || []}
         onSelectionChange={handleTypeChange}
         disabled={typeOptions.length === 0}
         searchable
@@ -250,7 +492,7 @@ export function FilterBar({ pageViewMode }: KBFilterBarProps) {
         label={t('filter.status')}
         icon="contrast"
         options={statusOptions}
-        selectedValues={activeFilter.indexingStatus || []}
+        selectedValues={draft.indexingStatus || []}
         onSelectionChange={handleStatusChange}
         disabled={statusOptions.length === 0}
         pluralLabel={t('filter.statuses')}
@@ -262,7 +504,7 @@ export function FilterBar({ pageViewMode }: KBFilterBarProps) {
           label={t('filter.source')}
           icon="cloud_upload"
           options={sourceOptions}
-          selectedValues={activeFilter.origins || []}
+          selectedValues={draft.origins || []}
           onSelectionChange={handleSourceChange}
           searchable
           disabled={sourceOptions.length === 0}
@@ -276,13 +518,34 @@ export function FilterBar({ pageViewMode }: KBFilterBarProps) {
           label={t('filter.connector')}
           icon="hub"
           options={connectorOptions}
-          selectedValues={activeFilter.connectorIds || []}
+          selectedValues={draft.connectorIds || []}
           onSelectionChange={handleConnectorChange}
           searchable
           disabled={
-            connectorOptions.length === 0 && (activeFilter.connectorIds?.length ?? 0) === 0
+            connectorOptions.length === 0 && (draft.connectorIds?.length ?? 0) === 0
           }
-          pluralLabel={t('filter.connectors')}
+          pluralLabel={t('filter.connectors', { defaultValue: 'Connectors' })}
+        />
+      )}
+
+      {/* Author: All records only. An uploaded file carries no author edge (only its uploader as creator), so in
+          Collections the filter could only ever list nothing. */}
+      {!isCollectionsMode && (
+        <FilterDropdown
+          label={t('filter.author')}
+          icon="person"
+          options={authorOptions}
+          selectedValues={draft.authorIds || []}
+          onSelectionChange={handleAuthorChange}
+          searchable
+          onSearch={searchAuthors}
+          onPopoverOpenChange={(open) => {
+            if (open) searchAuthors('');
+          }}
+          isLoadingOptions={authorsLoading}
+          emptyMessage={authorsMessage}
+          listNote={authorPeople.length >= PEOPLE_LOOKUP_LIMIT ? t('filter.authorsMore', { count: PEOPLE_LOOKUP_LIMIT }) : undefined}
+          pluralLabel={t('filter.authors')}
         />
       )}
 
@@ -291,7 +554,7 @@ export function FilterBar({ pageViewMode }: KBFilterBarProps) {
         label={t('filter.size')}
         icon="layers"
         options={SIZE_OPTIONS}
-        selectedValues={activeFilter.sizeRange ? [activeFilter.sizeRange] : []}
+        selectedValues={draft.sizeRange ? [draft.sizeRange] : []}
         onSelectionChange={handleSizeChange}
         pluralLabel={t('filter.sizes')}
         selectionMode="single"
@@ -301,9 +564,9 @@ export function FilterBar({ pageViewMode }: KBFilterBarProps) {
       <DateRangePicker
         label={t('filter.dateCreated')}
         icon="calendar_today"
-        startDate={activeFilter.createdAfter}
-        endDate={activeFilter.createdBefore}
-        dateType={activeFilter.createdDateType}
+        startDate={draft.createdAfter}
+        endDate={draft.createdBefore}
+        dateType={draft.createdDateType}
         onApply={handleCreatedDateApply}
         onClear={handleCreatedDateClear}
         defaultDateType="between"
@@ -313,32 +576,43 @@ export function FilterBar({ pageViewMode }: KBFilterBarProps) {
       <DateRangePicker
         label={t('filter.lastUpdated')}
         icon="calendar_today"
-        startDate={activeFilter.updatedAfter}
-        endDate={activeFilter.updatedBefore}
-        dateType={activeFilter.updatedDateType}
+        startDate={draft.updatedAfter}
+        endDate={draft.updatedBefore}
+        dateType={draft.updatedDateType}
         onApply={handleUpdatedDateApply}
         onClear={handleUpdatedDateClear}
         defaultDateType="between"
       />
 
-      {/* Clear Filter */}
-      {hasAnyFilter && (
-        <Flex
-          align="center"
-          onClick={resetFilter}
-          style={{
-            height: '26px',
-            padding: '0 var(--space-2)',
-            borderRadius: 'var(--radius-2)',
-            border: '1px dashed var(--gray-a7)',
-            cursor: 'pointer',
-            gap: '4px',
-          }}
-        >
-          <Text size="1" style={{ color: 'var(--gray-11)', whiteSpace: 'nowrap' }}>
-            {t('filter.clearFilter')}
-          </Text>
-          <MaterialIcon name="backspace" size={16} color="var(--gray-11)" />
+      {/* Sort applies at once, like the column headers; it follows the last filter */}
+      <KbSortMenu
+        value={isCollectionsMode ? sort : allRecordsSort}
+        onChange={(next) => (isCollectionsMode ? setSort(next) : setAllRecordsSort(next))}
+      />
+
+      {!scrollRow && actions}
+    </Flex>
+  );
+
+  if (!scrollRow) return scroller;
+
+  // Apply and Clear stay outside the scroller so they never slide off-screen.
+  return (
+    <Flex
+      align="center"
+      gap="2"
+      style={{
+        minHeight: 0,
+        padding: isMobile ? 'var(--space-2)' : '8px 16px',
+        borderBottom: '1px solid var(--olive-3)',
+        backgroundColor: 'var(--olive-2)',
+        backdropFilter: 'var(--frost-filter-subtle)',
+      }}
+    >
+      {scroller}
+      {(isDirty || hasAnyFilter) && (
+        <Flex align="center" gap="2" style={{ flexShrink: 0 }}>
+          {actions}
         </Flex>
       )}
     </Flex>

@@ -38,6 +38,8 @@ class NodeRow(NodeRef):
     # rows from get_linked_records, which don't project timestamps).
     source_created_at: int | None = None
     source_modified_at: int | None = None
+    # A knowledge-base file: its listing dates are upload times.
+    upload_dated: bool = False
     # 1-based nesting depth from the navigated parent. 1 for a plain
     # depth=1 listing and for the top level of a depth>=2 flat-descendants
     # listing; 2/3 for deeper rows, backfilled via get_node_depths_batch().
@@ -48,11 +50,17 @@ class NodeRow(NodeRef):
 class PaginationInfo(BaseModel):
     """Pagination envelope."""
 
-    page: int
+    page: int | None                # None on a page reached by cursor: it has a position (`start_index`), not a number
     limit: int
     total: int
+    # `total` is a lower bound: the listing stopped counting at a cap.
+    total_capped: bool = False
     has_next: bool
     has_prev: bool
+    # Pass back as `cursor` for the next page; None when there is none, or nothing could sign one.
+    next_cursor: str | None = None
+    # 1-based position of the page's first row in the listing, when the listing says it.
+    start_index: int | None = None
 
 
 class NavigationView(BaseModel):
@@ -71,6 +79,11 @@ class NavigationView(BaseModel):
     # the node-access projection does not carry. Same field and rendering
     # as LookupMatch.context_block.
     context_block: str | None = None
+    # The node's source is still being prepared (its copy is not finished): nothing could be listed yet, which is not the same as no children.
+    preparing: bool = False
+    # The rows were narrowed after the page was read (the turn's people): the page's totals and positions are not
+    # theirs, so they are not shown.
+    rows_filtered: bool = False
 
 
 class LookupMatch(BaseModel):

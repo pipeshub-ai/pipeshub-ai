@@ -1,16 +1,22 @@
 'use client';
 
-import React, { useCallback, useContext, useEffect, useMemo } from 'react';
-import { Callout, Flex, Text, Select, Spinner, TextField } from '@radix-ui/themes';
+import React, { useCallback, useContext, useEffect, useMemo, useState } from 'react';
+import { Callout, Flex, Text, Select, Spinner } from '@radix-ui/themes';
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
+import { ShowStoredValuesButton } from '@/app/components/ui/show-stored-values-button';
+import { SERVICE_SECRET_PLACEHOLDER } from '@/lib/constants/config-secret-placeholder';
+import { useRevealScope, useSecretRevealAvailable } from '@/lib/hooks/use-secret-reveal-available';
 import { useTranslation } from 'react-i18next';
 import { WorkspaceRightPanelBodyPortalContext } from '@/app/(main)/workspace/components/workspace-right-panel';
-import { FormField } from '@/app/(main)/workspace/components/form-field';
+import { FormField, FormFieldTextField } from '@/app/(main)/workspace/components/form-field';
 import { useUserStore, selectIsAdmin, selectIsProfileInitialized } from '@/lib/store/user-store';
 import { ConnectorsApi } from '../../api';
 import { useConnectorsStore, type ConnectorOAuthAppListRow } from '../../store';
 import { OAUTH_FORM_WANTS_NEW_REGISTRATION, oauthCredentialFormDiffersFromBaseline, resolveLinkedOAuthAppId } from '../../utils/auth-helpers';
+import { withServerReason } from '../../utils/failure-messages';
+import { i18n } from '@/lib/i18n';
 import { resolveAuthFields } from './helpers';
+import { useCanEnterOAuthClient, usePanelConnectorScope } from './use-can-enter-oauth-client';
 
 const MANUAL_VALUE = '__manual__';
 
@@ -43,6 +49,10 @@ export function OAuthAppSelector() {
   const panelBodyPortal = useContext(WorkspaceRightPanelBodyPortalContext);
   const isAdmin = useUserStore(selectIsAdmin);
   const isProfileInitialized = useUserStore(selectIsProfileInitialized);
+  // Admins hydrate and reveal a saved app's values; entering a new client is also open to anyone
+  // on their own personal connector, where it becomes their own app.
+  const mayEnterOAuthClient = useCanEnterOAuthClient();
+  const isPersonalConnector = usePanelConnectorScope() === 'personal';
 
   const connectorSchema = useConnectorsStore((s) => s.connectorSchema);
   const panelConnector = useConnectorsStore((s) => s.panelConnector);
@@ -112,14 +122,16 @@ export function OAuthAppSelector() {
     ConnectorsApi.listOAuthConfigs(connectorType, 1, 100)
       .then((res) => {
         if (cancelled) return;
-        const apps = (res.oauthConfigs ?? []) as ConnectorOAuthAppListRow[];
+        const rows = (res.oauthConfigs ?? []) as ConnectorOAuthAppListRow[];
+        // A person's own app links only to their personal connectors.
+        const apps = isPersonalConnector ? rows : rows.filter((row) => !row.personal);
         finishOAuthAppsListFetch(connectorType, { ok: true, apps });
       })
-      .catch(() => {
+      .catch((error: unknown) => {
         if (!cancelled) {
           finishOAuthAppsListFetch(connectorType, {
             ok: false,
-            error: 'Could not load OAuth apps for this connector.',
+            error: withServerReason(i18n.t('workspace.connectors.authTab.oauthAppsLoadError'), error),
           });
         }
       });
@@ -131,6 +143,7 @@ export function OAuthAppSelector() {
   }, [
     selectedAuthType,
     connectorType,
+    isPersonalConnector,
     clearOAuthAppsListState,
     beginOAuthAppsListFetch,
     finishOAuthAppsListFetch,
@@ -223,6 +236,63 @@ export function OAuthAppSelector() {
     [formAuth, oauthFieldNames, oauthCredentialBaseline, oauthCredentialBaselineKey]
   );
 
+  // Masked credentials round-trip the placeholder, which the save treats as "keep the stored value".
+  const revealAvailable = useSecretRevealAvailable(isAdmin === true);
+  const revealedOAuthAppId = useConnectorsStore((s) => s.revealedOAuthAppId);
+  const setRevealedOAuthAppId = useConnectorsStore((s) => s.setRevealedOAuthAppId);
+  const setOAuthCredentialBaseline = useConnectorsStore((s) => s.setOAuthCredentialBaseline);
+  const [isRevealing, setIsRevealing] = useState(false);
+  const beginReveal = useRevealScope(currentLinkedOAuthAppId);
+  // Picking another app reloads its masked values, so the earlier reveal no longer applies.
+  useEffect(() => {
+    if (revealedOAuthAppId && revealedOAuthAppId !== currentLinkedOAuthAppId) {
+      setRevealedOAuthAppId('');
+    }
+  }, [revealedOAuthAppId, currentLinkedOAuthAppId, setRevealedOAuthAppId]);
+  const canReveal =
+    revealAvailable &&
+    Boolean(currentLinkedOAuthAppId) &&
+    revealedOAuthAppId !== currentLinkedOAuthAppId &&
+    oauthFieldNames.some((name) => (formAuth as Record<string, unknown>)[name] === SERVICE_SECRET_PLACEHOLDER);
+
+  const handleReveal = async () => {
+    const appId = currentLinkedOAuthAppId;
+    if (!appId || !connectorType) return;
+    const requestedFor = { panelId: panelConnectorId, connectorType };
+    const stillCurrent = beginReveal();
+    setIsRevealing(true);
+    try {
+      const stored = oauthConfigPayload(
+        await ConnectorsApi.getOAuthConfig(connectorType, appId, { reveal: true })
+      );
+      const state = useConnectorsStore.getState();
+      // The panel may have closed and reopened on another connector while the request ran,
+      // which remounts this component and leaves the scope check above unaware.
+      const samePanel =
+        state.isPanelOpen &&
+        state.panelConnectorId === requestedFor.panelId &&
+        state.panelConnector?.type === requestedFor.connectorType &&
+        resolveLinkedOAuthAppId(state.formData.auth, state.connectorConfig) === appId;
+      if (!stillCurrent() || !samePanel) return;
+      const current = state.formData.auth as Record<string, unknown>;
+      const baseline = state.oauthCredentialBaseline;
+      const baselineValues = baseline ? { ...baseline.values } : null;
+      for (const name of oauthFieldNames) {
+        const value = stored[name];
+        if (current[name] !== SERVICE_SECRET_PLACEHOLDER || typeof value !== 'string') continue;
+        setAuthFormValue(name, value);
+        // Showing what is stored is not an edit: keep the reauth warning off.
+        if (baselineValues && baselineValues[name] === SERVICE_SECRET_PLACEHOLDER) baselineValues[name] = value;
+      }
+      if (baseline && baselineValues) setOAuthCredentialBaseline({ key: baseline.key, values: baselineValues });
+      setRevealedOAuthAppId(appId);
+    } catch {
+      // The fields keep their placeholders, which still save correctly.
+    } finally {
+      setIsRevealing(false);
+    }
+  };
+
   const showOAuthReauthWarning =
     isExistingConnector &&
     selectedAuthType === 'OAUTH' &&
@@ -230,7 +300,7 @@ export function OAuthAppSelector() {
     (savedOAuthAppId !== currentLinkedOAuthAppId || oauthCredentialsDirty);
 
   /** New OAuth registration: no `oauthConfigId` (Create new, or empty list with implicit new app). */
-  const showNewOAuthAppName = isAdmin === true && !selectedIdTrimmed;
+  const showNewOAuthAppName = mayEnterOAuthClient === true && !selectedIdTrimmed;
 
   /**
    * Default OAuth registration name from the connector product type (e.g. "Jira", "Slack") so the
@@ -238,7 +308,7 @@ export function OAuthAppSelector() {
    * Covers both "no saved apps yet" and "Create new" chosen from the dropdown while other apps exist.
    */
   useEffect(() => {
-    if (selectedAuthType !== 'OAUTH' || isAdmin !== true) return;
+    if (selectedAuthType !== 'OAUTH' || mayEnterOAuthClient !== true) return;
     if (selectedIdTrimmed) return;
     if (loading || fetchError) return;
     const inst = panelConnector?.type?.trim() || '';
@@ -249,7 +319,7 @@ export function OAuthAppSelector() {
     }
   }, [
     selectedAuthType,
-    isAdmin,
+    mayEnterOAuthClient,
     selectedIdTrimmed,
     loading,
     fetchError,
@@ -274,14 +344,14 @@ export function OAuthAppSelector() {
     loading ||
     oauthApps.length > 0 ||
     showUnlistedRegistrationItem ||
-    (isAdmin === true && isExistingConnector && !fetchError);
+    (mayEnterOAuthClient === true && isExistingConnector && !fetchError);
 
   const radixValue = useMemo(() => {
     if (selectedAuthType !== 'OAUTH') return undefined;
     if (selectedIdTrimmed) return selectedIdTrimmed;
-    if (isAdmin === true) return MANUAL_VALUE;
+    if (mayEnterOAuthClient === true) return MANUAL_VALUE;
     return undefined;
-  }, [selectedAuthType, selectedIdTrimmed, isAdmin]);
+  }, [selectedAuthType, selectedIdTrimmed, mayEnterOAuthClient]);
 
   const handleValueChange = (value: string) => {
     setAuthFormValue('oauthInstanceName', '');
@@ -292,6 +362,9 @@ export function OAuthAppSelector() {
       return;
     }
     setAuthFormValue(OAUTH_FORM_WANTS_NEW_REGISTRATION, undefined);
+    // A client typed for a new app must not ride along with the saved one: sent with it, it
+    // would change that app or make another one.
+    clearOAuthCredentialFields();
     setAuthFormValue('oauthConfigId', value);
     const app = oauthApps.find((a) => a._id === value);
     if (app?.config && typeof app.config === 'object') {
@@ -319,17 +392,17 @@ export function OAuthAppSelector() {
     !loading && !fetchError && oauthApps.length === 0
       ? (() => {
           if (showUnlistedRegistrationItem) {
-            if (isAdmin === true) {
+            if (mayEnterOAuthClient === true) {
               return isExistingConnector
                 ? 'This instance is linked to an OAuth registration that does not appear in the list. Choose another saved app below or keep the current link.'
                 : 'This instance is linked to an OAuth registration that does not appear in the list. Choose another app below, use Create new, or keep the current link.';
             }
             return 'This instance is linked to an OAuth registration that does not appear in the list. You can switch once your administrator adds more saved apps.';
           }
-          if (isProfileInitialized && isAdmin === false) {
+          if (isProfileInitialized && mayEnterOAuthClient === false) {
             return 'No OAuth apps are registered yet. Ask an administrator to add one in workspace connector settings.';
           }
-          if (isAdmin === true) {
+          if (mayEnterOAuthClient === true) {
             return null;
           }
           return 'Enter OAuth client credentials below, or pick a saved app once one is available.';
@@ -343,7 +416,7 @@ export function OAuthAppSelector() {
           OAuth app
         </Text>
         {oauthAppAuxiliaryDescription ? (
-          <Text size="1" style={{ color: 'var(--gray-10)', lineHeight: 1.55, maxWidth: '100%' }}>
+          <Text size="1" style={{ color: 'var(--gray-11)', lineHeight: 1.55, maxWidth: '100%' }}>
             {oauthAppAuxiliaryDescription}
           </Text>
         ) : null}
@@ -377,7 +450,7 @@ export function OAuthAppSelector() {
                 alignItems: 'center',
               }}
               placeholder={
-                isAdmin === true
+                mayEnterOAuthClient === true
                   ? 'Select OAuth app or create new…'
                   : 'Select an OAuth app (required)…'
               }
@@ -387,12 +460,14 @@ export function OAuthAppSelector() {
               style={{ zIndex: 10000 }}
               container={panelBodyPortal ?? undefined}
             >
-              {isAdmin === true ? (
+              {mayEnterOAuthClient === true ? (
                 <Select.Item value={MANUAL_VALUE}>Create new OAuth app</Select.Item>
               ) : null}
               {oauthApps.map((app) => (
                 <Select.Item key={app._id} value={app._id}>
-                  {rowLabel(app)}
+                  {app.personal
+                    ? t('workspace.connectors.authTab.oauthAppYours', { name: rowLabel(app) })
+                    : rowLabel(app)}
                 </Select.Item>
               ))}
               {showUnlistedRegistrationItem ? (
@@ -404,6 +479,11 @@ export function OAuthAppSelector() {
             <Text size="1" color="red">
               {oauthConfigError}
             </Text>
+          ) : null}
+          {canReveal ? (
+            <Flex justify="end">
+              <ShowStoredValuesButton loading={isRevealing} onClick={() => void handleReveal()} />
+            </Flex>
           ) : null}
         </Flex>
       ) : null}
@@ -426,7 +506,7 @@ export function OAuthAppSelector() {
             required
             error={oauthInstanceNameError ?? undefined}
           >
-            <TextField.Root
+            <FormFieldTextField
               size="2"
               type="text"
               value={oauthInstanceName ?? ''}
@@ -439,8 +519,10 @@ export function OAuthAppSelector() {
               style={{ width: '100%' }}
             />
           </FormField>
-          <Text size="1" style={{ color: 'var(--gray-10)', lineHeight: 1.55 }}>
-            {t('workspace.connectors.authTab.oauthAppNameHelper')}
+          <Text size="1" style={{ color: 'var(--gray-11)', lineHeight: 1.55 }}>
+            {isPersonalConnector
+              ? t('workspace.connectors.authTab.oauthAppNameHelperPersonal')
+              : t('workspace.connectors.authTab.oauthAppNameHelper')}
           </Text>
         </Flex>
       ) : null}

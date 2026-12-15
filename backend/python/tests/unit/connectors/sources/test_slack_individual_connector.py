@@ -9,7 +9,7 @@ from __future__ import annotations
 
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
-from typing import Any
+from typing import TYPE_CHECKING, Any
 from unittest.mock import AsyncMock, MagicMock, patch
 from urllib.parse import urlparse
 
@@ -32,6 +32,12 @@ from app.connectors.core.registry.filters import (
 from app.connectors.sources.slack.individual.connector import _numeric_epoch_to_ms
 from app.models.blocks import ChildRecord, ChildType
 from app.models.entities import FileRecord, MessageRecord, Record, RecordGroup, RecordType
+from tests.support.edition_defaults import route_config_updates_to_set_config
+
+if TYPE_CHECKING:
+    from app.connectors.sources.slack.individual.connector import (
+        SlackIndividualConnector,
+    )
 
 
 def _flexible_base_connector_init(self, *args: Any, **kwargs: Any) -> None:
@@ -46,6 +52,8 @@ def _flexible_base_connector_init(self, *args: Any, **kwargs: Any) -> None:
     self.connector_id = cid
     self.app = app
     self.connector_name = app.get_app_name()
+    self._resilience_loaded = True
+    self._resilience = None
     self.scope = scope
     self.created_by = created_by
     self.creator_email = None
@@ -66,6 +74,10 @@ def _make_connector() -> Any:
     dep.org_id = "org-test"
     data_store = MagicMock()
     config_svc = MagicMock()
+    # The pending threads of each channel live in the KV store.
+    config_svc.get_config = AsyncMock(return_value=None)
+    config_svc.set_config = AsyncMock(return_value=True)
+    config_svc.delete_config = AsyncMock(return_value=True)
 
     with patch.object(SlackIndividualConnector, "__init__", lambda self, *a, **kw: None):
         c = SlackIndividualConnector.__new__(SlackIndividualConnector)
@@ -80,6 +92,8 @@ def _make_connector() -> Any:
     client.get_token = MagicMock(return_value="xoxp-test-token")
     c.external_client.get_client = MagicMock(return_value=client)
     c.data_source = MagicMock()
+    c._resilience_loaded = True
+    c._resilience = None
     c.workspace_domain = "myworkspace"
     c.team_id = "T12345"
     c.authenticated_user_id = "U111"
@@ -92,6 +106,8 @@ def _make_connector() -> Any:
     c.channel_groups_cache = {}
     c.channel_id_to_name_cache = {}
     c.channel_type_cache = {}
+    c._kept_channel_ids = set()
+    c._kept_channel_read_from = {}
     c.channel_filter_cache = {}
     c._cache_rebuild_event = None
     c.sync_filters = FilterCollection(filters=[])
@@ -802,8 +818,7 @@ class TestChannelHelpers:
         assert await c._channel_permissions({}) == []
 
         c.authenticated_user_email = "a@b.com"
-        perms = await c._channel_permissions({"id": "C1"})
-        assert len(perms) == 1
+        assert await c._channel_permissions({"id": "C1"}) == [], "channels inherit the app; no per-channel grant"
 
         mock_ds = MagicMock()
         mock_ds.conversations_members = AsyncMock(
@@ -925,6 +940,134 @@ class TestRunSyncOrchestration:
         await c.cleanup()
         assert await c.get_signed_url(MagicMock()) == ""
         await c.handle_webhook_notification({})
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("full_sync_running", [False, None], ids=["not-running", "mock-processor"])
+    async def test_an_incremental_sync_does_no_keep_lookups(self, full_sync_running: bool | None) -> None:
+        """Only a full sync unlinks, so an unreadable channel needs no lookups otherwise.
+        ``None`` leaves the processor's MagicMock answer, as older callers do."""
+        c = _make_connector()
+        c.channel_groups_cache["C1"] = "rg"
+        proc = c.data_entities_processor
+        if full_sync_running is not None:
+            proc.full_sync_running = MagicMock(return_value=full_sync_running)
+        proc.get_records_in_record_group = AsyncMock(return_value=[MagicMock()])
+        proc.get_records_by_status = AsyncMock(return_value=[])
+        ds = MagicMock()
+        ds.conversations_history = AsyncMock(return_value=MagicMock(success=False, error="not_in_channel"))
+
+        with (
+            patch(
+                "app.connectors.sources.slack.individual.connector.load_connector_filters",
+                new_callable=AsyncMock,
+                return_value=(c.sync_filters, c.indexing_filters),
+            ),
+            patch.object(type(c), "_sync_users", new=AsyncMock()),
+            patch.object(
+                type(c), "_sync_channels",
+                new=AsyncMock(return_value=[MagicMock(external_group_id="C1")]),
+            ),
+            patch.object(type(c), "_fresh_datasource", new=AsyncMock(return_value=ds)),
+            patch.object(type(c), "_sync_thread_growth", new=AsyncMock()),
+        ):
+            await c.run_sync()
+
+        assert c._kept_channel_ids == {"C1"}
+        proc.get_records_in_record_group.assert_not_awaited()
+        proc.get_records_by_status.assert_not_awaited()
+        assert c._full_sync_read_failed is False
+
+
+class TestKeepUnreadChannels:
+    """A full sync keeps the stored records of a listed channel whose history Slack refused."""
+
+    @staticmethod
+    def _keeping_connector() -> SlackIndividualConnector:
+        c = _make_connector()
+        c._full_sync_read_failed = False
+        c._kept_channel_ids = {"C1"}
+        proc = c.data_entities_processor
+        proc.full_sync_running = MagicMock(return_value=True)
+        proc.get_records_in_record_group = AsyncMock(return_value=[MagicMock()])
+        proc.get_records_by_status = AsyncMock(return_value=[])
+        proc.note_kept_records = MagicMock()
+        proc.note_kept_record_group = AsyncMock()
+        return c
+
+    @staticmethod
+    def _stored(rid: str, group: str) -> SimpleNamespace:
+        return SimpleNamespace(id=rid, external_record_group_id=group, start_ts=None, source_created_at=None)
+
+    @pytest.mark.asyncio
+    async def test_a_failed_keep_lookup_marks_the_full_sync_incomplete(self) -> None:
+        c = self._keeping_connector()
+        proc = c.data_entities_processor
+        proc.get_records_by_status = AsyncMock(side_effect=RuntimeError("graph down"))
+
+        await c._keep_unread_channels()
+
+        assert c._full_sync_read_failed is True
+        assert c.full_sync_coverage().complete is False
+        proc.note_kept_records.assert_not_called()
+        proc.note_kept_record_group.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    async def test_the_keep_scan_pages_past_the_first_thousand(self) -> None:
+        from app.services.graph_db.common.record_visibility import RecordVisibility
+
+        c = self._keeping_connector()
+        proc = c.data_entities_processor
+        first = (
+            [self._stored(f"a{i:04d}", "C1") for i in range(600)]
+            + [self._stored(f"b{i:04d}", "thread_C1_5.0") for i in range(200)]
+            + [self._stored(f"c{i:04d}", "C2") for i in range(200)]
+        )
+        last = [self._stored("d0", "C1"), self._stored("d1", "C2"), self._stored("d2", "thread_C2_6.0")]
+        proc.get_records_by_status = AsyncMock(side_effect=[first, last])
+
+        await c._keep_unread_channels()
+
+        calls = proc.get_records_by_status.await_args_list
+        assert len(calls) == 2
+        assert calls[0].kwargs["after_key"] is None
+        assert calls[1].kwargs["after_key"] == first[-1].id
+        assert all(call.kwargs["visibility"] == RecordVisibility.ALL for call in calls)
+        kept = [rid for call in proc.note_kept_records.call_args_list for rid in call.args[1]]
+        assert kept == [r.id for r in first[:800]] + ["d0"]
+        proc.note_kept_record_group.assert_awaited_once_with(c.connector_id, "thread_C1_5.0")
+        assert c._full_sync_read_failed is False
+
+    @pytest.mark.asyncio
+    async def test_a_kept_channel_holding_only_thread_records_keeps_them(self) -> None:
+        c = self._keeping_connector()
+        proc = c.data_entities_processor
+        proc.get_records_by_status = AsyncMock(return_value=[
+            self._stored("t1", "thread_C1_5.0"), self._stored("o1", "thread_C2_6.0"),
+        ])
+
+        await c._keep_unread_channels()
+
+        proc.note_kept_records.assert_called_once_with(c.connector_id, ["t1"])
+        proc.note_kept_record_group.assert_awaited_once_with(c.connector_id, "thread_C1_5.0")
+        assert c.full_sync_coverage().complete is True
+
+    @pytest.mark.asyncio
+    async def test_a_first_page_refusal_writes_no_checkpoint_and_stays_complete(self) -> None:
+        c = _pipeline_connector()
+        c._full_sync_read_failed = False
+        ds = MagicMock()
+        ds.conversations_history = _pages(_slack_failure("channel_not_found"))
+
+        with (
+            patch.object(type(c), "_fresh_datasource", new=AsyncMock(return_value=ds)),
+            patch.object(type(c), "_channel_group_map", new=AsyncMock(return_value={"C1": "rg"})),
+        ):
+            await c.sync_channel_messages("C1")
+
+        c.messages_sync_point.update_sync_point.assert_not_awaited()
+        assert c._kept_channel_ids == {"C1"}
+        assert "C1" not in c._kept_channel_read_from
+        assert c._full_sync_read_failed is False
 
 
 class TestTestConnection:
@@ -1097,12 +1240,50 @@ class TestProcessFileAndLink:
         assert out and out.parent_node_id == "mid"
 
     @pytest.mark.asyncio
+    async def test_thread_burst_names_the_records_its_messages_link(self) -> None:
+        from app.connectors.sources.slack.individual.connector import (
+            ConversationalBurst,
+        )
+
+        c = _make_connector()
+        ctx = _ctx(c)
+        burst = ConversationalBurst(
+            messages=[
+                {"ts": "1.0", "user": "U1", "text": "see <https://github.com/acme/api/pull/7>"},
+                {"ts": "2.0", "user": "U1", "text": "and https://acme.atlassian.net/browse/PA-1718"},
+            ],
+            start_ts=1.0,
+            end_ts=2.0,
+        )
+        rec = await c._build_thread_burst_record(burst, "1.0", "trg", ctx)
+        assert [r.weburl for r in rec.related_external_records] == [
+            "https://github.com/acme/api/pull/7",
+            "https://acme.atlassian.net/browse/PA-1718",
+        ]
+
+    @pytest.mark.asyncio
+    async def test_link_record_no_longer_names_a_jira_key_in_slack(self) -> None:
+        c = _make_connector()
+        ctx = _ctx(c)
+        parent = MagicMock(spec=MessageRecord)
+        parent.id = "p"
+        parent.external_record_id = "1.0"
+        parent.external_record_group_id = "C1"
+        parent.record_group_id = "rg-int"
+        parent.source_created_at = None
+        lr = await c._process_link("https://x.atlassian.net/browse/ABC-9", parent, ctx, {})
+        assert lr.related_external_records == []
+
+    @pytest.mark.asyncio
     async def test_process_link(self):
         c = _make_connector()
         ctx = _ctx(c)
         parent = MagicMock(spec=MessageRecord)
         parent.id = "p"
         parent.external_record_id = "1.0"
+        parent.external_record_group_id = "C1"
+        parent.record_group_id = "rg-int"
+        parent.source_created_at = None
         lr = await c._process_link(
             "https://x.atlassian.net/browse/ABC-9", parent, ctx, {"attachments": []}
         )
@@ -1113,6 +1294,24 @@ class TestProcessFileAndLink:
             side_effect=ValueError,
         ):
             assert await c._process_link("https://z", parent, ctx, {}) is None
+
+    @pytest.mark.asyncio
+    async def test_a_link_takes_the_creation_time_of_its_message(self) -> None:
+        from app.config.constants.arangodb import Connectors, OriginTypes
+
+        c = _make_connector()
+        ctx = _ctx(c)
+        parent = MessageRecord(
+            org_id="org-test", record_name="p", record_type=RecordType.MESSAGE,
+            external_record_id="2.0", external_record_group_id="C1", record_group_id="rg-int",
+            version=1, origin=OriginTypes.CONNECTOR, connector_name=Connectors.SLACK,
+            connector_id="conn", mime_type=MimeTypes.BLOCKS.value,
+            source_created_at=1700000000000,
+        )
+
+        link = await c._process_link("https://example.com/doc", parent, ctx, {})
+
+        assert link.source_created_at == 1700000000000
 
     @pytest.mark.asyncio
     async def test_enrich_link_records(self):
@@ -1214,6 +1413,8 @@ class TestThreadBurstRecord:
         )
         rec = await c._build_thread_burst_record(burst, "1.0", "rg", ctx)
         assert rec is not None
+        # In the thread's group: a full sync keeps a windowed thread group's records it did not read.
+        assert (rec.external_record_group_id, rec.record_group_id) == ("thread_C1_1.0", "rg")
 
         burst2 = ConversationalBurst(
             messages=[{"ts": "", "user": "U1"}],
@@ -1227,6 +1428,42 @@ class TestThreadBurstRecord:
             side_effect=ValueError,
         ):
             assert await c._build_thread_burst_record(burst, "1.0", "rg", ctx) is None
+
+
+class TestLinkPlacement:
+    @pytest.mark.asyncio
+    async def test_a_link_in_a_thread_reply_sits_in_the_thread_group(self) -> None:
+        from app.connectors.sources.slack.individual.connector import (
+            ConversationalBurst,
+        )
+
+        c = _make_connector()
+        ctx = _ctx(c)
+        burst = ConversationalBurst(messages=[{"ts": "1.5", "user": "U1", "text": "z"}], start_ts=1.5, end_ts=1.5)
+        reply = await c._build_thread_burst_record(burst, "1.0", "rg-thread", ctx)
+
+        link = await c._process_link("https://example.com/doc", reply, ctx, {})
+
+        assert (link.external_record_group_id, link.record_group_id) == ("thread_C1_1.0", "rg-thread")
+        assert link.parent_external_record_id == reply.external_record_id
+
+    @pytest.mark.asyncio
+    async def test_a_link_in_a_channel_message_sits_in_the_channel_group(self) -> None:
+        from app.config.constants.arangodb import Connectors, MimeTypes, OriginTypes
+        from app.models.entities import MessageRecord, RecordType
+
+        c = _make_connector()
+        ctx = _ctx(c)
+        parent = MessageRecord(
+            org_id="org-test", record_name="p", record_type=RecordType.MESSAGE,
+            external_record_id="2.0", external_record_group_id="C1", record_group_id="rg-int",
+            version=1, origin=OriginTypes.CONNECTOR, connector_name=Connectors.SLACK,
+            connector_id="conn", mime_type=MimeTypes.BLOCKS.value,
+        )
+
+        link = await c._process_link("https://example.com/doc", parent, ctx, {})
+
+        assert (link.external_record_group_id, link.record_group_id) == ("C1", "rg-int")
 
 
 class TestFetchThreadReplies:
@@ -1248,8 +1485,36 @@ class TestFetchThreadReplies:
             )
         )
         with patch.object(type(c), "_fresh_datasource", new=AsyncMock(return_value=ds)):
-            reps = await c._fetch_thread_replies_raw("C1", "1.0", ctx, oldest="0.5")
+            reps, complete = await c._fetch_thread_replies_raw("C1", "1.0", ctx, oldest="0.5")
         assert len(reps) == 1 and reps[0]["ts"] == "1.1"
+        assert complete is True
+
+    @pytest.mark.asyncio
+    async def test_fetch_thread_replies_raw_later_page_gone_is_incomplete(self) -> None:
+        c = _make_connector()
+        ctx = _ctx(c)
+        pages = iter([
+            MagicMock(success=True, data={"messages": [{"ts": "1.0"}, {"ts": "1.1"}],
+                                          "response_metadata": {"next_cursor": "z"}}),
+            MagicMock(success=False, error="not_in_channel"),
+        ])
+        ds = MagicMock()
+        ds.conversations_replies = AsyncMock(side_effect=lambda **kw: next(pages))
+        with patch.object(type(c), "_fresh_datasource", new=AsyncMock(return_value=ds)):
+            got, complete = await c._fetch_thread_replies_raw("C1", "1.0", ctx)
+        assert [m["ts"] for m in got] == ["1.1"]
+        assert complete is False
+
+    @pytest.mark.asyncio
+    async def test_fetch_thread_replies_raw_first_page_gone_is_refused(self) -> None:
+        c = _make_connector()
+        ctx = _ctx(c)
+        ds = MagicMock()
+        ds.conversations_replies = AsyncMock(return_value=MagicMock(success=False, error="thread_not_found"))
+        with patch.object(type(c), "_fresh_datasource", new=AsyncMock(return_value=ds)):
+            got, complete = await c._fetch_thread_replies_raw("C1", "1.0", ctx)
+        assert got == []
+        assert complete is None
 
 
 class TestProcessThread:
@@ -1269,7 +1534,7 @@ class TestProcessThread:
         rg.group_type = "SLACK_THREAD"
 
         async def _replies(*_a, **_k):
-            return [{"ts": "1.1", "user": "U2", "text": "rep"}]
+            return [{"ts": "1.1", "user": "U2", "text": "rep"}], True
 
         with (
             patch.object(c, "_create_thread_record_group", return_value=rg),
@@ -1286,14 +1551,92 @@ class TestProcessThread:
             with pytest.raises(RuntimeError):
                 await c._process_thread(parent, ctx, "ch-rg")
 
-        with patch.object(c, "_fetch_thread_replies_raw", new=AsyncMock(return_value=[])):
+        with patch.object(c, "_fetch_thread_replies_raw", new=AsyncMock(return_value=([], True))):
             await c._process_thread_incremental(parent, ctx, "trg", "0.5")
 
-        with patch.object(c, "_fetch_thread_replies_raw", new=AsyncMock(return_value=[{"ts": "2.0", "user": "U2", "text": "n"}])):
+        with patch.object(c, "_fetch_thread_replies_raw", new=AsyncMock(return_value=([{"ts": "2.0", "user": "U2", "text": "n"}], True))):
             with (
                 patch.object(c.data_entities_processor, "on_new_records", new=AsyncMock()),
             ):
                 await c._process_thread_incremental(parent, ctx, "trg", "0.5")
+
+    @staticmethod
+    def _unreadable_thread_connector(full_sync_running: bool | None) -> tuple[Any, Any]:
+        c = _pipeline_connector()
+        rg = MagicMock(id="trg", external_group_id="thread_C1_1.0", group_type="SLACK_THREAD")
+        proc = c.data_entities_processor
+        if full_sync_running is not None:
+            proc.full_sync_running = MagicMock(return_value=full_sync_running)
+        proc.get_records_in_record_group = AsyncMock(return_value=[])
+        proc.note_kept_records = MagicMock()
+        return c, rg
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("full_sync_running", [False, None], ids=["not-running", "mock-processor"])
+    async def test_unreadable_replies_outside_a_full_sync_write_nothing(self, full_sync_running: bool | None) -> None:
+        c, rg = self._unreadable_thread_connector(full_sync_running)
+        parent = {"ts": "1.0", "user": "U1", "text": "root", "reply_count": 2, "thread_ts": "1.0"}
+        with (
+            patch.object(c, "_create_thread_record_group", return_value=rg),
+            patch.object(c, "_fetch_thread_replies_raw", new=AsyncMock(return_value=([], True))),
+        ):
+            assert await c._process_thread(parent, _ctx(c), "rg") is None
+
+        c.data_entities_processor.on_new_records.assert_not_awaited()
+        c.data_entities_processor.get_records_in_record_group.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    async def test_unreadable_replies_in_a_full_sync_keep_every_stored_page(self) -> None:
+        from app.services.graph_db.common.record_visibility import RecordVisibility
+
+        c, rg = self._unreadable_thread_connector(True)
+        first = [MagicMock(id=f"r{i:04d}") for i in range(1000)]
+        last = [MagicMock(id="r9999")]
+        proc = c.data_entities_processor
+        proc.get_records_in_record_group = AsyncMock(side_effect=[first, last])
+        parent = {"ts": "1.0", "user": "U1", "text": "root", "reply_count": 2, "thread_ts": "1.0"}
+        with (
+            patch.object(c, "_create_thread_record_group", return_value=rg),
+            patch.object(c, "_fetch_thread_replies_raw", new=AsyncMock(return_value=([], True))),
+        ):
+            assert await c._process_thread(parent, _ctx(c), "rg") is None
+
+        proc.on_new_records.assert_not_awaited()
+        assert [call.args for call in proc.get_records_in_record_group.await_args_list] == [
+            (c.connector_id, "thread_C1_1.0", 1000, None),
+            (c.connector_id, "thread_C1_1.0", 1000, "r0999"),
+        ]
+        assert all(call.kwargs == {"visibility": RecordVisibility.ALL}
+                   for call in proc.get_records_in_record_group.await_args_list)
+        kept = [rid for call in proc.note_kept_records.call_args_list for rid in call.args[1]]
+        assert kept == [r.id for r in first + last]
+
+    @pytest.mark.asyncio
+    async def test_a_failed_keep_of_an_unreadable_thread_marks_the_read_incomplete(self) -> None:
+        """Phase 5 only logs a thread that raises, so the keep itself marks the read incomplete."""
+        c, _ = self._unreadable_thread_connector(True)
+        c._full_sync_read_failed = False
+        c.data_entities_processor.get_records_in_record_group = AsyncMock(side_effect=RuntimeError("graph down"))
+
+        with pytest.raises(RuntimeError):
+            await c._keep_unread_thread("thread_C1_1.0")
+
+        assert c._full_sync_read_failed is True
+
+    @pytest.mark.asyncio
+    async def test_a_thread_whose_replies_were_all_deleted_is_rewritten_in_a_full_sync(self) -> None:
+        """No replies with a reply_count of 0 is a complete read, not a refusal."""
+        c, rg = self._unreadable_thread_connector(True)
+        parent = {"ts": "1.0", "user": "U1", "text": "root", "reply_count": 0, "thread_ts": "1.0"}
+        with (
+            patch.object(c, "_create_thread_record_group", return_value=rg),
+            patch.object(c, "_fetch_thread_replies_raw", new=AsyncMock(return_value=([], True))),
+        ):
+            assert await c._process_thread(parent, _ctx(c), "rg") is True
+
+        c.data_entities_processor.get_records_in_record_group.assert_not_awaited()
+        c.data_entities_processor.note_kept_records.assert_not_called()
+        c.data_entities_processor.on_new_records.assert_awaited()
 
 
 # ---------------------------------------------------------------------------
@@ -1455,7 +1798,12 @@ class TestSyncChannelMessages:
         ):
             await c.sync_channel_messages("C1")
 
-        c.audit_log_sync_point.read_sync_point = AsyncMock(side_effect=RuntimeError("sp"))
+        async def thread_sync_point_fails(key: str) -> None:
+            # The channel's pending threads read fine; the thread's own sync point does not.
+            if "slack_thread" in key:
+                raise RuntimeError("sp")
+
+        c.audit_log_sync_point.read_sync_point = AsyncMock(side_effect=thread_sync_point_fails)
         with (
             patch.object(type(c), "_fresh_datasource", new=AsyncMock(return_value=ds)),
             patch.object(type(c), "_channel_group_map", new=AsyncMock(return_value={"C1": "rg"})),
@@ -1575,8 +1923,11 @@ class TestSyncChannels:
             ]
         )
         ds.conversations_list = AsyncMock(return_value=MagicMock(success=False, error="e"))
-        with patch.object(type(c), "_fresh_datasource", new=AsyncMock(return_value=ds)):
-            assert await c._sync_channels() == []
+        with (
+            patch.object(type(c), "_fresh_datasource", new=AsyncMock(return_value=ds)),
+            pytest.raises(RuntimeError, match=r"conversations\.list failed \(e\)"),
+        ):
+            await c._sync_channels()
 
         ds.conversations_list = AsyncMock(
             return_value=MagicMock(success=True, data={"channels": [], "response_metadata": {}})
@@ -1882,6 +2233,20 @@ class TestHandleNewThread:
         c.data_entities_processor.get_record_group_by_external_id = AsyncMock(side_effect=[RuntimeError("x"), MagicMock(id="trg")])
         with patch.object(type(c), "_process_thread_incremental", new=AsyncMock()):
             await c._handle_new_thread(md, "C1", "1.0")
+
+    @pytest.mark.asyncio
+    async def test_refused_replies_return_none_and_write_no_checkpoint(self) -> None:
+        c = _make_connector()
+        md = {"ts": "1.0", "user": "U1", "text": "t", "reply_count": 1, "thread_ts": "1.0", "latest_reply": "1.1"}
+        c.data_entities_processor.get_record_group_by_external_id = AsyncMock(return_value=None)
+        c.audit_log_sync_point.read_sync_point = AsyncMock(return_value=None)
+
+        with patch.object(type(c), "_process_thread", new=AsyncMock(return_value=None)):
+            assert await c._handle_new_thread(md, "C1", "1.0") is None
+
+        c.audit_log_sync_point.update_sync_point.assert_not_awaited()
+        # Refused, not partly read.
+        assert not any("partly fetched" in str(call) for call in c.logger.warning.call_args_list)
 
 
 # ---------------------------------------------------------------------------
@@ -2222,6 +2587,7 @@ class TestFilterOptions:
                     "channels": [
                         {"id": "C1", "name": "general", "is_member": True},
                         {"id": "C2", "name": "general-public", "is_member": False},
+                        {"id": "C3", "name": "general-private", "is_private": True, "is_member": False},
                         {"id": None},
                     ],
                     "response_metadata": {"next_cursor": ""},
@@ -2234,15 +2600,15 @@ class TestFilterOptions:
         ):
             r = await c.get_filter_options("channel_ids", search="gen")
         assert r.success
-        assert [option.id for option in r.options] == ["C1"]
+        assert [option.id for option in r.options] == ["C1", "C2"]
 
         ds.conversations_list = AsyncMock(return_value=MagicMock(success=False, error="bad"))
         with (
             patch.object(type(c), "_ensure_user_caches_for_filters", new=AsyncMock()),
             patch.object(type(c), "_fresh_datasource", new=AsyncMock(return_value=ds)),
+            pytest.raises(RuntimeError, match="conversations.list cache rebuild failed: bad"),
         ):
-            r2 = await c.get_filter_options("channel_ids")
-        assert r2.success is False
+            await c.get_filter_options("channel_ids")
 
     @pytest.mark.asyncio
     async def test_ensure_user_caches_for_filters_fallback(self):
@@ -2710,8 +3076,11 @@ class TestSlackIndividualAdditionalCoverage:
         c = _make_connector()
         mock_ds = MagicMock()
         mock_ds.conversations_list = AsyncMock(return_value=MagicMock(success=False, error="fail"))
-        with patch.object(type(c), "_fresh_datasource", new=AsyncMock(return_value=mock_ds)):
-            assert await c._sync_channels() == []
+        with (
+            patch.object(type(c), "_fresh_datasource", new=AsyncMock(return_value=mock_ds)),
+            pytest.raises(RuntimeError, match=r"conversations\.list failed \(fail\)"),
+        ):
+            await c._sync_channels()
 
     @pytest.mark.asyncio
     async def test_fetch_channel_members_pagination_and_errors(self) -> None:
@@ -2905,7 +3274,7 @@ class TestSlackIndividualAdditionalCoverage:
                     "user": "U2",
                     "text": "reply https://ex.com/2",
                 },
-            ]
+            ], True
 
         with (
             patch.object(c, "_create_thread_record_group", return_value=rg),
@@ -3480,3 +3849,657 @@ class TestReindexRootRecordGroup:
         assert await c._check_updated_file(rec) is not None
         assert c._root_rg_id(captured["ctx"]) == "rg-channel"
         assert c._root_rg_id(captured["ctx"]) != "rg-thread"
+
+
+ALL_TYPES = {"public_channel", "private_channel", "im", "mpim"}
+
+
+def _scopes_ds(scopes: list[str] | None) -> MagicMock:
+    ds = MagicMock()
+    data = {"ok": True} if scopes is None else {"ok": True, "scopes": scopes}
+    ds.check_token_scopes = AsyncMock(return_value=MagicMock(success=True, data=data))
+    return ds
+
+
+class TestListableChannelTypes:
+    @pytest.mark.asyncio
+    async def test_types_without_a_granted_read_scope_are_dropped(self) -> None:
+        c = _make_connector()
+        ds = _scopes_ds(["channels:read", "channels:history", "groups:read", "users:read"])
+        with patch.object(type(c), "_fresh_datasource", new=AsyncMock(return_value=ds)):
+            assert await c._listable_channel_types_param(ALL_TYPES) == "public_channel,private_channel"
+        assert "im:read, mpim:read" in str(c.logger.warning.call_args)
+
+    @pytest.mark.parametrize("scopes", [None, ["read", "client"]])
+    @pytest.mark.asyncio
+    async def test_unknown_scopes_request_everything(self, scopes: list[str] | None) -> None:
+        c = _make_connector()
+        with patch.object(type(c), "_fresh_datasource", new=AsyncMock(return_value=_scopes_ds(scopes))):
+            assert await c._listable_channel_types_param(ALL_TYPES) == "public_channel,private_channel,im,mpim"
+
+    @pytest.mark.asyncio
+    async def test_a_failed_scope_probe_requests_everything(self) -> None:
+        c = _make_connector()
+        ds = MagicMock()
+        ds.check_token_scopes = AsyncMock(side_effect=RuntimeError("boom"))
+        with patch.object(type(c), "_fresh_datasource", new=AsyncMock(return_value=ds)):
+            assert await c._listable_channel_types_param({"im"}) == "im"
+
+    @pytest.mark.asyncio
+    async def test_nothing_listable_raises_naming_the_scopes(self) -> None:
+        c = _make_connector()
+        ds = _scopes_ds(["channels:read", "groups:read"])
+        with (
+            patch.object(type(c), "_fresh_datasource", new=AsyncMock(return_value=ds)),
+            pytest.raises(RuntimeError, match="lacks im:read, mpim:read"),
+        ):
+            await c._listable_channel_types_param({"im", "mpim"})
+
+    @pytest.mark.parametrize("operator", [MultiselectOperator.IN, MultiselectOperator.NOT_IN])
+    @pytest.mark.asyncio
+    async def test_an_unrecognised_type_fails_the_sync(self, operator: MultiselectOperator) -> None:
+        c = _make_connector()
+        c.sync_filters = FilterCollection(
+            filters=[
+                Filter(
+                    key=SyncFilterKey.CHANNEL_TYPES,
+                    value=["public channel", "private_channe"],
+                    type=FilterType.MULTISELECT,
+                    operator=operator,
+                ),
+            ]
+        )
+        ds = _scopes_ds(["channels:read", "groups:read"])
+        ds.conversations_list = AsyncMock()
+        with (
+            patch.object(type(c), "_fresh_datasource", new=AsyncMock(return_value=ds)),
+            pytest.raises(RuntimeError, match="unrecognised values: private_channe"),
+        ):
+            await c._sync_channels()
+        ds.conversations_list.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    async def test_sync_channels_lists_only_what_the_token_can_read(self) -> None:
+        c = _make_connector()
+        ds = _scopes_ds(["channels:read", "groups:read"])
+        ds.conversations_list = AsyncMock(return_value=MagicMock(
+            success=True,
+            data={
+                "channels": [{"id": "C1", "name": "general", "is_member": True, "created": "1.0"}],
+                "response_metadata": {"next_cursor": ""},
+            },
+        ))
+        with (
+            patch.object(type(c), "_fresh_datasource", new=AsyncMock(return_value=ds)),
+            patch.object(c.data_entities_processor, "on_new_record_groups", new=AsyncMock()),
+        ):
+            rgs = await c._sync_channels()
+        assert [rg.external_group_id for rg in rgs] == ["C1"]
+        assert ds.conversations_list.await_args.kwargs["types"] == "public_channel,private_channel"
+
+    @pytest.mark.asyncio
+    async def test_a_listing_error_is_not_a_successful_empty_sync(self) -> None:
+        c = _make_connector()
+        ds = _scopes_ds(None)
+        ds.conversations_list = AsyncMock(return_value=MagicMock(
+            success=False, error="missing_scope",
+            message="Missing required Slack scope. Needed scope: im:read.",
+        ))
+        with (
+            patch.object(type(c), "_fresh_datasource", new=AsyncMock(return_value=ds)),
+            patch.object(type(c), "_sync_users", new=AsyncMock()),
+            patch.object(type(c), "sync_channel_messages", new=AsyncMock()) as messages,
+            patch.object(type(c), "_sync_thread_growth", new=AsyncMock()),
+            patch(
+                "app.connectors.sources.slack.individual.connector.load_connector_filters",
+                new=AsyncMock(return_value=(c.sync_filters, c.indexing_filters)),
+            ),
+            pytest.raises(RuntimeError, match=r"missing_scope.*Needed scope: im:read"),
+        ):
+            await c.run_sync()
+        messages.assert_not_awaited()
+        assert not any("sync complete" in str(call) for call in c.logger.info.call_args_list)
+
+
+# ---------------------------------------------------------------------------
+# A Slack page that fails part-way must not be recorded as synced
+# ---------------------------------------------------------------------------
+
+
+def _slack_ok(messages: list[dict[str, Any]], next_cursor: str = "") -> MagicMock:
+    return MagicMock(
+        success=True,
+        data={"messages": messages, "response_metadata": {"next_cursor": next_cursor}},
+    )
+
+
+def _slack_failure(error: str | None) -> MagicMock | None:
+    """A failed Slack page; ``None`` stands for no response at all."""
+    if error is None:
+        return None
+    return MagicMock(success=False, error=error)
+
+
+def _pages(*responses: object) -> AsyncMock:
+    """AsyncMock returning ``responses`` in order; an Exception is raised instead."""
+    return AsyncMock(side_effect=list(responses))
+
+
+def _history_since(messages: list[dict[str, Any]]) -> AsyncMock:
+    """conversations.history over a fixed channel, honouring the exclusive ``oldest``."""
+
+    async def _history(**kwargs: object) -> MagicMock:
+        oldest = kwargs.get("oldest")
+        msgs = [m for m in messages if oldest is None or float(m["ts"]) > float(oldest)]
+        return _slack_ok(sorted(msgs, key=lambda m: float(m["ts"]), reverse=True))
+
+    return AsyncMock(side_effect=_history)
+
+
+def _dict_sync_point() -> MagicMock:
+    """A sync-point store that remembers what was written, like the real one."""
+    saved: dict[str, Any] = {}
+    sp = MagicMock()
+    sp.saved = saved
+    sp.read_sync_point = AsyncMock(side_effect=lambda key: saved.get(key))
+    sp.update_sync_point = AsyncMock(side_effect=lambda key, value: saved.__setitem__(key, value))
+    return sp
+
+
+def _pipeline_connector() -> Any:
+    c = _make_connector()
+    c.channel_groups_cache["C1"] = "rg"
+    c.channel_id_to_name_cache["C1"] = "general"
+    c.channel_type_cache["C1"] = "channel"
+    c.data_entities_processor.on_new_records = AsyncMock()
+    c.data_entities_processor.on_new_record_groups = AsyncMock()
+    c.data_entities_processor.get_record_group_by_external_id = AsyncMock(return_value=None)
+    c.data_entities_processor.get_record_by_external_id = AsyncMock(return_value=None)
+    c.data_entities_processor.get_record_by_weburl = AsyncMock(return_value=None)
+    return c
+
+
+class TestFailedPageDoesNotAdvanceCheckpoint:
+    """Page 1 succeeds and a later page fails: the checkpoint must stay where it was,
+    otherwise the next incremental sync starts after the unfetched messages and
+    never sees them."""
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("error", ["ratelimited", "internal_error", None])
+    async def test_channel_history_failure_on_page_two_keeps_checkpoint(self, error: str | None) -> None:
+        c = _pipeline_connector()
+        ds = MagicMock()
+        ds.conversations_history = _pages(
+            _slack_ok([{"ts": "10.0", "user": "U1", "text": "newest"}], next_cursor="c2"),
+            _slack_failure(error),
+        )
+
+        with (
+            patch.object(type(c), "_fresh_datasource", new=AsyncMock(return_value=ds)),
+            patch.object(type(c), "_channel_group_map", new=AsyncMock(return_value={"C1": "rg"})),
+        ):
+            await c.sync_channel_messages("C1")
+
+        assert ds.conversations_history.await_count == 2
+        # Page 1 is still published; only the checkpoint is held back.
+        c.data_entities_processor.on_new_records.assert_awaited()
+        c.messages_sync_point.update_sync_point.assert_not_awaited()
+        assert any(
+            "Checkpoint NOT updated" in str(call.args[0])
+            for call in c.logger.warning.call_args_list
+        )
+
+    @pytest.mark.asyncio
+    async def test_complete_history_still_writes_newest_ts(self) -> None:
+        c = _pipeline_connector()
+        ds = MagicMock()
+        ds.conversations_history = _pages(
+            _slack_ok([{"ts": "10.0", "user": "U1", "text": "newest"}], next_cursor="c2"),
+            _slack_ok([{"ts": "9.0", "user": "U1", "text": "older"}]),
+        )
+
+        with (
+            patch.object(type(c), "_fresh_datasource", new=AsyncMock(return_value=ds)),
+            patch.object(type(c), "_channel_group_map", new=AsyncMock(return_value={"C1": "rg"})),
+        ):
+            await c.sync_channel_messages("C1")
+
+        c.messages_sync_point.update_sync_point.assert_awaited_once()
+        _key, payload = c.messages_sync_point.update_sync_point.call_args[0]
+        assert payload == {"last_sync_time": "10.0"}
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("error", ["channel_not_found", "not_in_channel"])
+    async def test_permanent_skip_on_page_two_keeps_the_checkpoint(self, error: str | None) -> None:
+        """The run stays complete (the channel's stored records are kept), but the older
+        pages were never read, so the next sync must still read them."""
+        c = _pipeline_connector()
+        c._full_sync_read_failed = False
+        ds = MagicMock()
+        ds.conversations_history = _pages(
+            _slack_ok([{"ts": "10.0", "user": "U1", "text": "newest"}], next_cursor="c2"),
+            _slack_failure(error),
+        )
+
+        with (
+            patch.object(type(c), "_fresh_datasource", new=AsyncMock(return_value=ds)),
+            patch.object(type(c), "_channel_group_map", new=AsyncMock(return_value={"C1": "rg"})),
+        ):
+            await c.sync_channel_messages("C1")
+
+        c.messages_sync_point.update_sync_point.assert_not_awaited()
+        assert c._kept_channel_ids == {"C1"}
+        assert c._kept_channel_read_from == {"C1": "10.0"}
+        assert c._full_sync_read_failed is False
+
+    @pytest.mark.asyncio
+    async def test_partial_thread_replies_do_not_write_thread_checkpoint(self) -> None:
+        c = _pipeline_connector()
+        root = {
+            "ts": "5.0", "user": "U1", "text": "root",
+            "thread_ts": "5.0", "reply_count": 3, "latest_reply": "5.3",
+        }
+        ds = MagicMock()
+        ds.conversations_history = _pages(_slack_ok([root]))
+        ds.conversations_replies = _pages(
+            _slack_ok([root, {"ts": "5.1", "user": "U1", "text": "first reply"}], next_cursor="r2"),
+            _slack_failure("ratelimited"),
+        )
+
+        with (
+            patch.object(type(c), "_fresh_datasource", new=AsyncMock(return_value=ds)),
+            patch.object(type(c), "_channel_group_map", new=AsyncMock(return_value={"C1": "rg"})),
+        ):
+            await c.sync_channel_messages("C1")
+
+        assert ds.conversations_replies.await_count == 2
+        # The thread is not recorded as synced up to latest_reply.
+        c.audit_log_sync_point.update_sync_point.assert_not_awaited()
+        # Nor is the channel: Slack's ``oldest`` is exclusive, so moving the
+        # channel checkpoint to the parent's ts would put the parent outside
+        # the next sync's window and its replies would never be read again.
+        c.messages_sync_point.update_sync_point.assert_not_awaited()
+        assert any(
+            "replies were only partly fetched" in str(call.args[0])
+            for call in c.logger.warning.call_args_list
+        )
+
+    @pytest.mark.asyncio
+    async def test_partial_incremental_replies_do_not_write_thread_checkpoint(self) -> None:
+        c = _pipeline_connector()
+        thread_rg = MagicMock()
+        thread_rg.id = "trg"
+        c.data_entities_processor.get_record_group_by_external_id = AsyncMock(return_value=thread_rg)
+        c.audit_log_sync_point.read_sync_point = AsyncMock(return_value={"last_reply_ts": "5.1"})
+        md = {
+            "ts": "5.0", "user": "U1", "text": "root",
+            "thread_ts": "5.0", "reply_count": 3, "latest_reply": "5.3",
+        }
+        ds = MagicMock()
+        ds.conversations_replies = _pages(
+            # Over 5 minutes apart: two bursts, and the last, perhaps cut short, is held back.
+            _slack_ok([
+                {"ts": "5.2", "user": "U1", "text": "second reply"},
+                {"ts": "905.0", "user": "U1", "text": "later reply"},
+            ], next_cursor="r2"),
+            _slack_failure("internal_error"),
+        )
+
+        with patch.object(type(c), "_fresh_datasource", new=AsyncMock(return_value=ds)):
+            await c._handle_new_thread(md, "C1", "5.0")
+
+        assert ds.conversations_replies.await_count == 2
+        # The replies that did arrive are still published, but for the last burst, which
+        # waits for a complete read so it cannot replace a longer stored copy of itself.
+        c.data_entities_processor.on_new_records.assert_awaited()
+        published = [r.external_record_id for r, _ in c.data_entities_processor.on_new_records.await_args.args[0]]
+        assert published == ["thread_burst_C1_5.0_5.2"]
+        c.audit_log_sync_point.update_sync_point.assert_not_awaited()
+        assert any(
+            "replies were only partly fetched" in str(call.args[0])
+            for call in c.logger.warning.call_args_list
+        )
+
+    @pytest.mark.asyncio
+    async def test_complete_thread_replies_still_write_thread_checkpoint(self) -> None:
+        c = _pipeline_connector()
+        thread_rg = MagicMock()
+        thread_rg.id = "trg"
+        c.data_entities_processor.get_record_group_by_external_id = AsyncMock(return_value=thread_rg)
+        c.audit_log_sync_point.read_sync_point = AsyncMock(return_value={"last_reply_ts": "5.1"})
+        md = {
+            "ts": "5.0", "user": "U1", "text": "root",
+            "thread_ts": "5.0", "reply_count": 3, "latest_reply": "5.3",
+        }
+        ds = MagicMock()
+        ds.conversations_replies = _pages(
+            _slack_ok([{"ts": "5.2", "user": "U1", "text": "second"}], next_cursor="r2"),
+            _slack_ok([{"ts": "5.3", "user": "U1", "text": "third"}]),
+        )
+
+        with patch.object(type(c), "_fresh_datasource", new=AsyncMock(return_value=ds)):
+            await c._handle_new_thread(md, "C1", "5.0")
+
+        c.audit_log_sync_point.update_sync_point.assert_awaited_once()
+        _key, payload = c.audit_log_sync_point.update_sync_point.call_args[0]
+        assert payload == {"last_reply_ts": "5.3"}
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        "second_page",
+        [_slack_failure("ratelimited"), _slack_failure(None), RuntimeError("connection reset")],
+        ids=["ratelimited", "no-response", "raises"],
+    )
+    async def test_thread_growth_scan_failure_keeps_last_check_time(self, second_page: object) -> None:
+        c = _pipeline_connector()
+        c.channel_groups_cache = {"C1": "rg"}
+        c.audit_log_sync_point.read_sync_point = AsyncMock(
+            return_value={"last_check_time": 1_700_000_000_000},
+        )
+        ds = MagicMock()
+        ds.conversations_history = _pages(
+            _slack_ok([{"ts": "10.0", "user": "U1", "text": "no thread"}], next_cursor="c2"),
+            second_page,
+        )
+
+        with (
+            patch.object(type(c), "_fresh_datasource", new=AsyncMock(return_value=ds)),
+            patch.object(type(c), "_refresh_user_caches", new=AsyncMock()),
+        ):
+            await c._sync_thread_growth()
+
+        assert ds.conversations_history.await_count == 2
+        c.audit_log_sync_point.update_sync_point.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    async def test_thread_growth_scan_complete_writes_last_check_time(self) -> None:
+        c = _pipeline_connector()
+        c.channel_groups_cache = {"C1": "rg"}
+        ds = MagicMock()
+        ds.conversations_history = _pages(
+            _slack_ok([{"ts": "10.0", "user": "U1", "text": "no thread"}], next_cursor="c2"),
+            _slack_ok([{"ts": "9.0", "user": "U1", "text": "older"}]),
+        )
+
+        with (
+            patch.object(type(c), "_fresh_datasource", new=AsyncMock(return_value=ds)),
+            patch.object(type(c), "_refresh_user_caches", new=AsyncMock()),
+            patch.object(type(c), "_compute_sync_window_oldest", return_value=None),
+        ):
+            await c._sync_thread_growth()
+
+        c.audit_log_sync_point.update_sync_point.assert_awaited_once()
+
+    @pytest.mark.asyncio
+    async def test_thread_with_unread_replies_is_read_again_on_the_next_sync(self) -> None:
+        c = _pipeline_connector()
+        c.messages_sync_point = _dict_sync_point()
+        c.audit_log_sync_point = _dict_sync_point()
+        root = {
+            "ts": "5.0", "user": "U1", "text": "root",
+            "thread_ts": "5.0", "reply_count": 2, "latest_reply": "5.2",
+        }
+        first = {"ts": "5.1", "user": "U1", "text": "first reply"}
+        second = {"ts": "5.2", "user": "U1", "text": "second reply"}
+        ds = MagicMock()
+        ds.conversations_history = _history_since([root])
+        ds.conversations_replies = _pages(
+            # First sync: page 2 of the replies is rate-limited.
+            _slack_ok([root, first], next_cursor="r2"),
+            _slack_failure("ratelimited"),
+            # Second sync: Slack answers.
+            _slack_ok([root, first, second]),
+        )
+
+        with (
+            patch.object(type(c), "_fresh_datasource", new=AsyncMock(return_value=ds)),
+            patch.object(type(c), "_channel_group_map", new=AsyncMock(return_value={"C1": "rg"})),
+            patch.object(type(c), "_compute_sync_window_oldest", return_value=None),
+        ):
+            await c.sync_channel_messages("C1")
+            await c.sync_channel_messages("C1")
+
+        assert ds.conversations_replies.await_count == 3
+        assert ds.conversations_replies.await_args.kwargs["ts"] == "5.0"
+        assert {"last_sync_time": "5.0"} in c.messages_sync_point.saved.values()
+        assert {"last_reply_ts": "5.2"} in c.audit_log_sync_point.saved.values()
+
+    @pytest.mark.asyncio
+    async def test_thread_growth_holds_last_check_time_when_a_threads_replies_fail(self) -> None:
+        c = _pipeline_connector()
+        c.channel_groups_cache = {"C1": "rg"}
+        root = {
+            "ts": "5.0", "user": "U1", "text": "root",
+            "thread_ts": "5.0", "reply_count": 2, "latest_reply": "5.2",
+        }
+        ds = MagicMock()
+        ds.conversations_history = _pages(_slack_ok([root]))
+        ds.conversations_replies = _pages(
+            _slack_ok([root, {"ts": "5.1", "user": "U1", "text": "first reply"}], next_cursor="r2"),
+            _slack_failure("ratelimited"),
+        )
+
+        with (
+            patch.object(type(c), "_fresh_datasource", new=AsyncMock(return_value=ds)),
+            patch.object(type(c), "_refresh_user_caches", new=AsyncMock()),
+            patch.object(type(c), "_compute_sync_window_oldest", return_value=None),
+        ):
+            await c._sync_thread_growth()
+
+        assert ds.conversations_replies.await_count == 2
+        # Neither the thread's last_reply_ts nor the scan's last_check_time.
+        c.audit_log_sync_point.update_sync_point.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("error", ["thread_not_found", "channel_not_found", "not_in_channel"])
+    async def test_a_thread_that_is_gone_does_not_hold_the_channel_checkpoint(self, error: str) -> None:
+        c = _pipeline_connector()
+        root = {
+            "ts": "5.0", "user": "U1", "text": "root",
+            "thread_ts": "5.0", "reply_count": 2, "latest_reply": "5.2",
+        }
+        ds = MagicMock()
+        ds.conversations_history = _pages(_slack_ok([root]))
+        ds.conversations_replies = _pages(_slack_failure(error))
+        route_config_updates_to_set_config(c.config_service)
+
+        with (
+            patch.object(type(c), "_fresh_datasource", new=AsyncMock(return_value=ds)),
+            patch.object(type(c), "_channel_group_map", new=AsyncMock(return_value={"C1": "rg"})),
+        ):
+            await c.sync_channel_messages("C1")
+
+        c.messages_sync_point.update_sync_point.assert_awaited_once()
+        _key, payload = c.messages_sync_point.update_sync_point.call_args[0]
+        assert payload == {"last_sync_time": "5.0"}
+        # The stored replies were kept, not read: no thread sync point, but it is pending a retry.
+        c.audit_log_sync_point.update_sync_point.assert_not_awaited()
+        c.config_service.set_config.assert_awaited_once()
+        key, payload = c.config_service.set_config.call_args[0]
+        assert key == f"/services/connectors/{c.connector_id}/slack_pending_threads/C1"
+        assert payload == {"thread_ts": ["5.0"]}
+        # Refused, not partly read.
+        assert not any("partly fetched" in str(call) for call in c.logger.warning.call_args_list)
+
+    @pytest.mark.asyncio
+    async def test_a_failed_keep_of_refused_replies_holds_the_channel_checkpoint(self) -> None:
+        c = _pipeline_connector()
+        c._full_sync_read_failed = False
+        c.data_entities_processor.full_sync_running = MagicMock(return_value=True)
+        c.data_entities_processor.get_records_in_record_group = AsyncMock(side_effect=RuntimeError("graph down"))
+        root = {
+            "ts": "5.0", "user": "U1", "text": "root",
+            "thread_ts": "5.0", "reply_count": 2, "latest_reply": "5.2",
+        }
+        ds = MagicMock()
+        ds.conversations_history = _pages(_slack_ok([root]))
+        ds.conversations_replies = _pages(_slack_failure("thread_not_found"))
+
+        with (
+            patch.object(type(c), "_fresh_datasource", new=AsyncMock(return_value=ds)),
+            patch.object(type(c), "_channel_group_map", new=AsyncMock(return_value={"C1": "rg"})),
+        ):
+            await c.sync_channel_messages("C1")
+
+        c.messages_sync_point.update_sync_point.assert_not_awaited()
+        c.audit_log_sync_point.update_sync_point.assert_not_awaited()
+        assert c._full_sync_read_failed is True
+
+
+class TestFullSyncCoverage:
+    """What a full sync tells the runner it read, so that only what it did not
+    read for a reason other than the window loses its links afterwards."""
+
+    def test_the_window_and_the_thread_groups_it_applies_to(self) -> None:
+        import time
+
+        from app.models.entities import RecordGroupType
+
+        c = _make_connector()
+        c.sync_filters = MagicMock()
+        c.sync_filters.get = MagicMock(return_value=None)
+        coverage = c.full_sync_coverage()
+
+        assert coverage.complete is True
+        assert abs(coverage.window_start_ms - (time.time() - 30 * 86400) * 1000) < 60_000
+        assert coverage.windowed_group_types == frozenset({RecordGroupType.SLACK_THREAD.value})
+
+    @pytest.mark.asyncio
+    async def test_a_channel_whose_history_failed_part_way_makes_it_incomplete(self) -> None:
+        c = _pipeline_connector()
+        ds = MagicMock()
+        ds.conversations_history = _pages(
+            _slack_ok([{"ts": "10.0", "user": "U1", "text": "newest"}], next_cursor="c2"),
+            _slack_failure("ratelimited"),
+        )
+
+        with (
+            patch.object(type(c), "_fresh_datasource", new=AsyncMock(return_value=ds)),
+            patch.object(type(c), "_channel_group_map", new=AsyncMock(return_value={"C1": "rg"})),
+        ):
+            await c.sync_channel_messages("C1")
+
+        assert c.full_sync_coverage().complete is False
+
+    def test_a_stored_record_without_start_ts_is_judged_by_its_creation_time(self) -> None:
+        """A record with no start_ts (a file, a link) counts as read from its creation time."""
+        c = _make_connector()
+        c._kept_channel_read_from = {"C1": "100.5"}
+
+        def record(created_ms: int | None) -> SimpleNamespace:
+            return SimpleNamespace(external_record_group_id="C1", start_ts=None, source_created_at=created_ms)
+
+        assert c._read_this_run(record(100_500)) is True
+        assert c._read_this_run(record(100_499)) is False
+        assert c._read_this_run(record(None)) is False
+        # The boundary is compared in whole milliseconds, as the creation time is stored.
+        c._kept_channel_read_from = {"C1": "1700000000.123456"}
+        assert c._read_this_run(record(1_700_000_000_123)) is True
+        assert c._read_this_run(record(1_700_000_000_122)) is False
+        c._kept_channel_read_from = {"C1": "100.5"}
+        # A burst whose first message is the oldest one read was rewritten from the read pages.
+        burst = SimpleNamespace(external_record_group_id="C1", start_ts="100.5", source_created_at=None)
+        assert c._read_this_run(burst) is True
+        # A thread is judged by its parent's ts.
+        older = SimpleNamespace(external_record_group_id="thread_C1_100.4", start_ts="200.0", source_created_at=None)
+        newer = SimpleNamespace(external_record_group_id="thread_C1_100.6", start_ts=None, source_created_at=None)
+        assert c._read_this_run(older) is False
+        assert c._read_this_run(newer) is True
+
+
+    @pytest.mark.asyncio
+    async def test_a_channel_that_could_not_be_processed_makes_it_incomplete(self) -> None:
+        c = _make_connector()
+        c.sync_filters = MagicMock()
+        c.sync_filters.get = MagicMock(return_value=None)
+        c.rate_limiter = MagicMock()
+        c.rate_limiter.acquire = AsyncMock()
+        ds = MagicMock()
+        ds.conversations_list = AsyncMock(return_value=MagicMock(
+            success=True,
+            data={"channels": [{"id": "C1", "name": "general", "is_member": True}],
+                  "response_metadata": {"next_cursor": ""}},
+        ))
+        with (
+            patch.object(type(c), "_fresh_datasource", new=AsyncMock(return_value=ds)),
+            patch.object(type(c), "_to_channel_record_group", side_effect=RuntimeError("bad channel")),
+        ):
+            await c._sync_channels()
+
+        assert c.full_sync_coverage().complete is False
+
+
+    @pytest.mark.asyncio
+    async def test_a_channel_that_could_not_be_built_makes_it_incomplete(self) -> None:
+        """_to_channel_record_group logs and answers None; the channel goes unwritten."""
+        c = _make_connector()
+        c.sync_filters = MagicMock()
+        c.sync_filters.get = MagicMock(return_value=None)
+        c.rate_limiter = MagicMock()
+        c.rate_limiter.acquire = AsyncMock()
+        ds = MagicMock()
+        ds.conversations_list = AsyncMock(return_value=MagicMock(
+            success=True,
+            data={"channels": [{"id": "C1", "name": "general", "is_member": True}],
+                  "response_metadata": {"next_cursor": ""}},
+        ))
+        with (
+            patch.object(type(c), "_fresh_datasource", new=AsyncMock(return_value=ds)),
+            patch.object(type(c), "_to_channel_record_group", return_value=None),
+        ):
+            await c._sync_channels()
+
+        assert c.full_sync_coverage().complete is False
+
+
+class TestHasRepliesOnBurstRecords:
+    """A record's hasReplies says whether any message it holds started a thread."""
+
+    @pytest.mark.asyncio
+    async def test_channel_burst_with_a_thread_parent_has_replies(self) -> None:
+        from app.connectors.sources.slack.individual.connector import (
+            ConversationalBurst,
+        )
+
+        c = _make_connector()
+        with_parent = ConversationalBurst(
+            messages=[
+                {"ts": "10.0", "user": "U1", "text": "a"},
+                {"ts": "11.0", "user": "U1", "text": "b", "thread_ts": "11.0", "reply_count": 3},
+            ],
+            start_ts=10.0,
+            end_ts=11.0,
+        )
+        recs, _ = await c._process_burst(with_parent, _ctx(c))
+        assert recs[0][0].has_replies is True
+
+        quiet = ConversationalBurst(
+            messages=[{"ts": "12.0", "user": "U1", "text": "a"}, {"ts": "13.0", "user": "U1", "text": "b"}],
+            start_ts=12.0,
+            end_ts=13.0,
+        )
+        recs, _ = await c._process_burst(quiet, _ctx(c))
+        assert recs[0][0].has_replies is False
+
+    @pytest.mark.asyncio
+    async def test_thread_burst_has_replies_only_when_it_holds_the_parent(self) -> None:
+        from app.connectors.sources.slack.individual.connector import (
+            ConversationalBurst,
+        )
+
+        c = _make_connector()
+        first = ConversationalBurst(
+            messages=[
+                {"ts": "1.0", "user": "U1", "text": "root", "thread_ts": "1.0", "reply_count": 4},
+                {"ts": "2.0", "user": "U1", "text": "r1", "thread_ts": "1.0"},
+            ],
+            start_ts=1.0,
+            end_ts=2.0,
+        )
+        later = ConversationalBurst(
+            messages=[{"ts": "9.0", "user": "U1", "text": "r4", "thread_ts": "1.0"}],
+            start_ts=9.0,
+            end_ts=9.0,
+        )
+        assert (await c._build_thread_burst_record(first, "1.0", "rg", _ctx(c))).has_replies is True
+        assert (await c._build_thread_burst_record(later, "1.0", "rg", _ctx(c))).has_replies is False

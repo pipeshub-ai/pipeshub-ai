@@ -8,6 +8,9 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 
+from app.config import file_types
+from app.modules.parsers.code_parser.models import CONSTRUCT, INITIALIZER
+
 __all__ = [
     "COMMENT_NODE_TYPES",
     "LANGUAGES",
@@ -44,6 +47,9 @@ class LanguageConfig:
     struct_types: frozenset[str] = frozenset()
     trait_types: frozenset[str] = frozenset()
     module_types: frozenset[str] = frozenset()
+    # Module types that, written without a body (C# `namespace X;`, PHP
+    # `namespace A\B;`), name the namespace of every definition after them.
+    statement_namespace_types: frozenset[str] = frozenset()
     impl_types: frozenset[str] = frozenset()
     type_alias_types: frozenset[str] = frozenset()
     function_types: frozenset[str] = frozenset()
@@ -60,6 +66,10 @@ class LanguageConfig:
     # body node -- Dart's `function_signature` + `function_body`. Without this
     # the block for a method would stop at its signature.
     trailing_body_types: frozenset[str] = frozenset()
+    # Hold a scope's members without being one: C/C++ preprocessor branches and
+    # `extern "C"`. Their members are collected as the enclosing scope's, so an
+    # include-guarded header is not one opaque statements span.
+    transparent_types: frozenset[str] = frozenset()
 
     # Span boundaries that are not definitions.
     import_types: frozenset[str] = frozenset()
@@ -69,6 +79,37 @@ class LanguageConfig:
     # function node. Statements listed here are checked for that shape.
     binding_types: frozenset[str] = frozenset()
     function_value_types: frozenset[str] = frozenset()
+
+    # References. Only populated for languages with an edge handler below; the
+    # rest parse into blocks without contributing cross-file facts.
+    call_types: frozenset[str] = frozenset()
+    call_function_field: str = "function"
+    # Grammars that name the callee and its receiver as two fields of the call
+    # (Java's `method_invocation` name/object, Ruby's `call` method/receiver).
+    call_name_field: str = ""
+    call_receiver_fields: tuple[str, ...] = ()
+    # Calls that construct the type they name, so the name means a type and never a function, by node type -> the
+    # context their facts carry: C++ `new Conn(..)` and `Conn c(..)` construct (CONSTRUCT); a constructor's
+    # `: Base(..)` initializes a base or a member (INITIALIZER).
+    construction_contexts: dict[str, str] = field(default_factory=dict)
+    # JSX: a capitalised tag renders a component, which is a call (P-5).
+    jsx_element_types: frozenset[str] = frozenset()
+    # Statements whose blocks hold module-level definitions: Python's
+    # `try: ... except ImportError: def ...` and `if TYPE_CHECKING:` (P-3).
+    branch_types: frozenset[str] = frozenset()
+    # Member access -- Python's `attribute`, JS's `member_expression`. The field
+    # names stay empty by default: a language that sets no accessor_types never
+    # reads them, and Python's names as the default would silently misapply.
+    accessor_types: frozenset[str] = frozenset()
+    accessor_property_field: str = ""
+    accessor_object_field: str = ""
+
+    # Per-language edge handlers, looked up by name in engine.py so that this
+    # module stays free of imports from it.
+    import_handler_name: str = ""
+    heritage_handler_name: str = ""
+    type_table_handler_name: str = ""
+    macro_table_handler_name: str = ""
 
     name_field: str = "name"
     body_field: str = "body"
@@ -105,6 +146,9 @@ _BLOCK_DOC = "block_comment"
 _LINE_DOC = "line_comment"
 
 _C_FAMILY_NAMES = ("identifier", "type_identifier", "field_identifier")
+_C_FAMILY_TRANSPARENT = frozenset({
+    "preproc_ifdef", "preproc_if", "preproc_elif", "preproc_elifdef", "preproc_else", "linkage_specification",
+})
 
 
 _PYTHON = LanguageConfig(
@@ -117,9 +161,20 @@ _PYTHON = LanguageConfig(
     field_types=frozenset({"assignment"}),
     decorator_wrapper_types=frozenset({"decorated_definition"}),
     import_types=frozenset({"import_statement", "import_from_statement", "future_import_statement"}),
+    call_types=frozenset({"call"}),
+    branch_types=frozenset({"if_statement", "try_statement"}),
+    accessor_types=frozenset({"attribute"}),
+    accessor_property_field="attribute",
+    accessor_object_field="object",
+    import_handler_name="python",
+    heritage_handler_name="python",
+    type_table_handler_name="python",
     docstring_style="python",
 )
 
+_JS_CALL_TYPES = frozenset({"call_expression", "new_expression"})
+_JSX_ELEMENT_TYPES = frozenset({"jsx_opening_element", "jsx_self_closing_element"})
+_JS_ACCESSOR_TYPES = frozenset({"member_expression"})
 _JS_FUNCTION_TYPES = frozenset({
     "function_declaration", "generator_function_declaration",
     "function_expression", "arrow_function",
@@ -132,6 +187,7 @@ _JAVASCRIPT = LanguageConfig(
     ts_module="tree_sitter_javascript",
     ts_language_fn="language",
     extensions=frozenset({"js", "jsx", "mjs", "cjs"}),
+    jsx_element_types=_JSX_ELEMENT_TYPES,
     class_types=frozenset({"class_declaration", "class"}),
     function_types=_JS_FUNCTION_TYPES,
     method_types=frozenset({"method_definition"}),
@@ -140,6 +196,13 @@ _JAVASCRIPT = LanguageConfig(
     export_types=frozenset({"export_statement"}),
     binding_types=_JS_BINDING_TYPES,
     function_value_types=_JS_FUNCTION_VALUE_TYPES,
+    call_types=_JS_CALL_TYPES,
+    accessor_types=_JS_ACCESSOR_TYPES,
+    accessor_property_field="property",
+    accessor_object_field="object",
+    import_handler_name="js",
+    heritage_handler_name="js",
+    type_table_handler_name="js",
     docstring_style=_BLOCK_DOC,
 )
 
@@ -165,6 +228,13 @@ _TYPESCRIPT = LanguageConfig(
     export_types=frozenset({"export_statement"}),
     binding_types=_JS_BINDING_TYPES,
     function_value_types=_JS_FUNCTION_VALUE_TYPES,
+    call_types=_JS_CALL_TYPES,
+    accessor_types=_JS_ACCESSOR_TYPES,
+    accessor_property_field="property",
+    accessor_object_field="object",
+    import_handler_name="js",
+    heritage_handler_name="ts",
+    type_table_handler_name="ts",
     docstring_style=_BLOCK_DOC,
 )
 
@@ -173,6 +243,7 @@ _TSX = LanguageConfig(
     ts_module="tree_sitter_typescript",
     ts_language_fn="language_tsx",
     extensions=frozenset({"tsx"}),
+    jsx_element_types=_JSX_ELEMENT_TYPES,
     class_types=_TS_CLASS_TYPES,
     interface_types=_TYPESCRIPT.interface_types,
     enum_types=_TYPESCRIPT.enum_types,
@@ -185,11 +256,19 @@ _TSX = LanguageConfig(
     export_types=frozenset({"export_statement"}),
     binding_types=_JS_BINDING_TYPES,
     function_value_types=_JS_FUNCTION_VALUE_TYPES,
+    call_types=_JS_CALL_TYPES,
+    accessor_types=_JS_ACCESSOR_TYPES,
+    accessor_property_field="property",
+    accessor_object_field="object",
+    import_handler_name="js",
+    heritage_handler_name="ts",
+    type_table_handler_name="ts",
     docstring_style=_BLOCK_DOC,
 )
 
 _C = LanguageConfig(
     name="c",
+    call_types=frozenset({"call_expression"}),
     ts_module="tree_sitter_c",
     ts_language_fn="language",
     extensions=frozenset({"c"}),
@@ -198,7 +277,10 @@ _C = LanguageConfig(
     type_alias_types=frozenset({"type_definition"}),
     function_types=frozenset({"function_definition"}),
     field_types=frozenset({"field_declaration"}),
+    transparent_types=_C_FAMILY_TRANSPARENT,
     import_types=frozenset({"preproc_include"}),
+    import_handler_name="c_family",
+    macro_table_handler_name="c_family",
     name_fallback_child_types=_C_FAMILY_NAMES,
     body_fallback_child_types=("field_declaration_list", "enumerator_list", "compound_statement"),
     unwrap_declarator=True,
@@ -207,6 +289,9 @@ _C = LanguageConfig(
 
 _CPP = LanguageConfig(
     name="cpp",
+    call_types=frozenset({"call_expression", "new_expression", "init_declarator", "field_initializer"}),
+    construction_contexts={"new_expression": CONSTRUCT, "init_declarator": CONSTRUCT,
+                           "field_initializer": INITIALIZER},
     ts_module="tree_sitter_cpp",
     ts_language_fn="language",
     # .h uses the C++ grammar rather than the C one: it is a superset, headers
@@ -220,7 +305,12 @@ _CPP = LanguageConfig(
     function_types=frozenset({"function_definition"}),
     field_types=frozenset({"field_declaration"}),
     decorator_wrapper_types=frozenset({"template_declaration"}),
+    transparent_types=_C_FAMILY_TRANSPARENT,
     import_types=frozenset({"preproc_include"}),
+    import_handler_name="c_family",
+    heritage_handler_name="cpp",
+    type_table_handler_name="cpp",
+    macro_table_handler_name="c_family",
     name_fallback_child_types=_C_FAMILY_NAMES,
     body_fallback_child_types=(
         "field_declaration_list", "declaration_list", "enumerator_list", "compound_statement",
@@ -231,6 +321,7 @@ _CPP = LanguageConfig(
 
 _CSHARP = LanguageConfig(
     name="csharp",
+    call_types=frozenset({"invocation_expression", "object_creation_expression"}),
     ts_module="tree_sitter_c_sharp",
     ts_language_fn="language",
     extensions=frozenset({"cs"}),
@@ -239,14 +330,19 @@ _CSHARP = LanguageConfig(
     enum_types=frozenset({"enum_declaration"}),
     struct_types=frozenset({"struct_declaration", "record_struct_declaration"}),
     module_types=frozenset({"namespace_declaration", "file_scoped_namespace_declaration"}),
-    function_types=frozenset({"local_function_statement"}),
+    statement_namespace_types=frozenset({"file_scoped_namespace_declaration"}),
+    # A local function is part of its method: its calls are the method's, and nothing outside calls it.
     method_types=frozenset({
         "method_declaration", "constructor_declaration", "destructor_declaration",
-        "property_declaration", "operator_declaration", "indexer_declaration",
+        "operator_declaration", "indexer_declaration",
     }),
-    field_types=frozenset({"field_declaration", "event_field_declaration"}),
+    # A property is read, not called: as a field it never takes the call `new Address()` makes to class Address.
+    field_types=frozenset({"field_declaration", "event_field_declaration", "property_declaration"}),
     attached_types=_ATTACHED_DEFAULT | frozenset({"attribute_list"}),
     import_types=frozenset({"using_directive", "extern_alias_directive"}),
+    import_handler_name="csharp",
+    heritage_handler_name="csharp",
+    type_table_handler_name="csharp",
     name_fallback_child_types=("identifier",),
     body_fallback_child_types=("declaration_list", "enum_member_declaration_list", "block"),
     docstring_style=_LINE_DOC,
@@ -255,6 +351,9 @@ _CSHARP = LanguageConfig(
 
 _JAVA = LanguageConfig(
     name="java",
+    call_types=frozenset({"method_invocation", "object_creation_expression"}),
+    call_name_field="name",
+    call_receiver_fields=("object",),
     ts_module="tree_sitter_java",
     ts_language_fn="language",
     extensions=frozenset({"java"}),
@@ -266,6 +365,9 @@ _JAVA = LanguageConfig(
     }),
     field_types=frozenset({"field_declaration"}),
     import_types=frozenset({"import_declaration", "package_declaration"}),
+    import_handler_name="java",
+    heritage_handler_name="java",
+    type_table_handler_name="java",
     name_fallback_child_types=("identifier", "type_identifier"),
     body_fallback_child_types=(
         "class_body", "interface_body", "enum_body", "annotation_type_body", "block",
@@ -276,6 +378,7 @@ _JAVA = LanguageConfig(
 
 _KOTLIN = LanguageConfig(
     name="kotlin",
+    call_types=frozenset({"call_expression"}),
     ts_module="tree_sitter_kotlin",
     ts_language_fn="language",
     extensions=frozenset({"kt", "kts"}),
@@ -291,6 +394,7 @@ _KOTLIN = LanguageConfig(
 
 _SCALA = LanguageConfig(
     name="scala",
+    call_types=frozenset({"call_expression"}),
     ts_module="tree_sitter_scala",
     ts_language_fn="language",
     extensions=frozenset({"scala"}),
@@ -308,6 +412,9 @@ _SCALA = LanguageConfig(
 
 _GROOVY = LanguageConfig(
     name="groovy",
+    call_types=frozenset({"method_invocation"}),
+    call_name_field="name",
+    call_receiver_fields=("object",),
     ts_module="tree_sitter_groovy",
     ts_language_fn="language",
     extensions=frozenset({"groovy", "gradle"}),
@@ -324,6 +431,7 @@ _GROOVY = LanguageConfig(
 
 _GO = LanguageConfig(
     name="go",
+    call_types=frozenset({"call_expression"}),
     ts_module="tree_sitter_go",
     ts_language_fn="language",
     extensions=frozenset({"go"}),
@@ -335,6 +443,8 @@ _GO = LanguageConfig(
     field_types=frozenset({"field_declaration"}),
     decorator_wrapper_types=frozenset({"type_declaration"}),
     import_types=frozenset({"import_declaration", "package_clause"}),
+    import_handler_name="go",
+    type_table_handler_name="go",
     name_fallback_child_types=_C_FAMILY_NAMES,
     body_fallback_child_types=("block",),
     docstring_style=_LINE_DOC,
@@ -343,6 +453,7 @@ _GO = LanguageConfig(
 
 _RUST = LanguageConfig(
     name="rust",
+    call_types=frozenset({"call_expression"}),
     ts_module="tree_sitter_rust",
     ts_language_fn="language",
     extensions=frozenset({"rs"}),
@@ -356,6 +467,9 @@ _RUST = LanguageConfig(
     field_types=frozenset({"field_declaration", "const_item", "static_item"}),
     attached_types=_ATTACHED_DEFAULT | frozenset({"attribute_item"}),
     import_types=frozenset({"use_declaration", "extern_crate_declaration"}),
+    import_handler_name="rust",
+    heritage_handler_name="rust",
+    type_table_handler_name="rust",
     name_field_overrides={"impl_item": "type"},
     name_fallback_child_types=("identifier", "type_identifier"),
     body_fallback_child_types=(
@@ -367,6 +481,9 @@ _RUST = LanguageConfig(
 
 _RUBY = LanguageConfig(
     name="ruby",
+    call_types=frozenset({"call"}),
+    call_name_field="method",
+    call_receiver_fields=("receiver",),
     ts_module="tree_sitter_ruby",
     ts_language_fn="language",
     extensions=frozenset({"rb"}),
@@ -382,6 +499,10 @@ _RUBY = LanguageConfig(
 
 _PHP = LanguageConfig(
     name="php",
+    call_types=frozenset({"function_call_expression", "member_call_expression", "scoped_call_expression",
+                          "object_creation_expression"}),
+    call_name_field="name",
+    call_receiver_fields=("object", "scope"),
     ts_module="tree_sitter_php",
     ts_language_fn="language_php",
     extensions=frozenset({"php"}),
@@ -390,11 +511,15 @@ _PHP = LanguageConfig(
     trait_types=frozenset({"trait_declaration"}),
     enum_types=frozenset({"enum_declaration"}),
     module_types=frozenset({"namespace_definition"}),
+    statement_namespace_types=frozenset({"namespace_definition"}),
     function_types=frozenset({"function_definition"}),
     method_types=frozenset({"method_declaration"}),
     field_types=frozenset({"property_declaration", "const_declaration"}),
     attached_types=_ATTACHED_DEFAULT | frozenset({"attribute_list"}),
     import_types=frozenset({"namespace_use_declaration"}),
+    import_handler_name="php",
+    heritage_handler_name="php",
+    type_table_handler_name="php",
     name_fallback_child_types=("name",),
     body_fallback_child_types=(
         "declaration_list", "enum_declaration_list", "compound_statement",
@@ -404,6 +529,7 @@ _PHP = LanguageConfig(
 
 _SWIFT = LanguageConfig(
     name="swift",
+    call_types=frozenset({"call_expression"}),
     ts_module="tree_sitter_swift",
     ts_language_fn="language",
     extensions=frozenset({"swift"}),
@@ -446,6 +572,8 @@ _DART = LanguageConfig(
 
 _LUA = LanguageConfig(
     name="lua",
+    call_types=frozenset({"function_call"}),
+    call_name_field="name",
     ts_module="tree_sitter_lua",
     ts_language_fn="language",
     extensions=frozenset({"lua"}),
@@ -500,4 +628,6 @@ def detect_language(file_name: str) -> str | None:
     if not dot:
         return None
     cfg = config_for_extension(ext)
-    return cfg.name if cfg else None
+    if cfg:
+        return cfg.name
+    return file_types.CODE_LANGUAGE_BY_EXTENSION.get(ext.lower())

@@ -20,10 +20,11 @@ import {
 } from '../../../../src/modules/projects/controller/project.controller'
 import { ProjectService } from '../../../../src/modules/projects/services/project.service'
 import { ProjectKnowledgeBaseService } from '../../../../src/modules/projects/services/project-kb.service'
+import { setConversationContext } from '../../../../src/modules/enterprise_search/services/conversation/http/conversation-context'
 import { ChatSession } from '../../../../src/modules/enterprise_search/schema/chat.session.schema'
 import { AIServiceCommand } from '../../../../src/libs/commands/ai_service/ai.service.command'
-import { IAMServiceCommand } from '../../../../src/libs/commands/iam/iam.service.command'
-import { BadRequestError, ForbiddenError, NotFoundError } from '../../../../src/libs/errors/http.errors'
+import { BadRequestError, ConflictError, ForbiddenError, NotFoundError } from '../../../../src/libs/errors/http.errors'
+import { classifyError } from '../../../../src/libs/utils/error-class'
 
 const VALID_OID = 'aaaaaaaaaaaaaaaaaaaaaaaa'
 const VALID_OID2 = 'bbbbbbbbbbbbbbbbbbbbbbbb'
@@ -89,6 +90,11 @@ function makeProjectDoc(overrides: Record<string, any> = {}): any {
 }
 
 /** `resolveCallerTeamIds` (team-membership.ts) hits this same class for `entity/user/teams` — stub it so route handlers under test never issue a real HTTP call. */
+function stubExistingUsers(...ids: string[]): sinon.SinonStub {
+  sinon.stub(ProjectService, 'withMemberNames').callsFake(async (_org, members) => members as any)
+  return sinon.stub(ProjectService, 'findExistingUserIds').resolves(new Set(ids))
+}
+
 function stubNoTeamMemberships(): sinon.SinonStub {
   return sinon
     .stub(AIServiceCommand.prototype, 'execute')
@@ -134,6 +140,8 @@ describe('project.controller', () => {
   })
 
   describe('listProjects', () => {
+    const LIST_FILTER = { $and: [{ marker: 'from-guard' }] }
+
     it('paginates and returns totalPages computed from totalCount/limit', async () => {
       stubNoTeamMemberships()
       const rows = [makeProjectDoc()]
@@ -142,6 +150,7 @@ describe('project.controller', () => {
       const req = createMockRequest({
         query: { page: 1, limit: 10, scope: 'mine', includeArchived: false },
       })
+      setConversationContext(req, { caller: { userId: VALID_OID, orgId: VALID_OID2, teamIds: [] }, listFilter: LIST_FILTER })
       const res = createMockResponse()
       const next = createMockNext()
 
@@ -154,7 +163,7 @@ describe('project.controller', () => {
       expect(body.pagination).to.deep.equal({ page: 1, limit: 10, totalCount: 25, totalPages: 3 })
     })
 
-    it('passes the exact archive filter through to ProjectService.list', async () => {
+    it('passes the exact archive filter and the guard list filter through to ProjectService.list', async () => {
       stubNoTeamMemberships()
       const listStub = sinon.stub(ProjectService, 'list').resolves({
         projects: [],
@@ -170,6 +179,7 @@ describe('project.controller', () => {
           isArchived: true,
         },
       })
+      setConversationContext(req, { caller: { userId: VALID_OID, orgId: VALID_OID2, teamIds: [] }, listFilter: LIST_FILTER })
       const res = createMockResponse()
       const next = createMockNext()
 
@@ -179,6 +189,7 @@ describe('project.controller', () => {
       expect(listStub.firstCall.args[2]).to.deep.include({
         includeArchived: false,
         isArchived: true,
+        visibleConversations: { editionFilter: LIST_FILTER },
       })
     })
 
@@ -188,6 +199,7 @@ describe('project.controller', () => {
       sinon.stub(ProjectService, 'list').rejects(error)
 
       const req = createMockRequest({ query: { page: 1, limit: 10, scope: 'mine', includeArchived: false } })
+      setConversationContext(req, { caller: { userId: VALID_OID, orgId: VALID_OID2, teamIds: [] }, listFilter: LIST_FILTER })
       const res = createMockResponse()
       const next = createMockNext()
 
@@ -205,6 +217,7 @@ describe('project.controller', () => {
       const req = createMockRequest({
         query: { page: 1, limit: 10, scope: 'all', includeArchived: false },
       })
+      setConversationContext(req, { caller: { userId: VALID_OID, orgId: VALID_OID2, teamIds: [] }, listFilter: LIST_FILTER })
       const res = createMockResponse()
       const next = createMockNext()
 
@@ -287,8 +300,11 @@ describe('project.controller', () => {
 
     it('revokes the org team KB permission when visibility changes to private', async () => {
       stubNoTeamMemberships()
+      const current = makeProjectDoc({ visibility: 'org', linkedKnowledgeBaseId: 'kb-1' })
       const updated = makeProjectDoc({ visibility: 'private', linkedKnowledgeBaseId: 'kb-1' })
-      sinon.stub(ProjectService, 'update').resolves(updated)
+      sinon.stub(ProjectService, 'assertAccess').resolves({ role: 'owner', project: current })
+      const updateStub = sinon.stub(ProjectService, 'update').resolves(updated)
+      sinon.stub(ProjectService, 'computeRole').returns('owner')
       const syncStub = sinon.stub(ProjectKnowledgeBaseService, 'syncMemberPermissions').resolves()
       const revokeStub = sinon.stub(ProjectKnowledgeBaseService, 'revokeOrgVisibility').resolves()
 
@@ -301,7 +317,8 @@ describe('project.controller', () => {
 
       await updateProject(createMockAppConfig())(req, res, next)
 
-      expect(revokeStub.calledWith(sinon.match.any, sinon.match.any, updated)).to.be.true
+      expect(revokeStub.calledWith(sinon.match.any, sinon.match.any, current)).to.be.true
+      expect(revokeStub.calledBefore(updateStub)).to.be.true
       expect(syncStub.called).to.be.false
     })
 
@@ -357,10 +374,11 @@ describe('project.controller', () => {
       expect(res.status.called).to.be.false
     })
 
-    it('reports a failed org-visibility revoke instead of answering 200 with a stale KB edge', async () => {
+    it('does not save private visibility when the org-visibility revoke fails', async () => {
       stubNoTeamMemberships()
-      const updated = makeProjectDoc({ visibility: 'private', linkedKnowledgeBaseId: 'kb-1' })
-      sinon.stub(ProjectService, 'update').resolves(updated)
+      const current = makeProjectDoc({ visibility: 'org', linkedKnowledgeBaseId: 'kb-1' })
+      sinon.stub(ProjectService, 'assertAccess').resolves({ role: 'owner', project: current })
+      const updateStub = sinon.stub(ProjectService, 'update')
       const error = new Error('KB service unavailable')
       sinon.stub(ProjectKnowledgeBaseService, 'revokeOrgVisibility').rejects(error)
 
@@ -370,8 +388,51 @@ describe('project.controller', () => {
 
       await updateProject(createMockAppConfig())(req, res, next)
 
+      expect(updateStub.called).to.be.false
       expect(next.calledOnceWith(error)).to.be.true
       expect(res.status.called).to.be.false
+    })
+
+    it('does not revoke org visibility on an archived project', async () => {
+      stubNoTeamMemberships()
+      const current = makeProjectDoc({
+        visibility: 'org',
+        linkedKnowledgeBaseId: 'kb-1',
+        isArchived: true,
+      })
+      sinon.stub(ProjectService, 'assertAccess').resolves({ role: 'owner', project: current })
+      const updateStub = sinon.stub(ProjectService, 'update')
+      const revokeStub = sinon.stub(ProjectKnowledgeBaseService, 'revokeOrgVisibility').resolves()
+
+      const req = createMockRequest({ params: { projectId: PROJECT_ID }, body: { visibility: 'private' } })
+      const res = createMockResponse()
+      const next = createMockNext()
+
+      await updateProject(createMockAppConfig())(req, res, next)
+
+      expect(revokeStub.called).to.be.false
+      expect(updateStub.called).to.be.false
+      expect(next.calledOnce).to.be.true
+      expect(next.firstCall.args[0]).to.be.instanceOf(ConflictError)
+    })
+
+    it('refuses a non-owner visibility change before touching the knowledge base', async () => {
+      stubNoTeamMemberships()
+      const current = makeProjectDoc({ visibility: 'org', linkedKnowledgeBaseId: 'kb-1' })
+      sinon.stub(ProjectService, 'assertAccess').resolves({ role: 'editor', project: current })
+      const updateStub = sinon.stub(ProjectService, 'update')
+      const revokeStub = sinon.stub(ProjectKnowledgeBaseService, 'revokeOrgVisibility').resolves()
+
+      const req = createMockRequest({ params: { projectId: PROJECT_ID }, body: { visibility: 'private' } })
+      const res = createMockResponse()
+      const next = createMockNext()
+
+      await updateProject(createMockAppConfig())(req, res, next)
+
+      expect(revokeStub.called).to.be.false
+      expect(updateStub.called).to.be.false
+      expect(next.calledOnce).to.be.true
+      expect(next.firstCall.args[0]).to.be.instanceOf(ForbiddenError)
     })
 
     it('passes the resolved caller team ids to both the update and the role computation', async () => {
@@ -625,6 +686,26 @@ describe('project.controller', () => {
       }
     }
 
+    it("drops owner-only fields from other members' conversations", async () => {
+      stubNoTeamMemberships()
+      sinon.stub(ProjectService, 'assertAccess').resolves({ role: 'viewer', project: makeProjectDoc() })
+      const ownerOnly = { conversationErrors: [{ message: 'x', stack: 'at y' }], failReason: 'f', compactedSummary: 's' }
+      sinon.stub(ChatSession, 'find').returns(makeFindChain([
+        { _id: 'mine', userId: VALID_OID, ...ownerOnly },
+        { _id: 'theirs', userId: VALID_OID2, title: 't', ...ownerOnly },
+      ]) as any)
+      sinon.stub(ChatSession, 'countDocuments').resolves(2)
+
+      const req = createMockRequest({ params: { projectId: PROJECT_ID }, query: { page: 1, limit: 20 } })
+      setConversationContext(req, { caller: { userId: VALID_OID, orgId: VALID_OID2, teamIds: [] }, listFilter: { $and: [] } })
+      const res = createMockResponse()
+      await getProjectConversations(createMockAppConfig())(req, res, createMockNext())
+
+      const [mine, theirs] = res.json.firstCall.args[0].conversations
+      expect(mine).to.include.keys('conversationErrors', 'failReason', 'compactedSummary')
+      expect(theirs).to.deep.equal({ _id: 'theirs', userId: VALID_OID2, title: 't' })
+    })
+
     it('asserts at least viewer access before querying sessions', async () => {
       stubNoTeamMemberships()
       const assertAccessStub = sinon
@@ -634,6 +715,7 @@ describe('project.controller', () => {
       sinon.stub(ChatSession, 'countDocuments').resolves(0)
 
       const req = createMockRequest({ params: { projectId: PROJECT_ID }, query: { page: 1, limit: 20 } })
+      setConversationContext(req, { caller: { userId: VALID_OID, orgId: VALID_OID2, teamIds: [] }, listFilter: { $and: [] } })
       const res = createMockResponse()
       const next = createMockNext()
 
@@ -646,25 +728,36 @@ describe('project.controller', () => {
       expect(body.pagination).to.deep.equal({ page: 1, limit: 20, totalCount: 0, totalPages: 0 })
     })
 
-    it('scopes the query to own rows OR project-visible rows within the project', async () => {
+    it('ANDs the guard\'s list filter with the project id instead of building its own access predicate', async () => {
       stubNoTeamMemberships()
       sinon.stub(ProjectService, 'assertAccess').resolves({ role: 'viewer', project: makeProjectDoc() })
       const findStub = sinon.stub(ChatSession, 'find').returns(makeFindChain([]) as any)
-      sinon.stub(ChatSession, 'countDocuments').resolves(0)
+      const countStub = sinon.stub(ChatSession, 'countDocuments').resolves(0)
+      const listFilter = { $and: [{ marker: 'from-guard' }] }
 
       const req = createMockRequest({ params: { projectId: PROJECT_ID }, query: { page: 1, limit: 20 } })
-      const res = createMockResponse()
-      const next = createMockNext()
-
-      await getProjectConversations(createMockAppConfig())(req, res, next)
+      setConversationContext(req, { caller: { userId: VALID_OID, orgId: VALID_OID2, teamIds: [] }, listFilter })
+      await getProjectConversations(createMockAppConfig())(req, createMockResponse(), createMockNext())
 
       const filter = findStub.firstCall.args[0] as any
-      expect(filter.projectId.toString()).to.equal(PROJECT_ID)
-      expect(filter.isDeleted).to.equal(false)
-      expect(filter.$or).to.deep.equal([
-        { userId: new mongoose.Types.ObjectId(VALID_OID) },
-        { projectVisibility: 'project' },
-      ])
+      expect(Object.keys(filter)).to.deep.equal(['$and'])
+      expect(filter.$and[0]).to.deep.equal({ $and: [listFilter, { isTemporary: { $ne: true } }] })
+      const scoped = (filter.$and as Array<Record<string, any>>).find((member) => member.projectId)
+      expect(scoped?.projectId.toString()).to.equal(PROJECT_ID)
+      expect(countStub.firstCall.args[0]).to.equal(filter)
+    })
+
+    it('fails closed when the list guard is not mounted', async () => {
+      stubNoTeamMemberships()
+      sinon.stub(ProjectService, 'assertAccess').resolves({ role: 'viewer', project: makeProjectDoc() })
+      const find = sinon.stub(ChatSession, 'find')
+
+      const req = createMockRequest({ params: { projectId: PROJECT_ID }, query: { page: 1, limit: 20 } })
+      const next = createMockNext()
+      await getProjectConversations(createMockAppConfig())(req, createMockResponse(), next)
+
+      expect(next.firstCall.args[0]).to.be.instanceOf(Error)
+      expect(find.called).to.equal(false)
     })
 
     it('rejects with the access error when the caller has no access', async () => {
@@ -673,6 +766,7 @@ describe('project.controller', () => {
       sinon.stub(ProjectService, 'assertAccess').rejects(error)
 
       const req = createMockRequest({ params: { projectId: PROJECT_ID }, query: { page: 1, limit: 20 } })
+      setConversationContext(req, { caller: { userId: VALID_OID, orgId: VALID_OID2, teamIds: [] }, listFilter: { $and: [] } })
       const res = createMockResponse()
       const next = createMockNext()
 
@@ -728,8 +822,8 @@ describe('project.controller', () => {
   })
 
   describe('upsertProjectMembers', () => {
-    it('rejects when a user member does not exist in IAM', async () => {
-      sinon.stub(IAMServiceCommand.prototype, 'execute').resolves({ statusCode: 404, data: null } as any)
+    it('rejects when a user member is not a live user of the org', async () => {
+      sinon.stub(ProjectService, 'findExistingUserIds').resolves(new Set())
 
       const handler = upsertProjectMembers(createMockAppConfig())
       const req = createMockRequest({
@@ -763,7 +857,7 @@ describe('project.controller', () => {
     })
 
     it('upserts a validated user member and returns the updated member list', async () => {
-      sinon.stub(IAMServiceCommand.prototype, 'execute').resolves({ statusCode: 200, data: { _id: VALID_OID2 } } as any)
+      stubExistingUsers(VALID_OID2)
       const updated = makeProjectDoc({
         members: [{ principalType: 'user', principalId: new mongoose.Types.ObjectId(VALID_OID2), role: 'viewer' }],
       })
@@ -782,19 +876,20 @@ describe('project.controller', () => {
 
       expect(upsertStub.calledWith(VALID_OID2, VALID_OID, PROJECT_ID, members)).to.be.true
       expect(res.status.calledWith(200)).to.be.true
-      expect(res.json.calledWith({ members: updated.members })).to.be.true
+      expect(res.json.firstCall.args[0].members).to.deep.equal(updated.members)
     })
 
-    it('upserts a validated team member without an IAM user lookup', async () => {
+    it('upserts a team member whose id is a graph UUID, not an ObjectId', async () => {
       sinon.stub(AIServiceCommand.prototype, 'execute').resolves({ statusCode: 200, data: {} } as any)
-      const iamStub = sinon.stub(IAMServiceCommand.prototype, 'execute')
+      const lookupStub = sinon.stub(ProjectService, 'findExistingUserIds').resolves(new Set())
+      sinon.stub(ProjectService, 'withMemberNames').callsFake(async (_org, members) => members as any)
       const updated = makeProjectDoc({
-        members: [{ principalType: 'team', principalId: new mongoose.Types.ObjectId(VALID_OID2), role: 'editor' }],
+        members: [{ principalType: 'team', principalId: 'a3e8fa11-team', role: 'editor' }],
       })
       const upsertStub = sinon.stub(ProjectService, 'upsertMembers').resolves(updated)
 
       const handler = upsertProjectMembers(createMockAppConfig())
-      const members = [{ principalId: VALID_OID2, principalType: 'team' as const, role: 'editor' as const }]
+      const members = [{ principalId: 'a3e8fa11-team', principalType: 'team' as const, role: 'editor' as const }]
       const req = createMockRequest({
         params: { projectId: PROJECT_ID },
         body: { members },
@@ -804,13 +899,13 @@ describe('project.controller', () => {
 
       await handler(req, res, next)
 
-      expect(iamStub.called).to.be.false
+      expect(lookupStub.firstCall.args[1]).to.deep.equal([])
       expect(upsertStub.calledWith(VALID_OID2, VALID_OID, PROJECT_ID, members)).to.be.true
       expect(res.status.calledWith(200)).to.be.true
     })
 
     it('syncs KB permissions when the project has a linked KB', async () => {
-      sinon.stub(IAMServiceCommand.prototype, 'execute').resolves({ statusCode: 200, data: { _id: VALID_OID2 } } as any)
+      stubExistingUsers(VALID_OID2)
       const updated = makeProjectDoc({
         linkedKnowledgeBaseId: 'kb-1',
         members: [{ principalType: 'user', principalId: new mongoose.Types.ObjectId(VALID_OID2), role: 'viewer' }],
@@ -833,7 +928,7 @@ describe('project.controller', () => {
     })
 
     it('skips the KB sync call when the project has no linked KB', async () => {
-      sinon.stub(IAMServiceCommand.prototype, 'execute').resolves({ statusCode: 200, data: { _id: VALID_OID2 } } as any)
+      stubExistingUsers(VALID_OID2)
       const updated = makeProjectDoc({
         members: [{ principalType: 'user', principalId: new mongoose.Types.ObjectId(VALID_OID2), role: 'viewer' }],
       })
@@ -854,7 +949,7 @@ describe('project.controller', () => {
     })
 
     it('forwards ForbiddenError from the service (non-owner caller) to next', async () => {
-      sinon.stub(IAMServiceCommand.prototype, 'execute').resolves({ statusCode: 200, data: {} } as any)
+      stubExistingUsers(VALID_OID, VALID_OID2)
       const error = new Error('Only the project owner can manage members')
       sinon.stub(ProjectService, 'upsertMembers').rejects(error)
 
@@ -871,27 +966,22 @@ describe('project.controller', () => {
       expect(next.calledWith(error)).to.be.true
     })
 
-    it('rejects a user member when the IAM lookup itself throws, without upserting', async () => {
-      sinon.stub(IAMServiceCommand.prototype, 'execute').rejects(new Error('connect ECONNREFUSED'))
-      const upsertStub = sinon.stub(ProjectService, 'upsertMembers')
-
+    it('checks users in the org without calling the IAM API with the caller token', async () => {
+      const lookupStub = stubExistingUsers(VALID_OID2)
+      sinon.stub(ProjectService, 'upsertMembers').resolves(makeProjectDoc())
       const req = createMockRequest({
         params: { projectId: PROJECT_ID },
         body: { members: [{ principalId: VALID_OID2, role: 'viewer' }] },
       })
-      const res = createMockResponse()
-      const next = createMockNext()
 
-      await upsertProjectMembers(createMockAppConfig())(req, res, next)
+      await upsertProjectMembers(createMockAppConfig())(req, createMockResponse(), createMockNext())
 
-      const forwarded = next.firstCall.args[0]
-      expect(forwarded).to.be.instanceOf(BadRequestError)
-      expect(forwarded.message).to.equal(`User not found: ${VALID_OID2}`)
-      expect(upsertStub.called).to.be.false
+      expect(lookupStub.calledOnceWith(VALID_OID2, [VALID_OID2])).to.be.true
     })
 
-    it('rejects a team member when the team lookup itself throws, without upserting', async () => {
-      sinon.stub(AIServiceCommand.prototype, 'execute').rejects(new Error('connect ECONNREFUSED'))
+    it('passes an unreachable team service on as itself, not as "Team not found", without upserting', async () => {
+      const refused = Object.assign(new TypeError('fetch failed'), { cause: Object.assign(new Error('connect ECONNREFUSED'), { code: 'ECONNREFUSED' }) })
+      sinon.stub(AIServiceCommand.prototype, 'execute').rejects(refused)
       const upsertStub = sinon.stub(ProjectService, 'upsertMembers')
 
       const req = createMockRequest({
@@ -903,14 +993,90 @@ describe('project.controller', () => {
 
       await upsertProjectMembers(createMockAppConfig())(req, res, next)
 
+      // the error middleware maps it to a 503 `unavailable`
       const forwarded = next.firstCall.args[0]
-      expect(forwarded).to.be.instanceOf(BadRequestError)
-      expect(forwarded.message).to.equal(`Team not found: ${VALID_OID2}`)
+      expect(forwarded).to.equal(refused)
+      expect(classifyError(forwarded)).to.equal('unavailable')
       expect(upsertStub.called).to.be.false
     })
 
+    const teamCheck = async (answer: () => Promise<unknown>) => {
+      sinon.stub(AIServiceCommand.prototype, 'execute').callsFake(answer as any)
+      const upsertStub = sinon.stub(ProjectService, 'upsertMembers')
+      const req = createMockRequest({
+        params: { projectId: PROJECT_ID },
+        body: { members: [{ principalId: VALID_OID2, principalType: 'team', role: 'viewer' }] },
+      })
+      const next = createMockNext()
+      await upsertProjectMembers(createMockAppConfig())(req, createMockResponse(), next)
+      expect(upsertStub.called).to.be.false
+      return next.firstCall.args[0]
+    }
+
+    it('relays a 403 from the team service (a token without team:read) in its words, not "Team not found"', async () => {
+      const forwarded = await teamCheck(async () => ({
+        statusCode: 403,
+        data: { detail: 'Insufficient scope. Required: team:read' },
+      }))
+      expect(forwarded).to.be.instanceOf(ForbiddenError)
+      expect(forwarded.statusCode).to.equal(403)
+      expect(forwarded.message).to.equal('Insufficient scope. Required: team:read')
+    })
+
+    it("relays a proxy's 401 with no JSON body as a 401, not \"Team not found\"", async () => {
+      // A non-JSON error body reaches the command's caller as no data and the status text.
+      const forwarded = await teamCheck(async () => ({ statusCode: 401, data: null, msg: 'Unauthorized' }))
+      expect(forwarded.statusCode).to.equal(401)
+      expect(forwarded.message).to.not.include('Team not found')
+    })
+
+    it('relays a 429 from the team service with its Retry-After', async () => {
+      const forwarded = await teamCheck(async () => ({
+        statusCode: 429,
+        data: { detail: 'Too many requests' },
+        headers: { 'retry-after': '3' },
+      }))
+      expect(forwarded.statusCode).to.equal(429)
+      expect(forwarded.metadata?.retryAfter).to.equal('3')
+    })
+
+    it("relays a 400 from the team service in the service's words", async () => {
+      const forwarded = await teamCheck(async () => ({ statusCode: 400, data: { detail: 'Invalid team id.' } }))
+      expect(forwarded).to.be.instanceOf(BadRequestError)
+      expect(forwarded.message).to.equal('Invalid team id.')
+    })
+
+    it('does not take a 2xx other than 200 (no team in the answer) as "the team exists"', async () => {
+      const forwarded = await teamCheck(async () => ({ statusCode: 204, data: null }))
+      expect(forwarded).to.be.instanceOf(Error)
+      expect(forwarded.message).to.not.include('Team not found')
+    })
+
+    it('keeps "Team not found" (400) for a 404 with no JSON body', async () => {
+      const forwarded = await teamCheck(async () => ({ statusCode: 404, data: null, msg: 'Not Found' }))
+      expect(forwarded).to.be.instanceOf(BadRequestError)
+      expect(forwarded.message).to.equal(`Team not found: ${VALID_OID2}`)
+    })
+
+    it('answers a team service 5xx as the outage it is (upstream_5xx), not "Team not found"', async () => {
+      const forwarded = await teamCheck(async () => ({ statusCode: 500, data: { detail: 'graph down' } }))
+      // mapped like every upstream 5xx: a 502, classed by its { status } cause
+      expect(forwarded.statusCode).to.equal(502)
+      expect(classifyError(forwarded)).to.equal('upstream_5xx')
+      expect(forwarded.message).to.not.include('Team not found')
+    })
+
+    it('answers a non-JSON body (a proxy error page) as 502, never 500, without quoting it', async () => {
+      const forwarded = await teamCheck(async () => {
+        throw new SyntaxError('Unexpected token \'<\', "<html><h1>502 Bad Gateway" is not valid JSON')
+      })
+      expect(forwarded.statusCode).to.equal(502)
+      expect(classifyError(forwarded)).to.equal('upstream_5xx')
+      expect(JSON.stringify({ message: forwarded.message, cause: forwarded.cause })).to.not.include('<html>')
+    })
+
     it('upserts nobody when one member of a mixed batch fails validation', async () => {
-      sinon.stub(IAMServiceCommand.prototype, 'execute').resolves({ statusCode: 200, data: {} } as any)
+      stubExistingUsers(VALID_OID, VALID_OID2)
       sinon.stub(AIServiceCommand.prototype, 'execute').resolves({ statusCode: 404, data: null } as any)
       const upsertStub = sinon.stub(ProjectService, 'upsertMembers')
 
@@ -935,7 +1101,7 @@ describe('project.controller', () => {
     })
 
     it('reports a failed KB permission sync instead of answering 200', async () => {
-      sinon.stub(IAMServiceCommand.prototype, 'execute').resolves({ statusCode: 200, data: {} } as any)
+      stubExistingUsers(VALID_OID, VALID_OID2)
       sinon.stub(ProjectService, 'upsertMembers').resolves(makeProjectDoc({ linkedKnowledgeBaseId: 'kb-1' }))
       const error = new Error('KB service unavailable')
       sinon.stub(ProjectKnowledgeBaseService, 'syncMemberPermissions').rejects(error)
@@ -955,25 +1121,49 @@ describe('project.controller', () => {
   })
 
   describe('removeProjectMember', () => {
+    /** Stubs the service, running the controller's pre-save hook the way the service does when a row matched. */
+    function stubRemoveMember(project: any, removed: boolean): sinon.SinonStub {
+      return sinon.stub(ProjectService, 'removeMember').callsFake(async (...args: any[]) => {
+        const beforeSave = args[6] as ((p: any) => Promise<void>) | undefined
+        if (removed) await beforeSave?.(project)
+        return { project, removed }
+      })
+    }
+
     it('removes a user member by default and returns the updated member list', async () => {
       const updated = makeProjectDoc({ members: [] })
-      const removeMemberStub = sinon.stub(ProjectService, 'removeMember').resolves(updated)
+      const removeMemberStub = stubRemoveMember(updated, true)
 
+      stubNoTeamMemberships()
       const req = createMockRequest({ params: { projectId: PROJECT_ID, memberUserId: VALID_OID2 } })
       const res = createMockResponse()
       const next = createMockNext()
 
       await removeProjectMember(createMockAppConfig())(req, res, next)
 
-      expect(removeMemberStub.calledWith(VALID_OID2, VALID_OID, PROJECT_ID, VALID_OID2, 'user')).to.be.true
+      expect(removeMemberStub.calledWith(VALID_OID2, VALID_OID, PROJECT_ID, VALID_OID2, 'user', [])).to.be.true
       expect(res.status.calledWith(200)).to.be.true
-      expect(res.json.calledWith({ members: updated.members })).to.be.true
+      expect(res.json.firstCall.args[0]).to.deep.equal({ members: [], removed: true })
+    })
+
+    it('skips the KB revoke and reports removed=false when nobody matched', async () => {
+      stubNoTeamMemberships()
+      stubRemoveMember(makeProjectDoc({ linkedKnowledgeBaseId: 'kb-1' }), false)
+      const revokeStub = sinon.stub(ProjectKnowledgeBaseService, 'revokePrincipalPermission').resolves()
+      const req = createMockRequest({ params: { projectId: PROJECT_ID, memberUserId: VALID_OID2 } })
+      const res = createMockResponse()
+
+      await removeProjectMember(createMockAppConfig())(req, res, createMockNext())
+
+      expect(revokeStub.called).to.be.false
+      expect(res.json.firstCall.args[0].removed).to.equal(false)
     })
 
     it('removes a team member when principalType=team is passed as a query param', async () => {
       const updated = makeProjectDoc({ members: [] })
-      const removeMemberStub = sinon.stub(ProjectService, 'removeMember').resolves(updated)
+      const removeMemberStub = stubRemoveMember(updated, true)
 
+      stubNoTeamMemberships()
       const req = createMockRequest({
         params: { projectId: PROJECT_ID, memberUserId: VALID_OID2 },
         query: { principalType: 'team' },
@@ -983,14 +1173,15 @@ describe('project.controller', () => {
 
       await removeProjectMember(createMockAppConfig())(req, res, next)
 
-      expect(removeMemberStub.calledWith(VALID_OID2, VALID_OID, PROJECT_ID, VALID_OID2, 'team')).to.be.true
+      expect(removeMemberStub.calledWith(VALID_OID2, VALID_OID, PROJECT_ID, VALID_OID2, 'team', [])).to.be.true
     })
 
     it('revokes the KB permission when the project has a linked KB', async () => {
       const updated = makeProjectDoc({ members: [], linkedKnowledgeBaseId: 'kb-1' })
-      sinon.stub(ProjectService, 'removeMember').resolves(updated)
+      stubRemoveMember(updated, true)
       const revokeStub = sinon.stub(ProjectKnowledgeBaseService, 'revokePrincipalPermission').resolves()
 
+      stubNoTeamMemberships()
       const req = createMockRequest({
         params: { projectId: PROJECT_ID, memberUserId: VALID_OID2 },
         query: { principalType: 'team' },
@@ -1006,24 +1197,25 @@ describe('project.controller', () => {
       expect(res.status.calledWith(200)).to.be.true
     })
 
-    it('skips the KB revoke call when the project has no linked KB', async () => {
-      const updated = makeProjectDoc({ members: [] })
-      sinon.stub(ProjectService, 'removeMember').resolves(updated)
-      const revokeStub = sinon.stub(ProjectKnowledgeBaseService, 'revokePrincipalPermission').resolves()
+    it('answers 200 without a KB call when the project has no linked KB', async () => {
+      stubRemoveMember(makeProjectDoc({ members: [] }), true)
 
+      const aiStub = stubNoTeamMemberships()
       const req = createMockRequest({ params: { projectId: PROJECT_ID, memberUserId: VALID_OID2 } })
       const res = createMockResponse()
-      const next = createMockNext()
 
-      await removeProjectMember(createMockAppConfig())(req, res, next)
+      await removeProjectMember(createMockAppConfig())(req, res, createMockNext())
 
-      expect(revokeStub.called).to.be.false
+      expect(res.status.calledWith(200)).to.be.true
+      // Only the team lookup reached the connector service.
+      expect(aiStub.callCount).to.equal(1)
     })
 
     it('forwards ForbiddenError (non-owner) to next', async () => {
       const error = new Error('Only the project owner can manage members')
       sinon.stub(ProjectService, 'removeMember').rejects(error)
 
+      stubNoTeamMemberships()
       const req = createMockRequest({ params: { projectId: PROJECT_ID, memberUserId: VALID_OID2 } })
       const res = createMockResponse()
       const next = createMockNext()
@@ -1033,11 +1225,12 @@ describe('project.controller', () => {
       expect(next.calledWith(error)).to.be.true
     })
 
-    it('reports a failed KB revoke instead of answering 200 while the member still holds KB access', async () => {
-      sinon.stub(ProjectService, 'removeMember').resolves(makeProjectDoc({ linkedKnowledgeBaseId: 'kb-1' }))
+    it('revokes before the removal is saved, so a failed revoke leaves the member in place', async () => {
+      stubRemoveMember(makeProjectDoc({ linkedKnowledgeBaseId: 'kb-1' }), true)
       const error = new Error('KB service unavailable')
       sinon.stub(ProjectKnowledgeBaseService, 'revokePrincipalPermission').rejects(error)
 
+      stubNoTeamMemberships()
       const req = createMockRequest({ params: { projectId: PROJECT_ID, memberUserId: VALID_OID2 } })
       const res = createMockResponse()
       const next = createMockNext()

@@ -3,6 +3,8 @@
 import { useCallback, useEffect } from 'react';
 import { useTranslation } from 'react-i18next';
 import { toast } from '@/lib/store/toast-store';
+import { toastApiFailure } from '@/lib/api';
+import { describeFailure } from '@/lib/api/error-description';
 import { ServiceGate } from '@/app/components/ui/service-gate';
 import { useFeatureFlagGuard } from '@/lib/hooks/use-feature-flag-guard';
 import { selectSkillsEnabled } from '@/lib/store/feature-flags-store';
@@ -15,6 +17,8 @@ import {
   SkillImportDialog,
   SkillCandidatesPanel,
 } from './components';
+import { useSkillsPageAction } from '@/config';
+import { ShadowedCommandsNotice } from './components/skill-command-tab';
 
 // ========================================
 // Page
@@ -27,6 +31,7 @@ export default function PersonalSkillsPage() {
     skills,
     candidates,
     isLoading,
+    error,
     setSkills,
     updateSkillMetadata,
     setCandidates,
@@ -37,7 +42,6 @@ export default function PersonalSkillsPage() {
     openImportDialog,
     openCandidatesPanel,
   } = useSkillsStore();
-
   const fetchData = useCallback(async () => {
     setLoading(true);
     setError(null);
@@ -50,7 +54,9 @@ export default function PersonalSkillsPage() {
       if (skillsResult.status === 'fulfilled') {
         setSkills(skillsResult.value);
       } else {
-        setError(t('workspace.skills.errors.loadSkills'));
+        // The page says why the list did not load (a refusal, the service being down), under its own title.
+        const reason = describeFailure(skillsResult.reason);
+        setError(reason ? `${t('workspace.skills.errors.loadSkills')}. ${reason}` : t('workspace.skills.errors.loadSkills'));
       }
       if (candidatesResult.status === 'fulfilled') {
         setCandidates(candidatesResult.value);
@@ -68,6 +74,8 @@ export default function PersonalSkillsPage() {
     if (!ready) return;
     fetchData();
   }, [ready, fetchData]);
+
+  const extraAction = useSkillsPageAction({ onClosed: () => void fetchData() });
 
   const handleRefresh = useCallback(() => {
     fetchData();
@@ -89,9 +97,9 @@ export default function PersonalSkillsPage() {
             ? t('workspace.skills.toasts.enabled', { name: skill.name })
             : t('workspace.skills.toasts.disabled', { name: skill.name })
         );
-      } catch {
+      } catch (error) {
         updateSkillMetadata(skill.name, { status: previousStatus });
-        toast.error(t('workspace.skills.toasts.toggleError'));
+        toastApiFailure(error, t('workspace.skills.toasts.toggleError'));
       }
     },
     [updateSkillMetadata, t]
@@ -99,13 +107,16 @@ export default function PersonalSkillsPage() {
 
   return (
     <ServiceGate services={['query']}>
+      <ShadowedCommandsNotice skills={skills} />
       <SkillPageLayout
         skills={skills}
         isLoading={isLoading}
+        error={error}
         pendingCandidateCount={candidates.length}
         onCreateSkill={openCreateEditor}
         onImportSkill={openImportDialog}
         onOpenCandidates={openCandidatesPanel}
+        extraAction={extraAction}
         onRefresh={handleRefresh}
         onManage={openEditEditor}
         onToggleAvailability={handleToggleAvailability}
@@ -113,6 +124,7 @@ export default function PersonalSkillsPage() {
       <SkillEditorPanel />
       <SkillImportDialog />
       <SkillCandidatesPanel />
+      {extraAction?.panel}
     </ServiceGate>
   );
 }

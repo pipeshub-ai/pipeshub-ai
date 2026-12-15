@@ -2,6 +2,7 @@
 
 import asyncio
 import json
+import logging
 import threading
 from collections.abc import Callable
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -10,7 +11,7 @@ import grpc
 import pytest
 from etcd3.etcdrpc import kv_pb2, rpc_pb2
 from etcd3.events import Event, new_event
-from etcd3.exceptions import RevisionCompactedError
+from etcd3.exceptions import ConnectionFailedError, RevisionCompactedError
 from etcd3.watch import WatchResponse
 
 # The sentinel KeyValueStore.subscribe_changes documents for "drop every cached value".
@@ -115,6 +116,33 @@ class TestEtcd3DistributedKeyValueStore:
             result = await store.create_key("key3", "new_value", overwrite=True)
 
         assert result is True
+
+    @pytest.mark.asyncio
+    async def test_overwriting_with_a_ttl_attaches_a_lease(self, store, mock_client) -> None:
+        """A plain put on an existing key would leave it without the expiry it was asked for."""
+        mock_client.get = MagicMock(return_value=(b"old_value", MagicMock()))
+        mock_lease = MagicMock()
+        mock_client.lease = MagicMock(return_value=mock_lease)
+        mock_client.put = MagicMock(return_value=True)
+
+        with patch("app.config.providers.etcd.etcd3_store.asyncio.to_thread", side_effect=_passthrough_to_thread):
+            result = await store.create_key("key3", "new_value", overwrite=True, ttl=120)
+
+        assert result is True
+        mock_client.lease.assert_called_once_with(120)
+        mock_client.put.assert_called_once_with("key3", b"new_value", lease=mock_lease)
+
+    @pytest.mark.asyncio
+    async def test_overwriting_without_a_ttl_is_a_plain_put(self, store, mock_client) -> None:
+        mock_client.get = MagicMock(return_value=(b"old_value", MagicMock()))
+        mock_client.lease = MagicMock()
+        mock_client.put = MagicMock(return_value=True)
+
+        with patch("app.config.providers.etcd.etcd3_store.asyncio.to_thread", side_effect=_passthrough_to_thread):
+            await store.create_key("key3", "new_value", overwrite=True)
+
+        mock_client.lease.assert_not_called()
+        mock_client.put.assert_called_once_with("key3", b"new_value")
 
     @pytest.mark.asyncio
     async def test_create_key_exists_overwrite_false(self, store, mock_client):
@@ -310,11 +338,20 @@ class TestEtcd3DistributedKeyValueStore:
     @pytest.mark.asyncio
     async def test_delete_key_failure_raises(self, store, mock_client):
         """Exception during delete raises ConnectionError."""
-        mock_client.delete = MagicMock(side_effect=RuntimeError("fail"))
+        err = RuntimeError("fail")
+        mock_client.delete = MagicMock(side_effect=err)
 
         with patch("app.config.providers.etcd.etcd3_store.asyncio.to_thread", side_effect=_passthrough_to_thread):
-            with pytest.raises(ConnectionError, match="Failed to delete key"):
+            with pytest.raises(ConnectionError, match="Failed to delete key") as excinfo:
                 await store.delete_key("key1")
+        assert excinfo.value.__cause__ is err
+
+    @pytest.mark.asyncio
+    async def test_delete_key_absent_returns_false(self, store, mock_client) -> None:
+        mock_client.delete = MagicMock(return_value=False)
+
+        with patch("app.config.providers.etcd.etcd3_store.asyncio.to_thread", side_effect=_passthrough_to_thread):
+            assert await store.delete_key("key1") is False
 
     # ------------------------------------------------------------------ #
     # get_all_keys tests
@@ -469,13 +506,15 @@ class TestEtcd3DistributedKeyValueStore:
     @pytest.mark.asyncio
     async def test_list_keys_in_directory_with_trailing_slash(self, store, mock_client):
         """Prefix matching uses trailing slash."""
+        # etcd3 yields (value, metadata); the key is on the metadata.
         mock_client.get_prefix = MagicMock(return_value=[
-            (b"/app/dir/key1", MagicMock()),
-            (b"/app/dir/key2", MagicMock()),
+            (b"", MagicMock(key=b"/app/dir/key1")),
+            (b"", MagicMock(key=b"/app/dir/key2")),
         ])
 
         result = await store.list_keys_in_directory("/app/dir/")
         assert result == ["/app/dir/key1", "/app/dir/key2"]
+        mock_client.get_prefix.assert_called_once_with("/app/dir/", keys_only=True)
 
     @pytest.mark.asyncio
     async def test_list_keys_in_directory_without_trailing_slash(self, store, mock_client):
@@ -483,7 +522,7 @@ class TestEtcd3DistributedKeyValueStore:
         mock_client.get_prefix = MagicMock(return_value=[])
 
         await store.list_keys_in_directory("/app/dir")
-        mock_client.get_prefix.assert_called_once_with("/app/dir/")
+        mock_client.get_prefix.assert_called_once_with("/app/dir/", keys_only=True)
 
     @pytest.mark.asyncio
     async def test_list_keys_in_directory_exception(self, store, mock_client):
@@ -642,7 +681,7 @@ class TestLoggingInAgain:
     minutes by default), after which every call is rejected."""
 
     @pytest.fixture
-    def make_store(self):
+    def make_store(self) -> Callable[..., tuple]:
         from app.config.providers.etcd.etcd3_store import Etcd3DistributedKeyValueStore
 
         def make(*clients) -> tuple:
@@ -972,3 +1011,144 @@ class TestLoggingInAgain:
             await store.get_key("/k")
 
         assert second_refusing.call_count == 2
+
+
+class TestComponentScopedSubscription:
+    """R38IDENT-FU-9: a sandbox-plane component's etcd role reads only its own document, so its change subscription
+    watches that key alone; a watch of every key ("/") would be refused by etcd."""
+
+    @pytest.fixture
+    def make_store(self) -> Callable[..., tuple]:
+        from app.config.providers.etcd.etcd3_store import Etcd3DistributedKeyValueStore
+
+        def make(*clients) -> tuple:
+            factory = patch(
+                "app.config.providers.etcd.etcd3_connection_manager.etcd3.client",
+                side_effect=list(clients),
+            )
+            store = Etcd3DistributedKeyValueStore(
+                serializer=lambda v: json.dumps(v).encode(),
+                deserializer=lambda b: json.loads(b.decode()),
+                host="etcd.test",
+                port=2379,
+            )
+            return store, factory
+
+        return make
+
+    async def test_a_scoped_subscription_watches_each_key_and_never_the_prefix(self, make_store) -> None:
+        client = _LoggedInClient()
+        store, factory = make_store(client)
+        changes: list = []
+        doc = "/services/agentHarness/components/egressProxy"
+        with factory:
+            handle = await store.subscribe_changes(changes.append, keys=[doc])
+            assert client.added == [doc]
+            (watch_id,) = list(client.watches)
+            client.watches[watch_id][1](_watch_response(_put_event(doc, b'"x"')))
+            await store.unsubscribe_changes(handle)
+        assert changes == [doc]
+        assert client.cancelled == [watch_id]
+
+    async def test_without_keys_it_still_watches_every_key(self, make_store) -> None:
+        client = _LoggedInClient()
+        store, factory = make_store(client)
+        with factory:
+            await store.subscribe_changes(lambda _key: None)
+        assert client.added == ["/"]
+
+
+# ============================================================================
+# Failures are raised, not logged: the layer that handles one logs it once
+# ============================================================================
+
+# (store method, its arguments, the client method that fails)
+_FAILING_CALLS = [
+    ("create_key", ("/k", {"a": 1}), "get"),
+    ("create_key", ("/k", {"a": 1}, False), "put_if_not_exists"),
+    ("get_key", ("/k",), "get"),
+    ("get_all_keys", (), "get_all"),
+    ("watch_key", ("/k", lambda _value: None), "add_watch_callback"),
+]
+
+
+def _warnings_or_worse(records: list[logging.LogRecord]) -> list[str]:
+    return [f"{r.levelname} {r.getMessage()}" for r in records if r.levelno >= logging.WARNING]
+
+
+class TestFailuresRaiseWithoutLogging:
+    """The store and its connection manager raise; ConfigurationService, the
+    encrypted wrapper or another caller handles the error and logs it."""
+
+    @pytest.fixture
+    def make_store(self) -> Callable[[MagicMock], tuple]:
+        from app.config.providers.etcd.etcd3_store import Etcd3DistributedKeyValueStore
+
+        def make(client: MagicMock) -> tuple:
+            store = Etcd3DistributedKeyValueStore(
+                serializer=lambda v: json.dumps(v).encode(),
+                deserializer=lambda b: json.loads(b.decode()),
+                host="etcd.test",
+                port=2379,
+            )
+            return store, patch("app.config.providers.etcd.etcd3_connection_manager.etcd3.client", return_value=client)
+
+        return make
+
+    @pytest.mark.parametrize(("method", "args", "client_method"), _FAILING_CALLS)
+    async def test_a_failed_call_raises_with_its_cause_and_logs_nothing(
+        self, make_store, method: str, args: tuple, client_method: str, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        unreachable = ConnectionFailedError()
+        client = MagicMock()
+        getattr(client, client_method).side_effect = unreachable
+        store, factory = make_store(client)
+
+        with factory, pytest.raises(ConnectionError, match="etcd connection failed") as raised:
+            await getattr(store, method)(*args)
+
+        assert raised.value.__cause__ is unreachable
+        assert _warnings_or_worse(caplog.records) == []
+
+    @pytest.mark.parametrize(("method", "args", "client_method"), _FAILING_CALLS)
+    async def test_an_etcd_unreachable_at_connect_raises_with_its_cause_and_logs_nothing(
+        self, make_store, method: str, args: tuple, client_method: str, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        unreachable = ConnectionFailedError()
+        client = MagicMock()
+        client.status.side_effect = unreachable
+        store, factory = make_store(client)
+
+        with factory, pytest.raises(ConnectionError, match="Failed to connect to ETCD: etcd connection failed") as raised:
+            await getattr(store, method)(*args)
+
+        assert raised.value.__cause__.__cause__ is unreachable
+        assert _warnings_or_worse(caplog.records) == []
+
+    async def test_an_unreadable_value_raised_on_request_is_not_logged(
+        self, make_store, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        client = MagicMock()
+        client.get.return_value = (b"not-json{{{", MagicMock())
+        store, factory = make_store(client)
+
+        with factory, pytest.raises(ConnectionError, match="Failed to get key") as raised:
+            await store.get_key("/k", raise_on_error=True)
+
+        assert isinstance(raised.value.__cause__, json.JSONDecodeError)
+        assert _warnings_or_worse(caplog.records) == []
+
+    async def test_an_unreadable_value_swallowed_is_logged_once(
+        self, make_store, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        client = MagicMock()
+        client.get.return_value = (b"not-json{{{", MagicMock())
+        store, factory = make_store(client)
+
+        with factory:
+            assert await store.get_key("/k") is None
+
+        logged = _warnings_or_worse(caplog.records)
+        assert len(logged) == 1
+        assert logged[0].startswith("ERROR Failed to deserialize value")
+        assert "11 bytes" in logged[0]

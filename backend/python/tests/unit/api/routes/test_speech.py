@@ -179,6 +179,143 @@ class TestTranscribeRoute:
         assert exc_info.value.status_code == 502
         assert "sk-proj-abc" not in str(exc_info.value.detail)
 
+    @pytest.mark.asyncio
+    async def test_runtime_error_is_not_echoed(
+        self, mock_config_service: MagicMock, mock_logger: MagicMock
+    ) -> None:
+        """A RuntimeError names host paths and binaries; the caller gets fixed text."""
+        from app.api.routes.speech import transcribe_audio
+        from app.utils.user_messages import action_failed
+
+        upload = MagicMock()
+        upload.read = AsyncMock(return_value=b"binary-audio")
+        upload.content_type = "audio/webm"
+        upload.filename = "speech.webm"
+
+        error = RuntimeError("SENTINEL ffmpeg exited 1: /opt/app/tmp/in.webm")
+        adapter = MagicMock()
+        adapter.transcribe = AsyncMock(side_effect=error)
+        adapter.model = "base"
+
+        with patch(
+            "app.api.routes.speech.get_stt_model_instance",
+            new=AsyncMock(return_value=(adapter, {"provider": "wispr"})),
+        ):
+            with pytest.raises(HTTPException) as exc_info:
+                await transcribe_audio(
+                    file=upload,
+                    language=None,
+                    config_service=mock_config_service,
+                    logger=mock_logger,
+                )
+        assert exc_info.value.status_code == 500
+        assert exc_info.value.detail == action_failed("transcribe this recording")
+        assert "SENTINEL" not in exc_info.value.detail
+        assert exc_info.value.__cause__ is error
+        log_call = mock_logger.error.call_args
+        assert log_call.kwargs["exc_info"] is True
+        assert error in log_call.args
+
+
+def _failing_upload_and_adapter(error: BaseException) -> tuple[MagicMock, MagicMock]:
+    upload = MagicMock()
+    upload.read = AsyncMock(return_value=b"binary-audio")
+    upload.content_type = "audio/webm"
+    upload.filename = "speech.webm"
+    adapter = MagicMock()
+    adapter.transcribe = AsyncMock(side_effect=error)
+    adapter.model = "m"
+    return upload, adapter
+
+
+async def _transcribe_failure(
+    error: BaseException, mock_config_service: MagicMock, mock_logger: MagicMock
+) -> HTTPException:
+    from app.api.routes.speech import transcribe_audio
+
+    upload, adapter = _failing_upload_and_adapter(error)
+    with patch(
+        "app.api.routes.speech.get_stt_model_instance",
+        new=AsyncMock(return_value=(adapter, {"provider": "openRouter"})),
+    ):
+        with pytest.raises(HTTPException) as exc_info:
+            await transcribe_audio(
+                file=upload,
+                language=None,
+                config_service=mock_config_service,
+                logger=mock_logger,
+            )
+    return exc_info.value
+
+
+class TestTranscribeRefusals:
+    """A provider's refusal reaches the person who recorded as a 4xx Node passes through, worded without its text."""
+
+    @pytest.mark.parametrize("status", [401, 403])
+    async def test_rejected_key_is_424(
+        self, status: int, mock_config_service: MagicMock, mock_logger: MagicMock
+    ) -> None:
+        from app.api.routes.speech import STT_KEY_REJECTED_MESSAGE
+        from app.utils.aimodels import SpeechToTextError
+
+        error = SpeechToTextError(f"OpenRouter STT transcription failed (upstream {status}): SENTINEL", status_code=status)
+        exc = await _transcribe_failure(error, mock_config_service, mock_logger)
+
+        assert exc.status_code == 424
+        assert exc.detail == STT_KEY_REJECTED_MESSAGE
+        assert "SENTINEL" not in exc.detail
+        assert exc.__cause__ is error
+        assert "SENTINEL" not in str(mock_logger.warning.call_args)
+
+    @pytest.mark.parametrize("status", [400, 413, 415, 422])
+    async def test_unreadable_audio_is_422(
+        self, status: int, mock_config_service: MagicMock, mock_logger: MagicMock
+    ) -> None:
+        from app.api.routes.speech import STT_AUDIO_UNREADABLE_MESSAGE
+        from app.utils.aimodels import SpeechToTextError
+
+        error = SpeechToTextError(f"upstream {status}: SENTINEL", status_code=status)
+        exc = await _transcribe_failure(error, mock_config_service, mock_logger)
+
+        assert exc.status_code == 422
+        assert exc.detail == STT_AUDIO_UNREADABLE_MESSAGE
+        assert "SENTINEL" not in exc.detail
+
+    async def test_audio_ffmpeg_cannot_decode_is_422(
+        self, mock_config_service: MagicMock, mock_logger: MagicMock
+    ) -> None:
+        from app.utils.aimodels import SpeechToTextError
+
+        error = SpeechToTextError("ffmpeg exit 1: SENTINEL /tmp/in.webm", reason="audio_unreadable")
+        exc = await _transcribe_failure(error, mock_config_service, mock_logger)
+
+        assert exc.status_code == 422
+        assert "SENTINEL" not in exc.detail
+
+    async def test_sdk_auth_error_is_424(self, mock_config_service: MagicMock, mock_logger: MagicMock) -> None:
+        import httpx
+
+        request = httpx.Request("POST", "https://api.openai.com/v1/audio/transcriptions")
+        error = httpx.HTTPStatusError(
+            "SENTINEL", request=request, response=httpx.Response(401, request=request)
+        )
+        exc = await _transcribe_failure(error, mock_config_service, mock_logger)
+
+        assert exc.status_code == 424
+        assert "SENTINEL" not in exc.detail
+
+    @pytest.mark.parametrize("status", [404, 429, 500, 503])
+    async def test_other_provider_failures_stay_502(
+        self, status: int, mock_config_service: MagicMock, mock_logger: MagicMock
+    ) -> None:
+        from app.utils.aimodels import SpeechToTextError
+
+        error = SpeechToTextError(f"upstream {status}: SENTINEL", status_code=status)
+        exc = await _transcribe_failure(error, mock_config_service, mock_logger)
+
+        assert exc.status_code == 502
+        assert "SENTINEL" not in exc.detail
+
 
 class TestSpeakRoute:
     @pytest.mark.asyncio
@@ -212,6 +349,22 @@ class TestSpeakRoute:
                 logger=mock_logger,
             )
         assert exc_info.value.status_code == 400
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("body", [{}, {"text": None}, {"text": ""}])
+    async def test_a_body_without_text_gets_the_same_400(
+        self, body: dict, mock_config_service: MagicMock, mock_logger: MagicMock
+    ) -> None:
+        from app.api.routes.speech import SpeakRequest, synthesize_speech
+
+        with pytest.raises(HTTPException) as exc_info:
+            await synthesize_speech(
+                payload=SpeakRequest.model_validate(body),
+                config_service=mock_config_service,
+                logger=mock_logger,
+            )
+        assert exc_info.value.status_code == 400
+        assert exc_info.value.detail == "text is required"
 
     @pytest.mark.asyncio
     async def test_returns_413_when_text_too_long(

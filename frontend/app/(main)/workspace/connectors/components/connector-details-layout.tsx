@@ -1,20 +1,23 @@
 'use client';
 
+import { InstanceCardsSkeleton } from '@/app/components/data-display/page-skeletons';
 import React, { useCallback, useState } from 'react';
 import Link from 'next/link';
 import { useTranslation } from 'react-i18next';
 import { Flex, Heading, Text, Button, Box } from '@radix-ui/themes';
 import { ConnectorIcon, MaterialIcon } from '@/app/components/ui';
 import { PermissionLockIcon } from '@/config';
-import { LottieLoader } from '@/app/components/ui/lottie-loader';
 import { InstanceCard } from './instance-card';
 import type { Connector, ConnectorInstance, ConnectorConfig, ConnectorScope } from '../types';
-import { useToastStore } from '@/lib/store/toast-store';
+import { toastApiFailure } from '@/lib/api/error-toast';
 import { getConnectorInfoText, getConnectorDocumentationUrl } from '../utils/connector-metadata';
 import {
   getPersonalConnectorRedirectType,
   personalConnectorHref,
 } from '../utils/admin-access-helpers';
+import { useIsBelowDesktop } from '@/lib/hooks/use-is-mobile';
+import { pagePaddingX } from '@/app/components/ui/responsive';
+import { MOBILE_PAGE_PADDING_TOP, PAGE_PADDING_TOP } from '@/app/(main)/workspace/components/settings-page-container';
 
 // ========================================
 // Props
@@ -23,8 +26,8 @@ import {
 interface ConnectorDetailsLayoutProps {
   /** Connector type info */
   connector: Connector | null;
-  /** Scope: team or personal */
-  scope: ConnectorScope;
+  /** @deprecated Not read; kept so edition pages that still pass it compile. */
+  scope?: ConnectorScope;
   /** Scope label for breadcrumb */
   scopeLabel: string;
   /** Instances for this connector type */
@@ -62,7 +65,6 @@ interface ConnectorDetailsLayoutProps {
 
 export function ConnectorDetailsLayout({
   connector,
-  scope,
   scopeLabel,
   instances,
   instanceConfigs,
@@ -79,8 +81,8 @@ export function ConnectorDetailsLayout({
   onRefreshInstance,
   renderInstanceActions,
 }: ConnectorDetailsLayoutProps) {
+  const isMobile = useIsBelowDesktop();
   const { t } = useTranslation();
-  const addToast = useToastStore((s) => s.addToast);
   const connectorName = connector?.name ?? '';
   const connectorInfoText = getConnectorInfoText(connector);
 
@@ -118,11 +120,8 @@ export function ConnectorDetailsLayout({
       setRefreshingCardIds((prev) => new Set(prev).add(id));
       try {
         await onRefreshInstance(instance);
-      } catch {
-        addToast({
-          variant: 'error',
-          title: t('workspace.connectors.toasts.refreshInstancesError'),
-        });
+      } catch (error) {
+        toastApiFailure(error, t('workspace.connectors.toasts.refreshInstancesError'));
       } finally {
         setRefreshingCardIds((prev) => {
           const next = new Set(prev);
@@ -131,7 +130,7 @@ export function ConnectorDetailsLayout({
         });
       }
     },
-    [onRefreshInstance, refreshingCardIds, addToast, t]
+    [onRefreshInstance, refreshingCardIds, t]
   );
 
   const refreshAllBusy = isRefreshingAll;
@@ -143,10 +142,9 @@ export function ConnectorDetailsLayout({
       style={{
         width: '100%',
         height: '100%',
-        paddingTop: 32,
+        paddingTop: isMobile ? MOBILE_PAGE_PADDING_TOP : PAGE_PADDING_TOP,
         paddingBottom: 64,
-        paddingLeft: 100,
-        paddingRight: 100,
+        paddingInline: pagePaddingX(100),
         overflowY: 'auto',
       }}
     >
@@ -173,14 +171,14 @@ export function ConnectorDetailsLayout({
             {scopeLabel}
           </Text>
         </button>
-        <MaterialIcon name="chevron_right" size={14} color="var(--gray-9)" />
+        <MaterialIcon name="chevron_right" size={14} color="var(--gray-11)" />
         <Text size="2" weight="medium" style={{ color: 'var(--gray-12)' }}>
           {connectorName}
         </Text>
       </Flex>
 
       {/* ── Header: icon + name + actions ── */}
-      <Flex justify="between" align="start" gap="4" style={{ width: '100%' }}>
+      <Flex justify="between" align="start" wrap="wrap" gap="4" style={{ width: '100%' }}>
         <Flex align="center" gap="4">
           <ConnectorTypeIcon connector={connector} />
           <Flex direction="column" gap="1">
@@ -314,9 +312,7 @@ export function ConnectorDetailsLayout({
 
       {/* ── Instance list ── */}
       {isLoading ? (
-        <Flex align="center" justify="center" style={{ flex: 1 }}>
-          <LottieLoader variant="loader" size={48} showLabel label={t('workspace.connectors.loadingInstances')} />
-        </Flex>
+        <InstanceCardsSkeleton label={t('workspace.connectors.loadingInstances')} />
       ) : instances.length === 0 ? (
         <Flex
           direction="column"
@@ -325,18 +321,26 @@ export function ConnectorDetailsLayout({
           gap="2"
           style={{ paddingTop: 80 }}
         >
-          <MaterialIcon name="hub" size={48} color="var(--gray-9)" />
+          <MaterialIcon name="hub" size={48} color="var(--gray-11)" />
           <Text size="2" style={{ color: 'var(--gray-11)' }}>
             {t('workspace.connectors.noInstances')}
           </Text>
         </Flex>
       ) : (
-        <Flex direction="column" gap="4">
+        // Two cards per row once there is room for both; one on narrow screens.
+        <Box
+          style={{
+            display: 'grid',
+            gridTemplateColumns: 'repeat(auto-fill, minmax(min(100%, 480px), 1fr))',
+            gap: 'var(--space-4)',
+          }}
+        >
           {instances.map((instance) => (
             <InstanceCard
-              key={`${instance._key}-${instance.isAuthenticated ? '1' : '0'}`}
+              // Keyed by id alone: turning sync on also authenticates the instance, and a
+              // rebuilt card drops the keyboard focus its switch had.
+              key={instance._key}
               instance={instance}
-              scope={scope}
               config={instance._key ? instanceConfigs?.[instance._key] : undefined}
               onManage={onManageInstance}
               onToggleSyncActive={onToggleSyncActive}
@@ -350,7 +354,7 @@ export function ConnectorDetailsLayout({
               renderExtraActions={renderInstanceActions}
             />
           ))}
-        </Flex>
+        </Box>
       )}
     </Flex>
   );

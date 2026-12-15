@@ -2,6 +2,7 @@ from typing import Optional
 
 from app.config.configuration_service import ConfigurationService
 from app.config.constants.arangodb import EventTypes
+from app.connectors.core.sync.run_context import get_run_sync_id
 from app.services.messaging.config import Topic
 from app.services.messaging.interface.producer import IMessagingProducer
 from app.utils.time_conversion import get_epoch_timestamp_in_ms
@@ -45,7 +46,10 @@ class KafkaService:
         """Publish a Mongo notification-shaped document to the notification topic/stream."""
         try:
             await self._ensure_producer()
-            key = f"{notification.get('type')}-{get_epoch_timestamp_in_ms()}"
+            payload = notification.get("payload")
+            inner = payload.get("notification") if isinstance(payload, dict) else None
+            source = inner if isinstance(inner, dict) else notification
+            key = f"{source.get('type')}-{get_epoch_timestamp_in_ms()}"
             return await self._producer.send_message(  # type: ignore
                 topic=Topic.NOTIFICATION.value,
                 message=notification,
@@ -61,7 +65,12 @@ class KafkaService:
 
     @staticmethod
     def _event_key(event: dict) -> str:
-        record_id = event.get("payload", {}).get("recordId")
+        payload = event.get("payload", {})
+        # A membership refresh is keyed by its virtual record, as the sync that moves a record publishes it, so that two refreshes of one
+        # record keep their order wherever the broker routes by key.
+        if event.get("eventType") == EventTypes.SYNC_VECTOR_MEMBERSHIP.value and payload.get("virtualRecordId"):
+            return str(payload["virtualRecordId"])
+        record_id = payload.get("recordId")
         return str(record_id) if record_id else str(event.get("timestamp", ""))
 
     async def publish_events(self, topic: str, events: list[dict]) -> list[bool]:
@@ -126,6 +135,7 @@ class KafkaService:
                     "sourceCreatedAtTimestamp": event_data.get(
                         "createdAtSourceTimestamp"
                     ),
+                    "runSyncId": event_data.get("runSyncId") or get_run_sync_id(),
                 },
             }
 

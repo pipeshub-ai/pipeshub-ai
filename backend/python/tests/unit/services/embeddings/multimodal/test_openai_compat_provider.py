@@ -51,7 +51,7 @@ class TestOpenAICompatMultimodalProvider:
         )
         client = _client(_response({"data": [{"index": 0, "embedding": [0.1, 0.2]}]}))
 
-        with patch("httpx.AsyncClient", return_value=client):
+        with patch("app.services.embeddings.multimodal.openai_compat_provider.guarded_async_client", return_value=client):
             results = await provider.embed_images(["aW1hZ2U="])
 
         assert [r.embedding for r in results] == [[0.1, 0.2]]
@@ -69,7 +69,7 @@ class TestOpenAICompatMultimodalProvider:
         )
         client = _client(_response({"data": [{"index": 0, "embedding": [0.5]}]}))
 
-        with patch("httpx.AsyncClient", return_value=client):
+        with patch("app.services.embeddings.multimodal.openai_compat_provider.guarded_async_client", return_value=client):
             await provider.embed_images(["data:image/png;base64,aW1hZ2U="])
 
         assert client.post.await_args.kwargs["json"]["input"] == [
@@ -90,7 +90,7 @@ class TestOpenAICompatMultimodalProvider:
             _response({"data": [{"index": 0, "embedding": [0.1, 0.2]}]}),
         )
 
-        with patch("httpx.AsyncClient", return_value=client):
+        with patch("app.services.embeddings.multimodal.openai_compat_provider.guarded_async_client", return_value=client):
             results = await provider.embed_images(["aW1hZ2U="])
 
         assert [r.embedding for r in results] == [[0.1, 0.2]]
@@ -109,7 +109,7 @@ class TestOpenAICompatMultimodalProvider:
         )
         client = _client(*[_response({}, raises=RuntimeError("boom"))] * 3)
 
-        with patch("httpx.AsyncClient", return_value=client):
+        with patch("app.services.embeddings.multimodal.openai_compat_provider.guarded_async_client", return_value=client):
             results = await provider.embed_images(["aW1hZ2U=", "b3RoZXI="])
 
         assert [r.index for r in results] == [0, 1]
@@ -129,7 +129,7 @@ class TestOpenAICompatMultimodalProvider:
             {"index": 0, "embedding": [0.0]},
         ]}))
 
-        with patch("httpx.AsyncClient", return_value=client):
+        with patch("app.services.embeddings.multimodal.openai_compat_provider.guarded_async_client", return_value=client):
             results = await provider.embed_images(["aW1hZ2Uw", "aW1hZ2Ux"])
 
         assert [(r.index, r.embedding) for r in results] == [(0, [0.0]), (1, [1.0])]
@@ -143,7 +143,7 @@ class TestOpenAICompatMultimodalProvider:
         )
         client = _client(_response({"data": [{"index": 0, "embedding": [0.1]}]}))
 
-        with patch("httpx.AsyncClient", return_value=client):
+        with patch("app.services.embeddings.multimodal.openai_compat_provider.guarded_async_client", return_value=client):
             results = await provider.embed_images(["aW1hZ2Uw", "aW1hZ2Ux"])
 
         assert [r.index for r in results] == [0, 1]
@@ -157,7 +157,7 @@ class TestOpenAICompatMultimodalProvider:
         )
         client = _client(_response({"data": []}))
 
-        with patch("httpx.AsyncClient", return_value=client):
+        with patch("app.services.embeddings.multimodal.openai_compat_provider.guarded_async_client", return_value=client):
             results = await provider.embed_images(["not valid base64!!"])
 
         assert results[0].error == "invalid image data"
@@ -179,7 +179,61 @@ class TestOpenAICompatMultimodalProvider:
         client.__aenter__ = AsyncMock(return_value=client)
         client.__aexit__ = AsyncMock(return_value=False)
 
-        with patch("httpx.AsyncClient", return_value=client):
+        with patch("app.services.embeddings.multimodal.openai_compat_provider.guarded_async_client", return_value=client):
             results = await provider.embed_images(images)
 
         assert sorted(r.index for r in results) == list(range(20))
+
+
+@pytest.mark.asyncio
+async def test_a_throttled_input_request_is_raised_not_answered_by_a_burst_of_fallback_requests() -> None:
+    import httpx
+
+    provider = OpenAICompatMultimodalProvider(base_url="http://embedding.test/v1", api_key="k", model_name="m")
+    request = httpx.Request("POST", "http://embedding.test/v1/embeddings")
+    throttled = httpx.HTTPStatusError("429", request=request, response=httpx.Response(429, request=request))
+    client = _client(_response({}, raises=throttled))
+
+    with patch("app.services.embeddings.multimodal.openai_compat_provider.guarded_async_client", return_value=client):
+        with pytest.raises(httpx.HTTPStatusError):
+            await provider.embed_images(["aW1hZ2U=", "aW1hZ2U="])
+
+    client.post.assert_awaited_once()  # no one-image `messages` requests behind the 429
+
+
+@pytest.mark.asyncio
+async def test_a_throttled_batch_cancels_the_other_batches_before_the_429_goes_on() -> None:
+    import asyncio
+
+    import httpx
+
+    provider = OpenAICompatMultimodalProvider(base_url="http://embedding.test/v1", api_key="k", model_name="m")
+    request = httpx.Request("POST", "http://embedding.test/v1/embeddings")
+    throttled = httpx.HTTPStatusError("429", request=request, response=httpx.Response(429, request=request))
+    other_started, other_cancelled = asyncio.Event(), asyncio.Event()
+
+    calls = []
+
+    async def post(*_args: object, **_kwargs: object) -> object:
+        calls.append(1)
+        if len(calls) == 1:  # the first batch is answered 429 once the other is sending
+            await other_started.wait()
+            return _response({}, raises=throttled)
+        other_started.set()
+        try:
+            await asyncio.Event().wait()  # the second batch's request is still in flight
+        except asyncio.CancelledError:
+            other_cancelled.set()
+            raise
+
+    client = AsyncMock()
+    client.post.side_effect = post
+    client.__aenter__ = AsyncMock(return_value=client)
+    client.__aexit__ = AsyncMock(return_value=False)
+    images = [f"aW1hZ2U{i}" for i in range(32)]  # two batches of 16
+
+    with patch("app.services.embeddings.multimodal.openai_compat_provider.guarded_async_client", return_value=client):
+        with pytest.raises(httpx.HTTPStatusError):
+            await asyncio.wait_for(provider.embed_images(images), 10)
+
+    assert other_cancelled.is_set(), "the other batch was left sending after the 429 went on"

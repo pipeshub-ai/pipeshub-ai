@@ -15,13 +15,13 @@ from __future__ import annotations
 
 from pathlib import Path
 
-import yaml
-
 from app.models.entities import Record
+from app.schema.arango.documents import record_schema
+from app.services.graph_db.common.utils import INTERNAL_RECORD_FIELDS
+from tests.support.openapi_spec import openapi_spec
 from tests.unit.models.test_entities import _record_kwargs
 
 _REPO = Path(__file__).resolve().parents[5]
-_SPEC = _REPO / "backend/nodejs/apps/src/modules/api-docs/pipeshub-openapi.yaml"
 
 # The stored record keys its document `_key`; the API returns the same value as
 # `id`. That is the one rename between the two shapes.
@@ -29,7 +29,7 @@ _STORED_ONLY = {"_key"}
 
 
 def _spec_record_properties() -> set[str]:
-    spec = yaml.safe_load(_SPEC.read_text())
+    spec = openapi_spec()
     record = spec["components"]["schemas"]["GetRecordByIdResponseSchema"]["properties"]["record"]
     assert record.get("additionalProperties") is False, (
         "this test only matters while the schema rejects unknown fields"
@@ -48,12 +48,22 @@ def _model_record_keys() -> set[str]:
     The optional fields are populated so those branches are taken; a key that
     only appears for some records still has to be in the schema.
     """
-    record = Record(**_record_kwargs(queued_at=1, root_record_group_id="rg-root"))
+    record = Record(**_record_kwargs(
+        queued_at=1,
+        root_record_group_id="rg-root",
+        first_queued_at=1,
+        indexing_attempts=1,
+        strand_republish=True,
+    ))
     return set(record.to_arango_base_record())
 
 
 def test_the_spec_knows_every_field_a_record_carries() -> None:
-    missing = sorted(_model_record_keys() - _STORED_ONLY - _spec_record_properties())
+    # The fields the endpoint leaves out never reach the response, so the spec
+    # does not describe them (test_the_fields_the_record_endpoint_leaves_out...).
+    missing = sorted(
+        _model_record_keys() - _STORED_ONLY - INTERNAL_RECORD_FIELDS - _spec_record_properties()
+    )
     assert missing == [], (
         "these are on the record but not in GetRecordByIdResponseSchema, so the "
         "response-validation tests will reject them: " + ", ".join(missing)
@@ -69,3 +79,62 @@ def test_the_rename_this_test_allows_is_still_real() -> None:
     assert _STORED_ONLY <= _model_record_keys(), (
         "the model no longer writes " + ", ".join(sorted(_STORED_ONLY - _model_record_keys()))
     )
+
+
+# Fields the records collection declares that the spec does not describe.
+# Each one fails the response-validation tests on any record that has it, so
+# this list should only shrink; it exists so that a new field fails here instead.
+#
+# These three are left on purpose: the SQL connectors write a table's row count
+# and a view's definition and source tables to the table's or view's own
+# document (`sqlTables`, `sqlViews`), never to the record, so no record carries
+# them. If something starts writing them to the record, describe them in the
+# spec then.
+_UNDOCUMENTED_STORED_FIELDS = frozenset({
+    "definition",
+    "rowCount",
+    "sourceTables",
+})
+
+
+def _stored_record_fields() -> set[str]:
+    """Every field the records collection accepts.
+
+    Services other than the model write fields onto a record (the indexing
+    pipeline writes `contentRev` with the status), so the model alone does not
+    cover what the API returns. The strict ArangoDB schema has to declare all
+    of them, whichever backend is running.
+    """
+    return set(record_schema["rule"]["properties"])
+
+
+def test_the_spec_knows_every_field_the_records_collection_stores() -> None:
+    missing = sorted(
+        _stored_record_fields()
+        - _STORED_ONLY
+        - _UNDOCUMENTED_STORED_FIELDS
+        - INTERNAL_RECORD_FIELDS
+        - _spec_record_properties()
+    )
+    assert missing == [], (
+        "the records collection stores these but GetRecordByIdResponseSchema does "
+        "not describe them, so the response-validation tests will reject any "
+        "record that has one: " + ", ".join(missing)
+    )
+
+
+def test_the_undocumented_list_holds_only_real_gaps() -> None:
+    stale = sorted(
+        (_UNDOCUMENTED_STORED_FIELDS & (_spec_record_properties() | INTERNAL_RECORD_FIELDS))
+        | (_UNDOCUMENTED_STORED_FIELDS - _stored_record_fields())
+    )
+    assert stale == [], "remove from _UNDOCUMENTED_STORED_FIELDS: " + ", ".join(stale)
+
+
+def test_the_fields_the_record_endpoint_leaves_out_are_stored_and_undocumented() -> None:
+    """A field the endpoint strips but the spec describes would be documented
+    and never returned; one the collection does not store is a stale entry."""
+    documented = sorted(INTERNAL_RECORD_FIELDS & _spec_record_properties())
+    assert documented == [], "documented but left out of the response: " + ", ".join(documented)
+    unknown = sorted(INTERNAL_RECORD_FIELDS - _stored_record_fields())
+    assert unknown == [], "not a records collection field: " + ", ".join(unknown)

@@ -128,13 +128,7 @@ async def _write_credentials_to_redis(
         existing_config: dict = {}
         raw = await client.get(redis_key)
         if raw:
-            try:
-                encrypted_str = json.loads(raw.decode("utf-8"))
-            except (json.JSONDecodeError, UnicodeDecodeError) as exc:
-                raise RuntimeError(
-                    f"Existing Redis KV config for connector {connector_id!r} is not valid JSON. "
-                    "Aborting to prevent data loss."
-                ) from exc
+            encrypted_str = _stored_ciphertext(raw, "Redis", connector_id)
             try:
                 existing_config = json.loads(_decrypt(key_bytes, encrypted_str))
             except Exception as exc:
@@ -166,6 +160,27 @@ async def _write_credentials_to_redis(
         await client.aclose()
 
     logger.info("Wrote OAuth credentials to Redis for connector %s", connector_id)
+
+
+def _stored_ciphertext(raw: bytes, store: str, connector_id: str) -> str:
+    """The encrypted text of a stored config. The app now keeps it as its own text (iv:ciphertext:tag); entries written
+    before that hold it JSON-encoded, with the quotes. Both forms are read, as the app reads them."""
+    try:
+        text = raw.decode("utf-8")
+    except UnicodeDecodeError as exc:
+        raise RuntimeError(
+            f"Existing {store} KV config for connector {connector_id!r} is not text. Aborting to prevent data loss."
+        ) from exc
+    try:
+        value = json.loads(text)
+    except json.JSONDecodeError:
+        return text
+    if isinstance(value, str):
+        return value
+    raise RuntimeError(
+        f"Existing {store} KV config for connector {connector_id!r} is not an encrypted value. "
+        "Aborting to prevent data loss."
+    )
 
 
 def _write_credentials_to_etcd(
@@ -212,13 +227,7 @@ def _write_credentials_to_etcd(
     existing_config: dict = {}
     raw, _ = client.get(path)
     if raw:
-        try:
-            encrypted_str = json.loads(raw.decode("utf-8"))
-        except (json.JSONDecodeError, UnicodeDecodeError) as exc:
-            raise RuntimeError(
-                f"Existing etcd KV config for connector {connector_id!r} is not valid JSON. "
-                "Aborting to prevent data loss."
-            ) from exc
+        encrypted_str = _stored_ciphertext(raw, "etcd", connector_id)
         try:
             existing_config = json.loads(_decrypt(key_bytes, encrypted_str))
         except Exception as exc:
@@ -238,6 +247,44 @@ def _write_credentials_to_etcd(
     serialized = json.dumps(encrypted).encode("utf-8")
     client.put(path, serialized)
     logger.info("Wrote OAuth credentials to etcd for connector %s", connector_id)
+
+
+async def delete_backend_kv_key(path: str) -> None:
+    """Delete ``path`` from the KV store the backend reads (not the test-only namespace the
+    ``config_service`` fixture writes to), and tell the backend to drop its cached copy."""
+    kv_type = os.getenv("KV_STORE_TYPE", "redis").lower()
+    if kv_type == "etcd":
+        import etcd3
+
+        host, _, port = os.getenv("ETCD_URL", "localhost:2379").split("://")[-1].partition(":")
+        client = etcd3.client(host=host, port=int(port or 2379),
+                              user=os.getenv("ETCD_USERNAME") or None, password=os.getenv("ETCD_PASSWORD") or None)
+        client.delete(path)
+        return
+    if kv_type != "redis":
+        raise ValueError(f"Unsupported KV_STORE_TYPE: {kv_type!r}. Expected 'redis' or 'etcd'.")
+    from app.services.redis.config import ClientOptions, RedisConnectionConfig
+    from app.services.redis.connection_provider_factory import (
+        get_prepared_redis_provider,
+    )
+
+    provider = await get_prepared_redis_provider(
+        RedisConnectionConfig.from_host_port(
+            host=os.getenv("REDIS_HOST", "localhost"),
+            port=int(os.getenv("REDIS_PORT", "6379")),
+            password=os.getenv("REDIS_PASSWORD") or None,
+            db=int(os.getenv("REDIS_DB", "0")),
+        )
+    )
+    client = provider.create_client(ClientOptions(decode_responses=False))
+    ns = provider.key_namespace
+    ns_prefix = f"{ns}:" if ns else ""
+    try:
+        # The backend's prefix (compose: REDIS_KV_PREFIX, default pipeshub:kv:), as _write_credentials_to_redis uses.
+        await client.delete(f"{ns_prefix}{os.getenv('REDIS_KV_PREFIX', 'pipeshub:kv:')}{path}")
+        await client.publish(f"{ns_prefix}{_CACHE_INVALIDATION_CHANNEL}", path)
+    finally:
+        await client.aclose()
 
 
 async def _write_credentials_to_kv(
@@ -269,23 +316,25 @@ def exchange_refresh_token(
     refresh_token: str,
     *,
     timeout: int = 30,
+    basic_auth: bool = False,
 ) -> tuple[str, str]:
     """Exchange a refresh token for a fresh access token.
 
     Returns ``(access_token, new_refresh_token)``.  When the provider does not
     rotate refresh tokens the original *refresh_token* is returned unchanged.
+    ``basic_auth`` sends the client credentials in a Basic header rather than the
+    body, for providers such as Notion that refuse them in the body.
 
     Raises :class:`RuntimeError` if the exchange fails or the response does not
     contain an ``access_token``.
     """
+    data = {"grant_type": "refresh_token", "refresh_token": refresh_token}
+    if not basic_auth:
+        data.update(client_id=client_id, client_secret=client_secret)
     resp = requests.post(
         token_url,
-        data={
-            "grant_type": "refresh_token",
-            "client_id": client_id,
-            "client_secret": client_secret,
-            "refresh_token": refresh_token,
-        },
+        data=data,
+        auth=(client_id, client_secret) if basic_auth else None,
         timeout=timeout,
     )
     if not resp.ok:
@@ -308,6 +357,23 @@ def exchange_refresh_token(
     return access_token, new_refresh_token
 
 
+async def inject_connector_credentials(
+    connector_id: str,
+    access_token: str,
+    refresh_token: str,
+) -> None:
+    """Store an OAuth token pair for a connector exactly as the auth flow would.
+
+    For tests that need credentials the provider will reject (a revoked or
+    garbage refresh token) without touching the real token in
+    ``.env.refresh_tokens``. Requires ``SECRET_KEY`` and the KV store env vars.
+    """
+    secret_key = os.getenv("SECRET_KEY")
+    if not secret_key:
+        raise ValueError("SECRET_KEY is not set.")
+    await _write_credentials_to_kv(connector_id, access_token, refresh_token, _derive_key(secret_key))
+
+
 async def authenticate_connector_with_refresh_token(
     connector_id: str,
     refresh_token_env_var: str,
@@ -316,9 +382,10 @@ async def authenticate_connector_with_refresh_token(
     client_secret_env_var: str,
     *,
     env_file: Optional[Path] = None,
-) -> None:
+    basic_auth: bool = False,
+) -> str:
     """Exchange a stored refresh token for fresh OAuth credentials and inject
-    them directly into the backend KV store.
+    them directly into the backend KV store; return the access token.
 
     The function is intentionally generic — all provider-specific values
     (token_url, env var names) are supplied by the caller.  Only the
@@ -337,6 +404,7 @@ async def authenticate_connector_with_refresh_token(
             e.g. ``"JIRA_CLIENT_SECRET"``.
         env_file: Path to the refresh-tokens file.
             Defaults to ``integration-tests/.env.refresh_tokens``.
+        basic_auth: Send the client credentials in a Basic header (Notion).
 
     After this function returns the connector has valid credentials in the KV
     store.  The next ``toggle_sync`` call will call ``init()`` +
@@ -375,7 +443,7 @@ async def authenticate_connector_with_refresh_token(
         "Exchanging refresh token for connector %s via %s", connector_id, token_url
     )
     access_token, new_refresh_token = exchange_refresh_token(
-        token_url, client_id, client_secret, refresh_token
+        token_url, client_id, client_secret, refresh_token, basic_auth=basic_auth
     )
 
     key_bytes = _derive_key(secret_key)
@@ -395,6 +463,7 @@ async def authenticate_connector_with_refresh_token(
         "toggle_sync will complete authentication.",
         connector_id,
     )
+    return access_token
 
 
 def _run_blocking(coro: Coroutine[Any, Any, None]) -> None:

@@ -1,11 +1,22 @@
 'use client';
 
 import { create } from 'zustand';
+import { resetStoreOnSessionEnd } from '@/lib/api/session-cache';
 import type { AttachmentRef, ChatSettings } from '@/chat/types';
+import type { ComposerSendExtra } from '@/chat/chat-extension';
+import type { MentionNode } from '@/chat/utils/node-mentions';
 
 // ─────────────────────────────────────────────────────────
 // Types
 // ─────────────────────────────────────────────────────────
+
+/** A node of the knowledge hierarchy to scope the chat to. */
+export interface PendingChatNode {
+  id: string;
+  name: string;
+  nodeType: string;
+  connector: string;
+}
 
 /**
  * Page-specific context that the host page can attach to a pending chat.
@@ -14,6 +25,8 @@ import type { AttachmentRef, ChatSettings } from '@/chat/types';
 export interface ChatWidgetPageContext {
   /** Collections to scope the chat to (KB IDs + display names) */
   collections?: Array<{ id: string; name: string }>;
+  /** Rows ticked on the host page; they replace what the composer had selected. */
+  selectedNodes?: PendingChatNode[];
   /** Specific record IDs selected by the user */
   selectedRecordIds?: string[];
   /** Human-readable source label (e.g., "Engineering" collection) */
@@ -30,10 +43,17 @@ export interface ChatWidgetPageContext {
  * ready to be forwarded to the runtime.
  */
 export interface PendingChatContext {
-  /** The user's message text */
+  /** The user's message text; empty when the page hands over only a selection. */
   message: string;
   /** Server-assigned refs for attachments uploaded by the widget. */
   attachments?: AttachmentRef[];
+  /**
+   * What the composer's send carried besides the text (the agents and people it `@`-mentions). The message keeps
+   * their tokens; without this the chat page sends them as text the server makes inert, and nobody is mentioned.
+   */
+  extra?: ComposerSendExtra;
+  /** Sources the message names with `@`: they scope the question, and the sent question shows them as chips. */
+  mentions?: MentionNode[];
   /** Chat settings snapshot (mode, queryMode, agentStrategy) */
   settings?: Partial<ChatSettings>;
   /** Page-specific context (collections, selected records, etc.) */
@@ -72,3 +92,6 @@ export const usePendingChatStore = create<PendingChatStore>((set, get) => ({
     return current;
   },
 }));
+
+// A message handed over but not yet sent must not be sent by the next person to sign in.
+resetStoreOnSessionEnd(usePendingChatStore);

@@ -20,6 +20,11 @@ import { configPaths } from '../../../../src/modules/configuration_manager/paths
 import { CONFIG_SECRET_PLACEHOLDER } from '../../../../src/modules/configuration_manager/utils/maskConfigSecrets';
 import { Users } from '../../../../src/modules/user_management/schema/users.schema';
 import { UserActivities } from '../../../../src/modules/auth/schema/userActivities.schema';
+import {
+  CONFIG_ROUTER_SPEC,
+  identityControlViolations,
+  routeChains,
+} from '../../../helpers/session-only-routes';
 
 // Every configuration route has to say who may call it. A route added without
 // userAdminCheck would let any signed-in member read or change workspace
@@ -29,6 +34,9 @@ import { UserActivities } from '../../../../src/modules/auth/schema/userActiviti
 // returns nothing a member must not see. GET /web-search masks API keys for
 // members; the HTTP test below checks it.
 const MEMBER_ROUTES = new Set([
+  // A person approves linking their own Slack identity (ADR-SLACKID-01).
+  'POST /slack-bot/identity-links/requests/inspect',
+  'POST /slack-bot/identity-links/requests/decide',
   'GET /smtpConfig/status',
   'GET /platform/feature-flags/effective',
   'GET /ai-models/available/:modelType',
@@ -36,6 +44,10 @@ const MEMBER_ROUTES = new Set([
   'GET /connectorPublicUrl',
   'GET /web-search',
 ]);
+
+// Routes anyone may call, with no session. Each returns only a value the
+// caller could already learn without signing in.
+const PUBLIC_ROUTES = new Set(['GET /public/desktopFrontendUrl']);
 
 interface RouteLayer {
   route?: {
@@ -67,6 +79,7 @@ describe('Configuration manager routes: who may call them', () => {
     next();
   };
   let routes: InspectedRoute[];
+  let router: ReturnType<typeof createConfigurationManagerRouter>;
 
   before(() => {
     const container = new Container();
@@ -81,9 +94,8 @@ describe('Configuration manager routes: who may call them', () => {
       authenticate,
       scopedTokenValidator: () => serviceTokenCheck,
     });
-    container.bind('SamlController').toConstantValue({});
 
-    const router = createConfigurationManagerRouter(container);
+    router = createConfigurationManagerRouter(container);
     routes = (router.stack as unknown as RouteLayer[]).flatMap((layer) => {
       const route = layer.route;
       if (!route) return [];
@@ -96,14 +108,23 @@ describe('Configuration manager routes: who may call them', () => {
   });
 
   const isInternal = (r: InspectedRoute) => r.path.startsWith('/internal/');
+  const isPublic = (r: InspectedRoute) => PUBLIC_ROUTES.has(r.id);
   const memberMayCall = (r: InspectedRoute) => MEMBER_ROUTES.has(r.id);
 
   it('finds the routes it is meant to check', () => {
     expect(routes.length).to.be.greaterThan(60);
     const ids = routes.map((r) => r.id);
-    for (const id of MEMBER_ROUTES) {
+    for (const id of [...MEMBER_ROUTES, ...PUBLIC_ROUTES]) {
       expect(ids, id).to.include(id);
     }
+  });
+
+  it('keeps every public route under /public/ and every /public/ route on the list', () => {
+    const misplaced = routes
+      .filter((r) => isPublic(r) !== r.path.startsWith('/public/'))
+      .map((r) => r.id);
+
+    expect(misplaced).to.deep.equal([]);
   });
 
   it('checks the service token first on every internal route, and never takes a user session', () => {
@@ -117,7 +138,7 @@ describe('Configuration manager routes: who may call them', () => {
 
   it('puts every other route behind a signed-in user', () => {
     const open = routes
-      .filter((r) => !isInternal(r))
+      .filter((r) => !isInternal(r) && !isPublic(r))
       .filter((r) => r.handlers[0] !== authenticate)
       .map((r) => r.id);
 
@@ -126,11 +147,21 @@ describe('Configuration manager routes: who may call them', () => {
 
   it('requires an admin on every user route except the listed member routes', () => {
     const missingAdmin = routes
-      .filter((r) => !isInternal(r) && !memberMayCall(r))
+      .filter((r) => !isInternal(r) && !isPublic(r) && !memberMayCall(r))
       .filter((r) => !r.handlers.includes(userAdminCheck))
       .map((r) => r.id);
 
     expect(missingAdmin).to.deep.equal([]);
+  });
+
+  it('takes an interactive session only on every route in the identity-control class', () => {
+    expect(
+      identityControlViolations(
+        routeChains(router),
+        CONFIG_ROUTER_SPEC,
+        authenticate,
+      ),
+    ).to.deep.equal([]);
   });
 
   it('checks for an admin before the handler that does the work', () => {
@@ -209,8 +240,8 @@ describe('GET /configurationManager/web-search over HTTP', () => {
   beforeEach(async () => {
     savedSecretKey = process.env.SECRET_KEY;
     savedHideSecrets = process.env.HIDE_SECRET_CONFIG;
-    process.env.SECRET_KEY = process.env.SECRET_KEY || 'cm-web-search-secret';
-    delete process.env.HIDE_SECRET_CONFIG;
+    process.env.SECRET_KEY = process.env.SECRET_KEY || 'bebe4bcfae5282d8e801761bb8acf01feb1080daa1d12f0fb516bb12861487e6';
+    process.env.HIDE_SECRET_CONFIG = 'false';
 
     const cmConfig = loadConfigurationManagerConfig();
     const sealed = EncryptionService.getInstance(cmConfig.algorithm, cmConfig.secretKey).encrypt(
@@ -244,7 +275,6 @@ describe('GET /configurationManager/web-search over HTTP', () => {
     container
       .bind('AuthMiddleware')
       .toConstantValue(new AuthMiddleware(logger, new AuthTokenService(JWT_SECRET, SCOPED_SECRET)));
-    container.bind('SamlController').toConstantValue({});
 
     const app = express();
     app.use(express.json());
@@ -271,11 +301,10 @@ describe('GET /configurationManager/web-search over HTTP', () => {
     expect(asMember.status).to.equal(200);
     expect(asMember.raw).to.not.include('real-key');
     expect(asMember.providers.map((p) => [p.provider, p.isDefault])).to.deep.equal([
-      ['duckduckgo', false],
       ['serper', true],
       ['tavily', false],
     ]);
-    expect(asMember.providers.slice(1).map((p) => p.configuration.apiKey)).to.deep.equal([
+    expect(asMember.providers.map((p) => p.configuration.apiKey)).to.deep.equal([
       CONFIG_SECRET_PLACEHOLDER,
       CONFIG_SECRET_PLACEHOLDER,
     ]);
@@ -283,7 +312,7 @@ describe('GET /configurationManager/web-search over HTTP', () => {
     const asAdmin = await listProviders(sessionFor(admin));
 
     expect(asAdmin.status).to.equal(200);
-    expect(asAdmin.providers.slice(1).map((p) => p.configuration.apiKey)).to.deep.equal([
+    expect(asAdmin.providers.map((p) => p.configuration.apiKey)).to.deep.equal([
       'serper-real-key',
       'tavily-real-key',
     ]);

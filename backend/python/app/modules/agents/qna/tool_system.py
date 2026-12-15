@@ -13,6 +13,7 @@ import json
 import logging
 
 from app.modules.agents.qna.chat_state import ChatState
+from app.utils.env_flags import PIPESHUB_ENABLE_CODE_EXECUTION, env_flag
 
 logger = logging.getLogger(__name__)
 
@@ -59,21 +60,23 @@ def code_execution_enabled(state: ChatState) -> bool:
     1. ``state["enable_code_execution"]`` — per-request override
     2. ``PIPESHUB_ENABLE_CODE_EXECUTION`` env var
     3. Default: ``True``
+
+    If the request's override cannot be read, code execution is treated as
+    disabled: an outage in flag resolution must not switch it on. A malformed
+    env value is the matrix's one parse refusing it (``InvalidEnvFlag``); the
+    service already refused to start on it.
     """
-    state_flag = state.get("enable_code_execution")
+    try:
+        state_flag = state.get("enable_code_execution")
+    except Exception:
+        logger.warning(
+            "code_execution_enabled: could not resolve the flag; treating code execution as disabled",
+            exc_info=True,
+        )
+        return False
     if isinstance(state_flag, bool):
         return state_flag
-
-    import os as _os
-    env_val = _os.environ.get("PIPESHUB_ENABLE_CODE_EXECUTION")
-    if env_val is not None:
-        raw = env_val.strip().lower()
-        if raw in {"1", "true", "yes", "on"}:
-            return True
-        if raw in {"0", "false", "no", "off"}:
-            return False
-
-    return True
+    return env_flag(PIPESHUB_ENABLE_CODE_EXECUTION)
 
 
 def get_tool_results_summary(state: ChatState) -> str:

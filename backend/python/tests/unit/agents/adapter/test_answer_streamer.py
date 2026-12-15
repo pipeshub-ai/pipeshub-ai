@@ -12,6 +12,7 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 from app.agent_loop_lib.events.base import AgentEvent, EventType, RunContext
+from app.agent_loop_lib.tools.builtin.planning.final_answer import FinalAnswerTool
 from app.agents.agent_loop.answer_streamer import TerminalAnswerStreamer
 from app.agents.agent_loop.hooks.citations import CitationCollector
 from tests.unit.agents.adapter.conftest import make_context
@@ -189,6 +190,50 @@ class TestToolCallPreambleClearing:
         assert sink.events == []
 
 
+class TestReplySentBackForAnotherTry:
+    """A POST_MODEL hook can send a text-only reply back (`recovery_message`),
+    and the next turn starts over. That reply was already on screen."""
+
+    async def test_the_old_reply_is_cleared_when_the_next_turn_calls_a_tool(self) -> None:
+        streamer, sink = _make_streamer()
+
+        await streamer.on_event(_event(EventType.TEXT_MESSAGE_START))
+        await streamer.on_event(_event(EventType.TEXT_MESSAGE_CONTENT, {"delta": "Which warehouse do you mean?"}))
+        await streamer.on_event(_event(EventType.TEXT_MESSAGE_END))
+        await streamer.on_event(_event(EventType.TEXT_MESSAGE_START))
+        await streamer.on_event(_event(EventType.TOOL_CALL_START, {"tool": "knowledgegraph__search"}))
+
+        assert sink.events[-1]["data"]["accumulated"] == ""
+        assert len(sink.events) == 2
+
+    async def test_the_old_reply_is_replaced_when_the_next_turn_answers_in_text(self) -> None:
+        streamer, sink = _make_streamer()
+
+        await streamer.on_event(_event(EventType.TEXT_MESSAGE_START))
+        await streamer.on_event(_event(EventType.TEXT_MESSAGE_CONTENT, {"delta": "First draft."}))
+        await streamer.on_event(_event(EventType.TEXT_MESSAGE_START))
+        await streamer.on_event(_event(EventType.TEXT_MESSAGE_CONTENT, {"delta": "Second draft."}))
+        await streamer.on_event(_event(EventType.TOOL_CALL_START, {"tool": "knowledgegraph__search"}))
+        await streamer.on_event(_event(EventType.TOOL_CALL_START, {"tool": "knowledgegraph__fetch_record"}))
+
+        assert [e["data"]["accumulated"] for e in sink.events] == ["First draft.", "Second draft.", ""]
+
+    async def test_the_old_reply_is_cleared_when_the_next_turn_starts_a_streaming_terminal_tool(self) -> None:
+        """The terminal tool streams its answer through text deltas, so its start
+        drops only carried text; the old reply must still go, even when the tool
+        streams no text."""
+        streamer, sink = _make_streamer()
+        with patch(
+            "app.agent_loop_lib.tools.builtin.planning.final_answer.final_answer_enabled", return_value=True,
+        ):
+            await streamer.on_event(_event(EventType.TEXT_MESSAGE_START))
+            await streamer.on_event(_event(EventType.TEXT_MESSAGE_CONTENT, {"delta": "Which aisle do you mean?"}))
+            await streamer.on_event(_event(EventType.TEXT_MESSAGE_START))
+            await streamer.on_event(_event(EventType.TOOL_CALL_START, {"tool": FinalAnswerTool().name}))
+
+        assert [e["data"]["accumulated"] for e in sink.events] == ["Which aisle do you mean?", ""]
+
+
 class TestStreamedAnswerTracking:
     async def test_agent_complete_records_terminal_turn_text(self) -> None:
         streamer, _sink = _make_streamer()
@@ -200,8 +245,38 @@ class TestStreamedAnswerTracking:
 
         assert streamer.streamed_answer == "The answer is 42."
 
+    async def test_cancellation_keeps_partial_text_for_the_stopped_answer(self) -> None:
+        streamer, _sink = _make_streamer()
+
+        await streamer.on_event(_event(EventType.TEXT_MESSAGE_START))
+        await streamer.on_event(_event(EventType.TEXT_MESSAGE_CONTENT, {"delta": "Section 1. "}))
+        await streamer.on_event(_event(EventType.TEXT_MESSAGE_CONTENT, {"delta": "Section 2."}))
+        await streamer.on_event(_event(EventType.CANCELLATION, {"error": "Cancelled"}))
+
+        assert streamer.streamed_answer == "Section 1. Section 2."
+
     async def test_streamed_answer_defaults_to_empty_when_nothing_streamed(self) -> None:
         streamer, _sink = _make_streamer()
+
+        assert streamer.streamed_answer == ""
+
+    async def test_a_stop_keeps_the_turn_still_on_screen(self) -> None:
+        """A stopped run never reaches AGENT_COMPLETE: the text it was showing is its answer so far."""
+        streamer, _sink = _make_streamer()
+
+        await streamer.on_event(_event(EventType.TEXT_MESSAGE_START))
+        await streamer.on_event(_event(EventType.TEXT_MESSAGE_CONTENT, {"delta": "I'll look up the guidance, then"}))
+        await streamer.on_event(_event(EventType.CANCELLATION, {"error": "Cancelled"}))
+
+        assert streamer.streamed_answer == "I'll look up the guidance, then"
+
+    async def test_a_stop_after_a_tool_call_has_no_answer_yet(self) -> None:
+        streamer, _sink = _make_streamer()
+
+        await streamer.on_event(_event(EventType.TEXT_MESSAGE_START))
+        await streamer.on_event(_event(EventType.TEXT_MESSAGE_CONTENT, {"delta": "Let me check that..."}))
+        await streamer.on_event(_event(EventType.TOOL_CALL_START, {"tool": "jira_search"}))
+        await streamer.on_event(_event(EventType.CANCELLATION, {"error": "Cancelled"}))
 
         assert streamer.streamed_answer == ""
 
@@ -369,3 +444,91 @@ class TestConfidenceTrailerHiddenWhileStreaming:
         await streamer.on_event(_event(EventType.AGENT_COMPLETE, {}))
 
         assert streamer.streamed_answer == "Done.\n---\nConfidence: Low"
+
+
+class TestDiscardedModelCall:
+    """A model call that failed mid-stream and is being retried: the text it
+    streamed is taken back so the retry does not show it twice."""
+
+    async def test_discard_clears_the_answer_on_screen(self) -> None:
+        streamer, sink = _make_streamer()
+
+        await streamer.on_event(_event(EventType.TEXT_MESSAGE_START))
+        await streamer.on_event(_event(EventType.TEXT_MESSAGE_CONTENT, {"delta": "The dep"}))
+        await streamer.on_event(_event(EventType.TEXT_MESSAGE_END, {"discarded": True}))
+
+        assert sink.events[-1]["data"]["accumulated"] == ""
+
+        await streamer.on_event(_event(EventType.TEXT_MESSAGE_START))
+        await streamer.on_event(_event(EventType.TEXT_MESSAGE_CONTENT, {"delta": "The deploy broke it."}))
+        await streamer.on_event(_event(EventType.AGENT_COMPLETE))
+
+        assert streamer.streamed_answer == "The deploy broke it."
+
+    async def test_discard_with_nothing_streamed_still_marks_the_answer_in_agui(self) -> None:
+        """The dashboard ignores answer snapshots after `message_discarded`
+        until this marked one, so it is sent even when nothing changed."""
+        context = make_context(protocol="agui")
+        streamer, sink = _make_streamer(context)
+
+        await streamer.on_event(_event(EventType.TEXT_MESSAGE_START))
+        await streamer.on_event(_event(EventType.TEXT_MESSAGE_END, {"discarded": True}))
+
+        ops = {op["path"]: op["value"] for op in sink.events[-1]["data"]["delta"]}
+        assert ops["/discarded"] is True
+        assert ops["/normalizedAnswer"] == ""
+
+    async def test_a_reply_taken_back_after_it_ended_clears_the_answer(self) -> None:
+        """A hook overruled the reply (`ask_in_text_recovery`) once its message had ended."""
+        context = make_context(protocol="agui")
+        streamer, sink = _make_streamer(context)
+
+        await streamer.on_event(_event(EventType.TEXT_MESSAGE_START))
+        await streamer.on_event(_event(EventType.TEXT_MESSAGE_CONTENT, {"delta": "Which report do you mean?"}))
+        await streamer.on_event(_event(EventType.TEXT_MESSAGE_END))
+        await streamer.on_event(_event(EventType.TEXT_MESSAGE_END, {"discarded": True}))
+
+        ops = {op["path"]: op["value"] for op in sink.events[-1]["data"]["delta"]}
+        assert ops["/discarded"] is True
+        assert ops["/normalizedAnswer"] == ""
+
+    async def test_discard_keeps_the_cut_off_reply_a_continuation_carried(self) -> None:
+        streamer, sink = _make_streamer()
+
+        await streamer.on_event(_event(EventType.TEXT_MESSAGE_START))
+        await streamer.on_event(_event(EventType.TEXT_MESSAGE_CONTENT, {"delta": "Part one, "}))
+        await streamer.on_event(_event(EventType.TEXT_MESSAGE_START, {"continues_truncated": True}))
+        await streamer.on_event(_event(EventType.TEXT_MESSAGE_CONTENT, {"delta": "part t"}))
+        await streamer.on_event(_event(EventType.TEXT_MESSAGE_END, {"discarded": True}))
+
+        assert sink.events[-1]["data"]["accumulated"] == "Part one, "
+
+    async def test_discard_drops_reasoning_the_failed_call_streamed(self) -> None:
+        streamer, _sink = _make_streamer()
+
+        await streamer.on_event(_event(EventType.TEXT_MESSAGE_START, {"turn_index": 0}))
+        await streamer.on_event(_event(EventType.REASONING_MESSAGE_START, {"turn_index": 0}))
+        await streamer.on_event(_event(EventType.REASONING_MESSAGE_CONTENT, {"delta": "Closed before the drop."}))
+        await streamer.on_event(_event(EventType.REASONING_MESSAGE_END, {"turn_index": 0}))
+        await streamer.on_event(_event(EventType.TEXT_MESSAGE_END, {"turn_index": 0, "discarded": True}))
+        await streamer.on_event(_event(EventType.TEXT_MESSAGE_START, {"turn_index": 0}))
+        await streamer.on_event(_event(EventType.REASONING_MESSAGE_START, {"turn_index": 0}))
+        await streamer.on_event(_event(EventType.REASONING_MESSAGE_CONTENT, {"delta": "Open at the drop."}))
+        await streamer.on_event(_event(EventType.REASONING_MESSAGE_END, {"turn_index": 0, "discarded": True}))
+        await streamer.on_event(_event(EventType.TEXT_MESSAGE_END, {"turn_index": 0, "discarded": True}))
+
+        assert streamer.reasoning_turns == []
+
+
+class TestDiffBlocksWhileStreaming:
+    def test_closed_diff_block_is_shown_recounted_and_an_open_one_as_written(self) -> None:
+        from app.agents.agent_loop.answer_streamer import resolve_streamed_answer
+
+        collector = CitationCollector(make_context())
+        closed = "```diff\n--- a/f.py\n+++ b/f.py\n@@ -1,7 +1,9 @@\n a\n-b\n+c\n d\n```"
+        shown, _, _ = resolve_streamed_answer(closed, collector, ref_to_url=None, web_records=[])
+        assert "@@ -1,3 +1,3 @@" in shown
+
+        still_streaming = closed[:-3]
+        shown, _, _ = resolve_streamed_answer(still_streaming, collector, ref_to_url=None, web_records=[])
+        assert "@@ -1,7 +1,9 @@" in shown

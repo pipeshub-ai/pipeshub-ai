@@ -1,20 +1,33 @@
 import asyncio
 import logging
-from typing import Any, Tuple
+from typing import Any, Tuple, cast
 
+from langchain_core.embeddings.embeddings import Embeddings
 from langchain_core.language_models.chat_models import BaseChatModel
 
 from app.config.configuration_service import ConfigurationService
 from app.config.constants.service import config_node_constants
-from app.exceptions.indexing_exceptions import DocumentProcessingError
+from app.exceptions.indexing_exceptions import (
+    AISettingsUnavailableError,
+    DocumentProcessingError,
+)
+from app.services.ai_models.decision import DecisionModel, get_decision_model
+from app.services.spend_guard.retry_policy import clamp_retry_after
 from app.utils.aimodels import (
     STTAdapter,
     TTSAdapter,
+    get_default_embedding_model,
+    get_embedding_model,
     get_generator_model,
+    get_generator_model_async,
     get_stt_model,
     get_tts_model,
     is_local_cpu_embedding_provider,
+    rate_limit_of,
 )
+from app.utils.model_placement import model_placement
+from app.utils.run_model_scope import scoped_helper_model, scoped_image_model
+from harness_core.access.errors import AccessPolicyUnavailable
 
 # Users read these as a file's failure reason or a chat error, so each says what to do next.
 LLM_MISSING_FOR_FILE = (
@@ -28,21 +41,295 @@ LLM_MISSING_FOR_CHAT = (
 
 
 class LLMNotConfiguredError(DocumentProcessingError, ValueError):
-    """No language model is configured for the org.
+    """No language model is configured for the org; permanent until an admin adds one, so never retried.
 
     A DocumentProcessingError so indexing passes the message through as the
     record's failure reason instead of prefixing it with "Failed to process document".
     """
 
+    code = "LLM_NOT_CONFIGURED"
+
     def __init__(self, message: str = LLM_MISSING_FOR_FILE) -> None:
         super().__init__(message)
 
 
-async def _load_ai_models(config_service: ConfigurationService) -> dict:
-    """Load the AI models config blob (OSS: org-scoped get_config)."""
-    return await config_service.get_config(
-        config_node_constants.AI_MODELS.value, use_cache=False
-    ) or {}
+class ModelNotAllowedError(LLMNotConfiguredError):
+    """A rule of the org an extension keeps (``ModelPlacementPort``) does not allow the model: nothing was sent to it.
+    Permanent until an admin changes the model or the rule, so never retried; every surface that shows a missing
+    model's message shows this. ``answer_code``: the error answer and run ending the rule names, which the web app
+    words; None: the rule names none, and the refusal reads as a missing model."""
+
+    code = "MODEL_NOT_ALLOWED"
+
+    def __init__(self, message: str = LLM_MISSING_FOR_FILE, *, answer_code: str | None = None) -> None:
+        super().__init__(message)
+        self.answer_code = answer_code
+
+
+class LLMUnavailableError(Exception):
+    """The model provider could not serve the call (unreachable, timing out, overloaded or rate
+    limiting). Transient: the caller waits and tries again without counting a failure."""
+
+    code = "LLM_UNAVAILABLE"
+
+    def __init__(
+        self,
+        message: str = "",
+        *,
+        retry_after: float | None = None,
+        sent: bool = True,
+        trial: bool = False,
+        chargeable: bool = False,
+        pk: str | None = None,
+        size_class: str | None = None,
+        requests: int | None = None,
+        provider: str | None = None,
+        charged: int | None = None,
+    ) -> None:
+        super().__init__(message)
+        # The provider's readable key (class, model, endpoint host), for reasons and notices; never a credential.
+        self.provider = provider
+        # How many requests went on the wire for this outcome (SDK retries and the gateway's own 429 retries
+        # included); the pause budget's "sends" are these. None: one if ``sent``, else none.
+        self.requests = requests if requests is not None else (1 if sent else 0)
+        # Seconds until the provider may serve again, when known (its open circuit's cooldown).
+        # Untrusted when it came from a provider: finite, and never longer than a requeue may park a job.
+        self.retry_after = clamp_retry_after(retry_after)
+        # Whether a request reached the wire. A refusal by an open breaker is not a send, and an
+        # error that does not say is read as one: a paused job must not get free sends.
+        self.sent = sent
+        # The send was a half-open trial (a real request carried for the fleet), never charged to its job.
+        self.trial = trial
+        # A failed send made with the breaker closed while the provider was evidently serving others,
+        # so the job's document is the likely cause: it counts toward the job's charged cap.
+        self.chargeable = chargeable
+        # How many of this outcome's failed sends were charged (each failed attempt is judged on its own); None: one
+        # when ``chargeable``.
+        self.charged = charged if charged is not None else (1 if chargeable else 0)
+        # The provider key digest and size class of the breaker involved, to read its hold ledger.
+        self.pk = pk
+        self.size_class = size_class
+
+
+# Provider SDKs name the same failures differently (openai, anthropic, httpx, google, botocore).
+_UNAVAILABLE_NAME_PARTS = ("Connect", "Timeout", "RateLimit", "Unavailable", "Overloaded", "Throttl", "InternalServer", "Disconnect")
+_TOO_MANY_REQUESTS = 429
+_SERVER_ERROR = 500
+
+
+def is_provider_unavailable(exc: BaseException) -> bool:
+    """Whether an LLM call failed because the provider could not serve it, not because of the request.
+
+    Reads status codes and exception names, following the cause chain (LangChain re-raises SDK
+    errors). A 4xx other than 429 is the request's fault.
+    """
+    seen: set[int] = set()
+    current: BaseException | None = exc
+    while current is not None and id(current) not in seen:
+        seen.add(id(current))
+        if isinstance(current, (TimeoutError, ConnectionError)):
+            return True
+        status = getattr(current, "status_code", None)
+        if isinstance(status, int):
+            return status == _TOO_MANY_REQUESTS or status >= _SERVER_ERROR
+        if any(part in type(current).__name__ for part in _UNAVAILABLE_NAME_PARTS):
+            return True
+        current = current.__cause__ or current.__context__
+    return False
+
+
+async def load_ai_models(config_service: ConfigurationService, *, raise_on_error: bool = False) -> dict[str, Any]:
+    """Load the AI models config blob (OSS: org-scoped get_config); ``{}`` until AI settings are saved.
+
+    ``raise_on_error=True`` raises when the store cannot be read, so ``{}`` then means
+    only that no AI settings are saved.
+    """
+    config = cast(object, await config_service.get_config(
+        config_node_constants.AI_MODELS.value, use_cache=False, raise_on_error=raise_on_error
+    ))
+    return cast(dict[str, Any], config) if isinstance(config, dict) else {}
+
+
+AI_SETTINGS_UNREADABLE = (
+    "The workspace's AI settings could not be read just now, so nothing was sent to the AI model. "
+    "Try again in a moment."
+)
+
+
+async def _read_ai_models(config_service: ConfigurationService) -> dict[str, Any]:
+    """The saved AI settings, ``{}`` only when none are saved: a store that cannot be read is an outage, never
+    "no AI model is set up" (``LLMNotConfiguredError`` is final)."""
+    try:
+        return await load_ai_models(config_service, raise_on_error=True)
+    except Exception as e:  # each KV backend (Redis, etcd, PostgreSQL) raises its own type
+        raise AISettingsUnavailableError(AI_SETTINGS_UNREADABLE) from e
+
+
+def indexing_model_identity(ai_models: dict[str, Any], role: str = "indexing") -> str:
+    """Which model serves ``role``, without instantiating it (for stage fingerprints).
+
+    Mirrors ``get_llm_for_role``'s choice: the role's assigned model, else the default LLM,
+    else the first; an assignment that does not resolve counts as none, as it does there.
+    ``"none"`` when no LLM is configured.
+    """
+    roles = ai_models.get("modelRoles")
+    assignment = cast(dict[str, Any], roles).get(role) if isinstance(roles, dict) else None
+    if isinstance(assignment, dict):
+        chosen = cast(dict[str, Any], assignment)
+        model_type = chosen.get("modelType")
+        bucket = ai_models.get(model_type) if isinstance(model_type, str) else None
+        if chosen.get("modelKey") and isinstance(bucket, list):
+            for candidate in cast(list[Any], bucket):
+                entry = cast(dict[str, Any], candidate) if isinstance(candidate, dict) else None
+                if entry is not None and entry.get("modelKey") == chosen["modelKey"]:
+                    return _model_entry_identity(str(model_type), entry)
+    configs = ai_models.get("llm")
+    if not isinstance(configs, list) or not configs:
+        return "none"
+    entries = [cast(dict[str, Any], c) for c in cast(list[Any], configs) if isinstance(c, dict)]
+    if not entries:
+        return "none"
+    default = next((c for c in entries if c.get("isDefault")), entries[0])
+    return _model_entry_identity("llm", default)
+
+
+def _model_entry_identity(model_type: str, entry: dict[str, Any]) -> str:
+    configuration = entry.get("configuration")
+    model = cast(dict[str, Any], configuration).get("model", "") if isinstance(configuration, dict) else ""
+    return f"{model_type}:{entry.get('modelKey') or entry.get('provider', '')}:{model}"
+
+
+PLACEMENT_UNREADABLE = (
+    "Your organization's allowed model regions could not be read just now, so nothing was sent to the AI model. "
+    "Try again in a moment."
+)
+
+
+def placement_refusal_message(why: str, what: str) -> str:
+    """What a reader is told when a placement rule refuses ``what`` ("AI model", "embedding model")."""
+    from app.services.model_identity.call_context import peek_call_context
+    from app.services.model_identity.workload import WorkloadClass
+
+    bound = peek_call_context()
+    if bound is not None and bound.workload_class is WorkloadClass.INTERACTIVE:
+        return f"Nothing was sent to the {what}, because {why}. Pick another model, or ask a workspace admin."
+    return (
+        f"This file wasn't processed, because {why} (the {what} set up for indexing). An admin can choose another "
+        "in Workspace → AI Models, then reindex the file."
+    )
+
+
+async def require_placement(
+    config_service: ConfigurationService,
+    provider: str,
+    config: dict[str, Any],
+    model_name: str | None = None,
+    *,
+    what: str = "AI model",
+    model_type: str = "llm",
+) -> None:
+    """The placement check every model client passes before it is built (MG-15), and the AI mode's locality check
+    beside it (``model_type``: the bucket the entry is configured in).
+
+    Raises ``ModelNotAllowedError`` when the org's rule does not allow the model or a Private mode refuses it, and
+    ``LLMUnavailableError`` when the rule cannot be read (nothing is sent until it can be).
+    """
+    from app.ai_mode.funnel import require_local_in_private_mode
+
+    try:
+        verdict = await model_placement(config_service).verdict(provider, config, model_name)
+    except AccessPolicyUnavailable as unreadable:
+        raise LLMUnavailableError(PLACEMENT_UNREADABLE) from unreadable
+    if verdict.refusal is not None:
+        raise ModelNotAllowedError(placement_refusal_message(verdict.refusal, what), answer_code=verdict.code)
+    await require_local_in_private_mode(config_service, model_type, provider, config, what=what)
+
+
+async def _guarded(config_service: ConfigurationService, model: Any) -> Any:  # noqa: ANN401 - a built model client
+    """``model``, unless a Private mode is on and no hook can see its requests."""
+    from app.ai_mode.guard import refuse_unguarded
+
+    await refuse_unguarded(config_service, model)
+    return model
+
+
+async def build_chat_model(
+    config_service: ConfigurationService,
+    provider: str,
+    config: dict[str, Any],
+    model_name: str | None = None,
+    reasoning_effort: str | None = None,
+    sdk_retries: int | None = None,
+) -> BaseChatModel:
+    """A chat model for ``config``, built only inside the org's region pin. Not handed through the run's scope:
+    it is the model a run is built on (the harness wraps it in the run's guard, ``ResolvedModel``) or the indexing
+    pipeline's (VLM OCR), which no tool reaches. ``sdk_retries`` as for ``get_generator_model``."""
+    await require_placement(config_service, provider, config, model_name)
+    return await _guarded(
+        config_service, await get_generator_model_async(provider, config, model_name, reasoning_effort, sdk_retries)
+    )
+
+
+async def require_embeddings_placement(config_service: ConfigurationService, config: dict[str, Any] | None) -> None:
+    """``require_placement`` for the dense embedding entry ``config`` (``None``: the built-in embedding server). A
+    holder of a built client asks it again before each use, so a pin saved since binds that client too."""
+    if config is None:
+        await require_placement(
+            config_service, "default", {"configuration": {}}, what="embedding model", model_type="embedding"
+        )
+    else:
+        await require_placement(config_service, config["provider"], config, what="embedding model", model_type="embedding")
+
+
+async def build_embeddings(
+    config_service: ConfigurationService, config: dict[str, Any] | None, sdk_retries: int | None = None,
+) -> Embeddings:
+    """The dense embedding client for ``config`` (``None``: the built-in embedding server), built only inside the
+    org's region pin. ``sdk_retries`` as for ``get_embedding_model``."""
+    await require_embeddings_placement(config_service, config)
+    if config is None:
+        return await asyncio.to_thread(get_default_embedding_model)
+    return await _guarded(
+        config_service,
+        await asyncio.to_thread(get_embedding_model, config["provider"], config, None, sdk_retries=sdk_retries),
+    )
+
+
+async def build_multimodal_embeddings(config_service: ConfigurationService, provider_config: Any) -> Any:  # noqa: ANN401 - MultimodalProviderConfig and its provider
+    """The image-embedding provider for ``provider_config``, built only inside the org's region pin."""
+    from app.services.embeddings.multimodal.factory import (
+        MultimodalEmbeddingFactory,
+        endpoint_field,
+    )
+
+    configuration = {
+        field: value
+        for field, value in (
+            ("region", provider_config.region_name),
+            (endpoint_field(provider_config.provider), provider_config.base_url),
+        )
+        if value
+    }
+    await require_placement(
+        config_service,
+        str(provider_config.provider or "default"),
+        {"configuration": configuration, "locality": provider_config.locality},
+        provider_config.model_name,
+        what="embedding model",
+        model_type="embedding",
+    )
+    return MultimodalEmbeddingFactory.create(provider_config)
+
+
+async def build_image_generation_model(config_service: ConfigurationService, provider: str, config: dict[str, Any]) -> Any:  # noqa: ANN401 - an ImageGenerationAdapter
+    """The image-generation adapter for ``config``, built only inside the org's region pin (MG-15), and handed
+    through the run's scope inside a harness run: metered per image, admitted, classification-checked (WP-55)."""
+    from app.utils.aimodels import (
+        get_image_generation_model,  # provider SDKs load only when asked for
+    )
+
+    await require_placement(config_service, provider, config, model_type="imageGeneration")
+    return scoped_image_model(get_image_generation_model(provider, config), config)
 
 
 def _select_default_config(configs: list) -> dict | None:
@@ -53,38 +340,44 @@ def _select_default_config(configs: list) -> dict | None:
 
 
 async def _instantiate_llm_from_configs(
+    config_service: ConfigurationService,
     llm_configs: list | None,
     *,
     reasoning_effort: str | None = None,
-) -> Tuple[BaseChatModel, dict]:
-    """Pick and instantiate an LLM from a config list (default first, then any)."""
+    sdk_retries: int | None = None,
+) -> Tuple[BaseChatModel, dict[str, Any]]:
+    """Pick and instantiate an LLM from a config list (default first, then any); a model outside the org's
+    region pin is skipped, and when every one is outside it, the first refusal is raised."""
     if not llm_configs:
         raise LLMNotConfiguredError()
 
-    for config in llm_configs:
-        if config.get("isDefault", False):
-            llm = await asyncio.to_thread(
-                get_generator_model, config["provider"], config, None, reasoning_effort,
-            )
-            if llm:
-                return llm, config
-
-    for config in llm_configs:
+    ordered = [c for c in llm_configs if c.get("isDefault", False)] + list(llm_configs)
+    refused: ModelNotAllowedError | None = None
+    for config in ordered:
+        try:
+            await require_placement(config_service, config["provider"], config)
+        except ModelNotAllowedError as outside:
+            refused = refused or outside
+            continue
         llm = await asyncio.to_thread(
-            get_generator_model, config["provider"], config, None, reasoning_effort,
+            get_generator_model, config["provider"], config, None, reasoning_effort, sdk_retries,
         )
         if llm:
-            return llm, config
+            return scoped_helper_model(await _guarded(config_service, llm), config), config
 
+    if refused is not None:
+        raise refused
     raise ValueError("No LLM found")
 
 
 async def _try_resolve_role_llm(
+    config_service: ConfigurationService,
     ai_models: dict | None,
     role: str,
     *,
     reasoning_effort: str | None = None,
-) -> Tuple[BaseChatModel, dict] | None:
+    sdk_retries: int | None = None,
+) -> Tuple[BaseChatModel, dict[str, Any]] | None:
     """Resolve modelRoles assignment to an instantiated LLM, or None."""
     model_roles: dict = (ai_models or {}).get("modelRoles") or {}
     assignment = model_roles.get(role)
@@ -100,11 +393,12 @@ async def _try_resolve_role_llm(
     if not matched:
         return None
 
+    await require_placement(config_service, matched["provider"], matched, model_type=model_type or "llm")
     llm = await asyncio.to_thread(
-        get_generator_model, matched["provider"], matched, None, reasoning_effort,
+        get_generator_model, matched["provider"], matched, None, reasoning_effort, sdk_retries,
     )
     if llm:
-        return llm, matched
+        return scoped_helper_model(await _guarded(config_service, llm), matched), matched
     return None
 
 
@@ -113,11 +407,17 @@ async def get_llm(
     llm_configs: Any = None,
     *,
     reasoning_effort: str | None = None,
-) -> Tuple[BaseChatModel, dict]:
+    sdk_retries: int | None = None,
+) -> Tuple[BaseChatModel, dict[str, Any]]:
+    """The default LLM from ``llm_configs``, or from the saved AI settings when none are passed.
+
+    Raises ``AISettingsUnavailableError`` when the AI settings cannot be read.
+    """
     if not llm_configs:
-        ai_models = await _load_ai_models(config_service)
-        llm_configs = ai_models.get("llm")
-    return await _instantiate_llm_from_configs(llm_configs, reasoning_effort=reasoning_effort)
+        llm_configs = (await _read_ai_models(config_service)).get("llm")
+    return await _instantiate_llm_from_configs(
+        config_service, llm_configs, reasoning_effort=reasoning_effort, sdk_retries=sdk_retries,
+    )
 
 
 async def get_llm_for_role(
@@ -125,8 +425,12 @@ async def get_llm_for_role(
     role: str,
     *,
     reasoning_effort: str | None = None,
-) -> Tuple[BaseChatModel, dict]:
+    sdk_retries: int | None = None,
+) -> Tuple[BaseChatModel, dict[str, Any]]:
     """Return the LLM assigned to *role*, falling back to the default LLM.
+
+    ``sdk_retries`` is how many times the model's SDK client repeats a failed request on its own (``None``: the SDK's
+    default). Indexing call sites pass ``INDEXING_SDK_RETRIES``: their paid calls are repeated by the gateway alone.
 
     Reads ``modelRoles`` from the AI models config blob. If the role is
     assigned to a specific model (identified by ``modelKey`` within a
@@ -138,24 +442,26 @@ async def get_llm_for_role(
 
     This ensures full backward compatibility: existing deployments without
     ``modelRoles`` in their config are unaffected.
+
+    Raises ``AISettingsUnavailableError`` when the AI settings cannot be read.
     """
+    ai_models = await _read_ai_models(config_service)
     try:
-        ai_models = await _load_ai_models(config_service)
         resolved = await _try_resolve_role_llm(
-            ai_models, role, reasoning_effort=reasoning_effort
+            config_service, ai_models, role, reasoning_effort=reasoning_effort, sdk_retries=sdk_retries
         )
         if resolved:
             return resolved
     except Exception:
         pass
 
-    return await get_llm(config_service, reasoning_effort=reasoning_effort or "low")
+    return await get_llm(config_service, reasoning_effort=reasoning_effort or "low", sdk_retries=sdk_retries)
 
 
 async def get_embedding_model_config(config_service: ConfigurationService) -> dict | None:
     try:
-        ai_models = await _load_ai_models(config_service)
-        embedding_configs = ai_models["embedding"]
+        ai_models = await load_ai_models(config_service)
+        embedding_configs = ai_models.get("embedding")
         if not embedding_configs:
             return None
         return embedding_configs[0]
@@ -182,10 +488,9 @@ async def is_local_cpu_embedding_configured(
     embedding step that every record has to pass through.
     """
     try:
-        ai_models = await config_service.get_config(
-            config_node_constants.AI_MODELS.value, use_cache=False
-        )
-        embedding_configs = (ai_models or {}).get("embedding") or []
+        from app.edition_services import startup_embedding_configs
+
+        embedding_configs = await startup_embedding_configs(config_service)
         if not embedding_configs:
             return True
         config = next(
@@ -193,7 +498,7 @@ async def is_local_cpu_embedding_configured(
         )
         configuration = config.get("configuration") or {}
         return is_local_cpu_embedding_provider(
-            config.get("provider"), configuration.get("endpoint")
+            config.get("provider"), configuration.get("endpoint"), rate_limit_of(configuration)
         )
     except Exception:
         logger.warning(
@@ -210,11 +515,11 @@ async def get_image_generation_config(config_service: ConfigurationService) -> d
     Mirrors the shape returned for other model types under the ``aiModels``
     namespace.
     """
-    ai_models = await _load_ai_models(config_service)
+    ai_models = await load_ai_models(config_service)
     return _select_default_config(ai_models.get("imageGeneration") or [])
 
 
-async def _get_speech_config(
+async def _get_default_config(
     config_service: ConfigurationService,
     bucket: str,
 ) -> dict | None:
@@ -224,7 +529,7 @@ async def _get_speech_config(
     (e.g. on a brand-new install) so callers — and the chat UI fallback —
     can treat TTS/STT as simply unconfigured instead of erroring.
     """
-    ai_models = await _load_ai_models(config_service)
+    ai_models = await load_ai_models(config_service)
     if not ai_models:
         return None
     return _select_default_config(ai_models.get(bucket) or [])
@@ -232,12 +537,26 @@ async def _get_speech_config(
 
 async def get_tts_config(config_service: ConfigurationService) -> dict | None:
     """Return the active TTS model config, or ``None`` if unset."""
-    return await _get_speech_config(config_service, "tts")
+    return await _get_default_config(config_service, "tts")
 
 
 async def get_stt_config(config_service: ConfigurationService) -> dict | None:
     """Return the active STT model config, or ``None`` if unset."""
-    return await _get_speech_config(config_service, "stt")
+    return await _get_default_config(config_service, "stt")
+
+
+async def get_decision_config(config_service: ConfigurationService) -> dict | None:
+    return await _get_default_config(config_service, "decision")
+
+
+async def get_decision_model_instance(
+    config_service: ConfigurationService,
+) -> tuple[DecisionModel, dict] | None:
+    config = await get_decision_config(config_service)
+    if not config:
+        return None
+    await require_placement(config_service, config["provider"], config, model_type="decision")
+    return get_decision_model(config["provider"], config), config
 
 
 async def get_tts_model_instance(
@@ -246,6 +565,7 @@ async def get_tts_model_instance(
     config = await get_tts_config(config_service)
     if not config:
         return None
+    await require_placement(config_service, config["provider"], config, model_type="tts")
     return get_tts_model(config["provider"], config), config
 
 
@@ -255,4 +575,5 @@ async def get_stt_model_instance(
     config = await get_stt_config(config_service)
     if not config:
         return None
+    await require_placement(config_service, config["provider"], config, model_type="stt")
     return get_stt_model(config["provider"], config), config

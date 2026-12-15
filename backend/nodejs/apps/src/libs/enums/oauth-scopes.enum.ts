@@ -43,10 +43,19 @@ export const OAuthScopeNames = Object.freeze({
   SKILL_READ: 'skill:read',
   SKILL_WRITE: 'skill:write',
 
+  // Prompt Library
+  PROMPT_READ: 'prompt:read',
+  PROMPT_WRITE: 'prompt:write',
+
   // MCP Servers
   MCP_READ: 'mcp:read',
   MCP_WRITE: 'mcp:write',
   MCP_DELETE: 'mcp:delete',
+
+  // Toolsets
+  TOOLSET_READ: 'toolset:read',
+  TOOLSET_WRITE: 'toolset:write',
+  TOOLSET_DELETE: 'toolset:delete',
 
   // Projects
   PROJECT_READ: 'project:read',
@@ -58,6 +67,13 @@ export const OAuthScopeNames = Object.freeze({
   CONNECTOR_WRITE: 'connector:write',
   CONNECTOR_SYNC: 'connector:sync',
   CONNECTOR_DELETE: 'connector:delete',
+
+  // Code graph
+  CODE_READ: 'code:read',
+  CODE_WRITE: 'code:write',
+
+  // Data explorer
+  DATA_EXPLORER_READ: 'data_explorer:read',
 
   // Configuration
   CONFIG_READ: 'config:read',

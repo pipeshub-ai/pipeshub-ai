@@ -5,14 +5,16 @@ Ensures at most one task per key is active at any time.
 """
 
 import asyncio
+import contextvars
 import logging
 from typing import Coroutine, Dict, Optional
 
+from app.utils import error_class
 from app.utils.request_context import (
+    RequestContext,
+    bind_context,
     get_context,
     new_system_root,
-    reset_context,
-    set_context,
 )
 
 
@@ -32,10 +34,13 @@ class SyncTaskManager:
     keeps only weak ones, so an unreferenced task can be collected mid-flight.
     """
 
-    def __init__(self, label: str = "Sync") -> None:
+    def __init__(self, label: str = "Sync", lifecycle_level: int = logging.INFO) -> None:
+        """``lifecycle_level``: the level of the started and completed lines, DEBUG
+        where the task logs its own start and end (a sync's ``sync_run.*``)."""
         self.logger = logging.getLogger(__name__)
         self._tasks: Dict[str, asyncio.Task] = {}
         self._label = label
+        self._lifecycle_level = lifecycle_level
 
     async def start_sync(self, key: str, coro: Coroutine) -> asyncio.Task:
         """
@@ -77,26 +82,43 @@ class SyncTaskManager:
         return self._spawn(key, coro)
 
     def _spawn(self, key: str, coro: Coroutine) -> asyncio.Task:
-        # Inherit the triggering request's context (create_task copies it); only
-        # a pure background trigger with no context mints a fresh root.
-        async def _traced() -> None:
-            if get_context() is not None:
-                await coro
-                return
-            token = set_context(new_system_root())
-            try:
-                await coro
-            finally:
-                reset_context(token)
+        # Inherit the triggering request's or message's root. A background trigger, with
+        # no root or a detached task's shared one, mints a fresh root per sync, keeping
+        # the org a job scope set. The start line, the task and its done callback all run
+        # in this one context, so they share the sync's root.
+        context = contextvars.copy_context()
+        ctx = get_context()
+        if ctx is None or ctx.detached:
+            context.run(bind_context, RequestContext(new_system_root(), org_id=ctx.org_id if ctx else None))
 
-        task = asyncio.create_task(_traced(), name=f"{self._label.lower()}_{key}")
+        task = asyncio.create_task(coro, name=f"{self._label.lower()}_{key}", context=context)
         self._tasks[key] = task
 
         # Auto-remove the task from the registry once it finishes
-        task.add_done_callback(lambda t: self._on_task_done(key, t))
+        task.add_done_callback(lambda t: self._on_task_done(key, t), context=context)
 
-        self.logger.info(f"{self._label} task started for {key}")
+        context.run(self.logger.log, self._lifecycle_level, f"{self._label} task started for {key}")
         return task
+
+    def request_stop(self, key: str) -> bool:
+        """
+        Cancel the task for `key` without awaiting its unwind.
+
+        Safe to call from an HTTP handler or a serial consumer loop: a task
+        stuck in a blocking call cannot be interrupted until it yields, so
+        awaiting it (as cancel_sync does) could hang the caller for an
+        unbounded time. The task's own cleanup still runs when the cancellation
+        lands, and _on_task_done removes it from the registry — is_running()
+        stays True until it has fully stopped.
+
+        Returns True if a running task was cancelled, False if none was.
+        """
+        task = self._tasks.get(key)
+        if task is None or task.done():
+            return False
+        self.logger.info(f"Stop requested for {self._label.lower()} task {key}")
+        task.cancel()
+        return True
 
     async def cancel_sync(self, key: str) -> None:
         """
@@ -140,6 +162,14 @@ class SyncTaskManager:
             return_exceptions=True,
         )
 
+    def request_stop_by_prefix(self, prefix: str) -> int:
+        """
+        Non-awaiting counterpart to cancel_by_prefix; returns how many were
+        cancelled. See request_stop for why the unwind is not awaited.
+        """
+        keys = [k for k in self._tasks if k.startswith(prefix)]
+        return sum(1 for k in keys if self.request_stop(k))
+
     async def cancel_all(self) -> None:
         """
         Cancel all running tasks. Intended to be called at application shutdown.
@@ -156,6 +186,19 @@ class SyncTaskManager:
         )
 
         self.logger.info(f"All {self._label.lower()} tasks cancelled")
+
+    def deregister(self, key: str, task: Optional[asyncio.Task]) -> None:
+        """Forget a task while it is still unwinding.
+
+        Called when its lease ends, which is the moment the sync stops counting
+        as running: the body has finished, the status is written and the lease is
+        released, so a request arriving now is entitled to start. Left registered,
+        it would decline the very resync its own finalizer is handing back —
+        which is exactly what the old `ignore_local_task` flag existed to work
+        around.
+        """
+        if task is not None and self._tasks.get(key) is task:
+            del self._tasks[key]
 
     def is_running(self, key: str) -> bool:
         """
@@ -176,6 +219,10 @@ class SyncTaskManager:
         """
         return [key for key, task in self._tasks.items() if not task.done()]
 
+    def tasks_with_prefix(self, prefix: str) -> list[asyncio.Task]:
+        """The still-running tasks whose key starts with `prefix`."""
+        return [task for key, task in self._tasks.items() if key.startswith(prefix) and not task.done()]
+
     def _on_task_done(self, key: str, task: asyncio.Task) -> None:
         """
         Callback invoked automatically when a task finishes (completed, cancelled,
@@ -189,16 +236,19 @@ class SyncTaskManager:
 
         if task.cancelled():
             self.logger.debug(f"{self._label} task for {key} was cancelled")
-        elif task.exception():
-            self.logger.error(
-                f"{self._label} task for {key} raised an exception",
-                exc_info=task.exception(),
+        elif (exc := task.exception()) is not None:
+            # DEBUG when the task already logged it (a sync's sync_run.end); full level otherwise.
+            error_class.log_failure(
+                self.logger, "task.failed", exc, task_label=self._label.lower(), task_key=key
             )
         else:
-            self.logger.info(f"{self._label} task for {key} completed successfully")
+            self.logger.log(self._lifecycle_level, f"{self._label} task for {key} completed successfully")
 
 
-# Module-level singletons — import and use these everywhere.
-# Separate registries: reindex must never cancel an in-flight sync.
-sync_task_manager = SyncTaskManager(label="Sync")
+# Sync tasks are owned by the SyncCoordinator, which holds its own instance so
+# a task's lifetime matches the lease that admitted it. Reindex has no lease
+# and its keys are per-request composites rather than connector ids, so it
+# keeps a separate registry here — and separate is the point: reindex must
+# never cancel an in-flight sync.
 reindex_task_manager = SyncTaskManager(label="Reindex")
+code_edge_build_task_manager = SyncTaskManager(label="Code edge build")

@@ -283,31 +283,21 @@ export const PROVIDER_CONFIGS: Record<ConfigurableMethod, ProviderFormConfig> = 
     ],
 
     async loadValues() {
-      const SAML_CALLBACK_PATH = '/api/v1/saml/signIn/callback';
-      const apiBaseUrl = (process.env.NEXT_PUBLIC_API_BASE_URL ?? '').trim();
-
-      let currentAcsUrl: string;
-      let recommendedAcsUrl: string;
-
-      if (apiBaseUrl) {
-        // Split-deployment: backend URL is authoritative — no mismatch possible
-        const base = apiBaseUrl.replace(/\/+$/, '');
-        currentAcsUrl = `${base}${SAML_CALLBACK_PATH}`;
-        recommendedAcsUrl = currentAcsUrl;
-      } else {
-        const rawFrontendUrl = await FrontendUrlApi.getFrontendUrl();
-        let normalizedUrl = rawFrontendUrl.trim().replace(/\/+$/, '');
-        if (!/^https?:\/\//i.test(normalizedUrl)) {
-          normalizedUrl = `https://${normalizedUrl}`;
-        }
-        currentAcsUrl = `${window.location.origin}${SAML_CALLBACK_PATH}`;
-        recommendedAcsUrl = `${normalizedUrl}${SAML_CALLBACK_PATH}`;
-      }
-
       const config = await AuthConfigApi.getSamlConfig();
+      // The server names the ACS URL its sign-in requests carry, so the page shows exactly
+      // that. Without an answer, the same rule: the public URL plus the callback path.
+      const acsUrl =
+        config?.acsUrl ??
+        `${(await FrontendUrlApi.getFrontendUrl()).trim().replace(/\/+$/, '')}/api/v1/saml/signIn/callback`;
+      let acsOrigin = '';
+      try {
+        acsOrigin = new URL(acsUrl).origin;
+      } catch {
+        // Not a full address; the warning below says to register the value shown.
+      }
       return {
-        acsUrl: recommendedAcsUrl,
-        _acsUrlMismatch: currentAcsUrl !== recommendedAcsUrl,
+        acsUrl,
+        _acsUrlMismatch: acsOrigin !== window.location.origin,
         spEntityId: config?.spEntityId ?? 'pipeshub',
         entryPoint: config?.entryPoint ?? '',
         certificate: config?.certificate ?? '',
@@ -325,103 +315,6 @@ export const PROVIDER_CONFIGS: Record<ConfigurableMethod, ProviderFormConfig> = 
         certificate: String(values.certificate).trim(),
         emailKey: String(values.emailKey).trim(),
         samlPlatform: String(values.samlPlatform).trim() || undefined,
-        enableJit: Boolean(values.enableJit),
-      });
-    },
-  },
-
-  // ── OAuth 2.0 ─────────────────────────────────────────────
-  oauth: {
-    fields: [
-      {
-        type: 'text',
-        key: 'providerName',
-        label: 'Provider Name',
-        placeholder: 'e.g. Okta, Auth0, Keycloak',
-        required: true,
-      },
-      {
-        type: 'readonly',
-        key: 'redirectUri',
-        label: 'Redirect URI',
-        labelSuffix: '(register in your OAuth provider)',
-      },
-      {
-        type: 'text',
-        key: 'clientId',
-        label: 'Client ID',
-        placeholder: 'Enter your OAuth Client ID',
-        required: true,
-        icon: 'tag',
-      },
-      {
-        type: 'password',
-        key: 'clientSecret',
-        label: 'Client Secret',
-        placeholder: 'Enter your OAuth Client Secret',
-        required: true,
-      },
-      {
-        type: 'text',
-        key: 'authorizationUrl',
-        label: 'Authorization URL',
-        placeholder: 'https://provider.example.com/oauth/authorize',
-        required: true,
-      },
-      {
-        type: 'text',
-        key: 'tokenEndpoint',
-        label: 'Token Endpoint',
-        placeholder: 'https://provider.example.com/oauth/token',
-        required: true,
-      },
-      {
-        type: 'text',
-        key: 'userInfoEndpoint',
-        label: 'UserInfo Endpoint',
-        placeholder: 'https://provider.example.com/userinfo',
-        required: true,
-      },
-      {
-        type: 'text',
-        key: 'scope',
-        label: 'Scope',
-        labelSuffix: '(optional)',
-        placeholder: 'openid email profile',
-        helperText: 'Space-separated OAuth scopes. Defaults to openid email profile',
-      },
-      { type: 'jit', key: 'enableJit', providerName: 'OAuth' },
-    ],
-
-    async loadValues() {
-      const [config, baseUrl] = await Promise.all([
-        AuthConfigApi.getOAuthConfig(),
-        getBaseUrl(),
-      ]);
-      const defaultRedirect = `${baseUrl}/auth/oauth/callback`;
-      return {
-        providerName: config?.providerName ?? '',
-        redirectUri: config?.redirectUri ?? defaultRedirect,
-        clientId: config?.clientId ?? '',
-        clientSecret: config?.clientSecret ?? '',
-        authorizationUrl: config?.authorizationUrl ?? '',
-        tokenEndpoint: config?.tokenEndpoint ?? '',
-        userInfoEndpoint: config?.userInfoEndpoint ?? '',
-        scope: config?.scope ?? 'openid email profile',
-        enableJit: config?.enableJit ?? true,
-      };
-    },
-
-    async saveValues(values) {
-      await AuthConfigApi.saveOAuthConfig({
-        providerName: String(values.providerName).trim(),
-        clientId: String(values.clientId).trim(),
-        clientSecret: String(values.clientSecret).trim(),
-        authorizationUrl: String(values.authorizationUrl).trim(),
-        tokenEndpoint: String(values.tokenEndpoint).trim(),
-        userInfoEndpoint: String(values.userInfoEndpoint).trim(),
-        scope: String(values.scope).trim() || 'openid email profile',
-        redirectUri: String(values.redirectUri).trim() || undefined,
         enableJit: Boolean(values.enableJit),
       });
     },

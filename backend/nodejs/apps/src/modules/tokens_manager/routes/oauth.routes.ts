@@ -25,8 +25,11 @@ import {
   deleteOAuthConfig,
 } from '../controllers/oauth.controllers';
 import { requireScopes } from '../../../libs/middlewares/require-scopes.middleware';
+import { requireSessionAuth } from '../../../libs/middlewares/require-session-auth.middleware';
 import { OAuthScopeNames } from '../../../libs/enums/oauth-scopes.enum';
 import { guardPathParams } from '../../../libs/middlewares/safe-path-params.middleware';
+import { bindConnectorLogFields } from '../utils/connector.utils';
+import { integerCheck } from '../../../libs/utils/zod-formats';
 
 // ============================================================================
 // Validation Schemas
@@ -38,10 +41,10 @@ import { guardPathParams } from '../../../libs/middlewares/safe-path-params.midd
 const oauthConfigRegistrySchema = z.object({
   query: z.object({
     page: z
-      .preprocess((arg) => (arg === '' || arg === undefined ? undefined : Number(arg)), z.number().int().min(1))
+      .preprocess((arg) => (arg === '' || arg === undefined ? undefined : Number(arg)), z.number().check(integerCheck()).min(1))
       .optional(),
     limit: z
-      .preprocess((arg) => (arg === '' || arg === undefined ? undefined : Number(arg)), z.number().int().min(1).max(200))
+      .preprocess((arg) => (arg === '' || arg === undefined ? undefined : Number(arg)), z.number().check(integerCheck()).min(1).max(200))
       .optional(),
     search: z.string().optional(),
   }),
@@ -53,10 +56,10 @@ const oauthConfigRegistrySchema = z.object({
 const getAllOAuthConfigsSchema = z.object({
   query: z.object({
     page: z
-      .preprocess((arg) => (arg === '' || arg === undefined ? undefined : Number(arg)), z.number().int().min(1))
+      .preprocess((arg) => (arg === '' || arg === undefined ? undefined : Number(arg)), z.number().check(integerCheck()).min(1))
       .optional(),
     limit: z
-      .preprocess((arg) => (arg === '' || arg === undefined ? undefined : Number(arg)), z.number().int().min(1).max(200))
+      .preprocess((arg) => (arg === '' || arg === undefined ? undefined : Number(arg)), z.number().check(integerCheck()).min(1).max(200))
       .optional(),
     search: z.string().optional(),
   }),
@@ -71,13 +74,14 @@ const oauthConfigListSchema = z.object({
   }),
   query: z.object({
     page: z
-      .preprocess((arg) => (arg === '' || arg === undefined ? undefined : Number(arg)), z.number().int().min(1))
+      .preprocess((arg) => (arg === '' || arg === undefined ? undefined : Number(arg)), z.number().check(integerCheck()).min(1))
       .optional(),
     limit: z
-      .preprocess((arg) => (arg === '' || arg === undefined ? undefined : Number(arg)), z.number().int().min(1).max(200))
+      .preprocess((arg) => (arg === '' || arg === undefined ? undefined : Number(arg)), z.number().check(integerCheck()).min(1).max(200))
       .optional(),
     search: z.string().optional(),
     scope: z.enum(['personal', 'team']).optional(),
+    reveal: z.string().optional(),
   }),
 });
 
@@ -90,7 +94,8 @@ const createOAuthConfigSchema = z.object({
   }),
   body: z.object({
     oauthInstanceName: z.string().min(1, 'OAuth instance name is required'),
-    config: z.any(),
+    config: z.any().optional(),
+    baseUrl: z.string().optional(),
   }),
 });
 
@@ -105,6 +110,16 @@ const oauthConfigIdSchema = z.object({
 });
 
 /**
+ * Schema for deleting an OAuth config: validation keeps only the query this declares.
+ */
+const deleteOAuthConfigSchema = z.object({
+  params: oauthConfigIdSchema.shape.params,
+  query: z.object({
+    force: z.enum(['true', 'false']).optional(),
+  }),
+});
+
+/**
  * Schema for updating OAuth config
  */
 const updateOAuthConfigSchema = z.object({
@@ -115,6 +130,7 @@ const updateOAuthConfigSchema = z.object({
   body: z.object({
     oauthInstanceName: z.string().min(1, 'OAuth instance name is required').optional(),
     config: z.any().optional(),
+    baseUrl: z.string().optional(),
   }),
 });
 
@@ -131,6 +147,7 @@ const updateOAuthConfigSchema = z.object({
 export function createOAuthRouter(container: Container): Router {
   const router = Router();
   guardPathParams(router, 'connectorType', 'configId');
+  bindConnectorLogFields(router);
   const config = container.get<AppConfig>('AppConfig');
   const authMiddleware = container.get<AuthMiddleware>('AuthMiddleware');
 
@@ -195,6 +212,9 @@ export function createOAuthRouter(container: Container): Router {
   router.post(
     '/:connectorType',
     authMiddleware.authenticate,
+    // An OAuth app holds a client secret and the URLs a user's grant is sent to, and a
+    // connector that links it signs in through it: interactive session only.
+    requireSessionAuth,
     requireScopes(OAuthScopeNames.CONNECTOR_WRITE),
     ValidationMiddleware.validate(createOAuthConfigSchema),
     createOAuthConfig(config)
@@ -219,6 +239,7 @@ export function createOAuthRouter(container: Container): Router {
   router.put(
     '/:connectorType/:configId',
     authMiddleware.authenticate,
+    requireSessionAuth,
     requireScopes(OAuthScopeNames.CONNECTOR_WRITE),
     ValidationMiddleware.validate(updateOAuthConfigSchema),
     updateOAuthConfig(config)
@@ -231,8 +252,9 @@ export function createOAuthRouter(container: Container): Router {
   router.delete(
     '/:connectorType/:configId',
     authMiddleware.authenticate,
+    requireSessionAuth,
     requireScopes(OAuthScopeNames.CONNECTOR_DELETE),
-    ValidationMiddleware.validate(oauthConfigIdSchema),
+    ValidationMiddleware.validate(deleteOAuthConfigSchema),
     deleteOAuthConfig(config)
   );
 

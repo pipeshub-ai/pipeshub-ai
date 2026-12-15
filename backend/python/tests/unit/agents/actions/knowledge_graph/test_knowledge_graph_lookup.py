@@ -9,7 +9,7 @@ from app.agents.actions.knowledge_graph.knowledge_graph import (
     _lookup_result_summary,
 )
 from app.config.constants.arangodb import Connectors, OriginTypes
-from app.models.entities import Record, RecordType, Status, TicketRecord
+from app.models.entities import PullRequestRecord, Record, RecordType, Status, TicketRecord
 
 
 # ---------------------------------------------------------------------------
@@ -33,10 +33,22 @@ def _gp_with_jira(jira_rec=None, confluence_rec=None):
     gp.get_user_by_user_id = AsyncMock(return_value={"_key": "user-key-1"})
     gp.get_record_by_issue_key = AsyncMock(return_value=jira_rec)
     gp.get_record_by_external_id = AsyncMock(return_value=confluence_rec)
-    gp.get_record_by_weburl = AsyncMock(return_value=None)
+    gp.get_records_by_weburls = AsyncMock(return_value=[])
     gp.get_knowledge_hub_node_access = AsyncMock(return_value=None)
     gp.get_knowledge_hub_filter_options = AsyncMock(return_value={"apps": []})
     return gp
+
+
+def _weburl_row(rec: Record) -> dict:
+    """A `get_records_by_weburls` row for `rec`."""
+    return {"id": rec.id, "recordType": rec.record_type.value, "connectorName": rec.connector_name.value,
+            "webUrl": rec.weburl, "isDependentNode": False}
+
+
+def _serve_at_weburl(gp, rec: Record) -> None:
+    """`rec` is the record stored at whatever URL is looked up, and is read back by its id."""
+    gp.get_records_by_weburls = AsyncMock(return_value=[_weburl_row(rec)])
+    gp.get_record_by_id = AsyncMock(return_value=rec)
 
 
 def _make_state(**overrides):
@@ -72,7 +84,7 @@ def _mock_record(id: str, name: str, record_type: str = "TICKET", connector: str
     """Build a real `Record` (or `TicketRecord` for TICKET) instance.
 
     Provider lookups (`get_record_by_issue_key`/`get_record_by_external_id`/
-    `get_record_by_weburl`) return this Pydantic model, not a
+    `get_record_by_id`) return this Pydantic model, not a
     camelCase-attributed `MagicMock` — the bug `_record_to_match` had was
     reading `rec.recordName`/`rec.recordType`/etc., which only a `MagicMock`
     tolerates. A real instance is the regression guard: it fails loudly if
@@ -156,7 +168,7 @@ class TestChatbotModeScoping:
         })
         rec = _mock_record("r1", "PA-1787 issue")
         gp.get_record_by_issue_key = AsyncMock(return_value=rec)
-        gp.get_record_by_weburl = AsyncMock(return_value=None)
+        gp.get_records_by_weburls = AsyncMock(return_value=[])
         gp.get_record_by_external_id = AsyncMock(return_value=None)
         gp.get_knowledge_hub_node_access = AsyncMock(return_value=_access_node("r1", "PA-1787 issue"))
 
@@ -175,10 +187,12 @@ class TestChatbotModeScoping:
 
     @pytest.mark.asyncio
     async def test_chatbot_mode_empty_catalog_returns_not_found(self):
-        """Empty catalog → not found (not an error about missing config)."""
+        """Empty catalog → the lookup still runs and misses (not an error about
+        missing config). A KB-only user has no connector in the catalog."""
         gp = AsyncMock()
         gp.get_user_by_user_id = AsyncMock(return_value={"_key": "uk"})
         gp.get_knowledge_hub_filter_options = AsyncMock(return_value={"apps": []})
+        gp.get_records_by_weburls = AsyncMock(return_value=[])
 
         state = {
             "org_id": "org-1",
@@ -188,7 +202,9 @@ class TestChatbotModeScoping:
         }
         tool = KnowledgeGraph(state=state)
         success, text = await tool.lookup_record(identifiers=["PA-1787"])
-        assert not success
+        assert success
+        assert "Not found" in text
+        gp.get_records_by_weburls.assert_awaited()
 
 
 # ---------------------------------------------------------------------------
@@ -235,7 +251,7 @@ class TestIssueKeyRoutingToJiraOnly:
         state = _make_state()
         gp = state["graph_provider"]
         gp.get_record_by_issue_key = AsyncMock(return_value=None)
-        gp.get_record_by_weburl = AsyncMock(return_value=None)
+        gp.get_records_by_weburls = AsyncMock(return_value=[])
         gp.get_knowledge_hub_node_access = AsyncMock(return_value=None)
 
         tool = KnowledgeGraph(state=state)
@@ -360,7 +376,7 @@ class TestGmailUrlWebUrlFallback:
         ])
         gp = state["graph_provider"]
         rec = _mock_record("email1", "Q4 Report email", record_type="EMAIL", connector="GMAIL")
-        gp.get_record_by_weburl = AsyncMock(return_value=rec)
+        _serve_at_weburl(gp, rec)
         gp.get_record_by_external_id = AsyncMock(return_value=None)
         gp.get_knowledge_hub_node_access = AsyncMock(return_value={
             "id": "email1", "name": "Q4 Report email", "nodeType": "record", "subType": "EMAIL",
@@ -371,7 +387,7 @@ class TestGmailUrlWebUrlFallback:
         success, text = await tool.lookup_record(identifiers=[url])
 
         assert success
-        gp.get_record_by_weburl.assert_awaited()
+        gp.get_records_by_weburls.assert_awaited()
 
     @pytest.mark.asyncio
     async def test_url_canonical_miss_fires_weburl_fallback(self):
@@ -382,7 +398,7 @@ class TestGmailUrlWebUrlFallback:
         gp.get_record_by_issue_key = AsyncMock(return_value=None)
 
         rec = _mock_record("p1", "Some Page", record_type="CONFLUENCE_PAGE", connector="CONFLUENCE")
-        gp.get_record_by_weburl = AsyncMock(return_value=rec)
+        _serve_at_weburl(gp, rec)
         gp.get_knowledge_hub_node_access = AsyncMock(return_value={
             "id": "p1", "name": "Some Page", "nodeType": "record", "subType": "CONFLUENCE_PAGE",
         })
@@ -393,7 +409,7 @@ class TestGmailUrlWebUrlFallback:
         success, text = await tool.lookup_record(identifiers=[url])
 
         assert success
-        gp.get_record_by_weburl.assert_awaited()
+        gp.get_records_by_weburls.assert_awaited()
 
 
 # ---------------------------------------------------------------------------
@@ -413,14 +429,15 @@ class TestWebUrlNormalization:
         rec = _mock_record("p1", "Clean Page", record_type="CONFLUENCE_PAGE")
         call_order = []
 
-        async def mock_weburl(url, org_id=None):
-            call_order.append(url)
+        async def mock_weburls(urls, org_id, per_address=2):
+            call_order.extend(urls)
             # Return record only for the clean URL (no tracking params)
-            if "atlOrigin" not in url and "utm_source" not in url:
-                return rec
-            return None
+            if all("atlOrigin" not in u and "utm_source" not in u for u in urls):
+                return [_weburl_row(rec)]
+            return []
 
-        gp.get_record_by_weburl = AsyncMock(side_effect=mock_weburl)
+        gp.get_records_by_weburls = AsyncMock(side_effect=mock_weburls)
+        gp.get_record_by_id = AsyncMock(return_value=rec)
         gp.get_knowledge_hub_node_access = AsyncMock(return_value={
             "id": "p1", "name": "Clean Page", "nodeType": "record", "subType": "CONFLUENCE_PAGE",
         })
@@ -431,7 +448,7 @@ class TestWebUrlNormalization:
 
         assert success
         # First call must be to the normalized URL (no tracking params)
-        assert call_order, "get_record_by_weburl should have been called"
+        assert call_order, "get_records_by_weburls should have been called"
         assert "atlOrigin" not in call_order[0]
         assert "utm_source" not in call_order[0]
 
@@ -450,14 +467,14 @@ class TestPermissionNonLeak:
         gp_denied = state_denied["graph_provider"]
         gp_denied.get_record_by_issue_key = AsyncMock(return_value=rec)
         gp_denied.get_knowledge_hub_node_access = AsyncMock(return_value=None)  # denied
-        gp_denied.get_record_by_weburl = AsyncMock(return_value=None)
+        gp_denied.get_records_by_weburls = AsyncMock(return_value=[])
 
         # Not-found state
         state_missing = _make_state()
         gp_missing = state_missing["graph_provider"]
         gp_missing.get_record_by_issue_key = AsyncMock(return_value=None)
         gp_missing.get_knowledge_hub_node_access = AsyncMock(return_value=None)
-        gp_missing.get_record_by_weburl = AsyncMock(return_value=None)
+        gp_missing.get_records_by_weburls = AsyncMock(return_value=[])
 
         _, denied_text = await KnowledgeGraph(state=state_denied).lookup_record(identifiers=["PA-1"])
         _, missing_text = await KnowledgeGraph(state=state_missing).lookup_record(identifiers=["PA-1"])
@@ -486,7 +503,7 @@ class TestLookupBatch:
             return records.get(key)
 
         gp.get_record_by_issue_key = AsyncMock(side_effect=mock_issue_key)
-        gp.get_record_by_weburl = AsyncMock(return_value=None)
+        gp.get_records_by_weburls = AsyncMock(return_value=[])
         gp.get_knowledge_hub_node_access = AsyncMock(side_effect=lambda **kw: {
             "id": kw["node_id"], "name": "rec", "nodeType": "record", "subType": "TICKET",
         } if kw["node_id"] in ("r1", "r2") else None)
@@ -526,6 +543,17 @@ class TestEnrichedLookupOutput:
         assert "EXT-r1" in text
         assert "Web URL" in text
         assert "* Status" in text
+
+    def test_a_hidden_link_is_not_carried_on_the_match(self) -> None:
+        from app.agents.actions.knowledge_graph.resolver import _record_to_match
+
+        rec = _mock_record("r1", "PA-1787 issue")
+        rec.hide_weburl = True
+
+        match = _record_to_match(rec, "PA-1787")
+
+        assert match is not None and match.web_url is None
+        assert "example.com/items/r1" not in match.context_block
 
     @pytest.mark.asyncio
     async def test_next_hint_present_after_match(self):
@@ -597,12 +625,12 @@ class TestEnrichedLookupOutput:
 
         state_denied = _make_state()
         gp_denied = state_denied["graph_provider"]
-        gp_denied.get_record_by_weburl = AsyncMock(return_value=rec)
+        _serve_at_weburl(gp_denied, rec)
         gp_denied.get_knowledge_hub_node_access = AsyncMock(return_value=None)
 
         state_missing = _make_state()
         gp_missing = state_missing["graph_provider"]
-        gp_missing.get_record_by_weburl = AsyncMock(return_value=None)
+        gp_missing.get_records_by_weburls = AsyncMock(return_value=[])
         gp_missing.get_knowledge_hub_node_access = AsyncMock(return_value=None)
 
         _, denied_text = await KnowledgeGraph(state=state_denied).lookup_record(identifiers=[url])
@@ -706,3 +734,195 @@ class TestLookupEdgePaths:
             success, text = await tool.lookup_record(identifiers=["PA-1787"])
         assert not success
         assert "Not found" in text or "no access" in text.lower()
+
+
+# ---------------------------------------------------------------------------
+# A Record ID that search/navigate printed resolves directly
+# ---------------------------------------------------------------------------
+
+_RECORD_UUID = "62636daf-bfeb-4052-8222-71e72993810e"
+
+
+def _record_id_state(gp: AsyncMock) -> dict:
+    return {"org_id": "org-1", "user_id": "user-1", "graph_provider": gp, "has_knowledge": True}
+
+
+def _gp_for_record_id(record: Record | None, access: dict | None) -> AsyncMock:
+    gp = AsyncMock()
+    gp.get_user_by_user_id = AsyncMock(return_value={"_key": "uk"})
+    gp.get_knowledge_hub_filter_options = AsyncMock(return_value={
+        "apps": [{"id": "conn-kb", "name": "KB", "type": "KB"}],
+    })
+    gp.get_record_by_id = AsyncMock(return_value=record)
+    gp.get_record_by_external_id = AsyncMock(return_value=None)
+    gp.get_records_by_weburls = AsyncMock(return_value=[])
+    gp.get_knowledge_hub_node_access = AsyncMock(return_value=access)
+    return gp
+
+
+class TestRecordIdLookup:
+    @pytest.mark.asyncio
+    async def test_record_id_resolves_through_the_acl_gate(self) -> None:
+        rec = _mock_record(_RECORD_UUID, "kv-prefetch-thread", record_type="FILE", connector="KB")
+        # An exact id is still held to the catalog's connectors, so the record is on the catalog's KB.
+        rec = rec.model_copy(update={"connector_id": "conn-kb"})
+        gp = _gp_for_record_id(rec, _access_node(_RECORD_UUID, "kv-prefetch-thread", "FILE"))
+
+        success, text = await KnowledgeGraph(state=_record_id_state(gp)).lookup_record(identifiers=[_RECORD_UUID])
+
+        assert success
+        assert "kv-prefetch-thread" in text
+        gp.get_record_by_id.assert_awaited_once_with(_RECORD_UUID)
+        gp.get_knowledge_hub_node_access.assert_awaited()
+
+    @pytest.mark.asyncio
+    async def test_record_id_the_user_cannot_read_is_not_found(self) -> None:
+        rec = _mock_record(_RECORD_UUID, "private-thread", record_type="FILE", connector="KB")
+        gp = _gp_for_record_id(rec, None)
+
+        _, text = await KnowledgeGraph(state=_record_id_state(gp)).lookup_record(identifiers=[_RECORD_UUID])
+
+        assert "Not found" in text
+        assert "private-thread" not in text
+
+    @pytest.mark.asyncio
+    async def test_unknown_record_id_still_tries_connector_external_ids(self) -> None:
+        gp = _gp_for_record_id(None, None)
+
+        await KnowledgeGraph(state=_record_id_state(gp)).lookup_record(identifiers=[_RECORD_UUID])
+
+        gp.get_record_by_external_id.assert_awaited_with("conn-kb", _RECORD_UUID)
+
+
+# ---------------------------------------------------------------------------
+# Typed records for URL and external-id lookups
+# ---------------------------------------------------------------------------
+
+
+def _base_pr_record(id: str = "pr1") -> Record:
+    """What `get_record_by_external_id` returns on both graph providers, and what
+    a stored record document reads as: a base `Record`, without the prs document's fields."""
+    return Record(
+        id=id,
+        record_name="Fix login redirect",
+        record_type=RecordType.PULL_REQUEST,
+        external_record_id="123/pull/42",
+        version=1,
+        origin=OriginTypes.CONNECTOR,
+        connector_name=Connectors.GITHUB_TEAMS,
+        connector_id="conn-gh",
+        weburl="https://github.com/acme/app/pull/42",
+        indexing_status="COMPLETED",
+    )
+
+
+def _typed_pr_record(id: str = "pr1") -> PullRequestRecord:
+    """What `get_record_by_id` returns: the same record, joined with prs."""
+    return PullRequestRecord(
+        **_base_pr_record(id).model_dump(include={
+            "id", "record_name", "record_type", "external_record_id", "version",
+            "origin", "connector_name", "connector_id", "weburl", "indexing_status",
+        }),
+        status="DONE",
+        merged_by="hubot",
+    )
+
+
+class TestLookupShowsTypedFields:
+    """A URL or external-id lookup used to render the base `Record` the
+    provider returned, so a pull request showed no merge state."""
+
+    def _state(self, base, typed):
+        state = _make_state(agent_knowledge=[
+            {"connectorId": "conn-gh", "type": "GITHUB TEAMS", "name": "GitHub"},
+        ])
+        gp = state["graph_provider"]
+        gp.get_record_by_issue_key = AsyncMock(return_value=None)
+        gp.get_record_by_external_id = AsyncMock(return_value=None)
+        # The URL read answers ids; each is read back typed, else as its stored document.
+        gp.get_records_by_weburls = AsyncMock(return_value=[_weburl_row(base)] if base else [])
+        gp.get_record_by_id = AsyncMock(return_value=typed)
+        gp.get_document = AsyncMock(return_value=base.to_arango_base_record() if base else None)
+        gp.get_knowledge_hub_node_access = AsyncMock(return_value=_access_node(
+            "pr1", "Fix login redirect", record_type="PULL_REQUEST",
+        ))
+        return state
+
+    @pytest.mark.asyncio
+    async def test_pull_request_by_url_shows_merge_state(self):
+        state = self._state(_base_pr_record(), _typed_pr_record())
+
+        success, text = await KnowledgeGraph(state=state).lookup_record(
+            identifiers=["https://github.com/acme/app/pull/42"],
+        )
+
+        assert success
+        state["graph_provider"].get_record_by_id.assert_awaited_with("pr1")
+        assert "* Status: Merged" in text
+        assert "* Merged By: hubot" in text
+
+    @pytest.mark.asyncio
+    async def test_pull_request_by_external_id_shows_merge_state(self):
+        state = self._state(None, _typed_pr_record())
+        gp = state["graph_provider"]
+        gp.get_record_by_external_id = AsyncMock(return_value=_base_pr_record())
+        # A bare identifier is tried as a record id first; the store has no record with this one.
+        gp.get_record_by_id = AsyncMock(side_effect=lambda rid: _typed_pr_record() if rid == "pr1" else None)
+
+        success, text = await KnowledgeGraph(state=state).lookup_record(
+            identifiers=["123/pull/42"],
+        )
+
+        assert success
+        gp.get_record_by_external_id.assert_awaited()
+        assert "* Status: Merged" in text
+        assert "* Merged By: hubot" in text
+
+    @pytest.mark.asyncio
+    async def test_typed_read_miss_keeps_the_base_record(self):
+        """get_record_by_id answers None when the type document is missing;
+        the lookup must still resolve, with the base header."""
+        state = self._state(_base_pr_record(), None)
+
+        success, text = await KnowledgeGraph(state=state).lookup_record(
+            identifiers=["https://github.com/acme/app/pull/42"],
+        )
+
+        assert success
+        assert "Fix login redirect" in text
+        assert "External ID: 123/pull/42" in text
+        assert "* Status" not in text
+
+    @pytest.mark.asyncio
+    async def test_typed_record_with_another_id_is_ignored(self):
+        """Only a read of the same record may replace it: the ACL gate ran on
+        that id."""
+        state = self._state(_base_pr_record(), _typed_pr_record(id="other"))
+
+        success, text = await KnowledgeGraph(state=state).lookup_record(
+            identifiers=["https://github.com/acme/app/pull/42"],
+        )
+
+        assert success
+        assert "* Status" not in text
+
+    @pytest.mark.asyncio
+    async def test_already_typed_record_is_not_read_again(self):
+        state = self._state(None, _typed_pr_record())
+        gp = state["graph_provider"]
+        gp.get_record_by_external_id = AsyncMock(return_value=_typed_pr_record())
+        # A bare identifier is tried as a record id first; the store has no record with this one.
+        gp.get_record_by_id = AsyncMock(return_value=None)
+
+        _success, text = await KnowledgeGraph(state=state).lookup_record(identifiers=["123/pull/42"])
+
+        assert [c.args for c in gp.get_record_by_id.await_args_list] == [("123/pull/42",)]
+        assert "* Status: Merged" in text
+
+    @pytest.mark.asyncio
+    async def test_a_url_match_is_read_once_by_its_id(self) -> None:
+        state = self._state(_base_pr_record(), _typed_pr_record())
+
+        await KnowledgeGraph(state=state).lookup_record(identifiers=["https://github.com/acme/app/pull/42"])
+
+        state["graph_provider"].get_record_by_id.assert_awaited_once_with("pr1")

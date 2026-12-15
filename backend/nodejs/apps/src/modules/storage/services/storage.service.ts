@@ -1,4 +1,15 @@
-import { Document, FilePayload, StorageServiceResponse } from "../types/storage.service.types";
+import type { FileHandle } from 'fs/promises';
+import type { ObjectStat } from '../utils/storage-fingerprint';
+import {
+  Document,
+  FilePayload,
+  SignObjectUrlOptions,
+  SignedObjectUrl,
+  ObjectPage,
+  ConditionalCapabilities,
+  ConditionalDeleteResult,
+  StorageServiceResponse,
+} from '../types/storage.service.types';
 
 /**
  * Interface for a storage service to handle file operations in different storage systems.
@@ -103,6 +114,13 @@ export interface StorageServiceInterface {
   objectExists?(document: Document): Promise<boolean>;
 
   /**
+   * Size and ETag of the document's current file as the store reports them now (HEAD on S3 and Azure, stat on local disk): the
+   * ETag has no quotes. Null when storage confirms the file is absent or the document has no location for this store; any other
+   * failure rejects. An S3 URL the provider cannot parse rejects with `StorageUrlParseError`.
+   */
+  statObject?(document: Document): Promise<ObjectStat | null>;
+
+  /**
    * Whether a file is stored at this path. Resolves false only when storage
    * confirms the path is empty; any other failure rejects.
    */
@@ -113,4 +131,145 @@ export interface StorageServiceInterface {
    * whether or not it was there to begin with.
    */
   deleteObject?(document: Document): Promise<void>;
+
+  /**
+   * Deletes a blob or folder (including all contents) at the given storage path.
+   * For cloud providers this performs a prefix-based delete of all objects
+   * under the path. For local storage the entire directory tree is removed.
+   * @param storagePath - The root path / key prefix to remove.
+   */
+  deleteTree?(storagePath: string): Promise<StorageServiceResponse<void>>;
+
+  /**
+   * Copies a blob from sourcePath to destinationPath.
+   * @param sourcePath - The source path / key.
+   * @param destinationPath - The destination path / key.
+   * @returns A promise resolving to the destination URL.
+   */
+  copyObject?(
+    sourcePath: string,
+    destinationPath: string,
+  ): Promise<StorageServiceResponse<string>>;
+
+  /**
+   * Recursively copies all objects under sourcePrefix to destinationPrefix.
+   * An empty source prefix (zero objects) is a no-op success, not an error.
+   * @param sourcePrefix - The source path / key prefix.
+   * @param destinationPrefix - The destination path / key prefix.
+   */
+  copyTree?(
+    sourcePrefix: string,
+    destinationPrefix: string,
+  ): Promise<StorageServiceResponse<void>>;
+
+  /**
+   * Renames/moves a whole directory tree (prefix) from sourcePrefix to destinationPrefix.
+   * Where the underlying provider has a native atomic rename (e.g., local filesystem),
+   * implementations should use it. Otherwise, fall back to recursive copy+delete.
+   * @param sourcePrefix - The source path / key prefix.
+   * @param destinationPrefix - The destination path / key prefix.
+   */
+  renameTree?(
+    sourcePrefix: string,
+    destinationPrefix: string,
+  ): Promise<StorageServiceResponse<void>>;
+
+  /**
+   * Moves a blob from sourcePath to destinationPath. Where the underlying
+   * provider has no native move (S3, Azure Blob -- both immutable, object-
+   * store APIs with no rename primitive), implementations may fall back to
+   * copy+delete; local storage can implement this as a single atomic
+   * filesystem rename instead of a copy followed by a separate delete.
+   * @param sourcePath - The source path / key.
+   * @param destinationPath - The destination path / key.
+   * @returns A promise resolving to the destination URL.
+   */
+  renameObject?(
+    sourcePath: string,
+    destinationPath: string,
+  ): Promise<StorageServiceResponse<string>>;
+
+  /**
+   * Builds the canonical stored URL for a given storage key/path, using the
+   * exact same encoding the upload path uses. Used by move-tree to rewrite a
+   * relocated document's stored URL fields (`s3.url` / `azureBlob.url` /
+   * `local.localPath`) so downloads resolve to the new location -- reads
+   * never consult `documentPath`, only these fields.
+   * @param storageKey - The storage key / relative path of the object.
+   */
+  getObjectUrl?(storageKey: string): string;
+
+  /**
+   * Local storage only: where each document's folder now sits under a prefix,
+   * as documentId -> documentPath. Lets a tree move record what the disk
+   * actually holds instead of what it expected to move.
+   */
+  locateDocuments?(
+    prefix: string,
+    documentIds: string[],
+  ): Promise<Map<string, string>>;
+
+  /**
+   * Signs a URL for reading or writing one object by its storage key. Only the
+   * remote vendors implement it; local storage is served through the API.
+   */
+  signObjectUrl?(
+    storageKey: string,
+    options: SignObjectUrlOptions,
+  ): Promise<SignedObjectUrl>;
+
+  /**
+   * Writes bytes at a storage key, replacing any file already there. Local only.
+   */
+  writeObject?(storageKey: string, data: Buffer): Promise<void>;
+
+  /**
+   * Writes bytes at a storage key only when nothing is stored there. Resolves
+   * false, and leaves the stored object alone, when the key is taken. Local only.
+   */
+  writeObjectIfAbsent?(storageKey: string, data: Buffer): Promise<boolean>;
+
+  /**
+   * One page of the objects under a key prefix, in key order. `after` is the
+   * cursor a previous page returned. An empty or missing prefix is an empty page.
+   */
+  listObjects?(
+    prefix: string,
+    options: { after?: string; limit: number },
+  ): Promise<ObjectPage>;
+
+  /**
+   * Removes objects by key, at most 1000 per call. A key that is already gone
+   * is not an error; any other failure rejects.
+   */
+  deleteObjects?(storageKeys: string[]): Promise<void>;
+
+  /**
+   * Removes each object only if its ETag is still the listed one. An object that changed stays and is returned in
+   * `changed`; one already gone is a success. Present only when the store honours the condition.
+   */
+  deleteObjectsIfMatch?(
+    items: { key: string; etag: string }[],
+  ): Promise<ConditionalDeleteResult>;
+
+  /** What the store honours, probed once (S3-compatibles) or known (Azure, local). Absent: nothing conditional. */
+  conditionalCapabilities?(): Promise<ConditionalCapabilities>;
+
+  /**
+   * Local storage's stand-in for a signed conditional PUT: replaces the object only if its ETag is `etag`.
+   * `gone` when there is no object, `changed` when its ETag differs.
+   */
+  writeObjectIfMatch?(
+    storageKey: string,
+    data: Buffer,
+    etag: string,
+  ): Promise<'written' | 'gone' | 'changed'>;
+
+  /**
+   * Opens a storage key for reading, checked to be a regular file inside the
+   * mount; null when it does not exist. The caller closes the handle. Local only.
+   */
+  openObject?(
+    storageKey: string,
+  ): Promise<{ handle: FileHandle; size: number } | null>;
 }

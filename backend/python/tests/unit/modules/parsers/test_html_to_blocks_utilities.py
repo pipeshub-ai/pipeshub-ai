@@ -250,12 +250,23 @@ class TestHtmlToBlocksConverterEdgeCases:
         assert items[0].data == "Real"
 
     def test_data_uri_from_srcset(self, converter: HtmlToBlocksConverter) -> None:
-        container = converter.convert(
-            '<img srcset="data:image/png;base64,abc 2x" alt="pic">',
+        """A candidate's URL runs to whitespace: the comma inside a data URI does not end it."""
+        import base64
+        import logging
+
+        from app.modules.transformers.block_container_validator import (
+            BlockContainerValidator,
         )
+
+        payload = base64.b64encode(b"\x89PNG\r\n\x1a\n" + bytes(range(64))).decode()
+        uri = f"data:image/png;base64,{payload}"
+        container = converter.convert(f'<img srcset="{uri} 2x, data:image/png;base64,QUJD 1x" alt="pic">')
         images = [b for b in container.blocks if b.type == BlockType.IMAGE]
         assert len(images) == 1
-        assert images[0].data["uri"].startswith("data:image")
+        assert images[0].data["uri"] == uri
+        BlockContainerValidator(
+            logger=logging.getLogger("t"), record_id="r", virtual_record_id="v", record_name="p.html"
+        ).validate(container)
 
     def test_caption_map_non_data_uri_ignored(self, converter: HtmlToBlocksConverter) -> None:
         container = converter.convert(
@@ -334,3 +345,29 @@ class TestHtmlToBlocksConverterEdgeCases:
         normalized = normalize_html_table(node)
         assert normalized.has_header
         assert normalized.body_rows == [["v"]]
+
+
+class TestHtmlImagePayloadsLeftInText:
+    """A payload in ``<pre>`` or plain text never becomes an IMAGE block; it is
+    replaced so the validator does not fail the whole record over it."""
+
+    @staticmethod
+    def _png_b64() -> str:
+        import base64
+
+        return base64.b64encode(b"\x89PNG\r\n\x1a\n" + bytes(range(256)) * 8).decode()
+
+    def test_payloads_in_code_and_paragraphs_are_replaced(self) -> None:
+        from app.modules.transformers.block_container_validator import (
+            BlockContainerValidator,
+        )
+
+        png = self._png_b64()
+        container = HtmlToBlocksConverter().convert(
+            f"<pre><code>.icon{{background:url(data:image/png;base64,{png})}}</code></pre>"
+            f"<p>Fixture: {png}</p>"
+        )
+        BlockContainerValidator().validate(container)
+        texts = [b.data for b in container.blocks if b.type == BlockType.TEXT]
+        assert ".icon{background:url(data:image/png;base64,[image data omitted])}" in texts
+        assert any("Fixture: [image data omitted]" in t for t in texts)

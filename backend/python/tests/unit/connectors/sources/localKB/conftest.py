@@ -1,10 +1,33 @@
 """Shared fixtures for localKB KnowledgeBaseService unit tests."""
 
+from collections.abc import Iterator
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
+from app.connectors.sources.localKB.handlers import kb_service as kb_module
 from app.connectors.sources.localKB.handlers.kb_service import KnowledgeBaseService
+from app.core.org_context import for_org
+
+TEST_ORG = "org1"
+
+
+@pytest.fixture(autouse=True)
+def _restore_background_tasks() -> Iterator[None]:
+    # A test that patches the module's asyncio leaves a MagicMock "task" in this module-wide set, and its
+    # done-callback never fires; a later test elsewhere that awaits every background task fails on it.
+    before = set(kb_module._BACKGROUND_TASKS)
+    yield
+    kb_module._BACKGROUND_TASKS.clear()
+    kb_module._BACKGROUND_TASKS.update(before)
+
+
+@pytest.fixture(autouse=True)
+def _bound_org() -> Iterator[None]:
+    # As in a request, where the auth middleware binds the caller's org: the service reads users in the bound org and
+    # reads none where no org is bound.
+    with for_org(TEST_ORG, job="unit"):
+        yield
 
 
 @pytest.fixture
@@ -14,7 +37,17 @@ def mock_logger():
 
 @pytest.fixture
 def mock_graph_provider():
-    return AsyncMock()
+    provider = AsyncMock()
+    # Nobody holds a grant on the KB yet; a test about existing members says so.
+    provider.get_kb_permissions = AsyncMock(return_value={"users": {}, "teams": {}})
+    # Like the real providers: a list, empty when nothing was uploaded.
+    provider.get_uploaded_document_ids = AsyncMock(return_value=[])
+    # The folder-depth checks compare these with a number; a bare mock can't be compared.
+    provider.get_folder_depth = AsyncMock(return_value=1)
+    provider.get_folder_subtree_height = AsyncMock(return_value=0)
+    # Synchronous like the real providers; an AsyncMock's coroutine would read as a yes.
+    provider.is_write_conflict = MagicMock(return_value=False)
+    return provider
 
 
 @pytest.fixture
@@ -54,6 +87,6 @@ def service(mock_logger, mock_graph_provider, mock_kafka_service, mock_processor
         mock_logger,
         mock_graph_provider,
         mock_kafka_service,
-        processor=mock_processor,
+        processor_for_kb=AsyncMock(return_value=mock_processor),
         config_service=mock_config_service,
     )

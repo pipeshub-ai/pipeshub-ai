@@ -12,19 +12,22 @@ import json
 import logging
 import time
 from types import SimpleNamespace
+from unittest.mock import AsyncMock, patch
 
+import jwt
 import pytest
 from fastapi import Depends, FastAPI, HTTPException, Request
 from fastapi.responses import JSONResponse
 from fastapi.testclient import TestClient
-from jose import jwt
 
+from app.api.middlewares import auth as auth_module
 from app.api.middlewares.auth import (
     authMiddleware,
     deny_service_tokens,
     require_scopes,
     require_service_token,
 )
+from app.api.middlewares.caller_role import CallerRole, CallerRoleStatus
 from app.config.constants.service import OAuthScopes, TokenScopes
 
 JWT_SECRET = "session-secret-for-tests"
@@ -34,6 +37,8 @@ OTHER_SECRET = "a-secret-no-service-knows"
 
 class _ConfigService:
     async def get_config(self, key, **kwargs):
+        if key == auth_module.REPLAY_STATE_KEY:  # Node's session-end records are complete: its answers may be reused
+            return {"state": "done", "at": 1, "instance": "node-1"}
         return {"jwtSecret": JWT_SECRET, "scopedJwtSecret": SCOPED_SECRET}
 
 
@@ -88,9 +93,22 @@ def client() -> TestClient:
     return TestClient(_build_app())
 
 
+@pytest.fixture(autouse=True)
+def _node_confirms_sessions():
+    """Node vouches for every session; the checks here are about token classes."""
+    auth_module._session_checks.clear()
+    with patch(
+        "app.api.middlewares.auth.fetch_caller_role",
+        new_callable=AsyncMock,
+        return_value=CallerRole(CallerRoleStatus.VALID, "member"),
+    ):
+        yield
+    auth_module._session_checks.clear()
+
+
 def _sign(claims: dict, secret: str, ttl_seconds: int = 3600) -> str:
     now = int(time.time())
-    return jwt.encode({"iat": now, "exp": now + ttl_seconds, **claims}, secret, algorithm="HS256")
+    return jwt.encode({"iat": now, "sst": now * 1000, "exp": now + ttl_seconds, **claims}, secret, algorithm="HS256")
 
 
 def _node_user_action_secret(scoped_secret: str) -> str:
@@ -176,6 +194,13 @@ def test_service_token_claiming_admin_oauth_gets_no_oauth_access(client):
         SCOPED_SECRET,
     )
     assert _status(client, "/user", token) == 403
+
+
+def test_token_with_an_audience_reaches_the_same_routes(client) -> None:
+    """Node stamps /mcp tokens with an audience; their API calls pass here as before."""
+    token = _sign({**_SESSION_CLAIMS, "aud": "https://pipeshub.example.com/mcp"}, JWT_SECRET)
+    assert _status(client, "/user", token) == 200
+    assert _status(client, "/internal", token) == 403
 
 
 def test_expired_service_token_is_rejected(client):

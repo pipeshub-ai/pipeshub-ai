@@ -3,17 +3,31 @@
 import React, { useCallback, useEffect, useId, useMemo, useState } from 'react';
 import { Box, Dialog, Flex, IconButton, Spinner, Text, VisuallyHidden } from '@radix-ui/themes';
 import { useTranslation } from 'react-i18next';
+import DOMPurify from 'dompurify';
+import type { MermaidConfig } from 'mermaid';
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
 import { ICON_SIZES } from '@/lib/constants/icon-sizes';
+import { useIsMobile } from '@/lib/hooks/use-is-mobile';
+import { toast } from '@/lib/store/toast-store';
+import { neutralizeMermaidSource } from '@/lib/utils/mermaid-source-policy';
 
 // ─── Constants ────────────────────────────────────────────────────────────────
 
-const MIN_ZOOM = 25;
+/** Floor for the zoom-out button. */
+const MIN_ZOOM = 5;
+/** "Fit to screen" may go below MIN_ZOOM so a very tall diagram still shows whole. */
+const MIN_FIT_ZOOM = 1;
 const MAX_ZOOM = 400;
 const ZOOM_STEP = 25;
 /** 100% = SVG fills the full width of the dialog content area. */
 const DEFAULT_ZOOM = 100;
+/** On a phone, fitting a wide diagram shrinks it to unreadable text, so start zoomed in and let the user pan. */
+const MOBILE_DEFAULT_ZOOM = 200;
 const COPY_FEEDBACK_MS = 2000;
+/** Inline diagrams never grow past this height; the full view shows them bigger. */
+const MAX_INLINE_HEIGHT_PX = 480;
+/** Padding of the full view's scroll area (var(--space-5)), excluded from the fit. */
+const FULLSCREEN_PADDING_PX = 24;
 
 // ─── Dark-mode detection ──────────────────────────────────────────────────────
 
@@ -74,19 +88,79 @@ function useDarkMode(): boolean {
  */
 let mermaidInitPromise: Promise<void> | null = null;
 
+/**
+ * mermaid draws label HTML into the live page while it lays a diagram out, and at `strict` it keeps
+ * `<img>`, `<picture>` and inline styles, which load at once. Labels keep formatting tags only, and a
+ * diagram's own directive or front matter can change neither that nor the CSS mermaid writes.
+ */
+export const MERMAID_CONFIG: MermaidConfig = {
+  startOnLoad: false,
+  theme: 'default',
+  securityLevel: 'strict',
+  fontFamily: 'inherit',
+  dompurifyConfig: {
+    ALLOWED_TAGS: ['b', 'i', 'u', 'em', 'strong', 'br', 'p', 'span', 'div', 'sub', 'sup', 'small', 's', 'del', 'ins', 'mark', 'code'],
+    ALLOWED_ATTR: ['class'],
+  },
+  secure: [
+    'secure', 'securityLevel', 'startOnLoad', 'maxTextSize', 'suppressErrorRendering', 'maxEdges',
+    'dompurifyConfig', 'themeCSS', 'fontFamily', 'altFontFamily',
+  ],
+};
+
 function ensureInit(): Promise<void> {
   if (mermaidInitPromise) return mermaidInitPromise;
 
   mermaidInitPromise = import('mermaid').then(({ default: mermaid }) => {
-    mermaid.initialize({
-      startOnLoad: false,
-      theme: 'default',
-      securityLevel: 'antiscript',
-      fontFamily: 'inherit',
-    });
+    mermaid.initialize(MERMAID_CONFIG);
   });
 
   return mermaidInitPromise;
+}
+
+// ─── Rendered SVG: nothing that loads from elsewhere ─────────────────────────
+
+let svgPurifier: ReturnType<typeof DOMPurify> | null = null;
+
+/** A url() in CSS that points anywhere but at this document (`url(#marker)`). */
+const OUTSIDE_CSS_URL = /url\(\s*(?!['"]?#)[^)]*\)/gi;
+const CSS_LOADS = /@import|image\s*\(|image-set\s*\(|cross-fade\s*\(|element\s*\(|\\/i;
+
+/** Its own DOMPurify instance: mermaid adds hooks to the shared one, and these must not run there. */
+function purifier(): ReturnType<typeof DOMPurify> {
+  if (svgPurifier) return svgPurifier;
+  const instance = DOMPurify(window);
+  instance.addHook('uponSanitizeAttribute', (_node, data) => {
+    const name = data.attrName.toLowerCase();
+    const value = data.attrValue ?? '';
+    if ((name === 'href' || name === 'xlink:href') && !value.trim().startsWith('#')) data.keepAttr = false;
+    if (/url\s*\(/i.test(value) && (value.replace(OUTSIDE_CSS_URL, '') !== value || CSS_LOADS.test(value))) data.keepAttr = false;
+  });
+  instance.addHook('uponSanitizeElement', (node) => {
+    if (node.nodeName.toLowerCase() !== 'style') return;
+    const css = node.textContent ?? '';
+    const kept = css.replace(OUTSIDE_CSS_URL, 'none');
+    node.textContent = CSS_LOADS.test(kept) ? '' : kept;
+  });
+  svgPurifier = instance;
+  return instance;
+}
+
+/**
+ * The drawing as it is shown, copied and exported: no element that loads on its own, no link out, and
+ * no CSS url() other than a reference into the drawing itself.
+ */
+export function sanitizeRenderedSvg(svg: string): string {
+  return purifier().sanitize(svg, {
+    ADD_TAGS: ['foreignobject'],
+    ADD_ATTR: ['dominant-baseline'],
+    HTML_INTEGRATION_POINTS: { foreignobject: true },
+    FORBID_TAGS: [
+      'image', 'img', 'picture', 'source', 'video', 'audio', 'track', 'iframe', 'frame', 'frameset', 'object',
+      'embed', 'input', 'link', 'use', 'feimage', 'script', 'meta', 'base',
+    ],
+    FORBID_ATTR: ['src', 'srcset', 'poster', 'background', 'ping', 'action', 'formaction', 'data'],
+  }) as string;
 }
 
 /** How long (ms) to wait after the last `chart` change before rendering.
@@ -387,8 +461,9 @@ function injectDarkEdgeStyles(svgString: string): string {
  *                                   never overflows: max-width caps it at 100 %.
  *                                   Small diagrams stay compact; wide ones shrink.
  */
-function makeSvgResponsive(svgString: string, fillWidth = true): string {
+export function makeSvgResponsive(svgString: string, fillWidth = true): string {
   try {
+    const natural = fillWidth ? null : parseSvgNaturalSize(svgString);
     const parser = new DOMParser();
     const doc = parser.parseFromString(svgString, 'image/svg+xml');
     if (doc.querySelector('parsererror')) return svgString;
@@ -400,8 +475,12 @@ function makeSvgResponsive(svgString: string, fillWidth = true): string {
       svg.style.width = '100%';
       svg.style.maxWidth = 'none';
     } else {
-      // Inline: render at natural size; only shrink if wider than container
+      // Without an explicit width an SVG with only a viewBox stretches to the
+      // container, which blew a small flowchart up to one node per screen.
+      if (natural) svg.style.width = `${inlineDiagramWidth(natural.width, natural.height)}px`;
       svg.style.maxWidth = '100%';
+      svg.style.display = 'block';
+      svg.style.margin = '0 auto';
     }
     svg.style.height = 'auto';
     return new XMLSerializer().serializeToString(svg);
@@ -410,11 +489,8 @@ function makeSvgResponsive(svgString: string, fillWidth = true): string {
   }
 }
 
-/**
- * Read the natural diagram dimensions from viewBox (or width/height attrs).
- * Returns 2× values so the exported PNG is retina-quality.
- */
-function parseSvgDimensions(svgString: string): { width: number; height: number } {
+/** Natural diagram size in CSS px, from viewBox (or width/height attrs). */
+export function parseSvgNaturalSize(svgString: string): { width: number; height: number } | null {
   try {
     const parser = new DOMParser();
     const doc = parser.parseFromString(svgString, 'image/svg+xml');
@@ -424,14 +500,59 @@ function parseSvgDimensions(svgString: string): { width: number; height: number 
     if (vb) {
       const parts = vb.trim().split(/[\s,]+/).map(Number);
       if (parts.length >= 4 && parts[2] > 0 && parts[3] > 0) {
-        return { width: Math.ceil(parts[2]) * 2, height: Math.ceil(parts[3]) * 2 };
+        return { width: Math.ceil(parts[2]), height: Math.ceil(parts[3]) };
       }
     }
     const w = parseFloat(svg.getAttribute('width') ?? '');
     const h = parseFloat(svg.getAttribute('height') ?? '');
-    if (w > 0 && h > 0) return { width: Math.ceil(w) * 2, height: Math.ceil(h) * 2 };
+    if (w > 0 && h > 0) return { width: Math.ceil(w), height: Math.ceil(h) };
   } catch { /* ignore */ }
-  return { width: 1600, height: 1200 };
+  return null;
+}
+
+/** Inline width: the natural width, shrunk so the height stays within the inline cap. */
+export function inlineDiagramWidth(naturalWidth: number, naturalHeight: number): number {
+  if (naturalHeight <= MAX_INLINE_HEIGHT_PX) return naturalWidth;
+  return Math.max(1, Math.floor(naturalWidth * (MAX_INLINE_HEIGHT_PX / naturalHeight)));
+}
+
+/**
+ * Full-view zoom (percent of the content width) that shows the whole diagram:
+ * never wider than the area and never taller than it.
+ */
+export function fitZoomPercent(
+  naturalWidth: number,
+  naturalHeight: number,
+  areaWidth: number,
+  areaHeight: number,
+): number {
+  if (naturalWidth <= 0 || naturalHeight <= 0 || areaWidth <= 0 || areaHeight <= 0) return DEFAULT_ZOOM;
+  const byHeight = (areaHeight * naturalWidth) / (naturalHeight * areaWidth);
+  const pct = Math.floor(Math.min(1, byHeight) * 100);
+  return Math.min(DEFAULT_ZOOM, Math.max(MIN_FIT_ZOOM, pct));
+}
+
+/** One zoom-out step, floored at MIN_ZOOM; a fit already below the floor stays put rather than jumping up. */
+export function zoomOutPercent(zoom: number): number {
+  return zoom <= MIN_ZOOM ? zoom : Math.max(zoom - ZOOM_STEP, MIN_ZOOM);
+}
+
+/**
+ * PNG scale: at least 2x (or the screen's pixel ratio), raised so a small
+ * diagram's long side reaches ~2000px, and capped so the long side never
+ * exceeds 8000px (below 1x for huge diagrams) to keep the canvas sane.
+ */
+export function pngExportScale(naturalWidth: number, naturalHeight: number, devicePixelRatio = 1): number {
+  const longSide = Math.max(naturalWidth, naturalHeight, 1);
+  const wanted = Math.max(2, devicePixelRatio || 1, 2000 / longSide);
+  return Math.min(wanted, 4, 8000 / longSide);
+}
+
+function parseSvgDimensions(svgString: string): { width: number; height: number } {
+  const natural = parseSvgNaturalSize(svgString) ?? { width: 800, height: 600 };
+  const dpr = typeof window !== 'undefined' ? window.devicePixelRatio : 1;
+  const scale = pngExportScale(natural.width, natural.height, dpr);
+  return { width: Math.ceil(natural.width * scale), height: Math.ceil(natural.height * scale) };
 }
 
 /**
@@ -541,6 +662,25 @@ export function MermaidDiagram({ chart }: MermaidDiagramProps) {
   const [zoom, setZoom]                   = useState(DEFAULT_ZOOM);
   const [copyFeedback, setCopyFeedback]   = useState<CopyFeedback>(null);
   const { t } = useTranslation();
+  const isMobile = useIsMobile();
+  const [scrollArea, setScrollArea] = useState<HTMLDivElement | null>(null);
+  const naturalSize = useMemo(() => (svgContent ? parseSvgNaturalSize(svgContent) : null), [svgContent]);
+
+  const computeFitZoom = useCallback((): number => {
+    if (!scrollArea || !naturalSize) return DEFAULT_ZOOM;
+    return fitZoomPercent(
+      naturalSize.width,
+      naturalSize.height,
+      scrollArea.clientWidth - FULLSCREEN_PADDING_PX * 2,
+      scrollArea.clientHeight - FULLSCREEN_PADDING_PX * 2,
+    );
+  }, [scrollArea, naturalSize]);
+
+  const startZoom = useCallback((): number => {
+    const fit = computeFitZoom();
+    const isWide = naturalSize ? naturalSize.width > naturalSize.height : false;
+    return isMobile && isWide ? Math.max(fit, MOBILE_DEFAULT_ZOOM) : fit;
+  }, [computeFitZoom, isMobile, naturalSize]);
 
   // Inline view: max-width variant — natural size for compact diagrams,
   // shrinks to fit container for wide ones (no horizontal scroll).
@@ -577,12 +717,14 @@ export function MermaidDiagram({ chart }: MermaidDiagramProps) {
       // Always normalise first — fixes visual bugs in otherwise-valid source
       const normalised = normalizeMermaid(chart);
 
-      // Pass 1 — normalised source
+      // Pass 1 — normalised source. What mermaid is given passes the source policy last, after every
+      // local fix-up, so none of them can bring a construct back.
       try {
-        const r = await mermaid.render(containerId, normalised);
+        const r = await mermaid.render(containerId, neutralizeMermaidSource(normalised));
         if (!cancelled) {
-          setSvgContent(r.svg);
-          setResponsiveSvg(makeSvgResponsive(r.svg));
+          const svg = sanitizeRenderedSvg(r.svg);
+          setSvgContent(svg);
+          setResponsiveSvg(makeSvgResponsive(svg));
         }
         return;
       } catch {
@@ -595,10 +737,11 @@ export function MermaidDiagram({ chart }: MermaidDiagramProps) {
       const { result: sanitized, changed } = sanitizeMermaid(normalised);
       if (changed) {
         try {
-          const r = await mermaid.render(`${containerId}s`, sanitized);
+          const r = await mermaid.render(`${containerId}s`, neutralizeMermaidSource(sanitized));
           if (!cancelled) {
-            setSvgContent(r.svg);
-            setResponsiveSvg(makeSvgResponsive(r.svg));
+            const svg = sanitizeRenderedSvg(r.svg);
+            setSvgContent(svg);
+            setResponsiveSvg(makeSvgResponsive(svg));
           }
           return;
         } catch {
@@ -620,15 +763,18 @@ export function MermaidDiagram({ chart }: MermaidDiagramProps) {
     };
   }, [chart]);
 
-  // ── Reset zoom when dialog opens ────────────────────────────────────────────
+  // ── Open the full view fitted to the screen (the scroll area mounts with the dialog) ──
   useEffect(() => {
-    if (open) setZoom(DEFAULT_ZOOM);
-  }, [open]);
+    if (open && scrollArea) setZoom(startZoom());
+    // Only on open: re-fitting on every resize would undo the user's zoom.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [open, scrollArea]);
 
   // ── Zoom ────────────────────────────────────────────────────────────────────
   const zoomIn    = useCallback(() => setZoom((z) => Math.min(z + ZOOM_STEP, MAX_ZOOM)), []);
-  const zoomOut   = useCallback(() => setZoom((z) => Math.max(z - ZOOM_STEP, MIN_ZOOM)), []);
+  const zoomOut   = useCallback(() => setZoom(zoomOutPercent), []);
   const zoomReset = useCallback(() => setZoom(DEFAULT_ZOOM), []);
+  const zoomFit   = useCallback(() => setZoom(computeFitZoom()), [computeFitZoom]);
 
   // ── Copy feedback helper ────────────────────────────────────────────────────
   const flash = useCallback((ok: boolean) => {
@@ -644,6 +790,8 @@ export function MermaidDiagram({ chart }: MermaidDiagramProps) {
       blob = await svgToPngBlob(svgContent);
     } catch {
       flash(false);
+      // eslint-disable-next-line api-errors/no-toast-without-error -- rendering the diagram to PNG failed in the browser, not an API call
+      toast.error(t('chat.diagramCopyFailed', "Couldn't copy the diagram"));
       return;
     }
 
@@ -655,6 +803,7 @@ export function MermaidDiagram({ chart }: MermaidDiagramProps) {
       try {
         await navigator.clipboard.write([new ClipboardItem({ 'image/png': blob })]);
         flash(true);
+        toast.success(t('chat.diagramImageCopied', 'Diagram image copied'));
         return;
       } catch {
         // Clipboard API blocked (e.g. Firefox permission) — fall through to download
@@ -664,16 +813,18 @@ export function MermaidDiagram({ chart }: MermaidDiagramProps) {
     // Fallback: download as PNG
     downloadPng(blob);
     flash(true);
-  }, [svgContent, flash]);
+    toast.success(t('chat.diagramImageDownloaded', 'Clipboard unavailable, diagram saved as PNG'));
+  }, [svgContent, flash, t]);
 
   // ── Copy image button (shared between inline toolbar and fullscreen header) ──
   const copyImageBtn = svgContent ? (
-    <IconButton
+    <IconButton className="touch-hit"
       key="copy-img"
       size="1"
       variant="ghost"
       color={copyFeedback === true ? 'green' : copyFeedback === false ? 'red' : 'gray'}
       title={t('chat.copyDiagramImage')}
+      aria-label={t('chat.copyDiagramImage')}
       style={{ cursor: 'pointer' }}
       onClick={handleCopyImage}
     >
@@ -684,17 +835,37 @@ export function MermaidDiagram({ chart }: MermaidDiagramProps) {
     </IconButton>
   ) : null;
 
-  // ── Copy source (used only in the error banner — not in normal toolbar) ──────
+  // ── Copy source (error banner, inline toolbar and full view) ─────────────────
   const [errorCopyFeedback, setErrorCopyFeedback] = useState<boolean | null>(null);
   const handleCopySource = useCallback(async () => {
     try {
       await navigator.clipboard.writeText(chart);
       setErrorCopyFeedback(true);
+      toast.success(t('chat.diagramSourceCopied', 'Diagram source copied'));
     } catch {
       setErrorCopyFeedback(false);
+      // eslint-disable-next-line api-errors/no-toast-without-error -- a clipboard write failed in the browser, not an API call
+      toast.error(t('chat.diagramCopyFailed', "Couldn't copy the diagram"));
     }
     setTimeout(() => setErrorCopyFeedback(null), COPY_FEEDBACK_MS);
-  }, [chart]);
+  }, [chart, t]);
+
+  const copySourceBtn = svgContent ? (
+    <IconButton className="touch-hit"
+      size="1"
+      variant="ghost"
+      color={errorCopyFeedback === true ? 'green' : errorCopyFeedback === false ? 'red' : 'gray'}
+      title={t('chat.copyDiagramSource')}
+      aria-label={t('chat.copyDiagramSource')}
+      style={{ cursor: 'pointer' }}
+      onClick={handleCopySource}
+    >
+      <MaterialIcon
+        name={errorCopyFeedback === true ? 'check' : errorCopyFeedback === false ? 'close' : 'code'}
+        size={ICON_SIZES.SECONDARY}
+      />
+    </IconButton>
+  ) : null;
 
   // ── Error UI ─────────────────────────────────────────────────────────────────
   if (error) {
@@ -709,6 +880,7 @@ export function MermaidDiagram({ chart }: MermaidDiagramProps) {
       >
         {/* Error banner row */}
         <Flex
+          className="touch-row"
           align="center"
           gap="2"
           style={{
@@ -717,13 +889,13 @@ export function MermaidDiagram({ chart }: MermaidDiagramProps) {
             borderBottom: showErrorSource ? '1px solid var(--slate-5)' : undefined,
           }}
         >
-          <MaterialIcon name="warning_amber" size={ICON_SIZES.SECONDARY} style={{ color: 'var(--amber-9)', flexShrink: 0 }} />
+          <MaterialIcon name="warning_amber" size={ICON_SIZES.SECONDARY} style={{ color: 'var(--amber-11)', flexShrink: 0 }} />
           <Text size="1" style={{ color: 'var(--slate-11)', flex: 1 }}>
             {t('chat.diagramRenderFailed')}
           </Text>
 
           {/* Toggle source view */}
-          <IconButton
+          <IconButton className="touch-hit"
             size="1"
             variant="ghost"
             color={showErrorSource ? 'amber' : 'gray'}
@@ -735,7 +907,7 @@ export function MermaidDiagram({ chart }: MermaidDiagramProps) {
           </IconButton>
 
           {/* Copy source — only in error banner */}
-          <IconButton
+          <IconButton className="touch-hit"
             size="1"
             variant="ghost"
             color={errorCopyFeedback === true ? 'green' : errorCopyFeedback === false ? 'red' : 'gray'}
@@ -788,14 +960,15 @@ export function MermaidDiagram({ chart }: MermaidDiagramProps) {
       {/* ── Inline toolbar — only shown once the SVG is ready ──────── */}
       {inlineSvg && (
         <Flex justify="end" align="center" gap="1" style={{ marginBottom: '4px' }}>
+          {copySourceBtn}
           {copyImageBtn}
           <ToolbarSep />
-          <IconButton
+          <IconButton className="touch-hit"
             size="1"
             variant="ghost"
             color="gray"
             title={t('chat.expandDiagram')}
-            style={{ cursor: 'pointer', color: 'var(--slate-9)' }}
+            style={{ cursor: 'pointer', color: 'var(--slate-11)' }}
             onClick={() => setOpen(true)}
           >
             <MaterialIcon name="open_in_full" size={ICON_SIZES.SECONDARY} />
@@ -812,7 +985,7 @@ export function MermaidDiagram({ chart }: MermaidDiagramProps) {
           padding: 'var(--space-3)',
           // Cap height so tall diagrams don't dominate the message list;
           // the expand button is the path to the full view.
-          maxHeight: inlineSvg ? '520px' : undefined,
+          maxHeight: inlineSvg ? `${MAX_INLINE_HEIGHT_PX + 40}px` : undefined,
           overflow: 'auto',
           minHeight: inlineSvg ? undefined : '90px',
           display: 'flex',
@@ -825,7 +998,7 @@ export function MermaidDiagram({ chart }: MermaidDiagramProps) {
         ) : (
           <Flex align="center" gap="2">
             <Spinner size="2" />
-            <Text size="1" style={{ color: 'var(--slate-9)' }}>
+            <Text size="1" style={{ color: 'var(--slate-11)' }}>
               {t('chat.renderingDiagram')}
             </Text>
           </Flex>
@@ -847,6 +1020,8 @@ export function MermaidDiagram({ chart }: MermaidDiagramProps) {
 
         <Dialog.Content
           style={{
+            // Solid, not the shared dialog frost: a viewer needs its content fully readable
+            backgroundColor: 'var(--color-panel-solid)',
             maxWidth: '92vw', width: '92vw',
             maxHeight: '88vh', height: '88vh',
             padding: 0, overflow: 'hidden',
@@ -868,13 +1043,17 @@ export function MermaidDiagram({ chart }: MermaidDiagramProps) {
               flexShrink: 0,
             }}
           >
-            <Text size="2" weight="medium" style={{ color: 'var(--slate-11)' }}>
+            <Text
+              size="2"
+              weight="medium"
+              style={{ color: 'var(--slate-11)', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis', minWidth: 0 }}
+            >
               {t('chat.fullDiagramView')}
             </Text>
 
-            <Flex align="center" gap="1">
+            <Flex className="touch-row" align="center" gap="1">
               {/* Zoom controls */}
-              <IconButton
+              <IconButton className="touch-hit"
                 size="1" variant="ghost" color="gray"
                 title={t('chat.zoomOut')}
                 disabled={zoom <= MIN_ZOOM}
@@ -900,7 +1079,7 @@ export function MermaidDiagram({ chart }: MermaidDiagramProps) {
                 {zoom}%
               </Text>
 
-              <IconButton
+              <IconButton className="touch-hit"
                 size="1" variant="ghost" color="gray"
                 title={t('chat.zoomIn')}
                 disabled={zoom >= MAX_ZOOM}
@@ -910,16 +1089,26 @@ export function MermaidDiagram({ chart }: MermaidDiagramProps) {
                 <MaterialIcon name="add" size={ICON_SIZES.SECONDARY} />
               </IconButton>
 
+              <IconButton className="touch-hit"
+                size="1" variant="ghost" color="gray"
+                title={t('chat.fitDiagram', 'Fit to screen')}
+                aria-label={t('chat.fitDiagram', 'Fit to screen')}
+                style={{ cursor: 'pointer' }}
+                onClick={zoomFit}
+              >
+                <MaterialIcon name="fit_screen" size={ICON_SIZES.SECONDARY} />
+              </IconButton>
+
               <ToolbarSep />
 
-              {/* Copy image */}
+              {copySourceBtn}
               {copyImageBtn}
 
               <ToolbarSep />
 
               {/* Close */}
               <Dialog.Close>
-                <IconButton size="1" variant="ghost" color="gray" style={{ cursor: 'pointer' }}>
+                <IconButton aria-label={t('common.close')} className="touch-hit" size="1" variant="ghost" color="gray" style={{ cursor: 'pointer' }}>
                   <MaterialIcon name="close" size={ICON_SIZES.SECONDARY} />
                 </IconButton>
               </Dialog.Close>
@@ -941,6 +1130,7 @@ export function MermaidDiagram({ chart }: MermaidDiagramProps) {
            * causing scroll containers to report stale overflow dimensions.
            */}
           <Box
+            ref={setScrollArea}
             style={{
               flex: 1, minHeight: 0,
               overflow: 'auto',

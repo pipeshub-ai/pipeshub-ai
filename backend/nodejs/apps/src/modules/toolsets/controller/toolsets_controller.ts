@@ -8,18 +8,15 @@
 
 import { Response, NextFunction } from 'express';
 import { AuthenticatedUserRequest } from '../../../libs/middlewares/types';
-import { Logger } from '../../../libs/services/logger.service';
 import {
   BadRequestError,
   UnauthorizedError,
 } from '../../../libs/errors/http.errors';
 import { AppConfig } from '../../tokens_manager/config/config';
 import { HttpMethod } from '../../../libs/enums/http-methods.enum';
+import { revealQuery } from '../../configuration_manager/utils/secretReveal';
 import { executeConnectorCommand, handleBackendError, handleConnectorResponse } from '../../tokens_manager/utils/connector.utils';
-
-const logger = Logger.getInstance({
-  service: 'ToolsetsController',
-});
+import { auditSettingsChange } from '../../configuration_manager/utils/config-audit';
 
 // ============================================================================
 // Helper Functions
@@ -61,8 +58,6 @@ export const getRegistryToolsets =
         throw new UnauthorizedError('User authentication required');
       }
 
-      logger.info(`Getting toolset registry for user ${userId}`);
-
       const queryParams = new URLSearchParams();
       if (page) queryParams.append('page', String(page));
       if (limit) queryParams.append('limit', String(limit));
@@ -85,12 +80,6 @@ export const getRegistryToolsets =
         'Toolsets from registry not found'
       );
     } catch (error: any) {
-      logger.error('Error getting toolset registry', {
-        error: error.message,
-        userId: req.user?.userId,
-        status: error.response?.status,
-        data: error.response?.data,
-      });
       const handledError = handleBackendError(error, 'get toolset registry');
       next(handledError);
     }
@@ -114,8 +103,6 @@ export const getConfiguredToolsets =
         throw new UnauthorizedError('User authentication required');
       }
 
-      logger.info(`Getting configured toolsets for user ${userId}`);
-
       const headers: Record<string, string> = {
         ...(req.headers as Record<string, string>),
       };
@@ -133,10 +120,6 @@ export const getConfiguredToolsets =
         'Configured toolsets not found'
       );
     } catch (error: any) {
-      logger.error('Error getting configured toolsets', {
-        error: error.message,
-        userId: req.user?.userId,
-      });
       const handledError = handleBackendError(error, 'get configured toolsets');
       next(handledError);
     }
@@ -159,14 +142,12 @@ export const getToolsetSchema =
         throw new BadRequestError('Toolset type is required');
       }
 
-      logger.info(`Getting toolset schema for ${toolsetType}`);
-
       const headers: Record<string, string> = {
         ...(req.headers as Record<string, string>),
       };
 
       const connectorResponse = await executeConnectorCommand(
-        `${appConfig.connectorBackend}/api/v1/toolsets/registry/${toolsetType}/schema`,
+        `${appConfig.connectorBackend}/api/v1/toolsets/registry/${encodeURIComponent(toolsetType)}/schema`,
         HttpMethod.GET,
         headers
       );
@@ -178,13 +159,6 @@ export const getToolsetSchema =
         'Toolset schema not found'
       );
     } catch (error: any) {
-      logger.error('Error getting toolset schema', {
-        error: error.message,
-        toolsetType: req.params.toolsetType,
-        userId: req.user?.userId,
-        status: error.response?.status,
-        data: error.response?.data,
-      });
       const handledError = handleBackendError(error, 'get toolset schema');
       next(handledError);
     }
@@ -211,8 +185,6 @@ export const createToolset =
         throw new BadRequestError('Toolset name is required');
       }
 
-      logger.info(`Creating toolset ${toolsetData.name}`);
-
       const headers: Record<string, string> = {
         ...(req.headers as Record<string, string>),
       };
@@ -231,11 +203,6 @@ export const createToolset =
         'Failed to create toolset'
       );
     } catch (error: any) {
-      logger.error('Error creating toolset:', {
-        error: error.message,
-        toolsetName: req.body?.name,
-        userId: req.user?.userId,
-      });
       const handledError = handleBackendError(error, 'create toolset');
       next(handledError);
     }
@@ -258,14 +225,12 @@ export const checkToolsetStatus =
         throw new BadRequestError('toolsetId is required');
       }
 
-      logger.info(`Checking toolset status for ${toolsetId}`);
-
       const headers: Record<string, string> = {
         ...(req.headers as Record<string, string>),
       };
 
       const connectorResponse = await executeConnectorCommand(
-        `${appConfig.connectorBackend}/api/v1/toolsets/${toolsetId}/status`,
+        `${appConfig.connectorBackend}/api/v1/toolsets/${encodeURIComponent(toolsetId)}/status`,
         HttpMethod.GET,
         headers
       );
@@ -277,10 +242,6 @@ export const checkToolsetStatus =
         'Toolset status not found'
       );
     } catch (error: any) {
-      logger.error('Error checking toolset status:', {
-        error: error.message,
-        toolsetId: req.params.toolsetId,
-      });
       const handledError = handleBackendError(error, 'check toolset status');
       next(handledError);
     }
@@ -303,14 +264,12 @@ export const getToolsetConfig =
         throw new BadRequestError('toolsetId is required');
       }
 
-      logger.info(`Getting toolset config for ${toolsetId}`);
-
       const headers: Record<string, string> = {
         ...(req.headers as Record<string, string>),
       };
 
       const connectorResponse = await executeConnectorCommand(
-        `${appConfig.connectorBackend}/api/v1/toolsets/${toolsetId}/config`,
+        `${appConfig.connectorBackend}/api/v1/toolsets/${encodeURIComponent(toolsetId)}/config`,
         HttpMethod.GET,
         headers
       );
@@ -322,10 +281,6 @@ export const getToolsetConfig =
         'Toolset config not found'
       );
     } catch (error: any) {
-      logger.error('Error getting toolset config:', {
-        error: error.message,
-        toolsetId: req.params.toolsetId,
-      });
       const handledError = handleBackendError(error, 'get toolset config');
       next(handledError);
     }
@@ -349,14 +304,12 @@ export const saveToolsetConfig =
         throw new BadRequestError('toolsetId is required');
       }
 
-      logger.info(`Saving toolset config for ${toolsetId}`);
-
       const headers: Record<string, string> = {
         ...(req.headers as Record<string, string>),
       };
 
       const connectorResponse = await executeConnectorCommand(
-        `${appConfig.connectorBackend}/api/v1/toolsets/${toolsetId}/config`,
+        `${appConfig.connectorBackend}/api/v1/toolsets/${encodeURIComponent(toolsetId)}/config`,
         HttpMethod.POST,
         headers,
         configData
@@ -369,10 +322,6 @@ export const saveToolsetConfig =
         'Failed to save toolset config'
       );
     } catch (error: any) {
-      logger.error('Error saving toolset config:', {
-        error: error.message,
-        toolsetId: req.params.toolsetId,
-      });
       const handledError = handleBackendError(error, 'save toolset config');
       next(handledError);
     }
@@ -396,14 +345,12 @@ export const updateToolsetConfig =
         throw new BadRequestError('toolsetId is required');
       }
 
-      logger.info(`Updating toolset config for ${toolsetId}`);
-
       const headers: Record<string, string> = {
         ...(req.headers as Record<string, string>),
       };
 
       const connectorResponse = await executeConnectorCommand(
-        `${appConfig.connectorBackend}/api/v1/toolsets/${toolsetId}/config`,
+        `${appConfig.connectorBackend}/api/v1/toolsets/${encodeURIComponent(toolsetId)}/config`,
         HttpMethod.PUT,
         headers,
         configData
@@ -416,10 +363,6 @@ export const updateToolsetConfig =
         'Failed to update toolset config'
       );
     } catch (error: any) {
-      logger.error('Error updating toolset config:', {
-        error: error.message,
-        toolsetId: req.params.toolsetId,
-      });
       const handledError = handleBackendError(error, 'update toolset config');
       next(handledError);
     }
@@ -442,14 +385,12 @@ export const deleteToolsetConfig =
         throw new BadRequestError('toolsetId is required');
       }
 
-      logger.info(`Deleting toolset config for ${toolsetId}`);
-
       const headers: Record<string, string> = {
         ...(req.headers as Record<string, string>),
       };
 
       const connectorResponse = await executeConnectorCommand(
-        `${appConfig.connectorBackend}/api/v1/toolsets/${toolsetId}/config`,
+        `${appConfig.connectorBackend}/api/v1/toolsets/${encodeURIComponent(toolsetId)}/config`,
         HttpMethod.DELETE,
         headers
       );
@@ -461,10 +402,6 @@ export const deleteToolsetConfig =
         'Failed to delete toolset config'
       );
     } catch (error: any) {
-      logger.error('Error deleting toolset config:', {
-        error: error.message,
-        toolsetId: req.params.toolsetId,
-      });
       const handledError = handleBackendError(error, 'delete toolset config');
       next(handledError);
     }
@@ -488,14 +425,12 @@ export const reauthenticateToolset =
         throw new BadRequestError('toolsetId is required');
       }
 
-      logger.info(`Reauthenticating toolset ${toolsetId}`);
-
       const headers: Record<string, string> = {
         ...(req.headers as Record<string, string>),
       };
 
       const connectorResponse = await executeConnectorCommand(
-        `${appConfig.connectorBackend}/api/v1/toolsets/${toolsetId}/reauthenticate`,
+        `${appConfig.connectorBackend}/api/v1/toolsets/${encodeURIComponent(toolsetId)}/reauthenticate`,
         HttpMethod.POST,
         headers
       );
@@ -507,10 +442,6 @@ export const reauthenticateToolset =
         'Failed to reauthenticate toolset'
       );
     } catch (error: any) {
-      logger.error('Error reauthenticating toolset:', {
-        error: error.message,
-        toolsetId: req.params.toolsetId,
-      });
       const handledError = handleBackendError(error, 'reauthenticate toolset');
       next(handledError);
     }
@@ -538,8 +469,6 @@ export const getOAuthAuthorizationUrl =
         throw new BadRequestError('toolsetId is required');
       }
 
-      logger.info(`Getting OAuth authorization URL for toolset ${toolsetId}`);
-
       const headers: Record<string, string> = {
         ...(req.headers as Record<string, string>),
       };
@@ -548,7 +477,7 @@ export const getOAuthAuthorizationUrl =
       if (base_url) queryParams.append('base_url', String(base_url));
 
       const connectorResponse = await executeConnectorCommand(
-        `${appConfig.connectorBackend}/api/v1/toolsets/${toolsetId}/oauth/authorize?${queryParams.toString()}`,
+        `${appConfig.connectorBackend}/api/v1/toolsets/${encodeURIComponent(toolsetId)}/oauth/authorize?${queryParams.toString()}`,
         HttpMethod.GET,
         headers
       );
@@ -560,10 +489,6 @@ export const getOAuthAuthorizationUrl =
         'Failed to get OAuth authorization URL'
       );
     } catch (error: any) {
-      logger.error('Error getting OAuth authorization URL:', {
-        error: error.message,
-        toolsetId: req.params.toolsetId,
-      });
       const handledError = handleBackendError(error, 'get OAuth authorization URL');
       next(handledError);
     }
@@ -583,8 +508,6 @@ export const handleOAuthCallback =
   ): Promise<void> => {
     try {
       const { code, state, error: oauthError, base_url } = req.query;
-
-      logger.info('Handling OAuth callback for toolset');
 
       const headers: Record<string, string> = {
         ...(req.headers as Record<string, string>),
@@ -653,9 +576,6 @@ export const handleOAuthCallback =
         'OAuth callback failed'
       );
     } catch (error: any) {
-      logger.error('Error handling OAuth callback:', {
-        error: error.message,
-      });
       const handledError = handleBackendError(error, 'handle OAuth callback');
       next(handledError);
     }
@@ -685,8 +605,6 @@ export const getToolsetInstances =
       if (limit) queryParams.append('limit', String(limit));
       if (search) queryParams.append('search', String(search));
 
-      logger.info(`Getting toolset instances for user ${userId}`);
-
       const headers: Record<string, string> = {
         ...(req.headers as Record<string, string>),
       };
@@ -699,7 +617,6 @@ export const getToolsetInstances =
 
       handleConnectorResponse(connectorResponse, res, 'Getting toolset instances', 'Toolset instances not found');
     } catch (error: any) {
-      logger.error('Error getting toolset instances', { error: error.message, userId: req.user?.userId });
       next(handleBackendError(error, 'get toolset instances'));
     }
   };
@@ -723,13 +640,13 @@ export const createToolsetInstance =
       if (!body.toolsetType) throw new BadRequestError('toolsetType is required');
       if (!body.authType) throw new BadRequestError('authType is required');
 
-      logger.info(`Creating toolset instance '${body.instanceName}' for user ${userId}`);
-
       const headers: Record<string, string> = {
         ...(req.headers as Record<string, string>),
       };
 
-      const connectorResponse = await executeConnectorCommand(
+      const connectorResponse = await executeConnectorCommand<{
+        instance?: { _id?: string };
+      }>(
         `${appConfig.connectorBackend}/api/v1/toolsets/instances`,
         HttpMethod.POST,
         headers,
@@ -737,8 +654,10 @@ export const createToolsetInstance =
       );
 
       handleConnectorResponse(connectorResponse, res, 'Creating toolset instance', 'Failed to create toolset instance');
+      auditSettingsChange('toolset', 'create', {
+        target: connectorResponse.data?.instance?._id,
+      });
     } catch (error: any) {
-      logger.error('Error creating toolset instance', { error: error.message, userId: req.user?.userId });
       next(handleBackendError(error, 'create toolset instance'));
     }
   };
@@ -757,21 +676,18 @@ export const getToolsetInstance =
       const { instanceId } = req.params;
       if (!instanceId) throw new BadRequestError('instanceId is required');
 
-      logger.info(`Getting toolset instance ${instanceId}`);
-
       const headers: Record<string, string> = {
         ...(req.headers as Record<string, string>),
       };
 
       const connectorResponse = await executeConnectorCommand(
-        `${appConfig.connectorBackend}/api/v1/toolsets/instances/${instanceId}`,
+        `${appConfig.connectorBackend}/api/v1/toolsets/instances/${encodeURIComponent(instanceId)}${revealQuery(req)}`,
         HttpMethod.GET,
         headers
       );
 
       handleConnectorResponse(connectorResponse, res, 'Getting toolset instance', 'Toolset instance not found');
     } catch (error: any) {
-      logger.error('Error getting toolset instance', { error: error.message, instanceId: req.params.instanceId });
       next(handleBackendError(error, 'get toolset instance'));
     }
   };
@@ -790,25 +706,75 @@ export const updateToolsetInstance =
       const { instanceId } = req.params;
       if (!instanceId) throw new BadRequestError('instanceId is required');
 
-      logger.info(`Updating toolset instance ${instanceId}`);
-
       const headers: Record<string, string> = {
         ...(req.headers as Record<string, string>),
       };
 
       const connectorResponse = await executeConnectorCommand(
-        `${appConfig.connectorBackend}/api/v1/toolsets/instances/${instanceId}`,
+        `${appConfig.connectorBackend}/api/v1/toolsets/instances/${encodeURIComponent(instanceId)}`,
         HttpMethod.PUT,
         headers,
         req.body
       );
 
       handleConnectorResponse(connectorResponse, res, 'Updating toolset instance', 'Failed to update toolset instance');
+      auditSettingsChange('toolset', 'update', {
+        target: instanceId,
+        reason: 'settings',
+      });
     } catch (error: any) {
-      logger.error('Error updating toolset instance', { error: error.message, instanceId: req.params.instanceId });
       next(handleBackendError(error, 'update toolset instance'));
     }
   };
+
+/**
+ * A toolset instance's tool approval rules, passed on to the connector service: everyone reads
+ * them (with whether they may change them); an admin replaces them.
+ */
+const proxyToolsetToolRules =
+  (method: HttpMethod, operation: string) =>
+  (appConfig: AppConfig) =>
+  async (
+    req: AuthenticatedUserRequest,
+    res: Response,
+    next: NextFunction,
+  ): Promise<void> => {
+    const { instanceId } = req.params;
+    try {
+      if (instanceId === undefined || instanceId === '') {
+        throw new BadRequestError('instanceId is required');
+      }
+      const connectorResponse = await executeConnectorCommand(
+        `${appConfig.connectorBackend}/api/v1/toolsets/instances/${encodeURIComponent(instanceId)}/tool-rules`,
+        method,
+        { ...(req.headers as Record<string, string>) },
+        method === HttpMethod.PUT ? req.body : undefined,
+      );
+      handleConnectorResponse(
+        connectorResponse,
+        res,
+        operation,
+        'Toolset not found',
+      );
+      if (method === HttpMethod.PUT) {
+        auditSettingsChange('toolset', 'update', {
+          target: instanceId,
+          reason: 'tool_rules',
+        });
+      }
+    } catch (error: unknown) {
+      next(handleBackendError(error, operation));
+    }
+  };
+
+export const getToolsetToolRules = proxyToolsetToolRules(
+  HttpMethod.GET,
+  'get toolset tool approvals',
+);
+export const updateToolsetToolRules = proxyToolsetToolRules(
+  HttpMethod.PUT,
+  'save toolset tool approvals',
+);
 
 /**
  * Delete a toolset instance (admin only).
@@ -824,21 +790,19 @@ export const deleteToolsetInstance =
       const { instanceId } = req.params;
       if (!instanceId) throw new BadRequestError('instanceId is required');
 
-      logger.info(`Deleting toolset instance ${instanceId}`);
-
       const headers: Record<string, string> = {
         ...(req.headers as Record<string, string>),
       };
 
       const connectorResponse = await executeConnectorCommand(
-        `${appConfig.connectorBackend}/api/v1/toolsets/instances/${instanceId}`,
+        `${appConfig.connectorBackend}/api/v1/toolsets/instances/${encodeURIComponent(instanceId)}`,
         HttpMethod.DELETE,
         headers
       );
 
       handleConnectorResponse(connectorResponse, res, 'Deleting toolset instance', 'Failed to delete toolset instance');
+      auditSettingsChange('toolset', 'delete', { target: instanceId });
     } catch (error: any) {
-      logger.error('Error deleting toolset instance', { error: error.message, instanceId: req.params.instanceId });
       next(handleBackendError(error, 'delete toolset instance'));
     }
   };
@@ -857,19 +821,21 @@ export const getMyToolsets =
       const { userId } = req.user || {};
       if (!userId) throw new UnauthorizedError('User authentication required');
 
-      const { search, includeRegistry, page, limit, authStatus, toolsetType } = req.query as {
+      const { search, includeRegistry, page, limit, authStatus, toolsetType, scope } = req.query as {
         search?: string;
         includeRegistry?: boolean | string;
         page?: number | string;
         limit?: number | string;
         authStatus?: string;
         toolsetType?: string;
+        scope?: string;
       };
       const queryParams = new URLSearchParams();
       if (search) queryParams.append('search', String(search));
       if (page !== undefined && page !== null) queryParams.append('page', String(page));
       if (limit !== undefined && limit !== null) queryParams.append('limit', String(limit));
       if (authStatus) queryParams.append('authStatus', String(authStatus));
+      if (scope) queryParams.append('scope', scope);
       if (toolsetType && String(toolsetType).trim()) {
         queryParams.append('toolsetType', String(toolsetType).trim());
       }
@@ -877,8 +843,6 @@ export const getMyToolsets =
       if (includeRegistry === true || includeRegistry === 'true') {
         queryParams.append('includeRegistry', 'true');
       }
-
-      logger.info(`Getting my toolsets for user ${userId}`);
 
       const headers: Record<string, string> = {
         ...(req.headers as Record<string, string>),
@@ -892,7 +856,6 @@ export const getMyToolsets =
 
       handleConnectorResponse(connectorResponse, res, 'Getting my toolsets', 'My toolsets not found');
     } catch (error: any) {
-      logger.error('Error getting my toolsets', { error: error.message, userId: req.user?.userId });
       next(handleBackendError(error, 'get my toolsets'));
     }
   };
@@ -911,14 +874,12 @@ export const authenticateToolsetInstance =
       const { instanceId } = req.params;
       if (!instanceId) throw new BadRequestError('instanceId is required');
 
-      logger.info(`Authenticating toolset instance ${instanceId}`);
-
       const headers: Record<string, string> = {
         ...(req.headers as Record<string, string>),
       };
 
       const connectorResponse = await executeConnectorCommand(
-        `${appConfig.connectorBackend}/api/v1/toolsets/instances/${instanceId}/authenticate`,
+        `${appConfig.connectorBackend}/api/v1/toolsets/instances/${encodeURIComponent(instanceId)}/authenticate`,
         HttpMethod.POST,
         headers,
         req.body
@@ -926,7 +887,6 @@ export const authenticateToolsetInstance =
 
       handleConnectorResponse(connectorResponse, res, 'Authenticating toolset instance', 'Failed to authenticate toolset instance');
     } catch (error: any) {
-      logger.error('Error authenticating toolset instance', { error: error.message, instanceId: req.params.instanceId });
       next(handleBackendError(error, 'authenticate toolset instance'));
     }
   };
@@ -946,14 +906,12 @@ export const updateUserToolsetInstance =
       const { instanceId } = req.params;
       if (!instanceId) throw new BadRequestError('instanceId is required');
 
-      logger.info(`Updating toolset instance ${instanceId}`);
-
       const headers: Record<string, string> = {
         ...(req.headers as Record<string, string>),
       };
 
       const connectorResponse = await executeConnectorCommand(
-        `${appConfig.connectorBackend}/api/v1/toolsets/instances/${instanceId}/credentials`,
+        `${appConfig.connectorBackend}/api/v1/toolsets/instances/${encodeURIComponent(instanceId)}/credentials`,
         HttpMethod.PUT,
         headers,
         req.body
@@ -961,7 +919,6 @@ export const updateUserToolsetInstance =
 
       handleConnectorResponse(connectorResponse, res, 'Updating toolset instance', 'Failed to update toolset instance');
     } catch (error: any) {
-      logger.error('Error updating toolset instance', { error: error.message, instanceId: req.params.instanceId });
       next(handleBackendError(error, 'update toolset instance'));
     }
   };
@@ -980,21 +937,18 @@ export const removeToolsetCredentials =
       const { instanceId } = req.params;
       if (!instanceId) throw new BadRequestError('instanceId is required');
 
-      logger.info(`Removing credentials for toolset instance ${instanceId}`);
-
       const headers: Record<string, string> = {
         ...(req.headers as Record<string, string>),
       };
 
       const connectorResponse = await executeConnectorCommand(
-        `${appConfig.connectorBackend}/api/v1/toolsets/instances/${instanceId}/credentials`,
+        `${appConfig.connectorBackend}/api/v1/toolsets/instances/${encodeURIComponent(instanceId)}/credentials`,
         HttpMethod.DELETE,
         headers
       );
 
       handleConnectorResponse(connectorResponse, res, 'Removing toolset credentials', 'Failed to remove credentials');
     } catch (error: any) {
-      logger.error('Error removing toolset credentials', { error: error.message, instanceId: req.params.instanceId });
       next(handleBackendError(error, 'remove toolset credentials'));
     }
   };
@@ -1013,21 +967,18 @@ export const reauthenticateToolsetInstance =
       const { instanceId } = req.params;
       if (!instanceId) throw new BadRequestError('instanceId is required');
 
-      logger.info(`Re-authenticating toolset instance ${instanceId}`);
-
       const headers: Record<string, string> = {
         ...(req.headers as Record<string, string>),
       };
 
       const connectorResponse = await executeConnectorCommand(
-        `${appConfig.connectorBackend}/api/v1/toolsets/instances/${instanceId}/reauthenticate`,
+        `${appConfig.connectorBackend}/api/v1/toolsets/instances/${encodeURIComponent(instanceId)}/reauthenticate`,
         HttpMethod.POST,
         headers
       );
 
       handleConnectorResponse(connectorResponse, res, 'Re-authenticating toolset instance', 'Failed to re-authenticate');
     } catch (error: any) {
-      logger.error('Error re-authenticating toolset instance', { error: error.message, instanceId: req.params.instanceId });
       next(handleBackendError(error, 'reauthenticate toolset instance'));
     }
   };
@@ -1044,11 +995,9 @@ export const getInstanceOAuthAuthorizationUrl =
   ): Promise<void> => {
     try {
       const { instanceId } = req.params;
-      const { base_url } = req.query;
+      const { base_url, desktop } = req.query;
 
       if (!instanceId) throw new BadRequestError('instanceId is required');
-
-      logger.info(`Getting OAuth authorization URL for toolset instance ${instanceId}`);
 
       const headers: Record<string, string> = {
         ...(req.headers as Record<string, string>),
@@ -1056,16 +1005,16 @@ export const getInstanceOAuthAuthorizationUrl =
 
       const queryParams = new URLSearchParams();
       if (base_url) queryParams.append('base_url', String(base_url));
+      if (desktop === 'true') queryParams.append('desktop', 'true');
 
       const connectorResponse = await executeConnectorCommand(
-        `${appConfig.connectorBackend}/api/v1/toolsets/instances/${instanceId}/oauth/authorize?${queryParams.toString()}`,
+        `${appConfig.connectorBackend}/api/v1/toolsets/instances/${encodeURIComponent(instanceId)}/oauth/authorize?${queryParams.toString()}`,
         HttpMethod.GET,
         headers
       );
 
       handleConnectorResponse(connectorResponse, res, 'Getting instance OAuth URL', 'Failed to get OAuth authorization URL');
     } catch (error: any) {
-      logger.error('Error getting instance OAuth authorization URL', { error: error.message, instanceId: req.params.instanceId });
       next(handleBackendError(error, 'get instance OAuth authorization URL'));
     }
   };
@@ -1084,22 +1033,55 @@ export const getInstanceStatus =
       const { instanceId } = req.params;
       if (!instanceId) throw new BadRequestError('instanceId is required');
 
-      logger.info(`Getting status for toolset instance ${instanceId}`);
-
       const headers: Record<string, string> = {
         ...(req.headers as Record<string, string>),
       };
 
       const connectorResponse = await executeConnectorCommand(
-        `${appConfig.connectorBackend}/api/v1/toolsets/instances/${instanceId}/status`,
+        `${appConfig.connectorBackend}/api/v1/toolsets/instances/${encodeURIComponent(instanceId)}/status`,
         HttpMethod.GET,
         headers
       );
 
       handleConnectorResponse(connectorResponse, res, 'Getting instance status', 'Instance status not found');
     } catch (error: any) {
-      logger.error('Error getting instance status', { error: error.message, instanceId: req.params.instanceId });
       next(handleBackendError(error, 'get instance status'));
+    }
+  };
+
+/**
+ * GIT-FLOW (WP-26) repository picker: the repositories, or one repository's branches, the caller's own sign-in to
+ * a GitHub toolset instance can see. The connectors service holds the token and asks GitHub; the query is passed
+ * on as the route's validator left it.
+ */
+export const getGithubRepositoryListing =
+  (appConfig: AppConfig, listing: 'repositories' | 'branches') =>
+  async (
+    req: AuthenticatedUserRequest,
+    res: Response,
+    next: NextFunction,
+  ): Promise<void> => {
+    try {
+      const { instanceId } = req.params;
+      if (!instanceId) throw new BadRequestError('instanceId is required');
+      const query = new URLSearchParams();
+      for (const key of ['search', 'page', 'repository']) {
+        const value = req.query[key];
+        if (typeof value === 'string' && value !== '') query.append(key, value);
+      }
+      const connectorResponse = await executeConnectorCommand(
+        `${appConfig.connectorBackend}/api/v1/toolsets/instances/${encodeURIComponent(instanceId)}/github/${listing}?${query.toString()}`,
+        HttpMethod.GET,
+        { ...(req.headers as Record<string, string>) },
+      );
+      handleConnectorResponse(
+        connectorResponse,
+        res,
+        `Listing GitHub ${listing}`,
+        `GitHub ${listing} not found`,
+      );
+    } catch (error: unknown) {
+      next(handleBackendError(error, `list GitHub ${listing}`));
     }
   };
 
@@ -1117,21 +1099,18 @@ export const listToolsetOAuthConfigs =
       const { toolsetType } = req.params;
       if (!toolsetType) throw new BadRequestError('toolsetType is required');
 
-      logger.info(`Listing OAuth configs for toolset type ${toolsetType}`);
-
       const headers: Record<string, string> = {
         ...(req.headers as Record<string, string>),
       };
 
       const connectorResponse = await executeConnectorCommand(
-        `${appConfig.connectorBackend}/api/v1/toolsets/oauth-configs/${toolsetType}`,
+        `${appConfig.connectorBackend}/api/v1/toolsets/oauth-configs/${encodeURIComponent(toolsetType)}${revealQuery(req)}`,
         HttpMethod.GET,
         headers
       );
 
       handleConnectorResponse(connectorResponse, res, 'Listing toolset OAuth configs', 'OAuth configs not found');
     } catch (error: any) {
-      logger.error('Error listing toolset OAuth configs', { error: error.message, toolsetType: req.params.toolsetType });
       next(handleBackendError(error, 'list toolset OAuth configs'));
     }
   };
@@ -1152,22 +1131,22 @@ export const updateToolsetOAuthConfig =
       if (!toolsetType) throw new BadRequestError('toolsetType is required');
       if (!oauthConfigId) throw new BadRequestError('oauthConfigId is required');
 
-      logger.info(`Admin updating OAuth config ${oauthConfigId} for toolset type ${toolsetType}`);
-
       const headers: Record<string, string> = {
         ...(req.headers as Record<string, string>),
       };
 
       const connectorResponse = await executeConnectorCommand(
-        `${appConfig.connectorBackend}/api/v1/toolsets/oauth-configs/${toolsetType}/${oauthConfigId}`,
+        `${appConfig.connectorBackend}/api/v1/toolsets/oauth-configs/${encodeURIComponent(toolsetType)}/${encodeURIComponent(oauthConfigId)}`,
         HttpMethod.PUT,
         headers,
         req.body
       );
 
       handleConnectorResponse(connectorResponse, res, 'Updating toolset OAuth config', 'Failed to update OAuth configuration');
+      auditSettingsChange('toolset_oauth_app', 'update', {
+        target: oauthConfigId,
+      });
     } catch (error: any) {
-      logger.error('Error updating toolset OAuth config', { error: error.message, toolsetType: req.params.toolsetType, oauthConfigId: req.params.oauthConfigId });
       next(handleBackendError(error, 'update toolset OAuth config'));
     }
   };
@@ -1188,21 +1167,21 @@ export const deleteToolsetOAuthConfig =
       if (!toolsetType) throw new BadRequestError('toolsetType is required');
       if (!oauthConfigId) throw new BadRequestError('oauthConfigId is required');
 
-      logger.info(`Admin deleting OAuth config ${oauthConfigId} for toolset type ${toolsetType}`);
-
       const headers: Record<string, string> = {
         ...(req.headers as Record<string, string>),
       };
 
       const connectorResponse = await executeConnectorCommand(
-        `${appConfig.connectorBackend}/api/v1/toolsets/oauth-configs/${toolsetType}/${oauthConfigId}`,
+        `${appConfig.connectorBackend}/api/v1/toolsets/oauth-configs/${encodeURIComponent(toolsetType)}/${encodeURIComponent(oauthConfigId)}`,
         HttpMethod.DELETE,
         headers
       );
 
       handleConnectorResponse(connectorResponse, res, 'Deleting toolset OAuth config', 'Failed to delete OAuth configuration');
+      auditSettingsChange('toolset_oauth_app', 'delete', {
+        target: oauthConfigId,
+      });
     } catch (error: any) {
-      logger.error('Error deleting toolset OAuth config', { error: error.message, toolsetType: req.params.toolsetType, oauthConfigId: req.params.oauthConfigId });
       next(handleBackendError(error, 'delete toolset OAuth config'));
     }
   };
@@ -1237,8 +1216,6 @@ export const getAgentToolsets =
 
       if (!agentKey) throw new BadRequestError('agentKey is required');
 
-      logger.info(`Getting agent toolsets for agent ${agentKey}`);
-
       const headers: Record<string, string> = {
         ...(req.headers as Record<string, string>),
       };
@@ -1255,14 +1232,13 @@ export const getAgentToolsets =
       }
 
       const connectorResponse = await executeConnectorCommand(
-        `${appConfig.connectorBackend}/api/v1/toolsets/agents/${agentKey}?${queryParams.toString()}`,
+        `${appConfig.connectorBackend}/api/v1/toolsets/agents/${encodeURIComponent(agentKey)}?${queryParams.toString()}`,
         HttpMethod.GET,
         headers
       );
 
       handleConnectorResponse(connectorResponse, res, 'Getting agent toolsets', 'Agent toolsets not found');
     } catch (error: any) {
-      logger.error('Error getting agent toolsets', { error: error.message, agentKey: req.params.agentKey });
       next(handleBackendError(error, 'get agent toolsets'));
     }
   };
@@ -1282,14 +1258,12 @@ export const authenticateAgentToolset =
       if (!agentKey) throw new BadRequestError('agentKey is required');
       if (!instanceId) throw new BadRequestError('instanceId is required');
 
-      logger.info(`Authenticating agent ${agentKey} against toolset instance ${instanceId}`);
-
       const headers: Record<string, string> = {
         ...(req.headers as Record<string, string>),
       };
 
       const connectorResponse = await executeConnectorCommand(
-        `${appConfig.connectorBackend}/api/v1/toolsets/agents/${agentKey}/instances/${instanceId}/authenticate`,
+        `${appConfig.connectorBackend}/api/v1/toolsets/agents/${encodeURIComponent(agentKey)}/instances/${encodeURIComponent(instanceId)}/authenticate`,
         HttpMethod.POST,
         headers,
         req.body
@@ -1297,7 +1271,6 @@ export const authenticateAgentToolset =
 
       handleConnectorResponse(connectorResponse, res, 'Authenticating agent toolset', 'Failed to authenticate agent toolset');
     } catch (error: any) {
-      logger.error('Error authenticating agent toolset', { error: error.message, agentKey: req.params.agentKey, instanceId: req.params.instanceId });
       next(handleBackendError(error, 'authenticate agent toolset'));
     }
   };
@@ -1317,14 +1290,12 @@ export const updateAgentToolsetCredentials =
       if (!agentKey) throw new BadRequestError('agentKey is required');
       if (!instanceId) throw new BadRequestError('instanceId is required');
 
-      logger.info(`Updating agent ${agentKey} credentials for toolset instance ${instanceId}`);
-
       const headers: Record<string, string> = {
         ...(req.headers as Record<string, string>),
       };
 
       const connectorResponse = await executeConnectorCommand(
-        `${appConfig.connectorBackend}/api/v1/toolsets/agents/${agentKey}/instances/${instanceId}/credentials`,
+        `${appConfig.connectorBackend}/api/v1/toolsets/agents/${encodeURIComponent(agentKey)}/instances/${encodeURIComponent(instanceId)}/credentials`,
         HttpMethod.PUT,
         headers,
         req.body
@@ -1332,7 +1303,6 @@ export const updateAgentToolsetCredentials =
 
       handleConnectorResponse(connectorResponse, res, 'Updating agent toolset credentials', 'Failed to update agent toolset credentials');
     } catch (error: any) {
-      logger.error('Error updating agent toolset credentials', { error: error.message, agentKey: req.params.agentKey, instanceId: req.params.instanceId });
       next(handleBackendError(error, 'update agent toolset credentials'));
     }
   };
@@ -1352,21 +1322,18 @@ export const removeAgentToolsetCredentials =
       if (!agentKey) throw new BadRequestError('agentKey is required');
       if (!instanceId) throw new BadRequestError('instanceId is required');
 
-      logger.info(`Removing agent ${agentKey} credentials for toolset instance ${instanceId}`);
-
       const headers: Record<string, string> = {
         ...(req.headers as Record<string, string>),
       };
 
       const connectorResponse = await executeConnectorCommand(
-        `${appConfig.connectorBackend}/api/v1/toolsets/agents/${agentKey}/instances/${instanceId}/credentials`,
+        `${appConfig.connectorBackend}/api/v1/toolsets/agents/${encodeURIComponent(agentKey)}/instances/${encodeURIComponent(instanceId)}/credentials`,
         HttpMethod.DELETE,
         headers
       );
 
       handleConnectorResponse(connectorResponse, res, 'Removing agent toolset credentials', 'Failed to remove agent toolset credentials');
     } catch (error: any) {
-      logger.error('Error removing agent toolset credentials', { error: error.message, agentKey: req.params.agentKey, instanceId: req.params.instanceId });
       next(handleBackendError(error, 'remove agent toolset credentials'));
     }
   };
@@ -1386,21 +1353,18 @@ export const reauthenticateAgentToolset =
       if (!agentKey) throw new BadRequestError('agentKey is required');
       if (!instanceId) throw new BadRequestError('instanceId is required');
 
-      logger.info(`Re-authenticating agent ${agentKey} for toolset instance ${instanceId}`);
-
       const headers: Record<string, string> = {
         ...(req.headers as Record<string, string>),
       };
 
       const connectorResponse = await executeConnectorCommand(
-        `${appConfig.connectorBackend}/api/v1/toolsets/agents/${agentKey}/instances/${instanceId}/reauthenticate`,
+        `${appConfig.connectorBackend}/api/v1/toolsets/agents/${encodeURIComponent(agentKey)}/instances/${encodeURIComponent(instanceId)}/reauthenticate`,
         HttpMethod.POST,
         headers
       );
 
       handleConnectorResponse(connectorResponse, res, 'Re-authenticating agent toolset', 'Failed to re-authenticate agent toolset');
     } catch (error: any) {
-      logger.error('Error re-authenticating agent toolset', { error: error.message, agentKey: req.params.agentKey, instanceId: req.params.instanceId });
       next(handleBackendError(error, 'reauthenticate agent toolset'));
     }
   };
@@ -1418,12 +1382,10 @@ export const getAgentToolsetOAuthUrl =
   ): Promise<void> => {
     try {
       const { agentKey, instanceId } = req.params;
-      const { base_url } = req.query;
+      const { base_url, desktop } = req.query;
 
       if (!agentKey) throw new BadRequestError('agentKey is required');
       if (!instanceId) throw new BadRequestError('instanceId is required');
-
-      logger.info(`Getting OAuth URL for agent ${agentKey}, instance ${instanceId}`);
 
       const headers: Record<string, string> = {
         ...(req.headers as Record<string, string>),
@@ -1431,16 +1393,16 @@ export const getAgentToolsetOAuthUrl =
 
       const queryParams = new URLSearchParams();
       if (base_url) queryParams.append('base_url', String(base_url));
+      if (desktop === 'true') queryParams.append('desktop', 'true');
 
       const connectorResponse = await executeConnectorCommand(
-        `${appConfig.connectorBackend}/api/v1/toolsets/agents/${agentKey}/instances/${instanceId}/oauth/authorize?${queryParams.toString()}`,
+        `${appConfig.connectorBackend}/api/v1/toolsets/agents/${encodeURIComponent(agentKey)}/instances/${encodeURIComponent(instanceId)}/oauth/authorize?${queryParams.toString()}`,
         HttpMethod.GET,
         headers
       );
 
       handleConnectorResponse(connectorResponse, res, 'Getting agent toolset OAuth URL', 'Failed to get OAuth authorization URL for agent toolset');
     } catch (error: any) {
-      logger.error('Error getting agent toolset OAuth URL', { error: error.message, agentKey: req.params.agentKey, instanceId: req.params.instanceId });
       next(handleBackendError(error, 'get agent toolset OAuth URL'));
     }
   };

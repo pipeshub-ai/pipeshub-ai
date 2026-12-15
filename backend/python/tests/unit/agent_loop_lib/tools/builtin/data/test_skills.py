@@ -169,7 +169,7 @@ class TestLoadSkillStagesResources:
 
         assert result.success
         assert "error" in result.data
-        assert peek_staged_skill_resources() is None
+        assert not peek_staged_skill_resources()
 
     async def test_output_includes_sandbox_root_not_root_dir(self) -> None:
         skill = _skill("docx")
@@ -231,6 +231,29 @@ class TestSkillManageToolDeleteGuard:
         assert result.success is False
         assert "pdf-extractor" in (result.error or "")
         assert "agent" in (result.error or "").lower()
+
+
+class TestSkillManageToolConflicts:
+    """A store write that no longer matches the skill it read is reported, never raised
+    out of the tool and never reported as done."""
+
+    @pytest.mark.parametrize(
+        ("method", "args"),
+        [
+            ("write_resource", {"action": "write_file", "path": "n.md", "file_content": "x"}),
+            ("remove_resource", {"action": "remove_file", "path": "n.md"}),
+            ("delete", {"action": "delete"}),
+            ("rollback", {"action": "rollback", "version": "1.0.0"}),
+        ],
+    )
+    async def test_a_conflict_is_an_error_output(self, method: str, args: dict) -> None:
+        from app.agent_loop_lib.modules.providers.skills.base import SkillConflictError
+
+        manager = AsyncMock()
+        setattr(manager, method, AsyncMock(side_effect=SkillConflictError("deploy", current_updated_at=0)))
+        result = await SkillManageTool(manager).execute(name="deploy", **args)
+        assert result.success is False
+        assert "was modified" in (result.error or "")
 
 
 class TestSkillToolSummaries:
@@ -385,3 +408,142 @@ class TestSkillsListBlankFilters:
         tool = SkillsListTool(_CatalogManager(self._catalog()))
         out = await tool.execute(category="data")
         assert [s["name"] for s in out.data["skills"]] == ["data-analysis"]
+
+
+class _ResourceManager:
+    def __init__(self, content: str | bytes) -> None:
+        self._content = content
+
+    async def load_resource(self, name: str, path: str) -> str | bytes:
+        return self._content
+
+
+class TestLoadSkillResourceIsCapped:
+    async def test_a_large_text_file_returns_its_start_and_where_the_rest_is(self) -> None:
+        from app.agent_loop_lib.tools.builtin.data.skills import (
+            RESOURCE_CONTENT_MAX_CHARS,
+        )
+
+        content = "x" * (RESOURCE_CONTENT_MAX_CHARS + 10)
+        out = await LoadSkillResourceTool(_ResourceManager(content)).execute(name="deck", path="references/big.md")
+
+        assert out.success is True
+        assert out.data["content"] == content[:RESOURCE_CONTENT_MAX_CHARS]
+        assert out.data["truncated"] is True and out.data["characters"] == len(content)
+        assert "skills/deck/references/big.md" in out.data["note"]
+
+    async def test_a_text_file_within_the_cap_is_returned_whole(self) -> None:
+        out = await LoadSkillResourceTool(_ResourceManager("print('hi')")).execute(name="deck", path="scripts/run.py")
+        assert out.data == {"name": "deck", "path": "scripts/run.py", "content": "print('hi')"}
+
+    async def test_exactly_the_cap_is_whole_and_one_more_is_cut(self) -> None:
+        from app.agent_loop_lib.tools.builtin.data.skills import (
+            RESOURCE_CONTENT_MAX_CHARS,
+        )
+
+        at_cap = "y" * RESOURCE_CONTENT_MAX_CHARS
+        out = await LoadSkillResourceTool(_ResourceManager(at_cap)).execute(name="deck", path="notes.md")
+        assert out.data == {"name": "deck", "path": "notes.md", "content": at_cap}
+
+        over = at_cap + "z"
+        out = await LoadSkillResourceTool(_ResourceManager(over)).execute(name="deck", path="notes.md")
+        assert out.data["truncated"] is True and out.data["content"] == at_cap
+
+    async def test_multi_byte_text_is_cut_on_characters_not_bytes(self) -> None:
+        from app.agent_loop_lib.tools.builtin.data.skills import (
+            RESOURCE_CONTENT_MAX_CHARS,
+        )
+
+        content = "日本語😀" * 17_500  # 70,000 characters, far more bytes
+        out = await LoadSkillResourceTool(_ResourceManager(content)).execute(name="deck", path="notes.md")
+
+        assert out.data["characters"] == 70_000
+        assert len(out.data["content"]) == RESOURCE_CONTENT_MAX_CHARS
+        assert content.startswith(out.data["content"])
+        out.data["content"].encode("utf-8")  # whole characters: no half of a surrogate pair or a code point
+
+
+class TestLoadSkillResourceOfABinaryFile:
+    async def test_the_model_gets_where_it_is_not_its_bytes(self) -> None:
+        import json
+
+        pptx = b"PK\x03\x04" + bytes(range(256)) * 64
+        tool = LoadSkillResourceTool(_ResourceManager(pptx))
+
+        out = await tool.execute(name="deck", path="assets/template.pptx")
+
+        assert out.success is True
+        assert out.data["binary"] is True and out.data["size"] == len(pptx)
+        assert "content" not in out.data
+        assert "skills/deck/assets/template.pptx" in out.data["note"]
+        json.dumps(out.data)  # nothing binary goes into the model's context
+        summary = tool.summarize_result({"name": "deck", "path": "assets/template.pptx"}, _tool_result(out.data))
+        assert summary == "Loaded deck/assets/template.pptx"
+
+
+class _UnreadableFilesManager(_FakeSkillManager):
+    """A manager whose skill loads but whose files cannot be read now, as a pinned run's reads say so."""
+
+    async def get_resources(self, name: str) -> dict[str, str | bytes]:
+        raise RegistryError(f"The files of skill {name!r} can't be read right now; try again shortly")
+
+
+class TestLoadSkillWhenItsFilesCannotBeRead:
+    async def test_the_model_reads_a_tool_error_and_nothing_is_staged(self) -> None:
+        skill = _skill("deck")
+        tool = LoadSkillTool(_UnreadableFilesManager({"deck": skill}, {"deck": {"notes.md": "x"}}))
+
+        out = await tool.execute(name="deck")
+
+        assert out.success is True
+        assert out.data == {"error": "The files of skill 'deck' can't be read right now; try again shortly"}
+        assert not peek_staged_skill_resources()
+
+    @pytest.mark.parametrize(
+        "message",
+        ["Skill 'deck' is no longer available to this run", "The files of skill 'deck' can't be read right now; try again shortly"],
+    )
+    async def test_a_withdrawn_or_unreadable_skill_is_named_as_such_not_as_unknown(self, message: str) -> None:
+        manager = AsyncMock()
+        manager.activate_skill.side_effect = RegistryError(message)
+        out = await LoadSkillTool(manager).execute(name="deck")
+        assert out.data == {"error": message}
+
+    async def test_a_skill_not_assigned_still_reads_as_unknown(self) -> None:
+        manager = AsyncMock()
+        manager.activate_skill.side_effect = RegistryError("Skill 'deck' is not assigned to this agent")
+        out = await LoadSkillTool(manager).execute(name="deck")
+        assert out.data == {"error": "Unknown skill: 'deck'."}
+
+
+class TestWhenThisConversationCannotRunCode:
+    """Without code execution nothing a skill bundles can be used: the tools say so rather than point at a sandbox."""
+
+    async def test_load_skill_says_the_bundled_files_cant_be_used(self) -> None:
+        skill = _skill("deck", resources={"assets": ["assets/template.pptx"]})
+        manager = _FakeSkillManager({"deck": skill}, {"deck": {"assets/template.pptx": "x"}})
+
+        without = await LoadSkillTool(manager, code_execution=False).execute(name="deck")
+        with_code = await LoadSkillTool(manager).execute(name="deck")
+
+        assert "Code execution is not available" in without.data["sandbox_note"]
+        assert "tell the user" in without.data["sandbox_note"]
+        assert with_code.data["sandbox_note"].startswith("Bundled files are available to run_code")
+
+    async def test_a_skill_with_no_files_keeps_the_usual_note(self) -> None:
+        manager = _FakeSkillManager({"plain": _skill("plain")})
+
+        result = await LoadSkillTool(manager, code_execution=False).execute(name="plain")
+
+        assert result.data["sandbox_note"].startswith("Bundled files are available to run_code")
+
+    async def test_load_skill_resource_does_not_say_a_binary_file_is_in_the_sandbox(self) -> None:
+        manager = AsyncMock()
+        manager.load_resource.return_value = b"PK"
+
+        without = await LoadSkillResourceTool(manager, code_execution=False).execute(name="deck", path="assets/t.pptx")
+        with_code = await LoadSkillResourceTool(manager).execute(name="deck", path="assets/t.pptx")
+
+        assert "in the sandbox" not in without.data["note"]
+        assert "Code execution is not available" in without.data["note"]
+        assert "in the sandbox at skills/deck/assets/t.pptx" in with_code.data["note"]

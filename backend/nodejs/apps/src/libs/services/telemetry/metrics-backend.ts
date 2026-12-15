@@ -1,4 +1,5 @@
 import * as promClient from 'prom-client';
+import { isCollecting, isTelemetryEnabled } from './flag';
 
 export type MetricLabels = Record<string, string | number>;
 
@@ -20,6 +21,11 @@ export interface MetricDefinition {
   name: string;
   help: string;
   labelNames: string[];
+  /**
+   * Counter series that exist at 0 whenever the registry is read, also after a reset (consent switched off, a 413
+   * from the collector): a counter that first appears at 1 shows no increase, so its first event would not alert.
+   */
+  zeroSeries?: MetricLabels[];
 }
 
 export interface HistogramDefinition extends MetricDefinition {
@@ -42,14 +48,23 @@ export class PrometheusBackend implements MetricsBackend {
   private readonly registry = new promClient.Registry();
 
   createCounter(def: MetricDefinition): CounterHandle {
+    const zeroSeries = def.zeroSeries ?? [];
     const counter = new promClient.Counter({
       name: def.name,
       help: def.help,
       labelNames: def.labelNames,
       registers: [this.registry],
+      ...(zeroSeries.length > 0
+        ? {
+            collect(this: promClient.Counter) {
+              for (const labels of zeroSeries) this.inc(labels, 0);
+            },
+          }
+        : {}),
     });
     return {
       inc: (labels, value) => {
+        if (!isCollecting()) return;
         if (labels) {
           counter.inc(labels, value ?? 1);
         } else {
@@ -68,6 +83,7 @@ export class PrometheusBackend implements MetricsBackend {
     });
     return {
       set: (labels, value) => {
+        if (!isCollecting()) return;
         gauge.set(labels, value);
       },
       reset: () => {
@@ -86,6 +102,7 @@ export class PrometheusBackend implements MetricsBackend {
     });
     return {
       observe: (labels, value) => {
+        if (!isCollecting()) return;
         histogram.observe(labels, value);
       },
     };
@@ -100,4 +117,31 @@ export class PrometheusBackend implements MetricsBackend {
   }
 }
 
-export const metricsBackend: MetricsBackend = new PrometheusBackend();
+/**
+ * Backend used when telemetry is switched off: instruments accept every call
+ * and record nothing, so call sites need no flag checks of their own.
+ */
+export class NoopBackend implements MetricsBackend {
+  createCounter(_def: MetricDefinition): CounterHandle {
+    return { inc: () => {} };
+  }
+
+  createGauge(_def: MetricDefinition): GaugeHandle {
+    return { set: () => {}, reset: () => {} };
+  }
+
+  createHistogram(_def: HistogramDefinition): HistogramHandle {
+    return { observe: () => {} };
+  }
+
+  serialize(): Promise<string> {
+    return Promise.resolve('');
+  }
+
+  reset(): void {}
+}
+
+// Chosen at import because every metric module creates its instruments at import.
+export const metricsBackend: MetricsBackend = isTelemetryEnabled()
+  ? new PrometheusBackend()
+  : new NoopBackend();

@@ -3,6 +3,7 @@ import { expect } from 'chai'
 import sinon from 'sinon'
 import mongoose from 'mongoose'
 import { BadRequestError, UnprocessableEntityError } from '../../../../src/libs/errors/http.errors'
+import { getDocumentRepository } from '../../../../src/libs/repositories/document'
 import { DocumentModel } from '../../../../src/modules/storage/schema/document.schema'
 import { StorageVendor } from '../../../../src/modules/storage/types/storage.service.types'
 import {
@@ -10,10 +11,10 @@ import {
   claimUpload,
   createDocumentOnce,
   getIdempotencyKey,
-  holdLeaseOnSave,
   releaseUpload,
   requestFingerprint,
 } from '../../../../src/modules/storage/utils/idempotency'
+import { asRequestUser } from '../../../helpers/request-org-context'
 
 describe('storage idempotency', () => {
   const orgId = new mongoose.Types.ObjectId()
@@ -150,11 +151,12 @@ describe('storage idempotency', () => {
       const findOneAndUpdate = sinon.stub(DocumentModel, 'findOneAndUpdate').resolves({ _id: 'd1' } as any)
       const before = Date.now()
 
-      const claimed = await claimUpload({ _id: 'd1' } as any, StorageVendor.Local, 't2')
+      const claimed = await asRequestUser({ orgId: String(orgId) }, () => claimUpload({ _id: 'd1' } as any, StorageVendor.Local, 't2'))
 
       expect(claimed).to.deep.equal({ _id: 'd1' })
       const [filter, update] = findOneAndUpdate.firstCall.args as any[]
       expect(filter._id).to.equal('d1')
+      expect(filter.orgId).to.equal(String(orgId))
       expect(filter.local).to.deep.equal({ $exists: false })
       expect(filter.$or[0]).to.deep.equal({ uploadLeaseExpiresAt: { $exists: false } })
       expect(filter.$or[1].uploadLeaseExpiresAt.$lte).to.be.at.least(before)
@@ -165,20 +167,22 @@ describe('storage idempotency', () => {
     it('releases only its own lease', async () => {
       const updateOne = sinon.stub(DocumentModel, 'updateOne').resolves({} as any)
 
-      await releaseUpload('d1', 't1')
+      await asRequestUser({ orgId: String(orgId) }, () => releaseUpload('d1', 't1'))
 
-      expect(updateOne.firstCall.args[0]).to.deep.equal({ _id: 'd1', uploadLeaseToken: 't1' })
+      expect(updateOne.firstCall.args[0]).to.deep.equal({ _id: 'd1', orgId: String(orgId), uploadLeaseToken: 't1' })
       expect(updateOne.firstCall.args[1]).to.deep.equal({ $unset: { uploadLeaseToken: '', uploadLeaseExpiresAt: '' } })
     })
 
-    it('makes the final save conditional on the lease and clears it', () => {
-      const document = { uploadLeaseToken: 't1', uploadLeaseExpiresAt: 1 } as any
+    it('makes the final save conditional on the lease and clears it', async () => {
+      const document = { uploadLeaseToken: 't1', uploadLeaseExpiresAt: 1, save: sinon.stub().resolves() } as any
+      sinon.stub(DocumentModel, 'findOne').resolves(document)
 
-      holdLeaseOnSave(document, 't1')
+      await getDocumentRepository().update(String(orgId), 'd1', {}, { holdLease: 't1' })
 
       expect(document.$where).to.deep.equal({ uploadLeaseToken: 't1' })
       expect(document.uploadLeaseToken).to.equal(undefined)
       expect(document.uploadLeaseExpiresAt).to.equal(undefined)
+      expect(document.save.calledOnce).to.equal(true)
     })
   })
 })

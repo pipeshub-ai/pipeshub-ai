@@ -1,3 +1,4 @@
+import { ensureSessionClock } from '../../../libs/utils/session-clock';
 import {
   ForbiddenError,
   NotFoundError,
@@ -8,8 +9,9 @@ import {
 } from '../../../libs/utils/createJwt';
 import { findActiveOrgById } from '../../user_management/utils/org.utils';
 import { normalizeUserRole } from '../../user_management/services/user-admin.service';
-import { Users } from '../../user_management/schema/users.schema';
-import mongoose from 'mongoose';
+import { getUserRepository } from '../../../libs/repositories/user';
+import { isValidId } from '../../../libs/repositories/ids';
+import { inAccountOrg } from '../../../libs/context/orgContext';
 
 export const SERVICE_ACCOUNT_SIGN_IN_MESSAGE =
   'Service accounts cannot sign in. Use a service token instead.';
@@ -20,8 +22,7 @@ export const DISABLED_ACCOUNT_SIGN_IN_MESSAGE =
 /**
  * Issues the session token that every interactive sign-in ends with.
  *
- * Password, OTP, Google, Microsoft, Azure AD, generic OAuth, SAML, the refresh
- * exchange and the OAuth token exchange all converge here, which makes this
+ * Every sign-in method and the refresh exchange converge here, which makes this
  * the one place worth checking whether this account is allowed a session at
  * all. Two kinds are not: service accounts, which exist to be authenticated as
  * by machines and never by people, and accounts an administrator has disabled.
@@ -40,7 +41,10 @@ export const DISABLED_ACCOUNT_SIGN_IN_MESSAGE =
 export async function generateAuthToken(
   user: Record<string, any>,
   jwtSecret: string,
+  sessionStart?: number,
 ) {
+  // The start of a new session is stamped from the shared session clock, read afresh if it is stale.
+  await ensureSessionClock();
   // Same normalisation the org lookup does, and for the same reason: a
   // freshly provisioned user is a Mongoose document, so its _id is an
   // ObjectId rather than a string. Anything that is not a real id falls
@@ -48,27 +52,32 @@ export async function generateAuthToken(
   // than surfacing as an unhandled cast error.
   const rawId: unknown = user._id;
   const userId =
-    rawId instanceof mongoose.Types.ObjectId ? rawId.toHexString() : rawId;
-  if (typeof userId !== 'string' || !mongoose.isValidObjectId(userId)) {
+    rawId != null && typeof rawId === 'object'
+      ? (rawId as { toString(): string }).toString()
+      : rawId;
+  if (typeof userId !== 'string' || !isValidId(userId)) {
     throw new NotFoundError('User not found');
   }
 
-  const account = await Users.findOne({ _id: userId, isDeleted: false })
-    .select('kind isDisabled')
-    .lean()
-    .exec();
-
-  if (!account) {
-    throw new NotFoundError('User not found');
+  // Read as the account's org: a sign-in that exchanges an address-verified session has none bound yet.
+  const orgId = String(user.orgId);
+  if (!isValidId(orgId)) {
+    throw new NotFoundError('Organization not found');
   }
-  if (account.kind === 'service') {
-    throw new ForbiddenError(SERVICE_ACCOUNT_SIGN_IN_MESSAGE);
-  }
-  if (account.isDisabled) {
-    throw new ForbiddenError(DISABLED_ACCOUNT_SIGN_IN_MESSAGE);
-  }
-
-  const org = await findActiveOrgById(user.orgId);
+  // Both reads run as that org: the org read too needs it bound on PostgreSQL.
+  const org = await inAccountOrg(orgId, userId, 'sign-in', async () => {
+    const account = await getUserRepository().getAccountState(userId);
+    if (!account) {
+      throw new NotFoundError('User not found');
+    }
+    if (account.kind === 'service') {
+      throw new ForbiddenError(SERVICE_ACCOUNT_SIGN_IN_MESSAGE);
+    }
+    if (account.isDisabled) {
+      throw new ForbiddenError(DISABLED_ACCOUNT_SIGN_IN_MESSAGE);
+    }
+    return findActiveOrgById(user.orgId);
+  });
   if (!org) {
     throw new NotFoundError('Organization not found');
   }
@@ -84,6 +93,8 @@ export async function generateAuthToken(
     user.fullName,
     accountType,
     role,
+    undefined,
+    sessionStart,
   );
 }
 

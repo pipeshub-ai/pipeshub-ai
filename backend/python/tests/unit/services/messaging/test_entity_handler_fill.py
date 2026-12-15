@@ -16,6 +16,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 
 from app.services.messaging.kafka.handlers.entity import EntityEventService
+from app.utils.logger import log_record_fields
 
 
 def _make_service(*, strict_container: bool = False) -> EntityEventService:
@@ -44,18 +45,21 @@ class TestCreateAllTeamForOrgException:
     """Lines 523-524: exception during ``batch_upsert_nodes`` is logged and swallowed."""
 
     @pytest.mark.asyncio
-    async def test_exception_logged_and_swallowed(self):
+    async def test_exception_logged_and_swallowed(self, caplog):
         svc = _make_service()
+        svc.logger = logging.getLogger("test_entity_handler_fill")
         svc.graph_provider.batch_upsert_nodes = AsyncMock(
             side_effect=RuntimeError("arango down"),
         )
         # Must not raise
-        result = await svc._create_all_team_for_org("org-1", "u1")
+        with caplog.at_level(logging.DEBUG, logger=svc.logger.name):
+            result = await svc._create_all_team_for_org("org-1", "u1")
         assert result is None
-        svc.logger.error.assert_called_once()
-        msg = svc.logger.error.call_args[0][0]
-        assert "org-1" in msg
-        assert "arango down" in msg
+        [record] = [r for r in caplog.records if r.name == svc.logger.name]
+        fields = log_record_fields(record)
+        assert record.getMessage() == "entity_event.step_failed"
+        assert fields["step"] == "create_all_team"
+        assert "arango down" in fields["error_message"]
 
     @pytest.mark.asyncio
     async def test_defaults_created_by_to_system(self):
@@ -153,7 +157,7 @@ class TestCreateKbConnectorMissingConnectorsMap:
             "kb",
             create=True,
         ), patch(
-            "app.services.messaging.kafka.handlers.entity.ConnectorFactory"
+            "app.connectors.core.factory.connector_factory.ConnectorFactory"
         ) as mock_factory:
             fake_connector = MagicMock()
             mock_factory.create_and_start_sync = AsyncMock(return_value=fake_connector)
@@ -173,10 +177,9 @@ class TestCreateKbConnectorMissingConnectorsMap:
 
 
 class TestDefaultKbTransactionRollsBackOnCancellation:
-    """The explicit begin/commit in `_get_or_create_knowledge_base` had the
-    same `except Exception` gap as `GraphDataStore.transaction()`: a
-    cancellation skipped the rollback and leaked the transaction's Neo4j
-    session (a pooled connection, never returned)."""
+    """A cancellation mid-write must still roll back; an `except Exception`
+    here once skipped the rollback and leaked the transaction's Neo4j session
+    (a pooled connection, never returned)."""
 
     @pytest.mark.asyncio
     async def test_cancellation_mid_transaction_rolls_back(self) -> None:
@@ -187,11 +190,10 @@ class TestDefaultKbTransactionRollsBackOnCancellation:
         gp.get_nodes_by_filters = AsyncMock(return_value=[])  # no existing KB -> create path
         gp.begin_transaction = AsyncMock(return_value="txn-kb")
         gp.batch_upsert_nodes = AsyncMock()
-
         async def _hang(*_a, **_k) -> None:
             await asyncio.sleep(10)  # cancelled here, mid-transaction
 
-        gp.batch_create_edges = AsyncMock(side_effect=_hang)
+        gp.create_edges_if_absent = AsyncMock(side_effect=_hang)
 
         task = asyncio.create_task(
             svc._get_or_create_knowledge_base("user-key", "user-1", "org-1")

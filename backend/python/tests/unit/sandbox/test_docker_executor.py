@@ -47,7 +47,7 @@ def _fake_docker_module():
 
 class TestDockerExecutorInit:
     def test_creates_sandbox_root(self, tmp_path, monkeypatch):
-        monkeypatch.setattr("app.sandbox.docker_executor._SANDBOX_ROOT", str(tmp_path / "docker_sandbox"))
+        monkeypatch.setattr("app.sandbox.docker_executor._sandbox_root", lambda: str(tmp_path / "docker_sandbox"))
         executor = DockerExecutor()
         assert os.path.isdir(str(tmp_path / "docker_sandbox"))
 
@@ -68,7 +68,7 @@ class TestDockerExecutorExecute:
     @pytest.fixture
     def executor(self, tmp_path, monkeypatch):
         root = str(tmp_path / "docker_sandbox")
-        monkeypatch.setattr("app.sandbox.docker_executor._SANDBOX_ROOT", root)
+        monkeypatch.setattr("app.sandbox.docker_executor._sandbox_root", lambda: root)
         return DockerExecutor()
 
     @pytest.mark.asyncio
@@ -112,7 +112,7 @@ class TestBuildCommand:
     @pytest.fixture
     def executor(self, tmp_path, monkeypatch):
         root = str(tmp_path / "docker_sandbox")
-        monkeypatch.setattr("app.sandbox.docker_executor._SANDBOX_ROOT", root)
+        monkeypatch.setattr("app.sandbox.docker_executor._sandbox_root", lambda: root)
         return DockerExecutor()
 
     def test_python_command_is_clean(self, executor, tmp_path):
@@ -130,7 +130,7 @@ class TestBuildCommand:
         src_dir = str(tmp_path / "src")
         os.makedirs(src_dir, exist_ok=True)
         cmd = executor._build_command("console.log(1)", SandboxLanguage.TYPESCRIPT, src_dir)
-        assert "npx tsx /src/main.ts" in cmd[2]
+        assert "tsx /src/main.ts" in cmd[2]
         assert "npm install" not in cmd[2]
         assert os.path.isfile(os.path.join(src_dir, "main.ts"))
 
@@ -152,7 +152,7 @@ class TestRunContainerDockerMissing:
     @pytest.fixture
     def executor(self, tmp_path, monkeypatch):
         root = str(tmp_path / "docker_sandbox")
-        monkeypatch.setattr("app.sandbox.docker_executor._SANDBOX_ROOT", root)
+        monkeypatch.setattr("app.sandbox.docker_executor._sandbox_root", lambda: root)
         return DockerExecutor()
 
     @pytest.mark.asyncio
@@ -178,7 +178,7 @@ class TestExecutePackageValidation:
     @pytest.fixture
     def executor(self, tmp_path, monkeypatch):
         root = str(tmp_path / "docker_sandbox")
-        monkeypatch.setattr("app.sandbox.docker_executor._SANDBOX_ROOT", root)
+        monkeypatch.setattr("app.sandbox.docker_executor._sandbox_root", lambda: root)
         return DockerExecutor()
 
     @pytest.mark.asyncio
@@ -250,6 +250,7 @@ class TestExtractContainerDir:
     def test_safe_extraction(self, tmp_path):
         import io
         import tarfile
+
         from app.sandbox.docker_executor import _extract_container_dir
 
         # Build a mock container that returns a tar with a safe file
@@ -276,6 +277,7 @@ class TestExtractContainerDir:
     def test_blocks_path_traversal(self, tmp_path):
         import io
         import tarfile
+
         from app.sandbox.docker_executor import _extract_container_dir
 
         tar_buf = io.BytesIO()
@@ -300,6 +302,33 @@ class TestExtractContainerDir:
         evil_in_output = os.path.join(output_dir, "etc", "evil.txt")
         assert not os.path.exists(evil_in_output)
 
+    def test_drops_symlink_members(self, tmp_path) -> None:
+        """A symlink output member must be skipped, not extracted (SB-5):
+        otherwise the next run follows it to a host file and leaks it back."""
+        from app.sandbox.docker_executor import _extract_container_dir
+
+        buf = io.BytesIO()
+        with tarfile.open(fileobj=buf, mode="w") as tar:
+            data = b"real artifact"
+            fi = tarfile.TarInfo("output/report.csv")
+            fi.size = len(data)
+            tar.addfile(fi, io.BytesIO(data))
+            link = tarfile.TarInfo("output/leak.txt")
+            link.type = tarfile.SYMTYPE
+            link.linkname = "/etc/hostname"
+            tar.addfile(link)
+        buf.seek(0)
+
+        mock_container = MagicMock()
+        mock_container.get_archive.return_value = (iter([buf.read()]), {})
+
+        output_dir = str(tmp_path / "output")
+        os.makedirs(output_dir, exist_ok=True)
+        _extract_container_dir(mock_container, "/output", output_dir)
+
+        assert os.path.isfile(os.path.join(output_dir, "report.csv"))
+        assert not os.path.lexists(os.path.join(output_dir, "leak.txt"))
+
 
 class TestDockerEnvAllowlist:
     """Security: host env must NOT leak into a Docker sandbox container."""
@@ -307,7 +336,7 @@ class TestDockerEnvAllowlist:
     @pytest.fixture
     def executor(self, tmp_path, monkeypatch):
         root = str(tmp_path / "docker_sandbox")
-        monkeypatch.setattr("app.sandbox.docker_executor._SANDBOX_ROOT", root)
+        monkeypatch.setattr("app.sandbox.docker_executor._sandbox_root", lambda: root)
         return DockerExecutor()
 
     @pytest.mark.asyncio
@@ -341,7 +370,7 @@ class TestDockerEnvAllowlist:
 
 class TestDockerCleanup:
     def test_cleanup_execution(self, tmp_path, monkeypatch):
-        monkeypatch.setattr("app.sandbox.docker_executor._SANDBOX_ROOT", str(tmp_path))
+        monkeypatch.setattr("app.sandbox.docker_executor._sandbox_root", lambda: str(tmp_path))
         exec_dir = tmp_path / "exec-id"
         exec_dir.mkdir()
         (exec_dir / "file.txt").write_text("data")
@@ -385,15 +414,23 @@ def _make_mock_docker_client(*, install_exit_code: int = 0):
     client.containers.create.side_effect = _create
     client.images.get.return_value = MagicMock()
 
+    egress = MagicMock()
+    egress.attrs = {
+        "Options": {"com.docker.network.bridge.enable_icc": "false"},
+        "IPAM": {"Config": [{"Subnet": "172.30.0.0/16"}]},
+    }
+    client.networks.get.return_value = egress
+
     def _list_networks(names=None):
         tracker["networks_listed"] += 1
-        return []
+        return [egress] if tracker["networks_created"] else []
 
     client.networks.list.side_effect = _list_networks
 
     def _create_network(**kwargs):
         tracker["networks_created"].append(kwargs)
-        return MagicMock()
+        egress.name = kwargs["name"]
+        return egress
 
     client.networks.create.side_effect = _create_network
 
@@ -418,7 +455,7 @@ class TestInstallPhase:
     @pytest.fixture
     def executor(self, tmp_path, monkeypatch):
         root = str(tmp_path / "docker_sandbox")
-        monkeypatch.setattr("app.sandbox.docker_executor._SANDBOX_ROOT", root)
+        monkeypatch.setattr("app.sandbox.docker_executor._sandbox_root", lambda: root)
         return DockerExecutor()
 
     def test_install_python_uses_target_and_egress_network(self, executor):
@@ -440,6 +477,52 @@ class TestInstallPhase:
         assert "pip install" in cmd_str
         assert "--target /deps" in cmd_str
         assert "pandas" in cmd_str
+        # The bridge filters nothing by address, so the install runs behind
+        # the per-container firewall and drops privileges before pip starts.
+        script = install_kwargs["command"][2]
+        assert "-d 169.254.0.0/16 -j REJECT" in script
+        assert "-d 172.30.0.0/16 -j REJECT" in script
+        assert "exec setpriv --reuid=sandbox" in script
+        assert install_kwargs["cap_drop"] == ["ALL"]
+        assert tracker["networks_created"][0]["options"] == {
+            "com.docker.network.bridge.enable_icc": "false",
+        }
+
+    def test_image_without_firewall_refuses_the_install(self, executor) -> None:
+        """pip builds sdists and npm runs lifecycle scripts, so there is no
+        unfiltered retry."""
+        token = "0123456789abcdef0123456789abcdef"
+        client, _, _, _ = _make_mock_docker_client()
+        no_firewall = MagicMock()
+        no_firewall.wait.return_value = {"StatusCode": 222}
+        no_firewall.logs.return_value = f"[sandbox-egress] firewall unavailable ({token}): setpriv not found".encode()
+        client.containers.create.side_effect = [no_firewall]
+        with patch("docker.from_env", return_value=client), patch(
+            "app.sandbox.docker_executor.new_firewall_token", return_value=token,
+        ), pytest.raises(RuntimeError, match="Package install refused"):
+            executor._install_dependencies(["pandas"], SandboxLanguage.PYTHON, timeout=60)
+        client.containers.create.assert_called_once()
+        no_firewall.remove.assert_called_once_with(force=True, v=True)
+
+    def test_install_output_faking_the_signal_is_a_plain_failure(self, executor) -> None:
+        client, _, _, _ = _make_mock_docker_client()
+        forged = MagicMock()
+        forged.wait.return_value = {"StatusCode": 222}
+        forged.logs.return_value = b"[sandbox-egress] firewall unavailable: printed by a build script"
+        client.containers.create.side_effect = [forged]
+        with patch("docker.from_env", return_value=client), pytest.raises(
+            RuntimeError, match="Package install failed",
+        ):
+            executor._install_dependencies(["pandas"], SandboxLanguage.PYTHON, timeout=60)
+        client.containers.create.assert_called_once()
+
+    def test_unreadable_bridge_subnet_refuses_the_install(self, executor) -> None:
+        client, _, _, _ = _make_mock_docker_client()
+        with patch("docker.from_env", return_value=client), patch(
+            "app.sandbox.docker_executor.ensure_egress_network_sync", return_value=[],
+        ), pytest.raises(RuntimeError, match="Package install refused"):
+            executor._install_dependencies(["pandas"], SandboxLanguage.PYTHON, timeout=60)
+        client.containers.create.assert_not_called()
 
     def test_install_npm_uses_prefix_and_egress_network(self, executor):
         client, tracker, install_container, _ = _make_mock_docker_client()
@@ -466,7 +549,7 @@ class TestInstallPhase:
     def test_custom_egress_network_env(self, tmp_path, monkeypatch):
         """SANDBOX_EGRESS_NETWORK should override the default network name."""
         root = str(tmp_path / "docker_sandbox")
-        monkeypatch.setattr("app.sandbox.docker_executor._SANDBOX_ROOT", root)
+        monkeypatch.setattr("app.sandbox.docker_executor._sandbox_root", lambda: root)
         monkeypatch.setenv("SANDBOX_EGRESS_NETWORK", "my-private-net")
         executor = DockerExecutor()
         client, tracker, _, _ = _make_mock_docker_client()
@@ -482,7 +565,11 @@ class TestInstallPhase:
 
     def test_ensure_egress_network_reuses_existing(self, executor):
         client = MagicMock()
-        client.networks.list.return_value = [MagicMock()]  # pretend it exists
+        existing = MagicMock()
+        existing.name = "pipeshub_sandbox_egress"
+        existing.attrs = {"Options": {"com.docker.network.bridge.enable_icc": "false"}}
+        client.networks.list.return_value = [existing]
+        client.networks.get.return_value = existing
         name = executor._ensure_egress_network(client)
         assert name == "pipeshub_sandbox_egress"
         client.networks.create.assert_not_called()
@@ -497,6 +584,7 @@ class TestInstallPhase:
         assert kwargs["driver"] == "bridge"
         assert kwargs["internal"] is False
         assert kwargs["labels"] == {"pipeshub.sandbox": "egress"}
+        assert kwargs["options"]["com.docker.network.bridge.enable_icc"] == "false"
 
 
 def _make_mock_run_client():
@@ -523,7 +611,7 @@ class TestRunContainerIsolation:
     @pytest.fixture
     def executor(self, tmp_path, monkeypatch):
         root = str(tmp_path / "docker_sandbox")
-        monkeypatch.setattr("app.sandbox.docker_executor._SANDBOX_ROOT", root)
+        monkeypatch.setattr("app.sandbox.docker_executor._sandbox_root", lambda: root)
         return DockerExecutor()
 
     @pytest.mark.asyncio
@@ -552,6 +640,8 @@ class TestRunContainerIsolation:
         assert kwargs["network_mode"] == "none"
         assert kwargs["network_disabled"] is True
         assert "network" not in kwargs  # MUST NOT be attached to any named network
+        assert kwargs["cap_drop"] == ["ALL"]
+        assert kwargs["security_opt"] == ["no-new-privileges:true"]
 
     @pytest.mark.asyncio
     async def test_run_container_receives_deps_tar_and_pythonpath(self, executor, tmp_path):
@@ -599,7 +689,7 @@ class TestRunContainerIsolation:
         with patch("docker.from_env", return_value=client):
             await executor._run_container(
                 image="pipeshub/sandbox:latest",
-                command=["sh", "-c", "npx tsx /src/main.ts"],
+                command=["sh", "-c", "tsx /src/main.ts"],
                 work_dir=work_dir,
                 src_dir=src_dir,
                 output_dir=output_dir,
@@ -618,7 +708,7 @@ class TestEndToEndExecuteSetsPythonPath:
     @pytest.fixture
     def executor(self, tmp_path, monkeypatch):
         root = str(tmp_path / "docker_sandbox")
-        monkeypatch.setattr("app.sandbox.docker_executor._SANDBOX_ROOT", root)
+        monkeypatch.setattr("app.sandbox.docker_executor._sandbox_root", lambda: root)
         return DockerExecutor()
 
     @pytest.mark.asyncio
@@ -690,7 +780,7 @@ class TestInstallDependenciesErrors:
     @pytest.fixture
     def executor(self, tmp_path, monkeypatch):
         root = str(tmp_path / "docker_sandbox")
-        monkeypatch.setattr("app.sandbox.docker_executor._SANDBOX_ROOT", root)
+        monkeypatch.setattr("app.sandbox.docker_executor._sandbox_root", lambda: root)
         return DockerExecutor()
 
     def test_unsupported_language_raises(self, executor):
@@ -739,14 +829,19 @@ class TestEnsureEgressNetworkErrors:
     @pytest.fixture
     def executor(self, tmp_path, monkeypatch):
         root = str(tmp_path / "docker_sandbox")
-        monkeypatch.setattr("app.sandbox.docker_executor._SANDBOX_ROOT", root)
+        monkeypatch.setattr("app.sandbox.docker_executor._sandbox_root", lambda: root)
         return DockerExecutor()
 
     def test_create_race_recovers_via_list(self, executor):
         """Another process created the network between our list and create."""
         client = MagicMock()
         # First list returns empty; create raises; second list finds it.
-        client.networks.list.side_effect = [[], [MagicMock()]]
+        raced = MagicMock()
+        raced.name = "pipeshub_sandbox_egress"
+        raced.attrs = {"Options": {"com.docker.network.bridge.enable_icc": "false"}}
+        client.networks.get.return_value = raced
+        # Create's own re-check, then the subnet lookup.
+        client.networks.list.side_effect = [[], [raced], [raced]]
         client.networks.create.side_effect = RuntimeError("already exists")
         name = executor._ensure_egress_network(client)
         assert name == "pipeshub_sandbox_egress"
@@ -783,7 +878,7 @@ class TestRunContainerImagePull:
     @pytest.fixture
     def executor(self, tmp_path, monkeypatch):
         root = str(tmp_path / "docker_sandbox")
-        monkeypatch.setattr("app.sandbox.docker_executor._SANDBOX_ROOT", root)
+        monkeypatch.setattr("app.sandbox.docker_executor._sandbox_root", lambda: root)
         return DockerExecutor()
 
     @pytest.mark.asyncio
@@ -856,7 +951,7 @@ class TestRunContainerTimeout:
     @pytest.fixture
     def executor(self, tmp_path, monkeypatch):
         root = str(tmp_path / "docker_sandbox")
-        monkeypatch.setattr("app.sandbox.docker_executor._SANDBOX_ROOT", root)
+        monkeypatch.setattr("app.sandbox.docker_executor._sandbox_root", lambda: root)
         return DockerExecutor()
 
     @pytest.mark.asyncio
@@ -889,6 +984,33 @@ class TestRunContainerTimeout:
         assert result.success is False
         assert result.exit_code == -1
         assert "timed out" in (result.error or "").lower()
+        container.kill.assert_called()
+
+    @pytest.mark.asyncio
+    async def test_x1_cancellation_kills_the_container_and_propagates(self, executor, tmp_path) -> None:
+        """A cancelled run (Stop, drain) is not a timeout: the container is killed and the task stays cancelled."""
+        client, tracker, container = _make_mock_run_client()
+        work_dir = str(tmp_path / "work")
+        src_dir = os.path.join(work_dir, "src")
+        output_dir = os.path.join(work_dir, "output")
+        os.makedirs(src_dir, exist_ok=True)
+        os.makedirs(output_dir, exist_ok=True)
+
+        async def _cancelled(*args, **kwargs) -> None:
+            raise asyncio.CancelledError()
+
+        with patch("docker.from_env", return_value=client):
+            with patch("asyncio.wait_for", side_effect=_cancelled):
+                with pytest.raises(asyncio.CancelledError):
+                    await executor._run_container(
+                        image="pipeshub/sandbox:latest",
+                        command=["sh", "-c", "sleep 1000"],
+                        work_dir=work_dir,
+                        src_dir=src_dir,
+                        output_dir=output_dir,
+                        env={},
+                        timeout=1,
+                    )
         container.kill.assert_called()
 
     @pytest.mark.asyncio
@@ -958,7 +1080,7 @@ class TestRunContainerExceptionCleanup:
     @pytest.fixture
     def executor(self, tmp_path, monkeypatch):
         root = str(tmp_path / "docker_sandbox")
-        monkeypatch.setattr("app.sandbox.docker_executor._SANDBOX_ROOT", root)
+        monkeypatch.setattr("app.sandbox.docker_executor._sandbox_root", lambda: root)
         return DockerExecutor()
 
     @pytest.mark.asyncio
@@ -1040,12 +1162,12 @@ class TestSandboxHelpers:
     """Miscellaneous helpers: cleanup_execution on missing dirs, get_sandbox_root."""
 
     def test_cleanup_execution_noop_when_missing(self, tmp_path, monkeypatch):
-        monkeypatch.setattr("app.sandbox.docker_executor._SANDBOX_ROOT", str(tmp_path))
+        monkeypatch.setattr("app.sandbox.docker_executor._sandbox_root", lambda: str(tmp_path))
         # Must not raise
         DockerExecutor.cleanup_execution("does-not-exist")
 
     def test_get_sandbox_root(self, tmp_path, monkeypatch):
-        monkeypatch.setattr("app.sandbox.docker_executor._SANDBOX_ROOT", str(tmp_path))
+        monkeypatch.setattr("app.sandbox.docker_executor._sandbox_root", lambda: str(tmp_path))
         assert DockerExecutor.get_sandbox_root() == str(tmp_path)
 
 
@@ -1196,7 +1318,7 @@ class TestRunContainerCreateFailure:
     @pytest.fixture
     def executor(self, tmp_path, monkeypatch):
         root = str(tmp_path / "docker_sandbox")
-        monkeypatch.setattr("app.sandbox.docker_executor._SANDBOX_ROOT", root)
+        monkeypatch.setattr("app.sandbox.docker_executor._sandbox_root", lambda: root)
         return DockerExecutor()
 
     @pytest.mark.asyncio
@@ -1233,7 +1355,7 @@ class TestRunContainerKillFailureInExcept:
     @pytest.fixture
     def executor(self, tmp_path, monkeypatch):
         root = str(tmp_path / "docker_sandbox")
-        monkeypatch.setattr("app.sandbox.docker_executor._SANDBOX_ROOT", root)
+        monkeypatch.setattr("app.sandbox.docker_executor._sandbox_root", lambda: root)
         return DockerExecutor()
 
     @pytest.mark.asyncio

@@ -19,13 +19,15 @@ import { TokenScopes } from '../../../libs/enums/token-scopes.enum';
 import { FileProcessorFactory } from '../../../libs/middlewares/file_processor/fp.factory';
 import { FileProcessingType } from '../../../libs/middlewares/file_processor/fp.constant';
 import { AppConfig, loadAppConfig } from '../../tokens_manager/config/config';
-import { Users } from '../schema/users.schema';
+import { getUserRepository } from '../../../libs/repositories/user';
 import {
-  BadRequestError,
+  ForbiddenError,
   NotFoundError,
   UnauthorizedError,
 } from '../../../libs/errors/http.errors';
 import {
+  ADMIN_ACCESS_REQUIRED_MESSAGE,
+  OWN_ADMIN_CHECK_ONLY_MESSAGE,
   findOrgAdminUserIds,
   getActiveUserOrgRole,
   isUserOrgAdmin,
@@ -34,9 +36,23 @@ import { MailService } from '../services/mail.service';
 import { AuthService } from '../services/auth.service';
 import { EntitiesEventProducer } from '../services/entity_events.service';
 import { NotificationProducer } from '../../notification/service/notification.producer';
+import { MailProducer } from '../../mail/services/mail.producer';
+import {
+  ORG_CONTROLLER_FACTORY,
+  OrgControllerFactory,
+  USER_CONTROLLER_FACTORY,
+  UserControllerFactory,
+} from '../container/controller-factories';
 import { OrgController } from '../controller/org.controller';
 import { requireScopes } from '../../../libs/middlewares/require-scopes.middleware';
+import {
+  isAdminRole,
+  requireSessionAuth,
+  requireSessionAuthForFields,
+} from '../../../libs/middlewares/require-session-auth.middleware';
 import { OAuthScopeNames } from '../../../libs/enums/oauth-scopes.enum';
+import { emailCheck } from '../../../libs/utils/zod-formats';
+import { addChatPanelRoutes } from './chat-panel.routes';
 
 const UserIdUrlParams = z.object({
   id: z.string().regex(/^[a-fA-F0-9]{24}$/, 'Invalid UserId'),
@@ -48,10 +64,21 @@ const UserIdValidationSchema = z.object({
   params: UserIdUrlParams,
   headers: z.object({}),
 });
+// `deleteData=true`: what only the person could reach is deleted at the purge instead of handed to an admin.
+const DeleteUserValidationSchema = UserIdValidationSchema.extend({
+  query: z.object({ deleteData: z.enum(['true', 'false']).optional() }),
+});
 const MultipleUserBody = z.object({
   userIds: z
-    .array(z.string().regex(/^[a-fA-F0-9]{24}$/, 'Invalid MongoDB ObjectId'))
-    .min(1, 'At least one userId is required'),
+    .array(
+      z
+        .string()
+        .regex(
+          /^[a-fA-F0-9]{24}$/,
+          'Each user ID must be a 24-character user ID. Remove any empty or incomplete IDs and try again.',
+        ),
+    )
+    .min(1, 'Send at least one user ID to look up.'),
 });
 const MultipleUserValidationSchema = z.object({
   body: MultipleUserBody,
@@ -62,7 +89,7 @@ const MultipleUserValidationSchema = z.object({
 
 const createUserBody = z.object({
   fullName: z.string().min(1, 'Full name is required'),
-  email: z.string().email('Invalid email'),
+  email: z.string().check(emailCheck('Invalid email')),
   mobile: z
     .string()
     .optional()
@@ -79,7 +106,7 @@ const createUserBody = z.object({
 
 const updateUserBody = z.object({
   fullName: z.string().optional(),
-  email: z.string().email('Invalid email').optional(),
+  email: z.string().check(emailCheck('Invalid email')).optional(),
   mobile: z
     .string()
     .optional()
@@ -119,6 +146,15 @@ const bulkInviteBody = z.object({
   role: z.enum(['admin', 'member']).optional(),
 });
 
+const bulkInviteCheckValidationSchema = z.object({
+  body: z.object({
+    emails: z.array(z.string().max(320)).max(1000),
+  }),
+  query: z.object({}),
+  params: z.object({}),
+  headers: z.object({}),
+});
+
 const bulkInviteValidationSchema = z.object({
   body: bulkInviteBody,
   query: z.object({}),
@@ -139,7 +175,7 @@ const updateLastNameBody = z.object({
 });
 
 const updateEmailBody = z.object({
-  email: z.string().email('Valid email is required'),
+  email: z.string().check(emailCheck('Valid email is required')),
 });
 
 const updateUserFullNameValidationSchema = z.object({
@@ -192,22 +228,44 @@ const emailIdValidationSchema = z.object({
   headers: z.object({}),
 });
 
+const epochMsParam = z
+  .string()
+  .optional()
+  // Signed: a day before 1970, which the date picker allows, is a negative epoch.
+  .refine((val) => val === undefined || /^-?\d{1,15}$/.test(val), {
+    message: 'date filters must be epoch milliseconds',
+  });
+
 const getAllUsersQueryParams = z.object({
   page: z
     .string()
     .optional()
-    .refine((val) => val === undefined || /^\d+$/.test(val), {
+    .refine((val) => val === undefined || /^[1-9]\d*$/.test(val), {
       message: 'page must be a positive integer',
     }),
   limit: z
     .string()
     .optional()
-    .refine((val) => val === undefined || (/^\d+$/.test(val) && parseInt(val, 10) <= 100), {
-      message: 'limit must be a positive integer no greater than 100',
-    }),
+    .refine(
+      (val) =>
+        val === undefined ||
+        (/^[1-9]\d*$/.test(val) && parseInt(val, 10) <= 100),
+      {
+        message: 'limit must be a positive integer no greater than 100',
+      },
+    ),
   search: z.string().optional(),
   hasLoggedIn: z.enum(['true', 'false']).optional(),
   isBlocked: z.enum(['true', 'false']).optional(),
+  // Date filters, as epoch milliseconds: `From` inclusive, `To` exclusive.
+  joinedFrom: epochMsParam,
+  joinedTo: epochMsParam,
+  lastActiveFrom: epochMsParam,
+  lastActiveTo: epochMsParam,
+  // Opt-in, for the screens that pick who belongs to a group or a team.
+  // Service accounts are left out of this list by default on purpose — see the
+  // filter in `getAllUsers` — so a caller that wants them has to say so.
+  includeServiceAccounts: z.enum(['true', 'false']).optional(),
   groupIds: z
     .string()
     .optional()
@@ -218,7 +276,10 @@ const getAllUsersQueryParams = z.object({
           .split(',')
           .filter(Boolean)
           .every((id) => /^[a-fA-F0-9]{24}$/.test(id)),
-      { message: 'groupIds must be a comma-separated list of valid MongoDB ObjectIds' },
+      {
+        message:
+          'groupIds must be a comma-separated list of valid MongoDB ObjectIds',
+      },
     ),
 });
 
@@ -233,16 +294,24 @@ const listUsersGraphQueryParams = z.object({
   page: z
     .string()
     .optional()
-    .refine((val) => val === undefined || /^\d+$/.test(val), {
+    .refine((val) => val === undefined || /^[1-9]\d*$/.test(val), {
       message: 'page must be a positive integer',
     }),
   limit: z
     .string()
     .optional()
-    .refine((val) => val === undefined || (/^\d+$/.test(val) && parseInt(val, 10) <= 100), {
-      message: 'limit must be a positive integer no greater than 100',
-    }),
+    .refine(
+      (val) =>
+        val === undefined ||
+        (/^[1-9]\d*$/.test(val) && parseInt(val, 10) <= 100),
+      {
+        message: 'limit must be a positive integer no greater than 100',
+      },
+    ),
   search: z.string().optional(),
+  // The same opt-in as `GET /users`, and the connector service applies the same
+  // rule: honoured for an administrator, ignored for anyone else.
+  includeServiceAccounts: z.enum(['true', 'false']).optional(),
 });
 
 const listUsersGraphValidationSchema = z.object({
@@ -252,9 +321,22 @@ const listUsersGraphValidationSchema = z.object({
   headers: z.object({}),
 });
 
+// `fetch/with-groups` had no schema at all, so its one parameter was accepted
+// only because nothing looked. Declared here so it is part of the route.
+const withGroupsValidationSchema = z.object({
+  body: z.object({}),
+  query: z.object({
+    includeServiceAccounts: z.enum(['true', 'false']).optional(),
+  }),
+  params: z.object({}),
+  headers: z.object({}),
+});
+
 export function createUserRouter(container: Container) {
   const router = Router();
   const authMiddleware = container.get<AuthMiddleware>('AuthMiddleware');
+  // eslint-disable-next-line @typescript-eslint/unbound-method -- AuthMiddleware binds authenticate in its constructor, and the route tests match the injected function itself
+  const { authenticate } = authMiddleware;
   const logger = container.get<Logger>('Logger');
   const config = container.get<AppConfig>('AppConfig');
   // Todo: Apply Rate Limiter Middleware
@@ -280,6 +362,7 @@ export function createUserRouter(container: Container) {
     '/fetch/with-groups',
     authMiddleware.authenticate,
     requireScopes(OAuthScopeNames.USER_READ),
+    ValidationMiddleware.validate(withGroupsValidationSchema),
     async (req: Request, res: Response, next: NextFunction) => {
       try {
         const userController = container.get<UserController>('UserController');
@@ -291,8 +374,8 @@ export function createUserRouter(container: Container) {
   );
 
   // The caller's own live role. No OAuth scope: it discloses only the bearer's role.
-  // Internal services use it to resolve OAuth/PAT roles and to learn that a token was
-  // revoked or its user deleted (authenticate answers 401 in those cases).
+  // Internal services use it to resolve OAuth/PAT roles and to learn that a session
+  // has ended, a token was revoked or its user deleted (authenticate answers 401).
   router.get(
     '/me/role',
     authMiddleware.authenticate,
@@ -309,12 +392,22 @@ export function createUserRouter(container: Container) {
         if (role === null) {
           throw new UnauthorizedError('User not found, please login again');
         }
-        res.status(200).json({ role });
+        // A personal access token's limit as stored now, which the Python
+        // services enforce in place of the one it was signed with.
+        const knowledgeLimit: unknown = req.user?.knowledgeLimit;
+        res
+          .status(200)
+          .json(
+            knowledgeLimit === undefined ? { role } : { role, knowledgeLimit },
+          );
       } catch (error) {
         next(error);
       }
     },
   );
+
+  // The caller's own chat context-panel choices; before the `/:id` routes.
+  addChatPanelRoutes(router, container);
 
   router.get(
     '/:id/email',
@@ -340,6 +433,7 @@ export function createUserRouter(container: Container) {
   router.put(
     '/:id/unblock',
     authMiddleware.authenticate,
+    requireSessionAuth,
     requireScopes(OAuthScopeNames.USER_WRITE),
     ValidationMiddleware.validate(UserIdValidationSchema),
     userAdminCheck,
@@ -348,6 +442,40 @@ export function createUserRouter(container: Container) {
       try {
         const userController = container.get<UserController>('UserController');
         await userController.unblockUser(req, res, next);
+      } catch (error) {
+        next(error);
+      }
+    },
+  );
+
+  // SEC-AZ-08: an admin switches a member off or back on; the org is the caller's, never the request's.
+  router.put(
+    '/:id/deactivate',
+    authenticate,
+    requireScopes(OAuthScopeNames.USER_WRITE),
+    ValidationMiddleware.validate(UserIdValidationSchema),
+    userAdminCheck,
+    async (req: Request, res: Response, next: NextFunction) => {
+      try {
+        const userController = container.get<UserController>('UserController');
+        await userController.deactivateUser(req, res, next);
+      } catch (error) {
+        next(error);
+      }
+    },
+  );
+
+  // SEC-AZ-08: an admin switches a member off or back on; the org is the caller's, never the request's.
+  router.put(
+    '/:id/reactivate',
+    authenticate,
+    requireScopes(OAuthScopeNames.USER_WRITE),
+    ValidationMiddleware.validate(UserIdValidationSchema),
+    userAdminCheck,
+    async (req: Request, res: Response, next: NextFunction) => {
+      try {
+        const userController = container.get<UserController>('UserController');
+        await userController.reactivateUser(req, res, next);
       } catch (error) {
         next(error);
       }
@@ -406,9 +534,7 @@ export function createUserRouter(container: Container) {
       next: NextFunction,
     ) => {
       try {
-        // orgId from token payload OR query param (allows migration to pass per-org id)
-        const orgId =
-          req.tokenPayload?.orgId;
+        const orgId = req.tokenPayload?.orgId;
         if (!orgId) {
           res.status(400).json({ error: 'Organization ID is required' });
           return;
@@ -447,7 +573,7 @@ export function createUserRouter(container: Container) {
           throw new NotFoundError('Account not found');
         }
         if (String(tokenUserId) !== String(pathUserId)) {
-          throw new BadRequestError('Admin access required');
+          throw new ForbiddenError(OWN_ADMIN_CHECK_ONLY_MESSAGE);
         }
 
         const isAdmin = await isUserOrgAdmin(
@@ -455,7 +581,7 @@ export function createUserRouter(container: Container) {
           String(orgId),
         );
         if (!isAdmin) {
-          throw new BadRequestError('Admin access required');
+          throw new ForbiddenError(ADMIN_ACCESS_REQUIRED_MESSAGE);
         }
 
         res.status(200).json({ message: 'User has admin access' });
@@ -479,13 +605,10 @@ export function createUserRouter(container: Container) {
         const userId = req.params.id;
         const orgId = req.tokenPayload?.orgId;
         try {
-          const user = await Users.findOne({
-            _id: userId,
-            orgId,
-            isDeleted: false,
-          })
-            .lean()
-            .exec();
+          const user = await getUserRepository().getLive(
+            orgId as string,
+            userId as string,
+          );
 
           if (!user) {
             throw new NotFoundError('User not found');
@@ -504,6 +627,7 @@ export function createUserRouter(container: Container) {
   router.post(
     '/',
     authMiddleware.authenticate,
+    requireSessionAuthForFields({ role: isAdminRole }),
     requireScopes(OAuthScopeNames.USER_INVITE),
     ValidationMiddleware.validate(createUserValidationSchema),
     userAdminCheck,
@@ -677,6 +801,7 @@ export function createUserRouter(container: Container) {
   router.patch(
     '/:id/email',
     authMiddleware.authenticate,
+    requireSessionAuth,
     requireScopes(OAuthScopeNames.USER_WRITE),
     ValidationMiddleware.validate(updateUserEmailValidationSchema),
     userAdminOrSelfCheck,
@@ -726,6 +851,7 @@ export function createUserRouter(container: Container) {
   router.put(
     '/:id',
     authMiddleware.authenticate,
+    requireSessionAuthForFields({ email: true, role: isAdminRole }),
     requireScopes(OAuthScopeNames.USER_WRITE),
     ValidationMiddleware.validate(updateUserValidationSchema),
     userAdminOrSelfCheck,
@@ -748,7 +874,7 @@ export function createUserRouter(container: Container) {
     '/:id',
     authMiddleware.authenticate,
     requireScopes(OAuthScopeNames.USER_DELETE),
-    ValidationMiddleware.validate(UserIdValidationSchema),
+    ValidationMiddleware.validate(DeleteUserValidationSchema),
     userAdminCheck,
     userExists,
     async (
@@ -790,6 +916,7 @@ export function createUserRouter(container: Container) {
   router.post(
     '/bulk/invite',
     authMiddleware.authenticate,
+    requireSessionAuthForFields({ role: isAdminRole }),
     requireScopes(OAuthScopeNames.USER_INVITE),
     smtpConfigCheck(config.cmBackend, config.scopedJwtSecret),
     accountTypeCheck,
@@ -803,6 +930,27 @@ export function createUserRouter(container: Container) {
       try {
         const userController = container.get<UserController>('UserController');
         await userController.addManyUsers(req, res, next);
+      } catch (error) {
+        next(error);
+      }
+    },
+  );
+
+  router.post(
+    '/bulk/invite/check',
+    // eslint-disable-next-line @typescript-eslint/unbound-method -- AuthMiddleware binds authenticate in its constructor
+    authMiddleware.authenticate,
+    requireScopes(OAuthScopeNames.USER_INVITE),
+    accountTypeCheck,
+    ValidationMiddleware.validate(bulkInviteCheckValidationSchema),
+    async (
+      req: AuthenticatedUserRequest,
+      res: Response,
+      next: NextFunction,
+    ) => {
+      try {
+        const userController = container.get<UserController>('UserController');
+        await userController.checkInviteStatus(req, res, next);
       } catch (error) {
         next(error);
       }
@@ -830,6 +978,8 @@ export function createUserRouter(container: Container) {
       maxFileSize: 5 * 1024 * 1024,
       strictFileUpload: true,
     }).getMiddleware,
+    // After the upload parser, so the form fields are in the body when the guard reads them.
+    requireSessionAuthForFields({ role: isAdminRole }),
     async (
       req: AuthenticatedUserRequest,
       res: Response,
@@ -883,35 +1033,49 @@ export function createUserRouter(container: Container) {
 
         // Rebind services depending on AppConfig
         container.rebind<MailService>('MailService').toDynamicValue(() => {
-          return new MailService(updatedConfig, logger);
-        });
-
-        container.rebind<AuthService>('AuthService').toDynamicValue(() => {
-          return new AuthService(updatedConfig, logger);
-        });
-
-        // Rebind controllers
-        container.rebind<OrgController>('OrgController').toDynamicValue(() => {
-          return new OrgController(
+          return new MailService(
             updatedConfig,
-            container.get<MailService>('MailService'),
             logger,
-            container.get<EntitiesEventProducer>('EntitiesEventProducer'),
+            container.get<MailProducer>(MailProducer),
           );
         });
 
+        container.rebind<AuthService>('AuthService').toDynamicValue(() => {
+          return new AuthService(updatedConfig);
+        });
+
+        // Rebind controllers, through the container's own factories when it has them so the
+        // deletion services they were composed with survive the update (ORGDEL).
+        const orgControllerFor: OrgControllerFactory = container.isBound(
+          ORG_CONTROLLER_FACTORY,
+        )
+          ? container.get<OrgControllerFactory>(ORG_CONTROLLER_FACTORY)
+          : (config) =>
+              new OrgController(
+                config,
+                container.get<MailService>('MailService'),
+                logger,
+                container.get<EntitiesEventProducer>('EntitiesEventProducer'),
+              );
+        const userControllerFor: UserControllerFactory = container.isBound(
+          USER_CONTROLLER_FACTORY,
+        )
+          ? container.get<UserControllerFactory>(USER_CONTROLLER_FACTORY)
+          : (config) =>
+              new UserController(
+                config,
+                container.get<MailService>('MailService'),
+                container.get<AuthService>('AuthService'),
+                logger,
+                container.get<EntitiesEventProducer>('EntitiesEventProducer'),
+                container.get<NotificationProducer>('NotificationProducer'),
+              );
+        container
+          .rebind<OrgController>('OrgController')
+          .toDynamicValue(() => orgControllerFor(updatedConfig));
         container
           .rebind<UserController>('UserController')
-          .toDynamicValue(() => {
-            return new UserController(
-              updatedConfig,
-              container.get<MailService>('MailService'),
-              container.get<AuthService>('AuthService'),
-              logger,
-              container.get<EntitiesEventProducer>('EntitiesEventProducer'),
-              container.get<NotificationProducer>('NotificationProducer'),
-            );
-          });
+          .toDynamicValue(() => userControllerFor(updatedConfig));
         res.status(200).json({
           message: 'User configuration updated successfully',
         });

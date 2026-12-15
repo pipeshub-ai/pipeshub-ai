@@ -23,6 +23,7 @@ from app.modules.agents.capability_summary import (
     classify_knowledge_sources,
     format_connector_filter_lines,
 )
+from app.modules.agents.context.named_sources import NamedSources, named_sources_in
 from app.modules.agents.context.retrieval_routing import build_routing_guidance
 
 
@@ -62,6 +63,25 @@ DEMO_ONLY_SOURCE_NOTE = (
 ORG_HAS_REAL_DATA_KEY = "org_has_real_data"
 
 
+def _unnamed_entry(retrieval: str, *, listed: bool, picked: bool) -> str:
+    """The one line for the sources the run searches but no prompt names (`named_sources`)."""
+    if picked and not listed:
+        return (
+            "- **The sources picked for this question** — searched with the access of the person asking, and not "
+            f"listed by name because other people read this answer. Call `{retrieval}` without `source_ids` to search them."
+        )
+    if listed:
+        return (
+            "- **More of what the person asking can read** — searched too, and not listed by name because "
+            f"other people read this answer. Call `{retrieval}` without `source_ids` to include it."
+        )
+    return (
+        "- **Everything the person asking can read** — every collection and connected app they can open, "
+        "searched with their access. Other people read this answer, so these sources are not listed by "
+        f"name: call `{retrieval}` without `source_ids` to search them all; there is no need to list them first."
+    )
+
+
 class SourceKind(StrEnum):
     KB = "kb"
     APP = "app"
@@ -76,6 +96,10 @@ class KnowledgeSource:
     app: str          # connector type key (e.g. "confluence"); "" for KB
     source_id: str    # connector_id / record_group_id; "" when no id (KB-no-id case)
     scope_lines: tuple[str, ...] = field(default_factory=tuple)  # type: ignore[assignment]
+    #: A connected app's limit reaches only some of its folders or files.
+    partly_shared: bool = False
+    #: The files uploaded to the project this chat belongs to.
+    project_files: bool = False
 
     @property
     def list_files_param(self) -> str:
@@ -108,21 +132,28 @@ class SourceCatalog:
     ids_actionable: bool  # False on the chat route — see Finding H
     # ORG_HAS_REAL_DATA_KEY; None when unknown.
     org_real_data: bool | None = None
+    #: The run also searches sources this catalog does not list (`NamedSources.unnamed`).
+    unnamed: bool = False
+    #: Those are sources the request picked (`NamedSources.picked`).
+    picked: bool = False
 
     # ---------------------------------------------------------------------------
     # Factory
     # ---------------------------------------------------------------------------
 
     @classmethod
-    def from_state(cls, state: dict[str, Any]) -> "SourceCatalog":
-        """Build a catalog from a `ChatState` / `tool_state` dict.
+    def from_state(cls, state: dict[str, Any], *, named: NamedSources | None = None) -> "SourceCatalog":
+        """Build a catalog from a `ChatState` / `tool_state` dict, listing only
+        the sources the turn's model calls may name (`named`, else the ones the
+        turn's context stored in the state).
 
         Two input shapes are supported:
-          1. `agent_knowledge` is non-empty → agent route; IDs actionable.
-          2. `agent_knowledge` is empty but `available_connectors` is set →
+          1. named `agent_knowledge` → agent route; IDs actionable.
+          2. no named knowledge, but named `available_connectors` →
              chat route; IDs withheld (ids_actionable=False).
         """
-        agent_knowledge: list = state.get("agent_knowledge") or []
+        named = named if named is not None else named_sources_in(state)
+        agent_knowledge = [dict(k) for k in named.knowledge]
         connector_configs: dict = state.get("connector_configs") or {}
 
         if agent_knowledge:
@@ -142,15 +173,19 @@ class SourceCatalog:
                     app=s.get("type_key", "") if kind == SourceKind.APP else "",
                     source_id=s.get("connector_id", ""),
                     scope_lines=tuple(scope),
+                    partly_shared=bool(s.get("partly_shared")),
+                    project_files=bool(s.get("project_files")),
                 ))
             return cls(
                 sources=tuple(sources),
                 ids_actionable=True,
                 org_real_data=state.get(ORG_HAS_REAL_DATA_KEY),
+                unnamed=named.unnamed,
+                picked=named.picked,
             )
 
         # Chat route fallback: available_connectors gives type names only
-        available_connectors: list = state.get("available_connectors") or []
+        available_connectors = named.connectors
         sources_chat: list[KnowledgeSource] = []
         seen_types: set[str] = set()
         for c in available_connectors:
@@ -167,6 +202,8 @@ class SourceCatalog:
             sources=tuple(sources_chat),
             ids_actionable=False,
             org_real_data=state.get(ORG_HAS_REAL_DATA_KEY),
+            unnamed=named.unnamed,
+            picked=named.picked,
         )
 
     # ---------------------------------------------------------------------------
@@ -174,7 +211,7 @@ class SourceCatalog:
     # ---------------------------------------------------------------------------
 
     def is_empty(self) -> bool:
-        return not self.sources
+        return not self.sources and not self.unnamed
 
     def duplicate_apps(self) -> tuple[str, ...]:
         """App type keys that appear more than once (same-type duplicate connectors)."""
@@ -189,8 +226,11 @@ class SourceCatalog:
 
         These are the services that should be queried via their live API alone —
         retrieval has no snapshot for them. Derives the list dynamically rather
-        than hardcoding "Slack, Outlook, Gmail, Calendar".
+        than hardcoding "Slack, Outlook, Gmail, Calendar". None when the run
+        searches sources it does not list: which of them are indexed is unknown.
         """
+        if self.unnamed:
+            return ()
         indexed_apps = frozenset(
             s.app.lower() for s in self.sources
             if s.kind == SourceKind.APP and s.app
@@ -234,7 +274,7 @@ class SourceCatalog:
     # Renderer
     # ---------------------------------------------------------------------------
 
-    def render(self, tool_names: list[str] | None = None) -> str:
+    def render(self, tool_names: list[str] | None = None, *, people_and_companies: bool = False) -> str:
         """Return the canonical source-table text.
 
         This is the ONE place in the entire prompt where connector IDs appear.
@@ -246,6 +286,10 @@ class SourceCatalog:
         When ``tool_names`` is provided the header resolves tool references to
         their granted spellings (double-underscore form), so the printed names
         are callable.  Omitting it falls back to the dotted canonical forms.
+
+        ``people_and_companies``: the entity tools return colleagues and
+        companies (the request's knowledge-graph policy), so the Entities
+        paragraph names them.
         """
         if self.is_empty():
             return ""
@@ -280,6 +324,19 @@ class SourceCatalog:
         # decide which tool to use for what kind of question.
         lookup = granted("knowledgegraph.lookup_record", _tool_names)
         fetch = granted("knowledgegraph.fetch_record", _tool_names)
+        # Only an agent actually granted search_entities gets the Entities
+        # paragraph; the exploration child is granted it with the other entity
+        # tools (`reads_entities`). find_records_by_entity is named
+        # literally: it unlocks mid-run, and the prompt text must not change.
+        search_entities = granted("knowledgegraph.search_entities", _tool_names)
+        search_by_entities = granted("knowledgegraph.search_by_entities", _tool_names)
+        find_by_person = granted("knowledgegraph.find_records_by_person", _tool_names)
+        find_records = granted("knowledgegraph.find_records", _tool_names)
+        content_search = (
+            granted("knowledgegraph.search", _tool_names)
+            or granted("retrieval.search_internal_knowledge", _tool_names)
+        )
+        exploration_agent = granted("internal_exploration_agent", _tool_names)
         if not lookup:
             lookup = "knowledgegraph__lookup_record"
         lines.extend([
@@ -307,6 +364,51 @@ class SourceCatalog:
             "the record group or scope list_files to one source, then read what matters.",
             "",
         ])
+        if search_entities:
+            if content_search:
+                entity_content_hint = (
+                    f"To search content inside an entity, pass its id as "
+                    f"`{content_search}(query=..., entity_ids=[...])`."
+                )
+            elif exploration_agent:
+                entity_content_hint = (
+                    f"To search content inside an entity, ask `{exploration_agent}` to run "
+                    "search with `entity_ids=[...]` set to its id."
+                )
+            else:
+                entity_content_hint = ""
+            lines.extend([
+                ("**Entities.** Records are tagged with departments, categories, subcategories, "
+                "topics and languages; record groups (project, space, folder, channel)"
+                f"{', colleagues, companies' if people_and_companies else ''} and record titles are indexed. "
+                "When a question names one, call "
+                f"`{search_entities}(query=...)`: it returns the entity's type, the apps it "
+                "appears in, and a few openable records for the best matches. "
+                + (
+                    f'`{find_records}(where=[{{"entity": {{"type": entityType, "id": entityId}}}}])` lists and '
+                    "counts the records connected to one entity. "
+                    if find_records else
+                    "`knowledgegraph__find_records_by_entity(entity_id=...)` (available after "
+                    f"{search_entities}) lists the records connected to one entity, newest first, "
+                    "paging with `cursor` copied from its output. "
+                )
+                + entity_content_hint).rstrip(),
+                *(
+                    [
+                        f"For named people, organizations, products or places, `{search_by_entities}"
+                        "(mentions=[...])` takes the names directly and searches the records that "
+                        "mention them, or where they appear together with `match=\"all\"`."
+                    ]
+                    if search_by_entities else []
+                ),
+                "",
+            ])
+        if find_by_person:
+            lines.extend([
+                "For what a person is assigned, reported, created or leads (\"my tickets\"), call "
+                f"`{find_by_person}(person=...)`, not a text search.",
+                "",
+            ])
         # ID-specific header — only when connector IDs are actionable (agent route).
         # On the chat route the model has no IDs to pass so we skip this instruction.
         if self.ids_actionable:
@@ -324,6 +426,27 @@ class SourceCatalog:
                 lines.append(f"- {s.label}")
                 continue
 
+            if s.partly_shared:
+                # Without the id: passed as a source id, it would reach the
+                # parts this connection was not given.
+                kind = "KB collection" if s.kind == SourceKind.KB else f"app: {s.app}"
+                lines.append(
+                    f"- **{s.label}** — {kind} — only part of it is shared through this "
+                    f"connection; find that part with `{retrieval}` or `{list_files}` "
+                    "without source_ids"
+                )
+                continue
+
+            if s.project_files and s.source_id:
+                lines.append(
+                    f"- **{s.label}** — KB collection — id `{s.source_id}` — the files uploaded "
+                    "to the project this chat belongs to. When the person refers to the "
+                    "project's files or documents (\"the file in the project\", \"our project "
+                    "docs\"), search here first, passing this id as `source_ids`, or list them "
+                    f"with `{list_files}`, before any other source."
+                )
+                continue
+
             if s.kind == SourceKind.KB:
                 if s.source_id:
                     line = f"- **{s.label}** — KB collection — id `{s.source_id}`"
@@ -335,6 +458,9 @@ class SourceCatalog:
                     line += " — " + "; ".join(s.scope_lines)
 
             lines.append(line)
+
+        if self.unnamed:
+            lines.append(_unnamed_entry(retrieval, listed=bool(self.sources), picked=self.picked))
 
         if self.has_demo():
             lines.append("")

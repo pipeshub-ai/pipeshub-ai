@@ -1,13 +1,18 @@
 import { config } from "dotenv";
-config(); // Load environment variables first
+import { applyStoreUmbrella } from "../../../libs/config/storeUmbrella";
+import { checkStartup } from '../../../edition';
+config({ quiet: true }); // Load environment variables first
+applyStoreUmbrella(); // PIPESHUB_STORE=postgres fills in the per-store settings
+checkStartup();
 
 import { json, urlencoded, Request, Response } from "express";
 import { connect, dropLegacyThreadBotIndex } from "./utils/db";
+import { initDocStore } from '../../../libs/repositories/doc-store';
+import { usesMongo } from '../../../libs/repositories/store-select';
 import { getFromDatabase, saveToDatabase } from "./utils/conversation";
 import axios from "axios";
 import { marked } from "marked";
 // Disable marked's email mangling to prevent HTML entity encoding of email addresses.
-// @tryfabric/mack uses the same marked instance internally.
 marked.setOptions({ mangle: false } as any);
 import app from "./slackApp";
 import receiver from "./receiver";
@@ -20,33 +25,44 @@ import {
 import { ConfigService } from "../../../modules/tokens_manager/services/cm.service";
 import { slackJwtGenerator } from "../../../libs/utils/createJwt";
 import { markdownToSlackMrkdwn } from "./utils/md_to_mrkdwn";
-import { createSlackAGUIEventHandler } from "./utils/agui-stream";
+import { slackLink } from "./utils/slack-escape";
+import { createSlackAGUIEventHandler, type SlackHandOff } from "./utils/agui-stream";
+import { handOffText } from "./utils/hand-off";
 import {
   SlackActivityBuilder,
+  slackActivityCallbacks,
   stripSlackActivityTimeline,
 } from "./utils/activity-ui";
 import {
   formatAskUserQuestionMrkdwn,
   type AskUserQuestionEvent,
 } from "./utils/ask-user-format";
-import {
-  toolActivityLabel,
-  toolStatusLabel,
-} from "./utils/tool-display";
 import { parseArtifactMarkers } from "./utils/parse-artifact-markers";
-import { rewriteCitationsForSlack, stripTinyRefCitationLinks } from "./utils/citations";
+import { finishedAnswer, newestBotResponse } from "./utils/finished-answer";
+import {
+  stripTinyRefCitationLinks,
+} from "./utils/citations";
 
 import {
   type SlackBotConfig,
+  getCurrentMatchedSlackBot,
 } from "./botRegistry";
+import { WebClient } from "@slack/web-api";
+import { slackClientOptions } from "./utils/web-api";
+import { setSlackRefusalNotifier } from "./receiver";
+import { resolveSlackActor, type SlackActor } from "./identity/actor";
+import { dropPreOrgSlackUserLinkIndex } from "../../../libs/repositories/slack-user-link/mongo";
+import { asBotOrg, slackBotEdition } from "./edition";
+import { SLACK_REFUSAL_TEXT } from "./caller-identity";
 
 import {
-  type CitationData,
   type ConversationData,
   type StreamStartResult,
   type SlackMessagePayload,
   type TypedSlackClient,
   type AttachmentRef,
+  type SlackAttachmentUploadResult,
+  type SlackFile,
   FAILED_RESPONSE_GENERATION_MESSAGE,
   STREAM_UPDATE_THROTTLE_MS,
   STREAM_UPDATE_MAX_CHARS,
@@ -61,31 +77,40 @@ import {
   truncateForSlackStreamMarkdown,
   splitByLengthPreferringNewlines,
   hasMarkdownTableStartOutsideCodeFences,
-  buildFinalSlackChunks,
-  splitSlackBlocksByLimit,
   classifySlackFiles,
-  extractSupportedAttachments,
+  resolveSkippedAttachmentsAfterUpload,
   uploadSlackAttachments,
-  postUnsupportedAttachmentsNotice,
+  postSkippedAttachmentsNotice,
+  buildSkippedAttachmentsNotice,
+  handleIncomingAttachments,
+  messageHasQuestionText,
   resolveMentionsInText,
   resolveSlackErrorMessage,
+  slackFailureText,
   resolveSlackErrorMessageAsync,
   parseSSEEvents,
+  finalTurnRow,
   buildChatStreamUrl,
   resolveSlackBotForEvent,
   resolveThreadId,
+  slackClientMessageId,
+  slackMessageTime,
   sendUserFacingSlackErrorMessage,
   slackCallerDisplayName,
   isIgnoredSlackMessage,
   isThreadFollowUpMessage,
-  fetchPriorThreadMessages,
+  fetchPriorThread,
+  collectThreadFilesSinceLastBotReply,
+  resolveOwnBotIdentity,
+  type PriorThreadMessages,
+  MAX_ATTACHMENTS_PER_QUESTION,
   resolveThreadUserLabels,
   inferThreadMessageSpeaker,
+  threadHasOtherParticipants,
+  formatUntrustedThreadContextQuery,
   removeContinuousDuplicateMarkdownLinks,
-  addSpaceBetweenMarkdownLinks,
   resolveSlackArtifactLink,
   getFrontendBaseUrl,
-  buildFrontendRecordUrl,
 } from "./helpers";
 
 interface TypedSlackContext {
@@ -106,6 +131,8 @@ async function buildThreadContextualQuery(
   priorMessages: SlackMessagePayload[],
   userLabelsById: Map<string, string>,
   typedClient: TypedSlackClient,
+  currentUserId?: string,
+  botUserId?: string,
 ): Promise<string> {
   const contextLines = await Promise.all(
     priorMessages.map(async (message) => {
@@ -117,7 +144,11 @@ async function buildThreadContextualQuery(
       if (!normalizedText) {
         return null;
       }
-      const speaker = inferThreadMessageSpeaker(message, userLabelsById);
+      const speaker = inferThreadMessageSpeaker(
+        message,
+        userLabelsById,
+        botUserId,
+      );
       return `${speaker}: ${normalizedText}`;
     })
   ).then(lines => lines.filter((line): line is string => Boolean(line)));
@@ -126,127 +157,108 @@ async function buildThreadContextualQuery(
     return query;
   }
 
-  return `Slack thread context:\n${contextLines.join("\n")}\n\nCurrent slack message/query: ${query}`;
+  // Alone with the bot, the thread is the user's own words: keep the plain format.
+  if (!threadHasOtherParticipants(priorMessages, currentUserId, botUserId)) {
+    return `Slack thread context:\n${contextLines.join("\n")}\n\nCurrent slack message/query: ${query}`;
+  }
+  return formatUntrustedThreadContextQuery(query, contextLines);
+}
+
+async function fetchThreadContext(
+  typedClient: TypedSlackClient,
+  typedMessage: SlackMessagePayload,
+): Promise<PriorThreadMessages> {
+  if (!isThreadFollowUpMessage(typedMessage)) {
+    return { messages: [], complete: true };
+  }
+  try {
+    return await fetchPriorThread(typedClient, typedMessage);
+  } catch (error) {
+    console.error('Failed to fetch Slack thread context:', error);
+    return { messages: [], complete: false };
+  }
+}
+
+/** Thread files for this question; none unless the whole thread was read. Never throws. */
+async function collectThreadFiles(
+  typedClient: TypedSlackClient,
+  typedMessage: SlackMessagePayload,
+  thread: PriorThreadMessages,
+  botCacheKey: string,
+  knownBotUserId: string | undefined,
+): Promise<SlackFile[]> {
+  if (!thread.complete) {
+    return [];
+  }
+  const prior = thread.messages.filter((m) => m.ts !== typedMessage.ts);
+  const hasFiles = prior.some(
+    (m) => Array.isArray(m.files) && m.files.length > 0,
+  );
+  if (!hasFiles) {
+    return [];
+  }
+  const own = await resolveOwnBotIdentity(
+    typedClient,
+    botCacheKey,
+    knownBotUserId,
+  );
+  return collectThreadFilesSinceLastBotReply(prior, own.userId, own.botId);
 }
 
 async function buildQueryWithThreadContext(
   typedClient: TypedSlackClient,
-  typedMessage: SlackMessagePayload,
+  priorMessages: SlackMessagePayload[],
   query: string,
+  currentUserId?: string,
+  botUserId?: string,
 ): Promise<string> {
-  if (!isThreadFollowUpMessage(typedMessage)) {
+  if (priorMessages.length === 0) {
     return query;
   }
 
   try {
-    const priorMessages = await fetchPriorThreadMessages(typedClient, typedMessage);
     const userLabelsById = await resolveThreadUserLabels(typedClient, priorMessages);
-    return await buildThreadContextualQuery(query, priorMessages, userLabelsById, typedClient);
+    return await buildThreadContextualQuery(
+      query,
+      priorMessages,
+      userLabelsById,
+      typedClient,
+      currentUserId,
+      botUserId,
+    );
   } catch (error) {
     console.error("Failed to fetch Slack thread context:", error);
     return query;
   }
 }
 
-function getCitationWebUrl(webUrl?: string): string {
-  if (!webUrl) {
-    return "";
+/** Upload thread files for this question. Never fails the reply: on error it logs and sends none. */
+async function uploadThreadFiles(
+  threadFiles: SlackFile[],
+  slots: number,
+  botToken: string | undefined,
+  accessToken: string,
+  agentId: string | null | undefined,
+): Promise<AttachmentRef[]> {
+  const files = threadFiles.slice(0, Math.max(slots, 0));
+  if (files.length === 0 || botToken === undefined || botToken === '') {
+    return [];
   }
-  if (/^https?:\/\//i.test(webUrl)) {
-    return webUrl;
+  try {
+    const upload = await uploadSlackAttachments(
+      files,
+      botToken,
+      accessToken,
+      agentId,
+    );
+    return upload.attachments;
+  } catch (error) {
+    console.error(
+      'Error uploading Slack thread files:',
+      error instanceof Error ? error.message : String(error),
+    );
+    return [];
   }
-  return `${getFrontendBaseUrl()}${webUrl}`;
-}
-
-function rewriteInlineRecordCitationsForSlack(
-  answerBody: string,
-  citations?: CitationData[],
-): string {
-  return rewriteCitationsForSlack(
-    answerBody,
-    citations,
-    getFrontendBaseUrl(),
-  );
-}
-
-function buildCitationSources(citations?: CitationData[]): any[]  {
-
-  // Deduplicate by recordId, keeping the first occurrence per unique record
-  const seenRecordIds = new Set<string>();
-  const uniqueRecords: Array<{ name: string; url: string }> = [];
-
-  for (const citation of citations || []) {
-    const recordId = citation.citationData.metadata.recordId;
-    if (!recordId) continue;
-
-    let webUrl = getCitationWebUrl(citation.citationData.metadata.webUrl);
-    if (!webUrl) {
-      webUrl = buildFrontendRecordUrl(recordId);
-    }
-
-    if (seenRecordIds.has(recordId)) continue;
-    seenRecordIds.add(recordId);
-
-    const recordName = citation.citationData.metadata.recordName || "Source";
-    // Strip text fragment directive (#:~:text=...) but preserve other fragments
-    const recordUrl = webUrl.replace(/#:~:text=[^#]*/, '');
-    uniqueRecords.push({ name: recordName, url: recordUrl });
-  }
-
-  let blocks: any[] = [];
-  let elements: any[] = [];
-
-  for (const record of uniqueRecords) {
-    elements.push({
-      "type": "link",
-      "url": record.url,
-      "text": ` ${record.name}`,
-    });
-    elements.push({
-      "type": "text",
-      "text": `\n`,
-    });
-
-    if (elements.length === 20) {
-      blocks.push({
-        "type": "rich_text",
-        "elements": [
-          {
-            "type": "rich_text_section",
-            "elements": [
-              ...elements,
-            ]
-          }
-        ]
-      });
-      elements = [];
-    }
-  }
-
-  if (elements.length > 0) {
-    blocks.push({
-      "type": "rich_text",
-      "elements": [
-        {
-          "type": "rich_text_section",
-          "elements": [
-            ...elements,
-          ]
-        }
-      ]
-    });
-  }
-
-  if (blocks.length > 0) {
-    blocks = [ {
-      type: "section",
-      text: {
-        type: "mrkdwn",
-        text: "*Sources:*",
-      },
-    }, ...blocks];
-  }
-  return blocks;
 }
 
 // Middleware setup
@@ -254,8 +266,7 @@ receiver.router.use(json());
 receiver.router.use(urlencoded());
 
 // Routes
-receiver.router.get("/", (req: Request, res: Response) => {
-  console.log(req);
+receiver.router.get("/", (_req: Request, res: Response) => {
   res.send("Running");
 });
 
@@ -270,58 +281,85 @@ receiver.router.post("slack/command", (req: Request, res: Response) => {
 
 export { removeContinuousDuplicateMarkdownLinks };
 
+/** Who the bot answers as, once admitted (ADR-SLACKID-01). `email` is the linked PipesHub account's own address. */
+type AdmittedSlackCaller = SlackActor;
+
+/** The organisation the bot serves is the edition's answer (`./edition`); a bot that serves none answers nobody. */
+async function admitSlackCaller(
+  typedClient: TypedSlackClient,
+  typedMessage: SlackMessagePayload,
+  typedContext: TypedSlackContext,
+  bot: SlackBotConfig | null,
+): Promise<AdmittedSlackCaller | null> {
+  if (!bot) return null;
+  return resolveSlackActor({
+    bot,
+    client: typedClient,
+    message: typedMessage,
+    orgId: await slackBotEdition().orgOfBot(bot),
+    eventTeamId: typedContext.teamId,
+    botUserId: typedContext.botUserId,
+  });
+}
+
+setSlackRefusalNotifier(async ({ bot, refusal, event }) => {
+  if (refusal === "bot") return;
+  const channel = typeof event.channel === "string" ? event.channel : "";
+  const user = typeof event.user === "string" ? event.user : "";
+  if (!channel || !user) return;
+  const client = new WebClient(bot.botToken, slackClientOptions());
+  await client.chat.postEphemeral({
+    channel,
+    user,
+    text: SLACK_REFUSAL_TEXT[refusal],
+    ...(typeof event.thread_ts === "string" ? { thread_ts: event.thread_ts } : {}),
+  });
+});
+
 async function processSlackMessage(
   typedMessage: SlackMessagePayload,
   typedClient: TypedSlackClient,
   typedContext: TypedSlackContext,
   query: string,
   resolvedSlackBot: SlackBotConfig | null,
+  caller: AdmittedSlackCaller,
+  threadFiles: SlackFile[] = [],
 ): Promise<void> {
 
   if (!typedMessage.user || !typedMessage.channel) {
     return;
   }
+  const handOffChannel = typedMessage.channel;
 
   const threadId = resolveThreadId(typedMessage);
 
-  const lookupResult = await typedClient.users.info({
-    user: typedMessage.user,
-  });
-
-
-
-  if (!lookupResult.user?.profile?.email) {
-    console.error("Failed to get user email");
-    await sendUserFacingSlackErrorMessage(
-      typedClient,
-      typedMessage,
-      "I couldn't verify your Slack profile details right now. Please try again in a moment.",
-    );
-    return;
-  }
-
-  const email = lookupResult.user.profile.email;
-  const callerDisplayName = slackCallerDisplayName(lookupResult.user);
+  const email = caller.email;
+  const callerDisplayName = slackCallerDisplayName(caller.person);
   // Slack returns the user's IANA timezone (e.g. "America/Los_Angeles") on
   // users.info. Forward it to the AI backend so build_llm_time_context can
   // localize the LLM's time-relative answers to the user's actual zone
   // instead of falling back to the server clock.
-  const userTimezone = lookupResult.user.tz || undefined;
+  const userTimezone = caller.person.tz || undefined;
   const configService = ConfigService.getInstance();
-  const accessToken = slackJwtGenerator(email, await configService.getScopedJwtSecret());
 
   const currentAgentId = resolvedSlackBot?.agentId || null;
-  console.log("currentAgentId", currentAgentId);
   const currentBotId = resolvedSlackBot?.botId;
   if (!currentBotId) {
     throw new Error("Unable to resolve Slack bot id for conversation persistence.");
   }
 
-  const conversation = await getFromDatabase(
+  const accessToken = slackJwtGenerator(
+    caller.linked ? email : "",
+    await configService.getScopedJwtSecret(),
+    undefined,
+    { configId: currentBotId, orgId: caller.orgId, slackTeamId: caller.teamId, slackUserId: caller.slackUserId },
+  );
+
+  const conversation = await asBotOrg(caller.orgId, () => getFromDatabase(
     threadId,
     currentBotId,
     email,
-  );
+  ));
   let streamTs: string | null = null;
   let streamStopped = false;
   let streamCharCount = 0;
@@ -486,14 +524,28 @@ async function processSlackMessage(
     // Handle file attachments for agents
     let attachmentRefs: AttachmentRef[] = [];
     if (typedMessage.files && typedMessage.files.length > 0) {
-      const supportedFiles = extractSupportedAttachments(typedMessage.files);
+      const classification = classifySlackFiles(typedMessage.files);
+      const supportedFiles = classification.supported;
       if (supportedFiles.length > 0) {
         try {
+          let upload: SlackAttachmentUploadResult = { attachments: [], unreadable: [], oversized: [] };
           const botToken = resolvedSlackBot?.botToken;
           if (botToken) {
-            attachmentRefs = await uploadSlackAttachments(supportedFiles, botToken, accessToken, currentAgentId);
+            upload = await uploadSlackAttachments(supportedFiles, botToken, accessToken, currentAgentId);
+            attachmentRefs = upload.attachments;
             console.log(`Uploaded ${attachmentRefs.length} attachment(s) for chat`);
           }
+          const { skipped, followUp, hasSkipped } = resolveSkippedAttachmentsAfterUpload(
+            classification,
+            upload,
+            messageHasQuestionText(typedMessage.text, typedContext.botUserId),
+          );
+          if (hasSkipped && followUp === "none") {
+            // Attachment-only and nothing usable is left: the notice is the reply.
+            await sendOrUpdateNonStreamMessage(buildSkippedAttachmentsNotice(skipped, followUp));
+            return;
+          }
+          await postSkippedAttachmentsNotice(typedClient, typedMessage, skipped, followUp);
         } catch (uploadError) {
           const errData = (uploadError as any).response?.data;
           const errMsg = errData
@@ -506,16 +558,33 @@ async function processSlackMessage(
       }
     }
 
+    if (threadFiles.length > 0) {
+      const threadRefs = await uploadThreadFiles(
+        threadFiles,
+        MAX_ATTACHMENTS_PER_QUESTION - attachmentRefs.length,
+        resolvedSlackBot.botToken,
+        accessToken,
+        currentAgentId,
+      );
+      attachmentRefs = attachmentRefs.concat(threadRefs);
+    }
+
     const url = buildChatStreamUrl(conversation, currentAgentId);
     const response = await axios.post(
       url,
       {
         query,
+        clientMessageId: slackClientMessageId(typedMessage),
         chatMode: currentAgentId? "quick" : "agent",
-        currentTime: new Date().toISOString(),
+        // The default assistant's Agent mode asks for the agent harness as the web app's does (ASSIST1); the server
+        // decides from the org's rollout, and a thread that began on the classic loop stays there.
+        ...(currentAgentId ? {} : { harness: "durable" }),
+        currentTime: slackMessageTime(typedMessage),
         ...(userTimezone ? { timezone: userTimezone } : {}),
         ...(callerDisplayName ? { callerDisplayName } : {}),
-        callerEmail: email,
+        ...(caller.linked ? { callerEmail: email } : {}),
+        // Where Node posts the run's end if this stream ends first (ADR-OWD-09 D-SLACK-ASK).
+        slackThread: { channel: typedMessage.channel, threadTs: threadId },
         ...(attachmentRefs.length > 0 ? { attachments: attachmentRefs } : {}),
       },
       {
@@ -537,6 +606,8 @@ async function processSlackMessage(
     let lastActivityAt = 0;
     let streamErrorMessage: string | null = null;
     let completionConversation: ConversationData["conversation"] | null = null;
+    // Set from the stream's onHandOff callback, which control-flow narrowing does not see.
+    let handOff = null as SlackHandOff | null;
     // Answer appends and activity updates use separate queues so chat.update
     // latency cannot stall chat.appendStream mid-answer.
     let queuedStreamAppend: Promise<void> = Promise.resolve();
@@ -665,12 +736,12 @@ async function processSlackMessage(
         return;
       }
       try {
-        await saveToDatabase({
+        await asBotOrg(caller.orgId, () => saveToDatabase({
           threadId: threadId,
           conversationId,
           botId: currentBotId,
           email: email,
-        });
+        }));
         conversationPersisted = true;
       } catch (error) {
         console.error("Error persisting Slack conversation mapping:", error);
@@ -823,7 +894,7 @@ async function processSlackMessage(
       }
       postedArtifactKeys.add(dedupeKey);
       postedArtifactKeys.add(link);
-      const text = `*Artifact:* <${link}|${fileName}>`;
+      const text = `*Artifact:* ${slackLink(link, fileName)}`;
       queuedStreamAppend = queuedStreamAppend
         .then(async () => {
           await typedClient.chat.postMessage({
@@ -838,59 +909,41 @@ async function processSlackMessage(
         });
     };
 
+    const resetAnswerStream = (): void => {
+      clearAnswerFlushTimer();
+      pendingAppendText = '';
+      streamedAnswerLength = 0;
+      queuedStreamAppend = queuedStreamAppend
+        .then(async () => deleteStreamMessages())
+        .catch((error: unknown) => {
+          console.error('Error clearing Slack answer preamble:', error);
+        });
+    };
+
     const aguiHandler = createSlackAGUIEventHandler({
-      onStatus: (message) => {
-        activityBuilder.setStatus(message);
+      ...slackActivityCallbacks(activityBuilder, scheduleActivityUpdate),
+      onModelCallDiscarded: () => {
+        activityBuilder.dropTrailingReasoning();
         scheduleActivityUpdate();
-      },
-      onReasoning: (delta, done) => {
-        if (delta) {
-          activityBuilder.appendReasoning(delta);
-          scheduleActivityUpdate();
+        // A table in the failed attempt paused streaming; its retry may have none.
+        if (tablePauseHintSent) {
+          resetAnswerStream();
+          // With no stream open yet, the hint replaced the activity message.
+          queuedStreamAppend = queuedStreamAppend
+            .then(async () => updateActivityMessage(activityBuilder.format()))
+            .catch((error: unknown) => {
+              console.error(
+                'Error restoring Slack activity after a discard:',
+                error,
+              );
+            });
         }
-        if (done) {
-          activityBuilder.finishReasoning();
-          scheduleActivityUpdate();
-        }
-      },
-      onNarration: (text) => {
-        activityBuilder.appendNarration(text);
-        scheduleActivityUpdate();
-      },
-      onToolStart: (toolName, displayName) => {
-        activityBuilder.startTool(
-          toolName,
-          toolStatusLabel(toolName, displayName),
-        );
-        scheduleActivityUpdate();
-      },
-      onToolResult: (toolName, displayName, status) => {
-        activityBuilder.finishTool(
-          toolName,
-          toolActivityLabel(toolName, displayName),
-          status === "failed" || status === "blocked",
-        );
-        scheduleActivityUpdate();
-      },
-      onSubAgent: (role, phase) => {
-        if (phase === "started") {
-          activityBuilder.startSubAgent(role);
-        } else {
-          activityBuilder.finishSubAgent(role, phase);
-        }
-        scheduleActivityUpdate();
+        tableStreamingDisabled = false;
+        streamTableProbeText = '';
+        tablePauseHintSent = false;
       },
       onAnswerAccumulated: handleAnswerAccumulated,
-      onClearAnswerPreamble: () => {
-        clearAnswerFlushTimer();
-        pendingAppendText = "";
-        streamedAnswerLength = 0;
-        queuedStreamAppend = queuedStreamAppend
-          .then(async () => deleteStreamMessages())
-          .catch((error) => {
-            console.error("Error clearing Slack answer preamble:", error);
-          });
-      },
+      onClearAnswerPreamble: resetAnswerStream,
       onAskUserQuestion: handleAskUserQuestion,
       onArtifact: handleArtifact,
       onConversationCreated: (conversationId) => {
@@ -898,6 +951,9 @@ async function processSlackMessage(
       },
       onComplete: (conv) => {
         completionConversation = conv as ConversationData["conversation"];
+      },
+      onHandOff: (waiting) => {
+        handOff = waiting;
       },
       onError: (message) => {
         streamErrorMessage = resolveSlackErrorMessage(message);
@@ -1066,6 +1122,32 @@ async function processSlackMessage(
       }
     };
 
+    /**
+     * The run stopped for an approval (D-SLACK-ASK): the thread says what waits and links the conversation in
+     * PipesHub; the activity stays above it and nothing streamed is left half-written. Node posts the answer here
+     * once the run goes on.
+     */
+    const postHandOff = async (waiting: SlackHandOff): Promise<void> => {
+      await persistConversationId(waiting.conversationId);
+      await conversationPersistPromise;
+      if (streamTs) {
+        await deleteStreamMessages();
+      }
+      const words = handOffText(waiting, getFrontendBaseUrl());
+      if (activityBuilder.hasTimeline()) {
+        activityBuilder.setStatus("");
+        await updateActivityMessage(activityBuilder.format());
+        await typedClient.chat.postMessage({
+          channel: handOffChannel,
+          thread_ts: threadId,
+          text: truncateForSlack(words),
+          ...NO_UNFURL_OPTIONS,
+        });
+      } else {
+        await sendOrUpdateNonStreamMessage(words);
+      }
+    };
+
     await new Promise<void>((resolve, reject) => {
       responseStream.setEncoding("utf8");
       let settled = false;
@@ -1152,6 +1234,11 @@ async function processSlackMessage(
       return;
     }
 
+    if (handOff !== null) {
+      await postHandOff(handOff);
+      return;
+    }
+
     const conversationData =
       completionConversation as ConversationData["conversation"] | null;
 
@@ -1190,10 +1277,15 @@ async function processSlackMessage(
       return;
     }
 
-    const botResponses = conversationData.messages;
-    const botResponse =
-      [...botResponses].reverse().find((msg) => msg.messageType === "bot_response") ??
-      null;
+    const finalRow = finalTurnRow(conversationData.messages);
+    if (finalRow?.messageType === 'error') {
+      // A failed turn streams its error text as answer text; replace that copy so it shows once.
+      await deleteStreamMessages();
+      await sendOrUpdateNonStreamMessage(slackFailureText(finalRow));
+      return;
+    }
+    // The turn's last row is not an error, so the newest answer is this turn's.
+    const botResponse = newestBotResponse(conversationData.messages);
     if (!botResponse) {
       const invalidResponseMessage =
         "Received an unexpected response format from the backend. Please try again later.";
@@ -1232,19 +1324,9 @@ async function processSlackMessage(
       await pushTextToSlackStream(botResponse.content);
     }
 
-    const citationBlocks = buildCitationSources(botResponse.citations);
-    const citationBlockChunks = splitSlackBlocksByLimit(citationBlocks);
-    // Frontend strips ::artifact markers into an Artifacts panel; Slack must
-    // not show the raw wire syntax in the final answer body.
-    const { text: contentWithoutArtifacts, artifacts: contentArtifacts } =
-      parseArtifactMarkers(botResponse.content || "");
-    let answerBody = rewriteInlineRecordCitationsForSlack(
-      contentWithoutArtifacts,
-      botResponse.citations,
-    );
-    answerBody = removeContinuousDuplicateMarkdownLinks(answerBody);
-    answerBody = addSpaceBetweenMarkdownLinks(answerBody);
-    const finalChunks = await buildFinalSlackChunks(answerBody);
+    // The same composition Node posts when a run ends after its stream handed off (ADR-OWD-09 D-SLACK-ASK).
+    const finished = await finishedAnswer(botResponse);
+    const finalChunks = finished.answer;
 
     const [firstFinalChunk, ...remainingFinalChunks] = finalChunks;
 
@@ -1335,29 +1417,25 @@ async function processSlackMessage(
         for (const remainingChunk of remainingFinalChunks) {
           await postThreadChunkMessage(remainingChunk);
         }
-        for (const citationChunk of citationBlockChunks) {
-          await postThreadChunkMessage(citationChunk);
+        // A limit's cut-short notice (BUDGETEND), then the sources.
+        for (const followUp of finished.followUps) {
+          await postThreadChunkMessage(followUp);
         }
       }
     }
 
     // Post artifact record links after the answer (mirrors frontend Artifacts panel).
     // Markers often use `record:<id>` placeholders rather than signed download URLs.
-    for (const artifact of contentArtifacts) {
-      const link = resolveSlackArtifactLink(artifact);
-      if (!link) {
+    for (const artifact of finished.artifacts) {
+      if (postedArtifactKeys.has(artifact.key) || postedArtifactKeys.has(artifact.link)) {
         continue;
       }
-      const dedupeKey = artifact.recordId || link;
-      if (postedArtifactKeys.has(dedupeKey) || postedArtifactKeys.has(link)) {
-        continue;
-      }
-      postedArtifactKeys.add(dedupeKey);
-      postedArtifactKeys.add(link);
+      postedArtifactKeys.add(artifact.key);
+      postedArtifactKeys.add(artifact.link);
       await typedClient.chat.postMessage({
         channel: typedMessage.channel!,
         thread_ts: threadId,
-        text: truncateForSlack(`*Artifact:* <${link}|${artifact.fileName}>`),
+        text: truncateForSlack(artifact.text),
         ...NO_UNFURL_OPTIONS,
       });
     }
@@ -1397,28 +1475,26 @@ app.message(async ({ message, client, context }) => {
     return;
   }
 
-  const resolvedSlackBot = await resolveSlackBotForEvent();
-  const hasAgent = Boolean(resolvedSlackBot?.agentId);
-  const filesPresent = (typedMessage.files?.length ?? 0) > 0;
-  const { supported, unsupported, oversized } = classifySlackFiles(typedMessage.files);
-
-  if (filesPresent && hasAgent && (unsupported.length > 0 || oversized.length > 0)) {
-    await postUnsupportedAttachmentsNotice(
-      typedClient,
-      typedMessage,
-      unsupported,
-      supported.length > 0,
-      oversized,
-    );
-    if (supported.length === 0) return;
+  const resolvedSlackBot = await resolveSlackBotForEvent(getCurrentMatchedSlackBot);
+  let caller: AdmittedSlackCaller | null;
+  try {
+    caller = await admitSlackCaller(typedClient, typedMessage, typedContext, resolvedSlackBot);
+  } catch (error) {
+    console.error("Error admitting Slack DM sender:", error instanceof Error ? error.message : String(error));
+    await sendUserFacingSlackErrorMessage(typedClient, typedMessage, SLACK_REFUSAL_TEXT.unverified);
+    return;
   }
-
-  // Preserve legacy silent-ignore on non-agent path (out of scope to fix here).
-  if (filesPresent && !hasAgent && supported.length === 0) return;
+  if (!caller) return;
+  const { shouldAnswer, hasSupported } = await handleIncomingAttachments(
+    typedClient,
+    typedMessage,
+    typedContext.botUserId,
+  );
+  if (!shouldAnswer) return;
 
   let query = await resolveMentionsInText(typedMessage.text, typedClient);
   if (!query) {
-    if (supported.length > 0) query = "See below attached file(s).";
+    if (hasSupported) query = "See below attached file(s).";
     else query = "Hi";
   }
 
@@ -1429,6 +1505,7 @@ app.message(async ({ message, client, context }) => {
       typedContext,
       query,
       resolvedSlackBot,
+      caller,
     );
   } catch (error) {
     console.error("Error handling DM message:", error);
@@ -1445,36 +1522,44 @@ app.event("app_mention", async ({ event, client, context }) => {
     return;
   }
 
-  const resolvedSlackBot = await resolveSlackBotForEvent();
-  const hasAgent = Boolean(resolvedSlackBot?.agentId);
-  const filesPresent = (typedMessage.files?.length ?? 0) > 0;
-  const { supported, unsupported, oversized } = classifySlackFiles(typedMessage.files);
-
-  if (filesPresent && hasAgent && (unsupported.length > 0 || oversized.length > 0)) {
-    await postUnsupportedAttachmentsNotice(
-      typedClient,
-      typedMessage,
-      unsupported,
-      supported.length > 0,
-      oversized,
-    );
-    if (supported.length === 0) return;
+  const resolvedSlackBot = await resolveSlackBotForEvent(getCurrentMatchedSlackBot);
+  let caller: AdmittedSlackCaller | null;
+  try {
+    caller = await admitSlackCaller(typedClient, typedMessage, typedContext, resolvedSlackBot);
+  } catch (error) {
+    console.error("Error admitting Slack mention sender:", error instanceof Error ? error.message : String(error));
+    await sendUserFacingSlackErrorMessage(typedClient, typedMessage, SLACK_REFUSAL_TEXT.unverified);
+    return;
   }
-
-  // Preserve legacy silent-ignore on non-agent path (out of scope to fix here).
-  if (filesPresent && !hasAgent && supported.length === 0) return;
+  if (!caller) return;
+  const { shouldAnswer, hasSupported } = await handleIncomingAttachments(
+    typedClient,
+    typedMessage,
+    typedContext.botUserId,
+  );
+  if (!shouldAnswer) return;
 
   let query = await resolveMentionsInText(typedMessage.text, typedClient);
   if (!query) {
-    if (supported.length > 0) query = "Attached file(s).";
+    if (hasSupported) query = "Attached file(s).";
     else query = "Hi";
   }
 
   try {
+    const thread = await fetchThreadContext(typedClient, typedMessage);
     const contextualQuery = await buildQueryWithThreadContext(
       typedClient,
-      typedMessage,
+      thread.messages,
       query,
+      typedMessage.user,
+      typedContext.botUserId,
+    );
+    const threadFiles = await collectThreadFiles(
+      typedClient,
+      typedMessage,
+      thread,
+      resolvedSlackBot?.botId ?? 'default',
+      typedContext.botUserId,
     );
     await processSlackMessage(
       typedMessage,
@@ -1482,6 +1567,8 @@ app.event("app_mention", async ({ event, client, context }) => {
       typedContext,
       contextualQuery,
       resolvedSlackBot,
+      caller,
+      threadFiles,
     );
   } catch (error) {
     console.error("Error handling app mention:", error);
@@ -1496,10 +1583,15 @@ app.event("app_mention", async ({ event, client, context }) => {
   await RedisConnectionProviderFactory.ensureProviderModuleLoaded();
   await getPreparedRedisProvider();
 
-  await connect();
+  // No MongoDB connection (or legacy-index cleanup) when the document store is PostgreSQL.
+  if (usesMongo()) await connect();
+  // Same document-store wiring as the API: a no-op on Mongo, the PostgreSQL runtime under DOC_STORE=postgres.
+  // the bot runs no dispatcher or sweeper, so it needs no jobs login
+  await initDocStore(process.env.APP_VERSION ?? 'dev', { jobs: false });
 
   // Drop legacy threadId + botId index if it exists
-  await dropLegacyThreadBotIndex();
+  if (usesMongo()) await dropLegacyThreadBotIndex();
+  if (usesMongo()) await dropPreOrgSlackUserLinkIndex();
 
   await app.start(process.env.SLACK_BOT_PORT || 3020);
   console.log("Bolt app is running on 3020.");

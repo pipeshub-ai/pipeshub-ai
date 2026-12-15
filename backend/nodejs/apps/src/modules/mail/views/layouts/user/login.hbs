@@ -27,7 +27,7 @@
                       margin: 0 0 16px 0;
                     "
                   >
-                    Your PipesHub sign-in code
+                    Your {{productName}} sign-in code
                   </div>
                   <div
                     style="
@@ -38,9 +38,9 @@
                       margin: 0 0 32px 0;
                     "
                   >
-                    <div>Hi {{name}},</div>
+                    <div>{{#if name}}Hi {{name}},{{else}}Hi,{{/if}}</div>
                     <div>Use the one-time passcode below to finish signing in
-                      to your PipesHub account.</div>
+                      to your {{productName}} account.</div>
                   </div>
                   <div
                     style="

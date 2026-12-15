@@ -2,9 +2,15 @@ import { expect } from 'chai'
 import sinon from 'sinon'
 import { EventEmitter } from 'events'
 import { Readable } from 'stream'
+import { Logger } from '../../../../src/libs/services/logger.service'
+import {
+  getRequestContext,
+  runWithRequestContext,
+  RequestContextStore,
+} from '../../../../src/libs/context/request-context'
 import {
   attachUpstreamAbort,
-  isUpstreamAbortError,
+  runGuarded,
   StreamedContentAccumulator,
 } from '../../../../src/modules/enterprise_search/utils/stream-lifecycle'
 
@@ -44,68 +50,133 @@ describe('stream-lifecycle', () => {
   // attachUpstreamAbort
   // -----------------------------------------------------------------------
   describe('attachUpstreamAbort', () => {
-    it('aborts the signal and reports disconnected once the response emits close', () => {
+    const CAP_MS = 1000
+
+    it('reports the client gone on close but leaves the run alone', () => {
       const res = createMockRes()
-      const handle = attachUpstreamAbort(res, 'req-1')
+      const onAbandon = sinon.stub()
+      const handle = attachUpstreamAbort(res, onAbandon, CAP_MS)
+      const stream = new Readable({ read() {} })
+      const destroySpy = sinon.spy(stream, 'destroy')
+      handle.bindStream(stream)
 
       expect(handle.isClientDisconnected()).to.be.false
+
+      res.emit('close')
+
+      expect(handle.isClientDisconnected()).to.be.true
+      expect(handle.isAborted()).to.be.false
       expect(handle.signal.aborted).to.be.false
-
-      res.emit('close')
-
-      expect(handle.isClientDisconnected()).to.be.true
-      expect(handle.signal.aborted).to.be.true
-    })
-
-    it('invokes onDisconnect exactly once even if close fires more than once', () => {
-      const res = createMockRes()
-      const onDisconnect = sinon.stub()
-      attachUpstreamAbort(res, 'req-2', onDisconnect)
-
-      res.emit('close')
-      res.emit('close')
-
-      expect(onDisconnect.calledOnce).to.be.true
-    })
-
-    it('destroys a bound stream when close fires after bindStream', () => {
-      const res = createMockRes()
-      const handle = attachUpstreamAbort(res, 'req-3')
-      const stream = new Readable({ read() {} })
-      const destroySpy = sinon.spy(stream, 'destroy')
-
-      handle.bindStream(stream)
-      res.emit('close')
-
-      expect(destroySpy.calledOnce).to.be.true
-    })
-
-    it('destroys a stream bound AFTER the client already disconnected (race with a slow executeStream)', () => {
-      const res = createMockRes()
-      const handle = attachUpstreamAbort(res, 'req-4')
-
-      // Client disconnects before the upstream Readable exists.
-      res.emit('close')
-      expect(handle.isClientDisconnected()).to.be.true
-
-      const stream = new Readable({ read() {} })
-      const destroySpy = sinon.spy(stream, 'destroy')
-      handle.bindStream(stream)
-
-      expect(destroySpy.calledOnce).to.be.true
-    })
-
-    it('does not re-destroy an already-destroyed stream when binding late', () => {
-      const res = createMockRes()
-      const handle = attachUpstreamAbort(res, 'req-5')
-      res.emit('close')
-
-      const stream = new Readable({ read() {} })
-      stream.destroy()
-      const destroySpy = sinon.spy(stream, 'destroy')
-
-      expect(() => handle.bindStream(stream)).to.not.throw()
       expect(destroySpy.called).to.be.false
+      expect(onAbandon.called).to.be.false
+    })
+
+    it('abandons a still-open stream once the detached-run cap passes', () => {
+      const clock = sinon.useFakeTimers()
+      const res = createMockRes()
+      const onAbandon = sinon.stub()
+      const handle = attachUpstreamAbort(res, onAbandon, CAP_MS)
+      const stream = new Readable({ read() {} })
+      const destroySpy = sinon.spy(stream, 'destroy')
+      handle.bindStream(stream)
+
+      res.emit('close')
+      clock.tick(CAP_MS - 1)
+      expect(onAbandon.called).to.be.false
+
+      clock.tick(1)
+
+      expect(handle.isAborted()).to.be.true
+      expect(handle.signal.aborted).to.be.true
+      expect(destroySpy.calledOnce).to.be.true
+      expect(onAbandon.calledOnce).to.be.true
+    })
+
+    it('a run no browser watches (a schedule\'s turn) is detached from the start and stopped at its cap', () => {
+      const clock = sinon.useFakeTimers()
+      const res = createMockRes()
+      const onAbandon = sinon.stub()
+      const handle = attachUpstreamAbort(res, onAbandon, CAP_MS, { detached: true })
+      handle.bindStream(new Readable({ read() {} }))
+      expect(handle.isClientDisconnected()).to.be.true
+      clock.tick(CAP_MS - 1)
+      expect(onAbandon.called).to.be.false
+      clock.tick(1)
+      expect(handle.isAborted()).to.be.true
+      expect(onAbandon.calledOnce).to.be.true
+      // A close later (the turn's own end) arms nothing again.
+      res.emit('close')
+      clock.tick(CAP_MS * 2)
+      expect(onAbandon.calledOnce).to.be.true
+    })
+
+    it('a detached run whose stream never opened is never stopped later over its recorded failure', () => {
+      const clock = sinon.useFakeTimers()
+      const res = createMockRes()
+      const onAbandon = sinon.stub()
+      const handle = attachUpstreamAbort(res, onAbandon, CAP_MS, { detached: true })
+      handle.dispose()
+      clock.tick(CAP_MS * 2)
+      res.emit('close')
+      clock.tick(CAP_MS * 2)
+      expect(onAbandon.called).to.be.false
+      expect(handle.isAborted()).to.be.false
+    })
+
+    it('a detached run that finishes before its cap is never stopped', () => {
+      const clock = sinon.useFakeTimers()
+      const res = createMockRes()
+      const onAbandon = sinon.stub()
+      const handle = attachUpstreamAbort(res, onAbandon, CAP_MS, { detached: true })
+      const stream = new Readable({ read() {} })
+      handle.bindStream(stream)
+      stream.destroy()
+      clock.tick(CAP_MS * 2)
+      expect(handle.isAborted()).to.be.false
+      expect(onAbandon.called).to.be.false
+    })
+
+    it('does not abandon a run whose stream already ended', () => {
+      const clock = sinon.useFakeTimers()
+      const res = createMockRes()
+      const onAbandon = sinon.stub()
+      const handle = attachUpstreamAbort(res, onAbandon, CAP_MS)
+      const stream = new Readable({ read() {} })
+      handle.bindStream(stream)
+
+      res.emit('close')
+      stream.destroy()
+      clock.tick(CAP_MS * 2)
+
+      expect(handle.isAborted()).to.be.false
+      expect(onAbandon.called).to.be.false
+    })
+
+    it('finalizes as abandoned at the cap even when no stream is bound yet, so the run is not recorded as failed', () => {
+      const clock = sinon.useFakeTimers()
+      const res = createMockRes()
+      const onAbandon = sinon.stub()
+      const handle = attachUpstreamAbort(res, onAbandon, CAP_MS)
+
+      res.emit('close')
+      clock.tick(CAP_MS * 2)
+
+      expect(handle.isAborted()).to.be.true
+      expect(onAbandon.calledOnce).to.be.true
+    })
+
+    it('arms the cap only once even if close fires more than once', () => {
+      const clock = sinon.useFakeTimers()
+      const res = createMockRes()
+      const onAbandon = sinon.stub()
+      const handle = attachUpstreamAbort(res, onAbandon, CAP_MS)
+      handle.bindStream(new Readable({ read() {} }))
+
+      res.emit('close')
+      res.emit('close')
+      clock.tick(CAP_MS * 2)
+
+      expect(onAbandon.calledOnce).to.be.true
     })
 
     // Regression coverage: `IncomingMessage` ('req') fires 'close' as soon
@@ -114,68 +185,79 @@ describe('stream-lifecycle', () => {
     // fires on normal completion too, so `writableEnded`/`writableFinished`
     // must gate it or every successful stream would look like a disconnect.
     it('does NOT report disconnected when close fires after the response finished normally', () => {
+      const clock = sinon.useFakeTimers()
       const res = createMockRes()
-      const onDisconnect = sinon.stub()
-      const handle = attachUpstreamAbort(res, 'req-6', onDisconnect)
+      const onAbandon = sinon.stub()
+      const handle = attachUpstreamAbort(res, onAbandon, CAP_MS)
+      handle.bindStream(new Readable({ read() {} }))
 
       res.finish() // mirrors res.end() having already run
       res.emit('close')
+      clock.tick(CAP_MS * 2)
 
       expect(handle.isClientDisconnected()).to.be.false
-      expect(handle.signal.aborted).to.be.false
-      expect(onDisconnect.called).to.be.false
-    })
-
-    it('does NOT destroy a bound stream when close fires after normal completion', () => {
-      const res = createMockRes()
-      const handle = attachUpstreamAbort(res, 'req-7')
-      const stream = new Readable({ read() {} })
-      const destroySpy = sinon.spy(stream, 'destroy')
-      handle.bindStream(stream)
-
-      res.finish()
-      res.emit('close')
-
-      expect(destroySpy.called).to.be.false
+      expect(handle.isAborted()).to.be.false
+      expect(onAbandon.called).to.be.false
     })
 
     it('treats close as normal completion when only writableFinished is true (checks either flag, not just writableEnded)', () => {
       const res = createMockRes()
       res.writableEnded = false
       res.writableFinished = true
-      const handle = attachUpstreamAbort(res, 'req-8')
+      const handle = attachUpstreamAbort(res, undefined, CAP_MS)
 
       res.emit('close')
 
       expect(handle.isClientDisconnected()).to.be.false
     })
-  })
 
-  // -----------------------------------------------------------------------
-  // isUpstreamAbortError
-  // -----------------------------------------------------------------------
-  describe('isUpstreamAbortError', () => {
-    it('returns true for an error named AbortError', () => {
-      const err = new Error('aborted')
-      err.name = 'AbortError'
-      expect(isUpstreamAbortError(err)).to.be.true
+    it('logs the client leaving at DEBUG, in the request it was attached in, though close is emitted outside it', () => {
+      const seen: Array<RequestContextStore | undefined> = []
+      const debug = sinon.stub(Logger.prototype, 'debug').callsFake(() => {
+        seen.push(getRequestContext())
+      })
+      const info = sinon.stub(Logger.prototype, 'info')
+      const res = createMockRes()
+      const store: RequestContextStore = { rootId: 'rq-attach', logFields: {} }
+      runWithRequestContext(store, () => attachUpstreamAbort(res, undefined, CAP_MS))
+
+      res.emit('close')
+
+      expect(debug.calledOnce).to.be.true
+      expect(debug.firstCall.args[0]).to.match(/^Client disconnected/)
+      expect(seen).to.deep.equal([store])
+      expect(info.called).to.be.false
     })
 
-    it('returns true for an error with code ABORT_ERR', () => {
-      const err: any = new Error('aborted')
-      err.code = 'ABORT_ERR'
-      expect(isUpstreamAbortError(err)).to.be.true
+    it('runs the close listener directly when it was attached outside any request', () => {
+      const seen: Array<RequestContextStore | undefined> = []
+      sinon.stub(Logger.prototype, 'debug').callsFake(() => {
+        seen.push(getRequestContext())
+      })
+      const res = createMockRes()
+      const handle = attachUpstreamAbort(res, undefined, CAP_MS)
+
+      runWithRequestContext({ rootId: 'rq-other' }, () => res.emit('close'))
+
+      expect(handle.isClientDisconnected()).to.be.true
+      expect(seen).to.have.length(1)
+      expect(seen[0]?.rootId, 'the emitter context, as before').to.equal('rq-other')
     })
 
-    it('returns false for a genuine upstream failure', () => {
-      const err = new Error('upstream 500')
-      expect(isUpstreamAbortError(err)).to.be.false
-    })
+    it('writes no line of its own when the cap fires: the run reports it', () => {
+      const clock = sinon.useFakeTimers()
+      const warn = sinon.stub(Logger.prototype, 'warn')
+      const error = sinon.stub(Logger.prototype, 'error')
+      const res = createMockRes()
+      const onAbandon = sinon.stub()
+      attachUpstreamAbort(res, onAbandon, CAP_MS)
 
-    it('returns false for non-object / nullish inputs', () => {
-      expect(isUpstreamAbortError(null)).to.be.false
-      expect(isUpstreamAbortError(undefined)).to.be.false
-      expect(isUpstreamAbortError('AbortError')).to.be.false
+      res.emit('close')
+      clock.tick(CAP_MS)
+
+      expect(onAbandon.calledOnce).to.be.true
+      expect(warn.called).to.be.false
+      expect(error.called).to.be.false
     })
   })
 
@@ -187,6 +269,17 @@ describe('stream-lifecycle', () => {
       const acc = new StreamedContentAccumulator()
       expect(acc.getText()).to.equal('')
       expect(acc.hasContent()).to.be.false
+      expect(acc.getParts()).to.deep.equal([])
+    })
+
+    it('keeps the calls a person approved, so a stopped reply that ran one keeps the mark', () => {
+      const acc = new StreamedContentAccumulator()
+      acc.feedToolCallStart(JSON.stringify({ toolCallId: 'approved_1', toolCallName: 'mcp_jira_create_issue', approved: true }))
+      acc.feedToolCallStart(JSON.stringify({ toolCallId: 'call-2', toolCallName: 'search' }))
+      acc.feedToolCallStart('not json')
+      expect(acc.getParts()).to.deep.equal([
+        { type: 'tool_call', toolCallId: 'approved_1', toolName: 'mcp_jira_create_issue', status: 'completed', approved: true },
+      ])
     })
 
     it('appends deltas from TEXT_MESSAGE_CONTENT frames in order', () => {
@@ -222,14 +315,68 @@ describe('stream-lifecycle', () => {
       acc.feedTextMessageContent({ runId: 'run-1', delta: 123 as unknown as string })
       expect(acc.getText()).to.equal('')
     })
+  })
 
-    it('setAccumulatedText replaces rather than appends (legacy answer_chunk protocol)', () => {
-      const acc = new StreamedContentAccumulator()
-      acc.feedTextMessageContent({ runId: 'run-1', delta: 'ignored if replaced' })
-      acc.setAccumulatedText('full running text so far')
-      expect(acc.getText()).to.equal('full running text so far')
-      acc.setAccumulatedText('full running text so far and more')
-      expect(acc.getText()).to.equal('full running text so far and more')
+  describe('abort (server-initiated stop)', () => {
+    it('aborts the signal and destroys the bound stream without calling it a client disconnect', () => {
+      const handle = attachUpstreamAbort(createMockRes())
+      const stream = new Readable({ read() {} })
+      handle.bindStream(stream)
+
+      handle.abort()
+
+      expect(handle.signal.aborted).to.equal(true)
+      expect(handle.isAborted()).to.equal(true)
+      expect(handle.isClientDisconnected()).to.equal(false)
+      expect(stream.destroyed).to.equal(true)
     })
+
+    it('destroys a stream that is bound after the abort', () => {
+      const handle = attachUpstreamAbort(createMockRes())
+      handle.abort()
+      const stream = new Readable({ read() {} })
+
+      handle.bindStream(stream)
+
+      expect(stream.destroyed).to.equal(true)
+    })
+  })
+})
+
+describe('runGuarded', () => {
+  afterEach(() => {
+    sinon.restore()
+  })
+
+  it('runs the task', async () => {
+    const task = sinon.stub().resolves()
+
+    runGuarded(task)
+    await new Promise((resolve) => setImmediate(resolve))
+
+    expect(task.calledOnce).to.be.true
+  })
+
+  it('swallows a failing task instead of leaving an unhandled rejection', async () => {
+    const unhandled = sinon.stub()
+    process.once('unhandledRejection', unhandled)
+    try {
+      runGuarded(() => Promise.reject(new Error('disk full')))
+      await new Promise((resolve) => setTimeout(resolve, 20))
+    } finally {
+      process.removeListener('unhandledRejection', unhandled)
+    }
+
+    expect(unhandled.called).to.be.false
+  })
+
+  it('logs the failure once at ERROR with the error itself, so its stack is kept', async () => {
+    const error = sinon.stub(Logger.prototype, 'error')
+    const failure = new Error('disk full')
+
+    runGuarded(() => Promise.reject(failure))
+    await new Promise((resolve) => setImmediate(resolve))
+
+    expect(error.calledOnceWithExactly('Failed to finalize the run', { error: failure })).to.be.true
   })
 })

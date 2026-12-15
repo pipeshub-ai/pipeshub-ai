@@ -12,20 +12,49 @@ on:
       - 'backend/nodejs/apps/tsconfig*.json'
       - 'backend/nodejs/apps/.mocharc.yaml'
       - 'backend/nodejs/apps/.c8rc.json'
+      # The Node epoch tests (doc-store-epochs.test.ts) read the migration files; two more read the surface snapshot.
+      - 'backend/db/versions/**'
+      - 'backend/db/surface.snapshot.txt'
+      # The core shard runs the key-value access map test (tests/test_kv_access_map.py, the ones that need no PostgreSQL).
+      - 'backend/db/tests/test_kv_access_map.py'
       - 'backend/python/app/**'
+      - 'backend/python/harness_core/**'
+      - 'backend/python/harness_engines/**'
+      - 'scripts/engines/**'
       - 'backend/python/tests/**'
       - 'backend/python/pyproject.toml'
+      - 'backend/python/requirements/**'
       - 'backend/python/pytest.ini'
       - 'backend/python/.coveragerc'
-      # The graph-entity schema guard compares the models here against the YAML
-      # the connector checks validate against, so a change to either side has
-      # to run it.
-      - 'integration-tests/unit/**'
-      - 'integration-tests/validation/**'
-      # The connector-type guard checks the types these suites ask for against
-      # the names the connectors register under backend/python/app, so a
-      # misspelling on the suite side has to run it too.
-      - 'integration-tests/connectors/**'
+      # The sandbox-live job builds the sandbox image from it.
+      - 'deployment/sandbox/**'
+      # The knowledge-hub sort-field parity test reads it (pr_changes.py python_unit).
+      - 'frontend/app/(main)/knowledge-base/sort-fields.json'
+      # The wait-reason writer inventory test reads the markers the UI matches on.
+      - 'frontend/lib/utils/wait-reason.ts'
+      - 'frontend/lib/utils/rate-limit-pause.ts'
+      - 'scripts/unit_shards.py'
+      - 'scripts/unit_shard_durations.json'
+      - 'deployment/docker-compose/docker-compose.yml'
+      - 'deployment/docker-compose/env.template'
+      # scopes.config.test.ts reads the shipped MCP_SCOPES list from these.
+      - 'backend/env.template'
+      - 'deployment/docker-compose/**/*.yml'
+      - 'deployment/docker-compose/docker-compose.parsing.yml'
+      # The memory-wrapper parity test runs the wrapper and compares the Helm chart's copy of it.
+      - 'deployment/neo4j/**'
+      - 'deployment/docker-compose/neo4j/**'
+      - 'deployment/helm/pipeshub-ai/files/neo4j-memory-entrypoint.sh'
+      - 'deployment/docker-compose/tests/capacity_blank_env_test.sh'
+      - 'deployment/helm/pipeshub-ai/templates/deployment.yaml'
+      - 'deployment/helm/pipeshub-ai/values.yaml'
+      - 'deployment/process_monitor.sh'
+      - 'deployment/docker-compose/integration/docker-compose.integration.redis-cluster.yml'
+      - 'scripts/pr_changes.py'
+      - 'scripts/extra-connector-roots.txt'
+      - '.github/actions/pr-changes/**'
+      - '.github/workflows/unit-test.yml'
+      # The integration-suite guards run in integration-suite-guards.yml.
 
   workflow_call:
     inputs:
@@ -45,22 +74,62 @@ on:
 permissions:
   contents: read
 
+# A push to a pull request supersedes its earlier run; with a dozen jobs per run,
+# letting them stack wastes runners other pull requests are waiting for.
+concurrency:
+  group: unit-test-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: true
+
 jobs:
+  # Which of the jobs below this pull request's changes can affect
+  # (scripts/pr_changes.py). Every other event runs them all.
+  changes:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      pull-requests: read
+    outputs:
+      node_unit: ${{ steps.changes.outputs.node_unit }}
+      python_unit: ${{ steps.changes.outputs.python_unit }}
+      redis_cluster: ${{ steps.changes.outputs.redis_cluster }}
+      sandbox_live: ${{ steps.changes.outputs.sandbox_live }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            scripts
+            .github/actions
+      - id: changes
+        uses: ./.github/actions/pr-changes
+
   nodejs-unit-tests:
+    needs: changes
+    if: needs.changes.outputs.node_unit == 'true'
     runs-on: ${{ matrix.os }}
+    # The coverage gate counts the Mongo and Redis adapters through their
+    # itests, so this job needs the stores the itest jobs use.
+    services:
+      redis:
+        image: redis:7.4.12-bookworm@sha256:2e3eb11462c4e3759e6972678dd051d150ff54b1e60714b3c33b701260172a90
+        ports:
+          - 6379:6379
 
     strategy:
       fail-fast: false
       matrix:
         os: [ubuntu-latest]
-        node-version: [20]
+        node-version: [22, 24]
 
     steps:
       - name: Checkout code
-        uses: actions/checkout@v4
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Set up Node.js ${{ matrix.node-version }}
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: ${{ matrix.node-version }}
           cache: 'npm'
@@ -69,12 +138,40 @@ jobs:
       - name: Install dependencies
         run: |
           cd backend/nodejs/apps
-          npm ci
+          npm ci --ignore-scripts
 
-      - name: Run unit tests with coverage
+      - name: Start a MongoDB replica set
         run: |
-          cd backend/nodejs/apps
-          npx cross-env TS_NODE_PROJECT=tsconfig.test.json c8 --check-coverage --lines 89 --functions 90 --branches 80 --statements 89 --reporter=text --reporter=lcov mocha --parallel --jobs 4
+          .github/scripts/docker_pull_retry.sh mongo:8.0.17
+          # mongod keeps a file open per collection and index; at Docker's default of 1024 it crashed mid-itest.
+          docker run -d --name mongo --ulimit nofile=64000:64000 -p 27017:27017 mongo:8.0.17 mongod --replSet rs0 --bind_ip_all
+          for _ in $(seq 1 30); do
+            docker exec mongo mongosh --quiet --eval 'db.runCommand({ ping: 1 }).ok' >/dev/null 2>&1 && break
+            sleep 2
+          done
+          docker exec mongo mongosh --quiet --eval 'rs.initiate({ _id: "rs0", members: [{ _id: 0, host: "localhost:27017" }] })'
+          for _ in $(seq 1 30); do
+            [ "$(docker exec mongo mongosh --quiet --eval 'db.hello().isWritablePrimary')" = "true" ] && exit 0
+            sleep 2
+          done
+          docker logs mongo
+          exit 1
+
+      # Mocha runs the tests through ts-node without type-checking them; the
+      # count of type errors in the test tree may only go down.
+      - name: Type-check the test tree against its baseline
+        working-directory: backend/nodejs/apps
+        run: npm run typecheck:tests
+
+      # Unit tests, then the replica-set and Redis itests, then one threshold
+      # check (.c8rc.json) on the coverage of both. Unit tests alone must hold
+      # the floor for domain/ and application/ (`coverage:logic`).
+      - name: Run unit tests and store itests with the coverage gate
+        working-directory: backend/nodejs/apps
+        env:
+          MONGO_IT_URI: mongodb://localhost:27017/coverage_gate?replicaSet=rs0&directConnection=true
+          REDIS_IT_URL: redis://127.0.0.1:6379
+        run: npm run test:coverage-gate
 
       - name: Generate Node.js coverage reports
         if: ${{ always() && inputs.generate-coverage-reports == true }}
@@ -101,216 +198,776 @@ jobs:
 
       - name: Upload Node.js coverage artifact
         if: ${{ always() && inputs.generate-coverage-reports == true }}
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: nodejs-coverage-report-${{ matrix.os }}
+          name: nodejs-coverage-report-${{ matrix.os }}-node${{ matrix.node-version }}
           path: backend/nodejs/apps/coverage-report.zip
           retention-days: 7
           if-no-files-found: ignore
 
-  python-unit-tests:
-    runs-on: ${{ matrix.os }}
+  # The Python unit suite runs as one job per shard (scripts/unit_shards.py owns
+  # the split), each spread over the runner's cores with pytest-xdist. Run as one
+  # process it took ~48 min: ~5 min collecting 78k tests and ~36 min running them.
+  # Coverage is gated once, in python-coverage, over every shard's data combined:
+  # one shard's percentage on its own means nothing.
+  python-unit:
+    name: python-unit (${{ matrix.shard }})
+    needs: changes
+    if: needs.changes.outputs.python_unit == 'true'
+    # Pinned: the OCR memory-limit step relies on this image's systemd scopes and swap set-up.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      # One fixed place for the fastembed model files, so the cache step, the
+      # pre-download step and test_bm25_golden.py all use the same directory.
+      FASTEMBED_CACHE_PATH: ${{ github.workspace }}/.fastembed-cache
+      # The LibreOffice packages the modules shard installs, and where their .debs are kept between runs. The cache
+      # key names the list, so changing it starts a new cache.
+      LIBREOFFICE_PACKAGES: libreoffice-writer-nogui libreoffice-calc-nogui libreoffice-impress-nogui
+      LIBREOFFICE_DEBS: ${{ github.workspace }}/.libreoffice-debs
 
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest]
-        python-version: ['3.12']
+        # Must list exactly the shards in scripts/unit_shards.py, in its order;
+        # scripts/test_unit_shards.py checks this.
+        shard: [connectors-a, api, connectors-ms, connectors-b, connectors-c, messaging, sharepoint, agents, pipeline, services, gateway, governor, modules, harness, harness-contracts, core]
 
     steps:
       - name: Checkout code
-        uses: actions/checkout@v4
-
-      - name: Set up Python ${{ matrix.python-version }}
-        uses: actions/setup-python@v5
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          python-version: ${{ matrix.python-version }}
+          persist-credentials: false
 
-      - name: Install system dependencies (Linux)
-        if: runner.os == 'Linux'
+      - name: Set up Python 3.12
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.12'
+
+      # The .debs a run downloaded, so most runs install without the apt mirror at all. Only the .debs are kept: apt's
+      # partial downloads and lock are readable by root alone. Only runs outside pull requests (the weekly coverage run
+      # on main) save them, so pull requests share one copy and do not fill the cache. The key holds the runner image:
+      # a newer image restores an older image's .debs, apt reuses the ones whose versions still match and downloads
+      # only the rest.
+      # ImageOS and ImageVersion are the runner process's variables, not the env context's: a key written with
+      # env.ImageVersion would render it empty, never change with the image, and never be saved again.
+      - name: Read the runner image
+        id: runner-image
+        if: ${{ matrix.shard == 'modules' }}
         run: |
-          sudo apt-get update
-          sudo apt-get install -y libmariadb-dev
+          if [ -z "${ImageOS:-}" ] || [ -z "${ImageVersion:-}" ]; then
+            echo "::error::The runner set no ImageOS or ImageVersion, which the LibreOffice cache key needs"
+            exit 1
+          fi
+          { echo "os=$ImageOS"; echo "version=$ImageVersion"; } >> "$GITHUB_OUTPUT"
 
-      - name: Install MariaDB Connector/C (Windows)
-        if: runner.os == 'Windows'
-        shell: pwsh
+      - name: Restore the LibreOffice packages
+        id: libreoffice-debs
+        if: ${{ matrix.shard == 'modules' }}
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ env.LIBREOFFICE_DEBS }}/*.deb
+          key: libreoffice-debs-${{ steps.runner-image.outputs.os }}-${{ env.LIBREOFFICE_PACKAGES }}-${{ steps.runner-image.outputs.version }}
+          restore-keys: libreoffice-debs-${{ steps.runner-image.outputs.os }}-${{ env.LIBREOFFICE_PACKAGES }}-
+
+      # Real-file conversions run in the modules shard and must not skip there (checked below). The
+      # same LibreOffice components as the application image: Writer (doc, odt, rtf), Calc (xls), Impress (ppt).
+      # The ~108 MB download once took 16-26 minutes from the runner's mirror (azure.archive.ubuntu.com, ~100 kB/s)
+      # and the job hit its 30-minute limit mid-pytest. apt only fails over between the image's mirrors
+      # (/etc/apt/apt-mirrors.txt) on an error, never on a slow transfer, so each download attempt is bounded and the
+      # second one goes to archive.ubuntu.com. Rewriting the mirror list leaves the list filenames in place (they
+      # follow the mirror+file: URI), so the retry refreshes their contents before it downloads again. Only the
+      # download is bounded; the install reads local files, so a timeout can never interrupt dpkg.
+      # All network calls (list refreshes and downloads) share one deadline, NETWORK_SECONDS. A download also stops at
+      # ATTEMPT_SECONDS and a refresh at REFRESH_SECONDS, so two stalled refreshes and a stalled download still leave
+      # the retry part of the budget. With the install's own time the step ends, with its own error, inside
+      # timeout-minutes (scripts/test_unit_test_libreoffice_step.py runs every retry path against that).
+      - name: Install LibreOffice
+        if: ${{ matrix.shard == 'modules' }}
+        timeout-minutes: 10
+        env:
+          ATTEMPT_SECONDS: '240'
+          REFRESH_SECONDS: '90'
+          NETWORK_SECONDS: '480'
+          KILL_AFTER_SECONDS: '10'
         run: |
-          choco install mariadb-connector-c -y
+          read -ra packages <<< "$LIBREOFFICE_PACKAGES"
+          # apt keeps the .debs it downloads in the restored cache directory, and installs from there.
+          archives=(-o "Dir::Cache::archives=$LIBREOFFICE_DEBS")
+          mkdir -p "$LIBREOFFICE_DEBS"
+          # Every package the install needs is in the cache (the same runner image): no network call at all. When one
+          # is missing, apt stops before dpkg runs, and the download below fetches only what the cache lacks.
+          if compgen -G "$LIBREOFFICE_DEBS/*.deb" >/dev/null \
+            && sudo apt-get install -y --no-install-recommends --no-download "${archives[@]}" "${packages[@]}"; then
+            echo "Installed LibreOffice from the cached packages"
+            exit 0
+          fi
+          deadline=$(( $(date +%s) + NETWORK_SECONDS ))
+          bounded() { # args: cap command...; the cap or what is left of the network deadline, whichever is less
+            local cap=$1 left=$(( deadline - $(date +%s) ))
+            shift
+            if (( left <= 0 )); then
+              echo "::error::The ${NETWORK_SECONDS}s apt network budget is spent"
+              return 1
+            fi
+            (( left < cap )) || left=$cap
+            sudo timeout --kill-after="$KILL_AFTER_SECONDS" "$left" "$@"
+          }
+          download() {
+            bounded "$ATTEMPT_SECONDS" apt-get install -y --no-install-recommends --download-only "${archives[@]}" \
+              -o Acquire::Retries=3 -o Acquire::http::Timeout=30 "${packages[@]}"
+          }
+          # A failed refresh does not end the step (the shell runs with -e): the download that follows decides.
+          # Every refresh and download draws on one deadline, so however many run, the network phase ends within
+          # NETWORK_SECONDS plus one KILL_AFTER_SECONDS grace; the rest of timeout-minutes is the install's.
+          refresh_lists() {
+            bounded "$REFRESH_SECONDS" apt-get update -o Acquire::Retries=3 -o Acquire::http::Timeout=30 \
+              || echo "::warning::Refreshing the apt package lists failed or took too long"
+          }
+          has_lists() { apt-cache show "${packages[0]}" >/dev/null 2>&1; }
+          # Some runner images ship no package lists ("E: Unable to locate package"): the download cannot even start.
+          if ! has_lists; then
+            echo "::warning::The runner has no apt package lists; refreshing them"
+            refresh_lists
+          fi
+          if ! download; then
+            if grep -rqs 'mirror+file:/etc/apt/apt-mirrors.txt' /etc/apt/sources.list /etc/apt/sources.list.d/; then
+              echo "::warning::The LibreOffice download from the runner's apt mirror failed or took over ${ATTEMPT_SECONDS}s; retrying from archive.ubuntu.com"
+              printf 'https://archive.ubuntu.com/ubuntu/\tpriority:1\nhttps://security.ubuntu.com/ubuntu/\tpriority:2\n' \
+                | sudo tee /etc/apt/apt-mirrors.txt >/dev/null
+              # Fresh lists from archive.ubuntu.com: the image's lists can name versions the archive has since
+              # replaced and no longer serves, and a retry on those lists would ask for the same missing files.
+              refresh_lists
+            else
+              # No mirror list to rewrite: the sources name their host directly, so the second attempt is a fresh list and a retry.
+              echo "::warning::The LibreOffice download failed or took over ${ATTEMPT_SECONDS}s; refreshing the lists and retrying"
+              refresh_lists
+            fi
+            if ! download; then
+              echo "::error::The LibreOffice download failed twice, or ran out of the ${NETWORK_SECONDS}s apt network budget"
+              exit 1
+            fi
+          fi
+          sudo apt-get install -y --no-install-recommends "${archives[@]}" "${packages[@]}"
+          # Drops the cached .debs of versions the lists no longer offer (an older image's), so the cache does not grow.
+          sudo apt-get autoclean "${archives[@]}" || echo "::warning::Pruning the cached LibreOffice packages failed"
 
-      - name: Install uv
-        run: pip install uv
+      - name: Save the LibreOffice packages
+        if: ${{ matrix.shard == 'modules' && github.event_name != 'pull_request' && steps.libreoffice-debs.outputs.cache-hit != 'true' }}
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ env.LIBREOFFICE_DEBS }}/*.deb
+          key: libreoffice-debs-${{ steps.runner-image.outputs.os }}-${{ env.LIBREOFFICE_PACKAGES }}-${{ steps.runner-image.outputs.version }}
+
+      # The OCR route's real-tool suite (tests/unit/modules/ocr/real_tools) runs Tesseract on generated scans; the
+      # package lists are fresh from the LibreOffice step. OCRmyPDF comes from the hashed lock, with no Ghostscript.
+      # DejaVu Sans draws the Cyrillic scans of the script-routing cases. Hindi is read by Tesseract's Hindi model
+      # (tesseract-ocr-hin); its scans are drawn in Noto Sans Devanagari, Tamil and Bengali (fonts-noto-core) with
+      # Pillow's raqm layout, which loads FriBiDi (libfribidi0) at run time.
+      - name: Install Tesseract
+        if: ${{ matrix.shard == 'modules' }}
+        timeout-minutes: 5
+        run: |
+          sudo apt-get install -y --no-install-recommends tesseract-ocr tesseract-ocr-eng tesseract-ocr-osd \
+            tesseract-ocr-hin fonts-dejavu-core fonts-noto-core libfribidi0
+
+      # The default CPU OCR engine's models, pinned by sha256 (the script refuses a file that does not match), as the
+      # image bakes them in.
+      - name: Fetch the OCR models
+        if: ${{ matrix.shard == 'modules' }}
+        timeout-minutes: 5
+        run: |
+          python3 backend/python/app/modules/ocr/models.py fetch "$RUNNER_TEMP/ocr-models"
+          echo "OCR_MODEL_DIR=$RUNNER_TEMP/ocr-models" >> "$GITHUB_ENV"
 
       - name: Install dependencies
         run: |
           cd backend/python
-          uv pip install --system pytest pytest-asyncio pytest-timeout coverage
           # `.[dev]`, not a bare `.`: the dev extra already declares
           # fakeredis[lua], which the FakeClusterRedis contract suites (the
           # CROSSSLOT/multi-key guards for MemoryDB readiness) need. Without
           # it those suites skip and the cluster-safety checks never actually
-          # run here.
-          uv pip install --system -e ".[dev]"
+          # run here. It also brings pytest-xdist and pytest-cov.
+          requirements/install.sh dev --project . --editable
 
-      - name: Run unit tests with coverage
+      - name: Check whether this shard runs the BM25 golden test
+        id: bm25
+        working-directory: backend/python
+        env:
+          SHARD: ${{ matrix.shard }}
         run: |
-          cd backend/python
-          coverage run -m pytest tests/unit -v
-          coverage report --fail-under=${{ inputs.python-coverage-threshold || 89.8 }}
+          owns=$(python3 ../../scripts/unit_shards.py owns "$SHARD" tests/unit/services/vector_db/test_bm25_golden.py)
+          echo "needs_bm25=$owns" >> "$GITHUB_OUTPUT"
 
-      # Lives under integration-tests because it guards that suite's schemas,
-      # but it is pure and needs no stack -- and the job that normally runs it
-      # sits behind a reviewer gate, so on a pull request it would not run until
-      # someone approved it, and in practice not until the nightly. That is the
-      # delay the guard exists to remove, so it runs here too.
-      # Two offline guards over integration-tests: the graph-entity schemas, and
-      # the connector types the suites ask for, which must match a registered
-      # @ConnectorBuilder name exactly. The second exists because the SharePoint
-      # suite asked for "SharePointOnline" against "SharePoint Online" and only
-      # a nightly with a real tenant could find out.
-      - name: Run the integration-suite guards
+      # The Qdrant/bm25 files are a few KB; caching them and fetching with
+      # retries keeps test_bm25_golden.py (REQUIRE_BM25_MODEL=1 below) off a
+      # single anonymous Hub request. The key follows the dependency manifest,
+      # which pins fastembed.
+      - name: Cache fastembed model
+        if: steps.bm25.outputs.needs_bm25 == 'true'
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ env.FASTEMBED_CACHE_PATH }}
+          key: fastembed-bm25-${{ hashFiles('backend/python/pyproject.toml') }}
+
+      - name: Pre-download fastembed model
+        if: steps.bm25.outputs.needs_bm25 == 'true'
         run: |
-          uv pip install --system pyyaml
-          # `-c` and `--noconftest` because the file sits inside integration-tests,
-          # whose pytest.ini asks for pytest-order and whose conftest expects a
-          # running stack. Neither is here, and without these the step dies on
-          # `unrecognized arguments: --order-scope=module` before the guard runs
-          # -- leaving it exactly as unenforced on a pull request as it was.
-          PYTHONPATH=backend/python:integration-tests \
-            pytest integration-tests/unit/test_graph_entity_schemas.py \
-              integration-tests/unit/test_connector_types_are_registered.py \
-              --noconftest -c backend/python/pytest.ini -v
+          for attempt in 1 2 3 4; do
+            if python3 -c "from fastembed import SparseTextEmbedding; SparseTextEmbedding(model_name='Qdrant/bm25')"; then
+              exit 0
+            fi
+            echo "attempt $attempt failed; retrying" >&2
+            sleep $((attempt * 10))
+          done
+          echo "Could not download Qdrant/bm25; test_bm25_golden.py will fail" >&2
+          exit 1
 
-      # The only automated check on agent behaviour: six golden properties the
-      # prompt and loop must hold (tool choice, no placeholder write params, a
-      # single final_answer, no write without user intent, resolvable citations,
-      # confidence capped when sources are missing). Kept out of the coverage run
-      # above so a failure reads as a behaviour regression rather than a coverage
-      # change. Structural only — no model call, no network, no API key.
-      - name: Run golden agent evals
-        # Runs even when the coverage step above failed. A step's implicit
-        # condition is success(), so a coverage regression would otherwise skip
-        # this and hide whether agent behaviour also changed — two separate
-        # questions, and the second is the more expensive one to discover late.
-        # A failure here still fails the job.
+      # -n logical: one worker per vCPU (`auto` counts physical cores). --dist
+      # loadfile keeps each file's tests on one worker, so tests in a file that
+      # share module state still run together and in order (except the files in
+      # backend/python/tests/xdist_scopes.py, too slow for one). pytest-cov merges
+      # the workers' data into COVERAGE_FILE. GitHub's 4 vCPUs are 2 cores, so
+      # each of the 4 workers runs a test at about half serial speed:
+      # --timeout=60 keeps pytest.ini's 30s hang guard at the same CPU budget.
+      # That guard (SIGALRM) cannot stop a test that swallows the alarm or waits in
+      # C code, and a modules run once sat silent until the job's 30-minute
+      # cancel, with no stack. faulthandler_timeout prints every thread's stack
+      # from a C watchdog, which works even then. It only prints: exiting the
+      # worker would make xdist re-queue that worker's finished files, and
+      # --dist loadfile then never completes. 300 is the longest timeout mark.
+      - name: Run unit tests (${{ matrix.shard }})
+        working-directory: backend/python
+        env:
+          SHARD: ${{ matrix.shard }}
+          COVERAGE_FILE: .coverage.${{ matrix.shard }}
+          # test_bm25_golden.py downloads the small Qdrant/bm25 model from the
+          # Hub here; fail instead of skipping if it cannot be loaded. Set only
+          # in the shard that runs it (the others never fetch the model).
+          REQUIRE_BM25_MODEL: ${{ steps.bm25.outputs.needs_bm25 == 'true' && '1' || '' }}
+        # Captured first so a failing script stops the step: with no paths
+        # pytest falls back to testpaths and runs the whole suite here.
+        run: |
+          args=$(python3 ../../scripts/unit_shards.py args "$SHARD")
+          mapfile -t shard_args <<< "$args"
+          pytest "${shard_args[@]}" -n logical --dist loadfile --timeout=60 -o faulthandler_timeout=300 --cov --cov-report= --durations=15 \
+            --junitxml="junit-$SHARD.xml"
+
+      # Every capacity knob blank, as compose and Helm deliver an unset one: each service's start-up import must
+      # succeed and log its capacity line. The image run of the same script is a live check (IMAGE=...).
+      - name: Capacity knobs blank
+        if: ${{ matrix.shard == 'services' }}
+        env:
+          CAPACITY_TEST_LOCAL: '1'
+        run: bash deployment/docker-compose/tests/capacity_blank_env_test.sh
+
+      # The pgvector building blocks run again on their own, with a report of their own, so that a collection error or a skipped case
+      # in them fails the build, whatever else the shard skips: every case must have run, and the counts must be the files' counts.
+      - name: pgvector unit suites ran in full
+        if: ${{ matrix.shard == 'services' }}
+        working-directory: backend/python
+        run: |
+          pytest -p no:cacheprovider tests/unit/services/vector_db/test_pgvector_core.py tests/unit/services/vector_db/test_pgvector_placement.py \
+            --timeout=60 --junitxml=junit-pgvector.xml
+          python3 ../../scripts/assert_no_skips.py junit-pgvector.xml --min-tests 1 \
+            --expect-suite 'tests.unit.services.vector_db.test_pgvector_core=110' \
+            --expect-suite 'tests.unit.services.vector_db.test_pgvector_placement=8'
+
+      # The key-value access map cites the app code that reads each key. db-migrations.yml runs it only for
+      # backend/db changes, so an app change that renamed or dropped a cited read broke main unseen. Its tests that
+      # need no PostgreSQL run here; the ones marked postgres run in db-migrations.yml.
+      - name: Key-value access map citations match the app
+        if: ${{ matrix.shard == 'core' }}
+        working-directory: backend/db
+        env:
+          PYTHONPATH: ${{ github.workspace }}/backend:${{ github.workspace }}/backend/db
+        run: |
+          pip install --require-hashes --no-deps -r requirements-test.lock
+          pytest -p no:cacheprovider tests/test_kv_access_map.py -m "not postgres" --timeout=300 -q
+
+      # The real odt and rtf conversions, and the chat .ppt conversions, run again with a report of their
+      # own, so a LibreOffice the runner lost fails the build instead of skipping them.
+      - name: LibreOffice conversion suite ran in full
+        if: ${{ matrix.shard == 'modules' }}
+        working-directory: backend/python
+        run: |
+          pytest -p no:cacheprovider tests/unit/modules/parsers/real_files/test_realfile_libreoffice_types.py \
+            tests/unit/modules/parsers/real_files/test_chat_ppt.py \
+            --timeout=300 --junitxml=junit-libreoffice.xml
+          python3 ../../scripts/assert_no_skips.py junit-libreoffice.xml --min-tests 1 \
+            --expect-suite 'tests.unit.modules.parsers.real_files.test_realfile_libreoffice_types=15' \
+            --expect-suite 'tests.unit.modules.parsers.real_files.test_chat_ppt=13'
+
+      # upload-artifact skips dotfiles unless told otherwise, and every coverage
+      # data file is one. Not named python-coverage-report-*: weekly-coverage.yml
+      # posts everything under that name to Slack.
+      - name: Upload coverage data
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: py-cov-data-${{ matrix.shard }}
+          path: backend/python/.coverage.${{ matrix.shard }}*
+          include-hidden-files: true
+          retention-days: 1
+          if-no-files-found: error
+
+      # Per-test times: scripts/unit_shards.py durations turns these into the
+      # per-file minutes the shard balance check reads.
+      - name: Upload test timings
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: py-junit-${{ matrix.shard }}
+          path: backend/python/junit-${{ matrix.shard }}.xml
+          retention-days: 14
+          if-no-files-found: warn
+
+  python-coverage:
+    needs: [changes, python-unit]
+    # Still runs when a shard failed: the coverage result is a separate question,
+    # and python-unit-tests fails on the shard either way.
+    if: ${{ !cancelled() && needs.changes.outputs.python_unit == 'true' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.12'
+
+      - name: Install coverage
+        run: backend/python/requirements/install.sh tools
+
+      - name: Download coverage data
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: py-cov-data-*
+          path: backend/python
+          merge-multiple: true
+
+      - name: Check coverage
+        working-directory: backend/python
+        env:
+          COVERAGE_THRESHOLD: ${{ inputs.python-coverage-threshold || 89.8 }}
+        run: |
+          coverage combine
+          coverage report --fail-under="$COVERAGE_THRESHOLD"
+
+      - name: Download test timings
+        if: ${{ !cancelled() }}
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: py-junit-*
+          path: junit
+
+      # The shard balance on this run's own timings, not only on the committed snapshot: a shard whose report is
+      # missing (it ran out of time) reads as unmeasured and fails here too. Each shard's minutes are read at the
+      # committed runner speed (unit_shards.py runner_speeds), so a slow runner does not read as a lopsided shard.
+      - name: Shards stay balanced on this run's timings
         if: ${{ !cancelled() }}
         run: |
-          cd backend/python
-          pytest tests/evals -v
-
-      # backend/python/tests/integration holds 24 files and only the three under
-      # redis_cluster were run by any workflow. Despite the name most need no
-      # services: the ones that do are written to skip when the service is
-      # absent, so on a bare runner they skip cleanly and the rest execute.
-      # Three files are excluded below, leaving 20 that run here.
-      #
-      # test_npm_import_live.py is excluded because it is not offline: it pulls
-      # real tarballs from registry.npmjs.org. It skips when the registry is
-      # unreachable, but a CI runner can reach it, so leaving it in would make
-      # every Python pull request depend on the public npm registry and on the
-      # pinned packages staying published.
-      #
-      # test_model_reasoning_effort_e2e.py is excluded and tracked in #3201 so
-      # the exclusion does not quietly become permanent. It asserts
-      # that a model-level "defaultReasoningEffort" is honoured by
-      # get_generator_model, and that key appears nowhere in app/utils/aimodels.py
-      # — the setting is an agent-level field, applied in api/routes/agent.py.
-      # The test encodes a design the code does not have. Whether to implement
-      # it or delete the test is a product decision; excluding it here is what
-      # lets the other 23 files run in the meantime.
-      - name: Run Python integration tests
-        run: |
-          cd backend/python
-          pytest tests/integration \
-            --ignore=tests/integration/redis_cluster \
-            --ignore=tests/integration/skills/test_npm_import_live.py \
-            --ignore=tests/integration/test_model_reasoning_effort_e2e.py \
-            -v --timeout=300 --session-timeout=900
+          shopt -s nullglob
+          reports=(junit/*/*.xml)
+          python3 scripts/unit_shards.py durations --source "unit-test run ${{ github.run_id }}" "${reports[@]}" > "$RUNNER_TEMP/durations.json"
+          python3 scripts/unit_shards.py balance --durations "$RUNNER_TEMP/durations.json"
 
       - name: Generate coverage reports
         if: ${{ always() && inputs.generate-coverage-reports == true }}
+        working-directory: backend/python
         run: |
-          cd backend/python
           coverage json -o coverage/coverage-summary.json
           coverage html -d coverage/htmlcov
 
-      - name: Zip Python coverage folder (Linux)
-        if: ${{ always() && inputs.generate-coverage-reports == true && runner.os == 'Linux' }}
+      - name: Zip Python coverage folder
+        if: ${{ always() && inputs.generate-coverage-reports == true }}
         working-directory: backend/python
         run: |
           if [ -d "coverage" ]; then
             zip -r python-coverage-report.zip coverage/
           fi
 
-      - name: Zip Python coverage folder (Windows)
-        if: ${{ always() && inputs.generate-coverage-reports == true && runner.os == 'Windows' }}
-        working-directory: backend/python
-        shell: pwsh
-        run: |
-          if (Test-Path coverage) {
-            Compress-Archive -Path coverage -DestinationPath python-coverage-report.zip
-          }
-
       - name: Upload Python coverage artifact
         if: ${{ always() && inputs.generate-coverage-reports == true }}
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: python-coverage-report-${{ matrix.os }}-${{ matrix.python-version }}
+          # weekly-coverage.yml labels the Slack upload from the part after
+          # python-coverage-report-.
+          name: python-coverage-report-ubuntu-latest-3.12
           path: backend/python/python-coverage-report.zip
           retention-days: 7
           if-no-files-found: ignore
+
+  # The only automated check on agent behaviour: six golden properties the
+  # prompt and loop must hold (tool choice, no placeholder write params, a
+  # single final_answer, no write without user intent, resolvable citations,
+  # confidence capped when sources are missing). Kept out of the coverage run
+  # so a failure reads as a behaviour regression rather than a coverage
+  # change. Structural only — no model call, no network, no API key.
+  python-agent-evals:
+    needs: changes
+    if: needs.changes.outputs.python_unit == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.12'
+
+      - name: Install dependencies
+        run: |
+          cd backend/python
+          requirements/install.sh dev --project . --editable
+
+      - name: Run golden agent evals
+        working-directory: backend/python
+        run: pytest tests/evals tests/harness_replay -v
+
+      # The harness's guard suites: one port registry with a contract suite per
+      # port (C-2), the flag matrix (C-16), the slow-lane policy (C-25), the
+      # codegen and import-boundary checks, and the durable goldens. They sit
+      # outside tests/unit, so no shard runs them. The Docker cases run in
+      # agent-harness-infrastructure.yml; slow ones are gate runs.
+      - name: Run the cohesion and contract suites
+        if: ${{ !cancelled() }}
+        working-directory: backend/python
+        run: pytest tests/cohesion tests/contracts -m "not docker and not slow" -v
+
+  # backend/python/tests/integration holds 24 files and only the three under
+  # redis_cluster were run by any workflow. Despite the name most need no
+  # services: the ones that do are written to skip when the service is
+  # absent, so on a bare runner they skip cleanly and the rest execute.
+  # Three paths are excluded below.
+  #
+  # tests/integration/pg_runtime, tests/integration/db, tests/integration/pg_fault
+  # and tests/integration/graph_db/postgres need a PostgreSQL server that CI sets
+  # up (a missing one is an error there, not a skip), so they run in the
+  # PostgreSQL workflows, not on this bare runner.
+  #
+  # test_npm_import_live.py is excluded because it is not offline: it pulls
+  # real tarballs from registry.npmjs.org. It skips when the registry is
+  # unreachable, but a CI runner can reach it, so leaving it in would make
+  # every Python pull request depend on the public npm registry and on the
+  # pinned packages staying published.
+  python-integration-offline:
+    needs: changes
+    if: needs.changes.outputs.python_unit == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.12'
+
+      - name: Install dependencies
+        run: |
+          cd backend/python
+          requirements/install.sh dev --project . --editable
+
+      - name: Run Python integration tests
+        working-directory: backend/python
+        run: |
+          pytest tests/integration \
+            --ignore=tests/integration/redis_cluster \
+            --ignore=tests/integration/pg_runtime \
+            --ignore=tests/integration/coordination \
+            --ignore=tests/integration/db \
+            --ignore=tests/integration/pg_fault \
+            --ignore=tests/integration/graph_db/postgres \
+            --ignore=tests/integration/skills/test_npm_import_live.py \
+            --ignore=tests/integration/ai_mode/test_local_llama_live.py \
+            --ignore=tests/integration/spend \
+            -v --timeout=300 --session-timeout=900
+
+  # The `-m docker` tests (real containers from the sandbox image, the Docker
+  # proxy, out-of-memory kills, the in-container deadline, the reaper, cancel
+  # and Stop) skip everywhere else, because nothing else builds the image.
+  sandbox-live:
+    needs: changes
+    if: needs.changes.outputs.sandbox_live == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Docker daemon details
+        run: docker info --format 'cgroup v{{.CgroupVersion}} ({{.CgroupDriver}}), storage {{.Driver}}, {{.NCPU}} CPUs, {{.MemTotal}} bytes'
+
+      - name: Build the sandbox image
+        run: |
+          docker pull pipeshubai/pipeshub-sandbox:latest || true
+          docker build --cache-from pipeshubai/pipeshub-sandbox:latest \
+            -t pipeshubai/pipeshub-sandbox:local deployment/sandbox
+
+      # Where Docker's embedded DNS forwards from: host(...) entries from the
+      # host, bare addresses from the container, through the egress firewall.
+      - name: Container DNS forwarding
+        run: |
+          ps -o args= -C dockerd || true
+          sudo cat /etc/docker/daemon.json 2>/dev/null || echo "no daemon.json"
+          docker network create sandbox-dns-probe >/dev/null
+          docker run --rm --network sandbox-dns-probe pipeshubai/pipeshub-sandbox:local \
+            grep -E '^# (ExtServers|Overrides|Based on)' /etc/resolv.conf || true
+          docker network rm sandbox-dns-probe >/dev/null
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.12'
+
+      - name: Install system dependencies
+        run: |
+          sudo apt-get update -o Acquire::Retries=5
+          sudo apt-get install -y -o Acquire::Retries=5 libmariadb-dev
+
+      - name: Install dependencies
+        run: |
+          cd backend/python
+          requirements/install.sh dev --project . --editable
+
+      - name: Run the live Docker tests
+        working-directory: backend/python
+        env:
+          SANDBOX_TEST_IMAGE: pipeshubai/pipeshub-sandbox:local
+        # The fixtures skip without a daemon or the image, and an all-skipped
+        # run passes, so check the same condition first and fail instead.
+        run: |
+          python -c 'import sys; from tests.unit.agent_loop_lib.sandbox.contract.conftest import docker_available; ok, why = docker_available(); sys.exit(0 if ok else f"live Docker tests would skip: {why}")'
+          pytest -m docker -rs \
+            tests/unit/agent_loop_lib/sandbox/test_docker_live.py \
+            tests/unit/sandbox/test_docker_proxy_live.py \
+            --timeout=600
+
+  # The spend-safety suites (the fleet breaker's Lua, the pause budget, the wire contract of every model wrapper)
+  # against a real Redis, the same tests the unit tier runs on fakeredis's Lua engine. They fail, never skip, when
+  # Redis is missing: SPEND_IT_REDIS_URL is set, so the fixtures connect to it. No external network: the model
+  # providers are local sockets and a black-holed address that is never routed.
+  # The suite is split in three shards by a hash of each test's id (tests/support/shard_plugin.py), each on its own runner
+  # and Redis: a new test lands in one shard on its own, and test_shard_partition.py proves the shards cover every test
+  # exactly once. On a runner the whole suite took about 14 min of test time; a shard takes about a third of that.
+  python-spend-redis:
+    name: python-spend-redis (shard ${{ matrix.shard }}/3)
+    needs: changes
+    if: needs.changes.outputs.python_unit == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3]
+    services:
+      redis:
+        image: redis:7.4.12-bookworm@sha256:2e3eb11462c4e3759e6972678dd051d150ff54b1e60714b3c33b701260172a90
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 10
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.12'
+
+      - name: Install dependencies
+        run: |
+          cd backend/python
+          requirements/install.sh dev --project . --editable
+
+      - name: Run the spend-safety suites on a real Redis
+        working-directory: backend/python
+        env:
+          SPEND_IT_REDIS_URL: redis://127.0.0.1:6379/0
+          # A test that needs the real Redis fails here, never skips, if the variable goes missing.
+          SPEND_IT_REQUIRE_REDIS: "1"
+          # The rate bucket script suite at full size (all fleet seeds, 2,000 differential sequences); the unit shards run a subset.
+          RATE_BUCKET_FULL: "1"
+        # Four workers (the runner has four CPUs), each on its own Redis logical database (tests/support/spend_world.py
+        # moves the URL's database up by the worker index), so no two workers share a keyspace. worksteal hands the
+        # longest simulations out first-come, so one 1000-job case does not hold a worker while others sit idle.
+        run: |
+          python -m pytest -p tests.support.shard_plugin --shard="${{ matrix.shard }}/3" tests/integration/spend \
+            tests/unit/services/llm_gateway/test_fleet_breaker.py \
+            tests/unit/services/llm_gateway/test_rate_bucket_script.py \
+            tests/unit/services/llm_gateway/test_rate_bucket_script_redis.py \
+            tests/unit/services/llm_gateway/test_rate_bucket_processes_redis.py \
+            tests/unit/modules/pipeline/test_hold_ledger.py \
+            tests/unit/modules/pipeline/test_pause_budget_simulation.py \
+            tests/unit/services/messaging/test_fleet_state_startup.py \
+            -m "not live_smoke" \
+            -n 4 --dist worksteal --durations=15 \
+            -v --timeout=600 --session-timeout=900 --junitxml="$RUNNER_TEMP/spend.xml"
+
+      # A store that is down must fail these tests, never skip them.
+      - name: Fail on skipped tests
+        run: python3 scripts/assert_no_skips.py "$RUNNER_TEMP/spend.xml" --min-tests 60
+
+  # One check for everything the single python-unit-tests job used to run, so a
+  # required status check keeps one name however the shards change.
+  # The OCR route with its real tools: the real-tool suite and a run inside a real memory limit. A job of its own,
+  # not steps of the modules shard: together they take about ten minutes, which a shard may not add to its 30
+  # (scripts/unit_shards.py: add a shard rather than raise the limit).
+  python-ocr-tools:
+    needs: changes
+    if: needs.changes.outputs.python_unit == 'true'
+    # Pinned: the memory-limit step relies on this image's systemd scopes and swap set-up.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.12'
+
+      # As in the modules shard; here the package lists are refreshed first (no LibreOffice step runs before).
+      - name: Install Tesseract
+        timeout-minutes: 8
+        run: |
+          sudo apt-get update -o Acquire::Retries=3 -o Acquire::http::Timeout=30
+          sudo apt-get install -y --no-install-recommends -o Acquire::Retries=3 tesseract-ocr tesseract-ocr-eng \
+            tesseract-ocr-osd tesseract-ocr-hin fonts-dejavu-core fonts-noto-core libfribidi0
+
+      - name: Fetch the OCR models
+        timeout-minutes: 5
+        run: |
+          python3 backend/python/app/modules/ocr/models.py fetch "$RUNNER_TEMP/ocr-models"
+          echo "OCR_MODEL_DIR=$RUNNER_TEMP/ocr-models" >> "$GITHUB_ENV"
+
+      - name: Install dependencies
+        run: |
+          cd backend/python
+          requirements/install.sh dev --project . --editable
+
+      # The OCR suite runs again with the tools required, so a runner without Tesseract fails instead of skipping it.
+      - name: OCR suite ran in full
+        working-directory: backend/python
+        env:
+          PIPESHUB_REQUIRE_OCR_TOOLS: '1'
+        run: |
+          pytest -p no:cacheprovider tests/unit/modules/ocr/real_tools --timeout=600 --junitxml=junit-ocr.xml
+          python3 ../../scripts/assert_no_skips.py junit-ocr.xml --min-tests 82 \
+            --expect-suite 'tests.unit.modules.ocr.real_tools.test_ocr_real_tools=12' \
+            --expect-suite 'tests.unit.modules.ocr.real_tools.test_ocr_scripts_real=36' \
+            --expect-suite 'tests.unit.modules.ocr.real_tools.test_ocr_engines_real=20' \
+            --expect-suite 'tests.unit.modules.ocr.real_tools.test_ocr_hindi_real=6' \
+            --expect-suite 'tests.unit.modules.ocr.real_tools.test_ocr_view_real_tools=1' \
+            --expect-suite 'tests.unit.modules.ocr.real_tools.test_ocr_images_real=7'
+
+      # Bomb pages among scans through the whole OCR path inside a real 1.5 GB memory limit (a systemd scope), with
+      # an engine reading: nothing may be killed for memory. Without the limit these could not fail.
+      - name: OCR under a memory limit
+        working-directory: backend/python
+        run: |
+          python -m tests.unit.modules.ocr.memory_limit.test_ocr_under_a_memory_limit "$RUNNER_TEMP/ocr-memory-docs"
+          # A systemd scope (MemoryMax, no swap) as this user; the script refuses to run unless the limit, the swap
+          # cap and the uid hold inside it, and the kernel kills an allocation past the limit first.
+          PIPESHUB_OCR_MEMORY_LIMIT_MB=1500 PIPESHUB_OCR_MEMORY_DOCS="$RUNNER_TEMP/ocr-memory-docs" \
+            PIPESHUB_REQUIRE_OCR_TOOLS=1 ../../scripts/run_in_memory_limit.sh 1500 \
+            python -m pytest --noconftest -p no:cacheprovider tests/unit/modules/ocr/memory_limit \
+            --timeout=1200 --junitxml=junit-ocr-memory.xml
+          python3 ../../scripts/assert_no_skips.py junit-ocr-memory.xml --min-tests 10 \
+            --expect-suite 'tests.unit.modules.ocr.memory_limit.test_ocr_under_a_memory_limit=10'
+
+  python-unit-tests:
+    needs: [changes, python-unit, python-ocr-tools, python-coverage, python-agent-evals, python-integration-offline, python-spend-redis]
+    if: ${{ always() && needs.changes.outputs.python_unit == 'true' }}
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Check the Python jobs passed
+        env:
+          NEEDS: ${{ toJSON(needs) }}
+        run: |
+          echo "$NEEDS" | jq -r 'to_entries[] | "\(.key): \(.value.result)"'
+          echo "$NEEDS" | jq -e 'all(.[]; .result == "success")' > /dev/null
 
   redis-cluster-integration-tests:
     # A real 3-master Redis Cluster (grokzen/redis-cluster) is the only way to
     # exercise CROSSSLOT/MOVED/failover behaviour for real -- the FakeClusterRedis
     # contract suites in tests/unit/services/redis/ only approximate it. This job
     # proves the MemoryDB-readiness refactor (R1/R17) against a live cluster on
-    # every PR, not just nightly/manual integration runs.
+    # every PR that touches Redis code, not just nightly/manual integration runs.
+    needs: changes
+    if: needs.changes.outputs.redis_cluster == 'true'
     runs-on: ubuntu-latest
     steps:
       - name: Checkout code
-        uses: actions/checkout@v4
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
 
       - name: Set up Python 3.12
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: '3.12'
-
-      - name: Install system dependencies
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y libmariadb-dev
-
-      - name: Install uv
-        run: pip install uv
 
       - name: Install dependencies
         run: |
           cd backend/python
-          uv pip install --system pytest pytest-asyncio pytest-timeout
-          uv pip install --system -e ".[dev]"
+          requirements/install.sh dev --project . --editable
 
       - name: Start Redis Cluster
         working-directory: deployment/docker-compose
-        run: docker compose -f docker-compose.integration.redis-cluster.yml up -d --wait
+        run: |
+          ../../.github/scripts/docker_pull_retry.sh --compose integration/docker-compose.integration.redis-cluster.yml
+          docker compose -f integration/docker-compose.integration.redis-cluster.yml up -d --wait
 
       - name: Run Redis Cluster integration tests
         working-directory: backend/python
         env:
           REDIS_MODE: cluster
           REDIS_CLUSTER_ENDPOINTS: 127.0.0.1:17000,127.0.0.1:17001,127.0.0.1:17002
-        run: pytest tests/integration/redis_cluster -v -m integration
+        run: pytest tests/integration/redis_cluster -v -m integration --junitxml="$RUNNER_TEMP/redis-cluster-junit.xml"
+
+      # A cluster that did not answer must not read as a pass: the conftest fails under CI, and this step fails on any
+      # skipped test in the report (or on a report with no tests).
+      - name: No skipped Redis Cluster tests
+        run: python3 scripts/assert_no_skips.py "$RUNNER_TEMP/redis-cluster-junit.xml" --min-tests 1
 
       - name: Set up Node.js
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
-          node-version: '20'
+          node-version: '24'
 
       - name: Install Node dependencies
         working-directory: backend/nodejs/apps
-        run: npm ci
+        run: npm ci --ignore-scripts
 
       # The Node provider has cluster-specific code the Python suite cannot
       # cover: ioredis' `Cluster.scan()` reaches one node only, so
@@ -336,9 +993,9 @@ jobs:
       - name: Dump Redis Cluster logs
         if: always()
         working-directory: deployment/docker-compose
-        run: docker compose -f docker-compose.integration.redis-cluster.yml logs --no-color
+        run: docker compose -f integration/docker-compose.integration.redis-cluster.yml logs --no-color
 
       - name: Tear down Redis Cluster
         if: always()
         working-directory: deployment/docker-compose
-        run: docker compose -f docker-compose.integration.redis-cluster.yml down -v
+        run: docker compose -f integration/docker-compose.integration.redis-cluster.yml down -v

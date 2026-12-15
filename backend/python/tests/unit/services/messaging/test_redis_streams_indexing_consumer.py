@@ -25,6 +25,7 @@ import logging
 import time
 from collections.abc import AsyncGenerator
 from concurrent.futures import Future
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, PropertyMock, patch
 
 import pytest
@@ -39,6 +40,9 @@ from app.services.messaging.config import (
     messaging_env,
 )
 from app.services.messaging.lease import DEADLINE_LOSS_REASON, LeaseRenewer
+from app.services.messaging.redis_streams import (
+    indexing_consumer as indexing_consumer_module,
+)
 from app.services.messaging.redis_streams.indexing_consumer import (
     _BUSYGROUP_ERROR,
     _MESSAGE_VALUE_FIELD,
@@ -46,6 +50,9 @@ from app.services.messaging.redis_streams.indexing_consumer import (
 )
 from app.services.resource_governor import Pool
 from app.services.resource_governor.models import ParseTier
+from app.utils import indexing_timing as timing
+from tests.support.settle import settle
+from tests.support.undecodable_json import DEEP, UNDECODABLE
 from tests.unit.services.messaging.governor_test_helpers import make_test_governor
 
 # ---------------------------------------------------------------------------
@@ -131,7 +138,7 @@ class TestInit:
         assert consumer.message_handler is None
         assert len(consumer._active_futures) == 0
         assert consumer._backpressure_active is False
-        assert consumer.consumer_name.startswith(f"{config.client_id}-")
+        assert consumer.consumer_name.startswith(f"{config.client_id}/sp4-")
 
     def test_consumer_name_is_unique_per_instance(self, logger, config):
         first = IndexingRedisStreamsConsumer(logger, config)
@@ -397,11 +404,20 @@ class TestStartStopWorkerThread:
 
 class TestConsumerMetadataCleanup:
     @pytest.mark.asyncio
-    async def test_deletes_only_empty_idle_consumers(self, consumer):
+    async def test_deletes_only_empty_stopped_consumers_in_one_checked_step(self, consumer):
+        """Removal of another consumer is one script that checks and deletes, so
+        one that reads in between keeps its entries; only one silent for many
+        claim windows counts as stopped."""
         consumer.redis = AsyncMock()
+        consumer.redis.eval.return_value = 1
         consumer.redis.xinfo_consumers.return_value = [
             {
                 "name": "old-empty",
+                "pending": 0,
+                "idle": consumer.stopped_consumer_after_ms() + 1,
+            },
+            {
+                "name": "recently-quiet",
                 "pending": 0,
                 "idle": consumer.config.claim_min_idle_ms,
             },
@@ -419,10 +435,10 @@ class TestConsumerMetadataCleanup:
 
         await consumer._cleanup_empty_consumers("topic-a")
 
-        consumer.redis.xgroup_delconsumer.assert_awaited_once_with(
-            "topic-a",
-            consumer.config.group_id,
-            "old-empty",
+        consumer.redis.xgroup_delconsumer.assert_not_awaited()
+        consumer.redis.eval.assert_awaited_once()
+        assert consumer.redis.eval.await_args.args[1:5] == (
+            1, "topic-a", consumer.config.group_id, "old-empty"
         )
 
 
@@ -480,14 +496,22 @@ class TestWaitForActiveFutures:
         with consumer._futures_lock:
             consumer._active_futures.update(futures)
 
-        with patch.object(
-            type(messaging_env), "shutdown_task_timeout", new_callable=PropertyMock, return_value=0.2,
-        ):
-            start = time.monotonic()
-            consumer._wait_for_active_futures()
-            elapsed = time.monotonic() - start
+        waits: list[tuple[set, float]] = []
 
-        assert elapsed < 1.0
+        def one_wait(fs, timeout=None) -> tuple[set[Future], set[Future]]:
+            waits.append((set(fs), timeout))
+            return set(), set(fs)
+
+        with (
+            patch.object(
+                type(messaging_env), "shutdown_task_timeout", new_callable=PropertyMock, return_value=0.2,
+            ),
+            patch("app.services.messaging.redis_streams.indexing_consumer.futures_wait", one_wait),
+        ):
+            consumer._wait_for_active_futures()
+
+        assert waits == [(set(futures), 0.2)]
+        assert all(f.cancelled() for f in futures)
 
 
 # ===================================================================
@@ -652,7 +676,7 @@ class TestStop:
 class TestParseMessage:
     async def test_valid_json(self, consumer):
         fields = _valid_fields("CREATE", {"id": 42})
-        result = await consumer._parse_message("1-0", fields)
+        result = await consumer._parse_message("1-0", fields, "records")
         assert isinstance(result, StreamMessage)
         assert result.eventType == "CREATE"
         assert result.payload == {"id": 42}
@@ -660,20 +684,21 @@ class TestParseMessage:
     async def test_double_encoded_json(self, consumer):
         inner = json.dumps({"eventType": "test", "payload": {"key": "val"}})
         fields = {"value": json.dumps(inner)}
-        result = await consumer._parse_message("1-0", fields)
+        result = await consumer._parse_message("1-0", fields, "records")
         assert isinstance(result, StreamMessage)
         assert result.payload == {"key": "val"}
 
     async def test_missing_value_field_returns_none(self, consumer):
-        result = await consumer._parse_message("1-0", {"_init": "1"})
+        result = await consumer._parse_message("1-0", {"_init": "1"}, "records")
         assert result is None
 
     async def test_empty_fields_returns_none(self, consumer):
-        result = await consumer._parse_message("1-0", {})
+        result = await consumer._parse_message("1-0", {}, "records")
         assert result is None
 
-    async def test_invalid_json_returns_none(self, consumer):
-        result = await consumer._parse_message("1-0", {"value": "not-json{{{"})
+    @pytest.mark.parametrize("value", ["not-json{{{", *UNDECODABLE.values()], ids=["syntax", *UNDECODABLE])
+    async def test_invalid_json_returns_none(self, consumer, value):
+        result = await consumer._parse_message("1-0", {"value": value}, "records")
         assert result is None
 
     async def test_valid_json_invalid_schema_returns_none(self, consumer):
@@ -683,12 +708,12 @@ class TestParseMessage:
         parser must treat it as unparseable (return None) so the message is
         dropped, not crash the worker into a no-ACK loop.
         """
-        result = await consumer._parse_message("1-0", {"value": json.dumps({"foo": "bar"})})
+        result = await consumer._parse_message("1-0", {"value": json.dumps({"foo": "bar"})}, "records")
         assert result is None
 
     async def test_non_mapping_json_returns_none(self, consumer):
         """JSON decoding to a non-object (list) is poison -> None, not a TypeError."""
-        result = await consumer._parse_message("1-0", {"value": json.dumps([1, 2, 3])})
+        result = await consumer._parse_message("1-0", {"value": json.dumps([1, 2, 3])}, "records")
         assert result is None
 
     async def test_valid_with_timestamp(self, consumer):
@@ -697,7 +722,7 @@ class TestParseMessage:
                 {"eventType": "test", "payload": {"k": "v"}, "timestamp": 12345}
             )
         }
-        result = await consumer._parse_message("1-0", fields)
+        result = await consumer._parse_message("1-0", fields, "records")
         assert isinstance(result, StreamMessage)
         assert result.timestamp == 12345
 
@@ -866,6 +891,54 @@ class TestProcessMessageWrapper:
         assert consumer.indexing_semaphore._value == 1
 
     @pytest.mark.asyncio
+    async def test_ownership_check_timeout_leaves_entry_pending(self, consumer) -> None:
+        consumer.running = True
+        consumer.parsing_semaphore = asyncio.Semaphore(1)
+        consumer.indexing_semaphore = asyncio.Semaphore(1)
+        consumer.redis = AsyncMock()
+        consumer.redis.xpending_range.side_effect = TimeoutError()
+        consumer.main_loop = asyncio.get_running_loop()
+        consumer.message_handler = MagicMock()
+        consumer._ack_message = AsyncMock()
+        consumer._pending_message_is_owned = (
+            IndexingRedisStreamsConsumer._pending_message_is_owned.__get__(
+                consumer, IndexingRedisStreamsConsumer
+            )
+        )
+
+        result = await consumer._process_message_wrapper(
+            "stream-a", "1-0", _valid_fields(payload={"recordId": "r1"})
+        )
+
+        assert result is False
+        consumer.message_handler.assert_not_called()
+        consumer._ack_message.assert_not_called()
+
+    @pytest.mark.asyncio
+    async def test_retry_counter_timeout_leaves_failed_entry_pending(self, consumer) -> None:
+        consumer.parsing_semaphore = asyncio.Semaphore(1)
+        consumer.indexing_semaphore = asyncio.Semaphore(1)
+        consumer.retry_manager = AsyncMock()
+        consumer.retry_manager.get_count = AsyncMock(return_value=0)
+        consumer.retry_manager.increment_and_check = AsyncMock(side_effect=TimeoutError())
+        consumer._requeue_message = AsyncMock()
+        consumer._ack_message = AsyncMock()
+
+        async def handler(msg: object) -> AsyncGenerator[PipelineEvent, None]:
+            raise ConnectionError("embedding endpoint unreachable")
+            yield  # pragma: no cover
+
+        consumer.message_handler = handler
+
+        result = await consumer._process_message_wrapper(
+            "stream-a", "1-0", _valid_fields(payload={"recordId": "r1"})
+        )
+
+        assert result is False
+        consumer._requeue_message.assert_not_called()
+        consumer._ack_message.assert_not_called()
+
+    @pytest.mark.asyncio
     async def test_successful_processing_with_xack(self, consumer):
         """Full happy path: handler yields both events, xack succeeds."""
         consumer.parsing_semaphore = asyncio.Semaphore(1)
@@ -939,7 +1012,7 @@ class TestProcessMessageWrapper:
             for i in range(4)
         ]
 
-        await asyncio.wait_for(two_handlers_started.wait(), timeout=1)
+        await settle(two_handlers_started.wait())
         await asyncio.sleep(0)
 
         assert len(started) == 2
@@ -1004,8 +1077,8 @@ class TestProcessMessageWrapper:
             for i in range(4)
         ]
 
-        await asyncio.wait_for(four_started.wait(), timeout=1)
-        await asyncio.wait_for(two_parsing.wait(), timeout=1)
+        await settle(four_started.wait())
+        await settle(two_parsing.wait())
         await asyncio.sleep(0.05)
 
         assert len(started) == 4
@@ -1127,7 +1200,7 @@ class TestProcessMessageWrapper:
                 return_value=0.01,
             ),
         ):
-            await asyncio.wait_for(two_started.wait(), timeout=1)
+            await settle(two_started.wait())
             await asyncio.sleep(0.05)
             assert len(started) == 2
             assert manager.max_active["indexing"] == 2
@@ -1266,12 +1339,13 @@ class TestProcessMessageWrapper:
                 _valid_fields(payload={"recordId": "cancelled-record"}),
             )
         )
-        await asyncio.wait_for(entered.wait(), timeout=1)
+        await settle(entered.wait())
         processing.cancel()
         with pytest.raises(asyncio.CancelledError):
             await processing
 
-        await asyncio.wait_for(handler_cancelled.wait(), timeout=1)
+        # The wrapper awaits the cancelled handler task before it re-raises, so no wait is needed.
+        assert handler_cancelled.is_set()
         assert consumer.parsing_semaphore._value == 1
         assert consumer.indexing_semaphore._value == 1
         # The owner must be gone from the renewer, or a cancelled record keeps
@@ -1314,8 +1388,8 @@ class TestProcessMessageWrapper:
         mock_main_loop.is_running.return_value = True
         consumer.main_loop = mock_main_loop
 
+        # Never resolved: a reply that already arrived is not a timeout.
         ack_future = Future()
-        ack_future.set_result(1)
 
         with patch(
             "asyncio.run_coroutine_threadsafe",
@@ -1386,7 +1460,8 @@ class TestProcessMessageWrapper:
         assert consumer.indexing_semaphore._value == 1
 
     @pytest.mark.asyncio
-    async def test_unparseable_message_is_acked(self, consumer):
+    @pytest.mark.parametrize("value", ["not-json{{{", DEEP], ids=["syntax", "nesting_too_deep"])
+    async def test_unparseable_message_is_acked(self, consumer, value):
         """Poison (unparseable) messages must be ACKed so they leave the PEL.
 
         Regression: a parse failure previously returned without XACK, leaving
@@ -1409,7 +1484,7 @@ class TestProcessMessageWrapper:
             side_effect=_submit_without_running(ack_future),
         ):
             result = await consumer._process_message_wrapper(
-                "stream-a", "1-0", {"value": "not-json{{{"}
+                "stream-a", "1-0", {"value": value}
             )
 
         assert result is False
@@ -1419,6 +1494,310 @@ class TestProcessMessageWrapper:
         # Semaphores still released in finally despite the early return.
         assert consumer.parsing_semaphore._value == 1
         assert consumer.indexing_semaphore._value == 1
+
+
+    @pytest.mark.asyncio
+    async def test_deadline_during_handler_cleanup_does_not_cut_it_short(
+        self, consumer
+    ) -> None:
+        """The handler generator is closed outside the processing timeout: a
+        deadline that passes while the handler's cleanup is still running must
+        not cancel that cleanup (it reverts IN_PROGRESS)."""
+        consumer.running = True
+        consumer.parsing_semaphore = asyncio.Semaphore(1)
+        consumer.indexing_semaphore = asyncio.Semaphore(1)
+        cleanup_finished = asyncio.Event()
+
+        async def handler(_parsed) -> AsyncGenerator[PipelineEvent, None]:
+            try:
+                yield PipelineEvent(
+                    event=IndexingEvent.INDEXING_COMPLETE,
+                    data=PipelineEventData(record_id="r1"),
+                )
+            finally:
+                await asyncio.sleep(0.2)
+                cleanup_finished.set()
+
+        releases = 0
+
+        async def release_fails_once(*_args) -> None:
+            nonlocal releases
+            releases += 1
+            if releases == 1:
+                raise RuntimeError("lease store unavailable")
+
+        consumer.message_handler = handler
+        consumer._release_distributed_slot = release_fails_once
+
+        with patch.object(
+            type(messaging_env),
+            "record_processing_timeout",
+            new_callable=PropertyMock,
+            return_value=0.05,
+        ):
+            result = await consumer._process_message_wrapper("s", "1-0", _valid_fields())
+
+        assert result is False
+        assert cleanup_finished.is_set()
+
+
+    @pytest.mark.asyncio
+    async def test_bookkeeping_after_indexing_complete_runs_past_the_deadline(
+        self, consumer
+    ) -> None:
+        """Once INDEXING_COMPLETE is out the record is done: the handler's work
+        after it (releasing queued copies) must finish, and the record count as
+        a success, even when the processing deadline passes meanwhile."""
+        consumer.running = True
+        consumer.parsing_semaphore = asyncio.Semaphore(1)
+        consumer.indexing_semaphore = asyncio.Semaphore(1)
+        bookkeeping_finished = asyncio.Event()
+
+        async def handler(_parsed) -> AsyncGenerator[PipelineEvent, None]:
+            yield PipelineEvent(
+                event=IndexingEvent.INDEXING_COMPLETE,
+                data=PipelineEventData(record_id="r1"),
+            )
+            await asyncio.sleep(0.2)
+            bookkeeping_finished.set()
+
+        consumer.message_handler = handler
+        consumer._ack_message = AsyncMock()
+
+        with patch.object(
+            type(messaging_env),
+            "record_processing_timeout",
+            new_callable=PropertyMock,
+            return_value=0.05,
+        ):
+            result = await consumer._process_message_wrapper("s", "1-0", _valid_fields())
+
+        assert result is True
+        assert bookkeeping_finished.is_set()
+
+
+    @pytest.mark.asyncio
+    async def test_a_stalled_handler_after_indexing_complete_is_bounded(
+        self, consumer
+    ) -> None:
+        """The work after INDEXING_COMPLETE runs past the processing deadline but
+        has its own bound: a handler stalled there fails the attempt (so the
+        message is redelivered) instead of holding it forever."""
+        consumer.running = True
+        consumer.parsing_semaphore = asyncio.Semaphore(1)
+        consumer.indexing_semaphore = asyncio.Semaphore(1)
+        never = asyncio.Event()
+
+        async def handler(_parsed) -> AsyncGenerator[PipelineEvent, None]:
+            yield PipelineEvent(
+                event=IndexingEvent.INDEXING_COMPLETE,
+                data=PipelineEventData(record_id="r1"),
+            )
+            await never.wait()
+
+        consumer.message_handler = handler
+
+        with patch.object(concurrency, "POST_INDEXING_TAIL_TIMEOUT_S", 0.05):
+            result = await asyncio.wait_for(consumer._process_message_wrapper("s", "1-0", _valid_fields()), timeout=5)
+
+        assert result is False
+
+
+class TestTimingSummary:
+    """The per-record timing line names how the delivery ended, and is
+    written only once the record has let go of everything it held."""
+
+    @pytest.fixture
+    def summaries(self, monkeypatch) -> list[dict]:
+        captured: list[dict] = []
+        real_end_record = timing.end_record
+
+        def spy(timeline, token, *, outcome, logger=None) -> None:
+            captured.append({
+                "outcome": outcome,
+                "phases": timeline.phases(),
+                "at": time.perf_counter(),
+            })
+            real_end_record(timeline, token, outcome=outcome, logger=logger)
+
+        monkeypatch.setattr(timing, "end_record", spy)
+        return captured
+
+    @staticmethod
+    def _gated(consumer, try_acquire=None) -> AsyncMock:
+        consumer.running = True
+        consumer.parsing_semaphore = asyncio.Semaphore(1)
+        consumer.indexing_semaphore = asyncio.Semaphore(1)
+        manager = AsyncMock()
+        if try_acquire is None:
+            manager.try_acquire.return_value = True
+        else:
+            manager.try_acquire.side_effect = try_acquire
+        consumer.concurrency_manager = manager
+        return manager
+
+    @staticmethod
+    def _fields() -> dict:
+        return _valid_fields(payload={"recordId": "r1"})
+
+    @pytest.mark.asyncio
+    async def test_giving_up_the_index_lease_on_shutdown_reads_stopped(
+        self, consumer, summaries
+    ) -> None:
+        self._gated(consumer)
+        consumer.running = False
+
+        result = await consumer._process_message_wrapper("s", "1-0", self._fields())
+
+        assert result is False
+        assert [s["outcome"] for s in summaries] == ["stopped"]
+
+    @pytest.mark.asyncio
+    async def test_losing_the_record_lease_to_a_duplicate_reads_contended(
+        self, consumer, summaries
+    ) -> None:
+        async def try_acquire(pool, _owner, _limit, _lease_seconds) -> bool:
+            return not pool.startswith("record:")
+
+        self._gated(consumer, try_acquire)
+        with (
+            patch.object(
+                type(messaging_env), "record_lease_wait_seconds",
+                new_callable=PropertyMock, return_value=0.05,
+            ),
+            patch.object(
+                type(messaging_env), "concurrency_acquire_poll_seconds",
+                new_callable=PropertyMock, return_value=0.01,
+            ),
+        ):
+            result = await consumer._process_message_wrapper("s", "1-0", self._fields())
+
+        assert result is False
+        assert [s["outcome"] for s in summaries] == ["contended"]
+
+    @pytest.mark.asyncio
+    async def test_a_record_handed_back_for_want_of_a_parse_slot_reads_requeued(
+        self, logger, config, summaries, monkeypatch
+    ) -> None:
+        consumer = IndexingRedisStreamsConsumer(
+            logger, config, retry_manager=None, producer=None,
+            governor=make_test_governor(logger_name="test_redis_timing_summary"),
+        )
+        consumer._pending_message_is_owned = AsyncMock(return_value=True)
+        consumer.running = True
+        consumer.main_loop = asyncio.get_running_loop()
+        consumer._requeue_message = AsyncMock()
+        consumer._ack_message = AsyncMock()
+        gate = consumer.governor.gate(Pool.LIGHT_PARSE)
+        for _ in range(gate.limit):
+            assert await gate.acquire()
+        monkeypatch.setattr(concurrency, "parse_admission_wait_seconds", lambda: 0.05)
+
+        async def handler(_msg) -> AsyncGenerator[PipelineEvent, None]:
+            yield PipelineEvent(
+                event=IndexingEvent.START_PARSING,
+                data=PipelineEventData(record_id="r1", tier=ParseTier.LIGHT, size_bytes=128),
+            )
+
+        consumer.message_handler = handler
+        result = await consumer._process_message_wrapper("stream-a", "1-0", self._fields())
+
+        assert result is False
+        consumer._requeue_message.assert_awaited_once()
+        assert [s["outcome"] for s in summaries] == ["requeued"]
+
+    @pytest.mark.asyncio
+    async def test_slow_cleanup_after_a_failure_counts_toward_the_hold(
+        self, consumer, summaries
+    ) -> None:
+        self._gated(consumer)
+        finished: list[float] = []
+
+        async def slow_release(pool, _owner) -> None:
+            if pool.startswith("indexing"):
+                await asyncio.sleep(0.2)
+            finished.append(time.perf_counter())
+
+        consumer._release_distributed_slot = slow_release
+
+        async def handler(_msg) -> AsyncGenerator[PipelineEvent, None]:
+            raise RuntimeError("handler error")
+            yield
+
+        consumer.message_handler = handler
+        result = await consumer._process_message_wrapper("s", "1-0", self._fields())
+
+        assert result is False
+        [summary] = summaries
+        assert summary["outcome"] == "failed"
+        assert summary["phases"]["held"] >= 0.2
+        assert summary["at"] >= max(finished)
+
+    @pytest.mark.asyncio
+    async def test_slow_release_after_success_counts_toward_the_hold(
+        self, consumer, summaries
+    ) -> None:
+        self._gated(consumer)
+        consumer._ack_message = AsyncMock()
+
+        async def slow_release(pool, _owner) -> None:
+            if pool.startswith("indexing"):
+                await asyncio.sleep(0.2)
+
+        consumer._release_distributed_slot = slow_release
+
+        async def handler(_msg) -> AsyncGenerator[PipelineEvent, None]:
+            yield PipelineEvent(event=IndexingEvent.INDEXING_COMPLETE, data=PipelineEventData(record_id="r1"))
+
+        consumer.message_handler = handler
+        result = await consumer._process_message_wrapper("s", "1-0", self._fields())
+
+        assert result is True
+        [summary] = summaries
+        assert summary["outcome"] == "ok"
+        assert summary["phases"]["held"] >= 0.2
+
+    @pytest.mark.asyncio
+    async def test_the_record_lease_release_after_success_counts_toward_the_hold(
+        self, consumer, summaries
+    ) -> None:
+        self._gated(consumer)
+        consumer._ack_message = AsyncMock()
+
+        async def slow_release(pool, _owner) -> None:
+            if pool.startswith("record:"):
+                await asyncio.sleep(0.2)
+
+        consumer._release_distributed_slot = slow_release
+
+        async def handler(_msg) -> AsyncGenerator[PipelineEvent, None]:
+            yield PipelineEvent(event=IndexingEvent.INDEXING_COMPLETE, data=PipelineEventData(record_id="r1"))
+
+        consumer.message_handler = handler
+        result = await consumer._process_message_wrapper("s", "1-0", self._fields())
+
+        assert result is True
+        [summary] = summaries
+        assert summary["outcome"] == "ok"
+        assert summary["phases"]["held"] >= 0.2
+
+    @pytest.mark.asyncio
+    async def test_the_summary_is_written_even_when_a_release_raises(
+        self, consumer, summaries
+    ) -> None:
+        self._gated(consumer)
+        consumer._release_distributed_slot = AsyncMock(side_effect=RuntimeError("release failed"))
+
+        async def handler(_msg) -> AsyncGenerator[PipelineEvent, None]:
+            raise ValueError("handler error")
+            yield
+
+        consumer.message_handler = handler
+        with pytest.raises(RuntimeError, match="release failed"):
+            await consumer._process_message_wrapper("s", "1-0", self._fields())
+
+        assert [s["outcome"] for s in summaries] == ["failed"]
+        assert timing.current_timeline() is None
 
 
 class TestProcessMessageWrapperWithGovernor:
@@ -1860,17 +2239,78 @@ class TestProcessMessageWrapperWithGovernor:
         governor_consumer._ack_message.assert_awaited_once()
 
     @pytest.mark.asyncio
+    async def test_a_paused_dependency_hand_back_waits_its_delay_and_is_not_a_crash_loop(
+        self, governor_consumer
+    ) -> None:
+        """However long an outage lasts, a job waiting on it is never dead-lettered for waiting."""
+
+        class DependencyPaused(concurrency.RequeueWithoutAttempt):
+            counts_toward_backstop = False
+
+        governor_consumer.running = True
+        governor_consumer.main_loop = asyncio.get_running_loop()
+        governor_consumer.retry_manager = AsyncMock()
+        governor_consumer._requeue_message = AsyncMock()
+        governor_consumer._ack_message = AsyncMock()
+
+        async def handler(_msg) -> AsyncGenerator[PipelineEvent, None]:
+            raise DependencyPaused("provider down", delay_s=42.0)
+            yield  # an async generator, like every handler
+
+        governor_consumer.message_handler = handler
+        result = await governor_consumer._process_message_wrapper("stream-a", "1-0", _valid_fields())
+
+        assert result is False
+        assert governor_consumer._requeue_message.await_args.kwargs["delay_s"] == 42.0
+        governor_consumer.retry_manager.record_delivery.assert_not_awaited()
+        governor_consumer.retry_manager.clear_deliveries.assert_awaited_once()
+        governor_consumer.retry_manager.increment_and_check.assert_not_awaited()
+        governor_consumer._ack_message.assert_awaited_once()
+
+    @pytest.mark.asyncio
+    async def test_a_repeated_pause_hand_back_is_logged_below_warning(self, governor_consumer, caplog) -> None:
+        """A job that wakes again into the same outage says so once at WARNING (its first pause); every later wake is
+        routine, or 1000 paused jobs would write 1000 warnings per wake cycle."""
+
+        class DependencyPaused(concurrency.RequeueWithoutAttempt):
+            counts_toward_backstop = False
+
+        governor_consumer.running = True
+        governor_consumer.main_loop = asyncio.get_running_loop()
+        governor_consumer.retry_manager = AsyncMock()
+        governor_consumer._requeue_message = AsyncMock()
+        governor_consumer._ack_message = AsyncMock()
+        governor_consumer._commit_offset = AsyncMock()
+        levels = iter([logging.WARNING, logging.DEBUG])
+
+        async def handler(_msg) -> AsyncGenerator[PipelineEvent, None]:
+            raise DependencyPaused("provider down", delay_s=42.0, log_level=next(levels))
+            yield  # an async generator, like every handler
+
+        governor_consumer.message_handler = handler
+        caplog.set_level(logging.DEBUG, logger=governor_consumer.logger.name)
+        for _ in range(2):
+            assert await governor_consumer._process_message_wrapper("stream-a", "1-0", _valid_fields()) is False
+        handed_back = [r.levelno for r in caplog.records if r.getMessage() == "index.end"]  # the hand-back's one line
+        assert handed_back == [logging.WARNING, logging.DEBUG]
+
+    @pytest.mark.asyncio
     async def test_admission_requeues_stop_at_the_delivery_backstop(
         self, governor_consumer, monkeypatch
     ) -> None:
         """A record that is never admitted must not append stream entries
-        forever: past the delivery backstop it stays in the PEL."""
+        forever: past the delivery backstop it is failed and acknowledged."""
         governor_consumer.running = True
         governor_consumer.main_loop = asyncio.get_running_loop()
         governor_consumer.retry_manager = AsyncMock()
         governor_consumer.retry_manager.record_delivery = AsyncMock(return_value=10)
+        governor_consumer.retry_manager.unfinished_attempts = AsyncMock(return_value=0)
+        governor_consumer.retry_manager.start_attempt = AsyncMock(return_value=0)
         governor_consumer._requeue_message = AsyncMock()
         governor_consumer._ack_message = AsyncMock()
+        sink = MagicMock()
+        sink.on_message_abandoned = AsyncMock()
+        governor_consumer.disposition_sink = sink
         gate = governor_consumer.governor.gate(Pool.LIGHT_PARSE)
         for _ in range(gate.limit):
             assert await gate.acquire()
@@ -1892,7 +2332,43 @@ class TestProcessMessageWrapperWithGovernor:
 
         assert result is False
         governor_consumer._requeue_message.assert_not_awaited()
-        governor_consumer._ack_message.assert_not_awaited()
+        sink.on_message_abandoned.assert_awaited_once()
+        governor_consumer._ack_message.assert_awaited_once_with("stream-a", "1-0")
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(("label", "repairs_queued"), [("same-bytes", 1), (None, 0)])
+    async def test_a_give_up_queues_one_membership_repair_only_for_a_same_bytes_hand_back(
+        self, governor_consumer, label, repairs_queued
+    ) -> None:
+        from app.modules.indexing.connector_off_events import SameBytesSkipPending
+        from tests.support.give_up_sink import completed_record_sink, repairs
+
+        error = SameBytesSkipPending("r1: skip") if label else concurrency.RequeueWithoutAttempt("wait")
+        sink = completed_record_sink()
+        governor_consumer.running = True
+        governor_consumer.main_loop = asyncio.get_running_loop()
+        governor_consumer.retry_manager = AsyncMock()
+        governor_consumer.retry_manager.record_delivery = AsyncMock(return_value=10)
+        governor_consumer.retry_manager.unfinished_attempts = AsyncMock(return_value=0)
+        governor_consumer.retry_manager.start_attempt = AsyncMock(return_value=0)
+        governor_consumer._requeue_message = AsyncMock()
+        governor_consumer._ack_message = AsyncMock()
+        governor_consumer.disposition_sink = sink
+
+        async def handler(_msg) -> AsyncGenerator[PipelineEvent, None]:
+            raise error
+            yield  # an async generator, like every handler
+
+        governor_consumer.message_handler = handler
+        fields = _valid_fields("updateRecord", {"recordId": "r1", "orgId": "org-1"})
+        with patch("app.services.messaging.consumer_concurrency.messaging_env") as env:
+            env.redis_max_deliveries = 10
+            env.record_processing_timeout = 5.0
+            result = await governor_consumer._process_message_wrapper("stream-a", "1-0", fields)
+
+        assert result is False
+        governor_consumer._requeue_message.assert_not_awaited()
+        assert len(repairs(sink)) == repairs_queued
 
     @pytest.mark.asyncio
     async def test_time_spent_waiting_for_a_parse_slot_does_not_count_against_the_record(
@@ -1968,20 +2444,80 @@ class TestProcessMessageWrapperWithGovernor:
 # ===================================================================
 
 
+_NOW = 1_000_000.0
+
+
+def _freeze_clock(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Stamp not-before from a frozen clock: read twice on the wall clock, a stalled runner pushed it past the window."""
+    monkeypatch.setattr("app.services.messaging.redis_streams.indexing_consumer.time", SimpleNamespace(time=lambda: _NOW))
+
+
 class TestRetryDelayBeforeSemaphore:
     @pytest.mark.asyncio
-    async def test_requeue_message_stamps_not_before(self, consumer):
+    async def test_requeue_message_stamps_not_before(self, consumer, monkeypatch):
         consumer.producer = AsyncMock()
         message = StreamMessage(eventType="newRecord", payload={"recordId": "r1"})
-        before = time.time()
+        _freeze_clock(monkeypatch)
 
         await consumer._requeue_message("stream-a", message, "stable-id", retry_count=2)
 
         consumer.producer.send_event.assert_awaited_once()
         sent_payload = consumer.producer.send_event.await_args.kwargs["payload"]
         assert sent_payload["_retry_tracking_id"] == "stable-id"
-        # retry_count=2 -> ~60s backoff
-        assert before + 59.0 <= sent_payload["_retry_not_before"] <= before + 61.0
+        assert sent_payload["_retry_not_before"] == _NOW + 60.0  # retry_count=2: a 60 s backoff
+
+    @pytest.mark.asyncio
+    async def test_requeue_message_keeps_request_id_and_org(self, consumer) -> None:
+        from app.utils.request_context import RequestContext, get_context
+
+        consumer.producer = AsyncMock()
+        seen: list[RequestContext | None] = []
+        consumer.producer.send_event.side_effect = lambda **_: seen.append(get_context())
+        message = StreamMessage(
+            eventType="newRecord", payload={"recordId": "r1"}, requestId="root-1", orgId="org-1"
+        )
+
+        await consumer._requeue_message("stream-a", message, "stable-id")
+
+        assert seen == [RequestContext(root_id="root-1", org_id="org-1")]
+
+    @pytest.mark.asyncio
+    async def test_requeue_message_holds_for_a_given_delay(self, consumer, monkeypatch) -> None:
+        consumer.producer = AsyncMock()
+        _freeze_clock(monkeypatch)
+
+        await consumer._requeue_message(
+            "stream-a", StreamMessage(eventType="stageJob", payload={"jobId": "j1"}), "stable-id",
+            retry_count=0, delay_s=90.0,
+        )
+
+        sent_payload = consumer.producer.send_event.await_args.kwargs["payload"]
+        assert sent_payload["_retry_not_before"] == _NOW + 90.0
+
+    @pytest.mark.asyncio
+    async def test_requeue_is_signed_afresh_under_the_message_org(self, consumer, monkeypatch) -> None:
+        from app.core import envelope, org_context
+
+        key = envelope.derive_key("requeue-secret")
+        envelope.configure(None, key)
+        monkeypatch.setenv("ENVELOPE_SIGN", "true")
+        sent = []
+
+        async def send_event(topic, event_type, payload) -> None:
+            sent.append(envelope.sign_message(topic, {"eventType": event_type, "payload": payload}))
+
+        consumer.producer = AsyncMock()
+        consumer.producer.send_event.side_effect = send_event
+        ctx = org_context.OrgContext("org_a", None, "service", "envelope", "r")
+        message = StreamMessage(eventType="newRecord", payload={"orgId": "org_a", "recordId": "r1"}, org_ctx=ctx)
+        try:
+            assert org_context._ctx.get() is None  # the handler's bind is gone by the time a retry is queued
+            await consumer._requeue_message("stream-a", message, "stable-id", retry_count=1)
+            # signed with a fresh issuedAt, so it is inside the accepted window however old the original was
+            opened = await envelope.open_envelope("stream-a", sent[0], keys=(key,), required=True)
+            assert opened.ctx.org_id == "org_a" and opened.message["payload"]["_retry_tracking_id"] == "stable-id"
+        finally:
+            envelope.configure(None)
 
     @pytest.mark.asyncio
     async def test_requeue_requires_producer(self, consumer):
@@ -2293,8 +2829,8 @@ class TestDrainPending:
     async def test_drain_phase2_reclaims_ownership_before_dispatch(self, consumer):
         """Phase 2 uses read-only XPENDING + XRANGE, so the entry's idle
         timer is never reset by the scan.  Before dispatching, the consumer
-        must XCLAIM JUSTID min_idle_time=0 to close the window where a peer
-        could XAUTOCLAIM the entry."""
+        reasserts ownership (XCLAIM JUSTID, only if still its own) to close
+        the window where a peer could XAUTOCLAIM the entry."""
         consumer.running = True
         consumer.redis = AsyncMock()
         consumer.redis.xautoclaim = AsyncMock(return_value=("0-0", [], []))
@@ -2314,12 +2850,14 @@ class TestDrainPending:
         ):
             await consumer._drain_pending()
 
-        # XCLAIM JUSTID must have been called for the recovered entry.
-        consumer.redis.xclaim.assert_awaited()
-        call_kwargs = consumer.redis.xclaim.await_args.kwargs
-        assert call_kwargs["message_ids"] == ["9-0"]
-        assert call_kwargs["justid"] is True
-        assert call_kwargs["min_idle_time"] == 0
+        # Ownership reasserted (XCLAIM JUSTID) by the check-and-claim script,
+        # for the recovered entry and this consumer.
+        consumer.redis.eval.assert_awaited()
+        script, keys, stream, group, name, message_id = consumer.redis.eval.await_args.args
+        assert "XCLAIM" in script and "JUSTID" in script
+        assert (keys, stream, group, name, message_id) == (
+            1, consumer.config.topics[0], consumer.config.group_id, consumer.consumer_name, "9-0"
+        )
 
 
 # ===================================================================
@@ -2460,22 +2998,13 @@ class TestExceedsMaxRetries:
         assert result is False
 
     @pytest.mark.asyncio
-    async def test_backstop_fires_when_retry_manager_present_but_app_counter_lags(
-        self, consumer
-    ):
-        """Regression test for #2992: a poison message must still dead-letter via
-        the Redis-native times_delivered backstop even when a RetryManager is
-        configured (the production case) and its app-tracked failure count
-        hasn't reached the threshold — e.g. because the process crashed before
-        ever incrementing it. Before the fix, the RetryManager branch always
-        returned early and this backstop was unreachable dead code.
-
-        Uses a current message_id distinct from the stable retry-tracking id
-        (as a re-queued entry would carry) to prove the backstop clears retry
-        state under the stable id, not the current Redis message_id.
-        """
+    async def test_with_a_retry_tracker_times_delivered_drops_nothing(self, consumer):
+        """#2992's poison loop (a record that kills the process before any
+        failure is counted) is bounded by unfinished attempts now. Redis's
+        times_delivered also counts every claim after a restart, of entries
+        that never ran, so it no longer dead-letters anything."""
         consumer.retry_manager = AsyncMock()
-        consumer.retry_manager.get_count.return_value = 1  # app counter lagging
+        consumer.retry_manager.get_count.return_value = 1
         consumer.redis = AsyncMock()
         consumer.redis.xpending_range = AsyncMock(
             return_value=[{"times_delivered": 11}]
@@ -2487,19 +3016,14 @@ class TestExceedsMaxRetries:
         ) as mock_env:
             mock_env.max_delivery_attempts = 10
             mock_env.redis_max_deliveries = 11
-            mock_env.max_pending_indexing_tasks = 100
-            mock_env.max_concurrent_parsing = 5
-            mock_env.max_concurrent_indexing = 10
             result = await consumer._should_dead_letter(
                 "topic-a", "2-0", stable_message_id="stable-1"
             )
 
-        assert result is True
-        consumer.redis.xack.assert_awaited_once_with(
-            "topic-a", consumer.config.group_id, "2-0"
-        )
+        assert result is False
+        consumer.redis.xack.assert_not_awaited()
+        consumer.redis.xpending_range.assert_not_awaited()
         consumer.retry_manager.get_count.assert_awaited_once_with("stable-1")
-        consumer.retry_manager.clear.assert_awaited_once_with("stable-1")
 
     @pytest.mark.asyncio
     async def test_app_counter_alone_still_dead_letters_with_retry_manager(
@@ -2530,12 +3054,7 @@ class TestExceedsMaxRetries:
         consumer.redis.xpending_range.assert_not_awaited()
 
     @pytest.mark.asyncio
-    async def test_backstop_fires_when_app_counter_lookup_raises(self, consumer):
-        """A RetryManager lookup error must not skip the times_delivered
-        backstop: it used to share a try/except with the backstop, so an
-        exception from the app-tracked count check returned False before
-        ever reaching xpending_range, even though the backstop doesn't
-        depend on that lookup succeeding."""
+    async def test_a_failed_lookup_of_the_failure_count_leaves_the_entry_pending(self, consumer):
         consumer.retry_manager = AsyncMock()
         consumer.retry_manager.get_count = AsyncMock(
             side_effect=Exception("redis down")
@@ -2551,15 +3070,10 @@ class TestExceedsMaxRetries:
         ) as mock_env:
             mock_env.max_delivery_attempts = 10
             mock_env.redis_max_deliveries = 11
-            mock_env.max_pending_indexing_tasks = 100
-            mock_env.max_concurrent_parsing = 5
-            mock_env.max_concurrent_indexing = 10
             result = await consumer._should_dead_letter("topic-a", "1-0")
 
-        assert result is True
-        consumer.redis.xack.assert_awaited_once_with(
-            "topic-a", consumer.config.group_id, "1-0"
-        )
+        assert result is False
+        consumer.redis.xack.assert_not_awaited()
 
     @pytest.mark.asyncio
     async def test_backstop_does_not_abandon_while_a_sibling_delivery_is_in_flight(
@@ -2705,11 +3219,13 @@ class TestConsumeLoop:
 
         with patch.object(consumer, "_drain_pending", new_callable=AsyncMock):
             with patch.object(consumer, "_dispatch_budget", side_effect=mock_budget):
-                with patch("asyncio.sleep", new_callable=AsyncMock) as mock_sleep:
+                with patch.object(
+                    consumer, "_IndexingRedisStreamsConsumer__wait_for_finish", new_callable=AsyncMock
+                ) as wait_for_finish:
                     await consumer._consume_loop()
 
-        # Backpressure engaged on first iteration -> sleep(0.5)
-        mock_sleep.assert_any_call(0.5)
+        # Backpressure engaged on the first iteration -> it waits for a finish, at most the backpressure wait
+        wait_for_finish.assert_awaited_once_with(indexing_consumer_module._BACKPRESSURE_WAIT_SECONDS)
 
     @pytest.mark.asyncio
     async def test_backpressure_flag_toggles(self, consumer):
@@ -2738,7 +3254,12 @@ class TestConsumeLoop:
 
         with patch.object(consumer, "_drain_pending", new_callable=AsyncMock):
             with patch.object(consumer, "_dispatch_budget", side_effect=mock_budget):
-                with patch("asyncio.sleep", new_callable=AsyncMock):
+                with (
+                    patch("asyncio.sleep", new_callable=AsyncMock),
+                    patch.object(
+                        consumer, "_IndexingRedisStreamsConsumer__wait_for_finish", AsyncMock(return_value=False)
+                    ),
+                ):
                     await consumer._consume_loop()
 
     @pytest.mark.asyncio
@@ -2926,7 +3447,7 @@ class TestWaitOutBackpressure:
     @pytest.mark.asyncio
     async def test_not_paused_returns_immediately(self, consumer):
         coordinator = MagicMock()
-        coordinator.is_paused.return_value = False
+        coordinator.pause_remaining.return_value = 0.0
         consumer.backpressure_coordinator = coordinator
 
         with patch("asyncio.sleep", new_callable=AsyncMock) as mock_sleep:
@@ -2940,13 +3461,12 @@ class TestWaitOutBackpressure:
         returning — this is what actually stops XREADGROUP from running."""
         coordinator = MagicMock()
         coordinator.paused_services = frozenset({"ParsingService"})
-        coordinator.pause_remaining.return_value = 3.0
-        paused_calls = [True, True, False]
-        coordinator.is_paused.side_effect = lambda: paused_calls.pop(0)
+        slept: list[float] = []
+        coordinator.pause_remaining.side_effect = lambda **_: 0.0 if len(slept) >= 2 else 3.0
         consumer.backpressure_coordinator = coordinator
         consumer.running = True
 
-        with patch("asyncio.sleep", new_callable=AsyncMock) as mock_sleep:
+        with patch("asyncio.sleep", new_callable=AsyncMock, side_effect=slept.append) as mock_sleep:
             await consumer._wait_out_backpressure()
 
         assert mock_sleep.await_count == 2
@@ -2960,7 +3480,6 @@ class TestWaitOutBackpressure:
         coordinator = MagicMock()
         coordinator.paused_services = frozenset({"ParsingService"})
         coordinator.pause_remaining.return_value = 300.0
-        coordinator.is_paused.return_value = True
         consumer.backpressure_coordinator = coordinator
         consumer.running = True
 

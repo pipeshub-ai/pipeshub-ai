@@ -1,10 +1,23 @@
 import json
 import logging
 import uuid
+from collections.abc import Iterator
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 from fastapi import HTTPException
+
+from app.utils.user_messages import action_failed
+from tests.support.bound_org import bind_test_org
+from tests.support.edition import (
+    org_wide_service_account_agents,  # noqa: F401 - fixture
+)
+
+
+@pytest.fixture(autouse=True)
+def _bound_org() -> Iterator[str]:
+    """``authMiddleware`` binds the caller's org; these tests call the route functions directly, as that caller."""
+    yield from bind_test_org("o1")
 
 
 class TestParseKnowledgeSourcesEdgeCases:
@@ -14,11 +27,11 @@ class TestParseKnowledgeSourcesEdgeCases:
         result = _parse_knowledge_sources(raw)
         assert result["c1"]["filters"] == {"types": ["doc"]}
 
-    def test_filters_as_invalid_json_string(self):
-        from app.api.routes.agent import _parse_knowledge_sources
+    def test_filters_as_invalid_json_string_are_refused(self):
+        from app.api.routes.agent import InvalidRequestError, _parse_knowledge_sources
         raw = [{"connectorId": "c1", "filters": "not json"}]
-        result = _parse_knowledge_sources(raw)
-        assert result["c1"]["filters"] == {}
+        with pytest.raises(InvalidRequestError, match="cannot be read"):
+            _parse_knowledge_sources(raw)
 
     def test_missing_connector_id(self):
         from app.api.routes.agent import _parse_knowledge_sources
@@ -245,12 +258,12 @@ class TestParseRequestBody:
         assert result == {"name": "test"}
 
     def test_empty_body(self):
-        from app.api.routes.agent import _parse_request_body, InvalidRequestError
+        from app.api.routes.agent import InvalidRequestError, _parse_request_body
         with pytest.raises(InvalidRequestError):
             _parse_request_body(b"")
 
     def test_invalid_json(self):
-        from app.api.routes.agent import _parse_request_body, InvalidRequestError
+        from app.api.routes.agent import InvalidRequestError, _parse_request_body
         with pytest.raises(InvalidRequestError):
             _parse_request_body(b"not json")
 
@@ -283,8 +296,8 @@ class TestCreateToolsetEdges:
         gp.batch_upsert_nodes = AsyncMock(side_effect=Exception("db err"))
         toolsets = {"jira": {"displayName": "Jira", "type": "app", "tools": [], "instanceId": None, "instanceName": None}}
         user_info = {"userId": "u1"}
-        created, failed = await _create_toolset_edges("ak1", toolsets, user_info, "uk1", gp, log)
-        assert len(failed) == 1
+        with pytest.raises(Exception, match="db err"):
+            await _create_toolset_edges("ak1", toolsets, user_info, "uk1", gp, log)
 
 
 class TestCreateKnowledgeEdges:
@@ -420,278 +433,76 @@ class TestIsWebSearchEnabled:
         from app.api.routes.agent import _is_web_search_enabled
         assert _is_web_search_enabled([]) is False
 
+    def test_universal_agent_ignores_tool_list(self) -> None:
+        from app.api.routes.agent import _is_web_search_enabled
+        assert _is_web_search_enabled(["jira.search"], is_universal_agent=True) is True
+        assert _is_web_search_enabled([], is_universal_agent=True) is True
 
-# ============================================================================
-# _resolve_default_web_search_config — lines 926-958
-# ============================================================================
 
-
-class TestResolveDefaultWebSearchConfig:
-    @pytest.mark.asyncio
-    async def test_config_exception_returns_none(self):
-        from app.api.routes.agent import _resolve_default_web_search_config
-        cs = AsyncMock()
-        cs.get_config = AsyncMock(side_effect=RuntimeError("fail"))
-        result = await _resolve_default_web_search_config(cs, MagicMock())
-        assert result is None
+class TestServiceAgentKnowledgeUserId:
+    """A service-account agent's knowledge is searched as its creator when it is unbound, and only as an
+    identity of the caller's own organisation."""
 
     @pytest.mark.asyncio
-    async def test_no_providers_falls_back_to_duckduckgo(self):
-        """A brand-new org with an empty `providers` list must still default
-        to DuckDuckGo, matching the Node.js layer's implicit-default
-        behavior -- not silently disable web_search."""
-        from app.api.routes.agent import _resolve_default_web_search_config
-        cs = AsyncMock()
-        cs.get_config = AsyncMock(return_value={"providers": []})
-        result = await _resolve_default_web_search_config(cs, MagicMock())
-        assert result == {"provider": "duckduckgo", "configuration": {}}
+    async def test_missing_created_by(self) -> None:
+        from app.api.routes.agent import _service_agent_knowledge_user_id
 
-    @pytest.mark.asyncio
-    async def test_no_default_falls_back_duckduckgo(self):
-        from app.api.routes.agent import _resolve_default_web_search_config
-        cs = AsyncMock()
-        cs.get_config = AsyncMock(return_value={
-            "providers": [{"provider": "serper", "isDefault": False}]
-        })
-        result = await _resolve_default_web_search_config(cs, MagicMock())
-        assert result == {"provider": "duckduckgo", "configuration": {}}
-
-    @pytest.mark.asyncio
-    async def test_valid_default_provider(self):
-        from app.api.routes.agent import _resolve_default_web_search_config
-        cs = AsyncMock()
-        cs.get_config = AsyncMock(return_value={
-            "providers": [{"provider": "serper", "isDefault": True, "configuration": {"apiKey": "k"}}]
-        })
-        result = await _resolve_default_web_search_config(cs, MagicMock())
-        assert result["provider"] == "serper"
-        assert result["configuration"]["apiKey"] == "k"
-
-    @pytest.mark.asyncio
-    async def test_invalid_default_provider_returns_none(self):
-        from app.api.routes.agent import _resolve_default_web_search_config
-        cs = AsyncMock()
-        cs.get_config = AsyncMock(return_value={
-            "providers": [{"provider": "unknown_provider", "isDefault": True}]
-        })
-        result = await _resolve_default_web_search_config(cs, MagicMock())
-        assert result is None
-
-    @pytest.mark.asyncio
-    async def test_non_dict_configuration_coerced(self):
-        from app.api.routes.agent import _resolve_default_web_search_config
-        cs = AsyncMock()
-        cs.get_config = AsyncMock(return_value={
-            "providers": [{"provider": "tavily", "isDefault": True, "configuration": "bad"}]
-        })
-        result = await _resolve_default_web_search_config(cs, MagicMock())
-        assert result["provider"] == "tavily"
-        assert result["configuration"] == {}
-
-
-# ============================================================================
-# _resolve_web_search_tool_config — lines 970-1009
-# ============================================================================
-
-
-class TestResolveWebSearchToolConfig:
-    @pytest.mark.asyncio
-    async def test_no_provider_returns_none(self):
-        from app.api.routes.agent import _resolve_web_search_tool_config
-        result = await _resolve_web_search_tool_config(None, AsyncMock(), MagicMock())
-        assert result is None
-
-    @pytest.mark.asyncio
-    async def test_config_exception_returns_fallback(self):
-        from app.api.routes.agent import _resolve_web_search_tool_config
-        cs = AsyncMock()
-        cs.get_config = AsyncMock(side_effect=RuntimeError("fail"))
-        result = await _resolve_web_search_tool_config("serper", cs, MagicMock())
-        assert result == {"provider": "serper", "configuration": {}}
-
-    @pytest.mark.asyncio
-    async def test_provider_not_in_list(self):
-        from app.api.routes.agent import _resolve_web_search_tool_config
-        cs = AsyncMock()
-        cs.get_config = AsyncMock(return_value={
-            "providers": [{"provider": "tavily", "configuration": {"key": "v"}}]
-        })
-        result = await _resolve_web_search_tool_config("serper", cs, MagicMock())
-        assert result == {"provider": "serper", "configuration": {}}
-
-    @pytest.mark.asyncio
-    async def test_provider_found_with_config(self):
-        from app.api.routes.agent import _resolve_web_search_tool_config
-        cs = AsyncMock()
-        cs.get_config = AsyncMock(return_value={
-            "providers": [{"provider": "serper", "configuration": {"apiKey": "k1"}}]
-        })
-        result = await _resolve_web_search_tool_config("serper", cs, MagicMock())
-        assert result["provider"] == "serper"
-        assert result["configuration"]["apiKey"] == "k1"
-
-    @pytest.mark.asyncio
-    async def test_non_dict_configuration_coerced(self):
-        from app.api.routes.agent import _resolve_web_search_tool_config
-        cs = AsyncMock()
-        cs.get_config = AsyncMock(return_value={
-            "providers": [{"provider": "exa", "configuration": "bad"}]
-        })
-        result = await _resolve_web_search_tool_config("exa", cs, MagicMock())
-        assert result == {"provider": "exa", "configuration": {}}
-
-
-# ============================================================================
-# _resolve_service_account_caller_identity — lines 258-276
-# ============================================================================
-
-
-class TestResolveServiceAccountCallerIdentity:
-    @pytest.mark.asyncio
-    async def test_explicit_caller_fields(self):
-        from app.api.routes.agent import _resolve_service_account_caller_identity
-        chat_query = MagicMock()
-        chat_query.callerDisplayName = "Alice"
-        chat_query.callerEmail = "alice@co.com"
-        enriched = {"userId": "u1", "email": "sa@bot.com"}
-
-        with patch("app.api.routes.agent._merge_end_user_into_service_account_user_info",
-                   return_value={"userId": "u1", "email": "alice@co.com", "fullName": "Alice"}):
-            result = await _resolve_service_account_caller_identity(
-                enriched, chat_query, {"userId": "u1"}, AsyncMock(), MagicMock()
-            )
-        assert result["fullName"] == "Alice"
-
-    @pytest.mark.asyncio
-    async def test_lookup_from_user_doc(self):
-        from app.api.routes.agent import _resolve_service_account_caller_identity
-        chat_query = MagicMock()
-        chat_query.callerDisplayName = None
-        chat_query.callerEmail = None
-        enriched = {"userId": "u1"}
-        gp = AsyncMock()
-
-        with patch("app.api.routes.agent._get_user_document", new_callable=AsyncMock,
-                   return_value={"fullName": "Bob", "email": "bob@co.com"}), \
-             patch("app.api.routes.agent._merge_end_user_into_service_account_user_info",
-                   return_value={"userId": "u1", "fullName": "Bob"}):
-            result = await _resolve_service_account_caller_identity(
-                enriched, chat_query, {"userId": "u1"}, gp, MagicMock()
-            )
-        assert result["fullName"] == "Bob"
-
-    @pytest.mark.asyncio
-    async def test_lookup_fails_returns_unchanged(self):
-        from app.api.routes.agent import _resolve_service_account_caller_identity
-        chat_query = MagicMock()
-        chat_query.callerDisplayName = None
-        chat_query.callerEmail = None
-        enriched = {"userId": "u1"}
-
-        with patch("app.api.routes.agent._get_user_document", new_callable=AsyncMock,
-                   side_effect=RuntimeError("fail")):
-            result = await _resolve_service_account_caller_identity(
-                enriched, chat_query, {"userId": "u1"}, AsyncMock(), MagicMock()
-            )
-        assert result is enriched
-
-    @pytest.mark.asyncio
-    async def test_no_user_id_skips_lookup(self):
-        from app.api.routes.agent import _resolve_service_account_caller_identity
-        chat_query = MagicMock()
-        chat_query.callerDisplayName = None
-        chat_query.callerEmail = None
-        enriched = {"userId": "u1"}
-
-        result = await _resolve_service_account_caller_identity(
-            enriched, chat_query, {}, AsyncMock(), MagicMock()
-        )
-        assert result is enriched
-
-
-# ============================================================================
-# _enrich_user_info_for_service_account_agent_chat — lines 772, 780, 786-790
-# ============================================================================
-
-
-class TestEnrichUserInfoForServiceAccountChat:
-    @pytest.mark.asyncio
-    async def test_missing_created_by(self):
-        from app.api.routes.agent import _enrich_user_info_for_service_account_agent_chat
         with pytest.raises(HTTPException) as exc_info:
-            await _enrich_user_info_for_service_account_agent_chat(
-                {}, AsyncMock(), MagicMock(), "o1"
-            )
-        assert exc_info.value.status_code == 500
-        assert "createdBy" in exc_info.value.detail
+            await _service_agent_knowledge_user_id({}, AsyncMock(), MagicMock(), "o1")
+        assert (exc_info.value.status_code, exc_info.value.detail) == (500, action_failed("run this agent"))
 
     @pytest.mark.asyncio
-    async def test_creator_doc_not_found(self):
-        from app.api.routes.agent import _enrich_user_info_for_service_account_agent_chat
+    async def test_creator_doc_not_found(self) -> None:
+        from app.api.routes.agent import _service_agent_knowledge_user_id
+
         gp = AsyncMock()
         gp.get_document = AsyncMock(return_value=None)
         with pytest.raises(HTTPException) as exc_info:
-            await _enrich_user_info_for_service_account_agent_chat(
-                {"createdBy": "ck1"}, gp, MagicMock(), "o1"
-            )
-        assert exc_info.value.status_code == 500
+            await _service_agent_knowledge_user_id({"createdBy": "ck1"}, gp, MagicMock(), "o1")
+        assert exc_info.value.status_code == 403
         assert "creator" in exc_info.value.detail.lower()
 
     @pytest.mark.asyncio
-    async def test_creator_doc_no_user_id(self):
-        from app.api.routes.agent import _enrich_user_info_for_service_account_agent_chat
+    async def test_creator_doc_no_user_id(self) -> None:
+        from app.api.routes.agent import _service_agent_knowledge_user_id
+
         gp = AsyncMock()
-        gp.get_document = AsyncMock(return_value={"email": "a@b.com"})
+        gp.get_document = AsyncMock(return_value={"orgId": "o1", "email": "a@b.com"})
         with pytest.raises(HTTPException) as exc_info:
-            await _enrich_user_info_for_service_account_agent_chat(
-                {"createdBy": "ck1"}, gp, MagicMock(), "o1"
-            )
-        assert exc_info.value.status_code == 500
-        assert "userId" in exc_info.value.detail
+            await _service_agent_knowledge_user_id({"createdBy": "ck1"}, gp, MagicMock(), "o1")
+        assert (exc_info.value.status_code, exc_info.value.detail) == (500, action_failed("run this agent"))
 
     @pytest.mark.asyncio
-    async def test_success(self):
-        from app.api.routes.agent import _enrich_user_info_for_service_account_agent_chat
+    async def test_an_unbound_agent_reads_as_its_creator(self) -> None:
+        from app.api.routes.agent import _service_agent_knowledge_user_id
+
         gp = AsyncMock()
-        gp.get_document = AsyncMock(return_value={
-            "userId": "u1", "orgId": "o1", "email": "creator@co.com"
-        })
-        with patch("app.api.routes.agent._enrich_user_info", new_callable=AsyncMock,
-                   return_value={"userId": "u1", "email": "creator@co.com"}):
-            result = await _enrich_user_info_for_service_account_agent_chat(
-                {"createdBy": "ck1"}, gp, MagicMock(), "o1"
-            )
-        assert result["userId"] == "u1"
+        gp.get_document = AsyncMock(return_value={"userId": "u1", "orgId": "o1", "email": "creator@co.com"})
+        assert await _service_agent_knowledge_user_id({"createdBy": "ck1"}, gp, MagicMock(), "o1") == "u1"
 
     @pytest.mark.asyncio
-    async def test_rejects_caller_from_another_org(self):
+    async def test_rejects_caller_from_another_org(self) -> None:
         from app.api.routes.agent import (
             AgentNotFoundError,
-            _enrich_user_info_for_service_account_agent_chat,
+            _service_agent_knowledge_user_id,
         )
+
         gp = AsyncMock()
-        gp.get_document = AsyncMock(return_value={
-            "userId": "u1", "orgId": "org-a", "email": "creator@co.com"
-        })
+        gp.get_document = AsyncMock(return_value={"userId": "u1", "orgId": "org-a", "email": "creator@co.com"})
         with pytest.raises(AgentNotFoundError):
-            await _enrich_user_info_for_service_account_agent_chat(
-                {"createdBy": "ck1", "_key": "sa-1"}, gp, MagicMock(), "org-b"
-            )
+            await _service_agent_knowledge_user_id({"createdBy": "ck1", "_key": "sa-1"}, gp, MagicMock(), "org-b")
 
     @pytest.mark.asyncio
-    async def test_rejects_creator_missing_org(self):
+    async def test_rejects_creator_missing_org(self) -> None:
         from app.api.routes.agent import (
             AgentNotFoundError,
-            _enrich_user_info_for_service_account_agent_chat,
+            _service_agent_knowledge_user_id,
         )
+
         gp = AsyncMock()
-        gp.get_document = AsyncMock(return_value={
-            "userId": "u1", "email": "creator@co.com"
-        })
+        gp.get_document = AsyncMock(return_value={"userId": "u1", "email": "creator@co.com"})
         with pytest.raises(AgentNotFoundError):
-            await _enrich_user_info_for_service_account_agent_chat(
-                {"createdBy": "ck1"}, gp, MagicMock(), "o1"
-            )
+            await _service_agent_knowledge_user_id({"createdBy": "ck1"}, gp, MagicMock(), "o1")
 
 
 # ============================================================================
@@ -905,11 +716,12 @@ class TestGetAssistantAgent:
 # ============================================================================
 
 
+@pytest.mark.usefixtures("org_wide_service_account_agents")
 class TestUpdateAgentServiceAccountGuards:
     @pytest.mark.asyncio
     async def test_no_reasoning_model(self):
         """Line 2621-2622 — missing reasoning model."""
-        from app.api.routes.agent import update_agent, InvalidRequestError
+        from app.api.routes.agent import InvalidRequestError, update_agent
         request = MagicMock()
         request.body = AsyncMock(return_value=json.dumps({
             "models": [{"modelKey": "mk1", "isReasoning": False}],
@@ -929,7 +741,7 @@ class TestUpdateAgentServiceAccountGuards:
     @pytest.mark.asyncio
     async def test_sa_downgrade_blocked(self):
         """Line 2648 — SA → regular blocked."""
-        from app.api.routes.agent import update_agent, InvalidRequestError
+        from app.api.routes.agent import InvalidRequestError, update_agent
         request = MagicMock()
         request.body = AsyncMock(return_value=json.dumps({
             "isServiceAccount": False,
@@ -966,7 +778,7 @@ class TestUpdateAgentServiceAccountGuards:
             "logger": MagicMock(),
         }
         services["graph_provider"].check_agent_permission = AsyncMock(
-            return_value={"can_edit": True}
+            return_value={"can_edit": True, "can_share": True, "user_role": "OWNER"}
         )
         services["graph_provider"].get_agent = AsyncMock(
             return_value={"isServiceAccount": False, "shareWithOrg": False}
@@ -1014,7 +826,7 @@ class TestUpdateAgentServiceAccountGuards:
     @pytest.mark.asyncio
     async def test_sa_cannot_unshare(self):
         """Line 2682-2686 — SA agent cannot disable org sharing."""
-        from app.api.routes.agent import update_agent, InvalidRequestError
+        from app.api.routes.agent import InvalidRequestError, update_agent
         request = MagicMock()
         request.body = AsyncMock(return_value=json.dumps({
             "shareWithOrg": False,
@@ -1046,8 +858,8 @@ class TestUpdateAgentServiceAccountGuards:
 
 class TestDeleteAgentServiceAccountCleanup:
     @pytest.mark.asyncio
-    async def test_sa_refresh_task_cancellation(self):
-        """Lines 3053-3074 — cancel refresh tasks for SA agent."""
+    async def test_sa_sign_ins_are_cancelled_and_deleted(self) -> None:
+        """A service-account agent's toolset sign-ins stop refreshing and are deleted; others stay."""
         from app.api.routes.agent import delete_agent
         request = MagicMock()
 
@@ -1076,13 +888,35 @@ class TestDeleteAgentServiceAccountCleanup:
         with patch("app.api.routes.agent.get_services", new_callable=AsyncMock, return_value=services), \
              patch("app.api.routes.agent._get_user_context", return_value={"userId": "u1", "orgId": "o1"}), \
              patch("app.api.routes.agent._get_user_document", new_callable=AsyncMock, return_value={"_key": "uk1"}), \
-             patch.dict("sys.modules", {
-                 "app.connectors.core.base.token_service.startup_service": MagicMock(startup_service=mock_startup),
-             }):
+             patch("app.connectors.core.base.token_service.startup_service.startup_service", mock_startup):
             result = await delete_agent(request, "a1")
 
         assert result.status_code == 200
         mock_refresh.cancel_refresh_task.assert_called_once_with("/services/toolsets/inst1/a1")
+        deleted = [c.args[0] for c in services["config_service"].delete_config.await_args_list]
+        assert "/services/toolsets/inst1/a1" in deleted
+        assert "/services/toolsets/inst2/other" not in deleted
+        assert json.loads(result.body)["deleted"]["toolsetCredentials"] == 1
+
+    @pytest.mark.asyncio
+    async def test_non_sa_agent_touches_no_sign_ins(self) -> None:
+        from app.api.routes.agent import delete_agent
+
+        services = {"graph_provider": AsyncMock(), "config_service": AsyncMock(), "logger": MagicMock()}
+        services["graph_provider"].check_agent_permission = AsyncMock(return_value={"can_delete": True})
+        services["graph_provider"].get_agent = AsyncMock(return_value={"isServiceAccount": False, "_key": "a1"})
+        services["graph_provider"].begin_transaction = AsyncMock(return_value="txn1")
+        services["graph_provider"].delete_agent = AsyncMock(return_value=True)
+        services["graph_provider"].commit_transaction = AsyncMock()
+
+        with patch("app.api.routes.agent.get_services", new_callable=AsyncMock, return_value=services), \
+             patch("app.api.routes.agent._get_user_context", return_value={"userId": "u1", "orgId": "o1"}), \
+             patch("app.api.routes.agent._get_user_document", new_callable=AsyncMock, return_value={"_key": "uk1"}):
+            result = await delete_agent(MagicMock(), "a1")
+
+        assert result.status_code == 200
+        services["config_service"].list_keys_in_directory.assert_not_awaited()
+        services["config_service"].delete_config.assert_not_awaited()
 
     @pytest.mark.asyncio
     async def test_generic_exception_rollback(self):
@@ -1110,7 +944,9 @@ class TestDeleteAgentServiceAccountCleanup:
              patch("app.api.routes.agent._get_user_document", new_callable=AsyncMock, return_value={"_key": "uk1"}):
             with pytest.raises(HTTPException) as exc_info:
                 await delete_agent(request, "a1")
-            assert exc_info.value.status_code == 400
+            # Our failure, not the caller's: a 500 raised from it, which the request's line classes.
+            assert exc_info.value.status_code == 500
+            assert isinstance(exc_info.value.__cause__, RuntimeError)
 
         services["graph_provider"].rollback_transaction.assert_called_once()
 
@@ -1156,7 +992,8 @@ class TestBuildPriorRoutingMessages:
         mock_mod = MagicMock(resolve_attachment_blocks_simple=MagicMock(return_value=[{"type": "text", "text": "pdf content"}]))
         with patch.dict("sys.modules", {"app.utils.attachment_utils": mock_mod}):
             result = await _build_prior_routing_messages(query_info, blob_store, "o1", True)
-        assert len(result) == 1
+        # The open question, then the placeholder that closes it before the current request.
+        assert len(result) == 2
 
     @pytest.mark.asyncio
     async def test_user_query_attachment_no_vrid_skipped(self):
@@ -1172,7 +1009,8 @@ class TestBuildPriorRoutingMessages:
             ]
         }
         result = await _build_prior_routing_messages(query_info, AsyncMock(), "o1", True)
-        assert len(result) == 1
+        # The open question, then the placeholder that closes it before the current request.
+        assert len(result) == 2
 
     @pytest.mark.asyncio
     async def test_user_query_image_attachment_multimodal(self):
@@ -1200,7 +1038,8 @@ class TestBuildPriorRoutingMessages:
             "app.utils.attachment_utils": mock_attachment_utils,
         }):
             result = await _build_prior_routing_messages(query_info, blob_store, "o1", True)
-        assert len(result) == 1
+        # The open question, then the placeholder that closes it before the current request.
+        assert len(result) == 2
 
     @pytest.mark.asyncio
     async def test_attachment_exception_swallowed(self):
@@ -1218,7 +1057,8 @@ class TestBuildPriorRoutingMessages:
             ]
         }
         result = await _build_prior_routing_messages(query_info, blob_store, "o1", True)
-        assert len(result) == 1
+        # The open question, then the placeholder that closes it before the current request.
+        assert len(result) == 2
 
 
 
@@ -1235,8 +1075,9 @@ class TestMarkDeprecatedToolsEdgeCases:
 
     def test_noop_on_normal_agent(self):
         """No-op must not mutate the agent or raise."""
-        from app.api.routes.agent import _mark_deprecated_tools
         import copy
+
+        from app.api.routes.agent import _mark_deprecated_tools
         agent = {"toolsets": [{"tools": [
             {"fullName": "jira.search"},
             {"fullName": "old.tool"},
@@ -1280,7 +1121,7 @@ class TestGetAgentTemplatesEdgeCases:
              patch("app.api.routes.agent._get_user_document", new_callable=AsyncMock, return_value={"_key": "uk1"}):
             with pytest.raises(HTTPException) as exc_info:
                 await get_agent_templates(request)
-            assert exc_info.value.status_code == 400
+            assert exc_info.value.status_code == 500
 
 
 # ============================================================================
@@ -1307,7 +1148,8 @@ class TestCreateAgentInstanceFields:
 
         services = {
             "graph_provider": AsyncMock(),
-            "config_service": AsyncMock(),
+            # The instance the agent attaches, in the org list the save checks against.
+            "config_service": AsyncMock(get_config=AsyncMock(return_value=[{"_id": "inst1", "orgId": "o1"}])),
             "logger": MagicMock(),
         }
         services["graph_provider"].begin_transaction = AsyncMock(return_value="txn1")

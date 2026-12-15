@@ -25,7 +25,10 @@ from app.connectors.sources.web.connector import (
 from app.connectors.sources.web.fetch_strategy import (
     FetchResponse,
     build_stealth_headers,
+    unsafe_address_response,
 )
+from app.connectors.core.base.connector.connector_service import ConnectorInitError
+from app.connectors.core.base.error.stream_errors import connection_failure
 from app.models.entities import RecordType
 from app.connectors.core.registry.filters import (
     FilterCollection,
@@ -33,30 +36,10 @@ from app.connectors.core.registry.filters import (
     SyncFilterKey,
 )
 from app.connectors.sources.web.connector import (
-    DOCUMENT_MIME_TYPES,
-    IMAGE_MIME_TYPES,
-    RecordUpdate,
-    RetryUrl,
-    Status,
-    WebApp,
-    WebConnector,
     _bytes_async_gen,
 )
-from app.connectors.sources.web.fetch_strategy import FetchResponse
 import base64
 from bs4 import BeautifulSoup
-from app.connectors.sources.web.connector import (
-    DOCUMENT_MIME_TYPES,
-    IMAGE_MIME_TYPES,
-    MAX_RETRIES,
-    RETRYABLE_STATUS_CODES,
-    RecordUpdate,
-    RetryUrl,
-    Status,
-    WebApp,
-    WebConnector,
-    _bytes_async_gen,
-)
 
 
 # ---------------------------------------------------------------------------
@@ -74,6 +57,7 @@ def _make_connector():
     data_entities_processor.on_new_record_groups = AsyncMock()
     data_entities_processor.on_new_records = AsyncMock()
     data_entities_processor.get_record_by_external_id = AsyncMock(return_value=None)
+    data_entities_processor.get_records_in_record_group = AsyncMock(return_value=[])
     data_entities_processor.get_file_record_by_id = AsyncMock(return_value=None)
     data_entities_processor.get_user_by_user_id = AsyncMock(return_value=None)
     data_entities_processor.on_record_deleted = AsyncMock()
@@ -173,7 +157,8 @@ class TestWebConnectorConfig:
     async def test_init_success(self):
         connector = _make_connector()
         connector.config_service.get_config = AsyncMock(return_value=_mock_config())
-        with patch.object(connector, "_detect_csr", new_callable=AsyncMock, return_value=False):
+        # robots.txt, the landing probe and CSR detection fetch the site; the behaviour suite covers them on fake sites
+        with patch.object(connector, "_check_script_rendering", new_callable=AsyncMock):
             result = await connector.init()
         assert result is True
         assert connector.url == "https://example.com"
@@ -184,19 +169,43 @@ class TestWebConnectorConfig:
     async def test_init_missing_config(self):
         connector = _make_connector()
         connector.config_service.get_config = AsyncMock(return_value=None)
+        with pytest.raises(ConnectorInitError, match="no URL configured"):
+            await connector.init()
+
+    @pytest.mark.asyncio
+    async def test_init_config_that_is_not_a_dict_is_still_a_config_error(self) -> None:
+        connector = _make_connector()
+        connector.config_service.get_config = AsyncMock(return_value=["not", "a", "dict"])
         assert await connector.init() is False
 
     @pytest.mark.asyncio
+    async def test_init_raises_the_store_error_when_settings_cannot_be_read(self) -> None:
+        # An outage must not read as "no URL configured".
+        connector = _make_connector()
+        connector.config_service.get_config = AsyncMock(side_effect=ConnectionError("kv down"))
+        with pytest.raises(ValueError) as raised:
+            await connector.init()
+        assert isinstance(raised.value.__cause__, ConnectionError)
+        assert "kv down" not in str(raised.value)
+        assert connector.config_service.get_config.call_args.kwargs["raise_on_error"] is True
+        # Not mapped to "could not reach the site" (502). The toggle's catch-all raises a 500 from it, and the
+        # request layer reads the store error in that chain to answer 503.
+        assert connection_failure(raised.value, connector="Web") is None
+
+    @pytest.mark.asyncio
     async def test_init_missing_url(self):
+        # Raised, not False, so turning the connector on names the missing URL instead of "check your credentials".
         connector = _make_connector()
         connector.config_service.get_config = AsyncMock(return_value={"sync": {"type": "single"}})
-        assert await connector.init() is False
+        with pytest.raises(ConnectorInitError, match="no URL configured"):
+            await connector.init()
 
     @pytest.mark.asyncio
     async def test_init_missing_sync_block(self):
         connector = _make_connector()
         connector.config_service.get_config = AsyncMock(return_value={"other": "data"})
-        assert await connector.init() is False
+        with pytest.raises(ConnectorInitError, match="no URL configured"):
+            await connector.init()
 
     @pytest.mark.asyncio
     async def test_fetch_and_parse_config_max_pages_clamp_high(self):
@@ -365,7 +374,8 @@ class TestWebConnectorConnection:
         connector.session = MagicMock()
         with patch("app.connectors.sources.web.connector.fetch_url_with_fallback", new_callable=AsyncMock) as mock_fetch:
             mock_fetch.return_value = None
-            assert await connector.test_connection_and_access() is False
+            with pytest.raises(ConnectorInitError, match="could not be reached"):
+                await connector.test_connection_and_access()
 
     @pytest.mark.asyncio
     async def test_test_connection_high_status(self):
@@ -377,7 +387,30 @@ class TestWebConnectorConnection:
                 status_code=500, content_bytes=b"Error", headers={},
                 final_url="https://example.com", strategy="aiohttp",
             )
-            assert await connector.test_connection_and_access() is False
+            with pytest.raises(ConnectorInitError, match="HTTP status 500"):
+                await connector.test_connection_and_access()
+
+    @pytest.mark.asyncio
+    async def test_test_connection_private_address_says_why(self) -> None:
+        connector = _make_connector()
+        connector.url = "http://localhost:3001"
+        connector.session = MagicMock()
+        with patch("app.connectors.sources.web.connector.fetch_url_with_fallback", new_callable=AsyncMock) as mock_fetch:
+            mock_fetch.return_value = unsafe_address_response("http://localhost:3001")
+            with pytest.raises(ConnectorInitError, match="private or internal address"):
+                await connector.test_connection_and_access()
+
+    @pytest.mark.asyncio
+    async def test_test_connection_error_hides_url_secrets(self) -> None:
+        connector = _make_connector()
+        connector.url = "https://user:pw@example.com/docs?token=abc"
+        connector.session = MagicMock()
+        with patch("app.connectors.sources.web.connector.fetch_url_with_fallback", new_callable=AsyncMock) as mock_fetch:
+            mock_fetch.return_value = None
+            with pytest.raises(ConnectorInitError) as raised:
+                await connector.test_connection_and_access()
+        assert "https://example.com/docs is not accessible" in str(raised.value)
+        assert "pw" not in str(raised.value) and "token" not in str(raised.value)
 
     @pytest.mark.asyncio
     async def test_test_connection_exception(self):
@@ -386,7 +419,8 @@ class TestWebConnectorConnection:
         connector.session = MagicMock()
         with patch("app.connectors.sources.web.connector.fetch_url_with_fallback", new_callable=AsyncMock) as mock_fetch:
             mock_fetch.side_effect = Exception("network error")
-            assert await connector.test_connection_and_access() is False
+            with pytest.raises(ConnectorInitError, match="could not be reached"):
+                await connector.test_connection_and_access()
 
 
 # ===================================================================
@@ -397,22 +431,14 @@ class TestWebConnectorRecordGroup:
     async def test_create_record_group(self):
         connector = _make_connector()
         connector.url = "https://example.com"
-        from app.models.entities import AppUser
-        app_users = [
-            AppUser(
-                app_name=Connectors.WEB, connector_id="web-conn-1",
-                source_user_id="u1", org_id="org-1",
-                email="test@example.com", full_name="Test User", is_active=True,
-            )
-        ]
-        await connector.create_record_group(app_users)
+        await connector.create_record_group()
         connector.data_entities_processor.on_new_record_groups.assert_awaited_once()
 
     @pytest.mark.asyncio
     async def test_create_record_group_no_url(self):
         connector = _make_connector()
         connector.url = None
-        await connector.create_record_group([])
+        await connector.create_record_group()
         connector.data_entities_processor.on_new_record_groups.assert_not_awaited()
 
     @pytest.mark.asyncio
@@ -421,7 +447,7 @@ class TestWebConnectorRecordGroup:
         connector.url = "https://example.com"
         connector.data_entities_processor.on_new_record_groups = AsyncMock(side_effect=Exception("fail"))
         with pytest.raises(Exception):
-            await connector.create_record_group([])
+            await connector.create_record_group()
 
 
 # ===================================================================
@@ -847,7 +873,6 @@ class TestWebConnectorRunSync:
     @pytest.mark.asyncio
     @patch("app.connectors.sources.web.connector.load_connector_filters", new_callable=AsyncMock)
     async def test_run_sync_single(self, mock_filters):
-        from app.connectors.core.registry.filters import FilterCollection
         mock_filters.return_value = (FilterCollection(), FilterCollection())
         connector = _make_connector()
         connector.url = "https://example.com"
@@ -864,7 +889,6 @@ class TestWebConnectorRunSync:
     @pytest.mark.asyncio
     @patch("app.connectors.sources.web.connector.load_connector_filters", new_callable=AsyncMock)
     async def test_run_sync_recursive(self, mock_filters):
-        from app.connectors.core.registry.filters import FilterCollection
         mock_filters.return_value = (FilterCollection(), FilterCollection())
         connector = _make_connector()
         connector.url = "https://example.com"
@@ -1168,7 +1192,8 @@ class TestWebConnectorFetchAndProcessDeep:
         connector.retry_urls = {}
         connector._normalize_url = MagicMock(return_value="https://example.com/page")
         with patch("app.connectors.sources.web.connector.fetch_url_with_fallback",
-                    new_callable=AsyncMock, return_value=None):
+                    new_callable=AsyncMock, return_value=None), \
+                patch.object(connector, "_ensure_crawl4ai_fetcher", new_callable=AsyncMock, return_value=None):
             result = await connector._fetch_and_process_url("https://example.com/page", 0)
         assert result is None
         assert "https://example.com/page" in connector.retry_urls
@@ -1184,7 +1209,8 @@ class TestWebConnectorFetchAndProcessDeep:
         connector.retry_urls = {}
         connector._normalize_url = MagicMock(return_value="https://example.com/page")
         with patch("app.connectors.sources.web.connector.fetch_url_with_fallback",
-                    new_callable=AsyncMock) as mock_fetch:
+                    new_callable=AsyncMock) as mock_fetch, \
+                patch.object(connector, "_ensure_crawl4ai_fetcher", new_callable=AsyncMock, return_value=None):
             mock_fetch.return_value = FetchResponse(
                 status_code=429, content_bytes=b"Rate limited",
                 headers={}, final_url="https://example.com/page", strategy="aiohttp",
@@ -1302,7 +1328,6 @@ class TestWebConnectorRunSyncDeep:
     @pytest.mark.asyncio
     @patch("app.connectors.sources.web.connector.load_connector_filters", new_callable=AsyncMock)
     async def test_run_sync_clears_state(self, mock_filters):
-        from app.connectors.core.registry.filters import FilterCollection
         mock_filters.return_value = (FilterCollection(), FilterCollection())
         connector = _make_connector()
         connector.url = "https://example.com"
@@ -1322,7 +1347,6 @@ class TestWebConnectorRunSyncDeep:
     @pytest.mark.asyncio
     @patch("app.connectors.sources.web.connector.load_connector_filters", new_callable=AsyncMock)
     async def test_run_sync_exception_propagated(self, mock_filters):
-        from app.connectors.core.registry.filters import FilterCollection
         mock_filters.return_value = (FilterCollection(), FilterCollection())
         connector = _make_connector()
         connector.url = "https://example.com"
@@ -1338,7 +1362,6 @@ class TestWebConnectorRunSyncDeep:
     @pytest.mark.asyncio
     @patch("app.connectors.sources.web.connector.load_connector_filters", new_callable=AsyncMock)
     async def test_run_sync_creates_app_users(self, mock_filters):
-        from app.connectors.core.registry.filters import FilterCollection
         from app.models.entities import User
         mock_filters.return_value = (FilterCollection(), FilterCollection())
         connector = _make_connector()
@@ -1353,7 +1376,6 @@ class TestWebConnectorRunSyncDeep:
         connector.scope = "PERSONAL"
         connector.created_by = "user-1"
         connector.creator_email = "user@test.com"
-        from app.models.entities import User
         mock_user = User(
             email="user@example.com",
             full_name="User",
@@ -1437,6 +1459,7 @@ def _make_connector_cov():
     dep.on_new_record_groups = AsyncMock()
     dep.on_new_records = AsyncMock()
     dep.get_record_by_external_id = AsyncMock(return_value=None)
+    dep.get_records_in_record_group = AsyncMock(return_value=[])
     dep.get_file_record_by_id = AsyncMock(return_value=None)
     dep.get_user_by_user_id = AsyncMock(return_value=None)
     dep.on_record_deleted = AsyncMock()
@@ -1955,7 +1978,7 @@ class TestFetchAndParseConfigEdgeCases:
     async def test_missing_config_raises(self):
         c = _make_connector_cov()
         c.config_service.get_config = AsyncMock(return_value={"other": {}})
-        with pytest.raises(ValueError):
+        with pytest.raises(ConnectorInitError, match="no URL configured"):
             await c._fetch_and_parse_config()
 
 
@@ -2020,6 +2043,7 @@ def _make_connector_fullcov():
     dep.on_new_record_groups = AsyncMock()
     dep.on_new_records = AsyncMock()
     dep.get_record_by_external_id = AsyncMock(return_value=None)
+    dep.get_records_in_record_group = AsyncMock(return_value=[])
     dep.get_file_record_by_id = AsyncMock(return_value=None)
     dep.get_user_by_user_id = AsyncMock(return_value=None)
     dep.on_record_deleted = AsyncMock()
@@ -2133,18 +2157,19 @@ class TestInitSession:
     async def test_init_creates_session(self):
         connector = _make_connector_fullcov()
         connector.config_service.get_config = AsyncMock(return_value=_mock_config())
-        with patch.object(connector, "_detect_csr", new_callable=AsyncMock, return_value=False):
+        # robots.txt, the landing probe and CSR detection fetch the site; the behaviour suite covers them on fake sites
+        with patch.object(connector, "_check_script_rendering", new_callable=AsyncMock):
             result = await connector.init()
         assert result is True
         assert connector.session is not None
         await connector.session.close()
 
     @pytest.mark.asyncio
-    async def test_init_exception_returns_false(self):
+    async def test_init_raises_when_the_settings_cannot_be_read(self):
         connector = _make_connector_fullcov()
         connector.config_service.get_config = AsyncMock(side_effect=Exception("boom"))
-        result = await connector.init()
-        assert result is False
+        with pytest.raises(ValueError, match="settings could not be read"):
+            await connector.init()
 
 
 class TestConnectionNoSession:
@@ -2940,7 +2965,6 @@ class TestRunSyncSitemap:
     @pytest.mark.asyncio
     @patch("app.connectors.sources.web.connector.load_connector_filters", new_callable=AsyncMock)
     async def test_run_sync_unknown_crawl_type_falls_through(self, mock_filters):
-        from app.connectors.core.registry.filters import FilterCollection
         mock_filters.return_value = (FilterCollection(), FilterCollection())
         connector = _make_connector_fullcov()
         connector.url = "https://example.com"
@@ -3076,9 +3100,10 @@ class TestUploadNewToStorage:
         assert session.calls[0]["method"] == "post"
         assert session.calls[0].get("allow_redirects") is False
         assert session.calls[1]["method"] == "put"
-        assert session.calls[1]["url"] == presigned
+        assert str(session.calls[1]["url"]) == presigned
         assert session.calls[1]["data"] == content
         assert session.calls[1]["headers"]["Content-Length"] == str(len(content))
+        assert session.calls[1].get("skip_auto_headers") == {"Content-Type"}
         assert session.calls[1].get("allow_redirects") is False
 
     @pytest.mark.asyncio
@@ -3115,7 +3140,7 @@ class TestUploadNewToStorage:
         # fake session's response Location must never trigger a follow-up call.
         assert len(session.calls) == 2
         assert session.calls[1]["method"] == "put"
-        assert session.calls[1]["url"] == presigned
+        assert str(session.calls[1]["url"]) == presigned
         assert session.calls[1].get("allow_redirects") is False
 
     @pytest.mark.asyncio

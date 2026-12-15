@@ -1,10 +1,11 @@
 import React from 'react';
 import { describe, it, expect, vi, afterEach, beforeEach } from 'vitest';
 import { screen, fireEvent, cleanup, waitFor, within } from '@testing-library/react';
+import { Theme } from '@radix-ui/themes';
 import '@/lib/__tests__/test-i18n';
 
 vi.mock('../../api', () => ({ ConnectorsApi: {} }));
-vi.mock('@/config', () => ({ PermissionLockIcon: () => <span>locked</span> }));
+vi.mock('@/config', () => ({ PermissionLockIcon: () => <span>locked</span>, useUserPermission: () => true }));
 vi.mock('@/app/components/ui/MaterialIcon', () => ({ MaterialIcon: () => null }));
 vi.mock('@/app/components/ui/ConnectorIcon', () => ({ ConnectorIcon: () => null }));
 vi.mock('@/app/components/ui/lottie-loader', () => ({
@@ -31,6 +32,19 @@ import {
 
 type Props = React.ComponentProps<typeof ConnectorDetailsLayout>;
 
+const NOTICE =
+  "Records from this connector stay searchable, with the access they had when you disabled it. Changes to sharing in Jira won't reach PipesHub until you enable it again. To remove the records, delete the connector.";
+
+let lastRender: ReturnType<typeof renderInTheme> | null = null;
+
+function rerenderLayout(props: Props) {
+  lastRender?.rerender(
+    <Theme>
+      <ConnectorDetailsLayout {...props} />
+    </Theme>
+  );
+}
+
 function renderLayout(overrides: Partial<Props> = {}) {
   const props: Props = {
     connector: makeConnector({ isConfigured: true }),
@@ -45,7 +59,7 @@ function renderLayout(overrides: Partial<Props> = {}) {
     onInstanceChevron: vi.fn(),
     ...overrides,
   };
-  renderInTheme(<ConnectorDetailsLayout {...props} />);
+  lastRender = renderInTheme(<ConnectorDetailsLayout {...props} />);
   return props;
 }
 
@@ -93,13 +107,13 @@ describe('ConnectorDetailsLayout: page states', () => {
 
   it('adds another instance', () => {
     const props = renderLayout();
-    fireEvent.click(screen.getByRole('button', { name: /Add Another Instance/ }));
+    fireEvent.click(screen.getByRole('button', { name: /Add another instance/ }));
     expect(props.onAddInstance).toHaveBeenCalled();
   });
 
   it('shows a lock and does nothing when the user may not create instances', () => {
     const props = renderLayout({ createPermissionDenied: true });
-    const add = screen.getByRole('button', { name: /Add Another Instance/ });
+    const add = screen.getByRole('button', { name: /Add another instance/ });
     expect(within(add).getByText('locked')).toBeTruthy();
     fireEvent.click(add);
     expect(props.onAddInstance).not.toHaveBeenCalled();
@@ -139,7 +153,7 @@ describe('ConnectorDetailsLayout: instance status', () => {
     expect(within(c).getByText('Configuration')).toBeTruthy();
     expect(within(c).getByText('Complete')).toBeTruthy();
     expect(within(c).getByText('Scheduled')).toBeTruthy();
-    expect(within(c).getByText('Every 1 Hour')).toBeTruthy();
+    expect(within(c).getByText('Every 1 hour')).toBeTruthy();
   });
 
   it('marks an unfinished instance and explains why sync cannot be turned on', () => {
@@ -169,7 +183,7 @@ describe('ConnectorDetailsLayout: instance status', () => {
     });
 
     expect(screen.getByText('Needs auth')).toBeTruthy();
-    expect(screen.getByText('Authenticate Personal Account')).toBeTruthy();
+    expect(screen.getByText('Authenticate personal account')).toBeTruthy();
     expect(screen.getByRole('switch').hasAttribute('disabled')).toBe(true);
 
     fireEvent.click(screen.getByRole('button', { name: /^Connect$/ }));
@@ -198,18 +212,59 @@ describe('ConnectorDetailsLayout: enabling and disabling sync', () => {
     await waitFor(() => expect(props.onToggleSyncActive).toHaveBeenCalledWith(instance));
   });
 
+  it('asks before disabling sync and says the records stay searchable', async () => {
+    const instance = makeInstance({ isActive: true });
+    const props = renderLayout({ instances: [instance] });
+
+    fireEvent.click(screen.getByRole('switch'));
+
+    const dialog = await screen.findByRole('alertdialog');
+    expect(within(dialog).getByText('Disable sync for Jira (Engineering)?')).toBeTruthy();
+    expect(within(dialog).getByText(NOTICE)).toBeTruthy();
+    expect(props.onToggleSyncActive).not.toHaveBeenCalled();
+
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Disable sync' }));
+
+    await waitFor(() => expect(props.onToggleSyncActive).toHaveBeenCalledWith(instance));
+    await waitFor(() => expect(screen.queryByRole('alertdialog')).toBeNull());
+  });
+
+  it('leaves sync on when the admin cancels the disable prompt', async () => {
+    const props = renderLayout({ instances: [makeInstance({ isActive: true })] });
+
+    fireEvent.click(screen.getByRole('switch'));
+    const dialog = await screen.findByRole('alertdialog');
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Cancel' }));
+
+    await waitFor(() => expect(screen.queryByRole('alertdialog')).toBeNull());
+    expect(props.onToggleSyncActive).not.toHaveBeenCalled();
+  });
+
+  it('keeps the card and the focus on its switch when turning sync on authenticates the instance', () => {
+    // Turning sync on sets isAuthenticated on the server. Rebuilding the card for that
+    // would drop a keyboard user's focus back to the page.
+    const props = renderLayout({ instances: [makeInstance({ isActive: false, isAuthenticated: false })] });
+    const sw = screen.getByRole('switch');
+    sw.focus();
+
+    rerenderLayout({ ...props, instances: [makeInstance({ isActive: true, isAuthenticated: true })] });
+
+    expect(screen.getByRole('switch')).toBe(sw);
+    expect(document.activeElement).toBe(sw);
+  });
+
   it('ignores extra clicks while a toggle is still in flight', async () => {
     let finish: () => void = () => {};
     const onToggleSyncActive = vi.fn(() => new Promise<void>((r) => (finish = r)));
-    renderLayout({ instances: [makeInstance({ isActive: true })], onToggleSyncActive });
+    renderLayout({ instances: [makeInstance({ isActive: false })], onToggleSyncActive });
 
     fireEvent.click(screen.getByRole('switch'));
-    await waitFor(() => expect(screen.getByRole('switch').hasAttribute('disabled')).toBe(true));
+    await waitFor(() => expect(screen.getByRole('switch').getAttribute('aria-disabled')).toBe('true'));
     fireEvent.click(screen.getByRole('switch'));
 
     expect(onToggleSyncActive).toHaveBeenCalledTimes(1);
     finish();
-    await waitFor(() => expect(screen.getByRole('switch').hasAttribute('disabled')).toBe(false));
+    await waitFor(() => expect(screen.getByRole('switch').hasAttribute('aria-disabled')).toBe(false));
   });
 
   it('offers the sync buttons only while sync is on', () => {

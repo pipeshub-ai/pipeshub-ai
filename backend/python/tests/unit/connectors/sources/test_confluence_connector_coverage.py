@@ -5,21 +5,25 @@ reindex, filter options, and edge cases in sync flows.
 """
 
 import logging
+import time
 import uuid
 from datetime import datetime, timezone
 from typing import Any, Optional
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
+from app.connectors.sources.atlassian.confluence_cloud.connector import GoneAtSource
 from fastapi import HTTPException
 
 from app.config.constants.arangodb import Connectors, MimeTypes, OriginTypes, ProgressStatus
 from app.config.constants.http_status_code import HttpStatusCode
 from app.connectors.sources.atlassian.confluence_cloud.connector import (
     CONTENT_EXPAND_PARAMS,
-    PSEUDO_USER_GROUP_PREFIX,
     TIME_OFFSET_HOURS,
     ConfluenceConnector,
+)
+from app.ee.permission_sync.confluence_cloud import (
+    PSEUDO_USER_GROUP_PREFIX,
 )
 from app.models.entities import (
     AppUser,
@@ -33,6 +37,7 @@ from app.models.entities import (
     WebpageRecord,
 )
 from app.models.permission import EntityType, Permission, PermissionType
+from app.utils.api_call import ApiCallError
 
 
 # ===========================================================================
@@ -48,6 +53,7 @@ def _make_mock_deps():
     dep.on_new_user_groups = AsyncMock()
     dep.on_new_records = AsyncMock()
     dep.on_new_record_groups = AsyncMock()
+    dep.skips_permission_writes = AsyncMock(return_value=False)
     dep.on_record_deleted = AsyncMock()
     dep.get_all_active_users = AsyncMock(return_value=[])
     dep.get_all_app_users = AsyncMock(return_value=[])
@@ -58,6 +64,7 @@ def _make_mock_deps():
     dep.on_updated_record_permissions = AsyncMock()
     dep.reindex_existing_records = AsyncMock()
     dep.get_user_by_source_id = AsyncMock(return_value=None)
+    dep.holds_source_account = AsyncMock(return_value=False)
     dep.get_user_group_by_external_id = AsyncMock(return_value=None)
 
     dsp = MagicMock()
@@ -353,7 +360,7 @@ class TestTransformToWebpageRecord:
         assert result.record_name == "Test Page"
         assert result.external_record_id == "page-1"
         assert result.parent_external_record_id == "parent-1"
-        assert result.external_revision_id == "5"
+        assert result.external_revision_id == "5:c1"
         assert result.version == 0
 
     def test_v2_format(self):
@@ -405,7 +412,7 @@ class TestTransformToWebpageRecord:
         existing = MagicMock()
         existing.id = "existing-id"
         existing.version = 2
-        existing.external_revision_id = "5"  # same as data
+        existing.external_revision_id = "5:c1"  # same as data, comments indexed
         data = self._page_data()
         result = c._transform_to_webpage_record(
             data, RecordType.CONFLUENCE_PAGE, existing_record=existing
@@ -849,11 +856,11 @@ class TestGetAppUsersByEmails:
         assert result[0].email == "a@t.com"
 
     @pytest.mark.asyncio
-    async def test_exception_returns_empty(self):
+    async def test_exception_propagates(self):
         c = _conn()
         c.data_entities_processor.get_all_app_users = AsyncMock(side_effect=Exception("fail"))
-        result = await c._get_app_users_by_emails(["a@t.com"])
-        assert result == []
+        with pytest.raises(Exception, match="fail"):
+            await c._get_app_users_by_emails(["a@t.com"])
 
 
 # ===========================================================================
@@ -992,7 +999,7 @@ class TestGetSpaceOptions:
         mock_ds = MagicMock()
         mock_ds.get_spaces = AsyncMock(return_value=_resp(500))
         c._get_fresh_datasource = AsyncMock(return_value=mock_ds)
-        with pytest.raises(RuntimeError):
+        with pytest.raises(ApiCallError, match="HTTP 500"):
             await c._get_space_options(1, 20, None, None)
 
 
@@ -1032,7 +1039,7 @@ class TestGetPageOptions:
         mock_ds = MagicMock()
         mock_ds.get_pages = AsyncMock(return_value=_resp(500))
         c._get_fresh_datasource = AsyncMock(return_value=mock_ds)
-        with pytest.raises(RuntimeError):
+        with pytest.raises(ApiCallError, match="HTTP 500"):
             await c._get_page_options(1, 20, None, None)
 
 
@@ -1067,7 +1074,7 @@ class TestGetBlogpostOptions:
         mock_ds = MagicMock()
         mock_ds.get_blog_posts = AsyncMock(return_value=_resp(500))
         c._get_fresh_datasource = AsyncMock(return_value=mock_ds)
-        with pytest.raises(RuntimeError):
+        with pytest.raises(ApiCallError, match="HTTP 500"):
             await c._get_blogpost_options(1, 20, None, None)
 
 
@@ -1194,6 +1201,37 @@ class TestFetchPageContent:
             await c._fetch_page_content("p1", RecordType.TICKET)
         assert exc_info.value.status_code == 400
 
+    @pytest.mark.asyncio
+    async def test_a_spent_quota_is_a_429_that_pauses_the_connector(self) -> None:
+        """A legacy HTML page answered the quota's 500 before; the record failed instead of waiting for the reset."""
+        from app.connectors.sources.atlassian.core.quota import AtlassianQuotaExhausted
+
+        c = _conn()
+        mock_ds = MagicMock()
+        mock_ds.get_page_content_v2 = AsyncMock(side_effect=AtlassianQuotaExhausted(time.time() + 600))
+        c._get_fresh_datasource = AsyncMock(return_value=mock_ds)
+        with pytest.raises(HTTPException) as exc_info:
+            await c._fetch_page_content("p1", RecordType.CONFLUENCE_PAGE)
+        assert exc_info.value.status_code == 429
+        assert 590 <= int(exc_info.value.headers["Retry-After"]) <= 600
+        assert exc_info.value.headers["X-Source-Paused-Scope"] == "connector"
+
+
+class TestFetchCommentDataQuota:
+    @pytest.mark.asyncio
+    async def test_a_spent_quota_is_a_429_that_pauses_the_connector(self) -> None:
+        from app.connectors.sources.atlassian.core.quota import AtlassianQuotaExhausted
+
+        c = _conn()
+        mock_ds = MagicMock()
+        mock_ds.get_footer_comment_by_id = AsyncMock(side_effect=AtlassianQuotaExhausted(time.time() + 600))
+        c._get_fresh_datasource = AsyncMock(return_value=mock_ds)
+        record = MagicMock(external_record_id="123", record_type=RecordType.COMMENT)
+        with pytest.raises(HTTPException) as exc_info:
+            await c._fetch_comment_data(record)
+        assert exc_info.value.status_code == 429
+        assert exc_info.value.headers["X-Source-Paused-Scope"] == "connector"
+
 
 # ===========================================================================
 # reindex_records
@@ -1309,8 +1347,8 @@ class TestCheckAndFetchUpdatedPage:
         c._get_fresh_datasource = AsyncMock(return_value=mock_ds)
         record = MagicMock()
         record.external_record_id = "p1"
-        result = await c._check_and_fetch_updated_page("org1", record)
-        assert result is None
+        with pytest.raises(GoneAtSource):
+            await c._check_and_fetch_updated_page("org1", record)
 
     @pytest.mark.asyncio
     async def test_no_version_change(self):
@@ -1371,8 +1409,8 @@ class TestCheckAndFetchUpdatedAttachment:
         record = MagicMock()
         record.external_record_id = "att-1"
         record.parent_external_record_id = "p1"
-        result = await c._check_and_fetch_updated_attachment("org1", record)
-        assert result is None
+        with pytest.raises(GoneAtSource):
+            await c._check_and_fetch_updated_attachment("org1", record)
 
     @pytest.mark.asyncio
     async def test_version_unchanged(self):
@@ -1523,7 +1561,9 @@ class TestRunSync:
         space.name = "Test Space"
         c._sync_spaces = AsyncMock(return_value=[space])
         c._sync_folders = AsyncMock()
-        c._sync_content = AsyncMock()
+        c._sync_content = AsyncMock(return_value=MagicMock(checkpoint_time=None))
+        c._remove_content_gone_from_source = AsyncMock(return_value=True)
+        c._remove_spaces_out_of_scope = AsyncMock()
         c._sync_permission_changes_from_audit_log = AsyncMock()
 
         await c.run_sync()

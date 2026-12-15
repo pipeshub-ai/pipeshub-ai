@@ -8,6 +8,9 @@ import app.modules.indexing.run as run_mod
 from app.modules.indexing.run import ScanResult
 
 
+pytestmark = pytest.mark.usefixtures("bound_org")
+
+
 def _scan_scope():
     from app.services.vector_db.strategy import DeleteAction, DeleteScope
 
@@ -44,6 +47,13 @@ def _make_indexing_pipeline():
             collection_registry=_make_collection_registry(),
             vector_db_service=AsyncMock(),
         )
+        # no other org holds points unless a test says so (the shared-VRID release check reads this)
+        pipeline.vector_db_service.scroll = AsyncMock(return_value=MagicMock(points=[]))
+        pipeline.vector_db_service.other_orgs_hold_virtual_record = AsyncMock(return_value=None)  # answered by the scroll
+        # a release removes the stored content and then the mapping row through the cleanup, as the container wires it
+        from app.modules.indexing.stored_content_cleanup import StoredContentCleanup
+
+        pipeline.stored_content = StoredContentCleanup(pipeline.logger, pipeline.graph_provider, AsyncMock())
         return pipeline
 
 
@@ -164,6 +174,53 @@ class TestIndexingPipelineProcessMetadata:
         assert result["blockNum"] == [0]
 
 
+class TestVectorDeletesAreScopedToTheOrg:
+    """A delete by virtual record id alone reaches every org's points that carry the id."""
+
+    @pytest.mark.asyncio
+    async def test_a_re_embed_delete_pins_the_org(self) -> None:
+        from app.services.vector_db.strategy import RecordContext
+
+        pipeline = _make_indexing_pipeline()
+        pipeline.vector_db_service.filter_collection = AsyncMock(return_value={})
+        pipeline.vector_db_service.delete_points = AsyncMock()
+
+        await pipeline.delete_points_for_virtual_record("vr-1", RecordContext(org_id="org-1"))
+
+        assert pipeline.vector_db_service.filter_collection.await_args.kwargs["must"] == {
+            "orgId": "org-1",
+            "virtualRecordId": "vr-1",
+        }
+
+    @pytest.mark.asyncio
+    async def test_a_re_embed_delete_without_an_org_deletes_nothing(self) -> None:
+        from app.exceptions.indexing_exceptions import EmbeddingDeletionError
+        from app.services.vector_db.strategy import RecordContext
+
+        pipeline = _make_indexing_pipeline()
+        pipeline.vector_db_service.delete_points = AsyncMock()
+
+        with pytest.raises(EmbeddingDeletionError):
+            await pipeline.delete_points_for_virtual_record("vr-1", RecordContext(org_id=""))
+
+        pipeline.vector_db_service.delete_points.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    async def test_a_bulk_delete_pins_the_org_it_is_given(self) -> None:
+        pipeline = _make_indexing_pipeline()
+        pipeline.graph_provider.get_records_by_virtual_record_id = AsyncMock(return_value=[])
+        pipeline.graph_provider.delete_nodes = AsyncMock()
+        pipeline.vector_db_service.filter_collection = AsyncMock(return_value={})
+        pipeline.vector_db_service.delete_points = AsyncMock()
+
+        await pipeline.bulk_delete_embeddings(["vr-1"], "org-1")
+
+        assert pipeline.vector_db_service.filter_collection.await_args_list[0].kwargs["must"] == {
+            "orgId": "org-1",
+            "virtualRecordId": ["vr-1"],
+        }
+
+
 class TestIndexingPipelineBulkDelete:
     """Tests for IndexingPipeline.bulk_delete_embeddings."""
 
@@ -215,6 +272,40 @@ class TestIndexingPipelineBulkDelete:
         assert result["success"] is True
         assert result["virtual_record_ids_processed"] == 1
         pipeline.vector_db_service.delete_points.assert_awaited_once()
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("keep_mapping", [False, True])
+    async def test_a_soft_delete_keeps_the_mapping_row(self, keep_mapping) -> None:
+        """The row leads to the record's stored content, which stays until the purge."""
+        pipeline = _make_indexing_pipeline()
+        pipeline.graph_provider.get_records_by_virtual_record_id = AsyncMock(return_value=[])
+        pipeline.graph_provider.delete_nodes = AsyncMock()
+        pipeline.vector_db_service.filter_collection = AsyncMock(return_value={})
+        pipeline.vector_db_service.delete_points = AsyncMock()
+
+        result = await pipeline.bulk_delete_embeddings(["vr-1"], keep_mapping=keep_mapping)
+
+        assert result["success"] is True
+        pipeline.vector_db_service.delete_points.assert_awaited_once()
+        assert pipeline.graph_provider.delete_nodes.await_count == (0 if keep_mapping else 1)
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("keep_mapping", [False, True])
+    async def test_a_soft_delete_keeps_the_stored_content(self, keep_mapping) -> None:
+        """With storage cleanup wired, keep_mapping must skip it too, not just the row delete."""
+        pipeline = _make_indexing_pipeline()
+        pipeline.stored_content = AsyncMock()
+        pipeline.stored_content.release_virtual_records = AsyncMock(return_value=[])
+        pipeline.graph_provider.get_records_by_virtual_record_id = AsyncMock(return_value=[])
+        pipeline.vector_db_service.filter_collection = AsyncMock(return_value={})
+        pipeline.vector_db_service.delete_points = AsyncMock()
+
+        result = await pipeline.bulk_delete_embeddings(["vr-1"], "org-1", keep_mapping=keep_mapping)
+
+        assert result["success"] is True
+        assert result["stored_content_pending"] == 0
+        pipeline.vector_db_service.delete_points.assert_awaited_once()
+        assert pipeline.stored_content.release_virtual_records.await_count == (0 if keep_mapping else 1)
 
     @pytest.mark.asyncio
     async def test_an_unreadable_graph_skips_instead_of_deleting(self):
@@ -449,6 +540,7 @@ class TestPurgeConnectorByMembership:
         pipeline.vector_db_service.filter_collection = AsyncMock(
             side_effect=lambda **kw: kw
         )
+        pipeline.vector_db_service.count_points = AsyncMock(return_value=0)
         pipeline._forget_virtual_record_mappings = AsyncMock()
         return pipeline
 
@@ -466,7 +558,7 @@ class TestPurgeConnectorByMembership:
             c.kwargs["filter"] for c in pipeline.vector_db_service.delete_points.await_args_list
         ]
         assert any(
-            f.get("must") == {"connectorIds": "conn-1"}
+            f.get("must") == {"orgId": "org-1", "connectorIds": "conn-1"}
             and f.get("max_values") == {"connectorIds": 1}
             for f in delete_filters
         ), delete_filters
@@ -567,6 +659,23 @@ class TestPurgeConnectorByMembership:
         assert targeted == {"records", "slack_records"}
 
     @pytest.mark.asyncio
+    async def test_every_collection_shares_one_time_budget(self) -> None:
+        """A budget per collection would let a purge over several pass the consumer's own timeout before the bound fires."""
+        pipeline = self._pipeline(collections=["records", "slack_records"])
+        _scroll_pages(pipeline, [[]])
+        real = pipeline._delete_exclusive_in_slices
+        deadlines: list[float] = []
+
+        async def spy(*args: object) -> None:
+            deadlines.append(args[-1])
+            await real(*args)
+
+        pipeline._delete_exclusive_in_slices = spy
+        await pipeline.purge_connector(self._ctx())
+
+        assert len(deadlines) == 2 and deadlines[0] == deadlines[1]
+
+    @pytest.mark.asyncio
     async def test_mapping_rows_are_forgotten_only_after_the_delete(self):
         """They are the only handle the orphan sweeper has on a point set, so
         they must outlive the points they describe."""
@@ -576,7 +685,7 @@ class TestPurgeConnectorByMembership:
             side_effect=lambda **kw: order.append("delete")
         )
         pipeline._forget_virtual_record_mappings = AsyncMock(
-            side_effect=lambda ids: order.append("forget")
+            side_effect=lambda ids, **_: order.append("forget")
         )
         _scroll_pages(pipeline, [[]], scan_points=[_point("vr-only", ["conn-1"])])
 
@@ -673,6 +782,42 @@ class TestPurgeConnectorByMembership:
         assert pipeline._forget_virtual_record_mappings.await_args.args[0] == []
 
     @pytest.mark.asyncio
+    async def test_absence_is_proven_however_many_points_the_live_ones_hold(self) -> None:
+        """98 live VRIDs of 2,000 points each fill the matched set far past the
+        walk's point bound. Narrowing the filter after every hit still proves
+        the 2 empty ones absent, in at most one page per VRID plus one."""
+        from types import SimpleNamespace
+
+        from app.services.vector_db.models import ScrollResult
+
+        pipeline = self._pipeline()
+        live = [f"vr-live-{i:03d}" for i in range(98)]
+        empty = ["vr-empty-a", "vr-empty-b"]
+        per_vrid = 2_000
+        calls = []
+
+        async def _scroll(**kw: object) -> ScrollResult:
+            # Honours the filter, in VRID-major point order, offset = position.
+            wanted = set(kw["scroll_filter"]["must"]["virtualRecordId"])
+            calls.append(len(wanted))
+            matched = [v for v in live if v in wanted]
+            start = kw["offset"] or 0
+            stop = min(start + kw["limit"], len(matched) * per_vrid)
+            points = [
+                SimpleNamespace(payload={"metadata": {"virtualRecordId": matched[i // per_vrid]}})
+                for i in range(start, stop)
+            ]
+            return ScrollResult(points=points, next_offset=stop if stop < len(matched) * per_vrid else None)
+
+        pipeline.vector_db_service.scroll = AsyncMock(side_effect=_scroll)
+
+        absent = await pipeline._vrids_without_surviving_points(["records"], live[:49] + empty + live[49:])
+
+        assert absent == empty
+        assert len(calls) <= len(live) + len(empty) + 1, len(calls)
+        pipeline.logger.warning.assert_not_called()
+
+    @pytest.mark.asyncio
     async def test_a_stalled_rewrite_raises_instead_of_reporting_success(self):
         """Acking would retire the only event that can finish the job."""
         from app.exceptions.indexing_exceptions import EmbeddingDeletionError
@@ -741,6 +886,36 @@ class TestPurgeConnectorByMembership:
 
         assert first["success"] is True
         assert second["success"] is True
+
+    @pytest.mark.asyncio
+    async def test_a_layout_with_a_collection_per_org_reads_only_the_orgs_collections(self) -> None:
+        """Where each org has a records collection of its own, the purge touches that one and any collection the layout
+        does not narrow (here a shared one, and one the managed list does not describe), never another org's."""
+        from app.services.vector_db.collection_manifest import ManagedCollection
+        from app.services.vector_db.strategies.single import SingleCollectionStrategy
+
+        class OwnCollectionPerOrg(SingleCollectionStrategy):
+            def collections_by_org(self, org_ids, collection_type, managed) -> dict[str, list[str]]:
+                names = {m.name for m in managed if m.collection_type == collection_type.value}
+                shared = sorted(n for n in names if not n.endswith("_records"))
+                return {o: sorted({f"{o}_records"} & names) + shared for o in org_ids}
+
+        names = ["org-1_records", "org-2_records", "org-3_records", "records", "undescribed"]
+        pipeline = self._pipeline(collections=names)
+        pipeline.collection_registry.strategy = OwnCollectionPerOrg()
+        pipeline.collection_registry.list_managed_collections = AsyncMock(return_value=[
+            ManagedCollection(name=n, collection_type="records", embedding_dimension=8, strategy_name="s")
+            for n in names[:4]
+        ])
+        _scroll_pages(pipeline, [[]])
+
+        result = await pipeline.purge_connector(self._ctx())
+
+        touched = {c.kwargs["collection_name"] for c in pipeline.vector_db_service.delete_points.await_args_list}
+        scanned = {c.kwargs["collection_name"] for c in pipeline.vector_db_service.scroll.await_args_list}
+        assert touched == {"org-1_records", "records", "undescribed"}
+        assert scanned <= {"org-1_records", "records", "undescribed"} and scanned
+        assert result["collections"] == ["org-1_records", "records", "undescribed"]
 
 
 class TestConcurrentConnectorPurgesDoNotLoseMembership:
@@ -1228,7 +1403,7 @@ class TestPurgeConnector:
         ctx = DeleteContext(org_id="org-1", connector_id="conn-1")
         result = await pipeline.purge_connector_by_virtual_record_ids(ctx, ["vr-1", "vr-2"])
 
-        pipeline.bulk_delete_embeddings.assert_awaited_once_with(["vr-1", "vr-2"])
+        pipeline.bulk_delete_embeddings.assert_awaited_once_with(["vr-1", "vr-2"], org_id="org-1")
         pipeline.vector_db_service.delete_points.assert_not_awaited()
         assert result["action"] == "filtered_delete"
         assert result["virtual_record_ids_processed"] == 2
@@ -1305,7 +1480,7 @@ class TestPurgeConnector:
         ctx = DeleteContext(org_id="org-1", connector_id="conn-1")
         result = await pipeline.purge_connector_by_virtual_record_ids(ctx, [])
 
-        pipeline.bulk_delete_embeddings.assert_awaited_once_with(["vr-1"])
+        pipeline.bulk_delete_embeddings.assert_awaited_once_with(["vr-1"], org_id="org-1")
         pipeline.vector_db_service.delete_points.assert_not_awaited()
         assert result["action"] == "filtered_delete"
 

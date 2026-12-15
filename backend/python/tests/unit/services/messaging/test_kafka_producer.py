@@ -350,7 +350,9 @@ class TestSendMessage:
         call_kwargs = mock_aio.send_and_wait.call_args.kwargs
         assert call_kwargs["topic"] == "t"
         assert call_kwargs["key"] == b"k"
-        assert json.loads(call_kwargs["value"].decode("utf-8")) == {"key": "val"}
+        sent = json.loads(call_kwargs["value"].decode("utf-8"))
+        assert sent.pop("eventId")  # every message leaves with an event id
+        assert sent == {"key": "val"}
 
     @pytest.mark.asyncio
     async def test_send_message_without_key(self, logger, plain_config):
@@ -435,14 +437,15 @@ class TestStartStop:
             MockAIO.assert_not_called()
 
     @pytest.mark.asyncio
-    async def test_stop_with_producer_recurses(self, logger, plain_config):
-        """stop() when producer exists calls self.stop() recursively (a bug).
-        This test verifies the code path is reached and causes RecursionError."""
+    async def test_stop_stops_and_clears_the_producer(self, logger, plain_config):
         producer_obj = KafkaMessagingProducer(logger, plain_config)
-        producer_obj.producer = MagicMock()
+        mock_aio = AsyncMock()
+        producer_obj.producer = mock_aio
 
-        with pytest.raises(RecursionError):
-            await producer_obj.stop()
+        await producer_obj.stop()
+
+        mock_aio.stop.assert_awaited_once()
+        assert producer_obj.producer is None
 
     @pytest.mark.asyncio
     async def test_stop_noop_when_no_producer(self, logger, plain_config):

@@ -2,8 +2,12 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
+from app.config.constants.arangodb import DeleteSource
+
 from app.connectors.sources.localKB.handlers.kb_service import KnowledgeBaseService
-from app.utils.user_messages import action_failed
+from app.utils.user_messages import DATABASE_UNREACHABLE, action_failed
+
+pytestmark = pytest.mark.usefixtures("hard_delete_by_default")  # these cover the hard delete
 
 
 # Fixtures live in conftest.py
@@ -112,12 +116,20 @@ class TestCreateKnowledgeBase:
         service.graph_provider.rollback_transaction.assert_called_once_with("txn1")
 
     @pytest.mark.asyncio
-    async def test_exception_before_txn_raises_unbound(self, service):
+    async def test_a_failed_user_lookup_is_a_503_and_writes_nothing(self, service) -> None:
         service.graph_provider.get_user_by_user_id = AsyncMock(
             side_effect=Exception("unexpected")
         )
-        with pytest.raises(UnboundLocalError):
-            await service.create_knowledge_base("user1", "org1", "KB")
+        result = await service.create_knowledge_base("user1", "org1", "KB")
+        assert result == {"success": False, "code": 503, "reason": DATABASE_UNREACHABLE}
+        service.graph_provider.begin_transaction.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    async def test_an_unexpected_failure_after_the_lookup_answers_a_plain_500(self, service) -> None:
+        service.graph_provider.get_user_by_user_id = AsyncMock(return_value={"id": "uk1", "_key": "uk1"})
+        service.graph_provider.begin_transaction = AsyncMock(side_effect=Exception("unexpected"))
+        result = await service.create_knowledge_base("user1", "org1", "KB")
+        assert result == {"success": False, "code": 500, "reason": action_failed("create this knowledge base")}
 
 
 class TestGetKnowledgeBase:
@@ -166,11 +178,10 @@ class TestGetKnowledgeBase:
         assert result["id"] == "kb1"
 
     @pytest.mark.asyncio
-    async def test_exception(self, service):
+    async def test_a_failed_user_read_is_a_503(self, service) -> None:
         service.graph_provider.get_user_by_user_id = AsyncMock(side_effect=Exception("db error"))
         result = await service.get_knowledge_base("kb1", "user1")
-        assert result["success"] is False
-        assert result["code"] == 500
+        assert result == {"success": False, "code": 503, "reason": DATABASE_UNREACHABLE}
 
 
 class TestListUserKnowledgeBases:
@@ -250,17 +261,16 @@ class TestListUserKnowledgeBases:
         assert result["filters"]["applied"] == {}
 
     @pytest.mark.asyncio
-    async def test_exception(self, service):
+    async def test_a_failed_user_read_is_a_503(self, service) -> None:
         service.graph_provider.get_user_by_user_id = AsyncMock(side_effect=Exception("db error"))
         result = await service.list_user_knowledge_bases("user1", "org1")
-        assert result["success"] is False
-        assert result["code"] == 500
+        assert result == {"success": False, "code": 503, "reason": DATABASE_UNREACHABLE}
 
 
 class TestUpdateKnowledgeBase:
     @pytest.mark.asyncio
     async def test_success_with_all_allowed_roles(self, service):
-        for role in ["OWNER", "WRITER", "ORGANIZER"]:
+        for role in ["OWNER", "WRITER"]:
             service.graph_provider.get_user_by_user_id = AsyncMock(return_value={"id": "uk1"})
             service.graph_provider.get_user_kb_permission = AsyncMock(return_value=role)
             service.graph_provider.update_knowledge_base = AsyncMock(return_value=True)
@@ -313,11 +323,10 @@ class TestUpdateKnowledgeBase:
         assert "updatedAtTimestamp" in updates
 
     @pytest.mark.asyncio
-    async def test_exception(self, service):
+    async def test_a_failed_user_read_is_a_503(self, service) -> None:
         service.graph_provider.get_user_by_user_id = AsyncMock(side_effect=Exception("err"))
         result = await service.update_knowledge_base("kb1", "user1", {})
-        assert result["success"] is False
-        assert result["code"] == 500
+        assert result == {"success": False, "code": 503, "reason": DATABASE_UNREACHABLE}
 
 
 class TestDeleteKnowledgeBase:
@@ -407,7 +416,7 @@ class TestCreateFolderInKb:
 
         result = await service.create_folder_in_kb("kb1", "Folder", "user1", "org1")
         assert result["success"] is True
-        service.processor.on_new_records.assert_awaited_once()
+        service.processor_for_kb.return_value.on_new_records.assert_awaited_once()
 
     @pytest.mark.asyncio
     async def test_validation_fails(self, service):
@@ -431,7 +440,7 @@ class TestCreateFolderInKb:
     async def test_create_folder_returns_failure(self, service):
         service.graph_provider._validate_folder_creation = AsyncMock(return_value={"valid": True})
         service.graph_provider.find_folder_by_name_in_parent = AsyncMock(return_value=None)
-        service.processor.on_new_records = AsyncMock(side_effect=Exception("create failed"))
+        service.processor_for_kb.return_value.on_new_records = AsyncMock(side_effect=Exception("create failed"))
 
         result = await service.create_folder_in_kb("kb1", "Folder", "user1", "org1")
         assert result["success"] is False
@@ -441,7 +450,7 @@ class TestCreateFolderInKb:
     async def test_create_folder_returns_none(self, service):
         service.graph_provider._validate_folder_creation = AsyncMock(return_value={"valid": True})
         service.graph_provider.find_folder_by_name_in_parent = AsyncMock(return_value=None)
-        service.processor.on_new_records = AsyncMock(side_effect=Exception("create failed"))
+        service.processor_for_kb.return_value.on_new_records = AsyncMock(side_effect=Exception("create failed"))
 
         result = await service.create_folder_in_kb("kb1", "Folder", "user1", "org1")
         assert result["success"] is False
@@ -459,7 +468,7 @@ class TestCreateNestedFolder:
     @pytest.mark.asyncio
     async def test_success(self, service):
         service.graph_provider._validate_folder_creation = AsyncMock(return_value={"valid": True})
-        service.graph_provider.validate_folder_exists_in_kb = AsyncMock(return_value=True)
+        service.graph_provider.validate_folder_in_kb = AsyncMock(return_value=True)
         service.graph_provider.find_folder_by_name_in_parent = AsyncMock(return_value=None)
 
         result = await service.create_nested_folder("kb1", "parent1", "Sub", "user1", "org1")
@@ -477,7 +486,7 @@ class TestCreateNestedFolder:
     @pytest.mark.asyncio
     async def test_parent_not_found(self, service):
         service.graph_provider._validate_folder_creation = AsyncMock(return_value={"valid": True})
-        service.graph_provider.validate_folder_exists_in_kb = AsyncMock(return_value=False)
+        service.graph_provider.validate_folder_in_kb = AsyncMock(return_value=False)
 
         result = await service.create_nested_folder("kb1", "parent1", "Sub", "user1", "org1")
         assert result["success"] is False
@@ -486,7 +495,7 @@ class TestCreateNestedFolder:
     @pytest.mark.asyncio
     async def test_name_conflict(self, service):
         service.graph_provider._validate_folder_creation = AsyncMock(return_value={"valid": True})
-        service.graph_provider.validate_folder_exists_in_kb = AsyncMock(return_value=True)
+        service.graph_provider.validate_folder_in_kb = AsyncMock(return_value=True)
         service.graph_provider.find_folder_by_name_in_parent = AsyncMock(return_value={"id": "existing"})
 
         result = await service.create_nested_folder("kb1", "parent1", "Sub", "user1", "org1")
@@ -496,9 +505,9 @@ class TestCreateNestedFolder:
     @pytest.mark.asyncio
     async def test_create_returns_failure(self, service):
         service.graph_provider._validate_folder_creation = AsyncMock(return_value={"valid": True})
-        service.graph_provider.validate_folder_exists_in_kb = AsyncMock(return_value=True)
+        service.graph_provider.validate_folder_in_kb = AsyncMock(return_value=True)
         service.graph_provider.find_folder_by_name_in_parent = AsyncMock(return_value=None)
-        service.processor.on_new_records = AsyncMock(side_effect=Exception("create failed"))
+        service.processor_for_kb.return_value.on_new_records = AsyncMock(side_effect=Exception("create failed"))
 
         result = await service.create_nested_folder("kb1", "parent1", "Sub", "user1", "org1")
         assert result["success"] is False
@@ -509,50 +518,6 @@ class TestCreateNestedFolder:
         service.graph_provider._validate_folder_creation = AsyncMock(side_effect=Exception("err"))
 
         result = await service.create_nested_folder("kb1", "p1", "Sub", "user1", "org1")
-        assert result["success"] is False
-        assert result["code"] == 500
-
-
-class TestGetFolderContents:
-    @pytest.mark.asyncio
-    async def test_success(self, service):
-        service.graph_provider.get_user_by_user_id = AsyncMock(return_value={"id": "uk1"})
-        service.graph_provider.get_user_kb_permission = AsyncMock(return_value="READER")
-        service.graph_provider.get_folder_contents = AsyncMock(return_value={"files": [], "folders": []})
-
-        result = await service.get_folder_contents("kb1", "f1", "user1")
-        assert "files" in result
-
-    @pytest.mark.asyncio
-    async def test_user_not_found(self, service):
-        service.graph_provider.get_user_by_user_id = AsyncMock(return_value=None)
-        result = await service.get_folder_contents("kb1", "f1", "user1")
-        assert result["success"] is False
-        assert result["code"] == 404
-
-    @pytest.mark.asyncio
-    async def test_no_permission(self, service):
-        service.graph_provider.get_user_by_user_id = AsyncMock(return_value={"id": "uk1"})
-        service.graph_provider.get_user_kb_permission = AsyncMock(return_value=None)
-
-        result = await service.get_folder_contents("kb1", "f1", "user1")
-        assert result["success"] is False
-        assert result["code"] == 404
-
-    @pytest.mark.asyncio
-    async def test_folder_not_found(self, service):
-        service.graph_provider.get_user_by_user_id = AsyncMock(return_value={"id": "uk1"})
-        service.graph_provider.get_user_kb_permission = AsyncMock(return_value="READER")
-        service.graph_provider.validate_folder_in_kb = AsyncMock(return_value=False)
-
-        result = await service.get_folder_contents("kb1", "f1", "user1")
-        assert result["success"] is False
-        assert result["code"] == 404
-
-    @pytest.mark.asyncio
-    async def test_exception(self, service):
-        service.graph_provider.get_user_by_user_id = AsyncMock(side_effect=Exception("db error"))
-        result = await service.get_folder_contents("kb1", "f1", "user1")
         assert result["success"] is False
         assert result["code"] == 500
 
@@ -639,18 +604,17 @@ class TestUpdateFolder:
         mock_folder = MagicMock()
         mock_folder.record_name = "Old Name"
         service.graph_provider.get_file_record_by_id = AsyncMock(return_value=mock_folder)
-        service.processor.on_record_metadata_update = AsyncMock(side_effect=Exception("DB error"))
+        service.processor_for_kb.return_value.on_record_metadata_update = AsyncMock(side_effect=Exception("DB error"))
 
         result = await service.updateFolder("f1", "kb1", "user1", "Name")
         assert result["success"] is False
         assert result["code"] == 500
 
     @pytest.mark.asyncio
-    async def test_exception(self, service):
+    async def test_a_failed_user_read_is_a_503(self, service) -> None:
         service.graph_provider.get_user_by_user_id = AsyncMock(side_effect=Exception("err"))
         result = await service.updateFolder("f1", "kb1", "user1", "Name")
-        assert result["success"] is False
-        assert result["code"] == 500
+        assert result == {"success": False, "code": 503, "reason": DATABASE_UNREACHABLE}
 
 
 class TestDeleteFolder:
@@ -695,18 +659,17 @@ class TestDeleteFolder:
         service.graph_provider.get_user_by_user_id = AsyncMock(return_value={"id": "uk1"})
         service.graph_provider.get_user_kb_permission = AsyncMock(return_value="OWNER")
         service.graph_provider.validate_folder_in_kb = AsyncMock(return_value=True)
-        service.processor.on_records_deleted_cascade = AsyncMock(side_effect=Exception("delete failed"))
+        service.processor_for_kb.return_value.on_records_deleted_cascade = AsyncMock(side_effect=Exception("delete failed"))
 
         result = await service.delete_folder("kb1", "f1", "user1")
         assert result["success"] is False
         assert result["code"] == 500
 
     @pytest.mark.asyncio
-    async def test_exception(self, service):
+    async def test_a_failed_user_read_is_a_503(self, service) -> None:
         service.graph_provider.get_user_by_user_id = AsyncMock(side_effect=Exception("err"))
         result = await service.delete_folder("kb1", "f1", "user1")
-        assert result["success"] is False
-        assert result["code"] == 500
+        assert result == {"success": False, "code": 503, "reason": DATABASE_UNREACHABLE}
 
 
 class TestUpdateRecord:
@@ -779,7 +742,7 @@ class TestUpdateRecord:
         service.graph_provider.get_user_kb_permission = AsyncMock(return_value="OWNER")
         mock_record = MagicMock()
         service.graph_provider.get_file_record_by_id = AsyncMock(return_value=mock_record)
-        service.processor.on_record_metadata_update = AsyncMock(side_effect=Exception("fail"))
+        service.processor_for_kb.return_value.on_record_metadata_update = AsyncMock(side_effect=Exception("fail"))
 
         result = await service.update_record("user1", "rec1", {"recordName": "new"})
         assert result["success"] is False
@@ -791,6 +754,7 @@ class TestUpdateRecord:
         service.graph_provider.get_user_by_user_id = AsyncMock(return_value={"id": "uk1"})
         service.graph_provider.get_user_kb_permission = AsyncMock(return_value="OWNER")
         service.graph_provider.get_document = AsyncMock(side_effect=[
+            {},  # the KB, read to see that it is not being deleted
             {"recordName": "old"},
             {"isFile": True, "mimeType": "text/plain"},
         ])
@@ -817,7 +781,9 @@ class TestDeleteRecordsInKb:
 
         result = await service.delete_records_in_kb("kb1", ["r1", "r2"], "user1")
         assert result["success"] is True
-        service.processor.on_records_deleted_cascade.assert_awaited_once_with(["r1", "r2"], "kb1")
+        service.processor_for_kb.return_value.on_records_deleted_cascade.assert_awaited_once_with(
+            ["r1", "r2"], "kb1", delete_source=DeleteSource.USER, deleted_by_user_id="uk1", soft_delete=False
+        )
 
     @pytest.mark.asyncio
     async def test_user_not_found(self, service):
@@ -847,7 +813,7 @@ class TestDeleteRecordsInKb:
     async def test_delete_returns_failure(self, service):
         service.graph_provider.get_user_by_user_id = AsyncMock(return_value={"id": "uk1"})
         service.graph_provider.get_user_kb_permission = AsyncMock(return_value="OWNER")
-        service.processor.on_records_deleted_cascade = AsyncMock(return_value={"success": False, "reason": "err"})
+        service.processor_for_kb.return_value.on_records_deleted_cascade = AsyncMock(return_value={"success": False, "reason": "err"})
 
         result = await service.delete_records_in_kb("kb1", ["r1"], "user1")
         assert result["success"] is False
@@ -856,18 +822,17 @@ class TestDeleteRecordsInKb:
     async def test_delete_returns_none(self, service):
         service.graph_provider.get_user_by_user_id = AsyncMock(return_value={"id": "uk1"})
         service.graph_provider.get_user_kb_permission = AsyncMock(return_value="OWNER")
-        service.processor.on_records_deleted_cascade = AsyncMock(return_value=None)
+        service.processor_for_kb.return_value.on_records_deleted_cascade = AsyncMock(return_value=None)
 
         result = await service.delete_records_in_kb("kb1", ["r1"], "user1")
         assert result["success"] is False
         assert result["code"] == 500
 
     @pytest.mark.asyncio
-    async def test_exception(self, service):
+    async def test_a_failed_user_read_is_a_503(self, service) -> None:
         service.graph_provider.get_user_by_user_id = AsyncMock(side_effect=Exception("err"))
         result = await service.delete_records_in_kb("kb1", ["r1"], "user1")
-        assert result["success"] is False
-        assert result["code"] == 500
+        assert result == {"success": False, "code": 503, "reason": DATABASE_UNREACHABLE}
 
 
 class TestDeleteRecordsInFolder:
@@ -911,18 +876,17 @@ class TestDeleteRecordsInFolder:
         service.graph_provider.get_user_by_user_id = AsyncMock(return_value={"id": "uk1"})
         service.graph_provider.get_user_kb_permission = AsyncMock(return_value="OWNER")
         service.graph_provider.validate_folder_exists_in_kb = AsyncMock(return_value=True)
-        service.processor.on_records_deleted_cascade = AsyncMock(return_value=None)
+        service.processor_for_kb.return_value.on_records_deleted_cascade = AsyncMock(return_value=None)
 
         result = await service.delete_records_in_folder("kb1", "f1", ["r1"], "user1")
         assert result["success"] is False
         assert result["code"] == 500
 
     @pytest.mark.asyncio
-    async def test_exception(self, service):
+    async def test_a_failed_user_read_is_a_503(self, service) -> None:
         service.graph_provider.get_user_by_user_id = AsyncMock(side_effect=Exception("err"))
         result = await service.delete_records_in_folder("kb1", "f1", ["r1"], "user1")
-        assert result["success"] is False
-        assert result["code"] == 500
+        assert result == {"success": False, "code": 503, "reason": DATABASE_UNREACHABLE}
 
 
 def _mock_mongo_to_graph(user_ids, org_id=None, chunk_size=500):
@@ -1294,11 +1258,10 @@ class TestUpdateKbPermission:
         assert result["success"] is False
 
     @pytest.mark.asyncio
-    async def test_exception(self, service):
+    async def test_a_failed_user_read_is_a_503(self, service) -> None:
         service.graph_provider.get_user_by_user_id = AsyncMock(side_effect=Exception("err"))
         result = await service.update_kb_permission("kb1", "req1", ["u1"], [], "READER")
-        assert result["success"] is False
-        assert result["code"] == 500
+        assert result == {"success": False, "code": 503, "reason": DATABASE_UNREACHABLE}
 
 
     @pytest.mark.asyncio
@@ -1435,11 +1398,10 @@ class TestRemoveKbPermission:
         assert result["success"] is False
 
     @pytest.mark.asyncio
-    async def test_exception(self, service):
+    async def test_a_failed_user_read_is_a_503(self, service) -> None:
         service.graph_provider.get_user_by_user_id = AsyncMock(side_effect=Exception("err"))
         result = await service.remove_kb_permission("kb1", "req1", ["u1"], [])
-        assert result["success"] is False
-        assert result["code"] == 500
+        assert result == {"success": False, "code": 503, "reason": DATABASE_UNREACHABLE}
 
 
 class TestListKbPermissions:
@@ -1470,110 +1432,11 @@ class TestListKbPermissions:
         assert result["code"] == 404
 
     @pytest.mark.asyncio
-    async def test_exception(self, service):
+    async def test_a_failed_user_read_is_a_503(self, service) -> None:
         service.graph_provider.get_user_by_user_id = AsyncMock(side_effect=Exception("err"))
         result = await service.list_kb_permissions("kb1", "req1")
-        assert result["success"] is False
-        assert result["code"] == 500
+        assert result == {"success": False, "code": 503, "reason": DATABASE_UNREACHABLE}
 
-
-class TestListAllRecords:
-    @pytest.mark.asyncio
-    async def test_success(self, service):
-        service.graph_provider.get_user_by_user_id = AsyncMock(return_value={"id": "uk1"})
-        service.graph_provider.list_all_records = AsyncMock(return_value=(
-            [{"id": "r1"}], 1, {"recordTypes": ["FILE"]}
-        ))
-
-        result = await service.list_all_records("user1", "org1")
-        assert result["records"] == [{"id": "r1"}]
-        assert result["pagination"]["totalCount"] == 1
-
-    @pytest.mark.asyncio
-    async def test_user_not_found(self, service):
-        service.graph_provider.get_user_by_user_id = AsyncMock(return_value=None)
-        result = await service.list_all_records("user1", "org1")
-        assert result["success"] is False
-        assert result["code"] == 404
-
-    @pytest.mark.asyncio
-    async def test_invalid_sort_defaults(self, service):
-        service.graph_provider.get_user_by_user_id = AsyncMock(return_value={"id": "uk1"})
-        service.graph_provider.list_all_records = AsyncMock(return_value=([], 0, {}))
-
-        result = await service.list_all_records(
-            "user1", "org1", sort_by="INVALID", sort_order="INVALID"
-        )
-        assert "records" in result
-
-    @pytest.mark.asyncio
-    async def test_with_all_filters(self, service):
-        service.graph_provider.get_user_by_user_id = AsyncMock(return_value={"id": "uk1"})
-        service.graph_provider.list_all_records = AsyncMock(return_value=([], 0, {}))
-
-        result = await service.list_all_records(
-            "user1", "org1", search="test", record_types=["FILE"],
-            origins=["local"], connectors=["kb"], indexing_status=["COMPLETED"],
-            permissions=["OWNER"], date_from=100, date_to=200, source="local"
-        )
-        applied = result["filters"]["applied"]
-        assert "search" in applied
-        assert "recordTypes" in applied
-        assert "source" in applied
-        assert "dateRange" in applied
-
-    @pytest.mark.asyncio
-    async def test_source_all_not_in_filters(self, service):
-        service.graph_provider.get_user_by_user_id = AsyncMock(return_value={"id": "uk1"})
-        service.graph_provider.list_all_records = AsyncMock(return_value=([], 0, {}))
-
-        result = await service.list_all_records("user1", "org1", source="all")
-        assert "source" not in result["filters"]["applied"]
-
-    @pytest.mark.asyncio
-    async def test_exception(self, service):
-        service.graph_provider.get_user_by_user_id = AsyncMock(side_effect=Exception("err"))
-        result = await service.list_all_records("user1", "org1")
-        assert result["records"] == []
-        assert "error" in result
-
-
-class TestListKbRecords:
-    @pytest.mark.asyncio
-    async def test_success(self, service):
-        service.graph_provider.get_user_by_user_id = AsyncMock(return_value={"id": "uk1"})
-        service.graph_provider.list_kb_records = AsyncMock(return_value=(
-            [{"id": "r1"}], 1, {}
-        ))
-
-        result = await service.list_kb_records("kb1", "user1", "org1")
-        assert result["records"] == [{"id": "r1"}]
-
-    @pytest.mark.asyncio
-    async def test_user_not_found(self, service):
-        service.graph_provider.get_user_by_user_id = AsyncMock(return_value=None)
-        result = await service.list_kb_records("kb1", "user1", "org1")
-        assert result["success"] is False
-        assert result["code"] == 404
-
-    @pytest.mark.asyncio
-    async def test_with_filters(self, service):
-        service.graph_provider.get_user_by_user_id = AsyncMock(return_value={"id": "uk1"})
-        service.graph_provider.list_kb_records = AsyncMock(return_value=([], 0, {}))
-
-        result = await service.list_kb_records(
-            "kb1", "user1", "org1", search="x",
-            record_types=["FILE"], date_from=100, date_to=200,
-            sort_by="recordName", sort_order="asc"
-        )
-        assert "search" in result["filters"]["applied"]
-
-    @pytest.mark.asyncio
-    async def test_exception(self, service):
-        service.graph_provider.get_user_by_user_id = AsyncMock(side_effect=Exception("err"))
-        result = await service.list_kb_records("kb1", "user1", "org1")
-        assert result["records"] == []
-        assert "error" in result
 
 
 class TestGetKbChildren:
@@ -1593,6 +1456,22 @@ class TestGetKbChildren:
         assert result["userPermission"]["canUpload"] is True
         assert result["userPermission"]["canDelete"] is True
         assert result["pagination"]["totalItems"] == 3
+        assert result["pagination"]["totalCapped"] is False
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("method", ["get_kb_children", "get_folder_children"])
+    async def test_a_total_past_the_cap_is_reported_capped_and_the_next_page_still_exists(self, service, method) -> None:
+        """A listing's total stops at 10,000 and says so, as the knowledge hub's does; the pages it names stop there too, and a next page is the exact answer."""
+        service.graph_provider.get_user_by_user_id = AsyncMock(return_value={"id": "uk1"})
+        service.graph_provider.get_user_kb_permission = AsyncMock(return_value="READER")
+        service.graph_provider.validate_folder_in_kb = AsyncMock(return_value=True)
+        args = ("kb1", "f1", "user1") if method == "get_folder_children" else ("kb1", "user1")
+        for total, page, want in ((50_001, 500, (10_000, 500, True, True)), (10_000, 500, (10_000, 500, False, False)), (10_001, 501, (10_000, 500, False, True)),
+                                  (0, 1, (0, 0, False, False))):
+            setattr(service.graph_provider, method, AsyncMock(return_value={"success": True, "totalCount": total, "counts": {"folders": 0, "records": 0},
+                                                                            "availableFilters": {}}))
+            got = (await getattr(service, method)(*args, page=page, limit=20))["pagination"]
+            assert (got["totalItems"], got["totalPages"], got["hasNext"], got["totalCapped"]) == want, (total, page)
 
     @pytest.mark.asyncio
     async def test_user_not_found(self, service):
@@ -1651,10 +1530,18 @@ class TestGetKbChildren:
         assert result["userPermission"]["canManagePermissions"] is False
 
     @pytest.mark.asyncio
-    async def test_exception(self, service):
+    async def test_a_failed_user_read_is_a_503(self, service) -> None:
         service.graph_provider.get_user_by_user_id = AsyncMock(
             side_effect=Exception("psycopg2.OperationalError: err")
         )
+        result = await service.get_kb_children("kb1", "user1")
+        assert result == {"success": False, "code": 503, "reason": DATABASE_UNREACHABLE}
+
+    @pytest.mark.asyncio
+    async def test_exception(self, service) -> None:
+        service.graph_provider.get_user_by_user_id = AsyncMock(return_value={"id": "uk1"})
+        service.graph_provider.get_user_kb_permission = AsyncMock(return_value="READER")
+        service.graph_provider.get_kb_children = AsyncMock(side_effect=Exception("psycopg2.OperationalError: err"))
         result = await service.get_kb_children("kb1", "user1")
         assert result["success"] is False
         assert result["code"] == 500
@@ -1755,10 +1642,18 @@ class TestGetFolderChildren:
         assert result["code"] == 404
 
     @pytest.mark.asyncio
-    async def test_exception(self, service):
+    async def test_a_failed_user_read_is_a_503(self, service) -> None:
         service.graph_provider.get_user_by_user_id = AsyncMock(
             side_effect=Exception("psycopg2.OperationalError: err")
         )
+        result = await service.get_folder_children("kb1", "f1", "user1")
+        assert result == {"success": False, "code": 503, "reason": DATABASE_UNREACHABLE}
+
+    @pytest.mark.asyncio
+    async def test_exception(self, service) -> None:
+        service.graph_provider.get_user_by_user_id = AsyncMock(return_value={"id": "uk1"})
+        service.graph_provider.get_user_kb_permission = AsyncMock(return_value="READER")
+        service.graph_provider.get_folder_children = AsyncMock(side_effect=Exception("psycopg2.OperationalError: err"))
         result = await service.get_folder_children("kb1", "f1", "user1")
         assert result["success"] is False
         assert result["code"] == 500
@@ -1812,19 +1707,19 @@ class TestUploadRecords:
     @pytest.mark.asyncio
     async def test_upload_to_kb(self, service):
         service._upload_records = AsyncMock(return_value={"success": True, "totalCreated": 1})
-        result = await service.upload_records_to_kb("kb1", "user1", "org1", [{"name": "f.txt"}])
+        result = await service.upload_records_to_kb("kb1", "user1", "org1", [{"name": "f.txt"}], {"rec-1": "d1"})
         assert result["success"] is True
         service._upload_records.assert_awaited_once_with(
-            "kb1", "user1", "org1", [{"name": "f.txt"}], parent_folder_id=None
+            "kb1", "user1", "org1", [{"name": "f.txt"}], parent_folder_id=None, granted_documents={"rec-1": "d1"}
         )
 
     @pytest.mark.asyncio
     async def test_upload_to_folder(self, service):
         service._upload_records = AsyncMock(return_value={"success": True, "totalCreated": 1})
-        result = await service.upload_records_to_folder("kb1", "f1", "user1", "org1", [{"name": "f.txt"}])
+        result = await service.upload_records_to_folder("kb1", "f1", "user1", "org1", [{"name": "f.txt"}], {"rec-1": "d1"})
         assert result["success"] is True
         service._upload_records.assert_awaited_once_with(
-            "kb1", "user1", "org1", [{"name": "f.txt"}], parent_folder_id="f1"
+            "kb1", "user1", "org1", [{"name": "f.txt"}], parent_folder_id="f1", granted_documents={"rec-1": "d1"}
         )
 
 
@@ -1837,6 +1732,7 @@ class TestMoveRecord:
         service.graph_provider.get_record_parent_info = AsyncMock(return_value={"id": "old_parent"})
         service.graph_provider.validate_folder_in_kb = AsyncMock(return_value=True)
         service.graph_provider.get_document = AsyncMock(side_effect=[
+            {},  # the KB, read to see that it is not being deleted
             {"recordName": "myfile.pdf"},  # For moving_record
             {"isFile": True, "mimeType": "application/pdf"}  # For file_doc
         ])
@@ -1857,6 +1753,7 @@ class TestMoveRecord:
         service.graph_provider._get_kb_context_for_record = AsyncMock(return_value={"kb_id": "kb1"})
         service.graph_provider.get_record_parent_info = AsyncMock(return_value={"id": "old_parent"})
         service.graph_provider.get_document = AsyncMock(side_effect=[
+            {},  # the KB, read to see that it is not being deleted
             {"recordName": "myfile.pdf"},
             {"isFile": True, "mimeType": "application/pdf"}
         ])
@@ -1877,6 +1774,7 @@ class TestMoveRecord:
         service.graph_provider._get_kb_context_for_record = AsyncMock(return_value={"kb_id": "kb1"})
         service.graph_provider.get_record_parent_info = AsyncMock(return_value={"id": "old_parent"})
         service.graph_provider.get_document = AsyncMock(side_effect=[
+            {},  # the KB, read to see that it is not being deleted
             {"recordName": "myfile.pdf"},
             {"isFile": True, "mimeType": "application/pdf"}
         ])
@@ -1979,7 +1877,6 @@ class TestMoveRecord:
         service.graph_provider.get_record_parent_info = AsyncMock(return_value=None)
         service.graph_provider.validate_folder_in_kb = AsyncMock(return_value=True)
         service.graph_provider.is_record_folder = AsyncMock(return_value=True)
-        service.graph_provider.is_record_descendant_of = AsyncMock(return_value=True)
 
         result = await service.move_record("kb1", "rec1", "child_folder", "user1")
         assert result["success"] is False
@@ -2001,7 +1898,7 @@ class TestMoveRecord:
         mock_record = MagicMock()
         mock_record.external_record_id = "ext-rec1"
         service.graph_provider.get_file_record_by_id = AsyncMock(return_value=mock_record)
-        service.processor.on_records_moved = AsyncMock(side_effect=Exception("move failed"))
+        service.processor_for_kb.return_value.on_records_moved = AsyncMock(side_effect=Exception("move failed"))
 
         result = await service.move_record("kb1", "rec1", "new_folder", "user1")
         assert result["success"] is False
@@ -2023,7 +1920,7 @@ class TestMoveRecord:
         mock_record = MagicMock()
         mock_record.external_record_id = "ext-rec1"
         service.graph_provider.get_file_record_by_id = AsyncMock(return_value=mock_record)
-        service.processor.on_records_moved = AsyncMock(side_effect=Exception("edge failed"))
+        service.processor_for_kb.return_value.on_records_moved = AsyncMock(side_effect=Exception("edge failed"))
 
         result = await service.move_record("kb1", "rec1", "new_folder", "user1")
         assert result["success"] is False
@@ -2045,7 +1942,7 @@ class TestMoveRecord:
         mock_record = MagicMock()
         mock_record.external_record_id = "ext-rec1"
         service.graph_provider.get_file_record_by_id = AsyncMock(return_value=mock_record)
-        service.processor.on_records_moved = AsyncMock(side_effect=Exception("parent update failed"))
+        service.processor_for_kb.return_value.on_records_moved = AsyncMock(side_effect=Exception("parent update failed"))
 
         result = await service.move_record("kb1", "rec1", "new_folder", "user1")
         assert result["success"] is False
@@ -2067,7 +1964,7 @@ class TestMoveRecord:
         mock_record = MagicMock()
         mock_record.external_record_id = "ext-rec1"
         service.graph_provider.get_file_record_by_id = AsyncMock(return_value=mock_record)
-        service.processor.on_records_moved = AsyncMock(side_effect=Exception("boom"))
+        service.processor_for_kb.return_value.on_records_moved = AsyncMock(side_effect=Exception("boom"))
 
         result = await service.move_record("kb1", "rec1", "new_folder", "user1")
         assert result["success"] is False
@@ -2081,6 +1978,7 @@ class TestMoveRecord:
         service.graph_provider.get_record_parent_info = AsyncMock(return_value=None)
         service.graph_provider.validate_folder_in_kb = AsyncMock(return_value=True)
         service.graph_provider.get_document = AsyncMock(side_effect=[
+            {},  # the KB, read to see that it is not being deleted
             {"recordName": "myfile.pdf"},
             {"isFile": True, "mimeType": "application/pdf"}
         ])
@@ -2092,7 +1990,7 @@ class TestMoveRecord:
 
         result = await service.move_record("kb1", "rec1", "new_folder", "user1")
         assert result["success"] is True
-        service.processor.on_records_moved.assert_awaited_once()
+        service.processor_for_kb.return_value.on_records_moved.assert_awaited_once()
 
 
 class TestDuplicateNameValidation:
@@ -2177,6 +2075,7 @@ class TestDuplicateNameValidation:
         
         # First call for current record, second for file doc
         service.graph_provider.get_document = AsyncMock(side_effect=[
+            {},  # the KB, read to see that it is not being deleted
             {"recordName": "old.pdf"},
             {"isFile": True, "mimeType": "application/pdf"}
         ])
@@ -2272,6 +2171,7 @@ class TestDuplicateNameValidation:
         
         # First call for record, second for file doc
         service.graph_provider.get_document = AsyncMock(side_effect=[
+            {},  # the KB, read to see that it is not being deleted
             {"recordName": "report.pdf"},
             {"isFile": True, "mimeType": "application/pdf"}
         ])
@@ -2359,7 +2259,7 @@ class TestValidationFailuresReachingThePerson:
             "reason": "psycopg2.OperationalError: could not connect to server",
         })
 
-        result = await service._upload_records("kb1", "user1", "org1", [], None)
+        result = await service._upload_records("kb1", "user1", "org1", [], None, {})
         assert result["code"] == 500
         assert result["reason"] == action_failed("upload these files")
         assert result["valid"] is False

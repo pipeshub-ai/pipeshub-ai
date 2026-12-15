@@ -6,6 +6,7 @@ import {
   InternalServerError,
 } from '../../../libs/errors/http.errors';
 import { HttpError } from '../../../libs/errors/http.errors';
+import { withCause } from '../../../libs/errors/base.error';
 import {
   keepDeliberateWording,
   markClientSafe,
@@ -18,6 +19,8 @@ interface SendMailResponse {
   statusCode: number;
   data: any;
 }
+
+const SEND_MAIL_TIMEOUT_MS = 30_000;
 
 @injectable()
 export class MailService {
@@ -37,7 +40,7 @@ export class MailService {
     ccEmails,
   }: SendMailParams): Promise<SendMailResponse> {
     try {
-      this.logger.info('Sending mail');
+      this.logger.debug('Sending mail');
 
       if (!usersMails?.length) throw new BadRequestError('usersMails is empty');
       if (!subject) throw new BadRequestError('subject is empty');
@@ -73,6 +76,7 @@ export class MailService {
           'Content-Type': 'application/json',
         },
         data,
+        timeout: SEND_MAIL_TIMEOUT_MS,
       };
 
       const response = await axios(config);
@@ -88,9 +92,12 @@ export class MailService {
         );
       }
       if (error instanceof HttpError) throw keepDeliberateWording(error);
-      this.logger.error('Sending the email failed', { error });
-      throw markClientSafe(
-        new InternalServerError(serverFailureMessage('send that email')),
+      // The error middleware logs it once, with this cause.
+      throw withCause(
+        markClientSafe(
+          new InternalServerError(serverFailureMessage('send that email')),
+        ),
+        error,
       );
     }
   }

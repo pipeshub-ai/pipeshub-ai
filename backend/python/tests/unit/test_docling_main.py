@@ -9,6 +9,19 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 from fastapi.responses import JSONResponse
 
+@pytest.fixture(autouse=True)
+def _no_inherited_worker_healthcheck_timeout(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("UVICORN_WORKER_HEALTHCHECK_TIMEOUT_SECONDS", raising=False)
+
+
+@pytest.fixture(autouse=True)
+def _lifespan_leaves_no_governor_behind(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The lifespan wires a governor into the service module; its gates are bound to a loop that closes."""
+    from app.services.docling import docling_service
+
+    monkeypatch.setattr(docling_service, "_resource_governor", None)
+
+
 
 # ---------------------------------------------------------------------------
 # Helpers
@@ -228,8 +241,10 @@ class TestLifespan:
             patch("app.docling_main.get_initialized_container", new_callable=AsyncMock, return_value=mock_container),
             patch("app.docling_main.DoclingService", return_value=mock_svc),
             patch("app.docling_main.set_docling_service") as mock_set_svc,
+            patch("app.docling_main.limit_malloc_arenas") as mock_limit_arenas,
         ):
             async with lifespan(mock_app):
+                mock_limit_arenas.assert_called_once_with(2)
                 # During lifespan, app.container should be set
                 assert mock_app.container is mock_container
                 # DoclingService should have been initialized
@@ -238,6 +253,39 @@ class TestLifespan:
 
             # After shutdown, config should be closed
             mock_config_service.close.assert_awaited_once()
+
+    @pytest.mark.parametrize("offline", [True, False])
+    async def test_offline_start_names_each_missing_docling_model_and_the_fetch_command(self, monkeypatch, offline) -> None:
+        from app.ai_mode.prefetch import PREFETCH_COMMAND
+        from app.docling_main import lifespan
+
+        if offline:
+            monkeypatch.setenv("HF_HUB_OFFLINE", "1")
+        else:
+            monkeypatch.delenv("HF_HUB_OFFLINE", raising=False)
+            monkeypatch.delenv("TRANSFORMERS_OFFLINE", raising=False)
+        mock_container = _make_container()
+        mock_container.config_service.return_value.close = AsyncMock()
+        mock_logger = MagicMock()
+        mock_container.logger.return_value = mock_logger
+        missing = ["BAAI/bge-m3", "docling-project/docling-models"]
+        with (
+            patch("app.docling_main.get_initialized_container", new_callable=AsyncMock, return_value=mock_container),
+            patch("app.docling_main.DoclingService", return_value=_make_docling_service(healthy=True)),
+            patch("app.docling_main.set_docling_service"),
+            patch("app.ai_mode.prefetch.missing", return_value=missing) as check,
+        ):
+            async with lifespan(MagicMock()):
+                pass
+        lines = [c for c in mock_logger.error.call_args_list if c.args[0] == "ai_mode.model_missing"]
+        if offline:
+            # Only Docling's own models: the embedder is the embedding server's to report.
+            assert [c.kwargs["extra"] for c in lines] == [
+                {"model": "docling-project/docling-models", "fetch_command": PREFETCH_COMMAND},
+            ]
+        else:
+            check.assert_not_called()
+            assert lines == []
 
     async def test_lifespan_wires_resource_governor(self):
         """A ResourceGovernor is constructed, exposed on app.state, wired into
@@ -274,6 +322,39 @@ class TestLifespan:
 
             # Shutdown must stop the sampling loop rather than leaking the task.
             assert governor._running is False
+
+    async def test_docling_governor_uses_the_docling_working_set(self, monkeypatch) -> None:
+        """The service's governor is built with the Docling working set as its own base, so the
+        PdfPlumber parent base and the lane charges can never lower a Docling permit's cost."""
+        from app.docling_main import lifespan
+        from app.services.resource_governor import ResourceGovernor
+        from app.services.resource_governor.policy import docling_working_set_gb
+
+        monkeypatch.setenv("GOVERNOR_DOCLING_WORKING_SET_GB", "2.25")
+        mock_container = _make_container()
+        mock_config_service = MagicMock()
+        mock_config_service.close = AsyncMock()
+        mock_container.config_service.return_value = mock_config_service
+        mock_container.logger.return_value = MagicMock()
+        mock_app = MagicMock()
+        mock_app.state = MagicMock()
+        built = []
+
+        def build(**kwargs) -> ResourceGovernor:
+            built.append(kwargs)
+            return ResourceGovernor(**kwargs)
+
+        with (
+            patch("app.docling_main.get_initialized_container", new_callable=AsyncMock, return_value=mock_container),
+            patch("app.docling_main.DoclingService", return_value=_make_docling_service(healthy=True)),
+            patch("app.docling_main.set_docling_service"),
+            patch("app.docling_main.set_resource_governor"),
+            patch("app.docling_main.ResourceGovernor", side_effect=build),
+        ):
+            async with lifespan(mock_app):
+                pass
+        assert docling_working_set_gb() == 2.25
+        assert [k["heavy_working_set_gb"] for k in built] == [2.25]
 
     async def test_startup_failure_raises(self):
         """If DoclingService initialization fails, the error propagates."""
@@ -390,6 +471,55 @@ class TestHealthCheck:
         assert result.status_code == 200
         assert json.loads(result.body)["resource_governor"] == {"ceilings": {"heavy_parse": 3}}
 
+    async def test_governor_stats_run_off_the_event_loop(self) -> None:
+        """stats() can wait up to a second on the lane mutex; it must not hold the loop
+        nor queue behind parse work on the default executor."""
+        import threading
+
+        from app.docling_main import app as docling_main_app
+        from app.docling_main import health_check
+
+        seen: list[str] = []
+        mock_governor = MagicMock()
+        mock_governor.stats.side_effect = lambda: seen.append(threading.current_thread().name) or {}
+
+        with (
+            patch.object(docling_main_app.state, "docling_service", _make_docling_service(healthy=True), create=True),
+            patch.object(docling_main_app.state, "governor", mock_governor, create=True),
+            patch("app.docling_main.get_epoch_timestamp_in_ms", return_value=111),
+        ):
+            await health_check()
+
+        # Its own threads: the default executor also runs parse work.
+        assert seen and seen[0].startswith("health-stats")
+
+    async def test_governor_stats_failure_is_not_echoed(self):
+        """Still healthy; the exception goes to the log and the payload says only that stats are unavailable."""
+        from app.docling_main import health_check, app as docling_main_app
+
+        error = RuntimeError("SENTINEL /sys/fs/cgroup/memory.max")
+        mock_governor = MagicMock()
+        mock_governor.stats.side_effect = error
+
+        with (
+            patch.object(docling_main_app.state, "docling_service", _make_docling_service(healthy=True), create=True),
+            patch.object(docling_main_app.state, "governor", mock_governor, create=True),
+            patch("app.docling_main.get_epoch_timestamp_in_ms", return_value=111),
+            patch("app.docling_main.container") as mock_container,
+        ):
+            result = await health_check()
+
+        assert result.status_code == 200
+        assert json.loads(result.body) == {
+            "status": "healthy",
+            "service": "docling",
+            "timestamp": 111,
+            "resource_governor": {"error": "unavailable"},
+        }
+        mock_container.logger.return_value.warning.assert_called_once_with(
+            "Resource governor stats failed: %s", error
+        )
+
     async def test_unhealthy_service(self):
         """DoclingService unhealthy -> 503."""
         from app.docling_main import health_check, app as docling_main_app
@@ -467,6 +597,34 @@ class TestHealthCheck:
         finally:
             docling_main_app.state = original_state
 
+    async def test_health_check_exception_is_not_echoed(self):
+        """The exception goes to the log; the unauthenticated caller gets fixed text."""
+        import json
+
+        from app.docling_main import health_check, app as docling_main_app
+
+        mock_svc = MagicMock()
+        mock_svc.health_check = AsyncMock(side_effect=RuntimeError("SENTINEL health boom"))
+
+        original_state = docling_main_app.state
+
+        class FakeState:
+            docling_service = mock_svc
+
+        docling_main_app.state = FakeState()
+
+        try:
+            with patch("app.docling_main.get_epoch_timestamp_in_ms", return_value=111), patch(
+                "app.docling_main.container"
+            ) as mock_container:
+                result = await health_check()
+        finally:
+            docling_main_app.state = original_state
+
+        assert result.status_code == 500
+        assert json.loads(result.body) == {"status": "fail", "error": "Health check failed", "timestamp": 111}
+        mock_container.logger.return_value.exception.assert_called_once_with("Health check failed")
+
 
 # ===========================================================================
 # run
@@ -490,6 +648,7 @@ class TestRun:
             log_level="info",
             reload=True,
             workers=1,
+            timeout_worker_healthcheck=60,
         )
 
     def test_run_defaults(self):
@@ -506,6 +665,7 @@ class TestRun:
             log_level="info",
             reload=False,
             workers=1,
+            timeout_worker_healthcheck=60,
         )
 
     def test_run_reload_with_multiple_workers_forces_single_worker(self):
@@ -525,6 +685,7 @@ class TestRun:
             log_level="info",
             reload=True,
             workers=1,
+            timeout_worker_healthcheck=60,
         )
 
     def test_run_no_reload_with_multiple_workers_keeps_workers(self):
@@ -544,6 +705,7 @@ class TestRun:
             log_level="info",
             reload=False,
             workers=4,
+            timeout_worker_healthcheck=60,
         )
 
 

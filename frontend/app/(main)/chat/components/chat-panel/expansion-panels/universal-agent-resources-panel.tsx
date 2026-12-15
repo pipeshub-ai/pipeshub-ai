@@ -8,36 +8,49 @@ import React, {
   useState,
 } from 'react';
 import { Link } from '@/lib/navigation';
-import Image from 'next/image';
 import {
   Badge,
+  Box,
   Button,
   Callout,
   Checkbox,
   Flex,
   IconButton,
-  Spinner,
   Text,
-  TextField,
+  VisuallyHidden,
 } from '@radix-ui/themes';
 import { useTranslation } from 'react-i18next';
-import { useThemeAppearance } from '@/app/components/theme-provider';
+import { SegmentedTabs } from '@/app/components/ui/segmented-tabs';
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
 import { ConnectorIcon, resolveConnectorType } from '@/app/components/ui/ConnectorIcon';
-import { useChatStore, ASSISTANT_CTX, getUniversalCombinedCatalog } from '@/chat/store';
-import { ToolsetsApi } from '@/app/(main)/toolsets/api';
+import { UniversalToolsetRowIcon } from './universal-toolset-row-icon';
+import { PanelSearchInput } from './panel-search-input';
+import { useChatStore, ASSISTANT_CTX } from '@/chat/store';
+import { MAX_TOOLSETS_LIST_LIMIT, ToolsetsApi } from '@/app/(main)/toolsets/api';
 import type { BuilderSidebarToolset } from '@/app/(main)/toolsets/api';
 import {
   useFeatureFlagsStore,
   selectMcpEnabled,
   selectActionsEnabled,
+  selectApiToolsetsEnabled,
 } from '@/lib/store/feature-flags-store';
+import { ApiToolsetsApi } from '@/app/(main)/workspace/api-toolsets/api';
+import type { ApiToolset } from '@/app/(main)/workspace/api-toolsets/types';
 import { McpServersApi } from '@/app/(main)/workspace/mcp-servers/api';
+import { McpServerIcon } from '@/app/(main)/workspace/mcp-servers/components';
 import type { McpMyServerEntry } from '@/app/(main)/workspace/mcp-servers/types';
+import { useUserStore, selectIsAdmin } from '@/lib/store/user-store';
+import { toastApiFailure } from '@/lib/api/error-toast';
+import { onSessionEnd } from '@/lib/api/session-cache';
 import { CollectionsTab } from './connectors-collections/collections-tab';
+import { McpConnectRows, mcpServersToConnect } from './mcp-connect-rows';
+import { ToolsetConnectRows, actionName, actionsToConnect } from './toolset-connect-rows';
+import { ApiActionConnectRows, apiActionsToConnect } from './api-action-connect-rows';
 import type { CollectionScopeSelection } from './connectors-collections/collections-tab';
+import { FilterPanelFooterExtras, useFilterPanelExtraTab } from '@/config';
 import {
   bareToolFullName,
+  buildApiActionGroups,
   buildCatalogMcpGroups,
   buildCatalogToolGroups,
   type CatalogToolGroupRow,
@@ -45,17 +58,9 @@ import {
 
 type ExpansionViewMode = 'inline' | 'overlay';
 
-const TAB_VALUES = ['connectors', 'collections', 'actions', 'mcp'] as const;
+// 'extra' is the tab an edition may add (useFilterPanelExtraTab), shown first; hidden when there is none.
+const TAB_VALUES = ['extra', 'connectors', 'collections', 'actions', 'mcp'] as const;
 type TabValue = (typeof TAB_VALUES)[number];
-
-/**
- * Width was a fixed 246px sized for 3 tabs — scaled per-tab so a 4th ("MCP") entry doesn't
- * crush the longer "Connectors"/"Collections" labels. Computed from the actually-rendered
- * tab count (`visibleTabValues`) so hiding the MCP tab shrinks the tablist back down.
- */
-const FIGMA_TABLIST_WIDTH_PER_TAB = 82;
-const FIGMA_TABLIST_HEIGHT = 32;
-const FIGMA_TABLIST_RADIUS = 4;
 
 function UniversalAgentFilterTablist({
   value,
@@ -71,113 +76,70 @@ function UniversalAgentFilterTablist({
   /** Tabs excluded entirely (not just disabled) — e.g. 'mcp' when ENABLE_MCP is off. */
   hiddenTabs?: TabValue[];
 }) {
-  const { appearance } = useThemeAppearance();
-  const isDark = appearance === 'dark';
-
-  const visibleTabValues = useMemo(
-    () => TAB_VALUES.filter((v) => !hiddenTabs.includes(v)),
-    [hiddenTabs]
+  const { t } = useTranslation();
+  const items = useMemo(
+    () =>
+      TAB_VALUES.filter((v) => !hiddenTabs.includes(v)).map((v) => ({
+        value: v,
+        label: labels[v],
+        disabled: disabledTabs.includes(v),
+      })),
+    [hiddenTabs, disabledTabs, labels]
   );
 
-  const trackStyle: React.CSSProperties = {
-    width: FIGMA_TABLIST_WIDTH_PER_TAB * visibleTabValues.length,
-    maxWidth: '100%',
-    height: FIGMA_TABLIST_HEIGHT,
-    borderRadius: FIGMA_TABLIST_RADIUS,
-    display: 'flex',
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'center',
-    padding: 0,
-    boxSizing: 'border-box',
-    flexShrink: 0,
-    ...(isDark
-      ? {
-          background:
-            'linear-gradient(90deg, rgba(221, 234, 248, 0.0784314) 0%, rgba(221, 234, 248, 0.0784314) 100%), rgba(0, 0, 0, 0.25)',
-        }
-      : {
-          background:
-            'linear-gradient(90deg, rgba(0, 0, 51, 0.059) 0%, rgba(0, 0, 51, 0.059) 100%), linear-gradient(90deg, rgba(255, 255, 255, 0.9) 0%, rgba(255, 255, 255, 0.9) 100%)',
-        }),
-  };
-
-  const inactiveColor = isDark ? 'rgba(252, 253, 255, 0.937255)' : 'rgba(0, 5, 9, 0.89)';
-  const selectedBorder = isDark
-    ? '1px solid rgba(211, 237, 248, 0.113725)'
-    : '1px solid rgba(0, 0, 45, 0.09)';
-  const selectedBg = isDark ? '#111113' : 'var(--color-panel-solid, #ffffff)';
-
-  const onKeyDown = (e: React.KeyboardEvent) => {
-    const i = visibleTabValues.indexOf(value);
-    if (e.key === 'ArrowRight') {
-      e.preventDefault();
-      const next = visibleTabValues[(i + 1) % visibleTabValues.length]!;
-      if (!disabledTabs.includes(next)) onValueChange(next);
-    } else if (e.key === 'ArrowLeft') {
-      e.preventDefault();
-      const next = visibleTabValues[(i - 1 + visibleTabValues.length) % visibleTabValues.length]!;
-      if (!disabledTabs.includes(next)) onValueChange(next);
-    }
-  };
-
   return (
-    <div
-      role="tablist"
-      aria-label="Universal agent filters"
-      onKeyDown={onKeyDown}
-      style={trackStyle}
-    >
-      {visibleTabValues.map((tabValue) => {
-        const selected = value === tabValue;
-        const isDisabled = disabledTabs.includes(tabValue);
-        return (
-          <button
-            key={tabValue}
-            type="button"
-            role="tab"
-            aria-selected={selected}
-            aria-disabled={isDisabled}
-            disabled={isDisabled}
-            onClick={() => { if (!isDisabled) onValueChange(tabValue); }}
-            style={{
-              boxSizing: 'border-box',
-              flex: '1 1 0',
-              minWidth: 0,
-              height: FIGMA_TABLIST_HEIGHT,
-              padding: '0 12px',
-              gap: 4,
-              display: 'flex',
-              flexDirection: 'row',
-              alignItems: 'center',
-              justifyContent: 'center',
-              borderRadius: FIGMA_TABLIST_RADIUS,
-              border: selected ? selectedBorder : '1px solid transparent',
-              background: selected ? selectedBg : 'rgba(255, 255, 255, 0.00001)',
-              color: isDisabled ? 'var(--gray-7)' : inactiveColor,
-              fontSize: 12,
-              lineHeight: '16px',
-              letterSpacing: '0.04px',
-              fontWeight: selected ? 500 : 400,
-              fontFamily: 'inherit',
-              cursor: isDisabled ? 'not-allowed' : 'pointer',
-              opacity: isDisabled ? 0.5 : 1,
-              isolation: 'isolate',
-            }}
-          >
-            {labels[tabValue]}
-          </button>
-        );
-      })}
-    </div>
+    // The one segmented control of the apps panel: segments hug their labels and one pill slides between them.
+    <SegmentedTabs
+      size="1"
+      aria-label={t('chat.agentResources.filterTabsLabel', { defaultValue: 'What to show' })}
+      value={value}
+      onValueChange={onValueChange}
+      items={items}
+    />
   );
 }
 
 const OLIVE_ROW = {
   backgroundColor: 'var(--olive-2)',
   border: '1px solid var(--olive-3)',
-  borderRadius: 'var(--radius-1-max, 3px)',
+  borderRadius: '3px',
 } as const;
+
+const SHIMMER: React.CSSProperties = {
+  flexShrink: 0,
+  backgroundColor: 'var(--olive-4)',
+  animation: 'shimmer-pulse 1.4s ease-in-out infinite',
+};
+const GROUP_SKELETON_WIDTHS = [150, 104, 182, 128];
+
+/**
+ * Placeholder rows while the Actions or MCP list loads: the same box and padding as a group row, with
+ * its checkbox, icon, name, count badge and expand button, so nothing moves when the real rows arrive.
+ */
+function ResourceGroupsSkeleton() {
+  return (
+    <Flex direction="column" gap="2" role="status" aria-busy="true">
+      {GROUP_SKELETON_WIDTHS.map((width, i) => {
+        const delay = { animationDelay: `${i * 80}ms` };
+        return (
+          <Flex key={i} align="center" justify="between" gap="2" style={{ ...OLIVE_ROW, padding: 'var(--space-2)' }}>
+            <Flex align="center" gap="2" style={{ flex: 1, minWidth: 0 }}>
+              <Box style={{ ...SHIMMER, ...delay, width: 16, height: 16, borderRadius: 4 }} />
+              <Box style={{ ...SHIMMER, ...delay, width: 20, height: 20, borderRadius: 4 }} />
+              <Box style={{ ...SHIMMER, ...delay, width, maxWidth: '60%', height: 10, borderRadius: 4 }} />
+            </Flex>
+            <Flex align="center" gap="1" style={{ flexShrink: 0 }}>
+              <Box style={{ ...SHIMMER, ...delay, width: 56, height: 20, borderRadius: 'var(--radius-2)' }} />
+              <Box style={{ width: 24, height: 24, display: 'grid', placeItems: 'center' }}>
+                <Box style={{ ...SHIMMER, ...delay, width: 12, height: 12, borderRadius: 3 }} />
+              </Box>
+            </Flex>
+          </Flex>
+        );
+      })}
+    </Flex>
+  );
+}
 
 const CHECKBOX_ALIGN: React.CSSProperties = {
   display: 'flex',
@@ -202,42 +164,6 @@ function toolsetSubtitle(group: { fullNames: string[] }): string {
     .trim();
 }
 
-function setsEqualAsSets(a: string[], b: string[]): boolean {
-  if (a === b) return true;
-  const sa = new Set(a);
-  const sb = new Set(b);
-  if (sa.size !== sb.size) return false;
-  return Array.from(sa).every((x) => sb.has(x));
-}
-
-function UniversalToolsetRowIcon({
-  toolsetSlug,
-  label,
-  iconPath,
-}: {
-  toolsetSlug: string;
-  label: string;
-  iconPath?: string;
-}) {
-  const [imgFailed, setImgFailed] = useState(false);
-  const path = iconPath?.trim();
-  const pathOk = Boolean(path && (path.startsWith('/') || path.startsWith('http')));
-  if (pathOk && !imgFailed) {
-    return (
-      <Image
-        src={path!}
-        alt=""
-        width={18}
-        height={18}
-        unoptimized
-        onError={() => setImgFailed(true)}
-        style={{ objectFit: 'contain', flexShrink: 0 }}
-      />
-    );
-  }
-  return <ConnectorIcon type={resolveConnectorType(toolsetSlug || label)} size={18} />;
-}
-
 /** Page size used for the paginated my-toolsets fetch in the Actions tab. */
 const ACTIONS_PAGE_SIZE = 50;
 
@@ -246,30 +172,68 @@ const ACTIONS_PAGE_SIZE = 50;
  * within the same page session so we never re-fetch on every remount.
  *
  * `lastFetchedAt` is set on each successful page-1 fetch.  When the component mounts
- * and detects a stale cache (older than CACHE_TTL_MS) it re-fetches from page 1,
- * preventing leftover data from a prior user/session from being served.
+ * and detects a stale cache (older than CACHE_TTL_MS) it re-fetches from page 1.
+ * Emptied at session end, so the next person to sign in never sees these lists.
  */
 const CACHE_TTL_MS = 5 * 60 * 1000; // 5 minutes
-let _actionsPageCache: {
+interface ActionsPageCache {
   toolsets: BuilderSidebarToolset[];
   page: number;
   hasMore: boolean;
   lastFetchedAt: number;
-} = { toolsets: [], page: 0, hasMore: false, lastFetchedAt: 0 };
+  /** The person's actions not signed in to yet, listed with a Connect button. */
+  toConnect: BuilderSidebarToolset[];
+  /** API actions, connected or not; not paginated, so reloaded with page 1. */
+  apiActions: ApiToolset[];
+  /** The API actions flag when `apiActions` was loaded: flags can arrive after the panel first loads. */
+  apiActionsEnabled: boolean;
+}
+
+function emptyActionsCache(apiActionsEnabled = false): ActionsPageCache {
+  return { toolsets: [], page: 0, hasMore: false, lastFetchedAt: 0, toConnect: [], apiActions: [], apiActionsEnabled };
+}
+
+let _actionsPageCache: ActionsPageCache = emptyActionsCache();
+
+/** Without this list the tab still shows the connected actions, so a failure only hides Connect. */
+async function loadActionsToConnect(): Promise<BuilderSidebarToolset[]> {
+  try {
+    const { toolsets } = await ToolsetsApi.getAllMyToolsets({
+      authStatus: 'not-authenticated',
+      limitPerPage: MAX_TOOLSETS_LIST_LIMIT,
+    });
+    return toolsets;
+  } catch (err) {
+    console.error('[UniversalAgentResourcesPanel] Failed to load actions to connect', err);
+    return [];
+  }
+}
 
 /**
  * Module-level MCP cache, mirroring `_actionsPageCache`. `getMyMcpServers` isn't paginated —
- * a single fetch on mount is enough — but the same TTL-based staleness check applies so a
- * stale prior session's data isn't served after remount.
+ * a single fetch on mount is enough — but the same TTL-based staleness check applies.
+ * Holds every server, connected or not: the ones a sign-in keeps out are listed with a
+ * Connect button.
  */
-let _mcpCache: {
-  instances: McpMyServerEntry[];
-  lastFetchedAt: number;
-} = { instances: [], lastFetchedAt: 0 };
+const EMPTY_MCP_CACHE: { instances: McpMyServerEntry[]; lastFetchedAt: number } = { instances: [], lastFetchedAt: 0 };
+let _mcpCache = EMPTY_MCP_CACHE;
+
+onSessionEnd(() => {
+  _actionsPageCache = emptyActionsCache();
+  _mcpCache = EMPTY_MCP_CACHE;
+});
 
 interface UniversalAgentResourcesPanelProps {
   onToggleView?: () => void;
+  /** Closes the panel (passed to the extra tab). */
+  onClose?: () => void;
   viewMode?: ExpansionViewMode;
+  /**
+   * The sources this composer's question is narrowed to, and where a change goes. Defaults to the chat's own filters.
+   * The Collections and All records dock passes its own, so a pick there scopes only the question it sends.
+   */
+  selection?: CollectionScopeSelection;
+  onSelectionChange?: (next: CollectionScopeSelection) => void;
 }
 
 /**
@@ -278,23 +242,38 @@ interface UniversalAgentResourcesPanelProps {
  *
  * - Connectors / Collections: delegate to CollectionsTab (same data path as assistant;
  *   optional “all connectors by default” hint is derived there for main `/chat` without an agent).
- * - Actions: loads from GET /api/v1/toolsets/my-toolsets (authenticated instances only).
+ * - Actions: loads from GET /api/v1/toolsets/my-toolsets — connected instances' tools, then the
+ *   ones still to sign in to, each with a Connect button.
  * - Tool selection is stored in `universalAgentStreamTools` (ASSISTANT_CTX, not agent-scoped).
  * - Shows a model-gate warning when no reasoning-capable model is configured.
  */
 export function UniversalAgentResourcesPanel({
   onToggleView,
+  onClose,
   viewMode = 'inline',
+  selection: selectionProp,
+  onSelectionChange,
 }: UniversalAgentResourcesPanelProps) {
   const { t } = useTranslation();
-  const [tab, setTab] = useState<TabValue>('connectors');
+  const extraTab = useFilterPanelExtraTab();
+  // Opens on the extra tab only when it asks to be first.
+  const [tab, setTab] = useState<TabValue>(extraTab?.openFirst ? 'extra' : 'connectors');
   const [search, setSearch] = useState('');
   const [expandedGroups, setExpandedGroups] = useState<Record<string, boolean>>({});
   const mcpEnabled = useFeatureFlagsStore(selectMcpEnabled);
   const actionsEnabled = useFeatureFlagsStore(selectActionsEnabled);
+  const apiActionsEnabled = useFeatureFlagsStore(selectApiToolsetsEnabled);
+  const isAdmin = useUserStore(selectIsAdmin) ?? false;
+  const [mcpInstances, setMcpInstances] = useState<McpMyServerEntry[]>(() => _mcpCache.instances);
+  const [unconnectedActions, setUnconnectedActions] = useState<BuilderSidebarToolset[]>(
+    () => _actionsPageCache.toConnect
+  );
+  const [apiActions, setApiActions] = useState<ApiToolset[]>(() => _actionsPageCache.apiActions);
 
   const settings = useChatStore((s) => s.settings);
-  const setFilters = useChatStore((s) => s.setFilters);
+  const setChatFilters = useChatStore((s) => s.setFilters);
+  const selection = selectionProp ?? settings.filters;
+  const setFilters = onSelectionChange ?? setChatFilters;
   const agentCapabilities = settings.agentCapabilities;
 
   const toolGroups = useChatStore((s) => s.universalAgentToolGroups);
@@ -338,41 +317,73 @@ export function UniversalAgentResourcesPanel({
   const [hasNextPage, setHasNextPage] = useState(false);
   const isFetchingPageRef = useRef(false);
 
-  // Load a single page and append it to the module-level cache then rebuild groups.
+  /**
+   * Load a single page and append it to the module-level cache then rebuild groups. Page 1 also
+   * reloads the actions still to connect. `quiet` (after a sign-in): refresh in place, reloading
+   * every page already shown, and keep what is shown if the refresh fails.
+   */
   const loadPage = useCallback(
-    async (page: number) => {
-      if (isFetchingPageRef.current) return;
+    async (page: number, { quiet = false }: { quiet?: boolean } = {}) => {
+      if (isFetchingPageRef.current) return undefined;
       isFetchingPageRef.current = true;
+      const previousApiActions = _actionsPageCache.apiActions;
 
       if (page === 1) {
-        _actionsPageCache = { toolsets: [], page: 0, hasMore: false, lastFetchedAt: 0 };
-        setToolsLoading(true);
+        if (!quiet) {
+          _actionsPageCache = emptyActionsCache(apiActionsEnabled);
+          setToolsLoading(true);
+        }
       } else {
         setIsLoadingMore(true);
       }
 
+      const lastPage = quiet ? Math.max(page, _actionsPageCache.page) : page;
       try {
-        const result = await ToolsetsApi.getMyToolsets({
-          page,
-          limit: ACTIONS_PAGE_SIZE,
-          authStatus: 'authenticated',
-        });
+        const [results, toConnect, apiActions] = await Promise.all([
+          Promise.all(
+            Array.from({ length: lastPage - page + 1 }, (_, i) =>
+              ToolsetsApi.getMyToolsets({
+                page: page + i,
+                limit: ACTIONS_PAGE_SIZE,
+                authStatus: 'authenticated',
+              })
+            )
+          ),
+          page === 1 ? loadActionsToConnect() : Promise.resolve(_actionsPageCache.toConnect),
+          // A failed request keeps the last list rather than emptying it; the cache's expiry
+          // retries it. (Retrying at once would loop: this effect re-runs after every load.)
+          page === 1 && apiActionsEnabled
+            ? ApiToolsetsApi.listInstances().catch(() => previousApiActions)
+            : Promise.resolve(_actionsPageCache.apiActions),
+        ]);
+        const result = results[results.length - 1]!;
 
         _actionsPageCache = {
-          toolsets: [..._actionsPageCache.toolsets, ...result.toolsets],
-          page,
+          toolsets: [...(page === 1 ? [] : _actionsPageCache.toolsets), ...results.flatMap((r) => r.toolsets)],
+          page: lastPage,
           hasMore: result.hasNext,
           lastFetchedAt: page === 1 ? Date.now() : _actionsPageCache.lastFetchedAt,
+          toConnect,
+          apiActions,
+          apiActionsEnabled: page === 1 ? apiActionsEnabled : _actionsPageCache.apiActionsEnabled,
         };
+        setUnconnectedActions(toConnect);
+        setApiActions(apiActions);
 
         // Rebuild from full accumulated list so instanceId-based discriminators are stable.
-        const groups = buildCatalogToolGroups(_actionsPageCache.toolsets);
+        const groups = [
+          ...buildCatalogToolGroups(_actionsPageCache.toolsets),
+          ...buildApiActionGroups(apiActions.filter((action) => action.isConnected)),
+        ];
         const catalogFullNames = groups.flatMap((g) => g.fullNames);
         hydrateResources({ toolGroups: groups, toolCatalogFullNames: catalogFullNames });
         setHasNextPage(result.hasNext);
+        return groups;
       } catch (err) {
         console.error('[UniversalAgentResourcesPanel] Failed to load my-toolsets page', page, err);
-        if (page === 1) {
+        if (quiet) {
+          toastApiFailure(err, t('chat.universalAgent.toolsLoadError', { defaultValue: 'Failed to load available actions.' }));
+        } else if (page === 1) {
           // Mark cache so the initial-load effect does not retry in a tight loop on failure.
           _actionsPageCache = { ..._actionsPageCache, lastFetchedAt: Date.now() };
           setToolsError(
@@ -382,12 +393,13 @@ export function UniversalAgentResourcesPanel({
           );
           setToolsLoading(false);
         }
+        return undefined;
       } finally {
         if (page > 1) setIsLoadingMore(false);
         isFetchingPageRef.current = false;
       }
     },
-    [hydrateResources, setToolsLoading, setToolsError, t]
+    [apiActionsEnabled, hydrateResources, setToolsLoading, setToolsError, t]
   );
 
   // Initial load — skips re-fetch when the module cache has a fresh page-1 result
@@ -398,14 +410,17 @@ export function UniversalAgentResourcesPanel({
   useEffect(() => {
     if (!actionsEnabled || toolsLoading) return;
     const lastAt = _actionsPageCache.lastFetchedAt;
-    const cacheStale = lastAt <= 0 || Date.now() - lastAt > CACHE_TTL_MS;
+    const cacheStale =
+      lastAt <= 0 ||
+      Date.now() - lastAt > CACHE_TTL_MS ||
+      _actionsPageCache.apiActionsEnabled !== apiActionsEnabled;
     const hasFreshPage1 = lastAt > 0 && !cacheStale;
     if (hasFreshPage1) {
       setHasNextPage(_actionsPageCache.hasMore);
       return;
     }
     void loadPage(1);
-  }, [actionsEnabled, toolsLoading, loadPage]);
+  }, [actionsEnabled, apiActionsEnabled, toolsLoading, loadPage]);
 
   const handleLoadMore = useCallback(() => {
     if (!hasNextPage || isLoadingMore) return;
@@ -415,25 +430,30 @@ export function UniversalAgentResourcesPanel({
   // ── MCP servers (my-mcp-servers, authenticated instances, one-shot fetch) ──
   const isFetchingMcpRef = useRef(false);
 
-  const loadMcp = useCallback(async () => {
-    if (isFetchingMcpRef.current) return;
+  /** `quiet`: refresh in place (after a sign-in) instead of showing the loading state. */
+  const loadMcp = useCallback(async ({ quiet = false }: { quiet?: boolean } = {}) => {
+    if (isFetchingMcpRef.current) return undefined;
     isFetchingMcpRef.current = true;
-    setMcpLoading(true);
+    if (!quiet) setMcpLoading(true);
     try {
       const result = await McpServersApi.getMyMcpServers(true);
-      const authenticated = (result.instances || []).filter((entry) => entry.isAuthenticated);
-      _mcpCache = { instances: authenticated, lastFetchedAt: Date.now() };
+      const instances = result.instances || [];
+      _mcpCache = { instances, lastFetchedAt: Date.now() };
+      setMcpInstances(instances);
 
-      const groups = buildCatalogMcpGroups(authenticated);
+      const groups = buildCatalogMcpGroups(instances.filter((entry) => entry.isAuthenticated));
       const catalogFullNames = groups.flatMap((g) => g.fullNames);
       hydrateMcpResources({ mcpGroups: groups, mcpCatalogFullNames: catalogFullNames });
+      return groups;
     } catch (err) {
       console.error('[UniversalAgentResourcesPanel] Failed to load my-mcp-servers', err);
       _mcpCache = { ..._mcpCache, lastFetchedAt: Date.now() };
-      setMcpError(
-        t('chat.universalAgent.mcpLoadError', { defaultValue: 'Failed to load MCP servers.' })
-      );
+      const message = t('chat.universalAgent.mcpLoadError', { defaultValue: 'Failed to load MCP servers.' });
+      // A background refresh that fails keeps the servers already shown, like the Actions list does.
+      if (quiet) toastApiFailure(err, message);
+      else setMcpError(message);
       setMcpLoading(false);
+      return undefined;
     } finally {
       isFetchingMcpRef.current = false;
     }
@@ -451,48 +471,31 @@ export function UniversalAgentResourcesPanel({
     void loadMcp();
   }, [mcpEnabled, mcpLoading, loadMcp]);
 
+  // Fresh on every visit to the Actions or MCP tab, including the one the panel opens on: one may have
+  // been connected or removed since, which the cache above would otherwise hide for up to CACHE_TTL_MS.
+  // A tab with nothing listed reloads with its skeleton; one with items refreshes them in place.
+  const visitedTabRef = useRef<typeof tab | null>(null);
+  useEffect(() => {
+    if (visitedTabRef.current === tab) return;
+    visitedTabRef.current = tab;
+    if (tab === 'actions' && actionsEnabled) void loadPage(1, { quiet: toolCatalog.length > 0 });
+    if (tab === 'mcp' && mcpEnabled) void loadMcp({ quiet: mcpCatalog.length > 0 });
+  }, [tab, actionsEnabled, mcpEnabled, loadPage, loadMcp]);
+
   // ── Tool selection helpers (same semantics as AgentScopedResourcesPanel) ──
 
+  // Like connectors and collections: nothing ticked (`null`) means every tool is used, and ticks show only the
+  // tools picked by hand, which narrow the agent to them. Unticking the last one goes back to every tool.
   const isToolOn = useCallback(
-    (fullName: string) => {
-      if (selectedTools === null) return true;
-      return selectedTools.includes(fullName);
-    },
+    (fullName: string) => selectedTools !== null && selectedTools.includes(fullName),
     [selectedTools]
   );
 
   const toggleTool = useCallback(
     (fullName: string) => {
-      const cat = getUniversalCombinedCatalog();
-      const cur = useChatStore.getState().universalAgentStreamTools;
-
-      if (cur === null) {
-        const next = cat.filter((x) => x !== fullName);
-        if (next.length === 0) {
-          setSelectedTools([]);
-        } else if (cat.length > 0 && setsEqualAsSets(next, cat)) {
-          setSelectedTools(null);
-        } else {
-          setSelectedTools(next);
-        }
-        return;
-      }
-
-      let next = [...cur];
-      if (next.includes(fullName)) {
-        next = next.filter((x) => x !== fullName);
-      } else {
-        next.push(fullName);
-      }
-      if (next.length === 0) {
-        setSelectedTools([]);
-        return;
-      }
-      if (cat.length > 0 && setsEqualAsSets(next, cat)) {
-        setSelectedTools(null);
-      } else {
-        setSelectedTools(next);
-      }
+      const cur = useChatStore.getState().universalAgentStreamTools ?? [];
+      const next = cur.includes(fullName) ? cur.filter((x) => x !== fullName) : [...cur, fullName];
+      setSelectedTools(next.length > 0 ? next : null);
     },
     [setSelectedTools]
   );
@@ -509,41 +512,12 @@ export function UniversalAgentResourcesPanel({
 
   const setGroupToolsEnabled = useCallback(
     (fullNames: string[], enabled: boolean) => {
-      const cat = getUniversalCombinedCatalog();
-      const explicit = useChatStore.getState().universalAgentStreamTools;
-
-      if (explicit === null) {
-        if (!enabled) {
-          const next = cat.filter((fn) => !fullNames.includes(fn));
-          if (next.length === 0) {
-            setSelectedTools([]);
-          } else if (cat.length > 0 && setsEqualAsSets(next, cat)) {
-            setSelectedTools(null);
-          } else {
-            setSelectedTools(next);
-          }
-        }
-        return;
+      const nextSet = new Set(useChatStore.getState().universalAgentStreamTools ?? []);
+      for (const fn of fullNames) {
+        if (enabled) nextSet.add(fn);
+        else nextSet.delete(fn);
       }
-
-      const nextSet = new Set(explicit);
-      if (enabled) {
-        for (const fn of fullNames) {
-          nextSet.add(fn);
-        }
-      } else {
-        for (const fn of fullNames) nextSet.delete(fn);
-      }
-      const arr = Array.from(nextSet);
-      if (arr.length === 0) {
-        setSelectedTools([]);
-        return;
-      }
-      if (cat.length > 0 && setsEqualAsSets(arr, cat)) {
-        setSelectedTools(null);
-      } else {
-        setSelectedTools(arr);
-      }
+      setSelectedTools(nextSet.size > 0 ? Array.from(nextSet) : null);
     },
     [setSelectedTools]
   );
@@ -556,12 +530,17 @@ export function UniversalAgentResourcesPanel({
   // When internalSearch is turned off, snap tab to 'actions' if currently on a disabled tab.
   const internalSearchEnabled = agentCapabilities.internalSearch;
   const disabledTabs = useMemo<TabValue[]>(
-    () => (!internalSearchEnabled ? ['connectors', 'collections'] : []),
+    () => (!internalSearchEnabled ? ['connectors', 'collections', 'extra'] : []),
     [internalSearchEnabled]
   );
+  const hasExtraTab = extraTab !== null;
   const hiddenTabs = useMemo<TabValue[]>(
-    () => [...(mcpEnabled ? [] : (['mcp'] as TabValue[])), ...(actionsEnabled ? [] : (['actions'] as TabValue[]))],
-    [mcpEnabled, actionsEnabled]
+    () => [
+      ...(mcpEnabled ? [] : (['mcp'] as TabValue[])),
+      ...(actionsEnabled ? [] : (['actions'] as TabValue[])),
+      ...(hasExtraTab ? [] : (['extra'] as TabValue[])),
+    ],
+    [mcpEnabled, actionsEnabled, hasExtraTab]
   );
 
   // If the active tab becomes disabled or hidden, switch to the first tab that's neither.
@@ -582,7 +561,8 @@ export function UniversalAgentResourcesPanel({
           fullNames: g.fullNames.filter((key) => {
             if (!search.trim()) return true;
             const q = search.toLowerCase();
-            const desc = (g.toolDescriptions?.[key] ?? '').toLowerCase();
+            // The row shows `toolLabels` (an API action's operation summary), so search it too.
+            const desc = `${g.toolDescriptions?.[key] ?? ''} ${g.toolLabels?.[key] ?? ''}`.toLowerCase();
             // Strip the instanceId prefix when comparing against the search term
             const bare = bareToolFullName(key);
             return bare.toLowerCase().includes(q) || g.label.toLowerCase().includes(q) || desc.includes(q);
@@ -602,7 +582,62 @@ export function UniversalAgentResourcesPanel({
     [filterGroupsBySearch, mcpGroups]
   );
 
+  const mcpToConnect = useMemo(
+    () => mcpServersToConnect(mcpInstances, { isAdmin, listed: new Set(mcpGroups.map((g) => g.instanceId)) }),
+    [mcpInstances, isAdmin, mcpGroups]
+  );
+  const filteredMcpToConnect = useMemo(() => {
+    const q = search.trim().toLowerCase();
+    return q ? mcpToConnect.filter(({ entry }) => entry.name.toLowerCase().includes(q)) : mcpToConnect;
+  }, [mcpToConnect, search]);
+
+  const toolsetsToConnect = useMemo(
+    () => actionsToConnect(unconnectedActions, new Set(toolGroups.map((g) => g.instanceId))),
+    [unconnectedActions, toolGroups]
+  );
+  const filteredToolsetsToConnect = useMemo(() => {
+    const q = search.trim().toLowerCase();
+    return q ? toolsetsToConnect.filter((ts) => actionName(ts).toLowerCase().includes(q)) : toolsetsToConnect;
+  }, [toolsetsToConnect, search]);
+
+  const apiActionsNotConnected = useMemo(() => apiActionsToConnect(apiActions), [apiActions]);
+  const filteredApiActionsToConnect = useMemo(() => {
+    const q = search.trim().toLowerCase();
+    return q
+      ? apiActionsNotConnected.filter((action) => action.name.toLowerCase().includes(q))
+      : apiActionsNotConnected;
+  }, [apiActionsNotConnected, search]);
+
+  const handleActionConnected = useCallback(
+    async (instanceId: string) => {
+      // A Load more still running would turn this refresh away.
+      while (isFetchingPageRef.current) await new Promise((resolve) => setTimeout(resolve, 100));
+      const groups = await loadPage(1, { quiet: true });
+      const connected = groups?.find((g) => g.instanceId === instanceId);
+      // Someone who picked tools by hand gets the new action's on; "all tools" (null) already has them.
+      if (connected && useChatStore.getState().universalAgentStreamTools !== null) {
+        setGroupToolsEnabled(connected.fullNames, true);
+      }
+    },
+    [loadPage, setGroupToolsEnabled]
+  );
+
+  const handleMcpConnected = useCallback(
+    async (instanceId: string) => {
+      // A refresh still running would turn this one away, and could land with the list from before the sign-in.
+      while (isFetchingMcpRef.current) await new Promise((resolve) => setTimeout(resolve, 100));
+      const groups = await loadMcp({ quiet: true });
+      const connected = groups?.find((g) => g.instanceId === instanceId);
+      // Someone who picked tools by hand gets the new server's on; "all tools" (null) already has them.
+      if (connected && useChatStore.getState().universalAgentStreamTools !== null) {
+        setGroupToolsEnabled(connected.fullNames, true);
+      }
+    },
+    [loadMcp, setGroupToolsEnabled]
+  );
+
   const tabPlaceholders = [
+    '', // 'extra': the tab has its own search
     t('chat.agentResources.searchConnectors', { defaultValue: 'Search connectors' }),
     t('chat.agentResources.searchCollections', { defaultValue: 'Search collections' }),
     t('chat.agentResources.searchActions', { defaultValue: 'Search actions' }),
@@ -615,10 +650,11 @@ export function UniversalAgentResourcesPanel({
     () => ({
       connectors: t('nav.connectors', { defaultValue: 'Connectors' }),
       collections: t('nav.collections', { defaultValue: 'Collections' }),
+      extra: extraTab?.label ?? '',
       actions: t('chat.agentResources.actionsTab', { defaultValue: 'Actions' }),
       mcp: t('chat.agentResources.mcpTab', { defaultValue: 'MCP' }),
     }),
-    [t]
+    [t, extraTab?.label]
   );
 
   const toggleGroupExpanded = (key: string) => {
@@ -627,9 +663,9 @@ export function UniversalAgentResourcesPanel({
 
   const handleCollectionSelectionChange = useCallback(
     (next: CollectionScopeSelection) => {
-      setFilters({ ...settings.filters, apps: next.apps, kb: next.kb });
+      setFilters(next);
     },
-    [setFilters, settings.filters]
+    [setFilters]
   );
 
   /** Footer/empty-state "browse more" row shared by the Actions and MCP tabs. */
@@ -678,6 +714,7 @@ export function UniversalAgentResourcesPanel({
     renderGroupIcon,
     renderToolIcon,
     afterGroups,
+    extraRows,
   }: {
     groups: CatalogToolGroupRow[];
     keyPrefix: string;
@@ -692,32 +729,32 @@ export function UniversalAgentResourcesPanel({
     footerLinkText: string;
     footerLinkAriaLabel: string;
     renderGroupIcon: (group: CatalogToolGroupRow) => React.ReactNode;
-    renderToolIcon: (bareFn: string) => React.ReactNode;
+    renderToolIcon: (bareFn: string, group: CatalogToolGroupRow) => React.ReactNode;
     afterGroups?: React.ReactNode;
+    /** Rows after the groups that aren't groups (the MCP servers still to connect). */
+    extraRows?: React.ReactNode;
   }) => {
     if (loading) {
       return (
-        <Flex align="center" justify="center" gap="2" style={{ padding: 'var(--space-4)' }}>
-          <Spinner size="2" />
-          <Text size="2" style={{ color: 'var(--gray-10)' }}>
-            {loadingText}
-          </Text>
-        </Flex>
+        <>
+          <ResourceGroupsSkeleton />
+          <VisuallyHidden>{loadingText}</VisuallyHidden>
+        </>
       );
     }
 
     if (error) {
       return (
-        <Text size="2" style={{ color: 'var(--red-9)', padding: 'var(--space-3)' }}>
+        <Text size="2" style={{ color: 'var(--red-11)', padding: 'var(--space-3)' }}>
           {error}
         </Text>
       );
     }
 
-    if (groups.length === 0) {
+    if (groups.length === 0 && !extraRows) {
       return (
         <Flex direction="column" gap="2" style={{ padding: 'var(--space-3)' }}>
-          <Text size="2" style={{ color: 'var(--slate-9)' }}>
+          <Text size="2" style={{ color: 'var(--slate-11)' }}>
             {hasAnyBeforeFilter ? noMatchText : noDataText}
           </Text>
           {renderBrowseMoreRow({
@@ -772,10 +809,10 @@ export function UniversalAgentResourcesPanel({
                     </Text>
                     {subtitle ? (
                       <>
-                        <Text size="2" weight="medium" style={{ color: 'var(--gray-10)' }}>
+                        <Text size="2" weight="medium" style={{ color: 'var(--gray-11)' }}>
                           ·
                         </Text>
-                        <Text size="2" weight="medium" style={{ color: 'var(--gray-10)' }} truncate>
+                        <Text size="2" weight="medium" style={{ color: 'var(--gray-11)' }} truncate>
                           {subtitle}
                         </Text>
                       </>
@@ -817,7 +854,8 @@ export function UniversalAgentResourcesPanel({
                 group.fullNames.map((internalKey) => {
                   // Strip instanceId prefix for display and icon resolution
                   const fn = bareToolFullName(internalKey);
-                  const shortRaw = fn.includes('.') ? fn.slice(fn.indexOf('.') + 1) : fn;
+                  const shortRaw =
+                    group.toolLabels?.[internalKey] ?? (fn.includes('.') ? fn.slice(fn.indexOf('.') + 1) : fn);
                   const short = humanizeUnderscores(shortRaw);
                   return (
                     <Flex
@@ -840,12 +878,12 @@ export function UniversalAgentResourcesPanel({
                           onClick={(e) => e.stopPropagation()}
                         />
                       </span>
-                      {renderToolIcon(fn)}
+                      {renderToolIcon(fn, group)}
                       <Flex direction="column" gap="0" style={{ flex: 1, minWidth: 0 }}>
                         <Text size="2" weight="medium" style={{ color: 'var(--gray-11)' }} truncate>
                           {short}
                         </Text>
-                        <Text size="1" style={{ color: 'var(--gray-9)' }} truncate>
+                        <Text size="1" style={{ color: 'var(--gray-11)' }} truncate>
                           {fn}
                         </Text>
                       </Flex>
@@ -857,6 +895,8 @@ export function UniversalAgentResourcesPanel({
         })}
 
         {afterGroups}
+
+        {extraRows}
 
         <Flex direction="column" gap="2" style={{ marginTop: 'var(--space-1)' }}>
           <Text size="1" style={{ color: 'var(--gray-11)' }}>
@@ -875,7 +915,7 @@ export function UniversalAgentResourcesPanel({
   return (
     <Flex
       direction="column"
-      gap="3"
+      gap="4"
       style={{ flex: 1, minHeight: 0, height: '100%', overflow: 'hidden' }}
     >
       {/* Model gate warning — non-dismissable; send button is disabled externally */}
@@ -906,16 +946,25 @@ export function UniversalAgentResourcesPanel({
           hiddenTabs={hiddenTabs}
         />
         <IconButton
+          aria-label={viewMode === 'overlay' ? t('recordView.exitFullscreen') : t('recordView.openFullscreen')}
           variant="ghost"
           color="gray"
           size="1"
           onClick={onToggleView}
-          style={{ cursor: onToggleView ? 'pointer' : 'default', flexShrink: 0 }}
+          style={{
+            cursor: onToggleView ? 'pointer' : 'default',
+            flexShrink: 0,
+            // Radix pulls ghost buttons out by their padding; the header has its own.
+            margin: 0,
+            padding: 0,
+            width: 32,
+            height: 32,
+          }}
         >
           <MaterialIcon
             name={viewMode === 'overlay' ? 'close_fullscreen' : 'open_in_full'}
-            size={18}
-            color="var(--slate-9)"
+            size={16}
+            color="var(--slate-11)"
           />
         </IconButton>
       </Flex>
@@ -923,19 +972,18 @@ export function UniversalAgentResourcesPanel({
       {/* Search (Actions + MCP tabs only) */}
       {(tab === 'actions' || tab === 'mcp') && (
         <Flex align="center" gap="2" style={{ width: '100%', flexShrink: 0 }}>
-          <TextField.Root
-            size="2"
-            placeholder={searchPlaceholder}
-            value={search}
-            onChange={(e) => setSearch(e.target.value)}
-            style={{ flex: 1, minWidth: 0 }}
-          >
-            <TextField.Slot>
-              <MaterialIcon name="search" size={16} color="var(--gray-9)" />
-            </TextField.Slot>
-          </TextField.Root>
+          <PanelSearchInput value={search} onChange={setSearch} placeholder={searchPlaceholder} />
         </Flex>
       )}
+
+      {/* Like the Connectors note: with nothing ticked the agent may use every tool on the tab. */}
+      {(tab === 'actions' || tab === 'mcp') &&
+        selectedTools === null &&
+        (tab === 'actions' ? toolGroups : mcpGroups).length > 0 && (
+          <Text size="1" style={{ color: 'var(--slate-11)', padding: '0 var(--space-1)', flexShrink: 0 }}>
+            {tab === 'actions' ? t('chat.actionsDefaultScopeHint') : t('chat.mcpDefaultScopeHint')}
+          </Text>
+        )}
 
       {/* Tab content */}
       <Flex
@@ -943,27 +991,35 @@ export function UniversalAgentResourcesPanel({
         gap="2"
         style={{ flex: 1, minHeight: 0, overflowY: 'auto', width: '100%' }}
       >
-        {/* Connectors + Collections share one CollectionsTab instance so the root list is
-            fetched only once. Switching between the two tabs changes filterMode (a prop),
-            which re-filters already-loaded data without any additional API call.
+        {/* Connectors + Collections share one CollectionsTab instance. Switching between the
+            two tabs changes filterMode (a prop), which refetches the roots of that origin.
             The component only unmounts when the user switches to the Actions tab. */}
         {(tab === 'connectors' || tab === 'collections') && (
           <CollectionsTab
-            apps={settings.filters?.apps ?? []}
-            kb={settings.filters?.kb ?? []}
+            selection={selection}
             onSelectionChange={handleCollectionSelectionChange}
             filterMode={tab}
+            appearance="apps-panel"
           />
         )}
 
-        {/* Actions — from my-toolsets (authenticated instances) */}
+        {tab === 'extra' && extraTab && (
+          <extraTab.Panel
+            selection={selection}
+            onSelectionChange={handleCollectionSelectionChange}
+            onClose={onClose}
+          />
+        )}
+
+        {/* Actions — from my-toolsets: connected actions' tools, then the ones to connect */}
         {tab === 'actions' &&
           renderResourceGroupsTab({
             groups: filteredToolGroups,
             keyPrefix: 'toolset',
             loading: toolsLoading,
             error: toolsError,
-            hasAnyBeforeFilter: toolGroups.length > 0,
+            hasAnyBeforeFilter:
+              toolGroups.length > 0 || toolsetsToConnect.length > 0 || apiActionsNotConnected.length > 0,
             loadingText: t('chat.universalAgent.loadingTools', { defaultValue: 'Loading actions…' }),
             noDataText: t('chat.universalAgent.noActions', {
               defaultValue: 'No authenticated actions found. Connect integrations in Workspace → Actions.',
@@ -1002,7 +1058,7 @@ export function UniversalAgentResourcesPanel({
                     background: 'none',
                     border: 'none',
                     cursor: isLoadingMore ? 'default' : 'pointer',
-                    color: 'var(--olive-9)',
+                    color: 'var(--olive-11)',
                     fontSize: 12,
                     padding: 0,
                     textAlign: 'left',
@@ -1014,16 +1070,40 @@ export function UniversalAgentResourcesPanel({
                 </button>
               </Flex>
             ) : null,
+            extraRows:
+              filteredToolsetsToConnect.length > 0 || filteredApiActionsToConnect.length > 0 ? (
+                <>
+                  <ToolsetConnectRows
+                    toolsets={filteredToolsetsToConnect}
+                    rowStyle={OLIVE_ROW}
+                    renderIcon={(ts) => (
+                      <UniversalToolsetRowIcon
+                        toolsetSlug={ts.toolsetType ?? ts.name}
+                        label={actionName(ts)}
+                        iconPath={ts.iconPath || undefined}
+                      />
+                    )}
+                    onConnected={(id) => void handleActionConnected(id)}
+                  />
+                  <ApiActionConnectRows
+                    actions={filteredApiActionsToConnect}
+                    isAdmin={isAdmin}
+                    rowStyle={OLIVE_ROW}
+                    showHeading={filteredToolsetsToConnect.length === 0}
+                    onConnected={(id) => void handleActionConnected(id)}
+                  />
+                </>
+              ) : undefined,
           })}
 
-        {/* MCP — from my-mcp-servers (authenticated instances) */}
+        {/* MCP — from my-mcp-servers: connected servers' tools, then the ones to connect */}
         {tab === 'mcp' &&
           renderResourceGroupsTab({
             groups: filteredMcpGroups,
             keyPrefix: 'mcp',
             loading: mcpLoading,
             error: mcpError,
-            hasAnyBeforeFilter: mcpGroups.length > 0,
+            hasAnyBeforeFilter: mcpGroups.length > 0 || mcpToConnect.length > 0,
             loadingText: t('chat.universalAgent.loadingMcp', { defaultValue: 'Loading MCP servers…' }),
             noDataText: t('chat.universalAgent.noMcpServers', {
               defaultValue: 'No authenticated MCP servers found. Connect one in Workspace → MCP Servers.',
@@ -1041,19 +1121,45 @@ export function UniversalAgentResourcesPanel({
             footerLinkAriaLabel: t('chat.agentResources.browseWorkspaceMcpAria', {
               defaultValue: 'Open MCP servers to add or manage connections',
             }),
-            renderGroupIcon: () => <MaterialIcon name="hub" size={18} color="var(--gray-11)" />,
-            renderToolIcon: () => <MaterialIcon name="hub" size={16} color="var(--gray-9)" />,
+            renderGroupIcon: (group) => (
+              <McpServerIcon instanceId={group.instanceId} typeId={group.typeId} name={group.label} size={18} />
+            ),
+            renderToolIcon: (_fn, group) => (
+              <McpServerIcon instanceId={group.instanceId} typeId={group.typeId} name={group.label} size={16} color="var(--gray-11)" />
+            ),
+            extraRows:
+              filteredMcpToConnect.length > 0 ? (
+                <McpConnectRows
+                  servers={filteredMcpToConnect}
+                  rowStyle={OLIVE_ROW}
+                  onConnected={(id) => void handleMcpConnected(id)}
+                />
+              ) : undefined,
           })}
       </Flex>
 
       {/* Footer */}
       <Flex align="center" justify="between" gap="2" style={{ flexShrink: 0 }}>
-        <Button type="button" size="1" variant="outline" color="gray" onClick={resetToDefaults}>
-          {t('chat.agentResources.resetDefaults', { defaultValue: 'Reset to defaults' })}
+        <Button
+          type="button"
+          size="1"
+          variant="ghost"
+          color="gray"
+          className="touch-size"
+          onClick={resetToDefaults}
+          style={{ height: 28, margin: 0, padding: '0 var(--space-2)', gap: 'var(--space-1)', cursor: 'pointer' }}
+        >
+          <MaterialIcon name="restart_alt" size={16} color="var(--slate-11)" />
+          <Text size="1" weight="medium" style={{ color: 'var(--slate-11)' }}>
+            {t('chat.agentResources.resetDefaults', { defaultValue: 'Reset to defaults' })}
+          </Text>
         </Button>
+        {tab !== 'actions' && tab !== 'mcp' && (
+          <FilterPanelFooterExtras selection={selection} onSelectionChange={handleCollectionSelectionChange} />
+        )}
         {(tab === 'actions' || tab === 'mcp') && (
           <Flex align="center" gap="2">
-            <Text size="1" style={{ color: 'var(--gray-9)' }}>
+            <Text size="1" style={{ color: 'var(--gray-11)' }}>
               {t('chat.universalAgent.toolCount', {
                 count: selectedCount,
                 defaultValue: `{{count}} tools`,

@@ -1,10 +1,12 @@
 import os
 from collections.abc import AsyncGenerator, Awaitable, Callable
 from enum import Enum
+from typing import Any, Literal
 
 from pydantic import BaseModel, Field, JsonValue
 
 from app.services.resource_governor.models import ParseTier
+from app.utils.env_config import env_choice as _env_choice
 from app.utils.env_config import env_int as _env_int
 from app.utils.env_config import env_seconds as _env_seconds
 
@@ -14,6 +16,7 @@ class MessageBrokerType(str, Enum):
 
     KAFKA = "kafka"
     REDIS = "redis"
+    POSTGRES = "postgres"
 
 
 class ConsumerType(str, Enum):
@@ -27,11 +30,17 @@ class Topic(str, Enum):
     """Well-known messaging topics."""
 
     RECORD_EVENTS = "record-events"
+    # Record names, published by connectors so a record is findable by name before it is indexed.
+    RECORD_TITLE_EVENTS = "record-title-events"
+    RECORD_EVENTS_PRIORITY = "record-events-priority"
+    CODE_GRAPH_EVENTS = "code-graph-events"
     ENTITY_EVENTS = "entity-events"
     AI_CONFIG_EVENTS = "ai-config-events"
     SYNC_EVENTS = "sync-events"
     HEALTH_CHECK = "health-check"
     NOTIFICATION = "notification"
+    AGENT_RUN_EVENTS = "agent-run-events"
+    CONTROL_PLANE_EVENTS = "control-plane-events"
 
 
 REQUIRED_TOPICS: list[str] = [t.value for t in Topic]
@@ -46,6 +55,12 @@ _LEGACY_DEFAULT_MAX_CONCURRENT_INDEXING = 7
 class IndexingEvent(str, Enum):
     """Events emitted during the indexing pipeline."""
 
+    # Handler is about to download a record of known size; its memory is
+    # reserved first, so a record waiting for memory holds no content.
+    START_DOWNLOAD = "start_download"
+    # PARSE_ADMISSION=classes: a heavy-format record is inspected (page count, text layer) on the inspect
+    # pool before it asks for its parse slot; the START_PARSING that follows carries what was found.
+    START_INSPECT = "start_inspect"
     # Handler has written IN_PROGRESS and needs the nested parse slot.
     START_PARSING = "start_parsing"
     PARSING_COMPLETE = "parsing_complete"
@@ -66,6 +81,10 @@ class StreamMessage(BaseModel):
     timestamp: int | None = None
     # Trace id propagated from the producer; optional so legacy messages parse.
     requestId: str | None = None
+    # Org propagated from the producer for log attribution only (unsigned; never an authority).
+    orgId: str | None = None
+    # Verified (or fallback) org of the message; set by the consumer's envelope wrapper, never serialised.
+    org_ctx: Any = Field(default=None, exclude=True)
     is_final_failure: bool | None = None  # Set by consumer: True = will commit/dead-letter, False = will retry
 
 
@@ -81,6 +100,17 @@ class PipelineEventData(BaseModel):
     # the payload.
     tier: ParseTier | None = None
     size_bytes: int | None = None
+    # Inspected facts (PARSE_ADMISSION=classes), carried by START_PARSING; None when nothing was inspected.
+    pages: int | None = None
+    scanned: bool | None = None
+    cells: int | None = None
+    # What shapes the record's memory reservation (shape_estimate): the reader that parses it (START_DOWNLOAD:
+    # the gate's; START_PARSING: the dispatch's), whether its body is a spool file, and the whole-file density
+    # counted over it (None for a binary reader, an unscanned file, or a scan that failed: ``scan_reason``).
+    reader: str | None = None
+    spooled: bool = False
+    density: float | None = None
+    scan_reason: str | None = None
 
 
 class PipelineEvent(BaseModel):
@@ -94,6 +124,7 @@ class PipelineEvent(BaseModel):
 # Handler type aliases
 # ---------------------------------------------------------------------------
 
+# True: done or skipped. False: deliver again later. Raise on failure: the consumer classifies it terminal or transient.
 MessageHandler = Callable[[StreamMessage], Awaitable[bool]]
 IndexingMessageHandler = Callable[[StreamMessage], AsyncGenerator[PipelineEvent, None]]
 
@@ -120,6 +151,10 @@ class MessagingEnvConfig:
             raise ValueError(  # noqa: B904
                 f"Unsupported MESSAGE_BROKER type: {raw}. Must be one of {valid}."
             )
+
+    @property
+    def redis_streams_retention_mode(self) -> str:
+        return os.getenv("REDIS_STREAMS_RETENTION_MODE", "after_ack").strip().lower()
 
     @property
     def redis_streams_maxlen(self) -> int:
@@ -192,13 +227,11 @@ class MessagingEnvConfig:
     def record_lease_wait_seconds(self) -> float:
         """Bounded wait for the per-record lease before giving up.
 
-        This lease is only contended by *duplicate* in-flight deliveries of
-        the same record (a different, unrelated record never competes for
-        it), and the task already holds an outer indexing slot/semaphore
-        while waiting. An unbounded wait here convoys the whole pipeline if
-        several duplicates of one record arrive together; a short bounded
-        wait is enough since whoever already holds the lease is actively
-        processing that same record.
+        Only work on the same record competes for this lease (a duplicate
+        delivery, a pipeline stage, a retention sweep), and the task already
+        holds an outer indexing slot/semaphore while waiting. An unbounded wait
+        here convoys the whole pipeline if several events of one record arrive
+        together, so a delivery that waits this long is handed back instead.
         """
         return _env_seconds("INDEXING_RECORD_LEASE_WAIT_SECONDS", 10.0)
 
@@ -261,12 +294,27 @@ class MessagingEnvConfig:
 
     @property
     def shutdown_task_timeout(self) -> float:
-        return _env_seconds("SHUTDOWN_TASK_TIMEOUT", 240.0)
+        """How long a stopping indexing consumer lets its in-flight records finish before it releases them.
+
+        The drain and the release (``RELEASE_TIMEOUT_S``) must end inside the process monitor's drain wait, so
+        every cut-short attempt is finished before Node stops, and that wait plus Node's inside the container's
+        stop grace (compose: 20 + 10 s in a 40 s wait, plus Node's 20 s in a 60 s grace). The rest of the teardown
+        (the lease renewer's stop, up to 10 s, then the lifespan) can run past the wait: indexing may exit about
+        41 s after the stop, and the connector's drain is then cut short, not the attempts. A deployment with a
+        longer grace may raise it: the monitor's wait follows it (Helm: 240 s in a 300 s grace).
+        """
+        return _env_seconds("SHUTDOWN_TASK_TIMEOUT", 20.0)
 
     @property
     def max_delivery_attempts(self) -> int:
         """Max times a message can be delivered before being dead-lettered (ACK-ed and discarded)."""
         return _env_int("MAX_DELIVERY_ATTEMPTS", 3)
+
+    @property
+    def parse_drain_requeue_limit(self) -> int:
+        """How many times one record revision may be handed back, without spending an attempt, because the parsing
+        service stopped while it parsed the file. Past it the cut counts as any other failed attempt."""
+        return max(0, _env_int("PARSE_DRAIN_REQUEUE_LIMIT", 3))
 
     @property
     def message_batch_size_simple(self) -> int:
@@ -288,6 +336,18 @@ class MessagingEnvConfig:
         return int(os.getenv("MESSAGE_BATCH_SIZE_INDEXING", "10"))
 
     @property
+    def record_title_batch_size(self) -> int:
+        """Record names written per entity-index write by the title consumer."""
+        size = _env_int("RECORD_TITLE_BATCH_SIZE", 100)
+        return size if size >= 1 else 100
+
+    @property
+    def record_title_flush_seconds(self) -> float:
+        """How long a partial batch of record names waits for more before it is written."""
+        seconds = _env_seconds("RECORD_TITLE_FLUSH_SECONDS", 2.0)
+        return seconds if seconds >= 0.1 else 2.0
+
+    @property
     def message_timeout_ms(self) -> int:
         """Block timeout for reading messages (milliseconds)."""
         return int(os.getenv("MESSAGE_TIMEOUT_MS", "2000"))
@@ -296,6 +356,46 @@ class MessagingEnvConfig:
     def record_processing_timeout(self) -> float:
         """Max seconds a single record is allowed to process before being timed out."""
         return _env_seconds("RECORD_PROCESSING_TIMEOUT", 1800.0)
+
+    @property
+    def pdf_record_processing_timeout(self) -> float:
+        """Budget for PDF records. Docling parses them a page batch at a time,
+        so a 200+ page filing under load outlasts the general budget and, with
+        no checkpoint, re-parses from page 1 on every retry."""
+        return _env_seconds("PDF_RECORD_PROCESSING_TIMEOUT", 5400.0)
+
+    def record_processing_timeout_for(self, extension: object, mime_type: object) -> float:
+        """The processing budget for a record with this extension/mimeType."""
+        ext = str(extension or "").lower().lstrip(".")
+        mime = str(mime_type or "").lower()
+        if ext == "pdf" or mime == "application/pdf":
+            return self.pdf_record_processing_timeout
+        return self.record_processing_timeout
+
+    @property
+    def embed_stall_floor_seconds(self) -> float:
+        """The least time without a finished embedding batch before a record counts as stalled.
+        Sized above the slowest batch measured on a contended four-core host (about 120 s)."""
+        return _env_seconds("EMBED_STALL_FLOOR_SECONDS", 360.0)
+
+    @property
+    def embed_stall_ceiling_seconds(self) -> float:
+        """The most the stall timer is ever stretched to, however slow the recent batches were."""
+        return max(self.embed_stall_floor_seconds, _env_seconds("EMBED_STALL_CEILING_SECONDS", 1200.0))
+
+    @property
+    def embed_record_ceiling_seconds(self) -> float:
+        """Embedding time one chain of attempts may spend before a cut is counted again (6 h)."""
+        return _env_seconds("EMBED_RECORD_CEILING_SECONDS", 21600.0)
+
+    @property
+    def embed_cut_requeue_delay_seconds(self) -> float:
+        """How long the broker holds a record whose attempt was cut after making progress."""
+        return _env_seconds("EMBED_CUT_REQUEUE_DELAY_SECONDS", 5.0)
+
+    @property
+    def max_record_processing_timeout(self) -> float:
+        return max(self.record_processing_timeout, self.pdf_record_processing_timeout)
 
     @property
     def max_pending_indexing_tasks(self) -> int:
@@ -328,8 +428,39 @@ class MessagingEnvConfig:
         )
 
     @property
+    def parse_admission_wait_seconds(self) -> float:
+        """How long a record may queue for a parse slot before it is handed
+        back to the broker. The processing budget, reused: long enough that a
+        queue behind a few Docling conversions drains, and one number fewer to
+        tune. ``consumer_concurrency.parse_admission_wait_seconds`` reads it."""
+        return self.record_processing_timeout
+
+    @property
+    def embedding_gate_wait_cap_seconds(self) -> float:
+        """The most a record's budget is paused for queueing at the embedding server's gate."""
+        from app.modules.indexing.record_progress import GATE_PAUSE_LIMIT_SECONDS
+
+        return GATE_PAUSE_LIMIT_SECONDS
+
+    @property
     def stale_recovery_after_seconds(self) -> float:
-        default = self.record_processing_timeout + self.concurrency_lease_seconds
+        # Sized to the longest a record can legitimately sit IN_PROGRESS, so
+        # the age-based cutoff cannot republish one that is still working.
+        # That is not just the budget: `processingStartedAt` is stamped when
+        # the consumer picks the message up, while `parse_admission_wait`
+        # *pauses* the budget for the queue ahead of it, so a record that
+        # waited for a slot and then used its whole budget is older than the
+        # budget by the length of that wait. With leases this cutoff is unused
+        # (`is_stale` applies one lease interval, backed by ownership); without
+        # them it is the only guard, so it has to cover the worst case. A record
+        # queues for a parse slot twice (download, then parse), and its batches
+        # may pause the budget again at the embedding gate.
+        default = (
+            self.max_record_processing_timeout
+            + 2 * self.parse_admission_wait_seconds
+            + self.embedding_gate_wait_cap_seconds
+            + self.concurrency_lease_seconds
+        )
         return float(os.getenv("STALE_INDEXING_RECOVERY_AFTER_SECONDS", str(default)))
 
     @property
@@ -338,22 +469,90 @@ class MessagingEnvConfig:
 
     @property
     def stranded_record_republish_after_seconds(self) -> float:
-        """How long a record may sit unqueued before its event is re-sent.
+        """The youngest a waiting record can be before the stranded sweep looks at it.
 
         Zero disables the sweep. Guards the gap no other recovery path covers:
         a record on a live connector whose event was lost or never published is
         invisible to the stale scan (which only looks at IN_PROGRESS) and to the
-        inactive-connector sweep. Set it well above the largest backlog the
-        broker is expected to carry, or records legitimately waiting their turn
-        will be published a second time.
+        inactive-connector sweep.
+
+        This is a minimum age, not a promise to re-send at that age, so it does
+        not need to be sized to the backlog: a record older than this is still
+        left alone while the broker shows older work waiting on its lane, and
+        each re-send doubles the wait before the next (see
+        ``indexing_main._republish_stranded_records``).
         """
-        # On by default (was 0 = off). A record stranded QUEUED/NOT_STARTED
-        # with no event behind it is otherwise never indexed: the stale scan
-        # only covers IN_PROGRESS, and the inactive-connector sweep only covers
-        # dead connectors. An hour is well above any backlog a healthy broker
-        # carries, and a false positive only costs a duplicate event the
-        # handler already de-duplicates (COMPLETED short-circuit + record lease).
         return _env_seconds("STRANDED_RECORD_REPUBLISH_AFTER_SECONDS", 3600.0)
+
+    @property
+    def stranded_record_pending_max_age_seconds(self) -> float:
+        """How long ago a pending (delivered, not acknowledged) event may have been
+        published and still hold back the stranded-record sweep on its lane.
+
+        Pending entries of a consumer that stopped are discounted anyway; this caps
+        the rest, so one entry nothing finishes cannot hold a lane's waiting records
+        for ever. Zero removes the cap.
+        """
+        return _env_seconds("STRANDED_RECORD_PENDING_MAX_AGE_SECONDS", 24 * 3600.0)
+
+    @property
+    def revision_retention_grace_seconds(self) -> float:
+        """How old an artifact-set revision or a revision's stage states must be before the
+        retention sweep may remove them, once nothing points at or is on that revision.
+
+        Covers a revision being written or flipped to while the sweep reads, and a
+        record moving back to earlier content. Zero turns the sweep off (see
+        ``app/modules/artifacts/retention.py``).
+        """
+        return _env_seconds("REVISION_RETENTION_GRACE_SECONDS", 24 * 3600.0)
+
+    @property
+    def revision_retention_tick_budget_seconds(self) -> float:
+        """Wall-clock time one recovery pass may spend retiring revisions.
+
+        The pass runs inline in the recovery loop (60 s interval), so slow storage
+        must not hold up stale-record recovery behind it; the walk resumes where
+        the budget stopped it. 0 or less is unbounded.
+        """
+        return _env_seconds("REVISION_RETENTION_TICK_BUDGET_SECONDS", 20.0)
+
+    @property
+    def record_deferral_fields_write(self) -> bool:
+        """Whether a record handed back for a model provider's rate limit is given ``deferredUntilMs`` and ``rateLimitedSinceMs``.
+
+        On by default. A process on an older record schema re-applies it at start and refuses a write of a field it does not
+        know, so a rolling upgrade or a rollback past this release sets it to false. With it off a rate-limited record is not
+        handed back (it is retried and failed on its delivery attempts), and a provider refusal is bounded by the delivery
+        backstop only.
+        """
+        return os.getenv("RECORD_DEFERRAL_FIELDS_WRITE", "true").strip().lower() in {"1", "true", "yes", "on"}
+
+    @property
+    def rate_limit_max_wait_seconds(self) -> float:
+        """How long a record may be rate-limited by a model provider, counted in wall time from its first hand-back.
+
+        Each hand-back (a call past its sleep allowance, a Retry-After the gateway did not wait out) is uncounted: no delivery
+        attempt, no broker redelivery budget. What bounds them is the time since the first one (``rateLimitedSinceMs``, set
+        once): past this the record fails with a reason saying so. Not set or not positive: six hours. Needs
+        ``RECORD_DEFERRAL_FIELDS_WRITE``.
+        """
+        value = _env_seconds("RATE_LIMIT_MAX_WAIT_S", 6 * 3600.0)
+        return value if value > 0 else 6 * 3600.0
+
+    @property
+    def rate_limit_defer_max_seconds(self) -> float:
+        """How long a record may wait in total on its source's rate limit.
+
+        A content fetch the source answers with 429 and a Retry-After is put
+        back in line until then, and the stranded sweep re-sends it (see
+        ``app/modules/indexing/rate_limit_deferral.py``). Counted from the first
+        such wait; a limit that would carry the record past this ends it FAILED
+        instead, unless the connector's other records were indexed meanwhile,
+        which means the record is only waiting its turn and its count starts
+        again. Zero turns deferral off, as does a disabled stranded sweep,
+        which is what re-sends the record.
+        """
+        return _env_seconds("INDEXING_RATE_LIMIT_MAX_DEFER_SECONDS", 24 * 3600.0)
 
     @property
     def vector_membership_backfill_interval_seconds(self) -> float:
@@ -373,17 +572,15 @@ class MessagingEnvConfig:
 
     @property
     def redis_max_deliveries(self) -> int:
-        """Delivery-count ceiling for the Redis dead-letter backstop.
+        """How many times a message may be handed back without an attempt
+        (``RequeueWithoutAttempt``), and stale recovery may hand a record back.
 
         Distinct from ``max_delivery_attempts``, which counts *processing
-        failures*. Redis's ``times_delivered`` counts every delivery: the
-        first read, a claim after a restart, an idle-drain recovery pass. A
-        record delivered three times may have failed zero times, so sharing
-        one threshold dead-letters healthy work — especially with fair
-        scheduling, where an entry legitimately sits un-ACKed while it waits
-        its turn. The backstop only needs to bound a true poison loop that
-        kills the process before the failure counter can be written (#2992),
-        so it is deliberately slack.
+        failures*. Without a retry tracker it is also the Redis dead-letter
+        backstop on ``times_delivered`` (#2992). With one, a record that kills
+        the process is bounded by its unfinished attempts instead
+        (``consumer_concurrency.MAX_UNFINISHED_ATTEMPTS``): ``times_delivered``
+        also counts every claim after a restart, of entries that never ran.
         """
         return max(
             self.max_delivery_attempts + 1,
@@ -448,7 +645,12 @@ class MessagingEnvConfig:
     def fair_scheduling_parallel_partitions(self) -> bool:
         """Let one Kafka partition have several records in flight at once.
 
-        Off by default. The consumer holds a partition for a record's whole
+        Off by default, except with ``PARSE_ADMISSION=classes``: there it resolves to on when the per-record
+        lease (``DISTRIBUTED_INDEXING_CONCURRENCY``) and fair scheduling are on, and an explicit
+        ``FAIR_SCHEDULING_PARALLEL_PARTITIONS`` of either value always wins. Ordering within a partition is not
+        needed for correctness: the record lease and the replay guards order the work of one record.
+
+        The consumer holds a partition for a record's whole
         lifetime today, so with a single-partition ``record-events`` it
         indexes exactly one record at a time no matter how high
         ``MAX_CONCURRENT_INDEXING`` is set. Turning this on moves the
@@ -460,10 +662,11 @@ class MessagingEnvConfig:
         completing offsets out of order within a partition would commit past
         work that has not finished.
         """
-        return (
-            os.getenv("FAIR_SCHEDULING_PARALLEL_PARTITIONS", "false").lower()
-            == "true"
-        )
+        explicit = os.getenv("FAIR_SCHEDULING_PARALLEL_PARTITIONS")
+        if explicit is not None and explicit.strip():
+            return explicit.strip().lower() == "true"
+        classes = os.getenv("PARSE_ADMISSION", "legacy").strip().lower() == "classes"
+        return classes and self.distributed_concurrency_enabled and self.fair_scheduling_enabled
 
     @property
     def fair_scheduling_lane_count(self) -> int:
@@ -478,11 +681,59 @@ class MessagingEnvConfig:
 
         On Kafka a lane *is* a partition, so this only switches key-based
         routing on; the real lane count is the topic's partition count
-        (``KAFKA_TOPIC_PARTITIONS``, applied by the Node admin service). On
+        (``KAFKA_TOPIC_PARTITIONS``, applied by the Node admin service: 32
+        for a topic it creates, and an existing topic grown only when that is
+        set explicitly). On
         Redis Streams this is the actual number of ``record-events.N``
         streams and must match on producers and consumers.
         """
+        if os.getenv("MESSAGE_BROKER", "").strip().lower() == MessageBrokerType.POSTGRES.value:
+            # The PostgreSQL queue orders deliveries of one message key. A lane key (the connector) as that key made every record of a
+            # connector wait for the one before it; with no lanes the key is the record, and records index side by side.
+            return 1
         return max(1, _env_int("FAIR_SCHEDULING_LANE_COUNT", 8))
+
+    @property
+    def indexing_consume_lanes(self) -> frozenset[int] | None:
+        """The ``record-events`` lanes this indexing replica reads, from
+        ``INDEXING_CONSUME_LANES`` (e.g. ``0-5`` or ``6,7``); None, the
+        default, means every lane.
+
+        Redis Streams only. Run replicas with disjoint sets to give the
+        connectors placed on some lanes indexing capacity of their own; every
+        lane must be read by some replica. A malformed value stops startup
+        rather than quietly reading every lane.
+        """
+        raw = os.getenv("INDEXING_CONSUME_LANES", "").strip()
+        return parse_lane_set(raw) if raw else None
+
+    @property
+    def fair_scheduling_lane_assignment(self) -> str:
+        """How a Redis Streams producer picks a connector's lane.
+
+        ``assigned`` (the default): each connector is given the least-loaded
+        lane once and the choice is recorded in Redis
+        (``lanes/assignment.py``), so connectors stop sharing a lane by
+        chance. ``hash``: the lane is a hash of the connector id, as before
+        the lane map; set it on every service to switch the feature off.
+        Kafka always places by key. Anything else is treated as ``assigned``,
+        with a warning, so a mistyped rollback does not pass silently.
+        """
+        return _env_choice("FAIR_SCHEDULING_LANE_ASSIGNMENT", "assigned", ("assigned", "hash"))
+
+    @property
+    def fair_scheduling_lane_cache_seconds(self) -> float:
+        """How long a producer trusts a connector's looked-up lane before
+        reading it from Redis again. A lane only changes when a connector is
+        moved, and a move waits out this long before it is fenced."""
+        return _env_seconds("FAIR_SCHEDULING_LANE_CACHE_SECONDS", 60.0)
+
+    @property
+    def kafka_topic_partitions(self) -> int:
+        """Partitions for topics the Python services create on Kafka (pipeline stage
+        topics): the same ``KAFKA_TOPIC_PARTITIONS`` and default (32) the Node admin
+        applies to a ``record-events`` it creates, so both sides lane the same way."""
+        return max(1, _env_int("KAFKA_TOPIC_PARTITIONS", 32))
 
     @property
     def fair_scheduling_lane_key_field(self) -> str:
@@ -519,15 +770,73 @@ class MessagingEnvConfig:
         )
 
     @property
+    def fair_scheduling_max_remembered_positions(self) -> int:
+        """Kafka: how many messages the consumer may read past connectors at
+        their cap, remembering only each one's partition and offset (about
+        200 bytes apiece with its commit-watermark entry, so ~40 MB at the
+        default). Past it, a lane whose next message belongs to such a
+        connector stops until it drains. ``0`` turns reading past off.
+        Redis Streams ignores it."""
+        return max(0, _env_int("FAIR_SCHEDULING_MAX_REMEMBERED_POSITIONS", 200_000))
+
+    @property
     def fair_scheduling_max_dwell_seconds(self) -> float:
         """How long a buffered offset may go unresolved before the consumer
         force-commits past it. Bounds the damage from a dispatch path that
         fails to settle its watermark claim: without it, one such offset
-        stalls every later commit on its partition until a restart."""
+        stalls every later commit on its partition until a restart. Kafka
+        only: Redis Streams ignores it and keeps a held entry for as long as
+        its ownership refresh works."""
         return _env_seconds("FAIR_SCHEDULING_MAX_DWELL_SECONDS", 900.0)
+
+    @property
+    def connector_state_refresh_seconds(self) -> float:
+        """How long the indexing consumer trusts that a connector is on before
+        reading it again, when it settles the queued events of turned-off and
+        removed connectors as they are read. Only "on" is remembered: "off" or
+        "removed" is read afresh for every batch before anything is settled,
+        so turning a connector back on takes effect at once. A connector
+        turned off less than this long ago has its events skipped by the
+        handler one by one, as before. ``0`` turns read-time settling off."""
+        return _env_seconds("INDEXING_CONNECTOR_STATE_REFRESH_SECONDS", 15.0)
+
+    @property
+    def priority_lane_heavy_limit(self) -> int:
+        """Heavy-tier records the priority consumer (``record-events-priority``) runs at once,
+        per worker process. Small next to the normal pools: the lane exists to read a record
+        now, not to index faster. It also bounds the lane's heavy parses."""
+        return max(1, _env_int("PRIORITY_LANE_HEAVY_LIMIT", 1))
+
+    @property
+    def priority_lane_light_limit(self) -> int:
+        """Light-tier records the priority consumer runs at once, per worker process."""
+        return max(1, _env_int("PRIORITY_LANE_LIGHT_LIMIT", 3))
 
 
 messaging_env = MessagingEnvConfig()
+
+
+# Far above any lane count in use; it only stops a typo such as "0-1000000000"
+# from expanding into a set that exhausts memory before the range check.
+MAX_LANE = 4095
+
+
+def parse_lane_set(raw: str) -> frozenset[int]:
+    """``"0-5,7"`` -> {0, 1, 2, 3, 4, 5, 7}. Raises ValueError on anything else."""
+    lanes: set[int] = set()
+    for part in raw.split(","):
+        first, sep, last = part.strip().partition("-")
+        try:
+            low = int(first)
+            high = int(last) if sep else low
+        except ValueError:
+            raise ValueError(f"Not a lane or lane range: {part.strip()!r} in {raw!r}") from None
+        if low < 0 or high < low:
+            raise ValueError(f"Not a lane or lane range: {part.strip()!r} in {raw!r}")
+        if high > MAX_LANE:
+            raise ValueError(f"Lane {high} in {raw!r} is outside 0..{MAX_LANE}")
+        lanes.update(range(low, high + 1))
+    return frozenset(lanes)
 
 
 def get_message_broker_type() -> MessageBrokerType:
@@ -575,7 +884,15 @@ class RedisConfig(BaseModel):
 class RedisStreamsConfig(RedisConfig):
     """Redis Streams configuration (extends RedisConfig)."""
 
-    max_len: int = Field(default=500000, description="Max stream length for XADD")
+    retention_mode: Literal["after_ack", "maxlen"] = Field(
+        default="after_ack",
+        description=(
+            "after_ack: streams are only trimmed below what every consumer group has "
+            "finished with (see redis_streams/retention.py). maxlen: legacy producer-side "
+            "XADD MAXLEN, which drops unconsumed events once a stream exceeds max_len."
+        ),
+    )
+    max_len: int = Field(default=500000, description="Max stream length: caps streams with no consumer group; with retention_mode maxlen it caps every stream via XADD and drops unconsumed events")
     block_ms: int = Field(default=2000, description="XREADGROUP block timeout in ms")
     batch_size: int = Field(
         default=1,
@@ -585,16 +902,23 @@ class RedisStreamsConfig(RedisConfig):
         default=30000,
         description="Min idle time in ms before XAUTOCLAIM can steal a pending message",
     )
+    stopped_consumer_after_ms: int | None = Field(
+        default=None,
+        description=(
+            "How long a consumer and its pending entries may go untouched before it counts as "
+            "stopped (its entries are reclaimed and no longer hold back the stranded-record "
+            "sweep). Default: 10 x claim_min_idle_ms, at least 60s"
+        ),
+    )
     client_id: str = "pipeshub"
     group_id: str = "default_group"
     topics: list[str] = Field(default_factory=list)
-    ephemeral_group: bool = Field(
+    broadcast: bool = Field(
         default=False,
         description=(
-            "Group belongs to one process and is disposable: created at the stream tail "
-            "instead of the head (so a fresh group does not replay retained history) and "
-            "destroyed on shutdown (so groups do not accumulate, since Redis never "
-            "expires them). Used for broadcast consumers, where every process needs its "
-            "own group to receive every message."
+            "Every process that subscribes sees every message (a consumer group would "
+            "hand each message to one member). The subscriber reads from the stream's "
+            "tail with a position of its own and joins no group, so a process that dies "
+            "leaves nothing on the server: Redis never expires a group."
         ),
     )

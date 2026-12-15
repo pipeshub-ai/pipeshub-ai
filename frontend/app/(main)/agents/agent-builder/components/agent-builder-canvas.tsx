@@ -7,6 +7,7 @@ import {
   ReactFlow,
   Controls,
   useReactFlow,
+  type FitViewOptions,
   type Connection,
   type Edge,
   type Node,
@@ -14,17 +15,22 @@ import {
   type ReactFlowInstance,
 } from '@xyflow/react';
 import '@xyflow/react/dist/style.css';
-import { Box } from '@radix-ui/themes';
+import { Box, Flex } from '@radix-ui/themes';
+import { LottieLoader } from '@/app/components/ui/lottie-loader';
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
 import type { FlowNodeData } from '../types';
 import type { NodeTemplate } from '../types';
 import type { Connector } from '@/app/(main)/workspace/connectors/types';
 import { FlowNode } from './flow-node';
 import CustomEdge from './custom-edge';
-import { handleFlowCanvasDrop } from './canvas-drop-handler';
+import { addNodeAtViewportCenter, handleFlowCanvasDrop } from './canvas-drop-handler';
+import { InitialFlowFraming } from './initial-flow-framing';
+import { useCanHover } from '@/lib/hooks/use-can-hover';
+import { useIsBelowDesktop, useIsMobile } from '@/lib/hooks/use-is-mobile';
 import { FLOW_EDGE } from '../flow-theme';
+import { useThemeAppearance } from '@/app/components/theme-provider';
 
-/** Framing when the flow first loads (existing agents start from an empty graph, then hydrate). */
+/** The fit-view control: the whole flow, however small (the editor opens with `InitialFlowFraming`). */
 const AGENT_BUILDER_FLOW_FIT = {
   padding: 0.08,
   minZoom: 0.25,
@@ -32,9 +38,24 @@ const AGENT_BUILDER_FLOW_FIT = {
   duration: 0,
 } as const;
 
-function CanvasControlsInner() {
+/** A phone is too narrow for the default framing: allow a smaller zoom so every node fits whole. */
+const AGENT_BUILDER_FLOW_FIT_MOBILE = { ...AGENT_BUILDER_FLOW_FIT, padding: 0.12, minZoom: 0.1 } as const;
+const flowFit = (isMobile: boolean) => (isMobile ? AGENT_BUILDER_FLOW_FIT_MOBILE : AGENT_BUILDER_FLOW_FIT);
+
+/** Fit options; `insetLeft` keeps the framed nodes clear of a palette floating over the canvas. */
+function fitOptions(isMobile: boolean, insetLeft: number): FitViewOptions<Node<FlowNodeData>> {
+  const fit = flowFit(isMobile);
+  if (insetLeft <= 0) return { ...fit };
+  return {
+    ...fit,
+    padding: { top: fit.padding, right: fit.padding, bottom: fit.padding, left: `${Math.round(insetLeft)}px` },
+  };
+}
+
+function CanvasControlsInner({ insetLeft }: { insetLeft: number }) {
   const { zoomIn, zoomOut, fitView } = useReactFlow();
   const { t } = useTranslation();
+  const isMobile = useIsMobile();
   return (
     <Controls showZoom={false} showFitView={false} showInteractive={false}>
       <button
@@ -56,7 +77,7 @@ function CanvasControlsInner() {
       <button
         type="button"
         className="react-flow__controls-button"
-        onClick={() => fitView({ ...AGENT_BUILDER_FLOW_FIT })}
+        onClick={() => fitView(fitOptions(isMobile, insetLeft))}
         aria-label={t('agentBuilder.fitViewAria')}
       >
         <MaterialIcon name="fit_screen" size={20} color="currentColor" />
@@ -84,6 +105,11 @@ export function AgentBuilderCanvas(props: {
   onNodeDelete: (id: string) => void;
   onError?: (msg: string) => void;
   readOnly?: boolean;
+  mcpDropBlockedMessage?: string;
+  /** Filled with a function that adds a palette row's drag payload at the canvas centre (tap-to-add). */
+  tapAddRef?: React.MutableRefObject<((data: Record<string, string>) => void) | null>;
+  /** Set while an existing agent loads: a loader covers the empty canvas. */
+  loadingLabel?: string;
 }) {
   const {
     sidebarOpen,
@@ -102,12 +128,24 @@ export function AgentBuilderCanvas(props: {
     onNodeDelete,
     onError,
     readOnly,
+    mcpDropBlockedMessage,
+    tapAddRef,
+    loadingLabel,
   } = props;
 
   const { t } = useTranslation();
+  const { appearance } = useThemeAppearance();
   const rfRef = useRef<ReactFlowInstance<Node<FlowNodeData>> | null>(null);
-  /** After `nodes` hydrate from the server, fit once (initial `fitView` on an empty graph does not update). */
-  const needsInitialFlowFitRef = useRef(true);
+  const containerRef = useRef<HTMLDivElement>(null);
+  // Touch screens pan with one finger; a mouse keeps drag-to-select.
+  const canHover = useCanHover();
+  const isMobile = useIsMobile();
+  const isBelowDesktop = useIsBelowDesktop();
+  // On tablets the open palette floats over the canvas's left edge (see agent-builder.tsx).
+  const paletteInset =
+    sidebarOpen && isBelowDesktop && !isMobile && typeof window !== 'undefined'
+      ? Math.min(sidebarWidth, window.innerWidth * 0.85) + 16
+      : 0;
 
   const onDeleteRef = useRef(onNodeDelete);
   useEffect(() => {
@@ -155,11 +193,13 @@ export function AgentBuilderCanvas(props: {
         readOnly: Boolean(readOnly),
         t,
         onError,
+        mcpDropBlockedMessage,
       });
     },
     [
       activeAgentConnectors,
       configuredConnectors,
+      mcpDropBlockedMessage,
       nodeTemplates,
       nodes,
       onError,
@@ -171,37 +211,50 @@ export function AgentBuilderCanvas(props: {
   );
 
   useEffect(() => {
-    if (nodes.length === 0) {
-      needsInitialFlowFitRef.current = true;
-      return;
-    }
-    if (!needsInitialFlowFitRef.current) return;
-    const inst = rfRef.current;
-    if (!inst) return;
-
-    let cancelled = false;
-    let didFit = false;
-    const run = () => {
-      if (cancelled) return;
-      inst.fitView({ ...AGENT_BUILDER_FLOW_FIT });
-      didFit = true;
-      needsInitialFlowFitRef.current = false;
+    if (!tapAddRef) return;
+    tapAddRef.current = (data) => {
+      const inst = rfRef.current;
+      const el = containerRef.current;
+      if (readOnly || !inst || !el) return;
+      const next = addNodeAtViewportCenter({
+        data,
+        reactFlow: inst,
+        canvas: el,
+        nodes,
+        edges,
+        drop: {
+          nodeTemplates,
+          configuredConnectors,
+          activeAgentConnectors,
+          readOnly: Boolean(readOnly),
+          t,
+          onError,
+          mcpDropBlockedMessage,
+        },
+      });
+      setNodes(next.nodes);
+      setEdges(next.edges);
     };
-    // Wait one extra frame so node dimensions are measured before bounds are computed.
-    let innerRaf = 0;
-    const outerRaf = requestAnimationFrame(() => {
-      innerRaf = requestAnimationFrame(run);
-    });
     return () => {
-      cancelled = true;
-      cancelAnimationFrame(outerRaf);
-      if (innerRaf) cancelAnimationFrame(innerRaf);
-      if (!didFit) needsInitialFlowFitRef.current = true;
+      tapAddRef.current = null;
     };
-  }, [nodes.length]);
-
+  }, [
+    activeAgentConnectors,
+    configuredConnectors,
+    edges,
+    mcpDropBlockedMessage,
+    nodeTemplates,
+    nodes,
+    onError,
+    readOnly,
+    setEdges,
+    setNodes,
+    t,
+    tapAddRef,
+  ]);
   return (
     <Box
+      ref={containerRef}
       style={{
         flex: 1,
         minHeight: 0,
@@ -225,7 +278,7 @@ export function AgentBuilderCanvas(props: {
         nodeTypes={nodeTypes}
         edgeTypes={edgeTypes}
         defaultViewport={{ x: 0, y: 0, zoom: 0.88 }}
-        minZoom={0.25}
+        minZoom={flowFit(isMobile).minZoom}
         maxZoom={2}
         snapToGrid
         snapGrid={[20, 20]}
@@ -236,11 +289,14 @@ export function AgentBuilderCanvas(props: {
         }}
         style={{ width: '100%', height: '100%' }}
         panOnScroll
-        selectionOnDrag={!readOnly}
-        panOnDrag={readOnly ? true : [1, 2]}
+        selectionOnDrag={!readOnly && canHover}
+        panOnDrag={readOnly || !canHover ? true : [1, 2]}
         nodesDraggable={!readOnly}
         nodesConnectable={!readOnly}
         proOptions={{ hideAttribution: true }}
+        // React Flow puts its colour mode on its root as a class, `light` by default, and Radix Themes redeclares
+        // every colour scale on `.light`: left at the default, the whole canvas reads light tokens in dark mode.
+        colorMode={appearance}
       >
         <Background
           id="agent-builder-dots"
@@ -249,8 +305,20 @@ export function AgentBuilderCanvas(props: {
           color="var(--agent-flow-canvas-dot)"
           bgColor="var(--agent-flow-canvas-bg)"
         />
-        <CanvasControlsInner />
+        <CanvasControlsInner insetLeft={paletteInset} />
+        <InitialFlowFraming insetLeft={paletteInset} />
       </ReactFlow>
+      {loadingLabel ? (
+        <Flex
+          role="status"
+          aria-label={loadingLabel}
+          align="center"
+          justify="center"
+          style={{ position: 'absolute', inset: 0, zIndex: 5, background: 'var(--agent-flow-canvas-bg)' }}
+        >
+          <LottieLoader variant="loader" size={48} showLabel label={loadingLabel} />
+        </Flex>
+      ) : null}
     </Box>
   );
 }

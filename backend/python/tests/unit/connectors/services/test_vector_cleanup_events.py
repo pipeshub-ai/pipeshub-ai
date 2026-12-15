@@ -12,8 +12,11 @@ import pytest
 
 from app.config.constants.arangodb import EventTypes
 from app.connectors.services.vector_cleanup_events import (
+    MAX_RECORD_GROUP_IDS_PER_EVENT,
     MAX_VIRTUAL_RECORD_IDS_PER_EVENT,
+    build_connector_cleanup_events,
     build_connector_vector_cleanup_events,
+    build_gone_connector_cleanup_events,
 )
 from app.services.graph_db.vector_membership_queries import can_use_membership_cleanup
 
@@ -161,3 +164,92 @@ class TestExhaustedBackfillGate:
             )
             is expected
         )
+
+
+
+class TestEntityCleanupEvent:
+    """Entity cleanup is its own event, always published: a connector or KB
+    can have entity points (synced record groups) and no indexed records, in
+    which case no record-cleanup event goes out at all (KG-45)."""
+
+    @pytest.mark.parametrize("backfilled", [True, False])
+    def test_is_always_last_and_present(self, backfilled) -> None:
+        events = build_connector_cleanup_events(
+            org_id="org-1", connector_id="conn-1", vector_membership_backfilled=backfilled,
+            connector_name="GOOGLE_DRIVE", record_group_ids=["rg-1", "rg-1", " "],
+            virtual_record_ids=[],
+        )
+        assert events[-1]["eventType"] == EventTypes.DELETE_CONNECTOR_ENTITIES.value
+        assert events[-1]["payload"] == {
+            "orgId": "org-1", "connectorId": "conn-1", "connectorName": "GOOGLE_DRIVE",
+            "recordGroupIds": ["rg-1"],
+        }
+
+    def test_record_events_come_first_unchanged(self) -> None:
+        kwargs = {"org_id": "org-1", "connector_id": "conn-1", "vector_membership_backfilled": True}
+        events = build_connector_cleanup_events(**kwargs)
+        assert [e["eventType"] for e in events[:-1]] == [
+            e["eventType"] for e in build_connector_vector_cleanup_events(**kwargs)
+        ]
+
+    def test_unknown_groups_stay_unknown(self) -> None:
+        """None lets the store recover groups from its own points; [] says the
+        graph knew of none. The event must not turn one into the other."""
+        unknown = build_connector_cleanup_events(
+            org_id="o", connector_id="c", vector_membership_backfilled=True, record_group_ids=None,
+        )
+        empty = build_connector_cleanup_events(
+            org_id="o", connector_id="c", vector_membership_backfilled=True, record_group_ids=[],
+        )
+        assert unknown[-1]["payload"]["recordGroupIds"] is None
+        assert empty[-1]["payload"]["recordGroupIds"] == []
+
+
+class TestManyRecordGroups:
+    """Salesforce makes a record group per Case and Deal, so a connector can
+    have tens of thousands; an event over Kafka's cap fails to publish and
+    the cleanup is lost."""
+
+    GROUPS = [f"{i:08d}-0000-4000-8000-000000000000" for i in range(30_000)]
+
+    def _events(self) -> list[dict]:
+        return build_connector_cleanup_events(
+            org_id="org-1", connector_id="conn-1", vector_membership_backfilled=True,
+            connector_name="SALESFORCE", record_group_ids=self.GROUPS,
+        )
+
+    def test_every_event_stays_under_the_kafka_cap(self) -> None:
+        for event in self._events():
+            assert len(json.dumps(event).encode()) < KAFKA_DEFAULT_MAX_REQUEST_BYTES
+
+    def test_the_entity_event_lets_the_store_recover_the_groups(self) -> None:
+        """None, not a truncated list: the store then reads the connector's
+        groups from its own record and record-group points."""
+        assert self._events()[-1]["payload"]["recordGroupIds"] is None
+
+    def test_a_connector_with_fewer_groups_still_names_them(self) -> None:
+        events = build_connector_cleanup_events(
+            org_id="org-1", connector_id="conn-1", vector_membership_backfilled=True,
+            record_group_ids=self.GROUPS[:MAX_RECORD_GROUP_IDS_PER_EVENT],
+        )
+        assert all(len(e["payload"]["recordGroupIds"]) == MAX_RECORD_GROUP_IDS_PER_EVENT for e in events)
+
+
+class TestGoneConnector:
+    """A delete whose answer was lost: everything it publishes is known without the answer."""
+
+    def test_publishes_the_connector_scoped_events_with_the_groups_left_to_the_store(self) -> None:
+        events = build_gone_connector_cleanup_events(org_id="o", connector_id="c", connector_name="KB")
+        assert [(e["eventType"], e["payload"]) for e in events] == [
+            ("deleteConnectorEmbeddings", {"orgId": "o", "connectorId": "c", "connectorName": "KB", "recordGroupIds": []}),
+            ("deleteConnectorEntities", {"orgId": "o", "connectorId": "c", "connectorName": "KB", "recordGroupIds": None}),
+        ]
+
+    def test_the_embeddings_event_is_the_one_a_confirmed_kb_delete_sends(self) -> None:
+        # A KB has no record groups, so the confirmed answer carries an empty list.
+        confirmed = build_connector_cleanup_events(
+            org_id="o", connector_id="c", vector_membership_backfilled=True, connector_name="KB", record_group_ids=[],
+        )
+        gone = build_gone_connector_cleanup_events(org_id="o", connector_id="c", connector_name="KB")
+        assert gone[0]["payload"] == confirmed[0]["payload"]
+        assert gone[0]["eventType"] == confirmed[0]["eventType"]

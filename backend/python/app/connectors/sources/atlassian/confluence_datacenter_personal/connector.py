@@ -6,11 +6,10 @@ Single-user sync without permission APIs. Inherits from BaseConnector directly.
 Authentication: API token (personal access token or HTTP basic with API token).
 """
 
-import json
 import uuid
 import re
 from collections.abc import AsyncGenerator
-from datetime import datetime, timedelta, timezone
+from datetime import datetime
 from logging import Logger
 from typing import Any, Literal, Optional
 from urllib.parse import parse_qs, urlparse
@@ -20,6 +19,7 @@ from fastapi.responses import StreamingResponse
 
 from app.config.configuration_service import ConfigurationService
 from app.config.constants.arangodb import (
+    AccessRule,
     PermissionModel,
     Connectors,
     MimeTypes,
@@ -62,7 +62,20 @@ from app.connectors.core.registry.filters import (
     load_connector_filters,
 )
 from app.connectors.sources.atlassian.core.apps import ConfluenceDataCenterPersonalApp
+from app.connectors.sources.atlassian.core.confluence_access import listing_modified_after
+from app.connectors.sources.atlassian.core.confluence_dc_removal import (
+    ConfluenceDataCenterRemovalMixin,
+    ContentListing,
+    item_last_modified_when,
+    item_revision_marker,
+    stored_map,
+)
 from app.connectors.sources.atlassian.core.confluence_html import prepare_streaming_html
+from app.connectors.sources.atlassian.core.confluence_sync import (
+    save_synced_records,
+    synced,
+)
+from app.connectors.sources.atlassian.core.people import confluence_people
 from app.sources.client.http.http_retry import call_with_retry
 from app.connectors.sources.microsoft.common.msgraph_client import RecordUpdate
 from app.models.entities import (
@@ -79,67 +92,19 @@ from app.sources.client.confluence.confluence import (
     ConfluenceClient as ExternalConfluenceClient,
 )
 from app.sources.external.confluence.confluence import ConfluenceDataSource
+from app.utils.api_call import ApiCallError
 from app.utils.streaming import create_stream_record_response
 from app.connectors.core.base.error.stream_errors import (
     connector_not_ready,
+    is_source_outage,
     map_source_status,
     not_found_at_source,
     to_stream_error,
 )
 
-# Time offset (in hours) applied to date filters to handle timezone differences
-# between the application and Confluence server, ensuring no data is missed during sync
+# How far back each incremental sync re-reads before its checkpoint. CQL reads dates
+# in the site's time zone, not UTC; the admin's date filters are used as set.
 TIME_OFFSET_HOURS = 24
-
-# How many runs the checkpoint is held for pages that failed to save before they
-# are given up on, so one broken page can't stop a space from ever moving on.
-MAX_FAILED_PAGE_ATTEMPTS = 5
-
-
-def _stored_map(value: object) -> dict[str, Any]:
-    """A map kept in a sync point as JSON text (graph stores such as Neo4j can't hold nested maps)."""
-    if isinstance(value, dict):
-        return value
-    if isinstance(value, str) and value:
-        try:
-            parsed = json.loads(value)
-        except ValueError:
-            return {}
-        return parsed if isinstance(parsed, dict) else {}
-    return {}
-
-def _extract_item_last_modified_when(item_data: dict[str, Any]) -> Optional[str]:
-    """Extract last modified timestamp from Confluence item data.
-    
-    Tries history.lastUpdated.when first, then falls back to version.when or version.createdAt.
-    """
-    history = item_data.get("history")
-    if isinstance(history, dict):
-        last_updated = history.get("lastUpdated")
-        if isinstance(last_updated, dict):
-            when = last_updated.get("when")
-            if when:
-                return when
-    version = item_data.get("version")
-    if isinstance(version, dict):
-        return version.get("when") or version.get("createdAt")
-    return None
-
-def _item_revision_marker(item_data: dict[str, Any]) -> str | None:
-    """What identifies this revision of an item: its last-modified time, else its version number.
-
-    None when neither is known, so a given-up item can't be matched and is never skipped.
-    """
-    when = _extract_item_last_modified_when(item_data)
-    if when:
-        return when
-    history = item_data.get("history")
-    last_updated = history.get("lastUpdated") if isinstance(history, dict) else None
-    version = item_data.get("version")
-    number = (last_updated.get("number") if isinstance(last_updated, dict) else None) or (
-        version.get("number") if isinstance(version, dict) else None
-    )
-    return f"version:{number}" if number is not None else None
 
 # Expand parameters for fetching pages and blogposts with required metadata
 # Includes: ancestors, history, space, attachments, and comments
@@ -328,7 +293,7 @@ CONTENT_V1_ATTACHMENT_EXPAND = "version,history,metadata,extensions"
         ))
     )\
     .build_decorator()
-class ConfluenceDataCenterPersonalConnector(BaseConnector):
+class ConfluenceDataCenterPersonalConnector(ConfluenceDataCenterRemovalMixin, BaseConnector):
     """Personal Confluence DC: creator-only permissions, no user/group/permission API calls."""
 
     def __init__(
@@ -368,6 +333,11 @@ class ConfluenceDataCenterPersonalConnector(BaseConnector):
             )
 
         self.pages_sync_point = _create_sync_point(SyncDataPointType.RECORDS)
+        self._space_listing_complete = False
+        # Spaces this sync wrote to the graph, which the space sweep expects to read back.
+        self._saved_space_ids: set[str] = set()
+        # Items the by-id syncs of the current space listing failed to save; counted in failedPages.
+        self._id_sync_failed_items: list[tuple[str, str, str]] = []
 
         self.sync_filters: FilterCollection = FilterCollection()
         self.indexing_filters: FilterCollection = FilterCollection()
@@ -436,13 +406,15 @@ class ConfluenceDataCenterPersonalConnector(BaseConnector):
             response = await datasource.get_spaces_v1(limit=1, expand="history")
 
             if not response or response.status != HttpStatusCode.SUCCESS.value:
-                self.logger.error(f"Connection test failed with status: {response.status if response else 'No response'}")
-                return False
+                status = response.status if response else None
+                raise ApiCallError(f"listing spaces returned {status or 'no response'}", status_code=status)
 
             self.logger.info("✅ Confluence connector connection test passed")
             return True
 
         except Exception as e:
+            if is_source_outage(e):
+                raise
             self.logger.error(f"Connection test failed: {e}", exc_info=True)
             return False
 
@@ -458,6 +430,7 @@ class ConfluenceDataCenterPersonalConnector(BaseConnector):
         3. Pages per space (inherit from space)
         4. Blogposts per space (inherit from space)
         """
+        self._sync_read_incomplete = False
         try:
             org_id = self.data_entities_processor.org_id
             self.logger.info(
@@ -478,7 +451,7 @@ class ConfluenceDataCenterPersonalConnector(BaseConnector):
             if not self.creator_email and self.created_by:
                 try:
                     creator = await self.data_entities_processor.get_user_by_user_id(
-                        self.created_by
+                        self.created_by, org_id=org_id
                     )
                     if creator and getattr(creator, "email", None):
                         self.creator_email = creator.email
@@ -505,12 +478,7 @@ class ConfluenceDataCenterPersonalConnector(BaseConnector):
                 )
 
             # Ensure ConnectorGroup permission
-            group_permission = await self.ensure_connector_group_permission()
-            self.logger.info(
-                "Confluence DC Personal connector %s: connector group permission ready (granted=%s)",
-                self.connector_id,
-                bool(group_permission),
-            )
+            await self.ensure_creator_user_app_relation()
 
             # Load sync and indexing filters
             self.sync_filters, self.indexing_filters = await load_connector_filters(
@@ -534,17 +502,19 @@ class ConfluenceDataCenterPersonalConnector(BaseConnector):
                 len(spaces),
             )
 
-            # Sync content per space
+            await self._remove_spaces_out_of_scope(spaces)
+
+            # Sync content per space; each type's sync also removes what left the space
             for space in spaces:
                 space_key = space.short_name
 
                 # Pages
                 self.logger.info(f"Syncing pages for space: {space.name} ({space_key})")
-                await self._sync_content(space_key, RecordType.CONFLUENCE_PAGE)
+                await self._sync_content(space_key, RecordType.CONFLUENCE_PAGE, space=space)
 
                 # Blogposts
                 self.logger.info(f"Syncing blogposts for space: {space.name} ({space_key})")
-                await self._sync_content(space_key, RecordType.CONFLUENCE_BLOGPOST)
+                await self._sync_content(space_key, RecordType.CONFLUENCE_BLOGPOST, space=space)
 
             self.logger.info(
                 "✅ Confluence DC Personal connector %s sync completed",
@@ -587,14 +557,10 @@ class ConfluenceDataCenterPersonalConnector(BaseConnector):
                     excluded_space_keys = space_keys_filter.get_value()
                     self.logger.info(f"Filtering to exclude space keys: {excluded_space_keys}")
 
-            # Get ConnectorGroup permission (Jira DC Personal pattern)
-            group_permission = self._connector_group_permission
-            if group_permission is None:
-                # Idempotent — returns the cached permission if already created upstream
-                group_permission = await self.ensure_connector_group_permission()
-            space_permissions: list[Permission] = (
-                [group_permission] if group_permission else []
-            )
+            # The creator's user-app link is the gate. Spaces inherit the app
+            # and carry no grant of their own.
+            if self._connector_group_permission is None:
+                await self.ensure_creator_user_app_relation()
 
             # Pagination: v1 REST uses start/limit
             batch_size = 25
@@ -602,6 +568,11 @@ class ConfluenceDataCenterPersonalConnector(BaseConnector):
             total_spaces_synced = 0
             base_url = None  # Extract from first response
             record_groups = []
+            self._space_listing_complete = False
+            self._saved_space_ids = set()
+            self._spaces_listed = 0
+            # A listed space that couldn't be processed would look like one that left.
+            skipped_a_space = False
 
             while True:
                 datasource = await self._get_fresh_datasource()
@@ -619,7 +590,12 @@ class ConfluenceDataCenterPersonalConnector(BaseConnector):
                     break
 
                 response_data = response.json()
-                spaces_data = response_data.get("results", [])
+                spaces_data = response_data.get("results") if isinstance(response_data, dict) else None
+                if not isinstance(spaces_data, list):
+                    self.logger.error("❌ The space listing had no results list; no space is removed this sync")
+                    break
+                listed_count = len(spaces_data)
+                self._spaces_listed += listed_count
 
                 # Extract base URL from first response
                 if not base_url and response_data.get("_links", {}).get("base"):
@@ -627,6 +603,10 @@ class ConfluenceDataCenterPersonalConnector(BaseConnector):
                     self.logger.debug(f"Base URL extracted: {base_url}")
 
                 if not spaces_data:
+                    # Only a missing next link ends the listing; an empty page that points further is a failed read.
+                    self._space_listing_complete = (
+                        not (response_data.get("_links") or {}).get("next") and not skipped_a_space
+                    )
                     break
 
                 # Apply client-side exclusion filter if NOT_IN
@@ -649,6 +629,7 @@ class ConfluenceDataCenterPersonalConnector(BaseConnector):
                         space_key = space_data.get("key")
 
                         if not space_id or not space_name or not space_key:
+                            skipped_a_space = True
                             continue
 
                         self.logger.debug(f"Processing space: {space_name} ({space_id})")
@@ -656,32 +637,31 @@ class ConfluenceDataCenterPersonalConnector(BaseConnector):
                         # Create RecordGroup for space
                         record_group = self._transform_to_space_record_group(space_data, base_url)
                         if not record_group:
+                            skipped_a_space = True
                             continue
 
-                        # Grant ConnectorGroup permission (Jira DC Personal pattern)
-                        batch_groups_with_permissions.append((record_group, list(space_permissions)))
+                        batch_groups_with_permissions.append((record_group, []))
                         record_groups.append(record_group)
                         total_spaces_synced += 1
 
-                        if space_permissions:
-                            self.logger.debug(
-                                f"Space {space_name}: granted access via ConnectorGroup"
-                            )
-
                     except Exception as space_error:
+                        skipped_a_space = True
                         self.logger.error(f"❌ Failed to process space {space_data.get('name')}: {space_error}")
                         continue
 
                 # Save batch to database
                 if batch_groups_with_permissions:
                     await self.data_entities_processor.on_new_record_groups(batch_groups_with_permissions)
+                    self._saved_space_ids.update(str(g.external_group_id) for g, _ in batch_groups_with_permissions)
                     self.logger.info(f"Synced batch of {len(batch_groups_with_permissions)} spaces")
 
                 # Next page: prefer _links.next (cursor or start), else bump start by batch size
                 next_url = response_data.get("_links", {}).get("next")
                 token = self._pagination_token_from_next_link(next_url)
                 if token is None:
-                    if len(spaces_data) < batch_size:
+                    # Counted before the exclusion filter, which can shorten a full page.
+                    if listed_count < batch_size:
+                        self._space_listing_complete = not next_url and not skipped_a_space
                         break
                     start_offset += batch_size
                 else:
@@ -712,6 +692,7 @@ class ConfluenceDataCenterPersonalConnector(BaseConnector):
                 keys=[space_key], limit=1, expand="homepage"
             )
             if not space_resp or space_resp.status != HttpStatusCode.SUCCESS.value:
+                self._sync_read_incomplete = True
                 return None, None, None
             space_results = space_resp.json().get("results", [])
             if not space_results:
@@ -727,13 +708,14 @@ class ConfluenceDataCenterPersonalConnector(BaseConnector):
                 )
                 if hp_resp and hp_resp.status == HttpStatusCode.SUCCESS.value:
                     hp_data = hp_resp.json()
-                    homepage_last_modified = _extract_item_last_modified_when(hp_data)
+                    homepage_last_modified = item_last_modified_when(hp_data)
                     homepage_title = hp_data.get("title") or homepage_title
             return homepage_id, homepage_title, homepage_last_modified
         except Exception as e:
             self.logger.warning(
                 "Failed to fetch space homepage for %s: %s", space_key, e
             )
+            self._sync_read_incomplete = True
             return None, None, None
 
     async def _backfill_space_homepage_from_api(
@@ -757,12 +739,17 @@ class ConfluenceDataCenterPersonalConnector(BaseConnector):
                     space_key,
                     response.status if response else "no response",
                 )
+                await self._note_homepage_unread(space_homepage_id)
                 return 0
 
             item_data = response.json()
             item_id = item_data.get("id")
             item_title = item_data.get("title")
             if not item_id or not item_title:
+                return 0
+            if self._listed_item_filtered_out(str(item_id), self._listed_item(item_data, "current"), record_type):
+                # Removal would take it out again next sync; both follow the same filter check.
+                self.logger.info("Not backfilling space homepage %s: the sync filters leave it out", item_id)
                 return 0
 
             existing_record = await self.data_entities_processor.get_record_by_external_id(
@@ -781,8 +768,9 @@ class ConfluenceDataCenterPersonalConnector(BaseConnector):
             if not content_indexing_enabled:
                 webpage_record.indexing_status = ProgressStatus.AUTO_INDEX_OFF.value
 
-            await self.data_entities_processor.on_new_records(
-                [(webpage_record, permissions)]
+            await save_synced_records(
+                self.data_entities_processor,
+                [synced(webpage_record, permissions, existing_record)],
             )
             self.logger.info(
                 "Backfilled space homepage %s (%s) for space %s — omitted from CQL search",
@@ -799,9 +787,17 @@ class ConfluenceDataCenterPersonalConnector(BaseConnector):
                 e,
                 exc_info=True,
             )
+            await self._note_homepage_unread(space_homepage_id)
             return 0
 
-    async def _sync_content(self, space_key: str, record_type: RecordType) -> None:
+    async def _sync_content(
+        self,
+        space_key: str,
+        record_type: RecordType,
+        *,
+        space: RecordGroup | None = None,
+        only_ids: list[str] | None = None,
+    ) -> bool:
         """
         Unified sync for pages and blogposts from Confluence using v1 API.
 
@@ -811,6 +807,13 @@ class ConfluenceDataCenterPersonalConnector(BaseConnector):
         Args:
             space_key: The space key to sync content from
             record_type: RecordType.CONFLUENCE_PAGE or RecordType.CONFLUENCE_BLOGPOST
+            space: The space's record group; given, what left the space is removed
+                before the checkpoint moves, and the checkpoint holds if that fails.
+            only_ids: Sync only these items, whatever their last modified time, still
+                within the sync filters; the checkpoint is neither read nor moved.
+
+        Returns:
+            Whether the listing was read in full; by id, also whether every item was saved.
         """
         # Derive content_type from record_type for logging and sync point
         content_type = "page" if record_type == RecordType.CONFLUENCE_PAGE else "blogpost"
@@ -842,11 +845,15 @@ class ConfluenceDataCenterPersonalConnector(BaseConnector):
                     action = "Excluding" if content_ids_operator_str == "not_in" else "Including"
                     self.logger.info(f"🔍 Filter: {action} {content_type}s by IDs: {content_ids}")
 
+            if only_ids is not None:
+                # The caller already kept only items the id filter admits.
+                content_ids, content_ids_operator_str = list(only_ids), "in"
+
             # Get last sync checkpoint (use content_type as suffix)
             sync_point_key = generate_record_sync_point_key(
                 RecordType.WEBPAGE.value, f"confluence_{content_type}s", space_key
             )
-            last_sync_data = await self.pages_sync_point.read_sync_point(sync_point_key)
+            last_sync_data = None if only_ids is not None else await self.pages_sync_point.read_sync_point(sync_point_key)
             last_sync_time = last_sync_data.get("last_sync_time") if last_sync_data else None
             if last_sync_time:
                 self.logger.info(f"🔄 Incremental sync: Fetching {content_type}s modified after {last_sync_time}")
@@ -868,14 +875,13 @@ class ConfluenceDataCenterPersonalConnector(BaseConnector):
             if created_filter:
                 created_after, created_before = created_filter.get_datetime_iso()
 
-            # Merge modified_after with checkpoint (use the latest)
-            if modified_after and last_sync_time:
-                modified_after = max(modified_after, last_sync_time)
-                self.logger.info(f"🔄 Using latest modified_after: {modified_after} (filter: {modified_after}, checkpoint: {last_sync_time})")
-            elif modified_after:
+            filter_modified_after = modified_after
+            modified_after = listing_modified_after(filter_modified_after, last_sync_time, TIME_OFFSET_HOURS)
+            if filter_modified_after and last_sync_time:
+                self.logger.info(f"🔄 Using latest modified_after: {modified_after} (filter: {filter_modified_after}, checkpoint: {last_sync_time} less {TIME_OFFSET_HOURS}h)")
+            elif filter_modified_after:
                 self.logger.info(f"🔍 Using filter: Fetching {content_type}s modified after {modified_after}")
             elif last_sync_time:
-                modified_after = last_sync_time
                 self.logger.info(f"🔄 Incremental sync: Fetching {content_type}s modified after {modified_after}")
             else:
                 self.logger.info(f"🆕 Full sync: Fetching all {content_type}s (first time)")
@@ -889,9 +895,10 @@ class ConfluenceDataCenterPersonalConnector(BaseConnector):
                 self.logger.info(f"🔍 Filter: Fetching {content_type}s created before {created_before}")
 
             space_homepage_id: Optional[str] = None
+            homepage_modified: Optional[str] = None
             homepage_seen_in_search = False
-            if record_type == RecordType.CONFLUENCE_PAGE:
-                space_homepage_id, _, _ = await self._fetch_space_homepage_info(space_key)
+            if record_type == RecordType.CONFLUENCE_PAGE and only_ids is None:
+                space_homepage_id, _, homepage_modified = await self._fetch_space_homepage_info(space_key)
 
             # Pagination variables
             # Supports both offset-based (start/limit) and cursor-based pagination
@@ -901,10 +908,15 @@ class ConfluenceDataCenterPersonalConnector(BaseConnector):
             total_attachments_synced = 0
             total_comments_synced = 0
             listing_complete = True
+            seen: set[str] = set()
             # (id, title, last modified) of items that failed to save this run.
             failed_items: list[tuple[str, str, str]] = []
             # Items given up on, id -> last modified then; skipped until it changes.
-            given_up = _stored_map((last_sync_data or {}).get("givenUpPages"))
+            given_up = stored_map((last_sync_data or {}).get("givenUpPages"))
+            if space_homepage_id and homepage_modified and given_up.get(space_homepage_id) == homepage_modified:
+                # Unchanged since it was given up on, so a backfill would only fail again.
+                self.logger.info("Not backfilling space homepage %s: given up on until it changes", space_homepage_id)
+                space_homepage_id = None
 
             if record_type == RecordType.CONFLUENCE_PAGE and space_homepage_id:
                 homepage_in_db = await self.data_entities_processor.get_record_by_external_id(
@@ -941,11 +953,11 @@ class ConfluenceDataCenterPersonalConnector(BaseConnector):
                         space_key=space_key,
                         page_ids=content_ids,
                         page_ids_operator=content_ids_operator_str,
-                        include_children=True,
+                        # By id, each item was checked against the filter itself; its subtree wasn't.
+                        include_children=only_ids is None,
                         order_by="lastModified",
                         sort_order="asc",
                         expand=CONTENT_EXPAND_PARAMS,
-                        time_offset_hours=TIME_OFFSET_HOURS
                     )
                 else:  # CONFLUENCE_BLOGPOST
                     response = await datasource.get_blogposts_v1(
@@ -962,7 +974,6 @@ class ConfluenceDataCenterPersonalConnector(BaseConnector):
                         order_by="lastModified",
                         sort_order="asc",
                         expand=CONTENT_EXPAND_PARAMS,
-                        time_offset_hours=TIME_OFFSET_HOURS
                     )
 
                 # Check response
@@ -972,14 +983,20 @@ class ConfluenceDataCenterPersonalConnector(BaseConnector):
                     break
 
                 response_data = response.json()
-                items_data = response_data.get("results", [])
+                items_data = response_data.get("results") if isinstance(response_data, dict) else None
+                if not isinstance(items_data, list):
+                    self.logger.error(f"❌ {content_type.capitalize()} listing for space {space_key} had no results list")
+                    listing_complete = False
+                    break
 
                 # Extract api_base_url from response root for URL construction
                 api_base_url = (response_data.get("_links") or {}).get("base")
 
                 if not items_data:
+                    # Only a missing next link ends the listing; an empty page that points further is a failed read.
+                    if (response_data.get("_links") or {}).get("next"):
+                        listing_complete = False
                     break
-
 
                 # Transform items to WebpageRecords with permissions
                 records_with_permissions = []
@@ -987,9 +1004,10 @@ class ConfluenceDataCenterPersonalConnector(BaseConnector):
                     try:
                         item_id = item_data.get("id")
                         item_title = item_data.get("title")
-
-                        if not item_id or not item_title:
+                        if not item_id:
                             continue
+                        # Before anything can skip it: an item that fails or is given up on still exists.
+                        seen.add(str(item_id))
 
                         if (
                             record_type == RecordType.CONFLUENCE_PAGE
@@ -999,11 +1017,17 @@ class ConfluenceDataCenterPersonalConnector(BaseConnector):
                             homepage_seen_in_search = True
 
                         # After the homepage check, so a skipped homepage isn't mistaken for one missing from search.
-                        item_marker = _item_revision_marker(item_data)
+                        item_marker = item_revision_marker(item_data)
                         if str(item_id) in given_up:
                             if item_marker and given_up[str(item_id)] == item_marker:
                                 continue
                             del given_up[str(item_id)]
+
+                        if not item_title:
+                            # Counted as failed, so it holds the checkpoint and is read again, within the retry limit.
+                            self.logger.warning(f"Could not save {content_type} {item_id} in space {space_key}: it has no title")
+                            failed_items.append((str(item_id), "", item_marker or ""))
+                            continue
 
                         self.logger.debug(f"Processing {content_type}: {item_title} ({item_id})")
 
@@ -1030,8 +1054,8 @@ class ConfluenceDataCenterPersonalConnector(BaseConnector):
                         if not content_indexing_enabled:
                             webpage_record.indexing_status = ProgressStatus.AUTO_INDEX_OFF.value
 
-                        # Add item to batch
-                        records_with_permissions.append((webpage_record, permissions))
+                        # Add item to batch. A content change publishes updateRecord.
+                        records_with_permissions.append(synced(webpage_record, permissions, existing_record))
                         total_synced += 1
 
                         # Extract space_id for children
@@ -1091,13 +1115,17 @@ class ConfluenceDataCenterPersonalConnector(BaseConnector):
                                         # Set indexing status based on filter
                                         if not content_attachments_indexing_enabled:
                                             attachment_record.indexing_status = ProgressStatus.AUTO_INDEX_OFF.value
-                                        # Attachments inherit permissions from parent
-                                        records_with_permissions.append((attachment_record, permissions))
+                                        attachment_record.inherit_permissions = True
+                                        attachment_record.rewrite_permissions = True
+                                        records_with_permissions.append(
+                                            synced(attachment_record, [], existing_attachment)
+                                        )
                                         total_attachments_synced += 1
                                         self.logger.debug(f"Attachment: {attachment_record.record_name}")
 
                                 except Exception as att_error:
                                     self.logger.error(f"❌ Failed to process attachment: {att_error}")
+                                    self._sync_read_incomplete = True
                                     continue
 
                         # Process comments (always fetch; DC /content/search omits childTypes.comment even when present)
@@ -1118,9 +1146,9 @@ class ConfluenceDataCenterPersonalConnector(BaseConnector):
                             )
                             # Comments already have indexing status set; just count them
                             # (Note: comments now includes attachment records too)
-                            comment_count = sum(1 for rec, _ in comments if rec.record_type in [RecordType.COMMENT, RecordType.INLINE_COMMENT])
+                            comment_count = sum(1 for rec, *_ in comments if rec.record_type in [RecordType.COMMENT, RecordType.INLINE_COMMENT])
                             if not content_comments_indexing_enabled:
-                                for rec, _ in comments:
+                                for rec, *_ in comments:
                                     if rec.record_type in (RecordType.COMMENT, RecordType.INLINE_COMMENT):
                                         rec.indexing_status = ProgressStatus.AUTO_INDEX_OFF.value
                             records_with_permissions.extend(comments)
@@ -1131,13 +1159,13 @@ class ConfluenceDataCenterPersonalConnector(BaseConnector):
                         failed_items.append((
                             str(item_data.get("id")),
                             str(item_data.get("title")),
-                            _item_revision_marker(item_data) or "",
+                            item_revision_marker(item_data) or "",
                         ))
                         continue
 
                 # Save batch to database
                 if records_with_permissions:
-                    await self.data_entities_processor.on_new_records(records_with_permissions)
+                    await save_synced_records(self.data_entities_processor, records_with_permissions)
                     self.logger.info(f"Synced batch of {len(records_with_permissions)} items ({content_type}s + attachments + comments)")
 
                 # Extract next page token from _links.next
@@ -1174,94 +1202,49 @@ class ConfluenceDataCenterPersonalConnector(BaseConnector):
 
             # Update sync checkpoint with current time (only if we synced something)
             # Using current time instead of last item's time avoids re-fetching due to the 24-hour offset
+            if only_ids is not None:
+                self._id_sync_failed_items.extend(failed_items)
+                self.logger.info(f"✅ {content_type.capitalize()} sync by id complete. {content_type.capitalize()}s: {total_synced}, Attachments: {total_attachments_synced}, Comments: {total_comments_synced}")
+                return listing_complete and not failed_items
+
+            settled = True
+            self._id_sync_failed_items = []
+            if space is not None:
+                # A given-up item the search didn't return again is unchanged; syncing it by id would only fail again.
+                settled = await self._reconcile_space_content(space, record_type, ContentListing(
+                    full=not last_sync_time, complete=listing_complete, seen=frozenset(seen | set(given_up)),
+                    checkpoint_key=sync_point_key, failed=tuple(failed_items),
+                ))
             if not listing_complete:
                 self.logger.warning(
                     f"Keeping the {content_type}s checkpoint for space {space_key}: not everything in "
                     "this window could be read, so the next sync reads it again"
                 )
             else:
+                if not settled:
+                    self.logger.warning(
+                        f"Keeping the {content_type}s checkpoint for space {space_key}: some removals or "
+                        "re-syncs could not be checked or made, so the next sync repeats them"
+                    )
                 await self._save_content_checkpoint(
-                    sync_point_key, last_sync_data, failed_items, given_up, content_type, space_key,
-                    synced_any=total_synced > 0,
+                    sync_point_key, last_sync_data, failed_items + self._id_sync_failed_items, given_up,
+                    content_type, space_key, synced_any=total_synced > 0, hold=not settled,
                 )
 
             self.logger.info(f"✅ {content_type.capitalize()} sync complete. {content_type.capitalize()}s: {total_synced}, Attachments: {total_attachments_synced}, Comments: {total_comments_synced}")
+            return listing_complete
 
         except Exception as e:
             self.logger.error(f"❌ {content_type.capitalize()} sync failed: {e}", exc_info=True)
             raise
 
-    async def _save_content_checkpoint(
-        self,
-        sync_point_key: str,
-        last_sync_data: dict[str, Any] | None,
-        failed_items: list[tuple[str, str, str]],
-        given_up: dict[str, str],
-        content_type: str,
-        space_key: str,
-        *,
-        synced_any: bool,
-    ) -> None:
-        """Move the checkpoint to now, or keep it while any item that failed still has attempts left.
+    async def _sync_content_by_ids(self, space: RecordGroup, record_type: RecordType, ids: list[str]) -> bool:
+        return await self._sync_content(space.short_name, record_type, only_ids=ids)
 
-        Each failed item has its own count. One that fails ``MAX_FAILED_PAGE_ATTEMPTS`` syncs
-        in a row is given up on and skipped until its last-modified time changes.
-        """
-        stored = last_sync_data or {}
-        attempts_before = _stored_map(stored.get("failedPages"))
-        held: dict[str, int] = {}
-        newly_given_up: list[str] = []
-        for item_id, title, when in failed_items:
-            attempts = int(attempts_before.get(item_id) or 0) + 1
-            if attempts >= MAX_FAILED_PAGE_ATTEMPTS:
-                if when:
-                    given_up[item_id] = when
-                newly_given_up.append(f"'{title}' ({item_id})")
-            else:
-                held[item_id] = attempts
-        if newly_given_up:
-            self.logger.error(
-                f"❌ {content_type.capitalize()}s {', '.join(newly_given_up)} in space {space_key} still could not be "
-                f"saved after {MAX_FAILED_PAGE_ATTEMPTS} syncs; moving on without them. They are read again when "
-                "they next change"
-            )
-
-        if held:
-            checkpoint: dict[str, Any] = {}
-            if stored.get("last_sync_time"):
-                checkpoint["last_sync_time"] = stored["last_sync_time"]
-            titles = {item_id: title for item_id, title, _ in failed_items}
-            self.logger.warning(
-                f"Keeping the {content_type}s checkpoint for space {space_key}: "
-                + ", ".join(f"'{titles[i]}' ({i}, attempt {n} of {MAX_FAILED_PAGE_ATTEMPTS})" for i, n in held.items())
-                + " could not be saved and will be read again next sync"
-            )
-        elif synced_any or failed_items or stored.get("failedPages") or given_up != _stored_map(stored.get("givenUpPages")):
-            now = datetime.now(timezone.utc)
-            checkpoint = {"last_sync_time": now.strftime("%Y-%m-%dT%H:%M:%S.000Z")}
-            # The listing re-reads TIME_OFFSET_HOURS before the checkpoint; older given-up items can't come back.
-            forget_before = now - timedelta(hours=TIME_OFFSET_HOURS * 2)
-            given_up = {i: when for i, when in given_up.items() if self._listed_after(when, forget_before)}
-            self.logger.info(f"Updated {content_type}s sync checkpoint to {checkpoint['last_sync_time']}")
-        else:
-            return
-
-        # Written even when empty: Neo4j merges sync point fields, so an omitted field would keep its old value.
-        if held or stored.get("failedPages"):
-            checkpoint["failedPages"] = json.dumps(held, sort_keys=True)
-        if given_up or stored.get("givenUpPages"):
-            checkpoint["givenUpPages"] = json.dumps(given_up, sort_keys=True)
-        await self.pages_sync_point.update_sync_point(sync_point_key, checkpoint)
-
-    @staticmethod
-    def _listed_after(when: str, cutoff: datetime) -> bool:
-        # A version-number marker has no time to compare, so it is kept.
-        if when.startswith("version:"):
-            return True
-        try:
-            return datetime.fromisoformat(when.replace("Z", "+00:00")) >= cutoff
-        except (AttributeError, ValueError):
-            return False
+    async def _refresh_archived_page_access(self, page: Record) -> bool:
+        """Nothing to re-read: pages carry no restrictions here, only the space's access for the
+        account, and the listing that found this archived page was read as that account."""
+        return True
 
     async def _fetch_all_attachments(self, content_id: str) -> tuple[list[dict[str, Any]], Optional[str]]:
         """
@@ -1296,6 +1279,7 @@ class ConfluenceDataCenterPersonalConnector(BaseConnector):
                         f"⚠️ Failed to fetch attachments for content {content_id}: "
                         f"{response.status if response else 'No response'}"
                     )
+                    self._sync_read_incomplete = True
                     break
 
                 response_data = response.json()
@@ -1321,6 +1305,7 @@ class ConfluenceDataCenterPersonalConnector(BaseConnector):
 
         except Exception as e:
             self.logger.error(f"❌ Failed to fetch attachments for content {content_id}: {e}")
+            self._sync_read_incomplete = True
             return [], None
 
     async def _fetch_attachment_file_records(
@@ -1330,7 +1315,6 @@ class ConfluenceDataCenterPersonalConnector(BaseConnector):
         comment_node_id: str,
         parent_space_id: Optional[str],
         attachments_indexing_enabled: bool,
-        permissions: list[Permission]
     ) -> list[tuple[FileRecord, list[Permission]]]:
         """
         Fetch and transform attachment file records for a comment.
@@ -1353,25 +1337,35 @@ class ConfluenceDataCenterPersonalConnector(BaseConnector):
 
             records_with_permissions = []
             for attachment_data in attachments:
+                attachment_id = attachment_data.get("id")
+                existing_attachment = None
+                if attachment_id:
+                    existing_attachment = await self.data_entities_processor.get_record_by_external_id(
+                        connector_id=self.connector_id,
+                        external_record_id=attachment_id,
+                    )
                 file_record = self._transform_to_attachment_file_record(
                     attachment_data=attachment_data,
                     parent_external_record_id=comment_id,
                     parent_external_record_group_id=parent_space_id,
                     parent_node_id=comment_node_id,
                     parent_record_type=comment_record_type,
-                    api_base_url=attachment_api_base_url
+                    api_base_url=attachment_api_base_url,
+                    existing_record=existing_attachment,
                 )
                 if file_record:
                     # Apply indexing filter
                     if not attachments_indexing_enabled:
                         file_record.indexing_status = ProgressStatus.AUTO_INDEX_OFF.value
-                    # Inherit page permissions
-                    records_with_permissions.append((file_record, permissions))
+                    file_record.inherit_permissions = True
+                    file_record.rewrite_permissions = True
+                    records_with_permissions.append(synced(file_record, [], existing_attachment))
 
             return records_with_permissions
 
         except Exception as e:
             self.logger.error(f"❌ Failed to fetch attachment file records for comment {comment_id}: {e}")
+            self._sync_read_incomplete = True
             return []
 
     async def _fetch_comments_recursive(
@@ -1428,6 +1422,7 @@ class ConfluenceDataCenterPersonalConnector(BaseConnector):
                         f"⚠️ Failed to fetch {comment_type} comments for page {page_title}: "
                         f"{response.status if response else 'No response'}"
                     )
+                    self._sync_read_incomplete = True
                     break
 
                 response_data = response.json()
@@ -1470,7 +1465,9 @@ class ConfluenceDataCenterPersonalConnector(BaseConnector):
                         )
 
                         if comment_record:
-                            all_comments.append((comment_record, page_permissions))
+                            comment_record.inherit_permissions = True
+                            comment_record.rewrite_permissions = True
+                            all_comments.append(synced(comment_record, [], existing_comment))
 
                             # Sync comment attachments (explicit child attachments)
                             comment_record_type = RecordType.INLINE_COMMENT if comment_type == "inline" else RecordType.COMMENT
@@ -1480,7 +1477,6 @@ class ConfluenceDataCenterPersonalConnector(BaseConnector):
                                 comment_node_id=comment_record.id,
                                 parent_space_id=parent_space_id,
                                 attachments_indexing_enabled=attachments_indexing_enabled,
-                                permissions=page_permissions
                             )
                             all_comments.extend(comment_file_records)
 
@@ -1539,7 +1535,9 @@ class ConfluenceDataCenterPersonalConnector(BaseConnector):
                                                     if file_record:
                                                         if not attachments_indexing_enabled:
                                                             file_record.indexing_status = ProgressStatus.AUTO_INDEX_OFF.value
-                                                        all_comments.append((file_record, page_permissions))
+                                                        file_record.inherit_permissions = True
+                                                        file_record.rewrite_permissions = True
+                                                        all_comments.append((file_record, []))
                                                         synced_attachment_ids.add(attachment_id)
 
                         children = await self._fetch_comment_children_recursive(
@@ -1556,6 +1554,7 @@ class ConfluenceDataCenterPersonalConnector(BaseConnector):
 
                     except Exception as comment_error:
                         self.logger.error(f"❌ Failed to process comment {comment_data.get('id')}: {comment_error}")
+                        self._sync_read_incomplete = True
                         continue
 
                 next_url = response_data.get("_links", {}).get("next")
@@ -1565,6 +1564,7 @@ class ConfluenceDataCenterPersonalConnector(BaseConnector):
                         start_offset = int(token)
                         continue
                     except ValueError:
+                        self._sync_read_incomplete = True
                         break
                 if len(comments_data) < batch_size:
                     break
@@ -1575,6 +1575,7 @@ class ConfluenceDataCenterPersonalConnector(BaseConnector):
 
         except Exception as e:
             self.logger.error(f"❌ Failed to fetch {comment_type} comments for page {page_title}: {e}")
+            self._sync_read_incomplete = True
             return []
 
     async def _fetch_comment_children_recursive(
@@ -1619,6 +1620,7 @@ class ConfluenceDataCenterPersonalConnector(BaseConnector):
                 )
 
                 if not response or response.status != HttpStatusCode.SUCCESS.value:
+                    self._sync_read_incomplete = True
                     break
 
                 response_data = response.json()
@@ -1655,7 +1657,9 @@ class ConfluenceDataCenterPersonalConnector(BaseConnector):
                         )
 
                         if child_record:
-                            all_children.append((child_record, page_permissions))
+                            child_record.inherit_permissions = True
+                            child_record.rewrite_permissions = True
+                            all_children.append(synced(child_record, [], existing_child))
 
                             # Sync comment attachments (explicit child attachments)
                             child_record_type = RecordType.INLINE_COMMENT if comment_type == "inline" else RecordType.COMMENT
@@ -1665,7 +1669,6 @@ class ConfluenceDataCenterPersonalConnector(BaseConnector):
                                 comment_node_id=child_record.id,
                                 parent_space_id=parent_space_id,
                                 attachments_indexing_enabled=attachments_indexing_enabled,
-                                permissions=page_permissions
                             )
                             all_children.extend(child_file_records)
 
@@ -1724,7 +1727,9 @@ class ConfluenceDataCenterPersonalConnector(BaseConnector):
                                                     if file_record:
                                                         if not attachments_indexing_enabled:
                                                             file_record.indexing_status = ProgressStatus.AUTO_INDEX_OFF.value
-                                                        all_children.append((file_record, page_permissions))
+                                                        file_record.inherit_permissions = True
+                                                        file_record.rewrite_permissions = True
+                                                        all_children.append((file_record, []))
                                                         synced_attachment_ids.add(attachment_id)
 
                         grandchildren = await self._fetch_comment_children_recursive(
@@ -1741,6 +1746,7 @@ class ConfluenceDataCenterPersonalConnector(BaseConnector):
 
                     except Exception as child_error:
                         self.logger.error(f"❌ Failed to process child comment {child_data.get('id')}: {child_error}")
+                        self._sync_read_incomplete = True
                         continue
 
                 next_url = response_data.get("_links", {}).get("next")
@@ -1750,6 +1756,7 @@ class ConfluenceDataCenterPersonalConnector(BaseConnector):
                         start_offset = int(token)
                         continue
                     except ValueError:
+                        self._sync_read_incomplete = True
                         break
                 if len(children_data) < batch_size:
                     break
@@ -1759,6 +1766,7 @@ class ConfluenceDataCenterPersonalConnector(BaseConnector):
 
         except Exception as e:
             self.logger.error(f"❌ Failed to fetch children for comment {comment_id}: {e}")
+            self._sync_read_incomplete = True
             return []
 
     def _transform_to_comment_record(
@@ -2292,6 +2300,10 @@ class ConfluenceDataCenterPersonalConnector(BaseConnector):
                 web_url=web_url,
                 source_created_at=source_created_at,
                 source_updated_at=source_created_at,  # Confluence doesn't provide updated timestamp for spaces
+                # The space inherits the app. The creator's user-app link is the gate;
+                # an empty list clears a ConnectorGroup grant an older sync stored.
+                access_rule=AccessRule.OPEN,
+                inherit_permissions=True,
             )
 
         except Exception as e:
@@ -2451,6 +2463,7 @@ class ConfluenceDataCenterPersonalConnector(BaseConnector):
                 source_updated_at=source_updated_at,
                 is_dependent_node=False,  # Pages are root nodes
                 parent_node_id=None,  # Pages have no parent node
+                **confluence_people(data),
             )
 
         except Exception as e:
@@ -2606,6 +2619,7 @@ class ConfluenceDataCenterPersonalConnector(BaseConnector):
                 source_updated_at=source_updated_at,
                 is_dependent_node=True,  # Attachments are dependent nodes
                 parent_node_id=parent_node_id,  # Internal record ID of parent page/comment
+                **confluence_people(attachment_data),
             )
 
         except Exception as e:
@@ -2636,6 +2650,9 @@ class ConfluenceDataCenterPersonalConnector(BaseConnector):
         webpage_record = self._transform_to_webpage_record(
             data, record_type, existing_record, api_base_url
         )
+        if webpage_record:
+            webpage_record.inherit_permissions = True
+            webpage_record.rewrite_permissions = True
 
         if not webpage_record:
             return RecordUpdate(
@@ -3052,8 +3069,10 @@ class ConfluenceDataCenterPersonalConnector(BaseConnector):
                     await self.data_entities_processor.on_record_content_update(updated_record)
 
                     # Update permissions if they exist
-                    if permissions:
-                        await self.data_entities_processor.on_updated_record_permissions(updated_record, permissions)
+                    if permissions or updated_record.rewrite_permissions:
+                        await self.data_entities_processor.on_updated_record_permissions(
+                            updated_record, list(permissions or [])
+                        )
 
                 self.logger.info(f"Published update events for {len(updated_records)} records that changed at source")
 
@@ -3139,6 +3158,8 @@ class ConfluenceDataCenterPersonalConnector(BaseConnector):
             # Personal connector: all records inherit permissions from space ConnectorGroup
             permissions = []
 
+            webpage_record.inherit_permissions = True
+            webpage_record.rewrite_permissions = True
             return (webpage_record, permissions)
 
         except Exception as e:
@@ -3189,6 +3210,8 @@ class ConfluenceDataCenterPersonalConnector(BaseConnector):
             # Personal connector: all records inherit permissions from space ConnectorGroup
             permissions = []
 
+            webpage_record.inherit_permissions = True
+            webpage_record.rewrite_permissions = True
             return (webpage_record, permissions)
 
         except Exception as e:
@@ -3279,10 +3302,9 @@ class ConfluenceDataCenterPersonalConnector(BaseConnector):
             if not comment_record:
                 return None
 
-            # Comments inherit permissions from parent page - fetch page permissions
-            permissions = []  # Personal connector: inherit from space
-
-            return (comment_record, permissions)
+            comment_record.inherit_permissions = True
+            comment_record.rewrite_permissions = True
+            return (comment_record, [])
 
         except Exception as e:
             self.logger.error(f"Error fetching comment {record.external_record_id}: {e}")
@@ -3349,10 +3371,9 @@ class ConfluenceDataCenterPersonalConnector(BaseConnector):
             if not attachment_record:
                 return None
 
-            # Attachments inherit permissions from parent page - fetch page permissions
-            permissions = []  # Personal connector: inherit from space
-
-            return (attachment_record, permissions)
+            attachment_record.inherit_permissions = True
+            attachment_record.rewrite_permissions = True
+            return (attachment_record, [])
 
         except Exception as e:
             self.logger.error(f"Error fetching attachment {record.external_record_id}: {e}")
@@ -3431,8 +3452,9 @@ class ConfluenceDataCenterPersonalConnector(BaseConnector):
             )
 
             if not spaces_response or spaces_response.status != HttpStatusCode.SUCCESS.value:
-                raise RuntimeError(
-                    f"Failed to search spaces: HTTP {spaces_response.status if spaces_response else 'No response'}"
+                raise ApiCallError(
+                    f"Failed to search spaces: HTTP {spaces_response.status if spaces_response else 'No response'}",
+                    status_code=spaces_response.status if spaces_response else None,
                 )
 
             response_data = spaces_response.json()
@@ -3469,8 +3491,9 @@ class ConfluenceDataCenterPersonalConnector(BaseConnector):
             )
 
             if not spaces_response or spaces_response.status != HttpStatusCode.SUCCESS.value:
-                raise RuntimeError(
-                    f"Failed to fetch spaces: HTTP {spaces_response.status if spaces_response else 'No response'}"
+                raise ApiCallError(
+                    f"Failed to fetch spaces: HTTP {spaces_response.status if spaces_response else 'No response'}",
+                    status_code=spaces_response.status if spaces_response else None,
                 )
 
             response_data = spaces_response.json()
@@ -3533,8 +3556,9 @@ class ConfluenceDataCenterPersonalConnector(BaseConnector):
             )
 
             if not pages_response or pages_response.status != HttpStatusCode.SUCCESS.value:
-                raise RuntimeError(
-                    f"Failed to search pages: HTTP {pages_response.status if pages_response else 'No response'}"
+                raise ApiCallError(
+                    f"Failed to search pages: HTTP {pages_response.status if pages_response else 'No response'}",
+                    status_code=pages_response.status if pages_response else None,
                 )
 
             response_data = pages_response.json()
@@ -3564,8 +3588,9 @@ class ConfluenceDataCenterPersonalConnector(BaseConnector):
             )
 
             if not pages_response or pages_response.status != HttpStatusCode.SUCCESS.value:
-                raise RuntimeError(
-                    f"Failed to fetch pages: HTTP {pages_response.status if pages_response else 'No response'}"
+                raise ApiCallError(
+                    f"Failed to fetch pages: HTTP {pages_response.status if pages_response else 'No response'}",
+                    status_code=pages_response.status if pages_response else None,
                 )
 
             response_data = pages_response.json()
@@ -3626,8 +3651,9 @@ class ConfluenceDataCenterPersonalConnector(BaseConnector):
             )
 
             if not blogposts_response or blogposts_response.status != HttpStatusCode.SUCCESS.value:
-                raise RuntimeError(
-                    f"Failed to search blogposts: HTTP {blogposts_response.status if blogposts_response else 'No response'}"
+                raise ApiCallError(
+                    f"Failed to search blogposts: HTTP {blogposts_response.status if blogposts_response else 'No response'}",
+                    status_code=blogposts_response.status if blogposts_response else None,
                 )
 
             response_data = blogposts_response.json()
@@ -3655,8 +3681,9 @@ class ConfluenceDataCenterPersonalConnector(BaseConnector):
             )
 
             if not blogposts_response or blogposts_response.status != HttpStatusCode.SUCCESS.value:
-                raise RuntimeError(
-                    f"Failed to fetch blogposts: HTTP {blogposts_response.status if blogposts_response else 'No response'}"
+                raise ApiCallError(
+                    f"Failed to fetch blogposts: HTTP {blogposts_response.status if blogposts_response else 'No response'}",
+                    status_code=blogposts_response.status if blogposts_response else None,
                 )
 
             response_data = blogposts_response.json()

@@ -1,9 +1,9 @@
 import 'reflect-metadata'
 import { expect } from 'chai'
-import { readFileSync } from 'fs'
+import { readdirSync, readFileSync } from 'fs'
 import { join } from 'path'
 import yaml from 'js-yaml'
-import { Users } from '../../../src/modules/user_management/schema/users.schema'
+import { userSchema } from '../../../src/modules/user_management/schema/users.schema'
 
 /**
  * What a user endpoint sends must be what the published spec promises.
@@ -24,11 +24,44 @@ interface SpecSchema {
   properties?: Record<string, unknown>
 }
 
+type Spec = { components?: { schemas?: Record<string, SpecSchema> } }
+
+/** Overlay specs a build ships next to its api-docs module (`ApiDocsService.registerSpecOverlay`), found rather than listed. */
+function overlayFiles(dir = join(__dirname, '..', '..', '..', 'src')): string[] {
+  return readdirSync(dir, { withFileTypes: true }).flatMap((entry) => {
+    const full = join(dir, entry.name)
+    if (entry.isDirectory()) return entry.name === 'node_modules' ? [] : overlayFiles(full)
+    return /api-docs$/.test(dir) && /overlay\.ya?ml$/.test(entry.name) ? [full] : []
+  })
+}
+
+/**
+ * The user schemas of the spec the build publishes: the shared file plus the
+ * fields an edition's overlay adds to them. An edition that extends the stored
+ * user (and declares the fields in its overlay) is held to the same rule.
+ *
+ * Read once per file: the spec is megabytes of YAML, and parsing it (with a
+ * walk of src for overlays) for every schema checked ran one test past its
+ * timeout on a busy CI worker.
+ */
+let readSchemas: Record<string, SpecSchema> | undefined
 function schemas(): Record<string, SpecSchema> {
-  const spec = yaml.load(readFileSync(SPEC, 'utf8')) as {
-    components: { schemas: Record<string, SpecSchema> }
+  readSchemas ??= loadSchemas()
+  return readSchemas
+}
+
+function loadSchemas(): Record<string, SpecSchema> {
+  const spec = yaml.load(readFileSync(SPEC, 'utf8')) as Spec
+  const merged = spec.components?.schemas ?? {}
+  for (const file of overlayFiles()) {
+    const overlay = (yaml.load(readFileSync(file, 'utf8')) as Spec | undefined)?.components?.schemas ?? {}
+    for (const [name, schema] of Object.entries(overlay)) {
+      const base = merged[name]
+      if (!base) continue
+      base.properties = { ...(base.properties ?? {}), ...(schema.properties ?? {}) }
+    }
   }
-  return spec.components.schemas
+  return merged
 }
 
 /**
@@ -58,6 +91,9 @@ function declaredProperties(name: string): string[] {
 }
 
 /**
+ * The schema this file declares, not the registered `users` model: a build that
+ * registers its own user model first gets that one from `mongoose.models`.
+ *
  * The stored field names, one level deep: Mongoose reports a subdocument as
  * `address.city`, but the spec declares `address` once and refs its own
  * schema, so comparing full paths would report a gap that is not there.
@@ -67,7 +103,7 @@ function storedFields(): string[] {
     ...new Set(
       // `?? path` only to satisfy the compiler: split always yields a first
       // element, but the index signature is typed as possibly undefined.
-      Object.keys(Users.schema.paths).map((path) => path.split('.')[0] ?? path),
+      Object.keys(userSchema.paths).map((path) => path.split('.')[0] ?? path),
     ),
   ]
 }
@@ -84,7 +120,7 @@ describe('the user document matches the published spec', () => {
 
     expect(
       missing,
-      'add each one to that schema in modules/api-docs/pipeshub-openapi.yaml before shipping it',
+      'add each one to that schema in modules/api-docs/pipeshub-openapi.yaml (or the edition overlay that adds it) before shipping it',
     ).to.deep.equal([])
   })
 

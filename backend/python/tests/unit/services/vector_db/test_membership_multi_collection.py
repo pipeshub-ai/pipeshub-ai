@@ -21,15 +21,28 @@ from app.services.vector_db.const.const import (
     RECORD_GROUP_IDS_FIELD,
 )
 from app.services.vector_db.membership import (
-    rewrite_or_delete_virtual_record,
+    rewrite_or_delete_virtual_record as _membership_rewrite,
+)
+from app.services.vector_db.membership import (
     sync_vector_membership,
 )
-from tests.support.vector_db import make_manifest_store
+from app.services.vector_db.models import ScrollResult
 from app.services.vector_db.strategies.per_connector_type import (
     PerConnectorTypeStrategy,
 )
+from tests.support.vector_db import make_manifest_store
 
-pytestmark = pytest.mark.asyncio
+
+async def rewrite_or_delete_virtual_record(vector_db, locator, graph, vrid, logger, release_mapping=None):  # noqa: ANN201
+    """The release runs the way the pipeline wires it: the mapping row is dropped after the points."""
+
+    async def drop_row(ids):  # noqa: ANN202
+        await graph.delete_nodes(keys=ids, collection="virtualRecordToDocIdMapping")
+
+    return await _membership_rewrite(vector_db, locator, graph, vrid, logger, release_mapping or drop_row)
+
+
+pytestmark = [pytest.mark.asyncio, pytest.mark.usefixtures("bound_org")]
 
 
 def _locator(managed=("google_drive_records", "slack_records")):
@@ -66,6 +79,8 @@ def _graph(records):
 def _vdb():
     vdb = AsyncMock()
     vdb.filter_collection = AsyncMock(return_value={"vrid": "vr-1"})
+    vdb.scroll = AsyncMock(return_value=ScrollResult(points=[], next_offset=None))
+    vdb.other_orgs_hold_virtual_record = AsyncMock(return_value=None)  # answered by the scroll
     return vdb
 
 

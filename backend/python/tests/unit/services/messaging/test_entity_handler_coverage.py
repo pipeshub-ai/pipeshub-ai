@@ -107,11 +107,11 @@ class TestHandleUserUpdatedExtended:
         svc.graph_provider.get_user_by_user_id = AsyncMock(
             side_effect=Exception("DB error")
         )
-        result = await svc.process_event(
-            "userUpdated",
-            {"userId": "u1", "orgId": "org-1", "email": "user@test.com"},
-        )
-        assert result is False
+        with pytest.raises(Exception, match="DB error"):
+            await svc.process_event(
+                "userUpdated",
+                {"userId": "u1", "orgId": "org-1", "email": "user@test.com"},
+            )
 
 
 # ===================================================================
@@ -123,13 +123,12 @@ class TestHandleUserDeletedExtended:
     @pytest.mark.asyncio
     async def test_user_deleted_exception(self):
         svc = _make_service()
-        svc.graph_provider.get_entity_id_by_email = AsyncMock(
-            side_effect=Exception("DB error")
+        svc.graph_provider.get_user_by_email = AsyncMock(side_effect=Exception("DB error")
         )
-        result = await svc.process_event(
-            "userDeleted", {"email": "user@test.com", "orgId": "org-1"}
-        )
-        assert result is False
+        with pytest.raises(Exception, match="DB error"):
+            await svc.process_event(
+                "userDeleted", {"email": "user@test.com", "orgId": "org-1"}
+            )
 
 
 # ===================================================================
@@ -144,11 +143,11 @@ class TestHandleAppEnabledExtended:
         svc.graph_provider.get_document = AsyncMock(
             side_effect=Exception("DB error")
         )
-        result = await svc.process_event(
-            "appEnabled",
-            {"orgId": "org-1", "apps": ["Gmail"], "syncAction": "immediate"},
-        )
-        assert result is False
+        with pytest.raises(Exception, match="DB error"):
+            await svc.process_event(
+                "appEnabled",
+                {"orgId": "org-1", "apps": ["Gmail"], "syncAction": "immediate"},
+            )
 
     @pytest.mark.asyncio
     async def test_app_enabled_multiple_apps(self):
@@ -217,14 +216,17 @@ class TestHandleAppDisabledExtended:
         )
         svc.graph_provider.batch_upsert_nodes = AsyncMock()
 
-        with patch("app.services.messaging.kafka.handlers.entity.sync_task_manager") as mock_stm:
-            mock_stm.cancel_sync = AsyncMock()
+        with patch("app.services.messaging.kafka.handlers.entity.get_coordinator") as _gc_mock_stm:
+
+            mock_stm = _gc_mock_stm.return_value
+            mock_stm.request_stop = AsyncMock()
+            mock_stm.is_running = AsyncMock(return_value=False)
             result = await svc.process_event(
                 "appDisabled",
                 {"orgId": "org-1", "apps": ["Gmail"], "connectorId": "c1"},
             )
             assert result is True
-            mock_stm.cancel_sync.assert_awaited_once_with("c1")
+            mock_stm.request_stop.assert_awaited_once_with("c1")
 
     @pytest.mark.asyncio
     async def test_app_disabled_cancel_sync_exception(self):
@@ -239,10 +241,13 @@ class TestHandleAppDisabledExtended:
         )
         svc.graph_provider.batch_upsert_nodes = AsyncMock()
 
-        with patch("app.services.messaging.kafka.handlers.entity.sync_task_manager") as mock_stm:
-            mock_stm.cancel_sync = AsyncMock(
+        with patch("app.services.messaging.kafka.handlers.entity.get_coordinator") as _gc_mock_stm:
+
+            mock_stm = _gc_mock_stm.return_value
+            mock_stm.request_stop = AsyncMock(
                 side_effect=Exception("cancel failed")
             )
+            mock_stm.is_running = AsyncMock(return_value=False)
             result = await svc.process_event(
                 "appDisabled",
                 {"orgId": "org-1", "apps": ["Gmail"], "connectorId": "c1"},
@@ -389,7 +394,7 @@ class TestCreateKbConnectorAppInstanceEdgeCases:
                 create=True,
             ):
                 with patch(
-                    "app.services.messaging.kafka.handlers.entity.ConnectorFactory"
+                    "app.connectors.core.factory.connector_factory.ConnectorFactory"
                 ) as mock_factory:
                     mock_factory.create_and_start_sync = AsyncMock(return_value=None)
                     result = await svc._create_kb_connector_app_instance("org-1", "u1")
@@ -415,7 +420,7 @@ class TestCreateKbConnectorAppInstanceEdgeCases:
                 create=True,
             ):
                 with patch(
-                    "app.services.messaging.kafka.handlers.entity.ConnectorFactory"
+                    "app.connectors.core.factory.connector_factory.ConnectorFactory"
                 ) as mock_factory:
                     mock_factory.create_and_start_sync = AsyncMock(return_value=None)
                     # Pass no created_by_user_id

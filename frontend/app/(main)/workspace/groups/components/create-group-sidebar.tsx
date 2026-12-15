@@ -7,10 +7,15 @@ import { useToastStore } from '@/lib/store/toast-store';
 import {
   WorkspaceRightPanel,
   FormField,
+  LabeledTextField,
   SearchableCheckboxDropdown,
+  useFormValidation,
 } from '../../components';
+import { workspaceNameProblem } from '../../name-rules';
+import { fieldErrorsOf } from '@/lib/api/api-error';
 import { useGroupsStore } from '../store';
 import { GroupsApi } from '../api';
+import { groupSaveRefusalMessage } from '../save-error';
 import { usePaginatedUserOptions } from '../../hooks/use-paginated-user-options';
 
 // ========================================
@@ -54,10 +59,22 @@ export function CreateGroupSidebar({
   } = usePaginatedUserOptions({
     enabled: isCreatePanelOpen,
     idField: 'userId',
+      // Service accounts are offered here, each marked, because membership is
+    // how one is given anything to read — the create panel tells an
+    // administrator to grant access through groups and teams.
+    includeServiceAccounts: true,
+    serviceAccountBadge: t('workspace.serviceAccounts.memberBadge'),
   });
 
-  // Form validation
-  const isFormValid = createGroupName.trim().length > 0;
+  // Same rule as a team name: required, at most 100 characters.
+  const validation = useFormValidation<'name'>({
+    name: workspaceNameProblem(createGroupName, t),
+  });
+  const isFormValid = validation.isValid;
+  const resetValidation = validation.reset;
+  useEffect(() => {
+    if (!isCreatePanelOpen) resetValidation();
+  }, [isCreatePanelOpen, resetValidation]);
 
   // Handle submit
   const handleSubmit = useCallback(async () => {
@@ -90,20 +107,26 @@ export function CreateGroupSidebar({
       // Close panel and refresh parent list
       closeCreatePanel();
       onCreateSuccess?.();
-    } catch {
-      addToast({
-        variant: 'error',
-        title: t(
-          'workspace.groups.create.errorGeneric',
-          'Failed to create group'
-        ),
-        duration: 5000,
-      });
+    } catch (error) {
+      // A reason the server pinned to the name shows on the field, not as a toast.
+      const onField = validation.applyServerErrors(fieldErrorsOf(error), ['name']);
+      if (!onField) {
+        addToast({
+          variant: 'error',
+          title: t(
+            'workspace.groups.create.errorGeneric',
+            'Failed to create group'
+          ),
+          description: groupSaveRefusalMessage(error),
+          duration: 5000,
+        });
+      }
     } finally {
       setIsCreating(false);
     }
   }, [
     isFormValid,
+    validation.applyServerErrors,
     createGroupName,
     createGroupUserIds,
     setIsCreating,
@@ -119,9 +142,9 @@ export function CreateGroupSidebar({
       onOpenChange={(open) => {
         if (!open) closeCreatePanel();
       }}
-      title={t('workspace.groups.create.title', 'Create Group')}
+      title={t('workspace.groups.create.title', 'Create group')}
       icon="group"
-      primaryLabel={t('workspace.groups.create.submit', 'Create Group')}
+      primaryLabel={t('workspace.groups.create.submit', 'Create group')}
       secondaryLabel={t('workspace.groups.create.cancel', 'Cancel')}
       primaryDisabled={!isFormValid}
       primaryLoading={isCreating}
@@ -142,37 +165,20 @@ export function CreateGroupSidebar({
         {/* Group Name */}
         <FormField
           label={t('workspace.groups.create.nameLabel', 'Group Name')}
+          required
+          error={validation.errorFor('name')}
         >
-          <input
-            type="text"
+          <LabeledTextField
             value={createGroupName}
-            onChange={(e) => setCreateGroupName(e.target.value)}
+            onChange={(e) => {
+              setCreateGroupName(e.target.value);
+              validation.clearServerError('name');
+            }}
+            onBlur={() => validation.touch('name')}
             placeholder={t(
               'workspace.groups.create.namePlaceholder',
               'e.g. Data Engineering'
             )}
-            style={{
-              width: '100%',
-              height: 'var(--space-8)',
-              padding: '6px 8px',
-              backgroundColor: 'var(--color-surface)',
-              border: '1px solid var(--slate-a5)',
-              borderRadius: 'var(--radius-2)',
-              fontSize: 14,
-              lineHeight: '20px',
-              fontFamily: 'var(--default-font-family)',
-              color: 'var(--slate-12)',
-              outline: 'none',
-              boxSizing: 'border-box',
-            }}
-            onFocus={(e) => {
-              e.currentTarget.style.border = '2px solid var(--accent-8)';
-              e.currentTarget.style.padding = '5px 7px';
-            }}
-            onBlur={(e) => {
-              e.currentTarget.style.border = '1px solid var(--slate-a5)';
-              e.currentTarget.style.padding = '6px 8px';
-            }}
           />
         </FormField>
 
@@ -210,12 +216,12 @@ export function CreateGroupSidebar({
         {/* Access Permissions (coming soon) */}
         <Flex direction="column" gap="1">
           <Text size="2" weight="medium" style={{ color: 'var(--slate-12)' }}>
-            {t('workspace.groups.create.accessLabel', 'Access Permissions')}
+            {t('workspace.groups.create.accessLabel', 'Access permissions')}
           </Text>
-          <Text size="2" style={{ color: 'var(--slate-9)' }}>
+          <Text size="2" style={{ color: 'var(--slate-11)' }}>
             {t(
               'workspace.groups.create.accessComingSoon',
-              'Access Permissions Coming Soon'
+              'Access permissions coming soon'
             )}
           </Text>
         </Flex>

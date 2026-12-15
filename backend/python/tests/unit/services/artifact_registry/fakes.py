@@ -9,6 +9,7 @@ from collections import defaultdict
 from typing import Any
 
 from app.schema.node_validator import NodeSchemaValidator
+from tests.support.record_access import InMemoryRecordAccess
 
 _PRIMITIVES = (str, int, float, bool, type(None))
 _VALIDATOR = NodeSchemaValidator()
@@ -64,14 +65,37 @@ class FakeGraphProvider:
         self.nodes: dict[str, dict[str, dict]] = defaultdict(dict)
         self.edges: dict[str, list[dict]] = defaultdict(list)
         self.users: dict[str, dict] = {}
+        # Shares the records collection so a source deleted or trashed here stops being readable, as on a real graph.
+        self.access = InMemoryRecordAccess(records=self.nodes["records"])
+        self.access.serve(self)
+        # Method names that raise, to test failure part-way through a delete.
+        self.failing: set[str] = set()
 
     def add_user(self, user_id: str, *, key: str | None = None) -> None:
         self.users[user_id] = {"_key": key or user_id, "userId": user_id}
 
-    async def get_user_by_user_id(self, user_id: str) -> dict | None:
+    def add_record(self, record_id: str, *, org_id: str, readers: tuple[str, ...] = ()) -> None:
+        """A knowledge record (a source an artifact can be derived from) and who may read it."""
+        self.nodes["records"][record_id] = {
+            "_key": record_id, "id": record_id, "orgId": org_id, "recordType": "FILE", "recordName": record_id,
+        }
+        for user_id in readers:
+            if user_id not in self.access.users:
+                self.access.user(user_id, org_id)
+            self.access.grant(record_id, user=user_id)
+
+    async def get_typed_records_batch(self, record_ids: list[str]) -> dict[str, dict]:
+        records = self.nodes["records"]
+        return {rid: records[rid] for rid in record_ids if rid in records}
+
+    async def get_user_by_user_id(
+        self, user_id: str, org_id: str | None = None, *, raise_on_error: bool = False,
+    ) -> dict | None:
         return self.users.get(user_id)
 
-    async def get_document(self, doc_id: str, collection: str) -> dict | None:
+    async def get_document(
+        self, doc_id: str, collection: str, transaction: str | None = None, *, raise_on_error: bool = False,
+    ) -> dict | None:
         return self.nodes[collection].get(doc_id)
 
     async def batch_upsert_nodes(self, docs: list[dict], collection: str) -> bool:
@@ -81,12 +105,20 @@ class FakeGraphProvider:
             self.nodes[collection][key] = dict(doc)
         return True
 
+    async def ensure_nodes(self, docs: list[dict], collection: str, transaction: str | None = None) -> None:
+        """Creates each node whose key is new; an existing one is left as it is, as on both providers."""
+        for doc in docs:
+            assert_valid_write(collection, doc)
+            key = doc.get("_key") or doc.get("id")
+            self.nodes[collection].setdefault(key, {**doc, "_key": key})
+
     async def batch_create_edges(self, edges: list[dict], collection: str) -> bool:
         self.edges[collection].extend(dict(e) for e in edges)
         return True
 
     async def get_edge(
         self, *, from_id: str, from_collection: str, to_id: str, to_collection: str, collection: str,
+        raise_on_error: bool = False,
     ) -> dict | None:
         for edge in self.edges[collection]:
             if edge["from_id"] == from_id and edge["to_id"] == to_id:
@@ -101,14 +133,29 @@ class FakeGraphProvider:
 
     async def get_documents_paginated(
         self, collection: str, *, skip: int = 0, limit: int = 100, filters: dict[str, Any] | None = None,
-        **_ignored: Any,
+        sort_field: str | None = None, after_key: str | None = None, **_ignored: Any,
     ) -> list[dict]:
+        self._raise_if_failing("get_documents_paginated")
         filters = filters or {}
         matches = [
             doc for doc in self.nodes[collection].values()
             if all(doc.get(k) == v for k, v in filters.items())
         ]
+        if sort_field == "_key":
+            matches.sort(key=lambda d: d.get("_key") or d.get("id"))
+            if after_key is not None:
+                matches = [d for d in matches if (d.get("_key") or d.get("id")) > after_key]
         return matches[skip:skip + limit]
+
+    async def get_nodes_by_filters(self, collection: str, filters: dict[str, Any], **_ignored: object) -> list[dict]:
+        self._raise_if_failing("get_nodes_by_filters")
+        return [dict(doc) for doc in self.nodes[collection].values() if all(doc.get(k) == v for k, v in filters.items())]
+
+    async def get_records_by_virtual_record_id(self, virtual_record_id: str, **_ignored: object) -> list[str]:
+        return [
+            key for key, doc in self.nodes["records"].items()
+            if doc.get("virtualRecordId") == virtual_record_id and not doc.get("isDeleted")
+        ]
 
     async def get_edges_from_node(self, node_ref: str, collection: str) -> list[dict]:
         node_id = node_ref.split("/", 1)[1]
@@ -117,6 +164,69 @@ class FakeGraphProvider:
     async def get_edges_to_node(self, node_ref: str, collection: str) -> list[dict]:
         node_id = node_ref.split("/", 1)[1]
         return [e for e in self.edges[collection] if e["to_id"] == node_id]
+
+    def _raise_if_failing(self, method: str) -> None:
+        if method in self.failing:
+            raise RuntimeError(f"{method} failed")
+
+    async def delete_nodes_and_edges(
+        self, keys: list[str], collection: str, graph_name: str = "knowledgeGraph", transaction: str | None = None,
+    ) -> None:
+        """Like both real providers: the nodes go with every edge touching them,
+        in any edge collection and either direction."""
+        self._raise_if_failing("delete_nodes_and_edges")
+        doomed = set(keys)
+        for edge_collection, edges in self.edges.items():
+            self.edges[edge_collection] = [
+                e for e in edges
+                if not (
+                    (e["from_id"] in doomed and e.get("from_collection") == collection)
+                    or (e["to_id"] in doomed and e.get("to_collection") == collection)
+                )
+            ]
+        for key in keys:
+            self.nodes[collection].pop(key, None)
+
+    async def create_node_if_absent(
+        self, key: str, collection: str, node: dict[str, Any], transaction: str | None = None,
+    ) -> bool:
+        """Insert-only, as both providers: an existing key is left as it is and answers False."""
+        if key in self.nodes[collection]:
+            return False
+        self.nodes[collection][key] = {**node, "_key": key}
+        return True
+
+    async def update_node_if_match(
+        self, key: str, collection: str, node: dict[str, Any], match_field: str, match_value: object,
+        transaction: str | None = None,
+    ) -> bool:
+        existing = self.nodes[collection].get(key)
+        if existing is None or existing.get(match_field) != match_value:
+            return False
+        self.nodes[collection][key] = {**node, "_key": key}
+        return True
+
+    async def delete_node_if_match(
+        self, key: str, collection: str, expected: dict[str, Any],
+        graph_name: str = "knowledgeGraph", transaction: str | None = None,
+    ) -> bool:
+        existing = self.nodes[collection].get(key)
+        if existing is None or any(existing.get(field) != value for field, value in expected.items()):
+            return False
+        del self.nodes[collection][key]
+        return True
+
+    async def delete_nodes(self, keys: list[str], collection: str, transaction: str | None = None) -> bool:
+        self._raise_if_failing("delete_nodes")
+        for key in keys:
+            self.nodes[collection].pop(key, None)
+        return True
+
+    def edges_touching(self, node_id: str) -> list[dict]:
+        return [
+            e for edges in self.edges.values() for e in edges
+            if node_id in (e["from_id"], e["to_id"])
+        ]
 
 
 class FakeBlobStore:
@@ -139,6 +249,9 @@ class FakeBlobStore:
         self.documents: dict[str, dict[str, Any]] = {}
         # False mimics local storage, which cannot issue signed URLs.
         self.signs_urls = signs_urls
+        self.purge_calls: list[tuple[str, str]] = []
+        # Raised by `purge_document` while set, like storage refusing the delete.
+        self.purge_error: BaseException | None = None
 
     def _new_document_id(self) -> str:
         self._next_id += 1
@@ -177,6 +290,34 @@ class FakeBlobStore:
             "storageVersion": storage_version,
             "priorStorageVersion": prior_storage_version,
         }
+
+    async def purge_document(self, org_id: str, document_id: str) -> int:
+        """Node's purge: every version gone; an absent or another org's document counts as 0 removed, not an error."""
+        self.purge_calls.append((org_id, document_id))
+        if self.purge_error is not None:
+            raise self.purge_error
+        document = self.documents.get(document_id)
+        if document is None or document["org_id"] != org_id:
+            return 0
+        del self.documents[document_id]
+        return 1
+
+    def store(self, org_id: str, content: bytes, *, virtual_record_id: str | None = None) -> str:
+        """A plain stored document (an upload, or a virtual record's blocks when filed under its id)."""
+        document_id = self._new_document_id()
+        self.documents[document_id] = {
+            "org_id": org_id, "content": content, "versions": [content], "virtual_record_id": virtual_record_id,
+        }
+        return document_id
+
+    async def purge_virtual_record_documents(self, org_id: str, virtual_record_id: str) -> int:
+        filed = [
+            document_id for document_id, document in self.documents.items()
+            if document.get("virtual_record_id") == virtual_record_id and document["org_id"] == org_id
+        ]
+        for document_id in filed:
+            del self.documents[document_id]
+        return len(filed)
 
     async def get_document_version_history(self, org_id: str, document_id: str) -> list[dict]:
         version_history = self.documents[document_id].get("version_history") or []

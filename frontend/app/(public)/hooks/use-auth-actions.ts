@@ -1,82 +1,63 @@
 'use client';
 
-import { useState, useCallback, useRef } from 'react';
+import { useState, useCallback, useEffect, useRef } from 'react';
 import { useRouter } from 'next/navigation';
-import { useAuthStore } from '@/config';
+import { takeSignInRefusal, useAuthStore } from '@/config';
 import { toast } from '@/lib/store/toast-store';
+import { i18n } from '@/lib/i18n';
 import { fetchAndSetCurrentUser } from '@/lib/auth/hydrate-user';
 import { AuthApi } from '../api';
+import { peekReturnTo } from '@/lib/auth/post-sign-in-return';
 import { getApiBaseUrl } from '@/lib/utils/api-base-url';
+import { desktopOAuthErrorMessage, isElectron, runDesktopOAuth } from '@/lib/electron';
+import { createPkcePair, makeDesktopState } from '@/lib/auth/desktop-oauth';
+import { getSamlErrorDescription } from '../../../ee/lib/auth/saml-errors';
+import { SAML_WEB_VERIFIER_KEY } from '../../../ee/lib/auth/saml-web-signin';
 import {
+  formatBlockedUntil,
   getUserAccountApiErrorMessage,
   getUserAccountApiResponseMessage,
   getUserAccountBlockedUntil,
 } from '@/lib/api/user-account-api-error';
+import { getUserFacingErrorMessage, isProcessedError } from '@/lib/api/api-error';
+import { apiErrorStatus } from '@/lib/api/caught-api-error';
 
 // ─── Local error classification (login-module only) ───────────────────────────
 
 type AuthErrorKind = 'wrongPassword' | 'accessRevoked' | 'noPasswordSet' | 'generic';
 
-type HttpError = {
-  response?: { data?: { error?: { message?: string }; message?: string }; status?: number };
-  message?: string;
-};
-
-function rawApiErrorMessage(err: unknown): string {
-  const e = err as HttpError;
-  return (
-    e.response?.data?.error?.message ??
-    e.response?.data?.message ??
-    e.message ??
-    ''
-  );
-}
-
-function extractErrorMessage(error: unknown): string {
+/** The server's own words, lower-cased, for the English fallback checks below. */
+function serverText(error: unknown): string {
   const fromBody = getUserAccountApiResponseMessage(error);
   if (fromBody) return fromBody.toLowerCase();
-  const e = error as HttpError;
-  return (
-    e?.response?.data?.error?.message ??
-    e?.response?.data?.message ??
-    e?.message ??
-    ''
-  ).toLowerCase();
-}
-
-function formatBlockedUntilLocal(blockedUntilIso?: string): string | undefined {
-  if (!blockedUntilIso) {
-    return undefined;
-  }
-
-  const blockedUntilDate = new Date(blockedUntilIso);
-  if (Number.isNaN(blockedUntilDate.getTime())) {
-    return undefined;
-  }
-
-  return new Intl.DateTimeFormat(undefined, {
-    dateStyle: 'medium',
-    timeStyle: 'short',
-  }).format(blockedUntilDate);
+  return isProcessedError(error) ? error.message.toLowerCase() : '';
 }
 
 function getBlockedUntilDescription(error: unknown): string | undefined {
-  const blockedUntilIso = getUserAccountBlockedUntil(error);
-  const blockedUntilLocal = formatBlockedUntilLocal(blockedUntilIso);
+  const blockedUntilLocal = formatBlockedUntil(getUserAccountBlockedUntil(error));
   if (!blockedUntilLocal) {
     return undefined;
   }
 
-  return `Try again after ${blockedUntilLocal}.`;
+  return i18n.t('auth.toasts.tryAgainAfter', { time: blockedUntilLocal });
 }
 
+/**
+ * Structured signals first: the status, and the `[blockedUntil:...]` marker the
+ * server puts on every lock. Node sends no reason code for these refusals (its
+ * reason stays on the audit line), so the English checks remain as a fallback
+ * for answers that carry neither.
+ */
 function classifyAuthError(error: unknown): AuthErrorKind {
-  const status: number = (error as HttpError)?.response?.status ?? 0;
-  const msg = extractErrorMessage(error);
+  const status = apiErrorStatus(error) ?? 0;
+  if (status === 403 || getUserAccountBlockedUntil(error)) {
+    return 'accessRevoked';
+  }
+
+  const msg = serverText(error);
 
   // Account blocked / access revoked / removed
   if (
-    status === 403 ||
     msg.includes('blocked') ||
     msg.includes('disabled') ||
     msg.includes('revoked') ||
@@ -127,7 +108,7 @@ export interface UseAuthActionsOptions {
  * useAuthActions — single source of truth for all sign-in actions.
  *
  * Handles: password sign-in (API → token storage → redirect),
- * forgot-password (API → toast), SSO / Google / Microsoft redirects.
+ * forgot-password (API → toast), email OTP, SAML SSO, Google and Microsoft.
  *
  * Every form screen pulls from this hook instead of reimplementing auth logic.
  */
@@ -139,19 +120,25 @@ export function useAuthActions({
   const router = useRouter();
   const setTokens = useAuthStore((s) => s.setTokens);
   const setUser = useAuthStore((s) => s.setUser);
+  const logout = useAuthStore((s) => s.logout);
 
   const [loading, setLoading] = useState(false);
   const [forgotLoading, setForgotLoading] = useState(false);
   const [googleLoading, setGoogleLoading] = useState(false);
+  const [ssoLoading, setSsoLoading] = useState(false);
   const [microsoftLoading, setMicrosoftLoading] = useState(false);
-  const [oauthLoading, setOauthLoading] = useState(false);
   const [otpSendLoading, setOtpSendLoading] = useState(false);
   const [otpVerifyLoading, setOtpVerifyLoading] = useState(false);
   const [error, setError] = useState<AuthError | null>(null);
   /** Prevents overlapping Microsoft backend auth if onSuccess fired more than once. */
   const microsoftSignInInFlightRef = useRef(false);
 
-  const postAuthRedirectTo = redirectTo || '/chat';
+  // An address returnTo wins; else what the tab remembered (a session that expired on the page that asked).
+  // GuestGuard reads the same as the store flips to signed in, so this leaves it in place.
+  const afterSignIn = useCallback(
+    (): string => redirectTo || peekReturnTo() || '/chat',
+    [redirectTo],
+  );
   const clearError = useCallback(() => setError(null), []);
   const checkUserSession = useCallback(async (): Promise<boolean> => {
     return fetchAndSetCurrentUser();
@@ -168,7 +155,7 @@ export function useAuthActions({
       try {
         const response = await AuthApi.signInWithPassword(email, password);
 
-        if (response.accessToken && response.refreshToken) {
+        if (response.accessToken) {
           setTokens(response.accessToken, response.refreshToken);
           if (response.user) {
             setUser(response.user);
@@ -177,19 +164,20 @@ export function useAuthActions({
           if (typeof window !== 'undefined') {
             localStorage.setItem('pipeshub_last_email', email);
           }
-          router.push(postAuthRedirectTo);
+          router.push(afterSignIn());
         } else {
           setError({
             type: 'generic',
-            message: response.message ?? 'Unexpected response. Please try again.',
+            message: response.message ?? i18n.t('auth.toasts.unexpectedResponse'),
           });
         }
       } catch (err: unknown) {
         const kind = classifyAuthError(err);
+        if (takeSignInRefusal(err)) return;
         const bodyMsg = getUserAccountApiResponseMessage(err);
         const apiMsg = getUserAccountApiErrorMessage(
           err,
-          'Sign in failed. Please try again.',
+          i18n.t('auth.toasts.signInFailed'),
         );
 
         if (kind === 'accessRevoked') {
@@ -201,20 +189,20 @@ export function useAuthActions({
               showCloseButton: true,
             });
           } else {
-            toast.error('Your account has been disabled.', {
+            toast.error(i18n.t('auth.common.accountDisabled'), {
               description:
                 blockedUntilDescription ??
-                'You have entered incorrect credentials too many times',
+                i18n.t('auth.common.tooManyIncorrectCredentials'),
               duration: null,
               showCloseButton: true,
             });
           }
         } else if (kind === 'noPasswordSet') {
-          toast.info('No password set for this account.', {
-            description: 'Use Forgot Password below to set up your password.',
+          toast.info(i18n.t('auth.toasts.noPasswordSetTitle'), {
+            description: i18n.t('auth.toasts.noPasswordSetDescription'),
           });
         } else {
-          toast.error(bodyMsg ?? apiMsg, { showCloseButton: true });
+          toast.error(apiMsg, { showCloseButton: true });
         }
 
         setError({
@@ -226,7 +214,7 @@ export function useAuthActions({
         setLoading(false);
       }
     },
-    [email, loading, postAuthRedirectTo, router, setTokens, setUser],
+    [email, loading, afterSignIn, router, setTokens, setUser],
   );
 
   // ── Forgot password ─────────────────────────────────────────────────────────
@@ -236,40 +224,131 @@ export function useAuthActions({
     setForgotLoading(true);
     try {
       await AuthApi.forgotPassword(email);
-      toast.success('Check your inbox', {
-        description:
-          'If an account exists for this email, a password reset link has been sent.',
+      toast.success(i18n.t('auth.toasts.checkInbox'), {
+        description: i18n.t('auth.toasts.resetLinkSent'),
       });
     } catch (err: unknown) {
-      const rawMsg = rawApiErrorMessage(err);
-      toast.error('Could not request password reset', {
-        description: rawMsg || 'Please try again later.',
+      toast.error(i18n.t('auth.toasts.resetRequestFailed'), {
+        description: getUserFacingErrorMessage(err, i18n.t('auth.toasts.tryAgainLater')),
       });
     } finally {
       setForgotLoading(false);
     }
   }, [email, forgotLoading]);
 
-  // ── OAuth / SSO redirects ───────────────────────────────────────────────────
+  // ── SAML SSO ────────────────────────────────────────────────────────────────
+
+  // The desktop SAML sign-in this form started: unmounting cancels it, and a result that comes back late is dropped.
+  const samlDesktopFlowRef = useRef<{ cancel: () => void } | null>(null);
+  useEffect(
+    () => () => {
+      samlDesktopFlowRef.current?.cancel();
+      samlDesktopFlowRef.current = null;
+    },
+    [],
+  );
 
   /**
-   * SAML SSO redirect.
-   * Uses the /api/v1/saml/signIn endpoint and appends the current auth session
-   * token (if present) as a `sessionToken` query parameter so the backend can
-   * correlate the SAML assertion with this auth session.
+   * SAML SSO redirect through /api/v1/saml/signIn, with the auth session token
+   * so the server knows the organisation. The browser proves the sign-in with a
+   * PKCE verifier on the success page; the desktop app with a deep link.
    */
   const redirectToSSO = useCallback(() => {
     const sessionToken =
       typeof window !== 'undefined'
         ? sessionStorage.getItem('auth_session_token')
         : null;
-    const baseUrl = getApiBaseUrl();
-    let url = `${baseUrl}/api/v1/saml/signIn?email=${encodeURIComponent(email)}`;
-    if (sessionToken) {
-      url += `&sessionToken=${encodeURIComponent(sessionToken)}`;
+    const params = new URLSearchParams({ email });
+    if (sessionToken) params.set('sessionToken', sessionToken);
+    const samlSignInHref = () => {
+      const dest = new URL(
+        '/api/v1/saml/signIn',
+        getApiBaseUrl() || window.location.origin,
+      );
+      params.forEach((value, key) => {
+        dest.searchParams.set(key, value);
+      });
+      return dest.href;
+    };
+
+    if (!isElectron()) {
+      void (async () => {
+        try {
+          const { verifier, challenge } = await createPkcePair();
+          sessionStorage.setItem(SAML_WEB_VERIFIER_KEY, verifier);
+          params.set('client', 'web');
+          params.set('code_challenge', challenge);
+          window.location.assign(samlSignInHref());
+        } catch {
+          // eslint-disable-next-line api-errors/no-toast-without-error -- making the PKCE pair failed in the browser, not an API call
+          toast.error(i18n.t('auth.login.samlSignInFailedTitle'), {
+            description: i18n.t('auth.login.samlSignInFailedDescription'),
+          });
+        }
+      })();
+      return;
     }
-    window.location.href = url;
-  }, [email]);
+
+    if (ssoLoading) return;
+    setSsoLoading(true);
+    setError(null);
+    // Marked before the first await, so a form that goes while the PKCE pair is made starts nothing.
+    const attempt = { cancel: () => {} };
+    samlDesktopFlowRef.current = attempt;
+    void (async () => {
+      try {
+        const { verifier, challenge } = await createPkcePair();
+        if (samlDesktopFlowRef.current !== attempt) return;
+        const random = Array.from(window.crypto.getRandomValues(new Uint8Array(16)))
+          .map((b) => b.toString(16).padStart(2, '0'))
+          .join('');
+        const state = makeDesktopState(random);
+        params.set('client', 'desktop');
+        params.set('state', state);
+        params.set('code_challenge', challenge);
+
+        const flow = runDesktopOAuth({
+          provider: 'saml',
+          authUrl: samlSignInHref(),
+          expectedState: state,
+        });
+        attempt.cancel = flow.cancel;
+        const result = await flow.promise;
+
+        if (result.saml_error) {
+          toast.error(i18n.t('auth.login.samlErrorTitle'), {
+            description: getSamlErrorDescription(result.saml_error),
+          });
+          return;
+        }
+        if (!result.code) throw new Error('No sign-in code was returned.');
+
+        const response = await AuthApi.exchangeSamlDesktopCode(result.code, verifier);
+        // Cancelling cannot stop an exchange already under way: the form may have gone meanwhile.
+        if (samlDesktopFlowRef.current !== attempt) return;
+        samlDesktopFlowRef.current = null;
+        if (!response.accessToken || !response.refreshToken) {
+          throw new Error('SSO sign-in did not return a session.');
+        }
+        setTokens(response.accessToken, response.refreshToken);
+        if (!(await fetchAndSetCurrentUser())) {
+          logout();
+          throw new Error('Could not load your account after SSO sign-in.');
+        }
+        localStorage.setItem('pipeshub_last_email', email);
+        router.push(afterSignIn());
+      } catch (err: unknown) {
+        const message = desktopOAuthErrorMessage(err, 'SSO');
+        if (message) {
+          toast.error(i18n.t('auth.login.samlSignInFailedTitle'), { description: message });
+        }
+      } finally {
+        setSsoLoading(false);
+      }
+    })();
+  }, [email, ssoLoading, afterSignIn, router, setTokens, logout]);
+
+  // ── Google / Microsoft ──────────────────────────────────────────────────────
 
   /**
    * Google sign-in via custom popup flow.
@@ -283,25 +362,26 @@ export function useAuthActions({
       setError(null);
       try {
         const response = await AuthApi.signInWithGoogle(credential);
-        if (response.accessToken && response.refreshToken) {
+        if (response.accessToken) {
           setTokens(response.accessToken, response.refreshToken);
           if (response.user) setUser(response.user);
           if (typeof window !== 'undefined') {
             localStorage.setItem('pipeshub_last_email', email);
           }
-          router.push(postAuthRedirectTo);
+          router.push(afterSignIn());
         } else {
           setError({
             type: 'generic',
-            message: response.message ?? 'Google sign-in failed. Please try again.',
+            message: response.message ?? i18n.t('auth.toasts.googleSignInFailed'),
           });
         }
       } catch (err: unknown) {
         const kind = classifyAuthError(err);
+        if (takeSignInRefusal(err)) return;
         const bodyMsg = getUserAccountApiResponseMessage(err);
         const apiMsg = getUserAccountApiErrorMessage(
           err,
-          'Google sign-in failed. Please try again.',
+          i18n.t('auth.toasts.googleSignInFailed'),
         );
         if (kind === 'accessRevoked') {
           const blockedUntilDescription = getBlockedUntilDescription(err);
@@ -312,92 +392,21 @@ export function useAuthActions({
               showCloseButton: true,
             });
           } else {
-            toast.error('Your account has been disabled.', {
-              description: blockedUntilDescription ?? 'Please contact your administrator.',
+            toast.error(i18n.t('auth.common.accountDisabled'), {
+              description: blockedUntilDescription ?? i18n.t('auth.toasts.contactAdmin'),
               duration: null,
               showCloseButton: true,
             });
           }
         } else {
-          toast.error(bodyMsg ?? apiMsg, { showCloseButton: true });
+          toast.error(apiMsg, { showCloseButton: true });
         }
         setError({ type: kind, message: kind === 'generic' ? apiMsg : undefined });
       } finally {
         setGoogleLoading(false);
       }
     },
-    [email, googleLoading, postAuthRedirectTo, router, setTokens, setUser],
-  );
-
-  /**
-   * Generic OAuth sign-in via popup flow.
-   * Receives the provider access token from OAuthSignInButton (after the
-   * callback page exchanged the authorization code) and authenticates it
-   * against the backend with method: 'oauth'.
-   */
-  const signInWithOAuth = useCallback(
-    async (accessToken: string) => {
-      if (oauthLoading) return;
-      setOauthLoading(true);
-      setError(null);
-      try {
-        const response = await AuthApi.signInWithOAuth(accessToken);
-        if (response.accessToken && response.refreshToken) {
-          setTokens(response.accessToken, response.refreshToken);
-          if (response.user) setUser(response.user);
-          if (typeof window !== 'undefined') {
-            localStorage.setItem('pipeshub_last_email', email);
-          }
-          router.push(postAuthRedirectTo);
-        } else if (
-          response.nextStep !== undefined &&
-          response.allowedMethods &&
-          response.allowedMethods.length > 0
-        ) {
-          toast.info('Additional verification required', {
-            description: response.message ?? 'Complete the next step to continue.',
-          });
-          setError({
-            type: 'generic',
-            message: response.message ?? 'Additional verification required.',
-          });
-        } else {
-          setError({
-            type: 'generic',
-            message: response.message ?? 'OAuth sign-in failed. Please try again.',
-          });
-        }
-      } catch (err: unknown) {
-        const kind = classifyAuthError(err);
-        const bodyMsg = getUserAccountApiResponseMessage(err);
-        const apiMsg = getUserAccountApiErrorMessage(
-          err,
-          'OAuth sign-in failed. Please try again.',
-        );
-        if (kind === 'accessRevoked') {
-          const blockedUntilDescription = getBlockedUntilDescription(err);
-          if (bodyMsg) {
-            toast.error(bodyMsg, {
-              description: blockedUntilDescription,
-              duration: null,
-              showCloseButton: true,
-            });
-          } else {
-            toast.error('Your account has been disabled.', {
-              description: blockedUntilDescription ?? 'Please contact your administrator.',
-              duration: null,
-              showCloseButton: true,
-            });
-          }
-        } else {
-          toast.error(bodyMsg ?? apiMsg, { showCloseButton: true });
-        }
-        setError({ type: kind, message: kind === 'generic' ? apiMsg : undefined });
-      } finally {
-        setOauthLoading(false);
-      }
-    },
-    [email, oauthLoading, postAuthRedirectTo, router, setTokens, setUser],
+    [email, googleLoading, afterSignIn, router, setTokens, setUser],
   );
 
   const sendLoginOtp = useCallback(async (): Promise<boolean> => {
@@ -406,20 +415,14 @@ export function useAuthActions({
     setError(null);
     try {
       await AuthApi.generateLoginOtp(email.trim());
-      toast.success('Check your email', {
-        description:
-          'If that email can sign in with a code, one is being sent. If nothing arrives in a few minutes, check your spam folder or try again later.',
+      toast.success(i18n.t('auth.toasts.checkEmail'), {
+        description: i18n.t('auth.toasts.otpSentDescription'),
       });
       return true;
     } catch (err: unknown) {
-      const rawMsg = rawApiErrorMessage(err);
-      toast.error('Could not send verification code', {
-        description: rawMsg || 'Please try again later.',
+      toast.error(i18n.t('auth.toasts.otpSendFailed'), {
+        description: getUserFacingErrorMessage(err, i18n.t('auth.toasts.tryAgainLater')),
       });
-      // setError({
-      //   type: 'generic',
-      //   message: rawMsg || 'Could not send the code. Please try again.',
-      // });
       return false;
     } finally {
       setOtpSendLoading(false);
@@ -434,7 +437,7 @@ export function useAuthActions({
       try {
         const response = await AuthApi.signInWithOtp(email.trim(), otp);
 
-        if (response.accessToken && response.refreshToken) {
+        if (response.accessToken) {
           setTokens(response.accessToken, response.refreshToken);
           if (response.user) {
             setUser(response.user);
@@ -442,7 +445,7 @@ export function useAuthActions({
           if (typeof window !== 'undefined') {
             localStorage.setItem('pipeshub_last_email', email.trim());
           }
-          router.push(postAuthRedirectTo);
+          router.push(afterSignIn());
           return;
         }
 
@@ -451,19 +454,19 @@ export function useAuthActions({
           response.allowedMethods &&
           response.allowedMethods.length > 0
         ) {
-          toast.info('Additional verification required', {
-            description: response.message ?? 'Complete the next step to continue.',
+          toast.info(i18n.t('auth.toasts.additionalVerification'), {
+            description: response.message ?? i18n.t('auth.toasts.completeNextStep'),
           });
           setError({
             type: 'generic',
-            message: response.message ?? 'Additional verification required.',
+            message: response.message ?? i18n.t('auth.toasts.additionalVerification'),
           });
           return;
         }
 
         const unexpectedMsg =
-          response.message ?? 'Unexpected response. Please try again.';
-        toast.error('Sign-in failed', {
+          response.message ?? i18n.t('auth.toasts.unexpectedResponse');
+        toast.error(i18n.t('auth.toasts.signInFailedTitle'), {
           description: unexpectedMsg,
         });
         setError({
@@ -472,10 +475,11 @@ export function useAuthActions({
         });
       } catch (err: unknown) {
         const kind = classifyAuthError(err);
+        if (takeSignInRefusal(err)) return;
         const bodyMsg = getUserAccountApiResponseMessage(err);
         const apiMsg = getUserAccountApiErrorMessage(
           err,
-          'Verification failed. Please try again.',
+          i18n.t('auth.toasts.verificationFailed'),
         );
 
         if (kind === 'accessRevoked') {
@@ -487,16 +491,16 @@ export function useAuthActions({
               showCloseButton: true,
             });
           } else {
-            toast.error('Your account has been disabled.', {
+            toast.error(i18n.t('auth.common.accountDisabled'), {
               description:
                 blockedUntilDescription ??
-                'You have entered incorrect credentials too many times',
+                i18n.t('auth.common.tooManyIncorrectCredentials'),
               duration: null,
               showCloseButton: true,
             });
           }
         } else {
-          toast.error(bodyMsg ?? apiMsg, { showCloseButton: true });
+          toast.error(apiMsg, { showCloseButton: true });
         }
 
         setError({
@@ -507,39 +511,37 @@ export function useAuthActions({
         setOtpVerifyLoading(false);
       }
     },
-    [email, otpVerifyLoading, postAuthRedirectTo, router, setTokens, setUser],
+    [email, otpVerifyLoading, afterSignIn, router, setTokens, setUser],
   );
 
   const signInWithMicrosoft = useCallback(
-    async (
-      credentials: { accessToken: string; idToken: string },
-      method: 'microsoft' | 'azureAd' = 'microsoft',
-    ) => {
+    async (credentials: { accessToken: string; idToken: string }) => {
       if (microsoftLoading || microsoftSignInInFlightRef.current) return;
       microsoftSignInInFlightRef.current = true;
       setMicrosoftLoading(true);
       setError(null);
       try {
-        const response = await AuthApi.signInWithMicrosoft(credentials, method);
-        if (response.accessToken && response.refreshToken) {
+        const response = await AuthApi.signInWithMicrosoft(credentials);
+        if (response.accessToken) {
           setTokens(response.accessToken, response.refreshToken);
           if (response.user) setUser(response.user);
           if (typeof window !== 'undefined') {
             localStorage.setItem('pipeshub_last_email', email);
           }
-          router.push(postAuthRedirectTo);
+          router.push(afterSignIn());
         } else {
           setError({
             type: 'generic',
-            message: response.message ?? 'Microsoft sign-in failed. Please try again.',
+            message: response.message ?? i18n.t('auth.toasts.microsoftSignInFailed'),
           });
         }
       } catch (err: unknown) {
         const kind = classifyAuthError(err);
+        if (takeSignInRefusal(err)) return;
         const bodyMsg = getUserAccountApiResponseMessage(err);
         const apiMsg = getUserAccountApiErrorMessage(
           err,
-          'Microsoft sign-in failed. Please try again.',
+          i18n.t('auth.toasts.microsoftSignInFailed'),
         );
         if (kind === 'accessRevoked') {
           const blockedUntilDescription = getBlockedUntilDescription(err);
@@ -550,14 +552,14 @@ export function useAuthActions({
               showCloseButton: true,
             });
           } else {
-            toast.error('Your account has been disabled.', {
-              description: blockedUntilDescription ?? 'Please contact your administrator.',
+            toast.error(i18n.t('auth.common.accountDisabled'), {
+              description: blockedUntilDescription ?? i18n.t('auth.toasts.contactAdmin'),
               duration: null,
               showCloseButton: true,
             });
           }
         } else {
-          toast.error(bodyMsg ?? apiMsg, { showCloseButton: true });
+          toast.error(apiMsg, { showCloseButton: true });
         }
         setError({ type: kind, message: kind === 'generic' ? apiMsg : undefined });
       } finally {
@@ -565,7 +567,7 @@ export function useAuthActions({
         setMicrosoftLoading(false);
       }
     },
-    [email, microsoftLoading, postAuthRedirectTo, router, setTokens, setUser],
+    [email, microsoftLoading, afterSignIn, router, setTokens, setUser],
   );
 
   return {
@@ -574,7 +576,6 @@ export function useAuthActions({
     redirectToSSO,
     signInWithGoogle,
     signInWithMicrosoft,
-    signInWithOAuth,
     sendLoginOtp,
     signInWithOtp,
     checkUserSession,
@@ -582,8 +583,8 @@ export function useAuthActions({
     loading,
     forgotLoading,
     googleLoading,
+    ssoLoading,
     microsoftLoading,
-    oauthLoading,
     otpSendLoading,
     otpVerifyLoading,
     error,
