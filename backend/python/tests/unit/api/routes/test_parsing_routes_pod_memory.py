@@ -360,6 +360,32 @@ def test_a_pdf_that_needs_a_password_is_answered_by_the_parse(monkeypatch: pytes
     assert ran == [] and asked == [] and looks == [1]
 
 
+def test_a_known_password_verdict_is_a_422_even_when_the_memory_budget_would_refuse(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A measured permit source reserves memory beyond the file bytes, and the reserve fails. The password is a fact about the file: the
+    answer is 422 PASSWORD_REQUIRED, not a 429 the caller would retry, and the budget is never asked."""
+    from app.exceptions.indexing_exceptions import PasswordProtectedError
+    from app.services.parsing.providers import smart_pdf_parser as spp
+
+    app, asked, ran, looks = _pdf_route_app(monkeypatch, Mode.ENFORCE, "default", False, 10, 10)
+
+    def locked(content: bytes) -> tuple[bool, int | None]:
+        looks.append(1)
+        raise PasswordProtectedError("needs a password")
+
+    monkeypatch.setattr(spp, "_detect_needs_ocr", locked)
+    monkeypatch.setattr(parsing_route, "permit_excess_bytes", lambda *a, **k: 10**15)  # what a measured source reserves beyond the base
+    reserve = AsyncMock(return_value=False)
+    app.state.governor.memory_budget.reserve = reserve
+    before = parsing_route.parse_admission_stats()["rejected"]["heavy"].get("memory_excess", 0)
+    with TestClient(app) as client:
+        r = _post(client)
+    assert r.status_code == 422, r.text
+    assert r.json()["error"]["code"] == ParseErrorCode.PASSWORD_REQUIRED.value
+    reserve.assert_not_awaited()
+    assert parsing_route.parse_admission_stats()["rejected"]["heavy"].get("memory_excess", 0) == before
+    assert ran == [] and asked == [] and looks == [1] and _in_use(app) == 0
+
+
 def test_a_known_password_verdict_is_not_looked_at_again_under_the_remaining_stage_budget(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
