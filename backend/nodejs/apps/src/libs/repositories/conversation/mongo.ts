@@ -1665,7 +1665,7 @@ export class MongoConversationRepository implements ConversationRepository {
     tx?: Tx,
   ): Promise<ChatSessionDto | null> {
     if (!mongoose.isValidObjectId(id)) return null;
-    // Archiving takes a chat from the people it is shared with and from its project: who can read it changes.
+    // Archiving takes a chat from its project, and an agent chat from the people it is shared with: who can read it changes.
     return inChangeUnit(tx, (unit) =>
       this.setArchivedIn(scope, id, orgId, archived, unit),
     );
@@ -3083,6 +3083,7 @@ export class MongoConversationRepository implements ConversationRepository {
         memoryOn: 1,
         isShared: 1,
         isArchived: 1,
+        sessionType: 1,
         sharedWith: 1,
         agentKey: 1,
         projectId: 1,
@@ -3099,6 +3100,7 @@ export class MongoConversationRepository implements ConversationRepository {
           memoryOn?: boolean;
           isShared?: boolean;
           isArchived?: boolean;
+          sessionType?: string;
           sharedWith?: Array<{
             userId?: mongoose.Types.ObjectId;
             teamId?: string;
@@ -3131,6 +3133,8 @@ export class MongoConversationRepository implements ConversationRepository {
               ownerId: String(session.userId),
               isShared: session.isShared === true,
               isArchived: session.isArchived === true,
+              agentChat:
+                session.sessionType === 'agent' || session.agentKey != null,
               shareUserIds: (session.sharedWith ?? []).flatMap((m) =>
                 m?.userId == null ? [] : [m.userId.toString()],
               ),

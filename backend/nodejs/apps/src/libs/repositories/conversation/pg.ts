@@ -2202,7 +2202,7 @@ export class PgConversationRepository
         ],
         DOC_SHAPE,
       );
-      // Archiving takes a chat from the people it is shared with and from its project: who can read it changes.
+      // Archiving takes a chat from its project, and an agent chat from the people it is shared with: who can read it changes.
       if (updated) await this.sessionsChanged(k, 'session.visibility', [oid]);
       return updated;
     });
@@ -3815,13 +3815,14 @@ export class PgConversationRepository
         share_users: string[];
         is_shared: boolean;
         is_archived: boolean;
+        session_type: string | null;
         share_teams: string[];
       }>(
         // The audience through the two share seams (conversation_0017), which an edition that keeps share rows of its own
         // replaces: its people and its teams are then read here as well.
         `/* pipeshub:conversation.current_part_versions */ SELECT m.id, m.session_id, m.content_rev, m.removed_at IS NOT NULL AS removed,
             s.is_deleted, s.is_temporary, s.memory_on, s.user_id, s.agent_key, s.project_id, s.project_visibility,
-            s.is_shared, s.is_archived,
+            s.is_shared, s.is_archived, s.session_type,
             ARRAY(SELECT w.user_id::text FROM conversation.session_members w
                WHERE w.org_id = s.org_id AND w.session_id = s.id) AS share_users,
             ARRAY(SELECT r->>'teamId' FROM jsonb_array_elements(conversation.share_rows(s.org_id, s.id)) r
@@ -3846,6 +3847,7 @@ export class PgConversationRepository
           audience: audienceOf({
             isShared: r.is_shared,
             isArchived: r.is_archived,
+            agentChat: r.session_type === 'agent' || r.agent_key !== null,
             ownerId: r.user_id,
             shareUserIds: r.share_users,
             shareTeamIds: r.share_teams,

@@ -544,25 +544,29 @@ export function describeConversationChangeContract(fx: ConversationChangeFixture
         });
       });
 
-      it('share rows a chat keeps while not shared, or while archived, are no readers; archiving writes a change row', async () => {
-        const w = await chat();
-        const bob = fx.newId(), project = fx.newId();
-        await asOrg(w.org, w.user, () => repo.setProjectLink({ kind: 'chat' }, w.s._id, { projectId: project, projectVisibility: 'project' }));
-        await repo.setSharing({ kind: 'chat' }, w.s._id, { isShared: true, sharedWith: [{ userId: bob, accessLevel: 'read' }], orgId: w.org });
-        const audience = async () => (await versionOf(w.org, w.answer))?.session.audience;
-        expect(await audience()).to.deep.equal({ owner: w.user, shareUsers: [bob], shareTeams: [], openProject: project });
-        // Unshared, the row stays (the chat can be shared again with the same people) but gives no access.
-        const rows = [{ userId: bob, accessLevel: 'read' as const }];
-        await repo.setSharing({ kind: 'chat' }, w.s._id, { isShared: false, sharedWith: rows, orgId: w.org });
-        expect(await audience()).to.deep.equal({ owner: w.user, shareUsers: [], shareTeams: [], openProject: project });
-        await repo.setSharing({ kind: 'chat' }, w.s._id, { isShared: true, sharedWith: rows, orgId: w.org });
-        const before = (await fx.changeRowsOf(w.org, w.s._id)).length;
-        await asOrg(w.org, w.user, () => repo.setArchived({ kind: 'chat' }, w.s._id, w.org, { by: w.user }));
-        expect(await audience(), 'archived: neither its people nor its project').to.deep.equal({ owner: w.user, shareUsers: [], shareTeams: [] });
-        expect((await fx.changeRowsOf(w.org, w.s._id)).slice(before).map((c) => c.kind)).to.deep.equal(['session.visibility']);
-        await asOrg(w.org, w.user, () => repo.setArchived({ kind: 'chat' }, w.s._id, w.org, null));
-        expect(await audience()).to.deep.equal({ owner: w.user, shareUsers: [bob], shareTeams: [], openProject: project });
-        expect((await fx.changeRowsOf(w.org, w.s._id)).slice(before).map((c) => c.kind)).to.deep.equal(['session.visibility', 'session.visibility']);
+      it('share rows a chat keeps while not shared are no readers; archiving ends the project, and an agent chat\'s shares, with a change row', async () => {
+        for (const agent of [false, true]) {
+          const w = await chat(agent ? { sessionType: 'agent', agentKey: 'ag' } : {});
+          const scope = agent ? ({ kind: 'agent', agentKey: 'ag' } as const) : ({ kind: 'chat' } as const);
+          const bob = fx.newId(), project = fx.newId();
+          await asOrg(w.org, w.user, () => repo.setProjectLink(scope, w.s._id, { projectId: project, projectVisibility: 'project' }));
+          const rows = [{ userId: bob, accessLevel: 'read' as const }];
+          await repo.setSharing(scope, w.s._id, { isShared: true, sharedWith: rows, orgId: w.org });
+          const audience = async () => (await versionOf(w.org, w.answer))?.session.audience;
+          expect(await audience(), String(agent)).to.deep.equal({ owner: w.user, shareUsers: [bob], shareTeams: [], openProject: project });
+          // Unshared, the row stays (the chat can be shared again with the same people) but gives no access.
+          await repo.setSharing(scope, w.s._id, { isShared: false, sharedWith: rows, orgId: w.org });
+          expect(await audience(), String(agent)).to.deep.equal({ owner: w.user, shareUsers: [], shareTeams: [], openProject: project });
+          await repo.setSharing(scope, w.s._id, { isShared: true, sharedWith: rows, orgId: w.org });
+          const before = (await fx.changeRowsOf(w.org, w.s._id)).length;
+          await asOrg(w.org, w.user, () => repo.setArchived(scope, w.s._id, w.org, { by: w.user }));
+          // Archived: out of its project; an agent chat also out of reach of the people it was shared with.
+          expect(await audience(), String(agent)).to.deep.equal({ owner: w.user, shareUsers: agent ? [] : [bob], shareTeams: [] });
+          expect((await fx.changeRowsOf(w.org, w.s._id)).slice(before).map((c) => c.kind)).to.deep.equal(['session.visibility']);
+          await asOrg(w.org, w.user, () => repo.setArchived(scope, w.s._id, w.org, null));
+          expect(await audience(), String(agent)).to.deep.equal({ owner: w.user, shareUsers: [bob], shareTeams: [], openProject: project });
+          expect((await fx.changeRowsOf(w.org, w.s._id)).slice(before).map((c) => c.kind)).to.deep.equal(['session.visibility', 'session.visibility']);
+        }
       });
 
       it('T-3c: a share or a move that lands while the read is under way is seen in its newer state', async () => {

@@ -84,15 +84,17 @@ export const sessionChanges = (
 /** The audience descriptor of a session as the store keeps it. */
 export const audienceOf = (session: {
   ownerId: string;
-  /** Share rows count only while the chat is shared and not archived, as the read checks have it. */
+  /** As the read checks have it: share rows count while the chat is shared; archiving an agent chat ends them. */
   isShared: boolean;
   isArchived: boolean;
+  /** An agent chat by its kind, or by its agent where an older row has no kind. */
+  agentChat: boolean;
   shareUserIds: readonly string[];
   shareTeamIds?: readonly string[];
   projectId: string | null;
   projectVisibility?: string | null;
 }): AudienceDescriptor => {
-  const shared = session.isShared && !session.isArchived;
+  const shared = session.isShared && !(session.isArchived && session.agentChat);
   return {
     owner: session.ownerId,
     shareUsers: shared ? [...new Set(session.shareUserIds)].sort() : [],
