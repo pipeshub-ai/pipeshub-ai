@@ -180,7 +180,10 @@ export function describeConversationChangeContract(fx: ConversationChangeFixture
         await repo.updateUserQueryContent(w.question, w.org, w.s._id, 'edited');
         const at = (await versionOf(w.org, w.question))?.contentRev;
         const notices = (await kinds(w.org, w.s._id)).length;
-        await repo.updateUserQueryContent(w.question, w.org, w.s._id, 'edi\u0000ted');
+        expect(await repo.updateUserQueryContent(w.question, w.org, w.s._id, 'edi\u0000ted'), 'saved').to.not.equal(null);
+        // Stored as each store keeps text: MongoDB as written, PostgreSQL without U+0000.
+        const [saved] = (await repo.listMessages(w.s._id, { orgId: w.org })).map((r) => r.dto.content);
+        expect(['edi\u0000ted', 'edited']).to.include(saved);
         expect((await versionOf(w.org, w.question))?.contentRev).to.equal(at);
         expect((await kinds(w.org, w.s._id)).length).to.equal(notices);
       });
@@ -188,6 +191,7 @@ export function describeConversationChangeContract(fx: ConversationChangeFixture
       it('question text that reads like a field path is taken as written', async () => {
         const w = await chat();
         await repo.updateUserQueryContent(w.question, w.org, w.s._id, '$content');
+        expect((await repo.listMessages(w.s._id, { orgId: w.org }))[0]!.dto.content, 'stored as written').to.equal('$content');
         expect((await versionOf(w.org, w.question))?.contentRev, 'new text').to.equal(1);
         expect((await kinds(w.org, w.s._id)).slice(2)).to.deep.equal(['messages.rewritten']);
         await repo.updateUserQueryContent(w.question, w.org, w.s._id, '$content');
@@ -212,6 +216,19 @@ export function describeConversationChangeContract(fx: ConversationChangeFixture
         expect(await repo.retireMessages(w.s._id, w.org, [empty!._id], w.user)).to.equal(1);
         expect(await versionOf(w.org, empty!._id)).to.deep.include({ contentRev: 0, removed: true });
         expect((await fx.changeRowsOf(w.org, w.s._id)).at(-1)).to.deep.include({ kind: 'messages.removed', messageIds: [empty!._id] });
+      });
+
+      it('a share adds the first reader, a second share replaces it, and an unshare clears it: each write answers and is stored', async () => {
+        const w = await chat();
+        const [bob, carol] = [fx.newId(), fx.newId()];
+        const shared = await repo.setSharing({ kind: 'chat' }, w.s._id, { isShared: true, sharedWith: [{ userId: bob, accessLevel: 'read' }], orgId: w.org });
+        expect(shared?.sharedWith?.map((m) => m.userId), 'first share').to.deep.equal([bob]);
+        const moved = await repo.setSharing({ kind: 'chat' }, w.s._id, { isShared: true, sharedWith: [{ userId: carol, accessLevel: 'write' }], orgId: w.org });
+        expect(moved?.sharedWith?.map((m) => m.userId), 'replaced').to.deep.equal([carol]);
+        const cleared = await repo.setSharing({ kind: 'chat' }, w.s._id, { isShared: false, sharedWith: [], orgId: w.org, clearShareLink: true });
+        expect(cleared, 'the unshare answers').to.not.equal(null);
+        expect(cleared!.isShared).to.equal(false);
+        expect(cleared!.sharedWith ?? []).to.deep.equal([]);
       });
 
       it('writes that change nothing a reader sees write no change row: a share as it was, a second erasure request', async () => {
@@ -267,8 +284,13 @@ export function describeConversationChangeContract(fx: ConversationChangeFixture
             ),
           { org: w.org, user: w.user },
         );
+        expect(stored!.map((m) => m.content), 'the two rows asked for').to.deep.equal(['q', 'a']);
+        const kept = new Set((await repo.listMessages(w.s._id, { orgId: w.org })).map((r) => r.dto._id));
+        expect(stored!.every((m) => kept.has(m._id)), 'both stored').to.equal(true);
         const rows = await fx.changeRowsOf(w.org, w.s._id);
-        expect(rows.at(-1)).to.deep.equal({ orgId: w.org, sessionId: w.s._id, kind: 'messages.added', messageIds: stored!.map((m) => m._id) });
+        expect(rows.filter((r) => r.kind === 'messages.added' && r.messageIds.some((id) => stored!.some((m) => m._id === id))), 'one notice names them').to.deep.equal([
+          { orgId: w.org, sessionId: w.s._id, kind: 'messages.added', messageIds: stored!.map((m) => m._id) },
+        ]);
       });
 
       it("a deleted record's redaction moves the revision of each row it rewrites", async () => {
@@ -421,6 +443,7 @@ export function describeConversationChangeContract(fx: ConversationChangeFixture
             ...(fx.classicFork ? { 'classic fork': await fx.classicFork(w.s._id, w.org, w.user, w.answer) } : {}),
           };
           for (const [path, id] of Object.entries(copies)) {
+            expect(id, `${path} is a new conversation`).to.not.equal(w.s._id);
             const rows = (await repo.listMessages(id, { orgId: w.org })).map((r) => r.dto._id);
             expect(rows, path).to.not.be.empty;
             const read = await repo.currentPartVersions(w.org, rows);
@@ -528,10 +551,18 @@ export function describeConversationChangeContract(fx: ConversationChangeFixture
         const w = await chat();
         const bob = fx.newId(), heir = fx.newId();
         await repo.setSharing({ kind: 'chat' }, w.s._id, { isShared: true, sharedWith: [{ userId: bob, accessLevel: 'write' }], orgId: w.org });
+        const memoryNotices = async () => (await kinds(w.org, w.s._id)).filter((k) => k === 'session.memory').length;
+        const stillOn = async (who: string) => {
+          expect((await versionOf(w.org, w.answer))?.session.memoryOn, `${who}: still on`).to.equal(true);
+          expect(await memoryNotices(), `${who}: no notice`).to.equal(0);
+        };
         expect(await repo.setMemoryOn(w.s._id, { orgId: w.org, userId: bob }, false), 'a member who may write').to.equal(false);
+        await stillOn('a member');
         expect(await repo.setMemoryOn(w.s._id, { orgId: fx.newId(), userId: w.user }, false), 'another org').to.equal(false);
+        await stillOn('another org');
         expect(await repo.transferOwners(w.org, [w.s._id], w.user, heir)).to.equal(1);
         expect(await repo.setMemoryOn(w.s._id, { orgId: w.org, userId: w.user }, false), 'the former owner').to.equal(false);
+        await stillOn('the former owner');
         expect(await repo.setMemoryOn(w.s._id, { orgId: w.org, userId: heir }, false)).to.equal(true);
         expect((await versionOf(w.org, w.answer))?.session.memoryOn).to.equal(false);
       });

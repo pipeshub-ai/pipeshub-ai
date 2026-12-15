@@ -20,6 +20,7 @@ import { CONVERSATION_STATUS } from '../../../modules/enterprise_search/constant
 import { ConflictError, NotFoundError } from '../errors';
 import { InternalServerError } from '../../errors/http.errors';
 import { Logger } from '../../services/logger.service';
+import { afterCommit } from '../../utils/transaction-follow-up';
 import { currentOrgContext } from '../../context/orgContext';
 import { toPlain } from '../plain';
 import { sessionOf } from '../mongo';
@@ -1664,7 +1665,14 @@ export class MongoConversationRepository implements ConversationRepository {
             ...target,
             isShared: before?.isShared ?? null,
             shareLink: before?.shareLink ?? null,
-            sharedWith: before?.sharedWith ?? null,
+            // The rows as stored, compared uncast: the query cast would give each an `_id` and drop fields the
+            // schema does not declare (an edition's), and then never match.
+            $expr: {
+              $eq: [
+                { $ifNull: ['$sharedWith', null] },
+                { $literal: before?.sharedWith ?? null },
+              ],
+            },
           }),
           updateObject,
           {
@@ -1698,9 +1706,11 @@ export class MongoConversationRepository implements ConversationRepository {
     const updated = await inChangeUnit(tx, (unit) =>
       this.setArchivedIn(scope, id, orgId, archived, unit),
     );
-    // After the archive commits (in the caller's unit, when it gave one): a failed cleanup must not take it back.
+    // After the archive commits, the caller's unit included, and outside it: a failed cleanup must not take it back.
     if (updated && archived)
-      await this.discardBranchesQuietly(updated.orgId, id, tx);
+      await afterCommit(sessionOf(tx), () =>
+        this.discardBranchesQuietly(updated.orgId, id),
+      );
     return updated;
   }
 
@@ -1896,8 +1906,11 @@ export class MongoConversationRepository implements ConversationRepository {
     const deleted = await inChangeUnit(tx, (unit) =>
       this.softDeleteIn(id, actor, unit),
     );
-    // After the delete commits (in the caller's unit, when it gave one): a failed cleanup must not take it back.
-    if (deleted) await this.discardBranchesQuietly(actor.orgId, id, tx);
+    // After the delete commits, the caller's unit included, and outside it: a failed cleanup must not take it back.
+    if (deleted)
+      await afterCommit(sessionOf(tx), () =>
+        this.discardBranchesQuietly(actor.orgId, id),
+      );
     return deleted;
   }
 
@@ -2082,12 +2095,20 @@ export class MongoConversationRepository implements ConversationRepository {
     return inChangeUnit(tx, async (unit) => {
       const now = Date.now();
       const live = { ...filter, isDeleted: { $ne: true } };
-      // In a transaction the read and the write see the same sessions, so each deleted one has its change row.
       const ids = (
         await ChatSession.find(live, { _id: 1 }, opts(unit)).lean()
       ).map((r) => String(r._id));
+      // Only the chats read: each one deleted then has its change row, also on a standalone server, where a chat that
+      // matches only after the read would otherwise be deleted unnamed.
       const result = await ChatSession.updateMany(
-        live,
+        {
+          ...live,
+          // with the caller's own condition on the id, when it has one (the chats an agent delete keeps)
+          _id: {
+            ...((live as { _id?: Record<string, unknown> })._id ?? {}),
+            $in: oids(ids),
+          },
+        },
         {
           $set: {
             isDeleted: true,

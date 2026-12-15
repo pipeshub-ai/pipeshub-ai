@@ -1,5 +1,6 @@
 import { expect } from 'chai';
 import sinon from 'sinon';
+import { envGuard } from '../../helpers/env-guard';
 import { MongoPartRegistry } from '../../../src/libs/repositories/agent-harness/memory-parts/mongo';
 import {
   AgentMemoryPartHolderModel,
@@ -9,14 +10,14 @@ import { registrationOf } from '../../../src/modules/agent-harness/domain/memory
 
 /** A standalone MongoDB (no transactions): the holder write and a concurrent first insert of the same holder. */
 describe('MongoPartRegistry on a standalone server (review of #8109)', () => {
-  const env = process.env.REPLICA_SET_AVAILABLE;
+  const env = envGuard();
   beforeEach(() => {
+    env.snapshot();
     process.env.REPLICA_SET_AVAILABLE = 'false';
   });
   afterEach(() => {
     sinon.restore();
-    if (env === undefined) delete process.env.REPLICA_SET_AVAILABLE;
-    else process.env.REPLICA_SET_AVAILABLE = env;
+    env.restore();
   });
   const lean = <T>(value: T) => ({ lean: () => Promise.resolve(value) });
   const item = registrationOf('s', 'author', { messageId: 'm', messageType: 'user_query', content: 'v2', createdAt: 1 }, {
@@ -52,6 +53,20 @@ describe('MongoPartRegistry on a standalone server (review of #8109)', () => {
     await new MongoPartRegistry().putHolders('o', [item], [stored]);
     expect(replace.called, 'the holder, possibly replaced since by a newer registration, is left alone').to.equal(false);
     expect(bulk.calledOnce).to.equal(true);
+  });
+
+  it('a removal cleans the content the deleted holder names now, not the one it named when read', async () => {
+    // Read naming K1; a put moved the holder to K2 before the delete.
+    sinon.stub(AgentMemoryPartHolderModel, 'find').returns({ session: () => lean([{ _id: 'o:s:m', contentKey: 'K1' }]) } as never);
+    sinon.stub(AgentMemoryPartHolderModel, 'findOneAndDelete').returns(lean({ _id: 'o:s:m', contentKey: 'K2' }) as never);
+    sinon.stub(AgentMemoryPartHolderModel, 'deleteMany').resolves({ deletedCount: 1 } as never);
+    const asked: unknown[] = [];
+    sinon.stub(AgentMemoryPartHolderModel, 'distinct').callsFake(((_f: string, q: { contentKey: { $in: string[] } }) => {
+      asked.push(...q.contentKey.$in);
+      return { session: () => Promise.resolve(['K1', 'K2']) };
+    }) as never);
+    expect(await new MongoPartRegistry().removeHolders('o', 's')).to.equal(1);
+    expect(asked).to.include('K2');
   });
 
   it('a collision with a holder at a later revision is the stale write: not retried', async () => {

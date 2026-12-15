@@ -264,8 +264,24 @@ export class MongoPartRegistry implements PartRegistry {
         contentKey: 1,
       })
         .session(session ?? null)
-        .lean<Array<{ contentKey: string }>>();
+        .lean<Array<{ _id: string; contentKey: string }>>();
       if (gone.length === 0) return 0;
+      if (!session) {
+        // No transaction: a put can move a holder between the read and its delete, so each delete hands back the
+        // content the holder named when it went, and that content is the one cleaned up.
+        const keys = new Set<string>();
+        let removed = 0;
+        for (const { _id } of gone) {
+          const deleted = await AgentMemoryPartHolderModel.findOneAndDelete({
+            _id,
+          }).lean<{ contentKey: string }>();
+          if (!deleted) continue;
+          removed += 1;
+          keys.add(deleted.contentKey);
+        }
+        await this.dropEmptied(orgId, keys, undefined);
+        return removed;
+      }
       const { deletedCount } = await AgentMemoryPartHolderModel.deleteMany(
         filter,
         { session },

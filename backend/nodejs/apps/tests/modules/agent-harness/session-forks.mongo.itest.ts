@@ -243,7 +243,7 @@ describe('SS3 continue privately on a MongoDB replica set', function () {
   after(disconnectHarnessMongo);
   beforeEach(resetHarnessMongo);
 
-  describeSessionForkContract('MongoDB', mongoForkBackend);
+  describeSessionForkContract('MongoDB', mongoForkBackend, { keepsSaidAt: true, keepsPartAuthor: true });
 
   it('AT-1 (model history): the fork\'s first durable run is given Bob\'s turn and stubs, nothing of Alice\'s', async () => {
     const world = forkWorld(mongoForkBackend());

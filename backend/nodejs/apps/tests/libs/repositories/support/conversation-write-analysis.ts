@@ -111,11 +111,13 @@ export const sqlText = (text: string): string => {
       out += text.slice(i, j + 1);
       i = j + 1;
     } else if (dollarQuote(text, i) !== undefined) {
-      // A dollar-quoted literal (`$$…$$`, `$tag$…$tag$`): its body is skipped whole, quotes and all.
+      // A dollar-quoted literal (`$$…$$`, `$tag$…$tag$`): its body is skipped whole, quotes and all, unless it is the
+      // code of a `DO` block, which the server runs: that body is read as SQL too.
       const tag = dollarQuote(text, i)!;
       const end = text.indexOf(tag, i + tag.length);
+      const body = text.slice(i + tag.length, end < 0 ? text.length : end);
       i = end < 0 ? text.length : end + tag.length;
-      out += "''";
+      out += /\bdo(?:\s+language\s+\w+)?\s*$/i.test(out) ? ` ${sqlText(body)} ` : "''";
     } else if (text[i] === "'") {
       // A doubled quote is one quote inside the literal.
       let j = i + 1;
@@ -244,13 +246,14 @@ export class ConversationWriteAnalysis {
       if (target === undefined) return;
       if (!isSchemaModule(target)) {
         // Through a module that re-exports a model: the names resolve, past every re-export, to the model itself.
+        const targetModule = this.checker.getSymbolAtLocation(spec);
         const names = clause
           ? this.importedModelNames(clause, true)
           : ts.isExportDeclaration(node) && node.exportClause && ts.isNamedExports(node.exportClause)
             ? node.exportClause.elements.filter((e) => !e.isTypeOnly && ts.isIdentifier(e.name) && this.isModelValue(e.name)).map((e) => e.name.text)
-            : // `export *` and `export * as ns`: the module counts when what it re-exports holds a model.
-              ts.isExportDeclaration(node) && this.moduleExportsModel(this.checker.getSymbolAtLocation(spec), spec)
-              ? [node.exportClause ? '* as namespace' : '*']
+            : // `export * from` or `export * as ns from` a module that carries a model, however deep
+              ts.isExportDeclaration(node) && !node.isTypeOnly && targetModule && this.moduleExportsModel(targetModule, node, new Set())
+              ? [node.exportClause && ts.isNamespaceExport(node.exportClause) ? `* as ${node.exportClause.name.text}` : '*']
               : [];
         if (names.length > 0) found(`import of a conversation model through ${spec.text} (${names.join(', ')})`);
         return;
@@ -288,60 +291,45 @@ export class ConversationWriteAnalysis {
 
   /** Whether the module a namespace import names exports a conversation model value. */
   private exportsModel(id: ts.Identifier): boolean {
-    return this.moduleExportsModel(this.checker.getSymbolAtLocation(id), id);
+    const symbol = this.checker.getSymbolAtLocation(id);
+    const module = symbol && symbol.flags & ts.SymbolFlags.Alias ? this.checker.getAliasedSymbol(symbol) : symbol;
+    return module !== undefined && this.moduleExportsModel(module, id, new Set());
   }
 
-  private moduleExportsModel(symbol: ts.Symbol | undefined, at: ts.Node): boolean {
-    const module = symbol && symbol.flags & ts.SymbolFlags.Alias ? this.checker.getAliasedSymbol(symbol) : symbol;
-    if (module === undefined || !(module.flags & ts.SymbolFlags.Module)) return false;
-    const typeStarOnly = this.typeStarOnlyNames(module);
+  /** Whether `module` exports a conversation model value, directly or inside a namespace it exports (`export * as`). */
+  private moduleExportsModel(module: ts.Symbol, at: ts.Node, seen: Set<ts.Symbol>): boolean {
+    if (!(module.flags & ts.SymbolFlags.Module) || seen.has(module)) return false;
+    seen.add(module);
+    // `export type * from '…'` lists the model's own symbol with no alias to say so: those symbols give no value,
+    // unless a value `export *` gives them too.
+    const starred = (typeOnly: boolean): Set<ts.Symbol> =>
+      new Set(
+        (module.declarations ?? []).flatMap((file) =>
+          ts.isSourceFile(file)
+            ? file.statements.flatMap((statement) => {
+                if (!ts.isExportDeclaration(statement) || statement.exportClause || statement.isTypeOnly !== typeOnly) return [];
+                const target = statement.moduleSpecifier && this.checker.getSymbolAtLocation(statement.moduleSpecifier);
+                return target ? this.checker.getExportsOfModule(target) : [];
+              })
+            : [],
+        ),
+      );
+    const typeOnlyStar = starred(true);
+    const valueStar = starred(false);
     return this.checker.getExportsOfModule(module).some((e) => {
-      // `export type { … }`: the alias resolves to the model's value symbol, but nothing at run time names it.
-      if (this.typeOnlyAlias(e) || typeStarOnly.has(e.name)) return false;
+      // `export type { ChatSession }` gives no value, though its alias resolves to the model.
+      if ((e.declarations ?? []).some((d) => ts.isTypeOnlyImportOrExportDeclaration(d))) return false;
+      if (typeOnlyStar.has(e) && !valueStar.has(e)) return false;
       const value = e.flags & ts.SymbolFlags.Alias ? this.checker.getAliasedSymbol(e) : e;
+      if (value.flags & ts.SymbolFlags.Module) return this.moduleExportsModel(value, at, seen);
       return (value.flags & ts.SymbolFlags.Value) !== 0 && this.isModelType(this.checker.getTypeOfSymbolAtLocation(value, at));
     });
-  }
-
-  /**
-   * The names a module exports only through `export type * from …`: the checker hands back the original symbols,
-   * without the type-only re-export they came through. A name also exported another way is not among them.
-   */
-  private typeStarOnlyNames(module: ts.Symbol): Set<string> {
-    const file = module.valueDeclaration;
-    if (file === undefined || !ts.isSourceFile(file)) return new Set();
-    const typeStar = new Set<string>();
-    const otherwise = new Set<string>();
-    for (const statement of file.statements) {
-      if (!ts.isExportDeclaration(statement)) continue;
-      if (statement.exportClause === undefined && statement.moduleSpecifier !== undefined) {
-        const target = this.checker.getSymbolAtLocation(statement.moduleSpecifier);
-        const names = target ? this.checker.getExportsOfModule(target).map((x) => x.name) : [];
-        for (const name of names) (statement.isTypeOnly ? typeStar : otherwise).add(name);
-      } else if (statement.exportClause && ts.isNamedExports(statement.exportClause)) {
-        for (const element of statement.exportClause.elements) otherwise.add(element.name.text);
-      }
-    }
-    for (const name of (module.exports ? [...module.exports.keys()] : []).map(String)) {
-      // `__export` is the checker's own entry for the module's star re-exports, not a name.
-      if (name !== '__export') otherwise.add(name);
-    }
-    return new Set([...typeStar].filter((name) => !otherwise.has(name)));
-  }
-
-  /** An alias declared type-only anywhere along its re-export chain. */
-  private typeOnlyAlias(symbol: ts.Symbol): boolean {
-    for (let at: ts.Symbol | undefined = symbol, depth = 0; at && at.flags & ts.SymbolFlags.Alias && depth < 16; depth += 1) {
-      if ((at.declarations ?? []).some((d) => ts.isTypeOnlyImportOrExportDeclaration(d))) return true;
-      at = this.checker.getImmediateAliasedSymbol(at);
-    }
-    return false;
   }
 
   /** Whether `id` names, past any re-export, a conversation model value (not a type). */
   private isModelValue(id: ts.Identifier): boolean {
     const symbol = this.checker.getSymbolAtLocation(id);
-    if (symbol === undefined || this.typeOnlyAlias(symbol)) return false;
+    if (symbol === undefined) return false;
     const aliased = symbol.flags & ts.SymbolFlags.Alias ? this.checker.getAliasedSymbol(symbol) : symbol;
     return (aliased.flags & ts.SymbolFlags.Value) !== 0 && this.isModelType(this.checker.getTypeOfSymbolAtLocation(aliased, id));
   }

@@ -232,7 +232,10 @@ export function registrationOf(
     registeredAuthor?: string;
   },
 ): PartRegistration | null {
-  const kind = PART_KINDS[message.messageType];
+  // Own keys only: a type named like an inherited property (`constructor`) is no part.
+  const kind = Object.hasOwn(PART_KINDS, message.messageType)
+    ? PART_KINDS[message.messageType]
+    : undefined;
   if (kind === undefined || message.foreignTurn === true) return null;
   const saidAt = timeOf(message.createdAt);
   if (saidAt === null) return null;

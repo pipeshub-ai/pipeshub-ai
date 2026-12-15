@@ -82,6 +82,8 @@ const BYPASSES: Record<string, string> = {
   b33_sql_concatenated: `export const q = 'DELETE FROM ' + 'conversation.citations WHERE id = $1';`,
   b34_raw_collection_variable: `declare const db: { collection(n: string): { insertOne(a: object): void } };\nconst rows = db.collection('chatSessionMessages');\nrows.insertOne({});`,
   b35_aggregate_out: `declare const db: { collection(n: string): { aggregate(p: object[]): void } };\ndb.collection('other').aggregate([{ $out: 'citations' }]);`,
+  b42_sql_do_block: "export const q = 'DO $$ BEGIN DELETE FROM conversation.chat_messages WHERE id = 1; END $$';",
+  b43_sql_do_language_tagged: "export const q = 'DO LANGUAGE plpgsql $body$ BEGIN UPDATE conversation.chat_sessions SET title = 1; END $body$';",
   b38_sql_truncate_list: `export const q = 'TRUNCATE unrelated_table, conversation.chat_messages';`,
   b39_sql_after_dollar_quote: "export const q = 'SELECT $$\\'$$; DELETE FROM conversation.chat_messages WHERE id = $1';",
   b40_quoted_destructured_key: `import { ChatSession } from ${S};\nconst { 'updateOne': mutate } = ChatSession;\nmutate.call(ChatSession, {}, {});`,
@@ -130,9 +132,6 @@ const REFERENCES_ONLY: Record<string, string> = {
   r03_collection_name_only: `export const name = 'chatSessionMessages';`,
   r04_namespace_only: `export const ns = (db: string) => \`\${db}.chatSessions\`;`,
   r05_barrel_read: `import { ChatSession } from './barrel';\nexport const f = () => ChatSession.findOne({}).lean();`,
-  // A barrel of a barrel: its own inventory entry is required, whatever form the re-export takes (review of #8109).
-  r06_star_barrel: `export * from './barrel';`,
-  r07_namespace_barrel: `export * as models from './barrel';`,
 };
 
 /** Shapes that are not writes: reads, types, comments, other tables, a module path. */
@@ -152,23 +151,24 @@ const NOT_WRITES: Record<string, string> = {
   n13_string_naming_method: `export const s = 'ChatSession.updateOne is not allowed here';`,
   n14_query_merge: `import { ChatSession } from ${S};\nexport const f = () => ChatSession.find({}).merge({ orgId: 'o' }).lean();`,
   n15_sql_comment_only: `export const q = 'SELECT 1 -- then UPDATE conversation.chat_messages SET content = $1';`,
-};
-
-/** Modules that name a model only as a type: no reference, whatever form the re-export takes (review of #8109). */
-const NO_REFERENCES: Record<string, string> = {
-  n01_type_only_barrel_namespace: `import * as utils from './barrel_types';\nexport const x = utils.helper;`,
-  n02_type_only_barrel_star: `export * from './barrel_types';`,
-  n04_type_star_barrel_namespace: `import * as utils from './barrel_type_star';\nexport const x = utils.helper;`,
-  n03_type_only_named: `import { ChatSession, helper } from './barrel_types';\nexport type T = typeof helper;\nexport type M = ChatSession;`,
+  n17_sql_inert_dollar_literal: "export const q = 'SELECT $$DELETE FROM conversation.chat_messages$$ AS text';",
 };
 
 const fixtures = (): Record<string, string> => ({
-  [join(FIX, 'barrel_types.ts')]: `export type { ChatSession } from ${S};\nexport const helper = 1;`,
-  [join(FIX, 'barrel_type_star.ts')]: `export type * from ${S};\nexport const helper = 1;`,
   [join(FIX, 'barrel.ts')]: `export { ChatSession } from ${S};`,
+  [join(FIX, 'type-barrel.ts')]: `export type { ChatSession } from ${S};\nexport const helper = (): number => 1;`,
+  [join(FIX, 'value-barrel.ts')]: `export { ChatSession } from ${S};\nexport const helper = (): number => 1;`,
+  [join(FIX, 'r06_namespace_of_value_barrel.ts')]: `import * as b from './value-barrel';\nexport const f = () => b.helper();\nexport {};\n`,
+  [join(FIX, 'n16_namespace_of_type_barrel.ts')]: `import * as b from './type-barrel';\nexport const f = () => b.helper();\nexport {};\n`,
+  [join(FIX, 'ns-barrel-inner.ts')]: `export * as models from ${S};`,
+  [join(FIX, 'r08_namespace_export_of_namespace_barrel.ts')]: `export * as ns from './ns-barrel-inner';\nexport {};\n`,
+  [join(FIX, 'type-star-barrel.ts')]: `export type * from ${S};\nexport const helper = (): number => 1;`,
+  [join(FIX, 'value-star-barrel.ts')]: `export * from ${S};\nexport const helper = (): number => 1;`,
+  [join(FIX, 'n18_namespace_of_type_star_barrel.ts')]: `import * as b from './type-star-barrel';\nexport const f = () => b.helper();\nexport {};\n`,
+  [join(FIX, 'r07_namespace_of_value_star_barrel.ts')]: `import * as b from './value-star-barrel';\nexport const f = () => b.helper();\nexport {};\n`,
   ...Object.fromEntries(
     // Each a module of its own (`export {}`), so names declared in one do not meet the others' or the DOM's globals.
-    Object.entries({ ...BYPASSES, ...NOT_WRITES, ...REFERENCES_ONLY, ...NO_REFERENCES }).map(([name, text]) => [join(FIX, `${name}.ts`), `${text}\nexport {};\n`]),
+    Object.entries({ ...BYPASSES, ...NOT_WRITES, ...REFERENCES_ONLY }).map(([name, text]) => [join(FIX, `${name}.ts`), `${text}\nexport {};\n`]),
   ),
 });
 
@@ -259,18 +259,23 @@ describe('conversation write seam', function () {
     }
     it('names every table a statement writes, not only its first', () => {
       const writes = analysis.of(join(FIX, 'b34_sql_two_writes.ts')).writes.map((w) => w.what);
-      expect(writes.some((w) => /citations/.test(w)) && writes.some((w) => MESSAGE_ROWS.test(w)), writes.join('; ')).to.equal(true);
+      // Two findings, one per table: a single finding naming the whole statement would not say which tables it writes.
+      expect(writes, writes.join('; ')).to.have.length(2);
+      expect(writes.filter((w) => /citations/.test(w)), 'citations').to.have.length(1);
+      expect(writes.filter((w) => MESSAGE_ROWS.test(w)), 'messages').to.have.length(1);
     });
     for (const name of Object.keys(REFERENCES_ONLY)) {
       it(`finds a reference, and so flags a new module, in ${name}`, () => {
         expect(analysis.of(join(FIX, `${name}.ts`)).references, REFERENCES_ONLY[name]).to.not.be.empty;
       });
     }
-    for (const name of Object.keys(NO_REFERENCES)) {
-      it(`finds no reference in ${name}`, () => {
-        expect(analysis.of(join(FIX, `${name}.ts`)).references).to.be.empty;
-      });
-    }
+    it('a namespace import of a module that re-exports a model is a reference; of one that re-exports only its type, none', () => {
+      expect(analysis.of(join(FIX, 'r06_namespace_of_value_barrel.ts')).references, 'value re-export').to.not.be.empty;
+      expect(analysis.of(join(FIX, 'n16_namespace_of_type_barrel.ts')).references, 'type-only re-export').to.be.empty;
+      expect(analysis.of(join(FIX, 'r07_namespace_of_value_star_barrel.ts')).references, 'value star re-export').to.not.be.empty;
+      expect(analysis.of(join(FIX, 'n18_namespace_of_type_star_barrel.ts')).references, 'type-only star re-export').to.be.empty;
+      expect(analysis.of(join(FIX, 'r08_namespace_export_of_namespace_barrel.ts')).references, 'a namespace of a namespace of the model').to.not.be.empty;
+    });
     for (const name of Object.keys(NOT_WRITES)) {
       it(`finds no write in ${name}`, () => {
         expect(analysis.of(join(FIX, `${name}.ts`)).writes, NOT_WRITES[name]).to.be.empty;

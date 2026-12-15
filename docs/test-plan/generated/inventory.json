@@ -3,7 +3,7 @@
  "componentMap": "docs/test-plan/data/components.json",
  "harnessTestFiles": 2162,
  "claimedTestFiles": 4593,
- "claimedTests": 50223,
+ "claimedTests": 50225,
  "claimedFilesByLevel": {
   "cohesion": 64,
   "component": 41,
@@ -9979,7 +9979,7 @@
    "name": "Governed memory",
    "status": "built, off by default (policy unset)",
    "files": 32,
-   "tests": 286,
+   "tests": 288,
    "filesByLevel": {
     "contract": 2,
     "integration": 6,
@@ -9988,7 +9988,7 @@
    "testsByLevel": {
     "contract": 22,
     "integration": 7,
-    "unit": 257
+    "unit": 259
    },
    "markers": {
     "memory_extraction": 1
@@ -10068,7 +10068,7 @@
      "path": "backend/nodejs/apps/tests/modules/agent-harness/memory-parts.test.ts",
      "level": "unit",
      "markers": [],
-     "tests": 25
+     "tests": 27
     },
     {
      "path": "backend/nodejs/apps/tests/modules/agent-harness/memory-personal-switch.test.ts",
