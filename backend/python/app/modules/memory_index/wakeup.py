@@ -1,6 +1,6 @@
 """The handler of ``Topic.MEMORY_INDEX_EVENTS``: one wake-up, one partition caught up.
 
-A wake-up carries ``{"orgId", "partitionKey"}`` and nothing else; what changed is read from the authority, so a
+A wake-up is a ``StreamMessage`` whose payload is ``{"partitionKey"}`` (the org is the envelope's verified context) and nothing else; what changed is read from the authority, so a
 redelivered or reordered wake-up does the same work again and a lost one is made up by the next wake-up or pass.
 A malformed wake-up can never succeed and is dropped (``NonRetryableError``); a projection failure is logged once and
 raised, so the consumer retries it (messaging AGENTS.md).
@@ -10,6 +10,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
+from app.core.envelope import ctx_of
 from app.core.org_context import for_org
 from app.exceptions.non_retryable import NonRetryableError
 from app.modules.memory_index.items import PartitionKey
@@ -19,6 +20,7 @@ if TYPE_CHECKING:
     import logging
 
     from app.modules.memory_index.projector import MemoryProjector
+    from app.services.messaging.config import StreamMessage
 
 
 class MalformedWakeUp(NonRetryableError):
@@ -26,16 +28,21 @@ class MalformedWakeUp(NonRetryableError):
 
 
 class MemoryWakeUpHandler:
+    """A ``MessageHandler``: called with the consumer's ``StreamMessage``, whose payload is ``{"partitionKey"}``. The org is the
+    message's verified context (``envelope.ctx_of``), never the unsigned ``orgId`` field."""
+
     def __init__(self, projector: MemoryProjector, logger: logging.Logger) -> None:
         self._projector = projector
         self._logger = logger
 
-    async def __call__(self, message: dict) -> bool:
-        org_id = message.get("orgId") if isinstance(message, dict) else None
+    async def __call__(self, message: StreamMessage) -> bool:
+        ctx = ctx_of(message)
+        org_id = getattr(ctx, "org_id", None)
         if not isinstance(org_id, str) or not org_id:
-            raise MalformedWakeUp("a memory wake-up names its org")
+            raise MalformedWakeUp("a memory wake-up carries its org")
+        payload = message.payload if isinstance(message.payload, dict) else {}
         try:
-            partition = PartitionKey.parse(message.get("partitionKey"))
+            partition = PartitionKey.parse(payload.get("partitionKey"))
         except ValueError as e:
             raise MalformedWakeUp("a memory wake-up names a valid partition") from e
         with for_org(org_id, job="memory_projection"):

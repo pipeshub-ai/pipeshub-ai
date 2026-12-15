@@ -24,7 +24,9 @@ async def reset_for_model_change(index: MemoryIndex, registry: CollectionRegistr
         return
     if not org_id:
         raise ValueError("an org-scoped model change names its org")
-    # The generation first: a pass that began before this reset writes a watermark of the old generation, which no read accepts.
+    # Bumped before the deletes (a pass that began earlier writes a watermark of a generation no read accepts) and again after
+    # them (a pass that began during the deletes could otherwise commit a current-looking mark over points they then removed).
     await index.bump_generation(org_id)
     for partition in await index.partitions_held(org_id):
         await index.delete_partition(org_id, partition)
+    await index.bump_generation(org_id)

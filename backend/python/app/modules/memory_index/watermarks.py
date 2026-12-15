@@ -1,8 +1,9 @@
 """Projection watermarks: per partition, the authority ``seq`` the index holds every change up to, and under what.
 
 A watermark is valid only under the collection's current epoch (``CollectionEpochs``: a drop or an install-wide model
-change moves it) and the org's current generation (an org-scoped model change bumps it, ``bump_generation``): a pass that
-began before either moved writes a watermark nobody accepts, so the partition reads as rebuilding until it is reconciled.
+change moves it) and the org's current generation (an org-scoped model change bumps it before and after its deletes,
+``bump_generation``): a pass that began before the last bump is refused at commit, and any mark it got through is of a
+generation no read accepts, so the partition reads as rebuilding until it is reconciled.
 
 Writes are compare-and-set (``ConfigurationService.compare_and_set_config``): two overlapping passes can never move a
 watermark back, and an incremental pass keeps the time of the last full pass (``full_at_ms``), which schedules the next.
@@ -64,10 +65,13 @@ class ProjectionWatermarks:
                 return current + 1
         raise RuntimeError("the memory index generation could not be moved")
 
-    async def advance(self, collection: str, org_id: str, partition: PartitionKey, mark: Watermark, *, full: bool) -> None:
-        """Store ``mark`` unless a stored watermark of the same epoch and generation is already further; never backwards."""
+    async def advance(self, collection: str, org_id: str, partition: PartitionKey, mark: Watermark, *, full: bool) -> bool:
+        """Store ``mark`` unless a stored watermark of the same epoch and generation is already further; never backwards.
+        False, storing nothing, when the org's generation is no longer the mark's (a reset since the pass began)."""
         key = self.key(collection, org_id, partition)
         for _ in range(_CAS_ATTEMPTS):
+            if await self.generation(collection, org_id) != mark.generation:
+                return False
             raw = await self._read(key)
             stored = _parse(raw)
             same = stored is not None and (stored.epoch, stored.generation) == (mark.epoch, mark.generation)
@@ -75,7 +79,7 @@ class ProjectionWatermarks:
             full_at = mark.at_ms if full else (stored.full_at_ms if same else 0)
             value = {"epoch": mark.epoch, "seq": seq, "at": mark.at_ms, "gen": mark.generation, "full": full_at}
             if await self._config.compare_and_set_config(key, raw if raw is not None else None, value):
-                return
+                return True
         raise RuntimeError("the projection watermark could not be written")
 
     async def forget(self, collection: str, org_id: str, partition: PartitionKey) -> None:

@@ -81,7 +81,7 @@ def base_point_id(org_id: str, partition: PartitionKey, item_id: str) -> str:
     return str(uuid.uuid5(_POINT_NAMESPACE, json.dumps([org_id, partition.kind, partition.owner_id, item_id])))
 
 
-def payload_of(org_id: str, item: MemoryItem, fence: Fence, model: str, exact: ExactField) -> dict:
+def payload_of(org_id: str, item: MemoryItem, fence: Fence, model: str | None, exact: ExactField, generation: int = 0) -> dict:
     """The point's payload. ``metadata.orgId`` on every point (stores refuse a write or delete that does not pin it)."""
     metadata = {
         "orgId": org_id,
@@ -93,9 +93,13 @@ def payload_of(org_id: str, item: MemoryItem, fence: Fence, model: str, exact: E
         "scope": item.scope,
         "status": item.status,
         "embedEpoch": fence.token,
-        "embeddingModel": model,
+        # The org's projection generation the point was written under: a point of an older one (a pass that outlived an
+        # org-scoped reset) is not current, and the next full pass writes it again.
+        "memoryGeneration": generation,
         **exact.fields(item.canonical_line),
     }
+    if model:
+        metadata["embeddingModel"] = model
     if item.record_id:
         metadata["recordId"] = item.record_id
     if item.block_id:

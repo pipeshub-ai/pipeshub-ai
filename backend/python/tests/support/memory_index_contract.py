@@ -17,12 +17,13 @@ from typing import TYPE_CHECKING
 
 import pytest
 
-from app.core.org_context import for_org, spawn_detached
+from app.core.org_context import OrgContext, for_org, spawn_detached
 from app.modules.memory_index.index import MemoryIndex, Outcome
 from app.modules.memory_index.items import MemoryItem, PartitionKey
 from app.modules.memory_index.projector import MemoryProjector, PassResult
 from app.modules.memory_index.wakeup import MemoryWakeUpHandler
 from app.modules.memory_index.watermarks import ProjectionWatermarks
+from app.services.messaging.config import StreamMessage
 from app.services.vector_db.collection_epoch import CollectionEpochs
 from app.services.vector_db.collection_manifest import CollectionManifestStore
 from app.services.vector_db.collection_registry import CollectionRegistry
@@ -76,8 +77,18 @@ class _Prefixed(SingleCollectionStrategy):
 class _NoVerify(MemoryProjector):
     """Negative control: check-then-write, no read after the write."""
 
-    async def _verify(self, org_id, partition, written, fence):  # noqa: ANN202
-        return True
+    async def project(self, org_id, partition, item_ids, fence, generation=0):  # noqa: ANN202
+        live = await self._authority.read(org_id, partition, sorted(set(item_ids)))
+        await self._index.delete_items(org_id, partition, [i for i in item_ids if i not in live])
+        await self._write(org_id, list(live.values()), fence, generation)
+        return PassResult(complete=True)
+
+
+class _NoSweep(MemoryProjector):
+    """Negative control: the round without its owner sweep."""
+
+    async def _sweep(self, org_id, held):  # noqa: ANN202
+        return [], 0
 
 
 class _Crash(Exception):
@@ -87,8 +98,16 @@ class _Crash(Exception):
 class _CrashBeforeVerify(MemoryProjector):
     """Writes, then dies before the verify (the kill between upsert and verify)."""
 
-    async def _verify(self, org_id, partition, written, fence):  # noqa: ANN202
+    async def project(self, org_id, partition, item_ids, fence, generation=0):  # noqa: ANN202
+        live = await self._authority.read(org_id, partition, sorted(set(item_ids)))
+        await self._write(org_id, list(live.values()), fence, generation)
         raise _Crash
+
+
+def wake_up(org_id: str, partition: PartitionKey) -> StreamMessage:
+    """A wake-up as the consumer hands it over: the envelope's verified org context, the partition in the payload."""
+    return StreamMessage(eventType="memoryIndexWakeUp", payload={"partitionKey": str(partition)},
+                         org_ctx=OrgContext(org_id, None, "service", "test", "-"))
 
 
 class World:
@@ -185,7 +204,7 @@ class MemoryIndexContract:
 
     async def test_t5_redelivered_and_reordered_wake_ups_converge(self, world: World) -> None:
         handler = MemoryWakeUpHandler(world.projector(), logger)
-        wake = {"orgId": world.org, "partitionKey": str(PERSON)}
+        wake = wake_up(world.org, PERSON)
         for n in range(1, 5):
             world.authority.put(world.org, world.item(PERSON, n))
         await handler(wake)
@@ -193,7 +212,7 @@ class MemoryIndexContract:
         world.authority.erase(world.org, PERSON, "item-3")
         world.authority.put(world.org, world.item(OTHER, 9))
         # out of order, twice, and one for a partition with nothing new
-        for w in (wake, {"orgId": world.org, "partitionKey": str(OTHER)}, wake, wake):
+        for w in (wake, wake_up(world.org, OTHER), wake, wake):
             assert await handler(w) is True
         assert await world.held(PERSON) == world.live(PERSON) == {"item-1": "v1", "item-2": "v2", "item-4": "v1"}
         assert await world.held(OTHER) == world.live(OTHER)
@@ -266,19 +285,17 @@ class MemoryIndexContract:
 
     async def test_t5b_an_erased_owner_with_a_write_in_flight_is_removed_by_the_owner_sweep(self, world: World) -> None:
         await self._owner_erased_mid_write(world)
+        # The round itself: OTHER's full pass is not due (it just ran), so only the sweep can remove it.
         with for_org(world.org, job="test"):
-            gone = await world.projector().sweep(world.org)
-        assert gone == [OTHER]
+            result = await world.projector().reconcile_due(world.org)
+        assert result.swept == 1
         assert await world.held(OTHER) == {}
         assert await world.held(PERSON) == world.live(PERSON)
 
     async def test_t5b_negative_control_without_the_sweep_the_erased_owner_stays(self, world: World) -> None:
         await self._owner_erased_mid_write(world)
-        # reconciliation alone walks only the partitions the authority still has
-        world.clock[0] += 3600.0
         with for_org(world.org, job="test"):
-            for p in await world.authority.partitions(world.org):
-                await world.projector().reconcile(world.org, p)
+            await world.projector(_NoSweep).reconcile_due(world.org)  # the same round, the sweep alone disabled
         assert await world.held(OTHER) != {}, "the oracle must catch a projector with no owner sweep"
 
     async def _owner_erased_mid_write(self, world: World) -> None:
@@ -360,7 +377,7 @@ class MemoryIndexContract:
         base = world.authority.reads
 
         async def remove_after_verify(n: int) -> None:
-            if n == base + 3:  # the read before the landing check: another pass removed the point meanwhile
+            if n == base + 2:  # the verify read: another pass removed the point before the index check
                 with for_org(world.org, job="test"):
                     await world.index.delete_items(world.org, PERSON, ["item-1"])
 
@@ -377,7 +394,7 @@ class MemoryIndexContract:
         base = world.authority.reads
 
         async def keep_removing(n: int) -> None:
-            if n in (base + 3, base + 4):  # both landing checks find the point removed by another pass
+            if n > base and (n - base) % 2 == 0:  # every verify read: another pass removed the point before the index check
                 with for_org(world.org, job="test"):
                     await world.index.delete_items(world.org, PERSON, ["item-2"])
 
@@ -496,7 +513,7 @@ class MemoryIndexContract:
         base = world.authority.reads
 
         async def remove_point(n: int) -> None:
-            if n == base + 3:  # the landing check finds the point removed by another pass
+            if n == base + 2:  # the index check finds the point removed by another pass
                 with for_org(world.org, job="test"):
                     await world.index.delete_items(world.org, PERSON, ["item-1"])
 
@@ -508,8 +525,8 @@ class MemoryIndexContract:
         world.authority.on_read = remove_point
         result = await world.run(world.projector().catch_up(world.org, PERSON))
         world.authority.on_read = None
-        assert result.complete is False
-        assert await world.held(PERSON) == {}
+        assert await world.held(PERSON) == {}           # the rewrite of an item erased during its embed is not kept
+        assert result.complete is True                   # and the pass settled on the erasure
 
     async def test_r3_a_pass_in_flight_across_an_org_reset_cannot_vouch_for_the_emptied_partition(self, world: World) -> None:
         from app.modules.memory_index.model_change import reset_for_model_change
@@ -589,12 +606,108 @@ class MemoryIndexContract:
 
         world.authority.read = read  # type: ignore[method-assign]
         world.authority.put(world.org, world.item(bad, 2))
-        world.clock[0] += 3600.0
-        with for_org(world.org, job="test"):
+        with for_org(world.org, job="test"):  # bad and PERSON due; OTHER's full pass is not, so only the sweep removes it
+            for p in (bad, PERSON):
+                await world.watermarks.forget(world.index.collection, world.org, p)
             result = await world.projector().reconcile_due(world.org)
-        assert result.failed == 1
+        assert (result.failed, result.swept) == (1, 1)
         assert await world.held(OTHER) == {}
         assert await world.held(PERSON) == world.live(PERSON) == {"item-2": "v1"}
+
+    async def test_r4_a_pass_that_commits_while_a_reset_deletes_cannot_vouch_for_the_emptied_partition(self, world: World) -> None:
+        """The pass read the generation after the reset's first bump; the deletes land between its index check and its commit."""
+        from app.modules.memory_index.model_change import reset_for_model_change
+
+        world.authority.put(world.org, world.item(PERSON, 1))
+        await world.run(world.projector().catch_up(world.org, PERSON))
+        world.authority.put(world.org, world.item(PERSON, 2))
+        real_advance = world.watermarks.advance
+        index = world.index
+        real_bump = index.bump_generation
+        bumps: list[int] = []
+
+        async def bump(org_id: str) -> int:
+            n = await real_bump(org_id)
+            bumps.append(n)
+            if len(bumps) == 1:  # the reset's first bump is in: a pass starts now, reading the new generation
+                index.bump_generation = real_bump  # type: ignore[method-assign]
+
+                async def advance_after_the_deletes(collection, org, partition, mark, *, full):  # noqa: ANN202
+                    await world.index.delete_partition(org, partition)    # the reset's delete, between check and commit
+                    return await real_advance(collection, org, partition, mark, full=full)
+
+                world.watermarks.advance = advance_after_the_deletes  # type: ignore[method-assign]
+                await world.projector().catch_up(world.org, PERSON)
+                world.watermarks.advance = real_advance  # type: ignore[method-assign]
+            return n
+
+        index.bump_generation = bump  # type: ignore[method-assign]
+        with for_org(world.org, job="test"):
+            await reset_for_model_change(world.index, world.registry, world.org, org_scoped=True)
+            cov = await world.index.coverage(world.org, PERSON, world.authority.head(world.org, PERSON))
+        index.bump_generation = real_bump  # type: ignore[method-assign]
+        assert await world.held(PERSON) == {}
+        assert cov.outcome is Outcome.INCOMPLETE
+
+    async def test_r4_an_empty_change_feed_still_moves_the_watermark(self, world: World) -> None:
+        world.authority.put(world.org, world.item(PERSON, 1))
+        await world.run(world.projector().catch_up(world.org, PERSON))
+        world.authority.seq[(world.org, PERSON)] += 1  # the partition moved on with nothing for this index (a no-op change)
+        result = await world.run(world.projector().catch_up(world.org, PERSON))
+        with for_org(world.org, job="test"):
+            cov = await world.index.coverage(world.org, PERSON, world.authority.head(world.org, PERSON))
+        assert result.complete is True and cov.outcome is Outcome.COMPLETE
+
+    async def test_r4_a_point_written_under_an_older_generation_is_rewritten_by_the_next_full_pass(self, world: World) -> None:
+        from app.modules.memory_index.model_change import reset_for_model_change
+
+        world.authority.put(world.org, world.item(PERSON, 1))
+        await world.run(world.projector().catch_up(world.org, PERSON))
+        with for_org(world.org, job="test"):
+            await reset_for_model_change(world.index, world.registry, world.org, org_scoped=True)
+            # a pass that began before the reset lands its write afterwards, under the old generation
+            [vector] = await world.embedder.embed(["line 1 v1"])
+            await world.index.upsert(world.org, [world.item(PERSON, 1)], [vector], await world.index.fence(), MODEL, 0)
+            await world.projector().reconcile_due(world.org)
+            held = await world.index.indexed(world.org, PERSON)
+            generation = await world.index.generation(world.org)
+        assert [(h.item_id, h.generation) for h in held] == [("item-1", generation)] and generation > 0
+
+    async def test_r4_an_incomplete_pass_is_not_counted_as_reconciled(self, world: World) -> None:
+        world.authority.put(world.org, world.item(PERSON, 1))
+        versions = iter(f"v{n}" for n in range(2, 20))
+
+        async def keep_moving() -> None:
+            v = next(versions)
+            world.authority.edit(world.org, PERSON, "item-1", version=v, canonical_line=f"line 1 {v}")
+            world.embedder.before_embed = keep_moving
+
+        world.embedder.before_embed = keep_moving
+        with for_org(world.org, job="test"):
+            result = await world.projector().reconcile_due(world.org)
+        world.embedder.before_embed = None
+        assert (result.reconciled, result.incomplete) == (0, 1)
+
+    async def test_r4_one_partition_the_sweep_cannot_delete_does_not_keep_the_others(self, world: World) -> None:
+        first, second = PartitionKey("person", "a-gone"), PartitionKey("person", "b-gone")
+        for p in (first, second):
+            world.authority.put(world.org, world.item(p, 1))
+            await world.run(world.projector().catch_up(world.org, p))
+            world.authority.erase_owner(world.org, p)
+        real = world.index.delete_partition
+
+        async def delete_partition(org_id, partition):  # noqa: ANN202
+            if partition == first:
+                raise RuntimeError("this partition's watermark cannot be deleted")
+            await real(org_id, partition)
+
+        world.index.delete_partition = delete_partition  # type: ignore[method-assign]
+        with for_org(world.org, job="test"):
+            result = await world.projector().reconcile_due(world.org)
+        world.index.delete_partition = real  # type: ignore[method-assign]
+        assert (result.swept, result.sweep_failed) == (1, 1)
+        world_org_held = await world.held(second)
+        assert world_org_held == {} and await world.held(first) != {}
 
     async def test_q4_the_watermark_never_goes_back_after_overlapping_catch_ups(self, world: World) -> None:
         world.authority.put(world.org, world.item(PERSON, 1))
@@ -675,9 +788,9 @@ class MemoryIndexContract:
         await world.run(world.projector().catch_up(world.org, PERSON))
         world.authority.put(world.org, world.item(PERSON, 2))
         before = world.authority.head(world.org, PERSON)
-        edits = iter(("v2", "v3"))
+        edits = iter(f"v{n}" for n in range(2, 12))
 
-        async def keep_moving() -> None:  # the item changes during each of the two writes
+        async def keep_moving() -> None:  # the item changes during every write of the pass
             version = next(edits, None)
             if version:
                 world.authority.edit(world.org, PERSON, "item-2", version=version, canonical_line=f"line 2 {version}")
@@ -804,5 +917,7 @@ class MemoryIndexContract:
         world.authority.put(world.org, world.item(PERSON, 1))
         await world.run(world.projector().catch_up(world.org, PERSON))
         managed = {m.name: (m.collection_type, m.embedding_model) for m in await world.registry.list_managed_collections(fresh=True)}
-        assert managed[world.index.collection] == (CollectionType.MEMORY.value, MODEL)
+        # A store with a space per org keeps the model in each org's space: the shared collection's manifest names none.
+        per_org = getattr(world.service.get_capabilities(), "spaces_per_org", False) is True
+        assert managed[world.index.collection] == (CollectionType.MEMORY.value, None if per_org else MODEL)
 

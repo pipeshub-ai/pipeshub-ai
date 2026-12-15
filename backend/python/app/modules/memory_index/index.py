@@ -67,6 +67,7 @@ class IndexedItem:
     item_id: str
     version: str
     epoch: str
+    generation: int = 0
 
 
 def _pin(org_id: str, partition: PartitionKey, **more: object) -> dict[str, object]:
@@ -90,17 +91,23 @@ class MemoryIndex:
         self._watermarks = watermarks
         self._exact = exact or CanonicalLineOnly()
         self.collection = registry.resolve_write_collection(RecordContext(org_id="", collection_type=CollectionType.MEMORY))
+        # A store with one embedding space per org (pgvector) ties the model to each org's space and refuses a write of another;
+        # the shared collection's manifest then names no model, so one org's model change never relabels every org's memory.
+        self._model_per_org = getattr(vector_db.get_capabilities(), "spaces_per_org", False) is True
 
     # -- generation ------------------------------------------------------------------------------------------
 
     async def ensure(self, org_id: str, dimension: int, model: str) -> None:
         """Create the collection on first use (and its payload indexes), recording the model in the manifest."""
         ctx = RecordContext(
-            org_id=org_id, collection_type=CollectionType.MEMORY, embedding_model=model, embedding_dimension=dimension,
+            org_id=org_id, collection_type=CollectionType.MEMORY, embedding_model=self._fenced_model(model), embedding_dimension=dimension,
         )
         # Outside the caller's org: creating a collection is a deployment-level catalog write (on pgvector a jobs path run under
         # ``org_context.system``, which refuses to start inside an org's scope).
         await spawn_detached(self._registry.ensure_collection(ctx, dimension), name="memory-index-ensure")
+
+    def _fenced_model(self, model: str) -> str | None:
+        return None if self._model_per_org else model
 
     async def fence(self) -> Fence:
         return await self._epochs.capture(self.collection)
@@ -138,18 +145,19 @@ class MemoryIndex:
 
     async def upsert(
         self, org_id: str, items: Sequence[MemoryItem], vectors: Sequence[Sequence[float]], fence: Fence, model: str,
+        generation: int = 0,
     ) -> None:
         if len(items) != len(vectors):
             raise ValueError("one vector per item")
         if not items:
             return
         # Read fresh right before the write: the collection may have been relabelled for another model since it was ensured.
-        await self._registry.check_writer_model(self.collection, model, fence)
+        await self._registry.check_writer_model(self.collection, self._fenced_model(model), fence)
         points = [
             VectorPoint(
                 id=fence.point_id(base_point_id(org_id, item.partition, item.item_id)),
                 dense_vector=list(vector),
-                payload=payload_of(org_id, item, fence, model, self._exact),
+                payload=payload_of(org_id, item, fence, model, self._exact, generation),
             )
             for item, vector in zip(items, vectors, strict=True)
         ]
@@ -196,7 +204,7 @@ class MemoryIndex:
             return []
         await self._db.make_searchable(self.collection)
         flt = await self._db.filter_collection(must=_pin(org_id, partition))
-        fields = [f"metadata.{k}" for k in ("itemId", "itemVersion", "embedEpoch")]
+        fields = [f"metadata.{k}" for k in ("itemId", "itemVersion", "embedEpoch", "memoryGeneration")]
         found: list[IndexedItem] = []
         offset: str | None = None
         while True:
@@ -204,7 +212,9 @@ class MemoryIndex:
             for point in page.points:
                 meta = (point.payload or {}).get("metadata") or {}
                 if meta.get("itemId"):
-                    found.append(IndexedItem(str(meta["itemId"]), str(meta.get("itemVersion") or ""), str(meta.get("embedEpoch") or "")))
+                    gen = meta.get("memoryGeneration")
+                    found.append(IndexedItem(str(meta["itemId"]), str(meta.get("itemVersion") or ""), str(meta.get("embedEpoch") or ""),
+                                             int(gen) if isinstance(gen, (int, float, str)) and str(gen).lstrip("-").isdigit() else 0))
             offset = page.next_offset
             if not offset or not page.points:
                 return found

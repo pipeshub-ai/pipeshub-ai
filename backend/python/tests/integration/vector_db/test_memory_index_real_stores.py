@@ -131,3 +131,36 @@ class TestPgVector(MemoryIndexContract):
         assert await world.held(PERSON) == {}
         world.org = b
         assert await world.held(PERSON) == {"item-1": "v1"}
+
+    async def test_r4_one_orgs_new_model_never_relabels_the_other_orgs_memory(self, world: World) -> None:
+        """pgvector ties the model to each org's space: one org's change must leave another org writing with its own model."""
+        from app.core.org_context import for_org
+        from app.modules.memory_index.index import Outcome
+        from app.modules.memory_index.model_change import reset_for_model_change
+        from tests.support.memory_index_contract import StubEmbedder
+
+        class _OtherModel(StubEmbedder):
+            model = "stub:other"
+
+        a, b = world.org, "b" * 24
+        for org in (a, b):
+            world.org = org
+            world.authority.put(org, world.item(PERSON, 1))
+            await world.run(world.projector().catch_up(org, PERSON))
+        with for_org(a, job="test"):
+            await reset_for_model_change(world.index, world.registry, a, org_scoped=True)
+        old = world.embedder
+        world.embedder = _OtherModel()
+        world.org = a
+        world.authority.put(a, world.item(PERSON, 2))
+        assert (await world.run(world.projector().catch_up(a, PERSON))).complete
+        world.embedder = old
+        world.org = b
+        world.authority.put(b, world.item(PERSON, 2))
+        assert (await world.run(world.projector().catch_up(b, PERSON))).complete
+        for org in (a, b):
+            with for_org(org, job="test"):
+                assert (await world.index.coverage(org, PERSON, world.authority.head(org, PERSON))).outcome is Outcome.COMPLETE
+            world.org = org
+            assert await world.held(PERSON) == world.live(PERSON)
+
