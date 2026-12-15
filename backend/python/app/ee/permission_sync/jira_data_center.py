@@ -193,9 +193,12 @@ class JiraDataCenterPermissionsMixin:
                     "connector owner can access this project's issues in PipesHub."
                 ),
             )
+            # The authenticated account's user key (``/myself``) names it, so after its address passes to another
+            # account this grant reaches only the account the connector signs in as.
             return [Permission(
                 entity_type=EntityType.USER,
                 email=self.creator_email,
+                external_id=self._own_key,
                 type=PermissionType.READ,
             )]
 
@@ -391,6 +394,7 @@ class JiraDataCenterPermissionsMixin:
                             permissions.append(Permission(
                                 entity_type=EntityType.USER,
                                 email=self.creator_email,
+                                external_id=self._own_key,
                                 type=PermissionType.READ,
                             ))
                             self.logger.info(
@@ -425,9 +429,11 @@ class JiraDataCenterPermissionsMixin:
                     listed = (user_by_key or {}).get(holder_param)
                     resolved_email = listed.email if listed else None
                     if resolved_email:
+                        # The user key lets the processor tell a re-used address's new holder from an earlier account.
                         permissions.append(Permission(
                             entity_type=EntityType.USER,
                             email=resolved_email,
+                            external_id=holder_param,
                             type=PermissionType.READ
                         ))
                     else:

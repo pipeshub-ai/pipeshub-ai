@@ -42,6 +42,7 @@ from app.connectors.core.base.connector.failure_notices import (
 from app.connectors.core.base.data_processor.data_source_entities_processor import (
     DataSourceEntitiesProcessor,
 )
+from app.connectors.core.base.data_processor.source_accounts import NOT_SOURCE_ACCOUNTS
 from app.connectors.core.base.data_store.data_store import (
     DataStoreProvider,
     TransactionStore,
@@ -352,6 +353,7 @@ class ZendeskConnector(ZendeskPermissionsMixin, BaseConnector):
             scope,
             created_by,
         )
+        self.source_accounts = data_entities_processor.source_accounts(connector_id)
         self.external_client: ZendeskClient | None = None
         self.data_source: ZendeskDataSource | None = None
         self.base_url: str | None = None
@@ -1011,7 +1013,7 @@ class ZendeskConnector(ZendeskPermissionsMixin, BaseConnector):
                 self.logger.error("Zendesk incremental_tickets omitted tickets")
                 complete = False
                 break
-            self._cache_sideloads(payload)
+            await self._cache_sideloads(payload)
             await self._add_sideloaded_org_members(payload)
             tickets = []
             for ticket in self._extract_list(payload, "tickets"):
@@ -1338,7 +1340,7 @@ class ZendeskConnector(ZendeskPermissionsMixin, BaseConnector):
                 )
                 still_pending.add(ticket_id)
                 continue
-            self._cache_sideloads(response.data)
+            await self._cache_sideloads(response.data)
             # Set aside, it missed whatever grant change the run it failed in made.
             _, _, failed_ids = await self._process_ticket_batch([ticket], replace_grants=True)
             still_pending.update(failed_ids)
@@ -1404,7 +1406,7 @@ class ZendeskConnector(ZendeskPermissionsMixin, BaseConnector):
                 )
                 await self._keep_tickets([missing[ticket_id] for ticket_id in chunk])
                 continue
-            self._cache_sideloads(payload)
+            await self._cache_sideloads(payload)
             await self._add_sideloaded_org_members(payload)
             chunk_set = set(chunk)
             tickets = [ticket for ticket in answered if str(ticket["id"]) in chunk_set]
@@ -2082,7 +2084,7 @@ class ZendeskConnector(ZendeskPermissionsMixin, BaseConnector):
                 self.logger.error("Zendesk incremental_articles omitted articles")
                 complete = False
                 break
-            self._cache_sideloads(payload)
+            await self._cache_sideloads(payload)
             page_articles = self._extract_list(payload, "articles")
             for article in page_articles:
                 article_id = article.get("id")
@@ -3403,7 +3405,7 @@ class ZendeskConnector(ZendeskPermissionsMixin, BaseConnector):
                 )
                 return results, False
             # Sideloads ride in the same payload; dropped, authors render as raw ids.
-            self._cache_sideloads(response.data)
+            await self._cache_sideloads(response.data)
             items = self._extract_list(response.data, key)
             if not items:
                 break
@@ -3479,14 +3481,28 @@ class ZendeskConnector(ZendeskPermissionsMixin, BaseConnector):
             return payload[key]
         return {}
 
-    def _cache_sideloads(self, payload: dict[str, Any]) -> None:
+    async def _cache_sideloads(self, payload: dict[str, Any]) -> None:
+        end_users: list[tuple[str, str]] = []
         for user in self._extract_list(payload, "users"):
             if user.get("id") is not None:
                 key = str(user["id"])
                 self._sideloaded_users[key] = user
                 self._sideloaded_users.move_to_end(key)
+                if (user.get("role") == "end-user" and user.get("email") and user.get("active") is not False
+                        and not user.get("suspended")):
+                    end_users.append((user["email"], key))
         while len(self._sideloaded_users) > SIDELOADED_USER_CACHE_SIZE:
             self._sideloaded_users.popitem(last=False)
+        # End users are never listed (STAFF_ROLES), yet a ticket grants them by address and id. Each one a page
+        # names goes through the address check before its grants are written, so an address that passed to another
+        # account (Zendesk keeps a deleted user's tickets: active is "false if the user has been deleted",
+        # https://developer.zendesk.com/api-reference/ticketing/users/users/) loses the earlier account's grants.
+        # A deleted or suspended user is granted nothing, so it is left out and never takes an address back.
+        # shortcut: the check's saved state grows with every end user a page names; on a desk with millions of
+        # end users its buckets grow large. Upgrade by keeping that state in a table.
+        if (end_users and self.connector_name not in NOT_SOURCE_ACCOUNTS
+                and not await self.source_accounts.before_grants(end_users)):
+            raise RuntimeError("The stored users could not be read; this page's grants are not written this run")
         for group in self._extract_list(payload, "groups"):
             if group.get("id") is not None and not group.get("deleted"):
                 self._group_id_to_data[str(group["id"])] = group

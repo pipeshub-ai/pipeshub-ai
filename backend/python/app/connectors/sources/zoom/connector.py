@@ -993,6 +993,7 @@ class ZoomConnector(ZoomPermissionsMixin, BaseConnector):
                     meeting_detail=meeting_detail,
                     encoded_uuid=encoded_uuid,
                     host_email=host_email,
+                    host_user_id=host_user_id,
                 )
                 if not grants_read or meeting_detail is None:
                     # Only some of the meeting's grants were read, so add them and
@@ -1085,8 +1086,10 @@ class ZoomConnector(ZoomPermissionsMixin, BaseConnector):
         )
         perms: list[Permission] = []
         if email:
+            # By the Zoom user id users are listed with, so the account holding a re-used address gets its own group.
             perms.append(Permission(
                 email=email,
+                external_id=user_id or None,
                 type=PermissionType.OWNER,
                 entity_type=EntityType.USER,
             ))

@@ -91,6 +91,42 @@ _PERMISSION = {
 }
 
 
+def member_grant_id(user: object) -> str | None:
+    """The id a member's grant names: the team member id users are listed with, so the account holding a re-used address
+    now gets its own grants. Sharing's UserInfo carries it beside account_id: "team_member_id String? The team member ID
+    of the shared folder member. Only present if same_team is true."
+    (https://github.com/dropbox/dropbox-api-spec/blob/master/sharing_folders.stone, struct UserInfo). A member outside
+    the team keeps its account_id."""
+    team_member_id = getattr(user, "team_member_id", None)
+    if isinstance(team_member_id, str) and team_member_id:
+        return team_member_id
+    account_id = getattr(user, "account_id", None)
+    return account_id if isinstance(account_id, str) and account_id else None
+
+
+def outside_members(memberships: Iterable) -> list[tuple[str, str]]:
+    """``(address, account_id)`` of the members outside the team. They are never listed, so the grants that name them
+    pass them through the account check first (``UserInfo.account_id``, "The account ID of the user.",
+    sharing_folders.stone)."""
+    out = []
+    for membership in memberships:
+        user = getattr(membership, "user", None)
+        email = getattr(user, "email", None)
+        account_id = getattr(user, "account_id", None)
+        if (isinstance(email, str) and email and not email.endswith("#") and isinstance(account_id, str)
+                and account_id and member_grant_id(user) == account_id):
+            out.append((email, account_id))
+    return out
+
+
+def event_member_id(user: object) -> str | None:
+    """The team member an event-log user names, when it names one: "team_member_id ... Team member ID. Might be missing
+    due to historical data gap." (https://github.com/dropbox/dropbox-api-spec/blob/master/team_log_generated.stone,
+    struct TeamMemberLogInfo). Without it, a change at a re-used address fails closed."""
+    team_member_id = getattr(user, "team_member_id", None)
+    return team_member_id if isinstance(team_member_id, str) and team_member_id else None
+
+
 def folder_grants(users: Iterable, groups: Iterable, invitees: Iterable) -> list[Permission]:
     """A shared folder's own members as grants. Members it inherits stay on the parent folder."""
     grants: list[Permission] = []
@@ -100,7 +136,7 @@ def folder_grants(users: Iterable, groups: Iterable, invitees: Iterable) -> list
         level = _permission(membership)
         if getattr(membership, "is_inherited", False) is True or not email or email.endswith("#") or level is None:
             continue
-        grants.append(Permission(external_id=user.account_id, email=email, type=level, entity_type=EntityType.USER))
+        grants.append(Permission(external_id=member_grant_id(user), email=email, type=level, entity_type=EntityType.USER))
     for membership in groups:
         level = _permission(membership)
         if getattr(membership, "is_inherited", False) is True or level is None:
@@ -128,6 +164,16 @@ class DropboxPermissionsMixin:
         empty, not None: None is this connector's "could not read", which reports every file and shared folder as a
         part of the run that failed."""
         return await self.data_entities_processor.skips_permission_writes(self.connector_id)
+
+    async def _check_outside_members(self, memberships: Iterable, what: str) -> None:
+        """Members outside the team go through the account check before the grants naming them are written, so their
+        address passing to another Dropbox account takes the earlier account's grants away. Raises when the stored
+        users could not be read: the item keeps the grants it has."""
+        outside = outside_members(memberships)
+        if not outside or await self._copies_no_source_access():
+            return
+        if not await self.source_accounts.before_grants(outside):
+            raise RuntimeError(f"The stored users could not be read; {what} keeps its grants")
 
     async def _convert_dropbox_permissions_to_permissions(
         self,
@@ -218,7 +264,7 @@ class DropboxPermissionsMixin:
                         continue
 
                     permissions.append(Permission(
-                        external_id=user_info.account_id,
+                        external_id=member_grant_id(user_info),
                         email=email,
                         type=permission_type,
                         entity_type=EntityType.USER
@@ -257,6 +303,7 @@ class DropboxPermissionsMixin:
                         entity_type=EntityType.USER,
                     ))
 
+            await self._check_outside_members(getattr(members_result.data, "users", None) or [], file_or_folder_id)
         except Exception as e:
             self.logger.warning(f"Error converting Dropbox permissions for {file_or_folder_id}: {type(e).__name__}")
             return None
@@ -286,6 +333,7 @@ class DropboxPermissionsMixin:
             groups.extend(response.data.groups)
             invitees.extend(response.data.invitees)
             cursor = _next_cursor(response.data)
+        await self._check_outside_members(users, f"shared folder {folder_id}")
         return folder_grants(users, groups, invitees)
 
     async def _sync_user_groups(self) -> None:
@@ -539,7 +587,7 @@ class DropboxPermissionsMixin:
 
     async def _handle_group_membership_event(self, event: TeamEvent, event_type: str) -> None:
         group_id, group_name = None, None
-        member_email, member_account_id = None, None
+        member_email, member_account_id, member_id = None, None, None
 
         # 1. Extract common information (group and user details)
         try:
@@ -552,6 +600,7 @@ class DropboxPermissionsMixin:
                     user_info = participant.get_user()
                     member_email = user_info.email
                     member_account_id = getattr(user_info, 'account_id', None)
+                    member_id = event_member_id(user_info)
         except Exception as e:
             log_unexpected(self.logger, f"Failed to parse participants for event {event_type}: {type(e).__name__}", e)
             return
@@ -574,7 +623,8 @@ class DropboxPermissionsMixin:
                 external_group_id=group_id,
                 user_email=member_email,
                 permission_type=permission_type,
-                connector_id=self.connector_id
+                connector_id=self.connector_id,
+                source_user_id=member_id,
             )
 
         elif event_type == "group_remove_member":
@@ -780,6 +830,7 @@ class DropboxPermissionsMixin:
         group_name = None
         user_email = None
         user_account_id = None
+        member_id = None
 
         for participant in event.participants:
             if participant.is_group():
@@ -790,6 +841,7 @@ class DropboxPermissionsMixin:
                 user_info = participant.get_user()
                 user_email = user_info.email
                 user_account_id = getattr(user_info, 'account_id', None)
+                member_id = event_member_id(user_info)
 
         # Extract new role from event details
         new_is_owner = None
@@ -824,7 +876,7 @@ class DropboxPermissionsMixin:
 
         try:
             success = await self._update_user_group_permission(
-                group_id, user_email, new_permission_type
+                group_id, user_email, new_permission_type, member_id
             )
 
             if success:
@@ -844,14 +896,22 @@ class DropboxPermissionsMixin:
         self,
         group_id: str,
         user_email: str,
-        new_permission_type: PermissionType
+        new_permission_type: PermissionType,
+        member_id: str | None = None,
     ) -> bool:
-        """Update a user's permission level within a group."""
+        """Update a user's permission level within a group. ``member_id`` is the team member the event names: at an
+        address another account held before, only the account holding it now is updated."""
         try:
             user = await self.data_entities_processor.get_user_by_email(user_email)
             if not user:
                 self.logger.warning(
                     "Cannot update group permission: no user has the member's email"
+                )
+                return False
+            await self.source_accounts.ensure_loaded([user_email])
+            if not self.source_accounts.admits(user_email, member_id):
+                self.logger.info(
+                    "Skipped a group role change for user %s: the event names an earlier account of the address", user.id
                 )
                 return False
 
