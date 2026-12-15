@@ -11752,6 +11752,7 @@
       "action": "开启邮件"
     },
     "held": "你的问题已保存：“{{question}}”",
+    "ready": "可以提问了",
     "askAdmin": "只有工作区管理员可以设置。",
     "askAgain": "立即提问",
     "dismiss": "关闭"

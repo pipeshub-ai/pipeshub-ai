@@ -247,16 +247,19 @@ export function ChatInputWrapper() {
   };
 
   // A held question goes out the way a typed one does: behind what already waits, after a compare choice.
-  const askHeldAgain = ({ slotId, question, attachments }: HeldQuestion): boolean => {
+  const askHeldAgain = (held: HeldQuestion): boolean => {
+    const { slotId, question, attachments, mentionIds } = held;
     const slot = useChatStore.getState().slots[slotId];
     if (!slot) return false;
-    if (queueSends && shouldQueueSend(slot)) return queueSend(slotId, { query: question, attachments });
+    if (queueSends && shouldQueueSend(slot)) return queueSend(slotId, { query: question, attachments, ...(mentionIds ? { mentionIds } : {}) });
+    // Without the queue, a send over a running answer would cut it off: the card keeps the question.
+    if (slot.isStreaming) return false;
     const settling = settleBeforeSend(slotId);
     if (settling) {
-      void settling.then(() => askHeldAgain({ slotId, question, attachments }));
+      void settling.then(() => askHeldAgain(held));
       return true;
     }
-    const request = buildStreamChatRequestForSlot(slotId, question);
+    const request = buildStreamChatRequestForSlot(slotId, question, undefined, undefined, mentionIds ? { mentionIds } : undefined);
     if (!request) return false;
     if (attachments?.length) request.attachments = attachments;
     void streamMessageForSlot(slotId, question, request);

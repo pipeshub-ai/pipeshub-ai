@@ -13,18 +13,22 @@ export interface HeldQuestion {
   slotId: string;
   question: string;
   attachments?: AttachmentRef[];
+  /** Sources the question names with `@`: they scope it when it is asked again. */
+  mentionIds?: string[];
 }
 
 interface SetupRequiredState {
   /** Empty when nothing is waiting on setup. */
   missing: SetupKind[];
   held: HeldQuestion | null;
+  /** The last refusal was the held question itself, so its card belongs to that chat, not to other pages. */
+  fromChat: boolean;
   /** Mounted chat composers. While one is on screen the card sits above it; otherwise it floats. */
   composers: number;
   /** `held` is kept when the same question is refused again. */
   show: (missing: readonly SetupKind[], held?: HeldQuestion | null) => void;
   dismiss: () => void;
-  /** A settings save set these up. A held question keeps the card, so it can still be asked. */
+  /** A settings save set these up. A held question keeps the card, to be asked from there. */
   resolve: (kinds: readonly SetupKind[]) => void;
   /** Counts one composer. Returns the unregister function. */
   registerComposer: () => () => void;
@@ -37,12 +41,13 @@ interface SetupRequiredState {
 export const useSetupRequiredStore = create<SetupRequiredState>((set) => ({
   missing: [],
   held: null,
+  fromChat: false,
   composers: 0,
   show: (missing, held) =>
-    set((s) => ({ missing: [...missing], held: held === undefined ? s.held : held })),
-  dismiss: () => set({ missing: [], held: null }),
+    set((s) => ({ missing: [...missing], held: held === undefined ? s.held : held, fromChat: Boolean(held) })),
+  dismiss: () => set({ missing: [], held: null, fromChat: false }),
   resolve: (kinds) =>
-    set((s) => (s.held ? s : { missing: s.missing.filter((k) => !kinds.includes(k)) })),
+    set((s) => ({ missing: s.missing.filter((k) => !kinds.includes(k)) })),
   registerComposer: () => {
     set((s) => ({ composers: s.composers + 1 }));
     let registered = true;

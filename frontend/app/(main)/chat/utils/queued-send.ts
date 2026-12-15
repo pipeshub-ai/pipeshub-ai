@@ -156,9 +156,20 @@ export function retryQueued(slotId: string, id: string): void {
   );
 }
 
-/** A question the setup card lets go of waits above the box, with its files, instead of being lost. */
-export function keepHeldQuestion({ slotId, question, attachments }: HeldQuestion): void {
-  if (queueSend(slotId, { query: question, attachments })) holdQueue(slotId);
+/**
+ * A question the setup card lets go of waits above the box, with its files, instead of being lost: first in line,
+ * since it was asked before what waits, and even when the queue is full.
+ */
+export function keepHeldQuestion({ slotId, question, attachments, mentionIds }: HeldQuestion): void {
+  if (!slotOf(slotId)) return;
+  requeueFirst(slotId, {
+    query: question,
+    ...(attachments?.length ? { attachments } : {}),
+    ...(mentionIds?.length ? { mentionIds } : {}),
+    clientMessageId: newQueuedId(),
+    queuedAt: Date.now(),
+  });
+  holdQueue(slotId);
 }
 
 /**
@@ -227,7 +238,8 @@ export function heldSendsOf(conversationId: string): QueuedSend[] {
     const raw = tabStorage()?.getItem(HELD_PREFIX + conversationId);
     const held: unknown = raw ? JSON.parse(raw) : null;
     const list = Array.isArray(held) ? held : held ? [held] : [];
-    return list.filter(isHeld).slice(0, MAX_QUEUED_SENDS);
+    // One past the cap: a held question is kept even when the queue is full.
+    return list.filter(isHeld).slice(0, MAX_QUEUED_SENDS + 1);
   } catch {
     return [];
   }
