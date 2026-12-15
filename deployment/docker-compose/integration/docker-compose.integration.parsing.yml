@@ -30,6 +30,8 @@ services:
     environment:
       - PIPESHUB_ROLE=parsing
       - PARSING_SERVICE_PORT=8092
+      # No Node API here: the Node-served endpoints (storage, the paid-result cache) follow the app container's.
+      - PIPESHUB_NODE_ENDPOINT=http://pipeshub-ai:3000
       - ENABLE_PDFPLUMBER_PROCESSOR=true
       - PDF_DOCLING_MAX_PAGES=${PDF_DOCLING_MAX_PAGES:-30}
       - PDF_PAGE_OCR_MAX_PAGES=${PDF_PAGE_OCR_MAX_PAGES:-25}

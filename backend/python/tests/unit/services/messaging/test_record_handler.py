@@ -49,6 +49,7 @@ from app.services.messaging.kafka.handlers.record import (
 )
 from app.services.vector_db.rebuild_state import PHASE_FAILED, PHASE_READY
 from app.utils import indexing_timing, user_errors
+from app.utils.user_errors import CONNECTOR_OFF
 from tests.support.record_handler import make_record_handler
 from tests.support.settle import settle
 from tests.unit.attempt_start import attempt_start_via
@@ -3052,6 +3053,97 @@ class TestConnectorActiveCheck:
 
         assert len(events) == 2
         gp.update_node.assert_awaited()
+
+    async def _run_on_active_connector(
+        self, record_fields: dict, connector_config: object = None, payload_fields: dict | None = None,
+    ) -> MagicMock:
+        handler = _make_handler()
+        # The connector's saved config; an exception is a failed read.
+        handler.config_service.get_config = AsyncMock(
+            side_effect=connector_config if isinstance(connector_config, Exception) else None,
+            return_value=connector_config or {},
+        )
+        handler._trigger_next_queued_duplicate = AsyncMock()
+        self.trigger_next = handler._trigger_next_queued_duplicate
+        gp = handler.event_processor.graph_provider
+        record = {
+            "_key": "r1",
+            "virtualRecordId": "vr1",
+            "connectorId": "conn-1",
+            "origin": OriginTypes.CONNECTOR.value,
+            "mimeType": "application/pdf",
+            **record_fields,
+        }
+        connector_instance = {"_key": "conn-1", "isActive": True}
+        gp.get_document = AsyncMock(side_effect=lambda *a, **k: record if a[1] == CollectionNames.RECORDS.value else connector_instance)
+        gp.update_queued_duplicates_status = AsyncMock(return_value=0)
+        ep = handler.event_processor
+        ep.on_event = MagicMock(return_value=_async_gen_events([
+            {"event": "parsing_complete", "data": {"record_id": "r1"}},
+            {"event": "indexing_complete", "data": {"record_id": "r1"}},
+        ]))
+        payload = {"recordId": "r1", "orgId": "org-1", "mimeType": "application/pdf", "extension": "pdf",
+                   "signedUrl": "https://example.com/file.pdf", **(payload_fields or {})}
+        with patch.object(handler, "_download_from_signed_url", new_callable=AsyncMock, return_value=b"file content"):
+            events = await _collect_events(handler, EventTypes.NEW_RECORD.value, payload)
+        assert [e.event for e in events] == ["parsing_complete", "indexing_complete"]
+        return ep.on_event
+
+    @pytest.mark.asyncio
+    async def test_a_queued_event_is_not_indexed_after_automatic_indexing_was_turned_off(self) -> None:
+        on_event = await self._run_on_active_connector({"indexingStatus": ProgressStatus.AUTO_INDEX_OFF.value})
+        on_event.assert_not_called()
+        # Its queued copies get their own turn: the finally block releases none from AUTO_INDEX_OFF.
+        self.trigger_next.assert_awaited_once()
+
+    @pytest.mark.asyncio
+    async def test_a_record_parked_while_its_connector_was_off_is_still_indexed(self) -> None:
+        on_event = await self._run_on_active_connector(
+            {"indexingStatus": ProgressStatus.AUTO_INDEX_OFF.value, "reason": CONNECTOR_OFF}
+        )
+        on_event.assert_called_once()
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("connector_config", [
+        {"filters": {"indexing": {"values": {"enable_manual_sync": {
+            "key": "enable_manual_sync", "type": "boolean", "operator": "is", "value": True,
+        }}}}},
+        RuntimeError("config store down"),
+    ], ids=["manual", "unreadable"])
+    async def test_a_record_parked_while_off_is_not_indexed_while_its_connector_waits_for_manual_indexing(
+        self, connector_config: object,
+    ) -> None:
+        # The stranded sweep is on: it sends the record again once the mode reads (the sweep-off case is below).
+        with patch.object(type(record_module.messaging_env), "stranded_record_republish_after_seconds",
+                          new_callable=PropertyMock, return_value=3600):
+            on_event = await self._run_on_active_connector(
+                {"indexingStatus": ProgressStatus.AUTO_INDEX_OFF.value, "reason": CONNECTOR_OFF}, connector_config,
+            )
+        on_event.assert_not_called()
+
+    @pytest.mark.asyncio
+    async def test_a_record_parked_while_off_is_indexed_on_an_unreadable_mode_when_the_stranded_sweep_is_off(self) -> None:
+        # Nothing would send it again: the turn-on re-queue marks it QUEUED after it publishes.
+        with patch.object(type(record_module.messaging_env), "stranded_record_republish_after_seconds",
+                          new_callable=PropertyMock, return_value=0):
+            on_event = await self._run_on_active_connector(
+                {"indexingStatus": ProgressStatus.AUTO_INDEX_OFF.value, "reason": CONNECTOR_OFF},
+                RuntimeError("config store down"),
+            )
+        on_event.assert_called_once()
+
+    @pytest.mark.asyncio
+    async def test_an_event_the_turn_on_sent_on_an_unread_mode_is_indexed_even_when_the_mode_now_reads_manual(self) -> None:
+        # The turn-on could not read the mode (sweep off) and sent it as automatic, then marks it QUEUED: held for a
+        # manual index here, it would stay QUEUED with no event left to send it.
+        manual = {"filters": {"indexing": {"values": {"enable_manual_sync": {
+            "key": "enable_manual_sync", "type": "boolean", "operator": "is", "value": True,
+        }}}}}
+        on_event = await self._run_on_active_connector(
+            {"indexingStatus": ProgressStatus.AUTO_INDEX_OFF.value, "reason": CONNECTOR_OFF}, manual,
+            payload_fields={"indexingModeUnread": True},
+        )
+        on_event.assert_called_once()
 
     @pytest.mark.asyncio
     async def test_connector_active_proceeds_normally(self):
