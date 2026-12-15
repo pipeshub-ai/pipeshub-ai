@@ -713,11 +713,16 @@ def _split_top_level(expr: str, op: str) -> list[str]:
 
 
 def _strip_outer_parens(expr: str) -> str:
+    # The same quote rule as _split_top_level (`''` toggles twice): a `(` or `)` inside a string literal is text, or
+    # `(guard && '(') || (true && ')')` would lose its outer parentheses and hide the top-level `||` from the split.
     while expr.startswith("(") and expr.endswith(")"):
-        depth = 0
+        depth, quoted = 0, False
         for i, ch in enumerate(expr):
-            depth += ch == "("
-            depth -= ch == ")"
+            if ch == "'":
+                quoted = not quoted
+            elif not quoted:
+                depth += ch == "("
+                depth -= ch == ")"
             if depth == 0 and i < len(expr) - 1:
                 return expr
         expr = expr[1:-1].strip()
@@ -2066,6 +2071,27 @@ class TestPinnedPrivilegedWorkflows(unittest.TestCase):
             with self.subTest(allowed=field):
                 self.assertTrue(self._merged(self.MERGED.replace(
                     title, f"pull_title: ${{{{ github.event.pull_request.{field} }}}}")))
+
+    def test_a_quoted_parenthesis_does_not_hide_an_unguarded_branch(self) -> None:
+        condition = (
+            "    if: >-\n      github.event.pull_request.merged == true &&\n"
+            "      (github.event.action == 'closed' || startsWith(github.event.label.name, 'backport '))\n"
+        )
+        self.assertIn(condition, self.MERGED)
+        for unguarded in ("(github.event.pull_request.merged == true && '(' == '(') || (true)",
+                          "(github.event.pull_request.merged == true && '(') || (true && ')')",
+                          "(github.event.pull_request.merged == true && 'it''s (') || (true && ')')"):
+            with self.subTest(unguarded=unguarded):
+                self.assertFalse(self._merged(self.MERGED.replace(condition, f"    if: {unguarded}\n")))
+        for guarded in ("(github.event.pull_request.merged == true && startsWith(github.event.label.name, '('))",
+                        "(github.event.pull_request.merged == true)"):
+            with self.subTest(guarded=guarded):
+                self.assertTrue(self._merged(self.MERGED.replace(condition, f"    if: {guarded}\n")))
+
+    def test_a_quoted_parenthesis_does_not_hide_a_branch_without_the_fork_guard(self) -> None:
+        guard = "github.event.pull_request.head.repo.full_name == github.repository"
+        self.assertTrue(_admits_forks({"if": f"({guard} && '(') || (true && ')')"}, UNTRUSTED_PULL_REQUEST_EVENTS))
+        self.assertFalse(_admits_forks({"if": f"({guard} && contains('(x)', 'x'))"}, UNTRUSTED_PULL_REQUEST_EVENTS))
 
     def test_a_runner_shell_job_key_or_action_this_cannot_vouch_for_is_not_exempt(self) -> None:
         for label, old, new in (
