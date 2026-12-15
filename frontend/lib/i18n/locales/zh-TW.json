@@ -4183,6 +4183,7 @@
         "saveSuccessDescription": "您日後仍可變更此限制",
         "languageSaveSuccess": "回覆語言已儲存",
         "languageSaveSuccessDescription": "從下一則訊息起，新的回答將使用該語言",
+        "saveWarning": "已儲存，但有一則警告",
         "saveError": "更新實驗室設定失敗",
         "discardSuccess": "已捨棄編輯",
         "discardSuccessDescription": "您的變更已還原"

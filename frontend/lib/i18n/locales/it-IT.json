@@ -4283,6 +4283,7 @@
         "saveSuccessDescription": "Puoi modificare il limite in futuro",
         "languageSaveSuccess": "Lingua delle risposte salvata",
         "languageSaveSuccessDescription": "Le nuove risposte la useranno dal prossimo messaggio",
+        "saveWarning": "Salvato, con un avviso",
         "saveError": "Impossibile aggiornare le impostazioni di Labs",
         "discardSuccess": "Modifiche scartate",
         "discardSuccessDescription": "Le tue modifiche sono state annullate"

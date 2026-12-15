@@ -4106,6 +4106,7 @@
         "saveSuccessDescription": "Sie können das Limit später ändern",
         "languageSaveSuccess": "Antwortsprache gespeichert",
         "languageSaveSuccessDescription": "Neue Antworten verwenden sie ab der nächsten Nachricht",
+        "saveWarning": "Gespeichert, mit einer Warnung",
         "saveError": "Labs-Einstellungen konnten nicht aktualisiert werden",
         "discardSuccess": "Änderungen verworfen",
         "discardSuccessDescription": "Ihre Änderungen wurden zurückgesetzt"
