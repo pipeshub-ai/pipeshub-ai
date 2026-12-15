@@ -246,10 +246,28 @@ export function resolveStorageS3ForcePathStyle(): boolean {
   return value === 'true' || value === '1';
 }
 
+/**
+ * Where the client sends requests: the storage endpoint (`resolveStorageS3Endpoint`,
+ * unset on AWS) and whether the bucket goes in the path instead of the host name.
+ * The storage adapter builds and parses object URLs from the same values, so a
+ * URL it saves names the object the client reads.
+ */
+export function s3Addressing(forcePathStyle?: boolean): {
+  endpoint: string | undefined;
+  forcePathStyle: boolean;
+} {
+  return {
+    // Without its trailing slash (resolveStorageS3Endpoint strips it): the SDK
+    // would put `<base>//<key>` in a virtual-hosted URL, a key the adapter's
+    // own URLs do not name.
+    endpoint: resolveStorageS3Endpoint(),
+    forcePathStyle:
+      forcePathStyle === true || resolveStorageS3ForcePathStyle(),
+  };
+}
+
 export function createS3Service(config: S3ServiceConfig): S3Service {
-  const endpoint = resolveStorageS3Endpoint();
-  const forcePathStyle =
-    config.forcePathStyle === true || resolveStorageS3ForcePathStyle();
+  const { endpoint, forcePathStyle } = s3Addressing(config.forcePathStyle);
   const accessKeyId = nonEmpty(config.accessKeyId);
   const secretAccessKey = nonEmpty(config.secretAccessKey);
   const client = new S3Client({
