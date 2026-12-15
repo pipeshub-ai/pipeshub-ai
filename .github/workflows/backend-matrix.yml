@@ -131,6 +131,11 @@ on:
       - 'backend/python/app/modules/retrieval/people_lookup.py'
       - 'backend/python/app/api/routes/entity_tools.py'
       - 'backend/python/tests/integration/coordination/**'
+      # The boot resume claim, whose real-Redis tests are in tests/integration/coordination.
+      - 'backend/python/app/connectors/core/sync/resume_claim.py'
+      - 'backend/python/app/connectors/core/sync/sync_runner.py'
+      - 'backend/python/app/connectors/core/factory/connector_factory.py'
+      - 'backend/python/app/connectors_main.py'
       - 'backend/python/tests/support/membership_*.py'
       - 'backend/python/tests/integration/kv/**'
       # Where real-graph tests live.
@@ -400,7 +405,7 @@ jobs:
           - suite: vector
             backend: redis
             compose: integration/docker-compose.integration.vector-db.yml
-            services: redis-vector-it redis-coordination-it
+            services: redis-vector-it redis-coordination-it redis-coordination-floor-it
             # tests/integration/coordination: the membership token on this Redis (its file names carry "redis", which `-k` selects)
             tests: tests/integration/vector_db tests/integration/test_multimodal_indexing.py tests/integration/coordination
             select: redis
@@ -535,6 +540,8 @@ jobs:
       # The coordination tests (membership token) run on a Redis of their own, redis-coordination-it (host port 6401): they change its
       # memory limit and eviction policy. COORDINATION_REDIS_DISPOSABLE says the server may be changed and emptied of the test's keys.
       REDIS_RUNTIME_TEST_URL: localhost:6401
+      # The oldest supported Redis (6.2), redis-coordination-floor-it: the boot resume claim's scripts run on it too.
+      REDIS_FLOOR_TEST_URL: localhost:6402
       COORDINATION_REDIS_DISPOSABLE: '1'
 
     steps:
@@ -619,7 +626,10 @@ jobs:
           # The people filter's generated worlds: 3 per pull request, 200 fresh ones each night.
           # A stress test skips unless asked for, and a skip fails the next step: test_people_lookup_real_backends.py::test_broad_prefix_at_scale is one.
           if [ "$GITHUB_EVENT_NAME" = schedule ]; then export PEOPLE_WORLD_SEEDS=200 PEOPLE_WORLD_SEED_BASE=$((GITHUB_RUN_ID % 1000000)); fi
-          pytest $TESTS -m "integration and not redis_restart and not stress" -k "$SELECT" -v -rs --timeout=300 --junitxml="$REPORT"
+          # The boot-resume lapse test (marker resume_gate, ~5 min per server) runs on the nightly schedule only.
+          GATE_LANE=" and not resume_gate"
+          if [ "$GITHUB_EVENT_NAME" = schedule ]; then GATE_LANE=""; fi
+          pytest $TESTS -m "integration and not redis_restart and not stress${GATE_LANE}" -k "$SELECT" -v -rs --timeout=300 --junitxml="$REPORT"
 
       - name: Fail if anything skipped
         if: env.SUITE_RUNS == 'true'

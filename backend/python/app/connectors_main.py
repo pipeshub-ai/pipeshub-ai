@@ -66,6 +66,7 @@ from app.connectors.core.sync.sync_coordinator import (
     set_coordinator,
 )
 from app.connectors.core.sync.sync_dispatcher import (
+    SubmitResult,
     SyncSpec,
     get_dispatcher,
     set_dispatcher,
@@ -120,6 +121,7 @@ from app.services.messaging.config import (
 from app.services.messaging.kafka.utils.utils import KafkaUtils
 from app.services.messaging.messaging_factory import MessagingFactory
 from app.services.messaging.utils import MessagingUtils
+from app.connectors.core.sync.resume_claim import OWED_ALWAYS, Claim, ResumeClaim, ResumeClaimStore, StartOutcome
 from app.telemetry.flag import telemetry_enabled  # noqa: E402 - like the imports around it, after set_service_suffix()
 from app.telemetry.modules.connector_metrics import set_connector_active
 from app.telemetry.setup import setup_telemetry
@@ -325,14 +327,10 @@ async def _reset_org_stale_sync_state(graph_provider: IGraphDBProvider, logger: 
                 # The summary there is the run before it; left next to this
                 # outcome, the two read as one run.
                 ConnectorStateKeys.LAST_SYNC_SUMMARY: None,
-                **(
-                    {
-                        ConnectorStateKeys.PENDING_FULL_SYNC: True,
-                        ConnectorStateKeys.PENDING_RESYNC: True,
-                    }
-                    if key in full_sync_keys
-                    else {}
-                ),
+                # Every interrupted run is owed a resume, an incremental one too: with several
+                # processes booting, a peer's resume marker must not hide it (see ``resume_claim``).
+                ConnectorStateKeys.PENDING_RESYNC: True,
+                **({ConnectorStateKeys.PENDING_FULL_SYNC: True} if key in full_sync_keys else {}),
             }
             for key in stuck_keys
         ]
@@ -413,11 +411,76 @@ async def repair_stale_syncs_forever(
             error_class.log_failure(logger, "stale_sync_repair.failed", e, level=logging.WARNING, include_error_text=False)
 
 
+async def _make_resume_claim(app_container: ConnectorAppContainer, logger: logging.Logger) -> ResumeClaim:
+    """The boot resume claim: one store client and one health check for the whole pass.
+
+    No store (mode needs none, or it cannot be reached) means every connector resumes as it did
+    before the claim existed; ``ResumeClaimStore.open`` says so once.
+    """
+    try:
+        redis_config = await MessagingUtils._get_redis_config(app_container)
+    except Exception as e:
+        logger.warning(f"Boot resume claim unavailable ({e}); every connector resumes in this process")
+        return ResumeClaim(logger, None)
+    return ResumeClaim(logger, await ResumeClaimStore.open(logger, redis_config))
+
+
+async def _owed_since_ms(config_service, connector_id: str, app: dict) -> int:  # noqa: ANN001
+    """When this connector was last interrupted, for ordering against a peer's resume marker.
+
+    0: nothing owed, so any marker skips it. A flag with no finish time, and a connector with no
+    schedule of its own (webhook strategy: the boot resume is its only catch-up), are owed
+    always: no marker skips them.
+    """
+    if await ConnectorFactory.is_webhook_sync_strategy(config_service, connector_id):
+        return OWED_ALWAYS
+    if app.get(ConnectorStateKeys.PENDING_FULL_SYNC) or app.get(ConnectorStateKeys.PENDING_RESYNC):
+        return int(app.get(ConnectorStateKeys.LAST_SYNC_FINISHED_AT) or OWED_ALWAYS)
+    return 0
+
+
+async def _settle_claim(
+    resume_claim: ResumeClaim,
+    handle,  # noqa: ANN001
+    outcome: StartOutcome,
+    graph_provider: IGraphDBProvider,
+    connector_id: str,
+    logger: logging.Logger,
+) -> None:
+    """Record how a resume ended.
+
+    A failed start is queued first (status and flag, as the capacity gate does), so the drain really finds it:
+    it selects on QUEUED. A covered one is left alone, since a flag would make the run already serving it repeat,
+    and so is a connector that could not be built: the drain would re-publish an init that fails the same way.
+    """
+    if outcome is StartOutcome.FAILED:
+        try:
+            await graph_provider.update_node(
+                connector_id,
+                CollectionNames.APPS.value,
+                {
+                    "status": AppStatus.QUEUED.value,
+                    ConnectorStateKeys.PENDING_RESYNC: True,
+                    "queuedAtTimestamp": get_epoch_timestamp_in_ms(),
+                    "updatedAtTimestamp": get_epoch_timestamp_in_ms(),
+                },
+            )
+        except Exception as e:
+            logger.error(f"Could not queue {connector_id} after its resume failed: {e}")
+    if handle is not None:
+        await resume_claim.finish(handle, outcome)
+
+
+# Organizations resumed at once at boot.
+RESUME_ORG_CONCURRENCY = 8
+
+
 async def resume_sync_services(app_container: ConnectorAppContainer, data_store: GraphDataStore = None) -> bool:
     """Resume sync services for users with active sync states"""
     logger = app_container.logger()
     logger.debug("🔄 Checking for sync services to resume")
 
+    resume_claim: ResumeClaim | None = None
     try:
         graph_provider = data_store.graph_provider
 
@@ -430,12 +493,14 @@ async def resume_sync_services(app_container: ConnectorAppContainer, data_store:
 
         logger.info("Found %d organizations in the system", len(orgs))
 
-        # Process each organization
-        for org in orgs:
+        resume_claim = await _make_resume_claim(app_container, logger)
+
+        # An organization is resumed as one unit; several run at once (see RESUME_ORG_CONCURRENCY).
+        async def _resume_org(org: dict) -> None:
             org_id = org.get("_key") or org.get("id")
             if not org_id:
                 logger.warning("Skipping an organization with no id")
-                continue
+                return
             with for_org(str(org_id), job="resume_sync"):
                 accountType = org.get("accountType", AccountType.INDIVIDUAL.value)
                 enabled_apps = await graph_provider.get_org_apps(org_id)
@@ -450,7 +515,7 @@ async def resume_sync_services(app_container: ConnectorAppContainer, data_store:
                 users = await graph_provider.get_users(org_id, active=True)
                 if not users:
                     logger.info("No users found for organization %s", org_id)
-                    continue
+                    return
 
                 logger.info("Found %d users for organization %s", len(users), org_id)
 
@@ -474,6 +539,31 @@ async def resume_sync_services(app_container: ConnectorAppContainer, data_store:
                 # restart) and publishes a resync instead of starting one.
                 external = sync_executor_enabled()
 
+                async def _takeover(connector_id: str, org_id: str, app: dict, connector_name: str, owed_since: int) -> None:
+                    # Detached tasks start with no org bound, and the publish reads the graph.
+                    with for_org(str(org_id), job="resume_sync"):
+                        async def _resume(fence) -> StartOutcome:  # noqa: ANN001
+                            return await _publish_startup_resync(
+                                app_container, config_service, logger,
+                                connector_name=connector_name, connector_id=connector_id, org_id=org_id,
+                                app=app, graph_provider=graph_provider, before_publish=fence,
+                            )
+
+                        async def _settle(handle, outcome: StartOutcome) -> None:  # noqa: ANN001
+                            # The same ending as the main path: a failed start is queued for the drain.
+                            await _settle_claim(resume_claim, handle, outcome, graph_provider, connector_id, logger)
+
+                        try:
+                            # A marker written after this waiter began is honoured even for a webhook
+                            # connector: it was resumed while this process waited.
+                            await resume_claim.wait_for_takeover(
+                                connector_id, _resume,
+                                owed_since_ms=0 if owed_since == OWED_ALWAYS else owed_since,
+                                settle=_settle,
+                            )
+                        except Exception as e:
+                            logger.error(f"Resume takeover for {connector_id} failed: {e}")
+
                 async def _init_app(app: dict) -> tuple[str, str, object | None]:
                     connector_id = app.get("_key")
                     scope = app.get("scope", "personal")
@@ -490,8 +580,15 @@ async def resume_sync_services(app_container: ConnectorAppContainer, data_store:
                     async with connector_init_lock(connector_id):
                         if app_container.connectors_map.get(connector_id) is not None:
                             return connector_name, connector_id, None
+                        # One process resumes a connector per rollout; the others still build it
+                        # (their routes need it warm) but start nothing.
+                        owed_since = await _owed_since_ms(config_service, connector_id, app)
+                        claim, handle = await resume_claim.decide(connector_id, owed_since_ms=owed_since)
+                        resumes_here = claim in (Claim.ACQUIRED, Claim.ERROR)
+                        fence = (lambda: resume_claim.still_ours(handle)) if handle is not None else None  # noqa: E731
+                        outcome = StartOutcome.NOT_REQUESTED
                         try:
-                            connector = await ConnectorFactory.create_and_start_sync(
+                            connector, outcome = await ConnectorFactory.create_and_start_sync(
                                 name=connector_name,
                                 logger=logger,
                                 data_store_provider=org_data_store,
@@ -502,9 +599,14 @@ async def resume_sync_services(app_container: ConnectorAppContainer, data_store:
                                 org_id=org_id,
                                 data_entities_processor_cls=get_data_entities_processor_cls(),
                                 notification_service=app_container.connector_notification_service(),
-                                start_sync=not publish,
+                                start_sync=resumes_here and not publish,
+                                before_start=fence,
+                                clear_pending_resync=bool(app.get(ConnectorStateKeys.PENDING_RESYNC)),
+                                return_outcome=True,
                             )
                         except Exception as e:
+                            if handle is not None:
+                                await _settle_claim(resume_claim, handle, StartOutcome.NOT_BUILT, graph_provider, connector_id, logger)
                             logger.error(
                                 f"❌ Failed to initialize {connector_name} ({connector_id}) for org {org_id}: {e}",
                                 exc_info=True,
@@ -515,21 +617,39 @@ async def resume_sync_services(app_container: ConnectorAppContainer, data_store:
 
                     # Outside the init lock: publishing goes to the broker, and the
                     # lock only needs to cover instance construction.
-                    if publish and connector:
-                        await _publish_startup_resync(
-                            app_container,
-                            config_service,
-                            logger,
-                            connector_name=connector_name,
-                            connector_id=connector_id,
-                            org_id=org_id,
-                            app=app,
-                            graph_provider=graph_provider,
+                    try:
+                        if connector is None:
+                            outcome = StartOutcome.NOT_BUILT
+                        elif publish and resumes_here:
+                            outcome = await _publish_startup_resync(
+                                app_container, config_service, logger,
+                                connector_name=connector_name, connector_id=connector_id, org_id=org_id,
+                                app=app, graph_provider=graph_provider, before_publish=fence,
+                            )
+                    except BaseException:
+                        if handle is not None:
+                            await _settle_claim(resume_claim, handle, StartOutcome.FAILED, graph_provider, connector_id, logger)
+                        raise
+                    if handle is not None:
+                        await _settle_claim(resume_claim, handle, outcome, graph_provider, connector_id, logger)
+                    if connector and (claim is Claim.HELD or (handle is not None and handle.lost)):
+                        # The holder may die before it starts anything; its lease then lapses and this
+                        # process resumes in its place. Also a holder fenced off its own resume: the peer
+                        # that took over may die too, and nobody else is left watching.
+                        spawn_detached(
+                            _takeover(connector_id, org_id, app, connector_name, owed_since),
+                            name=f"resume_takeover_{connector_id}",
                         )
                     return connector_name, connector_id, connector
 
+                async def _admitted(app: dict) -> tuple[str, str, object | None]:
+                    # Bounds the connectors in the claim -> start -> marker span at once in this process, so the
+                    # queue of store calls stays short and no lease waits behind it longer than it lives.
+                    async with resume_claim.admission():
+                        return await _init_app(app)
+
                 results = await asyncio.gather(
-                    *[_init_app(app) for app in enabled_apps],
+                    *[_admitted(app) for app in enabled_apps],
                     return_exceptions=False,
                 )
                 for connector_name, connector_id, connector in results:
@@ -538,12 +658,39 @@ async def resume_sync_services(app_container: ConnectorAppContainer, data_store:
                         logger.info(f"{connector_name} connector (id: {connector_id}) initialized for org %s", org_id)
 
                 logger.info("✅ Sync services resumed for org %s", org_id)
+        # Orgs one after another made the boot pass grow with orgs x store round trip. A bounded number at once
+        # keeps it flat; the claim store caps its own calls in flight per process, whatever the number of orgs.
+        org_slots = asyncio.Semaphore(RESUME_ORG_CONCURRENCY)
+
+        async def _bounded(org: dict) -> None:
+            async with org_slots:
+                await _resume_org(org)
+
+        # Every org task is awaited to the end: one org's error must not close the claim store under the others.
+        results = await asyncio.gather(*[_bounded(org) for org in orgs], return_exceptions=True)
+        failed = 0
+        for org, result in zip(orgs, results):
+            if isinstance(result, asyncio.CancelledError):
+                raise result
+            if isinstance(result, BaseException):
+                failed += 1
+                logger.error(
+                    "❌ Failed to resume sync services for organization %s: %s",
+                    org.get("_key") or org.get("id"), result, exc_info=result,
+                )
+        if failed:
+            logger.error("❌ Sync services were not resumed for %d of %d organizations", failed, len(orgs))
+            return False
         logger.info("✅ Sync services resumed for all orgs")
         return True
     except Exception as e:
         logger.error("❌ Error during sync service resumption: %s", str(e))
         logger.error("❌ Detailed error traceback:\n%s", traceback.format_exc())
         return False
+    finally:
+        # Whatever ended the pass (done, an error, a cancel at shutdown): give the store connections back.
+        if resume_claim is not None:
+            await resume_claim.close_when_idle()
 
 
 async def _current_app(
@@ -587,7 +734,8 @@ async def _publish_startup_resync(
     org_id: str,
     app: dict | None = None,
     graph_provider: IGraphDBProvider | None = None,
-) -> None:
+    before_publish=None,  # noqa: ANN001
+) -> StartOutcome:
     """Hand a startup sync to whichever process consumes sync events.
 
     Respects the MANUAL strategy, which the event handler deliberately does not:
@@ -598,6 +746,10 @@ async def _publish_startup_resync(
     Publishing rather than sharding by hash keeps this a single pass with no
     shard-count to get wrong, and the consumer's capacity gate meters the
     arrivals so a large fleet does not stampede one of them.
+
+    Says what became of it: STARTED when the dispatcher accepted the resume, NOT_REQUESTED when none
+    was wanted (MANUAL, nothing owed), DECLINED for everything else, so the caller does not record
+    a resume that did not happen. ``before_publish`` is the claim's fence, asked right before the submit.
     """
     try:
         manual = await ConnectorFactory.is_manual_sync_strategy(config_service, connector_id)
@@ -608,7 +760,7 @@ async def _publish_startup_resync(
                 logger.info(
                     f"Not resuming {connector_name} {connector_id}: sync strategy is MANUAL"
                 )
-                return
+                return StartOutcome.NOT_REQUESTED
             logger.info(
                 f"Resuming {connector_name} {connector_id}: sync strategy is MANUAL, "
                 "but a restart cut its full sync short"
@@ -618,7 +770,10 @@ async def _publish_startup_resync(
             logger.warning(
                 f"No sync dispatcher configured; cannot resume {connector_id}"
             )
-            return
+            return StartOutcome.FAILED
+        if before_publish is not None and not await before_publish():
+            logger.warning(f"Not resuming {connector_id}: its boot resume was taken over by another process")
+            return StartOutcome.COVERED
         result = await dispatcher.submit(
             SyncSpec(
                 connector_id=connector_id,
@@ -628,8 +783,13 @@ async def _publish_startup_resync(
             )
         )
         logger.info(f"Startup resync for {connector_id}: {result.value}")
+        if result is SubmitResult.ACCEPTED:
+            return StartOutcome.STARTED
+        # A run is already in flight for it: it covers the resume, and flagging it would make that run repeat.
+        return StartOutcome.COVERED if result is SubmitResult.DECLINED_RUNNING else StartOutcome.FAILED
     except Exception as e:
         logger.error(f"Failed to publish startup resync for {connector_id}: {e}")
+        return StartOutcome.FAILED
 
 
 async def initialize_connector_registry(app_container: ConnectorAppContainer):

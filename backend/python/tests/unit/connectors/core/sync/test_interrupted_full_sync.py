@@ -24,6 +24,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 from app.config.constants.arangodb import AppStatus
 from app.connectors.core.constants import ConnectorStateKeys
+from app.connectors.core.sync.resume_claim import StartOutcome
 from app.connectors.core.sync.sync_coordinator import SyncLease
 from app.connectors.core.sync.sync_runner import run_sync_task
 
@@ -249,7 +250,7 @@ class TestTheBootResume:
         container.logger = MagicMock(return_value=_LOG)
         container.connectors_map = {}
 
-        create = AsyncMock(return_value=MagicMock())
+        create = AsyncMock(return_value=(MagicMock(), StartOutcome.NOT_REQUESTED))
         publish = AsyncMock()
         with patch(
             "app.connectors_main.scope_org_resources",

@@ -1,0 +1,937 @@
+"""One boot resume per connector across the connector-service processes.
+
+Every process runs the same startup, so a rolling deploy resumed each connector once per process: a
+second full sync a few minutes after the first. Nothing else excludes two processes here: the open
+source sync coordinator is per process, and any lease on the sync itself only separates runs that
+overlap. This claim is the exclusion for the boot resume, and only for it. A sync a user starts, or a
+schedule starts, never passes through it.
+
+Two keys per connector, both operated on by one atomic script each (a read and a write in separate
+calls let a peer finish between them, and both processes resumed):
+
+- the lease, whose value is a fencing token. Its holder initialises and starts the connector and
+  renews it meanwhile. A holder that dies stops renewing and the key lapses. A holder that was
+  paused past the lapse finds its token gone: it starts nothing and records nothing.
+- the done marker, whose value is when the resume started (when it finished, if its lease had lapsed first). It outlives the lease for the rollout
+  window, so a process booting after the first one's start finds the work done.
+
+A marker is ignored for a connector interrupted *after* it (``owed_since_ms``), and never skips a
+connector with no schedule of its own (``OWED_ALWAYS``).
+"""
+
+from __future__ import annotations
+
+import asyncio
+import contextlib
+import contextvars
+import logging
+import os
+import time
+import uuid
+from collections.abc import Awaitable, Callable
+from dataclasses import dataclass, field
+from enum import Enum
+from typing import TYPE_CHECKING, Any
+
+if TYPE_CHECKING:
+    from app.services.messaging.config import RedisConfig
+
+DEFAULT_LEASE_SECONDS = 120
+DEFAULT_WINDOW_SECONDS = 600
+DEFAULT_WAIT_MAX_SECONDS = 1800
+OWED_ALWAYS = 2**62  # an interruption later than any marker: the marker never skips it
+# The health check tells "unreachable" from "slow". An unreachable store is found by the 2 s socket timeouts (refused
+# at once; silent after one timeout). This outer budget is only a backstop for a server that keeps trickling replies:
+# the connect handshake alone is several round trips, so a tight budget here read a slow, healthy store as down.
+_HEALTH_CHECK_SECONDS = 15.0
+_CALL_SECONDS = 2.0  # the wait for one reply on the wire (the client's socket timeout) and the Postgres call budget
+# A Redis script call may first open a connection, whose handshake is several round trips: on a slow but healthy store
+# that takes longer than one reply may. The wire timeout above still finds a silent server in 2 s; this is the backstop.
+_REDIS_CALL_BACKSTOP_SECONDS = 15.0
+# The Postgres state has no wire timeout under its calls, so its health check keeps a tight budget of its own.
+_PG_HEALTH_CHECK_SECONDS = 3.0
+_TRIP_AFTER = 3
+# Calls to the store in flight at once from this process, all orgs and connectors together. Well under the client's
+# connection pool (100 for a standalone provider), so a slow store makes calls wait here, not fail at the pool.
+_MAX_CALLS_IN_FLIGHT = 32
+# Renews and finishes use a lane of their own, so a deep queue of claims can never keep a holder from renewing its
+# lease or from writing its marker (a lease that lapsed behind the queue would let a peer start the connector again).
+_PRIORITY_CALLS_IN_FLIGHT = 16
+# Connectors in the claim -> start -> marker span at once in one process (see ``ResumeClaim.admission``).
+_MAX_CONNECTORS_IN_FLIGHT = 32
+# A client with no free connection is asked again after these pauses (about 3 s in all) before the call counts as an
+# error: that is this process asking too much at once, and the answer to it is to wait.
+_BACKPRESSURE_PAUSES = (0.1, 0.2, 0.4, 0.8, 1.6)
+# A connection that was reset or refused (a failover, a rolling restart of the server) is asked again, with growing
+# pauses, for up to the lease or this long (whichever is less) before the call counts as an error: an outage shorter
+# than the lease is ridden out, not turned into a connector resumed twice.
+# Worst case with a store that goes down for good in the middle of a boot: the first call that is refused for a whole
+# ride-out with no answer from the store in that time shuts it, so it shuts about 20 s after the store dies (a call
+# that began after the death can add up to one more ride-out); the connectors waiting meanwhile then resume unclaimed
+# at once, so such a boot takes about 20-40 s longer than a healthy one. A store that is down when the process starts
+# is found by the health check (no delay).
+_RIDE_OUT_MAX_SECONDS = 20.0
+# After the store is shut, the connectors still waiting for an answer are parked (no retries of their own, no slot of
+# the boot). One probe per process asks the store every ``_PROBE_EVERY_SECONDS``; an answer within
+# ``_PARK_GRACE_SECONDS`` of the trip lets them carry on with the claim, silence for that long sends them on without it
+# (the store-down fallback, a connector may start twice). A store dead mid-boot then costs the trip (about 20 s, up to
+# 40) plus this grace (30 s) plus the starts of the connectors left, inside healthy + 75 s on a 3 x 500 boot.
+_PROBE_EVERY_SECONDS = 5.0
+_HOLDING_SLOT: contextvars.ContextVar[bool] = contextvars.ContextVar("resume_holding_slot", default=False)
+_PARK_GRACE_SECONDS = 30.0
+# A claim the store could not answer (and that did not shut the store) is asked again after these pauses, the last one
+# repeated, for at most this long: resuming without the claim there would start a connector a peer holds or has
+# finished. A store that keeps failing shuts after three errors and the connector then resumes unclaimed.
+_REASK_PAUSES = (0.0, 0.5, 1.0, 2.0)
+_REASK_MAX_SECONDS = 60.0
+
+
+class StartOutcome(Enum):
+    """What became of a connector's start at boot. Only the first two are recorded as resumed."""
+
+    STARTED = "started"
+    # No start was wanted: the MANUAL strategy with nothing owed, or the process only builds the connector.
+    NOT_REQUESTED = "not_requested"
+    # Something else already serves the connector (a run in flight, a stop the user asked for, a peer that took
+    # this resume over). Nothing recorded and nothing flagged: a flag would make that run repeat.
+    COVERED = "covered"
+    # Admission was at capacity. The start path already queued the connector and flagged it.
+    QUEUED = "queued"
+    # The start was wanted and broke after the connector was built (spawn failed, no coordinator or dispatcher,
+    # publish failed): the caller queues the connector so the drain picks it up.
+    FAILED = "failed"
+    # The connector could not be built (bad credentials, source down). Same as before the claim: logged and left
+    # alone. Queuing it would have the drain re-publish an init that fails the same way, for ever.
+    NOT_BUILT = "not_built"
+
+    @property
+    def counts_as_resumed(self) -> bool:
+        return self in (StartOutcome.STARTED, StartOutcome.NOT_REQUESTED)
+
+
+class Renewal(Enum):
+    OK = "ok"
+    GONE = "gone"  # the lease is not ours any more: a peer holds it or it lapsed
+    ERROR = "error"  # the store could not say; that is not the same as gone
+
+
+class Claim(Enum):
+    DONE = "done"
+    ACQUIRED = "acquired"
+    HELD = "held"
+    ERROR = "error"
+
+
+def _seconds(name: str, default: int, logger: logging.Logger) -> int:
+    raw = os.getenv(name)
+    if raw is None:
+        return default
+    try:
+        value = int(raw)
+        if value < 1:
+            raise ValueError
+        return value
+    except ValueError:
+        logger.error("%s=%r is not a positive number of seconds; using %d", name, raw, default)
+        return default
+
+
+# The lease value is "<token>:<acquired ms>", the acquire time from the server's own clock, which is also
+# what the done marker records. Every script compares the token prefix.
+# KEYS: lease, done. ARGV: token, lease ms, owed-since ms.
+_CLAIM_LUA = """
+-- TIME is a non-deterministic command: before Redis 7 a script that reads it and then writes must ask for
+-- effects replication, or the server refuses it when lua-replicate-commands is off.
+if redis.replicate_commands then redis.replicate_commands() end
+local done = redis.call('GET', KEYS[2])
+if done and tonumber(ARGV[3]) <= tonumber(done) then return 'done' end
+local held = redis.call('GET', KEYS[1])
+if held and string.sub(held, 1, string.len(ARGV[1]) + 1) == ARGV[1] .. ':' then
+    redis.call('PEXPIRE', KEYS[1], ARGV[2])
+    return 'acquired'
+end
+local t = redis.call('TIME')
+local now = t[1] * 1000 + math.floor(t[2] / 1000)
+if redis.call('SET', KEYS[1], ARGV[1] .. ':' .. now, 'NX', 'PX', ARGV[2]) then return 'acquired' end
+return 'held'
+"""
+# KEYS: lease. ARGV: token, lease ms.
+_RENEW_LUA = """
+local held = redis.call('GET', KEYS[1])
+if held and string.sub(held, 1, string.len(ARGV[1]) + 1) == ARGV[1] .. ':' then
+    return redis.call('PEXPIRE', KEYS[1], ARGV[2])
+end
+return 0
+"""
+# KEYS: lease, done. ARGV: token, started (1/0), window ms.
+_FINISH_LUA = """
+if redis.replicate_commands then redis.replicate_commands() end
+local held = redis.call('GET', KEYS[1])
+if not held and ARGV[2] == '1' then
+    -- The lease lapsed (the store was unreachable for longer than it lives) and nobody has taken it since: the
+    -- resume this holder started still counts, so the marker is written. Its value is the finish time, the acquire time
+    -- being gone with the lease; every reader only asks whether it is at or after the time a resume was owed.
+    local t = redis.call('TIME')
+    local now = t[1] * 1000 + math.floor(t[2] / 1000)
+    local cur = redis.call('GET', KEYS[2])
+    if not cur or tonumber(cur) < now then
+        redis.call('SET', KEYS[2], now, 'PX', ARGV[3])
+    else
+        redis.call('PEXPIRE', KEYS[2], ARGV[3])
+    end
+    return 1
+end
+if not held or string.sub(held, 1, string.len(ARGV[1]) + 1) ~= ARGV[1] .. ':' then return 0 end
+if ARGV[2] == '1' then
+    local at = string.sub(held, string.len(ARGV[1]) + 2)
+    local cur = redis.call('GET', KEYS[2])
+    if not cur or tonumber(cur) < tonumber(at) then
+        redis.call('SET', KEYS[2], at, 'PX', ARGV[3])
+    else
+        redis.call('PEXPIRE', KEYS[2], ARGV[3])
+    end
+end
+redis.call('DEL', KEYS[1])
+return 1
+"""
+
+
+def _is_connection_error(e: Exception) -> bool:
+    """A connection that was reset or refused (not a timeout): worth asking again after a pause."""
+    from redis.exceptions import ConnectionError as RedisConnectionError
+
+    return isinstance(e, (ConnectionError, RedisConnectionError))
+
+
+def _clock() -> float:
+    return time.monotonic()  # a name of its own, so a test can move the finish's deadline with a fake clock
+
+
+def _now_ms() -> int:
+    return int(time.time() * 1000)
+
+
+class ResumeClaimStore:
+    """The claim operations over the process's Redis (or its PostgreSQL state), one shared client.
+
+    The first error trips it for the rest of the boot: later calls answer ERROR at once, so an
+    unreachable store costs one timeout, not one per connector.
+    """
+
+    def __init__(self, logger: logging.Logger, client: Any, namespace: str, closer: Callable[[], Awaitable[None]] | None = None) -> None:  # noqa: ANN401
+        self.logger = logger
+        self._client = client
+        # Registered once: redis-py runs them by digest and loads them on the first miss, on a cluster as well.
+        self._claim_script, self._renew_script, self._finish_script = (
+            (client.register_script(lua) for lua in (_CLAIM_LUA, _RENEW_LUA, _FINISH_LUA))
+            if client is not None
+            else (None, None, None)
+        )
+        self._ns = f"{namespace}:" if namespace else ""
+        self._closer = closer
+        self._tripped = False
+        self._fallback = False  # the grace passed with no answer: the rest of this boot goes without the store
+        self._tripped_at = 0.0
+        self._recovered: asyncio.Event | None = None
+        self._probe_task: asyncio.Task | None = None
+        self._last_ok = time.monotonic()
+        self._errors = 0
+        self._last_error_at: float | None = None  # when a call to the store last failed, counted or not
+        self._mark = 0.0  # when the last answer (a success, or an error that counted) came in
+        self._slots = asyncio.Semaphore(_MAX_CALLS_IN_FLIGHT)
+        self._priority_slots = asyncio.Semaphore(_PRIORITY_CALLS_IN_FLIGHT)
+        self.lease_seconds = _seconds("CONNECTOR_RESUME_LEASE_SECONDS", DEFAULT_LEASE_SECONDS, logger)
+        self.window_seconds = _seconds("CONNECTOR_RESUME_WINDOW_SECONDS", DEFAULT_WINDOW_SECONDS, logger)
+        self.wait_max_seconds = _seconds("CONNECTOR_RESUME_WAIT_MAX_SECONDS", DEFAULT_WAIT_MAX_SECONDS, logger)
+
+    @classmethod
+    async def open(cls, logger: logging.Logger, redis_config: RedisConfig) -> ResumeClaimStore | None:
+        """The store, or None when this mode needs none or the store cannot be reached (logged once)."""
+        from app.services.redis.config import ClientOptions, RedisConnectionConfig
+        from app.services.redis.connection_provider_factory import (
+            default_redis_mode,
+            get_prepared_redis_provider,
+            uses_pg_state,
+        )
+
+        try:
+            if default_redis_mode() == "inprocess":
+                return None  # one process: nothing to exclude
+            if uses_pg_state():
+                return await PgResumeClaimStore.open(logger)
+            provider = await get_prepared_redis_provider(RedisConnectionConfig.from_redis_config(redis_config))
+            client = provider.create_client(
+                ClientOptions(
+                    decode_responses=True,
+                    max_connections=8,
+                    socket_timeout_seconds=2.0,
+                    socket_connect_timeout_seconds=2.0,
+                    retry_attempts=0,
+                )
+            )
+            try:
+                await asyncio.wait_for(client.ping(), _HEALTH_CHECK_SECONDS)
+            except BaseException:
+                with contextlib.suppress(Exception):
+                    await client.aclose()
+                raise
+            return cls(logger, client, provider.key_namespace or "", closer=client.aclose)
+        except Exception as e:
+            logger.warning(
+                "Boot resume claim unavailable (%s); every connector resumes in this process, "
+                "so a rollout may resume one twice",
+                e,
+            )
+            return None
+
+    def _keys(self, connector_id: str) -> tuple[str, str]:
+        # The connector id is a hash tag: both keys share a slot on Cluster and MemoryDB.
+        tag = f"{self._ns}pipeshub:resume:{{{connector_id}}}"
+        return f"{tag}:lease", f"{tag}:done"
+
+    @property
+    def tripped(self) -> bool:
+        """True while the store is shut: the retries of calls in flight end at once and a claim answers ERROR. It is
+        shut until the probe sees it answer (``wait_recovered``), or for good once the grace has passed."""
+        return self._tripped
+
+    @tripped.setter
+    def tripped(self, value: bool) -> None:
+        # Set from outside the breaker (a test, a caller that knows): the store is given up on, not parked.
+        self._tripped = bool(value)
+        self._fallback = bool(value)
+
+    @property
+    def gave_up(self) -> bool:
+        """The store is shut and the grace is over: nothing waits for it any more."""
+        return self._tripped and self._fallback
+
+    def _park(self) -> None:
+        """The breaker shut the store: connectors that wait are parked until the probe answers or the grace passes."""
+        self._tripped, self._fallback = True, False
+        self._tripped_at = time.monotonic()
+        self._recovered = asyncio.Event()
+        if self._probe_task is None or self._probe_task.done():
+            self._probe_task = asyncio.create_task(self._probe_loop(), name="resume_claim_probe")
+
+    async def _probe_once(self) -> bool:
+        try:
+            # Long enough for a slow link (a new connection's handshake is several round trips): the probe is one call.
+            await asyncio.wait_for(self._client.ping(), _REDIS_CALL_BACKSTOP_SECONDS)
+            return True
+        except Exception:
+            return False
+
+    async def _probe_loop(self) -> None:
+        assert self._recovered is not None
+        event = self._recovered
+        while True:
+            await asyncio.sleep(_PROBE_EVERY_SECONDS)
+            if await self._probe_once():
+                self._errors = 0
+                self._mark = self._last_ok = time.monotonic()
+                self._tripped = False
+                self.logger.warning("Boot resume claim store answers again; the connectors that waited carry on with the claim")
+                event.set()
+                return
+            if time.monotonic() - self._tripped_at >= _PARK_GRACE_SECONDS:
+                self._fallback = True
+                self.logger.warning(
+                    "Boot resume claim store gave no answer for %d s; the rest of this boot resumes without it, "
+                    "so a rollout may resume one twice",
+                    int(_PARK_GRACE_SECONDS),
+                )
+                event.set()
+                return
+
+    async def wait_recovered(self) -> bool:
+        """For a parked connector: True once the store answers again, False when the grace passed with no answer."""
+        if not self._tripped:
+            return True
+        if self._fallback or self._recovered is None:
+            return False
+        await self._recovered.wait()
+        return not self._tripped
+
+    def _ok(self) -> None:
+        self._errors = 0
+        self._mark = self._last_ok = time.monotonic()
+
+    def had_trouble_within(self, seconds: float) -> bool:
+        """Whether a call to the store failed (and may have been ridden out) in the last ``seconds``."""
+        return self._last_error_at is not None and time.monotonic() - self._last_error_at < seconds
+
+    async def _call(self, script, keys: list[str], args: list[Any], *, priority: bool = False) -> Any:  # noqa: ANN401
+        return (await self._call_counted(script, keys, args, priority=priority))[0]
+
+    async def _call_counted(self, script, keys: list[str], args: list[Any], *, priority: bool = False) -> tuple[Any, bool]:  # noqa: ANN401
+        """One script call under the call timeout, asked again once if it timed out; also whether it was asked twice.
+
+        A timeout is the loop's lag as often as the server's: calls in flight while something blocks the loop
+        all expire together when it wakes, on a healthy store. The second ask is made with the loop free.
+        Calls queue on a slot first (renews and finishes on their own lane); the wait for a slot is not part of the
+        call's own budget. A client with no free connection is asked again after a pause, a few times (that is this
+        process asking too much at once), and a reset or refused connection for as long as the lease lasts, up to
+        ``_RIDE_OUT_MAX_SECONDS``: the answer to both is to wait, not to resume without the claim.
+        """
+        slots = self._priority_slots if priority else self._slots
+        asked_again = False  # a failed ask may have run on the server with its reply lost
+        started: float | None = None  # when the first ask began: the retries below belong to the same call
+        first_refused: float | None = None
+        attempt = 0
+        while True:
+            try:
+                async with slots:
+                    if started is None:
+                        started = time.monotonic()
+                    try:
+                        result, retried = await self._ask(script, keys, args)
+                        return result, retried or asked_again
+                    except Exception as e:
+                        e.resume_call_started_at = started  # type: ignore[attr-defined]  # see ``_trip``
+                        raise
+            except Exception as e:
+                if self._tripped:
+                    raise  # the store is shut for this boot: no call in flight keeps asking
+                if "No connection available" in str(e):
+                    if attempt >= len(_BACKPRESSURE_PAUSES):
+                        raise
+                    pause = _BACKPRESSURE_PAUSES[attempt]
+                elif _is_connection_error(e):
+                    now = time.monotonic()
+                    self._last_error_at = now
+                    first_refused = now if first_refused is None else first_refused
+                    ride_out = min(self.lease_seconds, _RIDE_OUT_MAX_SECONDS)
+                    if now - first_refused >= ride_out:
+                        if ride_out > 0 and self._last_ok < first_refused:
+                            # Refused for the whole ride-out and not one answer from the store in that time: it is
+                            # down, so this one failure shuts it (waiting for two more such calls, each a ride-out
+                            # long and staggered by the slot queue, took minutes on a large boot).
+                            e.resume_store_down = True  # type: ignore[attr-defined]
+                        raise
+                    pause = min(0.1 * 2**attempt, 1.6)
+                else:
+                    raise
+            attempt += 1
+            asked_again = True
+            await asyncio.sleep(pause)
+
+    async def _ask(self, script, keys: list[str], args: list[Any]) -> tuple[Any, bool]:  # noqa: ANN401
+        from redis.exceptions import TimeoutError as RedisTimeoutError
+
+        try:
+            return await asyncio.wait_for(script(keys=keys, args=args), _REDIS_CALL_BACKSTOP_SECONDS), False
+        except (TimeoutError, RedisTimeoutError):
+            return await asyncio.wait_for(script(keys=keys, args=args), _REDIS_CALL_BACKSTOP_SECONDS), True
+
+    async def done_marker(self, connector_id: str) -> int | None:
+        """The done marker's time if one is in place; None if there is none, or if the store cannot say.
+
+        A read that fails or is slow is not an error of the store (it is never counted towards ending it)."""
+        _, done = self._keys(connector_id)
+        try:
+            async with self._priority_slots:
+                raw = await asyncio.wait_for(self._client.get(done), _REDIS_CALL_BACKSTOP_SECONDS)
+            return int(raw) if raw else None
+        except Exception:
+            return None
+
+    async def _marker_written(self, connector_id: str) -> bool:
+        """Whether a finish that cannot be confirmed did write the marker; a check that cannot be answered says yes."""
+        _, done = self._keys(connector_id)
+        try:
+            async with self._priority_slots:
+                return bool(await asyncio.wait_for(self._client.exists(done), _REDIS_CALL_BACKSTOP_SECONDS))
+        except Exception:
+            return True
+
+    def _trip(self, op: str, e: Exception, started: float | None = None) -> None:
+        """Count one error; the third in a row ends the store for this boot (one timeout alone does not).
+
+        "In a row" means one after another, not at once: with dozens of calls in flight, one event (a failover, a
+        reset connection) fails several together. An error counts only if its call started after the last answer
+        that was counted, so everything that was already in flight when the first one failed counts as that one."""
+        self._last_error_at = time.monotonic()
+        if started is None:
+            started = getattr(e, "resume_call_started_at", None)
+        down = getattr(e, "resume_store_down", False)
+        if started is not None and started < self._mark and not down:
+            return
+        self._mark = time.monotonic()
+        self._errors = _TRIP_AFTER if down else self._errors + 1
+        if not self._tripped:
+            self.logger.warning("Boot resume claim store call %s failed (%d in a row): %r", op, self._errors, e)
+        if self._errors >= _TRIP_AFTER and not self._tripped:
+            self._park()
+            self.logger.warning(
+                "Boot resume claim store failed on %s (%s); connectors that wait are parked for up to %d s", op, e, int(_PARK_GRACE_SECONDS)
+            )
+
+    async def claim(self, connector_id: str, token: str, owed_since_ms: int) -> Claim:
+        if self.tripped:
+            return Claim.ERROR
+        lease, done = self._keys(connector_id)
+        try:
+            out = await self._call(self._claim_script, [lease, done], [token, self.lease_seconds * 1000, owed_since_ms])
+            self._ok()
+            return Claim(out.decode() if isinstance(out, bytes) else out)
+        except Exception as e:
+            self._trip("claim", e)
+            return Claim.ERROR
+
+    async def renew(self, connector_id: str, token: str) -> Renewal:
+        if self.tripped:
+            return Renewal.ERROR
+        lease, _ = self._keys(connector_id)
+        try:
+            renewed = bool(
+                await self._call(self._renew_script, [lease], [token, self.lease_seconds * 1000], priority=True)
+            )
+            self._ok()
+            return Renewal.OK if renewed else Renewal.GONE
+        except Exception as e:
+            self._trip("renew", e)
+            return Renewal.ERROR
+
+    async def finish(self, connector_id: str, token: str, *, started: bool) -> bool | None:
+        """True: the marker is written and the lease given back. False: the server says the lease is not ours (or the
+        marker was not written). None: the store could not answer (an error or a timeout), so nothing is known."""
+        if self.tripped:
+            return None
+        lease, done = self._keys(connector_id)
+        try:
+            result, retried = await self._call_counted(
+                self._finish_script, [lease, done], [token, int(started), self.window_seconds * 1000], priority=True
+            )
+            finished = bool(result)
+            if not finished and retried:
+                # The first ask may have run (its reply lost): it deleted the lease and wrote the marker, so the
+                # second finds nothing of ours. A marker in place means it was written; a resume that started
+                # nothing wrote none and has nothing to check.
+                # A slow or failed check says nothing about the store: it is not counted, and not reported as lost.
+                finished = not started or await self._marker_written(connector_id)
+            self._ok()
+            return finished
+        except Exception as e:
+            self._trip("finish", e)
+            return None
+
+    async def close(self) -> None:
+        if self._probe_task is not None:
+            self._probe_task.cancel()
+            with contextlib.suppress(asyncio.CancelledError, Exception):
+                await self._probe_task
+        if self._closer is not None:
+            with contextlib.suppress(Exception):
+                await self._closer()
+
+
+_PG_LOCK_LEASE = """/* pipeshub:resume.lock */
+SELECT true FROM platform.kv_entries
+WHERE key = $1 AND value = convert_to($2, 'UTF8') AND expires_at > now() FOR UPDATE"""
+_PG_MARK_DONE = """/* pipeshub:resume.done */
+INSERT INTO platform.kv_entries (key, value, expires_at, updated_at)
+VALUES ($1, convert_to($2, 'UTF8'), now() + make_interval(secs => $3::double precision), now())
+ON CONFLICT (key) DO UPDATE SET
+  value = CASE WHEN platform.kv_entries.expires_at > now()
+                AND convert_from(platform.kv_entries.value, 'UTF8')::bigint > convert_from(excluded.value, 'UTF8')::bigint THEN platform.kv_entries.value
+               ELSE excluded.value END,
+  expires_at = excluded.expires_at, updated_at = now()"""
+_PG_LEASE_LIVE = """/* pipeshub:resume.live */
+SELECT true FROM platform.kv_entries WHERE key = $1 AND expires_at > now()"""
+_PG_DROP_LEASE = """/* pipeshub:resume.drop */
+DELETE FROM platform.kv_entries WHERE key = $1 AND value = convert_to($2, 'UTF8')"""
+
+
+class PgResumeClaimStore(ResumeClaimStore):
+    """The same operations on PostgreSQL state (``REDIS_MODE=postgres``).
+
+    Not one atomic script: the lease is a row lock with the owner as token, and the marker is re-read
+    after the lease is won and the lease given back if it appeared, which closes the same window.
+    """
+
+    def __init__(self, logger: logging.Logger, state: Any) -> None:  # noqa: ANN401
+        super().__init__(logger, None, "")
+        self._state = state
+
+    @classmethod
+    async def open(cls, logger: logging.Logger) -> PgResumeClaimStore:
+        from app.services.pg_state import PgState
+
+        store = cls(logger, PgState())
+        await asyncio.wait_for(store._state.get_flag("resume:health"), _PG_HEALTH_CHECK_SECONDS)
+        return store
+
+    async def _probe_once(self) -> bool:
+        try:
+            await asyncio.wait_for(self._state.get_flag("resume:health"), _REDIS_CALL_BACKSTOP_SECONDS)
+            return True
+        except Exception:
+            return False
+
+    def _pg_keys(self, connector_id: str) -> tuple[str, str]:
+        return f"resume:{connector_id}:lease", f"resume:{connector_id}:done"
+
+    async def _marker(self, key: str) -> int | None:
+        raw = await asyncio.wait_for(self._state.get_flag(key), _CALL_SECONDS)
+        return int(raw) if raw else None
+
+    async def done_marker(self, connector_id: str) -> int | None:
+        _, done = self._pg_keys(connector_id)
+        try:
+            return await self._marker(done)
+        except Exception:
+            return None
+
+    async def _marker_written(self, connector_id: str) -> bool:
+        return True  # the Postgres finish is one transaction: it is not asked again
+
+    async def claim(self, connector_id: str, token: str, owed_since_ms: int) -> Claim:
+        if self.tripped:
+            return Claim.ERROR
+        lease, done = self._pg_keys(connector_id)
+        started = time.monotonic()
+        try:
+            marker = await self._marker(done)
+            if marker is not None and owed_since_ms <= marker:
+                self._ok()
+                return Claim.DONE
+            if not await asyncio.wait_for(self._state.lock_acquire(lease, token, self.lease_seconds), _CALL_SECONDS):
+                self._ok()
+                return Claim.HELD
+            marker = await self._marker(done)
+            if marker is not None and owed_since_ms <= marker:
+                await self._state.lock_release(lease, token)
+                self._ok()
+                return Claim.DONE
+            self._ok()
+            return Claim.ACQUIRED
+        except Exception as e:
+            self._trip("claim", e, started)
+            return Claim.ERROR
+
+    async def renew(self, connector_id: str, token: str) -> Renewal:
+        if self.tripped:
+            return Renewal.ERROR
+        lease, _ = self._pg_keys(connector_id)
+        started = time.monotonic()
+        try:
+            renewed = bool(await asyncio.wait_for(self._state.lock_renew(lease, token, self.lease_seconds), _CALL_SECONDS))
+            self._ok()
+            return Renewal.OK if renewed else Renewal.GONE
+        except Exception as e:
+            self._trip("renew", e, started)
+            return Renewal.ERROR
+
+    async def finish(self, connector_id: str, token: str, *, started: bool) -> bool | None:
+        """One transaction: lock the lease row held by this token, write the marker (never lowering it), drop the lease.
+
+        The marker is written before the lease row goes, in the same commit, so a claimer that wins the
+        lease afterwards and re-reads the marker always sees it.
+        """
+        from app.services.pg_state import LOCK_PREFIX, WINDOW_PREFIX
+
+        lease, done = self._pg_keys(connector_id)
+        t0 = time.monotonic()
+        try:
+            async with await self._state._tx() as tx:
+                held = await tx.fetchval(_PG_LOCK_LEASE, LOCK_PREFIX + lease, token)
+                if not held:
+                    if started and not await tx.fetchval(_PG_LEASE_LIVE, LOCK_PREFIX + lease):
+                        # The lease lapsed and nobody took it: the resume this holder started still counts. The marker
+                        # holds the finish time here (readers only compare it with the time a resume was owed).
+                        await tx.execute(_PG_MARK_DONE, WINDOW_PREFIX + "flag:" + done, str(_now_ms()), float(self.window_seconds))
+                        return True
+                    return False
+                if started:
+                    await tx.execute(_PG_MARK_DONE, WINDOW_PREFIX + "flag:" + done, str(_now_ms()), float(self.window_seconds))
+                await tx.execute(_PG_DROP_LEASE, LOCK_PREFIX + lease, token)
+            self._ok()
+            return True
+        except Exception as e:
+            self._trip("finish", e, t0)
+            return None
+
+
+async def _always() -> bool:
+    return True
+
+
+@dataclass
+class ResumeHandle:
+    connector_id: str
+    token: str
+    heartbeat: asyncio.Task | None = None
+    lost: bool = field(default=False)
+    finished: bool = field(default=False)
+    finishing: bool = field(default=False)  # ``store.finish`` is in flight: a GONE seen now is the finish's own
+    gone_while_finishing: bool = field(default=False)
+
+
+class ResumeClaim:
+    """The per-connector protocol over a store; ``store=None`` means every connector resumes (as before the claim)."""
+
+    def __init__(self, logger: logging.Logger, store: ResumeClaimStore | None) -> None:
+        self.logger = logger
+        self.store = store
+        self._waiters = 0
+        self._finishers = 0
+        self._finisher_tasks: set[asyncio.Task] = set()
+        self._closing = False
+        self._admit = asyncio.Semaphore(_MAX_CONNECTORS_IN_FLIGHT)
+
+    @contextlib.asynccontextmanager
+    async def admission(self):  # noqa: ANN202
+        """Held by a connector for its whole boot step (claim, start, marker).
+
+        With the store's calls capped, an unbounded number of connectors in that span means a queue of calls as long as
+        the fleet: a lease renewal or a marker write would wait behind hundreds of claims, longer than the lease
+        lives. Bounding the span bounds the queue (and the number of leases this process holds) at the same time."""
+        if self.store is None:
+            yield
+            return
+        async with self._admit:
+            token = _HOLDING_SLOT.set(True)
+            try:
+                yield
+            finally:
+                _HOLDING_SLOT.reset(token)
+
+    async def _park_here(self) -> bool:
+        """Wait for the store to answer again (True) or for the grace to pass (False), holding no admission slot."""
+        assert self.store is not None
+        if self.store.gave_up:
+            return False
+        holding = _HOLDING_SLOT.get()
+        if holding:
+            self._admit.release()
+        try:
+            return await self.store.wait_recovered()
+        finally:
+            if holding:
+                await self._admit.acquire()
+
+    async def decide(self, connector_id: str, *, owed_since_ms: int = 0) -> tuple[Claim, ResumeHandle | None]:
+        return await self._decide(connector_id, owed_since_ms, grace=True)
+
+    async def _decide(self, connector_id: str, owed_since_ms: int, *, grace: bool) -> tuple[Claim, ResumeHandle | None]:
+        """Whether this process resumes ``connector_id``: ACQUIRED with a handle, DONE, HELD, or ERROR (no store: resume)."""
+        if self.store is None:
+            return Claim.ERROR, None
+        started = _clock()
+        attempt = 0
+        while True:
+            if self.store.tripped and not await self._park_here():
+                return Claim.ERROR, None  # the grace passed with no answer: the store-down fallback
+            token = uuid.uuid4().hex
+            outcome = await self.store.claim(connector_id, token, owed_since_ms)
+            if outcome is Claim.ERROR and self.store.tripped:
+                continue  # the store shut under this claim: park at the top of the loop
+            if outcome is Claim.ERROR:
+                # The claim may have run with its reply lost; give that token back rather than leave a lease nobody renews.
+                await self.store.finish(connector_id, token, started=False)
+                # Where the store still answers, a peer's finished resume is honoured even though this claim failed.
+                marker = await self.store.done_marker(connector_id)
+                if marker is not None and owed_since_ms <= marker:
+                    return Claim.DONE, None
+                if _clock() - started < _REASK_MAX_SECONDS:
+                    # Not answered, and not shut: a peer may hold this connector or have finished it, so ask again
+                    # (holding no slot of the store meanwhile) until it answers or the breaker shuts it.
+                    await asyncio.sleep(_REASK_PAUSES[min(attempt, len(_REASK_PAUSES) - 1)])
+                    attempt += 1
+                    continue
+            break
+        if outcome is Claim.ACQUIRED and grace and self.store.had_trouble_within(self.store.lease_seconds):
+            # The lease this takes may have lapsed only because the store was unreachable while its holder was alive
+            # (and renewing, finishing). Give it back and let the holder write its marker once the store answers (its
+            # finish may queue behind the renews of every lease its process holds); half a lease, once. A dead holder
+            # is resumed then, half a lease later.
+            await self.store.finish(connector_id, token, started=False)
+            await asyncio.sleep(self.store.lease_seconds / 2)
+            return await self._decide(connector_id, owed_since_ms, grace=False)
+        if outcome is not Claim.ACQUIRED:
+            return outcome, None
+        handle = ResumeHandle(connector_id, token)
+        handle.heartbeat = asyncio.create_task(self._heartbeat(handle))
+        return outcome, handle
+
+    async def _heartbeat(self, handle: ResumeHandle) -> None:
+        assert self.store is not None
+        interval = max(1.0, self.store.lease_seconds / 4)
+        while True:
+            await asyncio.sleep(interval)
+            if await self.store.renew(handle.connector_id, handle.token) is Renewal.GONE:
+                if handle.finished:
+                    return  # the finish took the lease, as it should
+                if handle.finishing:
+                    # A renew that lands after the finish deleted the lease but before the finish returned: the
+                    # finish's own result says whether the lease was really lost.
+                    handle.gone_while_finishing = True
+                    return
+                handle.lost = True
+                self.logger.warning("Boot resume lease for %s was lost", handle.connector_id)
+                return
+
+    async def still_ours(self, handle: ResumeHandle) -> bool:
+        """The fence in front of the side effect: renew right now, and only then start.
+
+        Only a lease that is gone fences the start. A store that cannot answer is the "store down" case
+        (resume as before), not evidence that a peer took the resume.
+        """
+        assert self.store is not None
+        if handle.lost:
+            return False
+        renewal = await self.store.renew(handle.connector_id, handle.token)
+        if renewal is Renewal.GONE:
+            handle.lost = True
+            return False
+        return True
+
+    async def _stop(self, handle: ResumeHandle) -> None:
+        if handle.heartbeat is not None:
+            handle.heartbeat.cancel()
+            with contextlib.suppress(asyncio.CancelledError, Exception):
+                await handle.heartbeat
+            handle.heartbeat = None
+
+    async def finish(self, handle: ResumeHandle, outcome: StartOutcome) -> None:
+        """Record the outcome: a started (or not wanted) resume marks the window, a declined one only gives the lease back.
+
+        The first ask is made here. A store that cannot answer says nothing about the lease: it is still ours until the
+        server says otherwise, so the heartbeat keeps it and the finish is asked again, but in the background: the
+        connector has started, and the caller (which holds one of the boot's admission slots) must not wait on a store
+        that is down. The retries end when the server answers, when the breaker shuts the store (the rest of the boot
+        runs without it) or after two leases plus ten seconds.
+        """
+        assert self.store is not None
+        # The heartbeat keeps the lease until the marker is written: a peer cannot take it between the start and here.
+        handle.finishing = True
+        started = outcome.counts_as_resumed
+        try:
+            written = await self.store.finish(handle.connector_id, handle.token, started=started)
+            if written is None and not self.store.gave_up:
+                self._finishers += 1
+                task = asyncio.create_task(self._finish_again(handle, started), name=f"resume_finish_{handle.connector_id}")
+                self._finisher_tasks.add(task)
+                task.add_done_callback(self._finisher_tasks.discard)
+                return
+        except BaseException:
+            handle.finished = True
+            await self._stop(handle)
+            raise
+        await self._conclude(handle, written)
+
+    async def _finish_again(self, handle: ResumeHandle, started: bool) -> None:
+        assert self.store is not None
+        written: bool | None = None
+        try:
+            give_up_at = _clock() + min(self.store.lease_seconds * 2 + 10, 120)
+            delay = 0.5
+            while True:
+                await asyncio.sleep(delay)
+                delay = min(delay * 2, 2.0)
+                if self.store.tripped and not await self.store.wait_recovered():
+                    break  # the grace passed with no answer
+                if _clock() >= give_up_at:
+                    break
+                written = await self.store.finish(handle.connector_id, handle.token, started=started)
+                if written is not None:
+                    break
+            await self._conclude(handle, written)
+        except BaseException:
+            handle.finished = True
+            await self._stop(handle)
+            raise
+        finally:
+            self._finishers -= 1
+            await self._maybe_close()
+
+    async def _conclude(self, handle: ResumeHandle, written: bool | None) -> None:
+        handle.finished = True
+        await self._stop(handle)
+        if written is None:
+            self.logger.error(
+                "Boot resume of %s: the store did not answer the finish; the lease will lapse and a peer may resume it again",
+                handle.connector_id,
+            )
+        elif not written:
+            if handle.gone_while_finishing:
+                handle.lost = True
+            self.logger.warning("Boot resume of %s: the claim was no longer held when it finished", handle.connector_id)
+
+    async def wait_finishers(self, timeout: float | None = None) -> int:
+        """Wait for the finishes still being asked again in the background; returns how many were left at the deadline."""
+        tasks = set(self._finisher_tasks)
+        if not tasks:
+            return 0
+        _, pending = await asyncio.wait(tasks, timeout=timeout)
+        return len(pending)
+
+    async def wait_for_takeover(
+        self,
+        connector_id: str,
+        resume: Callable[[Callable[[], Awaitable[bool]]], Awaitable[StartOutcome]],
+        *,
+        owed_since_ms: int = 0,
+        settle: Callable[[ResumeHandle | None, StartOutcome], Awaitable[None]] | None = None,
+    ) -> bool:
+        """Poll behind a holder that may die; resume in its place if its lease lapses with nothing done.
+
+        A holder that is alive keeps renewing, so this keeps waiting while the lease is held, up to a
+        cap. Returns whether this process resumed. ``resume`` receives the fence to call before it starts.
+        ``settle`` records how the resume ended (the caller queues a failed one, as the main path does);
+        it gets no handle when the store was gone and this resumed without a claim.
+
+        If the store is shut for the boot there is nobody to wait for: this resumes without a claim, as
+        every other store failure does. A second resume is possible; a connector nobody resumes is not acceptable.
+        """
+        assert self.store is not None
+        store = self.store
+
+        async def _settle(handle: ResumeHandle | None, result: StartOutcome) -> None:
+            if settle is not None:
+                await settle(handle, result)
+            elif handle is not None:
+                await self.finish(handle, result)
+
+        self._waiters += 1
+        try:
+            interval = max(1.0, store.lease_seconds / 4)
+            deadline = asyncio.get_running_loop().time() + store.wait_max_seconds
+            while asyncio.get_running_loop().time() < deadline:
+                await asyncio.sleep(interval)
+                outcome, handle = await self.decide(connector_id, owed_since_ms=owed_since_ms)
+                if outcome is Claim.HELD:
+                    continue
+                if outcome is Claim.ERROR:
+                    if not store.tripped:
+                        continue  # one blip: the holder may still die, so keep watching
+                    try:
+                        result = await resume(_always)
+                    except BaseException:
+                        await _settle(None, StartOutcome.FAILED)
+                        raise
+                    await _settle(None, result)
+                    return result.counts_as_resumed
+                if outcome is not Claim.ACQUIRED or handle is None:
+                    return False  # done: nothing more to do
+                try:
+                    result = await resume(lambda: self.still_ours(handle))
+                except BaseException:
+                    await _settle(handle, StartOutcome.FAILED)
+                    raise
+                await _settle(handle, result)
+                return result.counts_as_resumed
+            return False
+        finally:
+            self._waiters -= 1
+            await self._maybe_close()
+
+    async def _maybe_close(self) -> None:
+        if self._closing and self._waiters == 0 and self._finishers == 0 and self.store is not None:
+            await self.store.close()
+
+    async def close_when_idle(self) -> None:
+        """Called when the boot pass is over: close the store now, or when the last waiter ends."""
+        self._closing = True
+        await self._maybe_close()

@@ -435,11 +435,11 @@ async def _finalize(
     sync runs to the end. The flag that asks for one goes in the same write as
     IDLE: the connector is never seen IDLE without it.
 
-    ``full_sync_still_requested``: the run was cut short by this service
+    ``full_sync_still_requested``: the run (full or incremental) was cut short by this service
     shutting down, not by a person stopping it or by the sync failing. The
     request it was serving is still owed, so pendingResync goes in the same
-    write, and the next boot resumes the full sync even on a MANUAL connector
-    (see ``resumes_interrupted_full_sync``). Not written when
+    write, and the next boot resumes it (a full sync even on a MANUAL connector,
+    see ``resumes_interrupted_full_sync``). Not written when
     the lease was lost: the new owner runs the connector, not the next boot.
 
     ``outcome`` goes in the same write too, with the finish time, so "last synced"
@@ -458,11 +458,9 @@ async def _finalize(
         except Exception as e:
             error_class.log_failure(logger, "sync_step.failed", e, level=logging.ERROR, step="limit_after_skips")
     owed = {ConnectorStateKeys.PENDING_FULL_SYNC: True} if full_sync_cut_short else {}
-    still_requested = (
-        {ConnectorStateKeys.PENDING_RESYNC: True}
-        if full_sync_cut_short and full_sync_still_requested
-        else {}
-    )
+    # Any run the shutdown cut short, incremental ones too: the boot resume of a connector is skipped for a window once a
+    # peer has resumed it, unless the connector is flagged as interrupted after that (see ``resume_claim``).
+    still_requested = {ConnectorStateKeys.PENDING_RESYNC: True} if full_sync_still_requested else {}
     finished_at = get_epoch_timestamp_in_ms()
     ended = (
         {

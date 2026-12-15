@@ -67,6 +67,12 @@ def _client_with_open_driver(run=None):
     return client, session
 
 
+from app.connectors.core.sync.resume_claim import StartOutcome
+
+_STARTED = StartOutcome.STARTED
+_FAILED = StartOutcome.FAILED
+
+
 def _make_container():
     """Build a mock ConnectorAppContainer with common providers."""
     container = MagicMock()
@@ -256,7 +262,7 @@ class TestResumeSyncServices:
         with patch(
             "app.connectors_main.ConnectorFactory.create_and_start_sync",
             new_callable=AsyncMock,
-            return_value=mock_connector,
+            return_value=(mock_connector, _STARTED),
         ):
             result = await resume_sync_services(mock_container, ds)
 
@@ -285,7 +291,7 @@ class TestResumeSyncServices:
             patch(
                 "app.connectors_main.ConnectorFactory.create_and_start_sync",
                 new_callable=AsyncMock,
-                return_value=MagicMock(),
+                return_value=(MagicMock(), _STARTED),
             ) as create,
             patch("app.connectors_main._publish_startup_resync", new_callable=AsyncMock) as publish,
         ):
@@ -316,7 +322,7 @@ class TestResumeSyncServices:
         with patch(
             "app.connectors_main.ConnectorFactory.create_and_start_sync",
             new_callable=AsyncMock,
-            return_value=MagicMock(),
+            return_value=(MagicMock(), _STARTED),
         ):
             assert await resume_sync_services(mock_container, ds) is True
 
@@ -342,7 +348,7 @@ class TestResumeSyncServices:
         with patch(
             "app.connectors_main.ConnectorFactory.create_and_start_sync",
             new_callable=AsyncMock,
-            return_value=None,
+            return_value=(None, _FAILED),
         ):
             result = await resume_sync_services(mock_container, ds)
 
@@ -392,7 +398,7 @@ class TestResumeSyncServices:
         with patch(
             "app.connectors_main.ConnectorFactory.create_and_start_sync",
             new_callable=AsyncMock,
-            return_value=mock_connector,
+            return_value=(mock_connector, _STARTED),
         ):
             result = await resume_sync_services(mock_container, ds)
 
