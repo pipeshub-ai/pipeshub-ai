@@ -111,6 +111,9 @@ class FakeConversations implements PartSourceStore {
           sessionId,
           contentRev: m.rev,
           content: m.content,
+          messageType: m.type,
+          createdAt: m.at,
+          ...(m.authorUserId !== undefined ? { authorUserId: m.authorUserId } : {}),
           removed: m.removed === true,
           session: {
             live: true,
@@ -261,9 +264,12 @@ describe('memory parts (MEM-V2 V1.1 PR 3)', () => {
     });
 
     it('review #8109: a move, memory switch or delete committed between the session read and the put does not stand', async () => {
+      // Both holders stay (an empty list would pass any every()), each with the newer state.
+      const both = (held: Array<{ projectId: string | null; suspended: boolean }>, ok: (h: { projectId: string | null; suspended: boolean }) => boolean) =>
+        held.length === 2 && held.every(ok);
       for (const [what, change, check] of [
-        ['move', (x: FakeSession) => void (x.projectId = 'p2'), async () => (await registry.holdersOfSession(ORG, 's1')).every((h) => h.projectId === 'p2')],
-        ['memory off', (x: FakeSession) => void (x.memoryOff = true), async () => (await registry.holdersOfSession(ORG, 's1')).every((h) => h.suspended)],
+        ['move', (x: FakeSession) => void (x.projectId = 'p2'), async () => both(await registry.holdersOfSession(ORG, 's1'), (h) => h.projectId === 'p2')],
+        ['memory off', (x: FakeSession) => void (x.memoryOff = true), async () => both(await registry.holdersOfSession(ORG, 's1'), (h) => h.suspended)],
         ['delete', (x: FakeSession) => void (x.deleted = true), async () => (await registry.counts(ORG)).holders === 0],
       ] as const) {
         registry = new InMemoryPartRegistry(() => 7);
@@ -323,6 +329,33 @@ describe('memory parts (MEM-V2 V1.1 PR 3)', () => {
       });
       await new PartIngestion(store, slow).syncSession(ORG, 's1');
       expect((await registry.holdersOfSession(ORG, 's1')).map((h) => h.suspended)).to.deep.equal([false, false]);
+    });
+
+    it('review #8109: an older sync whose put lands after a newer one registered a moved time does not undo it', async () => {
+      store.sessions.set('s1', { messages: turn('m1', 1000) });
+      await ingestion.syncSession(ORG, 's1');
+      let first = true;
+      const slow = new Proxy(registry, {
+        get: (target, name) => {
+          const value = Reflect.get(target, name) as unknown;
+          if (name !== 'putHolders' || typeof value !== 'function') return typeof value === 'function' ? value.bind(target) : value;
+          return async (...args: Parameters<InMemoryPartRegistry['putHolders']>) => {
+            if (first) {
+              first = false;
+              // The answer is regenerated with the same text at a new time (same revision); its own sync finishes first.
+              store.sessions.get('s1')!.messages[1]!.at = 5000;
+              await new PartIngestion(store, registry).syncSession(ORG, 's1');
+            }
+            return target.putHolders(...args);
+          };
+        },
+      });
+      store.sessions.get('s1')!.messages[0]!.content = 'I live in Delhi'; // something for the older sync to write
+      store.sessions.get('s1')!.messages[0]!.rev = 1;
+      await new PartIngestion(store, slow).syncSession(ORG, 's1');
+      const answer = (await registry.holdersOfSession(ORG, 's1')).find((h) => h.messageId === 'm1a')!;
+      const [row] = await registry.byContentKeys(ORG, [answer.contentKey]);
+      expect(row!.saidAt).to.equal(5000);
     });
 
     it('a targeted change reads only its rows; a removed one leaves, the content row with it', async () => {

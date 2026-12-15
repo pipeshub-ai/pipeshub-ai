@@ -158,11 +158,13 @@ const NOT_WRITES: Record<string, string> = {
 const NO_REFERENCES: Record<string, string> = {
   n01_type_only_barrel_namespace: `import * as utils from './barrel_types';\nexport const x = utils.helper;`,
   n02_type_only_barrel_star: `export * from './barrel_types';`,
+  n04_type_star_barrel_namespace: `import * as utils from './barrel_type_star';\nexport const x = utils.helper;`,
   n03_type_only_named: `import { ChatSession, helper } from './barrel_types';\nexport type T = typeof helper;\nexport type M = ChatSession;`,
 };
 
 const fixtures = (): Record<string, string> => ({
   [join(FIX, 'barrel_types.ts')]: `export type { ChatSession } from ${S};\nexport const helper = 1;`,
+  [join(FIX, 'barrel_type_star.ts')]: `export type * from ${S};\nexport const helper = 1;`,
   [join(FIX, 'barrel.ts')]: `export { ChatSession } from ${S};`,
   ...Object.fromEntries(
     // Each a module of its own (`export {}`), so names declared in one do not meet the others' or the DOM's globals.

@@ -3828,6 +3828,13 @@ export class PgConversationRepository
         content_rev: number | null;
         content: string | null;
         parts: unknown;
+        message_type: string;
+        created_at: Date | string | null;
+        sender_id: string | null;
+        author_user_id: string | null;
+        requested_by: string | null;
+        foreign_turn: boolean | null;
+        msg_metadata: Record<string, unknown> | null;
         removed: boolean;
         is_deleted: boolean;
         is_temporary: boolean;
@@ -3844,7 +3851,9 @@ export class PgConversationRepository
       }>(
         // The audience through the two share seams (conversation_0017), which an edition that keeps share rows of its own
         // replaces: its people and its teams are then read here as well.
-        `/* pipeshub:conversation.current_part_versions */ SELECT m.id, m.session_id, m.content_rev, m.content, m.parts, m.removed_at IS NOT NULL AS removed,
+        `/* pipeshub:conversation.current_part_versions */ SELECT m.id, m.session_id, m.content_rev, m.content, m.parts, m.message_type, m.created_at, m.sender_id,
+            m.author_user_id, m.requested_by, (m.harness->>'foreignTurn')::boolean AS foreign_turn, m.metadata AS msg_metadata,
+            m.removed_at IS NOT NULL AS removed,
             s.is_deleted, s.is_temporary, s.memory_on, s.user_id, s.agent_key, s.project_id, s.project_visibility,
             s.is_shared, s.is_archived, s.session_type,
             ARRAY(SELECT w.user_id::text FROM conversation.session_members w
@@ -3861,6 +3870,15 @@ export class PgConversationRepository
         sessionId: r.session_id,
         contentRev: r.content_rev ?? 0,
         content: r.content ?? '',
+        messageType: r.message_type,
+        ...(r.created_at != null
+          ? { createdAt: new Date(r.created_at).getTime() }
+          : {}),
+        ...(r.sender_id != null ? { senderId: r.sender_id } : {}),
+        ...(r.author_user_id != null ? { authorUserId: r.author_user_id } : {}),
+        ...(r.requested_by != null ? { requestedBy: r.requested_by } : {}),
+        ...(r.foreign_turn === true ? { foreignTurn: true } : {}),
+        ...(r.msg_metadata != null ? { metadata: r.msg_metadata } : {}),
         ...(r.parts !== null && r.parts !== undefined
           ? { parts: r.parts }
           : {}),

@@ -2,6 +2,7 @@ import type {
   ConversationRepository,
   HarnessSessionRow,
   MessageDto,
+  PartVersionDto,
 } from '../../../../libs/repositories/conversation/types';
 import {
   ingestsParts,
@@ -91,6 +92,36 @@ interface HolderState {
 
 /** Reads of a session that keeps changing under one sync; its next change's own sync carries on. */
 const SETTLE_ATTEMPTS = 3;
+
+/** A row's registration from one read of it: its text, revision, time said and author all come from that read. */
+const registrationFrom = (
+  v: PartVersionDto,
+  state: SessionState,
+  registeredAuthor: string | undefined,
+): PartRegistration | null =>
+  registrationOf(
+    v.sessionId,
+    state.ownerId,
+    {
+      messageId: v.messageId,
+      messageType: v.messageType,
+      content: v.content,
+      ...(v.parts !== undefined ? { parts: v.parts } : {}),
+      ...(v.createdAt !== undefined ? { createdAt: v.createdAt } : {}),
+      ...(v.senderId !== undefined ? { senderId: v.senderId } : {}),
+      ...(v.authorUserId !== undefined ? { authorUserId: v.authorUserId } : {}),
+      ...(v.requestedBy !== undefined ? { requestedBy: v.requestedBy } : {}),
+      ...(v.foreignTurn === true ? { foreignTurn: true } : {}),
+      ...(v.metadata !== undefined ? { metadata: v.metadata } : {}),
+    },
+    {
+      contentRev: v.contentRev,
+      suspended: false,
+      projectId: state.projectId,
+      agentKey: state.agentKey,
+      registeredAuthor,
+    },
+  );
 
 export class PartIngestion {
   constructor(
@@ -239,25 +270,10 @@ export class PartIngestion {
         for (const message of w.messages) {
           const version = versions.get(`${sessionId}:${message._id}`);
           if (version === undefined) continue;
-          // The text read with its revision, not the row read before it: an edit between the two reads would
-          // otherwise register the older text at the newer revision.
-          const { parts: _parts, ...rest } = message;
-          const registration = registrationOf(
-            sessionId,
-            w.state.ownerId,
-            {
-              ...rest,
-              messageId: message._id,
-              content: version.content,
-              ...(version.parts !== undefined ? { parts: version.parts } : {}),
-            },
-            {
-              contentRev: version.contentRev,
-              suspended: false,
-              projectId: w.state.projectId,
-              agentKey: w.state.agentKey,
-              registeredAuthor: authors.get(message._id),
-            },
+          const registration = registrationFrom(
+            version,
+            w.state,
+            authors.get(message._id),
           );
           if (registration !== null) put.push(registration);
         }
@@ -291,6 +307,7 @@ export class PartIngestion {
       ready.flatMap((w) => w.put),
       ready.flatMap((w) => w.holders),
     );
+    await this.reputMoved(orgId, ready);
     for (const w of ready)
       if (w.put.length > 0)
         wrote.set(w.target.sessionId, {
@@ -341,6 +358,68 @@ export class PartIngestion {
    * agree (or removes the holders of a conversation that no longer takes parts). Every writer ends this way, so a
    * state written from an older read never stands: its writer reads again after it. True when the holders were removed.
    */
+  /**
+   * Reads the rows this sync registered again, in one read, and puts again each whose words moved since (a regenerated
+   * answer said at a new time, at the same revision): a put from an older read that landed after a newer sync's never
+   * stands, as every writer reads again after its own put. Bounded; the next change's own sync carries on.
+   */
+  private async reputMoved(
+    orgId: string,
+    ready: ReadonlyArray<{
+      target: PartSyncTarget;
+      state: SessionState;
+      holders: StoredHolder[];
+      put: PartRegistration[];
+    }>,
+  ): Promise<void> {
+    let pending = ready.filter((w) => w.put.length > 0);
+    for (
+      let attempt = 0;
+      attempt < SETTLE_ATTEMPTS && pending.length > 0;
+      attempt += 1
+    ) {
+      const now = new Map(
+        (
+          await this.conversations.currentPartVersions(
+            orgId,
+            pending.flatMap((w) => w.put.map((r) => r.holder.messageId)),
+          )
+        )
+          .filter((v) => !v.removed)
+          .map((v) => [`${v.sessionId}:${v.messageId}`, v]),
+      );
+      const moved: PartRegistration[] = [];
+      const next: typeof pending = [];
+      for (const w of pending) {
+        const authors = new Map(
+          w.holders.map((h) => [h.messageId, h.authorId]),
+        );
+        const again = w.put.flatMap((r) => {
+          const v = now.get(`${r.holder.sessionId}:${r.holder.messageId}`);
+          if (v === undefined) return [];
+          const fresh = registrationFrom(
+            v,
+            w.state,
+            authors.get(r.holder.messageId) ?? r.holder.authorId,
+          );
+          return fresh !== null &&
+            (fresh.part.contentKey !== r.part.contentKey ||
+              fresh.holder.contentHash !== r.holder.contentHash ||
+              fresh.holder.contentRev !== r.holder.contentRev)
+            ? [fresh]
+            : [];
+        });
+        if (again.length > 0) {
+          moved.push(...again);
+          next.push({ ...w, put: again });
+        }
+      }
+      if (moved.length === 0) return;
+      await this.registry.putHolders(orgId, moved);
+      pending = next;
+    }
+  }
+
   /** `settle` for each conversation this sync wrote state to; the ones whose holders it removed. */
   private async settleAll(
     orgId: string,

@@ -294,12 +294,39 @@ export class ConversationWriteAnalysis {
   private moduleExportsModel(symbol: ts.Symbol | undefined, at: ts.Node): boolean {
     const module = symbol && symbol.flags & ts.SymbolFlags.Alias ? this.checker.getAliasedSymbol(symbol) : symbol;
     if (module === undefined || !(module.flags & ts.SymbolFlags.Module)) return false;
+    const typeStarOnly = this.typeStarOnlyNames(module);
     return this.checker.getExportsOfModule(module).some((e) => {
       // `export type { … }`: the alias resolves to the model's value symbol, but nothing at run time names it.
-      if (this.typeOnlyAlias(e)) return false;
+      if (this.typeOnlyAlias(e) || typeStarOnly.has(e.name)) return false;
       const value = e.flags & ts.SymbolFlags.Alias ? this.checker.getAliasedSymbol(e) : e;
       return (value.flags & ts.SymbolFlags.Value) !== 0 && this.isModelType(this.checker.getTypeOfSymbolAtLocation(value, at));
     });
+  }
+
+  /**
+   * The names a module exports only through `export type * from …`: the checker hands back the original symbols,
+   * without the type-only re-export they came through. A name also exported another way is not among them.
+   */
+  private typeStarOnlyNames(module: ts.Symbol): Set<string> {
+    const file = module.valueDeclaration;
+    if (file === undefined || !ts.isSourceFile(file)) return new Set();
+    const typeStar = new Set<string>();
+    const otherwise = new Set<string>();
+    for (const statement of file.statements) {
+      if (!ts.isExportDeclaration(statement)) continue;
+      if (statement.exportClause === undefined && statement.moduleSpecifier !== undefined) {
+        const target = this.checker.getSymbolAtLocation(statement.moduleSpecifier);
+        const names = target ? this.checker.getExportsOfModule(target).map((x) => x.name) : [];
+        for (const name of names) (statement.isTypeOnly ? typeStar : otherwise).add(name);
+      } else if (statement.exportClause && ts.isNamedExports(statement.exportClause)) {
+        for (const element of statement.exportClause.elements) otherwise.add(element.name.text);
+      }
+    }
+    for (const name of (module.exports ? [...module.exports.keys()] : []).map(String)) {
+      // `__export` is the checker's own entry for the module's star re-exports, not a name.
+      if (name !== '__export') otherwise.add(name);
+    }
+    return new Set([...typeStar].filter((name) => !otherwise.has(name)));
   }
 
   /** An alias declared type-only anywhere along its re-export chain. */

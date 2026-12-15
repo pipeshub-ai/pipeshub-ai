@@ -3096,6 +3096,13 @@ export class MongoConversationRepository implements ConversationRepository {
         removedAt: 1,
         content: 1,
         parts: 1,
+        messageType: 1,
+        createdAt: 1,
+        senderId: 1,
+        authorUserId: 1,
+        requestedBy: 1,
+        foreignTurn: 1,
+        metadata: 1,
       },
     )
       .read('primary')
@@ -3107,6 +3114,13 @@ export class MongoConversationRepository implements ConversationRepository {
           removedAt?: Date;
           content?: string;
           parts?: unknown;
+          messageType?: string;
+          createdAt?: Date;
+          senderId?: mongoose.Types.ObjectId | string | null;
+          authorUserId?: mongoose.Types.ObjectId | string | null;
+          requestedBy?: mongoose.Types.ObjectId | string | null;
+          foreignTurn?: boolean;
+          metadata?: Record<string, unknown> | null;
         }>
       >();
     if (rows.length === 0) return [];
@@ -3164,6 +3178,19 @@ export class MongoConversationRepository implements ConversationRepository {
           sessionId: String(row.sessionId),
           contentRev: row.contentRev ?? 0,
           content: row.content ?? '',
+          messageType: row.messageType ?? '',
+          ...(row.createdAt != null
+            ? { createdAt: new Date(row.createdAt).getTime() }
+            : {}),
+          ...(row.senderId != null ? { senderId: String(row.senderId) } : {}),
+          ...(row.authorUserId != null
+            ? { authorUserId: String(row.authorUserId) }
+            : {}),
+          ...(row.requestedBy != null
+            ? { requestedBy: String(row.requestedBy) }
+            : {}),
+          ...(row.foreignTurn === true ? { foreignTurn: true } : {}),
+          ...(row.metadata != null ? { metadata: row.metadata } : {}),
           ...(row.parts !== undefined && row.parts !== null
             ? { parts: row.parts }
             : {}),
