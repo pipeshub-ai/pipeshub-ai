@@ -1088,6 +1088,8 @@ mongodb:
         mountPath: /etc/mongosh.conf
         subPath: mongosh.conf
         readOnly: true
+    podAnnotations:
+      checksum/mongosh-config: '{{ .Values.mongoshTelemetry | toString | sha256sum }}'
   podSecurityContext:
     enabled: true
     runAsNonRoot: true
@@ -1107,6 +1109,10 @@ mongodb:
   # scripts, the initiate job, an operator's shell). false writes forceDisableTelemetry: true into the
   # chart's mongosh-config (templates/mongosh-config.yaml); true turns reporting back on.
   mongoshTelemetry: false
+  # /etc/mongosh.conf is a subPath mount, which a running pod never re-reads: this annotation replaces the
+  # members' pods when mongoshTelemetry changes (likewise under arbiter and hidden). Keep it when adding your own.
+  podAnnotations:
+    checksum/mongosh-config: '{{ .Values.mongoshTelemetry | toString | sha256sum }}'
   # The subchart's probes and setup scripts run mongosh; this mounts the chart's mongosh-config. Keep it when
   # adding your own.
   extraVolumes:
@@ -1129,6 +1135,8 @@ mongodb:
         mountPath: /etc/mongosh.conf
         subPath: mongosh.conf
         readOnly: true
+    podAnnotations:
+      checksum/mongosh-config: '{{ .Values.mongoshTelemetry | toString | sha256sum }}'
 
 redis:
   # The API needs Redis 6.2 or later: it takes single-use sign-in codes with GETDEL.

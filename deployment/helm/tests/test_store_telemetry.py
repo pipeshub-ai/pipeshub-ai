@@ -105,6 +105,21 @@ class StoreTelemetry(unittest.TestCase):
         for name, args in (("bitnami", BITNAMI), ("builtin", BUILTIN)):
             self.assert_mongosh_telemetry(name, docs(render(*args, "--set", "mongodb.mongoshTelemetry=true")), disabled=False)
 
+    def test_changing_mongosh_telemetry_replaces_every_long_running_mongodb_pod(self) -> None:
+        """/etc/mongosh.conf is a subPath mount, which a running pod never re-reads, so the pod template must change with it."""
+
+        def annotations(args: list[str], on: bool) -> dict[str, dict[str, str]]:
+            rendered = docs(render(*args, "--set", f"mongodb.mongoshTelemetry={str(on).lower()}"))
+            return {w["metadata"]["name"]: w["spec"]["template"]["metadata"].get("annotations") or {}
+                    for w, _, c in containers(rendered, r"(^|/)(mongo|mongodb)[:@]")
+                    if w["kind"] != "Job" and any(m["mountPath"] == "/etc/mongosh.conf" for m in c.get("volumeMounts", []))}
+
+        for name, args in (("builtin", BUILTIN), ("hidden", HIDDEN)):
+            off, on = annotations(args, False), annotations(args, True)
+            self.assertTrue(off, f"{name}: no long-running MongoDB workload rendered")
+            for workload in off:
+                self.assertNotEqual(off[workload], on[workload], f"{name}: {workload} keeps its pods when mongoshTelemetry changes")
+
 
 if __name__ == "__main__":
     unittest.main()

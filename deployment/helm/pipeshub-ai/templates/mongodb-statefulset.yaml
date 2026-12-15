@@ -75,6 +75,9 @@ spec:
       app.kubernetes.io/component: mongodb
   template:
     metadata:
+      annotations:
+        # /etc/mongosh.conf is a subPath mount, which a running pod never re-reads: a changed config must replace the pods.
+        checksum/mongosh-config: {{ include (print $.Template.BasePath "/mongosh-config.yaml") . | sha256sum }}
       labels:
         {{- include "pipeshub-ai.labels" . | nindent 8 }}
         app.kubernetes.io/component: mongodb
