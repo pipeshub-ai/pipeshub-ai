@@ -115,6 +115,10 @@ export const starter = (fields: NewSession) => getConversationRepository().creat
 export const starter = (fields: Omit<NewSession, 'copyOf'> | NewSession) => getConversationRepository().createSession({ ...fields });`,
   b12_fresh_index_signature: `import { getConversationRepository, type NewSession } from '../libs/repositories/conversation';
 export const starter = (fields: Omit<NewSession, 'copyOf'> & Record<string, unknown>) => getConversationRepository().createSession(fields as NewSession & typeof fields);`,
+  b13_optional_receiver: `import { type ConversationRepository } from '../libs/repositories/conversation';
+export const make = (repo: ConversationRepository | undefined, orgId: string) => repo?.createSession({ orgId } as never);`,
+  b14_optional_element_access: `import { type ConversationRepository } from '../libs/repositories/conversation';
+export const make = (repo: ConversationRepository | undefined, orgId: string) => repo?.['createSession']({ orgId } as never);`,
   ok_string_key: `import { getConversationRepository } from '../libs/repositories/conversation';
 export const copier = (orgId: string, src: string) => getConversationRepository().createSession({ orgId, 'copyOf': src } as never);`,
   ok_copy: `import { getConversationRepository } from '../libs/repositories/conversation';
@@ -132,6 +136,8 @@ const EXPECTED: Record<string, RegExp> = {
     /starter.*starts a conversation but its copyOf is unknown/,
   b11_fresh_union_fields:
     /starter.*starts a conversation but its copyOf is unknown/,
+  b13_optional_receiver: /make.*is not listed/,
+  b14_optional_element_access: /make.*is not listed/,
   b12_fresh_index_signature:
     /starter.*starts a conversation but its copyOf is unknown/,
   b5_copy_in_new_module: /sneakyCopy.*is not listed/,
@@ -240,6 +246,8 @@ describe('every path that copies a conversation names its source', function () {
       'b10_fresh_passes_fields',
       'b11_fresh_union_fields',
       'b12_fresh_index_signature',
+      'b13_optional_receiver',
+      'b14_optional_element_access',
     ]) {
       it(`catches ${name}`, () => {
         expect(fixtures.get(fixturePath(name)), `${name} found no create`).to

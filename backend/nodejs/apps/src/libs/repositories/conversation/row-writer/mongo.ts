@@ -526,7 +526,8 @@ export async function rewriteQuestion(
             replacement: '',
           },
         },
-        content.split('\u0000').join(''),
+        // A literal: text that reads like `$content` is text, not a field path.
+        { $literal: content.split('\u0000').join('') },
       ],
     };
     const rewritten: unknown = await ChatSessionMessage.findOneAndUpdate(
