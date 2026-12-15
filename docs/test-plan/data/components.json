@@ -1998,12 +1998,17 @@
         "backend/nodejs/apps/src/modules/agent-harness/ports/memory-store.ts",
         "backend/python/harness_core/testing/contracts/memories.py",
         "backend/nodejs/apps/src/libs/repositories/agent-harness/memory/index.ts",
-        "backend/nodejs/apps/src/libs/repositories/agent-harness/memory/pg.ts"
+        "backend/nodejs/apps/src/libs/repositories/agent-harness/memory/pg.ts",
+        "backend/nodejs/apps/src/modules/agent-harness/application/memory-parts/*.ts",
+        "backend/nodejs/apps/src/modules/agent-harness/domain/memory-parts.ts",
+        "backend/nodejs/apps/src/modules/agent-harness/ports/part-registry.ts",
+        "backend/nodejs/apps/src/modules/agent-harness/adapters/in-memory-part-registry.ts"
       ],
       "tests": [
         "backend/nodejs/apps/tests/modules/agent-harness/memory*.ts",
         "backend/nodejs/apps/tests/modules/agent-harness/chat-records*.test.ts",
         "backend/nodejs/apps/tests/modules/agent-harness/support/memory-parts-e2e.ts",
+        "backend/nodejs/apps/tests/modules/agent-harness/support/part-registry-contract.ts",
         "backend/nodejs/apps/tests/modules/agent-harness/mem04-forget-route-limits.test.ts",
         "backend/python/tests/unit/harness/test_mem04_forget_memory.py",
         "backend/nodejs/apps/tests/modules/agent-harness/turn-memories-controller.test.ts",
@@ -2013,7 +2018,8 @@
         "backend/python/tests/unit/harness/test_memories.py",
         "backend/python/tests/unit/harness/test_mem03_recall_memories.py",
         "backend/python/tests/unit/harness/test_mem02_incidental_facts.py",
-        "frontend/app/(main)/workspace/memories/**/*.test.ts*"
+        "frontend/app/(main)/workspace/memories/**/*.test.ts*",
+        "backend/nodejs/apps/tests/modules/agent-harness/support/memory-parts-e2e.ts"
       ]
     },
     {

@@ -69,6 +69,8 @@ describe('conversation write guard', () => {
     it('a model static', () => refused(() => asModule(SNEAK, 'a.updateOne({}, {})', ChatSession)));
     it('a query chain', () => refused(() => asModule(SNEAK, 'a.find({}).updateMany({}, {})', ChatSession)));
     it("a document's save", () => refused(() => asModule(SNEAK, 'new a({}).save()', ChatSession)));
+    it('a write method bound now and called later, when the module that bound it is off the stack', () =>
+      refused(() => asModule(SNEAK, 'Promise.resolve().then(a.deleteMany.bind(a, {}))', ChatSession)));
     it('insertOne, and the $save alias insertOne calls', () => {
       refused(() => asModule(SNEAK, 'a.insertOne({})', ChatSession));
       refused(() => asModule(SNEAK, 'new a({}).$save()', ChatSession));

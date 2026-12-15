@@ -4063,6 +4063,15 @@ describe('chatSessions helpers', () => {
     expect(attached.messages[0].content).to.equal('hi')
   })
 
+  it('attachMessages never returns the author the parts registry keeps for a copied turn (review of #8109)', () => {
+    const attached = attachMessages({ _id: 's', title: 't' }, [
+      { _id: 'm1', messageType: 'user_query', content: 'hi', metadata: { partAuthorId: 'alice', processingTimeMs: 5 } },
+      { _id: 'm2', messageType: 'user_query', content: 'ho', metadata: { partAuthorId: 'alice' } },
+    ])
+    expect(attached.messages[0].metadata).to.deep.equal({ processingTimeMs: 5 })
+    expect(attached.messages[1]).to.not.have.property('metadata')
+  })
+
   it('attachMessages shows the conversation as the conversation view gives it to the viewer, unless asked for it as stored', () => {
     const viewers: Array<string | undefined> = []
     useConversationExtensions({
@@ -4182,8 +4191,8 @@ describe('chatSessions helpers', () => {
       sessionId: String(sessionId),
       messageType: 'user_query',
       removedAt: { $exists: false },
-      // New text only: the same text written again keeps the row's content revision.
-      content: { $ne: 'Edited question' },
+      // New text only (compared without U+0000, as PostgreSQL stores it): the same text again keeps the revision.
+      $expr: { $not: [{ $eq: [{ $replaceAll: { input: { $ifNull: ['$content', ''] }, find: '\u0000', replacement: '' } }, 'Edited question'] }] },
     })
     expect(updateStub.firstCall.args[1]).to.deep.equal({ $set: { content: 'Edited question', changeRev: 7 }, $inc: { contentRev: 1 } })
   })

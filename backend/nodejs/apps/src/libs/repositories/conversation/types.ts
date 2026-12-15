@@ -904,6 +904,9 @@ export interface PartVersionDto {
   sessionId: string;
   /** Moves on every write that changes the row's text (`content`, `parts`); 0 for a row never rewritten. */
   contentRev: number;
+  /** The row's text as read with `contentRev`, in the same read: a reader registers this text at this revision. */
+  content: string;
+  parts?: unknown;
   /** Retired: the row stays only as an emptied marker. */
   removed: boolean;
   session: ConversationStateDto;

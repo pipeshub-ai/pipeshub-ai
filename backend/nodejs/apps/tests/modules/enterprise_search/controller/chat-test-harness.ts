@@ -189,7 +189,13 @@ const satisfiesElemMatch = (element: unknown, sub: Filter): boolean => {
 
 const matchesCondition = (candidates: unknown[], condition: unknown, raw: unknown[]): boolean => {
   const isOperator = isPlainObject(condition) && Object.keys(condition).some((key) => key.startsWith('$'))
-  if (!isOperator) return candidates.some((candidate) => equals(candidate, condition))
+  if (!isOperator)
+    return (
+      candidates.some((candidate) => equals(candidate, condition)) ||
+      // as the server does: an array field equals a whole array, and null matches a missing field
+      raw.some((value) => Array.isArray(value) && Array.isArray(condition) && JSON.stringify(value) === JSON.stringify(condition)) ||
+      (condition === null && raw.every((value) => value === undefined || value === null))
+    )
   return Object.entries(condition).every(([operator, argument]) => {
     switch (operator) {
       case '$eq':
@@ -291,6 +297,13 @@ const evalExpr = (expr: unknown, doc: Doc): unknown => {
     case '$concatArrays':
       if (!args.every(Array.isArray)) throw new Error('$concatArrays only supports arrays')
       return (args as unknown[][]).flat()
+    case '$replaceAll': {
+      const { input, find, replacement } = raw as { input: unknown; find: unknown; replacement: unknown }
+      const [text, what, by] = [input, find, replacement].map((item) => evalExpr(item, doc))
+      if (text === null || text === undefined) return null
+      if (typeof text !== 'string' || typeof what !== 'string' || typeof by !== 'string') throw new Error('$replaceAll only supports strings')
+      return text.split(what).join(by)
+    }
     case '$add':
       if (!args.every((a) => typeof a === 'number')) throw new Error('$add only supports numbers')
       return (args as number[]).reduce((sum, a) => sum + a, 0)

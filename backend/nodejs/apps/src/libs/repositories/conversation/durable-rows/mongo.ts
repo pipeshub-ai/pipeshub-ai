@@ -148,12 +148,13 @@ export async function appendDurableRows(
   const filter: QueryFilter<IChatSessionDocument> =
     write.scope !== undefined
       ? durableSessionFilter(ref, write.scope)
-      : { _id: ref.sessionId, orgId: ref.orgId };
+      : { _id: ref.sessionId, orgId: ref.orgId, isDeleted: { $ne: true } };
   // Counters this transaction attempt took when it created or bound the session are current by construction (a
   // concurrent write of the session conflicts with it), so the session is not read again (PERF-E3). Any other held
   // counters are checked against the session as it stands, and the change stamps follow its current `rev`. An empty
   // append is checked too, since no insert would refuse it on the unique (session, seq) index: one of no rows, and one
-  // whose builder returns none, which is known only once it has run.
+  // whose builder returns none, which is known only once it has run. A deletion of a session the attempt holds writes
+  // that session too, so it conflicts with the attempt like any other concurrent write.
   const trusted =
     known?.rev !== undefined &&
     transactionWrites.owns(tx, ownedSessionKey(ref)) &&
@@ -169,7 +170,9 @@ export async function appendDurableRows(
     (LedgerRow & { _id: Types.ObjectId; orgId: Types.ObjectId }) | null
   > => {
     const stored = await ChatSession.findOne(
-      known !== undefined ? { _id: ref.sessionId, orgId: ref.orgId } : filter,
+      known !== undefined
+        ? { _id: ref.sessionId, orgId: ref.orgId, isDeleted: { $ne: true } }
+        : filter,
     )
       .select('+nextSeq +harnessLedger')
       .session(tx)
@@ -184,6 +187,15 @@ export async function appendDurableRows(
     // The ledger the unit holds (a bind may have planned it), at the session's current counters.
     return { ...found, harnessLedger: known.ledger };
   };
+  // A second append of this attempt with the counters its first one already used: refused before any row is built.
+  if (
+    trusted &&
+    queued?.nextSeq !== undefined &&
+    queued.nextSeq !== known.lastSeq
+  )
+    throw new ConflictError(
+      'The conversation changed while its run was being saved. Try again.',
+    );
   const before = trusted
     ? {
         _id: new Types.ObjectId(ref.sessionId),
@@ -246,9 +258,19 @@ export async function appendDurableRows(
       harnessLedger: ledger ?? before.harnessLedger,
     } satisfies LedgerRow);
   if (stored.length > 0) {
-    await transactionWrites.insert(tx, ChatSessionMessage, stored, () =>
-      ChatSessionMessage.insertMany(stored, { ordered: true, session: tx }),
-    );
+    await transactionWrites
+      .insert(tx, ChatSessionMessage, stored, () =>
+        ChatSessionMessage.insertMany(stored, { ordered: true, session: tx }),
+      )
+      .catch((error: unknown) => {
+        // Held counters another append already used (outside a batch, where none is kept): the unique (session, seq)
+        // index refuses them, and the caller is told it may retry, as on every other path.
+        if ((error as { code?: unknown }).code === 11000)
+          throw new ConflictError(
+            'The conversation changed while its run was being saved. Try again.',
+          );
+        throw error;
+      });
     // Queued with the rows: no round trip of its own where the server batches the transaction's writes.
     await appendChanges(
       [

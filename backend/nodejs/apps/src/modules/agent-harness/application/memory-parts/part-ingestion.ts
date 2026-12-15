@@ -165,11 +165,28 @@ export class PartIngestion {
               agentKey: state.agentKey,
             })
           : 0;
-        // Memory-off: what was registered is suspended, nothing new is registered.
+        // Memory-off: what was registered is suspended, nothing new is registered; an erased member's holders go.
         if (state.memoryOff) {
+          const erased =
+            holders.length === 0
+              ? new Set<string>()
+              : await this.erasedAuthors(orgId, [
+                  ...new Set(holders.map((h) => h.authorId)),
+                ]);
+          const theirs = holders
+            .filter((h) => erased.has(h.authorId))
+            .map((h) => h.messageId);
+          const removed =
+            theirs.length === 0
+              ? 0
+              : await this.registry.removeHolders(
+                  orgId,
+                  target.sessionId,
+                  theirs,
+                );
           outcomes.push({
             sessionId: target.sessionId,
-            report: { ...EMPTY, restated },
+            report: { ...EMPTY, restated, removed },
           });
           return;
         }
@@ -192,7 +209,7 @@ export class PartIngestion {
         )
       )
         .filter((v) => !v.removed)
-        .map((v) => [`${v.sessionId}:${v.messageId}`, v.contentRev]),
+        .map((v) => [`${v.sessionId}:${v.messageId}`, v]),
     );
     const registrations: PartRegistration[] = [];
     const ready: Array<(typeof work)[number] & { put: PartRegistration[] }> =
@@ -203,14 +220,22 @@ export class PartIngestion {
       try {
         const put: PartRegistration[] = [];
         for (const message of w.messages) {
-          const contentRev = versions.get(`${sessionId}:${message._id}`);
-          if (contentRev === undefined) continue;
+          const version = versions.get(`${sessionId}:${message._id}`);
+          if (version === undefined) continue;
+          // The text read with its revision, not the row read before it: an edit between the two reads would
+          // otherwise register the older text at the newer revision.
+          const { parts: _parts, ...rest } = message;
           const registration = registrationOf(
             sessionId,
             w.state.ownerId,
-            { ...message, messageId: message._id },
             {
-              contentRev,
+              ...rest,
+              messageId: message._id,
+              content: version.content,
+              ...(version.parts !== undefined ? { parts: version.parts } : {}),
+            },
+            {
+              contentRev: version.contentRev,
               suspended: false,
               projectId: w.state.projectId,
               agentKey: w.state.agentKey,
@@ -248,6 +273,35 @@ export class PartIngestion {
       orgId,
       ready.flatMap((w) => w.put),
       ready.flatMap((w) => w.holders),
+    );
+    // The put carries the state its session read saw. A move, memory switch or delete committed since then is read
+    // again here and written over it (state only), so a stale put never stands; its own change's sync re-reads too.
+    await Promise.all(
+      ready
+        .filter((w) => w.put.length > 0)
+        .map(async (w) => {
+          const sessionId = w.target.sessionId;
+          const row = await this.conversations.findHarnessSession(
+            sessionId,
+            orgId,
+          );
+          const now = row === null ? null : sessionState(row);
+          if (now === null || !ingestsParts(now)) {
+            await this.registry.removeHolders(orgId, sessionId);
+            w.put = [];
+            return;
+          }
+          if (
+            now.memoryOff ||
+            now.projectId !== w.state.projectId ||
+            now.agentKey !== w.state.agentKey
+          )
+            await this.registry.setSessionState(orgId, sessionId, {
+              suspended: now.memoryOff,
+              projectId: now.projectId,
+              agentKey: now.agentKey,
+            });
+        }),
     );
 
     await Promise.all(

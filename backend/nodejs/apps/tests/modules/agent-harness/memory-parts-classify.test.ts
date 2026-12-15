@@ -230,6 +230,43 @@ describe('memory parts: retry by default, never crash the consumer (QA-P3-1, QA-
     }
   });
 
+  it('review #8109: stop ends an outage wait and leaves its delivery unacknowledged; a consumer whose setup fails is released', async () => {
+    const consumer = new PartChangeConsumer(
+      { syncMany: () => Promise.reject(new ServiceUnavailableError('down')) } as unknown as PartIngestion,
+      () => ({}) as never,
+      silentHarnessLogger,
+      1,
+      () => undefined,
+      () => new Promise<void>(() => undefined), // an outage wait that never ends on its own
+      () => Promise.reject(new Error('ping failed')),
+    );
+    const value = JSON.stringify({ eventType: 'conversation.changed', payload: { orgId: 'o', sessionId: 's', kind: 'messages.added', messageIds: ['m'] } });
+    const handled = consumer.handle({ key: 's', value }).then(
+      () => 'acked',
+      () => 'left for redelivery',
+    );
+    await new Promise((r) => setTimeout(r, 30));
+    await consumer.stop();
+    expect(await handled).to.equal('left for redelivery');
+
+    let disconnected = 0;
+    const failing = new PartChangeConsumer(
+      { syncMany: () => Promise.resolve([]) } as unknown as PartIngestion,
+      () =>
+        ({
+          connect: () => Promise.resolve(),
+          subscribe: () => Promise.reject(new Error('NOGROUP')),
+          isConnected: () => true,
+          disconnect: () => ((disconnected += 1), Promise.resolve()),
+        }) as never,
+      silentHarnessLogger,
+      1,
+    );
+    let failed = false;
+    await failing.start().catch(() => (failed = true));
+    expect([failed, disconnected]).to.deep.equal([true, 1]);
+  });
+
   it('QA-P3-8: a batch that fails is split, so 30 healthy conversations register beside one that always fails', async () => {
     const registered = new Set<string>();
     const parked: string[] = [];

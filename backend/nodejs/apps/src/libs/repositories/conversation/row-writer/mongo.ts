@@ -226,13 +226,25 @@ export async function appendRows(
  * citations and feedback). The row gets a fresh change stamp, taken before it is written, and the label of the version
  * it replaces is archived whole into `labelHistory` in the same write.
  */
+const timeOf = (at: unknown): number | null =>
+  at instanceof Date
+    ? at.getTime()
+    : at == null
+      ? null
+      : new Date(at as string).getTime();
+
 export async function replaceRow(
   messageId: string,
   orgId: string,
   newContent: NewMessage,
   tx?: Tx,
   sealed = false,
-  onReplaced?: (previousCitationIds: string[], textChanged: boolean) => void,
+  onReplaced?: (
+    previousCitationIds: string[],
+    textChanged: boolean,
+    /** When it was said moved (a regenerated answer): readers keyed by that time are told, the revision is not. */
+    saidChanged: boolean,
+  ) => void,
 ): Promise<MessageDto | null> {
   const session = sessionOf(tx);
   // The history comes from the stored row, never from the new content.
@@ -284,6 +296,7 @@ export async function replaceRow(
           c.citationId ? [String(c.citationId)] : [],
         ),
         textChanged,
+        timeOf(existing.createdAt) !== timeOf(replaced.createdAt),
       );
       return messageOf(replaced);
     }
@@ -388,19 +401,16 @@ const writeMessageFields = async (
     });
     return { matched: result.matchedCount > 0, textChanged: false };
   }
-  // A text write reads the text before and after: a text path written with the text it already holds is the same
-  // version, and moves no revision. The write is made only at the revision read, so a text write that lands in between
-  // (on a standalone server, where nothing else orders them) is compared with, never written over unseen.
+  // A text write compares the text it leaves with the text it read: the same text is the same version, and moves no
+  // revision. The text it leaves is worked out from the row as read (a path inside a field included), so the write and
+  // its revision go in one command, made only at the revision read: a text write that lands in between (on a
+  // standalone server, where nothing else orders them) is compared with, never written over unseen.
   type Text = {
     _id?: unknown;
     content?: unknown;
     parts?: unknown;
     contentRev?: number;
   };
-  // A write of whole fields says what the text will be; a path inside one is read back.
-  const whole = [...Object.keys(fields), ...unset]
-    .filter(isTextPath)
-    .every((path) => path === 'content' || path === 'parts');
   let seen: Text | undefined = known;
   for (let attempt = 1; ; attempt += 1) {
     const before: Text | null =
@@ -412,52 +422,64 @@ const writeMessageFields = async (
       ));
     seen = undefined;
     if (!before) return { matched: false, textChanged: false };
-    const atRev = {
-      contentRev: before.contentRev ? before.contentRev : { $in: [null, 0] },
-    };
-    const now = (field: 'content' | 'parts'): unknown =>
-      field in fields
-        ? fields[field]
-        : unset.includes(field)
-          ? undefined
-          : before[field];
-    const changed =
-      whole &&
-      textOf({ content: now('content'), parts: now('parts') }) !==
-        textOf(before);
+    const changed = textOf(textAfter(before, fields, unset)) !== textOf(before);
     const result = await ChatSessionMessage.updateOne(
-      { ...where, ...atRev },
+      {
+        ...where,
+        contentRev: before.contentRev ? before.contentRev : { $in: [null, 0] },
+      },
       update(changed),
       { session, runValidators: true },
     );
-    if (result.matchedCount === 0) {
-      // Not the revision read any more, or not a row the filter names at all.
-      const still = await ChatSessionMessage.findOne(
-        where,
-        { _id: 1 },
-        { session, lean: true },
-      );
-      if (!still) return { matched: false, textChanged: false };
-      if (attempt >= LABEL_WRITE_ATTEMPTS) throw labelConflict();
-      continue;
-    }
-    if (whole) return { matched: true, textChanged: changed };
-    const id = before._id !== undefined ? { _id: before._id } : where;
-    const after = await ChatSessionMessage.findOne(
-      id,
-      { content: 1, parts: 1 },
+    if (result.matchedCount > 0) return { matched: true, textChanged: changed };
+    // Not the revision read any more, or not a row the filter names at all.
+    const still = await ChatSessionMessage.findOne(
+      where,
+      { _id: 1 },
       { session, lean: true },
     );
-    if (after && textOf(after) === textOf(before))
-      return { matched: true, textChanged: false };
-    // Still at the revision read: a text write since then took its own.
-    await ChatSessionMessage.updateOne(
-      { ...id, ...atRev },
-      { $inc: { contentRev: 1 } },
-      { session },
-    );
-    return { matched: true, textChanged: true };
+    if (!still) return { matched: false, textChanged: false };
+    if (attempt >= LABEL_WRITE_ATTEMPTS) throw labelConflict();
   }
+};
+
+/**
+ * The text a write leaves, worked out from the row as read: each text path set or removed as MongoDB does it (a path
+ * through an array takes its index; a removed array element reads as null).
+ */
+const textAfter = (
+  before: { content?: unknown; parts?: unknown },
+  fields: Record<string, unknown>,
+  unset: readonly string[],
+): { content?: unknown; parts?: unknown } => {
+  const plain = (value: unknown): unknown =>
+    value === undefined
+      ? undefined
+      : (JSON.parse(JSON.stringify(value)) as unknown);
+  const draft = plain({
+    content: before.content,
+    parts: before.parts,
+  }) as Record<string, unknown>;
+  const at = (path: string, value: unknown, remove: boolean): void => {
+    const keys = path.split('.');
+    const last = keys.pop() ?? '';
+    let node: Record<string, unknown> = draft;
+    for (const key of keys) {
+      const next = node[key];
+      if (next === null || typeof next !== 'object') {
+        if (remove) return;
+        node[key] = {};
+      }
+      node = node[key] as Record<string, unknown>;
+    }
+    if (!remove) node[last] = plain(value);
+    else if (Array.isArray(node)) node[Number(last)] = null;
+    else Reflect.deleteProperty(node, last);
+  };
+  for (const [path, value] of Object.entries(fields))
+    if (isTextPath(path)) at(path, value, false);
+  for (const path of unset) if (isTextPath(path)) at(path, undefined, true);
+  return draft;
 };
 
 /** Rewrites a question's text (and its files, when given), stamped; a removed row is never matched. */
@@ -494,15 +516,28 @@ export async function rewriteQuestion(
   // New text is a new version; the same text written again (with new files, say) keeps the one it has. Without a
   // transaction the text can change between the two tries, so they are tried again.
   for (let attempt = 1; ; attempt += 1) {
+    // Compared as the text reads (U+0000 removed, as PostgreSQL stores it); stored as written.
+    const same = {
+      $eq: [
+        {
+          $replaceAll: {
+            input: { $ifNull: ['$content', ''] },
+            find: '\u0000',
+            replacement: '',
+          },
+        },
+        content.split('\u0000').join(''),
+      ],
+    };
     const rewritten: unknown = await ChatSessionMessage.findOneAndUpdate(
-      { ...question, content: { $ne: content } },
+      { ...question, $expr: { $not: [same] } },
       { $set, $inc: { contentRev: 1 } },
       { returnDocument: 'after', session },
     );
     const updated: unknown =
       rewritten ??
       (await ChatSessionMessage.findOneAndUpdate(
-        { ...question, content },
+        { ...question, $expr: same },
         { $set },
         { returnDocument: 'after', session },
       ));

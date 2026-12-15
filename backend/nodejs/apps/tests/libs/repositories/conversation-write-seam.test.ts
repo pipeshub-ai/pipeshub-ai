@@ -82,6 +82,10 @@ const BYPASSES: Record<string, string> = {
   b33_sql_concatenated: `export const q = 'DELETE FROM ' + 'conversation.citations WHERE id = $1';`,
   b34_raw_collection_variable: `declare const db: { collection(n: string): { insertOne(a: object): void } };\nconst rows = db.collection('chatSessionMessages');\nrows.insertOne({});`,
   b35_aggregate_out: `declare const db: { collection(n: string): { aggregate(p: object[]): void } };\ndb.collection('other').aggregate([{ $out: 'citations' }]);`,
+  b38_sql_truncate_list: `export const q = 'TRUNCATE unrelated_table, conversation.chat_messages';`,
+  b39_sql_after_dollar_quote: "export const q = 'SELECT $$\\'$$; DELETE FROM conversation.chat_messages WHERE id = $1';",
+  b40_quoted_destructured_key: `import { ChatSession } from ${S};\nconst { 'updateOne': mutate } = ChatSession;\nmutate.call(ChatSession, {}, {});`,
+  b41_quoted_merge_into: `import { ChatSessionMessage } from ${M};\nChatSessionMessage.aggregate([{ $merge: { 'into': { 'coll': 'chatSessionMessages' } } }]);`,
   b36_sql_update_quoted_alias: `export const q = 'UPDATE conversation.chat_messages AS "m" SET content = $1';`,
   b37_sql_concatenated_value: `export const f = (pool: { query(q: string): void }, value: string) => pool.query('UPDATE conversation.chat_messages SET content = ' + value);`,
   // Calls by element access, bound or destructured methods, aggregation builders, driver commands, namespaces.
@@ -126,6 +130,9 @@ const REFERENCES_ONLY: Record<string, string> = {
   r03_collection_name_only: `export const name = 'chatSessionMessages';`,
   r04_namespace_only: `export const ns = (db: string) => \`\${db}.chatSessions\`;`,
   r05_barrel_read: `import { ChatSession } from './barrel';\nexport const f = () => ChatSession.findOne({}).lean();`,
+  // A barrel of a barrel: its own inventory entry is required, whatever form the re-export takes (review of #8109).
+  r06_star_barrel: `export * from './barrel';`,
+  r07_namespace_barrel: `export * as models from './barrel';`,
 };
 
 /** Shapes that are not writes: reads, types, comments, other tables, a module path. */

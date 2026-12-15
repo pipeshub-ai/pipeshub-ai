@@ -97,9 +97,22 @@ export class MongoPartRegistry implements PartRegistry {
     // redeliveries, most passes) opens none.
     const first = known ?? (await this.holdersByIds(ids, undefined));
     const plan = planPut(orgId, items, first);
+    if (!isReplicaSet()) {
+      // Without transactions a current holder can name a content row a concurrent cleanup removed: it is put again.
+      const unchanged = items.filter(
+        ({ holder }) =>
+          !plan.changed.has(
+            holderId(orgId, holder.sessionId, holder.messageId),
+          ),
+      );
+      const todo = [
+        ...plan.changed.values(),
+        ...(await this.withoutContent(orgId, unchanged)),
+      ];
+      if (todo.length > 0) await this.putStandalone(orgId, todo);
+      return;
+    }
     if (plan.changed.size === 0) return;
-    if (!isReplicaSet())
-      return this.putStandalone(orgId, [...plan.changed.values()]);
     await this.inUnit(async (session) => {
       // Read again inside: a sync of the same messages that commits first makes this write conflict, and the re-run
       // reads what it committed.
@@ -150,6 +163,24 @@ export class MongoPartRegistry implements PartRegistry {
     // Again, after the holders: a removal that dropped one of these contents in between has deleted it before this.
     await this.ensureContents(orgId, items, undefined);
     await this.dropEmptied(orgId, displaced, undefined);
+  }
+
+  private async withoutContent(
+    orgId: string,
+    items: readonly PartRegistration[],
+  ): Promise<PartRegistration[]> {
+    if (items.length === 0) return [];
+    const ids = items.map(({ part }) => partId(orgId, part.contentKey));
+    const found = new Set(
+      (
+        await AgentMemoryPartModel.find({ _id: { $in: ids } }, { _id: 1 }).lean<
+          Array<{ _id: string }>
+        >()
+      ).map((d) => d._id),
+    );
+    return items.filter(
+      ({ part }) => !found.has(partId(orgId, part.contentKey)),
+    );
   }
 
   private async holdersByIds(
@@ -232,20 +263,17 @@ export class MongoPartRegistry implements PartRegistry {
   async repairOrphans(
     orgId: string,
   ): Promise<{ parts: number; holders: number }> {
+    // Each lookup is an index read: holders by (orgId, contentKey) (`org_content`), contents by `_id`.
     const unheld = await AgentMemoryPartModel.aggregate<{ contentKey: string }>(
       [
         { $match: { orgId } },
         {
           $lookup: {
             from: AgentMemoryPartHolderModel.collection.name,
-            let: { key: '$contentKey' },
+            localField: 'contentKey',
+            foreignField: 'contentKey',
             pipeline: [
-              {
-                $match: {
-                  orgId,
-                  $expr: { $eq: ['$contentKey', '$$key'] },
-                },
-              },
+              { $match: { orgId } },
               { $limit: 1 },
               { $project: { _id: 1 } },
             ],
@@ -264,28 +292,53 @@ export class MongoPartRegistry implements PartRegistry {
       ),
     );
     // A holder whose content is gone (a crash between the standalone steps): removed, so the next sync puts it again.
-    const lost = await AgentMemoryPartHolderModel.aggregate<{ _id: string }>([
+    const lost = await AgentMemoryPartHolderModel.aggregate<{
+      _id: string;
+      contentKey: string;
+    }>([
       { $match: { orgId } },
+      { $addFields: { partId: { $concat: [orgId, ':', '$contentKey'] } } },
       {
         $lookup: {
           from: AgentMemoryPartModel.collection.name,
-          let: { key: '$contentKey' },
-          pipeline: [
-            { $match: { orgId, $expr: { $eq: ['$contentKey', '$$key'] } } },
-            { $limit: 1 },
-            { $project: { _id: 1 } },
-          ],
+          localField: 'partId',
+          foreignField: '_id',
           as: 'content',
         },
       },
       { $match: { content: { $size: 0 } } },
-      { $project: { _id: 1 } },
+      { $project: { _id: 1, contentKey: 1 } },
     ]);
     if (lost.length === 0) return { parts, holders: 0 };
+    // Checked again at the delete: a holder a sync replaced since the scan names other content, and content a put wrote
+    // back since is there again; neither is deleted.
+    const stillMissing = new Set(
+      await this.missingContentKeys(
+        orgId,
+        lost.map((h) => h.contentKey),
+      ),
+    );
+    const doomed = lost.filter((h) => stillMissing.has(h.contentKey));
+    if (doomed.length === 0) return { parts, holders: 0 };
     const { deletedCount } = await AgentMemoryPartHolderModel.deleteMany({
-      _id: { $in: lost.map((h) => h._id) },
+      $or: doomed.map((h) => ({ _id: h._id, contentKey: h.contentKey })),
     });
     return { parts, holders: deletedCount };
+  }
+
+  private async missingContentKeys(
+    orgId: string,
+    contentKeys: readonly string[],
+  ): Promise<string[]> {
+    const found = new Set(
+      (
+        await AgentMemoryPartModel.find(
+          { _id: { $in: contentKeys.map((key) => partId(orgId, key)) } },
+          { contentKey: 1 },
+        ).lean<Array<{ contentKey: string }>>()
+      ).map((d) => d.contentKey),
+    );
+    return contentKeys.filter((key) => !found.has(key));
   }
 
   async setSessionState(

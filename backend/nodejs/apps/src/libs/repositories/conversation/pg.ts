@@ -2877,9 +2877,10 @@ export class PgConversationRepository
         consent_to: unknown;
         citations: MessageSqlRow['citations'];
         content_rev: number | null;
+        created_at: Date | string | null;
       }>(
         `/* pipeshub:conversation.message_position */ SELECT m.id, m.session_id, m.message_type, m.label_ver, m.provenance, m.label_history,
-            m.harness->>'runId' AS run_id, m.consent, m.consent_to, m.citations, m.content_rev
+            m.harness->>'runId' AS run_id, m.consent, m.consent_to, m.citations, m.content_rev, m.created_at
           FROM conversation.chat_messages m WHERE m.org_id = $1 AND m.id = $2::text AND m.removed_at IS NULL FOR UPDATE`,
         [k.orgId, oid],
       );
@@ -2945,8 +2946,15 @@ export class PgConversationRepository
           ...authorshipParams(stamped),
         ],
       );
-      // Readers are told only of new text: the same text written again keeps its revision.
-      if (rows[0] && rows[0].content_rev_after !== current.content_rev)
+      // Readers are told of new text, and of a moved time said (a regenerated answer, keyed by it), never of the same
+      // row written again; only new text moves the revision.
+      const saidAt = (at: Date | string | null | undefined): number | null =>
+        at == null ? null : new Date(at).getTime();
+      if (
+        rows[0] &&
+        (rows[0].content_rev_after !== current.content_rev ||
+          saidAt(rows[0].created_at) !== saidAt(current.created_at))
+      )
         await this.rewritten(k, [
           { sessionId: current.session_id, messageId: current.id },
         ]);
@@ -3789,7 +3797,8 @@ export class PgConversationRepository
       { forUpdate: true },
       tx,
     );
-    if (row === null) return null;
+    // A deleted conversation takes no rows, whatever the caller holds (as MongoDB).
+    if (row === null || row.session.isDeleted === true) return null;
     if (write.accounted === undefined) {
       if (
         write.scope !== undefined &&
@@ -3857,12 +3866,14 @@ export class PgConversationRepository
           id: string;
           session_id: string;
           content_rev: number | null;
+          content: string | null;
+          parts: unknown;
           removed: boolean;
         }
       >(
         // The audience through the two share seams (conversation_0017), which an edition that keeps share rows of its own
         // replaces: its people and its teams are then read here as well.
-        `/* pipeshub:conversation.current_part_versions */ SELECT m.id, m.session_id, m.content_rev, m.removed_at IS NOT NULL AS removed,
+        `/* pipeshub:conversation.current_part_versions */ SELECT m.id, m.session_id, m.content_rev, m.content, m.parts, m.removed_at IS NOT NULL AS removed,
             s.is_deleted, s.is_temporary, s.memory_on, s.user_id, s.agent_key, s.project_id, s.project_visibility,
             s.is_shared, s.is_archived, s.session_type,
             ARRAY(SELECT w.user_id::text FROM conversation.session_members w
@@ -3878,6 +3889,10 @@ export class PgConversationRepository
         messageId: r.id,
         sessionId: r.session_id,
         contentRev: r.content_rev ?? 0,
+        content: r.content ?? '',
+        ...(r.parts !== null && r.parts !== undefined
+          ? { parts: r.parts }
+          : {}),
         removed: r.removed,
         session: conversationStateOf(r),
       }));

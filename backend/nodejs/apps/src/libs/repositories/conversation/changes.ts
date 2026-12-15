@@ -19,14 +19,26 @@ export const CONVERSATION_CHANGED = 'conversation.changed';
 /** A change of many rows is split so that no single event grows past what a broker message comfortably holds. */
 export const MAX_IDS_PER_CHANGE = 500;
 
+/** An id as the stores keep it: an ObjectId's hex in lower case, whatever case a caller named it in. */
+const storedId = (id: { toString(): string } | string): string => {
+  const text = String(id);
+  return /^[0-9a-f]{24}$/i.test(text) ? text.toLowerCase() : text;
+};
+
 /** The outbox rows of `changes`: one per change, or more when it names more rows than one holds. */
 export function changeEvents(
   changes: readonly ConversationChange[],
   now: Date = new Date(),
 ): NewOutboxEvent[] {
   const events: NewOutboxEvent[] = [];
-  for (const change of changes) {
-    const ids = [...new Set(change.messageIds)];
+  for (const named of changes) {
+    // One conversation, one stream: the ids that make its ordering key are the stored ones.
+    const change = {
+      ...named,
+      orgId: storedId(named.orgId),
+      sessionId: storedId(named.sessionId),
+    };
+    const ids = [...new Set(named.messageIds.map(storedId))];
     for (let at = 0; at === 0 || at < ids.length; at += MAX_IDS_PER_CHANGE) {
       const payload = {
         orgId: change.orgId,

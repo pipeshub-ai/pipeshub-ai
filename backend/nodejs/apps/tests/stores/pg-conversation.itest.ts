@@ -11,7 +11,8 @@ import { PgSemanticSearchRepository } from '../../src/libs/repositories/semantic
 import { describeConversationContract } from './contract/conversation.contract';
 import { describeConversationChangeContract } from './contract/conversation-changes.contract';
 import { describeChatRecordsContract } from './contract/chat-records.contract';
-import { describeMemoryPartsContract } from './contract/memory-parts.contract';
+import { describePartRegistryContract } from '../modules/agent-harness/support/part-registry-contract';
+import { describeMemoryPartsContract, type MemoryPartsFixture } from './contract/memory-parts.contract';
 import { PgPartRegistry } from '../../src/libs/repositories/agent-harness/memory-parts/pg';
 import sinon from 'sinon';
 import { Client } from 'pg';
@@ -170,10 +171,25 @@ const shareAsEdition = (orgId: string, sessionId: string, share: { userId: strin
         expect(flat(now.fn)).to.include(flat(installed.fn));
         expect(now.tables).to.include.members(installed.tables);
       });
+
+      it("still return the build's own shares, a write share included, through both seams", async () => {
+        await shareAsEdition(newId(), newId(), { userId: newId(), teamId: `team-${newId()}` });
+        const repo = scoped(new PgConversationRepository(), ledger, CONVERSATION_ORG_ARGS);
+        const org = newId(), owner = newId(), writer = newId(), reader = newId();
+        const s = await repo.createSession({ orgId: org, userId: owner, initiator: owner, title: 't', lastActivityAt: 1, status: 'Complete', sessionType: 'chat' });
+        await repo.setSharing({ kind: 'chat' }, s._id, { isShared: true, orgId: org, sharedWith: [{ userId: writer, accessLevel: 'write' }, { userId: reader, accessLevel: 'read' }] });
+        const read = await stack.admin(async (c) => ({
+          fn: (await c.query<{ rows: Array<{ userId?: string; accessLevel?: string }> }>('SELECT conversation.share_rows($1, $2) AS rows', [org, s._id])).rows[0]!.rows,
+          view: (await c.query<{ user_id: string; access_level: string }>('SELECT user_id, access_level FROM conversation.session_members WHERE org_id = $1 AND session_id = $2 ORDER BY user_id', [org, s._id])).rows,
+        }));
+        const shares = [{ userId: writer, accessLevel: 'write' }, { userId: reader, accessLevel: 'read' }].sort((a, b) => a.userId.localeCompare(b.userId));
+        expect(read.fn.map((r) => ({ userId: r.userId, accessLevel: r.accessLevel })).sort((a, b) => String(a.userId).localeCompare(String(b.userId))), 'share_rows').to.deep.equal(shares);
+        expect(read.view.map((r) => ({ userId: r.user_id, accessLevel: r.access_level })), 'session_members').to.deep.equal(shares);
+      });
     });
 
     describe('the parts registry over PostgreSQL conversations', () => {
-      describeMemoryPartsContract({
+      const partsFixture: MemoryPartsFixture = {
         repo: new PgConversationRepository(),
         registry: new PgPartRegistry(),
         docStore: 'postgres',
@@ -204,7 +220,9 @@ const shareAsEdition = (orgId: string, sessionId: string, share: { userId: strin
             ]);
             expect(rowCount).to.equal(1);
           }),
-      });
+      };
+      describeMemoryPartsContract(partsFixture);
+      describePartRegistryContract(partsFixture);
     });
 
     describe('a discarded chat', () => {

@@ -136,8 +136,10 @@ export class PartReconciler {
 
   /**
    * Removes the registry rows of orgs that are deleted (an erasure run by a node without the registry). An org missing
-   * from the active list is only a candidate: its own record must say it is deleted, so a short or failed list read
-   * never erases anything. How many orgs.
+   * from the active list is only a candidate: it is erased only when its own lookup says it is not active (deleted, or
+   * purged with its record), so a short or failed list read never erases anything; a lookup that fails throws. The
+   * rows are derived from the conversations: an org restored with them is registered again by the next pass. How many
+   * orgs.
    */
   private async sweepGoneOrgs(active: readonly string[]): Promise<number> {
     const live = new Set(active);

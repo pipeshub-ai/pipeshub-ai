@@ -220,6 +220,7 @@ export class PgPartRegistry implements PartRegistry {
     },
   ): Promise<number> {
     return this.unit(orgId, true, async (k) => {
+      await lockSessions(k, orgId, [sessionId]);
       const { rowCount } = await k.query(
         `/* pipeshub:harness.memory_part_holders_state */ UPDATE harness.memory_part_holders
           SET suspended = $3, project_id = $4, agent_key = $5
