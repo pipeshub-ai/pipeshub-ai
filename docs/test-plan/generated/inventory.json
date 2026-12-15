@@ -2,12 +2,12 @@
  "generatedBy": "scripts/harness_test_inventory.py",
  "componentMap": "docs/test-plan/data/components.json",
  "harnessTestFiles": 2162,
- "claimedTestFiles": 4593,
- "claimedTests": 50217,
+ "claimedTestFiles": 4592,
+ "claimedTests": 50212,
  "claimedFilesByLevel": {
   "cohesion": 64,
   "component": 41,
-  "contract": 153,
+  "contract": 152,
   "deployment": 86,
   "e2e-browser": 105,
   "e2e-client": 1,
@@ -9978,15 +9978,15 @@
    "id": "MEM",
    "name": "Governed memory",
    "status": "built, off by default (policy unset)",
-   "files": 32,
-   "tests": 280,
+   "files": 31,
+   "tests": 275,
    "filesByLevel": {
-    "contract": 2,
+    "contract": 1,
     "integration": 6,
     "unit": 24
    },
    "testsByLevel": {
-    "contract": 21,
+    "contract": 16,
     "integration": 7,
     "unit": 252
    },
@@ -9994,9 +9994,7 @@
     "memory_extraction": 1
    },
    "unmatchedTestGlobs": [
-    "backend/nodejs/apps/tests/modules/agent-harness/support/memory-parts-e2e.ts",
-    "backend/nodejs/apps/tests/modules/agent-harness/fixtures/memory-recall-golden.json",
-    "backend/nodejs/apps/tests/modules/agent-harness/support/memory-parts-e2e.ts"
+    "backend/nodejs/apps/tests/modules/agent-harness/fixtures/memory-recall-golden.json"
    ],
    "unmatchedSourceGlobs": [],
    "testFiles": [
@@ -10131,12 +10129,6 @@
      "level": "contract",
      "markers": [],
      "tests": 16
-    },
-    {
-     "path": "backend/nodejs/apps/tests/modules/agent-harness/support/part-registry-contract.ts",
-     "level": "contract",
-     "markers": [],
-     "tests": 5
     },
     {
      "path": "backend/nodejs/apps/tests/modules/agent-harness/turn-memories-controller.test.ts",
@@ -33303,6 +33295,7 @@
   "backend/nodejs/apps/tests/contracts/golden-normalize.test.ts",
   "backend/nodejs/apps/tests/contracts/ma1-child-spawned.test.ts",
   "backend/nodejs/apps/tests/contracts/uxrb1-planned-run.test.ts",
+  "backend/nodejs/apps/tests/modules/agent-harness/support/part-registry-contract.ts",
   "backend/python/tests/cohesion/test_ai_mode_contract.py",
   "backend/python/tests/cohesion/test_ai_mode_provider_targets.py",
   "backend/python/tests/cohesion/test_c24_selection_parity.py",
