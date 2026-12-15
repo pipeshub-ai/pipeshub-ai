@@ -1,0 +1,168 @@
+"""RunUsagePort for an engine attempt: begun as the loop assembler begins it, ended once on every way out of it."""
+
+from __future__ import annotations
+
+import dataclasses
+from typing import TYPE_CHECKING, override
+
+import pytest
+
+from app.harness.run_usage import RunUsagePort, RunUsageScope
+from harness_core.contracts import dump_contract
+from harness_core.driver import RunRefused
+from harness_core.effects.log import RequestEffectLog
+from harness_core.testing.engines.durable import engine_profile, engine_run_spec
+from tests.unit.harness.assembly import world as w
+from tests.unit.harness.pinning.support import JIRA_SEARCH, EngineRig, PendingHold
+
+if TYPE_CHECKING:
+    from collections.abc import Iterator
+
+    from app.harness.assembly.context import RunContext
+    from app.harness.assembly.model import ResolvedModel
+    from harness_core.engines.durable.ports import AssembledEngineRun
+    from harness_core.logs import HarnessLog
+
+
+@pytest.fixture(autouse=True)
+def _deployment() -> Iterator[None]:
+    with w.deployment():
+        yield
+
+
+class _Scope(RunUsageScope):
+    def __init__(self) -> None:
+        super().__init__()
+        self.ended = 0
+
+    @override
+    async def end(self) -> None:
+        self.ended += 1
+
+
+class _Recorder(RunUsagePort):
+    def __init__(self) -> None:
+        super().__init__()
+        self.refuse = False
+        self.begun: list[tuple[RunContext, ResolvedModel]] = []
+        self.scope = _Scope()
+
+    @override
+    async def begin(self, run: RunContext, model: ResolvedModel, log: HarnessLog) -> RunUsageScope:
+        self.begun.append((run, model))
+        if self.refuse:
+            raise RunRefused("spend_refused", "This run may not spend.")
+        return self.scope
+
+
+@pytest.fixture
+def recorder(monkeypatch: pytest.MonkeyPatch) -> _Recorder:
+    port = _Recorder()
+    monkeypatch.setattr("app.harness.engines.durable.run_usage", lambda: port)
+    return port
+
+
+@pytest.fixture
+def environments_closed(monkeypatch: pytest.MonkeyPatch) -> list[object]:
+    from app.harness.engines import durable
+
+    closed: list[object] = []
+    close = durable.close_environment
+
+    async def counted(context: object, log: HarnessLog) -> None:
+        closed.append(context)
+        await close(context, log)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(durable, "close_environment", counted)
+    return closed
+
+
+async def _build() -> AssembledEngineRun:
+    rig = EngineRig(pins=False)
+    rig._admit()  # pyright: ignore[reportPrivateUsage]
+    claimed = await rig.world.journal.claim("run-1", worker_id="w-usage")
+    assert claimed is not None
+    attempt = dataclasses.replace(
+        rig.world.kernel().attempt_of(w.node_claim(claimed), engine_profile()),
+        hold=PendingHold(),
+        effect_log=RequestEffectLog(),
+    )
+    return await rig.assembler.build(attempt)
+
+
+async def test_an_engine_attempt_begins_its_usage_with_the_run_and_its_model_and_ends_it_when_it_closes(
+    recorder: _Recorder,
+) -> None:
+    runtime = await _build()
+    assert len(recorder.begun) == 1
+    run, model = recorder.begun[0]
+    assert (run.org_id, run.session_id) == (w.ORG, "ses-1")
+    assert model.provider == "openai"
+    assert recorder.scope.ended == 0, "the attempt is still running"
+    assert runtime.close is not None
+    await runtime.close()
+    assert recorder.scope.ended == 1
+
+
+async def test_an_engine_attempt_its_run_usage_refuses_is_refused_before_its_tools_load(
+    recorder: _Recorder, monkeypatch: pytest.MonkeyPatch, environments_closed: list[object]
+) -> None:
+    loaded: list[object] = []
+
+    async def load(*_: object, **__: object) -> object:
+        loaded.append(_)
+        raise AssertionError("a refused attempt loads no tools")
+
+    monkeypatch.setattr("app.harness.engines.durable.load_run_tools", load)
+    recorder.refuse = True
+    with pytest.raises(RunRefused) as refused:
+        _ = await _build()
+    assert refused.value.error_type == "spend_refused"
+    assert loaded == [], "a refused attempt loads no tools"
+    assert len(environments_closed) == 1
+    assert recorder.scope.ended == 0, "nothing was begun"
+
+
+class _FailingGate:
+    async def prepare(self, *_: object) -> object:
+        raise ConnectionError("the outside policy service cannot be reached")
+
+
+async def test_an_engine_attempt_that_fails_to_build_ends_its_usage_once(
+    recorder: _Recorder, monkeypatch: pytest.MonkeyPatch, environments_closed: list[object]
+) -> None:
+    monkeypatch.setattr("app.harness.engines.durable.external_policy_gate", lambda: _FailingGate())
+    with pytest.raises(ConnectionError):
+        _ = await _build()
+    assert len(environments_closed) == 1
+    assert recorder.scope.ended == 1
+
+
+async def test_an_engine_attempt_that_fails_after_its_tools_load_closes_what_it_opened_and_ends_its_usage_once(
+    recorder: _Recorder, monkeypatch: pytest.MonkeyPatch, environments_closed: list[object]
+) -> None:
+    """A runtime ``build`` does not return is one the kernel never closes: the build closes it itself."""
+
+    def unreadable(*_: object) -> object:
+        raise ValueError("the task's text cannot be read")
+
+    monkeypatch.setattr("app.harness.engines.durable.named_repositories", unreadable)
+    with pytest.raises(ValueError, match="cannot be read"):
+        _ = await _build()
+    assert len(environments_closed) == 1
+    assert recorder.scope.ended == 1
+
+
+async def test_the_kernel_fails_an_engine_run_its_run_usage_refuses_with_the_refusal(recorder: _Recorder) -> None:
+    recorder.refuse = True
+    executor = engine_run_spec().executor
+    assert executor is not None
+    # The run as Node admits an engine run: its executor pins the engine profile the kernel checks.
+    rig = EngineRig(w.Services(), w.pinned_spec(tool_ids=[JIRA_SEARCH], executor=dump_contract(executor)), pins=False)
+    rig._admit()  # pyright: ignore[reportPrivateUsage]
+    claimed = await rig.world.journal.claim("run-1", worker_id="w-usage")
+    assert claimed is not None
+    kernel = rig.world.kernel(assembler=rig.assembler)
+    disposition = await kernel.run_claimed(w.node_claim(claimed), claim_sent_at=rig.clock.suspend_aware())
+    assert (disposition.status, disposition.reason) == ("failed", "spend_refused")
+    assert recorder.scope.ended == 0
