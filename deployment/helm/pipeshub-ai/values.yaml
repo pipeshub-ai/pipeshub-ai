@@ -1598,6 +1598,9 @@ parsing:
   # Service on 3001 (http://<fullname>:3001). Set it only for a Node app outside the release; the chart then adds
   # no egress rule to this release's application pods, so with networkPolicy enabled allow the address yourself in
   # networkPolicy.extraEgress. It must be an http(s) origin: no userinfo, path, query or link-local address.
+  # That app's own guard decides whether the parsing pods are admitted: on that release set
+  # config.internalRoutesTrustedCidrs to the pod network and config.internalRoutesTrustedPaths to cover the
+  # paid-result prefix (see the README), and restrict its ingress on 3001.
   nodeEndpoint: ""
   # Comma-separated CIDRs of the pod network the parsing pods call the app from (the cluster's pod CIDR, not the
   # Service CIDR), e.g. "10.244.0.0/16". With parsing.enabled they are added to config.internalRoutesTrustedCidrs, so

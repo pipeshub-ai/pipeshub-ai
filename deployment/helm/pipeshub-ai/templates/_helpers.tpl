@@ -1681,6 +1681,21 @@ way: no IPv4-mapped IPv6 entries, no leading zeros.) An entry listed twice is re
 {{- if and (eq (len $parts) 2) (regexMatch "^[0-9]{1,3}$" (last $parts)) -}}
 {{- $addr := first $parts -}}
 {{- $bits := atoi (last $parts) -}}
+{{- /* An IPv4-mapped entry (::ffff:10.244.0.0/112) is the IPv4 range the Node guard reads: validate and keep that. */ -}}
+{{- $x6 := include "pipeshub-ai.ipv6Expand" $addr -}}
+{{- if and $x6 (hasPrefix "0000:0000:0000:0000:0000:ffff:" $x6) (ge $bits 96) (le $bits 128) -}}
+{{- $g := splitList ":" $x6 -}}
+{{- $digits := "0123456789abcdef" -}}
+{{- $v4 := list -}}
+{{- range (list (index $g 6) (index $g 7)) -}}
+{{- $hex := . -}}
+{{- $v4 = append $v4 (add (mul 16 (len (first (splitList (substr 0 1 $hex) $digits)))) (len (first (splitList (substr 1 2 $hex) $digits)))) -}}
+{{- $v4 = append $v4 (add (mul 16 (len (first (splitList (substr 2 3 $hex) $digits)))) (len (first (splitList (substr 3 4 $hex) $digits)))) -}}
+{{- end -}}
+{{- $addr = join "." $v4 -}}
+{{- $bits = sub $bits 96 -}}
+{{- $c = printf "%s/%d" $addr $bits -}}
+{{- end -}}
 {{- if regexMatch "^(0|[1-9][0-9]{0,2})(\\.(0|[1-9][0-9]{0,2})){3}$" $addr -}}
 {{- $o := splitList "." $addr -}}
 {{- $o1 := atoi (index $o 0) -}}
@@ -1749,9 +1764,9 @@ multicast. The service ignores a value it refuses and the pod would fall back to
 {{- printf "http://%s:3001" (include "pipeshub-ai.fullname" .) -}}
 {{- else -}}
 {{- $bad := "" -}}
-{{- if not (regexMatch "^https?://[^/?#@\\s]+/?$" $v) -}}{{- $bad = "it must be an http(s) origin without user information, path, query, fragment or whitespace" -}}{{- end -}}
+{{- if not (regexMatch "(?i)^https?://[^/?#@\\s]+/?$" $v) -}}{{- $bad = "it must be an http(s) origin without user information, path, query, fragment or whitespace" -}}{{- end -}}
 {{- if not $bad -}}
-{{- $auth := regexReplaceAll "^https?://|/$" $v "" -}}
+{{- $auth := regexReplaceAll "(?i)^https?://|/$" $v "" -}}
 {{- $host := regexReplaceAll ":[0-9]*$" $auth "" -}}
 {{- if hasSuffix ":" $auth -}}{{- $bad = "its port is empty" -}}
 {{- else if regexMatch ":[0-9]+$" $auth -}}{{- if gt (atoi (regexFind "[0-9]+$" $auth)) 65535 -}}{{- $bad = "its port is out of range" -}}{{- end -}}

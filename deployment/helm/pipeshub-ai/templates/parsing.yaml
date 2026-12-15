@@ -171,6 +171,9 @@ spec:
             - name: PARSING_UVICORN_WORKERS
               value: "1"
             {{- range .Values.parsing.extraEnv }}
+            {{- if eq .name "PIPESHUB_NODE_ENDPOINT" }}
+            {{- fail "parsing.extraEnv sets PIPESHUB_NODE_ENDPOINT, which the chart owns so that its validation and the egress rule follow the same value: set parsing.nodeEndpoint instead." }}
+            {{- end }}
             {{- $v := toString .value }}
             {{- if and (ne .name "PARSING_UVICORN_WORKERS") (not (and (has .name $drainNames) (hasKey . "value") (or (eq $v "") (eq $v "<nil>")))) }}
             {{- list . | toYaml | nindent 12 }}

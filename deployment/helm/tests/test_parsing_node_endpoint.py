@@ -236,7 +236,7 @@ class ParsingNodeEndpoint(unittest.TestCase):
             "8.8.8.0/24", "999.1.1.1/16", "10.999.0.0/16", "11.0.0.0/8", "10.0.0.0/7", "172.32.0.0/16", "172.15.0.0/16",
             "172.16.0.0/11", "192.169.0.0/16", "192.168.0.0/15", "100.128.0.0/10", "100.63.0.0/16", "169.254.0.0/16",
             "64.0.0.0/2", "2001:db8::/32", "fe80::/10", "fc00::/6", "fd00::/129", "10.244.0.0/33", "010.0.0.0/8",
-            "fd00:12345::/32", "fd00::1::/64", "fd00:1:2:3:4:5:6:7:8/64", "fd00:1:2:3/64", "fdg0::/16", "::ffff:10.0.0.0/104",
+            "fd00:12345::/32", "fd00::1::/64", "fd00:1:2:3:4:5:6:7:8/64", "fd00:1:2:3/64", "fdg0::/16", "::ffff:10.0.0.0/103", "::ffff:8.8.8.0/120",
         )
         for entry in bad:
             for mode in (self.DENY, ()):  # refused whatever the mode: the guard would drop it
@@ -349,12 +349,49 @@ class ParsingNodeEndpoint(unittest.TestCase):
             ["helm", "template", "ci", str(CHART), *SECRETS, *ON, *sets("networkPolicy.enabled=true")],
             check=True, capture_output=True, text=True,
         ).stdout
-        policies = {d["metadata"]["name"]: d for d in yaml.safe_load_all(out) if d and d["kind"] == "NetworkPolicy"}
-        egress = policies["ci-pipeshub-ai-parsing"]["spec"]["egress"]
-        self.assertTrue(any(r.get("ports") == [{"protocol": "TCP", "port": 3001}] for r in egress))
-        ingress = policies["ci-pipeshub-ai-parsing-to-app"]["spec"]["ingress"][0]
-        self.assertEqual(ingress["ports"], [{"protocol": "TCP", "port": 3001}])
+        docs_ = [d for d in yaml.safe_load_all(out) if d]
+        policies = {d["metadata"]["name"]: d for d in docs_ if d["kind"] == "NetworkPolicy"}
+        labels = {d["metadata"]["name"]: d["spec"]["template"]["metadata"]["labels"] for d in docs_ if d["kind"] == "Deployment"}
+        app, parsing = labels["ci-pipeshub-ai"], labels["ci-pipeshub-ai-parsing"]
 
+        def selects(selector: dict, pod: dict) -> bool:
+            return bool(selector.get("matchLabels")) and all(pod.get(k) == v for k, v in selector["matchLabels"].items())
+
+        # Parsing egress on 3001 goes to the application pods, not to its own.
+        rules = [r for r in policies["ci-pipeshub-ai-parsing"]["spec"]["egress"] if r.get("ports") == [{"protocol": "TCP", "port": 3001}]]
+        self.assertEqual(len(rules), 1)
+        targets = [t["podSelector"] for t in rules[0]["to"]]
+        self.assertTrue(all(selects(t, app) and not selects(t, parsing) for t in targets), targets)
+        # The app admits the parsing pods on 3001, and the policy applies to the application pods.
+        to_app = policies["ci-pipeshub-ai-parsing-to-app"]["spec"]
+        self.assertTrue(selects(to_app["podSelector"], app) and not selects(to_app["podSelector"], parsing))
+        ingress = to_app["ingress"][0]
+        self.assertEqual(ingress["ports"], [{"protocol": "TCP", "port": 3001}])
+        self.assertTrue(all(selects(f["podSelector"], parsing) and not selects(f["podSelector"], app) for f in ingress["from"]))
+
+    def test_an_ipv4_mapped_trusted_cidr_is_the_ipv4_range_the_guard_reads(self) -> None:
+        """The Node guard normalizes ::ffff:10.244.0.0/112 to 10.244.0.0/16, so an existing entry written so keeps
+        rendering (as the IPv4 range), and one that is not wholly private, or whose prefix reaches outside the mapped
+        range, is still refused."""
+        for entry, want in (("::ffff:10.244.0.0/112", "10.244.0.0/16"), ("::ffff:0a14:0/112", "10.20.0.0/16")):
+            with self.subTest(entry=entry):
+                self.assertEqual(app_env(*sets("config.internalRoutesTrustedCidrs=" + entry))["INTERNAL_ROUTES_TRUSTED_CIDRS"], want)
+        for entry in ("::ffff:8.8.8.0/120", "::ffff:10.0.0.0/64", "::ffff:10.0.0.0/96"):
+            with self.subTest(refused=entry):
+                render_error(*sets("config.internalRoutesTrustedCidrs=" + entry))
+
+    def test_an_uppercase_scheme_is_the_same_endpoint(self) -> None:
+        """The service reads the scheme case-insensitively, so the chart does too."""
+        _, env = parsing_pod(*ON, *sets("parsing.nodeEndpoint=HTTPS://node.internal:8443"))
+        self.assertEqual(env["PIPESHUB_NODE_ENDPOINT"].lower(), "https://node.internal:8443")
+
+    def test_the_node_endpoint_is_not_an_extra_env_entry(self) -> None:
+        """An entry after the chart's own would win at the kubelet while the chart validated, and chose the egress rule
+        for, another value; so the name is reserved to parsing.nodeEndpoint."""
+        for value in ("", "http://other:3001"):
+            with self.subTest(value=value):
+                err = render_error(*ON, "--set-json", 'parsing.extraEnv=[{"name":"PIPESHUB_NODE_ENDPOINT","value":"%s"}]' % value)
+                self.assertIn("parsing.nodeEndpoint", err)
 
 
 EKS = (

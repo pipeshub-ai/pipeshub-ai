@@ -850,6 +850,13 @@ is `log` (empty means `deny`). So `parsing.enabled=true` also needs one of:
 - `config.internalRoutesPublicAccess=log`, only on a network where every peer that
   can reach the API is trusted.
 
+With `parsing.nodeEndpoint` pointing at a Node app in another release, the settings above configure this
+release's app, not the one the parsing pods call. On that release's app, trust the parsing pods' pod network
+(`config.internalRoutesTrustedCidrs`) for the paid-result prefix only (`config.internalRoutesTrustedPaths`, which must
+cover `/api/v1/document/internal/paid-results/`), and restrict its ingress on 3001 to the sources you trust, with a
+network policy that its CNI enforces. This chart cannot see that release, so a missing setting there shows only as
+404s from the paid-result routes. Also allow the address in `networkPolicy.extraEgress` here.
+
 The chart refuses to render without one, and its error names what to set.
 `values-local.yaml` sets `parsing.podCidrs` to kind's and minikube's pod CIDR
 (`10.244.0.0/16`) and k3s's (`10.42.0.0/16`); with `hardened=true`, as the install
