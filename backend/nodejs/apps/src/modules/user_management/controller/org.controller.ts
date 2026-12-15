@@ -88,6 +88,8 @@ import { withCause } from '../../../libs/errors/base.error';
 import { hardenedProfile } from '../../../libs/utils/security-profile';
 import { erasureOnDelete } from '../../agent-harness/config';
 import { orgLifecycleService } from '../services/org-lifecycle.service';
+import { notifyConfigChanged } from '../../notification/registry/config-events';
+import { ORG_DETAILS_CHANGED, mailAdminsWhenDeleted, orgDetailsDiffer } from '../../notification/registry/org-events';
 
 /**
  * How many pages of the query service's org erase one delete asks for. Each
@@ -468,6 +470,9 @@ export class OrgController {
         updateData,
       );
       audit('org.update', { outcome: 'success' });
+      if (orgDetailsDiffer(org, updateData)) {
+        void notifyConfigChanged(ORG_DETAILS_CHANGED, String(orgId), req.user?.userId);
+      }
 
       await this.eventService.start();
       let event: Event = {
@@ -521,6 +526,7 @@ export class OrgController {
           { reasonCode: ORG_DELETE_NAME_MISMATCH },
         );
       }
+      await mailAdminsWhenDeleted(res, orgId);
 
       const hook = orgLifecycle().orgLifecycleHook;
       if (hook !== null) {

@@ -48,6 +48,11 @@ import {
   ALLOWED_CUSTOM_REDIRECT_URIS,
   FIRST_PARTY_DEVICE_CLIENT_ID,
 } from '../constants/constants';
+import {
+  OAUTH_APP_SECRET_REGENERATED,
+  OAUTH_APP_SUSPENDED,
+  notifyOwner,
+} from '../../notification/registry/account-events';
 
 const CLIENT_SECRET_LENGTH = 32;
 
@@ -1038,6 +1043,7 @@ export class OAuthAppService {
       org_id: orgId,
     });
 
+    notifyOwner(OAUTH_APP_SECRET_REGENERATED, orgId, userId, { subjectId: appId, name: app.name });
     return {
       ...this.toAppResponse(app),
       clientSecret,
@@ -1074,6 +1080,7 @@ export class OAuthAppService {
       org_id: orgId,
     });
 
+    notifyOwner(OAUTH_APP_SUSPENDED, orgId, String(app.createdBy), { subjectId: appId, name: app.name });
     return this.toAppResponse(updated);
   }
 

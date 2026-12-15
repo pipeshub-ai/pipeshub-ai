@@ -9,8 +9,11 @@ import {
   installOrgLifecycleService,
   OrgLifecycleService,
 } from '../../../../src/modules/user_management/services/org-lifecycle.service';
+import * as userAdminService from '../../../../src/modules/user_management/services/user-admin.service'
 
 describe('OrgController delete: deletedAt and deactivation', () => {
+  // The delete reads the admins to mail; there is no database here.
+  beforeEach(() => { sinon.stub(userAdminService, 'findOrgAdminUserIds').resolves([]) })
   const orgId = '507f1f77bcf86cd799439012';
   let controller: OrgController;
   let logger: any;

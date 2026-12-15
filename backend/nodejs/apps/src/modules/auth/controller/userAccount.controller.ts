@@ -148,6 +148,8 @@ import {
   executeConnectorCommand,
   handleBackendError,
 } from '../../tokens_manager/utils/connector.utils';
+import { CONFIG_AUTH_METHOD_CHANGED, notifyConfigChanged } from '../../notification/registry/config-events';
+import { signInStepsDiffer } from '../../notification/registry/settings-change';
 import {
   AUTH_PASSWORD_CHANGED,
   AUTH_PASSWORD_RESET,
@@ -1119,6 +1121,7 @@ export class UserAccountController {
       }
 
       // Fetch organization's authentication config
+      const before = await getOrgAuthConfigRepository().get(orgId);
       const updated = await getOrgAuthConfigRepository().replaceSteps(
         orgId,
         authMethod as AuthStepDto[],
@@ -1129,6 +1132,9 @@ export class UserAccountController {
       }
 
       audit('auth.policy.update', { outcome: 'success' });
+      if (signInStepsDiffer(before?.authSteps, updated.authSteps)) {
+        void notifyConfigChanged(CONFIG_AUTH_METHOD_CHANGED, orgId, userId);
+      }
       res.status(200).json({ message: 'Auth method updated', authMethod });
     } catch (error) {
       auditAuthRefusal('auth.policy.update', error);
