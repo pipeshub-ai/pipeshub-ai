@@ -149,7 +149,8 @@ def _build_registry(config_service: ConfigurationService, app_logger: logging.Lo
     # Shared parser instances
     # ----------------------------------------------------------------
     docling_client = DoclingClient(
-        service_url=os.getenv("DOCLING_SERVICE_URL", "http://localhost:8081")
+        service_url=os.getenv("DOCLING_SERVICE_URL", "http://localhost:8081"),
+        config_service=config_service,
     )
     docling_processor = DoclingProcessor(logger=app_logger, config=config_service)
     

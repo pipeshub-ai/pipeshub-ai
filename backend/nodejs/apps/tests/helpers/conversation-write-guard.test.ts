@@ -5,6 +5,7 @@ import { ChatSession } from '../../src/modules/enterprise_search/schema/chat.ses
 import { transactionWrites } from '../../src/libs/repositories/agent-harness/transaction-writes/mongo';
 import {
   callerOf,
+  assertNoPendingViolations,
   checkConversationWrite,
   ConversationWriteBypassError,
   takeViolations,
@@ -20,7 +21,15 @@ const asModule = (file: string, body: string, ...args: unknown[]): unknown =>
   (vm.runInThisContext(`(function bypass(a, b) { return ${body}; })`, { filename: path.join(SRC, file) }) as (...a: unknown[]) => unknown)(...args);
 
 describe('conversation write guard', () => {
+  // A violation an earlier test recorded (and caught) is not this suite's to take: it fails the run here, and stays.
+  before(() => assertNoPendingViolations());
   afterEach(() => takeViolations());
+
+  it("a violation still pending from an earlier test is reported, not taken", () => {
+    expect(() => checkConversationWrite('op', stackOf(frame(path.join(SRC, 'modules', 'x', 'y.ts'))))).to.throw(ConversationWriteBypassError);
+    expect(() => assertNoPendingViolations()).to.throw(/modules\/x\/y\.ts/);
+    expect(takeViolations(), 'still recorded for the run').to.have.length(1);
+  });
 
   describe('who made a write', () => {
     it('a module under src/ that is neither the repository nor listed', () => {
@@ -60,6 +69,14 @@ describe('conversation write guard', () => {
     it('a model static', () => refused(() => asModule(SNEAK, 'a.updateOne({}, {})', ChatSession)));
     it('a query chain', () => refused(() => asModule(SNEAK, 'a.find({}).updateMany({}, {})', ChatSession)));
     it("a document's save", () => refused(() => asModule(SNEAK, 'new a({}).save()', ChatSession)));
+    it('insertOne, and the $save alias insertOne calls', () => {
+      refused(() => asModule(SNEAK, 'a.insertOne({})', ChatSession));
+      refused(() => asModule(SNEAK, 'new a({}).$save()', ChatSession));
+    });
+    it("a bulk-operation builder on a conversation collection (its execute calls no other wrapper)", () => {
+      refused(() => asModule(SNEAK, 'a.collection.initializeOrderedBulkOp()', ChatSession));
+      refused(() => asModule(SNEAK, 'a.collection.initializeUnorderedBulkOp()', ChatSession));
+    });
     it("a model's collection", () => refused(() => asModule(SNEAK, 'a.collection.updateOne({}, {})', ChatSession)));
     it('an aggregation into a conversation collection', () =>
       refused(() => asModule(SNEAK, "a.aggregate([{ $merge: { into: 'chatSessions' } }])", ChatSession)));

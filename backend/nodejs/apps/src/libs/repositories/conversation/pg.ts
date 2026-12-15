@@ -900,7 +900,7 @@ export class PgConversationRepository
   /**
    * Whether the org's conversation `copyOf` has its memory switch off: what a copy of it takes, read and held (FOR SHARE)
    * in the unit that writes the copy, so a switch turned off meanwhile waits for it. A source that cannot be read (not
-   * the org's, gone, a malformed id) refuses the copy.
+   * the org's, gone or deleted, a malformed id) refuses the copy.
    */
   private async copiesMemoryOff(
     k: PgKernelTx,
@@ -910,7 +910,7 @@ export class PgConversationRepository
     const { rows } = source
       ? await k.query<{ memory_on: boolean | null }>(
           `/* pipeshub:conversation.copy_source_memory */ SELECT s.memory_on FROM conversation.chat_sessions s
-            WHERE s.org_id = $1 AND s.id = $2::text FOR SHARE`,
+            WHERE s.org_id = $1 AND s.id = $2::text AND NOT s.is_deleted FOR SHARE`,
           [k.orgId, source],
         )
       : { rows: [] };
@@ -2837,9 +2837,10 @@ export class PgConversationRepository
         consent: unknown;
         consent_to: unknown;
         citations: MessageSqlRow['citations'];
+        content_rev: number | null;
       }>(
         `/* pipeshub:conversation.message_position */ SELECT m.id, m.session_id, m.message_type, m.label_ver, m.provenance, m.label_history,
-            m.harness->>'runId' AS run_id, m.consent, m.consent_to, m.citations
+            m.harness->>'runId' AS run_id, m.consent, m.consent_to, m.citations, m.content_rev
           FROM conversation.chat_messages m WHERE m.org_id = $1 AND m.id = $2::text AND m.removed_at IS NULL FOR UPDATE`,
         [k.orgId, oid],
       );
@@ -2860,7 +2861,9 @@ export class PgConversationRepository
       const s = storedMessage(stamped);
       const changeRev = await takeChangeRevs(k, current.session_id, 1);
       const now = new Date();
-      const { rows } = await k.query<MessageSqlRow>(
+      const { rows } = await k.query<
+        MessageSqlRow & { content_rev_after: number | null }
+      >(
         SQL(`/* pipeshub:conversation.replace_message */ UPDATE conversation.chat_messages m SET
             message_type = $3, content = $4, content_format = $5, status = $6, confidence = $7, citations = $8::jsonb,
             follow_up_questions = $9::jsonb, feedback = $10::jsonb, metadata = $11::jsonb, model_info = $12::jsonb, applied_filters = $13::jsonb,
@@ -2871,7 +2874,7 @@ export class PgConversationRepository
               THEN COALESCE(m.content_rev, 0) + 1 ELSE m.content_rev END,
             author_user_id = $29, requested_by = $30, in_reply_to = $31,
             consent = NULL, consent_to = '[]', share_requests = '[]'
-          WHERE m.org_id = $1 AND m.id = $2::text RETURNING @{M}`),
+          WHERE m.org_id = $1 AND m.id = $2::text RETURNING @{M}, m.content_rev AS content_rev_after`),
         [
           k.orgId,
           oid,
@@ -2903,7 +2906,8 @@ export class PgConversationRepository
           ...authorshipParams(stamped),
         ],
       );
-      if (rows[0])
+      // Readers are told only of new text: the same text written again keeps its revision.
+      if (rows[0] && rows[0].content_rev_after !== current.content_rev)
         await this.rewritten(k, [
           { sessionId: current.session_id, messageId: current.id },
         ]);
@@ -2968,7 +2972,8 @@ export class PgConversationRepository
         await k.query(
           `/* pipeshub:conversation.retire_row */ UPDATE conversation.chat_messages SET removed_at = $3, removed_by = $4,
               content = '', tools = '[]', parts = '[]', citations = '[]', change_rev = $5, updated_at = $3,
-              content_rev = COALESCE(content_rev, 0) + 1,
+              content_rev = CASE WHEN COALESCE(content, '') <> '' OR COALESCE(parts, '[]'::jsonb) <> '[]'::jsonb
+                THEN COALESCE(content_rev, 0) + 1 ELSE content_rev END,
               label_ver = CASE WHEN $6::jsonb IS NULL THEN label_ver ELSE $7 END,
               provenance = CASE WHEN $6::jsonb IS NULL THEN provenance ELSE NULL END,
               label_history = COALESCE($6::jsonb, label_history)
@@ -3075,12 +3080,20 @@ export class PgConversationRepository
         throw e;
       });
       if (changeRev === null) return null;
-      const { rows } = await k.query<MessageSqlRow>(
+      // Read and held first, so the revision the write leaves says whether this write changed the text.
+      const held = await k.query<{ content_rev: number | null }>(
+        `/* pipeshub:conversation.update_user_query_read */ SELECT m.content_rev FROM conversation.chat_messages m
+          WHERE m.org_id = $1 AND m.id = $2::text AND m.session_id = $3::text FOR UPDATE`,
+        [k.orgId, mid, sid],
+      );
+      const { rows } = await k.query<
+        MessageSqlRow & { content_rev_after: number | null }
+      >(
         SQL(`/* pipeshub:conversation.update_user_query */ UPDATE conversation.chat_messages m SET content = $4,
             attachments = COALESCE($5::jsonb, m.attachments), updated_at = $6, change_rev = $7,
             content_rev = CASE WHEN m.content IS DISTINCT FROM $4 THEN COALESCE(m.content_rev, 0) + 1 ELSE m.content_rev END
           WHERE m.org_id = $1 AND m.id = $2::text AND m.session_id = $3::text AND m.message_type = 'user_query'
-            AND @{LIVE} RETURNING @{M}`),
+            AND @{LIVE} RETURNING @{M}, m.content_rev AS content_rev_after`),
         [
           k.orgId,
           mid,
@@ -3100,7 +3113,8 @@ export class PgConversationRepository
         ],
       );
       if (!rows[0]) return null;
-      await this.rewritten(k, [{ sessionId: sid, messageId: mid }]);
+      if (rows[0].content_rev_after !== held.rows[0]?.content_rev)
+        await this.rewritten(k, [{ sessionId: sid, messageId: mid }]);
       return messageDto(rows[0], k.orgId).dto;
     });
   }

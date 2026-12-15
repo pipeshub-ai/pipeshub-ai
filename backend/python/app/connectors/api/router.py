@@ -163,7 +163,9 @@ from app.connectors.core.registry.connector_registry import (
     ConnectorRegistry,
 )
 from app.connectors.core.registry.filters import (
+    FilterCollection,
     FilterOptionsResponse,
+    FilterSettingsUnavailableError,
     SyncFilterKey,
     sync_filter_operator_problems,
     sync_filter_selection_problems,
@@ -1783,6 +1785,50 @@ def _require_filter_sections_are_objects(filters: object) -> None:
             )
 
 
+def _strictly_readable(name: str, entry: dict[str, Any]) -> bool:
+    """Whether a strict filter load (``read_saved_filters``) would accept this entry rather than stop the sync."""
+    if "operator" not in entry or "type" not in entry:
+        return False
+    try:
+        FilterCollection.from_dict({name: entry}, strict=True)
+    except FilterSettingsUnavailableError:
+        return False
+    return True
+
+
+def _normalize_filter_sections(filters: object) -> None:
+    """Store an indexing filter where the loaders read it. Refusing the request instead would break callers the server
+    has always accepted.
+
+    The loaders skip a filter without ``operator`` or ``type`` (FilterCollection.from_dict; a strict loader refuses
+    it), and every indexing filter is a boolean: one sent with a boolean value and neither gets ``boolean`` / ``is``,
+    so a manual-indexing switch saved that way takes effect. Every loader reads only ``filters.<section>.values``: an
+    indexing filter beside ``values`` that the strict loader reads is moved into it (one already in ``values`` wins),
+    so the replaced section keeps it rather than dropping the saved filters, manual indexing among them. Any other
+    stays where it was sent and is ignored, as before: moved, it would stop a strict loader's sync. Sync filters are
+    stored as sent: moved, one would change the sync scope (and owe a full sync) or meet validation it never met.
+    Runs after ``_require_filter_sections_are_objects``.
+    """
+    if not isinstance(filters, dict):
+        return
+    section = filters.get("indexing")
+    if not isinstance(section, dict):
+        return
+    beside = [entry for name, entry in section.items() if name != "values"]
+    for entry in [*beside, *(section.get("values") or {}).values()]:
+        if isinstance(entry, dict) and isinstance(entry.get("value"), bool) and entry.get("type", "boolean") == "boolean":
+            entry.setdefault("type", "boolean")
+            entry.setdefault("operator", "is")
+    misplaced = [
+        name for name, entry in section.items()
+        if name != "values" and isinstance(entry, dict) and _strictly_readable(name, entry)
+    ]
+    if misplaced:
+        values = section["values"] = section.get("values") or {}
+        for name in misplaced:
+            values.setdefault(name, section.pop(name))
+
+
 def _saved_sync_values(config: object) -> dict[str, Any]:
     """A copy of the sync filter values saved in ``config``, taken before a save merges into it."""
     filters = config.get("filters") if isinstance(config, dict) else None
@@ -1803,19 +1849,25 @@ def _require_valid_auth_config(connector_type: str, auth_config: dict[str, Any])
 
 async def _owe_full_sync(
     connector_registry: ConnectorRegistry, connector_id: str, user_id: str, org_id: str, is_admin: bool, logger: logging.Logger,  # noqa: FBT001
+    *, indexing_changed: bool = False,
 ) -> None:
     """Record that the next sync must be a full one, before the filters that make it so are saved.
 
     Written first, so a failure here refuses the save and a retry still sees the change; written after, a failed write would leave the new
-    filters stored with no sync owed, and the retry (which compares equal values) would never write it.
+    filters stored with no sync owed, and the retry (which compares equal values) would never write it. An indexing filter change stamps
+    ``INDEXING_FILTERS_CHANGED_AT`` here too, for the same reason: the full sync de-indexes only with it. The stamp is a cut-off (records
+    indexed before it), so stamping before the save is safe, and the caller's update after the save moves it to the save's time.
 
     The caller writes it once more in its instance update after the save. The route checks ``isActive`` only once, so an enable racing
     the save can start a sync that sees this flag, clears it and reads the old filters; the second write keeps a full sync owed for
     the new ones. At worst a run that already read the new filters runs full once more.
     """
+    updates: dict[str, object] = {ConnectorStateKeys.PENDING_FULL_SYNC: True}
+    if indexing_changed:
+        updates[ConnectorStateKeys.INDEXING_FILTERS_CHANGED_AT] = get_epoch_timestamp_in_ms()
     owed = await connector_registry.update_connector_instance(
         connector_id=connector_id,
-        updates={ConnectorStateKeys.PENDING_FULL_SYNC: True},
+        updates=updates,
         user_id=user_id,
         org_id=org_id,
         is_admin=is_admin,
@@ -6906,6 +6958,7 @@ async def update_connector_instance_filters_sync_config(
         # Trim whitespace from config values before processing
         body = _trim_connector_config(body)
         _require_filter_sections_are_objects(body.get("filters"))
+        _normalize_filter_sections(body.get("filters"))
 
         # Validation: Connector must be disabled
         if instance.get("isActive"):
@@ -6970,7 +7023,9 @@ async def update_connector_instance_filters_sync_config(
         needs_full_resync = code_filters_need_full_sync(existing_config, new_config) or indexing_changed
         secret_auth_fields = await _secret_auth_field_names(connector_registry, instance.get("type", ""))
         if needs_full_resync:
-            await _owe_full_sync(connector_registry, connector_id, user_id, org_id, is_admin, logger)
+            await _owe_full_sync(
+                connector_registry, connector_id, user_id, org_id, is_admin, logger, indexing_changed=indexing_changed,
+            )
         # Save configuration
         if not await config_service.set_config(config_path, new_config, raise_on_error=True):
             logger.error(f"Failed to save filters-sync config for instance {connector_id}")
@@ -7084,6 +7139,7 @@ async def update_connector_instance_config(
         # Trim whitespace from config values before processing
         body = _trim_connector_config(body)
         _require_filter_sections_are_objects(body.get("filters"))
+        _normalize_filter_sections(body.get("filters"))
         if "auth" in body:
             _require_auth_is_object(body["auth"])
         secret_auth_fields = await _secret_auth_field_names(connector_registry, connector_type)
@@ -7416,9 +7472,16 @@ async def update_connector_instance_config(
             new_config["oauth"] = None
 
         # This route saves filters too: the same rule as the filters route decides whether the next sync is a full one.
-        full_sync_owed = isinstance(body.get("filters"), dict) and code_filters_need_full_sync(existing_config, new_config)
+        saves_filters = isinstance(body.get("filters"), dict)
+        # An indexing change applies to records already synced only when they are synced again, as on the filters route.
+        indexing_changed = saves_filters and indexing_filters_changed(
+            ((existing_config or {}).get("filters") or {}).get("indexing"), (new_config.get("filters") or {}).get("indexing")
+        )
+        full_sync_owed = saves_filters and (code_filters_need_full_sync(existing_config, new_config) or indexing_changed)
         if full_sync_owed:
-            await _owe_full_sync(connector_registry, connector_id, user_id, org_id, is_admin, logger)
+            await _owe_full_sync(
+                connector_registry, connector_id, user_id, org_id, is_admin, logger, indexing_changed=bool(indexing_changed),
+            )
         # Save configuration
         signs_out = auth_credentials_changed
         config_saved = await config_service.set_config(config_path, new_config, raise_on_error=True)
@@ -7459,6 +7522,9 @@ async def update_connector_instance_config(
             }
         if full_sync_owed:
             updates[ConnectorStateKeys.PENDING_FULL_SYNC] = True  # Again, after the save: see _owe_full_sync.
+        if indexing_changed:
+            # The next full sync de-indexes what the new indexing filters leave out.
+            updates[ConnectorStateKeys.INDEXING_FILTERS_CHANGED_AT] = updates["updatedAtTimestamp"]
         updated_instance = await connector_registry.update_connector_instance(
             connector_id=connector_id,
             updates=updates,

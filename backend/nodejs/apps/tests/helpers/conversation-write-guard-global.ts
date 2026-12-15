@@ -74,6 +74,12 @@ export const checkConversationWrite = (operation: string, stack = captureStack()
 /** The violations recorded so far, removed: for the guard's own tests, whose bypasses are deliberate. */
 export const takeViolations = (): string[] => violations.splice(0);
 
+/** Fails, leaving them recorded for the run, when violations are pending: a test that takes them must not hide others. */
+export const assertNoPendingViolations = (): void => {
+  if (violations.length > 0)
+    throw new Error(`Conversation writes past ConversationRepository recorded before this suite:\n  ${[...new Set(violations)].join('\n  ')}`);
+};
+
 const captureStack = (): string => {
   const limit = Error.stackTraceLimit;
   Error.stackTraceLimit = 200;
@@ -118,6 +124,7 @@ const collectionNameOf = (self: unknown): string => {
 // Model statics, inherited by every model.
 for (const name of [
   'create',
+  'insertOne',
   'insertMany',
   'updateOne',
   'updateMany',
@@ -136,7 +143,8 @@ for (const name of [
 }
 wrap(mongoose.Model, 'aggregate', (self, args) => (writesConversations(args[0]) ? `${String(modelNameOf(self))}.aggregate into a conversation collection` : null));
 // Documents.
-for (const name of ['save', 'deleteOne', 'updateOne', 'replaceOne']) {
+// `$save` keeps the original `save` (what `insertOne` calls), so it is wrapped on its own.
+for (const name of ['save', '$save', 'deleteOne', 'updateOne', 'replaceOne']) {
   wrap(mongoose.Model.prototype, name, (self) => {
     const model = modelNameOf((self as { constructor?: unknown }).constructor);
     return MODELS.has(model ?? '') ? `${String(model)} document.${name}` : null;
@@ -149,7 +157,8 @@ for (const name of ['updateOne', 'updateMany', 'replaceOne', 'deleteOne', 'delet
     return MODELS.has(model ?? '') ? `${String(model)} query.${name}` : null;
   });
 }
-const COLLECTION_WRITES = ['insertOne', 'insertMany', 'updateOne', 'updateMany', 'replaceOne', 'deleteOne', 'deleteMany', 'findOneAndUpdate', 'findOneAndReplace', 'findOneAndDelete', 'bulkWrite', 'drop', 'rename'];
+// The bulk-operation builders are judged where they are made: their `execute` sends without any of these.
+const COLLECTION_WRITES = ['insertOne', 'insertMany', 'updateOne', 'updateMany', 'replaceOne', 'deleteOne', 'deleteMany', 'findOneAndUpdate', 'findOneAndReplace', 'findOneAndDelete', 'bulkWrite', 'initializeOrderedBulkOp', 'initializeUnorderedBulkOp', 'drop', 'rename'];
 const guardCollections = (prototype: object, layer: string): void => {
   for (const name of COLLECTION_WRITES) {
     wrap(prototype, name, (self, args) =>

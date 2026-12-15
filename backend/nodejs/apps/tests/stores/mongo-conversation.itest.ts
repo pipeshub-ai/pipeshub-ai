@@ -396,8 +396,8 @@ describe('MongoConversationRepository against a real MongoDB', function () {
   });
 
   // Transactions need a replica set; the standalone job registers nothing here (it fails on a skip).
-  for (const batched of rsAvailable ? [false, true] : [])
-    it(`an append whose builder gives no rows is checked against the counters, even on a session this unit bound${batched ? ' (writes batched)' : ''}`, async () => {
+  for (const [batched, empty] of rsAvailable ? ([[false, 'builder'], [true, 'builder'], [false, 'list'], [true, 'list']] as const) : [])
+    it(`an append that gives no rows (${empty}) is checked against the counters, even on a session this unit bound${batched ? ' (writes batched)' : ''}`, async () => {
       const repo = new MongoConversationRepository();
       const org = new mongoose.Types.ObjectId().toHexString();
       const user = new mongoose.Types.ObjectId().toHexString();
@@ -414,7 +414,7 @@ describe('MongoConversationRepository against a real MongoDB', function () {
       const work = async (tx: Tx) => {
         await repo.appendDurableRows(ref, [{ messageType: 'user_query', content: 'q' } as never], { accounted: held, ledgerAfter }, tx);
         // The same held counters again, with a builder that gives nothing: they are stale now.
-        await repo.appendDurableRows(ref, { citations: [], build: () => [] }, { accounted: held, ledgerAfter, state: { status: 'Complete' } }, tx);
+        await repo.appendDurableRows(ref, empty === 'list' ? [] : { citations: [], build: () => [] }, { accounted: held, ledgerAfter, state: { status: 'Complete' } }, tx);
       };
       // As when the harness's bind created or bound the session in this unit: its held counters are taken as current.
       const owns = sinon.stub(transactionWrites, 'owns').returns(true);
@@ -424,6 +424,75 @@ describe('MongoConversationRepository against a real MongoDB', function () {
       expect(owns.called, 'the owned path was taken').to.equal(true);
       expect((refused as Error | null)?.message, 'stale counters on an empty build').to.match(/changed while its run was being saved/);
     });
+
+  // Standalone only: on a replica set the write and the edit are each a transaction, so one waits for the other.
+  if (!rsAvailable)
+  it('a text write that restores a question edited in between is a new version, and readers are told', async () => {
+    const repo = new MongoConversationRepository();
+    const org = new mongoose.Types.ObjectId().toHexString();
+    const user = new mongoose.Types.ObjectId().toHexString();
+    const s = await repo.openSession(
+      { orgId: org, userId: user, initiator: user, title: 't', lastActivityAt: 1, status: 'Complete', sessionType: 'chat' },
+      { messageType: 'user_query', content: 'A', createdAt: new Date(), updatedAt: new Date() } as never,
+    );
+    const [q] = await repo.listMessages(s._id, { orgId: org });
+    const id = q!.dto._id;
+    // The edit to B commits after the write of A read the row, before its write reaches the server.
+    const write = ChatSessionMessage.updateOne.bind(ChatSessionMessage);
+    const stub = sinon.stub(ChatSessionMessage, 'updateOne').callsFake(((...args: Parameters<typeof ChatSessionMessage.updateOne>) => {
+      stub.restore();
+      const query = write(...args);
+      const exec = query.exec.bind(query);
+      query.exec = (async () => {
+        await inOrg(org, () => repo.updateUserQueryContent(id, org, s._id, 'B'), user);
+        return exec();
+      }) as typeof query.exec;
+      return query;
+    }) as never);
+    try {
+      expect(await inOrg(org, () => setMessageFields(s._id, org, { _id: id }, { content: 'A' }), user)).to.equal(true);
+    } finally {
+      stub.restore();
+    }
+    const row = await ChatSessionMessage.findById(id).select('+contentRev').lean();
+    expect([row?.content, row?.contentRev]).to.deep.equal(['A', 2]);
+    const kinds = (await OutboxEvent.find({ orderingKey: `conversation:${org}:${s._id}` }).sort({ createdAt: 1, _id: 1 }).lean())
+      .map((r) => (JSON.parse(r.value) as { payload: ConversationChange }).payload.kind);
+    expect(kinds).to.deep.equal(['messages.added', 'messages.rewritten', 'messages.rewritten']);
+  });
+
+  it('an unshare that lands right after a concurrent share is told to readers: the change is judged on what the write replaced', async () => {
+    const repo = new MongoConversationRepository();
+    const org = new mongoose.Types.ObjectId().toHexString();
+    const user = new mongoose.Types.ObjectId().toHexString();
+    const bob = new mongoose.Types.ObjectId().toHexString();
+    const s = await repo.createSession({
+      orgId: org, userId: user, initiator: user, title: 't', lastActivityAt: 1, status: 'Complete', sessionType: 'chat',
+    });
+    const sharing = async () =>
+      (await OutboxEvent.find({ orderingKey: `conversation:${org}:${s._id}` }).lean())
+        .map((row) => (JSON.parse(row.value) as { payload: ConversationChange }).payload.kind)
+        .filter((kind) => kind === 'session.sharing').length;
+    // The share commits just before the unshare's write reaches the server.
+    const write = ChatSession.findOneAndUpdate.bind(ChatSession);
+    const stub = sinon.stub(ChatSession, 'findOneAndUpdate').callsFake(((...args: Parameters<typeof ChatSession.findOneAndUpdate>) => {
+      stub.restore();
+      const query = write(...args);
+      const exec = query.exec.bind(query);
+      query.exec = (async () => {
+        await repo.setSharing({ kind: 'chat' }, s._id, { isShared: true, sharedWith: [{ userId: bob, accessLevel: 'read' }], orgId: org });
+        return exec();
+      }) as typeof query.exec;
+      return query;
+    }) as never);
+    try {
+      await inOrg(org, () => repo.setSharing({ kind: 'chat' }, s._id, { isShared: false, sharedWith: [], orgId: org }), user);
+    } finally {
+      stub.restore();
+    }
+    expect((await ChatSession.findById(s._id).lean())?.isShared).to.equal(false);
+    expect(await sharing(), 'the share and the unshare after it').to.equal(2);
+  });
 
   it('a quiet close of share asks moves neither the chat\'s rev nor the row\'s change stamp; a plain one moves both', async () => {
     const repo = new MongoConversationRepository();
