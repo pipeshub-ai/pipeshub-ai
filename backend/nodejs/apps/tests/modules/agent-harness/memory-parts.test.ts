@@ -179,6 +179,10 @@ describe('memory parts (MEM-V2 V1.1 PR 3)', () => {
       expect(registrationOf('s', 'u', { messageId: 'm', messageType: 'user_query', content: 'x', createdAt: 1, foreignTurn: true }, state)).to.equal(null);
       expect(registrationOf('s', 'u', { messageId: 'm', messageType: 'user_query', content: 'x' }, state)).to.equal(null);
       expect(contentHashOf({ content: 'x', parts: [] })).to.equal(contentHashOf({ content: 'x' }));
+      // A type named like an inherited property is no part (review of #8109).
+      const plain = { contentRev: 0, suspended: false, projectId: null, agentKey: null };
+      for (const messageType of ['constructor', 'toString', '__proto__'])
+        expect(registrationOf('s', 'u', { messageId: 'm', messageType, content: 'x', createdAt: 1 }, plain), messageType).to.equal(null);
       // U+0000 is not text: the stores compare without it and PostgreSQL cannot keep it (review of #8109).
       expect(contentHashOf({ content: 'edi\u0000ted' })).to.equal(contentHashOf({ content: 'edited' }));
       expect(contentKeyOf({ authorId: 'u', speaker: 'user', saidAt: 1, text: 'a\u0000b' })).to.equal(
@@ -270,7 +274,6 @@ describe('memory parts (MEM-V2 V1.1 PR 3)', () => {
       for (const [what, change, check] of [
         ['move', (x: FakeSession) => void (x.projectId = 'p2'), async () => both(await registry.holdersOfSession(ORG, 's1'), (h) => h.projectId === 'p2')],
         ['memory off', (x: FakeSession) => void (x.memoryOff = true), async () => both(await registry.holdersOfSession(ORG, 's1'), (h) => h.suspended)],
-        ['delete', (x: FakeSession) => void (x.deleted = true), async () => (await registry.counts(ORG)).holders === 0],
       ] as const) {
         registry = new InMemoryPartRegistry(() => 7);
         store = new FakeConversations();
@@ -305,6 +308,26 @@ describe('memory parts (MEM-V2 V1.1 PR 3)', () => {
       await ingestion.syncSession(ORG, 's1');
       const [held] = (await registry.holdersOfSession(ORG, 's1')).filter((h) => h.messageId === 'm1q');
       expect([held!.contentRev, held!.contentHash]).to.deep.equal([1, contentHashOf({ content: 'I live in Delhi' })]);
+    });
+
+    it('review #8109: a conversation deleted after its rows were put loses its holders, and the sync counts them', async () => {
+      store.sessions.set('s1', { messages: turn('m1', 1000) });
+      let put: string[] = [];
+      const deleting = new Proxy(registry, {
+        get: (target, name) => {
+          const value = Reflect.get(target, name) as unknown;
+          if (name !== 'putHolders' || typeof value !== 'function') return typeof value === 'function' ? value.bind(target) : value;
+          return async (...args: Parameters<InMemoryPartRegistry['putHolders']>) => {
+            await target.putHolders(...args);
+            put = args[1].map((r) => r.holder.messageId).sort();
+            store.sessions.get('s1')!.deleted = true; // deleted just after this sync wrote its rows
+          };
+        },
+      });
+      const report = await new PartIngestion(store, deleting).syncSession(ORG, 's1');
+      expect(put).to.deep.equal(['m1a', 'm1q']);
+      expect(await registry.counts(ORG)).to.deep.include({ holders: 0 });
+      expect(report.removed).to.equal(2);
     });
 
     it('review #8109: a state write from an older read that lands after a newer sync finished does not stand', async () => {
@@ -515,14 +538,15 @@ describe('memory parts (MEM-V2 V1.1 PR 3)', () => {
       await consumer.handle(message); // resolves: the broker acknowledges it and never delivers it again
       expect([attempts, parked]).to.deep.equal([1, ['poison:PartPoisonError']]);
       expect(lines.map(([m]) => m)).to.deep.equal(['memory_parts.change_parked']);
-      // The line names the class, never the content that could not be processed.
-      expect(JSON.stringify(lines)).to.not.include('I live in');
+      // The line names the class, never the error's own text (which may quote the content).
+      expect(JSON.stringify(lines)).to.not.include(failure.message);
       lines.length = 0;
       failure = new ServiceUnavailableError('Database is unavailable');
       attempts = 0;
       await consumer.handle(message);
       expect([attempts, parked.at(-1)]).to.deep.equal([1 + PART_SYNC_ATTEMPTS, 'retry_exhausted:ServiceUnavailableError']);
       expect(lines.map(([m]) => m)).to.deep.equal(['memory_parts.change_retry_exhausted']);
+      expect(JSON.stringify(lines)).to.not.include(failure.message);
     });
 
     it('starts its consumers in the group and stops them', async () => {

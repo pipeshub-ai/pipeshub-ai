@@ -83,6 +83,17 @@ export type PartSyncOutcome =
  * Conversations are applied together (`syncMany`): their reads run side by side, the revisions are one batched read,
  * and every holder written is one write (two bulk statements), whatever the count.
  */
+/** The holders the end-of-sync check removed (a conversation deleted meanwhile), added to each report. */
+function counted(
+  outcomes: PartSyncOutcome[],
+  removedAtEnd: ReadonlyMap<string, number>,
+): PartSyncOutcome[] {
+  for (const outcome of outcomes)
+    if ('report' in outcome)
+      outcome.report.removed += removedAtEnd.get(outcome.sessionId) ?? 0;
+  return outcomes;
+}
+
 /** The session state a holder carries. */
 interface HolderState {
   suspended: boolean;
@@ -261,8 +272,7 @@ export class PartIngestion {
       throw failed.reason;
     }
     if (work.length === 0) {
-      await this.settleAll(orgId, wrote);
-      return outcomes;
+      return counted(outcomes, await this.settleAll(orgId, wrote));
     }
 
     const versions = new Map(
@@ -323,7 +333,7 @@ export class PartIngestion {
       ready.flatMap((w) => w.put),
       ready.flatMap((w) => w.holders),
     );
-    await this.reputMoved(orgId, ready);
+    const removedByReput = await this.reputMoved(orgId, ready);
     for (const w of ready)
       if (w.put.length > 0)
         wrote.set(w.target.sessionId, {
@@ -366,7 +376,9 @@ export class PartIngestion {
         });
       }),
     );
-    return outcomes;
+    for (const [sessionId, n] of removedByReput)
+      gone.set(sessionId, (gone.get(sessionId) ?? 0) + n);
+    return counted(outcomes, gone);
   }
 
   /**
@@ -387,7 +399,8 @@ export class PartIngestion {
       holders: StoredHolder[];
       put: PartRegistration[];
     }>,
-  ): Promise<void> {
+  ): Promise<Map<string, number>> {
+    const removedBy = new Map<string, number>();
     let pending = ready
       .filter((w) => w.put.length > 0)
       .map((w) => ({ w, rows: w.put }));
@@ -430,7 +443,15 @@ export class PartIngestion {
             again.push(fresh);
         }
         if (gone.length > 0) {
-          await this.registry.removeHolders(orgId, w.target.sessionId, gone);
+          const removed = await this.registry.removeHolders(
+            orgId,
+            w.target.sessionId,
+            gone,
+          );
+          removedBy.set(
+            w.target.sessionId,
+            (removedBy.get(w.target.sessionId) ?? 0) + removed,
+          );
           w.put = w.put.filter((r) => !gone.includes(r.holder.messageId));
         }
         if (again.length > 0) {
@@ -438,22 +459,24 @@ export class PartIngestion {
           next.push({ w, rows: again });
         }
       }
-      if (moved.length === 0) return;
+      if (moved.length === 0) return removedBy;
       if (attempt >= SETTLE_ATTEMPTS) throw new PartStateUnsettledError();
       await this.registry.putHolders(orgId, moved);
       pending = next;
     }
+    return removedBy;
   }
 
   /** `settle` for each conversation this sync wrote state to; the ones whose holders it removed. */
   private async settleAll(
     orgId: string,
     wrote: ReadonlyMap<string, HolderState>,
-  ): Promise<Set<string>> {
-    const gone = new Set<string>();
+  ): Promise<Map<string, number>> {
+    const gone = new Map<string, number>();
     await Promise.all(
       [...wrote].map(async ([sessionId, written]) => {
-        if (await this.settle(orgId, sessionId, written)) gone.add(sessionId);
+        const removed = await this.settle(orgId, sessionId, written);
+        if (removed !== null) gone.set(sessionId, removed);
       }),
     );
     return gone;
@@ -463,15 +486,13 @@ export class PartIngestion {
     orgId: string,
     sessionId: string,
     written: HolderState,
-  ): Promise<boolean> {
+  ): Promise<number | null> {
     let last = written;
     for (let attempt = 0; ; attempt += 1) {
       const row = await this.conversations.findHarnessSession(sessionId, orgId);
       const state = row === null ? null : sessionState(row);
-      if (state === null || !ingestsParts(state)) {
-        await this.registry.removeHolders(orgId, sessionId);
-        return true;
-      }
+      if (state === null || !ingestsParts(state))
+        return this.registry.removeHolders(orgId, sessionId);
       const want: HolderState = {
         suspended: state.memoryOff,
         projectId: state.projectId,
@@ -482,7 +503,7 @@ export class PartIngestion {
         want.projectId === last.projectId &&
         want.agentKey === last.agentKey
       )
-        return false;
+        return null;
       // Never end on a write no read checked: the sync fails and is tried again.
       if (attempt >= SETTLE_ATTEMPTS) throw new PartStateUnsettledError();
       await this.registry.setSessionState(orgId, sessionId, want);

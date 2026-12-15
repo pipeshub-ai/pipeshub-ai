@@ -258,7 +258,7 @@ for (const bin of pgBins()) {
 
       describe('the SS3 contract', () => {
         after(pgAuditLinksIdle);
-        describeSessionForkContract('postgres', pgForkBackend);
+        describeSessionForkContract('postgres', pgForkBackend, { keepsSaidAt: true, keepsPartAuthor: true });
       });
 
       const forks = scopedStore(new PgHarnessSessionForkStore());

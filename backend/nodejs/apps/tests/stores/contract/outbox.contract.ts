@@ -127,12 +127,18 @@ export function describeOutboxContract(fx: OutboxFixture): void {
     // registered only where it holds, so a store job sees no skip
     if (fx.wakesOnlyOnCommit)
     it('a rolled-back unit wakes nobody', async () => {
-      await fx.uow
+      // The append must succeed: only this abort may roll it back, or the test proves nothing.
+      const abort = new Error('abort after the append');
+      const thrown = await fx.uow
         .run(async (tx) => {
           await repo.appendMany([ev({ key: 'gone' })], tx);
-          throw new Error('abort');
+          throw abort;
         })
-        .catch(() => undefined);
+        .then(
+          () => null,
+          (e: unknown) => e,
+        );
+      expect(thrown).to.equal(abort);
       await new Promise((resolve) => setImmediate(resolve));
       expect(wakes).to.equal(0);
     });
