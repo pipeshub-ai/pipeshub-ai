@@ -41,8 +41,15 @@ export function WorkspaceVersionSection() {
               <Text size="2">
                 <Text color="gray">{t('workspace.general.version.commit')}</Text>{' '}
                 {info.commitId ? (
-                  // The whole commit, as text people can select (with the keyboard too) if copying fails.
-                  <Code variant="ghost" style={{ wordBreak: 'break-all', userSelect: 'all' }}>
+                  // The whole commit, for when the clipboard is refused: a click selects it, and so does reaching it
+                  // with Tab, so a keyboard user can copy it with the system shortcut.
+                  <Code
+                    variant="ghost"
+                    tabIndex={0}
+                    aria-label={t('workspace.general.version.commit')}
+                    onFocus={(e) => window.getSelection()?.selectAllChildren(e.currentTarget)}
+                    style={{ wordBreak: 'break-all', userSelect: 'all' }}
+                  >
                     {info.commitId}
                   </Code>
                 ) : (

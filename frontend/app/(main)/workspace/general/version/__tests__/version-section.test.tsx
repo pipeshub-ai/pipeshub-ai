@@ -65,6 +65,14 @@ describe('WorkspaceVersionSection', () => {
     expect(get).toHaveBeenCalledWith('/api/v1/build-info', { suppressErrorToast: true });
   });
 
+  it('lets a keyboard user reach the whole commit and selects it, for when copying fails', async () => {
+    renderFresh(<WorkspaceVersionSection />);
+    const commit = await screen.findByText(FULL);
+    expect(commit.tabIndex).toBe(0);
+    fireEvent.focus(commit);
+    expect(window.getSelection()?.toString()).toBe(FULL);
+  });
+
   it('says "Not set" for a version the image was built without', async () => {
     get.mockResolvedValue({ data: { edition: 'community', version: null, commitId: FULL } });
     renderFresh(<WorkspaceVersionSection />);

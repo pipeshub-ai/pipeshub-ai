@@ -32795,7 +32795,9 @@ paths:
         The version and commit this install runs, and the edition, as admins see them in Workspace >
         General. In a Docker image they are the `APP_VERSION` and `GIT_COMMIT` build arguments. A
         source install without those variables reads `build-info.json` (written by `npm run build`),
-        then git (the latest `v*` tag and `HEAD`). Either value is `null` when none of these gives it.
+        and git (the latest `v*` tag and `HEAD`) only when that file is missing or unreadable. One
+        source gives both values: a value the chosen source leaves out is `null`, not read from the
+        next one.
         For an org admin only; an OAuth access token also needs `config:read`. A build can choose
         not to offer it; there it answers `404`, as a route that is not there.
       operationId: getBuildInfo
