@@ -534,8 +534,9 @@ export function describeConversationChangeContract(fx: ConversationChangeFixture
         expect(ids.every((id) => stored.has(id)), 'each one stored').to.equal(true);
         const added = (await fx.changeRowsOf(w.org, w.s._id)).slice(before);
         expect(added.every((c) => c.kind === 'messages.added')).to.equal(true);
-        // Each row named by its own notice, in whatever order the writes committed.
-        expect(added.flatMap((c) => c.messageIds).sort()).to.deep.equal([...ids].sort());
+        // One notice per append, each naming its own row, in whatever order the writes committed.
+        expect(added.map((c) => c.messageIds.length), 'one row per notice').to.deep.equal(ids.map(() => 1));
+        expect(added.map((c) => c.messageIds[0]).sort()).to.deep.equal([...ids].sort());
       });
 
       it('the switch is stored only when off, and absent or NULL reads as on', async () => {
