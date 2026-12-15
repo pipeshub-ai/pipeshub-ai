@@ -4,6 +4,7 @@ anything is deleted, change detection by sha, and the object reader's checks."""
 # ruff: noqa: ANN201, ANN202
 from __future__ import annotations
 
+import contextlib
 import os
 import random
 import threading
@@ -896,14 +897,10 @@ def test_a_delete_from_another_thread_at_a_random_moment_of_the_commit_leaves_no
     delay = rng.random() * 0.03
     deleter = threading.Thread(target=lambda: (time.sleep(delay), store.Repo("org-1", "u1", KEY).destroy()))
     deleter.start()
-    try:
+    with contextlib.suppress(FileNotFoundError):  # the delete may land before the request, or while it builds
         status = world.request_commit()
-        try:
+        with contextlib.suppress(FileNotFoundError):
             assert world.wait_commit(status["requestedEpoch"], 30) in (True,)
-        except FileNotFoundError:
-            pass
-    except FileNotFoundError:
-        pass
     deleter.join(60)
     with store._builds_guard:
         run = store._builds.get(str(world.dir))
