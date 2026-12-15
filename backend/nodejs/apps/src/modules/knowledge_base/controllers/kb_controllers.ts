@@ -91,6 +91,19 @@ import { getFileExtension } from '../../../libs/utils/file-extension.util';
 import { scopedStorageServiceJwtGenerator } from '../../../libs/utils/createJwt';
 import { createUploadCleanup } from '../utils/upload-cleanup';
 import { storedServiceEndpoint } from '../../storage/utils/service-endpoint';
+import {
+  COLLECTION_ACCESS_CHANGED,
+  COLLECTION_ACCESS_REMOVED,
+  COLLECTION_DELETED,
+  COLLECTION_SHARED,
+  notifyAccess,
+} from '../../notification/registry/access-events';
+import { resolveTeamUserIds } from '../../projects/utils/team-membership';
+import { getCurrentOrgId } from '../../../libs/context/orgContext';
+
+/** Who the connector service says this call changed; a reply from an older service names no one, so everyone asked is told. */
+const changedOr = (changed: unknown, asked: string[]): string[] =>
+  Array.isArray(changed) ? changed.filter((id): id is string => typeof id === 'string') : asked;
 const logger = Logger.getInstance({
   service: 'Knowledge Base Controller',
 });
@@ -744,12 +757,18 @@ export const deleteKnowledgeBase =
         req.headers as Record<string, string>,
       );
 
+      const { notifyUsers, notifyTeams, name, ...shown } = (response?.data ?? {}) as Record<string, unknown>;
       handleConnectorResponse(
-        response,
+        response?.data ? { ...response, data: shown } : response,
         res,
         'Deleting knowledge base',
         'Knowledge base not found',
       );
+      const told = { subjectId: kbId, name: typeof name === 'string' ? name : undefined };
+      notifyAccess(COLLECTION_DELETED, getCurrentOrgId(), notifyUsers, userId, told);
+      void resolveTeamUserIds(req, appConfig, notifyTeams).then((members) => {
+        notifyAccess(COLLECTION_DELETED, getCurrentOrgId(), members, userId, told);
+      });
     } catch (error: any) {
       const handleError = handleBackendError(error, 'delete knowledge base');
       next(handleError);
@@ -1947,9 +1966,16 @@ export const createKBPermission =
         throw new NotFoundError('Failed to create permissions');
       }
 
+      const { addedUsers, addedTeams, updatedUsers, ...shown } = permissionResult;
+      notifyAccess(COLLECTION_SHARED, getCurrentOrgId(), changedOr(addedUsers, userIds), req.user?.userId, { subjectId: kbId });
+      notifyAccess(COLLECTION_ACCESS_CHANGED, getCurrentOrgId(), changedOr(updatedUsers, []), req.user?.userId, { subjectId: kbId });
+      void resolveTeamUserIds(req, appConfig, changedOr(addedTeams, teamIds)).then((members) => {
+        notifyAccess(COLLECTION_SHARED, getCurrentOrgId(), members, req.user?.userId, { subjectId: kbId });
+      });
+
       res.status(201).json({
         kbId: kbId,
-        permissionResult,
+        permissionResult: shown,
       });
     } catch (error: any) {
       const handleError = handleBackendError(error, 'create permissions');
@@ -2017,6 +2043,8 @@ export const updateKBPermission =
 
       const updateResult = response.data as any;
 
+      notifyAccess(COLLECTION_ACCESS_CHANGED, getCurrentOrgId(), changedOr(updateResult?.changedUsers, userIds), req.user?.userId, { subjectId: kbId });
+
       res.status(200).json({
         kbId: kbId,
         userIds: updateResult.userIds,
@@ -2067,6 +2095,11 @@ export const removeKBPermission =
       }
 
       const removeResult = response.data as any;
+
+      notifyAccess(COLLECTION_ACCESS_REMOVED, getCurrentOrgId(), changedOr(removeResult?.removedUsers, userIds), req.user?.userId, { subjectId: kbId });
+      void resolveTeamUserIds(req, appConfig, changedOr(removeResult?.teamIds, teamIds)).then((members) => {
+        notifyAccess(COLLECTION_ACCESS_REMOVED, getCurrentOrgId(), members, req.user?.userId, { subjectId: kbId });
+      });
 
       res.status(200).json({
         kbId: kbId,
