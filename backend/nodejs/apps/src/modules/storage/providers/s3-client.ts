@@ -261,8 +261,7 @@ export function s3Addressing(forcePathStyle?: boolean): {
     // would put `<base>//<key>` in a virtual-hosted URL, a key the adapter's
     // own URLs do not name.
     endpoint: resolveStorageS3Endpoint(),
-    forcePathStyle:
-      forcePathStyle === true || resolveStorageS3ForcePathStyle(),
+    forcePathStyle: forcePathStyle === true || resolveStorageS3ForcePathStyle(),
   };
 }
 
