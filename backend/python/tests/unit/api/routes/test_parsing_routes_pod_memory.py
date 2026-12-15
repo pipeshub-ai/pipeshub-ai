@@ -166,9 +166,9 @@ def test_the_request_key_reaches_the_guard_and_is_bounded() -> None:
     seen: list[object] = []
     original = guard.admit
 
-    async def spy(reader, size, pages=None, *, request_key=None, pdf_route=None) -> object:
+    async def spy(reader, size, pages=None, *, request_key=None, pdf_route=None, needs_ocr=False) -> object:
         seen.append(request_key)
-        return await original(reader, size, pages, request_key=request_key, pdf_route=pdf_route)
+        return await original(reader, size, pages, request_key=request_key, pdf_route=pdf_route, needs_ocr=needs_ocr)
 
     guard.admit = spy  # type: ignore[method-assign]
     with TestClient(app) as client:
@@ -237,7 +237,8 @@ class _Recorded:
 
 
 def _pdf_route_app(monkeypatch: pytest.MonkeyPatch, mode: Mode, provider: str, pdfplumber: bool,
-                   plumber_pages: int | None, pdfium_pages: object, docling_leg: object | None = None) -> tuple[object, list, list, list]:
+                   plumber_pages: int | None, pdfium_pages: object, docling_leg: object | None = None,
+                   limit_mib: int = 8192, needs_ocr: bool = False) -> tuple[object, list, list, list]:
     """The real route and a real SmartPDFParser. pdfplumber's look returns *plumber_pages*; pdfium (a second counter, if
     the route still used one) returns or raises *pdfium_pages*. Returns the app, what the guard was asked, what ran, and
     how many looks were taken."""
@@ -245,7 +246,7 @@ def _pdf_route_app(monkeypatch: pytest.MonkeyPatch, mode: Mode, provider: str, p
     from app.services.resource_governor.pod_footprint import PDF_ROUTE_POOL
 
     looks: list[int] = []
-    monkeypatch.setattr(spp, "_detect_needs_ocr", lambda content: looks.append(1) or (False, plumber_pages))
+    monkeypatch.setattr(spp, "_detect_needs_ocr", lambda content: looks.append(1) or (needs_ocr, plumber_pages))
 
     def pdfium(content: bytes) -> int:
         if isinstance(pdfium_pages, Exception):
@@ -265,14 +266,14 @@ def _pdf_route_app(monkeypatch: pytest.MonkeyPatch, mode: Mode, provider: str, p
     registry = MagicMock(spec=ParserRegistry)
     registry.resolve = MagicMock(return_value=parser)
     app = _build_app(registry)
-    guard = PodMemoryGuard(FakeView(8192 * MIB, 1200 * MIB), FixedFootprint({"pdf": PDF_FOOTPRINT}), FakeReclaimer(),
+    guard = PodMemoryGuard(FakeView(limit_mib * MIB, 1100 * MIB), FixedFootprint({"pdf": PDF_FOOTPRINT}), FakeReclaimer(),
                            FakeDocling(), mode=mode)
     asked: list[tuple[object, object]] = []
     original = guard.admit
 
-    async def spy(reader, size, pages=None, *, request_key=None, pdf_route=None) -> object:
+    async def spy(reader, size, pages=None, *, request_key=None, pdf_route=None, needs_ocr=False) -> object:
         asked.append((pages, pdf_route))
-        return await original(reader, size, pages, request_key=request_key, pdf_route=pdf_route)
+        return await original(reader, size, pages, request_key=request_key, pdf_route=pdf_route, needs_ocr=needs_ocr)
 
     guard.admit = spy  # type: ignore[method-assign]
     app.state.pod_memory = guard
@@ -313,6 +314,24 @@ def test_the_guard_prices_the_pdf_route_the_resolved_parser_takes_in_either_mode
     with TestClient(app) as client:
         assert _post(client).status_code == 200
     assert asked == [(pages, route)] and ran == [route] and looks == [1]
+
+
+@pytest.mark.parametrize(("needs_ocr", "status", "ran"), [(False, 422, []), (True, 200, ["ocr"])])
+def test_a_scanned_pdf_is_never_refused_for_good_by_its_text_routes_measured_price(
+    monkeypatch: pytest.MonkeyPatch, needs_ocr: bool, status: int, ran: list[str],
+) -> None:
+    """A pod that cannot hold the text route's measured price even when fresh refuses a text PDF for good (422). A PDF
+    the look sends to OCR may not take that route, so the same price is not measured: alone on the pod it is admitted."""
+    # 1500 MiB: the pod base + the 1085 MiB price + the 160 MiB idle headroom never fit, even on a fresh pod
+    app, asked, legs, _ = _pdf_route_app(monkeypatch, Mode.ENFORCE, "default", False, 10, 10, limit_mib=1500,
+                                         needs_ocr=needs_ocr)
+    guard = app.state.pod_memory
+    with TestClient(app) as client:
+        r = _post(client)
+    assert r.status_code == status and legs == ran and asked == [(10, "docling")]
+    if status == 422:
+        assert r.json()["error"]["code"] == ParseErrorCode.POD_MEMORY_TOO_SMALL.value
+    assert guard.stats()["in_flight_bytes"] == 0 and _in_use(app) == 0
 
 
 @pytest.mark.parametrize("mode", [Mode.ENFORCE, Mode.OBSERVE])

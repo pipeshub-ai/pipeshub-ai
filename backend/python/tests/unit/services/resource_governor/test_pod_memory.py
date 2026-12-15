@@ -353,6 +353,24 @@ async def test_terminal_only_when_the_lightest_path_cannot_fit_an_idle_pod() -> 
 
 
 @pytest.mark.asyncio
+async def test_a_pdf_the_look_sends_to_ocr_is_priced_by_its_text_route_but_never_terminal() -> None:
+    """The text row's measurement does not apply to a PDF that may run OCR (unmeasured): on the pod that refuses the
+    same text PDF for good, it is admitted while alone, waits beside another parse, and keeps the text route's price."""
+    def pod() -> PodMemoryGuard:
+        return PodMemoryGuard(FakeView(1536 * MIB, 1100 * MIB), TableFootprint(), FakeReclaimer(), FakeDocling(),
+                              mode=Mode.ENFORCE, clock=Clock())
+
+    assert isinstance(await pod().admit("pdf", 157_000, 10, pdf_route="docling"), NeverFits)  # the text PDF
+    alone = pod()
+    ticket = await alone.admit("pdf", 157_000, 10, pdf_route="docling", needs_ocr=True)
+    assert isinstance(ticket, Ticket)
+    assert alone.stats()["in_flight_bytes"] == TableFootprint().peak_bytes("pdf", 157_000, 10, "docling")
+    busy = pod()
+    with busy.unguarded():
+        assert isinstance(await busy.admit("pdf", 157_000, 10, pdf_route="docling", needs_ocr=True), Full)
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("pages", [31, 49])
 async def test_an_idle_2560_pod_holding_more_than_the_boundary_waits_and_never_fails_the_file(pages: int) -> None:
     # settled + 871 + 160 <= 2560 admits (1529); one MiB more, or the 1589 MiB seen after a DOCX, answers 429 on an idle pod

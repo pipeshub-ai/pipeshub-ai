@@ -339,6 +339,7 @@ class _PdfPricing(NamedTuple):
     pages: int | None = None
     route: str | None = None
     token: Token | None = None
+    needs_ocr: bool = False  # the look sent it to OCR: priced by its text route, never as a measured price
     password_error: PasswordProtectedError | None = None  # the look's verdict: the request answers PASSWORD_REQUIRED, nothing is priced or parsed
     timed_out: bool = False  # the look outlived the stage deadline: the request answers 504
 
@@ -353,7 +354,8 @@ async def _pdf_pricing(
     parse, which routes on that same count, so the guard prices the parser that runs. The parse would take the look
     anyway: observe mode does nothing base does not. The look counts against the stage deadline (*deadline_s*), as it
     did inside the parse. Nothing is priced when the guard is off, the file is not a PDF, or the parser does not say
-    (the footprint's default route applies).
+    (the footprint's default route applies). A PDF the look sends to OCR carries ``needs_ocr``: it keeps its text
+    route's price (the route it takes when no model can read images), and the guard never treats that price as measured.
     """
     if guard.mode is Mode.OFF or fmt != "pdf":
         return _PdfPricing()
@@ -374,7 +376,10 @@ async def _pdf_pricing(
     except Exception:  # an unreadable file is priced as an unknown count; the parse answers it
         return _PdfPricing()
     route = route_of(len(content), look.page_count)
-    return _PdfPricing(look.page_count, route if isinstance(route, str) else None, bind_pdf_look(content, look))
+    return _PdfPricing(
+        look.page_count, route if isinstance(route, str) else None, bind_pdf_look(content, look),
+        needs_ocr=look.needs_ocr,
+    )
 
 
 def _stage_deadline_response(record_name: str, provider: ParserProvider, limit_s: float, message_id: str) -> JSONResponse:
@@ -699,6 +704,7 @@ async def _parse_file(
                 return _password_required_response(record_name, provider_enum, known_password_error)
             admission = await guard.admit(
                 fmt, len(content), pricing.pages, request_key=(request_key or "")[:128] or None, pdf_route=pricing.route,
+                needs_ocr=pricing.needs_ocr,
             )
             if isinstance(admission, Ticket):
                 memory_ticket = admission

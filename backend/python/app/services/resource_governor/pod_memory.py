@@ -408,15 +408,20 @@ class PodMemoryGuard:
 
     async def admit(
         self, reader: str | None, size_bytes: int, pages: int | None = None, *, request_key: str | None = None,
-        pdf_route: str | None = None,
+        pdf_route: str | None = None, needs_ocr: bool = False,
     ) -> Admission:
-        """*pdf_route* is the route the resolved PDF parser will take (``pod_footprint.PDF_ROUTE_*``), when known."""
+        """*pdf_route* is the text route the resolved PDF parser will take (``pod_footprint.PDF_ROUTE_*``), when known.
+
+        *needs_ocr* says the parser's look sent the PDF to OCR. The file is priced by its text route, which is what runs
+        when no model can read images, but the price is never measured: OCR may run instead, and its path has no row. So
+        the file is admitted when the pod is alone, waits beside other parses, and is never ``NeverFits``.
+        """
         if self.mode is Mode.OFF:
             return None
         footprint = self._footprint.peak_bytes(reader, size_bytes, pages, pdf_route)
         if footprint is None:
             return None
-        measured = self._footprint.measured(reader, size_bytes, pages, pdf_route)
+        measured = not needs_ocr and self._footprint.measured(reader, size_bytes, pages, pdf_route)
         # A request is known by the key its caller sent (one per record), else by what it asks for: the same file from two
         # callers is then two requests, and one's admission does not give up the other's place.
         key = ("request", request_key) if request_key else (reader, size_bytes, pages)
