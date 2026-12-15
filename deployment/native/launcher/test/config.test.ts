@@ -140,11 +140,11 @@ describe("environments", () => {
       assert.equal(envs[svc].PG_RUNTIME_SERVICE, "kv");
     }
   });
-  test("no process sees another service's login, the administrator's, or (except placement) the migrate one", () => {
+  test("no process sees another service's login, the administrator's, or (except placement and upkeep) the migrate one", () => {
     const own: Record<string, string[]> = {
       node: [s.pg_node, s.pg_jobs, s.pg_kv], query: [s.pg_query, s.pg_jobs, s.pg_kv], connectors: [s.pg_connectors, s.pg_jobs, s.pg_kv],
       indexing: [s.pg_indexing, s.pg_jobs, s.pg_kv], embedding: [s.pg_kv, s.pg_jobs], docling: [s.pg_kv, s.pg_jobs],
-      placement: [s.pg_migrate, s.pg_jobs], fold: [s.pg_jobs],
+      placement: [s.pg_migrate, s.pg_jobs], fold: [s.pg_jobs], upkeep: [s.pg_migrate, s.pg_jobs],
     };
     const pg = Object.entries(s).filter(([k]) => k.startsWith("pg_")).map(([, v]) => v);
     for (const [name, env] of Object.entries(envs)) {

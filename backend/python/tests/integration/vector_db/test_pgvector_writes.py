@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import asyncio
 import dataclasses
+import json
 import uuid
 from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING
@@ -103,6 +104,17 @@ async def test_an_upsert_writes_the_point_its_text_its_postings_and_the_count(st
     assert await postings(store, A) == 2 and await count_delta(store, A) == 1       # only p1 has terms
     space = await sql(store, "SELECT role, dim FROM retrieval.org_spaces WHERE org_id = $1", A)
     assert [(r["role"], r["dim"]) for r in space] == [("active", DIM)]                # the first write defined the org's space
+
+
+async def test_a_float32_row_is_written_as_its_list_is(store) -> None:
+    import numpy as np
+
+    listed = point(A, "list", i=3)
+    row = dataclasses.replace(point(A, "row", i=3), dense_vector=np.asarray(listed.dense_vector, dtype=np.float32))
+    await store.upsert_points("records", await store.prepare_points([row, listed]))
+    rows = await sql(store, "SELECT p.block_id, p.embedding::text AS embedding FROM retrieval.points p WHERE p.org_id = $1 ORDER BY p.block_id", A)
+    assert [r["block_id"] for r in rows] == ["list", "row"]
+    assert rows[0]["embedding"] == rows[1]["embedding"]
 
 
 async def test_writing_the_same_point_again_updates_it_in_place_and_follows_the_terms(store) -> None:
@@ -351,6 +363,54 @@ async def test_payload_updates_by_id_and_by_filter_stay_inside_the_org(store) ->
     assert payloads[(B, "p1")] == '{"only": 1}'
     with pytest.raises(PgVectorError, match="may not change"):
         await store.set_payload("records", {"metadata": {"blockId": "z"}}, flt(A, blockId="p1"))
+
+
+async def test_a_dotted_payload_key_marks_the_symbol_points_by_an_exclusion_and_keeps_the_rest_of_the_metadata(store) -> None:
+    """The back-fill of ``metadata.unitKind``: the filter excludes by it (``NOT`` over a probe, so a point with no ``unitKind`` is selected,
+    not dropped as a NULL would be), and the dotted key sets the one value in ``metadata`` without replacing the object."""
+    def with_kind(name: str, vrid: str, **meta: str) -> VectorPoint:
+        p = point(A, name, vrid)
+        return dataclasses.replace(p, payload={**p.payload, "metadata": {**p.payload["metadata"], **meta}})
+
+    await store.upsert_points("records", [
+        with_kind("class", "code", unitKind="class"), with_kind("summary", "code", blockType="record_summary"),
+        with_kind("old-symbol-1", "code"), with_kind("old-symbol-2", "code"), with_kind("other", "doc"),
+    ])
+    symbols = FilterExpression(
+        must=[FieldCondition(key="metadata.orgId", value=A), FieldCondition(key="metadata.virtualRecordId", value="code")],
+        must_not=[FieldCondition(key="metadata.unitKind", values=["class", "residue"]),
+                  FieldCondition(key="metadata.blockType", value="record_summary")],
+    )
+    await store.set_payload("records", {"metadata.unitKind": "symbol"}, symbols)
+    rows = await sql(store, "SELECT p.block_id AS block, pt.payload->'metadata'->>'unitKind' AS kind, pt.payload->'metadata'->>'embeddingModel' AS model "
+                            "FROM retrieval.point_text pt JOIN retrieval.points p USING (org_id, point_sk)")
+    assert {r["block"]: r["kind"] for r in rows} == {"class": "class", "summary": None, "old-symbol-1": "symbol", "old-symbol-2": "symbol", "other": None}
+    assert {r["model"] for r in rows} == {"p:m:8"}                      # the rest of the object stayed
+    with pytest.raises(PgVectorError, match="may not change"):
+        await store.set_payload("records", {"metadata.blockId": "z"}, flt(A, blockId="other"))
+
+
+async def test_a_dotted_key_merged_into_a_point_that_already_holds_it_replaces_its_value_and_keeps_the_other_keys(store) -> None:
+    """The merged value wins over the stored one (a point written with ``unitKind=old`` takes ``symbol``), and the metadata keys around it survive."""
+    p = point(A, "stale")
+    await store.upsert_points("records", [dataclasses.replace(p, payload={**p.payload, "metadata": {**p.payload["metadata"], "unitKind": "old"}})])
+    await store.set_payload("records", {"metadata.unitKind": "symbol"}, flt(A, blockId="stale"))
+    row = (await sql(store, "SELECT pt.payload->'metadata' AS meta FROM retrieval.point_text pt JOIN retrieval.points p USING (org_id, point_sk) "
+                            "WHERE p.org_id = $1 AND p.block_id = 'stale'", A))[0]
+    meta = json.loads(row["meta"])
+    assert meta["unitKind"] == "symbol" and meta["embeddingModel"] == "p:m:8" and meta["blockId"] == "stale"
+
+
+async def test_a_dotted_key_merged_into_a_point_with_no_metadata_adds_it_and_leaves_the_payload_a_value(store) -> None:
+    """A point whose stored payload has no ``metadata`` object at all (an old row): the key is added under a new object, and the payload does not
+    become NULL (``NULL || x`` is NULL, so the stored object is read as empty)."""
+    await store.upsert_points("records", [point(A, "bare")])
+    await sql(store, "UPDATE retrieval.point_text pt SET payload = payload - 'metadata' FROM retrieval.points p "
+                     "WHERE pt.org_id = p.org_id AND pt.point_sk = p.point_sk AND p.org_id = $1 AND p.block_id = 'bare'", A)
+    await store.set_payload("records", {"metadata.unitKind": "symbol"}, flt(A, blockId="bare"))
+    row = (await sql(store, "SELECT pt.payload AS payload FROM retrieval.point_text pt JOIN retrieval.points p USING (org_id, point_sk) "
+                            "WHERE p.org_id = $1 AND p.block_id = 'bare'", A))[0]
+    assert row["payload"] is not None and json.loads(row["payload"]) == {"metadata": {"unitKind": "symbol"}}
 
 
 async def test_the_first_write_defines_the_orgs_space_and_another_dimension_is_refused(store) -> None:
@@ -724,3 +784,23 @@ async def test_a_filter_built_by_the_shared_builder_on_a_scope_key_reaches_the_g
         expr = await store.filter_collection(must={"orgId": A, key: hit})              # the key goes through build_generic_conditions
         assert [c.key for c in expr.must] == ["metadata.orgId", key], key                 # a top-level key, not "metadata.<key>"
         assert [p.id for p in (await store.scroll("records", expr, 10)).points] == [pid(f"{A}/p1")], key
+
+
+async def test_a_file_listed_in_a_second_group_is_found_by_a_search_scoped_to_it_after_the_membership_write(store) -> None:
+    """The local repository backfill lists a code file under the root group and has its membership refreshed: a payload write of the arrays.
+    Until then a search scoped to the root group does not find the file; after, it does, and its text and vectors are as they were."""
+    listed, other = point(A, "listed", vrid="r1", conn=["c1"]), point(A, "other", vrid="r2", i=1, conn=["c1"])
+    for p in (listed, other):
+        p.payload["recordGroupIds"] = ["g-repo"]
+    await store.upsert_points("records", [listed, other])
+    req = HybridSearchRequest(dense_query=[1.0] + [0.0] * (DIM - 1), limit=10, filter=FilterExpression(
+        must=[FieldCondition(key="metadata.orgId", value=A)], should=[FieldCondition(key="recordGroupIds", values=["g-root"])]))
+
+    async def found() -> set[str]:
+        [hits] = await store.query_nearest_points("records", [req])
+        return {str(h.id) for h in hits}
+
+    assert await found() == set(), "the premise: the points are in the repository group alone"
+    await store.set_payload("records", {"connectorIds": ["c1"], "recordGroupIds": ["g-repo", "g-root"]}, flt(A, virtualRecordId="r1"))
+    assert await found() == {pid(f"{A}/listed")}                      # only the record whose membership was written
+    assert [r[0] for r in await sql(store, "SELECT block_id FROM retrieval.points WHERE org_id = $1 ORDER BY 1", A)] == ["listed", "other"]

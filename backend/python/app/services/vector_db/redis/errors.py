@@ -44,7 +44,7 @@ class FilterFieldNotIndexed(NonRetryableError):
 class IndexBackfilling(RuntimeError):
     """The index is still reading documents that were already in Redis (after ``FT.CREATE`` or ``FT.ALTER``, or while loading a dump).
 
-    A search over it sees only some of them, so a delete or a payload write built on one would report success and leave the rest.
+    A search over it sees only some of them (a search that filters on a field kept by exclusion is refused for the same reason), so a delete or a payload write built on one would report success and leave the rest.
     Retry once ``FT.INFO`` reports ``indexing`` 0; nothing was changed.
     """
 

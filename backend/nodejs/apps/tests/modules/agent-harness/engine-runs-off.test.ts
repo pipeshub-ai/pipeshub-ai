@@ -167,7 +167,7 @@ describe('engine runs off is told apart from a missing engine sandbox', () => {
     expect((refused as HarnessConflictError).code).to.equal('ENGINE_RUNS_OFF');
     expect((refused as Error).message).to.equal(ENGINE_RUNS_OFF_MESSAGE);
     expect(ENGINE_RUNS_OFF_MESSAGE).to.equal(
-      'Coding engines are turned off on this server. Set HARNESS_ENGINE_RUNS=true in .env and restart the app',
+      'Coding engines are turned off on this server. On Docker Compose, run ./install.sh --enable-engines. Otherwise, set HARNESS_ENGINE_RUNS=true in .env and restart the app',
     );
   });
 
@@ -256,7 +256,7 @@ describe('a Claude Code that is not installed names the version to build', () =>
       'ENGINE_UNAVAILABLE',
     );
     expect((claude as Error).message).to.equal(
-      `This coding engine isn't installed on this server. Needs Claude Code ${version}, built from your own claude binary — see deployment/sandbox-images/claude-code/build.sh`,
+      `This coding engine isn't installed on this server. Needs Claude Code ${version}, built from your own claude binary — run ./install.sh --add-claude-code on the server (deployment/sandbox-images/claude-code/build.sh)`,
     );
     const codex = await service
       .setChoice('org-1', 'user-1', 'codex')

@@ -65,7 +65,12 @@ class KafkaService:
 
     @staticmethod
     def _event_key(event: dict) -> str:
-        record_id = event.get("payload", {}).get("recordId")
+        payload = event.get("payload", {})
+        # A membership refresh is keyed by its virtual record, as the sync that moves a record publishes it, so that two refreshes of one
+        # record keep their order wherever the broker routes by key.
+        if event.get("eventType") == EventTypes.SYNC_VECTOR_MEMBERSHIP.value and payload.get("virtualRecordId"):
+            return str(payload["virtualRecordId"])
+        record_id = payload.get("recordId")
         return str(record_id) if record_id else str(event.get("timestamp", ""))
 
     async def publish_events(self, topic: str, events: list[dict]) -> list[bool]:

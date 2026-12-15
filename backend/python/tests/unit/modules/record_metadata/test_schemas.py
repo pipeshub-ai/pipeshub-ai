@@ -25,6 +25,7 @@ from app.modules.record_metadata.schemas import (
     MAX_SCHEMA_VERSIONS,
     MetadataSchemaError,
     MetadataSchemaRegistry,
+    delete_connector_schemas,
     hash_key,
     latest_key,
     schema_key,
@@ -223,6 +224,43 @@ class TestRegistry:
         assert schema is not None and schema.properties == TICKET_PROPERTIES
         assert await registry.register_builtin(ORG, CONNECTOR, "JIRA") == schema
         assert await registry.register_builtin(ORG, "conn-2", Connectors.KNOWLEDGE_BASE) is None
+
+
+class TestDeleteConnectorSchemas:
+    async def test_delete_connector_schemas_removes_prefix_only(self, registry: MetadataSchemaRegistry, config: _Config) -> None:
+        await registry.register(ORG, CONNECTOR, _props("a"))
+        await registry.register(ORG, CONNECTOR, _props("b"))
+        await registry.register(ORG, "conn-10", _props("a"))
+        config.list_keys_in_directory = AsyncMock(side_effect=lambda d: [k for k in config.values if k.startswith(d)])
+        config.delete_config = AsyncMock(side_effect=lambda k: config.values.pop(k, None) is not None)
+
+        assert await delete_connector_schemas(config, CONNECTOR) is True  # type: ignore[arg-type]
+
+        assert [k for k in config.values if "/conn-1/" in k] == []
+        assert schema_key("conn-10", 1) in config.values and latest_key("conn-10") in config.values
+
+    async def test_keys_listed_with_a_store_prefix_are_deleted(self, config: _Config) -> None:
+        listed = [f"o1{schema_key(CONNECTOR, 1)}", f"o1{latest_key(CONNECTOR)}"]
+        for key in listed:
+            config.values[key] = {"orgId": ORG}
+        config.list_keys_in_directory = AsyncMock(return_value=listed)
+        config.delete_config = AsyncMock(side_effect=lambda k: config.values.pop(k, None) is not None)
+
+        assert await delete_connector_schemas(config, CONNECTOR) is True  # type: ignore[arg-type]
+        assert config.values == {}
+
+    async def test_a_key_that_stays_is_reported(self, config: _Config) -> None:
+        config.values[schema_key(CONNECTOR, 1)] = {"orgId": ORG}
+        config.list_keys_in_directory = AsyncMock(return_value=[schema_key(CONNECTOR, 1)])
+        config.delete_config = AsyncMock(return_value=False)
+
+        assert await delete_connector_schemas(config, CONNECTOR) is False  # type: ignore[arg-type]
+
+    async def test_a_failed_listing_raises(self, config: _Config) -> None:
+        config.list_keys_in_directory = AsyncMock(side_effect=ConnectionError("kv down"))
+
+        with pytest.raises(ConnectionError):
+            await delete_connector_schemas(config, CONNECTOR)  # type: ignore[arg-type]
 
 
 class TestBuiltinTicketSchema:

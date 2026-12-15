@@ -1,11 +1,12 @@
 'use client';
 
-import { useEffect, useRef } from 'react';
+import { useEffect, useRef, useState } from 'react';
+import { Editor, Node } from '@tiptap/core';
 import { EditorContent, useEditor } from '@tiptap/react';
 import StarterKit from '@tiptap/starter-kit';
 import Placeholder from '@tiptap/extension-placeholder';
 import { Markdown, type MarkdownStorage } from 'tiptap-markdown';
-import { Flex, IconButton, Separator, Tooltip } from '@radix-ui/themes';
+import { Flex, IconButton, Separator, Text, TextArea, Tooltip } from '@radix-ui/themes';
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
 import { useTranslation } from 'react-i18next';
 
@@ -15,6 +16,60 @@ declare module '@tiptap/core' {
     markdown: MarkdownStorage;
   }
 }
+
+// tiptap-markdown's text serializer turns `<` and `>` into `&lt;` and `&gt;`. With `html: false` markdown-it
+// reads `<` as text, so the text is written as typed and inline HTML in a body stays as it was.
+const RawText = Node.create({
+  name: 'text',
+  group: 'inline',
+  addStorage() {
+    return {
+      markdown: {
+        serialize(state: { text: (text: string) => void }, node: { text: string }) {
+          state.text(node.text);
+        },
+      },
+    };
+  },
+});
+
+const markdownOf = (editor: Editor): string => editor.storage.markdown.getMarkdown();
+
+/** Whether `markdown`, as loaded, serializes back to itself: if not, the rich editor would rewrite it on save. */
+const roundTrips = (editor: Editor, markdown: string): boolean =>
+  markdownOf(editor).trimEnd() === markdown.trimEnd();
+
+/** `markdown` without the blank lines and line breaks at its end; spaces on its last line stay. */
+const withoutTrailingLines = (markdown: string): string => {
+  // A backwards scan, not a regex: a long run of spaces with no newline after it would make a regex retry from each.
+  let end = markdown.length;
+  while (end > 0 && ' \t\n'.includes(markdown[end - 1])) end -= 1;
+  return markdown.indexOf('\n', end) === -1 ? markdown : markdown.slice(0, end);
+};
+
+const extensionsFor = (placeholder?: string) => [
+  StarterKit.configure({
+    heading: { levels: [1, 2, 3] },
+    link: { openOnClick: false, autolink: true },
+    // Markdown has no underline syntax, so an underline would be lost on save.
+    underline: false,
+    text: false,
+  }),
+  RawText,
+  Placeholder.configure({ placeholder: placeholder ?? 'Describe how to perform this skill…' }),
+  // Pasted plain text is read as markdown, so a pasted `## Heading` becomes a heading, not `\## Heading`.
+  Markdown.configure({ html: false, transformCopiedText: true, transformPastedText: true }),
+];
+
+/** Whether pasted markdown survives the rich editor: an image, a table or HTML in it would be dropped. */
+const pasteKeeps = (text: string): boolean => {
+  const probe = new Editor({ extensions: extensionsFor(), content: text });
+  try {
+    return roundTrips(probe, text);
+  } finally {
+    probe.destroy();
+  }
+};
 
 // ========================================
 // Props
@@ -50,26 +105,54 @@ export function MarkdownEditor({
   // (e.g. switching skills) vs. our own `onUpdate` echoing back — avoids a
   // feedback loop that would otherwise reset the cursor on every keystroke.
   const lastEmitted = useRef<string>(value);
+  const { t } = useTranslation();
+  // A body the rich editor cannot represent (a table, an image, a task list…) is edited as markdown source
+  // instead, so that it is never rewritten without the author changing it.
+  const [sourceMode, setSourceMode] = useState(false);
+  // Until the loaded body is checked, an update is tiptap-markdown re-parsing it on create, not the author.
+  const checked = useRef(false);
+  const sourceModeRef = useRef(false);
+
+  const editorRef = useRef<Editor | null>(null);
+  // After a paste moved the body to source mode, typing goes on in the source box right after the paste.
+  const caretAfterPaste = useRef<number | null>(null);
+  const sourceRef = useRef<HTMLTextAreaElement>(null);
 
   const editor = useEditor({
-    extensions: [
-      StarterKit.configure({
-        heading: { levels: [1, 2, 3] },
-        link: { openOnClick: false, autolink: true },
-        // Markdown has no underline syntax, so an underline would be lost on save.
-        underline: false,
-      }),
-      Placeholder.configure({ placeholder: placeholder ?? 'Describe how to perform this skill…' }),
-      Markdown.configure({ html: false, transformCopiedText: true }),
-    ],
+    extensions: extensionsFor(placeholder),
     content: value,
+    editorProps: {
+      handlePaste: (_view, event) => {
+        const text = event.clipboardData?.getData('text/plain');
+        const current = editorRef.current;
+        if (!text || !current || pasteKeeps(text)) return false;
+        // The body goes to source mode with the paste as it was, where the cursor was.
+        const marker = `pastedtext${Date.now()}marker`;
+        sourceModeRef.current = true;
+        // Without the marks around the cursor: inside `**foobar**` the paste splits the bold, it does not take it.
+        const { state } = current;
+        current.view.dispatch(state.tr.replaceSelectionWith(state.schema.text(marker), false));
+        const withMarker = markdownOf(current);
+        // A function, so a `$&` or `$$` in the paste is not read as a replacement pattern.
+        const markdown = withMarker.replace(marker, () => text);
+        lastEmitted.current = markdown;
+        caretAfterPaste.current = withMarker.indexOf(marker) + text.length;
+        setSourceMode(true);
+        onChange(markdown);
+        return true;
+      },
+    },
     editable,
     immediatelyRender: false,
     // The toolbar reads editor.isActive() during render, so it must re-render
     // as the selection moves.
     shouldRerenderOnTransaction: true,
     onUpdate: ({ editor: e }) => {
-      const markdown = e.storage.markdown.getMarkdown();
+      if (!checked.current || sourceModeRef.current) return;
+      const markdown = markdownOf(e);
+      // A transaction the author did not make (e.g. a trailing paragraph added on load) leaves the text as it was.
+      // Only trailing lines are ignored: a space typed at the end is the author's.
+      if (withoutTrailingLines(markdown) === withoutTrailingLines(lastEmitted.current)) return;
       lastEmitted.current = markdown;
       onChange(markdown);
     },
@@ -77,16 +160,52 @@ export function MarkdownEditor({
 
   useEffect(() => {
     if (!editor) return;
-    if (value === lastEmitted.current) return;
-    lastEmitted.current = value;
-    editor.commands.setContent(value, { emitUpdate: false });
+    if (value === lastEmitted.current && checked.current) return;
+    if (value !== lastEmitted.current) {
+      lastEmitted.current = value;
+      editor.commands.setContent(value, { emitUpdate: false });
+    }
+    checked.current = true;
+    sourceModeRef.current = !roundTrips(editor, value);
+    setSourceMode(sourceModeRef.current);
   }, [value, editor]);
 
   useEffect(() => {
+    const at = caretAfterPaste.current;
+    const source = sourceRef.current;
+    if (!sourceMode || at === null || !source) return;
+    caretAfterPaste.current = null;
+    source.focus();
+    source.setSelectionRange(at, at);
+  }, [sourceMode, value]);
+
+  useEffect(() => {
     editor?.setEditable(editable);
+    editorRef.current = editor;
   }, [editable, editor]);
 
   if (!editor) return null;
+
+  if (sourceMode) {
+    return (
+      <Flex direction="column" gap="2" style={{ flex: 1 }}>
+        <Text size="1" role="note" style={{ color: 'var(--amber-11)' }}>
+          {t('workspace.skills.editorPanel.bodySourceMode')}
+        </Text>
+        <TextArea
+          ref={sourceRef}
+          aria-label={placeholder ?? t('workspace.skills.editorPanel.bodySourceMode')}
+          value={value}
+          readOnly={!editable}
+          onChange={(e) => {
+            lastEmitted.current = e.target.value;
+            onChange(e.target.value);
+          }}
+          style={{ minHeight, flex: 1, fontFamily: 'var(--code-font-family)' }}
+        />
+      </Flex>
+    );
+  }
 
   return (
     <Flex

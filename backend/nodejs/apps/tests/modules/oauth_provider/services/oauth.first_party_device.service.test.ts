@@ -13,7 +13,7 @@ import { FIRST_PARTY_DEVICE_CLIENT_ID } from '../../../../src/modules/oauth_prov
 import { AgentMcpScopes } from '../../../../src/modules/oauth_provider/config/scopes.config'
 import { setOAuthAppRepository } from '../../../../src/libs/repositories/oauth-app'
 import { setIdentityPort } from '../../../../src/libs/repositories/identity'
-import { getCurrentOrgId } from '../../../../src/libs/context/orgContext'
+import { getCurrentOrgId, system } from '../../../../src/libs/context/orgContext'
 import { createMockLogger, createSnakeCaseLogKeyGuard, MockLogger } from '../../../helpers/mock-logger'
 import { NO_APP_CREATOR } from '../../../../src/libs/repositories/oauth-app'
 
@@ -69,19 +69,57 @@ describe('FirstPartyDeviceAppService', () => {
   })
 
   // Discovery and the device endpoint have no session, so nothing is bound when this runs.
-  it('runs as the install organisation when nothing is bound (PostgreSQL)', async () => {
+  for (const store of ['mongo', 'postgres']) {
+    it(`runs as the install organisation when nothing is bound (${store})`, async () => {
+      process.env.DOC_STORE = store
+      setIdentityPort({ oldestOrgId: async () => 'org-1' } as any)
+      let bound: string | undefined
+      setOAuthAppRepository({
+        findByClientId: async () => {
+          bound = getCurrentOrgId()
+          return { _id: 'a', clientId: FIRST_PARTY_DEVICE_CLIENT_ID, allowedScopes: [...AgentMcpScopes] }
+        },
+      } as any)
+
+      expect(await service.getOrCreate()).to.equal(FIRST_PARTY_DEVICE_CLIENT_ID)
+      expect(bound).to.equal('org-1')
+    })
+  }
+
+  // Whoever asks first, the app is the instance's: stored where instance clients are, never derived from the caller.
+  it('stores the app in the organisation the instance client store names, and reads it back there (PostgreSQL)', async () => {
     process.env.DOC_STORE = 'postgres'
-    setIdentityPort({ oldestOrgId: async () => 'org-1' } as any)
-    let bound: string | undefined
-    setOAuthAppRepository({
-      findByClientId: async () => {
-        bound = getCurrentOrgId()
-        return { _id: 'a', clientId: FIRST_PARTY_DEVICE_CLIENT_ID, allowedScopes: [...AgentMcpScopes] }
+    setIdentityPort({
+      oldestOrgId: async () => {
+        throw new Error('the instance client store names the organisation')
       },
     } as any)
+    const seen: Array<string | undefined> = []
+    let stored: Record<string, unknown> | undefined
+    setOAuthAppRepository({
+      findByClientId: async () => {
+        seen.push(getCurrentOrgId())
+        return stored ? { _id: 'a', ...stored } : null
+      },
+      create: async (input: Record<string, unknown>) => {
+        seen.push(getCurrentOrgId())
+        stored = input
+        return input
+      },
+    } as any)
+    service = new FirstPartyDeviceAppService(
+      newLogger() as any,
+      mockEncryptionService,
+      { getAllowedScopeNamesForRole: sinon.stub().returns([...AgentMcpScopes]) } as any,
+      { mcpScopes: [...AgentMcpScopes] } as any,
+      async () => 'org-1',
+    )
 
     expect(await service.getOrCreate()).to.equal(FIRST_PARTY_DEVICE_CLIENT_ID)
-    expect(bound).to.equal('org-1')
+    expect(await service.getOrCreate()).to.equal(FIRST_PARTY_DEVICE_CLIENT_ID)
+    expect(stored?.orgId).to.equal('org-1')
+    // created once; the second call finds it under the same organisation
+    expect(seen).to.deep.equal(['org-1', 'org-1', 'org-1'])
   })
 
   it('should return the existing client_id without creating another app', async () => {
@@ -105,6 +143,7 @@ describe('FirstPartyDeviceAppService', () => {
     const oldPreset = AgentMcpScopes.filter((s) => s !== 'kb:write' && s !== 'kb:upload')
     sinon.stub(OAuthApp, 'findOne').resolves({
       _id: appId,
+      orgId,
       clientId: FIRST_PARTY_DEVICE_CLIENT_ID,
       allowedScopes: [...oldPreset, 'custom:kept'],
     } as any)
@@ -116,6 +155,26 @@ describe('FirstPartyDeviceAppService', () => {
       { _id: appId.toString() },
       { $addToSet: { allowedScopes: { $each: ['kb:write', 'kb:upload'] } } },
     ])
+  })
+
+  // The store scopes the update to the org of the call, so the top-up binds the org the stored app row names
+  // even when it runs with no request org, as at boot.
+  it('tops up the scopes as the org the stored app names when no request org is bound', async () => {
+    const seen: Array<string | undefined> = []
+    setOAuthAppRepository({
+      addAllowedScopes: async () => {
+        seen.push(getCurrentOrgId())
+      },
+    } as any)
+    const app = {
+      _id: new Types.ObjectId().toString(),
+      orgId: orgId.toString(),
+      clientId: FIRST_PARTY_DEVICE_CLIENT_ID,
+      allowedScopes: AgentMcpScopes.filter((s) => s !== 'kb:write'),
+    }
+
+    await system('boot', () => (service as any).addNewPresetScopes(app))
+    expect(seen).to.deep.equal([orgId.toString()])
   })
 
   // Refresh tokens are minted only for offline_access: without it every device
@@ -135,7 +194,7 @@ describe('FirstPartyDeviceAppService', () => {
     expect((create.firstCall.args[0] as Record<string, unknown>).allowedScopes).to.include('offline_access')
 
     const appId = new Types.ObjectId()
-    findOne.onSecondCall().resolves({ _id: appId, clientId: FIRST_PARTY_DEVICE_CLIENT_ID, allowedScopes: [...AgentMcpScopes] } as any)
+    findOne.onSecondCall().resolves({ _id: appId, orgId, clientId: FIRST_PARTY_DEVICE_CLIENT_ID, allowedScopes: [...AgentMcpScopes] } as any)
     const update = sinon.stub(OAuthApp, 'updateOne').resolves({} as any)
     await service.getOrCreate()
     expect(update.firstCall.args).to.deep.equal([
@@ -165,12 +224,14 @@ describe('FirstPartyDeviceAppService', () => {
   it('still returns the client_id when the scope update fails', async () => {
     sinon.stub(OAuthApp, 'findOne').resolves({
       _id: new Types.ObjectId(),
+      orgId: new Types.ObjectId(),
       clientId: FIRST_PARTY_DEVICE_CLIENT_ID,
       allowedScopes: [],
     } as any)
-    sinon.stub(OAuthApp, 'updateOne').rejects(new Error('mongo down'))
+    const update = sinon.stub(OAuthApp, 'updateOne').rejects(new Error('mongo down'))
 
     expect(await service.getOrCreate()).to.equal(FIRST_PARTY_DEVICE_CLIENT_ID)
+    expect(update.calledOnce, 'the update was attempted').to.be.true
   })
 
   it('should create a public device-only app with the agent preset', async () => {

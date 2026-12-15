@@ -47,7 +47,10 @@ import { HttpSandboxIsolationProbe } from './adapters/http/http-sandbox-isolatio
 import { SandboxReaper } from './ports/sandbox-reaper';
 import type { Request, RequestHandler } from 'express';
 import { Container } from 'inversify';
-import type { StoreSession } from '../../libs/repositories/agent-harness/durable-transaction';
+import {
+  inDurableTransaction,
+  type StoreSession,
+} from '../../libs/repositories/agent-harness/durable-transaction';
 import { hostname } from 'node:os';
 import { randomUUID } from 'node:crypto';
 import { ExecutionService } from './application/execution-service';
@@ -121,6 +124,11 @@ import { PayloadReferences, PayloadStore } from './ports/payload-store';
 import { PayloadReferencingJournalStore } from './application/payload-referencing-journal-store';
 import { SnapshotRecordingJournalStore } from './application/snapshot-recording-journal-store';
 import { createSandboxSnapshotIndex } from '../../libs/repositories/agent-harness/sandbox-snapshots';
+import { createJournalRecordIndex } from '../../libs/repositories/agent-harness/journal-record-index';
+import {
+  JournalRecordRedaction,
+  recordIndexRecorder,
+} from './application/journal-record-redaction';
 import { deploymentRegion, useRegionSource } from './domain/region';
 import { useRecordedRunFields } from './domain/recorded-run-fields';
 import { useRunFailureMessages } from './projection/transcript';
@@ -306,6 +314,7 @@ import {
 } from './binders/change-notifier';
 import { processChangeOutbox } from './adapters/control-plane/process-changes';
 import type {
+  AiModePinSource,
   ConfiguredLlmSource,
   LabsStagesSource,
 } from './ports/pin-sources';
@@ -510,10 +519,15 @@ export interface AgentHarnessDependencies {
   };
   /**
    * What a pin reads besides policy (CPD-6): the deployment's configured LLMs
-   * and the org's Labs stages. Absent: a pin holds no `llm`, no models
-   * ceiling and only the two rollout switches.
+   * and the org's Labs stages, and the org's AI mode (pinned, and carried in
+   * the live layer). Absent: a pin holds no `llm`, no models ceiling, no
+   * `aiMode.*` row and only the two rollout switches.
    */
-  pin?: { models: ConfiguredLlmSource; stages: LabsStagesSource };
+  pin?: {
+    models: ConfiguredLlmSource;
+    stages: LabsStagesSource;
+    aiMode?: AiModePinSource;
+  };
   /** Probes of what this deployment runs beyond the journal and dispatch (e.g. the LiveBus). */
   capabilityProbes?: readonly CapabilityProbe[];
   /** The broker `control-plane-events` is consumed from (CPD-6); absent: this process hears only its own writes. */
@@ -655,6 +669,8 @@ export interface HarnessJournal {
   audit: HarnessAuditChain;
   anchors: AuditAnchorSink;
   verifier: AuditVerifier;
+  /** A deleted record's text leaves the journal; the record index's reads for the deleted-record sweep. */
+  records: JournalRecordRedaction<StoreSession>;
 }
 
 const hasPayloadReferences = (
@@ -680,9 +696,13 @@ export function createHarnessJournal(
   const sealed = new SealedJournalStore(createJournalStore(), cipher, logger);
   const anchors =
     dependencies.edition?.auditAnchors?.() ?? createAuditAnchorSink();
-  const recorders = (dependencies.edition?.journalRecorders ?? []).map(
-    (recorder) => recorder(),
-  );
+  const recordIndex = createJournalRecordIndex();
+  const recorders = [
+    recordIndexRecorder(recordIndex),
+    ...(dependencies.edition?.journalRecorders ?? []).map((recorder) =>
+      recorder(),
+    ),
+  ];
   const snapshots = new SnapshotRecordingJournalStore(
     hasPayloadReferences(payloads)
       ? new PayloadReferencingJournalStore(sealed, payloads)
@@ -691,12 +711,15 @@ export function createHarnessJournal(
     deploymentRegion(),
   );
   const store = new AuditedJournalStore(
-    recorders.length > 0
-      ? new RecordingJournalStore(snapshots, recorders)
-      : snapshots,
+    new RecordingJournalStore(snapshots, recorders),
     audit,
   );
   const service = new JournalService(payloads, cipher, undefined, recorders);
+  const runJournal = new RunJournalReader({
+    journal: store,
+    journals: service,
+    logger,
+  });
   return {
     keys,
     cipher,
@@ -707,10 +730,15 @@ export function createHarnessJournal(
       hasPayloadReferences(payloads) ? payloads : null,
     ),
     runInput: new RunInputSeal(cipher),
-    runJournal: new RunJournalReader({
-      journal: store,
-      journals: service,
-      logger,
+    runJournal,
+    records: new JournalRecordRedaction({
+      index: recordIndex,
+      journal: createJournalStore(),
+      cipher,
+      payloads,
+      transaction: (work) => inDurableTransaction(work),
+      // Another Node holding one of these runs lets it go once nobody reads it (RUN_JOURNAL_IDLE_MS).
+      rewritten: (orgId, runIds) => runJournal.forgetRuns(orgId, runIds),
     }),
     audit,
     anchors,
@@ -1735,6 +1763,18 @@ const pendingCalls =
     }
     return out;
   };
+
+/**
+ * A deleted record's text leaving the journal, for the conversation module's record routes. Bound wherever the
+ * harness is composed, whether or not it is switched on: a journal written while it was on keeps its records.
+ */
+export function journalRecords(
+  container: Container,
+): JournalRecordRedaction<StoreSession> | undefined {
+  return container.isBound(AGENT_HARNESS_DATA_KEYS)
+    ? container.get<HarnessJournal>(AGENT_HARNESS_DATA_KEYS).records
+    : undefined;
+}
 
 /**
  * The citation check of shared conversation reads (C-6), for the routes the

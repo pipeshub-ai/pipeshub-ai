@@ -7,6 +7,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import httpx
 import jwt
 import pytest
+from starlette.datastructures import Headers
 
 from app.api.middlewares import caller_role
 from app.api.middlewares.caller_role import (
@@ -17,6 +18,7 @@ from app.api.middlewares.caller_role import (
     CallerRoleStatus,
     fetch_caller_role,
     normalize_auth_role,
+    repeats_a_credential_header,
 )
 from app.config.constants.service import (
     DefaultEndpoints,
@@ -102,7 +104,14 @@ class TestFetchCallerRole:
         assert result.status is CallerRoleStatus.REJECTED
         assert result.is_admin is False
 
-    @pytest.mark.parametrize("status", [400, 403, 404, 500, 503])
+    async def test_403_a_locked_account_is_a_refusal_not_an_unknown(self) -> None:
+        """Node answers 403 for a blocked credential. That is a refusal (401 to the caller), not "could not confirm"."""
+        with _node(lambda _: httpx.Response(403, json={"message": "blocked"})):
+            result = await fetch_caller_role(_request(_BEARER), _config_service())
+        assert result.status is CallerRoleStatus.REJECTED
+        assert result.is_admin is False
+
+    @pytest.mark.parametrize("status", [400, 404, 500, 503])
     async def test_other_statuses_fail_closed(self, status):
         with _node(lambda _: httpx.Response(status)):
             result = await fetch_caller_role(_request(_BEARER), _config_service())
@@ -201,6 +210,22 @@ class TestFetchCallerRole:
 
         assert seen[0].headers["x-pipeshub-mcp-relay"] == "relay-1"
 
+    async def test_a_relay_header_outside_ascii_is_not_sent_on(self) -> None:
+        # The HTTP client cannot encode it; Node judges the call without it (a real relay header is a JWT, so ASCII).
+        seen = []
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            seen.append(request)
+            return httpx.Response(200, json={"role": "member"})
+
+        headers = {"Authorization": "Bearer caller-token", "X-Pipeshub-Mcp-Relay": "caf\xe9"}
+        with _node(handler):
+            result = await fetch_caller_role(_request(headers), _config_service())
+
+        assert result.status is CallerRoleStatus.VALID
+        assert seen[0].headers["authorization"] == "Bearer caller-token"
+        assert "x-pipeshub-mcp-relay" not in seen[0].headers
+
     async def test_carries_a_caller_role_service_token_for_nodes_rate_limiter(self):
         seen: list = []
         request = _request({**_BEARER, "X-Service-Authorization": "Bearer from-the-client"})
@@ -295,6 +320,62 @@ class _Clock:
 
 
 class TestCallerRoleCache:
+    async def test_a_fresh_answer_can_be_required_and_is_still_kept(self) -> None:
+        cache = CallerRoleCache(ttl_seconds=30.0, max_entries=10)
+        lookup = AsyncMock(side_effect=[_LIVE, _ENDED, _LIVE])
+
+        assert await cache.get("tok", lookup) == _LIVE
+        assert await cache.get("tok", lookup, use_cached=False) == _ENDED  # asked again though a fresh answer is held
+        assert await cache.get("tok", lookup) == _ENDED  # and the newer answer is the one kept
+        assert lookup.await_count == 2
+
+    async def test_dropping_the_answers_keeps_a_lookup_in_flight_shared(self) -> None:
+        cache = CallerRoleCache(ttl_seconds=30.0, max_entries=10)
+        await cache.get("other", AsyncMock(return_value=_LIVE))
+        release = asyncio.Event()
+        started = asyncio.Event()
+        calls = 0
+
+        async def slow() -> CallerRole:
+            nonlocal calls
+            calls += 1
+            started.set()
+            await release.wait()
+            return _LIVE
+
+        fallback = AsyncMock(return_value=_ENDED)  # a second lookup would answer differently
+        joined = asyncio.Event()
+        waits = 0
+        real_shield = asyncio.shield
+
+        def shield(task: asyncio.Future[CallerRole]) -> asyncio.Future[CallerRole]:
+            nonlocal waits
+            waits += 1
+            if waits == 2:  # the second caller reaches the wait on the lookup in flight
+                joined.set()
+            return real_shield(task)
+
+        second: asyncio.Future[CallerRole] | None = None
+        with patch("app.api.middlewares.caller_role.asyncio.shield", side_effect=shield):
+            first = asyncio.ensure_future(cache.get("tok", slow))
+            try:
+                await started.wait()  # the first lookup is in flight
+                cache.drop_answers()
+                second = asyncio.ensure_future(cache.get("tok", fallback))
+                await asyncio.wait_for(joined.wait(), 5)
+                assert not second.done()
+                fallback.assert_not_awaited()
+            finally:
+                release.set()
+        assert await first == _LIVE
+        assert second is not None
+        assert await second == _LIVE
+        assert calls == 1
+        fallback.assert_not_awaited()
+        again = AsyncMock(return_value=_ENDED)
+        assert await cache.get("other", again) == _ENDED  # the remembered answer was dropped
+        again.assert_awaited_once()
+
     async def test_answer_is_reused_until_it_expires(self):
         clock = _Clock()
         cache = CallerRoleCache(ttl_seconds=2.0, max_entries=10, clock=clock)
@@ -392,3 +473,39 @@ class TestFetchOwnIdentity:
         config_service.get_config = AsyncMock(return_value={})
         with _node(lambda _request: pytest.fail("no request expected")), pytest.raises(RuntimeError):
             await caller_role.fetch_own_identity(config_service, "o1", "u1", "/api/v1/org/internal")
+
+
+class TestRepeatsACredentialHeader:
+    """Raw pairs, as a server delivers them: ASGI header names are lower case."""
+
+    @pytest.mark.parametrize(
+        "pairs",
+        [
+            [],
+            [("authorization", "Bearer a")],
+            [("x-pipeshub-mcp-relay", "r")],
+            [("authorization", "Bearer a"), ("x-pipeshub-mcp-relay", "r")],
+            [("authorization", "Bearer a"), ("accept", "a/b"), ("accept", "c/d")],
+            [("cookie", "a=1"), ("cookie", "b=2")],
+        ],
+        ids=["none", "one_authorization", "one_relay", "one_of_each", "other_header_repeated", "cookie_repeated"],
+    )
+    def test_each_credential_header_at_most_once_is_not_a_repeat(self, pairs) -> None:
+        assert repeats_a_credential_header(_headers(pairs)) is False
+
+    @pytest.mark.parametrize(
+        "pairs",
+        [
+            [("authorization", "Bearer a"), ("authorization", "Bearer b")],
+            [("authorization", "Bearer a"), ("authorization", "Bearer a")],
+            [("authorization", "Bearer a"), ("authorization", "")],
+            [("authorization", "Bearer a"), ("x-pipeshub-mcp-relay", "r1"), ("x-pipeshub-mcp-relay", "r2")],
+        ],
+        ids=["two_values", "same_value_twice", "second_copy_empty", "relay_twice"],
+    )
+    def test_a_credential_header_sent_twice_is_a_repeat(self, pairs) -> None:
+        assert repeats_a_credential_header(_headers(pairs)) is True
+
+
+def _headers(pairs: list[tuple[str, str]]) -> Headers:
+    return Headers(raw=[(name.encode(), value.encode()) for name, value in pairs])

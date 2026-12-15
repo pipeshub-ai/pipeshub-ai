@@ -250,7 +250,7 @@ class TestOAuthClientAndTokenRefresh:
     async def test_rejected_token_at_setup_is_reported_not_swallowed(self, api, db, checkpoints) -> None:
         api.on("GET", RESOURCES_PATH, json_response({"message": "Unauthorized"}, status=401))
         connector, _ = await make_connector(db, checkpoints)
-        with pytest.raises(ConnectorInitError, match="Couldn't connect to Confluence"):
+        with pytest.raises(ConnectorInitError, match="expired or been revoked. Reconnect it"):
             await connector.init()
         assert connector.external_client is None
 
@@ -2159,7 +2159,8 @@ class TestBackgroundStartFailure:
         notes = connector._notification_service.sent
         assert len(notes) == 2, "one notice per failed run, not per retry"
         assert notes[0]["title"].endswith("could not start")
-        assert "Couldn't connect to Confluence" in notes[0]["message"]
+        assert "expired or been revoked. Reconnect it" in notes[0]["message"]
+        assert ".." not in notes[0]["message"]
         assert "Unauthorized" not in notes[0]["message"] and "401" not in notes[0]["message"], "no raw response text"
         assert notes[0]["recipient_user_ids"] == ["creator-1"]
         assert [r.value for r in notes[0]["recipient_roles"]] == ["admin"]
@@ -2878,6 +2879,98 @@ class TestFoldersAboveInScopePages:
         await connector._remove_folders_gone(ENG)
 
         assert db.records["500"].id in db.kept_records
+
+    async def _folder_with_a_page_under_it(self, api, db, checkpoints, search) -> ConfluenceConnector:
+        db.add_user("acc-ana", "ana@acme.com")
+        search.folders = [{**v1_page("500"), "type": "folder", "title": "Specs"}]
+        connector, _ = await ready_connector(db, checkpoints)
+        await connector._sync_folders("ENG")
+        assert db.records["500"].access_rule == AccessRule.STRICT
+        db.records["10"] = db.records["500"].model_copy(update={
+            "id": "page-10", "external_record_id": "10", "parent_external_record_id": "500",
+            "record_type": RecordType.CONFLUENCE_PAGE,
+        })
+        # Restricted since: a restriction does not move the folder's last modified time.
+        api.on("GET", f"{V1}/content/500/restriction", read_restricted_to("acc-ana"))
+        db.full_sync = True
+        return connector
+
+    async def test_a_full_sync_reads_again_the_access_of_a_folder_the_filters_leave_out(
+        self, api, db, checkpoints, search
+    ) -> None:
+        connector = await self._folder_with_a_page_under_it(api, db, checkpoints, search)
+        listed = search.__call__
+
+        def filtered(request: httpx.Request) -> httpx.Response:
+            cql = AtlassianApiStub.query(request).get("cql", "")
+            if cql.startswith("type=folder") and "lastModified >" in cql:
+                return json_response(search_page([]))  # the modified filter leaves the folder out
+            return listed(request)
+
+        api.on("GET", f"{V1}/content/search", filtered)
+        connector.sync_filters = type(connector.sync_filters).from_dict({
+            "modified": {"operator": "is_after", "type": "datetime", "value": {
+                "start": epoch_ms(datetime(2024, 6, 1, tzinfo=timezone.utc)),
+            }},
+        })
+
+        await connector._sync_folders("ENG")
+        await connector._remove_folders_gone(ENG)
+
+        assert db.records["500"].access_rule == AccessRule.RESTRICTED, "page 10 inherits the folder's access"
+        assert [p.email for p in db.record_permissions["500"]] == ["ana@acme.com"]
+        assert db.records["500"].is_placeholder is False
+        assert connector.full_sync_coverage().complete is True
+
+    async def test_a_folder_the_full_sync_just_wrote_is_not_read_twice(self, api, db, checkpoints, search) -> None:
+        connector = await self._folder_with_a_page_under_it(api, db, checkpoints, search)
+        reads = len(api.calls("GET", f"{V1}/content/500/restriction"))
+
+        await connector._remove_folders_gone(ENG, await connector._sync_folders("ENG"))
+
+        assert db.records["500"].access_rule == AccessRule.RESTRICTED
+        assert len(api.calls("GET", f"{V1}/content/500/restriction")) == reads + 1
+
+    async def test_a_folder_whose_access_cannot_be_read_again_keeps_the_full_sync_owed(
+        self, api, db, checkpoints, search
+    ) -> None:
+        connector = await self._folder_with_a_page_under_it(api, db, checkpoints, search)
+        api.on("GET", f"{V1}/content/500/restriction", json_response({"message": "busy"}, status=503))
+
+        await connector._remove_folders_gone(ENG)
+
+        assert db.records["500"].access_rule == AccessRule.STRICT, "kept as stored"
+        assert db.records["500"].id in db.kept_records
+        assert connector.full_sync_coverage().complete is False, "the licence limit does not lift on stale access"
+
+
+
+async def _no_licence(connector_id: str | None) -> bool:
+    return True  # what the processor's licence gate answers for a company-wide connector with no key
+
+
+def _access_reads(api: AtlassianApiStub, *parts: str) -> list[str]:
+    return sorted({r.url.path for r in api.requests if any(part in r.url.path for part in parts)})
+
+
+class TestWithoutALicenceKey:
+    """The licence gate holds: the connector still syncs the content, and reads no access from the source."""
+
+    async def test_gated_steps_store_the_pages_and_read_no_access_from_confluence(self, api, db, checkpoints, search) -> None:
+        api.on("GET", f"{V2}/spaces", {"results": [{"id": "77", "key": "ENG", "name": "Engineering"}], "_links": {"base": WIKI}})
+        search.by_cursor[None] = search_page([v1_page("10")])
+        db.skips_permission_writes = _no_licence
+        connector, _ = await ready_connector(db, checkpoints)
+
+        await connector._sync_user_groups()
+        await connector._sync_spaces()
+        await connector._sync_content("ENG", RecordType.CONFLUENCE_PAGE)
+        await connector._sync_permission_changes_from_audit_log()
+
+        assert "10" in db.records
+        assert db.record_group_permissions == {"77": []}, "the space carries no grant of its own"
+        assert db.user_groups == []
+        assert _access_reads(api, "/permissions", "/restriction", "/group", "/audit") == []
 
 
 class FullSyncUnlink:

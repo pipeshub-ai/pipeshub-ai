@@ -24,7 +24,7 @@ anything when pushed past its limits (the stress run).
 | `salt.py` | Per-upload content salts, so the org-wide md5 dedup never sees the same bytes twice. |
 | `fake_ai/server.py` | The fake OpenAI-compatible chat and vision provider, with an optional quota that answers 429. |
 | `tiers.py`, `run_tiers_e2e.sh` | Pick idle cores, check a tier fits, refuse a busy host, run the bench over app tiers. |
-| `../../deployment/docker-compose/docker-compose.bench.yml` | The resource-pinned stack override (cpus, disjoint cpusets, memory) the cost-class bench runs on. |
+| `../../deployment/docker-compose/integration/docker-compose.bench.yml` | The resource-pinned stack override (cpus, disjoint cpusets, memory) the cost-class bench runs on. |
 | `../../.github/workflows/perf-costclass.yml` | Nightly smoke, weekly 4-CPU run, and dispatchable tiers. |
 | `baselines/<label>.json` | Committed results, one per environment and benchmark. |
 | `../../.github/workflows/perf-indexing.yml` | Runs the indexing benchmark every week on the CI stack. |

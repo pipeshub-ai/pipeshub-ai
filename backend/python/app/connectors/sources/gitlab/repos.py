@@ -17,6 +17,7 @@ from __future__ import annotations
 import asyncio
 import base64
 import json
+import math
 import mimetypes
 import uuid
 from collections.abc import AsyncGenerator
@@ -55,8 +56,11 @@ from app.modules.parsers.code_parser.gitattributes import (
     parse_linguist_exclusions,
 )
 from app.modules.parsers.code_parser.lang_config import detect_language
-from app.modules.parsers.code_parser.path_policy import PathPolicy
-from app.sources.client.gitlab.gitlab import _resolve_max_retry_after_seconds
+from app.modules.parsers.code_parser.path_policy import (
+    EXCLUDE_MEANING_VERSION,
+    PathPolicy,
+    exclude_meaning_stale,
+)
 
 from .constants import (
     _GITLAB_BACKFILL_CONCURRENCY,
@@ -66,6 +70,7 @@ from .constants import (
     PREVIEW_RENDERABLE_EXTENSIONS,
 )
 from .models import GitlabLiterals, RecordUpdate
+from .runtime import is_rate_limited
 
 if TYPE_CHECKING:
     from app.connectors.sources.gitlab.connector import GitLabConnector
@@ -117,6 +122,22 @@ class ReposSync:
         """Sync code repository using incremental compare when a checkpoint exists,
         falling back to a full sync when the compare fails."""
         c = self.c
+        # An unreadable Exclude entry stops the project before anything is read, not just before anything is written.
+        self._policy = PathPolicy(exclude_globs=code_exclude_globs(c.sync_filters))
+        for pattern, why in self._policy.legacy_patterns:
+            self.logger.warning(
+                "Exclude path %r for project %s is not matched exactly as git would (%s); it keeps its old meaning.",
+                pattern, project_path, why,
+            )
+        if self._policy.invalid_patterns:
+            # Ignoring an entry the admin wrote would index what was excluded: nothing is read or written until it is fixed.
+            c.note_sync_problem(
+                f"code of project {project_path}: Exclude path "
+                + "; ".join(f"{pattern!r} ({why})" for pattern, why in self._policy.invalid_patterns)
+                + " cannot be read; existing records kept"
+            )
+            await self._keep_stored_code(project_id, project_path)
+            return
         chosen_branch = code_branch(c.sync_filters)
         branch = chosen_branch or default_branch
         if branch is None:
@@ -184,6 +205,11 @@ class ReposSync:
                 "Project %s path is %s, code was synced as %s; walking the whole tree",
                 project_id, project_path, last_path,
             )
+            last_sha = None
+        exclude_globs = code_exclude_globs(c.sync_filters)
+        if last_sha is not None and exclude_globs and exclude_meaning_stale(exclude_globs, await self._get_exclude_meaning(project_id)):
+            # Saved Exclude entries are read differently than when this project was last synced: only a walk removes what they now exclude.
+            self.logger.info("Exclude Paths of project %s are read differently now; walking the whole tree", project_id)
             last_sha = None
         if last_sha is None:
             self.logger.info("No code-repo checkpoint for project %s; running full sync", project_id)
@@ -273,6 +299,19 @@ class ReposSync:
         except Exception:
             return None, None, None
 
+    async def _get_exclude_meaning(self, project_id: int) -> object:
+        """The Exclude-meaning version the project's code was last synced under (None for a checkpoint written before it was kept)."""
+        from app.config.constants.arangodb import Connectors
+        from app.connectors.core.base.sync_point.sync_point import (
+            generate_record_sync_point_key,
+        )
+        try:
+            key = generate_record_sync_point_key(Connectors.GITLAB.value, f"{project_id}-code-repository", "")
+            data = await self.c.record_sync_point.read_sync_point(key)
+            return (data or {}).get("exclude_meaning")
+        except Exception:
+            return None
+
     async def _update_code_repo_checkpoint(
         self, project_id: int, commit_sha: str, project_path: str, branch: str,
     ) -> None:
@@ -285,7 +324,10 @@ class ReposSync:
             Connectors.GITLAB.value, f"{project_id}-code-repository", ""
         )
         await self.c.record_sync_point.update_sync_point(
-            key, {GitlabLiterals.LAST_COMMIT_SHA.value: commit_sha, "project_path": project_path, "branch": branch}
+            key, {
+                GitlabLiterals.LAST_COMMIT_SHA.value: commit_sha, "project_path": project_path, "branch": branch,
+                "exclude_meaning": EXCLUDE_MEANING_VERSION,
+            }
         )
         await self._record_synced_commit(project_id, commit_sha)
 
@@ -325,7 +367,7 @@ class ReposSync:
             while pending is not None:
                 kind, page_trees, page_blobs, page_info = await pending
                 pending = None
-                if kind == "abort":
+                if kind in ("abort", "limited"):
                     return False
                 if kind == "empty":
                     break
@@ -460,24 +502,24 @@ class ReposSync:
     ) -> tuple[str, list[dict[str, Any]], list[dict[str, Any]], dict[str, Any]]:
         """Fetch one ``paginatedTree`` page. Returns ``(kind, trees, blobs, page_info)``.
 
-        ``kind`` is ``"data"``, ``"empty"`` (nothing left to walk) or ``"abort"``
-        (the caller must not advance the checkpoint). A missing tree aborts, and a
-        page with no entries that says more follow is retried like a failed one.
+        ``kind`` is ``"data"``, ``"empty"`` (nothing left to walk), ``"abort"``
+        (the caller must not advance the checkpoint) or ``"limited"`` (a rate limit
+        outlasted the runtime's wait; the caller must not advance the checkpoint
+        either). A missing tree aborts, and a page with no entries that says more
+        follow is retried like a failed one.
 
         Transport failures are retried ``_GITLAB_TREE_PAGE_MAX_ATTEMPTS`` times
         with exponential backoff before aborting: one transiently slow page must
         not throw away an otherwise-successful walk of a huge repository. A
         GraphQL ``errors`` payload aborts immediately — that is a permissions or
-        query-shape problem a retry cannot change.
+        query-shape problem a retry cannot change. A rate limit is not retried
+        here: the runtime has already waited as long as GitLab asked, the same
+        page each time (``RuntimeHelper.call_with_auth_retry``).
         """
         last_error: str | None = None
-        wait_asked: float | None = None
         for attempt in range(1, _GITLAB_TREE_PAGE_MAX_ATTEMPTS + 1):
             if attempt > 1:
                 delay = _GITLAB_TREE_PAGE_RETRY_BACKOFF_SECONDS * (2 ** (attempt - 2))
-                if isinstance(wait_asked, (int, float)) and wait_asked > 0:
-                    # A rate limit says when it lifts; retrying sooner only spends attempts.
-                    delay = max(delay, min(wait_asked, _resolve_max_retry_after_seconds(self.logger)))
                 self.logger.warning(
                     "Retrying repository entries page for project %s "
                     "(attempt %s/%s, cursor=%r) in %.0fs: %s",
@@ -485,9 +527,12 @@ class ReposSync:
                     after_cursor, delay, last_error,
                 )
                 await asyncio.sleep(delay)
-            kind, trees, blobs, page_info, last_error, wait_asked = await self._fetch_entries_page_once(
+            kind, trees, blobs, page_info, last_error = await self._fetch_entries_page_once(
                 project_path, project_id, after_cursor, walk_ref
             )
+            if kind == "limited":
+                self.logger.warning("gitlab.repo_walk.rate_limited", extra={"project_id": project_id})
+                return kind, [], [], {}
             if kind != "retry":
                 return kind, trees, blobs, page_info
 
@@ -500,10 +545,10 @@ class ReposSync:
 
     async def _fetch_entries_page_once(
         self, project_path: str, project_id: int, after_cursor: str, walk_ref: str = "HEAD",
-    ) -> tuple[str, list[dict[str, Any]], list[dict[str, Any]], dict[str, Any], str | None, float | None]:
+    ) -> tuple[str, list[dict[str, Any]], list[dict[str, Any]], dict[str, Any], str | None]:
         """One attempt at a ``paginatedTree`` page.
 
-        Returns ``(kind, trees, blobs, page_info, error, retry_after)`` where ``kind`` adds
+        Returns ``(kind, trees, blobs, page_info, error)`` where ``kind`` adds
         ``"retry"`` (transient transport failure) to the caller-facing kinds.
         """
         c = self.c
@@ -514,19 +559,21 @@ class ReposSync:
                 project_id=project_path, ref=walk_ref, after_cursor=after_cursor,
             )
         except Exception as e:
-            return "retry", empty, empty, {}, f"{type(e).__name__}: {e}", None
+            return "retry", empty, empty, {}, f"{type(e).__name__}: {e}"
+        if is_rate_limited(res):
+            return "limited", empty, empty, {}, res.error
         if not res.success or not res.data:
-            return "retry", empty, empty, {}, res.error or "empty response body", res.retry_after
+            return "retry", empty, empty, {}, res.error or "empty response body"
         try:
             data: dict[str, Any] = json.loads(res.data)
         except json.JSONDecodeError as e:
             # A truncated body is a transport problem, not a semantic one.
-            return "retry", empty, empty, {}, f"malformed JSON: {e}", None
+            return "retry", empty, empty, {}, f"malformed JSON: {e}"
         if "errors" in data:
             self.logger.error(
                 "GraphQL errors for project %s: %s", project_id, json.dumps(data["errors"])
             )
-            return "abort", empty, empty, {}, None, None
+            return "abort", empty, empty, {}, None
 
         project = (data.get("data") or {}).get("project")
         repository = (project or {}).get("repository")
@@ -538,21 +585,21 @@ class ReposSync:
                 "GitLab returned no repository tree for project %s although its branch has a commit",
                 project_id,
             )
-            return "abort", empty, empty, {}, None, None
+            return "abort", empty, empty, {}, None
         nodes = paginated_tree.get("nodes") or []
         page_info = paginated_tree.get("pageInfo") or {}
         if not nodes:
             # More pages are promised, with or without a cursor: the walk cannot end here.
             if page_info.get("hasNextPage"):
-                return "retry", empty, empty, {}, "page carried no entries although more follow", None
-            return "empty", empty, empty, page_info, None, None
+                return "retry", empty, empty, {}, "page carried no entries although more follow"
+            return "empty", empty, empty, page_info, None
         entry: dict[str, Any] = nodes[0]
         trees = (entry.get("trees") or {}).get("nodes") or []
         blobs = (entry.get("blobs") or {}).get("nodes") or []
         if walk_ref != "HEAD":
             trees = [self._as_head_entry(n, project_path, walk_ref, "tree") for n in trees]
             blobs = [self._as_head_entry(n, project_path, walk_ref, "blob") for n in blobs]
-        return "data", trees, blobs, page_info, None, None
+        return "data", trees, blobs, page_info, None
 
     def _as_head_entry(
         self, node: dict[str, Any], project_path: str, walk_ref: str, kind: str,
@@ -1169,6 +1216,8 @@ class ReposSync:
                 connector=c.display_name,
                 status=file_res.status_code,
                 message=file_res.error,
+                # A rate limit the runtime would not wait out for a stream: the indexer holds until then.
+                retry_after=_retry_after_header(file_res),
             )
         content_b64 = getattr(file_res.data, "content", None)
         if content_b64 is None:
@@ -1369,6 +1418,14 @@ class ReposSync:
 # ------------------------------------------------------------------
 # Module-level static helpers
 # ------------------------------------------------------------------
+
+def _retry_after_header(response: object) -> int | None:
+    """Whole seconds to send as ``Retry-After`` for a rate-limited answer, else None."""
+    wait = getattr(response, "retry_after", None)
+    if isinstance(wait, bool) or not isinstance(wait, (int, float)) or not is_rate_limited(response):
+        return None
+    return max(1, math.ceil(wait))
+
 
 def _branch_head_commit_sha(branch_data: Any) -> str | None:
     """Extract commit id from a python-gitlab branch or REST dict."""

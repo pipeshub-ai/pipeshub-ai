@@ -14,11 +14,13 @@ import { GOVERNED_MEMORY_FEATURE, type MemoryPin } from './memory';
 import { RUN_GATES_FEATURE } from './run-gates';
 import { ENVIRONMENT_PIN_FEATURE } from './agent-environment';
 import { OUTPUT_LOCALE_FEATURE } from './output-locale';
+import { carriesTurnFilters, TURN_FILTERS_FEATURE } from './turn-filters';
 import {
   guardedInputFeatures,
   KEYWORD_SEARCH_BUDGET_FEATURE,
 } from './worker-input';
 import {
+  ANSWERS_ONLY_HISTORY_FEATURE,
   CODE_TASK_TOOL_FEATURE,
   DELIVERABLE_PIN_FEATURE,
   DESCRIPTOR_PINS_FEATURE,
@@ -28,6 +30,7 @@ import {
   MCP_FIRST_USE_FEATURE,
   KNOWLEDGE_SELECTION_FEATURE,
   MODEL_FALLBACK_FEATURE,
+  PINNED_HISTORY_FEATURE,
   pinnedKnowledge,
   pinsKnowledgeSelection,
   RELEASE_PIN_FEATURE,
@@ -79,12 +82,14 @@ import {
  * runs that use it.
  */
 export {
+  ANSWERS_ONLY_HISTORY_FEATURE,
   CODE_TASK_TOOL_FEATURE,
   DELIVERABLE_PIN_FEATURE,
   MCP_CARRIED_PINS_FEATURE,
   MCP_FIRST_USE_FEATURE,
   MODEL_FALLBACK_FEATURE,
   KNOWN_WORKER_FEATURES,
+  PINNED_HISTORY_FEATURE,
   RELEASE_PIN_FEATURE,
   RESOLVED_CONFIG_FEATURE,
   RUN_SURFACE_FEATURE,
@@ -162,6 +167,7 @@ export const TRACE_CONTENT_FEATURE: WorkerFeature = 'trace_content';
  * shape this Node knows. Not `region_aware` or `trace_content` (worker facts). Not `vendor_signin`: no such run was pinned on a
  * person's own plan (SIGNIN came long after), and requiring it would strand
  * the run on every server without the sign-in add-on. Not `mcp_first_use`: no such run granted a server whole. Not `mcp_carried_pins`: no such child carried a pin.
+ * Not `answers_only_history` or `pinned_history`: no such run pinned how its earlier turns are given.
  */
 export const LEGACY_RUN_FEATURES: readonly WorkerFeature[] =
   KNOWN_WORKER_FEATURES.filter(
@@ -170,6 +176,8 @@ export const LEGACY_RUN_FEATURES: readonly WorkerFeature[] =
       feature !== MODEL_FALLBACK_FEATURE &&
       feature !== MCP_FIRST_USE_FEATURE &&
       feature !== MCP_CARRIED_PINS_FEATURE &&
+      feature !== ANSWERS_ONLY_HISTORY_FEATURE &&
+      feature !== PINNED_HISTORY_FEATURE &&
       feature !== REGION_AWARE_FEATURE &&
       feature !== TRACE_CONTENT_FEATURE,
   );
@@ -332,6 +340,8 @@ export function admissionRequirements(
   // Guarded (G-52's locale, R33JGAPS-FU-1's search budget): relaxed off one, the claim sends the input without its
   // field (`workerInput`).
   features.push(...guardedInputFeatures(run.input));
+  // Never guarded: an older worker would search without the turn's people, so the run waits.
+  if (carriesTurnFilters(run.input)) features.push(TURN_FILTERS_FEATURE);
   // Also a session feature: every later run of the session folds its sessionRole.
   if (run.sessionRole !== undefined) features.push('session_roles');
   // Only this run's spec lists them: not a session feature.

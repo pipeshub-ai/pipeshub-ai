@@ -1,5 +1,6 @@
 import asyncio
 import json
+import logging
 import re
 import time
 from dataclasses import dataclass
@@ -18,7 +19,10 @@ from app.agents.actions.knowledge_graph.ops.outside_dates import (
     shown_ids,
     wants_outside_dates,
 )
-from app.agents.actions.knowledge_graph.ops.time_range import parse_time_range
+from app.agents.actions.knowledge_graph.ops.time_range import (
+    parse_time_range,
+    with_request_field_names,
+)
 from app.agents.actions.knowledge_graph.ops.timeline import (
     PERIOD_SEARCH_LIMIT,
     auto_timeline_field,
@@ -43,6 +47,7 @@ from app.exceptions.fastapi_responses import Status
 from app.models.blocks import BlockSubType, BlockType
 from app.modules.artifacts.reader import record_artifact_reader
 from app.modules.demo_data.chat import demo_exclusions_for_run
+from app.modules.retrieval.allowed_scope import is_record_level
 from app.modules.retrieval.entity_permissions import (
     SEARCH_DEADLINE_SECONDS as ENTITY_SEARCH_DEADLINE_SECONDS,
 )
@@ -52,11 +57,15 @@ from app.modules.retrieval.filter_schema import (
     TAXONOMY_FILTER_KEYS,
     validate_request_filters,
 )
-from app.modules.retrieval.retrieval_service import RetrievalService
+from app.modules.retrieval.retrieval_service import (
+    SEARCH_TIMED_OUT_MESSAGE,
+    RetrievalService,
+)
 from app.modules.retrieval.selection_scope import (
     limits_rows,
     resolve_request_scopes,
     resolve_user_key,
+    unreached_source_ids,
     within_connection,
 )
 from app.modules.retrieval.title_hits import UnindexedMatch, find_unindexed_matches
@@ -124,8 +133,16 @@ class SearchQuery(BaseModel):
     # on that date, and a plain ranked search otherwise. "off" is always the
     # plain ranked search.
     timeline: Literal["created", "modified", "off"] | None = None
+    # Experiment: "summary" searches a code file by its record-summary point alone (no per-symbol
+    # points); other records are searched as usual. Absent or "units": every point, as before.
+    codeVectorScope: Literal["units", "summary"] | None = None
 
     _validate_filters = field_validator("filters")(validate_request_filters)
+
+
+def _code_scope_kwargs(body: "SearchQuery | RetrieveQuery") -> dict[str, str]:
+    """``code_vector_scope`` for the search, only when the request set it, so other requests make the call they always made."""
+    return {"code_vector_scope": body.codeVectorScope} if body.codeVectorScope else {}
 
 
 DEFAULT_RETRIEVE_LIMIT = 8
@@ -158,6 +175,9 @@ class RetrieveQuery(BaseModel):
     # Off by default, unlike /search: a retrieval call is latency-bound, and the
     # caller usually wrote the query itself.
     rewriteQuery: bool = False
+    # Experiment: "summary" searches a code file by its record-summary point alone (no per-symbol
+    # points); other records are searched as usual. Absent or "units": every point, as before.
+    codeVectorScope: Literal["units", "summary"] | None = None
 
     _validate_filters = field_validator("filters")(validate_request_filters)
 
@@ -168,29 +188,6 @@ class RetrieveQuery(BaseModel):
         if not query.strip():
             raise ValueError("Query is required.")
         return query
-
-
-# The parser names the assistant tool's parameters; this route receives the
-# camelCase fields of the request body.
-_REQUEST_FIELD_NAMES = {
-    "created_after": "createdAfter",
-    "created_before": "createdBefore",
-    "modified_after": "modifiedAfter",
-    "modified_before": "modifiedBefore",
-}
-_LABEL = "|".join(_REQUEST_FIELD_NAMES)
-# Only the parser's labels: the one that opens the message, and the second
-# bound of "x must be on or before y". A rejected value quoted later in the
-# message is left as the caller sent it.
-_LEADING_LABEL = re.compile(rf"^({_LABEL})\b")
-_RANGE_LABEL = re.compile(rf"^(\w+ must be on or before )({_LABEL})( — )")
-
-
-def _with_request_field_names(message: str) -> str:
-    message = _LEADING_LABEL.sub(lambda m: _REQUEST_FIELD_NAMES[m.group(1)], message)
-    return _RANGE_LABEL.sub(
-        lambda m: m.group(1) + _REQUEST_FIELD_NAMES[m.group(2)] + m.group(3), message
-    )
 
 
 # The request fields that bound a timeline's span, and the time-range keys
@@ -216,7 +213,7 @@ def _search_time_range(body: "SearchQuery | RetrieveQuery") -> dict[str, int] | 
     )
     if error is not None:
         message = json.loads(error).get("message", "Invalid date filter.")
-        raise HTTPException(status_code=400, detail=_with_request_field_names(message))
+        raise HTTPException(status_code=400, detail=with_request_field_names(message))
     return time_range
 
 
@@ -467,10 +464,7 @@ async def _timeline_search(
 # fixed sentence: Node passes a 503's message on only when it is listed word for
 # word in READER_WRITTEN_MESSAGES (backend/nodejs/apps/src/libs/errors/
 # reader-friendly.ts), so the deadline itself is logged, not said.
-SEARCH_TIMED_OUT_MESSAGE = (
-    "This search took too long, so it was stopped and no results are shown. "
-    "Try again, or narrow it with filters or a shorter date range."
-)
+# (``SEARCH_TIMED_OUT_MESSAGE`` lives in retrieval_service: a search under people that runs out of time says it too.)
 
 
 def _timed_out_response(seconds: float) -> dict[str, Any]:
@@ -570,10 +564,10 @@ async def _unindexed_matches(
         if limits_rows(filter_groups):
             # Apps a selection or limit reaches only through folders or records
             # are not in ``apps``; without them a strict scope reaches nothing.
-            user_key = await resolve_user_key(graph_provider, user_id)
+            user_key = await resolve_user_key(graph_provider, user_id, org_id)
             if user_key:
                 _, scopes = await resolve_request_scopes(graph_provider, user_key, org_id, filter_groups)
-                source_ids += [c for sc in scopes for c in sorted(sc.connector_ids - sc.app_ids)]
+                source_ids += unreached_source_ids(scopes)
         context = await get_entity_access_context(
             None,
             graph_provider,
@@ -615,7 +609,25 @@ def _with_unindexed_matches(results: dict[str, Any], matches: list[UnindexedMatc
     return payload
 
 
-@router.post("/search", dependencies=[Depends(require_scopes(OAuthScopes.SEMANTIC_WRITE))])
+_logger = logging.getLogger(__name__)
+
+
+async def _model_rewrite_allowed(config_service: ConfigurationService) -> bool:
+    """Whether the org's AI mode lets a model rewrite and expand the query. A Private mode that keeps those side
+    calls off, or a mode that cannot be decided now, searches the query as typed: retrieval needs no chat model."""
+    from app.agents.chat_modes.private_mode import chat_profile
+    from app.core.org_context import bound_org_id
+
+    try:
+        profile = await chat_profile(config_service, bound_org_id())
+    except Exception:
+        _logger.warning("search.rewrite_skipped", extra={"reason": "ai_mode_unavailable"})
+        return False
+    return profile.side_call("rewrite") and profile.side_call("expansion")
+
+
+# Node's POST /search accepts semantic:read or semantic:write.
+@router.post("/search", dependencies=[Depends(require_scopes(OAuthScopes.SEMANTIC_WRITE, OAuthScopes.SEMANTIC_READ))])
 @inject
 async def search(
     request: Request,
@@ -646,7 +658,7 @@ async def search(
                 config_service=container.config_service(),
                 container=container,
             ):
-                if body.rewriteQuery:
+                if body.rewriteQuery and await _model_rewrite_allowed(container.config_service()):
                     queries = await _rewritten_queries(request, retrieval_service, body.query, logger)
                 else:
                     queries = _queries_for_search(body.query, None, None)
@@ -662,11 +674,12 @@ async def search(
                         filter_groups=filter_groups,
                         knowledge_search=True,
                         time_range=bounds,
+                        **_code_scope_kwargs(body),
                     )
 
-                # Names are not matched by date or entity filters, so a search with
-                # either would list records outside it. Runs beside the content search.
-                if span is None and not time_range and not any(
+                # Names are not matched by date, entity, people or type filters, so a search
+                # with any of them would list records outside it. Runs beside the content search.
+                if span is None and not time_range and not is_record_level(filter_groups) and not any(
                     filter_groups.get(key) for key in (ENTITY_FILTERS_KEY, *TAXONOMY_FILTER_KEYS)
                 ):
                     by_name_task = spawn_in_request(
@@ -686,7 +699,10 @@ async def search(
                 if span is None:
                     # A timeline's ``limit`` is per period, so only a ranked search is cut.
                     results = _apply_result_limit(results, limit, body.query)
-                if by_name_task is not None and (matches := await by_name_task):
+                if by_name_task is not None and results.get("status_code") not in (200, 404):
+                    # An error (a filter too broad, an outage) lists no titles: the lookup stops here.
+                    by_name_task.cancel()
+                elif by_name_task is not None and (matches := await by_name_task):
                     results = _with_unindexed_matches(results, matches)
                 await hide_record_parents_outside_connection(
                     request, graph_provider, request.state.user.get("orgId"), request.state.user.get("userId"), results,
@@ -991,6 +1007,11 @@ FILTERS_MATCH_NOTHING_MESSAGE = (
 )
 
 
+def _incomplete(results: dict) -> bool:
+    """A retrieve answer is partial when a search source did not run or a filter's narrowing read stopped early (it then matched only part of the filter)."""
+    return bool(results.get("searchIncomplete") or results.get("narrowingIncomplete"))
+
+
 def _has_filters(filters: dict[str, Any] | None) -> bool:
     return any(bool(values) for values in (filters or {}).values())
 
@@ -1024,7 +1045,7 @@ async def retrieve(
                 config_service=container.config_service(),
                 container=container,
             ):
-                if body.rewriteQuery:
+                if body.rewriteQuery and await _model_rewrite_allowed(container.config_service()):
                     queries = await _rewritten_queries(request, retrieval_service, body.query, logger)
                 else:
                     queries = _queries_for_search(body.query, None, None)
@@ -1037,6 +1058,7 @@ async def retrieve(
                     filter_groups=within_connection(body.filters, connection_limit(user)),
                     knowledge_search=True,
                     time_range=time_range,
+                    **_code_scope_kwargs(body),
                 )
                 if body.maxChunksPerRecord is None:
                     results = _apply_result_limit(results, body.limit, body.query)
@@ -1075,8 +1097,8 @@ async def retrieve(
                             message = FILTERS_MATCH_NOTHING_MESSAGE
                         return JSONResponse(status_code=200, content={
                             "chunks": [],
-                            # A source that did not run makes "nothing found" unreliable.
-                            "incomplete": bool(results.get("searchIncomplete")),
+                            # A source that did not run, or a filter read that was cut short, makes "nothing found" unreliable.
+                            "incomplete": _incomplete(results),
                             "message": message,
                         })
                     return JSONResponse(
@@ -1085,7 +1107,7 @@ async def retrieve(
                     )
                 return JSONResponse(status_code=200, content={
                     "chunks": _retrieve_chunks(results, body.maxChunksPerRecord)[: body.limit],
-                    "incomplete": bool(results.get("searchIncomplete")),
+                    "incomplete": _incomplete(results),
                 })
     except HTTPException:
         raise

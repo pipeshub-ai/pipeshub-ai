@@ -19,7 +19,8 @@ export interface EngineAvailability {
    */
   untrusted?(): Promise<ReadonlySet<string> | null>;
   /**
-   * The sandbox runtimes the broker offers (`docker`, `gvisor`, ...); null
+   * The sandbox runtimes the broker offers coding engines (`docker`, `gvisor`,
+   * ...): gVisor only at a release the floor admits (`engineModes`); null
    * when it does not say. Rejects when it could not be asked. An engine whose
    * isolation floor none of them meets is refused (gVisor on production).
    */
@@ -45,4 +46,25 @@ export interface EngineAvailability {
    * could not be asked.
    */
   gvisorSyscallFilter?(): Promise<boolean | null>;
+  /**
+   * Drops a remembered answer, so the next question asks the broker again (an admin's re-check, ENGINE-SETUP).
+   */
+  forget?(): void;
+}
+
+/**
+ * Why the broker could not be asked. `code`: `timeout`, a network code (`ENOTFOUND`, `ECONNREFUSED`, ...),
+ * `http_<status>`, `credential_missing` or `malformed`. `unreachable`: the question never got an answer (no such
+ * host, refused, timed out); an answer that was refused or unreadable is not that.
+ */
+export class BrokerHealthError extends Error {
+  constructor(
+    readonly code: string,
+    readonly unreachable: boolean,
+    message: string,
+    options?: { cause?: unknown },
+  ) {
+    super(message, options);
+    this.name = 'BrokerHealthError';
+  }
 }

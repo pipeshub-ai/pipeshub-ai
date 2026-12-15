@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useRef, useState } from 'react';
+import React, { useId, useRef, useState } from 'react';
 import { IconButton, Flex, Text, Box, Popover, Tooltip } from '@radix-ui/themes';
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
 import { Spinner } from '@/app/components/ui/spinner';
@@ -199,7 +199,7 @@ function ActionCard({
         const isDanger = action.variant === 'danger';
         const isPending = pendingIndex === i || action.isLoading === true;
         const anyPending = pendingIndex !== null;
-        const iconColor = isDanger ? 'var(--red-11)' : 'var(--slate-11)';
+        const iconColor = isDanger ? 'var(--red-11)' : 'var(--text-secondary)';
 
         const handleClick = (e: React.MouseEvent) => {
           e.stopPropagation();
@@ -270,7 +270,9 @@ function ActionCard({
               {isPending ? (
                 <Spinner size={14} color={iconColor} />
               ) : (
-                <MaterialIcon name={action.icon} size={16} color={iconColor} />
+                <span aria-hidden style={{ display: 'inline-flex', flexShrink: 0 }}>
+                  <MaterialIcon name={action.icon} size={16} color={iconColor} />
+                </span>
               )}
               <Text size="2">{action.label}</Text>
             </Flex>
@@ -317,6 +319,7 @@ export function EntityRowActionMenu({ actions }: EntityRowActionMenuProps) {
   // closes (even if the pointer never left), and a tooltip opened by that focus
   // would catch the next Escape meant for the panel the picked item opened.
   const hoverArmed = useRef(false);
+  const triggerId = useId();
 
   const visibleActions = actions.filter(Boolean) as RowAction[];
   if (visibleActions.length === 0) return null;
@@ -336,6 +339,7 @@ export function EntityRowActionMenu({ actions }: EntityRowActionMenuProps) {
       variant="ghost"
       size={isMobile ? '3' : '1'}
       color="gray"
+      id={triggerId}
       aria-label={t('common.moreOptions')}
       onPointerMove={() => { hoverArmed.current = true; }}
       onPointerLeave={() => { hoverArmed.current = false; }}
@@ -353,7 +357,10 @@ export function EntityRowActionMenu({ actions }: EntityRowActionMenuProps) {
     <>
       {view === 'actions' ? (
         /* ── Action list ── */
+        // aria-labelledby lets a dialog opened from an item return focus to the ⋯ button.
         <Box
+          role="menu"
+          aria-labelledby={triggerId}
           style={{
             ...(isMobile ? sheetCard : floatingCard),
             borderRadius: 'var(--radius-1)',
@@ -414,15 +421,13 @@ export function EntityRowActionMenu({ actions }: EntityRowActionMenuProps) {
                   opacity: isDisabled ? 0.45 : 1,
                 }}
               >
-                <MaterialIcon
-                  name={action.icon}
-                  size={16}
-                  color={isDanger ? 'var(--red-11)' : 'var(--slate-11)'}
-                />
+                <span aria-hidden style={{ display: 'inline-flex', flexShrink: 0 }}>
+                  <MaterialIcon name={action.icon} size={16} color={isDanger ? 'var(--red-11)' : 'var(--text-secondary)'} />
+                </span>
                 <Text
                   size="1"
                   style={{
-                    color: isDanger ? 'var(--red-11)' : 'var(--slate-11)',
+                    color: isDanger ? 'var(--red-11)' : 'var(--text-secondary)',
                   }}
                 >
                   {action.label}

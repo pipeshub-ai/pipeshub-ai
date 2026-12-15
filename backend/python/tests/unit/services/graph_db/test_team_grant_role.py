@@ -70,7 +70,7 @@ class TestTheRule:
 class TestNeo4jPaths:
     @pytest.mark.asyncio
     async def test_kb_role(self, neo4j: Neo4jProvider) -> None:
-        await neo4j.get_user_kb_permission("kb1", "u1")
+        await neo4j.get_user_kb_permission("kb1", "u1", org_id="org-1")
 
         query = neo4j.client.execute_query.await_args.args[0]
         assert f"collect(DISTINCT {CYPHER_RULE}) AS team_roles" in query
@@ -82,7 +82,7 @@ class TestNeo4jPaths:
     async def test_kb_role_other_than_a_kb_role_is_none(self, neo4j: Neo4jProvider, stored: str | None) -> None:
         neo4j.client.execute_query.return_value = [{"role": stored}]
 
-        assert await neo4j.get_user_kb_permission("kb1", "u1") is None
+        assert await neo4j.get_user_kb_permission("kb1", "u1", org_id="org-1") is None
 
     @pytest.mark.asyncio
     async def test_kb_list(self, neo4j: Neo4jProvider) -> None:
@@ -103,7 +103,7 @@ class TestNeo4jPaths:
 class TestArangoPaths:
     @pytest.mark.asyncio
     async def test_kb_role(self, arango: ArangoHTTPProvider) -> None:
-        await arango.get_user_kb_permission("kb1", "u1")
+        await arango.get_user_kb_permission("kb1", "u1", org_id="org-1")
 
         query = arango.http_client.execute_aql.await_args.args[0]
         assert f"LET team_role = {AQL_RULE}" in query
@@ -116,7 +116,7 @@ class TestArangoPaths:
     async def test_kb_role_other_than_a_kb_role_is_none(self, arango: ArangoHTTPProvider, stored: str) -> None:
         arango.http_client.execute_aql.return_value = [stored]
 
-        assert await arango.get_user_kb_permission("kb1", "u1") is None
+        assert await arango.get_user_kb_permission("kb1", "u1", org_id="org-1") is None
 
     @pytest.mark.asyncio
     async def test_kb_list_page_count_and_filters(self, arango: ArangoHTTPProvider) -> None:

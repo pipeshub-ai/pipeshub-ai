@@ -14,13 +14,15 @@ export interface SearchPick {
 
 export interface SearchBoxApi {
   repos: () => Promise<CodeRepoInfo[]>;
-  search: (body: { repo: string; pattern: string; include_tests?: boolean }) => Promise<SearchMatch[]>;
+  search: (body: { repo: string; pattern: string; include_tests?: boolean }) => Promise<SearchMatch[] & { truncated?: boolean }>;
 }
 
 export interface SearchBoxProps {
   includeTests: boolean;
   /** A repository to start in (from a link). */
   initialRepo?: string | null;
+  /** Set from outside, for example when a repository name in the start screen is clicked. */
+  pinnedRepo?: string | null;
   onPick: (pick: SearchPick) => void;
   api?: SearchBoxApi;
   /** Milliseconds to wait after typing before asking. */
@@ -34,12 +36,30 @@ export const SEARCH_PAGE = 20;
 
 type State = 'idle' | 'loading' | 'done' | 'failed';
 
+// Definitions people look for first: a type, then something that runs, then the rest (a field named the same).
+const KIND_RANK: Record<string, number> = { class: 0, interface: 0, function: 1, method: 2 };
+
+/**
+ * The hits in the order a person wants them: the name typed exactly (case and all) first, then by kind, then as
+ * the server gave them. The server matches the name without case and orders by file.
+ */
+export function rankHits(matches: SearchMatch[], pattern: string): SearchMatch[] {
+  const nameOf = (m: SearchMatch) => m.qualified_name.replace(/^[a-z_]+:/, '').split('.').pop() ?? '';
+  // The server's rule for what was asked: `function:target` and `Store.target` search for `target`.
+  const wanted = pattern.split(':').pop()?.split('.').pop() ?? pattern;
+  const score = (m: SearchMatch) => [nameOf(m) === wanted ? 0 : 1, KIND_RANK[m.kind ?? ''] ?? 3];
+  return matches
+    .map((m, i) => ({ m, i, s: score(m) }))
+    .sort((a, b) => a.s[0] - b.s[0] || a.s[1] - b.s[1] || a.i - b.i)
+    .map(({ m }) => m);
+}
+
 /**
  * Search first: a name in one repository, then a click opens its graph. The repository list is the
  * one the caller can read, so no name is offered that they could not. A failed search says so and
  * never reads as "no matches".
  */
-export function SearchBox({ includeTests, initialRepo, onPick, api = GraphApi, debounceMs = 250, focusSignal }: SearchBoxProps) {
+export function SearchBox({ includeTests, initialRepo, pinnedRepo, onPick, api = GraphApi, debounceMs = 250, focusSignal }: SearchBoxProps) {
   const { t } = useTranslation();
   const listId = useId();
   const input = useRef<HTMLInputElement>(null);
@@ -49,10 +69,14 @@ export function SearchBox({ includeTests, initialRepo, onPick, api = GraphApi, d
   const [repo, setRepo] = useState<string>(initialRepo ?? '');
   const [query, setQuery] = useState('');
   const [hits, setHits] = useState<SearchMatch[]>([]);
+  // The server had more matches than it sent: say so even when fewer than a page are left after filtering.
+  const [truncated, setTruncated] = useState(false);
   const [state, setState] = useState<State>('idle');
   const [active, setActive] = useState(-1);
   const [dismissed, setDismissed] = useState(false);
   const root = useRef<HTMLDivElement>(null);
+  const pinned = useRef(pinnedRepo);
+  pinned.current = pinnedRepo;
 
   useEffect(() => {
     let alive = true;
@@ -60,8 +84,12 @@ export function SearchBox({ includeTests, initialRepo, onPick, api = GraphApi, d
       (list) => {
         if (!alive) return;
         setRepos(list);
-        // A repository the link named that is not in the readable list is ignored, not shown as a blank choice.
-        setRepo((current) => (list.some((r) => r.repo === current) ? current : list.length === 1 ? list[0].repo : ''));
+        // The repository already open wins. A name the link gave that is not readable is ignored.
+        setRepo((current) => {
+          const want = pinned.current;
+          if (want && list.some((r) => r.repo === want)) return want;
+          return list.some((r) => r.repo === current) ? current : list.length === 1 ? list[0].repo : '';
+        });
       },
       () => alive && setReposFailed(true),
     );
@@ -69,6 +97,10 @@ export function SearchBox({ includeTests, initialRepo, onPick, api = GraphApi, d
       alive = false;
     };
   }, [api]);
+
+  useEffect(() => {
+    if (pinnedRepo) setRepo(pinnedRepo);
+  }, [pinnedRepo]);
 
   useEffect(() => {
     // `/` goes to the search; with no repository chosen yet it goes to the repository choice instead.
@@ -90,7 +122,8 @@ export function SearchBox({ includeTests, initialRepo, onPick, api = GraphApi, d
       api.search({ repo, pattern, include_tests: includeTests }).then(
         (matches) => {
           if (!alive) return;
-          setHits(matches);
+          setHits(rankHits(matches, pattern));
+          setTruncated(Boolean(matches.truncated));
           setDismissed(false);
           setActive(0);
           setState('done');
@@ -155,7 +188,7 @@ export function SearchBox({ includeTests, initialRepo, onPick, api = GraphApi, d
         </Select.Root>
         <TextField.Root
           ref={input}
-          style={{ flex: 1, minWidth: 220 }}
+          style={{ flex: '1 1 220px', minWidth: 0 }}
           value={query}
           placeholder={repo ? t('graph.ui.search.placeholder') : t('graph.ui.search.chooseFirst')}
           aria-label={t('graph.ui.search.label')}
@@ -176,35 +209,33 @@ export function SearchBox({ includeTests, initialRepo, onPick, api = GraphApi, d
       </Flex>
       {reposFailed ? <Text size="1" color="red">{t('graph.error.unavailable')}</Text> : null}
       {repos && repos.length === 0 ? <Text size="1" color="gray">{t('graph.ui.search.noRepos')}</Text> : null}
-      {/* Hints and results messages float under the box, so they never push the toolbar and the graph around. */}
-      <div role="status" aria-live="polite" style={{ position: 'absolute', top: '100%', left: 0, zIndex: 19, background: 'var(--color-background)', borderRadius: 'var(--radius-2)' }}>
+      {/* Hints and results messages sit in the flow under the box (an empty region takes no room), so they never lie over the line below. */}
+      <div role="status" aria-live="polite" style={{ display: 'contents' }}>
         {state === 'idle' && repo && query.trim().length === 1 ? <Text size="1" color="gray">{t('graph.ui.search.minChars')}</Text> : null}
         {state === 'failed' ? <Text size="1" color="red">{t('graph.error.unavailable')}</Text> : null}
-        {state === 'done' && hits.length === 0 ? <Text size="1" color="gray">{t('graph.ui.search.noMatches')}</Text> : null}
-        {state === 'done' && hits.length >= SEARCH_PAGE && !dismissed ? <Text size="1" color="gray">{t('graph.ui.search.more')}</Text> : null}
+        {/* No match shown is not "no match" when the server held some back. */}
+        {state === 'done' && hits.length === 0 ? <Text size="1" color="gray">{t(truncated ? 'graph.ui.search.noneShown' : 'graph.ui.search.noMatches')}</Text> : null}
       </div>
       {/* A popover over the page, so typing never pushes the graph down. */}
       {hits.length > 0 && !dismissed ? (
-      <ul
-        id={listId}
-        role="listbox"
-        aria-label={t('graph.ui.search.results')}
+      <div
         style={{
-          listStyle: 'none',
-          margin: 0,
-          padding: 4,
           position: 'absolute',
           top: '100%',
           left: 0,
           right: 0,
           zIndex: 20,
-          maxHeight: 320,
-          overflowY: 'auto',
           background: 'var(--color-panel-solid)',
           border: '1px solid var(--gray-6)',
           borderRadius: 'var(--radius-2)',
           boxShadow: 'var(--shadow-4)',
         }}
+      >
+      <ul
+        id={listId}
+        role="listbox"
+        aria-label={t('graph.ui.search.results')}
+        style={{ listStyle: 'none', margin: 0, padding: 4, maxHeight: 320, overflowY: 'auto' }}
       >
         {hits.map((hit, i) => (
           <li
@@ -223,6 +254,11 @@ export function SearchBox({ includeTests, initialRepo, onPick, api = GraphApi, d
           </li>
         ))}
       </ul>
+      {/* Under the list, inside its popover, so the list can never cover it. */}
+      {truncated || hits.length >= SEARCH_PAGE ? (
+        <Text as="p" size="1" color="gray" role="status" style={{ margin: 0, padding: '4px 12px 8px' }}>{t('graph.ui.search.more')}</Text>
+      ) : null}
+      </div>
       ) : null}
     </Flex>
   );

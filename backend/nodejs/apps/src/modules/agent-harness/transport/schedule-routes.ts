@@ -46,6 +46,7 @@ import {
   KNOWLEDGE_LIMITED_MESSAGE,
   knowledgeLimited,
   requestVia,
+  requireIdentifiedCaller,
 } from './request-identity';
 
 export const SCHEDULES_PREFIX = '/api/v1/agent-harness/schedules';
@@ -406,6 +407,7 @@ export function createScheduleRouter(container: Container): Router {
     '/',
     auth.authenticate,
     requireScopes(OAuthScopeNames.AGENT_EXECUTE),
+    requireIdentifiedCaller,
     schedulesOn,
     ValidationMiddleware.validate(createScheduleSchema),
     handle(async (req, res) => {
@@ -550,6 +552,7 @@ export function createScheduleRouter(container: Container): Router {
     '/:scheduleId',
     auth.authenticate,
     requireScopes(OAuthScopeNames.AGENT_EXECUTE),
+    requireIdentifiedCaller,
     schedulesOn,
     ValidationMiddleware.validate(updateScheduleSchema),
     handle(async (req, res) => {
@@ -575,6 +578,7 @@ export function createScheduleRouter(container: Container): Router {
     '/:scheduleId/skip',
     auth.authenticate,
     requireScopes(OAuthScopeNames.AGENT_EXECUTE),
+    requireIdentifiedCaller,
     schedulesOn,
     ValidationMiddleware.validate(scheduleActionSchema),
     handle(async (req, res) => {
@@ -597,6 +601,7 @@ export function createScheduleRouter(container: Container): Router {
       `/:scheduleId/${action}`,
       auth.authenticate,
       requireScopes(OAuthScopeNames.AGENT_EXECUTE),
+      ...(action === 'resume' ? [requireIdentifiedCaller] : []),
       schedulesOn,
       ValidationMiddleware.validate(scheduleActionSchema),
       handle(async (req, res) => {
@@ -621,6 +626,7 @@ export function createScheduleRouter(container: Container): Router {
     '/:scheduleId/agent-version',
     auth.authenticate,
     requireScopes(OAuthScopeNames.AGENT_EXECUTE),
+    requireIdentifiedCaller,
     schedulesOn,
     ValidationMiddleware.validate(scheduleAgentVersionSchema),
     handle(async (req, res) => {
@@ -643,6 +649,7 @@ export function createScheduleRouter(container: Container): Router {
     '/:scheduleId/run',
     auth.authenticate,
     requireScopes(OAuthScopeNames.AGENT_EXECUTE),
+    requireIdentifiedCaller,
     schedulesOn,
     ValidationMiddleware.validate(runScheduleSchema),
     handle(async (req, res) => {

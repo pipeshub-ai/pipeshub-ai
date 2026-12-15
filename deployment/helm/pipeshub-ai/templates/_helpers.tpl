@@ -1264,6 +1264,111 @@ Usage: include "pipeshub-ai.imageCan" (dict "root" . "cap" "sandbox-broker")
 {{- if has .cap $caps }}true{{ end -}}
 {{- end -}}
 
+{{/*
+The parsing pod's stop settings as they stand before the checks in templates/parsing.yaml, as JSON:
+  delay, inflight, answer: the PARSING_DRAIN_* value as set (an extraEnv entry wins over parsing.drain), "" when not set
+    (empty or null); a blank extraEnv entry is not set.
+  overridden: the PARSING_DRAIN_* names an extraEnv entry sets (the chart does not render its own for them).
+  unread: an extraEnv entry sets one of them without a value the chart can read (valueFrom).
+  window: how long the Service may still route to the pod after it is told to stop. A deleted pod leaves the Service's
+    ready endpoints at once while other pods are ready. When it is the only one (one replica, a node drain, the last pod
+    of a scale-down) the Service keeps routing to it while it is serving, and so does it for a pod the kubelet stops
+    without deleting it (a liveness restart, an eviction for node pressure, a node shutdown, as far as the kubelet's own
+    grace period allows): until /health/ready has failed readinessProbe.failureThreshold times, max(periodSeconds,
+    timeoutSeconds) apart. The change then takes up to 10 s to reach every node. A pod that stops accepting before the
+    window ends refuses requests, which the caller cannot tell from an outage.
+  default: the delay when none is set: the window, shortened to what the grace period leaves after the in-flight bound
+    (the one set, at least the answer window set plus 10 s, and at least 15 s) and the 30 s after it, but never below the earlier
+    default (10 s, or grace - 45 down to 0), so a release that does not set the delay still renders. When a value is
+    unread the earlier default is kept: the chart computes the other two from the delay, and only the earlier one is
+    known to leave room for what the pod will read.
+  unreadNames: the PARSING_DRAIN_* names whose value is unread.
+  graceForWindow: the grace period NOTES asks for, after its fix (every PARSING_DRAIN_* extraEnv entry removed, the delay
+    and the in-flight bound left for the chart to compute, an answer window kept): window + 30 s + the larger of 15 s and
+    the answer window + 10 s, for the larger of the answer window in effect and parsing.drain.answerSeconds, since either
+    can be the one kept. Meaningless while the answer window is unread.
+*/}}
+{{- define "pipeshub-ai.parsingDrainSettings" -}}
+{{- $drain := .Values.parsing.drain | default dict -}}
+{{- $names := dict "PARSING_DRAIN_DELAY_SECONDS" "delay" "PARSING_DRAIN_INFLIGHT_SECONDS" "inflight" "PARSING_DRAIN_ANSWER_SECONDS" "answer" -}}
+{{- $drainSet := dict "delay" (toString $drain.delaySeconds) "inflight" (toString $drain.inflightSeconds) "answer" (toString $drain.answerSeconds) -}}
+{{- $overridden := list -}}
+{{- $unread := false -}}
+{{- $unreadNames := list -}}
+{{- range .Values.parsing.extraEnv -}}
+{{- $v := toString .value -}}
+{{- if and (hasKey $names .name) (not (and (hasKey . "value") (or (eq $v "") (eq $v "<nil>")))) -}}
+{{- $_ := set $drainSet (get $names .name) $v -}}
+{{- $overridden = append $overridden .name -}}
+{{- if not (hasKey . "value") -}}{{- $unread = true -}}{{- $unreadNames = append $unreadNames .name -}}{{- end -}}
+{{- end -}}
+{{- end -}}
+{{- range $key, $v := $drainSet -}}{{- if eq $v "<nil>" -}}{{- $_ := set $drainSet $key "" -}}{{- end -}}{{- end -}}
+{{- $probe := (.Values.parsing.healthCheck | default dict).readinessProbe | default dict -}}
+{{- /* A probe that hangs fails only at its timeout, so failures are max(period, timeout) apart. */ -}}
+{{- $spacing := max (int ($probe.periodSeconds | default 10)) (int ($probe.timeoutSeconds | default 1)) -}}
+{{- $window := add (mul $spacing (int ($probe.failureThreshold | default 3))) 10 -}}
+{{- /* The in-flight bound the stop sequence needs: the one set, and never less than the answer window + 10 s or 15 s
+(templates/parsing.yaml refuses a bound below either). */ -}}
+{{- $inflightNeeded := 15 -}}
+{{- if regexMatch "^[0-9]+$" $drainSet.inflight -}}
+{{- $inflightNeeded = max $inflightNeeded (int $drainSet.inflight) -}}
+{{- end -}}
+{{- if regexMatch "^[0-9]+$" $drainSet.answer -}}
+{{- $inflightNeeded = max $inflightNeeded (add (int $drainSet.answer) 10) -}}
+{{- end -}}
+{{- $grace := int .Values.parsing.terminationGracePeriodSeconds -}}
+{{- $room := sub (sub $grace 30) $inflightNeeded -}}
+{{- /* Never below the earlier default (10 s, shortened to grace - 45), so a release that rendered before still renders. */ -}}
+{{- $earlier := max 0 (min 10 (sub $grace 45)) -}}
+{{- $_ := set $drainSet "overridden" $overridden -}}
+{{- $_ := set $drainSet "window" $window -}}
+{{- $_ := set $drainSet "unread" $unread -}}
+{{- $_ := set $drainSet "default" (ternary $earlier (max $earlier (min $window $room)) $unread) -}}
+{{- $_ := set $drainSet "unreadNames" $unreadNames -}}
+{{- /* The fix removes the extraEnv entries, so the answer window that remains may be parsing.drain's rather than the one in
+effect: the figure covers both. */ -}}
+{{- $answerBound := 15 -}}
+{{- range list $drainSet.answer (toString $drain.answerSeconds) -}}
+{{- if regexMatch "^[0-9]+$" . -}}{{- $answerBound = max $answerBound (add (int .) 10) -}}{{- end -}}
+{{- end -}}
+{{- $_ := set $drainSet "graceForWindow" (add (add $window 30) $answerBound) -}}
+{{- $drainSet | toJson -}}
+{{- end -}}
+
+{{/*
+The path the parsing pod's liveness probe asks. An explicit parsing.healthCheck.livenessProbe.path always wins. Otherwise
+the shallow /health/live, when the image can answer it (capability live-probes), and the deep /health when it cannot:
+a chart upgraded ahead of its image would otherwise probe a route the image lacks, get a 404 and restart the pod in a loop.
+*/}}
+{{- define "pipeshub-ai.parsingLivenessPath" -}}
+{{- $explicit := .Values.parsing.healthCheck.livenessProbe.path | default "" | toString | trim -}}
+{{- if $explicit -}}
+{{- $explicit -}}
+{{- else if eq (include "pipeshub-ai.imageCan" (dict "root" . "cap" "live-probes")) "true" -}}
+/health/live
+{{- else -}}
+/health
+{{- end -}}
+{{- end -}}
+
+{{/*
+The app's liveness probe path. An explicit healthCheck.livenessProbe.path wins. Otherwise the shallow
+/api/v1/health/live, but only for an image whose label lists live-probes (image.capabilities): an older image has no
+such route and would answer 404 until the pod restarts. The deep /api/v1/health also probes the connectors service
+(up to 4.5 s), so under load it can miss the probe's timeout and restart a healthy pod. Readiness and startup stay deep.
+*/}}
+{{- define "pipeshub-ai.appLivenessPath" -}}
+{{- $explicit := .Values.healthCheck.livenessProbe.path | default "" | toString | trim -}}
+{{- if $explicit -}}
+{{- $explicit -}}
+{{- else if eq (include "pipeshub-ai.imageCan" (dict "root" . "cap" "live-probes")) "true" -}}
+/api/v1/health/live
+{{- else -}}
+/api/v1/health
+{{- end -}}
+{{- end -}}
+
 {{/* The agent harness switch, off for an image without it (the upstream chart had no harness). */}}
 {{- define "pipeshub-ai.agentHarnessEnabled" -}}
 {{- and .Values.agentHarness.enabled (eq (include "pipeshub-ai.imageCan" (dict "root" . "cap" "agent-harness")) "true") -}}
@@ -1356,6 +1461,94 @@ capabilities:
 {{- end -}}
 
 {{/*
+The Qdrant container's securityContext: the one above, plus the Localhost seccomp profile of qdrant.ioUring
+when one is named and the operator's securityContext names no profile of its own. Only the Qdrant container
+gets it; the init container and every other pod keep the runtime's profile.
+*/}}
+{{- define "pipeshub-ai.qdrantContainerSecurityContext" -}}
+{{- $sc := include "pipeshub-ai.qdrantSecurityContext" . | fromYaml | default dict -}}
+{{- with ((.Values.qdrant).ioUring).localhostProfile -}}
+{{- if not (hasKey $sc "seccompProfile") -}}
+{{- $_ := set $sc "seccompProfile" (dict "type" "Localhost" "localhostProfile" (toString .)) -}}
+{{- end -}}
+{{- end -}}
+{{- toYaml $sc -}}
+{{- end -}}
+
+{{/*
+The Qdrant release ("1.20.2") an image reference or tag names, or "" when it names none
+(a digest-only reference, a mirror's own tag). Usage: include "pipeshub-ai.qdrantRelease" ":v1.20.2-unprivileged"
+*/}}
+{{- define "pipeshub-ai.qdrantRelease" -}}
+{{- regexFind ":v?[0-9]+\\.[0-9]+\\.[0-9]+" (toString .) | trimPrefix ":" | trimPrefix "v" -}}
+{{- end -}}
+
+{{/*
+The latest patch of each Qdrant minor the storage passes through, as published "-unprivileged" images. The
+README's "Upgrading Qdrant" loop lists the same images.
+*/}}
+{{- define "pipeshub-ai.qdrantSteps" -}}
+"1.16": "v1.16.3-unprivileged@sha256:9dfabc51ededc48158899a288a19a04de1ab54a11d8c512e1c40eebbd5e2bc92"
+"1.17": "v1.17.1-unprivileged@sha256:9ccb41c57d4297b082bfadeeb985359234c0497e6456a11b824a63a0e7a9cf65"
+"1.18": "v1.18.3-unprivileged@sha256:affb67e1d6f2f93d7d20b90d238a7d4b974d36351c162e73bda794e4b2e03483"
+"1.19": "v1.19.2-unprivileged@sha256:efb96a9425a90d2d5a1a0a474156280df1892dcdf1af3e8515bd2589b1bfd88b"
+"1.20": "v1.20.2-unprivileged@sha256:f60765106f26981dabc593d88fe4d0c8138893442c7c59d62257390891b65277"
+{{- end -}}
+
+{{/*
+Fails the render when the Qdrant release the StatefulSet runs now (.running, an image reference) cannot
+open its storage with the release this render asks for (.target, an image tag): an older minor, or more than
+one minor newer. Either one being unreadable passes; the init container still checks each volume.
+*/}}
+{{- define "pipeshub-ai.qdrantStepCheck" -}}
+{{- $running := include "pipeshub-ai.qdrantRelease" .running -}}
+{{- $target := include "pipeshub-ai.qdrantRelease" (printf ":%s" (toString .target)) -}}
+{{- if and $running $target -}}
+{{- $r := splitList "." $running -}}
+{{- $t := splitList "." $target -}}
+{{- $readme := "Qdrant migrates its storage one minor release at a time and cannot downgrade it: deployment/helm/pipeshub-ai/README.md, \"Upgrading Qdrant\"." -}}
+{{- if ne (index $r 0) (index $t 0) -}}
+{{- fail (printf "qdrant.image.tag: this release runs Qdrant %s and the upgrade asks for Qdrant %s, a different major release. Follow Qdrant's upgrade notes for it. %s" $running $target $readme) -}}
+{{- end -}}
+{{- $rm := atoi (index $r 1) -}}
+{{- $tm := atoi (index $t 1) -}}
+{{- if lt $tm $rm -}}
+{{- fail (printf "qdrant.image.tag: this release runs Qdrant %s and the upgrade asks for Qdrant %s, an older minor release; its storage cannot be opened by it. Keep qdrant.image at %s or newer. %s" $running $target $running $readme) -}}
+{{- end -}}
+{{- if gt (sub $tm $rm) 1 -}}
+{{- $next := printf "%s.%d" (index $r 0) (add $rm 1) -}}
+{{- $step := get (include "pipeshub-ai.qdrantSteps" . | fromYaml) $next | default "" | toString -}}
+{{- $how := printf "Upgrade to the latest Qdrant %s first" $next -}}
+{{- if $step -}}
+{{- $how = printf "Upgrade to Qdrant %s first, with your usual flags plus --set qdrant.image.tag=%s --set qdrant.image.digest=%s, and wait for statefulset rollout" $next (first (splitList "@" $step)) (last (splitList "@" $step)) -}}
+{{- end -}}
+{{- fail (printf "qdrant.image.tag: this release runs Qdrant %s and the upgrade asks for Qdrant %s, more than one minor release newer. %s. %s Nothing was changed." $running $target $how $readme) -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
+
+{{/*
+On an upgrade, the step check against the image the release's Qdrant StatefulSet runs now. lookup reads nothing
+under `helm template`, a client-side dry run or a GitOps controller, so those renders pass.
+*/}}
+{{- define "pipeshub-ai.qdrantUpgradeCheck" -}}
+{{- if and .Release.IsUpgrade (((.Values.qdrant).storageGuard).checkRunningImage | toString | ne "false") -}}
+{{- $sts := lookup "apps/v1" "StatefulSet" .Release.Namespace (printf "%s-qdrant" (include "pipeshub-ai.fullname" .)) -}}
+{{- include "pipeshub-ai.qdrantStatefulSetCheck" (dict "statefulSet" $sts "target" .Values.qdrant.image.tag) -}}
+{{- end -}}
+{{- end -}}
+
+{{/* The step check for the qdrant container of .statefulSet (a StatefulSet object, or empty). */}}
+{{- define "pipeshub-ai.qdrantStatefulSetCheck" -}}
+{{- $target := .target -}}
+{{- range (dig "spec" "template" "spec" "containers" list (.statefulSet | default dict)) -}}
+{{- if eq (toString .name) "qdrant" -}}
+{{- include "pipeshub-ai.qdrantStepCheck" (dict "running" .image "target" $target) -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
+
+{{/*
 The environment every application-image container of this release shares (the
 main app pod and the parsing pod): ports, stores, queues, secrets. Lines carry
 their final indentation (12 spaces), so include it directly after `env:` on the same line. The caller
@@ -1399,6 +1592,12 @@ adds what is specific to its role after it (the main pod: Node and the agent har
             - name: QUERY_UVICORN_WORKERS
               value: {{ .Values.config.queryUvicornWorkers | quote }}
             {{- end }}
+            {{- if ne (toString ((.Values.khRead).workers)) "" }}
+            - name: KH_READ_WORKERS
+              value: {{ .Values.khRead.workers | quote }}
+            {{- end }}
+            - name: CONNECTOR_SYNC_STALE_AFTER_SEC
+              value: {{ .Values.config.connectorSyncStaleAfterSec | quote }}
             - name: PIPESHUB_AGENT_TRANSPORT
               value: {{ .Values.config.agentTransport | quote }}
             - name: PIPESHUB_ACCESSIBLE_RECORDS_CACHE
@@ -1412,12 +1611,30 @@ adds what is specific to its role after it (the main pod: Node and the agent har
               value: {{ include "pipeshub-ai.hardened" . | quote }}
             - name: PIPESHUB_AGENT_MAX_TURN_OUTPUT_CHARS
               value: {{ .Values.config.agentMaxTurnOutputChars | quote }}
+            {{- /* Only when set: an explicit empty value would mask the same variable from extraEnvFrom. */}}
+            {{- if .Values.config.agentMaxTurns }}
+            - name: PIPESHUB_AGENT_MAX_TURNS
+              value: {{ .Values.config.agentMaxTurns | quote }}
+            {{- end }}
+            {{- if .Values.config.agentMaxTurnsDeepResearch }}
+            - name: PIPESHUB_AGENT_MAX_TURNS_DEEP_RESEARCH
+              value: {{ .Values.config.agentMaxTurnsDeepResearch | quote }}
+            {{- end }}
             - name: HIGH_ACCURACY_MODE
               value: {{ .Values.config.highAccuracyMode | quote }}
             - name: DISTRIBUTED_INDEXING_CONCURRENCY
               value: {{ .Values.config.distributedIndexingConcurrency | quote }}
             - name: MCP_ALLOW_CUSTOM_STDIO
               value: {{ .Values.config.mcpAllowCustomStdio | toString | lower | quote }}
+            {{- /* Only when set: an unset key leaves the app default, so a value supplied through extraEnvFrom still applies. */}}
+            {{- if not (kindIs "invalid" .Values.config.mcpAllowPrivateNetworkUrls) }}
+            - name: MCP_ALLOW_PRIVATE_NETWORK_URLS
+              value: {{ .Values.config.mcpAllowPrivateNetworkUrls | toString | lower | quote }}
+            {{- end }}
+            {{- if not (kindIs "invalid" .Values.config.apiToolsetsAllowPrivateNetworkUrls) }}
+            - name: API_TOOLSETS_ALLOW_PRIVATE_NETWORK_URLS
+              value: {{ .Values.config.apiToolsetsAllowPrivateNetworkUrls | toString | lower | quote }}
+            {{- end }}
             # Coding sandbox. The service has no default: unset, unknown, or
             # "local" without SANDBOX_ALLOW_LOCAL drops the code tools.
             - name: SANDBOX_MODE
@@ -1502,6 +1719,8 @@ adds what is specific to its role after it (the main pod: Node and the agent har
               value: {{ .Values.config.codeEdgeBuildMaxPerOrg | quote }}
             - name: CODE_EDGE_BUILD_MAX_BLOCKS
               value: {{ .Values.config.codeEdgeBuildMaxBlocks | quote }}
+            - name: CODE_EDGE_BUILD_CHUNK_FILES
+              value: {{ .Values.config.codeEdgeBuildChunkFiles | quote }}
             - name: CODE_EDGE_BUILD_MAX_FAILURES
               value: {{ .Values.config.codeEdgeBuildMaxFailures | quote }}
             - name: CODE_GRAPH_ENABLED
@@ -1535,6 +1754,34 @@ adds what is specific to its role after it (the main pod: Node and the agent har
             {{- if ne (toString .Values.config.parsePoolWorkers) "" }}
             - name: PARSE_POOL_WORKERS
               value: {{ .Values.config.parsePoolWorkers | quote }}
+            {{- end }}
+            {{- if ne (toString .Values.config.indexingSpoolDir) "" }}
+            - name: INDEXING_SPOOL_DIR
+              value: {{ .Values.config.indexingSpoolDir | quote }}
+            {{- end }}
+            {{- if ne (toString .Values.config.indexingSpoolThresholdBytes) "" }}
+            - name: INDEXING_SPOOL_THRESHOLD_BYTES
+              value: {{ .Values.config.indexingSpoolThresholdBytes | int64 | quote }}
+            {{- end }}
+            {{- if ne (toString .Values.config.indexingSpoolBudgetBytes) "" }}
+            - name: INDEXING_SPOOL_BUDGET_BYTES
+              value: {{ .Values.config.indexingSpoolBudgetBytes | int64 | quote }}
+            {{- end }}
+            {{- if ne (toString .Values.config.githubFullSyncContentSource) "" }}
+            - name: GITHUB_FULL_SYNC_CONTENT_SOURCE
+              value: {{ .Values.config.githubFullSyncContentSource | quote }}
+            {{- end }}
+            {{- if ne (toString .Values.config.connectorCacheDir) "" }}
+            - name: PIPESHUB_CONNECTOR_CACHE_DIR
+              value: {{ .Values.config.connectorCacheDir | quote }}
+            {{- end }}
+            {{- if ne (toString .Values.config.connectorScratchDir) "" }}
+            - name: PIPESHUB_CONNECTOR_SCRATCH_DIR
+              value: {{ .Values.config.connectorScratchDir | quote }}
+            {{- end }}
+            {{- if ne (toString .Values.config.connectorCacheMaxBytes) "" }}
+            - name: PIPESHUB_CONNECTOR_CACHE_MAX_BYTES
+              value: {{ .Values.config.connectorCacheMaxBytes | quote }}
             {{- end }}
             {{- if ne (toString .Values.config.embeddingServerMaxConcurrency) "" }}
             - name: EMBEDDING_SERVER_MAX_CONCURRENCY
@@ -1594,6 +1841,10 @@ adds what is specific to its role after it (the main pod: Node and the agent har
               value: {{ .Values.config.allowedOrigins | quote }}
             - name: PIPESHUB_BLOCK_PRIVATE_ADDRESSES
               value: {{ .Values.config.blockPrivateAddresses | default "" | quote }}
+            - name: PIPESHUB_WEB_FETCH_VIA_PROXY
+              value: {{ .Values.config.webFetchViaProxy | default "" | quote }}
+            - name: PIPESHUB_PRIVATE_AI_MODES
+              value: {{ .Values.config.privateAiModes | default false | quote }}
             - name: PIPESHUB_NEXTCLOUD_ALLOW_INSECURE_HTTP
               value: {{ .Values.config.nextcloudAllowInsecureHttp | default "" | quote }}
             - name: SAML_SP_ENTITY_ID
@@ -1631,6 +1882,13 @@ adds what is specific to its role after it (the main pod: Node and the agent har
                   name: {{ include "pipeshub-ai.secretName" . }}
                   key: sandbox-broker-component-key
                   optional: true
+            # Only while the broker's key is rotated: the key it replaced (runbooks.md, "Rotating a component key").
+            - name: SANDBOX_BROKER_COMPONENT_KEY_PREVIOUS
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "pipeshub-ai.secretName" . }}
+                  key: sandbox-broker-component-key-previous
+                  optional: true
             
             # Public endpoints
             - name: CONNECTOR_PUBLIC_BACKEND
@@ -1638,7 +1896,7 @@ adds what is specific to its role after it (the main pod: Node and the agent har
             - name: FRONTEND_PUBLIC_URL
               value: {{ .Values.config.frontendPublicUrl | quote }}
             - name: INTERNAL_ROUTES_PUBLIC_ACCESS
-              value: {{ .Values.config.internalRoutesPublicAccess | default "log" | quote }}
+              value: {{ .Values.config.internalRoutesPublicAccess | default "" | quote }}
             - name: INTERNAL_ROUTES_TRUSTED_CIDRS
               value: {{ .Values.config.internalRoutesTrustedCidrs | default "" | quote }}
             
@@ -1789,9 +2047,49 @@ adds what is specific to its role after it (the main pod: Node and the agent har
             # in collections a different strategy would not resolve.
             - name: VECTOR_COLLECTION_STRATEGY
               value: {{ .Values.vectorDb.collectionStrategy | default "single" | quote }}
+            {{- /* The names Compose passes; an empty value stays unset so the code's default applies. */}}
+            {{- $vdb := .Values.vectorDb | default dict }}
+            {{- $vmem := $vdb.memory | default dict }}
+            {{- $vtune := $vdb.autotune | default dict }}
+            {{- $vectorEnv := dict
+                  "VECTOR_STORAGE_PRESET" $vdb.storagePreset
+                  "VECTOR_QUANTIZATION" $vdb.quantization
+                  "VECTOR_BINARY_ENCODING" $vdb.binaryEncoding
+                  "VECTOR_BINARY_QUERY_ENCODING" $vdb.binaryQueryEncoding
+                  "VECTOR_TURBO_BITS" $vdb.turboBits
+                  "VECTOR_MEMORY_ORIGINALS" $vmem.originals
+                  "VECTOR_MEMORY_QUANTIZED" $vmem.quantized
+                  "VECTOR_MEMORY_HNSW" $vmem.hnsw
+                  "VECTOR_MEMORY_PAYLOAD" $vmem.payload
+                  "VECTOR_MEMORY_PAYLOAD_INDEXES" $vmem.payloadIndexes
+                  "VECTOR_MEMORY_SPARSE_INDEX" $vmem.sparseIndex
+                  "VECTOR_STORAGE_AUTOTUNE" $vtune.mode
+                  "VECTOR_STORAGE_AUTOTUNE_ALLOW_LOSSY" $vtune.allowLossy
+                  "VECTOR_STORAGE_AUTOTUNE_MIN_INTERVAL_S" $vtune.minIntervalSeconds
+                  "VECTOR_STORAGE_RECONCILE_ENABLED" $vdb.reconcileEnabled
+                  "VECTOR_DB_MEMORY_CHECK_INTERVAL_S" $vdb.memoryCheckIntervalSeconds
+                  "VECTOR_INDEXING_CONCURRENCY" $vdb.indexingConcurrency
+                  "VECTOR_SEARCH_CONCURRENCY" $vdb.searchConcurrency
+                  "VECTOR_SLOW_CALL_SECONDS" $vdb.slowCallSeconds
+                  "QDRANT_OVERSAMPLING" $vdb.qdrantOversampling
+                  "QDRANT_WAL_CAPACITY_MB" $vdb.qdrantWalCapacityMb
+                  "QDRANT_MAX_SEGMENT_SIZE_KB" $vdb.qdrantMaxSegmentSizeKb
+                  "QDRANT_DENSE_DATATYPE" $vdb.qdrantDenseDatatype }}
+            {{- range $name, $value := $vectorEnv }}
+            {{- if and (not (kindIs "invalid" $value)) (ne (toString $value) "") }}
+            - name: {{ $name }}
+              value: {{ toString $value | quote }}
+            {{- end }}
+            {{- end }}
 
             - name: HOME
               value: /home/user
+            {{- if .Values.persistence.enabled }}
+            # Pushed repository mirrors: their connectors and records outlive the
+            # pod, so the files must too (HOME is an emptyDir).
+            - name: PIPESHUB_LOCAL_REPO_STORE
+              value: /data/pipeshub/local-repos
+            {{- end }}
             # Chromium is installed into /root during the image build. HOME is
             # /home/user, and that path is an emptyDir, so Playwright would
             # look for a browser that is not there.
@@ -1807,130 +2105,159 @@ adds what is specific to its role after it (the main pod: Node and the agent har
               value: {{ .Values.maxAuthRequestsPerMinute | default 10 | quote }}
             - name: ADDRESS_RATE_LIMIT_PER_MINUTE
               value: {{ .Values.addressRateLimitPerMinute | default 60 | quote }}
+            - name: DATA_EXPLORER_ENABLED
+              value: {{ (.Values.dataExplorer).enabled | default false | quote }}
+            - name: DATA_EXPLORER_SESSION_MAX_MINUTES
+              value: {{ (.Values.dataExplorer).sessionMaxMinutes | default 120 | quote }}
 {{- end }}
 
 {{/*
-.value ("8", "8.5", ".5") times ten to the power .exp ("9", "+009", "-3"), as a
-float. Leading zeros in the exponent are allowed, as both Kubernetes and Neo4j
-allow them. The value is first written as 0.<digits> x 10^m, so the bounds
-apply to the number's size, not to the exponent as written:
-"85899345920000000000000000000000000000000e-31" is 8Gi. A number of 1e31 or
-more fails the render with .what, one below 1e-30 is zero, and the loop runs
-at most 31 times.
+Refuses at render time what the Neo4j memory wrapper (files/neo4j-memory-entrypoint.sh) would refuse at pod start: a typo in the
+memory limit becomes a failed `helm install`, not a crash-looping pod. The size pattern is the one the wrapper
+(SIZE_PATTERN) and its typed reference (tests/support/store_memory/budget.py, SIZE_PATTERN) use; test_neo4j_memory.py fails when the three differ.
+A Neo4j size is digits (at most 12) and an optional unit: k, m, g or t in either case (with up to 6 decimals: 1.5g), optionally followed by iB or B, or B alone.
+The limit is a Kubernetes quantity (a plain number, a decimal or binary suffix, or a signed exponent).
 */}}
-{{- define "pipeshub-ai.timesPow10" -}}
-{{- $expText := toString .exp -}}
-{{- $expDigits := regexReplaceAll "^0+" (trimPrefix "-" (trimPrefix "+" $expText)) "" | default "0" -}}
-{{- if gt (len $expDigits) 4 }}{{ $expDigits = "9999" }}{{ end -}}
-{{- $exp := atoi $expDigits -}}
-{{- if hasPrefix "-" $expText }}{{ $exp = sub 0 $exp }}{{ end -}}
-{{- $parts := splitList "." (toString .value) -}}
-{{- $whole := first $parts -}}
-{{- $all := join "" $parts -}}
-{{- $significant := regexReplaceAll "^0+" $all "" -}}
-{{- $v := 0.0 -}}
-{{- if $significant -}}
-{{- $m := add $exp (sub (len $whole) (sub (len $all) (len $significant))) -}}
-{{- if gt $m 31 }}{{ fail .what }}{{ end -}}
-{{- if ge $m -29 -}}
-{{- $v = float64 (printf "0.%s" (trunc 17 $significant)) -}}
-{{- if lt $m 0 -}}
-{{- range until (int (sub 0 $m)) }}{{ $v = divf $v 10 }}{{ end -}}
-{{- else -}}
-{{- range until (int $m) }}{{ $v = mulf $v 10 }}{{ end -}}
+{{- define "pipeshub-ai.neo4jSizePattern" -}}^[0-9]{1,12}((\.[0-9]{1,6})?[kKmMgGtT]([iI]?[bB])?|[bB])?$
 {{- end -}}
+{{- define "pipeshub-ai.validateNeo4jMemory" -}}
+{{- $limit := toString (dig "limits" "memory" "" (.Values.neo4j.resources | default dict)) -}}
+{{- if not (regexMatch "^(\\+)?([0-9]+(\\.[0-9]*)?|\\.[0-9]+)([eE][+-]?[0-9]+|[KMGTPE]i|[numkMGTPE])?$" $limit) -}}
+{{- fail (printf "neo4j.resources.limits.memory %q is not a memory quantity (for example 4Gi or 4096Mi)" $limit) -}}
 {{- end -}}
-{{- end -}}
-{{- $v -}}
-{{- end -}}
-
-{{/*
-A Kubernetes memory quantity in whole MiB, following the apimachinery grammar:
-a number ("8", "8.5", ".5") and one suffix, binary ("Ki" to "Ei"), decimal
-("m", "k" to "E") or a signed exponent ("e9", "e+9", "E-3", "e+009"). A large
-integer in a values file arrives as a float and prints as "8.589934592e+09".
-The sum is kept in bytes and divided once: sprig's mulf and divf keep 16
-digits, so a factor like 1/1048576 would make 8589934592 bytes 8191 MiB.
-*/}}
-{{- define "pipeshub-ai.memoryMiB" -}}
-{{- $q := trimPrefix "+" (toString .) -}}
-{{- $n := regexFind "^([0-9]+(\\.[0-9]*)?|\\.[0-9]+)" $q -}}
-{{- $suffix := trimPrefix $n $q -}}
-{{- $perUnit := dict "" 1 "m" 0.001 "k" 1000 "M" 1000000 "G" 1000000000 "T" 1000000000000 "P" 1000000000000000 "E" 1000000000000000000 "Ki" 1024 "Mi" 1048576 "Gi" 1073741824 "Ti" 1099511627776 "Pi" 1125899906842624 "Ei" 1152921504606846976 -}}
-{{- $unreadable := printf "neo4j.resources.limits.memory %q is not a memory quantity the chart can read; set the NEO4J_server_memory_* sizes in neo4j.env" (toString .) -}}
-{{- $bytes := 0.0 -}}
-{{- if and $n (regexMatch "^[eE][+-]?[0-9]+$" $suffix) -}}
-{{- $bytes = include "pipeshub-ai.timesPow10" (dict "value" $n "exp" (substr 1 -1 $suffix) "what" $unreadable) | float64 -}}
-{{- else if and $n (hasKey $perUnit $suffix) -}}
-{{- $bytes = mulf $n (get $perUnit $suffix) -}}
-{{- else -}}
-{{- fail $unreadable -}}
-{{- end -}}
-{{- divf $bytes 1048576 | floor | int64 -}}
-{{- end -}}
-
-{{/*
-A Neo4j byte size in whole MiB, rounded up, read as Neo4j 5's ByteUnit.parse
-does. The number is Java's English NumberFormat: grouping commas, a fraction,
-and an exponent only as an uppercase "E" with an optional "-" ("3E9", "3E-3";
-"3e9" and "3E+9" are refused). Then optional blanks and one of its unit names,
-case-sensitive and binary ("B", "k"/"K"/"KB"/"KiB", "m"/"MB"/"MiB",
-"g"/"GB"/"GiB", "TB"/"TiB", "PB"/"PiB", "EB"/"EiB"), and at most
-Long.MAX_VALUE bytes. A size Neo4j would refuse fails the render instead.
-*/}}
-{{- define "pipeshub-ai.neo4jSizeMiB" -}}
-{{- $q := trim (toString .value) -}}
-{{- $unreadable := printf "neo4j.env.%s %q is not a size the chart can read; set the heap maximum in neo4j.env too" .name (toString .value) -}}
-{{- $n := regexFind "^([0-9][0-9,]*(\\.[0-9]*)?|\\.[0-9]+)" $q -}}
-{{- $exp := regexFind "^E-?[0-9]+" (trimPrefix $n $q) -}}
-{{- $unit := trim (trimPrefix $exp (trimPrefix $n $q)) -}}
-{{- $k := 1024 -}}{{- $m := 1048576 -}}{{- $g := 1073741824 -}}
-{{- $perUnit := dict "" 1 "B" 1 "KiB" $k "KB" $k "K" $k "kB" $k "kb" $k "k" $k "MiB" $m "MB" $m "M" $m "mB" $m "mb" $m "m" $m "GiB" $g "GB" $g "G" $g "gB" $g "gb" $g "g" $g "TiB" 1099511627776 "TB" 1099511627776 "PiB" 1125899906842624 "PB" 1125899906842624 "EiB" 1152921504606846976 "EB" 1152921504606846976 -}}
-{{- if or (not $n) (not (hasKey $perUnit $unit)) -}}
-{{- fail $unreadable -}}
-{{- end -}}
-{{- $number := include "pipeshub-ai.timesPow10" (dict "value" (replace "," "" $n) "exp" (trimPrefix "E" $exp | default "0") "what" $unreadable) | float64 -}}
-{{- $bytes := mulf $number (get $perUnit $unit) -}}
-{{- if gt $bytes 9223372036854775807.0 }}{{ fail $unreadable }}{{ end -}}
-{{- divf $bytes 1048576 | ceil | int64 -}}
-{{- end -}}
-
-{{/*
-Neo4j does not size its heap or page cache from the container, so with only
-the defaults a smaller limit gets settings that no longer fit and the pod is
-OOM-killed. Each setting not given in neo4j.env (under its dbms_ or server_
-name) is derived from the memory limit: heap maximum half (never below a
-starting heap the user set, which the JVM would refuse), starting heap an
-eighth (only when the maximum is derived too), page cache a quarter. The limit
-is read only when something is derived.
-*/}}
-{{- define "pipeshub-ai.neo4jMemoryEnv" -}}
 {{- $env := .Values.neo4j.env | default dict -}}
-{{- $given := dict -}}
+{{- $heapPinned := or (ne (toString (get $env "NEO4J_server_memory_heap_max__size" | default "")) "") (ne (toString (get $env "NEO4J_dbms_memory_heap_max__size" | default "")) "") -}}
+{{- /* the smallest limit the wrapper derives a heap for (budget.py smallest_limit(); test_neo4j_memory.py fails when this differs). A pinned heap is the operator's: the wrapper then warns instead of refusing, and so does the chart. */ -}}
+{{- $minMiB := 3977 -}}
+{{- $m := regexFindAll "^\\+?([0-9.]+(?:[eE][+-]?[0-9]+)?)(Ki|Mi|Gi|Ti|Pi|Ei|k|K|M|G|T|P|E|m|u|n)?$" $limit -1 -}}
+{{- if and $m (not $heapPinned) -}}
+{{- $factors := dict "" 1.0 "Ki" 1024.0 "Mi" 1048576.0 "Gi" 1073741824.0 "Ti" 1099511627776.0 "Pi" 1125899906842624.0 "Ei" 1152921504606846976.0 "k" 1e3 "K" 1e3 "M" 1e6 "G" 1e9 "T" 1e12 "P" 1e15 "E" 1e18 "m" 1e-3 "u" 1e-6 "n" 1e-9 -}}
+{{- $num := regexReplaceAll "^\\+?([0-9.]+(?:[eE][+-]?[0-9]+)?).*$" $limit "${1}" -}}
+{{- $unit := regexReplaceAll "^\\+?[0-9.]+(?:[eE][+-]?[0-9]+)?(.*)$" $limit "${1}" -}}
+{{- if lt (mulf (float64 $num) (get $factors $unit)) (mulf (float64 $minMiB) 1048576.0) -}}
+{{- fail (printf "neo4j.resources.limits.memory %q is below the %dMi Neo4j needs: it derives its heap, page cache and transaction memory from the limit and refuses to start in less" $limit (int $minMiB)) -}}
+{{- end -}}
+{{- end -}}
+{{- $pool := toString (get $env "NEO4J_dbms_memory_transaction_total_max" | default "") -}}
+{{- if and (ne $pool "") (regexMatch (include "pipeshub-ai.neo4jSizePattern" .) $pool) -}}
+{{- /* Neo4j 5.26 takes 0 (no limit) or at least 10 MiB for the global pool; the wrapper refuses anything else at start (the per-transaction cap has no such minimum) */ -}}
+{{- $units := dict "" 1.0 "b" 1.0 "k" 1024.0 "kb" 1024.0 "kib" 1024.0 "m" 1048576.0 "mb" 1048576.0 "mib" 1048576.0 "g" 1073741824.0 "gb" 1073741824.0 "gib" 1073741824.0 "t" 1099511627776.0 "tb" 1099511627776.0 "tib" 1099511627776.0 -}}
+{{- $poolNum := regexReplaceAll "^([0-9.]+).*$" $pool "${1}" -}}
+{{- $poolUnit := lower (regexReplaceAll "^[0-9.]+(.*)$" $pool "${1}") -}}
+{{- $poolBytes := mulf (float64 $poolNum) (get $units $poolUnit) -}}
+{{- if and (gt $poolBytes 0.0) (lt $poolBytes 10485760.0) -}}
+{{- fail (printf "neo4j.env.NEO4J_dbms_memory_transaction_total_max %q is below 10 MiB: Neo4j takes 0 (no limit) or at least 10 MiB for its global transaction pool" $pool) -}}
+{{- end -}}
+{{- end -}}
+{{- range $key := list "NEO4J_db_memory_transaction_max" "NEO4J_dbms_memory_transaction_total_max" -}}
+{{- if and (hasKey $env $key) (ne (toString (get $env $key)) "") (not (regexMatch (include "pipeshub-ai.neo4jSizePattern" .) (toString (get $env $key)))) -}}
+{{- fail (printf "neo4j.env.%s %q is not a size Neo4j accepts (digits and k, m, g or t, optionally with iB or B: 2g, 1536m, 2GiB)" $key (toString (get $env $key))) -}}
+{{- end -}}
+{{- end -}}
+{{- if and (hasKey $env "JAVA_OPTS") (ne (toString (get $env "JAVA_OPTS")) "") -}}
+{{- fail "neo4j.env.JAVA_OPTS replaces every JVM option Neo4j builds, the heap derived from the limit included: put JVM flags in neo4j.env.NEO4J_server_jvm_additional" -}}
+{{- end -}}
+{{- range $key := list "NEO4J_server_jvm_additional" -}}
+{{- range $tok := regexSplit "\\s+" (toString (get $env $key | default "")) -1 -}}
+{{- if regexMatch "^(server\\.jvm\\.additional=)?(-X(mx|ms)|-XX:(MaxHeapSize|InitialHeapSize|MaxRAM))" $tok -}}
+{{- fail (printf "neo4j.env.%s sets %q: Neo4j appends its own -Xmx and -Xms last, so this would be ignored. Size the heap with neo4j.env.NEO4J_server_memory_heap_max__size and ..._heap_initial__size" $key $tok) -}}
+{{- end -}}
+{{- $opt := trimPrefix "server.jvm.additional=" $tok -}}
+{{- if and (hasPrefix "-XX:MaxDirectMemorySize=" $opt) (not (regexMatch "^[0-9]{1,12}[kKmMgG]?$" (trimPrefix "-XX:MaxDirectMemorySize=" $opt))) -}}
+{{- fail (printf "neo4j.env.%s: %q is not a size the JVM reads (whole numbers with k, m or g: 256m; no decimals, no iB)" $key $tok) -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
 {{- range $name := list "heap_initial__size" "heap_max__size" "pagecache_size" -}}
 {{- range $prefix := list "NEO4J_dbms_memory_" "NEO4J_server_memory_" -}}
-{{- if hasKey $env (print $prefix $name) -}}
-{{- $_ := set $given $name (dict "name" (print $prefix $name) "value" (get $env (print $prefix $name))) -}}
+{{- $key := print $prefix $name -}}
+{{- if and (hasKey $env $key) (ne (toString (get $env $key)) "") (not (regexMatch (include "pipeshub-ai.neo4jSizePattern" .) (toString (get $env $key)))) -}}
+{{- fail (printf "neo4j.env.%s %q is not a size Neo4j accepts (digits and k, m, g or t, optionally with iB or B: 2g, 1536m, 2GiB)" $key (toString (get $env $key))) -}}
 {{- end -}}
 {{- end -}}
 {{- end -}}
-{{- $limit := dig "limits" "memory" "" (.Values.neo4j.resources | default dict) -}}
-{{- if and $limit (or (not (hasKey $given "heap_max__size")) (not (hasKey $given "pagecache_size"))) -}}
-{{- $mib := include "pipeshub-ai.memoryMiB" $limit | int64 -}}
-{{- if not (hasKey $given "heap_max__size") }}
-{{- $max := div $mib 2 -}}
-{{- if hasKey $given "heap_initial__size" -}}
-{{- $max = max $max (include "pipeshub-ai.neo4jSizeMiB" (get $given "heap_initial__size") | int64) -}}
-{{- else }}
-- name: NEO4J_server_memory_heap_initial__size
-  value: "{{ div $mib 8 }}m"
+{{- end -}}
+
+{{/*
+The spec fields of a PodDisruptionBudget, or a refusal when the budget would allow no voluntary disruption
+(a drain, node upgrade or consolidation could then never move the pod) or is not an integer or N%.
+Arguments (a dict): pdb (the values map), floor (the lowest replica count the budget will see), path (the values
+path of the map, for messages), floorText (where the floor comes from), advice (how to fix a budget that blocks
+every drain), hint (extra text for a minAvailable refusal, may be empty), maxOnly (true when the pods take no
+minAvailable, so setting one is refused).
+The rounding is the disruption controller's: a percentage rounds up, so only 0% blocks maxUnavailable, and a
+minAvailable percentage blocks once it rounds up to the floor.
+*/}}
+{{- define "pipeshub-ai.pdbSpec" -}}
+{{- $floor := int64 (default 0 .floor) -}}
+{{- if lt $floor 1 -}}{{- $floor = 1 -}}{{- end -}}
+{{- if and .maxOnly (not (kindIs "invalid" .pdb.minAvailable)) -}}
+{{- fail (printf "%s.minAvailable is not supported here: only %s.maxUnavailable sets this budget. Remove minAvailable (set it to null) and use maxUnavailable." .path .path) -}}
+{{- end -}}
+{{- $key := "maxUnavailable" -}}
+{{- $v := .pdb.maxUnavailable -}}
+{{- if not (kindIs "invalid" .pdb.minAvailable) -}}
+{{- $key = "minAvailable" -}}
+{{- $v = .pdb.minAvailable -}}
+{{- else if kindIs "invalid" $v -}}
+{{- $v = 1 -}}
+{{- end -}}
+{{- if typeIs "json.Number" $v -}}
+{{- /* Helm 3.18 and later load YAML numbers as json.Number, whose kind is string: read it as the number it is. */ -}}
+{{- $v = float64 (toString $v) -}}
+{{- end -}}
+{{- $n := int64 -1 -}}
+{{- $pct := false -}}
+{{- if or (kindIs "int" $v) (kindIs "int64" $v) (kindIs "float64" $v) -}}
+{{- if and (eq (float64 $v) (floor $v)) (le (float64 $v) 2147483647.0) -}}{{- $n = int64 $v -}}{{- end -}}
+{{- else if and (kindIs "string" $v) (regexMatch "^[0-9]{1,3}%$" $v) -}}
+{{- $n = atoi (trimSuffix "%" $v) | int64 -}}
+{{- $pct = true -}}
+{{- if gt $n 100 -}}{{- $n = int64 -1 -}}{{- end -}}
+{{- end -}}
+{{- if lt $n 0 -}}
+{{- fail (printf "%s.%s is %s, which is not an integer or N%% (0 <= N <= 100); an integer must be at most 2147483647" .path $key (toJson $v)) -}}
+{{- end -}}
+{{- $blocks := false -}}
+{{- if ne $key "minAvailable" -}}
+{{- $blocks = eq $n 0 -}}
+{{- else if $pct -}}
+{{- $blocks = ge (div (add (mul $n $floor) 99) 100) $floor -}}
+{{- else -}}
+{{- $blocks = ge $n $floor -}}
+{{- end -}}
+{{- if $blocks -}}
+{{- fail (printf "%s.%s=%s would allow no voluntary disruption with %d replica(s) (%s), so a node drain or upgrade could never move the pod. %s%s" .path $key (toJson $v) $floor .floorText .advice (ternary (printf " %s" (default "" .hint)) "" (and (eq $key "minAvailable") (ne (default "" .hint) "")))) -}}
+{{- end -}}
+{{ $key }}: {{ if $pct }}{{ $v | quote }}{{ else }}{{ $n }}{{ end }}
 {{- end }}
-- name: NEO4J_server_memory_heap_max__size
-  value: "{{ $max }}m"
+
+{{/*
+The JVM heap of a Kafka or ZooKeeper container, KAFKA_HEAP_OPTS. The Confluent images default to a fixed heap
+(-Xmx1G for the broker, -Xmx512M for ZooKeeper) that equals the chart's memory limit, leaving nothing for metaspace,
+thread stacks, direct buffers or the page cache, so the working set sits at the limit and an OOM kill is one burst
+away. .opts (kafka.heapOpts / zookeeper.heapOpts) set to anything is used as given; empty, the heap is half the memory
+limit, as -Xmx and -Xms alike. The limit is read with pipeshub-ai.quantity (the grammar Kubernetes uses), and one under
+256Mi, whose half would be under the 128 MiB a broker or ZooKeeper needs, is refused instead of rendering a heap that
+does not fit. Takes: opts, limit (a Kubernetes memory quantity), what (for the error).
+*/}}
+{{- define "pipeshub-ai.jvmHeapEnv" -}}
+{{- if .opts }}
+- name: KAFKA_HEAP_OPTS
+  value: {{ .opts | quote }}
+{{- else if .limit }}
+{{- $given := toString .limit | trim }}
+{{- /* A YAML number such as 1073741824 reaches a template as 1.073741824e+09. */ -}}
+{{- if regexMatch "^[0-9.]+[eE]\\+?[0-9]+$" $given }}{{ $given = printf "%.0f" (float64 $given) }}{{ end }}
+{{- $bytes := include "pipeshub-ai.quantity" $given }}
+{{- if not (regexMatch "^[0-9]+(\\.[0-9]+)?([eE]\\+?[0-9]+)?$" $bytes) }}
+{{- fail (printf "%s.resources.limits.memory %q is not a memory quantity the chart can read (for example 1Gi, 512Mi, 1.5Gi, 1G or 1073741824); set %s.heapOpts to size the heap yourself" .what (toString .limit) .what) }}
 {{- end }}
-{{- if not (hasKey $given "pagecache_size") }}
-- name: NEO4J_server_memory_pagecache_size
-  value: "{{ div $mib 4 }}m"
+{{- $mib := int64 (floor (divf (float64 $bytes) 1048576.0)) }}
+{{- if lt $mib 256 }}
+{{- fail (printf "%s.resources.limits.memory %s is too small: the heap is half of it and needs at least 128 MiB, so the limit must be at least 256Mi; raise it or set %s.heapOpts" .what (toString .limit) .what) }}
 {{- end }}
+- name: KAFKA_HEAP_OPTS
+  value: "-Xmx{{ div $mib 2 }}m -Xms{{ div $mib 2 }}m"
 {{- end }}
 {{- end -}}

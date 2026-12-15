@@ -5,7 +5,7 @@ named entities it mentions. The Drive, Gmail/Outlook, local-FS and generic
 connector deletes each built their own edge list without those collections, so
 the edges outlived the record.
 
-  docker compose -f deployment/docker-compose/docker-compose.integration.graph-db.yml \\
+  docker compose -f deployment/docker-compose/integration/docker-compose.integration.graph-db.yml \\
     up -d --wait arango-graph-it
   cd backend/python && pytest tests/integration/graph_db/test_record_delete_taxonomy_edges_real_arango.py -m integration
 """

@@ -281,6 +281,17 @@ class TestWriteAndRead:
         assert json.loads(_raw(fake, ENDPOINTS_KEY)) == endpoints
         assert await store.get_key(ENDPOINTS_KEY) == endpoints
 
+    async def test_the_precision_verdict_is_stored_as_plain_json(self, store, fake) -> None:
+        from app.config.providers.etcd.etcd3_encrypted_store import is_unencrypted_key
+        from app.services.messaging.precision_check import VERDICT_KEY
+
+        verdict = {"mismatch": True, "reasons": ["r"], "holds": ["fp32"], "at": 1}
+
+        assert await store.create_key(VERDICT_KEY, verdict, ttl=30) is True
+
+        assert is_unencrypted_key(VERDICT_KEY)
+        assert json.loads(_raw(fake, VERDICT_KEY)) == verdict
+
     async def test_ttl_attaches_a_lease_to_a_new_key(self, store, fake) -> None:
         await store.create_key("/state/abc", {"v": 1}, ttl=600)
 

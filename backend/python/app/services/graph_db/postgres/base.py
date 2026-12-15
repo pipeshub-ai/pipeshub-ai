@@ -7,6 +7,7 @@ import uuid
 from typing import TYPE_CHECKING, Any
 
 from app.config.constants.arangodb import CollectionNames
+from app.core.db.errors import DbTimeout, FailedTransaction, LockTimeout
 from app.core.db.uow import QUERY_LOG_SKIP
 from app.core.org_context import current_or_system, current_org_id, spawn_in_request
 from app.schema.node_validator import NodeSchemaValidator, SchemaValidationError
@@ -21,6 +22,7 @@ if TYPE_CHECKING:
     from app.core.org_context import OrgContext
 
 _HIER = ("PARENT_CHILD", "ATTACHMENT")
+_IN_FAILED_TRANSACTION = "25P02"      # a statement sent after an earlier one aborted the transaction
 _VALIDATOR = NodeSchemaValidator()
 # The bound of the vetted lookups of graph_0007 and graph_0008 (value mentions: one more): a read that returns that many rows may be partial, and the caller reads with its own statement.
 VETTED_BOUND = 100_000
@@ -56,6 +58,14 @@ def _arango(doc: dict, coll: str) -> dict:
     return d
 
 
+def _check_type_edge(collection: str, from_coll: str) -> None:
+    """An ``isOfType`` edge starts at a record. The record listings probe these edges by (org, collection, record key, ``from_coll = 'records'``) so that
+    the primary key bounds the probe on a store with no statistics; an edge from another collection would not be found by them. The schema pins it too (graph_0028: a
+    CHECK, NOT VALID, so it judges the rows written from now on); the writers refuse first, with a message that names the cause."""
+    if collection == "isOfType" and from_coll != "records":
+        raise ValueError(f"an isOfType edge starts at a record, not at a {from_coll!r}")
+
+
 def _edge(e: dict) -> tuple[str, str, str, str, dict]:
     """(from_coll, from_id, to_coll, to_id, props) of an edge in either shape."""
     if "_from" in e and "_to" in e:
@@ -76,14 +86,19 @@ def _target_columns(grants: Sequence[tuple[str, str, str, str]]) -> list[list[st
     return [[c for c, _ in targets], [k for _, k in targets]]      # parallel: the statement takes the exact pairs
 
 
+def _timeout_ms(timeout: float | None) -> int | None:
+    """A per-statement limit in seconds (``check_access``, a gauge's count), in the milliseconds a unit of work takes."""
+    return max(1, int(timeout * 1000)) if timeout is not None else None
+
+
 def _ekey(coll: str, props: dict) -> str:
     """What tells parallel edges of one pair apart: a link's relation type, a grant's type (a user's own grant and the organization's grant to
     the same record are two edges), an authenticated-as link's connector (one link per connector, as on the other stores), an entity relation's type (a record
     created by and assigned to one user holds two edges, as ``batch_create_entity_relations`` merges on Neo4j); empty for the rest, one edge per pair."""
     if coll == "permission":
         return str(props.get("type") or "")
-    if coll == CollectionNames.AUTHENTICATED_AS.value:
-        return str(props.get("connectorId") or "")
+    if coll == CollectionNames.AUTHENTICATED_AS.value:      # a directory link and an authenticator link of one pair are two edges
+        return str(props.get("connectorId") or "") + (f"\x1f{props['via']}" if props.get("via") else "")
     if coll == CollectionNames.ENTITY_RELATIONS.value:
         return str(props.get("edgeType") or "")
     rt = props.get("relationshipType")
@@ -118,6 +133,7 @@ class _Txn:
         self._task: asyncio.Task | None = None
         self._ended: BaseException | None = None
         self._commit_origin = None  # the frame that asked for the commit, for its db.query record
+        self._last_failure: Exception | None = None
 
     async def _main(self) -> None:
         try:
@@ -133,14 +149,25 @@ class _Txn:
                     try:
                         result = await fn(tx)
                     except Exception as e:      # the caller decides; the unit is the caller's to roll back
+                        if getattr(e, "sqlstate", None) == _IN_FAILED_TRANSACTION and self._last_failure is not None:
+                            # A caller went on after the failure that aborted the unit: raised from it, the later one is classified by it
+                            # (a timeout is retried), as the Neo4j driver raises "Transaction failed" from what ended its transaction.
+                            e.__cause__ = self._last_failure
+                        else:
+                            self._last_failure = e
                         if not fut.done():
                             fut.set_exception(e)
                     else:
+                        self._last_failure = None       # an aborted unit fails every later statement, so a call that answered followed no failure
                         if not fut.done():
                             fut.set_result(result)
         except _Rollback:
             self._ended = TransactionClosed("the transaction was rolled back")
         except BaseException as e:   # the unit did not open, the connection was lost, the commit failed, or the task was cancelled
+            if isinstance(e, FailedTransaction) and self._last_failure is not None:
+                # The COMMIT of a unit a swallowed failure aborted: raised from that failure (not from the 25P02 its probe
+                # met, which says nothing of why), as a later statement is above.
+                e.__cause__ = self._last_failure
             self._ended = e
             if isinstance(e, asyncio.CancelledError):
                 raise
@@ -224,12 +251,14 @@ class PgBase:
 
     # ---- plumbing ----------------------------------------------------------------------------------------------
     async def _q(self, fn: Callable[[Tx], Awaitable[Any]], transaction: str | None, *, write: bool = False,
-                 isolation: str = "read_committed") -> Any:  # noqa: ANN401
-        """``fn`` in the caller's transaction, or in a unit of its own (``isolation`` applies to that unit only)."""
+                 isolation: str = "read_committed", timeout_ms: int | None = None) -> Any:  # noqa: ANN401
+        """``fn`` in the caller's transaction, or in a unit of its own (``isolation`` applies to that unit only);
+        ``timeout_ms`` lowers that unit's statement limit (an open transaction keeps its own)."""
         if transaction:
             return await self._txn(transaction).run(fn)
+        limit = {"timeout_ms": timeout_ms} if timeout_ms else {}
         # Fails closed: no ambient org raises MissingOrgContext. A system context (org enumeration at start-up) reads through the jobs role.
-        return await self._db.run(fn, write=write, isolation=isolation, jobs=current_or_system().kind == "system")
+        return await self._db.run(fn, write=write, isolation=isolation, jobs=current_or_system().kind == "system", **limit)
 
     async def _validate_upserts(self, collection: str, docs: list[dict], transaction: str | None = None) -> None:
         """Check every document before the first write. A payload lacking required fields is legal only for a node that exists: one read per batch
@@ -307,6 +336,21 @@ class PgBase:
     def is_transient_error(self, error: BaseException, *, explicit: bool | None = None) -> bool:
         return self.is_write_conflict(error)
 
+    def is_transaction_timeout(self, error: BaseException, *, explicit: bool | None = None) -> bool:
+        """A statement that ran past its ``statement_timeout`` (which also bounds a lock wait when it is the shorter one), or no pooled
+        connection in time: the unit rolled back whole, or never began. Also a failure raised from one (a statement or the COMMIT sent
+        after a caller went on past the timeout, see ``_Txn``). A lock timeout is a transient conflict already. Like
+        ``is_transient_error`` here it does not read ``explicit``: every PostgreSQL graph transaction is a real one, and a
+        decorated method that runs statements outside one re-runs them as it does after a lock timeout."""
+        seen: set[int] = set()
+        cause: BaseException | None = error
+        while cause is not None and id(cause) not in seen:
+            if isinstance(cause, DbTimeout) and not isinstance(cause, LockTimeout):
+                return True
+            seen.add(id(cause))
+            cause = cause.__cause__ or cause.__context__
+        return False
+
     async def _one(self, sql: str, *args: Any, transaction: str | None = None) -> dict | None:  # noqa: ANN401
         r = await self._q(lambda tx: tx.fetchrow(sql, *args), transaction)
         return _doc(r["doc"]) if r else None
@@ -367,10 +411,43 @@ _SYNC_CODE_FILE_SCOPE = """/* pipeshub:graph.sync_code_file_scope */ UPDATE grap
       AND (c.doc->'connectorId' IS DISTINCT FROM r.doc->'connectorId' OR c.doc->'recordGroupId' IS DISTINCT FROM r.doc->'recordGroupId')"""
 
 
+# One statement for the groups the code records name and their parents (a repo is found by its parent's key, and a child can be keyed under an
+# unkeyed parent, so the parents are read whatever the child holds): each statement costs its planning on the partitioned table.
+_CODE_RECORD_GROUPS = """/* pipeshub:graph.code_record_groups */ WITH g AS (SELECT g.id, g.doc->>'groupName' AS name, g.doc->>'repoKey' AS key, g.doc->>'connectorId' AS conn,
+        g.doc->>'parentExternalGroupId' AS ext, false AS is_parent
+    FROM graph.nodes g WHERE g.org_id = $1 AND g.coll = 'recordGroups' AND g.doc->>'groupName' IS NOT NULL
+      AND g.id = ANY(ARRAY(SELECT DISTINCT r.doc->>'recordGroupId' FROM graph.nodes r
+                           WHERE r.org_id = $1 AND r.coll = 'records' AND r.id = ANY($2::text[]) AND r.doc->>'recordType' = 'CODE_FILE'))),
+    p AS (SELECT p.id, p.doc->>'groupName' AS name, p.doc->>'repoKey' AS key, p.doc->>'connectorId' AS conn, p.doc->>'externalGroupId' AS ext, true AS is_parent
+    FROM graph.nodes p WHERE p.org_id = $1 AND p.coll = 'recordGroups' AND p.doc->>'groupName' IS NOT NULL
+      AND p.doc->>'externalGroupId' = ANY(ARRAY(SELECT DISTINCT ext FROM g WHERE ext IS NOT NULL)))
+    SELECT * FROM g UNION ALL SELECT * FROM p"""
+# The distinct group ids and parent external ids are collected first (an init plan, run once) and each row is then a probe by id or by external group id, so the
+# plan does not depend on the partition's statistics (a join over the org's groups read every group per record). A parent of another connector with the same
+# external id comes back too and is dropped by the caller, which keeps only a parent whose (connector, external id) a named group has.
+_STAMP_REPO_KEYS = """/* pipeshub:graph.stamp_repo_keys */ UPDATE graph.nodes g SET doc = g.doc || jsonb_build_object('repoKey', k.key)
+    FROM unnest($2::text[], $3::text[], $4::text[]) k(id, name, key)
+    WHERE g.org_id = $1 AND g.coll = 'recordGroups' AND g.id = k.id AND g.doc->>'groupName' = k.name AND g.doc->>'repoKey' IS DISTINCT FROM k.key"""
+
+
 async def _sync_code_file_scope(tx: Tx, org: str, record_ids: list[str]) -> None:
-    """Copy the scope of these records, as this transaction left them, onto the code files of the code records among them."""
-    if record_ids:
-        await tx.execute(_SYNC_CODE_FILE_SCOPE, org, sorted(set(record_ids)))
+    """Copy the scope of these records, as this transaction left them, onto the code files of the code records among them, and give the record groups
+    they name, and those groups' parents, the ``repoKey`` their name derives where it is missing or differs (a group written or renamed by an older build)."""
+    if not record_ids:
+        return
+    ids = sorted(set(record_ids))
+    await tx.execute(_SYNC_CODE_FILE_SCOPE, org, ids)
+    from app.models.entities import repo_key
+    rows = list(await tx.fetch(_CODE_RECORD_GROUPS, org, ids))
+    wanted = {(r["conn"], r["ext"]) for r in rows if not r["is_parent"] and r["conn"] and r["ext"]}
+    named = {r["id"]: (r["name"], r["key"]) for r in rows if not r["is_parent"] or (r["conn"], r["ext"]) in wanted}
+    stale = {i: n for i, (n, k) in named.items() if k != repo_key(n)}
+    if stale:
+        await tx.execute(_STAMP_REPO_KEYS, org, list(stale), list(stale.values()), [repo_key(n) for n in stale.values()])
+        from app.migrations.code_path_scope_migration import skipped_key
+        # A skipped org's wait is over (it stays skipped, on the per-org path): its rows are being repaired.
+        await tx.execute("""/* pipeshub:graph.mark_skipped_org_due */ UPDATE graph.nodes SET doc = doc || '{"retryAt": 0}'::jsonb
+                            WHERE org_id = $1 AND coll = 'syncPoints' AND doc->>'syncPointKey' = $2""", org, skipped_key(org))
 
 
 def _hot(collection: str, filters: dict | None) -> tuple[str, tuple[str, ...]] | None:

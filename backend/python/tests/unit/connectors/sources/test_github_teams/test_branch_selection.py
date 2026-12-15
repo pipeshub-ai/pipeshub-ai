@@ -25,6 +25,7 @@ from app.connectors.core.registry.filters import (
 )
 from app.connectors.sources.github_teams.filters import FiltersHelper
 from app.connectors.sources.github_teams.repos import ReposSync
+from app.modules.parsers.code_parser.path_policy import EXCLUDE_MEANING_VERSION
 from app.sources.external.github.github_async import GitHubAsyncDataSource
 from tests.unit.connectors.sources.test_github_teams.conftest import (
     failed_response,
@@ -107,6 +108,7 @@ class TestSyncRouting:
         # The key predates branch selection; it now holds the synced branch.
         assert checkpoint == {
             "last_commit_sha": "head-sha", "default_branch": "release/2.x", "full_name": "acme/widgets",
+            "exclude_meaning": EXCLUDE_MEANING_VERSION,
         }
 
     async def test_switching_branch_syncs_the_difference(self) -> None:

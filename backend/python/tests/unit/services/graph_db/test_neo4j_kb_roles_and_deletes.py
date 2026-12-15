@@ -33,7 +33,7 @@ def test_a_model_role_reads_as_itself(role) -> None:
 @pytest.mark.asyncio
 async def test_the_collection_role_is_read_as_the_model_reads_it() -> None:
     provider = _provider([{"role": "FILEORGANIZER"}])
-    assert await provider.get_user_kb_permission("kb1", "u1") == "READER"
+    assert await provider.get_user_kb_permission("kb1", "u1", org_id="org-1") == "READER"
 
 
 @pytest.mark.asyncio

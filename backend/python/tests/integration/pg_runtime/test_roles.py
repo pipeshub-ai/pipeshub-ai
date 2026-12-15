@@ -93,7 +93,7 @@ async def test_the_services_that_bind_the_spend_guard_start_its_key_path_in_eith
     redis_key = "/services/redis"
     saved_redis = await admin.get_config(redis_key, use_cache=False)
     try:
-        assert await admin.set_config(SPEND_GUARD_KEY, {"pause": {"sends": 7, "absoluteSends": 9, "wallSeconds": 11}})     # the admin API saves the limits
+        assert await admin.set_config(SPEND_GUARD_KEY, {"pause": {"sends": 2, "absoluteSends": 9, "wallSeconds": 11}})     # the admin API saves the limits
         assert await admin.set_config(redis_key, {"host": "fleet-redis.invalid", "port": 6390})                              # and the Redis
         for service in ("indexing", "kv"):
             svc = _config_as(runtime, monkeypatch, service)
@@ -102,7 +102,7 @@ async def test_the_services_that_bind_the_spend_guard_start_its_key_path_in_eith
                 assert (await fleet_redis_config(svc)).host == "fleet-redis.invalid", service
                 if service == "indexing":
                     got = await spend_limits_source(svc, PauseLimits())()
-                    assert (got.charged_sends, got.absolute_sends, got.wall_seconds) == (7, 9, 11)
+                    assert (got.sends, got.wall_seconds) == (2, 11)
             finally:
                 await svc.close()
     finally:

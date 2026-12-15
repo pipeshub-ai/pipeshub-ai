@@ -4,6 +4,7 @@ import { Box, Flex } from '@radix-ui/themes'
 import { ReactNode } from 'react'
 import WorkspaceSidebar from './sidebar'
 import { DurableDefaultNotice } from './components/durable-default-notice'
+import { EngineSetupBanner } from './components/engine-setup-banner'
 
 export default function WorkspaceLayout({
   children,
@@ -26,6 +27,7 @@ export default function WorkspaceLayout({
         }}
       >
         <DurableDefaultNotice />
+        <EngineSetupBanner />
         {children}
       </Box>
     </Flex>

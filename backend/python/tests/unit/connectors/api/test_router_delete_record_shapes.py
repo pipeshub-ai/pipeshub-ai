@@ -257,7 +257,8 @@ def test_exactly_one_route_deletes_a_record_by_id() -> None:
 
 
 _RESOLVER_MODULES = ["app.edition_config", "app.connectors.api.router", "app.connectors.api.connector_resolvers"]
-if importlib.util.find_spec("app.ee") is not None:
+# The module itself, not the ee package: an ee/ directory can exist without the edition's connectors.
+if importlib.util.find_spec("app.ee.connectors") is not None:
     _RESOLVER_MODULES.append("app.ee.connectors.api.connector_resolvers")
 
 

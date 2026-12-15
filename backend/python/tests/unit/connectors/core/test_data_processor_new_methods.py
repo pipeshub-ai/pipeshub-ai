@@ -78,6 +78,7 @@ def _make_processor(tx_store=None):
     logger = MagicMock()
     data_store_provider = MagicMock()
     config_service = AsyncMock()
+    config_service.get_config.return_value = None    # no saved connector state
     proc = DataSourceEntitiesProcessor(logger, data_store_provider, config_service)
     proc.org_id = "org-1"
     proc.messaging_producer = AsyncMock()
@@ -331,7 +332,6 @@ class TestDelegateMethods:
             connector_id="conn-1",
             status_filters=None,
             limit=None,
-            offset=0,
             record_group_id="rg-1",
             is_placeholder=True,
             after_key=None,

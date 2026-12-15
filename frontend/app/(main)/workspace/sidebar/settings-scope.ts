@@ -12,6 +12,8 @@ const PERSONAL_ROUTES = [
   '/workspace/skills/personal',
   '/workspace/archived-chats',
   '/workspace/developer-settings/personal-access-tokens',
+  // The desktop app's own page (local mode): a person's computer, never the workspace's settings.
+  '/workspace/desktop',
 ];
 
 /** Members have one settings list, so every page they can open belongs to their personal settings. */

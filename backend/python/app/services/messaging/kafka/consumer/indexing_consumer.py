@@ -33,6 +33,7 @@ from app.modules.indexing.record_progress import (
     end_progress,
     new_progress,
 )
+from app.modules.pipeline.leases import run_holding_record_lease
 from app.services.messaging import consumer_concurrency as concurrency
 from app.services.messaging import record_budget
 from app.services.messaging.backpressure import BackpressureEpisode
@@ -48,6 +49,7 @@ from app.services.messaging.connector_off import (
     describe_connector_off,
     settle_connector_off,
 )
+from app.services.messaging.dependency_outage import OUTAGE_FIELDS
 from app.services.messaging.disposition import (
     AbandonedMessageSink,
     describe_message,
@@ -342,6 +344,8 @@ class IndexingKafkaConsumer(IMessagingConsumer):
         self.stage_admission = stage_admission
         if priority_lane is not None and stage_admission is not None:
             raise ValueError("a consumer is a pipeline stage or the priority lane, not both")
+        # How long this consumer's records wait for the cluster lease, as the governor's record tick reads it; stopped in ``stop``.
+        self._unwatch_lease_wait = governor.watch_lease_wait(concurrency.HostLeaseWait(self)) if governor is not None else (lambda: None)
         # The consumer of the priority topic: reads past the backlog, on caps of its own.
         self.priority_lane = priority_lane
         # Shared by every indexing consumer in the process (see WorkerLoop); None runs a loop of
@@ -378,6 +382,7 @@ class IndexingKafkaConsumer(IMessagingConsumer):
         # Track active futures for proper cleanup
         self._active_futures: set[Future[bool]] = set()
         self._futures_lock = threading.Lock()
+        self._record_tasks = concurrency.RecordTasks()
         self.gate_waiters = concurrency.GateWaiters()
         # Read-only counts of records waiting at each admission stage (see consumer_concurrency).
         from app import edition_services
@@ -771,9 +776,9 @@ class IndexingKafkaConsumer(IMessagingConsumer):
                 errored += 1
                 self.logger.warning(f"Task errored during shutdown: {e}")
 
-        for future in not_done:
+        for _ in not_done:
             self.logger.warning("Task timed out during shutdown")
-            future.cancel()
+        self._record_tasks.release(self.worker_loop, not_done, self.logger)
         timed_out = len(not_done)
 
         self.logger.info(
@@ -897,6 +902,7 @@ class IndexingKafkaConsumer(IMessagingConsumer):
         """
         self.logger.info("Stopping Kafka consumer...")
         self.running = False
+        self._unwatch_lease_wait()
 
         # Cancel the consume loop task
         if self.consume_task:
@@ -3339,6 +3345,8 @@ class IndexingKafkaConsumer(IMessagingConsumer):
         delay_s: float | None = None,
         parse_enqueued_at_ms: int | None = None,
         extra_payload: dict | None = None,
+        *,
+        drop_outage: bool = False,
     ) -> None:
         """Re-publish a failed message to the same topic for retry.
         
@@ -3364,6 +3372,12 @@ class IndexingKafkaConsumer(IMessagingConsumer):
             raise RuntimeError("No producer available for re-queue")
 
         payload = dict(message.payload)
+        # An outage's start survives every hand-back made before a parse returned (an admission wait, a precision flip: none of them says
+        # the dependency answered, and each must not restart its bound). It is dropped by a counted failure, and by a hand-back after a
+        # parse returned (``drop_outage``), unless that hand-back is itself an outage's (``extra_payload`` sets it again).
+        if retry_count > 0 or drop_outage:
+            for outage_field in OUTAGE_FIELDS:
+                payload.pop(outage_field, None)
         payload.update(extra_payload or {})
         payload["_retry_tracking_id"] = stable_message_id
         backoff_seconds = delay_s if delay_s is not None else _compute_retry_backoff_seconds(retry_count)
@@ -3395,6 +3409,7 @@ class IndexingKafkaConsumer(IMessagingConsumer):
         *,
         reason: str,
         attempts: int,
+        user_reason: str | None = None,
     ) -> None:
         """Give up on a message: tell the sink, then drop its tracking.
 
@@ -3409,6 +3424,7 @@ class IndexingKafkaConsumer(IMessagingConsumer):
             parsed_message,
             reason=reason,
             attempts=attempts,
+            user_reason=user_reason,
         )
         if timing.current_timeline() is None:  # in a record's run, its index.end says it
             self.logger.warning(
@@ -3594,7 +3610,7 @@ class IndexingKafkaConsumer(IMessagingConsumer):
         """Process a message with its root, org and ids bound for the whole run, so the lines
         after the handler (commit, re-queue, index.end) carry them too."""
         message_id = f"{message.topic}-{message.partition}-{message.offset}"
-        with log_fields(topic=message.topic, message_id=message_id):
+        with self._record_tasks.track(), log_fields(topic=message.topic, message_id=message_id):
             # Reuses the parse __defer_if_retry_not_ready already did; only a
             # caller that skipped that check (tests, direct invocation) parses here.
             if parsed_message is None:
@@ -3635,6 +3651,8 @@ class IndexingKafkaConsumer(IMessagingConsumer):
         message_id = f"{topic}-{partition}-{offset}"
 
         suspect_held = False
+        record_lease_id: str | None = None  # set once this task holds the record's lease; the handler task runs in its scope
+        attempt_token = ""
         attempt_started = False
         abandoned = False
         # Set once settlement starts: what it raises is already noted, so it propagates and is never settled again.
@@ -3642,6 +3660,7 @@ class IndexingKafkaConsumer(IMessagingConsumer):
         parsing_held = False
         indexing_held = False
         shutting_down = False
+        parse_returned = False  # the parse answered: an outage that preceded it is over
         parse_lease_pool = "parsing"
         index_lease_pool = "indexing"
         parsing_admission: concurrency.Admission | None = None
@@ -3707,7 +3726,7 @@ class IndexingKafkaConsumer(IMessagingConsumer):
             index_tier.value,
         )
 
-        async def give_up(reason: str, attempts: int) -> None:
+        async def give_up(reason: str, attempts: int, user_reason: str | None = None) -> None:
             nonlocal abandoned, settling
             settling = True
             # Our own record lease reads as a live holder, which keeps the
@@ -3716,6 +3735,7 @@ class IndexingKafkaConsumer(IMessagingConsumer):
                 await self._release_distributed_slot(record_pool, lease_owner)
             await self.__abandon_message(
                 message_id, stable_message_id, parsed_message, reason=reason, attempts=attempts,
+                user_reason=user_reason,
             )
             if await self.__settle_noted(message, in_flight):
                 timing.note(disposition="dead_letter")
@@ -3724,8 +3744,8 @@ class IndexingKafkaConsumer(IMessagingConsumer):
         try:
             # Taken before any permit, so suspects queue here without holding
             # one; one that will be given up on below does not need it.
-            unfinished = await concurrency.unfinished_attempts(self, record_lock_id)
-            if 0 < unfinished < concurrency.MAX_UNFINISHED_ATTEMPTS:
+            suspect_score = await concurrency.unfinished_score(self, record_lock_id)
+            if 0 < suspect_score < concurrency.UNFINISHED_LIMIT:
                 self._suspects_waiting += 1
                 try:
                     await self._suspects.acquire()
@@ -3740,7 +3760,7 @@ class IndexingKafkaConsumer(IMessagingConsumer):
                 waiter_token, concurrency.acquire_index_slot(self, index_tier, **concurrency.class_kwargs(class_ctx))
             )
             indexing_held = True
-            timeline.mark(timing.ADMITTED)
+            timeline.admit(index_admission.permit)  # the record's identity at the gate, landed when it sends its first embedding batch
             if self._slot_share is not None:
                 self._slot_share.admitted(
                     (message.topic, message.partition, message.offset)
@@ -3799,19 +3819,28 @@ class IndexingKafkaConsumer(IMessagingConsumer):
                         delay_s=messaging_env.record_lease_wait_seconds,
                     )
 
+                # From here the handler task runs as the holder of the record's lease: writes it makes through the pipeline's
+                # ``RecordLeases`` for this record run under it instead of waiting for it (see ``run_holding_record_lease``).
+                record_lease_id = str(record_lock_id)
+
             parsed_message.payload["_processing_started_at"] = int(time.time() * 1000)
             stamp_delivery_id(parsed_message.payload, stable_message_id, parsed_message.org_ctx)
 
             # Counted only now that the record is ours: a crash while it waited
             # for a permit or for its lease was not its doing.
-            unfinished = await concurrency.start_attempt(self, record_lock_id)
+            # What a crash charges it is settled when the next process meets the attempt: by who this process was running
+            # when it died, not by who was running when this record started.
+            attempt_token = concurrency.new_attempt_token()
+            unfinished = await concurrency.start_charged_attempt(self, record_lock_id, attempt_token)
             attempt_started = True
-            if unfinished >= concurrency.MAX_UNFINISHED_ATTEMPTS:
+            if unfinished >= concurrency.UNFINISHED_LIMIT:
                 timing.note(reason="unfinished_attempts")
+                # Before this attempt was counted: the unfinished attempts the record really had, not the score divided into units.
+                earlier = max(1, await concurrency.unfinished_attempts(self, record_lock_id) - 1)
                 await give_up(
-                    f"{unfinished} earlier attempts never finished; it is likely "
+                    f"{earlier} earlier attempts never finished; it is likely "
                     "taking the indexing service down",
-                    unfinished,
+                    earlier,
                 )
                 return False
 
@@ -3840,7 +3869,7 @@ class IndexingKafkaConsumer(IMessagingConsumer):
                 processing_budget: record_budget.RecordBudget | None = None
 
                 async def consume_handler_events() -> None:
-                    nonlocal download_admission, memory_admission, parsing_held, indexing_held, success, shutting_down, parsing_admission, parse_lease_pool, class_ctx, processing_budget
+                    nonlocal download_admission, memory_admission, parsing_held, indexing_held, success, shutting_down, parse_returned, parsing_admission, parse_lease_pool, class_ctx, processing_budget
                     event_gen = self.message_handler(parsed_message)
                     try:
                         async with (
@@ -3850,6 +3879,8 @@ class IndexingKafkaConsumer(IMessagingConsumer):
                             processing_budget = armed
                             progress.attach(budget)
                             async for event in event_gen:
+                                if event.event == IndexingEvent.PARSING_COMPLETE:
+                                    parse_returned = True  # the dependency answered: an outage that preceded it is over
                                 if (
                                     event.event == IndexingEvent.START_DOWNLOAD
                                     and memory_admission is None
@@ -3883,6 +3914,7 @@ class IndexingKafkaConsumer(IMessagingConsumer):
                                             event.data.size_bytes if event.data else None,
                                             timeout=wait.remaining(),
                                             kind=record_kind,
+                                            shape=concurrency.record_shape(parsed_message.payload, event.data, "download"),
                                             **concurrency.class_kwargs(class_ctx),
                                         )
                                 elif (
@@ -3920,6 +3952,7 @@ class IndexingKafkaConsumer(IMessagingConsumer):
                                             self, parse_tier, size_bytes,
                                             timeout=wait.remaining(), downloaded=True,
                                             current=memory_admission, kind=record_kind,
+                                            shape=concurrency.record_shape(parsed_message.payload, event.data, "parse"),
                                             **concurrency.class_kwargs(class_ctx),
                                         )
                                         parsing_admission = await concurrency.in_phase(
@@ -4023,7 +4056,9 @@ class IndexingKafkaConsumer(IMessagingConsumer):
 
                 handler_task: asyncio.Task[None] | None = None
                 try:
-                    handler_task = asyncio.create_task(consume_handler_events())
+                    handler_task = asyncio.create_task(
+                        run_holding_record_lease(record_lease_id, consume_handler_events)
+                    )
                     if renewal_task is not None:
                         done, _pending = await asyncio.wait(
                             {handler_task, renewal_task},
@@ -4105,7 +4140,8 @@ class IndexingKafkaConsumer(IMessagingConsumer):
                 if not e.counts_toward_backstop:
                     # A clean run that found a dependency down, not a crash loop: its
                     # growing delay bounds how often it returns while the outage lasts.
-                    await concurrency.clear_delivery_count(self, stable_message_id)
+                    if not e.keeps_delivery_count:
+                        await concurrency.clear_delivery_count(self, stable_message_id)
                 else:
                     # A re-queue has a failure count of zero; only this counter
                     # stops it coming back for ever.
@@ -4122,7 +4158,7 @@ class IndexingKafkaConsumer(IMessagingConsumer):
                 try:
                     await self._requeue_message(
                         topic, parsed_message, stable_message_id, retry_count=0, delay_s=e.delay_s,
-                        **concurrency.first_admission_kwargs(e),
+                        **concurrency.first_admission_kwargs(e), drop_outage=parse_returned,
                     )
                 except Exception as requeue_error:
                     # Kept for redelivery below.
@@ -4141,6 +4177,12 @@ class IndexingKafkaConsumer(IMessagingConsumer):
                     return False
             # Published again: a failed commit or a revoked partition says so on index.end, not "requeued".
             await self.__settle_noted(message, in_flight)
+            return False
+        except concurrency.RecordNeedsMoreMemory as e:
+            # No retry could fit it: the record ends with the reason (its size and the limit), not a bare error name.
+            timing.note(reason="needs_more_memory", exc=e)
+            outcome = "failed"
+            await give_up(str(e), 1, user_reason=e.refusal.reason())
             return False
         except Exception as e:
             timing.note(exc=e)  # index.end writes it once, after the decision below
@@ -4186,8 +4228,8 @@ class IndexingKafkaConsumer(IMessagingConsumer):
                 # Any exit this process lives through finishes the attempt; only
                 # a crash leaves it counted.
                 if attempt_started:
-                    await concurrency.finish_attempt(
-                        self, record_lock_id, settled=success or abandoned
+                    await concurrency.finish_charged_attempt(
+                        self, record_lock_id, settled=success or abandoned, token=attempt_token
                     )
                 # Leases lost to the renewal deadline are gone from Redis
                 # already; releasing them is doomed traffic against a Redis that

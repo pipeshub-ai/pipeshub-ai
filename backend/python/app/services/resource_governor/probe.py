@@ -70,6 +70,11 @@ _MAX_BASELINE_LIMIT_FRACTION = 0.5
 class ResourceProbe(Protocol):
     def snapshot(self) -> ResourceSnapshot: ...
 
+    def peek(self) -> ResourceSnapshot:
+        """A reading with no side effects: it commits no CPU counter and counts toward no baseline calibration, so the next
+        ``snapshot`` is exactly the one it would have been without the peek. CPU figures are ``None`` (they are deltas)."""
+        ...
+
 
 # ---------------------------------------------------------------------------
 # Low-level file helpers — never raise.
@@ -248,7 +253,24 @@ def _cgroup_v2_memory() -> tuple[int | None, int | None]:
         _read_text(stat_path) if stat_path else None, "file"
     )
 
-    working_set = None if current is None else max(0, current - file_cache)
+    # Anonymous memory the kernel has pushed out to swap is no longer in
+    # ``memory.current`` but is still this container's demand: a container
+    # that is swapping reads *lower* exactly when it is under the most
+    # pressure, and the governor never brakes. Count it as used. Read where the
+    # limit binds, like ``memory.current``: under an ancestor's cap the
+    # siblings' swap shares that cap too. A page read back from swap can keep
+    # its swap slot (swap cache) and so count in both ``memory.current`` and
+    # here; the overcount is at most the swap size and errs toward braking.
+    swap_path = (
+        _resolve_cgroup_path("memory", "memory.swap.current")
+        if max_path == own_max
+        else max_path.parent / "memory.swap.current"
+    )
+    swapped = _read_int(swap_path) if swap_path else None
+
+    working_set = (
+        None if current is None else max(0, current - file_cache) + (swapped or 0)
+    )
     return limit, working_set
 
 
@@ -958,6 +980,27 @@ class SystemResourceProbe:
                 mem_limit_bytes=None,
                 mem_working_set_bytes=None,
                 source="error",
+            )
+
+    def peek(self) -> ResourceSnapshot:
+        """Memory as ``snapshot`` reads it, raw, with nothing committed (see ``ResourceProbe.peek``)."""
+        try:
+            cpu_quota = _resolve_cpu_quota()
+            mem_limit, mem_working_set_raw, mem_source = _resolve_memory()
+            return ResourceSnapshot(
+                cpu_quota=cpu_quota, cpu_utilisation=None, cpu_throttled_ratio=None, cpu_pressure=None,
+                mem_limit_bytes=mem_limit, mem_working_set_bytes=mem_working_set_raw,
+                mem_working_set_raw_bytes=mem_working_set_raw, mem_baseline_bytes=None, source=f"mem={mem_source},peek",
+            )
+        except Exception as exc:
+            from app.utils.error_class import (
+                log_failure,  # imported here: the lane child processes import this module and must print nothing
+            )
+
+            log_failure(logger, "probe.peek_failed", exc, note="falling back to a default snapshot")
+            return ResourceSnapshot(
+                cpu_quota=1.0, cpu_utilisation=None, cpu_throttled_ratio=None, cpu_pressure=None,
+                mem_limit_bytes=None, mem_working_set_bytes=None, source="error",
             )
 
     def _snapshot_unguarded(self) -> ResourceSnapshot:

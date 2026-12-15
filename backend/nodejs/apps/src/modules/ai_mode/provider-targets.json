@@ -1,0 +1,127 @@
+{
+  "schemaVersion": 1,
+  "description": "Where each provider's model client sends its requests, per client builder. \"endpoint\": to the address in that configuration field; the entry is local only when declared (locality: \"local\") and that field holds a private address (locality-cases.json). \"self\": the model runs inside PipesHub, in the calling process or in PipesHub's own model server named in `selfServers` for that builder, so it is local without a declaration while that server's address (the deployment's setting, never the entry's) is private; the entry's own endpoint, if any, is never read, as those clients never read it. Fireworks embeddings dial the vendor's address for an endpoint that is not a full http(s) URL, so only a full URL can make them local. null: the client calls a fixed vendor address; never local. A provider missing from its builder's table counts as null. Built from the Python client builders named in `builders`; backend/python/tests/cohesion/test_ai_mode_provider_targets.py derives every row from those builders and checks that every registered provider has one. Node and Python read byte-identical copies.",
+  "builders": {
+    "chat": {
+      "modelTypes": [
+        "llm",
+        "slm",
+        "reasoning",
+        "multiModal"
+      ],
+      "source": "backend/python/app/utils/aimodels.py::_get_generator_model_impl"
+    },
+    "embedding": {
+      "modelTypes": [
+        "embedding"
+      ],
+      "source": "backend/python/app/utils/aimodels.py::_get_embedding_model_impl"
+    },
+    "imageGeneration": {
+      "modelTypes": [
+        "imageGeneration"
+      ],
+      "source": "backend/python/app/utils/aimodels.py::_IMAGE_BUILDERS"
+    },
+    "tts": {
+      "modelTypes": [
+        "tts"
+      ],
+      "source": "backend/python/app/utils/aimodels.py::_TTS_BUILDERS"
+    },
+    "stt": {
+      "modelTypes": [
+        "stt"
+      ],
+      "source": "backend/python/app/utils/aimodels.py::_STT_BUILDERS"
+    },
+    "decision": {
+      "modelTypes": [
+        "decision"
+      ],
+      "source": "backend/python/app/services/ai_models/decision/factory.py::_DECISION_BUILDERS"
+    }
+  },
+  "selfServers": {
+    "embedding": {
+      "env": "EMBEDDING_SERVER_URL",
+      "default": "http://localhost:8002"
+    }
+  },
+  "targets": {
+    "chat": {
+      "anthropic": null,
+      "azureAI": "endpoint",
+      "azureOpenAI": "endpoint",
+      "bedrock": null,
+      "cohere": null,
+      "fireworks": null,
+      "gemini": null,
+      "groq": null,
+      "litellmProxy": "endpoint",
+      "lmStudio": "endpoint",
+      "minimax": null,
+      "mistral": null,
+      "ollama": "endpoint",
+      "openAI": "endpoint",
+      "openAICompatible": "endpoint",
+      "openRouter": null,
+      "together": "endpoint",
+      "vertexAI": null,
+      "xai": null
+    },
+    "embedding": {
+      "azureAI": "endpoint",
+      "azureOpenAI": "endpoint",
+      "bedrock": null,
+      "cohere": null,
+      "default": "self",
+      "fireworks": "endpoint",
+      "gemini": null,
+      "huggingFace": "self",
+      "jinaAI": null,
+      "litellmProxy": "endpoint",
+      "lmStudio": "endpoint",
+      "mistral": null,
+      "ollama": "endpoint",
+      "openAI": "endpoint",
+      "openAICompatible": "endpoint",
+      "openRouter": null,
+      "sentenceTransformers": "self",
+      "together": "endpoint",
+      "vertexAI": null,
+      "voyage": null
+    },
+    "imageGeneration": {
+      "gemini": null,
+      "litellmProxy": "endpoint",
+      "openAI": "endpoint",
+      "openAICompatible": "endpoint",
+      "openRouter": null
+    },
+    "tts": {
+      "gemini": "endpoint",
+      "litellmProxy": "endpoint",
+      "openAI": "endpoint",
+      "openAICompatible": "endpoint",
+      "openRouter": null
+    },
+    "stt": {
+      "gemini": "endpoint",
+      "litellmProxy": "endpoint",
+      "openAI": "endpoint",
+      "openAICompatible": "endpoint",
+      "openRouter": null,
+      "whisper": "self",
+      "wispr": "endpoint"
+    },
+    "decision": {
+      "azureOpenAI": "endpoint",
+      "litellmProxy": "endpoint",
+      "openAI": "endpoint",
+      "openAICompatible": "endpoint",
+      "openRouter": null,
+      "typesafe": "endpoint"
+    }
+  }
+}

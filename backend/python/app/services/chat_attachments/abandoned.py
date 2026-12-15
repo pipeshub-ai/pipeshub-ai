@@ -1,0 +1,195 @@
+"""``chatAbandonedUploads``: chat uploads no message ever carried.
+
+An upload written untracked (no ``awaitingSend`` field: the org's harness is off, or it predates the field) is
+never collected by the unsent-upload collector, so one that was uploaded and never sent stays in the graph and
+storage for good. This task walks each org's chat uploads by key, takes the untracked ones older than
+``abandonedUploadHours``, asks Node which of them a message carries (a deleted conversation's included: those go
+with its purge) and erases the rest, bytes first and the record last. When Node cannot answer, nothing of that
+page is erased. Ships in dry-run.
+"""
+
+from __future__ import annotations
+
+from typing import TYPE_CHECKING, Any, Protocol, cast
+
+import httpx
+
+from app.api.middlewares.caller_role import nodejs_endpoint
+from app.config.constants.arangodb import CollectionNames, Connectors
+from app.config.constants.service import TokenScopes, config_node_constants
+from app.core.org_context import for_org
+from app.services.chat_attachments.erasure import AttachmentEraser
+from app.services.chat_attachments.uploads import AWAITING_SEND_FIELD
+from app.services.janitor.task import BatchResult, JanitorContext
+from app.utils.jwt import mint_service_token
+
+if TYPE_CHECKING:
+    from app.config.configuration_service import ConfigurationService
+
+TASK_NAME = "chatAbandonedUploads"
+CARRIED_PATH = "/api/v1/conversations/internal/attachments/carried"
+# Node's route takes at most this many ids per call.
+PAGE = 200
+_TIMEOUT_SECONDS = 30.0
+
+
+class CarriedLookupError(Exception):
+    """Node did not say which uploads a message carries; nothing may be erased on its silence."""
+
+
+class CarriedLookup(Protocol):
+    async def __call__(self, org_id: str, record_ids: list[str]) -> set[str]: ...
+
+
+class EraseRecord(Protocol):
+    async def __call__(self, org_id: str, record_id: str, record: dict[str, Any]) -> int: ...
+
+
+class NodeCarriedLookup:
+    def __init__(self, config_service: ConfigurationService) -> None:
+        self._config = config_service
+
+    async def __call__(self, org_id: str, record_ids: list[str]) -> set[str]:
+        keys = await self._config.get_config(config_node_constants.SECRET_KEYS.value, use_cache=True)
+        secret = keys.get("scopedJwtSecret") if isinstance(keys, dict) else None
+        if not isinstance(secret, str) or not secret:
+            raise CarriedLookupError("service secret unavailable")
+        token = mint_service_token(secret, {"orgId": org_id, "scopes": [TokenScopes.CONVERSATION_ATTACHMENT_REFS.value]})
+        url = f"{await nodejs_endpoint(self._config)}{CARRIED_PATH}"
+        try:
+            async with httpx.AsyncClient(timeout=_TIMEOUT_SECONDS) as client:
+                response = await client.post(
+                    url, json={"recordIds": record_ids}, headers={"Authorization": f"Bearer {token}"},
+                )
+        except httpx.HTTPError as exc:
+            raise CarriedLookupError(type(exc).__name__) from exc
+        if response.status_code != 200:
+            raise CarriedLookupError(f"status {response.status_code}")
+        carried = response.json().get("carried")
+        if not isinstance(carried, list):
+            raise CarriedLookupError("malformed answer")
+        return {str(record_id) for record_id in carried}
+
+
+async def _nobody(_user_id: str, _record_ids: list[str]) -> set[str]:
+    return set()
+
+
+def _key(record: dict[str, Any]) -> str | None:
+    key = record.get("_key") or record.get("id")
+    return str(key) if key else None
+
+
+class ChatAbandonedUploadsTask:
+    name = TASK_NAME
+    interval_seconds = 3600.0
+    leased = True
+    default_enabled = True
+    default_dry_run = True
+    setting_keys: tuple[str, ...] = ("abandonedUploadHours",)
+
+    def __init__(self, carried: CarriedLookup | None = None, erase: EraseRecord | None = None) -> None:
+        self._carried = carried
+        self._erase = erase
+
+    def _lookup(self, ctx: JanitorContext) -> CarriedLookup:
+        return self._carried or NodeCarriedLookup(ctx.raw_config_service)
+
+    def _eraser(self, ctx: JanitorContext) -> EraseRecord:
+        if self._erase is not None:
+            return self._erase
+        from app.modules.transformers.blob_storage import BlobStorage
+
+        blobs = BlobStorage(logger=ctx.logger, config_service=ctx.raw_config_service, graph_provider=ctx.graph_provider)
+        return AttachmentEraser(ctx.graph_provider, cast("Any", blobs), _nobody).erase_record
+
+    async def _org_ids(self, ctx: JanitorContext) -> list[str]:
+        graph = cast("Any", ctx.graph_provider)
+        # External orgs are accounts a connector synced; they hold no chats.
+        orgs = await graph.get_all_orgs(active=False, raise_on_error=True)
+        return sorted({str(o.get("_key") or o.get("id")) for o in orgs if o.get("_key") or o.get("id")})
+
+    async def run_batch(self, ctx: JanitorContext) -> BatchResult:
+        if ctx.graph_provider is None:
+            return BatchResult()
+        orgs = ctx.cursor.get("orgs")
+        if not isinstance(orgs, list) or not orgs:
+            orgs = await self._org_ids(ctx)
+            if not orgs:
+                return BatchResult(cursor={})
+            index, after = 0, None
+        else:
+            index = int(ctx.cursor.get("index") or 0)
+            after = ctx.cursor.get("after") if isinstance(ctx.cursor.get("after"), str) else None
+        if index >= len(orgs):
+            return BatchResult(cursor={})
+        org_id = str(orgs[index])
+        cutoff = ctx.now_ms - ctx.settings.age_ms("abandonedUploadHours")
+        result = BatchResult()
+        with for_org(org_id, job=f"janitor.{self.name}"):
+            records = await cast("Any", ctx.graph_provider).get_documents_paginated(
+                CollectionNames.RECORDS.value,
+                skip=0,
+                limit=PAGE,
+                filters={"orgId": org_id, "connectorName": Connectors.ATTACHMENTS.value, "recordType": "FILE"},
+                sort_field="_key",
+                raise_on_error=True,
+                after_key=after,
+            )
+            candidates: dict[str, dict[str, Any]] = {}
+            for record in records:
+                key = _key(record)
+                result.processed += 1
+                # A tracked upload is the unsent collector's, sent or not.
+                if key is None or AWAITING_SEND_FIELD in record or int(record.get("createdAtTimestamp") or 0) >= cutoff:
+                    continue
+                candidates[key] = record
+            if candidates:
+                try:
+                    carried = await self._lookup(ctx)(org_id, list(candidates))
+                except CarriedLookupError as exc:
+                    ctx.logger.warning("Janitor %s: Node did not answer for org %s (%s); nothing erased",
+                                       self.name, org_id, exc)
+                    result.failed = len(candidates)
+                    result.cursor = {"orgs": orgs, "index": index, "after": after}
+                    return result
+                await self._erase_uncarried(ctx, org_id, candidates, carried, result)
+        last = _key(records[-1]) if records else None
+        if len(records) == PAGE and last is not None:
+            result.more = True
+            result.cursor = {"orgs": orgs, "index": index, "after": last}
+        elif index + 1 < len(orgs):
+            result.more = True
+            result.cursor = {"orgs": orgs, "index": index + 1, "after": None}
+        else:
+            result.cursor = {}
+        return result
+
+    async def _erase_uncarried(
+        self, ctx: JanitorContext, org_id: str, candidates: dict[str, dict[str, Any]], carried: set[str],
+        result: BatchResult,
+    ) -> None:
+        erase = None if ctx.dry_run else self._eraser(ctx)
+        for key, record in candidates.items():
+            if key in carried:
+                continue
+            item = f"upload:{key}"
+            if ctx.attempts.blocked(item):
+                result.skipped += 1
+                continue
+            if erase is None:
+                result.deleted += 1
+                continue
+            try:
+                await erase(org_id, key, record)
+            except Exception as exc:  # one upload's failure must not stop the page
+                ctx.attempts.fail(item)
+                result.failed += 1
+                ctx.logger.warning("Janitor %s: upload %s not erased (%s); retried later", self.name, key,
+                                   type(exc).__name__)
+                continue
+            ctx.attempts.ok(item)
+            result.deleted += 1
+
+
+__all__ = ["CARRIED_PATH", "TASK_NAME", "CarriedLookupError", "ChatAbandonedUploadsTask", "NodeCarriedLookup"]

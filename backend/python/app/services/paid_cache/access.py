@@ -5,6 +5,7 @@ handler binds from the verified envelope (and the parsing service from its verif
 a request body. A call with no such context (a chat upload, a query) has no key, so it computes as before.
 """
 
+import asyncio
 import logging
 import threading
 from collections.abc import Awaitable, Callable
@@ -71,15 +72,26 @@ def ambient_identity() -> tuple[str, str] | None:
 
 async def _redis_locks_of(config_service: "ConfigurationService") -> RedisLocks:
     """Locks on a client of the messaging provider, keyed under the ``<ns>:`` of its ``REDIS_KEY_NAMESPACE``."""
+    from app.services.redis.advisory import ADVISORY_OPTIONS, Outage
     from app.services.redis.config import ClientOptions, RedisConnectionConfig
     from app.services.redis.connection_provider_factory import get_redis_provider
 
     provider = get_redis_provider(RedisConnectionConfig.from_redis_config(await config_service.get_redis_config()))
-    return RedisLocks(provider.create_client(ClientOptions(decode_responses=True)), provider.key_namespace)
+    return RedisLocks(
+        provider.create_client(ClientOptions(decode_responses=True)), provider.key_namespace,
+        advisory=provider.create_client(ADVISORY_OPTIONS), outage=Outage(logging.getLogger(__name__), "Paid-result delete markers"),
+    )
 
 
 def _redis_locks(config_service: "ConfigurationService", logger: logging.Logger) -> Any:  # noqa: ANN401 - a JSON value, model response or caller callable of any shape
+    from app.services.redis.advisory import (
+        ADVISORY_SETUP_TIMEOUT_SECONDS,
+        Outage,
+        RedisAdvisoryDown,
+    )
+
     clients: LoopLocal[Any] = LoopLocal(lambda: {})
+    outage = Outage(logger, "Paid-result locks and delete markers")
     fallback = InProcessLocks()
     fallback.degraded = True
 
@@ -88,11 +100,17 @@ def _redis_locks(config_service: "ConfigurationService", logger: logging.Logger)
         locks = holder.get("locks")
         if locks is None:
             try:
-                locks = await _redis_locks_of(config_service)
+                outage.check()      # a failed set-up is remembered: the next calls do not each wait on the configuration store
+                # Its address is read from the configuration store, which may be on this Redis and the standard client: bounded too.
+                locks = await asyncio.wait_for(_redis_locks_of(config_service), ADVISORY_SETUP_TIMEOUT_SECONDS)
+            except RedisAdvisoryDown:
+                return fallback
             except Exception as exc:
-                logger.warning("Paid-result locks use this process only: Redis unavailable (%s)", type(exc).__name__)
+                outage.failed(exc)
+                logger.debug("Paid-result locks use this process only: Redis unavailable (%s)", type(exc).__name__)
                 return fallback
             holder["locks"] = locks
+            outage.ok()      # the set-up works again: the other loops of this configuration service use Redis again too
         return locks  # type: ignore[no-any-return]
 
     return backend

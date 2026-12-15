@@ -186,6 +186,11 @@ instructions still apply.
 - SearXNG, Firecrawl (self-hosted) and Crawl4AI are admin-configured servers: their address
   follows the AI model servers' policy (`app/utils/model_egress.py`). Link-local and metadata
   addresses are always refused; private ones only with `PIPESHUB_BLOCK_PRIVATE_ADDRESSES` on.
+- Page fetches (`fetch_url`, images, the Web and RSS connectors) never use an environment proxy by
+  default: each hop connects to the address that was checked. `PIPESHUB_WEB_FETCH_VIA_PROXY=true`
+  sends them through `HTTP(S)_PROXY` (honouring `NO_PROXY`) instead, verified against
+  `SSL_CERT_FILE` / `REQUESTS_CA_BUNDLE` / `CURL_CA_BUNDLE` (`app/utils/web_fetch_proxy.py`). An
+  address resolvable here is still checked first; a name only the proxy resolves is left to it.
 - Only admins see a provider's server address. The provider list members read (the agent
   builder uses it) masks `baseUrl` along with the API key.
 - Docker Compose ships both as opt-in profiles in `deployment/docker-compose/docker-compose.yml`.

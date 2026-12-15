@@ -871,10 +871,10 @@ describe('UserAccountController sign-in flow', () => {
   describe('refreshing an access token', () => {
     const issuedAt = Math.floor(Date.now() / 1000) - 3600;
 
-    function refreshReq(): AuthenticatedServiceRequest {
+    function refreshReq(sst: number | null = issuedAt * 1000): AuthenticatedServiceRequest {
       // A token from before rotation (no family): the refresh adopts it (ADR-WEB-02 D9).
       return fakeRequest({
-        tokenPayload: { userId: alice._id, orgId, iat: issuedAt, exp: issuedAt + 86_400 },
+        tokenPayload: { userId: alice._id, orgId, iat: issuedAt, exp: issuedAt + 86_400, ...(sst === null ? {} : { sst }) },
         verifiedToken: `pre-rotation-refresh-${Math.random()}`,
         ip: '10.0.0.1',
       });
@@ -967,21 +967,52 @@ describe('UserAccountController sign-in flow', () => {
       expect(res.body).to.be.undefined;
     });
 
-    it('keeps the one-second allowance for a sign-out in the second the token was issued', async () => {
-      stubLatestInvalidation({ createdAt: new Date(issuedAt * 1000 + 500), activityType: 'LOGOUT' });
-      iamService.getUserById.resolves({ statusCode: 200, data: { ...alice } });
-      credentialsByUser[alice._id] = credentialsDoc({ userId: alice._id, orgId });
+    // A session ends when anything that ends sessions has a time at or after its start: no allowance for any event.
+    it('refuses a refresh token whose session began before a sign-out, however soon after the start it came', async () => {
+      stubLatestInvalidation({ createdAt: new Date(issuedAt * 1000 + 1), activityType: 'LOGOUT' });
       const res = makeRes();
       const next = sinon.stub();
 
       await controller.getAccessTokenFromRefreshToken(refreshReq(), fakeResponse(res), next);
 
-      expect(next.called).to.be.false;
-      expect(res.body?.accessToken).to.be.a('string');
+      expect(next.firstCall.args[0]).to.be.instanceOf(UnauthorizedError);
+      expect(iamService.getUserById.called).to.be.false;
+      expect(res.body).to.be.undefined;
+    });
+
+    it('refuses a refresh token that does not say when its session began, with no event at all', async () => {
+      stubLatestInvalidation(null);
+      const res = makeRes();
+      const next = sinon.stub();
+
+      await controller.getAccessTokenFromRefreshToken(refreshReq(null), fakeResponse(res), next);
+
+      expect(next.firstCall.args[0]).to.be.instanceOf(UnauthorizedError);
+      expect(iamService.getUserById.called).to.be.false;
+    });
+
+    it('lets a session that began after the sign-out through the session check', async () => {
+      stubLatestInvalidation({ createdAt: new Date(issuedAt * 1000 + 500), activityType: 'LOGOUT' });
+
+      await (controller as any).refuseIfSessionEnded(alice._id, orgId, issuedAt * 1000 + 501);
     });
 
     // The lookup goes through the real IAM client, so a deleted account reaches
     // the controller the way production sees it: an axios error for the 404.
+    // The access token a refresh mints keeps the refresh token's session start, so a sign-out that lands while the refresh
+    // runs still ends it: a fresh start would be later than the sign-out and the session would outlive it.
+    it('the minted access token carries the refresh token session start, not the mint time', async () => {
+      stubLatestInvalidation(null);
+      iamService.getUserById.resolves({ statusCode: 200, data: { ...alice } });
+      credentialsByUser[alice._id] = credentialsDoc({ userId: alice._id, orgId });
+      const res = makeRes();
+      const next = sinon.stub();
+      await controller.getAccessTokenFromRefreshToken(refreshReq(), fakeResponse(res), next);
+      expect(next.called, String(next.firstCall?.args[0])).to.be.false;
+      const claims = jwt.decode(String(res.body?.accessToken)) as { sst?: number };
+      expect(claims.sst).to.equal(issuedAt * 1000);
+    });
+
     describe('when the account lookup is the real IAM client', () => {
       beforeEach(() => {
         const realIam = new IamService(
@@ -1251,7 +1282,9 @@ describe('UserAccountController sign-in flow', () => {
         next,
       );
 
-      expect(next.firstCall.args[0]).to.be.instanceOf(UnauthorizedError);
+      // The caller is signed in, so the refusal is about the form, not the session: no 401.
+      expect(next.firstCall.args[0]).to.be.instanceOf(BadRequestError);
+      expect(next.firstCall.args[0]).to.not.be.instanceOf(UnauthorizedError);
       expect(credentialsByUser[alice._id]?.hashedPassword).to.equal(before);
     });
   });
@@ -1294,6 +1327,8 @@ describe('UserAccountController sign-in flow', () => {
   describe('resetting a password while signed in', () => {
     it('refuses to issue a new token when the account is gone after the change', async () => {
       await givePassword(alice);
+      // Nothing has ended this session (the check that it has not is the point of the tests in logout.revocation.test.ts).
+      sinon.stub(UserActivities, 'findOne').returns({ sort: sinon.stub().returnsThis(), lean: sinon.stub().returnsThis(), exec: sinon.stub().resolves(null) } as never);
       iamService.getUserById.resolves({ statusCode: 404, data: null });
       const res = makeRes();
       const next = sinon.stub();
@@ -1301,7 +1336,7 @@ describe('UserAccountController sign-in flow', () => {
       await controller.resetPassword(
         fakeRequest({
           body: { currentPassword: PASSWORD, newPassword: 'Brand-New-Pass-7!' },
-          user: { userId: alice._id, orgId },
+          user: { userId: alice._id, orgId, sst: Date.now() - 60_000 },
           ip: '1.1.1.1',
         }),
         fakeResponse(res),

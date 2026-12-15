@@ -181,7 +181,8 @@ def _rows(cls: Callable[..., T], entries: Iterable[object], names: tuple[str, ..
 def world_from_data(data: Data) -> World:
     _check_keys(data, (*_WORLD_KEYS, "name", "comment"), "world")
     return World(
-        principals=tuple(_from_fields(Principal, p, "principal") for p in data.get("principals", ())),  # type: ignore[attr-defined]
+        principals=tuple(_from_fields(Principal, {**p, **({"member_of": tuple(p["member_of"])} if "member_of" in p else {})}, "principal")  # type: ignore[arg-type]
+                         for p in data.get("principals", ())),  # type: ignore[attr-defined]
         nodes=tuple(_node(n) for n in data.get("nodes", ())),  # type: ignore[attr-defined]
         grants=_rows(Grant, data.get("grants", ()), ("grantee", "node", "type", "role")),  # type: ignore[arg-type]
         memberships=_rows(Membership, data.get("memberships", ()), ("member", "group", "type", "edge")),  # type: ignore[arg-type]
@@ -199,7 +200,7 @@ def validate_world(w: World, where: str) -> None:
     known = nodes | principals | {ORG_ID}
     refs: list[str] = []
     for n in w.nodes:
-        refs += [p.id for p in n.parents] + list(n.inherits) + list(n.belongs)
+        refs += [p.id for p in n.parents] + list(n.inherits) + list(n.belongs) + ([n.created_by] if n.created_by else [])
     refs += [x for g in w.grants for x in (g.grantee, g.node)]
     refs += [x for m in w.memberships for x in (m.member, m.group)]
     refs += [x for g in w.gates for x in (g.who, g.app)]

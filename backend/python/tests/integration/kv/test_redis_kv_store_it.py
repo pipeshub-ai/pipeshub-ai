@@ -5,7 +5,7 @@ and event loop). ``tests/unit/services/redis/test_kv_store_contract.py`` runs th
 
 Needs Docker, and skips when REDIS_IT_HOST is unset:
 
-  docker compose -f deployment/docker-compose/docker-compose.integration.kv.yml up -d --wait redis-kv-it
+  docker compose -f deployment/docker-compose/integration/docker-compose.integration.kv.yml up -d --wait redis-kv-it
   cd backend/python && REDIS_IT_HOST=localhost REDIS_IT_PORT=6390 \
     pytest tests/integration/kv/test_redis_kv_store_it.py -m integration
 

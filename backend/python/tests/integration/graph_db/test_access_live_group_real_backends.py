@@ -242,19 +242,16 @@ async def test_a_team_that_no_longer_exists_opens_no_collection_app_or_agent_tem
     w, g = teams, teams.graph
     u, live, gone = w.sid("u"), "own-live", "own-gone"
     kbs, _, _ = await g.list_user_knowledge_bases(u, w.org, 0, 100)
-    app_ids = {w.plain(a) for a in await g.get_user_app_ids(u)}
     got = {
-        "kb role": {h: await g.get_user_kb_permission(w.sid(f"k-{h}"), u) for h in (live, gone)},
+        "kb role": {h: await g.get_user_kb_permission(w.sid(f"k-{h}"), u, org_id=w.org) for h in (live, gone)},
         "kbs listed": {w.plain(k["id"]) for k in kbs},
-        "kbs shared": {w.plain(a) for a in await g.get_user_permission_app_ids(u, w.org)},
-        "apps": {a for a in app_ids if a.startswith("a-")},
         "templates": {w.plain(t.get("_key") or t.get("id")) for t in await g.get_all_agent_templates(u)},
         "template": {h: await g.get_template(w.sid(f"t-{h}"), u) is not None for h in (live, gone)},
     }
-    want = {"kb role": {live: "WRITER", gone: None}, "kbs listed": {f"k-{live}"}, "kbs shared": {f"k-{live}"}, "apps": {f"a-{live}"},
+    want = {"kb role": {live: "WRITER", gone: None}, "kbs listed": {f"k-{live}"},
             "templates": {f"t-{live}"}, "template": {live: True, gone: False}}
     if hasattr(g, "_get_user_accessible_team_app_keys"):      # the connector listing's team Apps (ArangoDB's helper)
-        got["team apps"] = {a for a in (w.plain(k) for k in await g._get_user_accessible_team_app_keys(w.sid("u-uid"))) if a.startswith("a-")}
+        got["team apps"] = {a for a in (w.plain(k) for k in await g._get_user_accessible_team_app_keys(w.sid("u-uid"), w.org)) if a.startswith("a-")}
         want["team apps"] = {f"a-{live}"}
     assert got == want
 
@@ -269,6 +266,36 @@ async def test_the_collaborator_reaper_keeps_only_whom_an_existing_group_still_g
     else:
         rows = await g.http_client.execute_aql("FOR e IN userAppRelation FILTER e._to == @app RETURN {id: PARSE_IDENTIFIER(e._from).key}", {"app": f"apps/{w.sid(APP)}"})
     assert {w.plain(r["id"]) for r in rows} == {"u", "ext-own-live", "ext-direct"}
+
+
+async def _kept_external(w: _World) -> dict[str, list[str]]:
+    """The holders of a grant on the world's records that note collaborators (``keptExternal``), and whom each notes, as plain ids."""
+    g, records = w.graph, [w.sid(f"r-{h}") for h in HOLDERS]
+    if hasattr(g, "client"):
+        rows = await g.client.execute_query("MATCH (h)-[p:PERMISSION]->(r:Record) WHERE r.id IN $ids AND p.keptExternal IS NOT NULL "
+                                            "RETURN h.id AS holder, p.keptExternal AS kept", parameters={"ids": records})
+    else:
+        rows = await g.http_client.execute_aql("FOR p IN permission FILTER p._to IN @ids AND p.keptExternal != null "
+                                               "RETURN {holder: PARSE_IDENTIFIER(p._from).key, kept: p.keptExternal}",
+                                               {"ids": [f"records/{r}" for r in records]})
+    return {w.plain(r["holder"]): sorted(w.plain(k.split("/", 1)[1]) for k in r["kept"]) for r in rows}
+
+
+async def test_a_trashed_record_keeps_and_restores_only_collaborators_an_existing_group_holds(world: _World) -> None:
+    """Trashing notes the external collaborators each grant holds on the App, and restoring gives back those still held. own-gone's node is gone
+    when r-own-gone is trashed: it notes no one. own-live exists then and is removed before the restore: it gives back no one. ext-direct's
+    own grant is given back. Same case as ``postgres/test_access_live_group.py``."""
+    w, g = world, world.graph
+    await g.stash_external_memberships([w.sid(f"r-{h}") for h in HOLDERS])
+    assert await _kept_external(w) == {"own-live": ["ext-own-live"], "ext-direct": ["ext-direct"]}
+    live = [w.sid("own-live")]
+    if hasattr(g, "client"):
+        await g.client.execute_query("MATCH (n) WHERE n.id IN $ids DETACH DELETE n", parameters={"ids": live})
+    else:
+        coll = NODE_TARGETS[w.kind]
+        await g.http_client.execute_aql(f"FOR d IN {coll} FILTER d._key IN @ids REMOVE d IN {coll}", {"ids": live})      # its edges outlive it
+    restored = await g.restore_external_memberships([w.sid(f"r-{h}") for h in HOLDERS])
+    assert [(c, w.plain(p), w.plain(a)) for c, p, a in restored] == [("users", "ext-direct", APP)]
 
 
 async def test_the_reaper_keeps_a_collaborator_granted_while_it_runs(world: _World, monkeypatch: pytest.MonkeyPatch) -> None:

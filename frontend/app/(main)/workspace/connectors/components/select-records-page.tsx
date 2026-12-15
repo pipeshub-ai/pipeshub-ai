@@ -1,10 +1,10 @@
 'use client';
 
+import { ListRowsSkeleton } from '@/app/components/data-display/page-skeletons';
 import React, { useState, useMemo } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Flex, Text, Box, Button, Checkbox, TextField, IconButton } from '@radix-ui/themes';
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
-import { LottieLoader } from '@/app/components/ui/lottie-loader';
 import { useConnectorsStore } from '../store';
 
 // ========================================
@@ -134,9 +134,7 @@ export function SelectRecordsPage() {
         }}
       >
         {isLoadingRecords ? (
-          <Flex align="center" justify="center" style={{ padding: 32 }}>
-            <LottieLoader variant="loader" size={48} showLabel label={t('workspace.connectors.selectRecords.loading')} />
-          </Flex>
+          <ListRowsSkeleton label={t('workspace.connectors.selectRecords.loading')} />
         ) : filteredRecords.length === 0 ? (
           <Flex align="center" justify="center" style={{ padding: 32 }}>
             <Text size="2" style={{ color: 'var(--gray-11)' }}>

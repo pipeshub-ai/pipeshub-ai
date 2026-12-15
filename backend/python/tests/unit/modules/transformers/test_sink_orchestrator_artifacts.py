@@ -82,6 +82,7 @@ class Graph:
         self.provider = AsyncMock()
         self.provider.get_document = AsyncMock(side_effect=self._get)
         self.provider.batch_update_nodes = AsyncMock(return_value=True)
+        self.provider.update_node_fields_if = AsyncMock(return_value=True)
         self.provider.update_node_fields_if_match = AsyncMock(side_effect=self._cas)
         self.race_lost = False
 
@@ -315,7 +316,7 @@ class TestWhenItWrites:
             await _index(orch, TransformContext(record=_record()))
 
         orch.vector_store.apply.assert_awaited_once()
-        assert graph.provider.batch_update_nodes.await_args.args[0][0]["indexingStatus"] == "COMPLETED"
+        assert graph.provider.update_node_fields_if.await_args.args[2]["indexingStatus"] == "COMPLETED"
         counted.assert_called_once_with("failed")
         assert "not written" in caplog.text and SIGNATURE not in caplog.text
         graph.provider.update_node_fields_if_match.assert_not_awaited()
@@ -435,7 +436,7 @@ class TestTicketProperties:
         await _index(orch, TransformContext(record=_record()))
 
         assert orch.artifact_writer.write_revision.await_args.kwargs["properties"] is None
-        assert graph.provider.batch_update_nodes.await_args.args[0][0]["indexingStatus"] == "COMPLETED"
+        assert graph.provider.update_node_fields_if.await_args.args[2]["indexingStatus"] == "COMPLETED"
 
 
 class TestRevisionPointer:
@@ -577,7 +578,7 @@ class TestRevisionPointer:
 
         await _index(_orchestrator(graph), TransformContext(record=_record()))
 
-        assert graph.provider.batch_update_nodes.await_args.args[0][0]["indexingStatus"] == "COMPLETED"
+        assert graph.provider.update_node_fields_if.await_args.args[2]["indexingStatus"] == "COMPLETED"
 
 
 @pytest.fixture
@@ -631,7 +632,7 @@ async def test_storage_without_a_set_per_write_indexes_the_record_and_leaves_the
 
     orch.blob_storage.apply.assert_awaited_once()
     orch.vector_store.apply.assert_awaited_once()
-    assert graph.provider.batch_update_nodes.await_args.args[0][0]["indexingStatus"] == "COMPLETED"
+    assert graph.provider.update_node_fields_if.await_args.args[2]["indexingStatus"] == "COMPLETED"
     assert storage.puts == {} and len(storage.presign_calls) == 1
     counted.assert_called_once_with("unavailable")
     graph.provider.update_node_fields_if_match.assert_not_awaited()

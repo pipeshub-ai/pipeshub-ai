@@ -766,6 +766,15 @@ export const TOOL_DISPLAY = deepFreeze<ToolDisplay>({
     },
     {
       "tools": [
+        "forget_memory",
+        "memory__forget_memory"
+      ],
+      "key": "forgetMemory",
+      "present": "Forgetting a memory",
+      "past": "Forgot a memory"
+    },
+    {
+      "tools": [
         "load_skill"
       ],
       "key": "loadSkill",

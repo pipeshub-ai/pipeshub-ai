@@ -105,6 +105,7 @@ def make_collection_registry(collection_name: str = "records") -> MagicMock:
     registry.strategy_name = "single"
     registry.resolve_write_collection = MagicMock(return_value=collection_name)
     registry.ensure_collection = AsyncMock(return_value=collection_name)
+    registry.check_writer_model = AsyncMock()
     registry.resolve_for_query = AsyncMock(return_value=[collection_name])
     registry.delete_collection = AsyncMock()
     registry.recreate_records_collections = AsyncMock(return_value=[collection_name])

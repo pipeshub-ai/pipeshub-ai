@@ -1,22 +1,29 @@
 import { expect } from 'chai'
+import sinon from 'sinon'
 import { MongoClient } from 'mongodb'
 import {
-  ACTIVE_FENCE_TRUST_MS, FENCE_COLLECTION, FENCE_WAIT_QUEUE_MS, fenceClientOptions, fenceCutoverWaitMs, fenceSendMs, setFenceTrustMsForTests, FENCED_WRITE_COMMENT, FENCE_VISIBLE_MS, isFencedWriteComment, FENCE_READ_DEADLINE_MS, WRITE_TIMEOUT_MS, assertMongoWritable, forgetFenceCache, installMongoFence,
+  ACTIVE_FENCE_TRUST_MS, APP_MONGO_DEFAULT_OPTIONS, DRIVER_MAX_BACKOFF_MS, FENCE_COLLECTION, FENCE_WAIT_QUEUE_MS, fenceClientOptions, fenceCutoverWaitMs, fenceSendMs, setFenceTrustMsForTests, FENCED_WRITE_COMMENT, FENCE_VISIBLE_MS, isFencedWriteComment, FENCE_READ_DEADLINE_MS, WRITE_TIMEOUT_MS, assertMongoWritable, forgetFenceCache, installMongoFence,
 } from '../../../src/libs/repositories/fence'
 import { DocStoreFencedError, DocStoreReadOnlyError } from '../../../src/libs/repositories/errors'
 import { ServiceUnavailableError } from '../../../src/libs/errors/http.errors'
 
-type Fence = { mode?: string } | null | Error
+type Fence = { mode?: string } | null | Error | 'stalled'
 
 /** A stand-in for the driver's Collection: records what reaches the "server". */
+const signals: AbortSignal[] = []
+const readSignals: AbortSignal[] = []
 function makeCollectionClass(state: { fence: Fence; log: unknown[][] }) {
   class Col {
     s = {
       db: {
         collection: (name: string) => ({
-          findOne: async (filter: object, options: object) => {
-            state.log.push(['fence-read', name, filter, options])
+          findOne: async (filter: object, options: { signal: AbortSignal }) => {
+            const { signal } = options
+            readSignals.push(signal)
+            state.log.push(['fence-read', name, filter, { ...options, signal: 'deadline' }])
             if (state.fence instanceof Error) throw state.fence
+            // as the driver does: a read that gets no answer settles only when its signal aborts
+            if (state.fence === 'stalled') return new Promise<never>((_, reject) => { signal.addEventListener('abort', () => { reject(signal.reason as Error) }) })
             return state.fence
           },
         }),
@@ -27,7 +34,7 @@ function makeCollectionClass(state: { fence: Fence; log: unknown[][] }) {
   }
   const proto = Col.prototype as unknown as Record<string, unknown>
   for (const m of ['insertOne', 'insertMany', 'bulkWrite', 'updateOne', 'updateMany', 'replaceOne', 'deleteOne', 'deleteMany', 'findOneAndDelete', 'findOneAndReplace', 'findOneAndUpdate', 'drop', 'rename'])
-    proto[m] = async (...args: unknown[]) => { state.log.push([m, ...args]); return 'ok' }
+    proto[m] = async (...args: unknown[]) => { state.log.push([m, ...args.map((a) => { const s = (a as { signal?: unknown } | undefined)?.signal; if (!(s instanceof AbortSignal)) return a; signals.push(s); return { ...(a as object), signal: 'deadline' } })]); return 'ok' }
   return Col as typeof Col & { prototype: { insertOne(d: object, o?: object): Promise<string>; updateOne(f: object, u: object, o?: object): Promise<string>; deleteMany(f?: object, o?: object): Promise<string> } }
 }
 
@@ -51,13 +58,58 @@ describe('Mongo store fence', () => {
     return { state, c: new Col('things') }
   }
 
-  it('reads the fence from the primary with a 2 s deadline, then (while moving) writes with timeoutMS 5000', async () => {
+  it('reads the fence from the primary with a 2 s deadline, then (while moving) writes with maxTimeMS 5000', async () => {
     const { state, c } = setup({ mode: 'draining' })
     await c.insertOne({ a: 1 })
-    expect(state.log[0]).to.deep.equal(['fence-read', FENCE_COLLECTION, { _id: 'fence' }, { readPreference: 'primary', timeoutMS: FENCE_READ_DEADLINE_MS }])
-    expect(state.log[1]).to.deep.equal(['insertOne', { a: 1 }, { comment: { tag: FENCED_WRITE_COMMENT }, timeoutMS: WRITE_TIMEOUT_MS }])
+    expect(state.log[0]).to.deep.equal(['fence-read', FENCE_COLLECTION, { _id: 'fence' }, { readPreference: 'primary', maxTimeMS: FENCE_READ_DEADLINE_MS, signal: 'deadline' }])
+    expect(state.log[1]).to.deep.equal(['insertOne', { a: 1 }, { comment: { tag: FENCED_WRITE_COMMENT }, maxTimeMS: WRITE_TIMEOUT_MS, signal: 'deadline' }])
     expect(FENCE_READ_DEADLINE_MS).to.equal(2000)
     expect(WRITE_TIMEOUT_MS).to.equal(5000)
+  })
+
+  it('a fence read that gets no answer is aborted at 2 s, so it gives its connection back, and the write is refused (the driver ignores timeoutMS from 7.8)', async () => {
+    const clock = sinon.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    try {
+      const { state, c } = setup('stalled')
+      readSignals.length = 0
+      const write = c.insertOne({ a: 1 }).then(() => undefined, (e: unknown) => e)
+      await Promise.resolve()
+      const signal = readSignals[0]!
+      clock.tick(FENCE_READ_DEADLINE_MS - 1)
+      expect(signal.aborted).to.equal(false)
+      clock.tick(1)
+      expect(signal.aborted).to.equal(true)
+      expect((signal.reason as Error).name).to.equal('MongoOperationTimeoutError')
+      expect(await write).to.be.instanceOf(ServiceUnavailableError)
+      expect(state.log.map((l) => l[0])).to.deep.equal(['fence-read'])
+    } finally {
+      clock.restore()
+    }
+  })
+
+  it('a draining write that never settles is aborted at 5 s, wherever it waits in the driver; the caller own signal still aborts it', async () => {
+    const clock = sinon.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    try {
+      const { c } = setup({ mode: 'draining' })
+      signals.length = 0
+      await c.insertOne({ a: 1 })
+      const signal = signals[0]!
+      clock.tick(WRITE_TIMEOUT_MS - 1)
+      expect(signal.aborted).to.equal(false)
+      clock.tick(1)
+      expect(signal.aborted).to.equal(true)
+      expect((signal.reason as Error).name).to.equal('MongoOperationTimeoutError')
+      const caller = new AbortController()
+      await c.insertOne({ a: 2 }, { signal: caller.signal })
+      caller.abort(new Error('caller gave up'))
+      expect(signals[1]!.aborted).to.equal(true)
+      const active = setup({ mode: 'active' })
+      signals.length = 0
+      await active.c.insertOne({ a: 3 })
+      expect(signals).to.deep.equal([])
+    } finally {
+      clock.restore()
+    }
   })
 
   it('an active store puts no deadline on any write (a long updateMany is not cut short); a store being moved does; both tag the write', async () => {
@@ -69,7 +121,7 @@ describe('Mongo store fence', () => {
     expect(active.state.log.filter((l) => l[0] !== 'fence-read')).to.deep.equal([['updateMany', {}, { $set: { b: 1 } }, tag], ['deleteMany', {}, tag], ['bulkWrite', [], tag]])
     const moving = setup({ mode: 'draining' })
     await moving.c.updateMany({}, { $set: { b: 1 } })
-    expect(moving.state.log[1]).to.deep.equal(['updateMany', {}, { $set: { b: 1 } }, { ...tag, timeoutMS: 5000 }])
+    expect(moving.state.log[1]).to.deep.equal(['updateMany', {}, { $set: { b: 1 } }, { ...tag, maxTimeMS: 5000, signal: 'deadline' }])
   })
 
   it('tags a write inside a transaction, and whatever kind of comment the caller passed (none, string, object)', async () => {
@@ -101,21 +153,34 @@ describe('Mongo store fence', () => {
     expect(active.state.log.some((l) => l[0] === 'drop')).to.equal(true)
   })
 
-  it('while armed the client changes only the wait queue bound and names its connections; off, it adds nothing', () => {
-    expect(fenceClientOptions()).to.deep.equal({ waitQueueTimeoutMS: FENCE_WAIT_QUEUE_MS, appName: 'pipeshub-fenced' })
+  it('while armed the client bounds the wait queue, makes no overload retries and names its connections; off, it adds nothing', () => {
+    expect(fenceClientOptions()).to.deep.equal({ waitQueueTimeoutMS: FENCE_WAIT_QUEUE_MS, maxAdaptiveRetries: 0, appName: 'pipeshub-fenced' })
     process.env.DOC_STORE_FENCE = 'off'
     try { expect(fenceClientOptions()).to.deep.equal({}) } finally { process.env.DOC_STORE_FENCE = 'on' }
   })
 
-  it('the cutover wait is the visibility window plus the pre-send waits, twice with a retry, from the options the client really resolved', () => {
-    const mongoOptions = new MongoClient('mongodb://localhost:27017', { serverSelectionTimeoutMS: 5000, ...fenceClientOptions() }).options
-    expect(mongoOptions.connectTimeoutMS).to.equal(30000) // driver default, as MongoService leaves it
+  it('the cutover wait is the visibility window plus what the armed application client can hold a write, from its resolved options', () => {
+    const mongoOptions = new MongoClient('mongodb://localhost:27017', { ...APP_MONGO_DEFAULT_OPTIONS, ...fenceClientOptions() }).options
     expect(mongoOptions.retryWrites).to.equal(true)
-    expect(fenceSendMs(mongoOptions)).to.equal(2 * (30000 + 30000 + 5000))
-    expect(fenceCutoverWaitMs(mongoOptions)).to.equal(FENCE_VISIBLE_MS + 130000)
-    expect(fenceCutoverWaitMs({ ...mongoOptions, retryWrites: false })).to.equal(FENCE_VISIBLE_MS + 65000)
+    // two attempts of 5 s selection + 10 s wait queue, and the 45 s a sent first attempt can take to fail
+    expect(fenceSendMs(mongoOptions)).to.equal(2 * (5000 + 10000) + 45000)
+    expect(fenceCutoverWaitMs(mongoOptions)).to.equal(77_500)
+    expect(fenceCutoverWaitMs({ ...mongoOptions, retryWrites: false })).to.equal(FENCE_VISIBLE_MS + 15000)
     // unarmed: the wait queue is unbounded, so is the send time
     expect(fenceSendMs(new MongoClient('mongodb://localhost:27017').options)).to.equal(Infinity)
+  })
+
+  it('the send bound follows the driver: opening a connection is inside the wait queue, a retry can follow a sent attempt by the socket timeout, overload retries add attempts and backoff', () => {
+    const o = { waitQueueTimeoutMS: 10000, serverSelectionTimeoutMS: 5000, socketTimeoutMS: 45000, retryWrites: true, maxAdaptiveRetries: 0 }
+    expect(fenceSendMs({ ...o, connectTimeoutMS: 30000 } as typeof o)).to.equal(2 * 15000 + 45000)
+    // the driver's default of 2 overload retries: 3 attempts, each retry after a sent attempt and a backoff
+    expect(fenceSendMs({ ...o, maxAdaptiveRetries: 2 })).to.equal(3 * 15000 + 2 * (45000 + DRIVER_MAX_BACKOFF_MS))
+    expect(fenceSendMs({ ...o, retryWrites: false, maxAdaptiveRetries: 2 })).to.equal(15000)
+    // an unbounded wait that counts gives no bound; a missing option gives none either (NaN), never a short one
+    expect(fenceSendMs({ ...o, socketTimeoutMS: 0 })).to.equal(Infinity)
+    expect(fenceSendMs({ ...o, socketTimeoutMS: 0, retryWrites: false })).to.equal(15000)
+    expect(fenceSendMs({ ...o, serverSelectionTimeoutMS: 0 })).to.equal(Infinity)
+    expect(Number.isFinite(fenceSendMs({ ...o, maxAdaptiveRetries: undefined } as unknown as typeof o))).to.equal(false)
   })
 
   it('the cutover waits the read deadline + trust window before it looks for tagged writes', () => {
@@ -174,9 +239,9 @@ describe('Mongo store fence', () => {
   it('keeps the options the caller passed and a timeout it set; skips the deadline inside a transaction (while the store is being moved)', async () => {
     const { state, c } = setup({ mode: 'draining' })
     await c.insertOne({}, { ordered: false })
-    expect(state.log[1]?.[2]).to.deep.equal({ ordered: false, comment: { tag: FENCED_WRITE_COMMENT }, timeoutMS: 5000 })
-    await c.insertOne({}, { timeoutMS: 100 })
-    expect(state.log[3]?.[2]).to.deep.equal({ timeoutMS: 100, comment: { tag: FENCED_WRITE_COMMENT } })
+    expect(state.log[1]?.[2]).to.deep.equal({ ordered: false, comment: { tag: FENCED_WRITE_COMMENT }, maxTimeMS: 5000, signal: 'deadline' })
+    await c.insertOne({}, { maxTimeMS: 100 })
+    expect(state.log[3]?.[2]).to.deep.equal({ maxTimeMS: 100, comment: { tag: FENCED_WRITE_COMMENT } })
     const session = { inTransaction: () => true }
     await c.insertOne({}, { session })
     expect(state.log[5]?.[2]).to.deep.equal({ session, comment: { tag: FENCED_WRITE_COMMENT } })
@@ -185,7 +250,7 @@ describe('Mongo store fence', () => {
   it('pads omitted arguments so the options land in place (deleteMany())', async () => {
     const { state, c } = setup({ mode: 'draining' })
     await c.deleteMany()
-    expect(state.log[1]).to.deep.equal(['deleteMany', undefined, { comment: { tag: FENCED_WRITE_COMMENT }, timeoutMS: 5000 }])
+    expect(state.log[1]).to.deep.equal(['deleteMany', undefined, { comment: { tag: FENCED_WRITE_COMMENT }, maxTimeMS: 5000, signal: 'deadline' }])
   })
 
   it('refuses every write while read-only, and answers a retired store with the fenced error; nothing is written', async () => {

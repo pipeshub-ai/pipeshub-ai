@@ -25,6 +25,7 @@ from typing import TYPE_CHECKING, Any
 from urllib.parse import quote
 
 import requests
+from app.connectors.sources.microsoft.common.exchange_admin import ExchangeAdminClient
 from app.connectors.sources.microsoft.common.outlook_constants import OutlookAPIFields
 from app.connectors.sources.microsoft.common.outlook_folders import prefer_immutable_ids
 from app.sources.client.microsoft.microsoft import (
@@ -95,6 +96,23 @@ class OutlookSourceHelper:
         self.users_ds = UsersGroupsDataSource(self._graph_client)
         self._service_client = self._graph_client.get_client().get_ms_graph_service_client()
         self.adapter = self._service_client.request_adapter
+        self._tenant_id = tenant_id
+
+    async def has_exchange_access(self) -> bool:
+        """Whether the app may read Exchange Online (Exchange.ManageAsApp), which shared mailboxes need."""
+        exchange = ExchangeAdminClient(self._graph_client.get_client().credential, self._tenant_id)
+        try:
+            return await exchange.has_app_access()
+        finally:
+            await exchange.close()
+
+    async def shared_mailbox_addresses(self) -> list[str]:
+        """The addresses of every shared mailbox in the tenant."""
+        exchange = ExchangeAdminClient(self._graph_client.get_client().credential, self._tenant_id)
+        try:
+            return [mailbox.address for mailbox in await exchange.shared_mailboxes()]
+        finally:
+            await exchange.close()
 
     async def close(self) -> None:
         try:

@@ -604,6 +604,21 @@ def test_no_shipped_table_uses_the_lineage_class():
     assert found == [], f"these revisions register the lineage class: {found}"
 
 
+def test_each_advisory_lock_class_is_registered_under_one_name():
+    import re
+
+    from db.lib import upkeep
+    versions = Path(__file__).resolve().parents[1] / "versions"
+    names: dict[int, set[str]] = {}
+    for p in versions.rglob("*.sql"):
+        text = p.read_text(encoding="utf-8")
+        if "lock_keys" in text:
+            for cls, name in re.findall(r"\(\s*(7\d{3}),\s*'([a-z_]+)'", text):
+                names.setdefault(int(cls), set()).add(name)
+    assert {c: n for c, n in names.items() if len(n) > 1} == {}
+    assert names[upkeep.COLLECTION_LOCK] == {"retrieval_collection_purge"}
+
+
 def test_the_catalog_check_runs_with_jit_off():
     # with JIT built in (the Debian/pgdg packages) the big catalog views compile for 10-30 s and save nothing
     import inspect

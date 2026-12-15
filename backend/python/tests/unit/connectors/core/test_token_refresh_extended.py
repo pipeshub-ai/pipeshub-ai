@@ -16,6 +16,18 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 
 
+@pytest.fixture(autouse=True)
+def _refresh_lock_stays_held(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The config mocks here keep no lock key, so the shared refresh lock would read as lost before every save. The lock
+    itself is tested in tests/unit/utils/test_cluster_refresh_lock.py and test_refresh_persist_guards.py."""
+    from app.utils.cluster_refresh_lock import HeldLock
+
+    async def held(_self: HeldLock) -> bool:
+        return True
+
+    monkeypatch.setattr(HeldLock, "held", held)
+
+
 def _make_service():
     """Create a TokenRefreshService with mocked dependencies."""
     from app.connectors.core.base.token_service.token_refresh_service import (
@@ -366,11 +378,11 @@ class TestRefreshAllTokens:
             mock_internal.assert_awaited_once()
 
 
-from app.connectors.core.base.token_service.token_refresh_service import (  # noqa: E402
-    MAX_REFRESH_TOKEN_INVALID_FAILURES,
-)
 from app.connectors.core.base.token_service.oauth_service import (  # noqa: E402
     RefreshTokenInvalidError,
+)
+from app.connectors.core.base.token_service.token_refresh_service import (  # noqa: E402
+    MAX_REFRESH_TOKEN_INVALID_FAILURES,
 )
 
 
@@ -384,6 +396,8 @@ class TestConcurrentRefreshRace:
     def _rotating_config_service(store):
         """Config service whose stored credentials rotate on every set_config."""
         cs = MagicMock()
+        cs.create_config_if_absent = AsyncMock(return_value=True)  # the shared refresh lock, free
+        cs.delete_config = AsyncMock(return_value=True)
 
         async def _get(key, **_kwargs):
             return {
@@ -416,7 +430,7 @@ class TestConcurrentRefreshRace:
 
         calls = []
 
-        async def _refresh(used_token):
+        async def _refresh(used_token, **_kwargs):
             calls.append(used_token)
             if used_token != store["credentials"]["refresh_token"]:
                 raise RefreshTokenInvalidError("refresh token is invalid")

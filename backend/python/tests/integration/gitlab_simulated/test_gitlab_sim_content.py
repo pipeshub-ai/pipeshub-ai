@@ -30,6 +30,33 @@ async def test_merge_request_content_has_description_comments_commits_and_diffs(
         assert part in text, part
 
 
+@pytest.mark.behaviour(x_total_cap=100)
+async def test_large_merge_requests_are_capped(world, org) -> None:
+    """450 commits (no x-total, as on a huge MR) and 350 files: the newest 250 commits, 300 diffs, the rest named."""
+    gl, p = world.gl, org["project"]
+    from tests.integration.gitlab_simulated.glsim.model import Commit
+    from tests.integration.gitlab_simulated.glsim.server import diff_entry
+    mr = gl.add_mr(p, "Big", author=org["dev"], description="a very large change",
+                   files=[diff_entry(f"d/f{i}.py", f"d/f{i}.py", b"a = 1\n", f"a = {i}\n".encode()) for i in range(350)])
+    shas = [f"{i:040x}" for i in range(450)]
+    for i, sha in enumerate(shas):
+        p.commits[sha] = Commit(sha, p.tree(), [], gl.clock.tick(), f"change-{i}")
+    mr.commits = shas                                       # newest first
+    await world.sync()
+    since = len(gl.calls)
+    text = await world.stream_text(str(mr.id))
+
+    calls = world.api_calls(since=since)
+    commit_calls = [c for c in calls if c.path.endswith(f"/merge_requests/{mr.iid}/commits")]
+    diff_calls = [c for c in calls if c.path.endswith(f"/merge_requests/{mr.iid}/diffs")]
+    assert len(commit_calls) == 3 and {c.query["per_page"] for c in commit_calls} == {"100"}
+    assert len(diff_calls) == 18 and {c.query["per_page"] for c in diff_calls} == {"20"} and not [c for c in calls if c.path.endswith("/changes")]
+    assert "change-0" in text and "change-249" in text and "change-250" not in text
+    assert "has more than 250 commits" in text
+    assert "a = 299" in text and "a = 300" not in text
+    assert "Diff not indexed: 50 more files" in text and "d/f349.py" in text
+
+
 async def test_code_file_streams_the_synced_content(world, org) -> None:
     p = org["project"]
     await world.sync()

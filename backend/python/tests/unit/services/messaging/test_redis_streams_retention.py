@@ -12,6 +12,8 @@ from app.modules.indexing.vector_membership_backfill import (
 from app.services.messaging.config import RedisStreamsConfig
 from app.services.messaging.redis_streams.producer import RedisStreamsProducer
 from app.services.messaging.redis_streams.retention import StreamRetention, _id_key
+from app.services.redis.lease_outcome import LeaseOutcome
+from tests.support.log_capture import logged_line
 
 S = "record-events.0"
 log = logging.getLogger("retention-test")
@@ -198,6 +200,28 @@ async def test_every_produced_topic_is_in_the_trimmer_list(monkeypatch) -> None:
     assert {f"record-events.{i}" for i in range(4)} <= streams
 
 
+def test_every_pipeline_stage_stream_is_in_the_trimmer_list() -> None:
+    from app.modules.pipeline.registry import STAGE_NAMES
+    from app.modules.pipeline.runtime import build_stage_registry
+    from app.services.messaging.redis_streams.retention import retained_streams
+
+    registry = build_stage_registry()
+    assert registry.names() == STAGE_NAMES  # a stage added to the runtime is added to the trimmer's list
+    produced = {registry.topic_for(name) for name in registry.names()}
+    assert {"pipeline.classify", "pipeline.entities"} <= produced
+    assert produced <= set(retained_streams())
+
+
+def test_the_editions_own_streams_are_trimmed_too(monkeypatch) -> None:
+    import app.edition_services as edition_services
+    from app.services.messaging.redis_streams.retention import retained_streams
+
+    monkeypatch.setattr(edition_services, "extra_retained_streams", lambda: ())
+    before = set(retained_streams())
+    monkeypatch.setattr(edition_services, "extra_retained_streams", lambda: ("edition-events",))
+    assert set(retained_streams()) - before == {"edition-events"}
+
+
 async def test_group_without_consumers_is_named_in_a_warning(redis, caplog) -> None:
     await fill(redis, 3)
     await redis.xgroup_create(S, "abandoned", id="0")
@@ -299,3 +323,206 @@ async def test_missing_stream_is_a_debug_log(redis, caplog) -> None:
     with caplog.at_level(logging.DEBUG):
         await StreamRetention(redis, log, Lease()).trim_once(["not-created-yet"])
     assert not [r for r in caplog.records if r.levelno >= logging.WARNING]
+
+
+async def test_external_stream_without_a_reader_loses_entries_past_its_age(redis) -> None:
+    for ms in (1_000, 2_000, 9_000, 10_000):
+        await redis.xadd(S, {"v": str(ms)}, id=f"{ms}-0")
+    r = StreamRetention(redis, log, Lease(), clock=lambda: 10.0)
+    await r.trim_once([S], {S: 5_000})
+    assert [e[0] for e in await redis.xrange(S)] == ["9000-0", "10000-0"]
+    assert (await r.trim_once([S], {S: 5_000}))[S] == 0
+
+
+async def test_age_limit_never_passes_a_reading_group(redis) -> None:
+    for ms in (1_000, 2_000, 9_000):
+        await redis.xadd(S, {"v": str(ms)}, id=f"{ms}-0")
+    await redis.xgroup_create(S, "collector", id="0")
+    await redis.xreadgroup("collector", "c", {S: ">"}, count=1)  # 1000-0 pending
+    await StreamRetention(redis, log, Lease(), clock=lambda: 10.0).trim_once([S], {S: 5_000})
+    assert await redis.xlen(S) == 3
+
+
+async def test_stream_without_an_age_limit_keeps_old_entries(redis) -> None:
+    for ms in (1_000, 2_000):
+        await redis.xadd(S, {"v": str(ms)}, id=f"{ms}-0")
+    await StreamRetention(redis, log, Lease(), clock=lambda: 10.0).trim_once([S], {"other": 1})
+    assert await redis.xlen(S) == 2
+
+
+def test_external_streams_come_from_the_edition(monkeypatch) -> None:
+    import app.edition_services as edition_services
+    from app.services.messaging.redis_streams.retention import external_streams
+
+    monkeypatch.setattr(edition_services, "external_stream_max_age_ms", lambda settings=None: {"audit.0": 60_000})
+    assert external_streams() == {"audit.0": 60_000}
+
+
+async def test_stream_ages_follow_the_stored_settings_and_survive_a_failed_read(monkeypatch) -> None:
+    import app.edition_services as edition_services
+    from app.services.messaging.redis_streams.retention import ExternalStreamAges
+
+    monkeypatch.setattr(edition_services, "external_stream_max_age_ms",
+                        lambda settings=None: {} if settings is None else {"audit.0": settings.extra["auditMs"]})
+    stored: dict = {"dataRetention": {"auditMs": 1_000}}
+
+    class Config:
+        async def get_config(self, *_a, **_k) -> dict:
+            if stored is None:
+                raise RuntimeError("kv down")
+            return stored
+
+    async def settings_config() -> Config:
+        return Config()
+
+    ages = ExternalStreamAges(settings_config)
+    assert await ages() == {"audit.0": 1_000}
+    stored = {"dataRetention": {"auditMs": 2_000}}
+    assert await ages() == {"audit.0": 2_000}
+    stored = None
+    assert await ages() == {"audit.0": 2_000}
+
+
+async def test_loop_reads_a_callable_age_limit_before_every_pass(redis) -> None:
+    import asyncio
+
+    from app.services.messaging.redis_streams.retention import run_retention_loop
+
+    seen: list[object] = []
+
+    class Spy(StreamRetention):
+        async def trim_once(self, streams, max_age_ms=None):  # noqa: ANN202
+            seen.append(max_age_ms)
+            return {}
+
+    calls = iter(range(100))
+
+    async def ages() -> dict[str, int]:
+        return {S: next(calls)}
+
+    task = asyncio.create_task(run_retention_loop(Spy(redis, log, Lease()), [S], interval=0.01, max_age_ms=ages))
+    await asyncio.sleep(0.05)
+    task.cancel()
+    assert seen[:2] == [{S: 0}, {S: 1}]
+
+
+class OutcomeLease:
+    """A lease that reports how the try went, as the real leader lock does."""
+
+    def __init__(self, outcome: LeaseOutcome) -> None:
+        self.outcome = outcome
+
+    async def acquire(self) -> LeaseOutcome:
+        return self.outcome
+
+    async def try_acquire(self) -> bool:
+        return self.outcome is LeaseOutcome.HELD
+
+
+async def _acked_backlog(r, total: int, pending: int) -> list[str]:
+    ids = await fill(r, total)
+    await r.xgroup_create(S, "g", id="0")
+    await r.xreadgroup("g", "c", {S: ">"}, count=total)
+    for i in ids[: total - pending]:
+        await r.xack(S, "g", i)
+    return ids
+
+
+async def test_a_lease_refused_at_the_memory_cap_still_trims_behind_the_consumers(redis, caplog) -> None:
+    ids = await _acked_backlog(redis, 400, pending=5)
+    r = StreamRetention(redis, log, OutcomeLease(LeaseOutcome.MEMORY_CAPPED))
+    with caplog.at_level(logging.WARNING):
+        trimmed = await r.trim_once([S])
+        await r.trim_once([S])
+    assert trimmed[S] > 0
+    kept = [i for i, _ in await redis.xrange(S)]
+    assert all(i in kept for i in ids[-5:])  # the pending ones
+    logged_line(caplog.records, logging.WARNING, "memory limit")  # exactly one over the two passes
+
+
+async def test_a_lease_held_by_someone_else_trims_nothing(redis) -> None:
+    await _acked_backlog(redis, 400, pending=0)
+    assert await StreamRetention(redis, log, OutcomeLease(LeaseOutcome.NOT_HELD)).trim_once([S]) == {}
+    assert await redis.xlen(S) == 400
+
+
+async def test_a_held_lease_trims_without_the_cap_warning(redis, caplog) -> None:
+    await _acked_backlog(redis, 400, pending=0)
+    with caplog.at_level(logging.WARNING):
+        assert (await StreamRetention(redis, log, OutcomeLease(LeaseOutcome.HELD)).trim_once([S]))[S] > 0
+    assert not [r for r in caplog.records if r.levelno >= logging.WARNING]
+
+
+class _Adversary:
+    """Wraps the client so a consumer acts (reads, acks) right before each of the pass's own reads and trims,
+    and checks at every XTRIM that nothing a group still needs sits below the trim point."""
+
+    def __init__(self, inner, rnd) -> None:
+        self._inner, self._rnd, self.violations, self.trims = inner, rnd, [], 0
+
+    async def _consumer_acts(self) -> None:
+        await self._inner.xreadgroup("g", f"c{self._rnd.randint(0, 2)}", {S: ">"}, count=self._rnd.randint(1, 40))
+        pel = await self._inner.xpending_range(S, "g", "-", "+", 1000)
+        ack_all = self._rnd.random() < 0.5  # an empty pending list is the case where only the read order protects a pass
+        for e in pel:
+            if ack_all or self._rnd.random() < 0.5:
+                await self._inner.xack(S, "g", e["message_id"])
+
+    async def xinfo_groups(self, *a, **k) -> object:
+        await self._consumer_acts()
+        return await self._inner.xinfo_groups(*a, **k)
+
+    async def xpending(self, *a, **k) -> object:
+        await self._consumer_acts()
+        return await self._inner.xpending(*a, **k)
+
+    async def xtrim(self, name, *a, minid=None, **k) -> object:
+        await self._consumer_acts()
+        if minid is not None:
+            self.trims += 1
+            (group,) = await self._inner.xinfo_groups(name)
+            needed = group["last-delivered-id"]
+            pending = [e["message_id"] for e in await self._inner.xpending_range(name, "g", "-", "+", 1000)]
+            if pending:
+                needed = min([needed, *pending], key=_id_key)
+            if _id_key(minid) > _id_key(needed):
+                self.violations.append((minid, needed))
+        return await self._inner.xtrim(name, *a, minid=minid, **k)
+
+    def __getattr__(self, name: str) -> object:
+        return getattr(self._inner, name)
+
+
+async def test_unleased_passes_never_trim_above_what_a_consumer_acting_mid_pass_needs(redis) -> None:
+    """Consumers act between a pass's own reads: the order it reads group state in is what keeps it safe."""
+    import asyncio
+    import random
+
+    total_trims = 0
+    for seed in range(25):
+        await redis.flushall()
+        await fill(redis, 400)
+        await redis.xgroup_create(S, "g", id="0")
+        spy = _Adversary(redis, random.Random(seed))
+        passes = [StreamRetention(spy, log, OutcomeLease(LeaseOutcome.MEMORY_CAPPED)) for _ in range(3)]
+        for _ in range(4):
+            await asyncio.gather(*(p.trim_once([S]) for p in passes))
+        assert not spy.violations, f"seed {seed}: {spy.violations[:3]}"
+        total_trims += spy.trims
+    assert total_trims > 50  # the oracle really ran
+
+
+class AcquireReturnsBool:
+    """A lease whose acquire() answers a bool, not an outcome: never taken as permission to trim."""
+
+    async def acquire(self) -> bool:
+        return False
+
+    async def try_acquire(self) -> bool:
+        return False
+
+
+async def test_a_lease_that_does_not_answer_with_an_outcome_trims_nothing(redis) -> None:
+    await _acked_backlog(redis, 400, pending=0)
+    assert await StreamRetention(redis, log, AcquireReturnsBool()).trim_once([S]) == {}  # type: ignore[arg-type]
+    assert await redis.xlen(S) == 400

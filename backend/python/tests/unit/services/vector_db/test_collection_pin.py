@@ -1,6 +1,7 @@
 """An index keeps one weight precision: the pin, its claim, and the checks in front of a write."""
 
 import asyncio
+import contextlib
 import logging
 from types import SimpleNamespace
 
@@ -17,6 +18,7 @@ from app.services.vector_db.collection_pin import (
     STAMP_TAG,
     CollectionPinStore,
 )
+from app.services.vector_db.interface.vector_db import IVectorDBService
 from app.services.vector_db.precision_guard import PrecisionGuard, PrecisionUnreadable
 from app.utils.precision_witness import PrecisionWitness, set_precision_witness
 
@@ -57,6 +59,16 @@ class _FakeDb:
 
     async def make_searchable(self, collection):  # noqa: ANN202
         return None
+
+    async def existing_point_ids(self, collection, ids):  # noqa: ANN202
+        stored = {p.get("id") for p in self.points}
+        return {i for i in ids if i in stored}
+
+    def strong_reads(self):  # noqa: ANN202
+        return contextlib.nullcontext()
+
+    def wire_costs(self):  # noqa: ANN202
+        return IVectorDBService.wire_costs(self)
 
 
 def _service(store=None) -> ConfigurationService:

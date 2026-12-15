@@ -29,8 +29,7 @@ export const assignToolsToPayload = (
 };
 
 /** Forward Slack / internal caller display name and email to the AI backend for LLM user context.
- * Does not change retrieval ACL — the Python agent still keys permissions on the service-account
- * agent creator's userId/orgId.
+ * Never an identity: a run answers as the authenticated caller, whatever these say.
  */
 export const assignCallerContextToAiPayload = (
   payload: Record<string, unknown>,
@@ -97,6 +96,21 @@ export const assignKeywordSearchBudgetToPayload = (
   }
 };
 
+/**
+ * Forward `codeVectorScope` (`units` | `summary`) to every chat mode: `summary`
+ * searches a code file by its record summary alone. Omitted when absent or
+ * unknown, so Python searches every point as before.
+ */
+export const assignCodeVectorScopeToPayload = (
+  payload: Record<string, unknown>,
+  body: Record<string, unknown>,
+): void => {
+  const scope = body.codeVectorScope;
+  if (scope === 'units' || scope === 'summary') {
+    payload.codeVectorScope = scope;
+  }
+};
+
 /** Which AI-backend chat a turn is for: the assistant, or one saved agent. */
 export type ChatTarget =
   { kind: 'assistant' } | { kind: 'agent'; agentKey: string };
@@ -106,9 +120,13 @@ export interface AiChatTurnContext {
   previousConversations: unknown[];
   /** What `previousConversations` read (FG2): today's loop decides its flow guard from it; absent is unknown. */
   historyLabel?: TurnLabel;
-  /** Set on the turn that creates the conversation; follow-ups drop `recordIds`. */
+  /** Set on the turn that creates the conversation. */
   isNewConversation: boolean;
   project?: ProjectDto;
+  /** Fields the turn extension adds to the payload. */
+  extraPayload?: Record<string, unknown>;
+  /** Another agent answers this turn: the caller's assistant-side `tools` and capabilities are not its settings and are not forwarded. */
+  guestAgent?: boolean;
 }
 
 export interface AiChatRequest {
@@ -119,6 +137,33 @@ export interface AiChatRequest {
 
 const nullable = (value: unknown): unknown => value || null;
 
+/** `recordIds` limits the turn the way `filters.records` does: the AI backend reads only the filter. */
+export const filtersWithRecordIds = (
+  body: Record<string, unknown>,
+): Record<string, unknown> => {
+  const filters = (body.filters as Record<string, unknown> | undefined) || {};
+  const recordIds: unknown[] = Array.isArray(body.recordIds)
+    ? body.recordIds
+    : [];
+  if (recordIds.length === 0) return filters;
+  const records: unknown[] = Array.isArray(filters.records)
+    ? filters.records
+    : [];
+  return { ...filters, records: [...new Set([...records, ...recordIds])] };
+};
+
+/** The card a follow-up answers; the AI backend ignores it until it reads it. */
+const resumeOf = (
+  body: Record<string, unknown>,
+  context: AiChatTurnContext,
+): { resume?: { toolCallMessageId: string } } => {
+  const id = (body.resume as { toolCallMessageId?: unknown } | undefined)
+    ?.toolCallMessageId;
+  return !context.isNewConversation && typeof id === 'string'
+    ? { resume: { toolCallMessageId: id } }
+    : {};
+};
+
 /**
  * The AI-backend request for one chat turn, shared by the streaming and
  * non-streaming routes so both send Python the same fields.
@@ -128,7 +173,11 @@ const nullable = (value: unknown): unknown => value || null;
  * `/chat`. The project's tool scope is applied after the request's own
  * `tools`, so a project always narrows what the caller asked for.
  */
-/** The answer to a tool approval card, for the agent paths (where MCP and toolset tools run). */
+/**
+ * The answer to a tool approval card, for the agent paths (where MCP and toolset tools run), with the row of
+ * the card it answers (`cardRowId`) that the turn guard bound it to: the AI backend runs the call only while
+ * the history it is sent still gives the model that row.
+ */
 const assignToolApprovalToPayload = (
   payload: Record<string, unknown>,
   body: Record<string, unknown>,
@@ -149,8 +198,7 @@ export const buildAiChatRequest = (
     ...(context.historyLabel !== undefined
       ? { historyLabel: context.historyLabel }
       : {}),
-    ...(context.isNewConversation ? { recordIds: body.recordIds || [] } : {}),
-    filters: body.filters || {},
+    filters: filtersWithRecordIds(body),
     attachments: body.attachments || [],
     modelKey: nullable(body.modelKey),
     modelName: nullable(body.modelName),
@@ -160,18 +208,25 @@ export const buildAiChatRequest = (
     currentTime: nullable(body.currentTime),
     conversationId: nullable(context.conversationId),
     runId: nullable(body.runId),
+    ...context.extraPayload,
+    ...resumeOf(body, context),
   };
   assignRetrievalContextToPayload(payload, body);
   assignKeywordSearchBudgetToPayload(payload, body);
+  assignCodeVectorScopeToPayload(payload, body);
 
   let path: string;
   if (target.kind === 'agent') {
     path = `/api/v1/agent/${encodeURIComponent(target.agentKey)}/chat`;
-    payload.chatMode = body.chatMode || 'quick';
+    payload.chatMode = context.guestAgent
+      ? parseChatMode(body.chatMode as string | undefined).chatMode
+      : body.chatMode || 'quick';
     if (context.isNewConversation) payload.quickMode = body.quickMode || false;
-    assignToolsToPayload(payload, body.tools);
-    assignCallerContextToAiPayload(payload, body);
-    assignAgentCapabilitiesToPayload(payload, body);
+    if (!context.guestAgent) {
+      assignToolsToPayload(payload, body.tools);
+      assignCallerContextToAiPayload(payload, body);
+      assignAgentCapabilitiesToPayload(payload, body);
+    }
     assignToolApprovalToPayload(payload, body);
   } else {
     const { chatMode, agentMode } = parseChatMode(

@@ -8,6 +8,10 @@ import 'reflect-metadata';
 import { PgConnectorsConfigRepository } from '../../src/libs/repositories/connectors-config/pg';
 import { PgDocumentRepository } from '../../src/libs/repositories/document/pg';
 import { PgProjectRepository } from '../../src/libs/repositories/project/pg';
+import { PgPromptRepository } from '../../src/libs/repositories/prompt/pg';
+import { describePromptContract } from './contract/prompt.contract';
+import { setPromptRepository } from '../../src/libs/repositories/prompt';
+import { describePromptApi } from '../modules/prompt_library/prompt-api.suite';
 import { PgSlackThreadRepository } from '../../src/libs/repositories/slack-thread/pg';
 import type { DocumentRepository } from '../../src/libs/repositories/document';
 import { describeDocumentContract } from './contract/document.contract';
@@ -60,6 +64,7 @@ function scopedDocuments(
     findExistingIds: 0,
     subtree: 0,
     pageByConnector: 0,
+    pageConnectorDocuments: 0,
     deleteByConnector: 0,
   });
   return new Proxy(base, {
@@ -167,6 +172,26 @@ for (const bin of PG_BINS.length ? PG_BINS : ['none']) {
       });
     });
 
+    describe('PromptRepository contract', () => {
+      const prompts = (): PgPromptRepository =>
+        scoped(new PgPromptRepository(), ledger, {
+          list: 0,
+          findVisible: 0,
+          update: 0,
+          delete: 0,
+          publish: 0,
+          unpublish: 0,
+        });
+      describePromptContract(() => ({ repo: prompts(), newId }));
+    });
+
+    describe('Prompt library API on PostgreSQL', () => {
+      // unwrapped: each request runs as the organisation of its session, as in the application
+      before(() => setPromptRepository(new PgPromptRepository()));
+      after(() => setPromptRepository());
+      describePromptApi(() => ({ newId }));
+    });
+
     describe('Project, connectors config and Slack thread contract', () => {
       onlyBlocks(['project', 'connectors config', 'slack thread'], () =>
         describeRestContract({
@@ -176,13 +201,20 @@ for (const bin of PG_BINS.length ? PG_BINS : ['none']) {
             listWithLinkedKbForMember: 0,
             removeUserFromAll: 0,
             listAccessibleIds: 0,
+            bumpAclVersion: 0,
+            listPurgeable: 0,
+            dateUndatedDeletes: 0,
+            purge: 0,
           }),
+          aclVersions: false,
           connectors: scoped(new PgConnectorsConfigRepository(), ledger, {
             find: 0,
             enable: 0,
             createEnabled: 0,
           }),
           slack: scoped(new PgSlackThreadRepository(), ledger),
+          // a link is saved for the organisation the ledger last bound
+          installOrg: async () => ledger.lastOrg() ?? null,
           newId,
         } as unknown as RestFixture),
       );

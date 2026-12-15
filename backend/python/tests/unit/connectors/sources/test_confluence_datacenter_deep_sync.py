@@ -22,7 +22,6 @@ from app.config.constants.arangodb import Connectors, ProgressStatus
 from app.config.constants.http_status_code import HttpStatusCode
 from app.connectors.sources.atlassian.confluence_datacenter.connector import (
     CONTENT_EXPAND_PARAMS,
-    PSEUDO_USER_GROUP_PREFIX,
     TIME_OFFSET_HOURS,
     ConfluenceDataCenterConnector,
     ContentListing,
@@ -52,6 +51,7 @@ def _make_mock_deps():
     dep.on_new_user_groups = AsyncMock()
     dep.on_new_records = AsyncMock()
     dep.on_new_record_groups = AsyncMock()
+    dep.skips_permission_writes = AsyncMock(return_value=False)
     dep.on_record_deleted = AsyncMock()
     dep.get_all_active_users = AsyncMock(return_value=[])
     dep.get_record_by_external_id = AsyncMock(return_value=None)
@@ -181,9 +181,11 @@ class TestSyncUsers:
     async def test_single_page_users(self):
         connector = _make_connector()
         ds = MagicMock()
-        ds.get_user_list_v1 = AsyncMock(return_value=_resp(200, {
+        connector._server_version = (10, 2, 0)
+        connector.data_entities_processor.get_app_user_links = AsyncMock(return_value=[])
+        ds.get_active_users_v1 = AsyncMock(return_value=_resp(200, {
             "results": [
-                {"userKey": "u1", "displayName": "User1", "email": "u1@x.com"},
+                {"type": "known", "userKey": "u1", "displayName": "User1", "email": "u1@x.com"},
             ],
         }))
         connector._get_fresh_datasource = AsyncMock(return_value=ds)
@@ -203,16 +205,18 @@ class TestSyncUsers:
             if call_count == 1:
                 return _resp(200, {
                     "results": [
-                        {"userKey": f"u{i}", "displayName": f"U{i}", "email": f"u{i}@x.com"}
+                        {"type": "known", "userKey": f"u{i}", "displayName": f"U{i}", "email": f"u{i}@x.com"}
                         for i in range(200)
                     ],
                 })
             return _resp(200, {
-                "results": [{"userKey": "u200", "displayName": "U200", "email": "u200@x.com"}],
+                "results": [{"type": "known", "userKey": "u200", "displayName": "U200", "email": "u200@x.com"}],
             })
 
         ds = MagicMock()
-        ds.get_user_list_v1 = AsyncMock(side_effect=mock_user_list)
+        connector._server_version = (10, 2, 0)
+        connector.data_entities_processor.get_app_user_links = AsyncMock(return_value=[])
+        ds.get_active_users_v1 = AsyncMock(side_effect=mock_user_list)
         connector._get_fresh_datasource = AsyncMock(return_value=ds)
 
         await connector._sync_users()
@@ -222,10 +226,12 @@ class TestSyncUsers:
     async def test_skips_users_without_email(self):
         connector = _make_connector()
         ds = MagicMock()
-        ds.get_user_list_v1 = AsyncMock(return_value=_resp(200, {
+        connector._server_version = (10, 2, 0)
+        connector.data_entities_processor.get_app_user_links = AsyncMock(return_value=[])
+        ds.get_active_users_v1 = AsyncMock(return_value=_resp(200, {
             "results": [
-                {"userKey": "u1", "displayName": "NoEmail", "email": ""},
-                {"userKey": "u2", "displayName": "HasEmail", "email": "u2@x.com"},
+                {"type": "known", "userKey": "u1", "displayName": "NoEmail", "email": ""},
+                {"type": "known", "userKey": "u2", "displayName": "HasEmail", "email": "u2@x.com"},
             ],
         }))
         connector._get_fresh_datasource = AsyncMock(return_value=ds)
@@ -239,7 +245,9 @@ class TestSyncUsers:
     async def test_api_failure_breaks_loop(self):
         connector = _make_connector()
         ds = MagicMock()
-        ds.get_user_list_v1 = AsyncMock(return_value=_resp(500, {}))
+        connector._server_version = (10, 2, 0)
+        connector.data_entities_processor.get_app_user_links = AsyncMock(return_value=[])
+        ds.get_active_users_v1 = AsyncMock(return_value=_resp(500, {}))
         connector._get_fresh_datasource = AsyncMock(return_value=ds)
 
         # Should not raise but break the loop
@@ -1338,3 +1346,25 @@ class TestSyncContentPermissionsByTitles:
 
         with pytest.raises(ValueError, match="Failed to sync"):
             await connector._sync_content_permissions_by_titles(["Fail"])
+
+
+
+class TestRevisionWithoutALicence:
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(("gated", "saved"), [(False, "7"), (True, "3")])
+    async def test_a_record_whose_access_was_not_read_keeps_its_stored_revision(self, gated: bool, saved: str) -> None:
+        """Without a licence key its access is not read: saved with the source's version, the next licensed read
+        (a placeholder sweep's included) would take it as unchanged and never read that access."""
+        connector = _make_connector()
+        connector.data_entities_processor.skips_permission_writes = AsyncMock(return_value=gated)
+
+        def page(revision: str) -> WebpageRecord:
+            return WebpageRecord(
+                record_name="page-B", record_type=RecordType.CONFLUENCE_PAGE, external_record_id="B", version=1,
+                origin="CONNECTOR", connector_name=Connectors.CONFLUENCE, connector_id="conn-conf-1",
+                is_placeholder=True, external_revision_id=revision,
+            )
+
+        connector._check_and_fetch_updated_page = AsyncMock(return_value=(page("7"), []))
+        record, _ = await connector._check_and_fetch_updated_record("org-conf-1", page("3"))
+        assert record.external_revision_id == saved

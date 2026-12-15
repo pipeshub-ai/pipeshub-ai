@@ -4,6 +4,7 @@ import {
   InProcessClassicTurns,
 } from '../utils/in-process-turn';
 import { createScheduledTurnPipelines } from '../routes/es.routes';
+import { conversationExtensions } from '../services/conversation/conversation-extensions';
 import { etcdComponentLogins } from '../../agent-harness/adapters/etcd/etcd-component-roles';
 import { createGroupMembership } from '../../../libs/repositories/agent-harness/group-membership';
 import {
@@ -88,6 +89,7 @@ import { createCodingEnginePreferences } from '../../../libs/repositories/agent-
 import {
   AiModelsConfiguredLlms,
   PlatformLabsStages,
+  StoredAiModePolicy,
 } from '../../agent-harness/adapters/configuration/platform-pin-sources';
 import { RedisRunWakeup } from '../../agent-harness/adapters/redis/redis-run-wakeup';
 import { RedisEngineSignInRelay } from '../../agent-harness/adapters/redis/redis-engine-signin-relay';
@@ -113,6 +115,10 @@ import { LiveBusCapabilityProbe } from '../../agent-harness/adapters/redis/live-
 import { createConversationReader } from '../../../libs/repositories/agent-harness/conversation-reader';
 import { createSessionRoles } from '../../../libs/repositories/agent-harness/session-roles';
 import { createConversationEraser } from '../../../libs/repositories/agent-harness/conversation-eraser';
+import {
+  defaultPurgeSteps,
+  withConversationLeftovers,
+} from '../lifecycle/janitor-tasks';
 import { HarnessAgentDeletionLookup } from '../adapters/harness-agent-deletions';
 import { HarnessArtifactEraser } from '../adapters/harness-artifact-eraser';
 import { createAttachmentCarriers } from '../../../libs/repositories/agent-harness/attachment-carriers';
@@ -131,6 +137,15 @@ import {
 import { controlPlaneEventBroker } from '../../agent-harness/adapters/messaging/control-plane-event-broker';
 import { harnessRedisProvider } from '../../agent-harness/adapters/redis/harness-redis';
 import { configurationCipher } from '../../agent-harness/adapters/configuration/encrypted-config-document-store';
+import { ProjectServiceAccessAdapter } from '../../projects/services/project-access.adapter';
+import { resolveCallerTeamIds } from '../../projects/utils/team-membership';
+import { MongoUserDirectory } from '../../user_management/services/user-directory.service';
+import { CONVERSATION_TYPES } from '../services/conversation/conversation.types';
+import { IConversationGuards } from '../services/conversation/http/conversation-guards';
+import { DefaultConversationGuards } from '../services/conversation/http/default-conversation-guards';
+import { RepositoryConversationHistory } from '../services/conversation/persistence/message-history';
+import { ConversationTurnDeps } from '../services/conversation/turn/turn-deps';
+import { configureVisibility } from '../services/conversation/privacy/visibility';
 
 const loggerConfig = {
   service: 'Enterprise Search Service',
@@ -160,6 +175,10 @@ export class EnterpriseSearchAgentContainer {
       .bind<AppConfig>('AppConfig')
       .toDynamicValue(() => appConfig) // Always fetch latest reference
       .inTransientScope();
+    // The reader check asks the query service which records a reader may open.
+    configureVisibility({
+      appConfig: () => container.get<AppConfig>('AppConfig'),
+    });
     // Initialize and bind services
     await this.initializeServices(container, appConfig);
 
@@ -203,6 +222,21 @@ export class EnterpriseSearchAgentContainer {
       container
         .bind<AuthMiddleware>('AuthMiddleware')
         .toConstantValue(authMiddleware);
+      container
+        .bind<IConversationGuards>(CONVERSATION_TYPES.ConversationGuards)
+        .toConstantValue(
+          new DefaultConversationGuards({
+            projects: new ProjectServiceAccessAdapter(),
+            teamIdsOf: (req) => resolveCallerTeamIds(req, appConfig),
+          }),
+        );
+      container
+        .bind<ConversationTurnDeps>(CONVERSATION_TYPES.ConversationTurnDeps)
+        .toConstantValue({
+          feed: new RepositoryConversationHistory(),
+          users: new MongoUserDirectory(),
+          appConfig,
+        });
       // The Redis the workers stream token deltas to (REPORT 6.2.4); only
       // touched when the deployment asked for the harness.
       const configurationManagerConfig =
@@ -348,7 +382,14 @@ export class EnterpriseSearchAgentContainer {
         orgMembers: approverDirectory,
         auditNames: {
           members: createMemberProfiles(),
-          chats: createChatTitles(),
+          // A person's notices and run lists name a chat as they may read its title ("From now on", D1).
+          chats: createChatTitles((title, session, viewerId) =>
+            conversationExtensions().views.displayTitle(
+              title,
+              session,
+              viewerId,
+            ),
+          ),
           agents: agentNames,
         },
         engineSignIns: {
@@ -367,6 +408,7 @@ export class EnterpriseSearchAgentContainer {
         pin: {
           models: new AiModelsConfiguredLlms(orgSettings),
           stages: new PlatformLabsStages(orgSettings),
+          aiMode: new StoredAiModePolicy(orgSettings),
         },
         capabilityProbes:
           redis !== null ? [new LiveBusCapabilityProbe(redis)] : [],
@@ -419,7 +461,15 @@ export class EnterpriseSearchAgentContainer {
           ),
         },
         erasure: {
-          conversations: createConversationEraser(queryServiceEraser),
+          conversations: withConversationLeftovers(
+            createConversationEraser(queryServiceEraser),
+            defaultPurgeSteps(() => ({
+              aiBackend: appConfig.aiBackend,
+              jwtSecret: appConfig.jwtSecret,
+              scopedJwtSecret: appConfig.scopedJwtSecret,
+              storageEndpoint: appConfig.storage.endpoint,
+            })),
+          ),
           artifacts: queryServiceEraser,
           traces: queryServiceEraser,
           liveBus: liveStreams,

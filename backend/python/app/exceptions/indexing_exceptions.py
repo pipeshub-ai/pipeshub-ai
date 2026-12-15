@@ -30,6 +30,11 @@ class ProviderRateLimitedTooLongError(DocumentProcessingError):
         self.doc_id = doc_id
 
 
+class DependencyUnavailableTooLongError(ProviderRateLimitedTooLongError):
+    """A service the record needs (the parsing service) stayed unavailable for longer than ``RATE_LIMIT_MAX_WAIT_S`` in all.
+    Terminal, as its base: the record is failed with this message as its reason, and the waits were never counted as attempts."""
+
+
 class PasswordProtectedError(DocumentProcessingError):
     """The file is encrypted and needs a password to open.
 
@@ -147,6 +152,17 @@ class EntityLookupUnavailableError(IndexingError):
     duplicates are minted. Always retryable, whatever the underlying cause,
     since the record's content is fine; the record's resolution runs again on
     redelivery.
+    """
+
+    pass
+
+
+class EntityLookupStoreUnavailableError(EntityLookupUnavailableError):
+    """The lookup could not run because the store behind it timed out or could not be reached.
+
+    Not the record's failure and not a bug: running the job again soon only
+    adds the same slow searches to a store that is already failing, so the
+    classify stage waits it out without spending attempts (a PAUSED outcome).
     """
 
     pass

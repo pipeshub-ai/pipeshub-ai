@@ -1,4 +1,6 @@
+import { getCredentialRepository } from '../../../../src/libs/repositories/credential';
 import 'reflect-metadata';
+import { MongoActivityRepository } from '../../../../src/libs/repositories/activity/mongo';
 import { createMockQuery } from '../../../helpers/mock-mongo';
 import { expect } from 'chai';
 import { DEFAULT_BRAND, setBrandResolver } from '../../../../src/libs/branding';
@@ -8,6 +10,8 @@ import jwt from 'jsonwebtoken';
 import mongoose from 'mongoose';
 import nock from 'nock';
 import * as connectorUtils from '../../../../src/modules/tokens_manager/utils/connector.utils';
+import * as generateAuthTokenModule from '../../../../src/modules/auth/utils/generateAuthToken';
+import { setUserRepository } from '../../../../src/libs/repositories/user';
 import {
   UserAccountController,
   SALT_ROUNDS,
@@ -43,15 +47,24 @@ import { Org } from '../../../../src/modules/user_management/schema/org.schema';
 import { AgentPrincipalErasureModel } from '../../../../src/libs/repositories/agent-harness/principal-erasure/schema/principal-erasure.schema';
 import { Users } from '../../../../src/modules/user_management/schema/users.schema';
 import {
+  BadGatewayError,
   BadRequestError,
+  ConflictError,
   NotFoundError,
   UnauthorizedError,
   InternalServerError,
   ForbiddenError,
   ServiceUnavailableError,
 } from '../../../../src/libs/errors/http.errors';
+import { isClientSafeError, serverFailureMessage } from '../../../../src/libs/errors/reader-friendly';
+import express from 'express';
+import type { AddressInfo } from 'net';
+import { ErrorMiddleware } from '../../../../src/libs/middlewares/error.middleware';
+import { requestContextMiddleware } from '../../../../src/libs/middlewares/request.context';
 import { useCommunitySignInLists } from '../../../helpers/sign-in-lists';
 import { stubGoogleIdTokenCheck } from '../../../helpers/google-id-token';
+import { withTokenOrg } from '../../../helpers/request-org-context';
+import { getCurrentOrgId } from '../../../../src/libs/context/orgContext';
 
 // The account-locked email is sent in the background; this lets it run.
 const settle = () => new Promise((resolve) => setImmediate(resolve));
@@ -1235,11 +1248,11 @@ describe('UserAccountController', () => {
     it('should call next(error) when password is missing', async () => {
       const req: any = {
         body: {},
-        tokenPayload: { orgId: 'o1', userId: 'u1' },
+        tokenPayload: { orgId: 'o1', userId: 'u1', sst: Date.now() },
         ip: '127.0.0.1',
       };
 
-      await controller.resetPasswordViaEmailLink(req, res, next);
+      await withTokenOrg(controller).resetPasswordViaEmailLink(req, res, next);
 
       expect(next.calledOnce).to.be.true;
       expect(next.firstCall.args[0]).to.be.instanceOf(BadRequestError);
@@ -1257,7 +1270,7 @@ describe('UserAccountController', () => {
         data: 'User not found',
       });
 
-      await controller.resetPasswordViaEmailLink(req, res, next);
+      await withTokenOrg(controller).resetPasswordViaEmailLink(req, res, next);
 
       expect(next.calledOnce).to.be.true;
       expect(next.firstCall.args[0]).to.be.instanceOf(NotFoundError);
@@ -1265,18 +1278,15 @@ describe('UserAccountController', () => {
   });
 
   describe('getAccessTokenFromRefreshToken', () => {
-    // No logout on record: the refresh path now reads this for real, and a failed read refuses.
+    // A refresh reads the account's last sign-out and refuses when it cannot (fail closed): these tests are about
+    // what follows a readable "never signed out", so the read is answered.
     beforeEach(() => {
-      const query: any = {
-        sort: () => query,
-        lean: () => query,
-        exec: async () => null,
-      };
-      sinon.stub(UserActivities, 'findOne').returns(query);
+      sinon.stub(MongoActivityRepository.prototype, 'latestSessionEnding').resolves(null);
     });
+
     it('should call next(UnauthorizedError) when the lookup finds no user', async () => {
       const req: any = {
-        tokenPayload: { orgId: 'o1', userId: 'u1' },
+        tokenPayload: { orgId: 'o1', userId: 'u1', sst: Date.now() },
         ip: '127.0.0.1',
       };
 
@@ -1295,7 +1305,7 @@ describe('UserAccountController', () => {
 
     it('should call next(BadRequestError) when user is blocked', async () => {
       const req: any = {
-        tokenPayload: { orgId: 'o1', userId: 'u1' },
+        tokenPayload: { orgId: 'o1', userId: 'u1', sst: Date.now() },
         ip: '127.0.0.1',
       };
 
@@ -1319,7 +1329,7 @@ describe('UserAccountController', () => {
     });
 
     it('keeps the OSS address in the disabled-account message by default', async () => {
-      const req: any = { user: { userId: 'u1', orgId: 'o1' }, tokenPayload: { userId: 'u1', orgId: 'o1' }, ip: '1.2.3.4', headers: {} };
+      const req: any = { user: { userId: 'u1', orgId: 'o1' }, tokenPayload: { userId: 'u1', orgId: 'o1', sst: Date.now() }, ip: '1.2.3.4', headers: {} };
       const res: any = { status: sinon.stub().returnsThis(), json: sinon.stub() };
       const next = sinon.stub();
       sinon.stub(UserActivities, 'create').resolves({} as any);
@@ -1333,7 +1343,7 @@ describe('UserAccountController', () => {
 
     it("names a brand's support address when the brand sets no account contact", async () => {
       setBrandResolver(() => ({ ...DEFAULT_BRAND, accountContactEmail: undefined, supportEmail: 'help@example.com' }));
-      const req: any = { user: { userId: 'u1', orgId: 'o1' }, tokenPayload: { userId: 'u1', orgId: 'o1' }, ip: '1.2.3.4', headers: {} };
+      const req: any = { user: { userId: 'u1', orgId: 'o1' }, tokenPayload: { userId: 'u1', orgId: 'o1', sst: Date.now() }, ip: '1.2.3.4', headers: {} };
       const res: any = { status: sinon.stub().returnsThis(), json: sinon.stub() };
       const next = sinon.stub();
       sinon.stub(UserActivities, 'create').resolves({} as any);
@@ -1567,22 +1577,66 @@ describe('UserAccountController', () => {
       );
     });
 
-    it('should return 500 when iamService.createOrg fails', async () => {
-      const req: any = {
-        body: {
-          contactEmail: 'admin@test.com',
-          registeredName: 'Test',
-          adminFullName: 'Admin',
-        },
-        user: {},
-      };
+    const CREATE_ORG_FAILED =
+      'Something went wrong while PipesHub tried to create the organisation. Please try again in a moment; if it keeps happening, ask your admin to check the services page.';
 
+    for (const [what, created] of [
+      ['no result', null],
+      ['a 2xx without the org', { statusCode: 200, data: undefined }],
+    ] as const) {
+      it(`throws a 502 in our words, and writes nothing itself, when IAM answers ${what}`, async () => {
+        const req: any = {
+          body: { contactEmail: 'admin@test.com', registeredName: 'Test', adminFullName: 'Admin' },
+          user: {},
+        };
+        sinon.stub(OrgAuthConfig, 'countDocuments').resolves(0);
+        mockIamService.createOrg.resolves(created);
+
+        const error = await controller.setUpAuthConfig(req, res).then(
+          () => expect.fail('should have thrown'),
+          (e: unknown) => e,
+        );
+
+        expect(error).to.be.instanceOf(BadGatewayError);
+        expect((error as BadGatewayError).message).to.equal(CREATE_ORG_FAILED);
+        expect(isClientSafeError(error as Error), 'marked as written for the reader').to.be.true;
+        expect(res.status.called).to.be.false;
+        expect(res.json.called).to.be.false;
+      });
+    }
+
+    it('reaches the client as the error envelope with a requestId, not a raw 500', async () => {
       sinon.stub(OrgAuthConfig, 'countDocuments').resolves(0);
-      mockIamService.createOrg.resolves(null);
+      sinon.stub(ErrorMiddleware as unknown as { logger: unknown }, 'logger').value(mockLogger);
+      mockIamService.createOrg.resolves({ statusCode: 200, data: undefined });
+      const app = express();
+      app.use(express.json(), requestContextMiddleware);
+      app.post('/api/v1/orgAuthConfig', (req: any, response, nextFn) => {
+        req.user = {};
+        controller.setUpAuthConfig(req, response).catch(nextFn);
+      });
+      app.use(ErrorMiddleware.handleError());
+      const server = app.listen(0, '127.0.0.1');
+      try {
+        await new Promise((resolve) => server.once('listening', resolve));
+        const reply = await fetch(`http://127.0.0.1:${(server.address() as AddressInfo).port}/api/v1/orgAuthConfig`, {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ contactEmail: 'admin@test.com', registeredName: 'Test', adminFullName: 'Admin' }),
+        });
+        const body = (await reply.json()) as { error?: { message?: string; requestId?: string }; message?: string };
 
-      await controller.setUpAuthConfig(req, res);
-
-      expect(res.status.calledWith(500)).to.be.true;
+        expect(reply.status).to.equal(502);
+        expect(body.error?.message).to.equal(CREATE_ORG_FAILED);
+        expect(body.error?.requestId).to.be.a('string').and.not.empty;
+        expect(body).to.not.have.property('message');
+        const lines = [...mockLogger.error.args, ...mockLogger.warn.args].filter(
+          (args: unknown[]) => args[0] === 'http.request.error',
+        );
+        expect(lines, 'one http.request.error line').to.have.length(1);
+      } finally {
+        server.close();
+      }
     });
   });
 
@@ -1844,7 +1898,7 @@ describe('UserAccountController', () => {
   });
 
   describe('resetPassword (additional)', () => {
-    it('should call next(UnauthorizedError) when current password is incorrect', async () => {
+    it('should call next(BadRequestError) when current password is incorrect', async () => {
       const hashedPassword = await bcrypt.hash('CorrectPass1!', 10);
       const req: any = {
         body: { currentPassword: 'WrongPass1!', newPassword: 'NewPass1!' },
@@ -1859,24 +1913,21 @@ describe('UserAccountController', () => {
       await controller.resetPassword(req, res, next);
 
       expect(next.calledOnce).to.be.true;
-      expect(next.firstCall.args[0]).to.be.instanceOf(UnauthorizedError);
+      expect(next.firstCall.args[0]).to.be.instanceOf(BadRequestError);
       expect(next.firstCall.args[0].message).to.equal('Current password is incorrect.');
     });
   });
 
   describe('getAccessTokenFromRefreshToken (additional)', () => {
-    // No logout on record: the refresh path now reads this for real, and a failed read refuses.
+    // A refresh reads the account's last sign-out and refuses when it cannot (fail closed): these tests are about
+    // what follows a readable "never signed out", so the read is answered.
     beforeEach(() => {
-      const query: any = {
-        sort: () => query,
-        lean: () => query,
-        exec: async () => null,
-      };
-      sinon.stub(UserActivities, 'findOne').returns(query);
+      sinon.stub(MongoActivityRepository.prototype, 'latestSessionEnding').resolves(null);
     });
+
     it('should call next(UnauthorizedError) when user data is null', async () => {
       const req: any = {
-        tokenPayload: { orgId: 'o1', userId: 'u1' },
+        tokenPayload: { orgId: 'o1', userId: 'u1', sst: Date.now() },
         ip: '127.0.0.1',
       };
 
@@ -1971,18 +2022,32 @@ describe('UserAccountController', () => {
     });
 
     it('should update email on target with _id and update DB', async () => {
-      sinon.stub(Users, 'updateOne').resolves({} as any);
+      const boundOrg: Array<string | undefined> = [];
+      sinon.stub(Users, 'updateOne').callsFake((() => {
+        boundOrg.push(getCurrentOrgId());
+        return Promise.resolve({});
+      }) as any);
 
-      const target = { _id: 'user-id', email: 'upn@test.com' };
+      const target = { _id: 'user-id', orgId: 'org-1', email: 'upn@test.com' };
       await correct({ email: 'mail@test.com', preferred_username: 'UPN@test.com' }, target);
       expect(target.email).to.equal('mail@test.com');
       expect((Users.updateOne as sinon.SinonStub).calledOnce).to.be.true;
+      // the sign-in has none bound yet: the account is written as its own org
+      expect(boundOrg).to.deep.equal(['org-1']);
+    });
+
+    it('leaves the stored address of an account that names no org, and keeps the sign-in one', async () => {
+      const update = sinon.stub(Users, 'updateOne').resolves({} as any);
+      const target = { _id: 'user-id', email: 'upn@test.com' };
+      await correct({ email: 'mail@test.com', preferred_username: 'UPN@test.com' }, target);
+      expect(update.called).to.be.false;
+      expect(target.email).to.equal('upn@test.com');
     });
 
     it('should handle DB update failure gracefully', async () => {
       sinon.stub(Users, 'updateOne').rejects(new Error('Duplicate key'));
 
-      const target = { _id: 'user-id', email: 'upn@test.com' };
+      const target = { _id: 'user-id', orgId: 'org-1', email: 'upn@test.com' };
       await correct({ email: 'mail@test.com', upn: 'upn@test.com' }, target);
       // Email should NOT be updated when DB fails
       expect(target.email).to.equal('upn@test.com');
@@ -2078,6 +2143,37 @@ describe('UserAccountController', () => {
     });
   });
 
+  describe('userAccountSetup: the token the profile update carries', () => {
+    afterEach(() => setUserRepository())
+
+    it('is a session token minted for the stored account, not a bare one', async () => {
+      const account = { _id: 'u1', orgId: 'o1', email: 'test@test.com', role: 'member' }
+      setUserRepository({ getLiveById: async (id: string) => (id === 'u1' ? account : null) } as never)
+      sinon.stub(controller as any, 'updatePassword').resolves()
+      const mint = sinon.stub(generateAuthTokenModule, 'generateAuthToken').resolves('a-session-token')
+      mockIamService.updateUser.resolves({ statusCode: 200, data: { _id: 'u1' } })
+      const req: any = {
+        body: { fullName: 'Test User', password: 'ValidPass1!', email: 'test@test.com' },
+        user: { userId: 'u1', orgId: 'o1' },
+        ip: '127.0.0.1',
+      }
+      await controller.userAccountSetup(req, res, next)
+      expect(next.called).to.equal(false)
+      expect(mint.calledOnce).to.equal(true)
+      expect(mint.firstCall.args[0]).to.equal(account)
+      expect(mockIamService.updateUser.firstCall.args[2]).to.equal('a-session-token')
+    })
+
+    it('refuses with 404 when the account is gone', async () => {
+      setUserRepository({ getLiveById: async () => null } as never)
+      sinon.stub(controller as any, 'updatePassword').resolves()
+      const req: any = { body: { fullName: 'T', password: 'ValidPass1!', email: 't@t.com' }, user: { userId: 'u1', orgId: 'o1' } }
+      await controller.userAccountSetup(req, res, next)
+      expect(next.firstCall.args[0]).to.be.instanceOf(NotFoundError)
+      expect(mockIamService.updateUser.called).to.equal(false)
+    })
+  })
+
   describe('authenticateWithPassword', () => {
     it('should throw BadRequestError with a generic "incorrect password" message when no password is set (to prevent account enumeration)', async () => {
       const user = { _id: 'u1', orgId: 'o1', email: 'test@test.com' };
@@ -2159,7 +2255,7 @@ describe('UserAccountController', () => {
         isBlocked: false,
         save: sinon.stub().resolves(),
       } as any);
-      sinon.stub(UserActivities, 'create').resolves({} as any);
+      const recorded = sinon.stub(UserActivities, 'create').resolves({} as any);
 
       try {
         await controller.authenticateWithPassword(user, 'WrongPass1!', '127.0.0.1');
@@ -2168,6 +2264,10 @@ describe('UserAccountController', () => {
         expect(error).to.be.instanceOf(BadRequestError);
         expect((error as BadRequestError).message).to.equal(WRONG_EMAIL_OR_PASSWORD);
       }
+      // With the account's ids, so the row goes when the person or the organisation is erased.
+      expect(recorded.firstCall.args[0]).to.deep.include({
+        userId: 'u1', orgId: 'o1', email: 'test@test.com', activityType: 'WRONG PASSWORD',
+      });
     });
 
     it('should return 200 on correct password', async () => {
@@ -2525,18 +2625,15 @@ describe('UserAccountController', () => {
   });
 
   describe('getAccessTokenFromRefreshToken - success', () => {
-    // No logout on record: the refresh path now reads this for real, and a failed read refuses.
+    // A refresh reads the account's last sign-out and refuses when it cannot (fail closed): these tests are about
+    // what follows a readable "never signed out", so the read is answered.
     beforeEach(() => {
-      const query: any = {
-        sort: () => query,
-        lean: () => query,
-        exec: async () => null,
-      };
-      sinon.stub(UserActivities, 'findOne').returns(query);
+      sinon.stub(MongoActivityRepository.prototype, 'latestSessionEnding').resolves(null);
     });
+
     it('should return access token for valid refresh token', async () => {
       const req: any = {
-        tokenPayload: { orgId: 'o1', userId: 'u1' },
+        tokenPayload: { orgId: 'o1', userId: 'u1', sst: Date.now() },
         ip: '127.0.0.1',
       };
 
@@ -2563,7 +2660,7 @@ describe('UserAccountController', () => {
 
     it('should call next(NotFoundError) when credentials not found', async () => {
       const req: any = {
-        tokenPayload: { orgId: 'o1', userId: 'u1' },
+        tokenPayload: { orgId: 'o1', userId: 'u1', sst: Date.now() },
         ip: '127.0.0.1',
       };
 
@@ -2737,8 +2834,8 @@ describe('UserAccountController', () => {
       const second = { res: newResponse(), next: sinon.stub() };
 
       await Promise.all([
-        controller.resetPasswordViaEmailLink(resetLinkRequest('FirstValid1!'), first.res as any, first.next),
-        controller.resetPasswordViaEmailLink(resetLinkRequest('SecondValid1!'), second.res as any, second.next),
+        withTokenOrg(controller).resetPasswordViaEmailLink(resetLinkRequest('FirstValid1!'), first.res as any, first.next),
+        withTokenOrg(controller).resetPasswordViaEmailLink(resetLinkRequest('SecondValid1!'), second.res as any, second.next),
       ]);
 
       const outcomes = [first, second];
@@ -2759,7 +2856,7 @@ describe('UserAccountController', () => {
       sinon.stub(UsedPasswordResetLink, 'ensureIndexes').rejects(new Error('index options conflict'));
       const create = sinon.stub(UsedPasswordResetLink, 'create').resolves({} as any);
 
-      await controller.resetPasswordViaEmailLink(resetLinkRequest('FirstValid1!'), res, next);
+      await withTokenOrg(controller).resetPasswordViaEmailLink(resetLinkRequest('FirstValid1!'), res, next);
 
       const error = next.firstCall.args[0];
       expect(error).to.be.instanceOf(ServiceUnavailableError);
@@ -2774,7 +2871,7 @@ describe('UserAccountController', () => {
       (UsedPasswordResetLink.init as sinon.SinonStub).rejects(new Error('mongo was briefly down'));
       const rebuild = sinon.stub(UsedPasswordResetLink, 'ensureIndexes').resolves();
 
-      await controller.resetPasswordViaEmailLink(resetLinkRequest('FirstValid1!'), res, next);
+      await withTokenOrg(controller).resetPasswordViaEmailLink(resetLinkRequest('FirstValid1!'), res, next);
 
       expect(rebuild.calledOnce).to.be.true;
       expect(next.called).to.be.false;
@@ -2802,7 +2899,7 @@ describe('UserAccountController', () => {
       it('answers that the link is no longer valid (404), changing nothing', async () => {
         const used = fakeUsedResetLinks();
 
-        await controller.resetPasswordViaEmailLink(resetLinkRequest('FirstValid1!'), res, next);
+        await withTokenOrg(controller).resetPasswordViaEmailLink(resetLinkRequest('FirstValid1!'), res, next);
 
         const error = next.firstCall.args[0];
         expect(error).to.be.instanceOf(NotFoundError);
@@ -2814,9 +2911,9 @@ describe('UserAccountController', () => {
 
     it('refuses a link that was already used', async () => {
       fakeUsedResetLinks();
-      await controller.resetPasswordViaEmailLink(resetLinkRequest('FirstValid1!'), res, next);
+      await withTokenOrg(controller).resetPasswordViaEmailLink(resetLinkRequest('FirstValid1!'), res, next);
       const again = sinon.stub();
-      await controller.resetPasswordViaEmailLink(resetLinkRequest('SecondValid1!'), newResponse() as any, again);
+      await withTokenOrg(controller).resetPasswordViaEmailLink(resetLinkRequest('SecondValid1!'), newResponse() as any, again);
 
       expect(next.called).to.be.false;
       expect(again.firstCall.args[0].message).to.equal(RESET_LINK_ALREADY_USED);
@@ -2824,12 +2921,12 @@ describe('UserAccountController', () => {
 
     it('hands the link back when the new password is refused', async () => {
       const used = fakeUsedResetLinks();
-      await controller.resetPasswordViaEmailLink(resetLinkRequest('weak'), res, next);
+      await withTokenOrg(controller).resetPasswordViaEmailLink(resetLinkRequest('weak'), res, next);
       expect(next.firstCall.args[0]).to.be.instanceOf(BadRequestError);
       expect(used.size).to.equal(0);
 
       const retry = { res: newResponse(), next: sinon.stub() };
-      await controller.resetPasswordViaEmailLink(resetLinkRequest('StrongEnough1!'), retry.res as any, retry.next);
+      await withTokenOrg(controller).resetPasswordViaEmailLink(resetLinkRequest('StrongEnough1!'), retry.res as any, retry.next);
       expect(retry.next.called).to.be.false;
       expect(retry.res.status.calledWith(200)).to.be.true;
     });
@@ -2844,6 +2941,14 @@ describe('UserAccountController', () => {
         sort: sinon.stub().returnsThis(),
         lean: sinon.stub().returnsThis(),
         exec: sinon.stub().resolves(null),
+      } as any);
+      // The account the link names is live and was not removed since.
+      sinon.stub(Users, 'findOne').returns({ lean: () => ({ exec: async () => ({ _id: 'u1', orgId: 'o1' }) }) } as any);
+      sinon.stub(UserActivities, 'find').returns({
+        select: sinon.stub().returnsThis(),
+        sort: sinon.stub().returnsThis(),
+        lean: sinon.stub().returnsThis(),
+        exec: sinon.stub().resolves([]),
       } as any);
       const middleware = new AuthMiddleware(
         mockLogger,
@@ -2864,7 +2969,7 @@ describe('UserAccountController', () => {
         await middleware(req, {} as any, passed);
         expect(passed.firstCall.args, authorization).to.deep.equal([]);
         const outcome = { res: newResponse(), next: sinon.stub() };
-        await controller.resetPasswordViaEmailLink(req, outcome.res as any, outcome.next);
+        await withTokenOrg(controller).resetPasswordViaEmailLink(req, outcome.res as any, outcome.next);
         outcomes.push(outcome);
       }
 
@@ -2884,7 +2989,7 @@ describe('UserAccountController', () => {
         const used = fakeUsedResetLinks();
         arrange();
 
-        await controller.resetPasswordViaEmailLink(resetLinkRequest('FirstValid1!'), res, next);
+        await withTokenOrg(controller).resetPasswordViaEmailLink(resetLinkRequest('FirstValid1!'), res, next);
 
         expect(next.calledOnce).to.be.true;
         expect(used.size, 'the link is usable again').to.equal(0);
@@ -2895,13 +3000,13 @@ describe('UserAccountController', () => {
       const used = fakeUsedResetLinks();
       (UserActivities.create as sinon.SinonStub).rejects(new Error('insert failed'));
 
-      await controller.resetPasswordViaEmailLink(resetLinkRequest('FirstValid1!'), res, next);
+      await withTokenOrg(controller).resetPasswordViaEmailLink(resetLinkRequest('FirstValid1!'), res, next);
       expect(next.calledOnce).to.be.true;
       expect((UserCredentials.prototype.save as sinon.SinonStub).calledOnce).to.be.true;
       expect(used.size, 'the link stays used').to.equal(1);
 
       const again = sinon.stub();
-      await controller.resetPasswordViaEmailLink(resetLinkRequest('SecondValid1!'), newResponse() as any, again);
+      await withTokenOrg(controller).resetPasswordViaEmailLink(resetLinkRequest('SecondValid1!'), newResponse() as any, again);
       expect(again.firstCall.args[0].message).to.equal(RESET_LINK_ALREADY_USED);
     });
 
@@ -2909,8 +3014,8 @@ describe('UserAccountController', () => {
       fakeUsedResetLinks();
       const a = { res: newResponse(), next: sinon.stub() };
       const b = { res: newResponse(), next: sinon.stub() };
-      await controller.resetPasswordViaEmailLink(resetLinkRequest('FirstValid1!', 'link-a'), a.res as any, a.next);
-      await controller.resetPasswordViaEmailLink(resetLinkRequest('SecondValid1!', 'link-b'), b.res as any, b.next);
+      await withTokenOrg(controller).resetPasswordViaEmailLink(resetLinkRequest('FirstValid1!', 'link-a'), a.res as any, a.next);
+      await withTokenOrg(controller).resetPasswordViaEmailLink(resetLinkRequest('SecondValid1!', 'link-b'), b.res as any, b.next);
       expect(a.next.called || b.next.called).to.be.false;
     });
   });
@@ -2929,7 +3034,7 @@ describe('UserAccountController', () => {
       sinon.stub(UserCredentials.prototype, 'save').resolves({});
       sinon.stub(UserActivities, 'create').resolves({} as any);
 
-      await controller.resetPasswordViaEmailLink(req, res, next);
+      await withTokenOrg(controller).resetPasswordViaEmailLink(req, res, next);
 
       if (!next.called) {
         expect(res.status.calledWith(200)).to.be.true;
@@ -2939,6 +3044,59 @@ describe('UserAccountController', () => {
   });
 
   describe('resetPassword - success flow', () => {
+    // The new password is hashed (the slow part) before the session is looked at for the last time, so a sign-out that lands
+    // while it is being hashed still stops the save: the window is the write itself, not the request.
+    it('does not save the new password when the session ended while it was being hashed', async () => {
+      const currentPassword = 'CurrentPass1!';
+      const hashedPassword = await bcrypt.hash(currentPassword, 4);
+      const sst = Date.now() - 60_000;
+      const req: any = {
+        body: { currentPassword, newPassword: 'NewValidPass1!' },
+        user: { userId: 'u1', orgId: 'o1', sst },
+        ip: '127.0.0.1',
+      };
+      const credential = { isBlocked: false, hashedPassword, orgId: 'o1', userId: 'u1', ipAddress: null, save: sinon.stub().resolves() };
+      sinon.stub(UserCredentials, 'findOne').resolves(credential as any);
+      const save = sinon.spy(getCredentialRepository(), 'savePassword');
+      const ended = { activityType: 'LOGOUT', createdAt: new Date(sst + 30_000) };
+      const chain = (row: unknown) => ({ select: sinon.stub().returnsThis(), sort: sinon.stub().returnsThis(), lean: sinon.stub().returnsThis(), exec: sinon.stub().resolves(row) }) as any;
+      const looked = sinon.stub(UserActivities, 'findOne');
+      looked.onFirstCall().returns(chain(null)); // when the request arrives, nothing has ended the session
+      looked.returns(chain(ended)); // by the time the new password is hashed, a sign-out has landed
+
+      await controller.resetPassword(req, res, next);
+
+      expect(looked.callCount, 'the session was looked at twice').to.equal(2);
+      expect(save.called, 'the password was saved').to.equal(false);
+      expect(next.calledOnce).to.equal(true);
+      expect(next.firstCall.args[0].message).to.equal('Session expired, please login again');
+    });
+
+    // A sign-out that lands while the current password is being checked ends the session, and the change must not be saved
+    // for a session that has ended (the person is told 401, so a saved change would be news to them).
+    it('does not save the new password for a session that ended while the current one was being checked', async () => {
+      const currentPassword = 'CurrentPass1!';
+      const hashedPassword = await bcrypt.hash(currentPassword, 10);
+      const sst = Date.now() - 60_000;
+      const req: any = {
+        body: { currentPassword, newPassword: 'NewValidPass1!' },
+        user: { userId: 'u1', orgId: 'o1', sst },
+        ip: '127.0.0.1',
+      };
+      sinon.stub(UserCredentials, 'findOne').resolves({ hashedPassword } as any);
+      const save = sinon.stub(controller as any, 'updatePassword').resolves({ statusCode: 200, data: '' });
+      const row = { activityType: 'LOGOUT', createdAt: new Date(sst + 30_000) };
+      const q: any = { select: sinon.stub(), sort: sinon.stub(), lean: sinon.stub(), exec: sinon.stub().resolves(row) };
+      q.select.returns(q); q.sort.returns(q); q.lean.returns(q);
+      sinon.stub(UserActivities, 'findOne').returns(q);
+
+      await controller.resetPassword(req, res, next);
+
+      expect(save.called, 'the password was saved').to.equal(false);
+      expect(next.calledOnce).to.equal(true);
+      expect(next.firstCall.args[0].message).to.equal('Session expired, please login again');
+    });
+
     it('should successfully reset password and return new access token', async () => {
       const currentPassword = 'CurrentPass1!';
       const hashedPassword = await bcrypt.hash(currentPassword, 10);
@@ -3588,15 +3746,12 @@ describe('UserAccountController', () => {
   // getAccessTokenFromRefreshToken - full success with credential update
   // -----------------------------------------------------------------------
   describe('getAccessTokenFromRefreshToken - success with credential update', () => {
-    // No logout on record: the refresh path now reads this for real, and a failed read refuses.
+    // A refresh reads the account's last sign-out and refuses when it cannot (fail closed): these tests are about
+    // what follows a readable "never signed out", so the read is answered.
     beforeEach(() => {
-      const query: any = {
-        sort: () => query,
-        lean: () => query,
-        exec: async () => null,
-      };
-      sinon.stub(UserActivities, 'findOne').returns(query);
+      sinon.stub(MongoActivityRepository.prototype, 'latestSessionEnding').resolves(null);
     });
+
     it('should update credentials and return new access token', async () => {
       const { refreshToken } = await (controller as any).sessions.start('u1', 'o1');
       const req: any = {
@@ -3669,7 +3824,7 @@ describe('UserAccountController', () => {
       sinon.stub(UserCredentials, 'findOneAndUpdate').resolves({ isBlocked: false, lastLogin: Date.now() } as any);
       const generateAuthTokenMod = require('../../../../src/modules/auth/utils/generateAuthToken');
       sinon.stub(generateAuthTokenMod, 'generateAuthToken').resolves('access-token-123');
-      const refresh = jwt.sign({ userId: 'u1', orgId: 'o1' }, 'k', { expiresIn: '1h' });
+      const refresh = jwt.sign({ userId: 'u1', orgId: 'o1', sst: Date.now() }, 'k', { expiresIn: '1h' });
       const request = (): any => ({
         tokenPayload: jwt.decode(refresh),
         verifiedToken: refresh,
@@ -3706,6 +3861,12 @@ describe('UserAccountController', () => {
   // R51-COMPAT item 7 (R50OFF-FU-1, ADR-OPS-07): on the compatibility profile a body-token refresh keeps its token,
   // answered as before rotation, unless the client asks for rotation.
   describe('getAccessTokenFromRefreshToken - compatibility profile', () => {
+    // A refresh reads the account's last sign-out and refuses when it cannot (fail closed): these tests are about
+    // what follows a readable "never signed out", so the read is answered.
+    beforeEach(() => {
+      sinon.stub(MongoActivityRepository.prototype, 'latestSessionEnding').resolves(null);
+    });
+
     let saved: string | undefined;
     beforeEach(() => {
       saved = process.env.PIPESHUB_HARDENED;
@@ -3974,7 +4135,7 @@ describe('UserAccountController', () => {
 
     it('should update email successfully when new email is not in use', async () => {
       sinon.stub(Users, 'findOne').resolves(null)
-      sinon.stub(Users, 'findByIdAndUpdate').resolves(verifiedUser as any)
+      sinon.stub(Users, 'findOneAndUpdate').resolves(verifiedUser as any)
       sinon.stub(UserActivities, 'create').resolves({} as any)
 
       const req: any = {
@@ -3986,7 +4147,11 @@ describe('UserAccountController', () => {
 
       expect(res.status.calledWith(200)).to.be.true
       expect(res.json.firstCall.args[0].message).to.equal('Email updated successfully')
-      expect((Users.findByIdAndUpdate as any).calledWith('u1', sinon.match({ email: 'new@example.com' }))).to.be.true
+      // only a live account is written
+      expect((Users.findOneAndUpdate as any).calledWith(
+        sinon.match({ _id: 'u1', isDeleted: { $ne: true } }),
+        sinon.match({ email: 'new@example.com' }),
+      )).to.be.true
       expect((controller as any).syncVerifiedEmailToGraph.calledOnce).to.be.true
       expect((controller as any).syncVerifiedEmailToGraph.firstCall.args).to.deep.equal([
         'u1',
@@ -4014,7 +4179,7 @@ describe('UserAccountController', () => {
 
     it('does not sync the graph when Mongo has no user for the token', async () => {
       sinon.stub(Users, 'findOne').resolves(null)
-      sinon.stub(Users, 'findByIdAndUpdate').resolves(null)
+      sinon.stub(Users, 'findOneAndUpdate').resolves(null)
 
       const req: any = {
         tokenPayload: { userId: 'u1', newEmail: 'new@example.com', orgId: 'org1' },
@@ -4044,7 +4209,7 @@ describe('UserAccountController', () => {
 
     it('tells the graph about the new address once the change is verified', async () => {
       sinon.stub(Users, 'findOne').resolves(null)
-      sinon.stub(Users, 'findByIdAndUpdate').resolves(verifiedUser as any)
+      sinon.stub(Users, 'findOneAndUpdate').resolves(verifiedUser as any)
       sinon.stub(UserActivities, 'create').resolves({} as any)
 
       const req: any = { tokenPayload: { userId: 'u1', newEmail: 'New@Example.com', orgId: 'org1' }, ip: '127.0.0.1' }
@@ -4059,7 +4224,7 @@ describe('UserAccountController', () => {
 
     it('fails when the event cannot be recorded, and opening the link again records it', async () => {
       const findOne = sinon.stub(Users, 'findOne').resolves(null)
-      sinon.stub(Users, 'findByIdAndUpdate').resolves(verifiedUser as any)
+      sinon.stub(Users, 'findOneAndUpdate').resolves(verifiedUser as any)
       sinon.stub(UserActivities, 'create').resolves({} as any)
       mockEventService.publishEvent.onFirstCall().rejects(new Error('outbox write failed'))
       mockEventService.publishEvent.onSecondCall().resolves()
@@ -4082,7 +4247,7 @@ describe('UserAccountController', () => {
 
     it('should log activity with PASSWORD_CHANGED type', async () => {
       sinon.stub(Users, 'findOne').resolves(null)
-      sinon.stub(Users, 'findByIdAndUpdate').resolves(verifiedUser as any)
+      sinon.stub(Users, 'findOneAndUpdate').resolves(verifiedUser as any)
       const createStub = sinon.stub(UserActivities, 'create').resolves({} as any)
 
       const req: any = {
@@ -4143,6 +4308,33 @@ describe('UserAccountController', () => {
       })
     }
 
+    // The call carries a token Node signed, so a 401/403 is about Node, not the person's link.
+    for (const statusCode of [401, 403]) {
+      it(`answers 502 in our words when the connectors service refuses Node's own token (${statusCode})`, async () => {
+        sinon.stub(connectorUtils, 'executeConnectorCommand').resolves({
+          statusCode,
+          data: { detail: 'Could not validate credentials' },
+        } as any)
+
+        const error = await sync().then(() => undefined, (e: Error) => e)
+
+        expect(error).to.be.instanceOf(BadGatewayError)
+        expect(error!.message).to.equal(serverFailureMessage('finish changing your email address'))
+      })
+    }
+
+    it("keeps the graph's 409 about the address as a ConflictError with its words", async () => {
+      sinon.stub(connectorUtils, 'executeConnectorCommand').resolves({
+        statusCode: 409,
+        data: { detail: 'Email already belongs to another login user in the graph' },
+      } as any)
+
+      const error = await sync().then(() => undefined, (e: Error) => e)
+
+      expect(error).to.be.instanceOf(ConflictError)
+      expect(error!.message).to.equal('Email already belongs to another login user in the graph')
+    })
+
     it('fails the request when the connectors service gives no answer', async () => {
       sinon.stub(connectorUtils, 'executeConnectorCommand').resolves(undefined as any)
 
@@ -4158,7 +4350,7 @@ describe('UserAccountController', () => {
 
     it('verify returns the graph error to the caller and Mongo keeps the new email', async () => {
       sinon.stub(Users, 'findOne').resolves(null)
-      const update = sinon.stub(Users, 'findByIdAndUpdate').resolves({
+      const update = sinon.stub(Users, 'findOneAndUpdate').resolves({
         _id: 'u1', orgId: 'org1', fullName: 'Ada', email: 'new@email.com',
       } as any)
       sinon.stub(UserActivities, 'create').resolves({} as any)
@@ -4177,7 +4369,7 @@ describe('UserAccountController', () => {
 
     it('does not publish the user event when the graph refuses the address', async () => {
       sinon.stub(Users, 'findOne').resolves(null)
-      sinon.stub(Users, 'findByIdAndUpdate').resolves({
+      sinon.stub(Users, 'findOneAndUpdate').resolves({
         _id: 'u1', orgId: 'org1', fullName: 'Ada', email: 'new@email.com',
       } as any)
       sinon.stub(UserActivities, 'create').resolves({} as any)
@@ -4197,7 +4389,7 @@ describe('UserAccountController', () => {
     for (const response of [{ statusCode: 500, data: { detail: 'graph down' } }, undefined]) {
       it(`publishes the user event and still fails the request when the graph answers ${response ? response.statusCode : 'nothing'}`, async () => {
         sinon.stub(Users, 'findOne').resolves(null)
-        sinon.stub(Users, 'findByIdAndUpdate').resolves({
+        sinon.stub(Users, 'findOneAndUpdate').resolves({
           _id: 'u1', orgId: 'org1', fullName: 'Ada', email: 'new@email.com',
         } as any)
         sinon.stub(UserActivities, 'create').resolves({} as any)
@@ -4215,7 +4407,7 @@ describe('UserAccountController', () => {
 
     it('fails with the event error, not the graph one, when both fail', async () => {
       sinon.stub(Users, 'findOne').resolves(null)
-      sinon.stub(Users, 'findByIdAndUpdate').resolves({
+      sinon.stub(Users, 'findOneAndUpdate').resolves({
         _id: 'u1', orgId: 'org1', fullName: 'Ada', email: 'new@email.com',
       } as any)
       sinon.stub(UserActivities, 'create').resolves({} as any)
@@ -4231,7 +4423,7 @@ describe('UserAccountController', () => {
 
     it('still publishes the user event when the graph has no login node (404)', async () => {
       sinon.stub(Users, 'findOne').resolves(null)
-      sinon.stub(Users, 'findByIdAndUpdate').resolves({
+      sinon.stub(Users, 'findOneAndUpdate').resolves({
         _id: 'u1', orgId: 'org1', fullName: 'Ada', email: 'new@email.com',
       } as any)
       sinon.stub(UserActivities, 'create').resolves({} as any)
@@ -4246,7 +4438,7 @@ describe('UserAccountController', () => {
 
     it('records the activity before the graph call so a refused sync still ends old sessions', async () => {
       sinon.stub(Users, 'findOne').resolves(null)
-      sinon.stub(Users, 'findByIdAndUpdate').resolves({
+      sinon.stub(Users, 'findOneAndUpdate').resolves({
         _id: 'u1', orgId: 'org1', fullName: 'Ada', email: 'new@email.com',
       } as any)
       const activity = sinon.stub(UserActivities, 'create').resolves({} as any)
@@ -4261,7 +4453,7 @@ describe('UserAccountController', () => {
 
     it('verify skips the graph call when the token has no orgId', async () => {
       sinon.stub(Users, 'findOne').resolves(null)
-      sinon.stub(Users, 'findByIdAndUpdate').resolves({
+      sinon.stub(Users, 'findOneAndUpdate').resolves({
         _id: 'u1', orgId: 'org1', fullName: 'Ada', email: 'new@email.com',
       } as any)
       sinon.stub(UserActivities, 'create').resolves({} as any)

@@ -25,6 +25,7 @@ def make_mock_connector() -> MagicMock:
     """
     c = MagicMock()
     c._register_authenticated_identity = AsyncMock()
+    c.drop_authenticator_link_if_listed = AsyncMock()
     c.connector_id = "gitlab-conn-1"
     c.connector_name = "GITLAB"
     c._gitlab_base_url = "https://gitlab.com"
@@ -36,6 +37,7 @@ def make_mock_connector() -> MagicMock:
     c._is_auditor = False
     c._auditor_fallback_warned = False
     c._gitlab_user_id = None
+    c._stored_member_emails = {}
     c._project_reader_ids = {}
     c.creator_email = None
     c.created_by = "test-user-1"
@@ -52,6 +54,8 @@ def make_mock_connector() -> MagicMock:
     dep = MagicMock()
     dep.org_id = "org-1"
     dep.on_new_app_users = AsyncMock()
+    dep.get_app_user_links = AsyncMock(return_value=[])
+    dep.withdraw_app_user_access = AsyncMock()
     dep.on_new_record_groups = AsyncMock()
     dep.on_new_records = AsyncMock()
     dep.on_record_metadata_update = AsyncMock()
@@ -62,6 +66,7 @@ def make_mock_connector() -> MagicMock:
     dep.get_user_by_user_id = AsyncMock(return_value=None)
     dep.reindex_existing_records = AsyncMock()
     dep.has_stored_permissions = AsyncMock(return_value=False)
+    dep.skips_permission_writes = AsyncMock(return_value=False)  # licensed
     dep.note_kept_user_group = AsyncMock()
     c.data_entities_processor = dep
 
@@ -84,6 +89,7 @@ def make_mock_connector() -> MagicMock:
     c.listing.list = AsyncMock(side_effect=_listing)
     c.deleted_issues = MagicMock(reconcile=AsyncMock())
     c.deleted_merge_requests = MagicMock(reconcile=AsyncMock())
+    c.deletion_checks = MagicMock(schedule=MagicMock(), run=AsyncMock())
     c.removed_projects = MagicMock(
         remember=AsyncMock(), moved_or_remove=AsyncMock(return_value=None), remove_unlisted=AsyncMock(),
     )
@@ -101,6 +107,15 @@ def make_mock_connector() -> MagicMock:
 
     # creator_user_permission
     c.creator_user_permission = MagicMock(return_value=None)
+    c.creator_token_view_permission = MagicMock(return_value=None)
+    c._decide_creator_token_view = AsyncMock()
+    c._read_token_account = AsyncMock()
+    c.authenticator_email = AsyncMock(return_value=None)
+    c._token_account_email = None
+    c._token_account_id = None
+    c._token_account_read = False
+    c._user_listing = None
+    c._creator_token_view = False
 
     return c
 
@@ -200,3 +215,12 @@ def failed_res(error: str = "error", status_code: int | None = None) -> MagicMoc
     # map it, so a MagicMock auto-attribute here would silently mean "unknown".
     res.status_code = status_code
     return res
+
+
+@pytest.fixture(autouse=True)
+def _reset_deletion_check_state() -> None:
+    """The deleted-item check keeps a pace per account and a registry of stored indexes in the process."""
+    from app.connectors.sources.gitlab import deleted_work_items, deletion_index
+
+    deleted_work_items._PACERS.clear()
+    deletion_index._LRU.clear()

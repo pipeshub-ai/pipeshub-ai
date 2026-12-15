@@ -94,7 +94,7 @@ describe('AuthenticateTab: credential form', () => {
 
     expect(screen.getByText('Instance name')).toBeTruthy();
     // The label names the input, for screen readers and getByLabelText.
-    expect(screen.getByLabelText(/Instance name/)).toBe(screen.getByPlaceholderText('e.g. Production Slack'));
+    expect(screen.getByLabelText(/Instance name/)).toBe(screen.getByPlaceholderText('e.g. Production Jira'));
     expect(screen.getByText('API Token credentials')).toBeTruthy();
     expect(screen.getByText('Enter your Jira authentication details')).toBeTruthy();
     expect(inputByLabel('Site URL').type).toBe('url');
@@ -106,7 +106,7 @@ describe('AuthenticateTab: credential form', () => {
     openCreate();
     renderInTheme(<AuthenticateTab />);
 
-    fireEvent.change(screen.getByPlaceholderText('e.g. Production Slack'), {
+    fireEvent.change(screen.getByPlaceholderText('e.g. Production Jira'), {
       target: { value: 'Jira (Engineering)' },
     });
     fireEvent.change(inputByLabel('API token'), { target: { value: 'tok_123' } });
@@ -123,7 +123,7 @@ describe('AuthenticateTab: credential form', () => {
     renderInTheme(<AuthenticateTab />);
 
     expect(screen.getByText('Enter an instance name.')).toBeTruthy();
-    expect(screen.getByPlaceholderText('e.g. Production Slack').getAttribute('aria-invalid')).toBe('true');
+    expect(screen.getByPlaceholderText('e.g. Production Jira').getAttribute('aria-invalid')).toBe('true');
     expect(screen.getByText('API token is required')).toBeTruthy();
     expect(inputByLabel('API token').getAttribute('aria-invalid')).toBe('true');
   });
@@ -162,7 +162,7 @@ describe('AuthenticateTab: credential form', () => {
     openExisting(schema);
     renderInTheme(<AuthenticateTab />);
     expect(screen.queryByText('Authentication method')).toBeNull();
-    expect(screen.queryByPlaceholderText('e.g. Production Slack')).toBeNull();
+    expect(screen.queryByPlaceholderText('e.g. Production Jira')).toBeNull();
   });
 
   it('says so when the connector needs no credentials', () => {
@@ -253,6 +253,16 @@ describe('AuthenticateTab: OAuth app', () => {
     renderInTheme(<AuthenticateTab />);
 
     expect(await screen.findByText('Could not load OAuth apps for this connector.')).toBeTruthy();
+  });
+
+  it("adds the server's reason when it refused the list of OAuth apps", async () => {
+    listOAuthConfigs.mockRejectedValue({ type: 'AUTHORIZATION_ERROR', message: 'Only admins can list OAuth apps', statusCode: 403, requestId: 'req-o1' });
+    openCreate(makeSchema({ OAUTH: oauthFields }));
+    renderInTheme(<AuthenticateTab />);
+
+    expect(
+      await screen.findByText('Could not load OAuth apps for this connector. Only admins can list OAuth apps. Reference: req-o1')
+    ).toBeTruthy();
   });
 
   it('shows the OAuth app error the save step raised', async () => {

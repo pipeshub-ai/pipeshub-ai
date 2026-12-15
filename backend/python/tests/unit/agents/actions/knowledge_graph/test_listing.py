@@ -360,6 +360,36 @@ class TestExecuteListFiles:
         assert "Doc A" in text
 
     @pytest.mark.asyncio
+    async def test_in_a_turn_others_read_a_source_it_may_not_name_is_left_out_and_counted(self) -> None:
+        from app.modules.agents.context.named_sources import (
+            NAMED_SOURCES_KEY,
+            NamedSources,
+        )
+
+        scope = KnowledgeScope(app_ids=("app-1",), kb_ids=())
+        record = _item_with_enum("record", "rec-1")
+        record.name = "Doc A"
+        app = _item_with_enum("app", "app-private")
+        app.name = "Dana private notes"
+        mock_service = AsyncMock()
+        mock_service.get_nodes = AsyncMock(return_value=_response(items=[record, app]))
+        state: dict[str, Any] = {
+            "graph_provider": AsyncMock(), "org_id": "org-1", "user_id": "u-1", "logger": MagicMock(),
+            NAMED_SOURCES_KEY: NamedSources(limited=True, unnamed=True),
+        }
+        with (
+            patch("app.agents.actions.knowledge_graph.ops.scope.resolve_scope", new_callable=AsyncMock, return_value=scope),
+            patch("app.agents.actions.knowledge_graph.ops.listing.KnowledgeHubService", return_value=mock_service),
+            patch("app.modules.agents.qna.chat_state.remember_record_ids"),
+            patch("app.utils.chat_helpers.get_record_id_shortener_if_enabled", return_value=None),
+        ):
+            ok, text = await execute_list_files(state)
+        assert ok is True
+        assert "Doc A" in text
+        assert "Dana private notes" not in text and "app-private" not in text
+        assert "1 other source not listed" in text
+
+    @pytest.mark.asyncio
     async def test_query_too_short_ignored(self) -> None:
 
         scope = KnowledgeScope(app_ids=("app-1",), kb_ids=())
@@ -889,3 +919,36 @@ class TestListFilesPagingAndErrors:
         )
         _, text = await _list_files(_JIRA_AND_KB, response=response, source_ids=["jira"])
         assert text.startswith("Error: This listing is too large to read at once. Name one source")
+
+
+class TestPartialBoundListing:
+    async def test_what_the_bound_listing_names_reaches_the_request_state(self) -> None:
+        """A root listing under a partly shared bound lists the bound's nodes from a copy of the state: the ids it names
+        must still reach the request state, where the harness journals them with the call's citations."""
+        from app.agents.actions.knowledge_graph.ops.listing import plan_listing
+        from app.modules.agents.privacy.ledger import NAMED_STATE_KEY, note_named
+        from app.modules.retrieval.selection_scope import SelectionScope
+
+        calls: list[dict[str, Any]] = []
+
+        async def listed(state: dict[str, Any], *_: Any, **__: Any) -> str | None:  # noqa: ANN401
+            calls.append(state)
+            if len(calls) == 1:
+                return None  # no turn selection
+            note_named(state, nodes=["folder-1"])
+            return "- Folder [folder] id=folder-1"
+
+        bound = SelectionScope(records={"folder-1": ("", "app-1")})
+        state: dict[str, Any] = {"graph_provider": MagicMock(), "filters": {"allowedRecords": ["folder-1"]}, "has_knowledge": True}
+        scope_mod = "app.agents.actions.knowledge_graph.ops.scope"
+        with (
+            patch(f"{scope_mod}.list_selected_nodes", listed),
+            patch(f"{scope_mod}.resolve_scope", AsyncMock(return_value=None)),
+            patch(f"{scope_mod}.browsable_app_ids", return_value=["app-1"]),
+            patch("app.modules.retrieval.selection_scope.resolve_user_key", AsyncMock(return_value="uk")),
+            patch("app.modules.retrieval.selection_scope.resolve_request_scopes", AsyncMock(return_value=(None, [bound]))),
+        ):
+            ok, text = await plan_listing(state)
+
+        assert ok and "folder-1" in text and calls[1] is not state
+        assert state[NAMED_STATE_KEY] == {"folder-1"}

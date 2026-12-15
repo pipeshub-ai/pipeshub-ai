@@ -30,7 +30,7 @@ from app.services.base_client import parse_retry_after
 from app.utils.model_egress import guarded_async_client
 
 if TYPE_CHECKING:
-    from collections.abc import Sequence
+    from collections.abc import Mapping, Sequence
 
 logger = logging.getLogger(__name__)
 
@@ -92,6 +92,8 @@ class DecisionModel(ABC):
     """
 
     provider: str
+    # (model type, provider, model entry), set by the factory: each request client gets the AI mode's guards for it.
+    ai_mode_entry: tuple[str, str, Mapping[str, Any]] | None = None
 
     def __init__(self, model_name: str) -> None:
         self.model_name = model_name
@@ -133,6 +135,10 @@ class DecisionModel(ABC):
         url = self._url()
         headers = {"Content-Type": "application/json", **self._headers()}
         async with guarded_async_client(url, timeout=_REQUEST_TIMEOUT_S) as client:
+            if self.ai_mode_entry is not None:
+                from app.ai_mode.guard import guard_http_client
+
+                guard_http_client(client, *self.ai_mode_entry)
             for attempt in range(max_attempts):
                 try:
                     response = await client.post(url, json=body, headers=headers)

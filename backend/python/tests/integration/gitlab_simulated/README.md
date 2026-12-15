@@ -14,7 +14,7 @@ ArangoDB. Only GitLab, the message broker and the config store are simulated.
 Run (needs the integration graph stack, see `tests/integration/real_graph.py`):
 
 ```bash
-docker compose -f deployment/docker-compose/docker-compose.integration.graph-db.yml up -d
+docker compose -f deployment/docker-compose/integration/docker-compose.integration.graph-db.yml up -d
 cd backend/python && pytest tests/integration/gitlab_simulated -m integration
 GITLAB_SIM_TRASH=1 pytest tests/integration/gitlab_simulated -m integration   # with the trash on
 ```

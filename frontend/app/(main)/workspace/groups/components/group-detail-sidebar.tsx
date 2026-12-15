@@ -6,17 +6,22 @@ import { LoadingButton } from '@/app/components/ui/loading-button';
 import { useTranslation } from 'react-i18next';
 import { useAuthStore } from '@/config';
 import { useToastStore } from '@/lib/store/toast-store';
+import { toastApiFailure } from '@/lib/api';
 import {
   WorkspaceRightPanel,
   FormField,
   SearchableCheckboxDropdown,
   AvatarCell,
   PaginatedMembersList,
+  ConfirmationDialog,
 } from '../../components';
+import { useWorkspaceDrawerNestedModalHost } from '../../components/workspace-right-panel';
 import type { CheckboxOption, PaginatedMembersListHandle } from '../../components';
 import { useGroupsStore } from '../store';
 import { GroupsApi } from '../api';
 import { groupSaveRefusalMessage } from '../save-error';
+import { workspaceNameProblem } from '../../name-rules';
+import { fieldErrorsOf } from '@/lib/api/api-error';
 import { hasLockedGroupName, isSystemGroup } from '../types';
 import type { GroupUser } from '../types';
 import { usePaginatedUserOptions } from '../../hooks/use-paginated-user-options';
@@ -117,6 +122,22 @@ export function GroupDetailSidebar({
     []
   );
 
+  // A confirmation belongs to the group it was opened for: it shows only while the panel is open on that group, so a
+  // closed panel (Back, Escape) or another group never renders it, not even for the commit before the reset below.
+  // A failed delete changes neither, so the confirmation stays open for a retry.
+  const detailGroupId = detailGroup?._id;
+  const [deleteConfirmGroupId, setDeleteConfirmGroupId] = useState<string | null>(null);
+  const isDeleteConfirmOpen = isDetailPanelOpen && !!detailGroupId && deleteConfirmGroupId === detailGroupId;
+  const setIsDeleteConfirmOpen = useCallback(
+    (open: boolean) => setDeleteConfirmGroupId(open ? detailGroupId ?? null : null),
+    [detailGroupId]
+  );
+  // Drop it for good, so returning to the same group later does not bring it back.
+  useEffect(() => {
+    setDeleteConfirmGroupId(null);
+  }, [isDetailPanelOpen, detailGroupId]);
+  const nestedModalHost = useWorkspaceDrawerNestedModalHost(isDetailPanelOpen);
+
   // Handle deleting the group
   const handleDeleteGroup = useCallback(async () => {
     if (!detailGroup) return;
@@ -138,17 +159,11 @@ export function GroupDetailSidebar({
         duration: 3000,
       });
 
+      setIsDeleteConfirmOpen(false);
       closeDetailPanel();
       onUpdateSuccess?.();
-    } catch {
-      addToast({
-        variant: 'error',
-        title: t(
-          'workspace.groups.edit.deleteError',
-          'Failed to delete group'
-        ),
-        duration: 5000,
-      });
+    } catch (error) {
+      toastApiFailure(error, t('workspace.groups.edit.deleteError', 'Failed to delete group'));
     } finally {
       setIsDeleting(false);
     }
@@ -206,15 +221,21 @@ export function GroupDetailSidebar({
       exitEditMode();
       onUpdateSuccess?.();
     } catch (error) {
-      addToast({
-        variant: 'error',
-        title: t(
-          'workspace.groups.edit.saveError',
-          'Failed to update group'
-        ),
-        description: groupSaveRefusalMessage(error),
-        duration: 5000,
-      });
+      // A reason the server pinned to the name shows on the field, not as a toast.
+      const nameReason = fieldErrorsOf(error).name;
+      if (nameReason) {
+        setNameServerError(nameReason);
+      } else {
+        addToast({
+          variant: 'error',
+          title: t(
+            'workspace.groups.edit.saveError',
+            'Failed to update group'
+          ),
+          description: groupSaveRefusalMessage(error),
+          duration: 5000,
+        });
+      }
     } finally {
       setIsSavingEdit(false);
     }
@@ -254,14 +275,19 @@ export function GroupDetailSidebar({
   const canEditName = isEditMode && !isNameLocked;
   // Block Save Edits when the name is editable but cleared — otherwise the
   // empty name is silently ignored while member changes still go through.
-  const isNameEmpty = canEditName && editGroupName.trim().length === 0;
+  // Same rule as a team name; the server's own answer (say, a name already in
+  // use) shows on the field until the name changes.
+  const [nameServerError, setNameServerError] = useState<string | undefined>(undefined);
+  const nameProblem = canEditName ? workspaceNameProblem(editGroupName, t) : undefined;
+  const nameError = nameServerError ?? nameProblem;
+  const isNameInvalid = Boolean(nameProblem);
 
   const deleteButton = (
     <LoadingButton
       variant="outline"
       color="red"
       size="1"
-      onClick={handleDeleteGroup}
+      onClick={() => setIsDeleteConfirmOpen(true)}
       loading={isDeleting}
       disabled={systemGroup}
       loadingLabel={t('workspace.groups.edit.deleting', 'Deleting...')}
@@ -285,7 +311,7 @@ export function GroupDetailSidebar({
           : t('workspace.groups.edit.edit', 'Edit group')
       }
       secondaryLabel={t('workspace.groups.edit.cancel', 'Cancel')}
-      primaryDisabled={isEditMode && (isSavingEdit || isNameEmpty)}
+      primaryDisabled={isEditMode && (isSavingEdit || isNameInvalid)}
       primaryLoading={isSavingEdit}
       onPrimaryClick={handlePrimaryClick}
       onSecondaryClick={handleSecondaryClick}
@@ -305,11 +331,8 @@ export function GroupDetailSidebar({
         {/* Group Name */}
         <FormField
           label={t('workspace.groups.detail.nameLabel', 'Group Name')}
-          error={
-            isNameEmpty
-              ? t('workspace.groups.edit.nameRequired', 'Group name is required')
-              : undefined
-          }
+          required={canEditName}
+          error={nameError}
         >
           {isNameLocked ? (
             <Tooltip
@@ -323,7 +346,10 @@ export function GroupDetailSidebar({
                   ariaLabel={t('workspace.groups.detail.nameLabel', 'Group Name')}
                   value={isEditMode ? editGroupName : detailGroup?.name ?? ''}
                   canEditName={canEditName}
-                  onChange={setEditGroupName}
+                  onChange={(value) => {
+                    setEditGroupName(value);
+                    setNameServerError(undefined);
+                  }}
                 />
               </span>
             </Tooltip>
@@ -332,7 +358,10 @@ export function GroupDetailSidebar({
               ariaLabel={t('workspace.groups.detail.nameLabel', 'Group Name')}
               value={isEditMode ? editGroupName : detailGroup?.name ?? ''}
               canEditName={canEditName}
-              onChange={setEditGroupName}
+              onChange={(value) => {
+                setEditGroupName(value);
+                setNameServerError(undefined);
+              }}
             />
           )}
         </FormField>
@@ -514,6 +543,27 @@ export function GroupDetailSidebar({
           </Flex>
         </Box>
       )}
+
+      <ConfirmationDialog
+        open={isDeleteConfirmOpen}
+        returnFocus
+        onOpenChange={(open) => {
+          if (!open && !isDeleting) setIsDeleteConfirmOpen(false);
+        }}
+        title={t('workspace.groups.actions.deleteConfirmTitle', 'Delete group?')}
+        message={t('workspace.groups.actions.deleteConfirmMessage', {
+          name: detailGroup?.name ?? '',
+          defaultValue:
+            '"{{name}}" will be deleted and its members will lose the permissions it gives them. This can\'t be undone.',
+        })}
+        confirmLabel={t('workspace.groups.actions.deleteConfirmButton', 'Delete group')}
+        cancelLabel={t('common.cancel', 'Cancel')}
+        confirmVariant="danger"
+        isLoading={isDeleting}
+        confirmLoadingLabel={t('workspace.groups.actions.deleting', 'Deleting…')}
+        onConfirm={() => void handleDeleteGroup()}
+        container={nestedModalHost}
+      />
     </WorkspaceRightPanel>
   );
 }

@@ -17,7 +17,9 @@ vi.mock('@/lib/utils/jwt', () => ({
   getUserIdFromToken: () => 'user-1',
   getUserEmailFromToken: () => 'user@example.com',
 }));
-vi.mock('@/lib/store/toast-store', () => ({
+// The hook's own toasts go to `addToast`; `toastApiFailure` writes to the real store.
+vi.mock('@/lib/store/toast-store', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/lib/store/toast-store')>()),
   useToastStore: (select: (s: { addToast: typeof addToast }) => unknown) => select({ addToast }),
 }));
 vi.mock('@/config', () => ({ logoutFromWorkspaceMenu: vi.fn() }));
@@ -30,6 +32,22 @@ import { useProfilePage } from '../use-profile-page';
 import { useProfileStore } from '../../store';
 import { useUserStore, type UserProfile } from '@/lib/store/user-store';
 import { clearSessionCache } from '@/lib/api/session-cache';
+import { ErrorType } from '@/lib/api/api-error';
+
+async function realToastStore() {
+  return (await vi.importActual<typeof import('@/lib/store/toast-store')>('@/lib/store/toast-store'))
+    .useToastStore;
+}
+let failureToasts: () => [string, string | undefined][] = () => [];
+beforeEach(async () => {
+  const store = await realToastStore();
+  store.getState().clearAll();
+  failureToasts = () =>
+    store
+      .getState()
+      .toasts.filter((t) => t.variant === 'error')
+      .map((t) => [t.title, t.description]);
+});
 
 function signedIn(patch: Partial<UserProfile> = {}) {
   useUserStore.setState({
@@ -144,9 +162,7 @@ describe('useProfilePage when the sign-in profile read failed', () => {
 
     act(() => result.current.setField('fullName', 'Typed name'));
 
-    expect(addToast).toHaveBeenCalledWith(
-      expect.objectContaining({ variant: 'error', title: 'workspace.profile.toasts.loadError' }),
-    );
+    expect(failureToasts().map(([title]) => title)).toEqual(['workspace.profile.toasts.loadError']);
     expect(result.current.isFormDirty).toBe(false);
 
     // A keyboard user reaching the hidden Save still sends nothing.
@@ -181,6 +197,26 @@ describe('useProfilePage writes back to the store', () => {
 
     expect(api.updateUser).toHaveBeenCalledWith('user-1', { fullName: 'New Name', designation: 'Lead' });
     expect(result.current.isFormDirty).toBe(false);
+  });
+
+  it("a refused save says the server's reason", async () => {
+    signedIn();
+    api.updateUser.mockRejectedValue({
+      type: ErrorType.VALIDATION_ERROR,
+      message: 'Designation must be at most 100 characters',
+      statusCode: 400,
+      requestId: 'req-4',
+    });
+    const { result } = await renderPage();
+    act(() => result.current.setField('designation', 'x'.repeat(101)));
+
+    await act(async () => {
+      await result.current.handleSave();
+    });
+
+    expect(failureToasts()).toEqual([
+      ['workspace.profile.toasts.saveError', 'Designation must be at most 100 characters. Reference: req-4'],
+    ]);
   });
 
   it('a failed upload after an unprocessed one clears the picture instead of showing a revoked preview', async () => {
@@ -226,9 +262,7 @@ describe('useProfilePage writes back to the store', () => {
 
     expect(result.current.avatarUrl).toBe('data:image/png;base64,current');
     expect(URL.revokeObjectURL).toHaveBeenCalledWith('blob:preview');
-    expect(addToast).toHaveBeenCalledWith(
-      expect.objectContaining({ variant: 'error', title: 'workspace.profile.toasts.avatarUploadError' }),
-    );
+    expect(failureToasts().map(([title]) => title)).toEqual(['workspace.profile.toasts.avatarUploadError']);
   });
 
   it('deleting the avatar clears it in the store', async () => {

@@ -151,6 +151,8 @@ async def resolve_attachments_for_goal(
             is_service_account=context.is_service_account,
             render_budget=RenderBudget(max_chars=max(max_chars, 0)),
             outcomes=outcomes,
+            conversation_id=context.conversation_id,
+            acl_version=context.acl_version,
         )
     except Exception as exc:
         log.warning("Failed to resolve attachments: %s", exc)
@@ -161,6 +163,10 @@ async def resolve_attachments_for_goal(
     _merge_records_into_state(state, attachment_records)
     if own:
         state["resolved_attachment_blocks"] = blocks
+        # The records this turn's own attachments rendered: a citation id they show may name them in a fetch.
+        state[CURRENT_ATTACHMENT_RECORDS_KEY] = {
+            str(record["id"]) for record in attachment_records.values() if isinstance(record, dict) and record.get("id")
+        }
 
     if not blocks:
         return "", []
@@ -348,6 +354,8 @@ async def _rehydrate_citation_maps(
             virtual_record_id=vrid,
             logger=logger,
             is_service_account=context.is_service_account,
+            conversation_id=context.conversation_id,
+            acl_version=context.acl_version,
         ):
             continue
         try:
@@ -403,6 +411,9 @@ def _register_fetch_tool(
         run_scope.visible_tools.add(_FETCH_FULL_RECORD_TOOL_NAME)
 
 
+CURRENT_ATTACHMENT_RECORDS_KEY = "current_attachment_record_ids"
+
+
 def _merge_records_into_state(
     state: dict[str, Any],
     attachment_records: dict[str, dict[str, Any]],
@@ -445,6 +456,8 @@ async def resolve_history_attachments(
     is_service_account: bool = False,
     render_budget: "RenderBudget | None" = None,
     outcomes: "list[RecordRenderOutcome] | None" = None,
+    conversation_id: str | None = None,
+    acl_version: int | None = None,
 ) -> tuple[str, list[dict[str, Any]]]:
     """Resolve document and image attachments from blob for a historical turn.
 
@@ -520,6 +533,8 @@ async def resolve_history_attachments(
             virtual_record_id=vrid,
             logger=logger,
             is_service_account=is_service_account,
+            conversation_id=conversation_id,
+            acl_version=acl_version,
         ):
             continue
 

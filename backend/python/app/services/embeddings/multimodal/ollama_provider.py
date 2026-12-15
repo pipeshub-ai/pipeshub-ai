@@ -26,6 +26,7 @@ from app.services.embeddings.multimodal.interface import (
     ImageEmbeddingResult,
     IMultimodalEmbeddingProvider,
 )
+from app.utils.error_class import failure_reason
 from app.utils.model_egress import guarded_async_client
 
 _CONCURRENCY_LIMIT = 5
@@ -76,12 +77,13 @@ class OllamaMultimodalProvider(IMultimodalEmbeddingProvider):
                         )
                     return ImageEmbeddingResult(index=i, embedding=list(embeddings[0]))
                 except Exception as e:
+                    reason = failure_reason(e)
                     if self.logger:
                         self.logger.warning(
                             f"Ollama image embed failed for index {i} "
-                            f"(native multimodal embedding likely unsupported): {e}"
+                            f"(native multimodal embedding likely unsupported): {reason}"
                         )
-                    return ImageEmbeddingResult(index=i, error=str(e))
+                    return ImageEmbeddingResult(index=i, error=reason)
 
         async with guarded_async_client(self.base_url, timeout=60.0) as client:
             return await asyncio.gather(

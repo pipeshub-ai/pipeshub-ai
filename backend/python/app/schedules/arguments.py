@@ -13,7 +13,7 @@ import re
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta
 from typing import TYPE_CHECKING, Any, Final, Literal, cast
-from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
+from zoneinfo import ZoneInfo
 
 from pydantic import ValidationError
 
@@ -29,6 +29,7 @@ from app.harness.contracts.generated.pipeshub.api.schedule_find_arguments import
 from app.harness.contracts.generated.pipeshub.api.schedule_update_arguments import (
     ScheduleUpdateArguments,
 )
+from app.utils.time_conversion import resolve_zone
 from harness_core.contracts import validate_contract
 from harness_core.tools.base import ParameterType, ToolParameter
 
@@ -134,12 +135,7 @@ def contract_parameters(tool: Tool = "create") -> list[ToolParameter]:
 
 
 def zone_of(value: object) -> ZoneInfo | None:
-    if not isinstance(value, str) or not value or len(value) > 64:
-        return None
-    try:
-        return ZoneInfo(value)
-    except (ZoneInfoNotFoundError, ValueError):
-        return None
+    return resolve_zone(value)
 
 
 # Node's ``parseInstant`` (``domain/schedules.ts``): its pattern, ASCII digits only, and the same bounds on each part.

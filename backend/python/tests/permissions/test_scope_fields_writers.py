@@ -7,6 +7,7 @@ from dataclasses import replace
 from typing import TYPE_CHECKING, Never
 
 import pytest
+from langchain_core.documents import Document
 
 from app.core import org_context as oc
 from app.services.permissions.mode import (
@@ -23,7 +24,6 @@ from app.services.permissions.scope_fields import (
     ScopeFields,
     Stamp,
 )
-from app.services.vector_db import membership
 from app.services.vector_db.errors import OrgRequired
 from app.services.vector_db.membership import (
     STALE_SCOPE,
@@ -141,14 +141,24 @@ def test_new_points_carry_the_fields_of_the_bound_context() -> None:
         reset_membership_context(tokens)
 
 
-def test_one_writer_path_builds_the_fields() -> None:
-    """`vectorstore.py` (new points) and `membership.sync_vector_membership` (updates) both call into `membership.py`."""
-    import inspect
+async def test_one_writer_path_builds_the_fields(flag_on) -> None:
+    """A point written by the vector store (new points) and one rewritten by the membership sync (updates) carry the same fields."""
+    from app.modules.transformers.vectorstore import VectorStore
 
-    from app.modules.transformers import vectorstore
+    vdb = InMemoryVectorDB()
+    loaded = await load(vdb, COLL, {"w": CASES["stamped:SLK-C-01"]})
+    v = next(iter(loaded.records))
+    await sync_all(loaded, vdb)
+    synced = await _stamp_state(vdb, loaded, v)
+    assert synced is not None and synced.trusted and synced != STALE_SCOPE
 
-    assert "scope_fields_for_state" in inspect.getsource(vectorstore)
-    assert "scope_fields_for_state" in inspect.getsource(membership._sync_vector_membership_locked)
+    store = VectorStore.__new__(VectorStore)
+    store.graph_provider, store.logger = loaded.graph, log
+    tokens = await store._bind_membership(v)
+    try:
+        assert ScopeFields.from_payload(vector_point_payload({"orgId": ORG}, "text")) == synced
+    finally:
+        reset_membership_context(tokens)
 
 
 async def test_with_no_org_bound_the_sync_fails_closed_but_still_invalidates_the_stamp_and_reads_no_graph(monkeypatch) -> None:
@@ -383,11 +393,17 @@ async def _summary_store(vdb, loaded, on_write) -> object:
     store = VectorStore.__new__(VectorStore)
     store.graph_provider, store.logger, store.vector_db_service, store.collection_locator = loaded.graph, log, vdb, loaded.locator
     store.dense_embeddings, store.embedding_size = object(), 8
-    store._build_record_summary_document = lambda *a, **k: object()
+    # a real document: the writer drops the ones with no text to embed
+    store._build_record_summary_document = lambda *a, **k: Document(page_content="a summary", metadata={"orgId": ORG})
     store._ensure_collection = AsyncMock(return_value=COLL)
     store.delete_blocks_by_ids = AsyncMock()
     store._record_is_gone = AsyncMock(return_value=False)
-    store._process_document_chunks = on_write
+
+    async def write_and_verify(docs, record_id, coll, *args, **kwargs) -> set[str]:  # the writer under test stands in for the embed and the write
+        await on_write(docs, record_id, coll)
+        return set()
+
+    store._write_and_verify = write_and_verify
     return store
 
 
@@ -408,6 +424,9 @@ async def test_a_membership_change_while_the_summary_is_embedded_does_not_leave_
         loaded.graph.stamps.node_map = {
             **nodes, **{i: replace(n, rule="RESTRICTED", granted=True) for i, n in nodes.items() if n.kind == "record" and n.vrid == v}}
         payload = vector_point_payload({"orgId": ORG, "virtualRecordId": v}, "summary")  # the stamp bound before the change
+        # What the write binds is checked here, before the resync below can overwrite it: an empty or another record's membership
+        # would otherwise be repaired by the resync and go unnoticed.
+        assert ScopeFields.from_payload(payload) == before
         await vdb.upsert_points(COLL, [VectorPoint(id="summary-point", dense_vector=[0.0] * 8, payload={**payload, "metadata": {"orgId": ORG, "virtualRecordId": v}})])
 
     store = await _summary_store(vdb, loaded, embed_and_write)

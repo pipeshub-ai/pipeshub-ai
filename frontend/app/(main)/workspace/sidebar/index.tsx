@@ -25,7 +25,7 @@ import {
 } from '@/lib/store/feature-flags-store';
 import { YourConnectorsIcon } from '@/app/components/ui/your-connectors-icon';
 import { BetaBadge } from '@/app/components/ui/beta-badge';
-import { useIsMobile } from '@/lib/hooks/use-is-mobile';
+import { useIsBelowDesktop } from '@/lib/hooks/use-is-mobile';
 import { useEnterprisePrompt } from '@/lib/hooks/use-enterprise-prompt';
 import { settingsScopeFor } from './settings-scope';
 import { useMobileSidebarStore } from '@/lib/store/mobile-sidebar-store';
@@ -84,6 +84,7 @@ const BUILT_IN_SECURITY_ITEMS: NavItem[] = [
 ];
 
 const BUILT_IN_SYSTEM_ITEMS: NavItem[] = [
+  { icon: 'key', labelKey: 'workspace.sidebar.nav.license', route: '/workspace/license', adminOnly: true },
   { icon: 'mail', labelKey: 'workspace.sidebar.nav.mail', route: '/workspace/mail', adminOnly: true },
   { icon: 'manage_accounts', labelKey: 'workspace.sidebar.nav.services', route: '/workspace/services', adminOnly: true },
 ];
@@ -164,7 +165,7 @@ export default function WorkspaceSidebar() {
   const agentHarnessResumeEnabled = useFeatureFlagsStore(selectAgentHarnessResumeEnabled);
   const engineRunsEnabled = useFeatureFlagsStore(selectEngineRunsEnabled);
   const showEnterprise = useEnterprisePrompt();
-  const isMobile = useIsMobile();
+  const isMobile = useIsBelowDesktop();
   const isMobileOpen = useMobileSidebarStore((s) => s.isOpen);
   const closeMobileSidebar = useMobileSidebarStore((s) => s.close);
 
@@ -181,9 +182,14 @@ export default function WorkspaceSidebar() {
     ? { icon: 'settings', labelKey: 'workspaceMenu.workspaceSettings', href: '/workspace/general/' }
     : { icon: 'person', labelKey: 'workspaceMenu.personalSettings', href: '/workspace/profile/' };
 
-  const [isPeopleExpanded, setIsPeopleExpanded] = useState(
-    PEOPLE_ROUTES.some((route) => pathname.startsWith(route))
-  );
+  const isPeopleChildActive = PEOPLE_ROUTES.some((route) => pathname.startsWith(route));
+  const [isPeopleExpanded, setIsPeopleExpanded] = useState(isPeopleChildActive);
+  // Arriving on a People page opens People, so the selected row is never hidden in it; a manual collapse stays.
+  const [wasOnPeoplePage, setWasOnPeoplePage] = useState(isPeopleChildActive);
+  if (isPeopleChildActive !== wasOnPeoplePage) {
+    setWasOnPeoplePage(isPeopleChildActive);
+    if (isPeopleChildActive) setIsPeopleExpanded(true);
+  }
 
   const flagEnabled: Record<FeatureFlagGate, boolean> = {
     mcp: mcpEnabled,
@@ -220,7 +226,6 @@ export default function WorkspaceSidebar() {
     }
     return false;
   };
-  const isPeopleChildActive = PEOPLE_ROUTES.some((route) => pathname.startsWith(route));
 
   const visibleOverviewItems = OVERVIEW_ITEMS.filter(isNavItemVisible);
   const visiblePeopleItems = PEOPLE_SUB_ITEMS;
@@ -319,7 +324,6 @@ export default function WorkspaceSidebar() {
                 label={t('workspace.sidebar.sections.people')}
                 isExpanded={isPeopleExpanded}
                 onToggle={() => setIsPeopleExpanded((prev) => !prev)}
-                hasActiveChild={isPeopleChildActive}
               >
                 {visiblePeopleItems.map((item) => (
                   <WorkspaceSidebarItem

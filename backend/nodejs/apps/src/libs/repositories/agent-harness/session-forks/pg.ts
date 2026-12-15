@@ -187,6 +187,8 @@ export class PgHarnessSessionForkStore implements SessionForkStore<Tx> {
           }) as unknown as NewMessage,
       ),
       tx,
+      // The fork's activity is when it was made, as on MongoDB, not when its copied turns were written.
+      { keepActivity: true },
     );
   }
 }

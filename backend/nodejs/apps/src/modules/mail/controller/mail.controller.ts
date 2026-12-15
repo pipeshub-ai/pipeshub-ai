@@ -1,21 +1,22 @@
 import { NextFunction, Request, Response } from 'express';
 import {
   BadGatewayError,
+  BadRequestError,
+  GatewayTimeoutError,
   InternalServerError,
-  NotFoundError,
   ServiceUnavailableError,
 } from '../../../libs/errors/http.errors';
 import {
   markClientSafe,
   serverFailureMessage,
 } from '../../../libs/errors/reader-friendly';
-import { withCause } from '../../../libs/errors/base.error';
 import type { ErrorClass } from '../../../libs/utils/error-class';
 import { MailBody, SmtpConfig } from '../middlewares/types';
 import { inject, injectable } from 'inversify';
 import { Logger } from '../../../libs/services/logger.service';
 import { AppConfig } from '../../tokens_manager/config/config';
 import { getEmailContent } from '../utils/email-content';
+import { assertSmtpConfigured } from '../utils/smtp-configured';
 import {
   MailSenderService,
   SMTP_SYNC_SEND_DEADLINE_MS,
@@ -24,15 +25,17 @@ import {
 import { SMTP_PROBLEM_MESSAGES } from '../types/mail-event.types';
 
 /**
- * A text-free cause for a send the server failed, so the request's one line takes the upstream class while the client still
- * gets the same 500. Our own failures (an unknown template, our sender or login refused, email turned off) get none: they stay
- * `internal`, with the stack.
+ * A send the SMTP server failed answers the status the failure names: a refused message or a server error 502, a lost
+ * connection 503, the deadline 504; the request's one line classes it by that status. Our own failures (an unknown
+ * template, our sender or login refused) are not here: they stay a 500 `internal`, with the stack.
  */
-const UPSTREAM_CAUSE_STATUS: Partial<Record<ErrorClass, number>> = {
-  bad_request: 502,
-  upstream_5xx: 502,
-  unavailable: 503,
-  timeout: 504,
+const UPSTREAM_FAILURES: Partial<
+  Record<ErrorClass, typeof BadGatewayError | typeof ServiceUnavailableError>
+> = {
+  bad_request: BadGatewayError,
+  upstream_5xx: BadGatewayError,
+  unavailable: ServiceUnavailableError,
+  timeout: GatewayTimeoutError,
 };
 
 @injectable()
@@ -62,25 +65,29 @@ export class MailController {
           ? new ServiceUnavailableError(error.message)
           : error;
       }
-      if (!smtp) {
-        throw new NotFoundError('Smtp Configuration not set');
-      }
+      assertSmtpConfigured(smtp);
       result = await this.emailSender(body, smtp);
+      // A 5xx would have the caller retry a request that can only fail the same way.
+      if (!result.status && result.invalidTemplateData) {
+        throw new BadRequestError(
+          typeof result.data === 'string'
+            ? result.data
+            : 'The email template could not be rendered',
+        );
+      }
       if (!result.status) {
         // Not logged here: the error middleware writes the request's one line. `data` (the server's reply) quotes the
         // recipient, so it never reaches a log.
         // A bad SMTP setup is the admin's to fix; saying so beats "something went wrong".
-        const mapped = markClientSafe(
+        const Failure =
+          (result.errorClass
+            ? UPSTREAM_FAILURES[result.errorClass]
+            : undefined) ?? InternalServerError;
+        throw markClientSafe(
           result.problem
             ? new BadGatewayError(SMTP_PROBLEM_MESSAGES[result.problem])
-            : new InternalServerError(serverFailureMessage('send that email')),
+            : new Failure(serverFailureMessage('send that email')),
         );
-        const causeStatus = result.errorClass
-          ? UPSTREAM_CAUSE_STATUS[result.errorClass]
-          : undefined;
-        throw causeStatus === undefined
-          ? mapped
-          : withCause(mapped, { status: causeStatus });
       }
       res.status(200).json({
         data: result,
@@ -112,6 +119,10 @@ export class MailController {
           data: result.error,
           errorClass: result.errorClass,
           problem: 'problem' in result ? result.problem : undefined,
+          invalidTemplateData:
+            'invalidTemplateData' in result
+              ? result.invalidTemplateData === true
+              : false,
         };
   }
 }

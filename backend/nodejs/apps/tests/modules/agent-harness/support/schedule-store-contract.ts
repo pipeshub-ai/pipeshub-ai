@@ -563,6 +563,20 @@ export function describeScheduleStoreContract(
       expect(await f.store.get(OTHER_ORG, elsewhere.id)).to.deep.equal(elsewhere);
     });
 
+    it("purging an agent deletes its schedules and their firings; other agents' and other orgs' stay", async () => {
+      const its = await f.store.create(aSchedule({ agentKey: 'agent-1' }), LIMITS);
+      await f.store.claimSlot(aFiring(its));
+      await f.store.eraseAgent(ORG, 'agent-1');
+      const other = await f.store.create(aSchedule({ agentKey: 'agent-2' }), LIMITS);
+      const elsewhere = await f.store.create(aSchedule({ orgId: OTHER_ORG, agentKey: 'agent-1' }), LIMITS);
+      expect(await f.store.purgeAgent(ORG, 'agent-1')).to.equal(1);
+      expect(await f.store.get(ORG, its.id)).to.equal(null);
+      expect(await f.store.firings(ORG, its.id, 10)).to.deep.equal([]);
+      expect(await f.store.get(ORG, other.id)).to.deep.equal(other);
+      expect(await f.store.get(OTHER_ORG, elsewhere.id)).to.deep.equal(elsewhere);
+      expect(await f.store.purgeAgent(ORG, 'agent-1')).to.equal(0);
+    });
+
     it('ST-7: event schedules by kind and connector; hasActive', async () => {
       expect(await f.store.hasActive('connector')).to.equal(false);
       const hook = await f.store.create(aSchedule({ trigger: { kind: 'webhook', coalesceS: 300 }, nextFireAt: null }), LIMITS);

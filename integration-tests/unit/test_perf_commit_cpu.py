@@ -30,6 +30,7 @@ from commit_cpu import (  # noqa: E402
     request_cpu_ms,
 )
 from harness_profiles import CPU_MIN_TURNS, N16_SESSIONS, N16_WARM_UP_TURNS, PROFILES, n16_warm_up  # noqa: E402
+from harness_rig import ORG, new_user  # noqa: E402
 from slo_gates import Bound, evaluate, gates, passed  # noqa: E402
 
 TURNS = 10
@@ -187,6 +188,25 @@ async def test_perfd_10_the_warm_up_runs_every_session_once_and_is_over_before_a
     assert log[-1] == "transactions", "MongoDB's counts are read once the warm-up is over"
     assert len({line for line in log[:-1]}) == N16_SESSIONS, "each session's own user"
     assert counts == {"committed": N16_SESSIONS + 1, "aborted": 0}
+
+
+def test_perfd_10_every_user_a_run_draws_is_its_own_and_a_24_digit_id() -> None:
+    """Four random hex digits gave two of 16 sessions one user about once in 500 runs (the warm-up then counted 15)."""
+    users = [new_user() for _ in range(100_000)]
+    assert len(set(users)) == len(users)
+    assert all(len(u) == 24 and int(u, 16) >= 0 for u in users)
+    assert ORG not in users
+
+
+def test_perfd_10_a_run_past_the_last_24_digit_id_fails_rather_than_return_a_longer_one(monkeypatch: pytest.MonkeyPatch) -> None:
+    import itertools
+
+    import harness_rig
+
+    monkeypatch.setattr(harness_rig, "_USER_COUNT", itertools.count(0xFFFFFF))
+    assert len(harness_rig.new_user()) == 24
+    with pytest.raises(RuntimeError):
+        harness_rig.new_user()
 
 
 def test_perfd_10_both_n16_profiles_that_start_in_step_warm_up_the_same_way() -> None:

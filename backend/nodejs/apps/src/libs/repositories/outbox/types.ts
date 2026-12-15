@@ -9,6 +9,13 @@
  */
 import type { Tx } from '../uow';
 
+/** What the dispatcher needs of a store's stream of new outbox rows (a MongoDB change stream). */
+export interface OutboxInsertStream {
+  on(event: 'change' | 'close', listener: () => void): unknown;
+  on(event: 'error', listener: (error: unknown) => void): unknown;
+  close(): Promise<void>;
+}
+
 export type OutboxStatus = 'pending' | 'publishing' | 'published' | 'failed';
 
 export interface OutboxEventRow {

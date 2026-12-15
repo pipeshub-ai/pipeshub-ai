@@ -22,6 +22,7 @@ export interface SessionExecutionBinding extends SessionExecutionScope {
  */
 export interface SessionStreamAccess {
   audience: 'owner' | 'shared';
+  /** The owner's alone: a member's view of the title may differ ("From now on"), and their app already has it. */
   title?: string;
 }
 
@@ -84,6 +85,8 @@ export interface SessionPlacement {
   projectId?: string;
   /** A durable run was admitted here before: its turns must not split across loops. */
   durable: boolean;
+  /** Unpinned and nothing answered yet (a group chat made empty): its first turn chooses its loop, as a new chat's does. */
+  unanswered?: true;
 }
 
 /** The session a durable admission bound, as its transaction read it. */
@@ -91,6 +94,11 @@ export interface SessionBinding {
   ownerId: string;
   /** Shared with at least one participant. */
   shared: boolean;
+  /**
+   * Read by people besides its owner as the turn starts: shared now, or open to its project (`readByOthers`). Its
+   * run's model is then given the earlier turns' questions and answers' text only.
+   */
+  readByOthers: boolean;
   /** As the bind left the session in its transaction: what later steps of it need not read again. */
   accounted: AccountedConversation;
 }
