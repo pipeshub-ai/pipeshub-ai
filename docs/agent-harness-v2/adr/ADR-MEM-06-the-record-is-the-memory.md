@@ -385,43 +385,62 @@ Invariants:
 - Statements that rest on memory cite ids; a citation of something not served is stripped.
 - Precedence is stated to the model: what the person says now, then records the run read for facts about the
   organisation, then memory.
+- Every item shown to the model says whose words it is: the person's typed words, the assistant's, an attached
+  document or pasted text, or an organisation record. The person's own account of themselves needs no
+  corroboration; a suggestion the assistant made is never counted as something the person did.
+- From the person's own statements the reader may take one step that follows directly, stated in a clause, and
+  commits to the answer they support. For organisation records it cites and does not infer.
+- A memory query addresses the person as "you" and is never rewritten with an account name.
 
 ### E11. Hooks, what a hook may give, and where it sits in the context
 
-Decision: memory attaches at points that exist in the durable kernel: a pre-run step resolves what to give, the
+Decision: recall of the person's own memory is pushed by the system and never depends on the model deciding to
+look. Memory attaches at points that exist in the durable kernel: a pre-run step resolves what to give, the
 memory context shaper applies and re-checks it on every model call, the response review checks citations.
 
 Invariants:
 
-- A hook may give: the standing layer; kept memories above ADR-MEM-05 D9's floor; and evidence cards for
-  events, states, totals, and preferences that are typed, first-party and not contextual, above a relevance
-  floor.
+- On every run of a person who has memory, without any cue word: the standing layer, with a line saying that
+  memory exists; the cards that pass a relevance floor, or a statement that it looked and found none; and the
+  memory tools.
+- A card is the person's own typed message part, or a claim that is an event, a state, a total or a typed
+  preference; first-party, not contextual. Episodes count, not only stated preferences.
+- A pushed item passes the same serve gate as a pulled one (E7): the audience rule, the agent rule, the flow
+  rule and the budget apply unchanged.
+- An item is given in full, never as a snippet that needs a second call. Results are filled one per
+  conversation first, and the packet says whether it is complete or how to continue. Nothing is said about items
+  the gate denied.
+- When the request asks for a count, a sum, an order or a time, the pre-run step runs the typed query's first
+  step itself and gives the candidate rows.
 - A hook never gives: an observed instruction (it acts only after promotion and review); contextual, pasted,
   unknown-origin or imported items; another conversation's answers; anything of external integrity, which is
   also never quoted.
-- Card injection is off until the pollution gate (E15) is shown.
+- Cards are on by default once the pollution gate (E15) passes. That gate is an exit condition of the first
+  build phase, together with a gate on recall without being asked; until it passes, the standing layer and the
+  tools are on and cards are off.
 - The hook has a deadline; when it is missed the run proceeds with the standing layer and says so.
 - Child runs get no injection; engines get the standing layer only.
 
-### E12. Tools: search, read, a typed query, and the two write tools, loaded on demand
+### E12. Tools: search, read, a typed query, and the two write tools
 
 Decision: `memory_search` (semantic and grep), `memory_read`, `memory_query`, and the existing `remember` and
-`forget_memory`, in one on-demand toolset with cues and hints. A virtual tree, rendered per reader, gives every
+`forget_memory`, in one toolset that is loaded whenever the person has any memory and stays on demand, as one
+line, for a person with none. A virtual tree, rendered per reader, gives every
 item a path.
 
 Invariants:
 
-- A request that needs no memory carries one line for the group and no memory schema. A session's tool list is
-  fixed at its first request; later needs reach the tools through discovery. No write tool is renamed, because a
+- A session's tool list is fixed at its first request; a person who gains their first memory later reaches the
+  tools through discovery until the next conversation. Loading a tool serves nothing: every call passes the gate. No write tool is renamed, because a
   pinned tool that disappears fails closed for the life of a conversation.
 - A direct call, a discovered call and a Tool Gateway call run the same gate and write the same audit event.
   Coding engines use the command line they already have; nothing is copied into a sandbox.
 - Grep has a contract: RE2, line by line, over each item's canonical line held in an exact field memory owns;
   bigrams for scripts without word spacing; a pattern too broad to check is incomplete. Rendered pages are
   scanned under a limit.
-- The typed query covers what the person said. It is used for aggregates at high event counts, in two steps
-  (candidate rows, then confirmation), and pages by cursor.
-- A reach rate measured before release decides whether the group is preloaded.
+- The typed query is the path for every count, sum, list, order and time question, with no minimum number of
+  events. Its rows are events the person said they did. It works in two steps (candidate rows, then
+  confirmation), filters by when a thing happened, and pages by cursor.
 
 ### E13. The audit record holds references, not text
 
@@ -476,6 +495,10 @@ Invariants:
   a populated memory, a card is injected on at most a small stated share of turns; with a model, on turns where
   a card was injected, accuracy stays within a stated margin of memory-off and no answer prefers a stale card
   over a record the run read.
+- Error attribution is computed from the evidence actually shown to the model, never from citations. Every arm
+  is asked with the same wording, and the evaluation stack carries no unrelated tools.
+- A gate on recall without being asked: on questions that need personal context and carry no cue word, asked
+  as they are, the evidence is in the first request or the run reaches it.
 - An enterprise suite measures what no reader improves: revocation, isolation, the audience rule, injection,
   erasure and change, oracle resistance, outage, the agent boundary and the flow rule.
 
@@ -691,6 +714,7 @@ Each test has a negative control that must fail; the reviewer of each build PR c
 | Verification (E23) | An absent or placeholder token never verifies; a re-index at an unchanged token re-locates the block; a check before indexing completes does not pass; a connector removed and added again discards nothing; a record truly gone is discarded after the grace period | Equal absent tokens read as verified; discarding at once |
 | Confidence and time (E24) | Recomputing from the stored basis gives the stored number; serving a memory changes nothing; a private later statement puts no end date on an earlier one seen elsewhere; deleting the newer statement makes the older current again; an extractor change alters no as-of answer; a corrected value never returns at an earlier time | A serve-count feature; a stamped end date |
 | Conversation switch (E19) | Off: nothing registered, read or served; turned off later: what was derived is removed | A per-person switch only |
+| Pushed recall (E11, E12) | A personal question with no cue word has its evidence in the first request; three to six events across conversations are all in the packet, in full, and an item the assistant suggested is not among them; a private statement is never pushed into a conversation others read; no query carries an account name | Cards behind a cue; snippets; an unlabelled card |
 | Gates (E15) | The gate file is refused without sample, clusters, test, bound and measured power | An unpowered gate |
 
 ## Rollout
@@ -755,6 +779,9 @@ Each phase starts only when the one before it has its measurements.
 - **Promotion by access count.** E2.
 - **A margin claim on a saturated benchmark.** E15.
 - **Renaming the write tools.** E12.
+- **Recall that waits for the model to look, or tools found by discovery.** E11, E12: a question that needs
+  personal context does not look like one.
+- **Counting by reading a ranked sample.** E11, E12.
 - **Extracting memories from documents in bulk.** E21: memory would read what tools returned.
 - **Confidence from recency or use.** E24.
 
