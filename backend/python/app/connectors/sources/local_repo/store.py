@@ -1415,7 +1415,7 @@ class Repo:
                     if remaining is not None and remaining <= 0:
                         break
                     run.cond.wait(1.0 if remaining is None else min(remaining, 1.0))  # bounded: another process may publish without telling this one
-        status = self.commit_status()
+        status = self._status_of_a_repository_that_may_be_going()
         if status["committedEpoch"] >= epoch:
             return True
         if run is not None and run.done.is_set() and run.error is not None:

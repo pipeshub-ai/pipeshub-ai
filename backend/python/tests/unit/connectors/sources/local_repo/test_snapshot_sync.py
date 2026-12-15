@@ -919,6 +919,40 @@ def test_a_wait_on_a_repository_that_does_not_exist_and_has_no_build_raises(tmp_
     assert not repo.dir.exists()
 
 
+def test_a_status_read_that_meets_a_half_removed_repository_as_an_io_error_is_reported_as_its_removal(world, monkeypatch):
+    """repo.json is gone (the removal is under way) and the database under the read raises an I/O error: ``request_commit`` still answers with the epoch
+    it queued, and ``wait_commit`` raises ``FileNotFoundError``, not the driver's error."""
+    import sqlite3
+
+    push(world, **{"a.py": "abc\n"})
+    release = threading.Event()
+    real_status, real_build = store.Repo.commit_status, store.Repo._build_generation
+
+    def status(self):
+        if not (self.dir / "repo.json").exists():
+            raise sqlite3.OperationalError("disk I/O error")
+        return real_status(self)
+
+    def held_build(self, *args, **kwargs):
+        assert release.wait(60)
+        return real_build(self, *args, **kwargs)
+
+    monkeypatch.setattr(store.Repo, "_build_generation", held_build)
+    monkeypatch.setattr(store.Repo, "commit_status", status)
+    try:
+        (world.dir / "repo.json").rename(world.dir / "repo.json.away")
+        queued = world.request_commit()  # an I/O error here was raised to the caller
+        assert queued["requestedEpoch"] >= 1
+        with pytest.raises(FileNotFoundError):
+            world.wait_commit(queued["requestedEpoch"], 1)
+    finally:
+        (world.dir / "repo.json.away").rename(world.dir / "repo.json")
+        release.set()
+        with store._builds_guard:
+            run = store._builds.get(str(world.dir))
+        assert run is None or run.done.wait(60)
+
+
 def test_a_removal_during_a_commit_is_logged_as_a_removal_and_not_as_a_failure(world, monkeypatch, caplog):
     import logging
 
