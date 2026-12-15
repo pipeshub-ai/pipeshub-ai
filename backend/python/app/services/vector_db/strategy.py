@@ -27,7 +27,11 @@ from enum import Enum
 from typing import Any, ClassVar
 
 from app.services.vector_db.collection_manifest import ManagedCollection
-from app.services.vector_db.collections import FIXED_NAME_TYPES, CollectionType, sanitize_collection_name
+from app.services.vector_db.collections import (
+    FIXED_NAME_TYPES,
+    CollectionType,
+    sanitize_collection_name,
+)
 
 
 class DeleteAction(Enum):
