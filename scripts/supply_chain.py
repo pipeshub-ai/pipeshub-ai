@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import argparse
 import base64
+import csv
 import datetime as _dt
 import hashlib
 import json
@@ -788,131 +789,519 @@ def check_install_scripts(repo: Path) -> list[Finding]:
 
 # --- images ---------------------------------------------------------------------------------------------------
 
-_FROM = re.compile(r"^\s*FROM\s+(?:--platform=\S+\s+)?(?P<ref>\S+)(?:\s+AS\s+(?P<stage>\S+))?", re.I)
-# An image a build copies files out of is code entering the build as much as a FROM is.
-_COPY_FROM = re.compile(r"^\s*(?:COPY|ADD)\b.*?--from=(?P<ref>\S+)", re.I)
-_ARG = re.compile(r"^\s*ARG\s+(?P<name>[A-Za-z_][A-Za-z0-9_]*)=(?P<value>\S+)")
-_IMAGE = re.compile(r"^\s*image:\s*['\"]?(?P<ref>[^'\"#\s]+)")
+# A compose or workflow image, and in a workflow a job's container given as a string. (A workflow's `- image:` is a
+# matrix entry.)
+_IMAGE = re.compile(r"^\s*image:(?:\s+(?P<value>.*))?$")
+_CONTAINER = re.compile(r"^\s*container:\s+(?P<value>[^\s{].*)$")
 
 
-# The value of an ARG whose default this does not work out; a reference that uses it is left as written.
+def _yaml_scalar(value: str) -> str:
+    """A one-line YAML value without its quotes or a trailing comment; as written when it is not one this reads
+    (a block or flow value, or one that goes on below)."""
+    value = value.strip()
+    if value[:1] in ("'", '"') and value.rfind(value[0]) > 0:
+        return value[1:value.rfind(value[0])]
+    if not value or value[0] in "|>{[&*!":
+        return f"(an image value this does not read: {value or 'empty'})"
+    return re.split(r"\s#", value, maxsplit=1)[0].strip()
+# The value of an ARG this does not work out; a reference that uses it is left as written.
 _UNKNOWN = "\x00"
-_ARG_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
+# The ARGs BuildKit sets from the build and target platform and the target stage before it reads any ARG.
+_PREDEFINED_ARGS = ("BUILDPLATFORM", "BUILDOS", "BUILDOSVERSION", "BUILDARCH", "BUILDVARIANT", "TARGETPLATFORM",
+                    "TARGETOS", "TARGETOSVERSION", "TARGETARCH", "TARGETVARIANT", "TARGETSTAGE")
 
 
-def _parameter(name: str, op: str, word: str, args: dict[str, str]) -> str:
-    """One ${NAME op word}: the value, the word or nothing, as BuildKit's shell lexer gives it.
+class _Lex:
+    """BuildKit's word processing (frontend/dockerfile/shell/lex.go, shellWord), ported to the letter.
 
-    Raises LookupError when it has no value (or ? / :? fires) and ValueError when NAME holds _UNKNOWN or the word
-    holds a form this does not read, wherever in the word it is.
+    Raises ValueError where BuildKit fails the build, for a name whose value is _UNKNOWN, and for #, ##, %, %%, / and
+    // on a set name, which BuildKit applies and this does not. With `unset_unknown`, a name with no value is not known
+    either (it is set somewhere this does not see), except in ${NAME-word} and ${NAME:-word}.
     """
-    value = args.get(name)
-    if value == _UNKNOWN:
-        raise ValueError(name)
-    try:
-        word_value: str | None = _substitute(word, args)
-    except LookupError:
-        word_value = None
-    if op.endswith("+"):
-        # The alternate word when the variable is set (and, for :+, not empty); nothing otherwise.
-        if value is None or (op == ":+" and not value):
-            return ""
-        if word_value is None:
-            raise LookupError(name)
-        return word_value
-    if value is not None and not (op.startswith(":") and not value):
+
+    def __init__(self, text: str, env: dict[str, str], escape: str = "\\", *, raw_quotes: bool = False,
+                 raw_escapes: bool = False, skip_unset: bool = False, unset_unknown: bool = False) -> None:
+        self.text, self.env, self.escape = text, env, escape
+        self.raw_quotes, self.raw_escapes = raw_quotes, raw_escapes
+        self.skip_unset, self.unset_unknown = skip_unset, unset_unknown
+        self.i = 0
+        self.buf: list[str] = []
+
+    def peek(self) -> str:
+        return self.text[self.i] if self.i < len(self.text) else ""
+
+    def next(self) -> str:
+        c = self.peek()
+        self.i += len(c)
+        return c
+
+    def process(self) -> tuple[str, list[str]]:
+        """The word, and the words it splits into at unquoted whitespace."""
+        return self.stop_on("", self.raw_escapes, False)
+
+    def stop_on(self, stop: str, raw_escapes: bool, pattern: bool) -> tuple[str, list[str]]:
+        # Every call shares one word buffer and empties it first, as BuildKit's does (sw.wordsBuffer), so a word
+        # before a ${NAME-word} is lost from the words.
+        saved, self.raw_escapes = self.raw_escapes, raw_escapes
+        buf = self.buf
+        buf.clear()
+        out: list[str] = []
+        words: list[str] = []
+        in_word = False
+
+        def add(text: str, split: bool) -> None:
+            nonlocal in_word
+            for ch in text if split else [text]:
+                if split and ch.isspace():
+                    if in_word and buf:
+                        words.append("".join(buf))
+                        buf.clear()
+                        in_word = False
+                elif ch:
+                    buf.append(ch)
+                    in_word = True
+                else:
+                    in_word = True
+
+        try:
+            while (c := self.peek()) != "":
+                if stop and c == stop:
+                    self.i += 1
+                    break
+                if c in "$<'\"":
+                    tmp = self.dollar() if c == "$" else self.heredoc() if c == "<" else self.quoted(pattern)
+                    add(tmp, c == "$")
+                    out.append(tmp)
+                    continue
+                c = self.next()
+                if c == self.escape:
+                    if self.raw_escapes:
+                        add(c, False)
+                        out.append(c)
+                    c = self.next()
+                    if c == "":
+                        break
+                    add(c, False)
+                else:
+                    add(c, True)
+                out.append(c)
+            if stop and c != stop:
+                raise ValueError(f"unexpected end of statement while looking for matching {stop}")
+        finally:
+            self.raw_escapes = saved
+        if buf:
+            words.append("".join(buf))
+            buf.clear()
+        return "".join(out), words
+
+    def quoted(self, pattern: bool) -> str:
+        quote = self.next()
+        out = [quote] if self.raw_quotes else []
+        while True:
+            c = self.peek()
+            if c == "":
+                raise ValueError("unexpected end of statement while looking for matching quote")
+            if c == quote:
+                self.next()
+                if self.raw_quotes:
+                    out.append(c)
+                return "".join(out)
+            if quote == '"' and c == "$":
+                out.append(self.dollar())
+                continue
+            c = self.next()
+            if quote == "'":
+                if pattern and c == self.escape:
+                    out.append(c)
+            elif c == self.escape:
+                after = self.peek()
+                if after == "":
+                    continue
+                if after in ('"', "$", self.escape):
+                    if self.raw_escapes:
+                        out.append(c)
+                    c = self.next()
+                elif self.raw_escapes and (not self.raw_quotes or pattern):
+                    out.append(c)
+            out.append(c)
+
+    def heredoc(self) -> str:
+        self.next()
+        if self.peek() != "<":
+            return "<"
+        self.next()
+        start = self.i
+        while self.peek() in ("\t", "\r", " ") and self.peek():
+            self.i += 1
+        return "<<" + self.text[start:self.i]
+
+    def name(self) -> str:
+        c = self.peek()
+        if c and c.isdecimal():
+            start = self.i
+            while self.peek() and self.peek().isdecimal():
+                self.i += 1
+            return self.text[start:self.i]
+        if c and c in "@*#?-$!0":
+            return self.next()
+        start = self.i
+        while (c := self.peek()) and (c.isalpha() or c.isdecimal() or c == "_"):
+            self.i += 1
+        return self.text[start:self.i]
+
+    def value(self, name: str, default: bool = False) -> str | None:
+        value = self.env.get(name)
+        if value == _UNKNOWN or (value is None and self.unset_unknown and not default):
+            raise ValueError(f"the value of {name} is not known")
         return value
-    if op.endswith("-") and word_value is not None:
-        return word_value
-    raise LookupError(name)
+
+    def dollar(self) -> str:
+        self.next()
+        if self.peek() != "{":
+            name = self.name()
+            if not name:
+                return "$"
+            if self.skip_unset and name not in self.env:
+                return "$" + name
+            return self.value(name) or ""
+        self.next()
+        if self.peek() == "":
+            raise ValueError("syntax error: missing '}'")
+        if self.peek() in "{}:":
+            raise ValueError("syntax error: bad substitution")
+        name = self.name()
+        op = self.next()
+        if op == "}":
+            if self.skip_unset and name not in self.env:
+                return "${" + name + "}"
+            return self.value(name) or ""
+        if op == "/":
+            if self.peek() == "/":
+                op += self.next()
+            pattern = self.stop_on("/", True, True)[0]
+            replacement = self.stop_on("}", True, False)[0]
+            if self.skip_unset and name not in self.env:
+                return "${" + name + "/" + pattern + "/" + replacement + "}"
+            raise ValueError("a / substitution is not worked out")
+        if op == ":":
+            op += self.next()
+        modifier = op[-1:]
+        # After a colon BuildKit reads the word before it refuses a modifier other than -, + or ?.
+        if (op[:1] != ":" and modifier not in tuple("+-?#%")) or op in (":#", ":%"):
+            raise ValueError(f"unsupported modifier ({op}) in substitution")
+        word = self.stop_on("}", modifier in tuple("#%"), modifier in tuple("#%"))[0]
+        if self.skip_unset and name not in self.env:
+            return "${" + name + op + word + "}"
+        if modifier not in tuple("+-?#%"):
+            raise ValueError(f"unsupported modifier ({op}) in substitution")
+        if modifier in "#%":
+            raise ValueError(f"a {modifier} substitution is not worked out")
+        value = self.value(name, default=modifier == "-")
+        if value is None or (op[0] == ":" and value == ""):
+            if modifier == "?":
+                raise ValueError(f"{name}: {word or 'is not allowed to be unset or empty'}")
+            return word if modifier == "-" else ""
+        return word if modifier == "+" else value
 
 
-def _substitute(text: str, args: dict[str, str]) -> str:
-    """text with each $NAME and ${...} replaced, to any depth (a word can hold more of them); see _parameter."""
-    out: list[str] = []
-    i = 0
-    while i < len(text):
-        if text.startswith("${", i):
-            depth, j = 1, i + 2
-            while j < len(text) and depth:
-                depth += {"{": 1, "}": -1}.get(text[j], 0)
-                j += 1
-            m = re.fullmatch(r"([A-Za-z_][A-Za-z0-9_]*)(?:(:?[-+?])(.*))?", text[i + 2:j - 1], re.S)
-            if depth or not m:
-                raise ValueError(text[i:j])
-            out.append(_parameter(m.group(1), m.group(2) or "", m.group(3) or "", args))
-            i = j
-        elif text[i] == "$" and (m := _ARG_NAME.match(text, i + 1)):
-            out.append(_parameter(m.group(), "", "", args))
-            i = m.end()
-        else:
-            out.append(text[i])
-            i += 1
-    return "".join(out)
+def _expand(ref: str, args: dict[str, str], escape: str = "\\", unset_unknown: bool = False) -> str | None:
+    """A reference as BuildKit expands it with these ARGs (a name with no value is ""), or None when that is empty.
 
-
-def _expand(ref: str, args: dict[str, str]) -> str | None:
-    """A reference with its variables replaced by their values, or None if one has no value.
-
-    Only ${NAME}, $NAME and the -, :-, +, :+, ? and :? forms are read, nested to any depth. Any other ${...} (BuildKit
-    also applies #, ##, %, %%, / and //), here or in the value of an ARG it uses, leaves the whole reference as
-    written, so it names no stage and is not taken as pinned.
+    A reference this does not work out is returned as written: it still holds a $, so it names no stage and is
+    never taken as pinned.
     """
     try:
-        return _substitute(ref, args) or None
+        return _Lex(ref, args, escape, unset_unknown=unset_unknown).process()[0] or None
     except ValueError:
         return ref
-    except LookupError:
-        return None
 
 
-def _declare(args: dict[str, str], line: str) -> bool:
-    """Record an `ARG NAME=default` line's value in args, as BuildKit does when it reads the ARG: expanded then, with
-    the ARGs declared before it (so a self-reference sees the earlier value, and there are no cycles). A
-    single-quoted default is not expanded. A default this does not work out is _UNKNOWN. False if not such a line."""
-    m = _ARG.match(line)
-    if not m:
-        return False
-    raw = m.group("value")
-    value = raw.strip("'\"")
-    if not raw.startswith("'"):
-        try:
-            value = _substitute(value, args)
-        except (ValueError, LookupError):
-            value = _UNKNOWN
-    args[m.group("name")] = value
-    return True
+def _parse_words(rest: str, escape: str) -> list[str]:
+    """BuildKit's parseWords (parser/line_parsers.go): the words of an ARG, split at whitespace outside quotes, with
+    the quotes and escapes kept for the expansion."""
+    words: list[str] = []
+    word: list[str] = []
+    in_word = blank_ok = False
+    quote = ""
+    i = 0
+    while i < len(rest):
+        c = rest[i]
+        i += 1
+        if not in_word:
+            if c.isspace():
+                continue
+            in_word = True
+        if not quote and c.isspace():
+            if blank_ok or word:
+                words.append("".join(word))
+            word, in_word, blank_ok = [], False, False
+            continue
+        if not quote and c in "'\"":
+            quote, blank_ok = c, True
+        elif c == quote:
+            quote = ""
+        elif c == escape and quote != "'":
+            if i == len(rest):
+                continue
+            word.append(c)
+            c = rest[i]
+            i += 1
+        word.append(c)
+    if in_word and (blank_ok or word):
+        words.append("".join(word))
+    return words
+
+
+def _split_instruction(instruction: str, escape: str) -> tuple[str, list[str], str]:
+    """BuildKit's splitCommand (parser/split_command.go): the instruction's name in lower case, its --flags with
+    quotes and escapes removed, and the rest of the line."""
+    parts = instruction.strip().split(None, 1)
+    if not parts:
+        return "", [], ""
+    line = parts[1] if len(parts) == 2 else ""
+    flags: list[str] = []
+    word: list[str] = []
+    in_word = blank_ok = False
+    quote = ""
+    i = 0
+    while True:
+        if i == len(line):
+            if in_word and "".join(word) != "--" and (blank_ok or word):
+                flags.append("".join(word))
+            line = ""
+            break
+        c = line[i]
+        if not in_word:
+            if c.isspace():
+                i += 1
+                continue
+            if not line.startswith("--", i) or i + 1 == len(line):
+                line = line[i:]
+                break
+            in_word = True
+        i += 1
+        if not quote and c.isspace():
+            if "".join(word) == "--":
+                line = line[i - 1:]
+                break
+            if blank_ok or word:
+                flags.append("".join(word))
+            word, in_word, blank_ok = [], False, False
+            continue
+        if not quote and c in "'\"":
+            quote, blank_ok = c, True
+            continue
+        if quote and c == quote:
+            quote = ""
+            continue
+        if c == escape:
+            if i == len(line):
+                quote = ""
+                continue
+            c = line[i]
+            i += 1
+        word.append(c)
+    return parts[0].lower(), flags, line.strip()
+
+
+def _heredocs(instruction: str) -> list[tuple[bool, str]]:
+    """The here-documents an instruction opens, as (strip leading tabs, delimiter), in order, as BuildKit's
+    heredocsFromLine and heredocFromMatch (parser/parser.go) find them."""
+    try:
+        words = _Lex(instruction, {}, raw_quotes=True, raw_escapes=True, skip_unset=True).process()[1]
+    except ValueError:
+        return []
+    docs = []
+    for word in words:
+        m = re.fullmatch(r"(\d*)<<(-?)\s*([^<]*)", word, re.S)
+        if not m or not m.group(3):
+            continue
+        # BuildKit's built-in frontend reads the lines after `<< EOF` as instructions, the dockerfile:1.29 one as
+        # a here-document body.
+        if re.match(r"\d*<<-?\s", word):
+            raise ValueError("whitespace after << is read differently by different BuildKit frontends")
+        name = _Lex(m.group(3), {}, skip_unset=True).process()[1]
+        if len(name) != 1:
+            continue
+        if len(_Lex(m.group(3), {}, raw_quotes=True, skip_unset=True).process()[1]) != 1:
+            raise ValueError(f"internal lexing of heredoc produced inconsistent results: {m.group(3)}")
+        docs.append((m.group(2) == "-", name[0]))
+    return docs
+
+
+@dataclass
+class _Dockerfile:
+    instructions: list[str]
+    escape: str = "\\"
+    syntax: str | None = None  # the frontend image a syntax directive has BuildKit pull and run to read the file
+
+
+def _dockerfile(text: str) -> _Dockerfile:
+    """A Dockerfile as BuildKit's parser.Parse reads it: parser directives at the top, comment and blank lines dropped,
+    continued lines joined (the escape token then only spaces or tabs ends a continued line; a comment or blank line
+    inside one is dropped), and here-document bodies skipped. Raises ValueError where BuildKit refuses the file."""
+    lines = text.splitlines(keepends=True)
+    if lines and lines[0].startswith("﻿"):
+        lines[0] = lines[0][1:]
+    parsed = _Dockerfile([])
+    seen: set[str] = set()
+    directives = True
+
+    def directive(line: str) -> None:
+        nonlocal directives
+        m = re.fullmatch(r"#\s*([a-zA-Z][a-zA-Z0-9]*)\s*=\s*(.+?)\s*", line, re.S) if directives else None
+        key = m.group(1).lower() if m else ""
+        if key not in ("syntax", "escape", "check"):
+            directives = False
+            return
+        if key in seen:
+            raise ValueError(f"only one {key} parser directive can be used")
+        seen.add(key)
+        if key == "escape" and m.group(2) not in ("\\", "`"):
+            raise ValueError(f"invalid escape token {m.group(2)!r}")
+        if key == "escape":
+            parsed.escape = m.group(2)
+        elif key == "syntax":
+            parsed.syntax = m.group(2)
+
+    def continued(line: str) -> tuple[str, bool]:
+        e = re.escape(parsed.escape)
+        m = re.search(rf"([^{e}]){e}[ \t]*$|^{e}[ \t]*$", line)
+        return (line[:m.start()] + (m.group(1) or ""), False) if m else (line, True)
+
+    i = 0
+    while i < len(lines):
+        line = lines[i].rstrip("\r\n").lstrip()
+        i += 1
+        directive(line)
+        body, end = continued("" if line.startswith("#") else line)
+        if end and not body:
+            continue
+        parts = [body]
+        while not end and i < len(lines):
+            line = lines[i].rstrip("\r\n")
+            i += 1
+            directive(line)
+            if line.lstrip().startswith("#") or not line.strip():
+                continue
+            line, end = continued(line)
+            parts.append(line)
+        parsed.instructions.append("".join(parts))
+        cmd, _, rest = _split_instruction(parsed.instructions[-1], parsed.escape)
+        if cmd == "onbuild":
+            cmd = (rest.split(None, 1) or [""])[0].lower()
+        if cmd in ("run", "copy", "add") and "<<" in parsed.instructions[-1]:
+            for strip, delimiter in _heredocs(parsed.instructions[-1]):
+                while True:
+                    if i == len(lines):
+                        raise ValueError("unterminated heredoc")
+                    line = lines[i].rstrip("\r\n")
+                    i += 1
+                    if (line.lstrip("\t") if strip else line) == delimiter:
+                        break
+    return parsed
+
+
+def _meta_args(parsed: _Dockerfile) -> dict[str, str]:
+    """The ARGs a FROM line can use, as BuildKit's buildMetaArgs sets them from the ARGs before the first FROM: each
+    NAME=value expanded when it is read, with the ARGs before it. A platform ARG, and a NAME with no value (which a
+    build argument usually sets), is _UNKNOWN; so is a value this does not work out."""
+    args = dict.fromkeys(_PREDEFINED_ARGS, _UNKNOWN)
+    for instruction in parsed.instructions:
+        cmd, _, rest = _split_instruction(instruction, parsed.escape)
+        if cmd == "from":
+            break
+        for word in _parse_words(rest, parsed.escape) if cmd == "arg" else []:
+            name, eq, value = word.partition("=")
+            if not eq:
+                args.setdefault(name, _UNKNOWN)
+                continue
+            try:
+                args[name] = _Lex(value, args, parsed.escape).process()[0]
+            except ValueError:
+                args[name] = _UNKNOWN
+    return args
+
+
+@dataclass
+class _Stage:
+    name: str | None  # in lower case, as BuildKit keeps it
+    base: str  # as BuildKit expands it, or as written when this does not work it out
+    instructions: list[tuple[str, list[str], str]] = field(default_factory=list)  # (name, flags, rest)
+
+
+def _stages(parsed: _Dockerfile) -> list[_Stage]:
+    args = _meta_args(parsed)
+    stages: list[_Stage] = []
+    for instruction in parsed.instructions:
+        cmd, flags, rest = _split_instruction(instruction, parsed.escape)
+        if cmd == "from":
+            words = rest.split() or [""]
+            name = words[2].lower() if len(words) == 3 and words[1].lower() == "as" else None
+            # BuildKit refuses a FROM that expands to nothing; it is kept as written.
+            stages.append(_Stage(name, _expand(words[0], args, parsed.escape) or words[0]))
+        elif stages:
+            stages[-1].instructions.append((cmd, flags, rest))
+    return stages
+
+
+def _sources(stage: _Stage) -> list[tuple[str, bool]]:
+    """What a stage's COPY --from and RUN --mount from= name, as (value, may be a stage index). BuildKit takes both as
+    written: it refuses one that expansion would change."""
+    sources = []
+    for cmd, flags, _ in stage.instructions:
+        for flag in flags:
+            key, _, value = flag.partition("=")
+            if cmd in ("copy", "add") and key == "--from":
+                sources.append((value, True))
+            elif cmd == "run" and key == "--mount":
+                fields = next(csv.reader([value]), [])
+                sources += [(v, False) for k, _, v in (f.partition("=") for f in fields) if k.lower() == "from"]
+    return sources
 
 
 def image_refs(repo: Path) -> dict[str, set[str]]:
-    """Every third-party or first-party image a Dockerfile builds from or a compose file runs, by reference."""
+    """Every third-party or first-party image a Dockerfile builds from or a compose file runs, by reference. A
+    reference this does not work out is kept as written, and a Dockerfile it cannot read is kept as one."""
     refs: dict[str, set[str]] = {}
     for path in _walk(repo, pattern=re.compile(r"^Dockerfile"), skip_top=("docs",)):
         rel = str(path.relative_to(repo))
-        args: dict[str, str] = {}
-        stages: set[str] = set()
-        for line in path.read_text(encoding="utf-8").splitlines():
-            if _declare(args, line):
-                continue
-            if m := _FROM.match(line):
-                ref = _expand(m.group("ref"), args)
-                if ref and ref.lower() != "scratch" and ref not in stages:
+        try:
+            parsed = _dockerfile(path.read_text(encoding="utf-8"))
+            stages = _stages(parsed)
+        except ValueError as e:
+            refs.setdefault(f"(a Dockerfile this does not read: {e})", set()).add(rel)
+            continue
+        if parsed.syntax:
+            refs.setdefault(parsed.syntax, set()).add(rel)
+        names = {stage.name for stage in stages if stage.name}
+        earlier: set[str] = set()
+        for stage in stages:
+            # A FROM names a stage before it, matched as written against the stage name in lower case.
+            if stage.base and stage.base != "scratch" and stage.base not in earlier:
+                refs.setdefault(stage.base, set()).add(rel)
+            for ref, index in _sources(stage):
+                if ref and ref.lower() not in names and not (index and re.fullmatch(r"[+-]?[0-9]+", ref)):
                     refs.setdefault(ref, set()).add(rel)
-                if m.group("stage"):
-                    stages.add(m.group("stage"))
-            elif m := _COPY_FROM.match(line):
-                ref = _expand(m.group("ref"), args)
-                if ref and ref not in stages and not ref.isdigit():
-                    refs.setdefault(ref, set()).add(rel)
+            if stage.name:
+                earlier.add(stage.name)
     # A CI job's service and container images run beside the job's secrets.
     workflows = sorted((repo / ".github" / "workflows").glob("*.y*ml"))
     for path in _walk(repo, pattern=re.compile(r"compose[^/]*\.ya?ml$"), skip_top=("docs",)) + workflows:
         rel = str(path.relative_to(repo))
-        for line in path.read_text(encoding="utf-8").splitlines():
-            if m := _IMAGE.match(line):
-                ref = _expand(m.group("ref"), {})
-                if ref:
-                    refs.setdefault(ref, set()).add(rel)
+        lines = path.read_text(encoding="utf-8").splitlines()
+        for i, line in enumerate(lines):
+            if not ((m := _IMAGE.match(line)) or (path in workflows and (m := _CONTAINER.match(line)))):
+                continue
+            text = "" if (m.group("value") or "").startswith("#") else m.group("value") or ""
+            below = next((b for b in lines[i + 1:] if b.strip() and not b.lstrip().startswith("#")), "")
+            # A key that holds a mapping (a workflow job named image) holds no image.
+            if not text.strip() and len(below) - len(below.lstrip()) > len(line) - len(line.lstrip()) \
+                    and re.match(r"\s*[\w.-]+:(\s|$)", below):
+                continue
+            value = _yaml_scalar(text)
+            # A variable with no default is set where the file is deployed, so its image is not known here.
+            refs.setdefault(_expand(value, {}, unset_unknown=True) or value, set()).add(rel)
     return refs
 
 
@@ -927,7 +1316,8 @@ def check_images(repo: Path) -> list[Finding]:
     listed = {item["ref"]: set(item["files"]) for item in items}
     findings = []
     # C6.44 (the file's $comment): a third-party image is pinned by digest, except a store
-    # in the files install.sh runs, which an air-gapped host loads by name; first-party images wait for signing.
+    # in the files install.sh runs, which an air-gapped host loads by name; first-party images wait for signing; a
+    # supplied reference is pinned by whoever fills it in.
     user_run = set(_contract_list(repo, IMAGE_PINS, "userRunFiles"))
     for item in items:
         category = item.get("category")
@@ -937,9 +1327,13 @@ def check_images(repo: Path) -> list[Finding]:
         if category == "user-run-service" and not set(item["files"]) <= user_run:
             findings.append(Finding("IMAGE-PIN", str(IMAGE_PINS),
                                     f"{item['ref']} is used outside the files install.sh runs: pin it by digest there"))
-        elif category not in ("first-party", "user-run-service"):
+        elif category not in ("first-party", "user-run-service", "supplied"):
             findings.append(Finding("IMAGE-PIN", str(IMAGE_PINS),
                                     f"{item['ref']} is third-party: pin it by digest rather than list it"))
+        if category == "supplied" and "$" not in item["ref"]:
+            findings.append(Finding("IMAGE-PIN", str(IMAGE_PINS),
+                                    f"{item['ref']} names its image: only a reference a build argument or the "
+                                    "environment fills in is supplied"))
     for ref, files in sorted(unpinned.items()):
         if ref not in listed:
             findings.append(Finding("IMAGE-PIN", ", ".join(sorted(files)),
@@ -1365,56 +1759,19 @@ def _refreshes(run: str) -> bool:
     return any(status == 0 for status, _ in ends) and all(upgraded for status, upgraded in ends if status == 0)
 
 
-# A here-document of a RUN, COPY or ADD instruction: its body, up to the delimiter line, is data, not instructions.
-_DOCKER_HEREDOC = re.compile(r"<<(-?)(['\"]?)([A-Za-z0-9_.-]+)\2")
-
-
-def _instructions(text: str) -> list[str]:
-    """A Dockerfile's instructions, with continued lines joined and without comment lines or here-document bodies."""
-    instructions: list[str] = []
-    pending = ""
-    bodies: list[tuple[bool, str]] = []
-    for line in text.splitlines():
-        if bodies:
-            strip, delimiter = bodies[0]
-            if (line.lstrip("\t") if strip else line) == delimiter:
-                bodies.pop(0)
-            continue
-        # Docker drops a comment line before it joins continued lines, even inside a RUN.
-        if re.match(r"\s*#", line):
-            continue
-        if line.endswith("\\"):
-            pending += line[:-1] + " "
-            continue
-        instructions.append(pending + line)
-        pending = ""
-        if re.match(r"\s*(RUN|COPY|ADD)\b", instructions[-1], re.I):
-            bodies = [(m.group(1) == "-", m.group(3)) for m in _DOCKER_HEREDOC.finditer(instructions[-1])]
-    if pending:
-        instructions.append(pending)
-    return instructions
-
-
 def _shipped_stage_runs(text: str) -> list[str]:
-    """The shell text of each RUN step of the final stage and of the earlier stages it is built FROM."""
-    stages: list[tuple[str | None, str, list[str]]] = []
-    args: dict[str, str] = {}  # the ARG defaults declared before the first FROM, which a FROM line can use
-    for line in _instructions(text):
-        m = re.match(r"\s*FROM\s+(?:--\S+\s+)*(\S+)(?:\s+AS\s+(\S+))?", line, re.I)
-        run = re.match(r"\s*RUN\s+(?:--\S+\s+)*", line, re.I)
-        if not stages:
-            _declare(args, line)
-        if m:
-            base = _expand(m.group(1), args) or m.group(1)
-            stages.append(((m.group(2) or "").lower() or None, base.lower(), []))
-        elif stages and run:
-            stages[-1][2].append(line[run.end():])
+    """The shell text of each RUN step of the final stage and of the earlier stages it is built FROM. None for a
+    Dockerfile this does not read."""
+    try:
+        stages = _stages(_dockerfile(text))
+    except ValueError:
+        return []
     runs: list[str] = []
     index = len(stages) - 1
     while index >= 0:
-        _, base, stage_runs = stages[index]
-        runs += stage_runs
-        index = next((i for i in range(index - 1, -1, -1) if stages[i][0] == base), -1)
+        runs += [rest for cmd, _, rest in stages[index].instructions if cmd == "run"]
+        # BuildKit matches a base against the stages before it as written, and keeps stage names in lower case.
+        index = next((i for i in range(index - 1, -1, -1) if stages[i].name == stages[index].base), -1)
     return runs
 
 

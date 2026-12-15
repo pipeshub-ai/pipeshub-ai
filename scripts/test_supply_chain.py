@@ -733,10 +733,13 @@ class TestSecSc11ImagePins(SupplyChainCase):
         self.assertIn("debian:bookworm-slim is pinned by tag only", findings[0].message)
 
     def test_sec_sc_11_a_compose_image_through_a_default_is_resolved(self) -> None:
+        # A variable with no default is filled in where the file is deployed: its reference is kept as written.
         self.fx.write("deploy/docker-compose.yml", "services:\n  db:\n    image: mongo:${MONGO_TAG:-8.0.17}\n"
-                      "  app:\n    image: ${APP_IMAGE:?}\n")
+                      "  app:\n    image: ${APP_IMAGE:?}\n  web:\n    image: ${WEB_IMAGE}\n"
+                      "  cache:\n    image: redis@sha256:" + "0" * 64 + "${SUFFIX:+-x}\n")
         findings = self.assertOnly("IMAGE-PIN")
-        self.assertEqual([f.message.split(" ")[0] for f in findings], ["mongo:8.0.17"])
+        self.assertEqual([f.message.split(" ")[0] for f in findings],
+                         ["${APP_IMAGE:?}", "${WEB_IMAGE}", "mongo:8.0.17", "redis@sha256:" + "0" * 64 + "${SUFFIX:+-x}"])
 
     def test_sec_sc_11_a_listed_image_that_is_now_pinned_must_leave_the_list(self) -> None:
         self.fx.write("Dockerfile", "FROM pipeshubai/pipeshub-ai-base:runtime@sha256:" + "d" * 64 + "\nRUN npm ci --ignore-scripts\n")
@@ -778,6 +781,65 @@ class TestSecSc11ImagePins(SupplyChainCase):
         self.assertNotIn("build", refs)
         self.assertIn("pipeshubai/pipeshub-ai-base:runtime", refs)
 
+
+    def test_sec_sc_11_an_image_reference_is_reported_even_when_it_is_not_worked_out(self) -> None:
+        digest = "@sha256:" + "0" * 64
+        cases = {
+            # A build argument fills it in.
+            "ARG BASE\nFROM ${BASE}\n": "${BASE}",
+            # BuildKit gives FROM only the ARGs before the first FROM.
+            f"FROM debian:12{digest} AS a\nARG D={digest}\nFROM debian:12${{D}}\n": "debian:12",
+            # The builder's platform is not known here.
+            f"FROM debian:12{digest}${{TARGETARCH:+-arm}}\n": f"debian:12{digest}${{TARGETARCH:+-arm}}",
+            "FROM \\\n  debian:12\n": "debian:12",
+            # BuildKit pulls and runs the frontend a syntax directive names, and the image a RUN mount reads from.
+            f"# syntax=docker/dockerfile:1\nFROM debian:12{digest}\n": "docker/dockerfile:1",
+            f"FROM debian:12{digest}\nRUN --mount=type=bind,from=busybox:1,target=/b true\n": "busybox:1",
+            f'FROM debian:12{digest}\nRUN --mount="type=bind,target=/b,from=busybox:1" true\n': "busybox:1",
+            f"FROM debian:12{digest}\nCOPY --from=busybox:1 / /\n": "busybox:1",
+            "# escape=x\nFROM debian:12\n": "(a Dockerfile this does not read: invalid escape token 'x')",
+        }
+        for text, ref in cases.items():
+            with self.subTest(text=text):
+                self.fx.write("svc/Dockerfile", text)
+                self.assertIn(ref, sc.image_refs(self.fx.root))
+        # A stage, by name in any case or by index, is not an image.
+        self.fx.write("svc/Dockerfile", f"FROM debian:12{digest} AS b\nRUN --mount=type=bind,from=B,target=/b true\n"
+                      "COPY --from=0 / /\nCOPY --from=B / /\nFROM b\n")
+        self.assertEqual({ref for ref in sc.image_refs(self.fx.root) if "@sha256:" not in ref or "$" in ref},
+                         {"pipeshubai/pipeshub-ai-base:runtime"})
+
+    def test_sec_sc_11_a_compose_or_workflow_image_is_read_whole(self) -> None:
+        cases = {
+            "services:\n  app:\n    image: ${APP_IMAGE:?set APP_IMAGE first}\n": "${APP_IMAGE:?set APP_IMAGE first}",
+            "services:\n  app:\n    image: \"debian:12\"  # quoted\n": "debian:12",
+            "services:\n  app:\n    image: >-\n      debian:12\n": "(an image value this does not read: >-)",
+            "services:\n  app:\n    image: ${APP_IMAGE:-}\n": "${APP_IMAGE:-}",
+        }
+        for text, ref in cases.items():
+            with self.subTest(text=text):
+                self.fx.write("deploy/docker-compose.yml", text)
+                self.assertIn(ref, sc.image_refs(self.fx.root))
+        self.fx.write("deploy/docker-compose.yml", "services: {}\n")
+        # A job's container given as a string is its image; a matrix entry or a job named image is not one.
+        self.fx.write(".github/workflows/build.yml", "jobs:\n  image:\n    strategy:\n      matrix:\n        include:\n"
+                      "          - image: app\n    container: quay.io/pypa/manylinux_2_28_x86_64\n")
+        refs = sc.image_refs(self.fx.root)
+        self.assertIn("quay.io/pypa/manylinux_2_28_x86_64", refs)
+        self.assertEqual([ref for ref in refs if "app" in ref or "read" in ref], [])
+
+    def test_sec_sc_11_a_supplied_reference_is_listed_with_who_supplies_it(self) -> None:
+        self.fx.write("deploy/docker-compose.yml", "services:\n  app:\n    image: ${APP_IMAGE:?}\n")
+        self.assertIn("${APP_IMAGE:?} is pinned by tag only", self.assertOnly("IMAGE-PIN")[0].message)
+        path = self.fx.root / "contracts/supply-chain/image-pins.json"
+        pins = json.loads(path.read_text(encoding="utf-8"))
+        pins["tagOnly"].append({"ref": "${APP_IMAGE:?}", "category": "supplied", "files": ["deploy/docker-compose.yml"]})
+        path.write_text(json.dumps(pins), encoding="utf-8")
+        self.assertEqual(sc.run_checks(self.fx.root), [])
+        self.fx.write("deploy/docker-compose.yml", "services:\n  app:\n    image: debian:12\n")
+        pins["tagOnly"][-1]["ref"] = "debian:12"
+        path.write_text(json.dumps(pins), encoding="utf-8")
+        self.assertIn("debian:12 names its image", self.assertOnly("IMAGE-PIN")[0].message)
 
 class TestShippedImagesRefreshDebianPackages(SupplyChainCase):
     """A shipped image on a digest-pinned Debian base upgrades the base layer's packages when it is built."""
@@ -1173,6 +1235,57 @@ class TestShippedImagesRefreshDebianPackages(SupplyChainCase):
         self.fx.write("deployment/sandbox/Dockerfile", f"ARG PINNED=python:3.12-slim@{digest}\nARG FLOATING=${{PINNED%@{digest}}}\n"
                       "FROM ${FLOATING}\nRUN apt-get update --error-on=any && apt-get upgrade -y\n")
         self.assertIn("${FLOATING}", {f.message.split(" ")[0] for f in sc.run_checks(self.fx.root) if f.rule == "IMAGE-PIN"})
+
+    def test_a_name_with_no_value_is_empty_and_the_rest_of_the_reference_is_kept(self) -> None:
+        # BuildKit gives "" for a name with no value (shell/lex.go processDollar; SkipUnsetEnv is only for RUN).
+        tag = self.BASE.split()[1].split("@")[0]
+        for ref in (f"{tag}${{TAG}}", f"{tag}${{UNSET:-$ALSO}}", f"{tag}$TAG", f"{tag}$1", f"{tag}${{10}}", f"{tag}$@"):
+            with self.subTest(ref=ref):
+                self.fx.write("deployment/sandbox/Dockerfile", f"FROM {ref}\nRUN apt-get update --error-on=any && apt-get upgrade -y\n")
+                self.assertEqual([f.message.split(" ")[0] for f in self.assertOnly("IMAGE-PIN")], [tag])
+        refreshed = self.BASE.replace("\n", " AS refreshed\n") + "RUN apt-get update --error-on=any && apt-get upgrade -y\n"
+        for ref in ("refreshed${UNSET}", "refreshed$1", "refreshed${UNSET:-$ALSO}", 're"fresh"\'ed\''):
+            with self.subTest(ref=ref):
+                self.fx.write("deployment/sandbox/Dockerfile", refreshed + self.BASE.replace("\n", " AS stale\n") + f"FROM {ref}\n")
+                self.assertEqual(sc.run_checks(self.fx.root), [])
+        self.fx.write("deployment/sandbox/Dockerfile", refreshed + self.BASE.replace("\n", " AS stale\n") + "FROM stale${UNSET}\n")
+        self.assertOnly("IMAGE-OS-REFRESH")
+
+    def test_an_arg_set_to_nothing_is_set(self) -> None:
+        refreshed = self.BASE.replace("\n", " AS refreshed\n") + "RUN apt-get update --error-on=any && apt-get upgrade -y\n"
+        stale = self.BASE.replace("\n", " AS refreshedstale\n")
+        for args in ("ARG TAG=\n", 'ARG TAG=""\n', "ARG TAG=''\n", "ARG TAG=x\nARG TAG=\n", "ARG TAG=\nARG TAG\n",
+                     "ARG A=1 TAG= B=2\n"):
+            with self.subTest(args=args):
+                self.fx.write("deployment/sandbox/Dockerfile", args + refreshed + stale + "FROM refreshed${TAG-stale}\n")
+                self.assertEqual(sc.run_checks(self.fx.root), [])
+        # :- takes an empty value as unset; an ARG with no value may be set by a build argument.
+        for args, ref in (("ARG TAG=\n", "refreshed${TAG:-stale}"), ("ARG TAG\n", "refreshed${TAG-stale}")):
+            with self.subTest(args=args, ref=ref):
+                self.fx.write("deployment/sandbox/Dockerfile", args + refreshed + stale + f"FROM {ref}\n")
+                self.assertIn("IMAGE-OS-REFRESH", {f.rule for f in sc.run_checks(self.fx.root)})
+
+    def test_a_dockerfile_is_split_into_steps_as_buildkit_splits_it(self) -> None:
+        refreshed = self.BASE.replace("\n", " AS refreshed\n")
+        step = "RUN apt-get update --error-on=any && apt-get upgrade -y"
+        for text in (
+                # With a backtick escape, a backslash does not continue the line, so the final stage is the second.
+                "# escape=`\n" + refreshed + step + " \\\n" + self.BASE,
+                # BuildKit's frontends differ on whether this opens a here-document.
+                self.BASE + "COPY << EOF /notes.txt\n" + step + "\nEOF\n",
+                # A stage is named in lower case and a FROM is matched as written.
+                refreshed + step + "\nFROM REFRESHED\n"):
+            with self.subTest(text=text):
+                self.fx.write("deployment/sandbox/Dockerfile", text)
+                self.assertIn("IMAGE-OS-REFRESH", {f.rule for f in sc.run_checks(self.fx.root)})
+        for text in ("# escape=`\n" + self.BASE + "RUN apt-get update --error-on=any && `\n    apt-get upgrade -y\n",
+                     self.BASE + "RUN apt-get update --error-on=any && \\\n\n    apt-get upgrade -y\n",
+                     self.BASE + "RUN apt-get update --error-on=any && \\\n  # a comment\n    apt-get upgrade -y\n",
+                     self.BASE + 'RUN --mount="type=cache,target=/var/cache/apt" --network=default ' + step[4:] + "\n",
+                     self.BASE + "COPY <<EOF /notes.txt\nFROM python:3.12-slim\nEOF\n" + step + "\n"):
+            with self.subTest(text=text):
+                self.fx.write("deployment/sandbox/Dockerfile", text)
+                self.assertEqual(sc.run_checks(self.fx.root), [])
 
     def test_a_reference_left_with_a_parameter_is_not_taken_as_pinned(self) -> None:
         digest = "sha256:" + "0" * 64
