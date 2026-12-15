@@ -398,6 +398,32 @@ describe('memory parts (MEM-V2 V1.1 PR 3)', () => {
       expect(held.length === 2 && held.every((h) => h.projectId === 'p3')).to.equal(true);
     });
 
+    it('review #8109: a re-put that lands after its message was retired does not leave the holder behind', async () => {
+      store.sessions.set('s1', { messages: turn('m1', 1000) });
+      await ingestion.syncSession(ORG, 's1');
+      let call = 0;
+      const slow = new Proxy(registry, {
+        get: (target, name) => {
+          const value = Reflect.get(target, name) as unknown;
+          if (name !== 'putHolders' || typeof value !== 'function') return typeof value === 'function' ? value.bind(target) : value;
+          return async (...args: Parameters<InMemoryPartRegistry['putHolders']>) => {
+            call += 1;
+            if (call === 1) store.sessions.get('s1')!.messages[1]!.at = 5000; // moved after this sync read it: it re-puts
+            if (call === 2) {
+              // Before the re-put lands, the answer is retired and its own sync removes the holder.
+              store.sessions.get('s1')!.messages[1]!.removed = true;
+              await new PartIngestion(store, registry).syncSession(ORG, 's1');
+            }
+            return target.putHolders(...args);
+          };
+        },
+      });
+      store.sessions.get('s1')!.messages[0]!.content = 'I live in Delhi';
+      store.sessions.get('s1')!.messages[0]!.rev = 1;
+      await new PartIngestion(store, slow).syncSession(ORG, 's1');
+      expect((await registry.holdersOfSession(ORG, 's1')).map((h) => h.messageId)).to.deep.equal(['m1q']);
+    });
+
     it('a targeted change reads only its rows; a removed one leaves, the content row with it', async () => {
       store.sessions.set('s1', { messages: turn('m1', 1000) });
       await ingestion.syncSession(ORG, 's1');

@@ -388,13 +388,15 @@ export class PartIngestion {
       put: PartRegistration[];
     }>,
   ): Promise<void> {
-    let pending = ready.filter((w) => w.put.length > 0);
+    let pending = ready
+      .filter((w) => w.put.length > 0)
+      .map((w) => ({ w, rows: w.put }));
     for (let attempt = 0; pending.length > 0; attempt += 1) {
       const now = new Map(
         (
           await this.conversations.currentPartVersions(
             orgId,
-            pending.flatMap((w) => w.put.map((r) => r.holder.messageId)),
+            pending.flatMap(({ rows }) => rows.map((r) => r.holder.messageId)),
           )
         )
           .filter((v) => !v.removed)
@@ -402,28 +404,38 @@ export class PartIngestion {
       );
       const moved: PartRegistration[] = [];
       const next: typeof pending = [];
-      for (const w of pending) {
+      for (const { w, rows } of pending) {
         const authors = new Map(
           w.holders.map((h) => [h.messageId, h.authorId]),
         );
-        const again = w.put.flatMap((r) => {
+        const again: PartRegistration[] = [];
+        // Written by this sync and since retired, deleted or no longer a part: its holder goes again.
+        const gone: string[] = [];
+        for (const r of rows) {
           const v = now.get(`${r.holder.sessionId}:${r.holder.messageId}`);
-          if (v === undefined) return [];
-          const fresh = registrationFrom(
-            v,
-            w.state,
-            authors.get(r.holder.messageId) ?? r.holder.authorId,
-          );
-          return fresh !== null &&
-            (fresh.part.contentKey !== r.part.contentKey ||
-              fresh.holder.contentHash !== r.holder.contentHash ||
-              fresh.holder.contentRev !== r.holder.contentRev)
-            ? [fresh]
-            : [];
-        });
+          const fresh =
+            v === undefined
+              ? null
+              : registrationFrom(
+                  v,
+                  w.state,
+                  authors.get(r.holder.messageId) ?? r.holder.authorId,
+                );
+          if (fresh === null) gone.push(r.holder.messageId);
+          else if (
+            fresh.part.contentKey !== r.part.contentKey ||
+            fresh.holder.contentHash !== r.holder.contentHash ||
+            fresh.holder.contentRev !== r.holder.contentRev
+          )
+            again.push(fresh);
+        }
+        if (gone.length > 0) {
+          await this.registry.removeHolders(orgId, w.target.sessionId, gone);
+          w.put = w.put.filter((r) => !gone.includes(r.holder.messageId));
+        }
         if (again.length > 0) {
           moved.push(...again);
-          next.push({ ...w, put: again });
+          next.push({ w, rows: again });
         }
       }
       if (moved.length === 0) return;
