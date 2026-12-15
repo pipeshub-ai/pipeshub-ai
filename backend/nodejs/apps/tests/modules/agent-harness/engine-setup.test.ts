@@ -32,6 +32,7 @@ import {
 } from '../../../src/modules/agent-harness/domain/engine-profiles';
 import { HarnessModelAccessRefusedError } from '../../../src/modules/agent-harness/domain/errors';
 import type { EngineAvailability } from '../../../src/modules/agent-harness/ports/engine-availability';
+import { GVISOR_MIN_RELEASE } from '../../../src/modules/agent-harness/domain/engine-isolation';
 import type { HarnessLogger } from '../../../src/modules/agent-harness/application/harness-log';
 import { testControlPlane } from '../control-plane/support/in-memory';
 import { FakeEngineCeilings } from './support/org-policy-fakes';
@@ -391,7 +392,7 @@ describe('ENGINE-SETUP: every check coding engines need, in one answer', () => {
   describe('a re-check that skips the cache', () => {
     const health = (modes: string[]) =>
       new Response(
-        JSON.stringify({ ok: true, modes, detail: { enginesUnavailable: '' } }),
+        JSON.stringify({ ok: true, modes, detail: { enginesUnavailable: '', gvisorRelease: GVISOR_MIN_RELEASE } }),
         { status: 200 },
       );
 
@@ -478,7 +479,7 @@ describe('ENGINE-SETUP: every check coding engines need, in one answer', () => {
   describe('the broker client behind fresh', () => {
     const health = (modes: string[]) =>
       new Response(
-        JSON.stringify({ ok: true, modes, detail: { enginesUnavailable: '' } }),
+        JSON.stringify({ ok: true, modes, detail: { enginesUnavailable: '', gvisorRelease: GVISOR_MIN_RELEASE } }),
         { status: 200 },
       );
     const client = (fetchImpl: sinon.SinonStub) =>

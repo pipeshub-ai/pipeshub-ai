@@ -851,6 +851,11 @@ class BaseServiceClient:
     # Public helpers for sub-classes
     # ------------------------------------------------------------------
 
+    def _extra_claims(self) -> dict[str, Any]:
+        """Claims a subclass adds to the service token it signs; this client adds none.
+        The scope, the org and the caller's identity are this client's own: a subclass's values for them are dropped."""
+        return {}
+
     async def _auth_headers(self, org_id: str | None) -> dict[str, str]:
         """Bearer header for a client that declares a service scope; empty otherwise."""
         if self._service_scope is None:
@@ -861,7 +866,9 @@ class BaseServiceClient:
                 "but this client has no config service to mint one",
                 service_name=self.service_name,
             )
-        claims: dict[str, Any] = {"scopes": [self._service_scope.value]}
+        reserved = ("scopes", "orgId", PCP_CLAIM)
+        claims: dict[str, Any] = {k: v for k, v in self._extra_claims().items() if k not in reserved}
+        claims["scopes"] = [self._service_scope.value]
         if org_id:
             claims["orgId"] = org_id
         # Lets the callee make its own model calls as the same person or service.

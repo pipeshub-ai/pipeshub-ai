@@ -425,8 +425,7 @@
     "inboxUnread": "Inbox, {{count}} unread",
     "inboxTooltip": "Inbox: what happened, and what needs you",
     "home": "Home",
-    "needsYou": "Needs you",
-    "jobs": "Jobs",
+    "tasks": "Tasks",
     "jobsWorkingAria_one": "{{count}} job working",
     "jobsWorkingAria_other": "{{count}} jobs working"
   },
@@ -507,7 +506,8 @@
       "titleAgent": "{{name}} shared an agent chat with you",
       "body": "You can now open \"{{chat}}\".",
       "bodyNoTitle": "You can now open it from \"{{place}}\".",
-      "someone": "A colleague"
+      "someone": "A colleague",
+      "open": "Open chat"
     },
     "loadFailed": "Failed to load notifications",
     "updateFailed": "Could not update notification",
@@ -9189,8 +9189,8 @@
       "label": "Cost",
       "spent": "Spent {{spent}}",
       "spentOf": "Spent {{spent}} of {{cap}}",
-      "tokens": "{{tokens}} tokens",
-      "tokensOf": "{{tokens}} of {{cap}} tokens",
+      "tokens": "{{tokens}} tokens (cached input counts less)",
+      "tokensOf": "{{tokens}} of {{cap}} tokens (cached input counts less)",
       "exhausted": "Budget used up"
     },
     "child": {
