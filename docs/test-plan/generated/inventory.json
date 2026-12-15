@@ -1,9 +1,9 @@
 {
  "generatedBy": "scripts/harness_test_inventory.py",
  "componentMap": "docs/test-plan/data/components.json",
- "harnessTestFiles": 2153,
- "claimedTestFiles": 4584,
- "claimedTests": 50166,
+ "harnessTestFiles": 2154,
+ "claimedTestFiles": 4585,
+ "claimedTests": 50169,
  "claimedFilesByLevel": {
   "cohesion": 64,
   "component": 41,
@@ -18,7 +18,7 @@
   "live": 6,
   "perf": 3,
   "replay": 17,
-  "unit": 3805
+  "unit": 3806
  },
  "components": [
   {
@@ -4598,8 +4598,8 @@
    "id": "WRK",
    "name": "Worker, claimer and loop kernel",
    "status": "built",
-   "files": 280,
-   "tests": 1868,
+   "files": 281,
+   "tests": 1871,
    "filesByLevel": {
     "cohesion": 1,
     "component": 2,
@@ -4608,7 +4608,7 @@
     "gate-slow": 1,
     "integration": 2,
     "replay": 17,
-    "unit": 221
+    "unit": 222
    },
    "testsByLevel": {
     "cohesion": 8,
@@ -4618,7 +4618,7 @@
     "gate-slow": 9,
     "integration": 21,
     "replay": 75,
-    "unit": 1389
+    "unit": 1392
    },
    "markers": {
     "fault": 11,
@@ -5380,6 +5380,12 @@
      "level": "unit",
      "markers": [],
      "tests": 8
+    },
+    {
+     "path": "backend/python/tests/unit/harness/assembly/test_services_container_utils.py",
+     "level": "unit",
+     "markers": [],
+     "tests": 3
     },
     {
      "path": "backend/python/tests/unit/harness/assembly/test_slash3_command_assembly.py",
