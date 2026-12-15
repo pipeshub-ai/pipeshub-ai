@@ -36,10 +36,11 @@ from tests.unit.modules.parsers.excel_yield_support import (
 # (200 seeds x 2 fresh bases) is ``python -m tests.perf.parse_bench.px3_identity``, with its own timeout.
 SEED_BASE = int(os.environ.get("PX3_SEED_BASE", "0"))
 SEEDS = int(os.environ.get("PX3_SEEDS", "8"))
-# T22 asks for no stretch above 20 ms; the unit test caps CPU time at 40 ms so that scheduler and cache
-# noise cannot fail it (the mutants it must catch overshoot by 200 ms or more). ``px3_bench`` reports the
-# 20 ms figure on the real workbooks (M3).
-STRETCH_LIMIT_S = 0.040
+# T22 asks for no stretch above 20 ms; the unit test caps CPU time at 80 ms so that scheduler and cache
+# noise cannot fail it (the mutants it must catch overshoot by 200 ms or more). A loaded CI runner measured a
+# 40.1 ms stretch where a quiet one measures 10 to 14 ms. ``px3_bench`` reports the 20 ms figure on the real
+# workbooks (M3).
+STRETCH_LIMIT_S = 0.080
 
 
 class RecordingPacer(CooperativeYield):
