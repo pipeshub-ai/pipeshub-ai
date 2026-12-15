@@ -397,6 +397,15 @@ if TYPE_CHECKING:
     from harness_core.workspace.ports import ChildWorkspaces
 
 MAX_ATTEMPTS = 3
+
+
+def attempts_exhausted(ended: int, max_attempts: int = MAX_ATTEMPTS) -> bool:
+    """Whether a run has used its ``max_attempts`` tries, given how many of its attempts ``ended`` without settling it
+    (a crash, a lost lease, a failed assembly). ``Claim.attempt`` counts claims since the run last settled, so a claim
+    being started has ``attempt - 1`` behind it, and an attempt that has just failed makes ``attempt``."""
+    return ended >= max_attempts
+
+
 STALE_READ_RETRIES = 3
 # A model call the run's budget refused for want of spend (BUDGETEND): the run answers from what it has.
 BUDGET_STOPS = frozenset({"budget_exhausted", "budget_insufficient"})
@@ -895,7 +904,7 @@ class _ClaimedRun:
                 attempt=self.claim.attempt,
                 pending=len(self.run.cursor.pending),
             )
-            if self.claim.attempt > self.k.max_attempts:
+            if attempts_exhausted(self.claim.attempt - 1, self.k.max_attempts):
                 self.log.warning(
                     "run.quarantine",
                     reason="crash_loop",
@@ -967,9 +976,21 @@ class _ClaimedRun:
                 self.run, self.session = restore_checkpoint(checkpoint)
         if self.run.seq == 0:
             self._run_events = []
-        elif self.k.ledger is not None:
-            # A checkpoint skips the events before it; the ledger needs the session's whole stream.
-            self.k.ledger.apply(await self._read())
+        elif self.k.ledger is not None or self.k.restore is not None:
+            # A checkpoint skips the events before it, but the ledger needs the session's whole stream and a restore
+            # this run's events: one read serves both and the fold past the checkpoint, where three reads were made.
+            stream = await self._read()
+            at = self.run.seq
+            if self.k.ledger is not None:
+                self.k.ledger.apply([e for e in stream if e.seq <= at])
+            self._run_events = [e for e in stream if e.seq <= at and e.run_id == self.claim.run_id]
+            try:
+                self._fold([e for e in stream if e.seq > at])
+            except _IncompatibleError as exc:
+                await self._release(f"fold_incompatible: {exc}")
+            if self.run.seq >= self.claim.last_seq:
+                self._at_head = True
+                return
         for _ in range(STALE_READ_RETRIES + 1):
             try:
                 await self._sync()
@@ -4358,4 +4379,5 @@ __all__ = [
     "Disposition",
     "DispositionStatus",
     "DurableKernel",
+    "attempts_exhausted",
 ]
