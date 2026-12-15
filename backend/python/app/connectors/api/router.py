@@ -4174,7 +4174,7 @@ def _validate_connector_deletion_permissions(
     power to clean up their connector left orphaned instances no one could
     delete once their creator was gone.
 
-    Tenant isolation is enforced upstream in ``_can_access_connector``: the
+    Org isolation is enforced upstream in ``_can_access_connector``: the
     instance has already been matched to the caller's organization before this
     runs.
 

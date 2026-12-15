@@ -359,7 +359,7 @@ class GitLabConnector(BaseConnector):
         self.deletion_checks = DeletionChecks(self)
 
     def _create_runtime(self) -> RuntimeHelper:
-        """EE override point: return EE RuntimeHelper for org-scoped token refresh."""
+        """Extension point: return the RuntimeHelper used for token refresh, which a build can scope by org."""
         return RuntimeHelper(self)
 
     # ------------------------------------------------------------------

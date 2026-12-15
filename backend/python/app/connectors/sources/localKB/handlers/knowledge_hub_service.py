@@ -142,7 +142,7 @@ class BrowseRequestError(Exception):
 # few rows it holds, so the bound counts pages. Cursors have no such cost.
 MAX_PAGE_WALK = 50
 
-# Filter options list the user's sources, and a tenant with more Apps and
+# Filter options list the user's sources, and an org with more Apps and
 # collections than this has a filter dropdown nobody can use anyway.
 _MAX_FILTER_SOURCES = 500
 
