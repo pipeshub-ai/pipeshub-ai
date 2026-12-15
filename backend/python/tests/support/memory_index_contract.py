@@ -107,7 +107,7 @@ class _CrashBeforeVerify(MemoryProjector):
 def wake_up(org_id: str, partition: PartitionKey) -> StreamMessage:
     """A wake-up as the consumer hands it over: the envelope's verified org context, the partition in the payload."""
     return StreamMessage(eventType="memoryIndexWakeUp", payload={"partitionKey": str(partition)},
-                         org_ctx=OrgContext(org_id, None, "service", "test", "-"))
+                         org_ctx=OrgContext(org_id, None, "service", "envelope", "-"))
 
 
 class World:
@@ -648,6 +648,31 @@ class MemoryIndexContract:
         index.bump_generation = real_bump  # type: ignore[method-assign]
         assert await world.held(PERSON) == {}
         assert cov.outcome is Outcome.INCOMPLETE
+
+    async def test_r5_a_reset_whose_delete_fails_still_closes_the_generation(self, world: World) -> None:
+        """One partition's delete raises after another's points are gone: the closing bump still runs, so a pass that read the
+        first bump's generation cannot certify the emptied partition."""
+        from app.modules.memory_index.model_change import reset_for_model_change
+
+        for p in (PERSON, OTHER):
+            world.authority.put(world.org, world.item(p, 1))
+            await world.run(world.projector().catch_up(world.org, p))
+        index = world.index
+        real_delete = index.delete_partition
+        generations: list[int] = []
+
+        async def delete_partition(org_id, partition):  # noqa: ANN202
+            if partition == OTHER:
+                raise RuntimeError("this partition's watermark cannot be deleted")
+            generations.append(await index.generation(org_id))  # what a pass starting now reads
+            await real_delete(org_id, partition)
+
+        index.delete_partition = delete_partition  # type: ignore[method-assign]
+        with for_org(world.org, job="test"), pytest.raises(RuntimeError):
+            await reset_for_model_change(world.index, world.registry, world.org, org_scoped=True)
+        index.delete_partition = real_delete  # type: ignore[method-assign]
+        with for_org(world.org, job="test"):
+            assert await index.generation(world.org) != generations[0]
 
     async def test_r4_an_empty_change_feed_still_moves_the_watermark(self, world: World) -> None:
         world.authority.put(world.org, world.item(PERSON, 1))

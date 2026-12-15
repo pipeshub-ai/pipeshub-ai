@@ -10,7 +10,6 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
-from app.core.envelope import ctx_of
 from app.core.org_context import for_org
 from app.exceptions.non_retryable import NonRetryableError
 from app.modules.memory_index.items import PartitionKey
@@ -23,23 +22,27 @@ if TYPE_CHECKING:
     from app.services.messaging.config import StreamMessage
 
 
+VERIFIED_SOURCE = "envelope"  # OrgContext.source of a context the consumer verified from a signed envelope
+
+
 class MalformedWakeUp(NonRetryableError):
     """A wake-up without a valid org or partition key."""
 
 
 class MemoryWakeUpHandler:
     """A ``MessageHandler``: called with the consumer's ``StreamMessage``, whose payload is ``{"partitionKey"}``. The org is the
-    message's verified context (``envelope.ctx_of``), never the unsigned ``orgId`` field."""
+    message's verified envelope context, never the unsigned ``orgId`` field nor the payload fallback."""
 
     def __init__(self, projector: MemoryProjector, logger: logging.Logger) -> None:
         self._projector = projector
         self._logger = logger
 
     async def __call__(self, message: StreamMessage) -> bool:
-        ctx = ctx_of(message)
+        # Only a verified envelope names the org: the consumer's fallback reads the unsigned payload.orgId (legacy-payload).
+        ctx = message.org_ctx
         org_id = getattr(ctx, "org_id", None)
-        if not isinstance(org_id, str) or not org_id:
-            raise MalformedWakeUp("a memory wake-up carries its org")
+        if getattr(ctx, "source", None) != VERIFIED_SOURCE or not isinstance(org_id, str) or not org_id:
+            raise MalformedWakeUp("a memory wake-up carries a verified org")
         payload = message.payload if isinstance(message.payload, dict) else {}
         try:
             partition = PartitionKey.parse(payload.get("partitionKey"))

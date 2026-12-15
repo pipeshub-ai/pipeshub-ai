@@ -40,7 +40,7 @@ def test_an_item_has_a_known_kind_an_id_and_a_version() -> None:
 
 
 def _wake(org: str | None, partition: object) -> StreamMessage:
-    ctx = OrgContext(org, None, "service", "test", "-") if org is not None else None
+    ctx = OrgContext(org, None, "service", "envelope", "-") if org is not None else None
     return StreamMessage(eventType="memoryIndexWakeUp", payload={"partitionKey": partition}, org_ctx=ctx)
 
 
@@ -50,6 +50,20 @@ async def test_a_malformed_wake_up_is_never_retried(message: StreamMessage) -> N
     with pytest.raises(MalformedWakeUp) as caught:
         await MemoryWakeUpHandler(projector, logging.getLogger("t"))(message)
     assert isinstance(caught.value, NonRetryableError)
+    projector.catch_up.assert_not_awaited()
+
+
+@pytest.mark.parametrize("message", [
+    # no context: the consumer's fallback would read the unsigned payload.orgId
+    StreamMessage(eventType="memoryIndexWakeUp", payload={"orgId": "other", "partitionKey": "person:u1"}),
+    # a context the consumer built from the unsigned payload (legacy-payload)
+    StreamMessage(eventType="memoryIndexWakeUp", payload={"orgId": "other", "partitionKey": "person:u1"},
+                  org_ctx=OrgContext("other", None, "service", "legacy-payload", "-")),
+])
+async def test_an_unsigned_org_is_never_projected(message: StreamMessage) -> None:
+    projector = AsyncMock()
+    with pytest.raises(MalformedWakeUp):
+        await MemoryWakeUpHandler(projector, logging.getLogger("t"))(message)
     projector.catch_up.assert_not_awaited()
 
 
