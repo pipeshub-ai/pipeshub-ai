@@ -23,18 +23,15 @@ type OverrideSpec = { type: string; min?: number; max?: number; modes: string | 
 const CONTRACT = JSON.parse(
   fs.readFileSync(path.resolve(__dirname, '../../../lib/contracts/ai-mode/profiles.json'), 'utf-8'),
 ) as { overrides: Record<string, OverrideSpec> };
-/** The int settings the Advanced drawer offers for Private · CPU: not planned, and applying to it. */
-const CPU_INT_SETTINGS = Object.entries(CONTRACT.overrides).filter(
+/** The settings the Advanced drawer offers for Private · CPU: not planned, and applying to it. */
+const CPU_SETTINGS = Object.entries(CONTRACT.overrides).filter(
   ([, spec]) =>
     spec.consumer !== 'planned' &&
-    spec.type === 'int' &&
     (spec.modes === '*' || spec.modes === 'private' || (Array.isArray(spec.modes) && spec.modes.includes('cpu'))),
 );
-const CPU_OFFERS_SETTINGS = Object.values(CONTRACT.overrides).some(
-  (spec) =>
-    spec.consumer !== 'planned' &&
-    (spec.modes === '*' || spec.modes === 'private' || (Array.isArray(spec.modes) && spec.modes.includes('cpu'))),
-);
+/** The ones this test can change: a number is typed in, a switch is set to Off. Other types stay untested here. */
+const CPU_CHANGEABLE_SETTINGS = CPU_SETTINGS.filter(([, spec]) => spec.type === 'int' || spec.type === 'bool');
+const CPU_OFFERS_SETTINGS = CPU_SETTINGS.length > 0;
 
 const FIXTURE_SITE = (process.env.WEB_FIXTURES_CONNECTOR_URL ?? 'http://web-fixtures:8080').replace(/\/$/, '');
 const STAND_IN_ENDPOINT = `${FIXTURE_SITE}/__fixtures__/openai/v1/`;
@@ -199,14 +196,20 @@ test.describe('AI mode', () => {
       await expect(advanced).toHaveCount(0);
       return;
     }
-    expect(CPU_INT_SETTINGS.length, 'the contract offers settings but no number to change').toBeGreaterThan(0);
-    const [key, spec] = CPU_INT_SETTINGS[0];
-    const value = spec.min ?? 1;
+    expect(CPU_CHANGEABLE_SETTINGS.length, 'the contract offers settings but none this test can change (a number or a switch)').toBeGreaterThan(0);
+    const [key, spec] = CPU_CHANGEABLE_SETTINGS[0];
+    const value = spec.type === 'int' ? (spec.min ?? 1) : false;
 
     await advanced.click();
     const row = page.getByTestId(`ai-mode-override-${key}`);
     await expect(row).toContainText('Live');
-    await row.getByRole('textbox').fill(String(value));
+    if (spec.type === 'int') {
+      await row.getByRole('textbox').fill(String(value));
+    } else {
+      // A switch: choose Off explicitly, so the stored override is false whatever the default is.
+      await row.getByRole('combobox').click();
+      await page.getByRole('option', { name: 'Off', exact: true }).click();
+    }
     await page.getByRole('button', { name: 'Review changes' }).click();
 
     const dialog = page.getByRole('dialog', { name: 'Switch to Private · CPU' });
