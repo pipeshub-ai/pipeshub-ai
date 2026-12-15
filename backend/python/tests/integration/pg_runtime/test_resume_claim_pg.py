@@ -20,6 +20,7 @@ from app.connectors.core.sync.resume_claim import (
 )
 from app.services.pg_runtime import RuntimeDb
 from app.services.pg_state import PgState
+from tests.integration.coordination.resume_harness import check_skewed_interruptions
 
 _LOG = logging.getLogger("resume_claim_pg")
 
@@ -160,20 +161,33 @@ async def test_a_holder_that_started_records_it_while_a_peer_holds_the_lease(two
     assert await b.renew(uid, "b") is Renewal.OK, "the peer's lease is untouched"
 
 
-@pytest.mark.parametrize("skew_s", [-40, -5, 0, 5, 40])
+@pytest.mark.parametrize("skew_s", [-300, -40, -5, 0, 5, 40, 300])
 async def test_a_pod_clock_off_from_the_graph_writers_never_duplicates_or_strands_a_resume(two, uid, skew_s: int) -> None:
-    """The marker is the interruption it covers, so a pod's clock (``skew_s`` off) never orders it against an interruption
-    recorded 2 s before (covered) or 2 s after (owed) the resume began."""
-    from unittest.mock import patch
-
+    """The interruptions are stamped by a pod whose clock is ``skew_s`` seconds off, and the marker (stamped by the claim
+    with the interruption it covers, the database's clock only when nothing is owed) must order correctly against them.
+    The skew is injected where the claim reads time: the stamps handed to it, against the database's real clock. A claim
+    that stamps ``clock_timestamp()`` instead of the interruption fails every case but the small ones."""
     a, b = two
-    began = int(time.time() * 1000)
-    covered_interrupt, owed_interrupt = began - 2000, began + 2000
-    with patch("app.connectors.core.sync.resume_claim._now_ms", lambda: began + skew_s * 1000):
-        assert await a.claim(uid, "a", covered_interrupt) is Claim.ACQUIRED
-        assert await a.finish(uid, "a", started=True) is True
-    assert await b.claim(uid, "b", covered_interrupt) is Claim.DONE
-    assert await b.claim(uid, "b2", owed_interrupt) is Claim.ACQUIRED
+    stores = iter([a, b])
+    await check_skewed_interruptions(lambda: ResumeClaim(_LOG, next(stores)), uid, skew_s)
+
+
+async def test_a_held_claim_returns_the_marker_it_saw_under_the_lock(two, uid) -> None:
+    """A claim that finds the lease held answers with the marker it read in the same transaction, for the waiter that
+    takes it as its baseline: a read after the claim could include a marker the holder wrote once this claim committed,
+    and the waiter would then resume what the holder already resumed."""
+    a, b = two
+    assert await a.claim(uid, "a", 0) is Claim.ACQUIRED
+    assert await a.finish(uid, "a", started=True) is True
+    marker = await a.done_marker(uid)
+    assert marker
+    assert await a.claim(uid, "a2", OWED_ALWAYS) is Claim.ACQUIRED  # an always-owed resume holds the lease now
+    assert await b.claim(uid, "b", OWED_ALWAYS) is Claim.HELD
+    assert b.held_marker["b"] == marker
+    fresh = f"{uid}-fresh"
+    assert await a.claim(fresh, "x", OWED_ALWAYS) is Claim.ACQUIRED
+    assert await b.claim(fresh, "y", OWED_ALWAYS) is Claim.HELD
+    assert b.held_marker["y"] == 0, "no marker: 0"
 
 
 async def test_start_fences_beyond_the_pool_size_do_not_exhaust_it(monkeypatch, uid) -> None:

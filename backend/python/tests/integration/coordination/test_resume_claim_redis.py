@@ -12,11 +12,9 @@ import logging
 import os
 import time
 import uuid
-from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
-from app.connectors.core.factory.connector_factory import ConnectorFactory
 from app.connectors.core.sync.resume_claim import (
     OWED_ALWAYS,
     Claim,
@@ -24,15 +22,17 @@ from app.connectors.core.sync.resume_claim import (
     ResumeClaimStore,
     StartOutcome,
 )
-from app.connectors.core.sync.sync_coordinator import Admission, SyncLease
-from app.connectors_main import resume_sync_services
 from app.services.messaging.config import RedisConfig
+from tests.integration.coordination.resume_harness import DelayProxy as _DelayProxy
+from tests.integration.coordination.resume_harness import Pods as _Pods
+from tests.integration.coordination.resume_harness import (
+    check_skewed_interruptions,
+)
 from tests.support.log_capture import assert_event_absent
 from tests.support.require_service import missing
 
 pytestmark = [pytest.mark.integration, pytest.mark.timeout(120)]
 _LOG = logging.getLogger("resume_claim_it")
-TAKEOVER_DRAIN_SECONDS = 60.0
 
 
 @pytest.fixture(autouse=True)
@@ -79,126 +79,16 @@ def disposable_redis() -> None:
         missing("COORDINATION_REDIS_DISPOSABLE=1 is not set: this case pauses the server's clients or changes its role")
 
 
-def _container(config: RedisConfig) -> MagicMock:
-    container = MagicMock()
-    container.logger = MagicMock(return_value=_LOG)
-    container.connectors_map = {}
-    container.config_service.return_value.get_redis_config = AsyncMock(return_value=config)
-    return container
+def _park_for(monkeypatch: pytest.MonkeyPatch, seconds: float) -> None:
+    """How long connectors wait for a store that is down, for the stores opened after this call (the production wait is
+    ``CONNECTOR_RESUME_WAIT_MAX_SECONDS``, 30 minutes, which the same variable gives the takeover waiters)."""
+    real = ResumeClaimStore.__init__
 
+    def init(self, *a, **k) -> None:
+        real(self, *a, **k)
+        self.park_max_seconds = seconds
 
-class _Pods:
-    def __init__(self) -> None:
-        self.runs: list[str] = []
-        self.notices: list[str] = []
-        self.published: list[str] = []  # starts made by takeover waiters (the real dispatcher is not under test)
-        self.returned_at = 0.0  # wall time at which the last boot's ``resume_sync_services`` returned
-        self._progress = asyncio.Event()  # set by every start
-
-    def _record_start(self, connector_id: str) -> None:
-        self.runs.append(connector_id)
-        self._progress.set()
-
-    async def wait_for_starts(self, count: int) -> None:
-        """Returns once ``count`` connectors have started (an event per start, not a poll)."""
-        while len(self.runs) < count:
-            self._progress.clear()
-            await self._progress.wait()
-
-    async def _run_sync_task(self, connector, connector_id, *a, **k) -> None:
-        self._record_start(connector_id)
-        await asyncio.sleep(0.05)
-        self.notices.append(connector_id)
-
-    async def boot(
-        self, config: RedisConfig, ids: list[str], processes: int = 1, use_store: bool = True, orgs: int = 1
-    ) -> list[dict]:
-        """Start ``processes`` connector services at once; each gets its own container, claim and connector map.
-
-        The patches wrap all of them: patching per service would let one's exit restore what another is using.
-        A takeover waiter's start (``_publish_startup_resync``) is recorded in ``runs`` like a direct one, so a connector
-        started a second time by a waiter is seen. The waiters are given time to end on their own after the boot pass
-        returns (``TAKEOVER_DRAIN_SECONDS``): one still polling then fails the test instead of being cancelled unseen.
-        They are awaited before the stores are closed: production closes a store only once its last waiter has
-        ended (``close_when_idle``), never under a call in flight.
-        """
-        from app.core.org_context import spawn_detached as real_spawn_detached
-
-        takeovers: list[asyncio.Task] = []
-
-        async def publish_startup_resync(  # noqa: ANN202
-            app_container, config_service, logger, *, connector_name, connector_id, org_id, app, graph_provider, before_publish=None
-        ):
-            from app.connectors.core.sync.resume_claim import StartOutcome as Outcome
-
-            if before_publish is not None and not await before_publish():
-                return Outcome.COVERED
-            self._record_start(connector_id)
-            self.published.append(connector_id)
-            return Outcome.STARTED
-
-        def spawn_detached(coro, *, name=None):  # noqa: ANN202
-            task = real_spawn_detached(coro, name=name)
-            if name and name.startswith("resume_takeover_"):
-                takeovers.append(task)
-            return task
-
-        apps = [{"_key": i, "type": "S3"} for i in ids]
-        data_store = MagicMock()
-        data_store.graph_provider.get_all_orgs = AsyncMock(return_value=[{"_key": f"o{n}"} for n in range(orgs)])
-
-        async def org_apps(org_id: str) -> list[dict]:
-            # The connectors are spread over the orgs; a connector belongs to one.
-            return [a for n, a in enumerate(apps) if f"o{n % orgs}" == org_id]
-
-        data_store.graph_provider.get_org_apps = org_apps
-        data_store.graph_provider.get_users = AsyncMock(return_value=[{"id": "u1"}])
-        config_service = AsyncMock()
-        config_service.get_config = AsyncMock(return_value={"sync": {"selectedStrategy": "SCHEDULED"}})
-        containers = [_container(config) for _ in range(processes)]
-        stores = [await ResumeClaimStore.open(_LOG, config) if use_store else None for _ in range(processes)]
-        assert all(stores) or not use_store, "the test Redis must be reachable"
-        claim_objs = [ResumeClaim(_LOG, st) for st in stores]
-        claims = iter(claim_objs)
-        coordinator = MagicMock()
-        coordinator.begin = AsyncMock(return_value=(Admission.GRANTED, SyncLease("c", "t", 1)))
-
-        async def spawn(lease, coro):  # noqa: ANN202
-            await coro
-            return MagicMock()
-
-        coordinator.spawn = spawn
-        coordinator.end = AsyncMock()
-        with patch(
-            "app.connectors_main.scope_org_resources", AsyncMock(return_value=(config_service, data_store))
-        ), patch.object(
-            ConnectorFactory, "initialize_connector", AsyncMock(return_value=MagicMock())
-        ), patch(
-            "app.connectors.core.factory.connector_factory.get_coordinator", return_value=coordinator
-        ), patch(
-            "app.connectors.core.factory.connector_factory.run_sync_task", self._run_sync_task
-        ), patch(
-            "app.connectors_main._make_resume_claim", AsyncMock(side_effect=lambda *a: next(claims))
-        ), patch("app.connectors_main.sync_executor_enabled", return_value=False), patch(
-            "app.connectors_main.spawn_detached", spawn_detached
-        ), patch("app.connectors_main._publish_startup_resync", publish_startup_resync):
-            await asyncio.gather(*[resume_sync_services(c, data_store) for c in containers])
-            self.returned_at = time.time()
-            _, pending = await asyncio.wait(takeovers, timeout=TAKEOVER_DRAIN_SECONDS) if takeovers else (set(), set())
-            for task in pending:
-                task.cancel()
-            await asyncio.gather(*takeovers, return_exceptions=True)
-            left = sum([await c.wait_finishers(TAKEOVER_DRAIN_SECONDS) for c in claim_objs])
-            assert not left, f"{left} finishes were still being asked again {TAKEOVER_DRAIN_SECONDS} s after the boot pass"
-            assert not pending, f"{len(pending)} takeover waiters were still polling {TAKEOVER_DRAIN_SECONDS} s after the boot pass"
-            # A waiter that finished with an error is a failure of the product, not of the harness.
-            for task in takeovers:
-                if not task.cancelled() and task.exception() is not None:
-                    raise task.exception()
-        for st in stores:
-            if st is not None:
-                await st.close()
-        return [c.connectors_map for c in containers]
+    monkeypatch.setattr(ResumeClaimStore, "__init__", init)
 
 
 def _keys(cid: str) -> tuple[str, str]:
@@ -353,30 +243,21 @@ async def test_a_holder_that_started_records_it_while_a_peer_holds_the_lease(red
     assert (await peer.decide(cid))[0] is Claim.DONE
 
 
-@pytest.mark.parametrize("skew_s", [-40, -5, 0, 5, 40])
+@pytest.mark.parametrize("skew_s", [-300, -40, -5, 0, 5, 40, 300])
 async def test_a_pod_clock_off_from_the_graph_writers_never_duplicates_or_strands_a_resume(redis_config, skew_s: int) -> None:
-    """Interruptions are stamped by the graph writer's clock, markers by the resume. Compared on two clocks, a skew
-    larger than the gap between them flips the order: a pod behind starts a covered interruption again (a duplicate), a
-    pod ahead skips an owed one (a stranded connector). The marker is now the interruption it covers, so no pod or store
-    clock enters the comparison. The gap is 2 s and the pod's clock is off by ``skew_s`` seconds."""
-    from unittest.mock import patch
-
+    """The interruptions are stamped by a pod whose clock is off by ``skew_s`` seconds, and the resume's marker (written
+    by the claim script, which reads the server's clock only when nothing is owed) must order correctly against them.
+    The skew is injected where the script reads time: the stamps handed to it, against the server's real clock. A script
+    that stamps the server's time instead of the interruption it covers fails every case but the small ones."""
     config, _, created = redis_config
     (cid,) = _ids(created, 1)
-    a, b = ResumeClaim(_LOG, await _store(config)), ResumeClaim(_LOG, await _store(config))
-    resume_began = int(time.time() * 1000)
-    covered_interrupt = resume_began - 2000  # recorded 2 s before the resume: this resume covers it
-    owed_interrupt = resume_began + 2000  # recorded 2 s after it began: owed again
-    with patch("app.connectors.core.sync.resume_claim._now_ms", lambda: resume_began + skew_s * 1000):
-        _, handle = await a.decide(cid, owed_since_ms=covered_interrupt)
-        assert handle is not None
-        await a.finish(handle, StartOutcome.STARTED)
-    covered, _ = await b.decide(cid, owed_since_ms=covered_interrupt)
-    owed, h = await b.decide(cid, owed_since_ms=owed_interrupt)
-    if h is not None:
-        await b.finish(h, StartOutcome.COVERED)
-    assert covered is Claim.DONE, "a covered interruption is not started again"
-    assert owed is Claim.ACQUIRED, "an interruption recorded after the resume began is owed"
+    stores = [await _store(config), await _store(config)]
+    fresh = iter(stores)
+    try:
+        await check_skewed_interruptions(lambda: ResumeClaim(_LOG, next(fresh)), cid, skew_s)
+    finally:
+        for st in stores:
+            await st.close()
 
 
 async def test_a_held_claim_returns_the_marker_it_saw_from_the_server(redis_config) -> None:
@@ -491,63 +372,6 @@ async def test_a_blocked_event_loop_does_not_trip_a_healthy_store(redis_config) 
     assert set(claims) == {Claim.ACQUIRED}
     assert not store.tripped
     await store.close()
-
-
-class _DelayProxy:
-    """A TCP front for the test Redis: every reply is held back ``delay`` seconds (a healthy but slow server), or, with
-    ``dark``, everything is swallowed (a server that accepts and never answers)."""
-
-    def __init__(self, upstream_host: str, upstream_port: int, delay: float = 0.0, dark: bool = False) -> None:
-        self.upstream = (upstream_host, upstream_port)
-        self.delay, self.dark = delay, dark
-        self._server: asyncio.AbstractServer | None = None
-        self._writers: list[asyncio.StreamWriter] = []
-        self._refusing_until = 0.0
-
-    def kill(self) -> None:
-        """The store dies and stays dead: every connection is dropped and every new one refused."""
-        self.failover(1e9)
-
-    def failover(self, down: float) -> None:
-        """A failover or a load balancer reset as the client sees it: every open connection is dropped, so calls in
-        flight fail together, and new connections are refused for ``down`` seconds."""
-        self._refusing_until = time.monotonic() + down
-        for w in self._writers:
-            w.close()
-
-    async def __aenter__(self) -> int:
-        self._server = await asyncio.start_server(self._handle, "127.0.0.1", 0)
-        return self._server.sockets[0].getsockname()[1]
-
-    async def __aexit__(self, *_exc: object) -> None:
-        assert self._server is not None
-        self._server.close()
-        for w in self._writers:
-            w.close()
-
-    async def _handle(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
-        if time.monotonic() < self._refusing_until:
-            writer.close()
-            return
-        self._writers.append(writer)
-        ur, uw = await asyncio.open_connection(*self.upstream)
-        self._writers.append(uw)
-
-        async def pipe(src: asyncio.StreamReader, dst: asyncio.StreamWriter, reply: bool) -> None:
-            try:
-                while data := await src.read(65536):
-                    if self.dark:
-                        continue
-                    if reply and self.delay:
-                        await asyncio.sleep(self.delay)
-                    dst.write(data)
-                    await dst.drain()
-            except Exception:
-                pass
-            finally:
-                dst.close()
-
-        await asyncio.gather(pipe(reader, uw, False), pipe(ur, writer, True))
 
 
 @pytest.mark.parametrize("delay", [0.5, 0.8, 1.0, 1.5])
@@ -726,13 +550,13 @@ async def test_a_store_that_dies_mid_boot_and_stays_dead_does_not_stall_the_boot
     redis_config, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
     """Retries are for blips; the breaker's trip is the "store is down" signal and ends every retry. With an 8 s lease the
-    ride-out is 8 s, so the breaker shuts about 8 s (one ride-out) after the store dies, the connectors that wait are parked for the 10 s grace (30 s in production) and then resume without it. The boot then takes no more than a healthy
+    ride-out is 8 s, so the breaker shuts about 8 s (one ride-out) after the store dies, the connectors that wait are parked for the 10 s wait (30 minutes in production) and then resume without it. The boot then takes no more than a healthy
     one plus that and a margin, and every connector still starts (the store-down row: a duplicate is possible, never a
     connector left unstarted). Without the trip ending the retries, finish retries and claim re-asks ran on for
     minutes (a 3 x 500 boot took 317 s against 54 s)."""
     config, _, created = redis_config
     monkeypatch.setenv("CONNECTOR_RESUME_LEASE_SECONDS", "8")
-    monkeypatch.setattr("app.connectors.core.sync.resume_claim._PARK_GRACE_SECONDS", 10.0)
+    _park_for(monkeypatch, 10.0)
     healthy_ids, dead_ids = _ids(created, 240), _ids(created, 240)
     async with _DelayProxy(config.host, config.port, delay=0.3) as port:
         healthy = _Pods()
@@ -845,12 +669,15 @@ async def test_a_primary_that_turns_read_only_for_a_few_seconds_is_ridden_out_an
 @pytest.mark.parametrize(
     ("leg", "outage", "trigger", "duplicates_allowed"),
     [
-        # The legs below take 115 s and 89 s per server: nightly and runnable by name, so the pull request run of the
-        # coordination job stays inside its budget. The finish-phase leg and the pause test stay in the pull request run.
+        # The legs below take 90-115 s per server: nightly and runnable by name (-m resume_gate), so the pull request run of
+        # the coordination job (26 min of its 30 with them, measured) stays well inside its budget. The pause and read-only
+        # tests stay in the pull request run.
         pytest.param("10s-at-35s", 10.0, 35.0, 0, marks=pytest.mark.resume_gate),
-        ("finish-phase", 10.0, 60, 0),  # an int: the number of starts that have been made when the store drops
-        # Past the 20 s ride-out the breaker shuts the store and the connectors that wait are parked; it answers again
-        # within the 30 s grace, so they carry on with the claim: at most the lease-lapse edge starts one twice.
+        # an int: the number of starts that have been made when the store drops
+        pytest.param("finish-phase", 10.0, 60, 0, marks=pytest.mark.resume_gate),
+        # Past the 20 s ride-out the breaker shuts the store and the connectors that wait are parked until it answers
+        # again, so they carry on with the claim: at most the lease-lapse edge starts one twice. Longer and repeated
+        # outages: ``test_a_longer_or_repeated_outage_is_waited_out`` below.
         pytest.param("30s-at-35s", 30.0, 35.0, 2, marks=pytest.mark.resume_gate),
     ],
 )
@@ -903,3 +730,44 @@ async def test_a_lease_shorter_than_the_queue_does_not_lapse_under_a_slow_store(
     assert sorted(pods.runs) == sorted(ids), "one start per connector, none left unstarted"
     messages = [r.getMessage() for r in caplog.records if r.created <= pods.returned_at]
     assert not [m for m in messages if "no longer held" in m or "taken over" in m], "no lease lapsed"
+
+
+@pytest.mark.timeout(1200)
+@pytest.mark.resume_gate
+@pytest.mark.parametrize(
+    ("leg", "outages"),
+    [
+        # (seconds after the boot began or after the previous outage ended, seconds the store is down)
+        ("45s-at-35s", [(35.0, 45.0)]),
+        ("60s-at-35s", [(35.0, 60.0)]),
+        ("120s-at-35s", [(35.0, 120.0)]),
+        ("30s+5s+30s", [(35.0, 30.0), (5.0, 30.0)]),
+        ("10s+0.5s+10s", [(35.0, 10.0), (0.5, 10.0)]),
+        ("45s+5s+45s", [(35.0, 45.0), (5.0, 45.0)]),
+    ],
+)
+async def test_a_longer_or_repeated_outage_is_waited_out(
+    redis_config, monkeypatch: pytest.MonkeyPatch, leg: str, outages: list[tuple[float, float]]
+) -> None:
+    """The store is down for longer than the ride-out and any short grace (45, 60 and 120 s), or goes down twice with
+    seconds between: the connectors that wait are parked until it answers, whatever the length, and then carry on with
+    the claim. At most 2 of 320 start twice and none is left unstarted. Before, the wait ended 30 s after the trip (one
+    outage of 48 s duplicated 314 of 320; two of 30 s five seconds apart, 296)."""
+    config, _, created = redis_config
+    monkeypatch.setenv("CONNECTOR_RESUME_LEASE_SECONDS", "20")
+    ids = _ids(created, 320)
+    pods = _Pods()
+    proxy = _DelayProxy(config.host, config.port, delay=1.9)
+    async with proxy as port:
+        async def drop() -> None:
+            for after, down in outages:
+                await asyncio.sleep(after)
+                proxy.failover(down)
+                await asyncio.sleep(down)
+
+        dropper = asyncio.create_task(drop())
+        await asyncio.wait_for(pods.boot(RedisConfig(host="127.0.0.1", port=port), ids, processes=2, orgs=8), 1100)
+        await dropper
+    assert set(pods.runs) == set(ids), "no connector left unstarted"
+    print(f"OUTAGE-LEG {leg} duplicated={pods.duplicated}")
+    assert pods.duplicated <= 2, f"{pods.duplicated} connectors started twice"

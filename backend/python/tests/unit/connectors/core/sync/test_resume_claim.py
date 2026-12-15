@@ -44,14 +44,25 @@ _LOG = logging.getLogger("test")
 _REAL_SLEEP = asyncio.sleep  # before any test patches it
 
 
+@contextlib.contextmanager
+def _park_for(seconds: float):  # noqa: ANN202
+    """How long connectors wait for a shut store, for the stores built inside the block."""
+    real = ResumeClaimStore.__init__
+
+    def init(self, *a, **k) -> None:
+        real(self, *a, **k)
+        self.park_max_seconds = seconds
+
+    with patch.object(ResumeClaimStore, "__init__", init):
+        yield
+
+
 @pytest.fixture(autouse=True)
 def _no_transient_pauses():  # noqa: ANN202
     """A connection error is asked again after pauses of about 3 s; tests that count errors do not wait for them."""
     with patch("app.connectors.core.sync.resume_claim._BACKPRESSURE_PAUSES", ()), patch(
         "app.connectors.core.sync.resume_claim._RIDE_OUT_MAX_SECONDS", 0.0
-    ), patch("app.connectors.core.sync.resume_claim._PROBE_EVERY_SECONDS", 0.02), patch(
-        "app.connectors.core.sync.resume_claim._PARK_GRACE_SECONDS", 0.1
-    ):
+    ), patch("app.connectors.core.sync.resume_claim._PROBE_EVERY_SECONDS", 0.02), _park_for(0.1):
         yield
 
 
@@ -1753,7 +1764,7 @@ class TestParkedConnectors:
         return ResumeClaimStore(_LOG, client, "")
 
     async def test_a_store_that_answers_within_the_grace_lets_the_parked_carry_on_with_the_claim(self) -> None:
-        with patch("app.connectors.core.sync.resume_claim._PARK_GRACE_SECONDS", 3.0):
+        with _park_for(3.0):
             store = self._store(down_for=0.3)
             store.lease_seconds = 0.2  # a claim right after trouble waits half a lease once
             claim = ResumeClaim(_LOG, store)
@@ -1767,7 +1778,7 @@ class TestParkedConnectors:
     async def test_trouble_is_counted_from_the_moment_the_store_answers_again(self) -> None:
         """The last failed call is one trip ago by then: a claim that takes a lease lapsed during the outage in the
         lease's length after the answer must still be given back, or it starts what its holder already started."""
-        with patch("app.connectors.core.sync.resume_claim._PARK_GRACE_SECONDS", 3.0), patch(
+        with _park_for(3.0), patch(
             "app.connectors.core.sync.resume_claim._PROBE_EVERY_SECONDS", 0.02
         ):
             store = self._store(down_for=0.3)
@@ -1783,7 +1794,7 @@ class TestParkedConnectors:
     async def test_a_store_silent_for_the_whole_grace_sends_them_on_unclaimed_and_says_so_once(
         self, caplog: pytest.LogCaptureFixture
     ) -> None:
-        with patch("app.connectors.core.sync.resume_claim._PARK_GRACE_SECONDS", 0.3), caplog.at_level(
+        with _park_for(0.3), caplog.at_level(
             logging.WARNING, logger="test"
         ):
             store = self._store(down_for=60)
@@ -1795,7 +1806,7 @@ class TestParkedConnectors:
             await store.close()
 
     async def test_a_parked_connector_holds_no_admission_slot(self) -> None:
-        with patch("app.connectors.core.sync.resume_claim._PARK_GRACE_SECONDS", 2.0), patch(
+        with _park_for(2.0), patch(
             "app.connectors.core.sync.resume_claim._MAX_CONNECTORS_IN_FLIGHT", 1
         ):
             second_entered = asyncio.Event()  # the store stays down until the second connector is in admission
@@ -1826,7 +1837,7 @@ class TestParkedConnectors:
             await store.close()
 
     async def test_a_finish_asked_while_parked_writes_its_marker_after_the_store_answers(self) -> None:
-        with patch("app.connectors.core.sync.resume_claim._PARK_GRACE_SECONDS", 3.0):
+        with _park_for(3.0):
             store = self._store(down_for=0.0)
             claim = ResumeClaim(_LOG, store)
             _, handle = await claim.decide("c1")
@@ -1898,7 +1909,7 @@ class TestParkingIsBounded:
                 raise
             return True
 
-        with patch("app.connectors.core.sync.resume_claim._PARK_GRACE_SECONDS", 0.2), patch(
+        with _park_for(0.2), patch(
             "app.connectors.core.sync.resume_claim._PROBE_EVERY_SECONDS", 0.05
         ):
             store = self._down_store(hanging_probe)
@@ -1913,7 +1924,7 @@ class TestParkingIsBounded:
         async def refuses_writes(*_a, **_k):  # noqa: ANN202
             raise RuntimeError("READONLY You can't write against a read only replica.")
 
-        with patch("app.connectors.core.sync.resume_claim._PARK_GRACE_SECONDS", 0.3), patch(
+        with _park_for(0.3), patch(
             "app.connectors.core.sync.resume_claim._PROBE_EVERY_SECONDS", 0.05
         ):
             store = self._down_store(refuses_writes)
@@ -1922,17 +1933,27 @@ class TestParkingIsBounded:
                 await store.claim(f"c{i}", "t", 0)
             assert await asyncio.wait_for(store.wait_recovered(), 3) is False
 
-    async def test_a_store_that_answers_and_fails_again_is_not_given_a_second_grace(self) -> None:
-        with patch("app.connectors.core.sync.resume_claim._PARK_GRACE_SECONDS", 5.0), patch(
-            "app.connectors.core.sync.resume_claim._PROBE_EVERY_SECONDS", 0.02
-        ):
+    async def test_a_store_that_answers_and_fails_again_is_waited_for_again(self) -> None:
+        """Two outages seconds apart are two waits, each in full: a store that came back once and failed again is not
+        given up on (everything parked then started a second time on a flapping store)."""
+        with _park_for(5.0), patch("app.connectors.core.sync.resume_claim._PROBE_EVERY_SECONDS", 0.02):
             store = self._down_store(AsyncMock(return_value=True))
             for i in range(3):
                 await store.claim(f"c{i}", "t", 0)
             assert await asyncio.wait_for(store.wait_recovered(), 3) is True
             for i in range(3):
                 await store.claim(f"d{i}", "t", 0)
-            assert store.gave_up, "the second trip goes straight to the fallback"
+            assert store.tripped and not store.gave_up, "the second outage is parked, not given up on"
+            assert await asyncio.wait_for(store.wait_recovered(), 3) is True
+            assert store.recoveries == 2
+
+    async def test_each_outage_is_waited_for_up_to_the_configured_wait(self) -> None:
+        with _park_for(0.15), patch("app.connectors.core.sync.resume_claim._PROBE_EVERY_SECONDS", 0.02):
+            store = self._down_store(AsyncMock(side_effect=ConnectionError("refused")))
+            for i in range(3):
+                await store.claim(f"c{i}", "t", 0)
+            assert await asyncio.wait_for(store.wait_recovered(), 3) is False
+            assert store.gave_up
 
 
 class TestTheCoverageOfAMarker:

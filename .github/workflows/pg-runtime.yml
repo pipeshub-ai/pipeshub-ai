@@ -28,6 +28,8 @@ on:
       - 'backend/python/app/services/messaging/**'
       # The boot resume claim's PostgreSQL store (tests/integration/pg_runtime/test_resume_claim_pg.py).
       - 'backend/python/app/connectors/core/sync/resume_claim.py'
+      - 'backend/python/app/connectors_main.py'
+      - 'backend/python/tests/integration/coordination/resume_harness.py'
       # The window of the coalesced re-purge runs on the state tables in PostgreSQL mode (PgWindowStore).
       - 'backend/python/app/services/paid_cache/**'
       - 'backend/python/tests/support/repurge_window.py'
@@ -566,7 +568,10 @@ jobs:
         run: |
           PG_PORT="$("$GITHUB_WORKSPACE/scripts/ensure_pg_cluster.sh" "${{ matrix.pg }}")"
           eval "$(PG_ADMIN_URL="postgresql://postgres@127.0.0.1:${PG_PORT}/postgres" PREPARE_PG_PYTHON="$RUNNER_TEMP/migrate-venv/bin/python" "$GITHUB_WORKSPACE/scripts/prepare_pg_test_db.sh")"
-          args=(tests/integration/pg_runtime -m chaos -p no:cacheprovider)
+          # The boot resume claim's long outages (marker resume_gate, a few minutes each) run on the nightly schedule and by hand only.
+          sel=chaos
+          if [ "$GITHUB_EVENT_NAME" = pull_request ]; then sel="chaos and not resume_gate"; fi
+          args=(tests/integration/pg_runtime -m "$sel" -p no:cacheprovider)
           python "$GITHUB_WORKSPACE/scripts/assert_no_skips.py" --collect "$RUNNER_TEMP/py-chaos.collected" "${args[@]}"
           python -m pytest "${args[@]}" --timeout=600 --junitxml="$RUNNER_TEMP/py-chaos-junit.xml"
 
