@@ -249,6 +249,35 @@ export class PartIngestion {
       ready.flatMap((w) => w.put),
       ready.flatMap((w) => w.holders),
     );
+    // The put carries the state its session read saw. A move, memory switch or delete committed since then is read
+    // again here and written over it (state only), so a stale put never stands; its own change's sync re-reads too.
+    await Promise.all(
+      ready
+        .filter((w) => w.put.length > 0)
+        .map(async (w) => {
+          const sessionId = w.target.sessionId;
+          const row = await this.conversations.findHarnessSession(
+            sessionId,
+            orgId,
+          );
+          const now = row === null ? null : sessionState(row);
+          if (now === null || !ingestsParts(now)) {
+            await this.registry.removeHolders(orgId, sessionId);
+            w.put = [];
+            return;
+          }
+          if (
+            now.memoryOff ||
+            now.projectId !== w.state.projectId ||
+            now.agentKey !== w.state.agentKey
+          )
+            await this.registry.setSessionState(orgId, sessionId, {
+              suspended: now.memoryOff,
+              projectId: now.projectId,
+              agentKey: now.agentKey,
+            });
+        }),
+    );
 
     await Promise.all(
       ready.map(async (w) => {

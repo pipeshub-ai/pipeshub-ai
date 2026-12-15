@@ -239,6 +239,31 @@ describe('memory parts (MEM-V2 V1.1 PR 3)', () => {
       expect(asked).to.have.length(1);
     });
 
+    it('review #8109: a move, memory switch or delete committed between the session read and the put does not stand', async () => {
+      for (const [what, change, check] of [
+        ['move', (x: FakeSession) => void (x.projectId = 'p2'), async () => (await registry.holdersOfSession(ORG, 's1')).every((h) => h.projectId === 'p2')],
+        ['memory off', (x: FakeSession) => void (x.memoryOff = true), async () => (await registry.holdersOfSession(ORG, 's1')).every((h) => h.suspended)],
+        ['delete', (x: FakeSession) => void (x.deleted = true), async () => (await registry.counts(ORG)).holders === 0],
+      ] as const) {
+        registry = new InMemoryPartRegistry(() => 7);
+        store = new FakeConversations();
+        store.sessions.set('s1', { messages: turn('m1', 1000), projectId: 'p1' });
+        const read = store.findHarnessSession.bind(store);
+        let first = true;
+        // The session changes right after this sync read it, before its put.
+        store.findHarnessSession = async (id: string) => {
+          const row = await read(id);
+          if (first) {
+            first = false;
+            change(store.sessions.get('s1')!);
+          }
+          return row;
+        };
+        await new PartIngestion(store, registry).syncSession(ORG, 's1');
+        expect(await check(), what).to.equal(true);
+      }
+    });
+
     it('a targeted change reads only its rows; a removed one leaves, the content row with it', async () => {
       store.sessions.set('s1', { messages: turn('m1', 1000) });
       await ingestion.syncSession(ORG, 's1');
