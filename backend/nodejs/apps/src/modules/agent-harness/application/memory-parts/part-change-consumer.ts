@@ -164,11 +164,8 @@ export class PartChangeConsumer {
   private readonly ready: Ready[] = [];
   private flushTimer: NodeJS.Timeout | null = null;
   private stopping = false;
-  private stopped!: () => void;
-  /** Settles on stop: held changes stop retrying, and their deliveries are left for another consumer. */
-  private readonly onStop = new Promise<void>(
-    (resolve) => (this.stopped = resolve),
-  );
+  /** Called on stop: held changes stop retrying, and their deliveries are left for another consumer. Each removes itself. */
+  private readonly onStop = new Set<() => void>();
 
   constructor(
     private readonly ingestion: Pick<PartIngestion, 'syncMany'>,
@@ -207,7 +204,7 @@ export class PartChangeConsumer {
 
   async stop(): Promise<void> {
     this.stopping = true;
-    this.stopped();
+    for (const listener of [...this.onStop]) listener();
     const consumers = this.consumers;
     this.consumers = [];
     await Promise.all(
@@ -229,12 +226,9 @@ export class PartChangeConsumer {
           );
     try {
       // On stop the delivery is not acknowledged: another consumer takes it (a broker's disconnect waits for this).
-      await Promise.race([
-        this.apply(change),
-        this.onStop.then(() => {
-          throw new Error('part consumer stopping');
-        }),
-      ]);
+      await this.untilStopped(this.apply(change), () => {
+        throw new Error('part consumer stopping');
+      });
     } finally {
       clearInterval(timer);
     }
@@ -339,6 +333,8 @@ export class PartChangeConsumer {
     let attempt = 0;
     let outageWaits = 0;
     for (;;) {
+      // Stopped (during a wait, or before this try): nothing more is written; the delivery is left for redelivery.
+      if (this.stopping) return;
       try {
         this.settle(orgId, [item], await this.sync(orgId, [item]));
         return;
@@ -348,13 +344,12 @@ export class PartChangeConsumer {
           this.park(orgId, item.batch, 'poison', errorType);
           return;
         }
-        if (this.stopping) return;
         if (!(await this.storeAnswers())) {
           this.onParked('outage_wait', errorType);
-          await Promise.race([
+          await this.untilStopped(
             this.wait(outageWaitMs(outageWaits)),
-            this.onStop,
-          ]);
+            () => undefined,
+          );
           outageWaits += 1;
           continue;
         }
@@ -364,9 +359,25 @@ export class PartChangeConsumer {
           this.park(orgId, item.batch, 'retry_exhausted', errorType, attempt);
           return;
         }
-        await this.wait(wait);
+        await this.untilStopped(this.wait(wait), () => undefined);
       }
     }
+  }
+
+  /** `work`, or `onStop` once the consumer stops first; the stop listener is removed when either settles. */
+  private untilStopped<T>(work: Promise<T>, onStop: () => T): Promise<T> {
+    if (this.stopping) return Promise.resolve().then(onStop);
+    return new Promise<T>((resolve, reject) => {
+      const listener = (): void => {
+        try {
+          resolve(onStop());
+        } catch (error) {
+          reject(error instanceof Error ? error : new Error(String(error)));
+        }
+      };
+      this.onStop.add(listener);
+      work.then(resolve, reject).finally(() => this.onStop.delete(listener));
+    });
   }
 
   private async storeAnswers(): Promise<boolean> {

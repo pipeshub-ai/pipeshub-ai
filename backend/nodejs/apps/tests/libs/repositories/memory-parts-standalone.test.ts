@@ -44,6 +44,16 @@ describe('MongoPartRegistry on a standalone server (review of #8109)', () => {
     expect(await run(1)).to.equal(2);
   });
 
+  it('a current holder whose content went missing gets its content back, and its holder is not written', async () => {
+    const stored = { ...item.holder, contentKey: item.part.contentKey };
+    const bulk = sinon.stub(AgentMemoryPartModel, 'bulkWrite').resolves({} as never);
+    sinon.stub(AgentMemoryPartModel, 'find').returns(lean([]) as never); // its content row is gone
+    const replace = sinon.stub(AgentMemoryPartHolderModel, 'findOneAndReplace');
+    await new MongoPartRegistry().putHolders('o', [item], [stored]);
+    expect(replace.called, 'the holder, possibly replaced since by a newer registration, is left alone').to.equal(false);
+    expect(bulk.calledOnce).to.equal(true);
+  });
+
   it('a collision with a holder at a later revision is the stale write: not retried', async () => {
     expect(await run(3)).to.equal(1);
   });

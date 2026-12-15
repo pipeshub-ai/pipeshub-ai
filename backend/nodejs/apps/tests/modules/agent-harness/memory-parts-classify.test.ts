@@ -230,9 +230,27 @@ describe('memory parts: retry by default, never crash the consumer (QA-P3-1, QA-
     }
   });
 
-  it('review #8109: stop ends an outage wait and leaves its delivery unacknowledged; a consumer whose setup fails is released', async () => {
+  it('review #8109: a finished delivery leaves no stop listener behind', async () => {
     const consumer = new PartChangeConsumer(
-      { syncMany: () => Promise.reject(new ServiceUnavailableError('down')) } as unknown as PartIngestion,
+      {
+        syncMany: (_o: string, targets: Array<{ sessionId: string }>) =>
+          Promise.resolve(targets.map(({ sessionId }) => ({ sessionId, report: { put: 1, removed: 0, restated: 0 } }))),
+      } as unknown as PartIngestion,
+      () => ({}) as never,
+      silentHarnessLogger,
+      1,
+    );
+    for (let i = 0; i < 50; i += 1) {
+      const value = JSON.stringify({ eventType: 'conversation.changed', payload: { orgId: 'o', sessionId: `s${String(i)}`, kind: 'messages.added', messageIds: ['m'] } });
+      await consumer.handle({ key: 's', value });
+    }
+    expect((consumer as unknown as { onStop: Set<unknown> }).onStop.size).to.equal(0);
+  });
+
+  it('review #8109: stop ends an outage wait and leaves its delivery unacknowledged; a consumer whose setup fails is released', async () => {
+    let tries = 0;
+    const consumer = new PartChangeConsumer(
+      { syncMany: () => ((tries += 1), Promise.reject(new ServiceUnavailableError('down'))) } as unknown as PartIngestion,
       () => ({}) as never,
       silentHarnessLogger,
       1,
@@ -246,8 +264,12 @@ describe('memory parts: retry by default, never crash the consumer (QA-P3-1, QA-
       () => 'left for redelivery',
     );
     await new Promise((r) => setTimeout(r, 30));
+    const triesBeforeStop = tries;
     await consumer.stop();
     expect(await handled).to.equal('left for redelivery');
+    // Nothing is tried after stop: the outage wait it ended starts no further sync.
+    await new Promise((r) => setTimeout(r, 30));
+    expect(tries).to.equal(triesBeforeStop);
 
     let disconnected = 0;
     const failing = new PartChangeConsumer(
