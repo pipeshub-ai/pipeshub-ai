@@ -15,23 +15,22 @@
 #     --set neo4j.auth.password="..." \
 #     --set qdrant.apiKey="$(openssl rand -hex 32)"
 #
-# Swap to the slim image (smaller, models download on first use):
-#   ... --set image.tag=slim
+# The image is the slim one (models download on first use). For the full image, with the embedding model built in:
+#   ... --set image.tag=latest
 
 # ----- App image -----
-# Override at install time with --set image.tag=slim (or any other tag you
-# built / pushed). Leaving it as "latest" matches Docker Hub's published tag.
+# "slim" is Docker Hub's moving tag for the newest slim release: about 1.3 GB smaller than "latest", it downloads
+# the embedding model on first use. Override with --set image.tag=<tag> for any other build.
 image:
   repository: pipeshubai/pipeshub-ai
-  tag: "latest"
+  tag: "slim"
   pullPolicy: IfNotPresent
 
-# ----- App scaling: single pod, no HPA -----
+# ----- App pods: one -----
 # A single PVC with ReadWriteOnce is fine for one pod, so the chart's
 # RWX-required validation does not trigger.
+preset: local
 replicaCount: 1
-autoscaling:
-  enabled: false
 podDisruptionBudget:
   enabled: false
 

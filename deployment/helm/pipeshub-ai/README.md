@@ -19,9 +19,9 @@ your own values file layered on top).
 
 | Preset | File | Use for | Footprint |
 |--------|------|---------|-----------|
-| Local  | `values-local.yaml` | kind, minikube, k3d, k3s, Docker Desktop | 1× app, single-node Mongo replica set, 1× Redis (also the message broker, Redis Streams)/Qdrant/Neo4j, RWO storage. No Kafka or ZooKeeper unless `--set messageBroker.type=kafka` |
+| Local  | `values-local.yaml` | kind, minikube, k3d, k3s, Docker Desktop | 1× app (slim image), single-node Mongo replica set, 1× Redis (also the message broker, Redis Streams)/Qdrant/Neo4j, RWO storage. No Kafka or ZooKeeper unless `--set messageBroker.type=kafka` |
 | AWS EKS | `values-eks.yaml` | Amazon EKS. No NFS. One command: `deployment/helm/aws/deploy.sh --domain HOST --region REGION`. Guide: [docs/deployment/aws-eks.md](../../../docs/deployment/aws-eks.md) | gp3 per database, MongoDB ×3, Redis master+replica, Qdrant ×3, Neo4j ×1 |
-| Cloud HA | `values-cloud.yaml` | GKE, AKS, any cluster that already has RWX storage | 2× app + HPA, Bitnami Mongo ×3 data members (no arbiter), Kafka. Not for EKS |
+| Cloud HA | `values-cloud.yaml` | GKE, AKS, any cluster that already has RWX storage | 2× app, Bitnami Mongo ×3 data members (no arbiter), Redis master + replica as the message broker. Not for EKS |
 
 Both files document the required `--set` overrides at the top.
 
@@ -58,10 +58,12 @@ helm upgrade --install pipeshub-ai ./deployment/helm/pipeshub-ai \
   --set "mongodb.auth.databases[0]=pipeshub"
 ```
 
-To use the slim image (~1.3 GB smaller; models download on first use), add:
+Every preset runs the slim image (~1.3 GB smaller; the embedding model downloads on first use):
+`image.variant: slim` makes the default tag `<appVersion>-slim`, and `values-local.yaml` uses Docker Hub's `slim`
+tag. For the full image, with the model built in (nodes that cannot reach the model hub), add:
 
 ```bash
-  --set image.tag=slim
+  --set image.variant=""        # or, with values-local.yaml: --set image.tag=latest
 ```
 
 For kind/minikube the image must be loaded into the cluster first:
@@ -75,11 +77,11 @@ Or use the bundled bootstrap script which handles cluster creation + image
 loading + Helm install in one go:
 
 ```bash
-# Defaults: cluster=pipeshub, namespace=pipeshub-local, image=pipeshubai/pipeshub-ai:latest
+# Defaults: cluster=pipeshub, namespace=pipeshub-local, image=pipeshubai/pipeshub-ai:slim
 ./deployment/helm/local-setup-kind-cluster.sh
 
 # Override image / namespace / preset via env vars:
-APP_IMAGE=pipeshubai/pipeshub-ai:slim \
+APP_IMAGE=pipeshubai/pipeshub-ai:latest \
 NAMESPACE=pipeshub-dev \
 ./deployment/helm/local-setup-kind-cluster.sh
 
@@ -159,7 +161,7 @@ Provider-specific values for the storage classes:
 | Azure AKS| `managed-csi`                                | `azurefile-csi`                                  |
 | On-prem  | any block (Longhorn/Ceph)                    | any RWX (NFS, CephFS, GlusterFS)                 |
 
-The chart **refuses to install** when `replicaCount > 1` and persistence is not
+The chart **refuses to install** when `replicaCount > 1` (or `replicaRange.max > 1`) and persistence is not
 `ReadWriteMany` — to avoid silently leaving replicas stuck on `Multi-Attach`.
 
 With `persistence.enabled`, files kept with Local storage (the default storage
@@ -187,6 +189,56 @@ not found under the old records, and there is no migration of those paths. An
 `extraEnv` entry for that name replaces the chart's value (the chart then also
 leaves `PIPESHUB_LOCAL_STORAGE_SHARED` unset; set it in `extraEnv` too if your
 folder is shared by every pod).
+
+## App pod count
+
+The app Deployment runs `replicaCount` pods. If a controller you run sets the count instead, give its range in
+`replicaRange.min` and `replicaRange.max` (both, whole numbers, min at least 1); `replicaCount` is then unused. A
+`helm upgrade` renders the pod count the Deployment has in the cluster, so it does not reset the count that controller
+chose (a scale the controller makes between the render and the apply is undone until its next sync). A render that cannot read the cluster (a first install, `helm template`, Argo CD, Flux) leaves `spec.replicas`
+unset, so a GitOps sync does not reset it either; a first install starts one pod and the controller scales it into
+the range. One exception: a client-side `kubectl apply` (Argo CD's default sync) removes a field it applied before, so
+if an earlier apply set `spec.replicas`, the first sync without it resets the Deployment to one pod. Before that sync,
+delete `replicas` from the last-applied configuration (`kubectl apply edit-last-applied deployment/<release> -n
+<namespace>`); the live count does not change, and later syncs leave it alone. The chart sizes from the range what depends on the pod count: the disruption budget from `min`; the
+ReadWriteMany check above, the code sandbox's share of an external Docker daemon and `PIPESHUB_APP_MAX_REPLICAS` from
+`max`. A build of the chart can set
+the range in its templates instead (`pipeshub-ai.hooks.replicaRange` in `templates/_edition.tpl`) and then leaves
+`spec.replicas` unset for the controller it ships; the chart refuses a `replicaRange` set as well. Each preset also names itself in `preset` (`default`, `local`, `cloud` or
+`eks`); the chart renders nothing from it.
+
+**Upgrading.** Earlier releases of this chart rendered a HorizontalPodAutoscaler from `autoscaling.*`. The chart no
+longer renders one and ignores those values: an upgrade deletes the HPA and runs `replicaCount` pods. To keep an
+autoscaler, run your own against the Deployment and give its range in `replicaRange`, in the same upgrade. The
+upgrade's notes name the HorizontalPodAutoscaler it deletes (read from the cluster, so not under `helm template`). With
+a `replicaRange` of your own, the Deployment keeps the pod count it has at the time of the upgrade, so handing the
+count to your controller does not reset it.
+
+## Message broker
+
+Every preset uses Redis Streams (`messageBroker.type: redis`) on the release's Redis, so there are no Kafka or
+ZooKeeper pods. Redis then holds queued work, not a cache: the chart's Redis sets `maxmemory-policy noeviction` and a
+`maxmemory` below its container limit (`redis.commonConfiguration`, `redis.master.resources`), so a backlog makes
+Redis refuse new writes instead of dropping events or being OOM-killed, and the chart refuses an override that drops
+either line. Raise `maxmemory` and the limits together.
+
+`messageBroker.type` is `redis`, `kafka` or `postgres`; any other value is refused. Kafka stays available with
+`--set messageBroker.type=kafka`. Redis is the default for new installs only: a release that already runs Kafka is
+not moved by an upgrade to a preset that uses Redis. The upgrade is refused while the Kafka StatefulSet exists, since
+events still queued there would never be read, and moving an existing release from Kafka to Redis Streams is not
+supported yet. Keep Kafka with `--set messageBroker.type=kafka`.
+
+The chart checks the Redis broker settings by reading what each Redis pod ends up running: the last
+`maxmemory-policy` across `redis.commonConfiguration`, `redis.<role>.configuration` and `redis.<role>.extraFlags` must
+be `noeviction` (any case), and the last `maxmemory` must be above zero and not above that role's memory limit (when the role sets one). An
+upgrade with plain `--reuse-values` takes the previous chart's defaults, which lack these settings, and is refused: use
+`--reset-then-reuse-values` (Helm 3.14 or later) or pass your values files.
+
+**Checks that read the cluster.** The Kafka refusal above, and the autoscaler warning under "App pod count", read the
+release's live objects with `lookup`, which only a real `helm install` or `helm upgrade` can do. `helm template`
+and GitOps tools that render without cluster access (Argo CD, `helm template | kubectl apply`) skip them: render a
+Kafka release with the Redis default there and it renders without Kafka and without any refusal. Use
+`helm upgrade --dry-run=server` or a real upgrade, or set `messageBroker.type` explicitly in your values.
 
 ## MongoDB topology
 
@@ -381,20 +433,25 @@ KEY="$(openssl rand -hex 32)"   # store it before continuing
 
 # 1. App stopped, and its pods gone: a terminating pod still holds the old key.
 #    kubectl, not helm: this chart refuses to render while the release holds
-#    `api_key`. A HorizontalPodAutoscaler leaves a Deployment at 0 alone.
+#    `api_key`.
 kubectl scale deployment/pipeshub-ai -n <namespace> --replicas=0
 kubectl wait --for=delete pod -n <namespace> --timeout=10m \
   -l app.kubernetes.io/instance=pipeshub-ai,app.kubernetes.io/component=main
 
 # 2. Qdrant restarted on the new key, app still stopped
 helm upgrade pipeshub-ai ./deployment/helm/pipeshub-ai --reuse-values \
-  --set qdrant.apiKey="$KEY" --set replicaCount=0 --set autoscaling.enabled=false
+  --set qdrant.apiKey="$KEY" --set replicaCount=0
 kubectl rollout status statefulset/pipeshub-ai-qdrant -n <namespace>
 
-# 3. App back, with your usual replicaCount / autoscaling values
+# 3. App back, with your usual replicaCount
 helm upgrade pipeshub-ai ./deployment/helm/pipeshub-ai --reuse-values \
-  --set replicaCount=<n> --set autoscaling.enabled=<true|false>
+  --set replicaCount=<n>
 ```
+
+If you set `replicaRange`, clear it in step 2 as well (`--set replicaRange.min= --set replicaRange.max=`), so the
+Deployment renders 0 pods. In step 3, scale the app back up first (`kubectl scale deployment/pipeshub-ai -n <namespace>
+--replicas=<n>`), then set the range again: with a range the chart keeps the pod count the Deployment has, and an
+autoscaler does not scale a Deployment up from zero.
 
 A single `helm upgrade --set qdrant.apiKey="$KEY"` also works if a short burst
 of failed indexing and search requests is acceptable.
@@ -485,9 +542,10 @@ release in between; it reads the server's version and uses only what that releas
 Take a volume snapshot of every Qdrant PVC first. Compare each collection's exact point count
 (`POST /collections/{name}/points/count` with `{"exact": true}` and the API key) before the first step and after
 the last; they should match. The counts are comparable only if nothing writes vectors in between, so keep the app
-stopped for the whole walk: add `--set replicaCount=0 --set autoscaling.enabled=false` to every step, scale it to
+stopped for the whole walk: add `--set replicaCount=0` to every step, scale it to
 0 before the first count (`kubectl scale deployment/<release> -n <namespace> --replicas=0`), and upgrade once more
-with your usual values after the last count. Do not stop on a difference at a step in between: 1.18.3 has counted
+with your usual values after the last count. With `replicaRange` set, the chart keeps the live count of 0 and an
+autoscaler does not scale up from zero, so scale the Deployment back up yourself (`kubectl scale ... --replicas=<n>`). Do not stop on a difference at a step in between: 1.18.3 has counted
 fewer points than 1.17.1 and 1.19.2 on the same storage.
 
 Two checks keep a release from skipping a step:
@@ -717,10 +775,10 @@ when the pod starts:
   required, and the chart refuses to render without them: a container with no
   limit would be sized from the whole node.
 - **With `config.dockerHost`**, from that daemon's size. When more than one pod
-  can run (`replicaCount`, or `autoscaling.maxReplicas` with autoscaling on),
+  can run (`replicaCount`, or `replicaRange.max` when it is set),
   every pod would size itself from the whole daemon, so the chart sets
   `SANDBOX_CAPACITY_DIVISOR` to that pod count and each pod takes its share.
-  With autoscaling the split uses the maximum, so a scaled-down deployment
+  With a range the split uses the maximum, so a scaled-down deployment
   runs below the daemon's capacity. `sandbox.capacity.maxTotal` overrides it.
 
 The sidecar's requests equal its limits (`sandbox.dind.resources`), so the
@@ -897,7 +955,7 @@ the choices above, as described for EKS.
 | Value | Default | Meaning |
 | --- | --- | --- |
 | `parsing.enabled` | `false` | render the parsing Deployment, Service and PDB and wire the app to it |
-| `parsing.replicas` | `1` | static replica count (this chart sets no HPA for it) |
+| `parsing.replicas` | `1` | static replica count |
 | `parsing.port` | `8092` | Service and container port |
 | `parsing.podCidrs` | empty (set by the presets) | the pod network the parsing pods call from; trusted for the paid-result routes with `parsing.enabled` |
 | `parsing.resources` | 1 CPU / 2Gi requested | keep the CPU request set; limits 4 CPU / 8Gi |
@@ -919,8 +977,8 @@ drain, a node-group upgrade or a node consolidation may take down at once. The a
 elsewhere; run two or more replicas, with a budget that leaves at least one of them up, to avoid that outage). Set `minAvailable` (a number or `N%`) instead to keep
 that many pods up. When it is set it wins over `maxUnavailable`.
 
-The chart refuses a budget that would allow no disruption at the lowest replica count (`autoscaling.minReplicas`
-when autoscaling is on, otherwise `replicaCount`; `parsing.replicas` for the parsing pods), because such a budget
+The chart refuses a budget that would allow no disruption at the lowest replica count (`replicaRange.min`
+when it is set, otherwise `replicaCount`; `parsing.replicas` for the parsing pods), because such a budget
 pins the pod to its node for good. It follows the Kubernetes disruption controller, which rounds percentages up:
 
 | Setting | Refused when |
@@ -936,7 +994,7 @@ string `""` in the field the budget uses, or an integer above 2147483647. The pa
 
 **Upgrading.** Earlier releases defaulted `minAvailable: 1`. Plain `--reuse-values` keeps that value, and
 `--set podDisruptionBudget.minAvailable=null` does not remove it when the old release set `minAvailable` itself (Helm
-puts the old value back), so where the replica floor is 1 (`autoscaling.minReplicas` with autoscaling on, otherwise
+puts the old value back), so where the replica floor is 1 (`replicaRange.min` when it is set, otherwise
 `replicaCount`; a floor of 0 counts as 1) the upgrade is refused. Use
 `--reset-then-reuse-values --set podDisruptionBudget.minAvailable=null` (Helm 3.14 or later) to take the new default
 and keep your other values. Without `--reuse-values`, an upgrade that passes no values keeps the previous release's
@@ -1004,8 +1062,8 @@ yet group 1000), turning on Kafka's login restarts the brokers one by one onto S
 CNI that enforces it and the right `networkPolicy.ingressControllers`. What changes in the services is in
 [HARNESS-OFF.md](../../../docs/agent-harness-v2/guides/HARNESS-OFF.md), "Security profile".
 
-Unchanged by the profile: the image tag. Empty `image.tag` renders the chart's `appVersion`, where the chart before
-rendered `latest`; a chart upgrade then moves to that release's image, which is what upgrading the chart means.
+Unchanged by the profile: the image tag. Empty `image.tag` renders the chart's `appVersion` with the `image.variant`
+suffix (`<appVersion>-slim` by default; `<appVersion>` with `image.variant: ""`), where the chart before rendered `latest`; a chart upgrade then moves to that release's image, which is what upgrading the chart means.
 
 ## Agent harness
 
@@ -1027,7 +1085,7 @@ The chart serves the indexing governor's Prometheus metrics (a fixed set of seri
 - With `networkPolicy.enabled: true`, add an ingress rule that lets your Prometheus reach the `metrics` port.
 - Product telemetry is separate: the services push it to the collector (see `telemetry.collection.enabled`), and the exporter never touches it.
 
-Node serves its event-loop utilization on the container port named `node-metrics` (`metrics.node.port`, default `9090`) at `/metrics`, the signal `autoscaling.eventLoopUtilization` scales on. The Service lists that port too, for a ServiceMonitor (which scrapes the Service's endpoints one by one), and each pod carries `prometheus.io/scrape`, `prometheus.io/port` and `prometheus.io/path` annotations naming it; an annotation names one port, so scrape the governor's `metrics` port by its name. The earlier `monitoring.serviceMonitor` and `telemetry.otlp` values configured nothing and were removed.
+Node serves its event-loop utilization on the container port named `node-metrics` (`metrics.node.port`, default `9090`) at `/metrics`. The Service lists that port too, for a ServiceMonitor (which scrapes the Service's endpoints one by one), and each pod carries `prometheus.io/scrape`, `prometheus.io/port` and `prometheus.io/path` annotations naming it; an annotation names one port, so scrape the governor's `metrics` port by its name. The earlier `monitoring.serviceMonitor` and `telemetry.otlp` values configured nothing and were removed.
 
 **Agent harness metrics.** Node's merged harness route (its own counters such as `pipeshub_auth_attempts_total`, the gateways', the sandbox broker's and the run store's gauges; the alert rules in `deployment/monitoring/prometheus/agent-harness.rules.yml`) listens only on the pod's loopback (`config.agentHarnessInternalPort`) and takes a scrape credential Node rotates, so no Prometheus outside the pod can read it. Set `metrics.harness.enabled=true` and `metrics.harness.remoteWrite.url` (a Prometheus started with `--web.enable-remote-write-receiver`, or any remote-write receiver): each pod then runs a Prometheus agent that scrapes its own Node with the credential Node writes to a memory-backed volume only the two containers share, and remote-writes every series with `pod` and `namespace` labels. Replicas are separate series: the rules add counters with `sum` and read gauges with `max`, which is right for both per-pod and shared series (the sandbox broker and the run store appear once per pod). With NetworkPolicy on and an in-cluster receiver, list it in `metrics.harness.remoteWrite.peers` (and `remoteWrite.port`); `remoteWrite.bearerTokenSecret` names a Secret key for a receiver that wants a token. Design: ADR-OPS-05.
 
