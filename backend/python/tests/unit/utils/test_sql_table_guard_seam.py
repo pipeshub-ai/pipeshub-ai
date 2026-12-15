@@ -106,13 +106,61 @@ class TestTheToolCallsTheGuard:
         assert result == {"ok": False, "error": refusal}
         impl.assert_not_awaited()
 
-    async def test_the_guard_reads_the_statement_the_postgres_path_runs(self) -> None:
-        # The PostgreSQL path runs only the final ';'-separated statement of the text, so that is what is checked.
+    async def test_the_guard_reads_the_text_that_runs(self) -> None:
         guard = _Recorder()
-        await self._invoke(guard, query="SELECT 1 -- ;SELECT amount FROM hr.salaries")
-        assert guard.calls[0]["query"] == "SELECT amount FROM hr.salaries"
+        text = "SELECT 1 -- ;SELECT amount FROM hr.salaries"
+        await self._invoke(guard, query=text)
+        assert guard.calls[0]["query"] == edition_services.sql_statement_run(text, "postgres")
 
     async def test_other_dialects_are_checked_as_written(self) -> None:
         guard = _Recorder()
         await self._invoke(guard, query="SELECT 1 -- ;SELECT amount FROM hr.salaries", source_name="MariaDB")
         assert guard.calls[0]["query"] == "SELECT 1 -- ;SELECT amount FROM hr.salaries"
+
+
+class _PgClient:
+    def __init__(self) -> None:
+        self.ran: list[str] = []
+
+    def get_connection_info(self) -> dict:
+        return {}
+
+    def resize_pool(self, **_: object) -> None:
+        return None
+
+    async def connect(self) -> None:
+        return None
+
+    async def close(self) -> None:
+        return None
+
+    async def execute_read_only_query(self, query: str, **_: object) -> tuple[list[str], list[tuple]]:
+        self.ran.append(query)
+        return ["x"], [(1,)]
+
+    execute_query_raw = execute_read_only_query
+
+
+@pytest.mark.parametrize("limited", [False, True])
+async def test_the_postgres_path_runs_the_text_the_guard_reads(limited: bool) -> None:  # noqa: FBT001
+    # What the table check reads (``sql_statement_run``) is exactly what runs, on a plain and on a limited connector.
+    from app.utils import execute_query as eq
+
+    text = "SELECT 1 -- ;SELECT amount FROM hr.salaries"
+    client, limited_runs = _PgClient(), []
+    builder = MagicMock()
+    builder.get_client.return_value = client
+
+    async def run_limited(_client: object, query: str, source_type: str) -> tuple[list[str], list[tuple]]:
+        limited_runs.append((query, source_type))
+        return ["x"], [(1,)]
+
+    with patch("app.sources.client.postgres.postgres.PostgreSQLClientBuilder.build_from_services",
+               AsyncMock(return_value=builder)), patch.object(eq, "_run_limited", run_limited):
+        result = await eq._execute_postgres_query(text, MagicMock(), "conn-1", limited=limited)
+    assert result["ok"] is True
+    expected = edition_services.sql_statement_run(text, "postgres")
+    if limited:
+        assert (limited_runs, client.ran) == ([(expected, "postgres")], [])
+    else:
+        assert (limited_runs, client.ran) == ([], [expected])

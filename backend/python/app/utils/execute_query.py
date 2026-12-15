@@ -418,6 +418,26 @@ def _limited_failure(label: str, error: BaseException, source_type: str) -> dict
     return {"ok": False, "error": f"{label} query failed: {safe}" if safe else GENERIC_ERROR}
 
 
+class _LimitedClient:
+    """The PostgreSQL client of a connector that limits tables. The executor's own call goes through ``_run_limited``,
+    so the tables are checked and locked for exactly the text that runs."""
+
+    def __init__(self, client: Any, source_type: str) -> None:  # noqa: ANN401
+        self._client = client
+        self._source_type = source_type
+
+    async def connect(self) -> None:
+        await self._client.connect()
+
+    async def close(self) -> None:
+        await self._client.close()
+
+    async def execute_read_only_query(self, query: str, **_: Any) -> tuple[list[str], list[Any]]:  # noqa: ANN401
+        return await _run_limited(self._client, query, self._source_type)
+
+    execute_query_raw = execute_read_only_query
+
+
 async def _execute_postgres_query(
     query: str,
     config_service: "ConfigurationService",
@@ -471,14 +491,13 @@ async def _execute_postgres_query(
                 "🔍 [_execute_postgres_query] Multi-statement query detected; "
                 "executing only the final statement"
             )
+        if limited:
+            client = _LimitedClient(client, "postgres")
         await client.connect()
         try:
-            if limited:
-                columns, rows = await _run_limited(client, query_to_execute, "postgres")
-            else:
-                columns, rows = await client.execute_query_raw(
-                    query_to_execute, timeout_s=SQL_QUERY_TIMEOUT_S, max_rows=SQL_MAX_ROWS + 1,
-                )
+            columns, rows = await client.execute_query_raw(
+                query_to_execute, timeout_s=SQL_QUERY_TIMEOUT_S, max_rows=SQL_MAX_ROWS + 1
+            )
         finally:
             await client.close()
 
@@ -999,13 +1018,14 @@ def create_execute_query_tool(
         try:
             if not await _connector_is_accessible(graph_provider, connector_id, user_id or "", org_id or ""):
                 return {"ok": False, "error": f"Connector {connector_id!r} is not available to you."}
+            from app.edition_services import sql_statement_run
             from app.utils.sql_table_guard import refuse_unlisted_tables
 
-            # The installed guard may limit which tables this person's queries read (the default allows all).
-            # It reads the statement that will run: the PostgreSQL path keeps only the final statement of the text.
+            # The installed guard may limit which tables this person's queries read (the default allows all). It reads
+            # the text that runs (``sql_statement_run``).
             source_type = _detect_source_type(source_name)
             refusal = await refuse_unlisted_tables(
-                query=_last_sql_statement(query) if source_type == "postgres" else query,
+                query=sql_statement_run(query, source_type),
                 source_type=source_type,
                 graph_provider=graph_provider,
                 org_id=org_id or "",
@@ -1026,12 +1046,12 @@ def create_execute_query_tool(
                 graph_provider=graph_provider, org_id=org_id or "", user_id=user_id or "", connector_id=connector_id,
             )
 
-            if limited and _detect_source_type(source_name) == "postgres":
+            if limited and source_type == "postgres":
                 from app.utils.sql_call_check import UNQUALIFIED_TABLES
 
                 qualified = await guard.qualify_tables(
                     graph_provider=graph_provider, org_id=org_id or "", user_id=user_id or "", connector_id=connector_id,
-                    query=_last_sql_statement(query),
+                    query=sql_statement_run(query, source_type),
                 )
                 if qualified is None:
                     return {"ok": False, "error": UNQUALIFIED_TABLES}

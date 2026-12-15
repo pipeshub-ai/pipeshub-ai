@@ -410,6 +410,14 @@ def get_web_access_gate() -> "WebAccessGate":
     return DefaultWebAccessGate()
 
 
+def sql_statement_run(query: str, source_type: str) -> str:
+    """The text a live SQL query runs, which is what the table check reads. OSS: the PostgreSQL path runs only the
+    final statement of the text."""
+    from app.utils.execute_query import _last_sql_statement
+
+    return _last_sql_statement(query) if source_type == "postgres" else query
+
+
 def sql_table_guard() -> "SqlTableGuard":
     """The check a live SQL query passes before it runs, and which tables a person is shown. OSS: every table."""
     from app.utils.sql_table_guard import default_sql_table_guard
