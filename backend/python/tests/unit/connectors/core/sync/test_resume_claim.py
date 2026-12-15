@@ -887,7 +887,7 @@ class TestTakeover:
         _, holder = await a.decide("c1", owed_since_ms=OWED_ALWAYS)
         real_claim = store.claim
 
-        async def claim_then_peer_finishes(*args, **kwargs):  # noqa: ANN002, ANN003, ANN202
+        async def claim_then_peer_finishes(*args, **kwargs):  # noqa: ANN202
             outcome = await real_claim(*args, **kwargs)  # sees the holder, no marker yet
             store.now += 1
             await a.finish(holder, StartOutcome.STARTED)  # the holder's finish lands right after the claim
