@@ -1103,8 +1103,12 @@ mongodb:
   # subchart's admits any source and allows all egress, which would widen it.
   networkPolicy:
     enabled: false
-  # The subchart's probes and setup scripts run mongosh; this mounts the chart's mongosh-config, which
-  # forces mongosh's usage reporting off (templates/mongosh-config.yaml). Keep it when adding your own.
+  # mongosh's usage reporting, for every MongoDB container this chart or the subchart runs (probes, setup
+  # scripts, the initiate job, an operator's shell). false writes forceDisableTelemetry: true into the
+  # chart's mongosh-config (templates/mongosh-config.yaml); true turns reporting back on.
+  mongoshTelemetry: false
+  # The subchart's probes and setup scripts run mongosh; this mounts the chart's mongosh-config. Keep it when
+  # adding your own.
   extraVolumes:
     - name: mongosh-config
       configMap:
@@ -1114,6 +1118,17 @@ mongodb:
       mountPath: /etc/mongosh.conf
       subPath: mongosh.conf
       readOnly: true
+  # Hidden members (hidden.enabled) read only these, not mongodb.extraVolumes above.
+  hidden:
+    extraVolumes:
+      - name: mongosh-config
+        configMap:
+          name: '{{ .Release.Name }}-mongosh-config'
+    extraVolumeMounts:
+      - name: mongosh-config
+        mountPath: /etc/mongosh.conf
+        subPath: mongosh.conf
+        readOnly: true
 
 redis:
   # The API needs Redis 6.2 or later: it takes single-use sign-in codes with GETDEL.

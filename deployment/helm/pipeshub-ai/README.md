@@ -982,7 +982,7 @@ lookups for it. `deployment/helm/tests/test_store_telemetry.py` checks each rend
 | Qdrant | anonymous usage to telemetry.qdrant.io | `qdrant.env.QDRANT__TELEMETRY_DISABLED: "true"` | `"false"` |
 | Neo4j 5 | the server's usage report; Neo4j Browser's usage analytics | `neo4j.env.NEO4J_dbms_usage__report_enabled: "false"`, `neo4j.env.NEO4J_client_allow__telemetry: "false"` | `"true"`. Neo4j refuses to start on a setting name it does not know |
 | ArangoDB (before 3.12.10) | telemetrics that arangosh fetches from the server and sends | `arango.telemetricsApi: false` (`--server.telemetrics-api=false`) | `true` |
-| MongoDB | mongosh (probes, the initiate job, an operator's shell); mongod 7.0 and later has no free monitoring | `/etc/mongosh.conf` with `forceDisableTelemetry: true` from the `<release>-mongosh-config` ConfigMap, mounted through `mongodb.extraVolumes` / `mongodb.arbiter.extraVolumes` for the subchart | keep those entries when you set your own `extraVolumes` |
+| MongoDB | mongosh (probes, the initiate job, an operator's shell); mongod 7.0 and later has no free monitoring | `mongodb.mongoshTelemetry: false`: `/etc/mongosh.conf` with `forceDisableTelemetry: true` from the `<release>-mongosh-config` ConfigMap, mounted through `mongodb.extraVolumes`, `mongodb.arbiter.extraVolumes` and `mongodb.hidden.extraVolumes` for the subchart (keep those entries when you set your own) | `true` |
 | Redis | nothing: the server has no usage reporting | — | — |
 
 ## Validation
