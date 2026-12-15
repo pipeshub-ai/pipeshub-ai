@@ -85597,8 +85597,9 @@ paths:
         Reload the page and save again."). When a kept S3 key pair fails the health check, the
         message names the failed capabilities only, without the provider's text.
 
-        An Azure Blob save is checked too: settings Azure refuses (a wrong key, an unknown host)
-        are refused with `400` and nothing is saved.
+        An Azure Blob save is checked too: settings Azure answers no to (a wrong key, a container
+        path it does not serve) are refused with `400`, and a check that gets no answer at all (the
+        host cannot be reached, or it times out) is `503`. Either way nothing is saved.
 
         Files already stored are not moved: after a change of storage type or location, files
         saved before it are not served from the new location.
@@ -85919,6 +85920,16 @@ paths:
             The bearer token is an OAuth access token, a personal access token or a service token rather than an interactive user session (`HTTP_FORBIDDEN`, "This endpoint requires an interactive user session; OAuth access tokens and personal access tokens are not accepted"), whatever scopes it holds.
 
             The caller is not an admin of this organization
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '503':
+          description: |
+            The Azure Blob check got no answer (the host cannot be reached, or it timed out), so the
+            settings could not be checked and nothing was saved; try again. Code `HTTP_SERVICE_UNAVAILABLE`, message:
+
+            "Azure Blob Storage could not be reached to check these settings. Nothing was saved; try again."
           content:
             application/json:
               schema:

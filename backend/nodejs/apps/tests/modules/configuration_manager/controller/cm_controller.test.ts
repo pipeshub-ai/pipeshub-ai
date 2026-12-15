@@ -530,6 +530,13 @@ describe('ConfigurationManager Controller', () => {
       })
     })
 
+    it('documents each status the Azure check can answer the save with', () => {
+      const spec = yaml.load(readFileSync(join(__dirname, '../../../../src/modules/api-docs/pipeshub-openapi.yaml'), 'utf8')) as any
+      const responses = spec.paths['/configurationManager/storageConfig'].post.responses
+      expect(responses).to.have.property('400')
+      expect(responses['503'].description).to.include(AZURE_CHECK_UNAVAILABLE_MESSAGE)
+    })
+
     for (const [outcome, status, message] of [
       ['refused', 400, AZURE_CHECK_FAILED_MESSAGE],
       ['unavailable', 503, AZURE_CHECK_UNAVAILABLE_MESSAGE],
