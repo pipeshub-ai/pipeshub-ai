@@ -814,7 +814,12 @@ class TestShippedImagesRefreshDebianPackages(SupplyChainCase):
                         "apt-get upgrade -o APT::Get::Simulate=enable", "apt-get upgrade -o APT::Get::Simulate=with",
                         "apt-get upgrade -o APT::Get::Download-Only=Enable", "apt-get upgrade -o APT::Get::Print-URIs=with",
                         "apt-get upgrade -o APT::Get::Simulate=01", "apt-get upgrade -o=APT::Get::Simulate=true",
-                        "apt-get -qo APT::Get::Simulate=true upgrade"):
+                        "apt-get -qo APT::Get::Simulate=true upgrade",
+                        # apt matches long names without regard to case, and takes a boolean after any word and a dash.
+                        "apt-get --Simulate upgrade", "apt-get --SIMULATE upgrade", "apt-get --Dry-Run upgrade",
+                        "apt-get --Download-Only upgrade", "apt-get --Print-URIs upgrade", "apt-get --Option=APT::Get::Simulate=true upgrade",
+                        "apt-get --enable-simulate upgrade", "apt-get --with-download-only upgrade", "apt-get --yes-s upgrade",
+                        "apt-get --Enable-Simulate upgrade"):
             with self.subTest(upgrade=upgrade):
                 self.fx.write("deployment/sandbox/Dockerfile", self.BASE + f"RUN apt-get update --error-on=any && {upgrade} && apt-get install -y curl\n")
                 self.assertOnly("IMAGE-OS-REFRESH")
@@ -1118,6 +1123,32 @@ class TestShippedImagesRefreshDebianPackages(SupplyChainCase):
                               + self.BASE.replace("\n", " AS stale\n") + f"FROM {ref}\n")
                 self.assertOnly("IMAGE-OS-REFRESH")
 
+    def test_a_value_option_is_not_read_as_the_subcommand(self) -> None:
+        # Each of these takes the next word as its value (apt-private/private-cmndline.cc), so the subcommand is install.
+        for option in ("-S", "--snapshot", "--comment", "--Comment", "--solver", "--planner", "--with-source", "-e", "--error-on"):
+            with self.subTest(option=option):
+                self.assertNotEqual(sc._apt_get(["apt-get", option, "upgrade", "install", "curl"]), "upgrade")
+        self.assertEqual(sc._apt_get(["apt-get", "-y", "upgrade"]), "upgrade")
+        self.assertEqual(sc._apt_get(["apt-get", "-t", "-y", "upgrade"]), "upgrade", "a value never starts with -")
+        self.assertEqual(sc._apt_get(["apt-get", "--", "upgrade"]), "upgrade")
+
+    def test_a_from_line_with_a_parameter_operator_not_read_names_no_stage(self) -> None:
+        # BuildKit applies #, ##, %, %%, / and // to the ARG value; the stage they name is not worked out here.
+        for ref in ("${BASE#x}", "${BASE##*/}", "${BASE%x}", "${BASE%%-*}", "${BASE/refreshed/stale}", "${BASE//e/e}",
+                    "${BASE:-${OTHER#x}}"):
+            with self.subTest(ref=ref):
+                self.fx.write("deployment/sandbox/Dockerfile", "ARG BASE=refreshed\n" + self.BASE.replace("\n", " AS refreshed\n")
+                              + f"RUN apt-get update --error-on=any && apt-get upgrade -y\nFROM {ref}\n")
+                self.assertIn("IMAGE-OS-REFRESH", {f.rule for f in sc.run_checks(self.fx.root)})
+        self.assertEqual(sc._expand("${BASE%x}", {"BASE": "a"}), "${BASE%x}")
+        self.assertEqual(sc._expand("${BASE:-b}", {"BASE": "a"}), "a")
+
+    def test_a_reference_left_with_a_parameter_is_not_taken_as_pinned(self) -> None:
+        digest = "sha256:" + "0" * 64
+        self.fx.write("deployment/sandbox/Dockerfile", f"ARG D={digest}\nFROM python@${{D%%x}}\n"
+                      "RUN apt-get update --error-on=any && apt-get upgrade -y\n")
+        self.assertIn("python@${D%%x}", {m for f in sc.run_checks(self.fx.root) if f.rule == "IMAGE-PIN" for m in [f.message.split(" ")[0]]})
+
     def test_an_update_that_ignores_a_failed_index_fetch_fails(self) -> None:
         # apt keeps the last of --error-on and -o APT::Update::Error-Mode, and a -c config file may set it too.
         for update in ("apt-get update", "apt-get update --error-on=persistent", "apt-get update -o APT::Update::Error-Mode=persistent",
@@ -1125,7 +1156,14 @@ class TestShippedImagesRefreshDebianPackages(SupplyChainCase):
                        "apt-get update -o APT::Update::Error-Mode=any -o APT::Update::Error-Mode=persistent",
                        "apt-get update --error-on=any --option=APT::Update::Error-Mode=persistent",
                        "apt-get -oAPT::Update::Error-Mode=any update --error-on=persistent",
-                       "apt-get update --error-on=any -c /etc/apt/strict.conf"):
+                       "apt-get update --error-on=any -c /etc/apt/strict.conf",
+                       # The mode is case-sensitive: apt refuses ANY as an unknown mode, so the update always fails.
+                       "apt-get update --error-on=ANY", "apt-get update -o APT::Update::Error-Mode=Any",
+                       "apt-get update --error-on=any --Error-On=persistent", "apt-get update --error-on=any --Error-On persistent",
+                       "apt-get update --error-on=any --Option=APT::Update::Error-Mode=persistent",
+                       "apt-get update --error-on=any --OPTION APT::Update::Error-Mode=persistent",
+                       "apt-get update --error-on=any -e persistent", "apt-get update --error-on=any -epersistent",
+                       "apt-get update -e any -o APT::Update::Error-Mode=persistent", "apt-get update -e any --error-on persistent"):
             with self.subTest(update=update):
                 self.fx.write("deployment/sandbox/Dockerfile", self.BASE + f"RUN {update} && apt-get upgrade -y\n")
                 self.assertOnly("IMAGE-OS-UPDATE")
@@ -1133,8 +1171,12 @@ class TestShippedImagesRefreshDebianPackages(SupplyChainCase):
                        "apt-get -oAPT::Update::Error-Mode=any update", "apt-get update --option=APT::Update::Error-Mode=any",
                        "apt-get update --error-on=persistent --error-on=any", "apt-get update -o APT::Update::Error-Mode=persistent --error-on=any",
                        "apt-get update -o=APT::Update::Error-Mode=any", "apt-get update --option APT::Update::Error-Mode=any",
-                       "apt-get update -qo APT::Update::Error-Mode=any", "apt-get update -o apt::update::error-mode=Any",
-                       "apt-get update --error-on=ANY", "apt-get update --error-on=any -o APT::Update::Error-Mode"):
+                       "apt-get update -qo APT::Update::Error-Mode=any", "apt-get update -o apt::update::error-mode=any",
+                       "apt-get update --error-on=any -o APT::Update::Error-Mode",
+                       # apt matches long option names without regard to case, and -e is --error-on.
+                       "apt-get update --Error-On=any", "apt-get update --ERROR-ON any", "apt-get update --OPTION APT::Update::Error-Mode=any",
+                       "apt-get update -e any", "apt-get update -eany", "apt-get update -e=any", "apt-get update -qe any",
+                       "apt-get update -e persistent --error-on=any", "apt-get update --error-on=persistent -e any"):
             with self.subTest(update=update):
                 self.fx.write("deployment/sandbox/Dockerfile", self.BASE + f"RUN {update} && apt-get upgrade -y\n")
                 self.assertEqual(sc.run_checks(self.fx.root), [])

@@ -797,7 +797,13 @@ _VAR = re.compile(r"\$\{(?P<name>[A-Za-z_][A-Za-z0-9_]*)(?P<op>:?[-?+])?(?P<defa
 
 
 def _expand(ref: str, args: dict[str, str]) -> str | None:
-    """A reference with its variables replaced by their defaults, or None if one has no default."""
+    """A reference with its variables replaced by their defaults, or None if one has no default.
+
+    Only ${NAME}, $NAME and the -, :-, +, :+, ? and :? forms are read. Any other ${...} (BuildKit also applies #, ##,
+    %, %%, / and //) leaves the whole reference as written, so it names no stage and is not taken as pinned.
+    """
+    if re.search(r"\$\{(?![A-Za-z_][A-Za-z0-9_]*(\}|:?[-+?]))", ref):
+        return ref
     missing = False
 
     def sub(m: re.Match[str]) -> str:
@@ -860,7 +866,7 @@ _EXACT_TAG = re.compile(r":v?\d+\.\d+\.\d+(?:[-.][0-9A-Za-z.]+)?$|:\d{4}\.\d+\.\
 
 
 def check_images(repo: Path) -> list[Finding]:
-    unpinned = {ref: files for ref, files in image_refs(repo).items() if "@sha256:" not in ref}
+    unpinned = {ref: files for ref, files in image_refs(repo).items() if "@sha256:" not in ref or "$" in ref}
     items = _contract_list(repo, IMAGE_PINS, "tagOnly")
     listed = {item["ref"]: set(item["files"]) for item in items}
     findings = []
@@ -902,9 +908,11 @@ _APT_NO_INSTALL_SHORT = set("sd")
 _APT_NO_INSTALL_ITEMS = re.compile(
     r"APT::Get::(Simulate|Download-Only|Print-URIs)=(\s*\+?(0x0*1|0*1)|true|yes|on|enable|with)", re.I)
 # Options whose value is the next word (or glued on), which must not be read as the subcommand.
+# apt-get's own option table (apt-private/private-cmndline.cc): long names apt matches without regard to case.
 _APT_VALUE_LONG = {"--option", "--target-release", "--default-release", "--config-file", "--host-architecture",
-                   "--error-on"}
-_APT_VALUE_SHORT = set("otca")
+                   "--error-on", "--snapshot", "--solver", "--planner", "--comment", "--with-source", "--build-profiles",
+                   "--format"}
+_APT_VALUE_SHORT = set("otcaeSP")
 _ASSIGNMENT = re.compile(r"[A-Za-z_][A-Za-z0-9_]*=")
 # Commands that run the rest of their words as the command: their options that still run it, without and with a value.
 # Any other option (--help, --version, sudo -l, env -S, ...) may not run it, so the command does not count.
@@ -1120,27 +1128,53 @@ def _command_words(words: list[str]) -> list[str]:
 
 
 def _apt_options(words: list[str]) -> tuple[list[tuple[str, str | None]], list[str]]:
-    """The options of apt-get's arguments in order, as (name, value or None), and its other words.
+    """The options of apt-get's arguments in order, as (name, value or None), and its other words, read as apt's
+    CommandLine::Parse reads them.
 
-    A short option cluster is split into its letters, and the value of -o, -t, -c or -a is the rest of the cluster or
-    the next word; apt reads a glued -o=name=value as -o name=value.
+    A long name is folded to lower case. A short option cluster is split into its letters, and the value of a short
+    or long option that takes one is the rest of the word (after an =) or else the next word, unless that starts
+    with -. apt reads a glued -o=name=value as -o name=value.
     """
-    args = iter(words)
     options: list[tuple[str, str | None]] = []
     operands: list[str] = []
-    for word in args:
+    i = 0
+    while i < len(words):
+        word = words[i]
+        i += 1
+        if word == "--":
+            operands += words[i:]
+            break
+        following = words[i] if i < len(words) and not words[i].startswith("-") else None
         if word.startswith("--"):
             name, glued, value = word.partition("=")
-            options.append((name, value if glued else next(args, "") if name in _APT_VALUE_LONG else None))
+            name = name.lower()
+            if name in _APT_VALUE_LONG and not glued:
+                value, i = following or "", i + (following is not None)
+            options.append((name, value if glued or name in _APT_VALUE_LONG else None))
         elif word.startswith("-") and len(word) > 1:
-            for i, letter in enumerate(word[1:], 1):
+            for at, letter in enumerate(word[1:], 1):
                 if letter in _APT_VALUE_SHORT:
-                    options.append((f"-{letter}", word[i + 1:].removeprefix("=") or next(args, "")))
+                    value = word[at + 1:].removeprefix("=")
+                    if not value:
+                        value, i = following or "", i + (following is not None)
+                    options.append((f"-{letter}", value))
                     break
                 options.append((f"-{letter}", None))
         else:
             operands.append(word)
     return options, operands
+
+
+def _no_install_option(name: str) -> bool:
+    """Whether a long or short apt-get option name turns on simulate, download-only or print-uris.
+
+    apt also takes a boolean as any word, a dash and the option's name or letter (--enable-simulate, --with-d,
+    --no-download-only); a word that turns it off is read as on here too, which can only refuse an upgrade.
+    """
+    if name in _APT_NO_INSTALL or (len(name) == 2 and name[1] in _APT_NO_INSTALL_SHORT):
+        return True
+    rest = name[2:].partition("-")[2] if name.startswith("--") else ""
+    return f"--{rest}" in _APT_NO_INSTALL or rest in _APT_NO_INSTALL_SHORT and len(rest) == 1
 
 
 def _apt_get(words: list[str]) -> str | None:
@@ -1149,7 +1183,7 @@ def _apt_get(words: list[str]) -> str | None:
     if not words or words[0].rsplit("/", 1)[-1] != "apt-get":
         return None
     options, operands = _apt_options(words[1:])
-    if any(name in _APT_NO_INSTALL or name[1:] in _APT_NO_INSTALL_SHORT for name, _ in options):
+    if any(_no_install_option(name) for name, _ in options):
         return None
     if any(value is not None and _APT_NO_INSTALL_ITEMS.fullmatch(value) for _, value in options):
         return None
@@ -1332,20 +1366,21 @@ def _update_fails_on_any_error(words: list[str]) -> bool:
     """Whether an apt-get update fails when any index fetch fails. By default a transient failure (a network error)
     only warns: apt-get exits 0 and the upgrade reads the stale index of that source.
 
-    apt applies --error-on and -o APT::Update::Error-Mode in order and keeps the last; name and value are read without
-    regard to case. A -c config file may set the mode too, and is not read here, so it leaves the mode unknown.
+    apt applies --error-on, -e and -o APT::Update::Error-Mode in order and keeps the last. The item name is read without
+    regard to case, the mode is not: --error-on=ANY is an unknown mode, which apt refuses. A -c config file may set
+    the mode too, and is not read here, so it leaves the mode unknown.
     """
     options, _ = _apt_options(_command_words(words)[1:])
     mode = ""
     for name, value in options:
-        if name == "--error-on":
+        if name in ("--error-on", "-e"):
             mode = value or ""
         elif name in ("-o", "--option") and value and "=" in value:
             key, _, item = value.partition("=")
             mode = item if key.lower() == "apt::update::error-mode" else mode
         elif name in ("-c", "--config-file"):
             mode = ""
-    return mode.lower() == "any"
+    return mode == "any"
 
 
 def check_os_update_errors(repo: Path) -> list[Finding]:
