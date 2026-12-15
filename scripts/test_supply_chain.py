@@ -802,6 +802,45 @@ class TestShippedImagesRefreshDebianPackages(SupplyChainCase):
             """))
         self.assertEqual(sc.run_checks(self.fx.root), [])
 
+    def test_a_simulated_upgrade_fails(self) -> None:
+        for upgrade in ("apt-get --simulate upgrade", "apt-get -s upgrade", "apt-get upgrade -s", "apt-get -sy upgrade",
+                        "apt-get --dry-run dist-upgrade", "apt-get --just-print upgrade", "apt-get -o APT::Get::Simulate=true upgrade"):
+            with self.subTest(upgrade=upgrade):
+                self.fx.write("deployment/sandbox/Dockerfile", self.BASE + f"RUN apt-get update && {upgrade} && apt-get install -y curl\n")
+                self.assertOnly("IMAGE-OS-REFRESH")
+
+    def test_an_upgrade_in_a_shell_comment_or_before_the_update_fails(self) -> None:
+        for run in ("RUN apt-get update && apt-get install -y curl # apt-get upgrade\n",
+                    "RUN apt-get update && \\\n    apt-get install -y curl # see below \\\n    && apt-get upgrade -y\n",
+                    "RUN apt-get upgrade -y && apt-get update\n"):
+            with self.subTest(run=run):
+                self.fx.write("deployment/sandbox/Dockerfile", self.BASE + run)
+                self.assertOnly("IMAGE-OS-REFRESH")
+
+    def test_a_comment_line_inside_a_continued_step_is_dropped_before_the_join(self) -> None:
+        self.fx.write("deployment/sandbox/Dockerfile", self.BASE + textwrap.dedent("""\
+            RUN apt-get update && \\
+            # refresh the base layer
+                apt-get upgrade -y && apt-get install -y curl
+            """))
+        self.assertEqual(sc.run_checks(self.fx.root), [])
+
+    def test_an_upgrade_only_in_a_stage_the_image_does_not_build_on_fails(self) -> None:
+        self.fx.write("deployment/sandbox/Dockerfile", textwrap.dedent("""\
+            FROM node:24-slim@sha256:115c0283a4266dd3efe6c0cd3841738842d8fd66fb8b4fd2eebbaee2ff7d27b8 AS node-runtime
+            RUN apt-get update && apt-get upgrade -y
+            """) + self.BASE + "COPY --from=node-runtime /usr/local/bin/node /usr/local/bin/node\nRUN apt-get update && apt-get install -y curl\n")
+        self.assertOnly("IMAGE-OS-REFRESH")
+
+    def test_an_upgrade_in_the_stage_the_image_is_built_from_passes(self) -> None:
+        self.fx.write("deployment/sandbox/Dockerfile", self.BASE.replace("\n", " AS base\n") + textwrap.dedent("""\
+            RUN apt-get update && apt-get upgrade -y
+            FROM node:24-slim@sha256:115c0283a4266dd3efe6c0cd3841738842d8fd66fb8b4fd2eebbaee2ff7d27b8 AS node-runtime
+            FROM base
+            COPY --from=node-runtime /usr/local/bin/node /usr/local/bin/node
+            """))
+        self.assertEqual(sc.run_checks(self.fx.root), [])
+
 
 class TestSecD11FetchedCode(SupplyChainCase):
     """SEC-D-11: code fetched while building an image or running a CI job is pinned and checked before it runs."""

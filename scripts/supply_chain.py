@@ -890,7 +890,52 @@ def check_images(repo: Path) -> list[Finding]:
 # the day it was published, so the image refreshes them itself; otherwise every rebuild ships the base-layer CVEs
 # (libc, OpenSSL, zlib, Kerberos) Debian has fixed since.
 OS_REFRESH_DOCKERFILES = (Path("deployment/sandbox/Dockerfile"),)
-_APT_UPGRADE = re.compile(r"\bapt-get\s+(?:-\S+\s+)*(?:dist-)?upgrade\b")
+# What apt-get does without changing the system: these options only print what it would do.
+_APT_SIMULATE = {"-s", "--simulate", "--just-print", "--dry-run", "--recon", "--no-act"}
+
+
+def _apt_get(command: str) -> str | None:
+    """The apt-get subcommand of one shell command, or None when it is not apt-get or only simulates."""
+    words = command.split()
+    if "apt-get" not in words:
+        return None
+    args = words[words.index("apt-get") + 1:]
+    options = [w for w in args if w.startswith("-")]
+    simulated = any(o in _APT_SIMULATE or "simulate" in o.lower() or re.fullmatch(r"-[A-Za-z]*s[A-Za-z]*", o) for o in options)
+    sub = next((w for w in args if not w.startswith("-")), None)
+    return None if simulated else sub
+
+
+def _refreshes(run: str) -> bool:
+    """A RUN step that runs apt-get update and, after it, a real apt-get upgrade or dist-upgrade."""
+    updated = False
+    for command in re.split(r"&&|\|\||;|\|", run):
+        sub = _apt_get(command)
+        if sub == "update":
+            updated = True
+        elif sub in ("upgrade", "dist-upgrade") and updated:
+            return True
+    return False
+
+
+def _shipped_stage_runs(text: str) -> list[str]:
+    """The RUN steps of the final stage and of the earlier stages it is built FROM; comments removed."""
+    # Docker drops a comment line before it joins continued lines, even inside a RUN; the shell drops the rest of a line after #.
+    text = "\n".join(line for line in text.splitlines() if not re.match(r"\s*#", line))
+    stages: list[tuple[str | None, str, list[str]]] = []
+    for line in re.sub(r"\\\n", " ", text).splitlines():
+        m = re.match(r"\s*FROM\s+(?:--\S+\s+)*(\S+)(?:\s+AS\s+(\S+))?", line, re.I)
+        if m:
+            stages.append(((m.group(2) or "").lower() or None, m.group(1).lower(), []))
+        elif stages and re.match(r"\s*RUN\b", line):
+            stages[-1][2].append(re.sub(r"(^|\s)#.*", r"\1", line))
+    runs: list[str] = []
+    index = len(stages) - 1
+    while index >= 0:
+        _, base, stage_runs = stages[index]
+        runs += stage_runs
+        index = next((i for i in range(index - 1, -1, -1) if stages[i][0] == base), -1)
+    return runs
 
 
 def check_os_refresh(repo: Path) -> list[Finding]:
@@ -899,12 +944,10 @@ def check_os_refresh(repo: Path) -> list[Finding]:
         path = repo / rel
         if not path.exists():
             continue
-        text = re.sub(r"\\\n", " ", path.read_text(encoding="utf-8"))
-        runs = [line for line in text.splitlines() if re.match(r"\s*RUN\b", line)]
-        if not any("apt-get update" in run and _APT_UPGRADE.search(run) for run in runs):
+        if not any(_refreshes(run) for run in _shipped_stage_runs(path.read_text(encoding="utf-8"))):
             findings.append(Finding("IMAGE-OS-REFRESH", str(rel),
-                                    "no RUN step runs apt-get upgrade after apt-get update; the base layer's "
-                                    "Debian packages stay as old as the pinned digest"))
+                                    "no RUN step of the shipped stage runs apt-get upgrade after apt-get update; the base "
+                                    "layer's Debian packages stay as old as the pinned digest"))
     return findings
 
 
