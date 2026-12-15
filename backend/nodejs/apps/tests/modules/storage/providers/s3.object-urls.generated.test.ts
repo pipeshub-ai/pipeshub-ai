@@ -49,9 +49,11 @@ interface Case {
 
 function adapterFor(c: Case): AmazonS3Adapter {
   delete process.env.AWS_ENDPOINT_URL_S3
+  delete process.env.PIPESHUB_STORAGE_S3_ENDPOINT
   delete process.env.AWS_S3_FORCE_PATH_STYLE
-  if (c.endpoint !== undefined) process.env.AWS_ENDPOINT_URL_S3 = c.endpoint
-  if (c.pathStyle) process.env.AWS_S3_FORCE_PATH_STYLE = 'true'
+  delete process.env.PIPESHUB_STORAGE_S3_FORCE_PATH_STYLE
+  if (c.endpoint !== undefined) process.env.PIPESHUB_STORAGE_S3_ENDPOINT = c.endpoint
+  if (c.pathStyle) process.env.PIPESHUB_STORAGE_S3_FORCE_PATH_STYLE = 'true'
   return new AmazonS3Adapter({
     accessKeyId: 'AKIAIOSFODNN7EXAMPLE',
     secretAccessKey: 'wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY',
