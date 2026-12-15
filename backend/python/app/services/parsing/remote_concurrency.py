@@ -5,6 +5,10 @@ say nothing about how many it can drive. ``PARSING_SERVICE_CONCURRENCY`` sets th
 (the default) keeps the CPU-derived governor slots. It sizes the parse admission, the cluster
 parse lease, the index permits that hold a parse (``lift_ceilings``) and the client's connection
 pool. Local memory and download gates are untouched.
+
+The service's own 429s size the parse admission (``RemoteParseSlots``): the places shrink on a 429 and
+grow back once it stops. They do not narrow the index pools, which the model providers' throttles and this
+process's CPU and memory size.
 """
 from __future__ import annotations
 
@@ -12,7 +16,9 @@ import asyncio
 import contextlib
 import math
 import os
+import time
 from collections import deque
+from typing import TYPE_CHECKING
 
 from app.services.resource_governor.models import Ceilings
 from app.services.resource_governor.policy import (
@@ -20,6 +26,9 @@ from app.services.resource_governor.policy import (
     INDEX_HEAVY_MAX_SHARE,
     INDEX_MIN_PER_TIER,
 )
+
+if TYPE_CHECKING:
+    from collections.abc import Callable
 
 PARSING_SERVICE_CONCURRENCY_ENV = "PARSING_SERVICE_CONCURRENCY"
 
@@ -60,24 +69,91 @@ def lift_ceilings(ceilings: Ceilings, concurrency: int, env_index: int | None = 
     return Ceilings(heavy=heavy, light=light, index_heavy=index_heavy, index_light=index_light)
 
 
+# A 429 from the parsing service means it is at capacity now, and its capacity can change. It sizes these places and
+# nothing else: the index pools are sized by CPU, memory and the model providers.
+THROTTLE_CUT_FACTOR = 0.75
+# One cut per congestion event: the calls already in flight keep getting 429s while they wait out their retries.
+THROTTLE_COOLDOWN_SECONDS = 5.0
+# Quiet this long since the last 429 (or the last step up), the places grow by a quarter (at least one), once for every
+# whole interval that has passed, so a quiet spell with no caller still counts.
+GROW_INTERVAL_SECONDS = 5.0
+GROW_FRACTION = 0.25
+MIN_REMOTE_PLACES = 1
+# A waiter re-checks growth this often, because growth is read off the clock and not announced.
+_WAITER_TICK_SECONDS = 1.0
+
+
 class RemoteParseSlots:
     """The process's admission for remote parses, one permit per call in flight.
 
+    *size* is the most it may hold (``PARSING_SERVICE_CONCURRENCY``); ``limit`` is what it admits now. A 429 from the
+    parsing service cuts the limit (``on_throttled``) and quiet time grows it back, so the calls follow what the
+    service can take.
+
     A waiter from the priority lane is served ahead of every queued bulk waiter (each queue is FIFO),
     as the local gate does, so an interactive parse never waits out a backlog of bulk ones; the total
-    in flight still never exceeds *size*.
+    in flight still never exceeds the limit.
     """
 
-    def __init__(self, size: int) -> None:
+    def __init__(self, size: int, *, clock: Callable[[], float] = time.monotonic) -> None:
         self.size = size
-        self._free = size
+        self._clock = clock
+        self._limit = size
+        self._in_use = 0
+        self._last_throttle = -math.inf
+        self._last_cut = -math.inf
+        self._last_grow = -math.inf
         self._waiters: deque[tuple[asyncio.Future[None], bool]] = deque()
 
+    @property
+    def limit(self) -> int:
+        self._grow()
+        return self._limit
+
+    @property
+    def in_use(self) -> int:
+        return self._in_use
+
+    def on_throttled(self) -> None:
+        """The parsing service answered 429. Cuts the limit once per congestion event; any 429 holds growth.
+
+        Plain attribute writes only: the client reports from its own loop, the admission reads on another."""
+        now = self._clock()
+        if now - self._last_throttle > GROW_INTERVAL_SECONDS:
+            self._grow()  # after a quiet spell the cut is from the width the quiet time had regrown to; 429s within an interval are one episode
+        self._last_throttle = now
+        if now - self._last_cut < THROTTLE_COOLDOWN_SECONDS:
+            return
+        self._last_cut = now
+        self._limit = max(MIN_REMOTE_PLACES, math.floor(self._limit * THROTTLE_CUT_FACTOR))
+
+    def _grow(self) -> None:
+        if self._limit >= self.size:
+            return
+        now = self._clock()
+        since = max(self._last_throttle, self._last_grow)
+        steps = int((now - since) // GROW_INTERVAL_SECONDS)
+        for _ in range(steps):
+            self._limit = min(self.size, self._limit + max(1, math.ceil(self._limit * GROW_FRACTION)))
+            if self._limit >= self.size:
+                break
+        if steps:
+            self._last_grow = since + steps * GROW_INTERVAL_SECONDS
+
+    def _dispatch(self) -> None:
+        """Hand free places to the waiters at the head of the queue."""
+        while self._waiters and self._in_use < self.limit:
+            future, _ = self._waiters.popleft()
+            if not future.done():
+                self._in_use += 1
+                future.set_result(None)
+
     async def acquire(self, timeout: float | None, *, priority: bool = False) -> bool:
-        if self._free > 0 and not self._waiters:
-            self._free -= 1
+        if not self._waiters and self._in_use < self.limit:
+            self._in_use += 1
             return True
-        future: asyncio.Future[None] = asyncio.get_running_loop().create_future()
+        loop = asyncio.get_running_loop()
+        future: asyncio.Future[None] = loop.create_future()
         entry = (future, priority)
         if priority:
             # Behind earlier priority waiters, ahead of every bulk one.
@@ -85,11 +161,15 @@ class RemoteParseSlots:
             self._waiters.insert(position, entry)
         else:
             self._waiters.append(entry)
+        deadline = None if timeout is None else loop.time() + timeout
         try:
-            await asyncio.wait_for(future, timeout=timeout)
-        except TimeoutError:
-            self._discard(entry, future)
-            return False
+            while not future.done():
+                left = None if deadline is None else deadline - loop.time()
+                if left is not None and left <= 0:
+                    self._discard(entry, future)
+                    return False
+                await asyncio.wait({future}, timeout=_WAITER_TICK_SECONDS if left is None else min(left, _WAITER_TICK_SECONDS))
+                self._dispatch()
         except BaseException:
             self._discard(entry, future)
             raise
@@ -100,16 +180,13 @@ class RemoteParseSlots:
         if future.done() and not future.cancelled():
             self.release()
             return
+        future.cancel()
         with contextlib.suppress(ValueError):
             self._waiters.remove(entry)
 
     def release(self) -> None:
-        while self._waiters:
-            future, _ = self._waiters.popleft()
-            if not future.done():
-                future.set_result(None)
-                return
-        self._free += 1
+        self._in_use -= 1
+        self._dispatch()
 
 
 _slots: RemoteParseSlots | None = None
@@ -121,6 +198,18 @@ def remote_parse_slots(size: int) -> RemoteParseSlots:
     if _slots is None or _slots.size != size:
         _slots = RemoteParseSlots(size)
     return _slots
+
+
+def remote_parse_places() -> int | None:
+    """The places admitted now (at most ``remote_parse_concurrency``), or ``None`` when parsing is local."""
+    size = remote_parse_concurrency()
+    return None if size is None else remote_parse_slots(size).limit
+
+
+def note_parsing_service_throttle() -> None:
+    """The parsing service answered 429: it sizes the remote places, and does not touch the index pools."""
+    if (size := remote_parse_concurrency()) is not None:
+        remote_parse_slots(size).on_throttled()
 
 
 def reset_remote_parse_slots() -> None:
