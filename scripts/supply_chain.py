@@ -890,20 +890,42 @@ def check_images(repo: Path) -> list[Finding]:
 # the day it was published, so the image refreshes them itself; otherwise every rebuild ships the base-layer CVEs
 # (libc, OpenSSL, zlib, Kerberos) Debian has fixed since.
 OS_REFRESH_DOCKERFILES = (Path("deployment/sandbox/Dockerfile"),)
-# What apt-get does without changing the system: these options only print what it would do.
-_APT_SIMULATE = {"-s", "--simulate", "--just-print", "--dry-run", "--recon", "--no-act"}
+# apt-get options under which it changes no installed package: it only prints what it would do, or only downloads.
+_APT_NO_INSTALL = {"--simulate", "--just-print", "--dry-run", "--recon", "--no-act", "--download-only", "--print-uris"}
+_APT_NO_INSTALL_SHORT = set("sd")
+# The same through a configuration item (-o / --option), as name=value.
+_APT_NO_INSTALL_ITEMS = re.compile(r"APT::Get::(Simulate|Download-Only|Print-URIs)=(1|true|yes|on)", re.I)
+# Options whose value is the next word (or glued on), which must not be read as the subcommand.
+_APT_VALUE_LONG = {"--option", "--target-release", "--default-release", "--config-file", "--host-architecture"}
+_APT_VALUE_SHORT = set("otca")
 
 
 def _apt_get(command: str) -> str | None:
-    """The apt-get subcommand of one shell command, or None when it is not apt-get or only simulates."""
+    """The apt-get subcommand of one shell command, or None when it is not apt-get or installs nothing."""
     words = command.split()
     if "apt-get" not in words:
         return None
-    args = words[words.index("apt-get") + 1:]
-    options = [w for w in args if w.startswith("-")]
-    simulated = any(o in _APT_SIMULATE or "simulate" in o.lower() or re.fullmatch(r"-[A-Za-z]*s[A-Za-z]*", o) for o in options)
-    sub = next((w for w in args if not w.startswith("-")), None)
-    return None if simulated else sub
+    args = iter(words[words.index("apt-get") + 1:])
+    values: list[str] = []
+    no_install = False
+    sub = None
+    for word in args:
+        if word.startswith("--"):
+            name, glued, value = word.partition("=")
+            no_install |= name in _APT_NO_INSTALL
+            if name in _APT_VALUE_LONG:
+                values.append(value if glued else next(args, ""))
+        elif word.startswith("-") and len(word) > 1:
+            for i, letter in enumerate(word[1:], 1):
+                if letter in _APT_VALUE_SHORT:
+                    values.append(word[i + 1:] or next(args, ""))
+                    break
+                no_install |= letter in _APT_NO_INSTALL_SHORT
+        elif sub is None:
+            sub = word
+    if no_install or any(_APT_NO_INSTALL_ITEMS.fullmatch(v) for v in values):
+        return None
+    return sub
 
 
 def _refreshes(run: str) -> bool:

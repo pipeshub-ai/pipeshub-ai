@@ -804,10 +804,28 @@ class TestShippedImagesRefreshDebianPackages(SupplyChainCase):
 
     def test_a_simulated_upgrade_fails(self) -> None:
         for upgrade in ("apt-get --simulate upgrade", "apt-get -s upgrade", "apt-get upgrade -s", "apt-get -sy upgrade",
-                        "apt-get --dry-run dist-upgrade", "apt-get --just-print upgrade", "apt-get -o APT::Get::Simulate=true upgrade"):
+                        "apt-get --dry-run dist-upgrade", "apt-get --just-print upgrade", "apt-get -o APT::Get::Simulate=true upgrade",
+                        "apt-get upgrade -o APT::Get::Simulate=true", "apt-get upgrade --option APT::Get::Simulate=true",
+                        "apt-get upgrade --option=APT::Get::Simulate=1", "apt-get -oAPT::Get::Simulate=true upgrade",
+                        "apt-get upgrade -d", "apt-get --download-only upgrade", "apt-get -yd upgrade",
+                        "apt-get upgrade -o APT::Get::Download-Only=true", "apt-get --print-uris upgrade"):
             with self.subTest(upgrade=upgrade):
                 self.fx.write("deployment/sandbox/Dockerfile", self.BASE + f"RUN apt-get update && {upgrade} && apt-get install -y curl\n")
                 self.assertOnly("IMAGE-OS-REFRESH")
+
+    def test_a_simulated_update_does_not_count_as_the_update(self) -> None:
+        self.fx.write("deployment/sandbox/Dockerfile",
+                      self.BASE + "RUN apt-get update -o APT::Get::Simulate=true && apt-get upgrade -y\n")
+        self.assertOnly("IMAGE-OS-REFRESH")
+
+    def test_an_option_value_is_not_read_as_the_subcommand(self) -> None:
+        for run in ("apt-get -o Acquire::Retries=3 update && apt-get -y upgrade",
+                    "apt-get -t bookworm update && apt-get -t bookworm upgrade -y",
+                    "apt-get --option Acquire::Retries=3 update && apt-get --target-release=bookworm upgrade -y",
+                    "apt-get -c /etc/apt/x.conf update && apt-get -qy -o Dpkg::Options::=--force-confold dist-upgrade"):
+            with self.subTest(run=run):
+                self.fx.write("deployment/sandbox/Dockerfile", self.BASE + f"RUN {run}\n")
+                self.assertEqual(sc.run_checks(self.fx.root), [])
 
     def test_an_upgrade_in_a_shell_comment_or_before_the_update_fails(self) -> None:
         for run in ("RUN apt-get update && apt-get install -y curl # apt-get upgrade\n",
