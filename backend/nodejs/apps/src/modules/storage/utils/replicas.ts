@@ -82,3 +82,50 @@ export async function configuredLocalStorageReplicaProblem(
   }
   return !storageType || storageType === storageTypes.LOCAL ? problem : null;
 }
+
+/**
+ * Who a storage warning is for. `install` is the whole installation: an instance admin and the server's own start-up
+ * log. `org` is one org's admin, who may be told about that org's storage and nothing else. `anonymous` is a caller
+ * with no verified admin identity. A reader that tells orgs apart answers each of them with what that audience may
+ * know; the shared default has one setting, so every audience gets the same answer.
+ */
+export type StorageWarningAudience =
+  | { scope: 'install' }
+  | { scope: 'org'; orgId: string }
+  | { scope: 'anonymous' };
+
+/** Answers the replica problem for the storage settings the app saved (null when there is none). */
+export type StorageReplicaProblemReader = (
+  keyValueStoreService: KeyValueStoreService,
+  env?: NodeJS.ProcessEnv,
+  audience?: StorageWarningAudience,
+) => Promise<string | null>;
+
+let readStorageReplicaProblem: StorageReplicaProblemReader =
+  configuredLocalStorageReplicaProblem;
+
+/**
+ * Replaces how the replica check reads the saved storage settings, for a build whose settings are kept elsewhere
+ * than the one `/services/storage` key. app.ts calls it with `EditionBoot.storageReplicaProblemReader` before the
+ * storage container starts (whose start-up log reads it), not from a boot hook that runs later. No argument restores
+ * the default, `configuredLocalStorageReplicaProblem`.
+ */
+export function setStorageReplicaProblemReader(
+  reader: StorageReplicaProblemReader = configuredLocalStorageReplicaProblem,
+): void {
+  readStorageReplicaProblem = reader;
+}
+
+/**
+ * The replica problem for the saved storage settings, read as the app saves them: the /health warning and the
+ * start-up log. The audience defaults to the whole install (the server's log); /health passes the caller's.
+ * Async so that a replacement reader that throws before it returns a promise still rejects, which both callers
+ * handle, rather than throwing at the call.
+ */
+export async function storageReplicaProblem(
+  keyValueStoreService: KeyValueStoreService,
+  env: NodeJS.ProcessEnv = process.env,
+  audience: StorageWarningAudience = { scope: 'install' },
+): Promise<string | null> {
+  return readStorageReplicaProblem(keyValueStoreService, env, audience);
+}

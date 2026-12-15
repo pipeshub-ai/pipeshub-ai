@@ -259,6 +259,9 @@ def test_in_flight_is_released_when_the_parse_raises() -> None:
 
 
 def test_metrics_text_format(monkeypatch) -> None:
+    from app.services.paid_cache import call_failures
+
+    call_failures.reset()  # a process-wide count that other tests' refused connections have moved
     monkeypatch.setenv("PARSING_MAX_CONCURRENT", "8")
     load = ParseLoad()
     load.try_enter(8)
@@ -266,14 +269,15 @@ def test_metrics_text_format(monkeypatch) -> None:
     text = render_metrics(load)
     assert text.endswith("\n")
     values = {}
+    typed = set()
     for line in text.splitlines():
         if line.startswith("# TYPE "):
             _, _, name, kind = line.split()
             assert kind in {"gauge", "counter"}
-            values[name] = None
+            typed.add(name)
         elif not line.startswith("#"):
             name, value = line.split(" ")
-            assert name in values, "every sample follows its TYPE line"
+            assert name.split("{")[0] in typed, "every sample follows its TYPE line"
             values[name] = int(value)
     assert values == {
         "pipeshub_parsing_capacity": 8,
@@ -281,6 +285,10 @@ def test_metrics_text_format(monkeypatch) -> None:
         "pipeshub_parsing_requests_total": 1,
         "pipeshub_parse_stuck_conversions": 0,
         "pipeshub_parse_stuck_oldest_seconds": 0,
+        # Paid-result storage calls that failed (kept from the indexing brake), per reason.
+        'pipeshub_paid_cache_storage_calls_failed_total{reason="connect"}': 0,
+        'pipeshub_paid_cache_storage_calls_failed_total{reason="timeout"}': 0,
+        'pipeshub_paid_cache_storage_calls_failed_total{reason="disconnect"}': 0,
     }
 
 

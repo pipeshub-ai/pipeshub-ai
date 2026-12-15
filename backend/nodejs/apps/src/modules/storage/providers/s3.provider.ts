@@ -9,6 +9,7 @@ import {
   s3Addressing,
   type S3Service,
   type S3ServiceConfig,
+  resolveStorageS3Endpoint,
 } from './s3-client';
 import { StorageServiceInterface } from '../services/storage.service';
 import {
@@ -103,7 +104,7 @@ function encodeKeySegment(segment: string): string {
   );
 }
 
-/** The parsed `AWS_ENDPOINT_URL_S3`; undefined when unset or not an http(s) URL (the client then talks to AWS). */
+/** The parsed storage endpoint (`resolveStorageS3Endpoint`); undefined when unset or not an http(s) URL (the client then talks to AWS). */
 function parseEndpoint(endpoint: string | undefined): URL | undefined {
   if (endpoint === undefined) return undefined;
   try {
@@ -124,7 +125,9 @@ class AmazonS3Adapter implements StorageServiceInterface {
   private readonly s3: S3Service;
   private readonly bucketName: string;
   private readonly region: string;
-  /** The S3-compatible store's endpoint (`AWS_ENDPOINT_URL_S3`); undefined on AWS. */
+  /** The endpoint the client was built for ('' for AWS): the capability memo's key, so it never follows a later env change. */
+  private readonly endpointKey: string;
+  /** The S3-compatible store's endpoint (`resolveStorageS3Endpoint`); undefined on AWS. */
   private readonly endpoint: URL | undefined;
   private readonly forcePathStyle: boolean;
   /** The URL shapes a stored document URL of this bucket can have; group 1 is the encoded key. */
@@ -168,6 +171,8 @@ class AmazonS3Adapter implements StorageServiceInterface {
       }
       this.usingIamRole = resolvedCredentials.kind === 'iamRole';
 
+      // Read with the client, which resolves the same endpoint once, at construction.
+      this.endpointKey = resolveStorageS3Endpoint() ?? '';
       // Retries (maxAttempts) and Signature V4 live in createS3Service.
       this.s3 = buildS3Service({
         region: sanitizedRegion,
@@ -890,7 +895,7 @@ class AmazonS3Adapter implements StorageServiceInterface {
    * purge take their safe re-list path. See `probeConditionalSupport`.
    */
   async conditionalCapabilities(): Promise<ConditionalCapabilities> {
-    const memoKey = `${process.env.AWS_ENDPOINT_URL_S3 ?? ''}|${this.bucketName}`;
+    const memoKey = `${this.endpointKey}|${this.bucketName}`;
     // Never an error and never a wait without end: a probe that is denied or cannot tell answers "not supported" for a
     // while (the sweep and the purge then take their safe re-list path, as before conditional deletes existed) and is
     // asked again afterwards. Callers arriving meanwhile share the attempt in flight.
@@ -1411,7 +1416,7 @@ class AmazonS3Adapter implements StorageServiceInterface {
    * - AWS, virtual-hosted: `https://<bucket>.s3[.<region>].amazonaws.com[.cn]/<key>` (what this adapter wrote
    *   before it followed the configured endpoint; `.cn` in the China regions);
    * - AWS, path-style: `https://s3[.<region>].amazonaws.com[.cn]/<bucket>/<key>`;
-   * - with `AWS_ENDPOINT_URL_S3`, the endpoint path-style (`<endpoint>/<bucket>/<key>`) and
+   * - with a storage endpoint set, the endpoint path-style (`<endpoint>/<bucket>/<key>`) and
    *   virtual-hosted (`<scheme>://<bucket>.<endpoint host>/<key>`), whichever path style is set now.
    *   The virtual-hosted form may have one extra slash after a base path: the SDK signed
    *   `<base>//<key>` when the variable ended in a slash, before that slash was stripped.
@@ -1477,6 +1482,9 @@ class AmazonS3Adapter implements StorageServiceInterface {
     const authority = parts?.[1] ?? '';
     if (authority === '' || authority.includes('@')) return undefined;
     const host = authority.replace(/:\d+$/, '').toLowerCase();
+    // Limit hostname length to prevent excessive regex backtracking.
+    // DNS allows 253 ASCII characters plus an optional trailing root dot.
+    if (host.length > (host.endsWith('.') ? 254 : 253)) return undefined;
     const hostBucket = this.virtualHostBucket(host);
     if (hostBucket !== undefined && hostBucket !== this.bucketName) {
       return undefined;

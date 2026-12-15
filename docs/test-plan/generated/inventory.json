@@ -1,14 +1,14 @@
 {
  "generatedBy": "scripts/harness_test_inventory.py",
  "componentMap": "docs/test-plan/data/components.json",
- "harnessTestFiles": 2151,
- "claimedTestFiles": 4579,
- "claimedTests": 50157,
+ "harnessTestFiles": 2153,
+ "claimedTestFiles": 4584,
+ "claimedTests": 50166,
  "claimedFilesByLevel": {
   "cohesion": 64,
   "component": 41,
   "contract": 152,
-  "deployment": 83,
+  "deployment": 86,
   "e2e-browser": 105,
   "e2e-client": 1,
   "fault": 23,
@@ -18,7 +18,7 @@
   "live": 6,
   "perf": 3,
   "replay": 17,
-  "unit": 3803
+  "unit": 3805
  },
  "components": [
   {
@@ -4598,8 +4598,8 @@
    "id": "WRK",
    "name": "Worker, claimer and loop kernel",
    "status": "built",
-   "files": 278,
-   "tests": 1861,
+   "files": 280,
+   "tests": 1868,
    "filesByLevel": {
     "cohesion": 1,
     "component": 2,
@@ -4608,7 +4608,7 @@
     "gate-slow": 1,
     "integration": 2,
     "replay": 17,
-    "unit": 219
+    "unit": 221
    },
    "testsByLevel": {
     "cohesion": 8,
@@ -4618,7 +4618,7 @@
     "gate-slow": 9,
     "integration": 21,
     "replay": 75,
-    "unit": 1382
+    "unit": 1389
    },
    "markers": {
     "fault": 11,
@@ -5739,7 +5739,7 @@
      "path": "backend/python/tests/unit/harness_core/driver/test_run_driver.py",
      "level": "unit",
      "markers": [],
-     "tests": 22
+     "tests": 24
     },
     {
      "path": "backend/python/tests/unit/harness_core/driver/test_run_state_machine.py",
@@ -5784,6 +5784,12 @@
      "tests": 4
     },
     {
+     "path": "backend/python/tests/unit/harness_core/durable/test_checkpoint_resume.py",
+     "level": "unit",
+     "markers": [],
+     "tests": 2
+    },
+    {
      "path": "backend/python/tests/unit/harness_core/durable/test_child_forks.py",
      "level": "unit",
      "markers": [],
@@ -5806,6 +5812,12 @@
      "level": "unit",
      "markers": [],
      "tests": 1
+    },
+    {
+     "path": "backend/python/tests/unit/harness_core/durable/test_crash_loop_cap.py",
+     "level": "unit",
+     "markers": [],
+     "tests": 3
     },
     {
      "path": "backend/python/tests/unit/harness_core/durable/test_crash_schedules.py",
@@ -16962,7 +16974,7 @@
    "name": "Erasure and retention (E7, E7B)",
    "status": "built",
    "files": 71,
-   "tests": 420,
+   "tests": 421,
    "filesByLevel": {
     "cohesion": 1,
     "contract": 6,
@@ -16975,7 +16987,7 @@
     "contract": 58,
     "integration": 85,
     "integration-docker": 16,
-    "unit": 246
+    "unit": 247
    },
    "markers": {
     "docker": 2
@@ -17375,7 +17387,7 @@
      "path": "backend/python/tests/unit/services/chat_attachments/test_abandoned_uploads.py",
      "level": "unit",
      "markers": [],
-     "tests": 10
+     "tests": 11
     },
     {
      "path": "backend/python/tests/unit/services/chat_attachments/test_cancelled_uploads.py",
@@ -28694,14 +28706,14 @@
    "name": "Frontend workspace and admin surfaces",
    "status": "built",
    "files": 396,
-   "tests": 2980,
+   "tests": 2981,
    "filesByLevel": {
     "e2e-browser": 16,
     "unit": 380
    },
    "testsByLevel": {
     "e2e-browser": 56,
-    "unit": 2924
+    "unit": 2925
    },
    "markers": {},
    "unmatchedTestGlobs": [],
@@ -29308,7 +29320,7 @@
      "path": "frontend/app/(main)/workspace/ai-models/__tests__/mode-card-row.test.tsx",
      "level": "unit",
      "markers": [],
-     "tests": 13
+     "tests": 14
     },
     {
      "path": "frontend/app/(main)/workspace/ai-models/__tests__/mode-diff-dialog.test.tsx",
@@ -31092,11 +31104,11 @@
    "id": "DEP",
    "name": "Deployment, migrations and upgrade",
    "status": "built",
-   "files": 152,
+   "files": 155,
    "tests": 581,
    "filesByLevel": {
     "cohesion": 17,
-    "deployment": 83,
+    "deployment": 86,
     "e2e-browser": 5,
     "fault": 13,
     "gate-slow": 1,
@@ -31776,7 +31788,7 @@
      "tests": 0
     },
     {
-     "path": "deployment/helm/tests/test_autoscaling.py",
+     "path": "deployment/helm/tests/test_broker_defaults.py",
      "level": "deployment",
      "markers": [],
      "tests": 0
@@ -31878,6 +31890,12 @@
      "tests": 0
     },
     {
+     "path": "deployment/helm/tests/test_node_metrics.py",
+     "level": "deployment",
+     "markers": [],
+     "tests": 0
+    },
+    {
      "path": "deployment/helm/tests/test_operator_settings.py",
      "level": "deployment",
      "markers": [],
@@ -31891,6 +31909,12 @@
     },
     {
      "path": "deployment/helm/tests/test_parsing_liveness_probes.py",
+     "level": "deployment",
+     "markers": [],
+     "tests": 0
+    },
+    {
+     "path": "deployment/helm/tests/test_parsing_node_endpoint.py",
      "level": "deployment",
      "markers": [],
      "tests": 0
@@ -31915,6 +31939,12 @@
     },
     {
      "path": "deployment/helm/tests/test_qdrant_vector_storage.py",
+     "level": "deployment",
+     "markers": [],
+     "tests": 0
+    },
+    {
+     "path": "deployment/helm/tests/test_replica_range.py",
      "level": "deployment",
      "markers": [],
      "tests": 0
