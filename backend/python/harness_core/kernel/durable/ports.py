@@ -365,7 +365,9 @@ class ImportedHistory(Protocol):
 class NoteResolver(Protocol):
     """The text of a resolved note's references (``context.noted``), asked on every compile: a reference it leaves
     out of the answer renders as a marker, so an item that may no longer be shown leaves the next request. Never
-    raises for an unknown reference; a resolver that cannot answer at all raises and the request is not sent."""
+    raises for an unknown reference. A resolver that cannot answer at all may raise: the request is still sent, with
+    every item of that request's notes read as unavailable, and only the error's class is logged, so its message must
+    carry no item text all the same."""
 
     async def resolve(self, refs: Sequence[str]) -> Mapping[str, str]: ...
 

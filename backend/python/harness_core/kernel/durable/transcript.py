@@ -165,7 +165,8 @@ class TranscriptRenderer:
         # Asked again whenever the journal moved, so an item withdrawn since the last request leaves the next one;
         # the renderings of one request (its reduction check and its compile) share one answer.
         self.notes: NoteResolver = notes or NoNoteResolver()
-        self._note_texts: tuple[int, tuple[str, ...], Mapping[str, str]] | None = None
+        # (journal seq, references, answer); a ``None`` answer: the resolver failed for that request.
+        self._note_texts: tuple[int, frozenset[str], Mapping[str, str] | None] | None = None
         self._model = model
         self._history: ImportedHistory = history or PlainImportedHistory()
         # Set in a shared session (SS2): other participants' turns render as a stub.
@@ -361,13 +362,15 @@ class TranscriptRenderer:
         return items
 
     async def resolve_notes(self, notes: Sequence[tuple[str, ...]], *, at_seq: int | None = None) -> list[list[str]]:
-        """Each note's item texts from its references, with one call to the resolver (none when the journal is
-        still at ``at_seq`` and the same references were resolved there)."""
+        """Each note's item texts from its references, with one call to the resolver. With ``at_seq`` the answer is
+        the request's: while the journal is still at ``at_seq``, references it covered are read from it, so every
+        note of one request reads an item the same way (a failure too); the next request asks again."""
         refs = tuple(dict.fromkeys(ref for note in notes for ref in note))
         cached = self._note_texts
+        texts: Mapping[str, str] | None
         if not refs:
-            texts: Mapping[str, str] = {}
-        elif at_seq is not None and cached is not None and cached[:2] == (at_seq, refs):
+            texts = {}
+        elif at_seq is not None and cached is not None and cached[0] == at_seq and cached[1].issuperset(refs):
             texts = cached[2]
         else:
             try:
@@ -377,9 +380,11 @@ class TranscriptRenderer:
                 # Only the failure's class is logged: a resolver's message may quote what it was reading.
                 if self.log is not None:
                     self.log.warning("context.notes_unavailable", reason=failure_reason(exc), refs=len(refs))
-                return [[UNAVAILABLE_NOTE_ITEM] * len(note) for note in notes]
+                texts = None
             if at_seq is not None:
-                self._note_texts = (at_seq, refs, texts)
+                self._note_texts = (at_seq, frozenset(refs), texts)
+        if texts is None:
+            return [[UNAVAILABLE_NOTE_ITEM] * len(note) for note in notes]
         return [resolved_items(note, texts) for note in notes]
 
     async def _resolved(self, session: SessionState, items: list[HistoryItem], *, resolve: bool) -> list[HistoryItem]:

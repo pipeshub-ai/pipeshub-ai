@@ -43,7 +43,8 @@ const fleet = () => {
     availability,
     safe,
     // A claim poll or a renewal, as `ExecutionService` records it.
-    seen: (features: WorkerFeature[]) => availability.observe(sightedFeatures(features)),
+    seen: (features: WorkerFeature[]) =>
+      availability.observe(sightedFeatures(features)),
     advance: (ms: number) => {
       now += ms;
     },
@@ -52,9 +53,14 @@ const fleet = () => {
 
 describe('MEM-V2 V1.5: claims name resolved notes only while every live worker folds them', () => {
   it('a worker without the feature is recorded as such; one with it is not', () => {
-    expect(sightedFeatures(OLD_WORKER)).to.deep.equal(['chat', WITHOUT_RESOLVED_NOTES_SIGHTING]);
+    expect(sightedFeatures(OLD_WORKER)).to.deep.equal([
+      'chat',
+      WITHOUT_RESOLVED_NOTES_SIGHTING,
+    ]);
     expect(sightedFeatures(NEW_WORKER)).to.deep.equal(NEW_WORKER);
-    expect(sightedFeatures([])).to.deep.equal([WITHOUT_RESOLVED_NOTES_SIGHTING]);
+    expect(sightedFeatures([])).to.deep.equal([
+      WITHOUT_RESOLVED_NOTES_SIGHTING,
+    ]);
   });
 
   it('nobody seen, or no store bound: no', async () => {
@@ -79,9 +85,47 @@ describe('MEM-V2 V1.5: claims name resolved notes only while every live worker f
     expect(await f.safe()).to.equal(true);
   });
 
+  it('an older worker is seen at once, whatever an earlier answer cached', async () => {
+    const f = fleet();
+    await f.seen(NEW_WORKER);
+    expect(await f.safe()).to.equal(true);
+    await f.seen(OLD_WORKER);
+    expect(await f.safe()).to.equal(false);
+  });
+
+  it('a store that cannot be read for the older-worker sighting is not safe, even with resolved_notes cached live', async () => {
+    let failReads = false;
+    let now = 1_000;
+    const clock = { now: () => now };
+    const inner = new InMemoryWorkerFeatureSightings(clock);
+    const availability = new WorkerFeatureAvailability({
+      sightings: {
+        saw: (features) => inner.saw(features),
+        sighting: async (feature) => {
+          if (failReads) throw new Error('store down');
+          return inner.sighting(feature);
+        },
+      },
+      clock,
+    });
+    const safe = () =>
+      ExecutionService.prototype.resolvedNotesSafe.call({
+        workerFeatures: availability,
+      } as unknown as ExecutionService);
+    await availability.observe(sightedFeatures(NEW_WORKER));
+    expect(await safe()).to.equal(true);
+    failReads = true;
+    now += 1;
+    expect(await safe()).to.equal(false);
+  });
+
   it('a claim adds the name only when safe; this Node never names it on its own', () => {
-    expect(NODE_CAPABILITIES.features).not.to.include(RESOLVED_NOTES_NODE_FEATURE);
-    expect(claimCapabilities(NODE_CAPABILITIES, false)).to.equal(NODE_CAPABILITIES);
+    expect(NODE_CAPABILITIES.features).not.to.include(
+      RESOLVED_NOTES_NODE_FEATURE,
+    );
+    expect(claimCapabilities(NODE_CAPABILITIES, false)).to.equal(
+      NODE_CAPABILITIES,
+    );
     expect(claimCapabilities(NODE_CAPABILITIES, true).features).to.deep.equal([
       ...NODE_CAPABILITIES.features,
       RESOLVED_NOTES_NODE_FEATURE,

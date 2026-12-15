@@ -1655,6 +1655,12 @@ class _ClaimedRun:
             tail_notes.append(UserMessage(content=note_message([INVALID_NOTE]), injected=True))
         fresh_resolved = _fresh_resolved(resolved, rendered)
         if fresh_resolved:
+            # One answer for the request: the history's notes and the fresh ones read every item the same way, so
+            # both are resolved in one call and the history rendered again from it.
+            entries = {e.seq: e.note for e in self.session.entries if e.note is not None}
+            shown = [tuple(entries[i.first_seq].refs) for i in rendered[0] if i.note is not None and i.first_seq in entries]
+            _ = await self.renderer.resolve_notes([*shown, *(n.refs for n in fresh_resolved)], at_seq=self.session.seq)
+            rendered = await journal_context(self.renderer, self.session, self.claim.run_id)
             # The host's version of a key wins, journaled or in the tail: the model never reads two versions of a note
             # (the fleet gate may turn off after an earlier run journaled one).
             keys = {n.key for n in fresh_resolved}
@@ -1664,13 +1670,15 @@ class _ClaimedRun:
             )
         if fresh_resolved and not self._journals_notes():
             # Today's tail path: a run pinned below fold 9, or a fleet where some live worker could not fold the event.
-            texts = await self.renderer.resolve_notes([n.refs for n in fresh_resolved])
+            texts = await self.renderer.resolve_notes([n.refs for n in fresh_resolved], at_seq=self.session.seq)
             tail_notes.extend(resolved_note_message(n.refs, note_message(t)) for n, t in zip(fresh_resolved, texts, strict=True))
             fresh_resolved = []
         resolved_messages = [
             resolved_note_message(n.refs, note_message(texts))
             for n, texts in zip(
-                fresh_resolved, await self.renderer.resolve_notes([n.refs for n in fresh_resolved]), strict=True
+                fresh_resolved,
+                await self.renderer.resolve_notes([n.refs for n in fresh_resolved], at_seq=self.session.seq),
+                strict=True,
             )
         ]
         journaled_texts = journaled_notes(base.slots.get(NOTES_SLOT))

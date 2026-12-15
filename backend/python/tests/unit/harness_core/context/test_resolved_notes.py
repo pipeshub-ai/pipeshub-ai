@@ -26,6 +26,7 @@ from harness_core.kernel.core.messages import UserMessage
 from harness_core.kernel.durable.audience import HistoryAudience
 from harness_core.kernel.fold import FOLD_VERSION, FoldIncompatible, fold_session
 from harness_core.testing.run_spec import minimal_run_spec
+from tests.support.log_capture import assert_text_free, logged_line
 from tests.unit.harness_core.durable.support import World, scripted
 
 from .kernel_support import Host, answered, compiler, dump, looked_up
@@ -350,9 +351,12 @@ async def test_rn13_a_resolver_outage_shows_the_unavailable_marker_and_the_run_g
     for call in calls:
         assert _users(call)[1] == note_message([UNAVAILABLE_NOTE_ITEM, UNAVAILABLE_NOTE_ITEM])
     assert len(_noted(world)) == 1, "the note is journaled by reference all the same"
-    assert TEXTS["item_1"] not in caplog.text, "the resolver's message is never logged"
-    assert "context.notes_unavailable" in caplog.text
-    assert "RuntimeError" in caplog.text, "its class is"
+    assert_text_free(caplog.records, TEXTS["item_1"])
+    # One line per request, each asking again: the failure is the request's, never kept for the run.
+    lines = [r for r in caplog.records if r.getMessage().startswith("context.notes_unavailable")]
+    assert len(lines) == len(calls)
+    for request in range(len(calls)):
+        _ = logged_line([lines[request]], logging.WARNING, "context.notes_unavailable", "RuntimeError")
 
 
 @pytest.mark.parametrize(
@@ -374,7 +378,7 @@ async def test_rn14_a_malformed_note_is_dropped_before_the_model_call_and_the_ru
     assert _noted(world)[0].data["key"] == "standing" and len(_noted(world)) == 1
     assert note_message([INVALID_NOTE]) in _users(calls[0])
     assert _users(calls[0])[1] == STANDING_TEXT, "the well-formed note is untouched"
-    assert "context.note_dropped" in caplog.text
+    _ = logged_line(caplog.records, logging.WARNING, "context.note_dropped", "malformed")
 
 
 async def test_rn14b_a_note_naming_nothing_is_no_note() -> None:
@@ -443,3 +447,19 @@ async def test_rn18_when_the_fleet_gate_turns_off_the_request_shows_one_version_
         assert not any("OLD version" in u for u in users), "the journaled version is not shown beside the new one"
         assert users.count(note_message(["NEW version"])) == 1
         assert note_message([REPLACED_NOTE]) in users
+
+
+async def test_rn19_a_request_reads_every_note_from_one_answer() -> None:
+    """The history's note and a fresh note naming the same item read it the same way, even when the item is withdrawn
+    between the request's first rendering and the fresh note's resolution."""
+    world = World()
+    resolver = Resolver()
+    old = ResolvedNote("standing", ("item_1",), STANDING.hash)
+    _ = await _run(world, NotedHost(notes=(old,)), resolver, "run-1", answered())
+    resolver.withdraw_at = (len(resolver.calls) + 2, "item_1")
+    cards = ResolvedNote("cards-run-2", ("item_1", "item_2"), "sha256:" + "5" * 64)
+    calls = await _run(world, NotedHost(notes=(old, cards)), resolver, "run-2", looked_up(300, "a"), answered(), text="again")
+    for call in calls:
+        notes = [str(m.content) for m in call.messages if isinstance(m, UserMessage) and m.note_refs]
+        assert len(notes) == 2
+        assert all(TEXTS["item_1"] not in n for n in notes), "one answer: withdrawn in both, never shown in one"

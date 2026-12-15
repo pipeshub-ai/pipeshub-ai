@@ -663,15 +663,15 @@ export class ExecutionService {
   /**
    * Whether a claim may name `resolved_notes` (MEM-V2 V1.5): a live worker advertises it and no live worker was seen
    * without it. A worker that cannot fold `context.noted` would strand every run of a session holding one, so while
-   * the fleet is mixed (or nothing is known) runs take the tail path, which journals nothing.
+   * the fleet is mixed (or nothing is known) runs take the tail path, which journals nothing. The older-worker
+   * sighting is read from the store on every claim: a cached absence, or a failed read, must not name the feature.
    */
   async resolvedNotesSafe(): Promise<boolean> {
     const availability = this.workerFeatures;
     if (availability === null) return false;
-    return (
-      (await availability.live(RESOLVED_NOTES_FEATURE)) &&
-      !(await availability.live(WITHOUT_RESOLVED_NOTES_SIGHTING))
-    );
+    if ((await availability.seenNow(WITHOUT_RESOLVED_NOTES_SIGHTING)) !== false)
+      return false;
+    return availability.live(RESOLVED_NOTES_FEATURE);
   }
 
   async claim(command: ClaimRun): Promise<ClaimedRun> {
