@@ -32863,6 +32863,63 @@ paths:
                     type: string
                     enum:
                       - alive
+  /health/ready:
+    get:
+      tags:
+        - Health
+      summary: Readiness of this instance to serve requests
+      description: |
+        Answers `503` until each Python service that runs beside this Node.js process, and that it
+        sends requests to, has answered its own `/health` once with a `2xx` whose `status` is
+        `healthy` or `degraded` (up, with an optional part missing): the query, connectors and
+        indexing services, and the Knowledge Hub read service when one is configured.
+        A service whose address is on another host is not waited for. From then on it answers `200`
+        from memory, without asking any service again, so a slow or unavailable dependency shared by
+        every instance cannot take them all out of rotation; use `GET /health` and
+        `GET /health/services` for the current state. Each service is asked for at most 2 seconds,
+        all at once. Meant for a container orchestrator's readiness probe.
+
+        No authentication is required, and the request is not counted by the rate limiter.
+      operationId: getHealthReady
+      security: []
+      responses:
+        '200':
+          description: Every local service has come up; the instance can serve requests.
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                  - status
+                properties:
+                  status:
+                    type: string
+                    enum:
+                      - ready
+        '503':
+          description: At least one local service has not answered that it is up yet.
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                  - status
+                  - waitingFor
+                properties:
+                  status:
+                    type: string
+                    enum:
+                      - starting
+                  waitingFor:
+                    type: array
+                    description: The services that have not answered that they are up yet.
+                    items:
+                      type: string
+                      enum:
+                        - query
+                        - connector
+                        - indexing
+                        - kh_read
   /csp-report:
     post:
       tags:

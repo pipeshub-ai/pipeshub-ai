@@ -93,6 +93,13 @@ image has it, or set healthCheck.livenessProbe.path to /api/v1/health.
 The app liveness probe asks the deep /api/v1/health, because image.capabilities does not list live-probes.
 Add live-probes to image.capabilities for an image that has it to probe /api/v1/health/live instead.
 {{- end }}
+{{- $appReadyPath := include "pipeshub-ai.appReadinessPath" . }}
+{{- if and (hasPrefix "/api/v1/health/ready" $appReadyPath) (not (eq (include "pipeshub-ai.imageCan" (dict "root" . "cap" "ready-probes")) "true")) }}
+
+The app readiness probe asks {{ $appReadyPath }}, but image.capabilities does not list ready-probes: an image
+without that route answers 404 and the pod never turns ready. Add ready-probes to image.capabilities if the
+image has it, or set healthCheck.readinessProbe.path to /api/v1/health.
+{{- end }}
 {{- if not (include "pipeshub-ai.networkPolicyEnabled" .) }}
 
 ⚠️  NETWORK ISOLATION IS OFF (networkPolicy.enabled=false, or unset without hardened). Every pod can reach

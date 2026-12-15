@@ -1503,6 +1503,16 @@ line has `status` (the check's HTTP status), `error_class` and `reason` (`timeou
 services have not written yet is DEBUG (the answer says `pending`). An unexpected failure of the probe goes to the error
 middleware: one `http.request.error` and a 500.
 
+`GET /api/v1/health/ready` (the Helm readiness probe, for an image that lists `ready-probes`) writes
+`health.ready.service_up` (INFO) once per local service, the first time it answers `healthy` or `degraded` with a 2xx, and
+`health.ready.open` (INFO) once, when the last one has; both carry `waited_ms` (since the route was set up, after the
+stores and containers are initialised) in the metadata, and the first also `service` (`query`, `connector`, `indexing`,
+`kh_read`). A probe that finds a service still starting writes its access line, `http.request.end` with status 503 at
+DEBUG (any other 5xx from the route stays WARNING). A pod still not ready after 2 minutes writes one
+`health.ready.still_waiting` (WARNING, on the next probe), then at most one every 5 minutes, with `waiting_for` (the names of
+the services not yet up, comma-separated) and `waited_ms` in the metadata. After `health.ready.open` the route asks no service
+again and writes nothing more.
+
 ### Stored configuration (Node)
 
 At start-up the Node services read their broker, cache and database settings from the key-value store. When a stored value
