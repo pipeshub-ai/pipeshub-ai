@@ -1,5 +1,14 @@
 # Pinned by digest (SEC-SC-11); Dependabot moves the digest and the tag together.
 FROM node:24-slim@sha256:115c0283a4266dd3efe6c0cd3841738842d8fd66fb8b4fd2eebbaee2ff7d27b8 AS node-runtime
+# npm 11.21.3 bundles tar 7.5.22; 7.5.24 (same dependencies) fixes CVE-2026-140242 in the archives npm and npx
+# unpack. Swapped here, in the stage every image copies npm from, so no copy of npm keeps the old tar.
+RUN cd /tmp && npm pack --silent tar@7.5.24 && \
+    test "$(node -p "'sha512-'+require('crypto').createHash('sha512').update(require('fs').readFileSync('tar-7.5.24.tgz')).digest('base64')")" \
+        = "sha512-to/OxuCk5DeVONcjjODT7aeoRq5NIPPlfPc0tNML+wLlnf6u5BcJz97Uukv3pT3jzorkFhUevylkAiBr+ZmV2w==" && \
+    dir=/usr/local/lib/node_modules/npm/node_modules/tar && rm -rf "$dir" && mkdir -p "$dir" && \
+    tar -xzf tar-7.5.24.tgz -C "$dir" --strip-components=1 && rm -f tar-7.5.24.tgz && \
+    test "$(node -p "require('$dir/package.json').version")" = 7.5.24 && \
+    npm --version && rm -rf /root/.npm
 
 # Pinned to a patch release: 3.12.11 fixed tarfile's 'data' filter bypasses (CVE-2025-4517 and related). Bump
 # deliberately, never below 3.12.11; the digest pins it (SEC-SC-11) and is that release's.
@@ -37,17 +46,10 @@ RUN apt-get update && \
 # Node.js comes from the digest-pinned official image, not a remote setup script piped to a shell (SEC-D-11).
 COPY --from=node-runtime /usr/local/bin/node /usr/local/bin/node
 COPY --from=node-runtime /usr/local/lib/node_modules/npm /usr/local/lib/node_modules/npm
-# npm 11.21.3 bundles tar 7.5.22; 7.5.24 (same dependencies) fixes CVE-2026-140242 in the archives npm unpacks.
 RUN ln -s ../lib/node_modules/npm/bin/npm-cli.js /usr/local/bin/npm && \
     ln -s ../lib/node_modules/npm/bin/npx-cli.js /usr/local/bin/npx && \
     node --version && \
-    cd /tmp && npm pack --silent tar@7.5.24 && \
-    test "$(node -p "'sha512-'+require('crypto').createHash('sha512').update(require('fs').readFileSync('tar-7.5.24.tgz')).digest('base64')")" \
-        = "sha512-to/OxuCk5DeVONcjjODT7aeoRq5NIPPlfPc0tNML+wLlnf6u5BcJz97Uukv3pT3jzorkFhUevylkAiBr+ZmV2w==" && \
-    dir=/usr/local/lib/node_modules/npm/node_modules/tar && rm -rf "$dir" && mkdir -p "$dir" && \
-    tar -xzf tar-7.5.24.tgz -C "$dir" --strip-components=1 && rm -f tar-7.5.24.tgz && \
-    test "$(node -p "require('$dir/package.json').version")" = 7.5.24 && \
-    npm --version && rm -rf /root/.npm
+    test "$(node -p "require('/usr/local/lib/node_modules/npm/node_modules/tar/package.json').version")" = 7.5.24
 
 # Global Node tools, from a committed lock (integrity-checked by npm ci)
 COPY tsx/package.json tsx/package-lock.json /opt/tsx/
