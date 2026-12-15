@@ -9,6 +9,7 @@ Authentication: API token (personal access token or HTTP basic with API token).
 import asyncio
 import uuid
 import re
+from collections import defaultdict
 from collections.abc import AsyncGenerator
 from datetime import datetime, timezone
 from logging import Logger
@@ -690,6 +691,45 @@ class ConfluenceDataCenterConnector(ConfluenceDataCenterPermissionsMixin, Conflu
             # Whether /user/list names deactivated users is not documented, so the listing proves the
             # authenticator present but never absent. A user without an email is an unidentified row.
             listing = self._user_listing = SourceUserListing(includes_inactive=False)
+            # The users linked now and the accounts listed this run, by address, to tell when an address moved to
+            # another account.
+            # Guests too: ``get_all_app_users`` lists org members only, and a link of a user with no org membership
+            # (written as a guest by another connector) changes hands the same way. A failed read raises.
+            stored: dict[str, list[Any]] = defaultdict(list)
+            for link in await self.data_entities_processor.get_app_user_links(self.connector_id):
+                if link.email and link.source_user_id and link.id:
+                    stored[link.email.lower()].append(link)
+            by_address: dict[str, list[AppUser]] = defaultdict(list)  # the accounts listed, in listing order
+            held_back: list[AppUser] = []  # listed users whose address's one link names another account
+
+            def moved(u: AppUser) -> bool:
+                links = stored.get(u.email.lower(), [])
+                return len(links) == 1 and links[0].source_user_id != u.source_user_id
+
+            async def save(app_users: list[AppUser]) -> int:
+                """Link these listed users and move what their pseudo-groups held to them; how many were saved."""
+                # Save batch to database
+                if app_users:
+                    await self.data_entities_processor.on_new_app_users(app_users)
+                    self.logger.info(f"Synced {len(app_users)} users (batch starting at {start})")
+
+                    # For each user with email, migrate pseudo-group permissions (Confluence-specific)
+                    for user in app_users:
+                        if user.email and "@" in user.email and user.source_user_id:
+                            try:
+                                await self.data_entities_processor.migrate_group_to_user_by_external_id(
+                                    group_external_id=user.source_user_id,
+                                    user_email=user.email,
+                                    connector_id=self.connector_id
+                                )
+                            except Exception as e:
+                                # Log error but continue with other users
+                                self.logger.warning(
+                                    f"Failed to migrate pseudo-group permissions for user {user.email}: {e}",
+                                    exc_info=True
+                                )
+                                continue
+                return len(app_users)
 
             # Paginate through all users
             while True:
@@ -769,28 +809,10 @@ class ConfluenceDataCenterConnector(ConfluenceDataCenterPermissionsMixin, Conflu
                     if app_user:
                         app_users.append(app_user)
 
-                # Save batch to database
-                if app_users:
-                    await self.data_entities_processor.on_new_app_users(app_users)
-                    total_synced += len(app_users)
-                    self.logger.info(f"Synced {len(app_users)} users (batch starting at {start})")
-
-                    # For each user with email, migrate pseudo-group permissions (Confluence-specific)
-                    for user in app_users:
-                        if user.email and "@" in user.email and user.source_user_id:
-                            try:
-                                await self.data_entities_processor.migrate_group_to_user_by_external_id(
-                                    group_external_id=user.source_user_id,
-                                    user_email=user.email,
-                                    connector_id=self.connector_id
-                                )
-                            except Exception as e:
-                                # Log error but continue with other users
-                                self.logger.warning(
-                                    f"Failed to migrate pseudo-group permissions for user {user.email}: {e}",
-                                    exc_info=True
-                                )
-                                continue
+                for u in app_users:
+                    by_address[u.email.lower()].append(u)
+                held_back += [u for u in app_users if moved(u)]
+                total_synced += await save([u for u in app_users if not moved(u)])
 
                 # The active list documents no maximum page size, so a page shorter than asked for may not be the last.
                 next_start = v1_next_start(response_data, start, len(users_data), batch_size, use_link_offset=False)
@@ -798,6 +820,26 @@ class ConfluenceDataCenterConnector(ConfluenceDataCenterPermissionsMixin, Conflu
                     listing.finish()
                     break
                 start = next_start
+
+            # A user key "will never change for a given user"
+            # (https://developer.atlassian.com/server/confluence/renamable-users-in-confluence-5-2/), so an address whose
+            # one link names another key than the one account listed with it went to a new account, e.g. after its
+            # user was deleted (https://confluence.atlassian.com/doc/delete-or-disable-users-138318.html). That user's
+            # grants were written for the old key, and a page restricted to it is not read again while it is
+            # unchanged, so they go first, by the user's node; spaces and groups are written again later this sync.
+            # A failed removal raises before the new key is linked, and the next pass finds the old link and tries
+            # again. Once linked, the old key resolves to nobody (``get_user_by_source_id`` reads the link). On a
+            # listing cut short this acts on what was listed, as on a complete one.
+            # shortcut: an address held by two accounts on either side is left as it was, since the email upsert
+            # cannot place two accounts on one address; revisit with links keyed by account.
+            moved_to = {u.email.lower() for u in held_back}
+            for old in [stored[email][0] for email in sorted(moved_to) if len(by_address[email]) == 1]:
+                await self.data_entities_processor.remove_user_node_access_to_connector(self.connector_id, old.id)
+            total_synced += await save(held_back)
+            # Saved late, a held-back user must not take an address two listed accounts share from the one a save
+            # in listing order would have left linked (the last listed).
+            await save([by_address[email][-1] for email in sorted(moved_to)
+                        if by_address[email][-1] is not [u for u in held_back if u.email.lower() == email][-1]])
 
             # A linked account the complete active list no longer shows was disabled, unlicensed or deleted since: it
             # loses the connector, as it is not linked either. A cut or empty list withdraws nobody. Enabled again, it
