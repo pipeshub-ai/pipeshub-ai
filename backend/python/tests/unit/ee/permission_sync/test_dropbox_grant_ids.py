@@ -1,3 +1,8 @@
+# Copyright (c) 2026 PipesHub Inc.
+# Licensed under the PipesHub Enterprise License. See the LICENSE file in this
+# ee folder. Free for development, testing and evaluation. Production use needs
+# a PipesHub licence key.
+
 """Dropbox (team) grants name the account they are for, so the account holding a re-used address gets its own grants
 and an earlier account's grants reach nobody."""
 
@@ -81,3 +86,34 @@ async def test_a_role_change_naming_an_earlier_account_of_a_reused_address_write
     processor.get_user_group_by_external_id.assert_not_awaited()
     await mixin._update_user_group_permission("g1", "ana@x.com", PermissionType.OWNER, "dbmid:ana")
     processor.get_user_group_by_external_id.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_a_role_change_whose_account_check_cannot_be_read_queues_its_group() -> None:
+    """Dropbox lists an event once. An unread check is not a refusal: the event's group is queued so its members are
+    read again, instead of the cursor moving past a change nobody saved."""
+    from datetime import datetime, timezone
+
+    from dropbox import team_log
+
+    from app.ee.permission_sync.dropbox_team import GroupAccessRemovalError
+
+    processor = _processor()
+    accounts = MagicMock(ensure_loaded=AsyncMock(side_effect=RuntimeError("store down")))
+    mixin = _Mixin(accounts, processor)
+    event = team_log.TeamEvent(
+        timestamp=datetime(2026, 1, 1, tzinfo=timezone.utc), event_category=team_log.EventCategory.groups,
+        event_type=team_log.EventType.group_change_member_role(team_log.GroupChangeMemberRoleType(description="")),
+        details=team_log.EventDetails.group_change_member_role_details(
+            team_log.GroupChangeMemberRoleDetails(is_group_owner=True)),
+        participants=[
+            team_log.ParticipantLogInfo.group(team_log.GroupLogInfo(display_name="eng", group_id="g1")),
+            team_log.ParticipantLogInfo.user(
+                team_log.TeamMemberLogInfo(email="ana@x.com", display_name="ana", team_member_id="dbmid:ana")),
+        ],
+    )
+
+    with pytest.raises(GroupAccessRemovalError) as queued:
+        await mixin._process_group_event(event)
+
+    assert (queued.value.group_id, queued.value.group_deleted) == ("g1", False)

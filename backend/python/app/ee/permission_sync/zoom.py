@@ -103,14 +103,21 @@ class ZoomPermissionsMixin:
             alt_email = alt.lower() if "@" in alt else self._user_emails.get(alt, "")
             if alt and not alt_email and not directory_whole:
                 alt_hosts_read = False
+            alt_id = alt if "@" not in alt else None
             if alt_email and alt_email not in seen_emails:
                 perms.append(Permission(
                     email=alt_email,
-                    external_id=alt if "@" not in alt else None,
+                    external_id=alt_id,
                     type=PermissionType.READ,
                     entity_type=EntityType.USER,
                 ))
                 seen_emails.add(alt_email)
+            elif alt_email and alt_id:
+                # A participant who joined without signing in took the address first, with no id: the alternative
+                # host's id names the account, so the grant still reaches it once the address changes hands.
+                for i, granted in enumerate(perms):
+                    if granted.entity_type == EntityType.USER and granted.email == alt_email and not granted.external_id:
+                        perms[i] = granted.model_copy(update={"external_id": alt_id})
 
         # 4 — invitees → READ
         for inv in settings.meeting_invitees:

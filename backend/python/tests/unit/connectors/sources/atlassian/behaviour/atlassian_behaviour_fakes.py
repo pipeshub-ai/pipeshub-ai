@@ -21,10 +21,12 @@ from urllib.parse import parse_qs, urlparse
 
 import httpx
 
+from app.connectors.core.base.data_processor.source_accounts import SourceAccounts
 from app.services.graph_db.common.record_visibility import (
     RecordVisibility,
     matches_visibility,
 )
+from tests.support.in_memory_config import InMemoryConfigService
 
 if TYPE_CHECKING:
     from app.connectors.core.base.connector.connector_service import BaseConnector
@@ -201,6 +203,18 @@ class FakeRecordsDb:
         self.fail_group_listing = False
         self.fail_note_kept_group = False
         self.data_store_provider = FakeGrantEdges(self)
+        self._accounts: dict[str, SourceAccounts] = {}
+
+    def source_accounts(self, connector_id: str) -> SourceAccounts:
+        """The real per-address account state, kept in memory: no address has changed hands."""
+        if connector_id not in self._accounts:
+            self._accounts[connector_id] = SourceAccounts(
+                self, connector_id, InMemoryConfigService(), logging.getLogger("fake"))
+        return self._accounts[connector_id]
+
+    async def get_app_user_links(self, connector_id: str) -> list[SimpleNamespace]:
+        return [SimpleNamespace(id=getattr(u, "id", None), source_user_id=u.source_user_id, email=u.email)
+                for u in self.app_users]
 
     async def get_user_by_user_id(self, user_id: str, *, org_id: str | None = None) -> Optional[SimpleNamespace]:
         if not self.creator_email:

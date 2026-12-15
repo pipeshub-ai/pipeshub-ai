@@ -1186,7 +1186,7 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
             self._listed_ids = {u.email.lower(): u.source_user_id for u in all_users if u.email and u.source_user_id}
             self._listed_domains = {_email_domain(e) for e in self._listed_ids} | {
                 d for domains in alias_domains.values() for d in domains}
-            await self._note_holder_permission_ids(all_users)
+            await self._note_holder_permission_ids(all_users, listing_complete=listing_complete)
             if listing_complete:
                 await self._apply_user_status(all_users)
             else:
@@ -1200,28 +1200,49 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
             self.logger.error(f"❌ Error syncing users: {e}", exc_info=True)
             raise
 
-    async def _note_holder_permission_ids(self, users: list[AppUser]) -> None:
+    async def _note_holder_permission_ids(self, users: list[AppUser], *, listing_complete: bool) -> None:
         """A Drive grant names its grantee by permissionId, not by the Directory id users are listed with. For an
         address another account held before, note the permissionId of each account holding it now, so its own grants
         are written and an earlier account's are not. About.user is "The authenticated user"
         (https://developers.google.com/workspace/drive/api/reference/rest/v3/about) and User.permissionId is "The
         user's ID as visible in Permission resources"
-        (https://developers.google.com/workspace/drive/api/reference/rest/v3/User)."""
+        (https://developers.google.com/workspace/drive/api/reference/rest/v3/User).
+
+        Raises when a holder's id could not be read just now: its shares would be refused while this run's items and
+        their sync points move past them, so the run stops before any item is synced and the next one reads it again."""
         accounts = self.source_accounts
+        if listing_complete:
+            # The listing is done: an address it handed to a new account is judged now, not at the first grant write,
+            # so that account is among the holders below and its first shares are already written under its id.
+            await accounts.settle()
         await accounts.ensure_loaded([u.email for u in users if u.email])
         ids: list[tuple[str, str, str]] = []
+        unread: list[str] = []
         for user in users:
             if not user.email or not is_active_account(user) or user.source_user_id not in accounts.holder_ids(user.email):
                 continue
             try:
                 about = await (await self._build_user_drive_data_source(user)).about_get(fields="user(permissionId)")
-            except Exception as e:
-                # Its direct shares stay unwritten (fail closed) until a run reads its permissionId.
+            except HttpError as e:
+                if e.resp.status == HttpStatusCode.NOT_FOUND.value or is_permission_denied_403(e):
+                    # An account Drive refuses has no Drive to share with; its grants stay refused (fail closed).
+                    self.logger.warning("Drive refused the permission id of user %s: %s", user.source_user_id, e)
+                    continue
                 self.logger.warning("Could not read the Drive permission id of user %s: %s", user.source_user_id, e)
+                unread.append(user.source_user_id)
+                continue
+            except Exception as e:
+                self.logger.warning("Could not read the Drive permission id of user %s: %s", user.source_user_id, e)
+                unread.append(user.source_user_id)
                 continue
             if permission_id := (about.get("user") or {}).get("permissionId"):
                 ids.append((user.email, user.source_user_id, permission_id))
+            else:
+                unread.append(user.source_user_id)
         await accounts.note_other_ids(ids)
+        if unread:
+            raise RuntimeError(f"The Drive permission id of {len(unread)} account(s) at a re-used address could not be "
+                               f"read; their shares are not written this run: {', '.join(sorted(unread))}")
 
     def _is_unlisted(self, email: str) -> bool:
         """Outside the Workspace: not listed, and not in a domain of anyone listed. False until a complete listing was

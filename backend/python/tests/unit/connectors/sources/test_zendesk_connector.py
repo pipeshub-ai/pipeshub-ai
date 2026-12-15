@@ -7079,6 +7079,22 @@ class TestEndUserGrantsNameTheAccount:
         await zendesk_connector._cache_sideloads(self._end_user(900, suspended=True))
         assert accounts.holds("end@example.com", "950") and not accounts.holds("end@example.com", "900")
 
+    async def test_without_a_licence_a_failed_account_read_does_not_stop_the_page(
+        self, zendesk_connector, mock_data_entities_processor
+    ) -> None:
+        """No grant is written without a licence, so the end-user check is skipped and the page's tickets still sync."""
+        zendesk_connector.source_accounts = MagicMock(before_grants=AsyncMock(return_value=False))
+        mock_data_entities_processor.skips_permission_writes = AsyncMock(return_value=True)
+
+        await zendesk_connector._cache_sideloads(self._end_user(900))
+
+        zendesk_connector.source_accounts.before_grants.assert_not_awaited()
+        assert "900" in zendesk_connector._sideloaded_users
+
+        mock_data_entities_processor.skips_permission_writes = AsyncMock(return_value=False)
+        with pytest.raises(RuntimeError, match="stored users could not be read"):
+            await zendesk_connector._cache_sideloads(self._end_user(901))
+
     async def test_an_end_user_who_takes_an_agents_address_gets_its_own_grants_once(
         self, zendesk_connector, mock_data_entities_processor
     ) -> None:

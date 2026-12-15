@@ -30,6 +30,7 @@ from app.connectors.core.sync.run_context import reset_run_sync_id, set_run_sync
 from app.core.org_context import for_org
 from app.models.entities import AppUser
 from app.models.permission import EntityType, Permission, PermissionType
+from tests.support.in_memory_config import InMemoryConfigService
 from tests.support.settle import settle
 
 CONNECTOR = "c1"
@@ -1520,6 +1521,23 @@ async def test_a_second_id_noted_for_the_new_holder_passes_its_grants_and_never_
 
 
 @pytest.mark.asyncio
+async def test_a_second_holders_id_is_noted_after_the_first_holders_was_saved() -> None:
+    """The read value is the compare-and-set's expected value, so noting one more holder's id at an address that already
+    has one must not change that value in place: a store that returns a fresh copy on each read would never match."""
+    directory = _Directory()
+    config = InMemoryConfigService()
+    accounts = SourceAccounts(directory.processor, CONNECTOR, config, logging.getLogger("t"))
+    await _admit(directory, accounts, [_user("dave@x.com", "gone")])
+    await _admit(directory, accounts, [_user("dave@x.com", "acc-a"), _user("dave@x.com", "acc-b")])
+    await accounts.note_other_ids([("dave@x.com", "acc-a", "perm-a")])
+
+    await accounts.note_other_ids([("dave@x.com", "acc-b", "perm-b")])
+
+    assert config.values[source_accounts_key(CONNECTOR, _bucket("dave@x.com"))]["other"] == {
+        "dave@x.com": {"acc-a": "perm-a", "acc-b": "perm-b"}}
+
+
+@pytest.mark.asyncio
 async def test_with_several_holders_an_id_reaches_exactly_the_holder_it_names(world) -> None:
     """Two live accounts took an address over together: a grant naming one of them, by its listed id or its noted second
     id, reaches that account; a grant naming neither (or only the address) cannot be told apart and fails closed."""
@@ -1633,6 +1651,28 @@ async def test_an_unlisted_accounts_address_handed_to_another_account_is_caught_
     assert directory.calls == [("remove", "guest@else.com")]
     await accounts.ensure_loaded()
     assert accounts.holds("guest@else.com", "ext-2") and not accounts.holds("guest@else.com", "ext-1")
+
+
+@pytest.mark.asyncio
+async def test_an_unlisted_accounts_handoff_is_judged_inside_an_incremental_run(world) -> None:
+    """Every sync run sets a run id, and an incremental run never settles a change of hands. A grant naming the address
+    with another account is the source saying who holds it now, so it is judged at once, not parked for a full sync."""
+    directory, accounts, _ = world
+    assert await accounts.before_grants([("guest@else.com", "ext-1")])
+    directory.calls.clear()
+    token = set_run_sync_id("incremental-1")
+    try:
+        assert await accounts.before_grants([("guest@else.com", "ext-2")])
+        await accounts.ensure_loaded()
+        assert directory.calls == [("remove", "guest@else.com")]
+        assert accounts.holds("guest@else.com", "ext-2") and not accounts.holds("guest@else.com", "ext-1")
+        directory.calls.clear()
+
+        # An older grant later in the same run still names the earlier account: one run judges an address once.
+        assert await accounts.before_grants([("guest@else.com", "ext-1")])
+        assert ("remove", "guest@else.com") not in directory.calls
+    finally:
+        reset_run_sync_id(token)
 
 
 @pytest.mark.asyncio

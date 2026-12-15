@@ -54,11 +54,12 @@ SHARING_CHANGE_EVENTS = frozenset({
 
 
 class GroupAccessRemovalError(Exception):
-    """A member removal or group deletion in the group event log that could not be saved.
+    """A member removal or group deletion in the group event log that could not be saved, or a role change whose
+    account check could not be read.
 
     Dropbox lists an event once, so the handlers let this one through instead of
     logging it: the group is then queued, and what the event should have removed
-    is removed on a later run.
+    is removed (or its members read again) on a later run.
     """
 
     def __init__(self, message: str, group_id: str, *, group_deleted: bool) -> None:
@@ -888,6 +889,8 @@ class DropboxPermissionsMixin:
                     f"Failed to update role for {user_account_id} in group {group_name}"
                 )
 
+        except GroupAccessRemovalError:
+            raise
         except Exception as e:
             log_unexpected(self.logger, f"Error processing group_change_member_role event for user {user_account_id} "
                 f"in group {group_id}: {type(e).__name__}", e)
@@ -908,7 +911,14 @@ class DropboxPermissionsMixin:
                     "Cannot update group permission: no user has the member's email"
                 )
                 return False
-            await self.source_accounts.ensure_loaded([user_email])
+            try:
+                await self.source_accounts.ensure_loaded([user_email])
+            except Exception as e:
+                # Not a refusal: the change is unknown, so the group's members are read again on the next run.
+                raise GroupAccessRemovalError(
+                    f"Could not read the stored users for a role change in group {group_id} ({type(e).__name__})",
+                    group_id, group_deleted=False,
+                ) from e
             if not self.source_accounts.admits(user_email, member_id):
                 self.logger.info(
                     "Skipped a group role change for user %s: the event names an earlier account of the address", user.id
@@ -942,6 +952,8 @@ class DropboxPermissionsMixin:
             )
             return True
 
+        except GroupAccessRemovalError:
+            raise
         except Exception as e:
             log_unexpected(self.logger, f"Failed to update a member's permission in group {group_id}: {type(e).__name__}", e)
             return False

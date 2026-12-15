@@ -473,6 +473,9 @@ class GitLabConnector(BaseConnector):
             self._token_account_email = email.strip().lower()
         if source_user_id is not None:
             self._token_account_id = str(source_user_id)
+        if isinstance(source_user_id, int):
+            # After a sign-in as another account, the id cached at init names the earlier one.
+            self._gitlab_user_id = source_user_id
 
     async def _register_authenticated_identity(self) -> None:
         """Record which source account this connector is authenticated as, so a creator whose
@@ -660,8 +663,9 @@ class GitLabConnector(BaseConnector):
         return Permission(
             entity_type=EntityType.USER,
             email=self.creator_email,
-            # The id the creator is listed with (their member stub): the GitLab account the token belongs to.
-            external_id=str(self._gitlab_user_id) if self._gitlab_user_id is not None else None,
+            # The GitLab account this run's token signs in as (``_read_token_account``), never one cached from an
+            # earlier sign-in; unread, the grant names no account and fails closed at a re-used address.
+            external_id=self._token_account_id,
             type=PermissionType.OWNER,
         )
 

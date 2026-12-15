@@ -3500,7 +3500,9 @@ class ZendeskConnector(ZendeskPermissionsMixin, BaseConnector):
         # A deleted or suspended user is granted nothing, so it is left out and never takes an address back.
         # shortcut: the check's saved state grows with every end user a page names; on a desk with millions of
         # end users its buckets grow large. Upgrade by keeping that state in a table.
+        # Without a licence no grant is written (``_ticket_to_record``), so a failed read must not stop the content.
         if (end_users and self.connector_name not in NOT_SOURCE_ACCOUNTS
+                and not await self._copies_no_source_access()
                 and not await self.source_accounts.before_grants(end_users)):
             raise RuntimeError("The stored users could not be read; this page's grants are not written this run")
         for group in self._extract_list(payload, "groups"):

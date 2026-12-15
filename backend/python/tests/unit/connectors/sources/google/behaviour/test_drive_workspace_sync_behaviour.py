@@ -178,6 +178,64 @@ async def test_the_new_holder_of_a_reused_address_gets_the_shares_naming_its_per
     assert own and {p.external_id for p in own} == {alice.user_id}
 
 
+async def test_an_address_the_listing_hands_to_a_new_account_gets_its_shares_on_that_first_run(ws: Workspace) -> None:
+    """Inside a sync run the listing's change of hands is judged once the listing is done. The permissionIds are read
+    after that, so the new account's shares are written on the run that first lists it, not one run later."""
+    from app.connectors.core.base.data_processor.source_accounts import (
+        _bucket,
+        source_accounts_key,
+    )
+    from app.connectors.core.sync.full_sync_coverage import FullSyncSeen
+    from app.connectors.core.sync.run_context import reset_run_sync_id, set_run_sync_id
+
+    alice = ws.world.users[ALICE]
+    accounts = ws.records.source_accounts(CONNECTOR_ID)
+    accounts.config_service.values[source_accounts_key(CONNECTOR_ID, _bucket(ALICE))] = {
+        "linked": {ALICE: "directory-id-of-the-earlier-account"}}
+    accounts.config_service.values[source_accounts_key(CONNECTOR_ID)] = {"seeded": True, "version": "v1"}
+    ws.world.add_item("mine", "mine.txt", parent="root-bob", owner=BOB,
+                      perms=[{**reader(ALICE), "id": alice.permission_id}])
+
+    # As the processor reports a full sync with no gap: only then does the end of the listing judge a change of hands.
+    ws.records._full_sync_run = lambda _connector_id: FullSyncSeen()
+    linked = ws.records.on_new_app_users
+
+    async def check_then_link(users: list[Any]) -> None:
+        # As the processor: the account check runs on the listing before it links anyone.
+        assert await accounts.before_link(users)
+        await linked(users)
+
+    ws.records.on_new_app_users = check_then_link
+    token = set_run_sync_id("full-1")
+    try:
+        await ws.sync()
+    finally:
+        reset_run_sync_id(token)
+
+    assert accounts.holder_ids(ALICE) == {alice.user_id}
+    assert [p.external_id for p in ws.records.permissions["mine"] if p.email == ALICE] == [alice.permission_id]
+
+
+async def test_a_permission_id_drive_did_not_answer_for_stops_the_run_until_it_is_read(ws: Workspace) -> None:
+    """Without the new holder's permissionId its shares are refused; were the run to go on, its items' sync points would
+    move past them. So it stops before any item is synced, and the next run, once Drive answers, writes them."""
+    alice = ws.world.users[ALICE]
+    ws.records.reuse_address(CONNECTOR_ID, ALICE, alice.user_id)
+    ws.world.add_item("mine", "mine.txt", parent="root-bob", owner=BOB,
+                      perms=[{**reader(ALICE), "id": alice.permission_id}])
+    ws.http.fail("GET", r".*/drive/v3/about", 500, "backendError",
+                 when=lambda req: ws.world.email_of(req.identity) == ALICE)
+
+    with pytest.raises(RuntimeError, match="permission id"):
+        await ws.sync()
+    assert "mine" not in ws.records.permissions
+
+    ws.http.clear_faults()
+    await ws.sync()
+
+    assert [p.external_id for p in ws.records.permissions["mine"] if p.email == ALICE] == [alice.permission_id]
+
+
 async def test_each_users_drive_is_read_as_that_user_through_domain_wide_delegation(ws: Workspace) -> None:
     ws.world.add_item("a1", "alice.txt", parent="root-alice", owner=ALICE)
     ws.world.add_item("b1", "bob.txt", parent="root-bob", owner=BOB)

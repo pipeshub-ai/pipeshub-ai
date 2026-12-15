@@ -977,7 +977,9 @@ class GoogleDriveWorkspacePermissionsMixin:
                 return None
         # A suspended owner keeps no grant: their access was taken off when they were suspended.
         proven = [
-            Permission(email=o["emailAddress"], external_id=self._listed_id(o["emailAddress"]), type=PermissionType.OWNER,
+            # The owner as the metadata names it (``owners[].permissionId``): an earlier account of a re-used address
+            # then fails closed instead of taking the current holder's id.
+            Permission(email=o["emailAddress"], external_id=o.get("permissionId") or None, type=PermissionType.OWNER,
                        entity_type=EntityType.USER)
             for o in metadata.get("owners") or []
             if o.get("emailAddress") and not self._is_inactive_email(o["emailAddress"])

@@ -626,7 +626,38 @@ class TestZoomConnectorSyncFlow:
         # Second meeting still recorded
         connector.data_entities_processor.on_new_records.assert_awaited_once()
         connector._update_user_meeting_sync_point.assert_awaited_once()
+        assert connector._update_user_meeting_sync_point.await_args.kwargs == {"held": True}
         assert connector.full_sync_coverage().complete is False
+
+    @pytest.mark.asyncio
+    async def test_a_failed_meeting_holds_the_users_checkpoint_for_a_few_runs_only(self) -> None:
+        """An incremental window starts a day before the saved date, so a meeting that failed is read again only while
+        the date stays; after a few runs it moves on, so one meeting cannot stop the user's later meetings for good."""
+        from app.connectors.sources.google.drive.utils.checkpoint_hold import (
+            MAX_HELD_RUNS,
+        )
+
+        connector = _make_connector()
+        saved: dict[str, dict] = {}
+
+        async def read(key: str) -> dict:
+            return dict(saved.get(key) or {})
+
+        async def update(key: str, data: dict) -> None:
+            saved[key] = dict(data)
+
+        connector.sync_point = MagicMock(read_sync_point=AsyncMock(side_effect=read),
+                                         update_sync_point=AsyncMock(side_effect=update))
+        await connector._update_user_meeting_sync_point("u1", date(2026, 3, 1))
+
+        for day in range(2, MAX_HELD_RUNS + 1):
+            await connector._update_user_meeting_sync_point("u1", date(2026, 3, day), held=True)
+            assert await connector._get_user_meeting_sync_point("u1") == date(2026, 3, 1)
+
+        await connector._update_user_meeting_sync_point("u1", date(2026, 3, 9), held=True)
+        assert await connector._get_user_meeting_sync_point("u1") == date(2026, 3, 9)
+        await connector._update_user_meeting_sync_point("u1", date(2026, 3, 10), held=True)
+        assert await connector._get_user_meeting_sync_point("u1") == date(2026, 3, 9), "the count starts over"
 
 
 class TestKeepMeetingsOlderThanTheReportRange:
@@ -934,6 +965,7 @@ class TestZoomSyncPoint:
     async def test_update_user_meeting_sync_point_writes_correct_key(self) -> None:
         connector = _make_connector()
         connector.sync_point = MagicMock()
+        connector.sync_point.read_sync_point = AsyncMock(return_value={})
         connector.sync_point.update_sync_point = AsyncMock()
 
         await connector._update_user_meeting_sync_point("u-xyz", date(2026, 3, 30))
@@ -2288,6 +2320,28 @@ class TestMeetingGrantsNameTheZoomAccount:
             ("alt2@example.com", "zu-alt2"), ("byaddr@example.com", None),
             ("guest@else.com", None), ("inv@example.com", None),
         }
+
+    @pytest.mark.asyncio
+    async def test_an_alternative_host_named_by_id_upgrades_a_signed_out_participants_grant(self) -> None:
+        """A participant who joined signed out took the address with no id; the alternative host's id names the
+        account, so the one grant to that address carries it. A signed-in participant's id is kept."""
+        connector = _make_connector()
+        connector._user_emails = {"zu-alt": "alt@example.com", "zu-other": "p1@example.com"}
+        connector._list_meeting_participants = AsyncMock(  # type: ignore[method-assign]
+            return_value=[
+                ZoomParticipant(user_email="Alt@example.com"),
+                ZoomParticipant(user_email="p1@example.com", participant_user_id="zu-p1"),
+            ]
+        )
+        detail = ZoomMeetingDetail.model_validate({"settings": {"alternative_hosts": "zu-alt;zu-other"}})
+
+        perms, _ = await connector._build_meeting_permissions(
+            meeting_detail=detail, encoded_uuid="u", host_email="host@example.com", host_user_id="zu-host",
+        )
+
+        assert sorted((p.email, p.external_id, p.type) for p in perms if p.email != "host@example.com") == [
+            ("alt@example.com", "zu-alt", PermissionType.READ), ("p1@example.com", "zu-p1", PermissionType.READ),
+        ]
 
     @pytest.mark.asyncio
     async def test_a_meeting_is_granted_to_the_host_by_the_listed_users_id(self) -> None:

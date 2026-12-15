@@ -73,6 +73,7 @@ from app.connectors.core.registry.filters import (
     load_connector_filters,
 )
 from app.connectors.core.sync.full_sync_coverage import FullSyncCoverage
+from app.connectors.sources.google.drive.utils.checkpoint_hold import hold_again, released
 from app.connectors.sources.zoom.common.apps import ZoomApp
 from app.connectors.sources.zoom.models import (
     ZoomMeetingDetail,
@@ -516,13 +517,14 @@ class ZoomConnector(ZoomPermissionsMixin, BaseConnector):
             return
 
         sem = asyncio.Semaphore(_MEETING_CONCURRENCY)
+        failed: list[str] = []
 
         for from_str, to_str in chunks:
             raw_meetings = await self._list_report_meetings(user_id, from_str, to_str)
 
             results = await asyncio.gather(
                 *[
-                    self._process_one_meeting(sem, m, host_email, record_group_id, user_id)
+                    self._process_one_meeting(sem, m, host_email, record_group_id, user_id, failed=failed)
                     for m in raw_meetings
                 ],
                 return_exceptions=True,
@@ -530,6 +532,7 @@ class ZoomConnector(ZoomPermissionsMixin, BaseConnector):
 
             if any(isinstance(r, BaseException) for r in results):
                 self._read_everything = False
+                failed.extend(type(r).__name__ for r in results if isinstance(r, BaseException))
             chunk_records: list[tuple[Record, list[Permission]]] = [
                 r for r in results  # type: ignore[misc]
                 if r is not None and not isinstance(r, BaseException)
@@ -544,7 +547,7 @@ class ZoomConnector(ZoomPermissionsMixin, BaseConnector):
                     user_id, len(chunk_records), from_str, to_str,
                 )
 
-        await self._update_user_meeting_sync_point(user_id, today - timedelta(days=1))
+        await self._update_user_meeting_sync_point(user_id, today - timedelta(days=1), held=bool(failed))
 
     async def _keep_meetings_before(self, user_id: str, read_from: date) -> None:
         """Note kept the user's stored meetings that started before what this full sync lists.
@@ -693,11 +696,18 @@ class ZoomConnector(ZoomPermissionsMixin, BaseConnector):
                 pass
         return None
 
-    async def _update_user_meeting_sync_point(self, zoom_user_id: str, d: date) -> None:
-        await self.sync_point.update_sync_point(
-            self._user_report_sync_key(zoom_user_id),
-            {"last_sync_date": self._date_str(d)},
-        )
+    async def _update_user_meeting_sync_point(self, zoom_user_id: str, d: date, *, held: bool = False) -> None:
+        """``held``: a meeting in the window could not be stored. The next incremental window starts a day before the
+        saved date, so moving it would leave that meeting for a full sync; it stays for a few runs, which read the
+        meeting again, then moves on so one meeting cannot hold the user's meetings back for good."""
+        key = self._user_report_sync_key(zoom_user_id)
+        stored = await self.sync_point.read_sync_point(key) or {}
+        if held and (hold := hold_again(stored)) is not None:
+            self.logger.warning("Zoom user %s: a meeting could not be stored; its meetings are read again next run",
+                                zoom_user_id)
+            await self.sync_point.update_sync_point(key, {"last_sync_date": stored.get("last_sync_date"), **hold})
+            return
+        await self.sync_point.update_sync_point(key, {"last_sync_date": self._date_str(d), **released(stored)})
 
     # ============================================================================
     # API wrappers
@@ -946,11 +956,14 @@ class ZoomConnector(ZoomPermissionsMixin, BaseConnector):
         host_email: str,
         record_group_id: Optional[str],
         host_user_id: str = "",
+        *,
+        failed: list[str] | None = None,
     ) -> Optional[tuple[Record, list[Permission]]]:
         """Fetch detail + permissions for a single meeting under the shared semaphore.
 
         Returns (Record, permissions) on success, or None if the meeting should be
-        skipped (missing UUID) or if an error occurs (already logged).
+        skipped (missing UUID) or if an error occurs (already logged, and its uuid
+        added to ``failed``).
         """
         meeting_uuid = meeting_obj.uuid.strip()
         if not meeting_uuid:
@@ -1006,6 +1019,8 @@ class ZoomConnector(ZoomPermissionsMixin, BaseConnector):
                     exc_info=True,
                 )
                 self._read_everything = False
+                if failed is not None:
+                    failed.append(meeting_uuid)
                 return None
 
     # ============================================================================

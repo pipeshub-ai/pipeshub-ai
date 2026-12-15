@@ -313,7 +313,8 @@ class SourceAccounts:
             self._shared[bucket] = _lower(stored.get("shared"))
             self._open[bucket] = _lower(stored.get("open"))
             self._withdrawn[bucket] = _lower(stored.get("withdrawn"))
-            self._other[bucket] = {e: ids for e, ids in _lower(stored.get("other")).items() if isinstance(ids, dict)}
+            # Copied: ``note_other_ids`` changes them in place, and ``_stored`` must stay as read for the compare-and-set.
+            self._other[bucket] = {e: dict(ids) for e, ids in _lower(stored.get("other")).items() if isinstance(ids, dict)}
             deleted[bucket] = self._deleted[bucket] = _lower(stored.get("deleted"))
             if self._epoch == epoch:   # else read before a change this process has seen: read again when wanted
                 self._read.add(bucket)
@@ -513,7 +514,7 @@ class SourceAccounts:
             if _bucket(email) in self._read and account in self._holders(email) | _holder_set(self._holder(email) or []):
                 continue
             fresh.setdefault((email, account), SimpleNamespace(email=email, source_user_id=account))
-        return await self.before_link(list(fresh.values())) if fresh else True
+        return await self.before_link(list(fresh.values()), asserted=True) if fresh else True
 
     def _seen_this_run(self, listed: list[tuple[str, str]]) -> tuple[str | None, dict[str, set[str]]]:
         """The sync run under way and the accounts listed with each address so far in it, these included. Outside a
@@ -543,29 +544,32 @@ class SourceAccounts:
         return self._lock
 
     async def before_link(
-        self, users: list["AppUser"], write: "Callable[[], Awaitable[None]] | None" = None,
+        self, users: list["AppUser"], write: "Callable[[], Awaitable[None]] | None" = None, *, asserted: bool = False,
     ) -> bool:
         """Before ``users`` are linked, take this connector's grants from any PipesHub user whose address now belongs
         to a different account than the one it was linked to before. False when the stored links could not be read:
         then nobody is linked and no grant is written this run (``ensure_loaded`` raises). ``write`` (the link write)
-        runs after a successful check under the same lock, so no other listing of the connector runs in between."""
+        runs after a successful check under the same lock, so no other listing of the connector runs in between.
+        ``asserted``: each pair is the source saying which account holds the address now, not a page of a listing, so
+        a remembered account missing from them is judged at once instead of waiting for the listing to end."""
         if self._pending and self._run[0] != get_run_sync_id():
             await self.settle()          # an earlier run's listing ended without a grant written after it
         try:
-            return await self._admit(users, fenced=False, write=write)
+            return await self._admit(users, fenced=False, write=write, asserted=asserted)
         except _NeedsFence:
             # Taken before this connector's lock, as grant writes take them: a write holding the fence may be waiting
             # for the lock to load a bucket.
             async with grant_fence().exclusive():
-                return await self._admit(users, fenced=True, write=write)
+                return await self._admit(users, fenced=True, write=write, asserted=asserted)
 
     async def _admit(
         self, users: list["AppUser"], *, fenced: bool, write: "Callable[[], Awaitable[None]] | None",
+        asserted: bool = False,
     ) -> bool:
         async with self._lock:
             for _ in range(_SAVE_ATTEMPTS):
                 try:
-                    admitted = await self._before_link(users, fenced=fenced)
+                    admitted = await self._before_link(users, fenced=fenced, asserted=asserted)
                     # ``write`` (the link itself) runs under the same lock: another admission for one of these addresses
                     # cannot link a different account between this check and that write.
                     # shortcut: one process; across processes the later link write can still name the older account.
@@ -580,7 +584,7 @@ class SourceAccounts:
                     continue
             raise RuntimeError(f"The account state of connector {self.connector_id} kept changing while it was saved")
 
-    async def _before_link(self, users: list["AppUser"], *, fenced: bool) -> bool:
+    async def _before_link(self, users: list["AppUser"], *, fenced: bool, asserted: bool = False) -> bool:
         try:
             marker = await self._get(source_accounts_key(self.connector_id))
             links = await self.processor.get_app_user_links(self.connector_id)
@@ -659,9 +663,10 @@ class SourceAccounts:
             if others - seen[email] - holders or deleted_holder:
                 moved = True
             elif holders and not holders & seen[email]:
-                if run is not None and holders - self._withdrawn_of(email):
+                if run is not None and not asserted and holders - self._withdrawn_of(email):
                     # Only absence: a remembered account not withdrawn may be on a later page of this run's listing,
-                    # or left out of an incremental one. Judged once the listing is done (``settle``).
+                    # or left out of an incremental one. Judged once the listing is done (``settle``), which an
+                    # incremental run never does for a change of hands.
                     self._pending.add(email)
                     grant_fence().unsettled.add(self)
                     continue

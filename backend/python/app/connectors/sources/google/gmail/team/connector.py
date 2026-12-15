@@ -496,9 +496,12 @@ class GoogleGmailTeamConnector(GmailWorkspacePermissionsMixin, BaseConnector):
             self.logger.error(f"Error getting existing record {external_record_id}: {e}")
             return None
 
-    async def _mailbox_external_group_id(self, user_email: str, label_ids: Optional[List[str]]) -> str:
-        """Mailbox record-group external id from Gmail labelIds (same rule as MailRecord)."""
-        owner = await self._mailbox_owner(user_email)
+    async def _mailbox_external_group_id(
+        self, user_email: str, label_ids: list[str] | None, owner: str | None = None,
+    ) -> str:
+        """Mailbox record-group external id from Gmail labelIds (same rule as MailRecord). ``owner``: the mailbox's
+        key (``_mailbox_owner``) when the caller already read it."""
+        owner = owner or await self._mailbox_owner(user_email)
         labels = label_ids or []
         if "SENT" in labels:
             return f"{owner}:SENT"
@@ -525,6 +528,8 @@ class GoogleGmailTeamConnector(GmailWorkspacePermissionsMixin, BaseConnector):
         message: Dict,
         thread_id: str,
         previous_message_id: Optional[str],
+        *,
+        mailbox_owner: str | None = None,
     ) -> Optional[RecordUpdate]:
         """
         Process a single Gmail message and create a MailRecord.
@@ -534,6 +539,7 @@ class GoogleGmailTeamConnector(GmailWorkspacePermissionsMixin, BaseConnector):
             message: Message data from Gmail API
             thread_id: Thread ID this message belongs to
             previous_message_id: ID of previous message in thread (for sibling relation)
+            mailbox_owner: The mailbox's key (``_mailbox_owner``) when the caller already read it
 
         Returns:
             RecordUpdate object or None
@@ -549,7 +555,7 @@ class GoogleGmailTeamConnector(GmailWorkspacePermissionsMixin, BaseConnector):
             internal_date = message.get('internalDate')  # Epoch milliseconds as string
 
             # Determine external_record_group_id based on labelIds (SENT or INBOX)
-            external_record_group_id = await self._mailbox_external_group_id(user_email, label_ids)
+            external_record_group_id = await self._mailbox_external_group_id(user_email, label_ids, mailbox_owner)
 
             # Parse headers
             payload = message.get('payload', {})
@@ -833,7 +839,9 @@ class GoogleGmailTeamConnector(GmailWorkspacePermissionsMixin, BaseConnector):
         self,
         messages: List[Dict],
         user_email: str,
-        thread_id: str
+        thread_id: str,
+        *,
+        mailbox_owner: str | None = None,
     ) -> AsyncGenerator[Optional[RecordUpdate], None]:
         """
         Process Gmail messages and yield RecordUpdate objects.
@@ -850,7 +858,8 @@ class GoogleGmailTeamConnector(GmailWorkspacePermissionsMixin, BaseConnector):
                     user_email,
                     message,
                     thread_id,
-                    None  # previous_message_id is handled in caller for sibling relations
+                    None,  # previous_message_id is handled in caller for sibling relations
+                    mailbox_owner=mailbox_owner,
                 )
 
                 if message_update:
@@ -1161,7 +1170,17 @@ class GoogleGmailTeamConnector(GmailWorkspacePermissionsMixin, BaseConnector):
         """A message's record followed by its attachments' records, with the indexing filters applied."""
         out: list[tuple[Record, list[Permission]]] = []
         read_again: list[str] = []
-        async for mail_update in self._process_gmail_message_generator([message], user_email, thread_id):
+        try:
+            owner = await self._mailbox_owner(user_email)
+        except Exception as e:
+            # Read here, not per message: the message path logs a failure and builds nothing, which the mailbox sync
+            # would take for a message with no records and move past. Incomplete, the thread is read again next sync.
+            self.logger.warning("Could not read the account state of mailbox %s; thread %s is read again: %s",
+                                user_email, thread_id, e)
+            raise RecordsIncomplete([]) from e
+        async for mail_update in self._process_gmail_message_generator(
+            [message], user_email, thread_id, mailbox_owner=owner,
+        ):
             if not mail_update or not mail_update.record:
                 continue
             mail_record = mail_update.record
