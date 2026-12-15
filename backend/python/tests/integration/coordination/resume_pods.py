@@ -69,10 +69,10 @@ def pod(idx: int, store_port: int, oracle_port: int, world: str, ids: list[str],
             oracle.rpush(f"{world}:events", f"marker:{cid}:{idx}")  # the marker is in place: for the oracle's ordering
         return written
 
-    async def flaky_renew(self, cid, token):  # noqa: ANN202
+    async def flaky_renew(self, cid, token, **kwargs):  # noqa: ANN202
         if rnd.random() < plan.get("renew_error_p", 0):
             return rc.Renewal.ERROR
-        return await real_renew(self, cid, token)
+        return await real_renew(self, cid, token, **kwargs)
 
     apps = [{"_key": i, "type": "S3"} for i in ids]
     data_store = MagicMock()
