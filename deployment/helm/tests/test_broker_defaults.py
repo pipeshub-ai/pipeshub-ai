@@ -213,13 +213,21 @@ class RedisBrokerMustNotEvict(unittest.TestCase):
         self.assertIn("the replica has maxmemory 1gb, above its memory limit 768Mi", err)
         self.assertEqual(render("--set", "redis.master.resources=null", "--set", "redis.master.resourcesPreset=small", "--set", "redis.master.extraFlags={--maxmemory 700mb}").returncode, 0)
 
-    def test_configuration_is_read_as_the_subchart_renders_it(self) -> None:
-        """The subchart renders its configuration as a template, so a templated value is read as that value."""
-        self.assertEqual(render("--set-string", 'redis.commonConfiguration=appendonly yes\nmaxmemory {{ printf "768mb" }}\nmaxmemory-policy noeviction').returncode, 0)
-        err = self.refused("--set-string", 'redis.commonConfiguration=appendonly yes\nmaxmemory {{ printf "0" }}\nmaxmemory-policy noeviction')
-        self.assertIn('has maxmemory "0"', err)
-        err = self.refused("--set-string", 'redis.master.configuration=maxmemory-policy {{ "allkeys-lru" }}')
-        self.assertIn('maxmemory-policy is "allkeys-lru"', err)
+    def test_a_maxmemory_setting_written_as_a_template_is_refused(self) -> None:
+        """The subchart renders its configuration with the Redis chart and its own defaults, which this chart cannot see:
+        a maxmemory or maxmemory-policy written as a template is refused rather than read wrong. A template elsewhere in
+        the configuration is left alone."""
+        for conf in (
+            'appendonly yes\nmaxmemory {{ printf "768mb" }}\nmaxmemory-policy noeviction',
+            # Renders allkeys-lru in the subchart (master.persistence is a subchart default), noeviction in this chart.
+            'appendonly yes\nmaxmemory 768mb\nmaxmemory-policy {{ if .Values.master.persistence }}allkeys-lru{{ else }}noeviction{{ end }}',
+        ):
+            with self.subTest(conf=conf):
+                err = self.refused("--set-string", f"redis.commonConfiguration={conf}")
+                self.assertIn("through a template", err)
+                self.assertIn("literal values", err)
+        self.assertIn("through a template", self.refused("--set-string", "redis.master.configuration=maxmemory {{ .Values.x }}"))
+        self.assertEqual(render("--set-string", 'redis.commonConfiguration=appendonly {{ "yes" }}\nmaxmemory 768mb\nmaxmemory-policy noeviction').returncode, 0)
 
     def test_the_default_and_cloud_redis_keep_the_subcharts_ephemeral_storage_request_and_limit(self) -> None:
         for preset in ("values.yaml", "values-local.yaml", "values-cloud.yaml"):
