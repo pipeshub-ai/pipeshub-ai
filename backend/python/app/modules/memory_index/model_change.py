@@ -24,10 +24,13 @@ async def reset_for_model_change(index: MemoryIndex, registry: CollectionRegistr
         return
     if not org_id:
         raise ValueError("an org-scoped model change names its org")
-    # Marked in progress first: until the reset finishes no pass can commit a watermark and no read is complete, so one that
-    # fails part way (a delete, or the closing write itself) never leaves emptied partitions certifiable; retrying it finishes it.
+    # Marked in progress first: until the reset finishes no pass can commit a watermark and no read is complete.
     await index.begin_reset(org_id)
-    for partition in sorted(await index.partitions_held(org_id), key=str):
-        await index.delete_partition(org_id, partition)
-    # A new generation again: a pass that began during the deletes holds the in-progress one, which no commit accepts.
-    await index.finish_reset(org_id)
+    try:
+        for partition in sorted(await index.partitions_held(org_id), key=str):
+            await index.delete_partition(org_id, partition)
+    finally:
+        # Also when a delete raised (its error is the one raised): finishing moves the generation on, so a pass that read the
+        # in-progress one still cannot commit, and the reconciler can refill the org. Only a failed finish leaves the org marked
+        # in progress (no read complete) until the reset is retried.
+        await index.finish_reset(org_id)

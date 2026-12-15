@@ -650,9 +650,10 @@ class MemoryIndexContract:
         assert cov.outcome is Outcome.INCOMPLETE
 
     async def test_r5_a_reset_whose_delete_fails_still_closes_the_generation(self, world: World) -> None:
-        """One partition's delete raises after another's points are gone: the reset stays in progress, so no pass that read its
-        generation can certify the emptied partition."""
+        """One partition's delete raises after another's points are gone. The reset still finishes (its generation moves on), so a
+        pass that read the in-progress generation cannot certify the emptied partition, and the reconciler can refill the org."""
         from app.modules.memory_index.model_change import reset_for_model_change
+        from app.modules.memory_index.watermarks import Watermark
 
         for p in (PERSON, OTHER):
             world.authority.put(world.org, world.item(p, 1))
@@ -671,12 +672,16 @@ class MemoryIndexContract:
         with for_org(world.org, job="test"), pytest.raises(RuntimeError):
             await reset_for_model_change(world.index, world.registry, world.org, org_scoped=True)
         index.delete_partition = real_delete  # type: ignore[method-assign]
-        # The reset stays in progress: a pass that read the generation during it cannot certify the emptied partition.
-        result = await world.run(world.projector().catch_up(world.org, PERSON))
+        epoch = await world.epochs.current(world.index.collection)
+        head = world.authority.head(world.org, PERSON)
         with for_org(world.org, job="test"):
-            assert generations and (await index.generation(world.org)) == generations[0]
-            cov = await index.coverage(world.org, PERSON, world.authority.head(world.org, PERSON))
-        assert result.complete is False and cov.outcome is Outcome.INCOMPLETE
+            # a pass that read the generation during the reset commits now: refused
+            late = Watermark(epoch, head, int(world.clock[0] * 1000), generations[0])
+            assert await world.watermarks.advance(world.index.collection, world.org, PERSON, late, full=True) is False
+            assert (await index.coverage(world.org, PERSON, head)).outcome is Outcome.INCOMPLETE
+            await world.projector().reconcile_due(world.org)  # the org is not stuck: the next round refills it
+            assert (await index.coverage(world.org, PERSON, head)).outcome is Outcome.COMPLETE
+        assert await world.held(PERSON) == world.live(PERSON)
 
     async def test_r6_a_reset_whose_closing_bump_fails_keeps_the_org_incomplete(self, world: World) -> None:
         """The closing bump cannot be written: the reset stays marked in progress, so no pass can commit and no read is complete."""
