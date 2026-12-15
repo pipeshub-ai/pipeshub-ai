@@ -1402,15 +1402,16 @@ export const deleteChatAttachment =
         headers: injectRequestHeaders(forwardHeaders),
       });
       if (!aiRes.ok) {
-        // A bare status left API callers without a reason. Relayed only for a 4xx whose status the mapping keeps: a 5xx
-        // is answered as before, with no body, whatever the mapping makes of it.
+        // A bare status left API callers without a reason. A 5xx is answered as every relay answers a failing
+        // service (a 500 is a 502, a 503 stays a 503), with a body; a 4xx carries its reason when the mapping keeps
+        // its status, and is answered bare otherwise.
         const data: unknown = await aiRes.json().catch(() => undefined);
         const mapped = handleBackendError(
           { statusCode: aiRes.status, data },
           'Delete Chat Attachment',
         );
         if (
-          aiRes.status < 500 &&
+          aiRes.status >= 500 ||
           (mapped as { statusCode?: number }).statusCode === aiRes.status
         ) {
           throw mapped;
