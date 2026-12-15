@@ -16,6 +16,7 @@ import contextlib
 import json
 import os
 import socket
+import threading
 import time
 import uuid
 from collections import Counter
@@ -49,6 +50,7 @@ from app.modules.indexing.record_progress import (
     end_progress,
     new_progress,
 )
+from app.modules.pipeline.leases import holding_record_lease
 from app.services.messaging import record_budget
 from app.services.messaging.config import (
     IndexingEvent,
@@ -1035,6 +1037,9 @@ class PgMessagingConsumer(IMessagingConsumer):
         # loop would not reach it), and handed out through this cell before the first await. It is read here only after
         # ``drain`` has ended (``drained``), so the cut is settled on this loop with a finished object.
         progress_cell: list[RecordProgress] = []
+        # A cancel does not stop a drain the worker has not begun (asyncio still runs its first step): this lock settles which came first.
+        start_lock = threading.Lock()
+        gave_up: list[bool] = []
         drained = asyncio.Event()
         armed_budget: list[record_budget.RecordBudget] = []
         let_go: list[tuple[str, str]] = []
@@ -1064,13 +1069,22 @@ class PgMessagingConsumer(IMessagingConsumer):
                 timeline.mark(timing.ADMITTED)  # the wait for the slot is wait_slot_ms, not held_ms
 
             async def drain() -> bool:
-                progress = new_progress()
-                progress_cell.append(progress)
+                with start_lock:
+                    if gave_up:  # the claim side already let the record go: the handler must not write it
+                        return False
+                    progress = new_progress()
+                    progress_cell.append(progress)
                 if armed_budget:
                     progress.attach(armed_budget[0])  # moves the deadline only through the owner loop's method
                 begin_progress(progress)
                 gen = self.message_handler(parsed)  # type: ignore[misc]
                 complete = False
+                # This delivery holds the record's lease (``record_slot``): writes the handler makes through the pipeline's
+                # ``RecordLeases`` for this record run under it instead of waiting for a lease only this delivery could release.
+                # Set in the task that runs the handler, which is on the worker loop.
+                lease_scope = contextlib.ExitStack()
+                if record_slot is not None:
+                    lease_scope.enter_context(holding_record_lease(work_key(parsed.payload, fallback_key)))
                 try:
                     async for event in gen:
                         if event.event == IndexingEvent.INDEXING_COMPLETE:
@@ -1079,6 +1093,7 @@ class PgMessagingConsumer(IMessagingConsumer):
                     try:
                         await gen.aclose()
                     finally:
+                        lease_scope.close()  # after the handler's cleanup, which may still write the record
                         end_progress()
                         if asyncio.get_running_loop() is claim_loop:
                             # No worker loop: the caller's finally runs before a posted callback would, and would keep the leases.
@@ -1100,8 +1115,12 @@ class PgMessagingConsumer(IMessagingConsumer):
                 finished. The record lease stays held and renewed until then; the slot, a capacity permit and not the write lock, is
                 released at once. A handler stuck in a synchronous call keeps the record too: once the call returns, the rest of its body
                 and its cleanup still write the record."""
-                if drained.is_set() or not progress_cell:  # never started: nothing can write
+                if drained.is_set():
                     return True
+                with start_lock:
+                    if not progress_cell:  # never started, and now never will: nothing can write
+                        gave_up.append(True)
+                        return True
                 await release(slot)
                 if not unwind_until:
                     unwind_until.append(claim_loop.time() + _UNWIND_WAIT_S)

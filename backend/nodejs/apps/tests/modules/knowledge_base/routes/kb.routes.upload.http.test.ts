@@ -261,6 +261,17 @@ describe('Knowledge base routes over HTTP: uploading files', () => {
     })
   })
 
+  it('turns away a file whose name is only spaces before the extension, and says why', async () => {
+    storageAccepts()
+    const r = await upload([{ name: '   .pdf' }, { name: 'ok.pdf' }])
+
+    const events = sseEvents(r.text)
+    const [blank] = byEvent(events, 'file:failed')
+    expect(blank!.errors).to.deep.equal(['The file name is blank. Rename the file and upload it again.'])
+    expect(h.backend.callsTo('POST', STORAGE_UPLOAD).map(uploadedName)).to.deep.equal(['ok.pdf'])
+    expect(summary(events)).to.deep.equal({ total: 2, succeeded: 1, failed: 1 })
+  })
+
   describe('names with path tricks', () => {
     it('keeps every file in the uploader\'s own storage area whatever path it claims', async () => {
       storageAccepts()
@@ -448,6 +459,14 @@ describe('Knowledge base routes over HTTP: uploading files', () => {
       expect(update.updates.recordName).to.equal('Quarterly')
       expect(update.fileMetadata).to.include({ originalname: 'Quarterly.pdf', extension: 'pdf' })
       expect(update.fileMetadata.sha256Hash).to.match(/^[0-9a-f]{64}$/)
+    })
+
+    it('refuses a replacement with no bytes and leaves the record alone', async () => {
+      const r = await replace('Quarterly.pdf', 0)
+
+      expect(r.status, r.text).to.equal(400)
+      expect(errorMessage(r)).to.equal('This file is empty. Add some content to it and upload it again.')
+      expect(h.backend.calls).to.deep.equal([])
     })
 
     it('refuses a replacement whose bytes do not match the type the record is served as', async () => {

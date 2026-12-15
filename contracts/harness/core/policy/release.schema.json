@@ -438,7 +438,8 @@
       "additionalProperties": false,
       "required": [
         "devOverride",
-        "installGuide"
+        "installGuide",
+        "gvisor"
       ],
       "properties": {
         "devOverride": {
@@ -461,6 +462,63 @@
         },
         "installGuide": {
           "description": "Where an admin reads how to install the floor's runtime (gVisor's runsc on Docker Compose).",
+          "type": "string",
+          "maxLength": 508,
+          "pattern": "^https://[^\\t-\\r\\x1c-\\x20\\x85\\xa0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000\\ufeff]+$"
+        },
+        "gvisor": {
+          "description": "The gVisor releases coding engines may run on, read by the installer (deployment/docker-compose/install.sh, generated from this) and by the run-time engine floor. A runsc below `minRelease`, inside a `knownBad` range, or of a release nobody recorded does not count as gVisor for engines: a production install refuses engine runs on it; run_code sandboxes are not engine runs and keep their own floor.",
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "minRelease",
+            "knownBad",
+            "releaseEnv"
+          ],
+          "properties": {
+            "minRelease": {
+              "description": "The oldest gVisor release engines run on (`YYYYMMDD.N`, as `runsc --version` reports `release-YYYYMMDD.N`).",
+              "$ref": "#/$defs/GvisorRelease"
+            },
+            "knownBad": {
+              "description": "Releases with a published sandbox escape, each range inclusive at both ends. Kept when the minimum moves past them, so a lowered minimum cannot readmit them.",
+              "type": "array",
+              "maxItems": 32,
+              "items": {
+                "$ref": "#/$defs/GvisorReleaseRange"
+              }
+            },
+            "releaseEnv": {
+              "description": "The variable the installer writes the daemon's runsc release to (Docker does not report a runtime's version) and the sandbox broker reports in its health. Unset or malformed is an unknown release: refused for engines on a production install.",
+              "type": "string",
+              "pattern": "^[A-Z][A-Z0-9_]{0,63}$"
+            }
+          }
+        }
+      }
+    },
+    "GvisorRelease": {
+      "description": "A gVisor release, `YYYYMMDD.N`: the date part, then the point release.",
+      "type": "string",
+      "pattern": "^[0-9]{8}\\.[0-9]{1,4}$"
+    },
+    "GvisorReleaseRange": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "first",
+        "last",
+        "reference"
+      ],
+      "properties": {
+        "first": {
+          "$ref": "#/$defs/GvisorRelease"
+        },
+        "last": {
+          "$ref": "#/$defs/GvisorRelease"
+        },
+        "reference": {
+          "description": "Where the flaw and its fix are recorded.",
           "type": "string",
           "maxLength": 508,
           "pattern": "^https://[^\\t-\\r\\x1c-\\x20\\x85\\xa0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000\\ufeff]+$"
@@ -514,7 +572,18 @@
           "env": "PIPESHUB_ENGINES_WITHOUT_GVISOR",
           "isolationMin": "docker"
         },
-        "installGuide": "https://github.com/pipeshub-ai/pipeshub-ai/blob/main/deployment/docker-compose/GVISOR.md"
+        "installGuide": "https://github.com/pipeshub-ai/pipeshub-ai/blob/main/deployment/docker-compose/GVISOR.md",
+        "gvisor": {
+          "minRelease": "20261130.0",
+          "knownBad": [
+            {
+              "first": "20261019.0",
+              "last": "20261123.2",
+              "reference": "https://github.com/google/gvisor/releases/tag/release-20261130.0"
+            }
+          ],
+          "releaseEnv": "SANDBOX_RUNSC_RELEASE"
+        }
       },
       "children": {
         "maxPerRun": 16

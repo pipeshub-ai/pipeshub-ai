@@ -417,8 +417,7 @@
     "inboxUnread": "Bandeja de entrada, {{count}} sin leer",
     "inboxTooltip": "Bandeja de entrada: lo que ha pasado y lo que te necesita",
     "home": "Inicio",
-    "needsYou": "Te necesita",
-    "jobs": "Trabajos",
+    "tasks": "Tareas",
     "jobsWorkingAria_one": "{{count}} trabajo en curso",
     "jobsWorkingAria_many": "{{count}} trabajos en curso",
     "jobsWorkingAria_other": "{{count}} trabajos en curso"
@@ -500,7 +499,8 @@
       "titleAgent": "{{name}} ha compartido un chat de agente contigo",
       "body": "Ahora puedes abrir «{{chat}}».",
       "bodyNoTitle": "Ahora puedes abrirlo desde «{{place}}».",
-      "someone": "Un compañero"
+      "someone": "Un compañero",
+      "open": "Abrir chat"
     },
     "loadFailed": "No se pudieron cargar las notificaciones",
     "updateFailed": "No se pudo actualizar la notificación",
@@ -9227,8 +9227,8 @@
       "label": "Coste",
       "spent": "Gastado: {{spent}}",
       "spentOf": "Gastado: {{spent}} de {{cap}}",
-      "tokens": "{{tokens}} tokens",
-      "tokensOf": "{{tokens}} de {{cap}} tokens",
+      "tokens": "{{tokens}} tokens (la entrada en caché cuenta menos)",
+      "tokensOf": "{{tokens}} de {{cap}} tokens (la entrada en caché cuenta menos)",
       "exhausted": "Presupuesto agotado"
     },
     "child": {
