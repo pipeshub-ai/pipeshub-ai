@@ -904,6 +904,12 @@ _ASSIGNMENT = re.compile(r"[A-Za-z_][A-Za-z0-9_]*=")
 # Commands that run the rest of their words as the command, with the options of theirs that take the next word.
 _WRAPPERS = {"env": {"-u", "--unset", "-C", "--chdir"}, "sudo": {"-u", "--user", "-g", "--group"}}
 _SEPARATORS = {";", "&", "\n"}
+# Command names after which the rest of the line is not a plain list of simple commands: reserved words open compound
+# commands and negate, trap and alias change what later commands do, and eval, . and source run text this does not read.
+_UNREAD_COMMANDS = {"if", "then", "else", "elif", "fi", "do", "done", "case", "esac", "while", "until", "for", "select",
+                    "function", "{", "}", "!", "trap", "alias", "eval", ".", "source"}
+# Builtins whose status is known; any other command may fail or succeed.
+_STATUSES = {"true": (0,), ":": (0,), "false": (1,)}
 _REDIRECT = re.compile(r"&?[<>]+[&|-]?")
 
 
@@ -913,10 +919,10 @@ class _Op:
 
 
 def _shell_tokens(text: str) -> list[str | _Op] | None:
-    """Words (quotes removed) and unquoted operators of a shell command line, as sh reads them; None if a quote is open.
+    """Words (quotes removed) and unquoted operators of a shell command line, as sh reads them.
 
-    A # starts a comment only where a word would start. Redirections and their targets are dropped. Covers the
-    sh -c syntax a Dockerfile RUN uses; a subshell, brace group or here-document is left as ordinary words.
+    A # starts a comment only where a word would start. Redirections and their targets are dropped. None if a quote is
+    open, or for a subshell, command substitution or here-document, whose commands this does not read.
     """
     tokens: list[str | _Op] = []
     word: list[str] = []
@@ -951,6 +957,8 @@ def _shell_tokens(text: str) -> list[str | _Op] | None:
         elif c == '"':
             i += 1
             while i < n and text[i] != '"':
+                if text[i] == "`" or text.startswith("$(", i):
+                    return None
                 if text[i] == "\\" and text[i + 1:i + 2] in ('"', "\\", "$", "`", "\n"):
                     i += 1
                     if text[i] != "\n":
@@ -969,6 +977,8 @@ def _shell_tokens(text: str) -> list[str | _Op] | None:
             end_word()
             i += 1
         elif c in "<>" or text.startswith("&>", i):
+            if text.startswith("<<", i):
+                return None
             if in_word and digits_only:
                 word.clear()
                 in_word = False
@@ -980,6 +990,8 @@ def _shell_tokens(text: str) -> list[str | _Op] | None:
             op = text[i:i + 2] if text[i:i + 2] in ("&&", "||", "|&") else c
             tokens.append(_Op("|" if op == "|&" else op))
             i += len(op)
+        elif c in "()`":
+            return None
         else:
             if not in_word:
                 digits_only = True
@@ -991,14 +1003,14 @@ def _shell_tokens(text: str) -> list[str | _Op] | None:
     return tokens
 
 
-def _command_lists(text: str) -> list[tuple[list[tuple[str | None, list[list[str]]]], str]]:
-    """The command lists of a shell command line, each with the separator after it (; & or newline).
+def _command_lists(text: str) -> list[tuple[list[tuple[str | None, list[list[str]]]], str]] | None:
+    """The command lists of a shell command line, each with the separator after it (; & or newline); None if unread.
 
     A list is its pipelines with the operator before each (None, && or ||); a pipeline is its simple commands' words.
     """
     tokens = _shell_tokens(text)
     if tokens is None:
-        return []
+        return None
     lists: list[tuple[list[tuple[str | None, list[list[str]]]], str]] = []
     and_or: list[tuple[str | None, list[list[str]]]] = []
     pipeline: list[list[str]] = [[]]
@@ -1019,6 +1031,11 @@ def _command_lists(text: str) -> list[tuple[list[tuple[str | None, list[list[str
             else:
                 op_before = token.text
     return lists
+
+
+def _named(words: list[str]) -> list[str]:
+    """The words of a simple command from its command name on, after any leading NAME=value assignments."""
+    return words[next((i for i, w in enumerate(words) if not _ASSIGNMENT.match(w)), len(words)):]
 
 
 def _command_words(words: list[str]) -> list[str]:
@@ -1068,47 +1085,85 @@ def _apt_get(words: list[str]) -> str | None:
     return sub
 
 
-def _errexit(and_or: list[tuple[str | None, list[list[str]]]], current: bool) -> bool:
-    """Whether set -e is on after a command list that is one `set` command; otherwise unchanged."""
-    if len(and_or) != 1 or len(and_or[0][1]) != 1:
-        return current
-    words = and_or[0][1][0]
-    if not words or words[0] != "set":
-        return current
-    on = current
-    for i, word in enumerate(words[1:], 1):
-        if word in ("-o", "+o") and words[i + 1:i + 2] == ["errexit"]:
-            on = word == "-o"
-        elif re.fullmatch(r"[-+][a-zA-Z]+", word) and "e" in word:
+def _errexit(words: list[str], on: bool) -> bool:
+    """Whether set -e is on after the `set` command with these words, when it was `on` before.
+
+    Options end at --, at - and at the first positional parameter: set -- -e only sets $1.
+    """
+    i = 1
+    while i < len(words) and re.fullmatch(r"[-+][a-zA-Z]+", words[i]):
+        word = words[i]
+        if "e" in word[1:]:
             on = word[0] == "-"
+        if "o" in word[1:]:
+            i += 1
+            if words[i:i + 1] == ["errexit"]:
+                on = word[0] == "-"
+        i += 1
     return on
 
 
-def _refreshes(run: str) -> bool:
-    """A RUN step that runs a real apt-get upgrade or dist-upgrade only once a real apt-get update has succeeded.
+def _exit_statuses(words: list[str], status: int) -> set[int]:
+    """The statuses (0, or 1 for any failure) the shell can leave with on `exit` or `return` with these words."""
+    if len(words) == 1:
+        return {status}
+    if words[1].isdigit():
+        return {int(int(words[1]) % 256 != 0)}
+    return {0, 1}
 
-    apt-get must be the command run, not a word of another command (echo apt-get update). The upgrade counts when
-    every pipeline before it in its && / || list is joined by && and one of them is the update, or when an earlier
-    command list was the update alone under set -e. With sh's default (no -e), a failed update before ; or a newline
-    still runs the upgrade, on the base layer's stale package lists; || runs it exactly when the update failed.
-    Every command of a pipeline runs, but its status is its last command's, so an update counts only there.
+
+def _refreshes(run: str) -> bool:
+    """A RUN step that, whenever it exits 0, has run a real apt-get upgrade or dist-upgrade after a real apt-get update
+    succeeded.
+
+    apt-get must be the command run, not a word of another command (echo apt-get update). The step is followed on
+    every path its commands can take. Any command may fail or succeed (true, : and false have a fixed status); &&
+    runs the next pipeline only after a success and || only after a failure; a skipped pipeline leaves the status as
+    it was; the step exits with the status of the last pipeline run. So an upgrade that a failed update, or any other
+    earlier status in its list, can skip counts only if the step then exits nonzero: an earlier good update does not
+    make up for it. set -e exits on a failure of the last pipeline of a list only; set, exit, return and exec act as
+    in the shell. Every command of a pipeline runs, but its status is its last command's, so an update counts only
+    there. A step this cannot read (see _UNREAD_COMMANDS and _shell_tokens) does not count.
     """
-    updated = errexit = False
-    for and_or, separator in _command_lists(run):
-        chain_updated = updated
-        chained = True
-        for op_before, pipeline in and_or:
-            chained = chained and op_before != "||"
-            upgrades = any(_apt_get(words) in ("upgrade", "dist-upgrade") for words in pipeline)
-            if upgrades and separator != "&" and (updated or (chained and chain_updated)):
-                return True
-            chain_updated |= chained and _apt_get(pipeline[-1]) == "update"
+    lists = _command_lists(run)
+    if lists is None or any(_named(words)[:1] and _named(words)[0] in _UNREAD_COMMANDS
+                            for and_or, _ in lists for _, pipeline in and_or for words in pipeline):
+        return False
+    # A path is (status, errexit, updated, upgraded); `left` holds (status, upgraded) of each path that exited early.
+    paths = {(0, False, False, False)}
+    left: set[tuple[int, bool]] = set()
+    for and_or, separator in lists:
         if separator == "&":
+            # A background list runs in a subshell the step does not wait for; the shell goes on with status 0.
+            paths = {(0, errexit, updated, upgraded) for _, errexit, updated, upgraded in paths}
             continue
-        alone = and_or[0][1] if len(and_or) == 1 and len(and_or[0][1]) == 1 else None
-        updated |= errexit and alone is not None and _apt_get(alone[0]) == "update"
-        errexit = _errexit(and_or, errexit)
-    return False
+        for index, (op_before, pipeline) in enumerate(and_or):
+            last = index == len(and_or) - 1
+            # A builtin changes the shell only as a pipeline of its own; in a longer one it runs in a subshell.
+            named = _named(pipeline[0]) if len(pipeline) == 1 else []
+            name = named[0] if named else None
+            after = set()
+            for state in paths:
+                status, errexit, updated, upgraded = state
+                if op_before is not None and (op_before == "&&") != (status == 0):
+                    after.add(state)
+                elif name == "set":
+                    after.add((0, _errexit(named, errexit), updated, upgraded))
+                elif name in ("exit", "return"):
+                    left |= {(code, upgraded) for code in _exit_statuses(named, status)}
+                elif name == "exec" and len(named) > 1:
+                    left |= {(0, upgraded), (1, upgraded)}
+                else:
+                    upgraded |= updated and any(_apt_get(words) in ("upgrade", "dist-upgrade") for words in pipeline)
+                    update_ok = _apt_get(pipeline[-1]) == "update"
+                    for code in _STATUSES.get((_named(pipeline[-1]) or [""])[0], (0, 1)):
+                        if code and errexit and last:
+                            left.add((code, upgraded))
+                        else:
+                            after.add((code, errexit, updated or (code == 0 and update_ok), upgraded))
+            paths = after
+    ends = left | {(status, upgraded) for status, _, _, upgraded in paths}
+    return any(status == 0 for status, _ in ends) and all(upgraded for status, upgraded in ends if status == 0)
 
 
 def _shipped_stage_runs(text: str) -> list[str]:

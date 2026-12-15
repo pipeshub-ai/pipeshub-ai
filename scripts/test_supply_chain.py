@@ -862,17 +862,69 @@ class TestShippedImagesRefreshDebianPackages(SupplyChainCase):
                     "apt-get update || true && apt-get upgrade -y", "apt-get update; apt-get upgrade -y",
                     "apt-get update && apt-get upgrade -y &",
                     "apt-get update | tee /tmp/log && apt-get upgrade -y", "set -e; apt-get update && true; apt-get upgrade -y",
-                    "set -e; set +e; apt-get update; apt-get upgrade -y", "set -e && apt-get update; apt-get upgrade -y"):
+                    "set -e; set +e; apt-get update; apt-get upgrade -y", "set -e; apt-get update || true; apt-get upgrade -y",
+                    "set -e; set +e && true; apt-get update; apt-get upgrade -y",
+                    "set -e; true && set +o errexit; apt-get update; apt-get upgrade -y"):
             with self.subTest(run=run):
                 self.assertFalse(self.refreshes(run))
         self.assertFalse(sc._refreshes("apt-get update\napt-get upgrade -y"), "a newline separates like ;")
         self.assertTrue(sc._refreshes("set -e\napt-get update\napt-get upgrade -y"))
 
+    def test_an_upgrade_the_shell_can_skip_while_the_step_succeeds_fails(self) -> None:
+        # An earlier good update does not help when the upgrade's own list can pass over it and the step still exits 0.
+        for run in ("set -o errexit; apt-get update; true || apt-get upgrade -y",
+                    "set -e; apt-get update; true || apt-get dist-upgrade -y",
+                    "set -e; apt-get update; apt-get install -y curl || apt-get upgrade -y",
+                    "set -e; apt-get update; false && apt-get upgrade -y; true",
+                    "false && apt-get update && apt-get upgrade -y; true",
+                    "apt-get install -y curl && apt-get update && apt-get upgrade -y; true",
+                    "apt-get update && apt-get upgrade -y; true",
+                    "apt-get update && apt-get upgrade -y; rm -rf /var/lib/apt/lists/*",
+                    "apt-get update && apt-get upgrade -y || true",
+                    "set -e; apt-get update; exit 0; apt-get upgrade -y",
+                    "apt-get update || exit 0; apt-get upgrade -y",
+                    "set -e; apt-get update; exec true; apt-get upgrade -y"):
+            with self.subTest(run=run):
+                self.assertFalse(self.refreshes(run))
+
+    def test_set_e_counts_only_as_an_option(self) -> None:
+        for run in ("set -- -e; apt-get update; apt-get upgrade -y", "set -x -- -e; apt-get update; apt-get upgrade -y",
+                    "set foo -e; apt-get update; apt-get upgrade -y", "set - -e; apt-get update; apt-get upgrade -y",
+                    "set -- -o errexit; apt-get update; apt-get upgrade -y",
+                    "set -e | true; apt-get update; apt-get upgrade -y"):
+            with self.subTest(run=run):
+                self.assertFalse(self.refreshes(run))
+
+    def test_a_step_with_shell_syntax_the_rule_does_not_read_fails(self) -> None:
+        # Here-document bodies, subshells, command substitutions, compound commands, traps, aliases and eval are not
+        # followed, so a step that uses them does not count, rather than be read as a plain list of commands.
+        for run in ("cat <<'EOF'\napt-get update && apt-get upgrade -y\nEOF", "cat <<EOF\napt-get update && apt-get upgrade -y\nEOF",
+                    "cat <<-EOF\napt-get update && apt-get upgrade -y\nEOF",
+                    "if false; then\napt-get update && apt-get upgrade -y\nfi",
+                    "while false; do apt-get update && apt-get upgrade -y; done",
+                    "(true; apt-get update && apt-get upgrade -y) || true",
+                    "{ true; apt-get update && apt-get upgrade -y; } || true",
+                    "echo $(true; apt-get update && apt-get upgrade -y)",
+                    'echo "$(true; apt-get update && apt-get upgrade -y)"',
+                    "echo `true; apt-get update && apt-get upgrade -y`",
+                    "! apt-get update && apt-get upgrade -y",
+                    "trap 'exit 0' EXIT; apt-get update && apt-get upgrade -y",
+                    "alias apt-get=true\napt-get update && apt-get upgrade -y",
+                    "eval 'exit 0'; apt-get update && apt-get upgrade -y",
+                    "f() { :; }; apt-get update && apt-get upgrade -y"):
+            with self.subTest(run=run):
+                self.assertFalse(sc._refreshes(run))
+
     def test_an_upgrade_after_the_update_under_set_e_or_with_a_guard_after_it_passes(self) -> None:
         for run in ("set -eux; apt-get update; apt-get upgrade -y", "set -euo pipefail; apt-get update; apt-get upgrade -y",
-                    "set -o errexit; apt-get update; true || apt-get upgrade -y",
-                    "apt-get update && apt-get upgrade -y || exit 1", "apt-get update && apt-get upgrade -y | tee /tmp/log",
-                    "apt-get update && apt-get upgrade -y; rm -rf /var/lib/apt/lists/*"):
+                    "set -o errexit; apt-get update; apt-get upgrade -y",
+                    "set -e && apt-get update; apt-get upgrade -y", "set -e; true && apt-get update; apt-get upgrade -y",
+                    "set -e -- x; apt-get update; apt-get upgrade -y",
+                    "set -e; apt-get update; apt-get upgrade -y; true", "set -e; apt-get update; apt-get upgrade -y || true",
+                    "apt-get update && apt-get upgrade -y || exit 1", "apt-get update && apt-get upgrade -y || exit",
+                    "apt-get update || exit 1; apt-get upgrade -y", "apt-get update && apt-get upgrade -y | tee /tmp/log",
+                    "apt-get update && apt-get upgrade -y && rm -rf /var/lib/apt/lists/*",
+                    "apt-get update && echo 'echo $(x) `y`' && apt-get upgrade -y"):
             with self.subTest(run=run):
                 self.assertTrue(self.refreshes(run))
 
