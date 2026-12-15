@@ -317,16 +317,20 @@ from app.utils.logger import create_logger
 from app.utils.logging_fields import log_once
 from app.utils.not_indexed import not_indexed_note
 from app.utils.oauth_config import (
+    CREDENTIAL_REENTRY_MESSAGE,
     OAUTH_APP_OWNER_FIELD,
+    OAUTH_DESTINATION_KEYS,
     SALESFORCE_INSTANCE_URL_ERROR,
     SALESFORCE_LOGIN_URL_ERROR,
     check_oauth_url_settings,
     check_salesforce_login_url_setting,
     extract_oauth_error_message,
     get_oauth_config,
+    kept_secret_follows_new_address,
     oauth_app_owner,
     oauth_app_usable_by,
     pin_oauth_urls,
+    reuses_secret_for_new_destination,
     validate_oauth_destinations,
 )
 from app.utils.oauth_errors import authorization_error_class, authorization_error_code
@@ -1727,6 +1731,25 @@ def _without_masked_secrets(auth: dict[str, Any], secret_auth_fields: frozenset[
         for key, value in auth.items()
         if not (key in secret_auth_fields and value == REDACTED_PLACEHOLDER)
     }
+
+
+async def _auth_schema_fields(connector_registry: ConnectorRegistry, connector_type: str) -> list[Any]:
+    """Every auth field the connector's registry schemas declare."""
+    metadata = await connector_registry.get_connector_metadata(connector_type)
+    schemas = ((metadata.get(OAuthConfigKeys.CONFIG) or {}).get(OAuthConfigKeys.AUTH) or {}).get("schemas") if isinstance(metadata, dict) else None
+    return [
+        field
+        for schema in (schemas.values() if isinstance(schemas, dict) else [])
+        for field in (schema.get("fields") if isinstance(schema, dict) else None) or []
+    ]
+
+
+def _refuse_kept_secret_for_new_address(
+    sent_auth: dict[str, Any], stored_auth: dict[str, Any] | None, secret_auth_fields: frozenset[str], fields: list[Any],
+) -> None:
+    """400 when a save keeps a stored secret (sent back masked) while it moves the server."""
+    if kept_secret_follows_new_address(sent_auth, stored_auth, secret_auth_fields, fields):
+        raise HTTPException(status_code=HttpStatusCode.BAD_REQUEST.value, detail=CREDENTIAL_REENTRY_MESSAGE)
 
 
 def _require_auth_is_object(auth: object, *, allow_null: bool = False) -> None:
@@ -4406,11 +4429,14 @@ def _app_org(doc: dict[str, Any] | None, fallback_org_id: str | None) -> str | N
 async def _connector_schedule_state(
     connector_id: str,
     graph_provider: IGraphDBProvider,
-    config_service: ConfigurationService,
+    config_for_org: Callable[[str | None], Any],
     fallback_org_id: str | None,
     logger: logging.Logger,
 ) -> dict[str, Any]:
     """What decides one connector's schedule, for a caller that must not read a gap as "sync is off".
+
+    ``config_for_org`` gives the settings store as the connector's own org sees it: the caller is a
+    cross-org service whose token names no real org.
 
     ``missing``: no such connector. ``deleting``: it is being deleted. ``unreadable``: its settings
     could not be read, so the caller keeps the schedule it has and asks again later.
@@ -4431,17 +4457,18 @@ async def _connector_schedule_state(
         except Exception as e:
             log_failure(logger, "connector.route.failed", e, include_error_text=False, op="schedule_state_org", connector_id=connector_id)
             return {"connectorId": connector_id, "unreadable": True}
+    org_id = org_id or fallback_org_id
     item: dict[str, Any] = {
         "connectorId": connector_id,
         "type": doc.get("type"),
-        "orgId": org_id or fallback_org_id,
+        "orgId": org_id,
         "ownerUserId": doc.get("createdBy"),
         "isActive": bool(doc.get("isActive")),
         "deleting": doc.get("status") == APP_STATUS_DELETING,
     }
     try:
         # Raising, and uncached: a store error otherwise reads as no settings, which removes the schedule.
-        config = await config_service.get_config(
+        config = await config_for_org(org_id).get_config(
             _get_config_path_for_instance(connector_id), use_cache=False, raise_on_error=True,
         )
     except Exception as e:
@@ -4572,7 +4599,10 @@ async def get_all_scheduled_connector_instances_internal(
     container = request.app.container
     logger = container.logger()
     graph_provider = request.app.state.graph_provider
-    config_service = container.config_service()
+
+    def config_for_org(org_id: str | None) -> Any:  # noqa: ANN401
+        # Settings are stored per org; the caller's token names none, so each connector is read in its own.
+        return resolve_config_service(container, org_id)
 
     try:
         if isinstance(connector_ids, str):
@@ -4584,7 +4614,7 @@ async def get_all_scheduled_connector_instances_internal(
                 # Only for app docs written before orgId was stored on them.
                 fallback_org_id = (organisation[0].get("_key") or organisation[0].get("id")) if organisation else None
                 items = [
-                    await _connector_schedule_state(cid, graph_provider, config_service, fallback_org_id, logger)
+                    await _connector_schedule_state(cid, graph_provider, config_for_org, fallback_org_id, logger)
                     for cid in ids
                 ]
             return {"success": True, "items": items, "hasMore": False}
@@ -4602,15 +4632,16 @@ async def get_all_scheduled_connector_instances_internal(
         config_batch_size = _INTERNAL_ALL_SCHEDULED_BATCH_SIZE
         for batch_start in range(0, len(candidates), config_batch_size):
             batch = candidates[batch_start:batch_start + config_batch_size]
+            orgs = [c["orgId"] for c in batch]
             sync_blocks = await asyncio.gather(
                 *(
                     _fetch_connector_sync_block(
-                        c["connectorId"], config_service, logger,
+                        c["connectorId"], config_for_org(org), logger,
                     )
-                    for c in batch
+                    for c, org in zip(batch, orgs)
                 ),
             )
-            for candidate, (sync, read_failed) in zip(batch, sync_blocks):
+            for candidate, org, (sync, read_failed) in zip(batch, orgs, sync_blocks):
                 cid = candidate["connectorId"]
                 if read_failed:
                     partial = True
@@ -4631,7 +4662,7 @@ async def get_all_scheduled_connector_instances_internal(
                 items.append({
                     "connectorId": candidate["connectorId"],
                     "type": candidate["connectorType"],
-                    "orgId": candidate["orgId"],
+                    "orgId": org,
                     "ownerUserId": candidate["createdBy"],
                     "isActive": True,
                     "sync": sync,
@@ -5410,6 +5441,8 @@ async def _full_save_oauth_app(
         return values
 
     sent = _values(incoming_auth)
+    # What the request typed: a secret sent back as the mask is not retyped.
+    typed = {name: value for name, value in sent.items() if value != REDACTED_PLACEHOLDER}
     stored = _values(stored_auth)
     named_app_id = incoming_auth.get(OAuthConfigKeys.OAUTH_CONFIG_ID)
     current_app_id = named_app_id or stored_auth.get(OAuthConfigKeys.OAUTH_CONFIG_ID)
@@ -5438,6 +5471,10 @@ async def _full_save_oauth_app(
             )
         # Values the request did not change come from the linked app, when it still exists.
         unchanged = app_values if current_app else stored
+        if reuses_secret_for_new_destination(
+            typed, unchanged, {k: (current_app or {}).get(k) for k in OAUTH_DESTINATION_KEYS}
+        ):
+            raise HTTPException(status_code=HttpStatusCode.BAD_REQUEST.value, detail=CREDENTIAL_REENTRY_MESSAGE)
     else:
         if not sent:
             return None
@@ -5462,7 +5499,10 @@ async def _full_save_oauth_app(
 
     if named_app_id:
         # Only what changed, so a value echoed from an older copy cannot reach a shared app.
-        app_auth: dict[str, Any] = {**changed, OAuthConfigKeys.OAUTH_CONFIG_ID: named_app_id}
+        # A secret typed again equals the app's, so it is not in `changed`, but the app's own
+        # save must still see it was typed.
+        retyped = {name: typed[name] for name in secret_fields if name in typed}
+        app_auth: dict[str, Any] = {**changed, **retyped, OAuthConfigKeys.OAUTH_CONFIG_ID: named_app_id}
         if AuthFieldKeys.CLIENT_ID in changed:
             # A new client ID goes with the secret sent for it, even one equal to the old secret.
             app_auth.update({name: sent[name] for name in secret_fields if name in sent})
@@ -6609,6 +6649,10 @@ async def update_connector_instance_auth_config(
         _reject_auth_the_connector_refuses(
             connector_type, auth_config_raw, _auth_section(cast(object, existing_config)), instance.get("authType"),
         )
+        _refuse_kept_secret_for_new_address(
+            auth_config_raw, _auth_section(cast(object, existing_config)), secret_auth_fields,
+            await _auth_schema_fields(connector_registry, connector_type),
+        )
 
         # Auto-create or update OAuth config if OAuth fields are provided and user is admin
         # This happens when admin updates connector auth with OAuth credentials directly
@@ -7083,6 +7127,10 @@ async def update_connector_instance_config(
         # connector on every save.
         _incoming_auth = body.get("auth")
         _stored_auth = (existing_config or {}).get("auth") or {}
+        if isinstance(_incoming_auth, dict):
+            _refuse_kept_secret_for_new_address(
+                _incoming_auth, _stored_auth, secret_auth_fields, await _auth_schema_fields(connector_registry, connector_type)
+            )
         # A linked connector keeps no copy of its app's secrets, so a secret sent back in
         # full has nothing here to differ from; one that changes the app is caught when
         # the app is written below. A secret still stored on the connector does count.
@@ -10435,10 +10483,8 @@ async def check_connector_connection(connector_type: str, request: Request) -> d
     auth_type = body.get("authType")
     if isinstance(auth_type, str) and auth_type and "authType" not in auth:
         auth = {**auth, "authType": auth_type}
-    auth = _without_masked_secrets(
-        _without_server_set_auth_fields(auth),
-        await _secret_auth_field_names(connector_registry, connector_type),
-    )
+    secret_auth_fields = await _secret_auth_field_names(connector_registry, connector_type)
+    auth = _without_masked_secrets(_without_server_set_auth_fields(auth), secret_auth_fields)
 
     connector_id = body.get("connectorId")
     stored_auth: dict[str, Any] | None = None
@@ -10460,6 +10506,10 @@ async def check_connector_connection(connector_type: str, request: Request) -> d
         fixed_type = instance.get("authType") or stored_auth.get("authType")
         if fixed_type:
             auth = {**auth, "authType": fixed_type}
+    if kept_secret_follows_new_address(
+        auth, stored_auth, secret_auth_fields, await _auth_schema_fields(connector_registry, connector_type)
+    ):
+        return ConnectionCheckResult(success=False, message=CREDENTIAL_REENTRY_MESSAGE).model_dump()
     # The save would refuse these settings anyway; the form says why before it tries.
     problem = _auth_save_problem(connector_type, auth, stored_auth)
     if problem:
@@ -11047,6 +11097,14 @@ async def _create_or_update_oauth_config(
                 # Update the config with new credentials from form
                 if OAuthConfigKeys.CONFIG not in oauth_cfg:
                     oauth_cfg[OAuthConfigKeys.CONFIG] = {}
+
+                typed = {n: _oauth_field_value(auth_config, n) for n in oauth_field_names}
+                if reuses_secret_for_new_destination(
+                    {k: v for k, v in typed.items() if v is not None},
+                    oauth_cfg[OAuthConfigKeys.CONFIG],
+                    {k: oauth_cfg.get(k) for k in OAUTH_DESTINATION_KEYS},
+                ):
+                    raise HTTPException(status_code=HttpStatusCode.BAD_REQUEST.value, detail=CREDENTIAL_REENTRY_MESSAGE)
 
                 # Update all OAuth credential fields dynamically from auth_config
                 # This allows overriding existing OAuth config credentials
@@ -11705,6 +11763,10 @@ async def update_oauth_config(
         if new_config:
             existing_cfg = oauth_config.get(OAuthConfigKeys.CONFIG, {}) or {}
             cleaned = strip_redacted_fields(new_config)
+            if reuses_secret_for_new_destination(
+                cleaned, existing_cfg, {k: oauth_config.get(k) for k in OAUTH_DESTINATION_KEYS}
+            ):
+                raise HTTPException(status_code=HttpStatusCode.BAD_REQUEST.value, detail=CREDENTIAL_REENTRY_MESSAGE)
             merged = {**existing_cfg, **cleaned}
             _check_oauth_app_urls(connector_type, merged)
             oauth_config[OAuthConfigKeys.CONFIG] = merged

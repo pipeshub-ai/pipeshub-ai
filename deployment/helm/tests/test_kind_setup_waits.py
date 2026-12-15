@@ -26,7 +26,10 @@ SCRIPT = HELM_DIR / "local-setup-kind-cluster.sh"
 LIB = HELM_DIR / "scripts" / "wait-for-release.sh"
 RELEASE = "pipeshub-ai"
 NAMESPACE = "pipeshub-local"
-STORES = {"mongodb", "redis-master", "kafka", "zookeeper", "neo4j", "qdrant"}
+# Stores every local install has; Kafka and ZooKeeper exist only when the chart is told to use Kafka
+# (the preset's broker is Redis Streams, which runs on the Redis store above).
+BASE_STORES = {"mongodb", "redis-master", "neo4j", "qdrant"}
+KAFKA_STORES = {"kafka", "zookeeper"}
 
 SECRETS = [
     "--set", "secretKey=x", "--set", "mongodb.auth.rootPassword=x",
@@ -100,24 +103,29 @@ class KindSetupWaits(unittest.TestCase):
             calls = (tmp_dir / "calls").read_text().splitlines()
         return proc.returncode, calls, proc.stderr
 
-    def assert_waits_for_stores(self, docs: list[dict]) -> None:
+    def assert_waits_for_stores(self, docs: list[dict], stores: set[str]) -> None:
         code, calls, err = self.run_section(docs)
         self.assertEqual(code, 0, f"the wait step failed:\n{err}")
         waited = {c.split()[2] for c in calls if c.startswith("rollout status")}
         expected_stores = {f"{d['kind'].lower()}/{d['metadata']['name']}" for d in docs
                            if d["kind"] in ("Deployment", "StatefulSet")
-                           and d["metadata"]["name"].removeprefix(f"{RELEASE}-") in STORES}
-        self.assertEqual({t.split("/")[1].removeprefix(f"{RELEASE}-") for t in expected_stores}, STORES,
-                         "the chart no longer renders every store this test knows about")
+                           and d["metadata"]["name"].removeprefix(f"{RELEASE}-") in BASE_STORES | KAFKA_STORES}
+        self.assertEqual({t.split("/")[1].removeprefix(f"{RELEASE}-") for t in expected_stores}, stores,
+                         "the chart renders a different set of stores than this broker should")
         self.assertTrue(expected_stores <= waited, f"stores not waited for: {sorted(expected_stores - waited)}")
         self.assertNotIn(f"deployment/{RELEASE}", waited, "the application is deployed in the next step")
         self.assertNotIn("deployment/pipeshub-ai-parsing", waited)
 
-    def test_waits_for_every_store_the_chart_renders(self) -> None:
-        self.assert_waits_for_stores(render())
+    def test_the_preset_waits_for_every_store_and_none_for_kafka(self) -> None:
+        self.assert_waits_for_stores(render(), BASE_STORES)
+
+    def test_kafka_broker_also_waits_for_kafka_and_zookeeper(self) -> None:
+        self.assert_waits_for_stores(render("--set", "messageBroker.type=kafka"), BASE_STORES | KAFKA_STORES)
 
     def test_parsing_pool_is_left_to_the_app_step(self) -> None:
-        self.assert_waits_for_stores(render("--set", "parsing.enabled=true"))
+        self.assert_waits_for_stores(
+            render("--set", "parsing.enabled=true", "--set", "config.internalRoutesPublicAccess=log"), BASE_STORES
+        )
 
     def test_a_listing_failure_stops_the_install(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

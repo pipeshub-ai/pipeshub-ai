@@ -31,7 +31,7 @@ import httpx
 from gitlab import Gitlab
 from gitlab.exceptions import GitlabError
 
-from app.sources.client.gitlab.gitlab import GitLabResponse
+from app.sources.client.gitlab.gitlab import GitLabResponse, read_rate_limit_headers
 from app.sources.client.http.address_guard import guarded_async_client
 
 if TYPE_CHECKING:
@@ -1199,12 +1199,17 @@ class GitLabDataSource:
                 },
             )
             resp.raise_for_status()
-            return GitLabResponse(success=True, data=resp.content)
+            signal = read_rate_limit_headers(resp.status_code, resp.headers)
+            return GitLabResponse(
+                success=True, data=resp.content,
+                rate_limit_remaining=signal.remaining, rate_limit_reset_in=signal.reset_in,
+            )
         except httpx.HTTPStatusError as e:
-            retry_after = e.response.headers.get("Retry-After")
+            signal = read_rate_limit_headers(e.response.status_code, e.response.headers)
             return GitLabResponse(
                 success=False, error=f"{type(e).__name__}: {e}", status_code=e.response.status_code,
-                retry_after=float(retry_after) if retry_after and retry_after.isdigit() else None,
+                retry_after=signal.wait,
+                rate_limit_remaining=signal.remaining, rate_limit_reset_in=signal.reset_in,
             )
         except Exception as e:
             return GitLabResponse(success=False, error=f"{type(e).__name__}: {e}", status_code=_status_of(e))

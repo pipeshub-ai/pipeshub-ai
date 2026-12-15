@@ -81,6 +81,13 @@ class TestDecisions(unittest.TestCase):
             with self.subTest(path=path):
                 self.assertTrue({"node_unit", "python_unit"} <= runs(path))
 
+    def test_the_local_mount_path_tables_run_both_the_node_and_the_python_reader(self) -> None:
+        # local-mount-path.test.ts (Node) and test_storage_search_mount_root.py (Python) read the same two tables.
+        for name in ("local-mount-path.cases.json", "local-mount-path.generated.json"):
+            with self.subTest(name=name):
+                checks = runs(f"backend/nodejs/apps/tests/modules/storage/providers/{name}")
+                self.assertTrue({"node_unit", "python_unit"} <= checks)
+
     def test_a_migration_revision_runs_the_node_epoch_tests(self) -> None:
         checks = runs("backend/db/versions/conversation/0012_temporary_chat.py")
         self.assertIn("node_unit", checks)
@@ -894,6 +901,49 @@ def _shards_executing_each_file() -> dict[Path, set[str]]:
             executing[path] |= runs_on
     _EXECUTING.update(executing)
     return _EXECUTING
+
+class TestLoadtestJob(unittest.TestCase):
+    """The load-test harness's tests run on a pull request that changes the harness."""
+
+    def test_loadtest_output(self) -> None:
+        self.assertIn("loadtest", runs("loadtest/lt/soak.py"))
+        self.assertIn("loadtest", runs("loadtest/tests/test_series.py"))
+        for path in (
+            "backend/python/requirements/tools.lock",
+            "backend/python/requirements/build.lock",
+            "deployment/process_monitor.sh",
+            "scripts/assert_no_skips.py",
+        ):
+            self.assertIn("loadtest", runs(path), path)
+        self.assertNotIn("loadtest", runs("docs/logging.md"))
+        self.assertNotIn("loadtest", runs("backend/nodejs/apps/src/libs/errors/backend-error.ts"))
+
+    def test_main_workflow_runs_the_job_the_way_the_other_guarded_jobs_do(self) -> None:
+        workflow = _workflow("main.yml")
+        job = workflow["jobs"]["loadtest-tests"]
+        self.assertEqual(job["if"], "needs.changes.outputs.loadtest == 'true'")
+        self.assertEqual(workflow["jobs"]["changes"]["outputs"]["loadtest"], "${{ steps.changes.outputs.loadtest }}")
+        steps = "\n".join(str(step.get("run", "")) for step in job["steps"])
+        # The install goes through the hashed tools lock, not a bare pip install (supply_chain.py PY-INSTALL).
+        self.assertIn("PYTHON=python3 backend/python/requirements/install.sh tools", steps)
+        self.assertNotIn("pip install", steps)
+        # The case list is written before the run and compared after it; no count is pinned.
+        self.assertIn("assert_no_skips.py --collect", steps)
+        self.assertIn("--collected", steps)
+        default = [str(st.get("run", "")) for st in job["steps"] if "loadtest.collected" in str(st.get("run", ""))]
+        self.assertTrue(default and not any("--min-tests" in run for run in default), "no count is pinned on the default step")
+        self.assertIn("-m 'not docker'", steps)
+        self.assertTrue(any(step.get("env", {}).get("LT_SOAK_LIVE") == "1" for step in job["steps"]))
+
+    def test_the_action_lists_the_output(self) -> None:
+        action = yaml.safe_load((ROOT / ".github/actions/pr-changes/action.yml").read_text())
+        self.assertIn("loadtest", action["outputs"])
+
+    def test_verify_lists_the_suite_without_docker(self) -> None:
+        text = (ROOT / "scripts" / "verify.sh").read_text()
+        self.assertIn('run python "load-test harness tests"', text)
+        self.assertIn("-m 'not docker'", text)
+
 
 if __name__ == "__main__":
     unittest.main()
