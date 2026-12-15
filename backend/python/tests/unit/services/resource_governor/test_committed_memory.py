@@ -614,26 +614,29 @@ def test_a_replacement_that_holds_its_size_at_once_is_read_at_its_declared_size_
     assert max(ratios) < MAX_COMMITTED_RATIO
 
 
-def test_memory_another_process_freed_and_took_back_is_not_read_as_the_records() -> None:
+def test_memory_another_process_freed_and_took_back_while_records_are_open_stays_off_the_base_until_none_is() -> None:
+    """The records have had their whole horizon, and 2 GiB goes and comes back. The reading does not say whose the rise is (a record that
+    outgrew the learned ratio rises the same way), so it stays off the base while a record is open, and the ratio errs high within its
+    bound. Once none is open the base is the reading again."""
     ledger = _sized_at(2.0, records=2, base=4.0)
     held = 4.0 + 2 * DECLARED[HEAVY] * 2.0
     ledger.observe(_snap(held - 2.0), 105.0)  # another process lets 2 GiB go
     assert ledger._holds_bytes(105.0) == int(2.0 * GIB)
     ledger.observe(_snap(held), 120.0)  # and takes it back
     assert ledger._holds_bytes(120.0) == 0
-    assert ledger._base == pytest.approx(4.0 * GIB, abs=2)
-    assert ledger.ratio == pytest.approx(2.0, rel=0.01)
-    ledger.observe(_snap(held), 135.0)
-    assert ledger.ratio == pytest.approx(2.0, rel=0.01)
+    assert ledger._base == pytest.approx(2.0 * GIB, abs=2)
+    assert 2.0 < ledger.ratio <= MAX_COMMITTED_RATIO
+    ledger.settle(HEAVY, 1, 130.0, released=True)
+    ledger.settle(HEAVY, 2, 130.0, released=True)
+    ledger.observe(_snap(4.0), 135.0)
+    assert ledger._base == 4 * GIB
 
 
-@pytest.mark.parametrize(("fall_at", "back_at", "withheld"), [(45.0, 60.0, 0.3), (75.0, 90.0, 0.1)])
-def test_memory_taken_back_while_the_records_are_still_due_stays_off_the_base_while_they_are_open(
-    fall_at: float, back_at: float, withheld: float,
-) -> None:
-    """Ratio 2.0, base 4 GiB, two heavy records still inside their horizon: 2 GiB goes and comes back 15 s later. The records may be due
-    some of that rise, so it is withheld from the base. Time alone does not give it back: it stays off the base, and the ratio errs high,
-    until no record is open (then the base is reset)."""
+@pytest.mark.parametrize(("fall_at", "back_at"), [(45.0, 60.0), (75.0, 90.0)])
+def test_memory_taken_back_while_the_records_are_still_due_stays_off_the_base_while_they_are_open(fall_at: float, back_at: float) -> None:
+    """Ratio 2.0, base 4 GiB, two heavy records still inside their horizon: 2 GiB goes and comes back 15 s later. The records may own any
+    part of that rise, so none of it goes back on the base. Time alone does not give it back: it stays off the base, and the ratio errs
+    high, until no record is open (then the base is reset)."""
     ledger = _ledger(first=4.0)
     for key in (1, 2):
         ledger.reserve(HEAVY, key, 0.0)
@@ -645,10 +648,10 @@ def test_memory_taken_back_while_the_records_are_still_due_stays_off_the_base_wh
     assert ledger._base == pytest.approx(2.0 * GIB, abs=2)
     ledger.observe(_snap(held), back_at)  # and takes it back, with part of the rise possibly the records'
     assert ledger._holds_bytes(back_at) == 0
-    assert ledger._base == pytest.approx((4.0 - withheld) * GIB, abs=2)
+    assert ledger._base == pytest.approx(2.0 * GIB, abs=2)
     for t in range(int(back_at) + 15, 300, 15):  # the reservations have decayed to nothing; the records are still open and the reading flat
         ledger.observe(_snap(held), float(t))
-    assert ledger._base == pytest.approx((4.0 - withheld) * GIB, abs=2)
+    assert ledger._base == pytest.approx(2.0 * GIB, abs=2)
     assert ledger.ratio >= 2.0
     ledger.settle(HEAVY, 1, 300.0, released=True)
     ledger.settle(HEAVY, 2, 300.0, released=True)
@@ -673,6 +676,24 @@ def test_memory_that_stays_freed_while_the_records_ramp_is_not_given_to_the_base
     for t in range(120, 400, 15):
         ledger.observe(_snap(2.0 + ramp * 6.0), float(t))
     assert ledger.ratio >= 5.5, ledger.ratio
+
+
+@pytest.mark.parametrize("reached", [4.0, 6.0])
+def test_memory_that_stays_freed_while_the_records_ramp_in_one_reading_is_not_given_to_the_base(reached: float) -> None:
+    """As above, but the records reach their cost in one reading. The rise is more than their reservations at the learned ratio, and
+    all of it is theirs: none of it may go on the base while they are open, or the ratio settles below what they hold."""
+    ledger = _ledger(first=4.0)
+    for key in (1, 2):
+        ledger.reserve(HEAVY, key, 0.0)
+    ledger._sized = True
+    ledger._ratio.value = 2.0
+    ramp = 2 * DECLARED[HEAVY]
+    ledger.observe(_snap(4.0 + ramp * 2.0), 30.0)
+    ledger.observe(_snap(4.0 + ramp * 2.0 - 2.0), 45.0)  # 2 GiB freed by another process, and it stays freed
+    for t in range(60, 400, 15):
+        ledger.observe(_snap(2.0 + ramp * reached), float(t))
+    assert ledger._base == pytest.approx(2.0 * GIB, abs=2)
+    assert ledger.ratio >= reached - 0.5, ledger.ratio
 
 
 def test_a_rise_the_records_admitted_since_can_explain_is_not_given_back_to_the_others() -> None:
