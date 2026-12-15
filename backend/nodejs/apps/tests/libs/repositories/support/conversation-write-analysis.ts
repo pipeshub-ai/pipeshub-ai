@@ -74,11 +74,12 @@ const TABLES = CONVERSATION_TABLES.join('|');
 
 const TABLE = `(?:"?conversation"?\\s*\\.\\s*)?"?(?:${TABLES})"?(?![\\w])`;
 /**
- * SQL that writes a conversation table: any case, optional schema, optional quotes, spread over lines. An `UPDATE`
- * counts only with its `SET`, so prose that says "update chat_sessions" is not a write. Run it on `sqlText`.
+ * SQL that writes a conversation table: any case, optional schema, optional quotes, spread over lines, any target of a
+ * `TRUNCATE` list. An `UPDATE` counts only with its `SET`, so prose that says "update chat_sessions" is not a write.
+ * Run it on `sqlText`.
  */
 export const SQL_WRITE = new RegExp(
-  `\\b(?:(?:insert\\s+into|delete\\s+from|truncate(?:\\s+table)?|merge\\s+into|copy)\\s+(?:only\\s+)?${TABLE}|update\\s+(?:only\\s+)?${TABLE}(?:\\s+(?:as\\s+)?(?!set\\b)(?:\\w+|"(?:[^"]|"")+"))?\\s+set\\b)`,
+  `\\b(?:(?:insert\\s+into|delete\\s+from|merge\\s+into|copy)\\s+(?:only\\s+)?${TABLE}|truncate(?:\\s+table)?\\s+(?:(?:only\\s+)?[\\w."]+\\s*\\*?\\s*,\\s*)*(?:only\\s+)?${TABLE}|update\\s+(?:only\\s+)?${TABLE}(?:\\s+(?:as\\s+)?(?!set\\b)(?:\\w+|"(?:[^"]|"")+"))?\\s+set\\b)`,
   'i',
 );
 /** A conversation table named in a string (a qualified `citations`, or any other table by its own name). */
@@ -88,6 +89,10 @@ const SQL_TABLE = new RegExp(`(?:"?conversation"?\\s*\\.\\s*"?(?:${TABLES})\\b)|
  * that also steps over double-quoted identifiers, so a comment marker inside a literal (`'--'`), a quote inside a
  * comment or an apostrophe inside an identifier (`"owner's"`) is read as the server reads it.
  */
+/** The dollar-quote delimiter that starts at `i`, if one does (`$1`, a parameter, is not one). */
+const dollarQuote = (text: string, i: number): string | undefined =>
+  text[i] === '$' && !/[\w$]/.test(text[i - 1] ?? '') ? /^\$(?:[A-Za-z_][A-Za-z0-9_]*)?\$/.exec(text.slice(i))?.[0] : undefined;
+
 export const sqlText = (text: string): string => {
   let out = '';
   for (let i = 0; i < text.length; ) {
@@ -105,6 +110,12 @@ export const sqlText = (text: string): string => {
       while (j < text.length && !(text[j] === '"' && text[j + 1] !== '"')) j += text[j] === '"' ? 2 : 1;
       out += text.slice(i, j + 1);
       i = j + 1;
+    } else if (dollarQuote(text, i) !== undefined) {
+      // A dollar-quoted literal (`$$…$$`, `$tag$…$tag$`): its body is skipped whole, quotes and all.
+      const tag = dollarQuote(text, i)!;
+      const end = text.indexOf(tag, i + tag.length);
+      i = end < 0 ? text.length : end + tag.length;
+      out += "''";
     } else if (text[i] === "'") {
       // A doubled quote is one quote inside the literal.
       let j = i + 1;
@@ -329,7 +340,7 @@ export class ConversationWriteAnalysis {
     if (ts.isBindingElement(node)) {
       const key = node.propertyName ?? node.name;
       const holder = node.parent.parent;
-      if (ts.isIdentifier(key) && WRITE_METHODS.has(key.text) && ts.isVariableDeclaration(holder) && holder.initializer) {
+      if ((ts.isIdentifier(key) || ts.isStringLiteralLike(key)) && WRITE_METHODS.has(key.text) && ts.isVariableDeclaration(holder) && holder.initializer) {
         const target = this.conversationTarget(holder.initializer);
         if (target !== undefined) found(`${key.text} taken off ${target}`);
       }
@@ -410,7 +421,7 @@ export class ConversationWriteAnalysis {
     if (direct !== undefined) return direct;
     if (ts.isObjectLiteralExpression(value)) {
       for (const p of value.properties) {
-        if (!ts.isPropertyAssignment(p) || !ts.isIdentifier(p.name)) continue;
+        if (!ts.isPropertyAssignment(p) || !(ts.isIdentifier(p.name) || ts.isStringLiteralLike(p.name))) continue;
         if (p.name.text === 'into' || p.name.text === 'coll') {
           const into = this.pipelineTarget(p.initializer);
           if (into !== undefined) return into;

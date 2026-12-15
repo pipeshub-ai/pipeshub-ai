@@ -5,6 +5,8 @@
  *   PG_TEST_BINS=… PG_TEST_PGBOUNCER=… PG_TEST_MIGRATE_PYTHON=… npm run test:pg-stores
  */
 import 'reflect-metadata';
+import sinon from 'sinon';
+import { Client } from 'pg';
 import { PgNotificationRepository } from '../../src/libs/repositories/notification/pg';
 import { PgOutboxRepository } from '../../src/libs/repositories/outbox/pg';
 import { PgMailLogRepository } from '../../src/libs/repositories/mail-log/pg';
@@ -97,6 +99,16 @@ for (const bin of PG_BINS.length ? PG_BINS : ['none']) {
             eraseTopicForOrg: (orgId, topic, limit) => repo.eraseTopicForOrg(orgId, topic, limit),
           },
           appendIn: (orgId, e) => inOrg(orgId, () => repo.append(e)),
+          countWrites: async (fn) => {
+            const spy = sinon.spy(Client.prototype, 'query');
+            try {
+              const out = await fn();
+              const writes = spy.getCalls().filter((c) => /^\s*(?:\/\*[^*]*\*\/\s*)?insert\b/i.test(String((c.args[0] as { text?: string } | string | undefined) && typeof c.args[0] === 'object' ? (c.args[0] as { text?: string }).text : c.args[0]))).length;
+              return { out, writes };
+            } finally {
+              spy.restore();
+            }
+          },
           uow: {
             run: <R>(
               fn: (tx: Tx) => Promise<R>,

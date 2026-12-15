@@ -3749,7 +3749,8 @@ export class PgConversationRepository
       { forUpdate: true },
       tx,
     );
-    if (row === null) return null;
+    // A deleted conversation takes no rows, whatever the caller holds (as MongoDB).
+    if (row === null || row.session.isDeleted === true) return null;
     if (write.accounted === undefined) {
       if (
         write.scope !== undefined &&
