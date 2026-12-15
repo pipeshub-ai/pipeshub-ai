@@ -92,6 +92,7 @@ class FakeStore(ResumeClaimStore):
         if marker and owed_since_ms <= marker[0]:
             return Claim.DONE
         if self._live(self.lease, connector_id):
+            self.held_marker[token] = marker[0] if marker else 0  # what the claim itself saw
             return Claim.HELD
         self.lease[connector_id] = (token, self.now + self.lease_seconds)
         if self.lose_reply:
@@ -872,6 +873,28 @@ class TestTakeover:
         assert (await b.decide("c1", owed_since_ms=OWED_ALWAYS))[0] is Claim.HELD  # b's decision sees the holder
         store.now += 1
         await a.finish(handle, StartOutcome.STARTED)  # the holder finishes while b builds its connector
+        resume = AsyncMock(return_value=StartOutcome.STARTED)
+        assert await b.wait_for_takeover("c1", resume, owed_since_ms=OWED_ALWAYS) is False
+        resume.assert_not_awaited()
+
+    async def test_the_baseline_is_what_the_held_claim_saw_not_a_read_after_it(self) -> None:
+        """A holder that finishes between the claim that saw it and the next read must not move the baseline past its
+        own marker: the waiter would then wait for a newer marker that never comes and resume over it."""
+        from app.connectors.core.sync.resume_claim import OWED_ALWAYS
+
+        store = FakeStore()
+        a, b = _claim(store), _claim(store)
+        _, holder = await a.decide("c1", owed_since_ms=OWED_ALWAYS)
+        real_claim = store.claim
+
+        async def claim_then_peer_finishes(*args, **kwargs):  # noqa: ANN002, ANN003, ANN202
+            outcome = await real_claim(*args, **kwargs)  # sees the holder, no marker yet
+            store.now += 1
+            await a.finish(holder, StartOutcome.STARTED)  # the holder's finish lands right after the claim
+            return outcome
+
+        with patch.object(store, "claim", claim_then_peer_finishes):
+            assert (await b.decide("c1", owed_since_ms=OWED_ALWAYS))[0] is Claim.HELD
         resume = AsyncMock(return_value=StartOutcome.STARTED)
         assert await b.wait_for_takeover("c1", resume, owed_since_ms=OWED_ALWAYS) is False
         resume.assert_not_awaited()

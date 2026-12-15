@@ -174,3 +174,29 @@ async def test_a_pod_clock_off_from_the_graph_writers_never_duplicates_or_strand
         assert await a.finish(uid, "a", started=True) is True
     assert await b.claim(uid, "b", covered_interrupt) is Claim.DONE
     assert await b.claim(uid, "b2", owed_interrupt) is Claim.ACQUIRED
+
+
+async def test_start_fences_beyond_the_pool_size_do_not_exhaust_it(monkeypatch, uid) -> None:
+    """The fence holds the connector's lock on one pooled connection and extends the lease on that same connection:
+    asking for more fences at once than the pool has connections must neither deadlock nor time out (a fence that took
+    a second connection while holding the first waits on the pool, which the other fences are holding)."""
+    from tests.integration.pg_runtime.conftest import URL
+
+    if not URL:
+        from tests.support.require_service import missing
+
+        missing("PG_RUNTIME_TEST_URL is not set")
+    size = 4
+    monkeypatch.setenv("PG_CORE_URL", URL)
+    monkeypatch.setenv("PG_POOLER", "none")
+    monkeypatch.setenv("PG_POOL_MAX", str(size))
+    monkeypatch.delenv("PG_LISTEN_URL", raising=False)
+    store = PgResumeClaimStore(_LOG, PgState(RuntimeDb()))
+    store.lease_seconds = 30
+    ids = [f"{uid}-{n}" for n in range(size * 3)]
+    for i in ids:
+        assert await store.claim(i, f"t-{i}", 0) is Claim.ACQUIRED
+    results = await asyncio.wait_for(
+        asyncio.gather(*[store.renew(i, f"t-{i}", owed_since_ms=1) for i in ids]), 30
+    )
+    assert results == [Renewal.OK] * len(ids)

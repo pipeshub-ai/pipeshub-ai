@@ -18,6 +18,7 @@ import pytest
 
 from app.connectors.core.factory.connector_factory import ConnectorFactory
 from app.connectors.core.sync.resume_claim import (
+    OWED_ALWAYS,
     Claim,
     ResumeClaim,
     ResumeClaimStore,
@@ -376,6 +377,23 @@ async def test_a_pod_clock_off_from_the_graph_writers_never_duplicates_or_strand
         await b.finish(h, StartOutcome.COVERED)
     assert covered is Claim.DONE, "a covered interruption is not started again"
     assert owed is Claim.ACQUIRED, "an interruption recorded after the resume began is owed"
+
+
+async def test_a_held_claim_returns_the_marker_it_saw_from_the_server(redis_config) -> None:
+    """The snapshot a takeover waiter works from is the claim's own (the Lua script reads the marker in the step that
+    answers ``held``), so a holder that finishes just afterwards cannot be taken for an older resume."""
+    config, client, created = redis_config
+    (cid,) = _ids(created, 1)
+    holder, peer = await _store(config), await _store(config)
+    assert await holder.claim(cid, "h", OWED_ALWAYS) is Claim.ACQUIRED
+    assert await peer.claim(cid, "p1", OWED_ALWAYS) is Claim.HELD
+    assert peer.held_marker.pop("p1") == 0, "no marker yet"
+    assert await holder.finish(cid, "h", started=True) is True
+    lease, done = _keys(cid)
+    marker = int(await client.get(done))
+    assert await holder.claim(cid, "h2", OWED_ALWAYS) is Claim.ACQUIRED  # a webhook connector is owed again
+    assert await peer.claim(cid, "p2", OWED_ALWAYS) is Claim.HELD
+    assert peer.held_marker.pop("p2") == marker, "the marker the claim saw, as the server stores it"
 
 
 async def test_the_heartbeat_keeps_a_slow_start_from_losing_its_lease(redis_config) -> None:

@@ -193,7 +193,8 @@ if not now or now <= 0 or now >= 4611686018427387904 then
 end
 now = string.format('%d', now)
 if redis.call('SET', KEYS[1], ARGV[1] .. ':' .. now, 'NX', 'PX', ARGV[2]) then return {'acquired', now} end
-return 'held'
+-- the marker this claim saw, in the same step: a finish that lands after it is a resume made after this decision
+return {'held', done or '0'}
 """
 # KEYS: lease, done. ARGV: token, lease ms, owed-since ms ('' to renew only). With an owed-since a marker that covers it
 # is answered 2 (the lease is still ours and left as it is), in the same step that checks the token: the start fence.
@@ -293,6 +294,7 @@ class ResumeClaimStore:
         self._ns = f"{namespace}:" if namespace else ""
         self._closer = closer
         self._acquired_at: dict[str, int] = {}  # token -> the acquire time the claim returned, until the finish
+        self.held_marker: dict[str, int] = {}  # token of a HELD claim -> the marker that claim saw (0: none), until decided
         self._tripped = False
         self._fallback = False  # the grace passed with no answer: the rest of this boot goes without the store
         self._tripped_at = 0.0
@@ -581,7 +583,12 @@ class ResumeClaimStore:
             self._ok()
             if isinstance(out, (list, tuple)):
                 status, at = out[0], out[1]
-                self._acquired_at[token] = int(at.decode() if isinstance(at, bytes) else at)
+                status = status.decode() if isinstance(status, bytes) else status
+                value = int(at.decode() if isinstance(at, bytes) else at)
+                if status == "held":
+                    self.held_marker[token] = value  # the marker this claim saw (0: none)
+                else:
+                    self._acquired_at[token] = value
                 out = status
             return Claim(out.decode() if isinstance(out, bytes) else out)
         except Exception as e:
@@ -735,6 +742,7 @@ class PgResumeClaimStore(ResumeClaimStore):
                     self._ok()
                     return Claim.DONE
                 if not await tx.fetchval(_ACQUIRE, LOCK_PREFIX + lease, token, float(max(self.lease_seconds, 1))):
+                    self.held_marker[token] = marker or 0  # read under the lock a finish takes: the claim's own snapshot
                     self._ok()
                     return Claim.HELD
                 self._acquired_at[token] = await self._stamp(tx, owed_since_ms)
@@ -765,7 +773,7 @@ class PgResumeClaimStore(ResumeClaimStore):
             # The start fence: under the lock a finish takes, so no marker is written between the check and the answer.
             async with self._state.locked(self._lock_name(connector_id), lock_timeout_ms=int(_CALL_SECONDS * 1000)) as tx:
                 raw = await tx.get("flag:" + done)
-                renewed = bool(await asyncio.wait_for(self._state.lock_renew(lease, token, self.lease_seconds), _CALL_SECONDS))
+                renewed = bool(await asyncio.wait_for(tx.lock_renew(lease, token, self.lease_seconds), _CALL_SECONDS))
             self._ok()
             if not renewed:
                 return Renewal.GONE
@@ -933,11 +941,12 @@ class ResumeClaim:
                 # connector is not resumed over it. An unreadable baseline keeps the connector owed.
                 owed_since_ms = _owed_after(before)
             return await self._decide(connector_id, owed_since_ms, grace=False)
+        seen = self.store.held_marker.pop(token, None)  # what a HELD claim itself saw, not a later read
         if outcome is Claim.HELD and owed_since_ms == OWED_ALWAYS and connector_id not in self._held_markers:
             # What the takeover waiter will count as "a resume made while it waited" is fixed here, at the decision that
             # saw the holder, not later when the waiter starts: the holder may finish while this process builds its
             # connector, and that marker is the one the waiter must honour.
-            self._held_markers[connector_id] = await self._marker_baseline(connector_id)
+            self._held_markers[connector_id] = seen if seen is not None else await self._marker_baseline(connector_id)
         if outcome is not Claim.ACQUIRED:
             return outcome, None
         handle = ResumeHandle(connector_id, token, owed_since_ms=owed_since_ms)

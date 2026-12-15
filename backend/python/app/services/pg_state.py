@@ -139,6 +139,11 @@ class LockedTx:
     async def execute(self, sql: str, *args: Any) -> Any:  # noqa: ANN401
         return await self._tx.execute(sql, *args)
 
+    async def lock_renew(self, key: str, owner: str, ttl_seconds: float) -> bool:
+        """``PgState.lock_renew`` inside this transaction: the lease is extended on the connection that already holds the
+        advisory lock, so a caller that holds the lock never needs a second pooled connection."""
+        return bool(await self._tx.fetchval(_RENEW, LOCK_PREFIX + key, owner, float(max(ttl_seconds, 1))))
+
     async def set(self, key: str, value: str, ttl_seconds: float | None) -> None:
         await self._tx.execute(_SET, WINDOW_PREFIX + key, value, ttl_seconds)
 
