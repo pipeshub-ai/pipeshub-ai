@@ -89,3 +89,26 @@ async def test_the_claim_protocol_over_the_postgres_store(two, uid) -> None:
     assert (await cb.decide(uid))[0] is Claim.HELD
     await ca.finish(handle, StartOutcome.STARTED)
     assert (await cb.decide(uid))[0] is Claim.DONE
+
+
+async def test_a_lapsed_finish_waits_for_the_connectors_lock_so_it_cannot_commit_between_a_claim_and_its_start(two, uid) -> None:
+    """The lapsed-lease finish and a claim take the same per-connector lock: while one holds it the other waits."""
+    a, _ = two
+    assert await a.claim(uid, "a", 0) is Claim.ACQUIRED
+    await asyncio.sleep(2.5)  # the lease lapses
+    async with a._state.locked(a._lock_name(uid)):
+        finish = asyncio.create_task(a.finish(uid, "a", started=True))
+        await asyncio.sleep(0.5)
+        assert not finish.done(), "the finish must wait for whoever holds the connector's lock"
+    assert await asyncio.wait_for(finish, 5) is True
+
+
+async def test_the_lapsed_finish_writes_the_acquire_time_not_the_finish_time(two, uid) -> None:
+    a, b = two
+    assert await a.claim(uid, "a", 0) is Claim.ACQUIRED
+    acquired = a._acquired_at["a"]
+    await asyncio.sleep(2.5)
+    assert await a.finish(uid, "a", started=True) is True
+    marker = await b.done_marker(uid)
+    assert marker == acquired
+    assert await b.claim(uid, "b", acquired + 1) is Claim.ACQUIRED, "an interruption after the start is still owed"

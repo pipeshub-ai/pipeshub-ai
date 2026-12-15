@@ -658,7 +658,7 @@ class TestAnOutageIsRiddenOut:
         scripts = iter([AsyncMock(), AsyncMock(), finish_script])
         client = MagicMock()
         client.register_script = lambda _lua: next(scripts)
-        client.exists = AsyncMock(return_value=1)
+        client.get = AsyncMock(return_value=b"100")
         store = ResumeClaimStore(_LOG, client, "")
         assert await store.finish("c1", "t1", started=True) is True
         assert calls == 2
@@ -759,6 +759,88 @@ class TestTakeover:
         assert await b.wait_for_takeover("c1", resume) is True
         resume.assert_awaited_once()
         assert (await a.decide("c1"))[0] is Claim.DONE
+
+    async def test_an_always_owed_waiter_is_not_stopped_by_a_marker_older_than_itself(self) -> None:
+        """A peer's earlier marker must not read as "resumed while this waited": the holder that died after it still owes."""
+        from app.connectors.core.sync.resume_claim import OWED_ALWAYS
+
+        store = FakeStore()
+        a, b, c = _claim(store), _claim(store), _claim(store)
+        _, first = await a.decide("c1", owed_since_ms=OWED_ALWAYS)
+        await a.finish(first, StartOutcome.STARTED)  # an older completion marker
+        store.now += 1
+        _, handle = await b.decide("c1", owed_since_ms=OWED_ALWAYS)  # the next webhook claim; its holder dies
+        assert handle is not None
+        await _die(b, handle)
+        store.now += store.lease_seconds + 1
+        resume = AsyncMock(return_value=StartOutcome.STARTED)
+        assert await c.wait_for_takeover("c1", resume, owed_since_ms=OWED_ALWAYS) is True
+        resume.assert_awaited_once()
+
+    async def test_an_always_owed_waiter_still_honours_a_resume_made_while_it_waited(self) -> None:
+        from app.connectors.core.sync.resume_claim import OWED_ALWAYS
+
+        store = FakeStore()
+        a, b = _claim(store), _claim(store)
+        _, handle = await a.decide("c1", owed_since_ms=OWED_ALWAYS)
+        real = b.decide
+        polls = 0
+
+        async def decide(*args, **kwargs):  # noqa: ANN002, ANN003, ANN202
+            nonlocal polls
+            polls += 1
+            if polls == 2:
+                store.now += 1
+                await a.finish(handle, StartOutcome.STARTED)
+            return await real(*args, **kwargs)
+
+        resume = AsyncMock()
+        with patch.object(b, "decide", decide):
+            assert await b.wait_for_takeover("c1", resume, owed_since_ms=OWED_ALWAYS) is False
+        resume.assert_not_awaited()
+
+    async def test_a_takeover_attempt_that_loses_its_own_lease_keeps_watching(self) -> None:
+        store = FakeStore()
+        a, b = _claim(store), _claim(store)
+        _, handle = await a.decide("c1")
+        await _die(a, handle)
+        store.now += store.lease_seconds + 1
+        calls = 0
+
+        async def resume(fence) -> StartOutcome:  # noqa: ANN001
+            nonlocal calls
+            calls += 1
+            if calls == 1:
+                store.deny_renew = 1  # another taker has the lease when the fence asks
+                assert await fence() is False
+                store.lease.clear()  # that taker dies as well
+                return StartOutcome.COVERED
+            assert await fence() is True
+            return StartOutcome.STARTED
+
+        assert await b.wait_for_takeover("c1", resume) is True
+        assert calls == 2
+
+    async def test_a_takeover_holds_one_of_the_boot_admission_slots(self) -> None:
+        store = FakeStore()
+        a, b = _claim(store), _claim(store)
+        b._admit = asyncio.Semaphore(1)
+        _, handle = await a.decide("c1")
+        await _die(a, handle)
+        store.now += store.lease_seconds + 1
+        inside = asyncio.Event()
+        release = asyncio.Event()
+
+        async def resume(_fence) -> StartOutcome:  # noqa: ANN001
+            inside.set()
+            await release.wait()
+            return StartOutcome.STARTED
+
+        task = asyncio.create_task(b.wait_for_takeover("c1", resume))
+        await asyncio.wait_for(inside.wait(), 2)
+        assert b._admit.locked(), "the takeover holds the slot while it claims and starts"
+        release.set()
+        assert await task is True
 
     async def test_the_waiter_stands_down_once_the_holder_finishes(self) -> None:
         store = FakeStore()
@@ -1377,9 +1459,10 @@ class TestSlowStore:
 
         client = MagicMock()
         client.register_script = lambda _lua: script
-        client.exists = AsyncMock(side_effect=RedisTimeoutError("slow"))
+        client.get = AsyncMock(side_effect=RedisTimeoutError("slow"))
         store = ResumeClaimStore(_LOG, client, "")
-        assert await store.finish("c", "t", started=True) is True  # cannot confirm: not reported as lost
+        # cannot confirm: unknown (asked again), neither reported as finished nor as lost, and not a store error
+        assert await store.finish("c", "t", started=True) is None
         assert store._errors == 0
 
 
@@ -1397,7 +1480,7 @@ class TestFinishAfterALostReply:
 
         client = MagicMock()
         client.register_script = lambda _lua: script
-        client.exists = AsyncMock(return_value=1 if marker else 0)
+        client.get = AsyncMock(return_value=b"100" if marker else None)
         return ResumeClaimStore(_LOG, client, "")
 
     async def test_with_the_marker_in_place_it_is_success(self) -> None:
@@ -1408,6 +1491,17 @@ class TestFinishAfterALostReply:
 
     async def test_a_resume_that_started_nothing_has_no_marker_to_check(self) -> None:
         assert await self._store(["timeout", 0], marker=False).finish("c", "t", started=False) is True
+
+    async def test_a_marker_older_than_the_claim_is_not_this_finish(self) -> None:
+        """An old marker (a peer's earlier resume) does not confirm a finish whose first ask may never have run."""
+        store = self._store(["timeout", 0], marker=True)
+        store._acquired_at["t"] = 500  # acquired at 500; the marker in place says 100
+        assert await store.finish("c", "t", started=True) is False
+
+    async def test_a_marker_written_at_the_acquire_time_confirms_it(self) -> None:
+        store = self._store(["timeout", 0], marker=True)
+        store._acquired_at["t"] = 100
+        assert await store.finish("c", "t", started=True) is True
 
     async def test_a_finish_that_never_timed_out_and_found_no_lease_is_still_a_lost_claim(self) -> None:
         assert await self._store([0], marker=True).finish("c", "t", started=True) is False
@@ -1480,14 +1574,14 @@ class TestParkedConnectors:
                 raise ConnectionError("refused")
             return "acquired"
 
-        async def ping():  # noqa: ANN202
+        async def ping(*_a, **_k):  # noqa: ANN002, ANN003, ANN202
             if time.monotonic() - loop_start < down_for:
                 raise ConnectionError("refused")
             return True
 
         client = MagicMock()
         client.register_script = lambda _lua: script
-        client.ping = ping
+        client.set = ping  # the probe is a write
         return ResumeClaimStore(_LOG, client, "")
 
     async def test_a_store_that_answers_within_the_grace_lets_the_parked_carry_on_with_the_claim(self) -> None:
@@ -1513,7 +1607,7 @@ class TestParkedConnectors:
             results = await asyncio.gather(*[claim.decide(f"c{i}") for i in range(6)])
             assert all(outcome is Claim.ERROR for outcome, _ in results)
             assert store.gave_up
-            assert caplog.text.count("gave no answer") == 1
+            assert caplog.text.count("no answer for") == 1
             await store.close()
 
     async def test_a_parked_connector_holds_no_admission_slot(self) -> None:
@@ -1565,3 +1659,105 @@ class TestParkedConnectors:
             assert await claim.wait_finishers(3) == 0
             assert handle.finished and handle.heartbeat is None
             await store.close()
+
+
+class TestTheClaimsOwnTasks:
+    async def test_a_task_of_the_claim_has_no_org_of_its_caller_and_its_error_is_logged(
+        self, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        from app.connectors.core.sync.resume_claim import _spawn
+        from app.core.org_context import current_org_id, for_org
+
+        seen: list = []
+
+        async def boom() -> None:
+            try:
+                seen.append(current_org_id())
+            except Exception:  # noqa: BLE001 - no org is bound, which is the point
+                seen.append(None)
+            raise RuntimeError("ended badly")
+
+        with for_org("org-a", job="resume_sync"), caplog.at_level(logging.ERROR, logger="test"):
+            task = _spawn(boom(), "resume_probe_test", _LOG)
+        await asyncio.wait([task])
+        await asyncio.sleep(0)
+        assert seen == [None], "the caller's org is not carried into a task that outlives the call"
+        assert "ended badly" in caplog.text
+
+
+class TestParkingIsBounded:
+    @staticmethod
+    def _down_store(probe):  # noqa: ANN001, ANN205
+        async def script(*_a, **_k):  # noqa: ANN002, ANN003, ANN202
+            raise ConnectionError("refused")
+
+        client = MagicMock()
+        client.register_script = lambda _lua: script
+        client.set = probe
+        return ResumeClaimStore(_LOG, client, "")
+
+    async def test_a_probe_that_hangs_cannot_reopen_the_store_after_the_deadline(self) -> None:
+        async def slow_probe(*_a, **_k):  # noqa: ANN002, ANN003, ANN202
+            await asyncio.sleep(0.5)
+            return True
+
+        with patch("app.connectors.core.sync.resume_claim._PARK_GRACE_SECONDS", 0.2), patch(
+            "app.connectors.core.sync.resume_claim._PROBE_EVERY_SECONDS", 0.05
+        ):
+            store = self._down_store(slow_probe)
+            for i in range(3):
+                await store.claim(f"c{i}", "t", 0)
+            assert await asyncio.wait_for(store.wait_recovered(), 3) is False
+            assert store.gave_up and store.tripped
+
+    async def test_the_probe_is_a_write_so_a_server_that_only_answers_ping_is_not_back(self) -> None:
+        async def refuses_writes(*_a, **_k):  # noqa: ANN002, ANN003, ANN202
+            raise RuntimeError("READONLY You can't write against a read only replica.")
+
+        with patch("app.connectors.core.sync.resume_claim._PARK_GRACE_SECONDS", 0.3), patch(
+            "app.connectors.core.sync.resume_claim._PROBE_EVERY_SECONDS", 0.05
+        ):
+            store = self._down_store(refuses_writes)
+            store._client.ping = AsyncMock(return_value=True)
+            for i in range(3):
+                await store.claim(f"c{i}", "t", 0)
+            assert await asyncio.wait_for(store.wait_recovered(), 3) is False
+
+    async def test_a_store_that_answers_and_fails_again_is_not_given_a_second_grace(self) -> None:
+        with patch("app.connectors.core.sync.resume_claim._PARK_GRACE_SECONDS", 5.0), patch(
+            "app.connectors.core.sync.resume_claim._PROBE_EVERY_SECONDS", 0.02
+        ):
+            store = self._down_store(AsyncMock(return_value=True))
+            for i in range(3):
+                await store.claim(f"c{i}", "t", 0)
+            assert await asyncio.wait_for(store.wait_recovered(), 3) is True
+            for i in range(3):
+                await store.claim(f"d{i}", "t", 0)
+            assert store.gave_up, "the second trip goes straight to the fallback"
+
+
+class TestTheCoverageOfAMarker:
+    async def test_the_claim_keeps_the_acquire_time_the_server_gave(self) -> None:
+        async def claim_script(*_a, **_k):  # noqa: ANN002, ANN003, ANN202
+            return [b"acquired", b"123456"]
+
+        client = MagicMock()
+        client.register_script = lambda _lua: claim_script
+        store = ResumeClaimStore(_LOG, client, "")
+        assert await store.claim("c1", "tok", 0) is Claim.ACQUIRED
+        assert store._acquired_at["tok"] == 123456
+
+    async def test_the_finish_passes_that_time_so_a_lapsed_lease_marker_does_not_cover_later_interruptions(self) -> None:
+        seen: list = []
+
+        async def finish_script(*, keys, args):  # noqa: ANN003, ANN202
+            seen.append(args)
+            return 1
+
+        scripts = iter([AsyncMock(), AsyncMock(), finish_script])
+        client = MagicMock()
+        client.register_script = lambda _lua: next(scripts)
+        store = ResumeClaimStore(_LOG, client, "")
+        store._acquired_at["tok"] = 777
+        assert await store.finish("c1", "tok", started=True) is True
+        assert seen[0][3] == 777

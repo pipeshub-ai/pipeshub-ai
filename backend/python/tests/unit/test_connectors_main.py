@@ -408,6 +408,122 @@ class TestResumeSyncServices:
         assert "app1" in mock_container.connectors_map
 
 
+    # -- the claim around the boot resume ------------------------------------------------------------
+
+    @staticmethod
+    def _claim_double(claim_outcome, handle=None):  # noqa: ANN001, ANN205
+        """A ResumeClaim that decides as told and records what is settled and when the store is closed."""
+        from app.connectors.core.sync.resume_claim import ResumeClaim
+
+        claim = ResumeClaim(logging.getLogger("test"), None)
+        claim.decide = AsyncMock(return_value=(claim_outcome, handle))  # type: ignore[method-assign]
+        claim.finish = AsyncMock()  # type: ignore[method-assign]
+        claim.events = []  # type: ignore[attr-defined]
+
+        async def close_when_idle() -> None:
+            claim.events.append("closed")  # type: ignore[attr-defined]
+
+        claim.close_when_idle = close_when_idle  # type: ignore[method-assign]
+        return claim
+
+    @staticmethod
+    def _boot_inputs(apps):  # noqa: ANN001, ANN205
+        mock_container = _make_container()
+        mock_container.connectors_map = {}
+        gp = _make_graph_provider()
+        gp.get_all_orgs = AsyncMock(return_value=[{"_key": "org1"}])
+        gp.get_org_apps = AsyncMock(return_value=apps)
+        gp.get_users = AsyncMock(return_value=[{"_key": "user1"}])
+        gp.update_node = AsyncMock()
+        return mock_container, _make_data_store(gp), gp
+
+    async def test_a_failed_start_is_queued_even_when_the_claim_store_is_unavailable(self) -> None:
+        from app.connectors.core.sync.resume_claim import Claim
+        from app.connectors_main import resume_sync_services
+
+        container, ds, gp = self._boot_inputs([{"_key": "owed", "type": "Slack", "pendingFullSync": True}])
+        claim = self._claim_double(Claim.ERROR)  # no store: the connector resumes without a claim, and has no handle
+        with (
+            patch("app.connectors_main.sync_executor_enabled", return_value=False),
+            patch("app.connectors_main._make_resume_claim", AsyncMock(return_value=claim)),
+            patch("app.connectors_main.ConnectorFactory.create_and_start_sync", AsyncMock(return_value=(MagicMock(), _STARTED))),
+            patch("app.connectors_main._publish_startup_resync", AsyncMock(return_value=_FAILED)),
+        ):
+            assert await resume_sync_services(container, ds) is True
+        queued = [c for c in gp.update_node.await_args_list if c.args[0] == "owed"]
+        assert queued and queued[0].args[2]["pendingResync"] is True, "the failed start is left for the drain"
+
+    async def test_a_cancel_during_connector_init_gives_the_claim_back(self) -> None:
+        from app.connectors.core.sync.resume_claim import Claim, ResumeHandle
+        from app.connectors_main import resume_sync_services
+
+        container, ds, _ = self._boot_inputs([{"_key": "a", "type": "Slack"}])
+        handle = ResumeHandle("a", "tok")
+        claim = self._claim_double(Claim.ACQUIRED, handle)
+        with (
+            patch("app.connectors_main.sync_executor_enabled", return_value=False),
+            patch("app.connectors_main._make_resume_claim", AsyncMock(return_value=claim)),
+            patch("app.connectors_main.ConnectorFactory.create_and_start_sync", AsyncMock(side_effect=asyncio.CancelledError())),
+            pytest.raises(asyncio.CancelledError),
+        ):
+            await resume_sync_services(container, ds)
+        claim.finish.assert_awaited_once()
+        assert claim.finish.await_args.args[0] is handle and claim.finish.await_args.args[1] is not _STARTED
+
+    async def test_every_app_task_ends_before_the_claim_store_is_closed(self) -> None:
+        from app.connectors.core.sync.resume_claim import Claim
+        from app.connectors_main import resume_sync_services
+
+        container, ds, _ = self._boot_inputs([{"_key": "fast", "type": "Slack"}, {"_key": "slow", "type": "Slack"}])
+        claim = self._claim_double(Claim.ERROR)
+
+        async def create(**kwargs):  # noqa: ANN003, ANN202
+            if kwargs["connector_id"] == "slow":
+                await asyncio.sleep(0.2)
+                claim.events.append("slow ended")
+                return MagicMock(), _STARTED
+            return MagicMock(), _STARTED
+
+        with (
+            patch("app.connectors_main.sync_executor_enabled", return_value=False),
+            patch("app.connectors_main._make_resume_claim", AsyncMock(return_value=claim)),
+            patch("app.connectors_main.ConnectorFactory.create_and_start_sync", create),
+            patch("app.connectors_main._publish_startup_resync", AsyncMock()),
+            patch("app.connectors_main.spawn_detached", side_effect=lambda coro, **_k: coro.close()),
+        ):
+            # the fast app breaks after it is built: its sibling is still initialising when its error surfaces
+            real = container.connectors_map
+
+            class Breaking(dict):
+                def __setitem__(self, key, value):  # noqa: ANN001, ANN204
+                    if key == "fast":
+                        raise RuntimeError("registry broke")
+                    super().__setitem__(key, value)
+
+            container.connectors_map = Breaking(real)
+            assert await resume_sync_services(container, ds) is False
+        assert claim.events == ["slow ended", "closed"]
+
+    async def test_an_always_owed_connector_is_watched_as_such(self) -> None:
+        from app.connectors.core.sync.resume_claim import OWED_ALWAYS, Claim
+        from app.connectors_main import resume_sync_services
+
+        container, ds, _ = self._boot_inputs([{"_key": "hook", "type": "Slack"}])
+        claim = self._claim_double(Claim.HELD)
+        claim.wait_for_takeover = AsyncMock(return_value=False)  # type: ignore[method-assign]
+        spawned: list = []
+        with (
+            patch("app.connectors_main.sync_executor_enabled", return_value=False),
+            patch("app.connectors_main._make_resume_claim", AsyncMock(return_value=claim)),
+            patch("app.connectors_main._owed_since_ms", AsyncMock(return_value=OWED_ALWAYS)),
+            patch("app.connectors_main.ConnectorFactory.create_and_start_sync", AsyncMock(return_value=(MagicMock(), StartOutcome.NOT_REQUESTED))),
+            patch("app.connectors_main.spawn_detached", side_effect=lambda coro, **_k: spawned.append(coro)),
+        ):
+            assert await resume_sync_services(container, ds) is True
+        await asyncio.gather(*spawned)
+        assert claim.wait_for_takeover.await_args.kwargs["owed_since_ms"] == OWED_ALWAYS
+
+
 # ---------------------------------------------------------------------------
 # initialize_connector_registry
 # ---------------------------------------------------------------------------

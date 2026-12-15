@@ -554,11 +554,11 @@ async def resume_sync_services(app_container: ConnectorAppContainer, data_store:
                             await _settle_claim(resume_claim, handle, outcome, graph_provider, connector_id, logger)
 
                         try:
-                            # A marker written after this waiter began is honoured even for a webhook
-                            # connector: it was resumed while this process waited.
+                            # An always-owed connector (webhook) keeps that here: the waiter itself honours only a marker
+                            # written after it began, which is a resume made while this process waited.
                             await resume_claim.wait_for_takeover(
                                 connector_id, _resume,
-                                owed_since_ms=0 if owed_since == OWED_ALWAYS else owed_since,
+                                owed_since_ms=owed_since,
                                 settle=_settle,
                             )
                         except Exception as e:
@@ -601,12 +601,16 @@ async def resume_sync_services(app_container: ConnectorAppContainer, data_store:
                                 notification_service=app_container.connector_notification_service(),
                                 start_sync=resumes_here and not publish,
                                 before_start=fence,
-                                clear_pending_resync=bool(app.get(ConnectorStateKeys.PENDING_RESYNC)),
                                 return_outcome=True,
                             )
-                        except Exception as e:
-                            if handle is not None:
-                                await _settle_claim(resume_claim, handle, StartOutcome.NOT_BUILT, graph_provider, connector_id, logger)
+                        except BaseException as e:
+                            # A cancel (shutdown) gives the claim back as well: its heartbeat would otherwise keep a
+                            # lease nobody finishes.
+                            await asyncio.shield(
+                                _settle_claim(resume_claim, handle, StartOutcome.NOT_BUILT, graph_provider, connector_id, logger)
+                            )
+                            if not isinstance(e, Exception):
+                                raise
                             logger.error(
                                 f"❌ Failed to initialize {connector_name} ({connector_id}) for org {org_id}: {e}",
                                 exc_info=True,
@@ -627,11 +631,12 @@ async def resume_sync_services(app_container: ConnectorAppContainer, data_store:
                                 app=app, graph_provider=graph_provider, before_publish=fence,
                             )
                     except BaseException:
-                        if handle is not None:
-                            await _settle_claim(resume_claim, handle, StartOutcome.FAILED, graph_provider, connector_id, logger)
+                        await asyncio.shield(
+                            _settle_claim(resume_claim, handle, StartOutcome.FAILED, graph_provider, connector_id, logger)
+                        )
                         raise
-                    if handle is not None:
-                        await _settle_claim(resume_claim, handle, outcome, graph_provider, connector_id, logger)
+                    # With no claim handle (the store is unavailable) a failed start is still queued for the drain.
+                    await _settle_claim(resume_claim, handle, outcome, graph_provider, connector_id, logger)
                     if connector and (claim is Claim.HELD or (handle is not None and handle.lost)):
                         # The holder may die before it starts anything; its lease then lapses and this
                         # process resumes in its place. Also a holder fenced off its own resume: the peer
@@ -648,10 +653,16 @@ async def resume_sync_services(app_container: ConnectorAppContainer, data_store:
                     async with resume_claim.admission():
                         return await _init_app(app)
 
-                results = await asyncio.gather(
+                # Every app task is joined before any error is raised: a sibling still initialising must not meet a
+                # closed claim store.
+                app_results = await asyncio.gather(
                     *[_admitted(app) for app in enabled_apps],
-                    return_exceptions=False,
+                    return_exceptions=True,
                 )
+                for result in app_results:
+                    if isinstance(result, BaseException):
+                        raise result
+                results = app_results
                 for connector_name, connector_id, connector in results:
                     if connector:
                         # _init_app already published it under the lock; this loop only reports.
@@ -675,11 +686,11 @@ async def resume_sync_services(app_container: ConnectorAppContainer, data_store:
             if isinstance(result, BaseException):
                 failed += 1
                 logger.error(
-                    "❌ Failed to resume sync services for organization %s: %s",
+                    "Failed to resume sync services for organization %s: %s",
                     org.get("_key") or org.get("id"), result, exc_info=result,
                 )
         if failed:
-            logger.error("❌ Sync services were not resumed for %d of %d organizations", failed, len(orgs))
+            logger.error("Sync services were not resumed for %d of %d organizations", failed, len(orgs))
             return False
         logger.info("✅ Sync services resumed for all orgs")
         return True

@@ -459,7 +459,8 @@ class ConnectorFactory:
 
         True when the config cannot be read, so the claim never skips a connector it cannot classify."""
         try:
-            config = await config_service.get_config(f"/services/connectors/{connector_id}/config")
+            # raise_on_error: a failed read answers None otherwise, which would read as "no strategy", not as unknown.
+            config = await config_service.get_config(f"/services/connectors/{connector_id}/config", raise_on_error=True)
             return (config or {}).get("sync", {}).get("selectedStrategy") == SyncStrategy.WEBHOOK.value
         except Exception:
             return True  # an unreadable config may be a webhook connector: fail towards a resume, never a skip
@@ -487,7 +488,6 @@ class ConnectorFactory:
         *,
         start_sync: bool = True,
         before_start: Callable[[], Awaitable[bool]] | None = None,
-        clear_pending_resync: bool = False,
         **kwargs,
     ) -> tuple[BaseConnector | None, StartOutcome]:
         """Create, initialize, and optionally start a sync for a connector.
@@ -500,8 +500,7 @@ class ConnectorFactory:
         Returns the connector and what became of its start, so a caller that records "this connector
         was resumed" (the boot resume claim) does so only when a run began. ``before_start`` is asked
         right before the lease is taken: False means the caller no longer owns this resume (its claim
-        was taken over while it initialised) and nothing starts. ``clear_pending_resync`` clears the
-        resync flag as the run starts, so the run's end does not re-issue the request it is serving.
+        was taken over while it initialised) and nothing starts. The run clears the resync flag as it starts.
         """
         # The boot path's lines, and the run it starts, name the instance; `name` is the stored type.
         with log_fields(connector_id=connector_id, connector_type=name):
@@ -556,7 +555,12 @@ class ConnectorFactory:
                             )
                             return connector, StartOutcome.COVERED
 
-                        admission, lease = await coordinator.begin(connector_id)
+                        try:
+                            admission, lease = await coordinator.begin(connector_id)
+                        except Exception as e:
+                            # The connector is built: the caller keeps it and queues the failed start, as for a refused spawn.
+                            error_class.log_failure(logger, "sync_run.start_failed", e)
+                            return connector, StartOutcome.FAILED
                         if admission is not Admission.GRANTED or lease is None:
                             # AT_CAPACITY matters here as much as the rest: boot
                             # resumes every enabled connector at once, and this path
@@ -625,13 +629,6 @@ class ConnectorFactory:
                             await coordinator.end(lease)
                             return connector, StartOutcome.FAILED
                         logger.info(f"Started sync for {name} {connector_id} connector")
-                        if clear_pending_resync:
-                            with contextlib.suppress(Exception):
-                                await data_store_provider.graph_provider.update_node(
-                                    connector_id,
-                                    CollectionNames.APPS.value,
-                                    {ConnectorStateKeys.PENDING_RESYNC: False},
-                                )
                         return connector, StartOutcome.STARTED
                     return connector, StartOutcome.NOT_REQUESTED
                 except Exception as e:
