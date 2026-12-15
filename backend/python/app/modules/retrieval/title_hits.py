@@ -63,7 +63,7 @@ class UnindexedMatch:
 
     @property
     def note(self) -> str:
-        return not_indexed_note(self.indexing_status)
+        return not_indexed_note(self.indexing_status, listing=True)
 
     def payload(self) -> dict[str, Any]:
         """The additive ``unindexedMatches`` entry of the public search response."""
@@ -224,7 +224,7 @@ def render_title_block(
         if count < len(matches):
             lines.append(f"({len(matches) - count} more left out to fit the result size.)")
         statuses = list(dict.fromkeys(m.indexing_status for m in shown))
-        lines.extend(not_indexed_note(status) for status in statuses)
+        lines.extend(not_indexed_note(status, listing=True) for status in statuses)
         text = "\n".join(lines) + "\n\n"
         if len(text) <= max_chars:
             return text, shown

@@ -401,7 +401,7 @@ def test_ai_settings_that_cannot_be_read_are_answered_424_without_a_sent_flag(ca
     error = response.json()["error"]
     assert error["code"] == ParseErrorCode.PARSE_BACKPRESSURE.value
     assert error["message"] == "The workspace's AI settings could not be read; retry later"
-    assert list(error["details"]) == ["requestId"]
+    assert sorted(error["details"]) == ["reason", "requestId"] and "sent" not in error["details"]
     (line,) = [r for r in caplog.records if r.name == "app.api.routes.parsing" and r.levelno >= logging.WARNING]
     assert line.levelno == logging.WARNING and line.exc_info is None
     assert line.getMessage() == "Parse deferred: provider=default, the AI settings could not be read"

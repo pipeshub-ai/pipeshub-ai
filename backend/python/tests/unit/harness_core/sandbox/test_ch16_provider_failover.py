@@ -10,7 +10,11 @@ from typing import TYPE_CHECKING
 
 import pytest
 
-from harness_core.sandbox.errors import BrokerUnavailable, ImageNotAllowed
+from harness_core.sandbox.errors import (
+    BrokerUnavailable,
+    ImageNotAllowed,
+    SandboxReleaseIncomplete,
+)
 from harness_core.sandbox.failover import (
     CREATE_BACKOFF_S,
     FailoverSandboxBroker,
@@ -115,6 +119,19 @@ async def test_ch16_a_refusal_is_raised_at_once_and_never_tried_elsewhere(
     with pytest.raises(ImageNotAllowed):
         await broker.acquire(env.spec(), lease=LEASE, idempotency_key="k1")
     assert (primary.creates, fallback.creates, slept) == (1, 0, [])
+
+
+async def test_ch16_a_kept_sandbox_with_unsaved_changes_is_retried_on_its_provider_never_failed_over(
+    clock: ManualClock, env: FakeContractEnv
+) -> None:
+    """A provider that keeps a sandbox whose changes it could not copy out yet: a sandbox elsewhere would start without
+    them, so the create is retried there with the backoff and then raised, and the next provider is never asked."""
+    primary = _Flaky(clock, refusal=SandboxReleaseIncomplete("sandbox kept: changes not copied out yet"))
+    fallback, slept = _Flaky(clock), []
+    broker = _failover(primary, fallback, slept=slept)
+    with pytest.raises(SandboxReleaseIncomplete):
+        await broker.acquire(env.spec(), lease=LEASE, idempotency_key="k1")
+    assert (primary.creates, fallback.creates, slept) == (len(CREATE_BACKOFF_S) + 1, 0, list(CREATE_BACKOFF_S))
 
 
 async def test_ch16_a_retried_create_is_one_sandbox_and_health_reports_the_providers_that_answer(
