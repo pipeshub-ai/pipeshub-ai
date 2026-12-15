@@ -56,12 +56,12 @@ EXTERNAL=(--set config.dockerHost=tcp://d:2375 --set persistence.accessModes={Re
 # name, then the helm arguments for that variant. They come after SECRETS so a
 # variant can override one of them.
 VARIANTS=(
-  "local-neo4j-kafka|${LOCAL[*]}"
+  "local-neo4j|${LOCAL[*]}"
   # Each parsing render states how the parsing pods are trusted (log, or a pod CIDR behind network policy), so the
   # render does not depend on the default mode.
   "local-parsing|${LOCAL[*]} --set networkPolicy.enabled=false --set parsing.enabled=true --set config.internalRoutesPublicAccess=log --set parsing.replicas=3 --set parsing.maxConcurrent=2 --set parsing.clientConcurrency=8 --set-string parsing.nodeSelector.pool=parse --set parsing.tolerations[0].key=parse --set parsing.tolerations[0].operator=Exists --set parsing.extraEnv[0].name=PARSING_UVICORN_WORKERS --set-string parsing.extraEnv[0].value=4 --set parsing.extraEnv[1].name=extra-marker --set-string parsing.extraEnv[1].value=x"
   "local-parsing-netpol|${LOCAL[*]} --set parsing.enabled=true --set config.internalRoutesTrustedCidrs=10.244.0.0/16 --set networkPolicy.enabled=true --set parsing.networkPolicy.extraIngress[0].from[0].namespaceSelector.matchLabels.team=monitoring --set parsing.networkPolicy.extraIngress[0].ports[0].port=8092"
-  "local-redis-streams|${LOCAL[*]} --set messageBroker.type=redis"
+  "local-kafka|${LOCAL[*]} --set messageBroker.type=kafka"
   "local-arangodb|${LOCAL[*]} --set neo4j.enabled=false --set arango.enabled=true --set arango.auth.rootPassword=ci-arango"
   "local-etcd|${LOCAL[*]} --set etcd.enabled=true --set config.kvStoreType=etcd"
   "local-redis-cluster-external|${LOCAL[*]} --set redis.enabled=false --set redis.external.enabled=true --set redis.mode=cluster --set redis.external.clusterEndpoints=redis-0:6379 --set celery.brokerUrl=redis://celery:6379/0"
@@ -166,13 +166,20 @@ if [[ -f "$OUT/hardened-dind.yaml" ]]; then
   expect hardened-dind 'INTERNAL:SASL_PLAINTEXT,EXTERNAL:SASL_PLAINTEXT' present
   expect hardened-dind 'chown 999:999 /keyfile/keyfile' absent
 fi
-# Pushed repository mirrors sit on the data volume when there is one, and stay in HOME (an emptyDir) when there is not.
+# Pushed repository mirrors and Local storage files sit on the data volume when there is one, and stay in HOME (an
+# emptyDir) when there is not.
 if [[ -f "$OUT/local-metrics.yaml" ]]; then
   expect local-metrics 'value: /data/pipeshub/local-repos' present 'name: PIPESHUB_LOCAL_REPO_STORE'
+  expect local-metrics 'value: /data/pipeshub/local-storage' present 'name: PIPESHUB_LOCAL_STORAGE_DIR'
+  expect local-metrics 'PIPESHUB_LOCAL_STORAGE_SHARED' absent
 fi
 if [[ -f "$OUT/local-no-persistence.yaml" ]]; then
   expect local-no-persistence 'PIPESHUB_LOCAL_REPO_STORE' absent
+  expect local-no-persistence 'PIPESHUB_LOCAL_STORAGE_DIR' absent
+  expect local-no-persistence 'PIPESHUB_LOCAL_STORAGE_SHARED' absent
 fi
+# Every replica sees the same Local storage files only on a ReadWriteMany volume (values-local.yaml's is ReadWriteOnce).
+[[ -f "$OUT/defaults-dind.yaml" ]] && expect defaults-dind 'name: PIPESHUB_LOCAL_STORAGE_SHARED' present
 # An image older than ai.pipeshub.capabilities (image.capabilities=none) gets what the upstream chart rendered for it:
 # SECRET_KEY as a variable, docker code execution and no broker even when hardened, the harness off.
 if [[ -f "$OUT/old-image-local.yaml" ]]; then
@@ -184,8 +191,8 @@ if [[ -f "$OUT/old-image-local.yaml" ]]; then
   expect old-image-hardened-dind 'name: ci-pipeshub-ai-sandbox-broker' absent
   expect old-image-hardened-dind 'name: SECRET_KEY_FILE' absent
   # This release's image (the default): the file form, the broker when hardened, the harness on.
-  expect local-neo4j-kafka 'name: SECRET_KEY_FILE' present
-  expect local-neo4j-kafka 'value: "true"' present 'name: AGENT_HARNESS_WORKER_ENABLED'
+  expect local-neo4j 'name: SECRET_KEY_FILE' present
+  expect local-neo4j 'value: "true"' present 'name: AGENT_HARNESS_WORKER_ENABLED'
   expect hardened-dind 'name: ci-pipeshub-ai-sandbox-broker' present
 fi
 if [[ -f "$OUT/local-metrics.yaml" ]]; then
@@ -197,11 +204,11 @@ if [[ -f "$OUT/local-metrics.yaml" ]]; then
   expect local-metrics 'fieldPath: status.podIP' present
   expect local-metrics-bind 'name: PIPESHUB_METRICS_BIND' present
   expect local-metrics-bind 'fieldPath: status.podIP' absent
-  expect local-neo4j-kafka 'name: PIPESHUB_METRICS_PORT' present
+  expect local-neo4j 'name: PIPESHUB_METRICS_PORT' present
 fi
 # The PostgreSQL exporter: nothing by default; enabled, its own pods (not selected by the main Deployment) log in as the monitoring role.
 if [[ -f "$OUT/local-postgres-exporter.yaml" ]]; then
-  expect local-neo4j-kafka 'postgres-exporter' absent
+  expect local-neo4j 'postgres-exporter' absent
   expect local-postgres-exporter 'app.kubernetes.io/name: pipeshub-ai-postgres-exporter' present 'name: ci-pipeshub-ai-postgres-exporter'
   expect local-postgres-exporter 'value: "pipeshub_monitor"' present 'name: DATA_SOURCE_USER'
   expect local-postgres-exporter 'name: "pg-monitor"' present 'name: DATA_SOURCE_PASS'
@@ -213,15 +220,23 @@ if [[ -f "$OUT/cloud.yaml" ]]; then
   expect cloud 'for i in {0..2}; do' present
   expect cloud 'publishNotReadyAddresses: true' present 'name: ci-pipeshub-ai-zookeeper-headless'
   expect cloud 'ZOO_SERVERS' absent
-  expect local-neo4j-kafka 'ZOOKEEPER_SERVERS' absent
+  expect local-neo4j 'ZOOKEEPER_SERVERS' absent
+fi
+if [[ -f "$OUT/local-kafka.yaml" ]]; then
+  # The local preset's broker is Redis Streams: no Kafka or ZooKeeper object; messageBroker.type=kafka brings them.
+  expect local-neo4j 'MESSAGE_BROKER' present
+  expect local-neo4j '-kafka' absent
+  expect local-neo4j '-zookeeper' absent
+  expect local-kafka 'name: ci-pipeshub-ai-kafka' present
+  expect local-kafka 'name: ci-pipeshub-ai-zookeeper' present
 fi
 # Parsing in its own pods: nothing renders by default; enabled, the Deployment,
 # Service and PDB use the documented names and labels, and the
 # app pods are pointed at the Service.
 if [[ -f "$OUT/local-parsing.yaml" ]]; then
-  expect local-neo4j-kafka 'ci-pipeshub-ai-parsing' absent
-  expect local-neo4j-kafka 'PIPESHUB_ROLE' absent
-  expect local-neo4j-kafka 'USE_PARSING_SERVICE' absent
+  expect local-neo4j 'ci-pipeshub-ai-parsing' absent
+  expect local-neo4j 'PIPESHUB_ROLE' absent
+  expect local-neo4j 'USE_PARSING_SERVICE' absent
   expect local-parsing 'name: ci-pipeshub-ai-parsing' present
   expect local-parsing 'pipeshub.ai/workload: parsing' present
   expect local-parsing 'replicas: 3' present 'kind: Deployment'
@@ -243,8 +258,8 @@ if [[ -f "$OUT/local-parsing.yaml" ]]; then
   expect local-parsing 'kind: NetworkPolicy' absent 'name: ci-pipeshub-ai-parsing'
   expect local-parsing 'value: "4"' absent 'name: PARSING_UVICORN_WORKERS'
   expect local-parsing 'extra-marker' present 'name: PIPESHUB_ROLE'
-  expect local-neo4j-kafka 'PARSING_MAX_CONCURRENT' absent
-  expect local-neo4j-kafka 'PARSING_SERVICE_CONCURRENCY' absent
+  expect local-neo4j 'PARSING_MAX_CONCURRENT' absent
+  expect local-neo4j 'PARSING_SERVICE_CONCURRENCY' absent
 fi
 # The parsing pods' own NetworkPolicy: only with network policy on (networkPolicy.enabled, or hardened) and parsing.enabled, selecting only the
 # parsing pods, admitting the application's selector on the parsing port (and what extraIngress lists).
@@ -327,7 +342,7 @@ if [[ -f "$OUT/eks.yaml" ]]; then
   # The image drops root itself with setpriv, which fails once capabilities are dropped.
   # eks runs the sandbox broker (no docker-proxy in the app pod), so check the app Deployment itself.
   expect eks 'runAsUser: 1000' present 'name: NODE_LOG_FILES'
-  expect local-neo4j-kafka 'force-sigv4.js' absent
+  expect local-neo4j 'force-sigv4.js' absent
   expect eks 'name: ci-mongodb-initiate-1' present
   expect eks 'helm.sh/hook' absent
   # The preset's policies follow `hardened` (ADR-OPS-07): an upgraded EKS release gets none, a hardened one the rules.
@@ -411,7 +426,7 @@ PY
     echo "ok $1: mongodb $got"
   fi
 }
-mongo_topology local-neo4j-kafka 1 0 majority
+mongo_topology local-neo4j 1 0 majority
 mongo_topology local-arangodb 1 0 majority
 mongo_topology cloud 3 0 majority
 mongo_topology eks 3 0 majority
@@ -449,7 +464,7 @@ netpol() { # variant [netpol_check.py flags]
     echo "!! $1: network policy paths"; failed=1
   fi
 }
-for variant in local-neo4j-kafka local-redis-streams local-arangodb local-etcd local-redis-cluster-external \
+for variant in local-neo4j local-kafka local-arangodb local-etcd local-redis-cluster-external \
                local-extras hardened-dind broker-netpol broker-etcd legacy-docker-dind cloud; do
   netpol "$variant"
 done
@@ -457,8 +472,8 @@ netpol eks-hardened --pod-identity --allow-world-ingress 3001 8088
 netpol eks-single-az --pod-identity --allow-world-ingress 3001 8088
 [[ -f "$OUT/netpol-off.yaml" ]] && expect netpol-off 'kind: NetworkPolicy' absent
 # The component, not the word: the app pod names the broker's key (ADR-KEY-02) in every mode.
-[[ -f "$OUT/local-neo4j-kafka.yaml" ]] && expect local-neo4j-kafka 'app.kubernetes.io/component: sandbox-broker' absent
-[[ -f "$OUT/local-neo4j-kafka.yaml" ]] && expect local-neo4j-kafka '--oplogSize=1024' present
+[[ -f "$OUT/local-neo4j.yaml" ]] && expect local-neo4j 'app.kubernetes.io/component: sandbox-broker' absent
+[[ -f "$OUT/local-neo4j.yaml" ]] && expect local-neo4j '--oplogSize=1024' present
 # Legacy sandboxMode=docker: the app pod's DinD daemon must be reachable only
 # through the policy proxy: no TCP listener (pod containers share one network
 # namespace), and its socket volume mounted into dind and docker-proxy alone,
@@ -603,7 +618,7 @@ expect_env dind-live-tuned SANDBOX_SIDECAR_MEM_HARD missing
 expect_env dind-live-tuned SANDBOX_MEMORY_OVERCOMMIT '"2"'
 
 # Load alerts: each pod has its own cooldown, named after the pod.
-for v in local-neo4j-kafka defaults-dind; do
+for v in local-neo4j defaults-dind; do
   expect_env "$v" SANDBOX_ALERT_SCOPE '{"fieldRef": {"fieldPath": "metadata.name"}}'
 done
 check_live_limit() { # variant, "on" | "off"
@@ -698,9 +713,9 @@ PY
 
 # A rotated key must restart both sides together. Secrets the chart does not
 # create carry no checksum: the chart cannot see their value.
-if [[ -f "$OUT/local-neo4j-kafka.yaml" && -f "$OUT/local-existing-secrets.yaml" && -f "$OUT/local-external-secrets.yaml" ]]; then
-  expect local-neo4j-kafka 'checksum/qdrant-api-key' present 'name: ci-pipeshub-ai-qdrant'
-  expect local-neo4j-kafka 'checksum/qdrant-api-key' present 'app.kubernetes.io/component: main'
+if [[ -f "$OUT/local-neo4j.yaml" && -f "$OUT/local-existing-secrets.yaml" && -f "$OUT/local-external-secrets.yaml" ]]; then
+  expect local-neo4j 'checksum/qdrant-api-key' present 'name: ci-pipeshub-ai-qdrant'
+  expect local-neo4j 'checksum/qdrant-api-key' present 'app.kubernetes.io/component: main'
   expect local-existing-secrets 'checksum/qdrant-api-key' absent
   expect local-external-secrets 'checksum/qdrant-api-key' absent
 fi

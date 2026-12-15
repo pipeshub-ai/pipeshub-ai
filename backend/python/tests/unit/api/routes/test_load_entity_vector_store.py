@@ -139,6 +139,26 @@ class TestTheWarmUpWaitsForTheBundledEmbedder:
         assert len(waits) == 2  # once when it started waiting, once when the server answered
 
     @pytest.mark.asyncio
+    async def test_the_embedder_is_the_one_start_up_reads_with_no_org_bound(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        """A build may keep the AI models per org, so the warm-up, which runs with no org bound, asks the start-up reader
+        `edition_services` supplies for the embedding models instead of reading the document itself."""
+        from app import edition_services
+        from app.utils import embedding_server_client as client
+        from tests.support.embedding_config import embedding_config
+
+        listing = AsyncMock(return_value=[])
+        monkeypatch.setattr(client, "list_embedding_server_models", listing)
+        reader = AsyncMock(return_value=[embedding_config("sentenceTransformers", "bge-m3")])
+        monkeypatch.setattr(edition_services, "startup_embedding_configs", reader)
+        hosted = {"embedding": [{"provider": "openAI", "isDefault": True, "configuration": {"model": "x"}}]}
+        container = self._container(_store(), hosted)
+
+        await warm_up_entity_vector_store(container, MagicMock())
+
+        reader.assert_awaited_once_with(container.config_service())
+        listing.assert_awaited()
+
+    @pytest.mark.asyncio
     async def test_a_hosted_embedder_is_warmed_without_waiting(self, monkeypatch: pytest.MonkeyPatch) -> None:
         from app.utils import embedding_server_client as client
 

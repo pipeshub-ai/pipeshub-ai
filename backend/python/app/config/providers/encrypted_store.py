@@ -407,5 +407,8 @@ class EncryptedKeyValueStore(KeyValueStore[T], Generic[T]):
     async def publish_change(self, key: str) -> None:
         await self.store.publish_change(key)
 
+    async def publish_heartbeat(self, key: str) -> None:
+        await self.store.publish_heartbeat(key)
+
     async def unsubscribe_changes(self, handle: Any) -> None:  # noqa: ANN401
         await self.store.unsubscribe_changes(handle)

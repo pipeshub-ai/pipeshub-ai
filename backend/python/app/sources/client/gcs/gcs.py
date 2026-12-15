@@ -7,6 +7,7 @@ service account authentication.
 
 import json
 import logging
+import threading
 from dataclasses import asdict, dataclass
 from typing import Any, Dict, Optional
 
@@ -65,26 +66,31 @@ class GCSRESTClientViaServiceAccount:
         self.bucket_name = bucket_name
         self._client: Optional[storage.Client] = None
         self._credentials: Optional[service_account.Credentials] = None
+        self._lock = threading.RLock()
 
     def _get_credentials(self) -> service_account.Credentials:
         """Get or create service account credentials."""
         if self._credentials is None:
-            # google-auth sends the signed token request to the key file's own token_uri.
-            if self.service_account_info.get("token_uri"):
-                check_url_allowed(str(self.service_account_info["token_uri"]))
-            self._credentials = service_account.Credentials.from_service_account_info(
-                self.service_account_info
-            )
+            with self._lock:
+                if self._credentials is None:
+                    # google-auth sends the signed token request to the key file's own token_uri.
+                    if self.service_account_info.get("token_uri"):
+                        check_url_allowed(str(self.service_account_info["token_uri"]))
+                    self._credentials = service_account.Credentials.from_service_account_info(
+                        self.service_account_info
+                    )
         return self._credentials
 
     def get_client(self) -> storage.Client:
         """Get or create the GCS storage client."""
         if self._client is None:
-            credentials = self._get_credentials()
-            self._client = storage.Client(
-                project=self.project_id,
-                credentials=credentials
-            )
+            with self._lock:
+                if self._client is None:
+                    credentials = self._get_credentials()
+                    self._client = storage.Client(
+                        project=self.project_id,
+                        credentials=credentials
+                    )
         return self._client
 
     def get_bucket_name(self) -> Optional[str]:

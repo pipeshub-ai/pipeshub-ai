@@ -16,7 +16,7 @@ flowchart LR
   Int --> Real["backend-matrix.yml, pg-runtime.yml,<br/>permission-conformance.yml, perf-*.yml, nightlies<br/>a skip fails the job"]
 ```
 
-- `conftest.py` runs before any test module is collected. It registers `tests.support.sys_modules_guard` as a plugin, blanks settings a checkout's `.env` could leak in, installs `_MockFinder` for optional packages that are not installed, and resets process-wide state around each test with autouse fixtures (backpressure coordinator, retry budget, `log_once`, lane assignments).
+- `conftest.py` runs before any test module is collected. It registers `tests.support.sys_modules_guard` as a plugin, blanks settings a checkout's `.env` could leak in, installs `_MockFinder` for optional packages that are not installed, and resets process-wide state around each test with autouse fixtures (backpressure coordinator, retry budget, `log_once`, lane assignments; `skill_blobs` gives each test in-memory skill file storage and drops the shipped pack index, `bundled_files._index`, after it).
 - The marker on a test decides which job runs it (see "Markers").
 
 ## Files
