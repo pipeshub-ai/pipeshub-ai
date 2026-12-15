@@ -10,7 +10,14 @@ import time
 
 import pytest
 
-from app.connectors.core.sync.resume_claim import OWED_ALWAYS, Claim, PgResumeClaimStore, Renewal, ResumeClaim, StartOutcome
+from app.connectors.core.sync.resume_claim import (
+    OWED_ALWAYS,
+    Claim,
+    PgResumeClaimStore,
+    Renewal,
+    ResumeClaim,
+    StartOutcome,
+)
 from app.services.pg_runtime import RuntimeDb
 from app.services.pg_state import PgState
 
@@ -115,7 +122,7 @@ async def test_a_lapsed_finish_waits_for_the_connectors_lock_so_it_cannot_commit
     asked = asyncio.Event()
     real_locked = a._state.locked
 
-    def locked(name, **kwargs):  # noqa: ANN001, ANN003, ANN202
+    def locked(name, **kwargs):  # noqa: ANN202
         asked.set()  # the finish has reached for the connector's lock
         return real_locked(name, **kwargs)
 

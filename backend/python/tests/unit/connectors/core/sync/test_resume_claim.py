@@ -13,13 +13,19 @@ import asyncio
 import contextlib
 import logging
 import time
+from collections.abc import Iterator
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
-from tests.support.log_capture import failure_line, logged_line
-from app.config.constants.arangodb import CollectionNames
+
 from app.connectors.core.constants import ConnectorStateKeys
 from app.connectors.core.factory.connector_factory import ConnectorFactory
+from app.connectors.core.sync.resume_claim import (
+    _BACKPRESSURE_PAUSES as _REAL_BACKPRESSURE_PAUSES,  # before any test patches it
+)
+from app.connectors.core.sync.resume_claim import (
+    _RIDE_OUT_MAX_SECONDS as _REAL_RIDE_OUT_MAX_SECONDS,
+)
 from app.connectors.core.sync.resume_claim import (
     OWED_ALWAYS,
     Claim,
@@ -30,9 +36,8 @@ from app.connectors.core.sync.resume_claim import (
 )
 from app.connectors.core.sync.sync_coordinator import Admission, SyncLease
 from app.connectors.core.sync.sync_dispatcher import SubmitResult
-from app.connectors.core.sync.resume_claim import _BACKPRESSURE_PAUSES as _REAL_BACKPRESSURE_PAUSES  # before any test patches it
-from app.connectors.core.sync.resume_claim import _RIDE_OUT_MAX_SECONDS as _REAL_RIDE_OUT_MAX_SECONDS
 from app.connectors_main import resume_sync_services
+from tests.support.log_capture import failure_line, logged_line
 
 _LOG = logging.getLogger("test")
 
@@ -124,7 +129,7 @@ def _claim(store: FakeStore | None) -> ResumeClaim:
     return ResumeClaim(_LOG, store)
 
 
-async def _die(claim: ResumeClaim, handle) -> None:  # noqa: ANN001
+async def _die(claim: ResumeClaim, handle) -> None:
     """The holder's process vanishes: its heartbeat stops and nothing is released."""
     await claim._stop(handle)
 
@@ -269,7 +274,7 @@ class TestAStoreThatCannotAnswerIsNotATakeover:
         real = store.claim
         calls = 0
 
-        async def flaky(*args, **kwargs):  # noqa: ANN002, ANN003, ANN202
+        async def flaky(*args, **kwargs):  # noqa: ANN202
             nonlocal calls
             calls += 1
             return Claim.ERROR if calls == 1 else await real(*args, **kwargs)
@@ -292,7 +297,7 @@ class TestStoreDown:
         client = MagicMock()
         outcomes = iter([ConnectionError(), "acquired", ConnectionError(), ConnectionError(), ConnectionError()])
 
-        async def run_script(*_a, **_k):  # noqa: ANN002, ANN003, ANN202
+        async def run_script(*_a, **_k):  # noqa: ANN202
             out = next(outcomes)
             if isinstance(out, Exception):
                 raise out
@@ -311,7 +316,7 @@ class TestStoreDown:
         client = MagicMock()
         calls = 0
 
-        async def hang(*_a, **_k):  # noqa: ANN002, ANN003, ANN202
+        async def hang(*_a, **_k):  # noqa: ANN202
             nonlocal calls
             calls += 1
             await asyncio.sleep(60)
@@ -344,7 +349,7 @@ class TestTheBreaker:
         """Calls in flight while the loop is blocked all expire together when it wakes, on a store that is fine."""
         import time as _time
 
-        async def healthy(*_a, **_k):  # noqa: ANN002, ANN003, ANN202
+        async def healthy(*_a, **_k):  # noqa: ANN202
             await asyncio.sleep(0.02)
             return "acquired"
 
@@ -364,7 +369,7 @@ class TestTheBreaker:
         assert not store.tripped
 
     async def test_a_store_that_really_is_down_still_trips(self) -> None:
-        async def down(*_a, **_k):  # noqa: ANN002, ANN003, ANN202
+        async def down(*_a, **_k):  # noqa: ANN202
             raise ConnectionError("refused")
 
         client = MagicMock()
@@ -379,7 +384,7 @@ class TestTheBreaker:
         however much later, so no retry window is opened for a connector of this boot."""
         calls = 0
 
-        async def flaky(*_a, **_k):  # noqa: ANN002, ANN003, ANN202
+        async def flaky(*_a, **_k):  # noqa: ANN202
             nonlocal calls
             calls += 1
             if calls <= 3:
@@ -400,7 +405,7 @@ class TestTheBreaker:
         """A call riding out a refused connection stops asking the moment another call shuts the store."""
         loop = asyncio.get_running_loop()
 
-        async def refused(*_a, **_k):  # noqa: ANN002, ANN003, ANN202
+        async def refused(*_a, **_k):  # noqa: ANN202
             raise ConnectionError("refused")
 
         client = MagicMock()
@@ -419,7 +424,7 @@ class TestTheBreaker:
         """A failover or a reset connection fails every call in flight at once: that is one blip, not three in a row."""
         event = asyncio.Event()
 
-        async def fail_together(*_a, **_k):  # noqa: ANN002, ANN003, ANN202
+        async def fail_together(*_a, **_k):  # noqa: ANN202
             await event.wait()
             raise ConnectionError("reset by peer")
 
@@ -437,7 +442,7 @@ class TestTheBreaker:
         event = asyncio.Event()
         gate = {"open": False}
 
-        async def down(*_a, **_k):  # noqa: ANN002, ANN003, ANN202
+        async def down(*_a, **_k):  # noqa: ANN202
             if not gate["open"]:
                 await event.wait()
             raise ConnectionError("refused")
@@ -461,7 +466,7 @@ class TestAClaimTheStoreCannotAnswer:
     finished it. The claim is asked again until the store answers; only a store the breaker has shut resumes unclaimed."""
 
     @pytest.fixture
-    def clock(self):  # noqa: ANN202
+    def clock(self) -> Iterator[dict]:
         real_sleep = asyncio.sleep
         holder: dict = {}
 
@@ -528,7 +533,7 @@ class TestAFinishDuringAnOutage:
     again, so the marker is written once the store is back and no peer's waiter takes the connector over."""
 
     @pytest.fixture
-    def clock(self):  # noqa: ANN202
+    def clock(self) -> Iterator[dict]:
         """A fake clock: every sleep advances the store's time, the finish's deadline reads it."""
         real_sleep = asyncio.sleep
         holder: dict = {}
@@ -645,7 +650,7 @@ class TestAnOutageIsRiddenOut:
         back_at = loop.time() + 0.3  # the store is refusing until then
         calls = 0
 
-        async def failover(*_a, **_k):  # noqa: ANN002, ANN003, ANN202
+        async def failover(*_a, **_k):  # noqa: ANN202
             nonlocal calls
             calls += 1
             if loop.time() < back_at:
@@ -665,7 +670,7 @@ class TestAnOutageIsRiddenOut:
         of ours, and the marker says it was written."""
         calls = 0
 
-        async def finish_script(*_a, **_k):  # noqa: ANN002, ANN003, ANN202
+        async def finish_script(*_a, **_k):  # noqa: ANN202
             nonlocal calls
             calls += 1
             if calls == 1:
@@ -681,7 +686,7 @@ class TestAnOutageIsRiddenOut:
         assert calls == 2
 
     async def test_a_store_that_stays_down_past_the_pauses_still_trips(self) -> None:
-        async def down(*_a, **_k):  # noqa: ANN002, ANN003, ANN202
+        async def down(*_a, **_k):  # noqa: ANN202
             raise ConnectionError("refused")
 
         client = MagicMock()
@@ -720,12 +725,12 @@ class TestTheFactoryEntryPoint:
         assert all("return_outcome" not in c.kwargs for c in inner.await_args_list)
 
     @staticmethod
-    async def _start(before_start) -> tuple[MagicMock, StartOutcome, list]:  # noqa: ANN001
+    async def _start(before_start) -> tuple[MagicMock, StartOutcome, list]:
         coordinator = MagicMock()
         coordinator.begin = AsyncMock(return_value=(Admission.GRANTED, SyncLease("c1", "t", 1)))
         spawned: list = []
 
-        async def spawn(lease, coro):  # noqa: ANN001, ANN202
+        async def spawn(lease, coro):  # noqa: ANN202
             spawned.append(lease)
             coro.close()
             return MagicMock()
@@ -751,7 +756,7 @@ class TestTheFactoryEntryPoint:
         assert spawned == []
 
     @pytest.mark.parametrize("failure", [RuntimeError("graph down"), False], ids=["raises", "returns-false"])
-    async def test_a_connector_at_capacity_is_queued_only_if_the_queue_write_is_confirmed(self, failure) -> None:  # noqa: ANN001
+    async def test_a_connector_at_capacity_is_queued_only_if_the_queue_write_is_confirmed(self, failure) -> None:
         coordinator = MagicMock()
         coordinator.begin = AsyncMock(return_value=(Admission.AT_CAPACITY, None))
         graph = MagicMock()
@@ -822,7 +827,7 @@ class TestTakeover:
         real = b.decide
         polls = 0
 
-        async def decide(*args, **kwargs):  # noqa: ANN002, ANN003, ANN202
+        async def decide(*args, **kwargs):  # noqa: ANN202
             nonlocal polls
             polls += 1
             if polls == 2:
@@ -875,7 +880,7 @@ class TestTakeover:
         store.now += store.lease_seconds + 1
         calls = 0
 
-        async def resume(fence) -> StartOutcome:  # noqa: ANN001
+        async def resume(fence) -> StartOutcome:
             nonlocal calls
             calls += 1
             if calls == 1:
@@ -899,7 +904,7 @@ class TestTakeover:
         inside = asyncio.Event()
         release = asyncio.Event()
 
-        async def resume(_fence) -> StartOutcome:  # noqa: ANN001
+        async def resume(_fence) -> StartOutcome:
             inside.set()
             await release.wait()
             return StartOutcome.STARTED
@@ -926,7 +931,7 @@ class TestTakeover:
         polls = 0
         real = b.decide
 
-        async def decide(*args, **kwargs):  # noqa: ANN002, ANN003, ANN202
+        async def decide(*args, **kwargs):  # noqa: ANN202
             nonlocal polls
             polls += 1
             if polls == 5:  # long past two lease lifetimes of the old design, the holder finishes
@@ -953,7 +958,7 @@ class TestTakeover:
         store.down = True
         settled: list = []
 
-        async def settle(handle, outcome) -> None:  # noqa: ANN001
+        async def settle(handle, outcome) -> None:
             settled.append((handle, outcome))
 
         resume = AsyncMock(return_value=StartOutcome.STARTED)
@@ -998,7 +1003,7 @@ class TestTakeover:
         store = FakeStore()
         settled: list = []
 
-        async def settle(handle, outcome) -> None:  # noqa: ANN001
+        async def settle(handle, outcome) -> None:
             settled.append(outcome)
             await _claim(store).finish(handle, outcome)
 
@@ -1033,7 +1038,7 @@ class _Pods:
         self.graph_writes: list[tuple] = []
         self.current_app: dict | None = None  # what the graph holds now, when it differs from the listing the boot read
 
-    async def _run_sync_task(self, connector, connector_id, *a, **k) -> None:  # noqa: ANN001, ANN002, ANN003
+    async def _run_sync_task(self, connector, connector_id, *a, **k) -> None:
         self.runs.append(connector_id)
         self.notices.append(f"Buckets skipped: {connector_id}")
 
@@ -1064,7 +1069,7 @@ class _Pods:
             # The first read (is it a webhook connector?) fails; the start path's own read, after it, works.
             reads: list[str] = []
 
-            async def read(path, *a, **k):  # noqa: ANN001, ANN002, ANN003, ANN202
+            async def read(path, *a, **k):  # noqa: ANN202
                 reads.append(path)
                 if len(reads) == 1:
                     raise ConnectionError("config store unavailable")
@@ -1084,7 +1089,7 @@ class _Pods:
             return_value=(self.admission, SyncLease("c1", "t", 1) if self.admission is Admission.GRANTED else None)
         )
 
-        async def spawn(lease, coro):  # noqa: ANN001, ANN202
+        async def spawn(lease, coro):  # noqa: ANN202
             await coro
             return MagicMock()
 
@@ -1092,7 +1097,7 @@ class _Pods:
         coordinator.end = AsyncMock()
         dispatcher = MagicMock()
 
-        async def submit(spec):  # noqa: ANN001, ANN202
+        async def submit(spec):  # noqa: ANN202
             if publish_result is SubmitResult.ACCEPTED:
                 self.published.append(spec.connector_id)
             return publish_result
@@ -1101,7 +1106,7 @@ class _Pods:
 
         import time as _time
 
-        async def initialize(*_a, **_k):  # noqa: ANN002, ANN003, ANN202
+        async def initialize(*_a, **_k):  # noqa: ANN202
             if self.blocking_init:
                 _time.sleep(self.blocking_init)  # work left on the loop, as a vendor SDK call is
             if self.init_delay:
@@ -1347,7 +1352,7 @@ class TestSlowStore:
 
         live = peak = 0
 
-        async def script(**_k):  # noqa: ANN003, ANN202
+        async def script(**_k):  # noqa: ANN202
             nonlocal live, peak
             live += 1
             peak = max(peak, live)
@@ -1369,7 +1374,7 @@ class TestSlowStore:
 
         failures = 3
 
-        async def script(**_k):  # noqa: ANN003, ANN202
+        async def script(**_k):  # noqa: ANN202
             nonlocal failures
             if failures:
                 failures -= 1
@@ -1386,7 +1391,7 @@ class TestSlowStore:
     async def test_backpressure_that_does_not_clear_is_counted_as_an_error(self) -> None:
         from app.connectors.core.sync import resume_claim as module
 
-        async def script(**_k):  # noqa: ANN003, ANN202
+        async def script(**_k):  # noqa: ANN202
             raise ConnectionError("No connection available.")
 
         client = MagicMock()
@@ -1434,7 +1439,6 @@ class TestSlowStore:
 
     async def test_connectors_in_the_claim_to_marker_span_are_bounded(self) -> None:
         """So the queue of store calls, and the leases held, stay short however many connectors a process has."""
-        from app.connectors.core.sync import resume_claim as module
 
         live = peak = 0
 
@@ -1527,14 +1531,14 @@ class TestSlowStore:
         """A deep queue of claims must not keep a holder from renewing or finishing (its lease would lapse behind it)."""
         gate = asyncio.Event()
 
-        async def claim_script(**_k):  # noqa: ANN003, ANN202
+        async def claim_script(**_k):  # noqa: ANN202
             await gate.wait()
             return "acquired"
 
-        async def renew_script(**_k):  # noqa: ANN003, ANN202
+        async def renew_script(**_k):  # noqa: ANN202
             return 1
 
-        async def finish_script(**_k):  # noqa: ANN003, ANN202
+        async def finish_script(**_k):  # noqa: ANN202
             return 1
 
         scripts = iter([claim_script, renew_script, finish_script])
@@ -1551,7 +1555,7 @@ class TestSlowStore:
     async def test_a_slow_marker_check_is_not_a_store_error(self) -> None:
         from redis.exceptions import TimeoutError as RedisTimeoutError
 
-        async def script(**_k):  # noqa: ANN003, ANN202
+        async def script(**_k):  # noqa: ANN202
             if not hasattr(script, "n"):
                 script.n = 1
                 raise RedisTimeoutError("lost")
@@ -1572,7 +1576,7 @@ class TestFinishAfterALostReply:
     def _store(self, replies: list, *, marker: bool) -> ResumeClaimStore:
         from redis.exceptions import TimeoutError as RedisTimeoutError
 
-        async def script(**_k):  # noqa: ANN003, ANN202
+        async def script(**_k):  # noqa: ANN202
             reply = replies.pop(0)
             if reply == "timeout":
                 raise RedisTimeoutError("reply lost")
@@ -1669,12 +1673,12 @@ class TestParkedConnectors:
     def _store(down_for: float):  # noqa: ANN205
         loop_start = time.monotonic()
 
-        async def script(*_a, **_k):  # noqa: ANN002, ANN003, ANN202
+        async def script(*_a, **_k):  # noqa: ANN202
             if time.monotonic() - loop_start < down_for:
                 raise ConnectionError("refused")
             return "acquired"
 
-        async def ping(*_a, **_k):  # noqa: ANN002, ANN003, ANN202
+        async def ping(*_a, **_k):  # noqa: ANN202
             if time.monotonic() - loop_start < down_for:
                 raise ConnectionError("refused")
             return True
@@ -1763,7 +1767,7 @@ class TestParkedConnectors:
             _, handle = await claim.decide("c1")
             answers = {"up": False}
 
-            async def finish(*_a, **_k):  # noqa: ANN002, ANN003, ANN202
+            async def finish(*_a, **_k):  # noqa: ANN202
                 return True if answers["up"] else None
 
             store.finish = finish  # type: ignore[method-assign]
@@ -1791,7 +1795,7 @@ class TestTheClaimsOwnTasks:
         async def boom() -> None:
             try:
                 seen.append(current_org_id())
-            except Exception:  # noqa: BLE001 - no org is bound, which is the point
+            except Exception:
                 seen.append(None)
             raise RuntimeError(detail)
 
@@ -1806,8 +1810,8 @@ class TestTheClaimsOwnTasks:
 
 class TestParkingIsBounded:
     @staticmethod
-    def _down_store(probe):  # noqa: ANN001, ANN205
-        async def script(*_a, **_k):  # noqa: ANN002, ANN003, ANN202
+    def _down_store(probe):  # noqa: ANN205
+        async def script(*_a, **_k):  # noqa: ANN202
             raise ConnectionError("refused")
 
         client = MagicMock()
@@ -1819,7 +1823,7 @@ class TestParkingIsBounded:
         entered, release = asyncio.Event(), asyncio.Event()
         cancelled = False
 
-        async def hanging_probe(*_a, **_k):  # noqa: ANN002, ANN003, ANN202
+        async def hanging_probe(*_a, **_k):  # noqa: ANN202
             nonlocal cancelled
             entered.set()
             try:
@@ -1841,7 +1845,7 @@ class TestParkingIsBounded:
             assert store.gave_up and store.tripped
 
     async def test_the_probe_is_a_write_so_a_server_that_only_answers_ping_is_not_back(self) -> None:
-        async def refuses_writes(*_a, **_k):  # noqa: ANN002, ANN003, ANN202
+        async def refuses_writes(*_a, **_k):  # noqa: ANN202
             raise RuntimeError("READONLY You can't write against a read only replica.")
 
         with patch("app.connectors.core.sync.resume_claim._PARK_GRACE_SECONDS", 0.3), patch(
@@ -1868,7 +1872,7 @@ class TestParkingIsBounded:
 
 class TestTheCoverageOfAMarker:
     async def test_the_claim_keeps_the_acquire_time_the_server_gave(self) -> None:
-        async def claim_script(*_a, **_k):  # noqa: ANN002, ANN003, ANN202
+        async def claim_script(*_a, **_k):  # noqa: ANN202
             return [b"acquired", b"123456"]
 
         client = MagicMock()
@@ -1880,7 +1884,7 @@ class TestTheCoverageOfAMarker:
     async def test_the_finish_passes_that_time_so_a_lapsed_lease_marker_does_not_cover_later_interruptions(self) -> None:
         seen: list = []
 
-        async def finish_script(*, keys, args):  # noqa: ANN003, ANN202
+        async def finish_script(*, keys, args):  # noqa: ANN202
             seen.append(args)
             return 1
 
@@ -1898,17 +1902,17 @@ class TestPostgresFinishKeepsTheAcquireTimeUntilCommit:
         from app.connectors.core.sync.resume_claim import PgResumeClaimStore
 
         class Tx:
-            async def fetchval(self, *_a):  # noqa: ANN002, ANN202
+            async def fetchval(self, *_a):  # noqa: ANN202
                 return 0  # no lease held, none live: the lapsed-lease branch
 
-            async def execute(self, *_a):  # noqa: ANN002, ANN202
+            async def execute(self, *_a):  # noqa: ANN202
                 return None
 
         class Locked:
             async def __aenter__(self):  # noqa: ANN204
                 return Tx()
 
-            async def __aexit__(self, *_exc):  # noqa: ANN002, ANN204
+            async def __aexit__(self, *_exc):  # noqa: ANN204
                 raise ConnectionError("commit failed")
 
         state = MagicMock()
@@ -1945,7 +1949,7 @@ class TestReviewFixes:
         real = b.decide
         polls = 0
 
-        async def decide(*args, **kwargs):  # noqa: ANN002, ANN003, ANN202
+        async def decide(*args, **kwargs):  # noqa: ANN202
             nonlocal polls
             polls += 1
             if polls == 2:
@@ -2010,7 +2014,7 @@ class TestReviewFixes:
         _, handle = await a.decide("c1")
         clock = {"t": 0.0}
 
-        async def never_answers(*_a, **_k):  # noqa: ANN002, ANN003, ANN202
+        async def never_answers(*_a, **_k):  # noqa: ANN202
             clock["t"] += 10.0
             return Renewal.ERROR
 
@@ -2028,7 +2032,7 @@ class TestReviewFixes:
         real = store.renew
         asked = 0
 
-        async def once_then_ok(*args, **kwargs):  # noqa: ANN002, ANN003, ANN202
+        async def once_then_ok(*args, **kwargs):  # noqa: ANN202
             nonlocal asked
             asked += 1
             return Renewal.ERROR if asked == 1 else await real(*args, **kwargs)
@@ -2052,7 +2056,7 @@ class TestReviewFixes:
         claim._admit = asyncio.Semaphore(1)
         finish_up = asyncio.Event()
 
-        async def finish(*_a, **_k):  # noqa: ANN002, ANN003, ANN202
+        async def finish(*_a, **_k):  # noqa: ANN202
             return True if finish_up.is_set() else None
 
         store.finish = finish  # type: ignore[method-assign]
@@ -2095,7 +2099,7 @@ class TestReviewFixes:
 
 class TestFactoryStartThatRaises:
     @staticmethod
-    async def _start(**kw) -> tuple[object, StartOutcome, MagicMock]:  # noqa: ANN003
+    async def _start(**kw) -> tuple[object, StartOutcome, MagicMock]:
         coordinator = MagicMock()
         coordinator.begin = AsyncMock(return_value=(Admission.GRANTED, SyncLease("c1", "t", 1)))
         coordinator.spawn = AsyncMock(side_effect=RuntimeError("spawn broke"))

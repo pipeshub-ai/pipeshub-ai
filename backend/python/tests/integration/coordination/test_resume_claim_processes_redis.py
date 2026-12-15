@@ -42,9 +42,8 @@ def _world(rng: random.Random, faults: str) -> tuple[list[dict], list[str]]:
     plans = []
     for p in range(rng.randint(2, 5)):
         plan = {"offset": rng.uniform(0, 2), "linger": 25.0, "renew_error_p": rng.choice([0, 0.3]) if faults != "none" else 0}
-        if faults in ("kills", "stalls"):
-            if p > 0 and rng.random() < 0.4:  # never kill every pod
-                plan["kill_at"] = rng.randint(1, len(ids))
+        if faults in ("kills", "stalls") and p > 0 and rng.random() < 0.4:  # never kill every pod
+            plan["kill_at"] = rng.randint(1, len(ids))
         if faults == "stalls" and rng.random() < 0.5:
             plan["stall_at"] = rng.randint(1, len(ids))
         plans.append(plan)

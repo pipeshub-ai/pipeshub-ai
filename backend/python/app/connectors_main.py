@@ -58,6 +58,7 @@ from app.connectors.core.base.data_store.graph_data_store import GraphDataStore
 from app.connectors.core.base.token_service.startup_service import startup_service
 from app.connectors.core.constants import ConnectorStateKeys, SyncRunOutcome
 from app.connectors.core.factory.connector_factory import ConnectorFactory
+from app.connectors.core.sync.resume_claim import OWED_ALWAYS, Claim, ResumeClaim, ResumeClaimStore, StartOutcome
 from app.connectors.core.sync.sync_coordinator import (
     connector_processes,
     executor_identity,
@@ -121,7 +122,6 @@ from app.services.messaging.config import (
 from app.services.messaging.kafka.utils.utils import KafkaUtils
 from app.services.messaging.messaging_factory import MessagingFactory
 from app.services.messaging.utils import MessagingUtils
-from app.connectors.core.sync.resume_claim import OWED_ALWAYS, Claim, ResumeClaim, ResumeClaimStore, StartOutcome
 from app.telemetry.flag import telemetry_enabled  # noqa: E402 - like the imports around it, after set_service_suffix()
 from app.telemetry.modules.connector_metrics import set_connector_active
 from app.telemetry.setup import setup_telemetry
@@ -655,7 +655,7 @@ async def resume_sync_services(app_container: ConnectorAppContainer, data_store:
                                     publish = external or bool(app.get(ConnectorStateKeys.PENDING_FULL_SYNC))
                                     claim, handle = await resume_claim.decide(connector_id, owed_since_ms=owed_since)
                         resumes_here = claim in (Claim.ACQUIRED, Claim.ERROR)
-                        fence = (lambda: resume_claim.still_ours(handle)) if handle is not None else None  # noqa: E731
+                        fence = (lambda: resume_claim.still_ours(handle)) if handle is not None else None
                         outcome = StartOutcome.NOT_REQUESTED
                         try:
                             connector, outcome = await ConnectorFactory.create_and_start_sync(

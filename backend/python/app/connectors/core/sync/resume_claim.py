@@ -24,11 +24,11 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import contextvars
+import functools
 import logging
 import os
 import time
 import uuid
-from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from enum import Enum
 from typing import TYPE_CHECKING, Any
@@ -36,6 +36,8 @@ from typing import TYPE_CHECKING, Any
 from app.utils import error_class
 
 if TYPE_CHECKING:
+    from collections.abc import AsyncIterator, Awaitable, Callable
+
     from app.services.messaging.config import RedisConfig
 
 DEFAULT_LEASE_SECONDS = 120
@@ -430,10 +432,12 @@ class ResumeClaimStore:
         """Whether a call to the store failed (and may have been ridden out) in the last ``seconds``."""
         return self._last_error_at is not None and time.monotonic() - self._last_error_at < seconds
 
-    async def _call(self, script, keys: list[str], args: list[Any], *, priority: bool = False) -> Any:  # noqa: ANN401
+    async def _call(self, script: Callable[..., Awaitable[Any]], keys: list[str], args: list[Any], *, priority: bool = False) -> Any:  # noqa: ANN401
         return (await self._call_counted(script, keys, args, priority=priority))[0]
 
-    async def _call_counted(self, script, keys: list[str], args: list[Any], *, priority: bool = False) -> tuple[Any, bool]:  # noqa: ANN401
+    async def _call_counted(
+        self, script: Callable[..., Awaitable[Any]], keys: list[str], args: list[Any], *, priority: bool = False
+    ) -> tuple[Any, bool]:
         """One script call under the call timeout, asked again once if it timed out; also whether it was asked twice.
 
         A timeout is the loop's lag as often as the server's: calls in flight while something blocks the loop
@@ -485,7 +489,7 @@ class ResumeClaimStore:
             asked_again = True
             await asyncio.sleep(pause)
 
-    async def _ask(self, script, keys: list[str], args: list[Any]) -> tuple[Any, bool]:  # noqa: ANN401
+    async def _ask(self, script: Callable[..., Awaitable[Any]], keys: list[str], args: list[Any]) -> tuple[Any, bool]:
         from redis.exceptions import TimeoutError as RedisTimeoutError
 
         try:
@@ -680,7 +684,7 @@ class PgResumeClaimStore(ResumeClaimStore):
     async def claim(self, connector_id: str, token: str, owed_since_ms: int) -> Claim:
         """Claim under the connector's advisory lock, the one a finish takes too: a finish that finds the lease lapsed
         cannot write its marker between this claim winning the lease and deciding to start."""
-        from app.services.pg_state import _ACQUIRE, LOCK_PREFIX, WINDOW_PREFIX
+        from app.services.pg_state import _ACQUIRE, LOCK_PREFIX
 
         if self.tripped:
             return Claim.ERROR
@@ -796,7 +800,7 @@ class ResumeClaim:
         self._admit = asyncio.Semaphore(_MAX_CONNECTORS_IN_FLIGHT)
 
     @contextlib.asynccontextmanager
-    async def admission(self):  # noqa: ANN202
+    async def admission(self) -> AsyncIterator[None]:
         """Held by a connector for its whole boot step (claim, start, marker).
 
         With the store's calls capped, an unbounded number of connectors in that span means a queue of calls as long as
@@ -968,7 +972,7 @@ class ResumeClaim:
                 if owns_slot:
                     slot.held = False
                 task = _spawn(
-                    self._finish_again(handle, started, release_slot=owns_slot),
+                    self._finish_again(handle, started=started, release_slot=owns_slot),
                     f"resume_finish_{handle.connector_id}",
                     self.logger,
                 )
@@ -979,9 +983,9 @@ class ResumeClaim:
             handle.finished = True
             await self._stop(handle)
             raise
-        await self._conclude(handle, written)
+        await self._conclude(handle, written=written)
 
-    async def _finish_again(self, handle: ResumeHandle, started: bool, *, release_slot: bool = False) -> None:
+    async def _finish_again(self, handle: ResumeHandle, *, started: bool, release_slot: bool = False) -> None:
         assert self.store is not None
         written: bool | None = None
         try:
@@ -997,7 +1001,7 @@ class ResumeClaim:
                 written = await self.store.finish(handle.connector_id, handle.token, started=started)
                 if written is not None:
                     break
-            await self._conclude(handle, written)
+            await self._conclude(handle, written=written)
         except BaseException:
             handle.finished = True
             await self._stop(handle)
@@ -1008,7 +1012,7 @@ class ResumeClaim:
             self._finishers -= 1
             await self._maybe_close()
 
-    async def _conclude(self, handle: ResumeHandle, written: bool | None) -> None:
+    async def _conclude(self, handle: ResumeHandle, *, written: bool | None) -> None:
         handle.finished = True
         await self._stop(handle)
         if written is None:
@@ -1105,7 +1109,7 @@ class ResumeClaim:
                     if outcome is not Claim.ACQUIRED or handle is None:
                         return False  # done: nothing more to do
                     try:
-                        result = await resume(lambda: self.still_ours(handle))
+                        result = await resume(functools.partial(self.still_ours, handle))
                     except BaseException:
                         await _settle(handle, StartOutcome.FAILED)
                         raise

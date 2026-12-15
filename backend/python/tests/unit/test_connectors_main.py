@@ -15,6 +15,7 @@ from fastapi import FastAPI, HTTPException
 from fastapi.responses import JSONResponse, StreamingResponse
 from fastapi.testclient import TestClient
 
+from app.connectors.core.sync.resume_claim import StartOutcome
 from app.services.messaging.config import MessageBrokerType
 from tests.support.host_header import POISONED_HOSTS, request_with_host
 
@@ -67,7 +68,6 @@ def _client_with_open_driver(run=None):
     return client, session
 
 
-from app.connectors.core.sync.resume_claim import StartOutcome
 
 _STARTED = StartOutcome.STARTED
 _FAILED = StartOutcome.FAILED
@@ -411,7 +411,7 @@ class TestResumeSyncServices:
     # -- the claim around the boot resume ------------------------------------------------------------
 
     @staticmethod
-    def _claim_double(claim_outcome, handle=None):  # noqa: ANN001, ANN205
+    def _claim_double(claim_outcome, handle=None):  # noqa: ANN205
         """A ResumeClaim that decides as told and records what is settled and when the store is closed."""
         from app.connectors.core.sync.resume_claim import ResumeClaim
 
@@ -427,7 +427,7 @@ class TestResumeSyncServices:
         return claim
 
     @staticmethod
-    def _boot_inputs(apps):  # noqa: ANN001, ANN205
+    def _boot_inputs(apps):  # noqa: ANN205
         mock_container = _make_container()
         mock_container.connectors_map = {}
         gp = _make_graph_provider()
@@ -479,7 +479,7 @@ class TestResumeSyncServices:
 
         slow_entered, slow_release = asyncio.Event(), asyncio.Event()
 
-        async def create(**kwargs):  # noqa: ANN003, ANN202
+        async def create(**kwargs):  # noqa: ANN202
             if kwargs["connector_id"] == "slow":
                 slow_entered.set()
                 await slow_release.wait()
@@ -499,7 +499,7 @@ class TestResumeSyncServices:
             real = container.connectors_map
 
             class Breaking(dict):
-                def __setitem__(self, key, value):  # noqa: ANN001, ANN204
+                def __setitem__(self, key, value):  # noqa: ANN204
                     if key == "fast":
                         raise RuntimeError("registry broke")
                     super().__setitem__(key, value)
@@ -535,7 +535,7 @@ class TestResumeSyncServices:
         container.resume_takeover_tasks = {waiter}
         order: list[str] = []
 
-        async def stop_consumers(_c):  # noqa: ANN001, ANN202
+        async def stop_consumers(_c):  # noqa: ANN202
             order.append("waiter cancelled" if waiter.cancelled() else "waiter still running")
 
         with patch("app.connectors_main.stop_kafka_consumers", stop_consumers), patch(

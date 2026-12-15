@@ -17,7 +17,12 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 
 from app.connectors.core.factory.connector_factory import ConnectorFactory
-from app.connectors.core.sync.resume_claim import Claim, ResumeClaim, ResumeClaimStore, StartOutcome
+from app.connectors.core.sync.resume_claim import (
+    Claim,
+    ResumeClaim,
+    ResumeClaimStore,
+    StartOutcome,
+)
 from app.connectors.core.sync.sync_coordinator import Admission, SyncLease
 from app.connectors_main import resume_sync_services
 from app.services.messaging.config import RedisConfig
@@ -87,9 +92,20 @@ class _Pods:
         self.notices: list[str] = []
         self.published: list[str] = []  # starts made by takeover waiters (the real dispatcher is not under test)
         self.returned_at = 0.0  # wall time at which the last boot's ``resume_sync_services`` returned
+        self._progress = asyncio.Event()  # set by every start
 
-    async def _run_sync_task(self, connector, connector_id, *a, **k) -> None:  # noqa: ANN001, ANN002, ANN003
+    def _record_start(self, connector_id: str) -> None:
         self.runs.append(connector_id)
+        self._progress.set()
+
+    async def wait_for_starts(self, count: int) -> None:
+        """Returns once ``count`` connectors have started (an event per start, not a poll)."""
+        while len(self.runs) < count:
+            self._progress.clear()
+            await self._progress.wait()
+
+    async def _run_sync_task(self, connector, connector_id, *a, **k) -> None:
+        self._record_start(connector_id)
         await asyncio.sleep(0.05)
         self.notices.append(connector_id)
 
@@ -110,17 +126,17 @@ class _Pods:
         takeovers: list[asyncio.Task] = []
 
         async def publish_startup_resync(  # noqa: ANN202
-            app_container, config_service, logger, *, connector_name, connector_id, org_id, app, graph_provider, before_publish=None  # noqa: ANN001, ARG001
+            app_container, config_service, logger, *, connector_name, connector_id, org_id, app, graph_provider, before_publish=None
         ):
             from app.connectors.core.sync.resume_claim import StartOutcome as Outcome
 
             if before_publish is not None and not await before_publish():
                 return Outcome.COVERED
-            self.runs.append(connector_id)
+            self._record_start(connector_id)
             self.published.append(connector_id)
             return Outcome.STARTED
 
-        def spawn_detached(coro, *, name=None):  # noqa: ANN001, ANN202
+        def spawn_detached(coro, *, name=None):  # noqa: ANN202
             task = real_spawn_detached(coro, name=name)
             if name and name.startswith("resume_takeover_"):
                 takeovers.append(task)
@@ -146,7 +162,7 @@ class _Pods:
         coordinator = MagicMock()
         coordinator.begin = AsyncMock(return_value=(Admission.GRANTED, SyncLease("c", "t", 1)))
 
-        async def spawn(lease, coro):  # noqa: ANN001, ANN202
+        async def spawn(lease, coro):  # noqa: ANN202
             await coro
             return MagicMock()
 
@@ -203,7 +219,7 @@ async def _store(config: RedisConfig) -> ResumeClaimStore:
 
 
 @pytest.mark.parametrize("run", range(20))
-async def test_two_processes_starting_at_once_resume_each_connector_once(redis_config, run: int) -> None:  # noqa: ARG001
+async def test_two_processes_starting_at_once_resume_each_connector_once(redis_config, run: int) -> None:
     """The gate: 20 runs, each with exactly one resume and one notice per connector."""
     config, _, created = redis_config
     ids = _ids(created, 5)
@@ -468,7 +484,7 @@ class _DelayProxy:
                         await asyncio.sleep(self.delay)
                     dst.write(data)
                     await dst.drain()
-            except Exception:  # noqa: BLE001 - the peer went away
+            except Exception:
                 pass
             finally:
                 dst.close()
@@ -591,10 +607,10 @@ async def test_a_finish_whose_reply_was_lost_is_not_reported_as_a_lost_claim(red
     store = await _store(config)
     claim = ResumeClaim(_LOG, store)
 
-    def lose_first_reply(script):  # noqa: ANN001, ANN202
+    def lose_first_reply(script):  # noqa: ANN202
         calls = 0
 
-        async def wrapped(keys, args):  # noqa: ANN001, ANN202
+        async def wrapped(keys, args):  # noqa: ANN202
             nonlocal calls
             calls += 1
             out = await script(keys=keys, args=args)
@@ -635,7 +651,7 @@ async def test_backpressure_on_a_later_pod_never_restarts_what_a_peer_finished(
     rng = random.Random(20261215)
     real_call = AsyncScript.__call__
 
-    async def pressured(self, keys=None, args=None, client=None):  # noqa: ANN001, ANN202
+    async def pressured(self, keys=None, args=None, client=None):  # noqa: ANN202
         if rng.random() < 0.3:
             raise ConnectionError("No connection available.")
         return await real_call(self, keys, args, client)
@@ -668,8 +684,7 @@ async def test_a_store_that_dies_mid_boot_and_stays_dead_does_not_stall_the_boot
     pods = _Pods()
     async with proxy as port:
         async def die() -> None:
-            while len(pods.runs) < 30:  # the boot is under way: some connectors have started
-                await asyncio.sleep(0.1)
+            await pods.wait_for_starts(30)  # the boot is under way: some connectors have started
             proxy.kill()
 
         killer = asyncio.create_task(die())
@@ -781,7 +796,7 @@ async def test_a_primary_that_turns_read_only_for_a_few_seconds_is_ridden_out_an
 )
 async def test_a_failover_at_the_pace_of_a_slow_store_is_ridden_out(
     redis_config, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture,
-    leg: str, outage: float, trigger: float, duplicates_allowed: int,  # noqa: ARG001
+    leg: str, outage: float, trigger: float, duplicates_allowed: int,
 ) -> None:
     """The probe's shape: 2 processes x 8 orgs x 40 connectors, every reply 1.9 s late, a 20 s lease, and the store
     drops every connection and refuses new ones for ``outage`` seconds while the boot is under way (at 35 s, or in
@@ -798,8 +813,7 @@ async def test_a_failover_at_the_pace_of_a_slow_store_is_ridden_out(
             if isinstance(trigger, float):
                 await asyncio.sleep(trigger)
             else:
-                while len(pods.runs) < trigger:
-                    await asyncio.sleep(0.1)
+                await pods.wait_for_starts(trigger)
             proxy.failover(outage)
 
         dropper = asyncio.create_task(drop())

@@ -699,11 +699,11 @@ class TestResumeClaimHelpers:
         """The config store answers None on a failed read unless asked to raise; that must not read as "not a webhook"."""
         calls = []
 
-        async def get_config(key, *args, raise_on_error=False, **kwargs):  # noqa: ANN001, ANN002, ANN003, ANN202
+        async def get_config(key, *args, raise_on_error=False, **kwargs):  # noqa: ANN202
             calls.append(raise_on_error)
             if raise_on_error:
                 raise RuntimeError("store down")
-            return None  # what a swallowed failure looks like
+            return  # what a swallowed failure looks like
 
         config_service = MagicMock()
         config_service.get_config = get_config

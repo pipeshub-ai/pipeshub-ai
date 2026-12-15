@@ -38,7 +38,7 @@ def pod(idx: int, store_port: int, oracle_port: int, world: str, ids: list[str],
     config = RedisConfig(host="127.0.0.1", port=store_port)
     inits = {"n": 0}
 
-    async def initialize_connector(*_a, **_k):  # noqa: ANN002, ANN003, ANN202
+    async def initialize_connector(*_a, **_k):  # noqa: ANN202
         inits["n"] += 1
         if plan.get("kill_at") == inits["n"]:
             oracle.rpush(f"{world}:events", f"kill:{idx}")
@@ -49,12 +49,12 @@ def pod(idx: int, store_port: int, oracle_port: int, world: str, ids: list[str],
         await asyncio.sleep(rnd.uniform(0, 0.3))
         return MagicMock()
 
-    async def run_sync_task(connector, connector_id, *a, **k) -> None:  # noqa: ANN001, ANN002, ANN003
+    async def run_sync_task(connector, connector_id, *a, **k) -> None:
         oracle.rpush(f"{world}:starts", f"{connector_id}:{idx}:direct")
         await asyncio.sleep(0.05)
 
     class Dispatcher:
-        async def submit(self, spec):  # noqa: ANN001, ANN202
+        async def submit(self, spec):  # noqa: ANN202
             oracle.rpush(f"{world}:starts", f"{spec.connector_id}:{idx}:published")
             return sd.SubmitResult.ACCEPTED
 
@@ -63,13 +63,13 @@ def pod(idx: int, store_port: int, oracle_port: int, world: str, ids: list[str],
 
     real_finish = rc.ResumeClaimStore.finish
 
-    async def recording_finish(self, cid, token, *, started):  # noqa: ANN001, ANN202
+    async def recording_finish(self, cid, token, *, started):  # noqa: ANN202
         written = await real_finish(self, cid, token, started=started)
         if written and started:
             oracle.rpush(f"{world}:events", f"marker:{cid}:{idx}")  # the marker is in place: for the oracle's ordering
         return written
 
-    async def flaky_renew(self, cid, token):  # noqa: ANN001, ANN202
+    async def flaky_renew(self, cid, token):  # noqa: ANN202
         if rnd.random() < plan.get("renew_error_p", 0):
             return rc.Renewal.ERROR
         return await real_renew(self, cid, token)
@@ -89,7 +89,7 @@ def pod(idx: int, store_port: int, oracle_port: int, world: str, ids: list[str],
     coordinator = MagicMock()
     coordinator.begin = AsyncMock(return_value=(Admission.GRANTED, SyncLease("c", "t", 1)))
 
-    async def spawn(lease, coro):  # noqa: ANN001, ANN202
+    async def spawn(lease, coro):  # noqa: ANN202
         await coro
         return MagicMock()
 
