@@ -779,6 +779,30 @@ class TestSecSc11ImagePins(SupplyChainCase):
         self.assertIn("pipeshubai/pipeshub-ai-base:runtime", refs)
 
 
+class TestShippedImagesRefreshDebianPackages(SupplyChainCase):
+    """A shipped image on a digest-pinned Debian base upgrades the base layer's packages when it is built."""
+
+    BASE = "FROM python:3.12-slim@sha256:f77ac9e44ae96ef2c90b8053ea08c31f8be030f824196b0ae4db6d462c84e51f\n"
+
+    def test_an_install_without_an_upgrade_fails(self) -> None:
+        self.fx.write("deployment/sandbox/Dockerfile", self.BASE + textwrap.dedent("""\
+            RUN apt-get update && \\
+                apt-get install -y --no-install-recommends curl \\
+                && rm -rf /var/lib/apt/lists/*
+            # apt-get upgrade   (a comment is not a step)
+            """))
+        findings = self.assertOnly("IMAGE-OS-REFRESH")
+        self.assertEqual(findings[0].path, "deployment/sandbox/Dockerfile")
+
+    def test_an_upgrade_in_the_update_step_passes(self) -> None:
+        self.fx.write("deployment/sandbox/Dockerfile", self.BASE + textwrap.dedent("""\
+            RUN apt-get update && \\
+                apt-get upgrade -y --no-install-recommends && \\
+                apt-get install -y --no-install-recommends curl
+            """))
+        self.assertEqual(sc.run_checks(self.fx.root), [])
+
+
 class TestSecD11FetchedCode(SupplyChainCase):
     """SEC-D-11: code fetched while building an image or running a CI job is pinned and checked before it runs."""
 
@@ -1091,6 +1115,10 @@ class TestThisRepository(unittest.TestCase):
         self.assertIn(("torch", "2.13.0+cpu"), runtime)
         # R15-SC-4: round 14's direct pin (WP-66's tokenizer) is the version the lock installs.
         self.assertIn(("tiktoken", "0.14.0"), runtime)
+        # Fixed releases: oauthlib 4.0.1 (CVE-2026-49272), pyasn1 0.6.5 (CVE-2026-119194..119197).
+        versions = dict(runtime)
+        self.assertGreaterEqual(tuple(map(int, versions["oauthlib"].split("."))), (4, 0, 1))
+        self.assertGreaterEqual(tuple(map(int, versions["pyasn1"].split("."))), (0, 6, 5))
         self.assertFalse([k for k, _ in runtime if k.startswith("nvidia-")], "no CUDA libraries in the lock")
 
 

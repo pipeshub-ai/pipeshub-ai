@@ -886,6 +886,28 @@ def check_images(repo: Path) -> list[Finding]:
     return findings
 
 
+# Images shipped to users that build on a digest-pinned Debian base. The digest freezes the base layer's packages at
+# the day it was published, so the image refreshes them itself; otherwise every rebuild ships the base-layer CVEs
+# (libc, OpenSSL, zlib, Kerberos) Debian has fixed since.
+OS_REFRESH_DOCKERFILES = (Path("deployment/sandbox/Dockerfile"),)
+_APT_UPGRADE = re.compile(r"\bapt-get\s+(?:-\S+\s+)*(?:dist-)?upgrade\b")
+
+
+def check_os_refresh(repo: Path) -> list[Finding]:
+    findings = []
+    for rel in OS_REFRESH_DOCKERFILES:
+        path = repo / rel
+        if not path.exists():
+            continue
+        text = re.sub(r"\\\n", " ", path.read_text(encoding="utf-8"))
+        runs = [line for line in text.splitlines() if re.match(r"\s*RUN\b", line)]
+        if not any("apt-get update" in run and _APT_UPGRADE.search(run) for run in runs):
+            findings.append(Finding("IMAGE-OS-REFRESH", str(rel),
+                                    "no RUN step runs apt-get upgrade after apt-get update; the base layer's "
+                                    "Debian packages stay as old as the pinned digest"))
+    return findings
+
+
 def image_report(repo: Path) -> dict:
     items = []
     for ref, files in sorted(image_refs(repo).items()):
@@ -1358,7 +1380,7 @@ def check_actions(repo: Path) -> list[Finding]:
 
 def run_checks(repo: Path) -> list[Finding]:
     return (check_python_locks(repo) + check_denylist(repo) + check_node_locks(repo)
-            + check_install_commands(repo) + check_install_scripts(repo) + check_images(repo)
+            + check_install_commands(repo) + check_install_scripts(repo) + check_images(repo) + check_os_refresh(repo)
             + check_helm_images(repo) + check_fetched_code(repo) + check_actions(repo))
 
 

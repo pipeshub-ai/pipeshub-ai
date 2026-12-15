@@ -72,7 +72,7 @@ ARG PYTHON_DEPS_BASE=build-base
 # -----------------------------------------------------------------------------
 # Stage: Build Base - Contains all build tools (NOT in final app image)
 # -----------------------------------------------------------------------------
-FROM node:24-slim@sha256:dc26ae92c9fb15cf6b1d63e20f0944b2efe0f115b20e00be48fb23fceb061c54 AS node-runtime
+FROM node:24-slim@sha256:115c0283a4266dd3efe6c0cd3841738842d8fd66fb8b4fd2eebbaee2ff7d27b8 AS node-runtime
 
 # Pinned by digest (SEC-SC-11); Dependabot moves the digest and the tag together.
 FROM python:3.12-slim@sha256:f77ac9e44ae96ef2c90b8053ea08c31f8be030f824196b0ae4db6d462c84e51f AS build-base
