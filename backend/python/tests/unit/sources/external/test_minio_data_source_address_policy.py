@@ -10,13 +10,18 @@ refused.
 from __future__ import annotations
 
 import socket
+from typing import TYPE_CHECKING
 
 import pytest
 from aiohttp import web
 
+from app.connectors.sources.web import address_guard
 from app.sources.client.minio.minio import MinIOAccessKeyConfig, MinIOClient
 from app.sources.external.minio.minio import MinIODataSource
 from app.utils.url_fetcher import PRIVATE_ADDRESS_SWITCH_ENV
+
+if TYPE_CHECKING:
+    from collections.abc import Iterator
 
 _PUBLIC_IP = "93.184.216.34"
 _PUBLIC_NAME = "minio.public.example"
@@ -25,13 +30,18 @@ _REAL_GAI = socket.getaddrinfo
 
 
 @pytest.fixture(autouse=True)
-def _no_proxies(monkeypatch: pytest.MonkeyPatch) -> None:
+def _no_proxies(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
     monkeypatch.delenv(PRIVATE_ADDRESS_SWITCH_ENV, raising=False)
+    # A team connection honours the operator allowlist; none is set here, so only the switch decides.
+    monkeypatch.delenv(address_guard.ALLOWED_HOSTS_ENV, raising=False)
+    address_guard._allowed_hosts.cache_clear()
     monkeypatch.setattr("urllib.request.getproxies", dict)
     # One attempt per call: botocore retries a failed connect with backoff.
     monkeypatch.setenv("AWS_MAX_ATTEMPTS", "1")
     for name in ("HTTP_PROXY", "HTTPS_PROXY", "http_proxy", "https_proxy", "ALL_PROXY", "all_proxy", "NO_PROXY", "no_proxy"):
         monkeypatch.delenv(name, raising=False)
+    yield
+    address_guard._allowed_hosts.cache_clear()
 
 
 @pytest.fixture
