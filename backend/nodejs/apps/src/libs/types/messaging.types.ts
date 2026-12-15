@@ -21,6 +21,18 @@ export enum BrokerTopic {
   AGENT_RUN_EVENTS = 'agent-run-events',
   MAIL_EVENTS = 'mail-events',
   CONTROL_PLANE_EVENTS = 'control-plane-events',
+  MEMORY_INDEX_EVENTS = 'memory-index-events',
+}
+
+/**
+ * A wake-up of the memory projector (Python `Topic.MEMORY_INDEX_EVENTS`): the partition only. The projector reads
+ * what changed from memory's rows itself, so a wake-up carries no item, text or id beyond the partition, and a
+ * redelivered or lost one is harmless.
+ */
+export interface MemoryIndexWakeUp {
+  orgId: string;
+  /** `person:<userId>` or `team:<teamId>`. */
+  partitionKey: string;
 }
 
 /**
@@ -43,6 +55,7 @@ export interface BrokerTopicPayloadMap {
   [BrokerTopic.AGENT_RUN_EVENTS]: string;
   [BrokerTopic.MAIL_EVENTS]: Record<string, unknown>;
   [BrokerTopic.CONTROL_PLANE_EVENTS]: string;
+  [BrokerTopic.MEMORY_INDEX_EVENTS]: MemoryIndexWakeUp;
 }
 
 export interface MessageBrokerConfig {

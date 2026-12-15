@@ -1,0 +1,258 @@
+"""The memory projector: keeps the memory index equal to the authority, by reconciling, never by replaying events.
+
+- **Wake-ups are stateless** (``catch_up``): a wake-up names a partition only. The projector asks the authority what
+  changed after the partition's watermark, so a redelivered, reordered or lost wake-up changes nothing.
+- **Fresh read, write, verify** (``project``): items are read fresh from the authority, embedded, written, then read
+  fresh again. An item that is gone by then (erased during a slow embed) is deleted by filter, so a write can never
+  bring back an erased item for longer than the verify takes; one whose version moved is projected again.
+- **Tombstones** reach the projector as changed ids the authority no longer holds: they are deleted by filter.
+- **Per-partition reconciliation** (``reconcile``) on a period: every point the authority does not hold at its version
+  and epoch is deleted, every item missing is projected. An orphan left by a crash between the write and the verify
+  lives at most one period.
+- **Owner sweep** (``sweep``): partitions whose owner is gone are deleted whole, whatever the watermarks say.
+- The watermark moves only when the pass ended under the epoch it began with and every item verified.
+"""
+
+from __future__ import annotations
+
+import time
+from dataclasses import dataclass
+from typing import TYPE_CHECKING, Protocol
+
+from app.core.org_context import for_org
+from app.modules.memory_index.watermarks import Watermark
+from app.utils.error_class import log_failure
+
+if TYPE_CHECKING:
+    import logging
+    from collections.abc import Awaitable, Callable, Sequence
+
+    from app.modules.memory_index.authority import MemoryAuthority
+    from app.modules.memory_index.index import MemoryIndex
+    from app.modules.memory_index.items import MemoryItem, PartitionKey
+    from app.modules.memory_index.watermarks import ProjectionWatermarks
+    from app.services.vector_db.collection_epoch import Fence
+
+DEFAULT_RECONCILE_PERIOD_SECONDS = 86400.0  # design 10.1 N3: daily by default, configurable
+_LIST_PAGE = 1000
+_EMBED_BATCH = 64
+
+
+class MemoryEmbedder(Protocol):
+    model: str
+    dimension: int
+
+    async def embed(self, texts: Sequence[str]) -> list[list[float]]: ...
+
+
+@dataclass(frozen=True)
+class RoundResult:
+    """One org's reconciliation round: partitions reconciled, partitions whose pass failed (each logged), partitions swept."""
+
+    reconciled: int
+    failed: int
+    swept: int
+
+
+@dataclass(frozen=True)
+class PassResult:
+    """``complete`` when every item verified under one epoch, so the watermark could move."""
+
+    complete: bool
+    projected: int = 0
+    deleted: int = 0
+
+
+class MemoryProjector:
+    def __init__(
+        self,
+        index: MemoryIndex,
+        authority: MemoryAuthority,
+        embedder: MemoryEmbedder,
+        watermarks: ProjectionWatermarks,
+        logger: logging.Logger,
+        *,
+        period_seconds: float = DEFAULT_RECONCILE_PERIOD_SECONDS,
+        clock: Callable[[], float] = time.time,
+    ) -> None:
+        self._index = index
+        self._authority = authority
+        self._embedder = embedder
+        self._watermarks = watermarks
+        self._logger = logger
+        self._period = period_seconds
+        self._clock = clock
+
+    # -- one wake-up -----------------------------------------------------------------------------------------
+
+    async def catch_up(self, org_id: str, partition: PartitionKey) -> PassResult:
+        """Bring one partition up to the authority's current ``seq``: the changes since its watermark, or a full pass."""
+        await self._index.ensure(org_id, self._embedder.dimension, self._embedder.model)
+        fence = await self._index.fence()
+        mark = await self._watermarks.get(self._index.collection, org_id, partition)
+        if mark is None or mark.epoch != fence.token:
+            return await self.reconcile(org_id, partition)
+        feed = await self._authority.changes_since(org_id, partition, mark.seq)
+        if feed is None:
+            return await self.reconcile(org_id, partition)
+        if not feed.item_ids:
+            return PassResult(complete=True)
+        result = await self.project(org_id, partition, feed.item_ids, fence)
+        if result.complete:
+            await self._advance(org_id, partition, fence, feed.seq)
+        return result
+
+    # -- fresh read, write, verify ---------------------------------------------------------------------------
+
+    async def project(self, org_id: str, partition: PartitionKey, item_ids: Sequence[str], fence: Fence) -> PassResult:
+        ids = sorted(set(item_ids))
+        live = await self._authority.read(org_id, partition, ids)
+        gone = [i for i in ids if i not in live]
+        await self._index.delete_items(org_id, partition, gone)
+        written = await self._write(org_id, list(live.values()), fence)
+        stable = await self._verify(org_id, partition, written, fence)
+        landed = await self._landed(org_id, partition, written, fence)
+        complete = stable and landed and not await self._index.moved(fence)
+        return PassResult(complete=complete, projected=len(written), deleted=len(gone))
+
+    async def _landed(self, org_id: str, partition: PartitionKey, written: dict[str, MemoryItem], fence: Fence) -> bool:
+        """The written items the authority still holds are in the index. A concurrent pass may have removed one it took for an
+        orphan; it is written once more, and a pass that still finds one missing is not complete (its watermark stays)."""
+        for attempt in range(2):
+            live = await self._authority.read(org_id, partition, list(written))
+            missing = sorted(set(live) - await self._index.present(org_id, partition, list(live), fence))
+            if not missing:
+                return True
+            if attempt == 0:
+                await self._write(org_id, [live[i] for i in missing], fence)
+        return False
+
+    async def _write(self, org_id: str, items: list[MemoryItem], fence: Fence) -> dict[str, MemoryItem]:
+        written: dict[str, MemoryItem] = {}
+        for start in range(0, len(items), _EMBED_BATCH):
+            batch = items[start:start + _EMBED_BATCH]
+            vectors = await self._embedder.embed([item.canonical_line for item in batch])
+            await self._index.upsert(org_id, batch, vectors, fence, self._embedder.model)
+            written.update((item.item_id, item) for item in batch)
+        return written
+
+    async def _verify(self, org_id: str, partition: PartitionKey, written: dict[str, MemoryItem], fence: Fence) -> bool:
+        """Read the written items fresh again: delete the gone, project once more the changed; False if any stays unsettled."""
+        if not written:
+            return True
+        now = await self._authority.read(org_id, partition, list(written))
+        gone = [i for i in written if i not in now]
+        await self._index.delete_items(org_id, partition, gone)
+        changed = [now[i] for i in written if i in now and now[i].version != written[i].version]
+        if not changed:
+            return True
+        rewritten = await self._write(org_id, changed, fence)
+        again = await self._authority.read(org_id, partition, list(rewritten))
+        settled = True
+        for item_id, item in rewritten.items():
+            current = again.get(item_id)
+            if current is None:
+                await self._index.delete_items(org_id, partition, [item_id])
+            elif current.version != item.version:
+                # Still moving: the version written is already wrong, so it goes; the next wake-up or pass writes the new one.
+                await self._index.delete_version(org_id, partition, item_id, item.version)
+                settled = False
+        return settled
+
+    # -- reconciliation and sweep ----------------------------------------------------------------------------
+
+    async def reconcile(self, org_id: str, partition: PartitionKey) -> PassResult:
+        """Make the partition equal to the authority as of the ``seq`` its listing began at."""
+        await self._index.ensure(org_id, self._embedder.dimension, self._embedder.model)
+        fence = await self._index.fence()
+        # shortcut: holds the partition's item ids and versions in memory (~100 bytes each); page both sides by item id
+        # once partitions pass about 10^5 entries.
+        wanted: dict[str, str] = {}
+        cursor: str | None = None
+        seq: int | None = None
+        while True:
+            page = await self._authority.list_partition(org_id, partition, cursor, _LIST_PAGE)
+            seq = page.seq if seq is None else seq
+            wanted.update(page.versions)
+            cursor = page.next_cursor
+            if not cursor:
+                break
+        if await self._index.moved(fence):
+            # A reset since this pass began: the points of the new epoch are another pass's; deleting "other epochs" would take them.
+            return PassResult(complete=False)
+        await self._index.delete_other_epochs(org_id, partition, fence.token)
+        held = await self._index.indexed(org_id, partition)
+        current = {h.item_id for h in held if h.epoch == fence.token and wanted.get(h.item_id) == h.version}
+        stale = sorted({h.item_id for h in held if h.item_id not in current})
+        # The listing is a snapshot: an item it did not see may have been written since (a concurrent catch-up). Only the items a
+        # fresh read of the authority also lacks are orphans.
+        candidates = [i for i in stale if i not in wanted]
+        still = await self._authority.read(org_id, partition, candidates) if candidates else {}
+        orphans = [i for i in candidates if i not in still]
+        await self._index.delete_items(org_id, partition, orphans)
+        # A stale version is replaced in place (same point id): it is projected again, not deleted first.
+        todo = sorted(i for i in wanted if i not in current)
+        result = await self.project(org_id, partition, todo, fence) if todo else PassResult(complete=not await self._index.moved(fence))
+        if result.complete:
+            await self._advance(org_id, partition, fence, seq or 0)
+        return PassResult(result.complete, result.projected, result.deleted + len(orphans))
+
+    async def reconcile_due(self, org_id: str) -> RoundResult:
+        """Reconcile every partition the authority or the index holds whose watermark is missing, of another epoch, or older
+        than the period; then sweep. A partition whose pass fails is logged and counted, and the round goes on: one bad partition
+        must not keep an erased owner's points in the index."""
+        reconciled = failed = 0
+        epoch = (await self._index.fence()).token
+        held = await self._index.partitions_held(org_id)
+        # The index's partitions too: one whose last item was erased while nothing verified it holds an orphan the authority no longer lists.
+        for partition in sorted(set(await self._authority.partitions(org_id)) | held, key=str):
+            try:
+                mark = await self._watermarks.get(self._index.collection, org_id, partition)
+                due = mark is None or mark.epoch != epoch or self._clock() * 1000 - mark.at_ms >= self._period * 1000
+                if due:
+                    await self.reconcile(org_id, partition)
+                    reconciled += 1
+            except Exception as e:
+                failed += 1
+                log_failure(self._logger, "memory_index.partition_reconcile_failed", e, include_error_text=False,
+                            org_id=org_id, partition_kind=partition.kind)
+        swept = await self.sweep(org_id, held)
+        return RoundResult(reconciled, failed, len(swept))
+
+    async def sweep(self, org_id: str, held: set[PartitionKey] | None = None) -> list[PartitionKey]:
+        """Delete every partition the index holds whose owner is gone (an erased person's in-flight writes included)."""
+        held = await self._index.partitions_held(org_id) if held is None else held
+        if not held:
+            return []
+        alive = await self._authority.existing(org_id, sorted(held, key=str))
+        gone = sorted(held - alive, key=str)
+        for partition in gone:
+            await self._index.delete_partition(org_id, partition)
+        return gone
+
+    async def tick(self, org_ids: Sequence[str]) -> None:
+        """One reconciliation round over the orgs; an org that fails is logged and left to the next round."""
+        for org_id in org_ids:
+            try:
+                with for_org(org_id, job="memory_reconcile"):
+                    result = await self.reconcile_due(org_id)
+                if result.failed:
+                    self._logger.warning("memory_index.reconcile_round", extra={"org_id": org_id, "reconciled": result.reconciled,
+                                                                                "failed": result.failed, "swept": result.swept})
+            except Exception as e:
+                log_failure(self._logger, "memory_index.reconcile_failed", e, include_error_text=False, org_id=org_id)
+
+    async def run(self, list_orgs: Callable[[], Awaitable[Sequence[str]]], wait_or_stop: Callable[[], Awaitable[bool]]) -> None:
+        """Rounds until ``wait_or_stop`` (which waits out the interval between rounds) answers True."""
+        while True:
+            await self.tick(await list_orgs())
+            if await wait_or_stop():
+                return
+
+    async def _advance(self, org_id: str, partition: PartitionKey, fence: Fence, seq: int) -> None:
+        # Never backwards under one epoch: an overlapping pass that read an older seq finishes after one that read a newer.
+        stored = await self._watermarks.get(self._index.collection, org_id, partition)
+        if stored is not None and stored.epoch == fence.token:
+            seq = max(seq, stored.seq)
+        mark = Watermark(fence.token, seq, int(self._clock() * 1000))
+        await self._watermarks.put(self._index.collection, org_id, partition, mark)
