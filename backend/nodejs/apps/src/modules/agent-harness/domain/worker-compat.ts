@@ -173,7 +173,8 @@ export const RESOLVED_NOTES_FEATURE: WorkerFeature = 'resolved_notes';
  * A sighting Node records, never a feature a worker advertises: a live worker did not advertise `resolved_notes`.
  * Kept beside the features' sightings so every Node replica reads the same fleet.
  */
-export const WITHOUT_RESOLVED_NOTES_SIGHTING = 'without_resolved_notes' as WorkerFeature;
+export const WITHOUT_RESOLVED_NOTES_SIGHTING =
+  'without_resolved_notes' as WorkerFeature;
 
 /** What a worker's claim or renewal shows the sightings: its features, and whether it lacks `resolved_notes`. */
 export const sightedFeatures = (
@@ -524,7 +525,10 @@ export const workerIncompatible = (): HarnessConflictError =>
   );
 
 /** The releases of a worker whose fold cannot read the run's journal or spec. */
-export const FOLD_RELEASES: readonly string[] = ['fold_incompatible', 'spec_fold_version'];
+export const FOLD_RELEASES: readonly string[] = [
+  'fold_incompatible',
+  'spec_fold_version',
+];
 
 /**
  * A claim released before its runtime was built (the worker began draining)

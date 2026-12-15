@@ -676,7 +676,9 @@ export class ExecutionService {
 
   async claim(command: ClaimRun): Promise<ClaimedRun> {
     if (command.worker !== undefined) {
-      await this.workerFeatures?.observe(sightedFeatures(command.worker.features));
+      await this.workerFeatures?.observe(
+        sightedFeatures(command.worker.features),
+      );
     }
     try {
       return await this.claimRun(command);
@@ -930,7 +932,9 @@ export class ExecutionService {
    */
   async claimNext(command: ClaimNextRun): Promise<ClaimedRun | null> {
     if (command.worker !== undefined) {
-      await this.workerFeatures?.observe(sightedFeatures(command.worker.features));
+      await this.workerFeatures?.observe(
+        sightedFeatures(command.worker.features),
+      );
     }
     const order: ClaimOrder =
       command.aboveClass !== undefined
@@ -1189,7 +1193,9 @@ export class ExecutionService {
       }),
     );
     // A busy worker polls for no claim: its renewals show what it runs.
-    await this.workerFeatures?.observe(sightedFeatures(run.attemptFeatures ?? []));
+    await this.workerFeatures?.observe(
+      sightedFeatures(run.attemptFeatures ?? []),
+    );
     return run;
   }
 
