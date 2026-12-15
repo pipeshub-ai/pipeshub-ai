@@ -185,6 +185,16 @@ class Sampler(unittest.TestCase):
         code, message = rollout_gap.judge(rows + rows[-1:] * 10)
         self.assertEqual(code, 1, message)
 
+    def test_error_polls_stop_the_sampler_early_and_the_run_is_not_observed(self) -> None:
+        (self.dir / "fail").write_text("")
+        self.pods(0, pod("a"))
+        start = __import__("time").time()
+        rows = self.sample("--settle", "300")
+        self.assertLess(__import__("time").time() - start, 30)
+        self.assertEqual(len(rows), rollout_gap.ERROR_POLLS_TO_STOP)
+        self.assertFalse(any("settle_cap" in r for r in rows))
+        self.assertEqual(rollout_gap.judge(rows, 1)[0], 2)
+
     def test_a_stuck_terminating_pod_writes_the_settle_cap_row(self) -> None:
         self.pods(0, pod("a"), pod("b", terminating=True))
         rows = self.sample("--settle", "0.05")
@@ -239,6 +249,18 @@ class SmokeStep(unittest.TestCase):
                      "rollingUpdate.maxSurge=0", "rollingUpdate.maxUnavailable=1"):
             self.assertIn(part, scale)
 
+    def test_the_free_disk_step_runs_only_on_the_rollout_leg_and_before_kind(self) -> None:
+        workflow = yaml.safe_load((HERE.parents[2] / ".github/workflows/helm-chart.yml").read_text())
+        steps = workflow["jobs"]["install"]["steps"] if "install" in workflow["jobs"] else next(
+            j for j in workflow["jobs"].values() if any("kind_smoke" in str(s.get("run", "")) for s in j["steps"]))["steps"]
+        names = [s.get("name") for s in steps]
+        free = steps[names.index("Free runner disk")]
+        self.assertEqual(free["if"], "matrix.variant == 'arangodb-redis'")
+        self.assertIn("/usr/share/dotnet", free["run"])
+        self.assertLess(names.index("Free runner disk"), names.index("Install kind"))
+        smoke = next(s for s in steps if "kind_smoke.sh" in str(s.get("run", "")))
+        self.assertEqual(smoke["env"]["SMOKE_ROLLOUT"], "${{ matrix.variant == 'arangodb-redis' && '1' || '' }}")
+
     def test_the_workflow_asks_one_variant_for_it(self) -> None:
         workflow = (HERE.parents[2] / ".github/workflows/helm-chart.yml").read_text()
         self.assertIn("SMOKE_ROLLOUT: ${{ matrix.variant == 'arangodb-redis' && '1' || '' }}", workflow)
@@ -292,7 +314,7 @@ exec "$FAKE_DIR/pods" "$@"
 # A tool that stands in for rollout_gap.py: `sample` waits for the stop file, `check` answers CHECK_RC.
 FAKE_TOOL = """#!/usr/bin/env python3
 import os, sys, time
-open(os.path.join(os.environ["FAKE_DIR"], "calls"), "a").write("tool " + sys.argv[1] + "\\n")
+open(os.path.join(os.environ["FAKE_DIR"], "calls"), "a").write("tool " + " ".join(sys.argv[1:]) + "\\n")
 if sys.argv[1] == "sample":
     while not os.path.exists(sys.argv[5]):
         time.sleep(0.05)
@@ -372,6 +394,11 @@ class SmokeBehaviour(unittest.TestCase):
         self.assertIn("evicted", proc.stderr)
         proc, _ = self.run_step("fake", REASONS="Completed\nOOMKilled")
         self.assertIn("OOMKilled", proc.stderr)
+
+    def test_the_check_gets_the_polls_floor_the_step_sets_and_the_sampler_the_interval(self) -> None:
+        _, calls = self.run_step("fake", ROLLOUT_MIN_POLLS="7", ROLLOUT_POLL_INTERVAL="0.5")
+        self.assertTrue(any(c.startswith("tool check ") and c.endswith("--min-samples 7") for c in calls), calls)
+        self.assertTrue(any(c.startswith("tool sample ") and c.endswith("--interval 0.5") for c in calls), calls)
 
     def test_the_step_prints_disk_and_memory(self) -> None:
         proc, _ = self.run_step("fake")

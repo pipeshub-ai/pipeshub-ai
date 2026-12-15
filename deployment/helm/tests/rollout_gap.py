@@ -25,6 +25,7 @@ import time
 
 DEFAULT_INTERVAL = 2.0
 DEFAULT_MIN_SAMPLES = 10
+ERROR_POLLS_TO_STOP = 3
 APP_CONTAINER = "pipeshub-ai"
 
 
@@ -60,14 +61,17 @@ def observe(namespace: str, selector: str) -> dict:
 
 def sample(namespace: str, selector: str, out: str, stop_file: str, interval: float, settle: float) -> int:
     stopped_at = None
+    errors = 0
     with open(out, "w", encoding="utf-8") as handle:  # a fresh file: rows of an earlier run must not be judged
         while True:
             row = observe(namespace, selector)
             handle.write(json.dumps(row) + "\n")
             handle.flush()
+            errors = errors + 1 if "err" in row else 0
             if os.path.exists(stop_file):
                 stopped_at = stopped_at or time.time()
-                if row.get("terminating") == 0:
+                # Polls that keep failing say nothing about Terminating pods; stop and let `check` call the run unobserved.
+                if row.get("terminating") == 0 or errors >= ERROR_POLLS_TO_STOP:
                     return 0
                 if time.time() - stopped_at >= settle:
                     handle.write(json.dumps({"t": int(time.time()), "settle_cap": True}) + "\n")
