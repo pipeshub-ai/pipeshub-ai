@@ -175,7 +175,7 @@ export async function appendDurableRows(
     // The ledger the unit holds (a bind may have planned it), at the session's current counters.
     return { ...found, harnessLedger: known.ledger };
   };
-  let before = trusted
+  const before = trusted
     ? {
         _id: new Types.ObjectId(ref.sessionId),
         orgId: new Types.ObjectId(ref.orgId),
@@ -194,9 +194,23 @@ export async function appendDurableRows(
       : [];
   const messages: ReadonlyArray<NewMessage> =
     'build' in rows ? rows.build(citations.map(citationDto)) : rows;
+  // In a batch a read does not see the queued writes, so the counter this attempt's own appends left is used.
+  const countersKey = `${ownedSessionKey(ref)}\u0000nextSeq`;
   if (trusted && messages.length === 0) {
-    before = await read();
-    if (before === null) return null;
+    const current =
+      tx !== null && transactionWrites.batching(tx)
+        ? (transactionWrites.recall<number>(tx, countersKey) ?? known.lastSeq)
+        : ((
+            await ChatSession.findOne({ _id: ref.sessionId, orgId: ref.orgId })
+              .select('+nextSeq')
+              .session(tx)
+              .lean()
+          )?.nextSeq ?? 0);
+    if (current !== known.lastSeq) {
+      throw new ConflictError(
+        'The conversation changed while its run was being saved. Try again.',
+      );
+    }
   }
   const nextSeq = before.nextSeq ?? 0;
   const rev = before.rev ?? 0;
@@ -219,6 +233,8 @@ export async function appendDurableRows(
     ? write.ledgerAfter(plainLedger(before.harnessLedger), nextSeq, asRead)
     : null;
   if (stored.length > 0) {
+    if (tx !== null)
+      transactionWrites.keep(tx, countersKey, nextSeq + stored.length);
     await transactionWrites.insert(tx, ChatSessionMessage, stored, () =>
       ChatSessionMessage.insertMany(stored, { ordered: true, session: tx }),
     );

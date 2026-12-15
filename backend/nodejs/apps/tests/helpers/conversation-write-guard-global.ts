@@ -152,7 +152,13 @@ for (const name of ['updateOne', 'updateMany', 'replaceOne', 'deleteOne', 'delet
 const COLLECTION_WRITES = ['insertOne', 'insertMany', 'updateOne', 'updateMany', 'replaceOne', 'deleteOne', 'deleteMany', 'findOneAndUpdate', 'findOneAndReplace', 'findOneAndDelete', 'bulkWrite', 'drop', 'rename'];
 const guardCollections = (prototype: object, layer: string): void => {
   for (const name of COLLECTION_WRITES) {
-    wrap(prototype, name, (self) => (COLLECTIONS.has(collectionNameOf(self).toLowerCase()) ? `${layer} ${collectionNameOf(self)}.${name}` : null));
+    wrap(prototype, name, (self, args) =>
+      COLLECTIONS.has(collectionNameOf(self).toLowerCase()) ||
+      // a rename writes its destination too
+      (name === 'rename' && typeof args[0] === 'string' && COLLECTIONS.has(args[0].toLowerCase()))
+        ? `${layer} ${collectionNameOf(self)}.${name}`
+        : null,
+    );
   }
   wrap(prototype, 'aggregate', (self, args) => (writesConversations(args[0]) ? `${layer} ${collectionNameOf(self)}.aggregate into a conversation collection` : null));
 };
@@ -184,6 +190,7 @@ wrap(driver.Db.prototype, 'command', (_self, args) => {
   const command = (args[0] ?? {}) as Record<string, unknown>;
   const key = COMMAND_WRITES.find((k) => isConversationCollection(command[k]));
   if (key !== undefined) return `db.command ${key} ${String(command[key])}`;
+  if ('renameCollection' in command && isConversationCollection(command['to'])) return `db.command renameCollection to ${String(command['to'])}`;
   return 'aggregate' in command && writesConversations(command['pipeline']) ? 'db.command aggregate into a conversation collection' : null;
 });
 wrap(driver.Db.prototype, 'dropCollection', (_self, args) => (isConversationCollection(args[0]) ? `dropCollection ${String(args[0])}` : null));
