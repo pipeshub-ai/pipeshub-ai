@@ -47,6 +47,7 @@ import { getUserFacingErrorMessage } from '@/lib/api/api-error';
 import { toast } from '@/lib/store/toast-store';
 import { useSetupRequiredStore } from '@/lib/store/setup-required-store';
 import { missingSetupOf } from '@/lib/api/setup-required';
+import { mentionedNodes } from '@/app/(main)/chat/utils/node-mentions';
 import {
   useFeatureFlagsStore,
   selectAgentHarnessEnabled,
@@ -2166,11 +2167,17 @@ export async function streamMessageForSlot(
           // A queued question goes back to its queue, and nothing behind it goes out to be refused too.
           const queued = queuedItemOf(request);
           const attachments = request.attachments;
+          const mentionIds = mentionedNodes(request.appliedFilters).map((node) => node.id);
           useSetupRequiredStore.getState().show(
             missing,
             queued || (query === ATTACHMENT_ONLY_STREAM_QUERY && !attachments?.length)
               ? null
-              : { slotId, question: query, ...(attachments?.length ? { attachments } : {}) },
+              : {
+                  slotId,
+                  question: query,
+                  ...(attachments?.length ? { attachments } : {}),
+                  ...(mentionIds.length ? { mentionIds } : {}),
+                },
           );
           useChatStore.getState().updateSlot(slotId, {
             isStreaming: false,

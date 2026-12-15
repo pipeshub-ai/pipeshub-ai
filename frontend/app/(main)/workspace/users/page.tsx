@@ -121,22 +121,19 @@ function UsersPageContent() {
   // SMTP is required to send invite emails — the invite APIs 500 without it.
   // `null` = not yet checked; block new invite sends until status is known.
   const [isSmtpConfigured, setIsSmtpConfigured] = useState<boolean | null>(null);
-  useEffect(() => {
-    let cancelled = false;
+  const checkSmtp = useCallback(async () => {
     let unknown = false;
-    SmtpApi.isConfigured(() => {
+    const configured = await SmtpApi.isConfigured(() => {
       unknown = true;
-    }).then((configured) => {
-      // A check that failed is not "no email": it stays unknown, and no setup card is offered.
-      if (!cancelled) setIsSmtpConfigured(unknown ? null : configured);
     });
-    return () => {
-      cancelled = true;
-    };
+    // A check that failed is not "no email": it stays unknown, and no setup card is offered.
+    const status = unknown ? null : configured;
+    setIsSmtpConfigured(status);
+    return status;
   }, []);
-  const smtpBlocksInvite = isSmtpConfigured !== true;
-  // Known to be off: the button stays live, and clicking it says what to set up.
-  const smtpMissing = isSmtpConfigured === false;
+  useEffect(() => {
+    void checkSmtp();
+  }, [checkSmtp]);
   const askForEmailSetup = () => {
     const { held, show } = useSetupRequiredStore.getState();
     if (held) keepHeldQuestion(held);
@@ -343,6 +340,14 @@ function UsersPageContent() {
   const navigateToInvitePanel = useCallback(() => {
     router.push('/workspace/users/?panel=invite');
   }, [router]);
+
+  // Still unknown (not answered yet, or the check failed): ask again rather than leave the button dead.
+  const onInviteClick = async () => {
+    const configured = isSmtpConfigured ?? (await checkSmtp());
+    if (configured) navigateToInvitePanel();
+    else if (configured === false) askForEmailSetup();
+    else addToast({ variant: 'error', title: t('common.errorOccurred') });
+  };
 
   const navigateToProfilePanel = useCallback(
     (user: User) => {
@@ -1116,16 +1121,7 @@ function UsersPageContent() {
         onSearchChange={setSearchQuery}
         ctaLabel={t('workspace.users.inviteButton')}
         ctaIcon="person_add_alt"
-        onCtaClick={smtpMissing ? askForEmailSetup : navigateToInvitePanel}
-        ctaDisabled={smtpBlocksInvite && !smtpMissing}
-        ctaTooltip={
-          smtpBlocksInvite && !smtpMissing
-            ? t(
-                'workspace.users.inviteDisabledSmtp',
-                'SMTP is not configured. Set up email settings before inviting users.'
-              )
-            : undefined
-        }
+        onCtaClick={onInviteClick}
         additionalActions={<UsersPageHeaderActions onMemberChanged={fetchUsers} />}
       />
 

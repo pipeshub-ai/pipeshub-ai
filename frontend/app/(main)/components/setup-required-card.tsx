@@ -1,8 +1,10 @@
 'use client';
 
+import { createPortal } from 'react-dom';
 import Link from 'next/link';
+import { usePathname } from 'next/navigation';
 import { useTranslation } from 'react-i18next';
-import { Box, Button, Flex, Text } from '@radix-ui/themes';
+import { Box, Button, Flex, Text, Theme } from '@radix-ui/themes';
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
 import { keepHeldQuestion } from '@/app/(main)/chat/utils/queued-send';
 import { selectIsAdmin, useUserStore } from '@/lib/store/user-store';
@@ -37,14 +39,24 @@ export function SetupRequiredCard({
   const missing = useSetupRequiredStore((s) => s.missing);
   const held = useSetupRequiredStore((s) => s.held);
   const composers = useSetupRequiredStore((s) => s.composers);
+  const fromChat = useSetupRequiredStore((s) => s.fromChat);
   const dismiss = useSetupRequiredStore((s) => s.dismiss);
+  const resolve = useSetupRequiredStore((s) => s.resolve);
+  const pathname = usePathname();
   const isAdmin = useUserStore(selectIsAdmin) === true;
   const kind = missing[0];
-  if (!kind || (floating && composers > 0)) return null;
-  const href = isAdmin ? SETTINGS[kind] : null;
-  const body = held ? t('setupRequired.held', { question: held.question }) : t(`setupRequired.${kind}.body`);
+  // A held question is its chat's: other pages and other chats don't show it.
+  if (floating && (composers > 0 || fromChat)) return null;
+  if (fromChat && held && shownSlotId && held.slotId !== shownSlotId) return null;
+  const asking = floating ? null : held;
+  // Nothing left to set up: only the question is left to ask.
+  if (!kind && !asking) return null;
+  const href = isAdmin && kind ? SETTINGS[kind] : null;
+  // Already on the page that sets it up: nothing to point at.
+  if (floating && href && pathname?.startsWith(href)) return null;
+  const body = asking ? t('setupRequired.held', { question: asking.question }) : t(`setupRequired.${kind}.body`);
 
-  return (
+  const node = (
     <Box
       role="status"
       style={{
@@ -67,15 +79,15 @@ export function SetupRequiredCard({
           justify="center"
           style={{ width: 32, height: 32, flexShrink: 0, borderRadius: 'var(--radius-2)', background: 'var(--olive-3)' }}
         >
-          <MaterialIcon name={ICON[kind]} size={18} color="var(--accent-11)" />
+          <MaterialIcon name={kind ? ICON[kind] : 'check_circle'} size={18} color="var(--accent-11)" />
         </Flex>
         <Flex direction="column" gap="1" style={{ flex: '1 1 240px', minWidth: 0 }}>
           <Text size="2" weight="medium">
-            {t(`setupRequired.${kind}.title`)}
+            {kind ? t(`setupRequired.${kind}.title`) : t('setupRequired.ready')}
           </Text>
           <Text size="1" color="gray">
             {body}
-            {isAdmin ? null : ` ${t('setupRequired.askAdmin')}`}
+            {isAdmin || !kind ? null : ` ${t('setupRequired.askAdmin')}`}
           </Text>
         </Flex>
         <Flex gap="2" wrap="wrap">
@@ -91,12 +103,12 @@ export function SetupRequiredCard({
           >
             {t('setupRequired.dismiss')}
           </Button>
-          {held && onAskAgain && (!shownSlotId || shownSlotId === held.slotId) ? (
+          {asking && onAskAgain && (!shownSlotId || shownSlotId === asking.slotId) ? (
             <Button
               size="3"
               variant="outline"
               onClick={() => {
-                if (onAskAgain(held)) dismiss();
+                if (onAskAgain(asking)) dismiss();
               }}
             >
               {t('setupRequired.askAgain')}
@@ -104,11 +116,25 @@ export function SetupRequiredCard({
           ) : null}
           {href ? (
             <Button size="3" asChild>
-              <Link href={href}>{t(`setupRequired.${kind}.action`)}</Link>
+              <Link
+                href={href}
+                onClick={() => {
+                  // Followed: the card is done, unless a chat question still waits behind it.
+                  if (!fromChat) resolve(missing);
+                }}
+              >{t(`setupRequired.${kind}.action`)}</Link>
             </Button>
           ) : null}
         </Flex>
       </Flex>
     </Box>
+  );
+  if (!floating) return node;
+  // The side panels are portalled to the body: inside the app's own stacking context no z-index gets above them.
+  return createPortal(
+    <Theme appearance="inherit" hasBackground={false}>
+      {node}
+    </Theme>,
+    document.body,
   );
 }

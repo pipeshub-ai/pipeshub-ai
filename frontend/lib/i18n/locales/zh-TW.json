@@ -11752,6 +11752,7 @@
       "action": "開啟電子郵件"
     },
     "held": "你的問題已儲存：「{{question}}」",
+    "ready": "可以提問了",
     "askAdmin": "只有工作區管理員可以設定。",
     "askAgain": "立即提問",
     "dismiss": "關閉"

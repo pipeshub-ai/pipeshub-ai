@@ -12077,6 +12077,7 @@
       "action": "Activar correo"
     },
     "held": "Tu pregunta está guardada: «{{question}}»",
+    "ready": "Listo para preguntar",
     "askAdmin": "Solo un administrador del espacio de trabajo puede configurarlo.",
     "askAgain": "Preguntar ahora",
     "dismiss": "Descartar"

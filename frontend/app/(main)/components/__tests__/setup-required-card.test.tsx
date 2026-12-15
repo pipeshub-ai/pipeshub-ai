@@ -64,6 +64,25 @@ describe('SetupRequiredCard', () => {
     expect(useSetupRequiredStore.getState().missing).toEqual([]);
   });
 
+  it('keeps a held question off other pages, and offers to ask it once set up', () => {
+    useSetupRequiredStore.getState().show(['llm'], { slotId: 's1', question: 'hi' });
+    const floating = card({ floating: true });
+    expect(screen.queryByRole('status')).toBeNull();
+    floating.unmount();
+    useSetupRequiredStore.getState().resolve(['llm']);
+    card({ onAskAgain: () => true, shownSlotId: 's1' });
+    expect(screen.getByText('Ready to ask')).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Ask it now' })).toBeTruthy();
+    expect(screen.queryByRole('link')).toBeNull();
+  });
+
+  it('goes once its settings link is followed', () => {
+    useSetupRequiredStore.getState().show(['smtp']);
+    card({ floating: true });
+    fireEvent.click(screen.getByRole('link'));
+    expect(useSetupRequiredStore.getState().missing).toEqual([]);
+  });
+
   it('SC-05 dismisses', () => {
     useSetupRequiredStore.getState().show(['smtp']);
     card();

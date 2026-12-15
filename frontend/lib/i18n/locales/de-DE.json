@@ -11867,6 +11867,7 @@
       "action": "E-Mail aktivieren"
     },
     "held": "Ihre Frage ist gespeichert: „{{question}}“",
+    "ready": "Bereit zum Fragen",
     "askAdmin": "Nur ein Workspace-Admin kann das einrichten.",
     "askAgain": "Jetzt fragen",
     "dismiss": "Schließen"

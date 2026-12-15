@@ -11867,6 +11867,7 @@
       "action": "Turn on email"
     },
     "held": "Your question is saved: “{{question}}”",
+    "ready": "Ready to ask",
     "askAdmin": "Only a workspace admin can set this up.",
     "askAgain": "Ask it now",
     "dismiss": "Dismiss"
