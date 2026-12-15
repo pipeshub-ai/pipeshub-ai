@@ -2395,10 +2395,11 @@ class JiraDataCenterConnector(JiraDataCenterPermissionsMixin, BaseConnector):
         it changes, so they go first, by the user's node, and the old account stops counting as linked this run. Since
         two live users can share an address, this needs a complete user read (``_directory_read_complete``, listing not
         cut) or a row showing the old account deactivated: on any other read the old account may only be unread, so
-        nothing is removed and it keeps its last complete state. A failed removal raises before anything is linked, and
-        the next pass finds the old link and tries again. The link itself is written by ``on_new_app_users`` as before.
-        Groups, roles and projects are written again after this, and issues naming the new account are read again
-        because it is newly listed (``_note_newly_listed``)."""
+        nothing is removed, it keeps its last complete state, and the new account is not linked this run either (linking
+        it would move the address to it and take the old account's grants, ``SourceAccounts.before_link``). A failed
+        removal raises before anything is linked, and the next pass finds the old link and tries again. The link itself
+        is written by ``on_new_app_users`` as before. Groups, roles and projects are written again after this, and
+        issues naming the new account are read again because it is newly listed (``_note_newly_listed``)."""
         listed: dict[str, list[AppUser]] = defaultdict(list)
         for user in jira_users:
             if user.email and user.source_user_id:
@@ -2414,11 +2415,17 @@ class JiraDataCenterConnector(JiraDataCenterPermissionsMixin, BaseConnector):
         # place two accounts on one address; revisit with links keyed by account.
         complete = self._directory_read_complete() and self._user_listing is not None and not self._user_listing.is_cut
         deactivated = self._seen_user_keys - self._listed_user_keys
-        changes = [
+        handovers = [
             (stored[email][0], users[0]) for email, users in listed.items()
             if len(users) == 1 and len(stored.get(email, [])) == 1 and stored[email][0].source_user_id != users[0].source_user_id
-            and (complete or stored[email][0].source_user_id in deactivated)
         ]
+        proven = [complete or old.source_user_id in deactivated for old, _new in handovers]
+        changes = [change for change, ok in zip(handovers, proven, strict=True) if ok]
+        unproven = {id(new) for (_old, new), ok in zip(handovers, proven, strict=True) if not ok}
+        if unproven:
+            self.logger.warning(f"{len(unproven)} Jira user(s) listed at an address another account is linked to are "
+                                "not linked this run: the user read is not complete and does not show that account "
+                                "deactivated")
         replaced = [old for old, _new in changes]
         # A new holder already linked at another address is not newly listed, yet its issues granted that address:
         # queued for reread before anything is removed, so a pass that fails midway still reads them.
@@ -2429,7 +2436,8 @@ class JiraDataCenterConnector(JiraDataCenterPermissionsMixin, BaseConnector):
             await self.data_entities_processor.remove_user_node_access_to_connector(self.connector_id, old.id)
         gone = {old.source_user_id for old in replaced}
         self._stored_app_users = [u for u in self._stored_app_users if u.source_user_id not in gone]
-        await self.data_entities_processor.on_new_app_users(jira_users)
+        if linkable := [u for u in jira_users if id(u) not in unproven]:
+            await self.data_entities_processor.on_new_app_users(linkable)
 
     async def _withdraw_ineligible_app_users(self, jira_users: list[AppUser]) -> None:
         """Take the connector away from stored users without product access (deactivated ones

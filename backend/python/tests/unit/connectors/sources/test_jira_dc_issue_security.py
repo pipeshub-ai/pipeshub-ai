@@ -507,10 +507,11 @@ class TestAnAddressGivenToANewAccount:
     @pytest.mark.parametrize("read", ["unfinished", "search_fallback", "listing_cut"])
     async def test_a_read_not_complete_removes_nothing(self, read: str) -> None:
         """Two live users can share an address, and a read not complete (stopped early, the capped search fallback,
-        an end Jira did not state) may just have left the old account out: it keeps its grants and its last state."""
+        an end Jira did not state) may just have left the old account out: it keeps its grants and its last state, and
+        the new account is not linked, since linking it moves the address to it (``SourceAccounts.before_link``)."""
         old, other = _linked("JIRAUSER10001", "d@x.com", "node-old"), _linked("o-key", "o@x.com", "node-o")
-        new = _linked("JIRAUSER10900", "d@x.com")
-        c, calls = self._linking([old, other], [new])
+        new, listed_other = _linked("JIRAUSER10900", "d@x.com"), _linked("o-key", "o@x.com")
+        c, calls = self._linking([old, other], [new, listed_other])
         if read == "unfinished":
             c._user_read_unfinished = True
         elif read == "search_fallback":
@@ -518,12 +519,12 @@ class TestAnAddressGivenToANewAccount:
         else:
             c._user_listing.cut("the user list did not say it ended")
 
-        await c._link_app_users([new])
+        await c._link_app_users([new, listed_other])
 
-        assert calls.mock_calls == [call.link([new])]
+        assert calls.mock_calls == [call.link([listed_other])], "everyone else is still linked"
         assert c._stored_app_users == [old, other]
         if read != "listing_cut":  # only a read not in full resolves the accounts it did not show
-            assert c._linked_not_read() == [old, other], "the old account keeps its last complete state"
+            assert c._linked_not_read() == [old], "the old account keeps its last complete state"
 
     async def test_a_cut_short_read_that_shows_the_old_account_deactivated_removes_its_grants(self) -> None:
         """The old account's own row says it is deactivated: that is evidence on any read, and it no longer counts as
