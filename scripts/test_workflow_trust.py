@@ -305,6 +305,13 @@ def _unreviewed_defaults(where: str, defaults: Any) -> list[str]:
     return [f"{where}: defaults.run.{k}" for k in run if k not in _REVIEWED_DEFAULTS_RUN_KEYS]
 
 
+def _action_identity(uses: str) -> str:
+    """A `uses:` as the runner resolves it: no trailing comment, owner/repo/path without case or empty and `.`
+    segments, so `Actions/GitHub-Script/@<sha>` is the reviewed `actions/github-script@<sha>`."""
+    path, _, ref = uses.split("#", 1)[0].strip().partition("@")
+    return "/".join(seg for seg in path.lower().split("/") if seg not in ("", ".")) + "@" + ref
+
+
 def _unreviewed_step(where: str, step: Any) -> list[str]:
     if not isinstance(step, dict):
         return [f"{where}: a step that is not a mapping"]
@@ -312,7 +319,7 @@ def _unreviewed_step(where: str, step: Any) -> list[str]:
     found += _unreviewed_env(where, step.get("env"))
     uses = step.get("uses")
     if isinstance(uses, str):
-        allowed = REVIEWED_INPUTS.get(uses.split("#", 1)[0].strip())
+        allowed = REVIEWED_INPUTS.get(_action_identity(uses))
         inputs = step.get("with") or {}
         if not isinstance(inputs, dict):
             found.append(f"{where}: with that is not a mapping")
@@ -354,9 +361,13 @@ def _unreviewed_parts(workflow: Any) -> list[str]:
 
 
 def _scripts(value: Any) -> list[str]:
-    """Every `run` and `script` string: step commands and actions/github-script bodies."""
+    """Every `run` and `script` string: step commands and actions/github-script bodies. The runner reads action inputs
+    without case (`Script:` is github-script's body), so a key counts in any case."""
     if isinstance(value, dict):
-        found = [v for k, v in value.items() if k in ("run", "script") and isinstance(v, str)]
+        found = [
+            v for k, v in value.items()
+            if isinstance(k, str) and k.casefold() in ("run", "script") and isinstance(v, str)
+        ]
         return found + [s for v in value.values() for s in _scripts(v)]
     if isinstance(value, list):
         return [s for v in value for s in _scripts(v)]
@@ -588,17 +599,28 @@ def _calls_only_pinned_data_readers(
 # attacker-influenced is payload text (title, body, labels), which the file's content pin puts in front of a security
 # reviewer. Each of these must still hold, or the workflow gets the full reviewed-scripts check: only
 # pull_request_target, only `closed` and `labeled`; every job's `if` has `merged == true` as a top-level `&&` term of
-# every `||` branch; nothing that names the head, read raw or parsed, and nothing the parsed-string detectors of the full
-# check fail closed on; no event file; every run and script body in REVIEWED_SCRIPTS (a shell can fetch the head from
-# the event file or a ref it builds, which no pattern rules out); only reviewed keys and env names, GitHub-hosted
-# runners and built-in shells; every action pinned by commit; and checkouts given only inputs that keep the base
-# repository's own commit. Payload text (title, body, labels) and unlisted pinned actions are what the exemption waives.
+# every `||` branch; nothing that names the head, read raw or parsed, and nothing the parsed-string detectors of the
+# full check fail closed on; only the pull-request fields in _MERGE_TIME_PR_FIELDS; no event file; every run and script
+# body in REVIEWED_SCRIPTS (a shell can fetch the head from the event file or a ref it builds, which no pattern rules
+# out); only reviewed keys and env names, GitHub-hosted runners and built-in shells; every action pinned by commit; and
+# checkouts given only inputs that keep the base repository's own commit. Payload text (title, body, labels) and
+# unlisted pinned actions are what the exemption waives.
 _MERGED_GUARD = "github.event.pull_request.merged == true"
 _MERGE_TIME_TYPES = frozenset({"closed", "labeled"})
 # An allowlist, not a denylist: `repository`, `ref`, `ssh-key`, `submodules` and `github-server-url` (the host it
 # clones from, and sends the token to) each pick another tree, and a later checkout release can add more.
 _BASE_TREE_CHECKOUT_INPUTS = REVIEWED_INPUTS["actions/checkout@11d5960a326750d5838078e36cf38b85af677262"] | {"token"}
-_PINNED_ACTION = re.compile(r"[\w.-]+/[\w./-]+@[0-9a-f]{40}")
+# Owner, repo and an optional path, each segment a name, so no empty, `.` or `..` segment can make one action look like
+# another; then a commit SHA.
+_PINNED_ACTION = re.compile(r"(?:(?!\.+[/@])[\w.-]+/)+(?!\.+@)[\w.-]+@[0-9a-f]{40}")
+# The pull-request fields an exempt workflow may read: payload text and the base side. An allowlist, because the head
+# has more names than `_PR_HEAD_REF` lists: `head.label` is `owner:branch`, `patch_url`, `diff_url` and `commits_url`
+# serve the head's code, and `statuses_url` and `_links` carry the head SHA.
+_MERGE_TIME_PR_FIELDS = frozenset({
+    "number", "title", "body", "merged", "merged_at", "merged_by", "state", "draft", "html_url", "labels", "base",
+    "user", "author_association", "created_at", "updated_at", "closed_at",
+})
+_PR_FIELD = re.compile(r"github\.event\.pull_request\.([\w-]*)", re.IGNORECASE)
 # The event payload as a file (`$GITHUB_EVENT_PATH`, `${{ github.event_path }}`) holds the head as well.
 _EVENT_FILE = re.compile(r"github[._]event[._]path", re.IGNORECASE)
 
@@ -630,6 +652,9 @@ def _runs_only_on_merged_pull_requests(path: Path, pinned: dict[str, str] | None
     strings = _strings(workflow) + _conditions(workflow)
     if _reads_the_head_in(strings) or any(_EVENT_FILE.search(_dotted(s)) for s in strings):
         return False
+    fields = {f.lower() for s in strings for e in _expressions(s) for f in _PR_FIELD.findall(_dotted(e))}
+    if fields - _MERGE_TIME_PR_FIELDS:
+        return False
     if _unreviewed_scripts(workflow):
         return False
     on = workflow.get("on", workflow.get(True))
@@ -658,8 +683,9 @@ def _runs_only_on_merged_pull_requests(path: Path, pinned: dict[str, str] | None
             inputs = step.get("with") or {}
             if not isinstance(inputs, dict):
                 return False
-            # The runner matches the action's owner/repo and its input names case-insensitively.
-            if uses.split("@", 1)[0].lower() == "actions/checkout" and not all(
+            # The runner matches the action's owner/repo and its input names case-insensitively. Any action in the
+            # checkout repository counts as a checkout.
+            if _action_identity(uses).split("@", 1)[0].split("/")[:2] == ["actions", "checkout"] and not all(
                 isinstance(k, str) and k.lower() in _BASE_TREE_CHECKOUT_INPUTS for k in inputs
             ):
                 return False
@@ -1998,6 +2024,48 @@ class TestPinnedPrivilegedWorkflows(unittest.TestCase):
             with self.subTest(label=label):
                 self.assertIn(old, self.MERGED)
                 self.assertFalse(self._merged(self.MERGED.replace(old, new)))
+
+    def test_a_checkout_spelled_another_way_is_still_a_checkout(self) -> None:
+        old = "actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1\n        with:\n"
+        sha = "@3d3c42e5aac5ba805825da76410c181273ba90b1\n        with:\n          ref: alternate-base-branch\n"
+        self.assertIn(old, self.MERGED)
+        for spelling in ("actions/checkout/", "Actions/Checkout/", "actions//checkout", "actions/checkout/.",
+                         "actions/./checkout", "actions/checkout/sub"):
+            with self.subTest(spelling=spelling):
+                self.assertFalse(self._merged(self.MERGED.replace(old, spelling + sha)))
+
+    def test_a_reviewed_action_spelled_another_way_keeps_its_input_allowlist(self) -> None:
+        for uses in ("actions/github-script/@f28e40c7f34bde8b3046d885e986cb6290c5673b",
+                     "Actions/GitHub-Script@f28e40c7f34bde8b3046d885e986cb6290c5673b # v8"):
+            with self.subTest(uses=uses):
+                self.assertEqual(_unreviewed_step("s", {"uses": uses, "with": {"debug": "true"}}),
+                                 [f"s: {uses.split('@', 1)[0]} input 'debug'"])
+
+    def test_a_script_input_in_any_case_is_hashed(self) -> None:
+        old = "      - uses: korthout/backport-action@9dce6d167545b056008566103faa694b173d3b3f\n"
+        self.assertIn(old, self.MERGED)
+        for key in ("Script", "SCRIPT", "Run"):
+            text = self.MERGED.replace(
+                old, f"      - uses: actions/github-script@60a0d83039c74a4aee543508d2ffcb1c3799cdea\n"
+                     f"        with:\n          {key}: return 1\n" + old)
+            with self.subTest(key=key):
+                self.assertIn(hashlib.sha256(b"return 1").hexdigest(), _unreviewed_scripts(yaml.safe_load(text)))
+                self.assertFalse(self._merged(text))
+
+    def test_a_pull_request_field_that_can_name_the_head_is_not_exempt(self) -> None:
+        title = "pull_title: ${{ github.event.pull_request.title }}"
+        self.assertIn(title, self.MERGED)
+        for field in ("head.label", "head['label']", "head.user.login", "head.repo.clone_url", "patch_url",
+                      "diff_url", "commits_url", "statuses_url", "review_comments_url", "_links.statuses.href",
+                      "issue_url", "milestone.description"):
+            with self.subTest(field=field):
+                sep = "" if field.startswith("[") else "."
+                text = self.MERGED.replace(title, f"pull_title: ${{{{ github.event.pull_request{sep}{field} }}}}")
+                self.assertFalse(self._merged(text))
+        for field in ("title", "body", "number", "base.ref", "user.login", "html_url"):
+            with self.subTest(allowed=field):
+                self.assertTrue(self._merged(self.MERGED.replace(
+                    title, f"pull_title: ${{{{ github.event.pull_request.{field} }}}}")))
 
     def test_a_runner_shell_job_key_or_action_this_cannot_vouch_for_is_not_exempt(self) -> None:
         for label, old, new in (
