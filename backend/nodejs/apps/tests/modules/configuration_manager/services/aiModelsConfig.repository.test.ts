@@ -197,7 +197,7 @@ describe('AiModelsConfigRepository', () => {
       );
       // Unreadable is reported as unreadable (503), never as absent settings a save could overwrite.
       expect(error).to.be.instanceOf(SecretUnavailable);
-      expect((error as SecretUnavailable).key).to.equal(configPaths.aiModels);
+      expect(error).to.have.property('key', configPaths.aiModels);
       for (const text of [error.message, String(error.stack), JSON.stringify(error)]) {
         expect(text).to.not.contain('sk-stored-secret');
       }

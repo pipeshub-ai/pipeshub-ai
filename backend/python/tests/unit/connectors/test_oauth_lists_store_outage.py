@@ -5,7 +5,7 @@ sign in with, and a flow answer "app not found". Real ``ConfigurationService`` o
 
 import hashlib
 import logging
-from unittest.mock import AsyncMock, patch
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
@@ -64,6 +64,26 @@ async def test_the_connector_app_list_is_503_when_the_store_cannot_be_reached() 
     svc = await _seeded(router._get_oauth_config_path("jira"))
     with _down(svc), pytest.raises(ConfigStoreUnavailable) as exc:
         await router._get_oauth_configs_from_etcd("jira", svc)
+    assert exc.value.status_code == 503
+
+
+async def test_the_admin_app_catalog_is_503_when_the_store_cannot_be_reached() -> None:
+    svc = await _seeded(router._get_oauth_config_path("jira"))
+    request = MagicMock()
+    request.state.user = {"userId": "u1", "orgId": "org1", "role": "admin"}
+    request.app.container.logger = MagicMock(return_value=log)
+    with patch(
+        "app.connectors.core.registry.oauth_config_registry.get_oauth_config_registry"
+    ) as registry:
+        registry.return_value.get_oauth_connectors.return_value = ["jira"]
+        listed = await router.get_all_oauth_configs(
+            request, page=1, limit=20, search=None, config_service=svc
+        )
+        assert [c["_id"] for c in listed["oauthConfigs"]] == ["a1"]
+        with _down(svc), pytest.raises(ConfigStoreUnavailable) as exc:
+            await router.get_all_oauth_configs(
+                request, page=1, limit=20, search=None, config_service=svc
+            )
     assert exc.value.status_code == 503
 
 

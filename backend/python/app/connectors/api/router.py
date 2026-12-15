@@ -10862,7 +10862,7 @@ async def get_all_oauth_configs(
 
         # An app list with a hole where an unreadable one is would read as "that app is gone".
         for result in results:
-            if isinstance(result, SecretUnavailable):
+            if isinstance(result, (SecretUnavailable, ConfigStoreUnavailable)):
                 raise result
 
         # Flatten results efficiently - filter out exceptions and extend in one pass
