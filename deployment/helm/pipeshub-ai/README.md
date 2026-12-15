@@ -195,7 +195,7 @@ folder is shared by every pod).
 The app Deployment runs `replicaCount` pods. If a controller you run sets the count instead, give its range in
 `replicaRange.min` and `replicaRange.max` (both, whole numbers, min at least 1); `replicaCount` is then unused. A
 `helm upgrade` renders the pod count the Deployment has in the cluster, so it does not reset the count that controller
-chose. A render that cannot read the cluster (a first install, `helm template`, Argo CD, Flux) leaves `spec.replicas`
+chose (a scale the controller makes between the render and the apply is undone until its next sync). A render that cannot read the cluster (a first install, `helm template`, Argo CD, Flux) leaves `spec.replicas`
 unset, so a GitOps sync does not reset it either; a first install starts one pod and the controller scales it into
 the range. One exception: a client-side `kubectl apply` (Argo CD's default sync) removes a field it applied before, so
 if an earlier apply set `spec.replicas`, the first sync without it resets the Deployment to one pod. Before that sync,
