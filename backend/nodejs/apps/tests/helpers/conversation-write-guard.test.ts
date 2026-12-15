@@ -81,6 +81,15 @@ describe('conversation write guard', () => {
       refused(() => asModule(SNEAK, "a.aggregate([]).append({ $merge: { into: 'chatSessions' } })", ChatSession));
       refused(() => asModule(SNEAK, "a.aggregate([]).append({ $out: 'citations' })", ChatSession));
       refused(() => asModule(SNEAK, "a.aggregate().out('chatSessions')", ChatSession));
+      refused(() => asModule(SNEAK, "a.aggregate([]).append([{ $merge: { into: 'chatSessions' } }])", ChatSession));
+    });
+    it('an aggregation into a conversation collection named with its database', () => {
+      refused(() => asModule(SNEAK, "a.aggregate([{ $merge: { into: { db: 'pipeshub', coll: 'chatSessionMessages' } } }])", ChatSession));
+      refused(() => asModule(SNEAK, "a.aggregate([]).append({ $merge: { into: { db: 'pipeshub', coll: 'citations' } } })", ChatSession));
+      refused(() => asModule(SNEAK, "a.aggregate([{ $out: { db: 'pipeshub', coll: 'chatSessions' } }])", ChatSession));
+      // Another collection's merge passes through.
+      expect(() => asModule(SNEAK, "a.aggregate([{ $merge: { into: { db: 'pipeshub', coll: 'reports' } } }])", ChatSession)).to.not.throw();
+      expect(takeViolations()).to.deep.equal([]);
     });
     it('a raw document handed to the transaction write batcher for a conversation collection', () => {
       const name = ['chatSession', 'Messages'].join('');

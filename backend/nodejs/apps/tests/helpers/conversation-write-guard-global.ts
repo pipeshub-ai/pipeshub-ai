@@ -86,9 +86,11 @@ const pipelineTargets = (pipeline: unknown): string[] =>
   (Array.isArray(pipeline) ? pipeline : []).flatMap((stage: unknown) => {
     if (stage === null || typeof stage !== 'object') return [];
     return ['$merge', '$out'].flatMap((key) => {
-      const into = (stage as Record<string, unknown>)[key];
-      if (typeof into === 'string') return [into];
-      const target = (into as { into?: unknown; coll?: unknown } | undefined)?.into ?? (into as { coll?: unknown } | undefined)?.coll;
+      // A collection name, or `{ db, coll }`: `$out`'s value, or `$merge`'s `into`.
+      const targetOf = (value: unknown): unknown =>
+        typeof value === 'string' ? value : (value as { coll?: unknown } | null | undefined)?.coll;
+      const body = (stage as Record<string, unknown>)[key];
+      const target = targetOf(key === '$merge' && typeof body === 'object' && body !== null && 'into' in body ? (body as { into: unknown }).into : body);
       return typeof target === 'string' ? [target] : [];
     });
   });
@@ -190,7 +192,8 @@ wrap(driver.Db.prototype, 'renameCollection', (_self, args) =>
 );
 // An aggregation built step by step: judged when the writing stage is added, where the caller adds it.
 const aggregate = (mongoose as unknown as { Aggregate: { prototype: object } }).Aggregate.prototype;
-wrap(aggregate, 'append', (_self, args) => (writesConversations(args) ? 'aggregate.append into a conversation collection' : null));
+// `append` takes its stages as arguments or as one array of them.
+wrap(aggregate, 'append', (_self, args) => (writesConversations(args.flat()) ? 'aggregate.append into a conversation collection' : null));
 wrap(aggregate, 'out', (_self, args) => (isConversationCollection(args[0]) ? `aggregate.out ${String(args[0])}` : null));
 
 // The transaction write batcher queues a model's writes and sends them later: judge them where they are queued.
