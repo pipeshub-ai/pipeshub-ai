@@ -633,15 +633,18 @@ async def resume_sync_services(app_container: ConnectorAppContainer, data_store:
                                 connector_id=connector_id,
                             )
 
+                def _publishes(app: dict) -> bool:
+                    # Only the event path runs a full sync and clears the flag; started here, a connector owed one
+                    # (queued at capacity before a restart) would sync incrementally and stay flagged. One decision for
+                    # the first listing and for a re-read after the claim, so the two never disagree.
+                    return external or bool(app.get(ConnectorStateKeys.PENDING_FULL_SYNC))
+
                 async def _init_app(app: dict) -> tuple[str, str, object | None]:
                     connector_id = app.get("_key")
                     scope = app.get("scope", "personal")
                     created_by = app.get("createdBy", "")
                     connector_name = app["type"].lower().replace(" ", "")
-                    # Only the event path runs a full sync and clears the flag; started
-                    # here, a connector owed one (queued at capacity before a restart)
-                    # would sync incrementally and stay flagged.
-                    publish = external or bool(app.get(ConnectorStateKeys.PENDING_FULL_SYNC))
+                    publish = _publishes(app)
                     # Same lock the lazy-init paths use, and publish as soon as the
                     # instance exists rather than after the whole gather: startup can
                     # take seconds, and a request arriving in that window used to build
@@ -661,7 +664,7 @@ async def resume_sync_services(app_container: ConnectorAppContainer, data_store:
                                 fresh_owed = await _owed_since_ms(config_service, connector_id, fresh)
                                 if fresh_owed > owed_since:
                                     app, owed_since = fresh, fresh_owed
-                                    publish = external or bool(app.get(ConnectorStateKeys.PENDING_FULL_SYNC))
+                                    publish = _publishes(app)
                                     claim, handle = await resume_claim.decide(connector_id, owed_since_ms=owed_since)
                         if claim is Claim.ACQUIRED and handle is not None and 0 < owed_since < OWED_ALWAYS:
                             # The marker a resume leaves is the interruption it was claimed for: one recorded between

@@ -1343,6 +1343,18 @@ class TestBootResume:
         await pods.boot("b", _APPS[:1])  # its listing shows nothing owed
         assert pods.runs == ["s3", "s3"]
 
+    async def test_the_reread_decides_start_or_publish_as_the_first_listing_does(self) -> None:
+        """A full sync owed in the record read after the claim goes to the event path, like one owed in the listing:
+        started in this process it would sync incrementally and stay flagged."""
+        pods = _Pods(FakeStore())
+        await pods.boot("a", _APPS[:1])
+        pods.store.now += 60
+        pods.current_app = {**_APPS[0], ConnectorStateKeys.PENDING_FULL_SYNC: True, ConnectorStateKeys.PENDING_RESYNC: True,
+                            ConnectorStateKeys.LAST_SYNC_FINISHED_AT: int(pods.store.now * 1000)}
+        await pods.boot("b", _APPS[:1])  # its listing shows nothing owed
+        assert pods.published == ["s3"], "published, not started here"
+        assert pods.runs.count("s3") == 1, "only the first pod started it in-process"
+
     async def test_a_connector_whose_current_record_is_still_covered_keeps_the_marker_skip(self) -> None:
         pods = _Pods(FakeStore())
         await pods.boot("a", _APPS[:1])
