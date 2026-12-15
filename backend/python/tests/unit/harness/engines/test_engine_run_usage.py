@@ -15,6 +15,7 @@ from app.harness.run_usage import RunUsagePort, RunUsageScope
 from harness_core.contracts import dump_contract
 from harness_core.driver import RunRefused
 from harness_core.effects.log import RequestEffectLog
+from harness_core.kernel.durable.lease import JournalGone
 from harness_core.testing.contracts.tool_endpoint import claims_for
 from harness_core.testing.engines.durable import engine_profile, engine_run_spec
 from tests.unit.harness.assembly import world as w
@@ -26,13 +27,13 @@ from tests.unit.harness.pinning.support import (
 )
 
 if TYPE_CHECKING:
-    from collections.abc import Iterator
+    from collections.abc import Generator, Iterator
     from contextlib import AbstractContextManager
 
     from app.harness.assembly.context import RunContext
     from app.harness.assembly.model import ResolvedModel
     from app.harness.journal_node.client import NodeClaim
-    from harness_core.engines.durable.ports import AssembledEngineRun
+    from harness_core.engines.durable.ports import AssembledEngineRun, EngineAttempt
     from harness_core.logs import HarnessLog
 
 
@@ -55,8 +56,12 @@ class _Scope(RunUsageScope):
 
     @override
     def bound(self) -> AbstractContextManager[object]:
+        return self._entered()
+
+    @contextlib.contextmanager
+    def _entered(self) -> Generator[None]:
         self.bound_in.append(asyncio.current_task())
-        return contextlib.nullcontext()
+        yield
 
 
 class _Recorder(RunUsagePort):
@@ -205,3 +210,35 @@ async def test_an_engine_tool_call_on_the_tool_gateways_own_task_is_bound_to_the
     assert recorder.scope.bound_in[0] is not asyncio.current_task(), "bound in the tool call's own task"
     assert runtime.close is not None
     await runtime.close()
+
+
+async def test_an_engine_attempt_the_kernel_fails_after_it_is_built_still_ends_its_usage_once(
+    recorder: _Recorder, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The kernel reads the session's journal after ``build`` returns, before the block that closes the runtime: a
+    failure there closes it too."""
+    executor = engine_run_spec().executor
+    assert executor is not None
+    rig = EngineRig(w.Services(), w.pinned_spec(tool_ids=[JIRA_SEARCH], executor=dump_contract(executor)), pins=False)
+    rig._admit()  # pyright: ignore[reportPrivateUsage]
+    claimed = await rig.world.journal.claim("run-1", worker_id="w-usage")
+    assert claimed is not None
+    read, build = rig.world.journal.read, rig.assembler.build
+    built: list[AssembledEngineRun] = []
+
+    async def kept(attempt: EngineAttempt) -> AssembledEngineRun:
+        built.append(await build(attempt))
+        return built[-1]
+
+    async def gone_once_built(*args: object, **kwargs: object) -> object:
+        if built:
+            raise JournalGone("the journal went away")
+        return await read(*args, **kwargs)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(rig.assembler, "build", kept)
+    monkeypatch.setattr(rig.world.journal, "read", gone_once_built)
+    kernel = rig.world.kernel(assembler=rig.assembler)
+    disposition = await kernel.run_claimed(w.node_claim(claimed), claim_sent_at=rig.clock.suspend_aware())
+    assert (disposition.status, disposition.reason) == ("released", "journal_unavailable")
+    assert len(built) == 1, "the failure came after build returned"
+    assert recorder.scope.ended == 1
