@@ -21,6 +21,7 @@ GIB = 1024 ** 3
 LIMIT = 6.5
 HEAVY, LIGHT = Pool.INDEX_HEAVY, Pool.INDEX_LIGHT
 DECLARED = {HEAVY: 0.15, LIGHT: 0.02}
+PROGRESS_OPS = 500  # operations each worker of the concurrency test must complete before it is stopped
 
 
 def _snap(used_gib: float | None, *, limit: float = LIMIT) -> ResourceSnapshot:
@@ -166,11 +167,13 @@ def test_the_ledger_survives_concurrent_readers_and_writers() -> None:
     errors: list[BaseException] = []
     stop = threading.Event()
 
-    def gate_side() -> None:
+    def gate_side(progress: threading.Event) -> None:
         try:
             k = 0
             while not stop.is_set():
                 k += 1
+                if k >= PROGRESS_OPS:
+                    progress.set()
                 ledger.reserve(HEAVY, k, k * 0.001)
                 ledger.admits(HEAVY, k * 0.001)
                 if k % 3 == 0:
@@ -181,22 +184,32 @@ def test_the_ledger_survives_concurrent_readers_and_writers() -> None:
         except BaseException as exc:
             errors.append(exc)
 
-    def sampler() -> None:
+    def sampler(progress: threading.Event) -> None:
         try:
             i = 0
             while not stop.is_set():
                 i += 1
+                if i >= PROGRESS_OPS:
+                    progress.set()
                 ledger.observe(_snap(3.0 + (i % 7) * 0.05), i * 0.01)
         except BaseException as exc:
             errors.append(exc)
 
-    threads = [threading.Thread(target=gate_side), threading.Thread(target=gate_side), threading.Thread(target=sampler)]
-    for t in threads:
-        t.start()
-    stop.wait(1.5)
-    stop.set()
-    for t in threads:
-        t.join()
+    progress = [threading.Event() for _ in range(3)]
+    threads = [
+        threading.Thread(target=gate_side, args=(progress[0],)), threading.Thread(target=gate_side, args=(progress[1],)),
+        threading.Thread(target=sampler, args=(progress[2],)),
+    ]
+    try:
+        for t in threads:
+            t.start()
+        # Each worker runs until it has done real work (waits on its own event, never a fixed run time), or the bound says it is stuck.
+        assert all(p.wait(30.0) for p in progress), "a worker made no progress"
+    finally:
+        stop.set()
+        for t in threads:
+            t.join(10.0)
+    assert not any(t.is_alive() for t in threads)
     assert errors == []
 
 

@@ -66,7 +66,8 @@ async def _simulate(w: W, variant: str, interval: float, want_trace: bool) -> di
         tot = max(0.0, others)
         for r in recs:
             if r.rel_at is not None and now >= r.rel_at + w.free_lag:
-                tot += r.per * w.retain
+                # What a record keeps is at most what it had reached when it was released: a release never creates memory.
+                tot += min(r.per * w.retain, r.per * min(1.0, max(0.0, r.rel_at - r.a) / r.landing))
             else:
                 end = now if r.rel_at is None else min(now, r.rel_at)
                 tot += r.per * min(1.0, (end - r.a) / r.landing)

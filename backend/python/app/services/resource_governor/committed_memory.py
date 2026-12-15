@@ -73,7 +73,9 @@ LINDY_FACTOR = 2.0
 #: Memory still rising is carried on for this share of the records' mean age, at most this many seconds.
 EXTENSION_SHARE = 0.5
 EXTENSION_MAX_SECONDS = 60.0
-LEAK_SECONDS = 900.0  # a permit never released (a leak elsewhere) stops being tracked after this
+#: A permit never released (a leak elsewhere) stops being tracked after this. It must exceed the longest time a record may hold its permit
+#: (the largest record processing budget, 5400 s for a PDF): a live record's release is what explains the fall of its memory.
+LEAK_SECONDS = 10800.0
 
 
 @runtime_checkable
@@ -131,6 +133,7 @@ class _Released:
     at: int  # the reading number it was released at
     excuse: float  # bytes of a fall it still explains: priced at least at the ratio, so a ratio not yet learned up excuses enough
     in_reading: float  # bytes of it the reading may still hold: what the records were seen to hold, never the ratio's premium
+    seen: bool = True  # False: admitted after the last reading, so no reading has held it yet; the next reading says how much of it was there
 
 
 @dataclass(slots=True)
@@ -157,7 +160,6 @@ class ReservationLedger:
         self._last: int | None = None
         self._base: int | None = None  # what the cgroup held without this process's records, as far as known
         self._holds: list[tuple[float, int]] = []  # (seen_at, bytes freed by others)
-        self._withheld = 0  # bytes taken back off the holds that may be this process's own rise: not on the base yet, owed to it once none is due
         self._settling = 0
         self._settled_through = 0  # the reading that closed the last settle window: a release before the next one opens none
         self._released: list[_Released] = []  # a fall excuses each released byte once
@@ -199,8 +201,11 @@ class ReservationLedger:
                 # others' memory and taken off the base. Before the first reading there is no fall to excuse (the reading will already be without
                 # this record), and readings that stay blind never prune the list, so it is capped: a gap drops its oldest entries.
                 if self._readings > 0:
+                    # A record admitted after the last reading has not been in any reading: it excuses a fall only for the part of it the
+                    # next reading shows rising (``_confirm_releases``), or it would absorb an unrelated fall.
                     self._released.append(_Released(
                         self._readings, max(self._ratio.value, self._holding) * held.declared_gb * GIB, self._holding * held.declared_gb * GIB,
+                        seen=held.admitted_at < self._read_at,
                     ))
                     del self._released[:-MAX_RELEASED_KEPT]
                 self._turned += 1
@@ -261,20 +266,15 @@ class ReservationLedger:
         self._readings += 1
         if settling and self._settling == 0:
             self._settled_through = self._readings
+        self._confirm_releases(raw - previous if previous is not None else 0)
         if previous is not None and limit and self._ever_reserved:
             returned = self._take_back(raw - previous)
             if self._base is not None:
                 # The fall was taken off the base. Of what came back, only the part this process's own records cannot explain goes back on
-                # it: a rise that may be theirs stays theirs, so the learned ratio errs high.
-                put_back = int(min(returned, max(0.0, raw - previous - ours_due)))
-                self._base += put_back
-                self._withheld += returned - put_back
-            if self._withheld and ours_due <= 0:
-                # Nothing of this process's is still due to rise, so what was withheld was the others' after all: owed back to the base before
-                # the learner reads, or it would be read as the records' for as long as one is open (the base only resets when none is).
-                if self._base is not None:
-                    self._base += self._withheld
-                self._withheld = 0
+                # it. The rest stays off it for as long as a record is open: the reading does not say whose it is, and time alone (the
+                # reservations decaying to nothing) is no evidence that it was not theirs. The learned ratio errs high meanwhile; the base is
+                # reset when no record is open.
+                self._base += int(min(returned, max(0.0, raw - previous - ours_due)))
             self._released = [e for e in self._released if self._readings - e.at <= RELEASE_NET_READINGS]
             # The fall is first the memory this process released (each released byte excuses a fall once, whatever the readings it
             # drains over): the bytes the reading still held of it, then what its excuse has above them; only what is left of it was
@@ -314,7 +314,6 @@ class ReservationLedger:
         declared = sum(v.declared_gb for v in live)
         if declared <= 0:
             self._base = raw  # nothing of ours is in the reading: all of it is the others'
-            self._withheld = 0
             self._holding = 0.0
             return
         if self._base is None:
@@ -325,10 +324,26 @@ class ReservationLedger:
             return
         self._learn(raw, previous, before, now, live, declared, settling=settling, limit=limit)
 
+    def _confirm_releases(self, rise: float) -> None:
+        """The first reading after the release of a record admitted since the one before: it excuses a fall, and counts as still in the
+        reading, only for what that reading shows rising (at most its excuse, shared between such records); a fall or a flat reading
+        leaves it nothing, so an unrelated drop is not absorbed by a record the readings never saw."""
+        left = max(0.0, rise)
+        for e in self._released:
+            if e.seen:
+                continue
+            e.seen = True
+            shown = min(e.excuse, left)
+            left -= shown
+            e.in_reading = e.in_reading * shown / e.excuse if e.excuse > 0 else 0.0
+            e.excuse = shown
+
     def _net_releases(self, fall: float) -> float:
         """Nets a fall of the reading against this process's releases and returns what is left of it."""
         for still_in_reading in (True, False):
             for entry in self._released:
+                if not entry.seen:
+                    continue
                 take = min(entry.in_reading if still_in_reading else entry.excuse, max(0.0, fall))
                 entry.excuse -= take
                 entry.in_reading = min(max(0.0, entry.in_reading - take), entry.excuse)
@@ -340,7 +355,7 @@ class ReservationLedger:
         were seen to hold, less what has fallen since, while their settle window is open): what the open records hold. A released record
         has left the open set, so its bytes counted here would price the open records, and the next release's credit, above what they
         hold; its fall excuse is not subtracted, since the part of it above what it held was never in the reading."""
-        draining = sum(e.in_reading for e in self._released if self._readings - e.at <= RELEASE_SETTLE_READINGS)
+        draining = sum(e.in_reading for e in self._released if e.seen and self._readings - e.at <= RELEASE_SETTLE_READINGS)
         return max(0.0, (raw - (self._base or 0)) / self._workers - draining)
 
     def _take_back(self, rise: int) -> int:

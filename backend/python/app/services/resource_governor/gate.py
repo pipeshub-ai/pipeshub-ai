@@ -343,6 +343,8 @@ class AdmissionGate:
                 if not spaced and self._waiters[0] is not waiter:
                     poll = min(poll, _UNSPACED_POLL_SECONDS)  # nothing wakes it while a rate-blocked head holds the line
                 await waiter.wait(poll)
+                if deadline is not None and deadline - self._clock() <= 0:
+                    return None  # a wake or poll that returns after the deadline must not grant a permit the caller has given up on
                 if self._waiters[0] is waiter:
                     if permit := self._try_admit(cost, cap, spaced=spaced):
                         return permit

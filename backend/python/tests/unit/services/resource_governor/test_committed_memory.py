@@ -300,13 +300,17 @@ async def test_the_gate_never_refuses_below_its_floor_and_then_refuses_with_head
     gate = _gate(ledger, clock=clock)
     assert await gate.acquire(timeout=0) is not None
     assert await gate.acquire(timeout=0) is not None  # the floor
-    waiter = asyncio.ensure_future(gate.acquire(timeout=5))
+    waiter = asyncio.ensure_future(gate.acquire(timeout=5 * RELIEF_HOLD_SECONDS))  # longer than the simulated hold: the grant is not a late one
     assert await until(lambda: gate.head_block == "memory")
     assert not waiter.done()
     ledger.observe(_snap(1.0), 1.0)  # memory another process held is gone: room opens, and the fall is held for RELIEF_HOLD_SECONDS
+    calls = []
+    original = ledger.admits
+    ledger.admits = lambda pool, now: calls.append(now) or original(pool, now)  # type: ignore[method-assign]
     clock.t = 1.0
     gate.wake()
-    assert await until(lambda: gate.head_block == "memory")
+    assert await until(lambda: 1.0 in calls)  # a new admission check made while the hold is active
+    assert gate.head_block == "memory"
     assert not waiter.done()  # still inside the hold: the gate refuses (it did not, on a clock far past the reading's)
     clock.t = 1.0 + RELIEF_HOLD_SECONDS + 1.0
     gate.wake()
@@ -624,12 +628,12 @@ def test_memory_another_process_freed_and_took_back_is_not_read_as_the_records()
 
 
 @pytest.mark.parametrize(("fall_at", "back_at", "withheld"), [(45.0, 60.0, 0.3), (75.0, 90.0, 0.1)])
-def test_memory_taken_back_while_the_records_are_still_due_is_repaid_to_the_base_and_does_not_hold_the_ratio_up(
+def test_memory_taken_back_while_the_records_are_still_due_stays_off_the_base_while_they_are_open(
     fall_at: float, back_at: float, withheld: float,
 ) -> None:
     """Ratio 2.0, base 4 GiB, two heavy records still inside their horizon: 2 GiB goes and comes back 15 s later. The records may be due
-    some of that rise, so it is withheld from the base; once none is due it is owed back, or the ratio would stay at 3.0 for as long as
-    a record is open (the base only resets when none is)."""
+    some of that rise, so it is withheld from the base. Time alone does not give it back: it stays off the base, and the ratio errs high,
+    until no record is open (then the base is reset)."""
     ledger = _ledger(first=4.0)
     for key in (1, 2):
         ledger.reserve(HEAVY, key, 0.0)
@@ -642,10 +646,33 @@ def test_memory_taken_back_while_the_records_are_still_due_is_repaid_to_the_base
     ledger.observe(_snap(held), back_at)  # and takes it back, with part of the rise possibly the records'
     assert ledger._holds_bytes(back_at) == 0
     assert ledger._base == pytest.approx((4.0 - withheld) * GIB, abs=2)
-    for t in range(int(back_at) + 15, 300, 15):
+    for t in range(int(back_at) + 15, 300, 15):  # the reservations have decayed to nothing; the records are still open and the reading flat
         ledger.observe(_snap(held), float(t))
-    assert ledger._base == pytest.approx(4.0 * GIB, abs=2)
-    assert ledger.ratio == pytest.approx(2.0, rel=0.01)
+    assert ledger._base == pytest.approx((4.0 - withheld) * GIB, abs=2)
+    assert ledger.ratio >= 2.0
+    ledger.settle(HEAVY, 1, 300.0, released=True)
+    ledger.settle(HEAVY, 2, 300.0, released=True)
+    ledger.observe(_snap(4.0), 315.0)  # none open: the base is reset to the reading
+    assert ledger._base == 4 * GIB
+
+
+def test_memory_that_stays_freed_while_the_records_ramp_is_not_given_to_the_base_when_the_reservations_run_out() -> None:
+    """Ratio 2.0, base 4 GiB, two heavy records. Another process frees 2 GiB at 45 s and does not take it back; the records go on to
+    6x of their declared size. The rise the hold gives back is the records' own: once their reservations have decayed it must not be put
+    on the base, or the later admissions are priced at 2x instead of the cost the records reached."""
+    ledger = _ledger(first=4.0)
+    for key in (1, 2):
+        ledger.reserve(HEAVY, key, 0.0)
+    ledger._sized = True
+    ledger._ratio.value = 2.0
+    ramp = 2 * DECLARED[HEAVY]
+    ledger.observe(_snap(4.0 + ramp * 2.0), 30.0)
+    ledger.observe(_snap(4.0 + ramp * 2.0 - 2.0), 45.0)  # 2 GiB freed by another process, and it stays freed
+    for t, ratio_now in ((60.0, 3.0), (75.0, 4.0), (90.0, 5.0), (105.0, 6.0)):
+        ledger.observe(_snap(2.0 + ramp * ratio_now), t)  # the records' memory ramps up inside the freed room
+    for t in range(120, 400, 15):
+        ledger.observe(_snap(2.0 + ramp * 6.0), float(t))
+    assert ledger.ratio >= 5.5, ledger.ratio
 
 
 def test_a_rise_the_records_admitted_since_can_explain_is_not_given_back_to_the_others() -> None:
@@ -658,6 +685,50 @@ def test_a_rise_the_records_admitted_since_can_explain_is_not_given_back_to_the_
     ledger.observe(_snap(3.9), 11.0)  # it may be theirs, as much as it may be the others' taking memory back
     assert ledger._holds_bytes(11.0) == pytest.approx(1.1 * GIB, abs=2)
     assert ledger._base == 3 * GIB
+
+
+def test_the_release_of_a_record_admitted_after_the_last_reading_does_not_excuse_an_unrelated_fall() -> None:
+    ledger = _ledger(first=3.0)
+    _with_a_record_ever(ledger)
+    ledger.observe(_snap(5.0), 10.0)
+    ledger.reserve(HEAVY, 7, 11.0)  # admitted after the reading ...
+    ledger.settle(HEAVY, 7, 12.0, released=True)  # ... and gone before the next: no reading held it
+    ledger.observe(_snap(4.6), 20.0)  # another process frees 0.4 GiB
+    assert ledger._holds_bytes(20.0) == pytest.approx(0.4 * GIB, abs=2)
+    assert ledger._base == pytest.approx(4.6 * GIB, abs=2)
+
+
+def test_a_release_of_a_record_admitted_after_the_last_reading_excuses_what_the_next_reading_shows_of_it() -> None:
+    ledger = _ledger(first=3.0)
+    ledger.observe(_snap(3.0), 10.0)
+    ledger.reserve(HEAVY, 7, 11.0)
+    ledger.observe(_snap(3.1), 15.0)  # it holds 0.1 GiB by now
+    ledger.settle(HEAVY, 7, 16.0, released=True)
+    ledger.observe(_snap(3.0), 25.0)  # and gives it back: its own, no relief
+    assert ledger._holds_bytes(25.0) == 0
+
+
+def test_a_record_admitted_after_the_reading_that_shows_memory_before_it_is_released_excuses_the_fall() -> None:
+    ledger = _ledger(first=3.0)
+    ledger.observe(_snap(3.0), 10.0)
+    ledger.reserve(HEAVY, 7, 11.0)
+    ledger.settle(HEAVY, 7, 12.0, released=True)  # released before any reading saw it
+    ledger.observe(_snap(3.4), 20.0)  # the memory it left behind shows in the next reading
+    ledger.observe(_snap(3.0), 30.0)  # and goes
+    assert ledger._holds_bytes(30.0) == 0
+
+
+def test_a_record_held_past_the_leak_age_of_the_old_bound_is_still_there_when_its_permit_is_released() -> None:
+    """A PDF record holds its permit up to its 5400 s budget: a reading after 900 s must not forget it, or its release explains no fall."""
+    ledger = _ledger(first=3.0)
+    _with_a_record_ever(ledger)
+    ledger.reserve(HEAVY, 1, 0.0)
+    ledger.observe(_snap(5.4), 1000.0)
+    ledger.observe(_snap(5.4), 5000.0)
+    assert (HEAVY, 1) in ledger._open
+    ledger.settle(HEAVY, 1, 5400.0, released=True)
+    ledger.observe(_snap(5.0), 5410.0)  # its memory leaves with it
+    assert ledger._holds_bytes(5410.0) == 0
 
 
 # -- review round: bounded history, blind readings, saved horizons, read-only admission -----------------------------------------
