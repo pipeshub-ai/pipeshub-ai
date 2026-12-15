@@ -22,6 +22,10 @@ import os
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING
 
+from app.services.resource_governor.committed_memory import (
+    CommittedMemory,
+    NoCommittedMemory,
+)
 from app.services.resource_governor.memory_ratio import PRIOR_RATIO, admitted_since_last
 from app.services.resource_governor.models import Pool
 from app.services.resource_governor.policy import SERVICE_POOL, growth_hold
@@ -126,6 +130,9 @@ class _Previous:
     graph: tuple[int, float] | None = None
 
 
+_GIB = 1024 ** 3
+
+
 class RecordTick:
     """Per-process record-concurrency control for the index pools; see the module docstring for the contract.
 
@@ -135,9 +142,12 @@ class RecordTick:
     def __init__(
         self, sources: RecordSources, configs: Mapping[Pool, PoolConfig], *, settings: ControllerConfig | None = None,
         controllers: Mapping[Pool, RecordConcurrencyController] | None = None, memory: MemoryReader | None = None,
+        committed: CommittedMemory | None = None,
     ) -> None:
         self._sources = sources
-        self._memory: MemoryReader = memory if memory is not None else DeclaredMemoryReader()
+        # The one figure for memory admitted records have yet to add: the reader and the step limit both read the ledger's.
+        self._committed: CommittedMemory = committed if committed is not None else NoCommittedMemory()
+        self._memory: MemoryReader = memory if memory is not None else DeclaredMemoryReader(self._committed)
         self._leases: list[SignalSource[LeaseWaitReading | None]] = []
         self._controllers: dict[Pool, RecordConcurrencyController] = dict(controllers) if controllers is not None else {
             pool: PoolController(configs[pool], settings or ControllerConfig()) for pool in RECORD_POOLS
@@ -302,7 +312,7 @@ class RecordTick:
                 lease_wait=lease_wait, cooling=now < state.cooldown_until, grow_hold=growth_hold(state.rule),
                 new_leads=tuple(new_leads), dynamic_headroom=None if memory is None else memory.dynamic_headroom_gb,
                 declared_per_record=None if memory is None else memory.declared_gb, k_hat=None if memory is None else memory.k_hat,
-                k_obs=PRIOR_RATIO if memory is None else memory.k_obs, unlanded=unlanded, warm_unlanded=load.warm_unlanded, registry_limit=current[pool],
+                k_obs=PRIOR_RATIO if memory is None else memory.k_obs, unlanded=unlanded, outstanding_gb=self._committed.outstanding_bytes(now, ratio=None if memory is None else max(memory.k_hat, memory.k_obs)) / _GIB, warm_unlanded=load.warm_unlanded, registry_limit=current[pool],
             )
             plan.append((pool, signals, load))
         # -- 2. step the controllers; a failure puts every one back ----------------------------------------------------

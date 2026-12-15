@@ -480,6 +480,11 @@ async def plan_listing(
         if partial_ids and not query and not flatten:
             # A root listing names sources, and a partly shared one lies
             # outside its own bound: list what the bound names instead.
+            from app.modules.agents.privacy.ledger import NAMED_STATE_KEY
+
+            # The copy below shares this set, so what the listing names reaches the request state.
+            if not isinstance(state.get(NAMED_STATE_KEY), set):
+                state[NAMED_STATE_KEY] = set()
             listing = await list_selected_nodes(
                 {**state, "filters": _bound_as_selection(filters)}, graph_provider, user_id, org_id,
                 cursor=cursor,
@@ -605,7 +610,7 @@ async def execute_list_files(
             turn_people_clauses,
         )
         from app.modules.agents.context.named_sources import nameable_source_ids
-        from app.modules.agents.privacy.ledger import note_shown
+        from app.modules.agents.privacy.ledger import note_named
         from app.modules.agents.qna.chat_state import remember_record_ids
         nameable = nameable_source_ids(state)
         unnamed_sources = 0
@@ -636,7 +641,7 @@ async def execute_list_files(
             names={item.id: item.name for item in response.items or []},
         )
         # Containers are named too: folders' parents, record groups, collections, apps.
-        note_shown(nodes=[item.id for item in response.items or [] if item.id and item.id not in fetchable])
+        note_named(state, nodes=[item.id for item in response.items or [] if item.id and item.id not in fetchable])
         # The listing states only names, so that is all a citation to one quotes.
         cite_refs = await cite_listed_records(state, graph_provider, org_id, dict.fromkeys(fetchable, ""))
 

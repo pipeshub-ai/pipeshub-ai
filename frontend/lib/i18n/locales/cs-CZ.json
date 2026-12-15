@@ -443,8 +443,7 @@
     "inboxUnread": "Doručené, nepřečtené: {{count}}",
     "inboxTooltip": "Doručené: co se stalo a co potřebuje vaši pozornost",
     "home": "Domů",
-    "needsYou": "Čeká na vás",
-    "jobs": "Úlohy",
+    "tasks": "Úkoly",
     "jobsWorkingAria_one": "{{count}} úloha právě běží",
     "jobsWorkingAria_few": "{{count}} úlohy právě běží",
     "jobsWorkingAria_many": "{{count}} úloh právě běží",
@@ -527,7 +526,8 @@
       "titleAgent": "Chat agenta s vámi sdílí {{name}}",
       "body": "Nyní můžete otevřít „{{chat}}“.",
       "bodyNoTitle": "Nyní jej můžete otevřít v části „{{place}}“.",
-      "someone": "Kolega"
+      "someone": "Kolega",
+      "open": "Otevřít chat"
     },
     "loadFailed": "Nepodařilo se načíst oznámení",
     "updateFailed": "Oznámení se nepodařilo aktualizovat",
@@ -3632,7 +3632,7 @@
           "CAPS_TOO_LOW": "Místní servery modelů jsou pro tento režim příliš malé.",
           "SETTINGS_LOCKED": "Nastavení modelů AI tohoto pracovního prostoru se spravuje jinde a zde je jen pro čtení.",
           "PRIVATE_ENDPOINTS_BLOCKED": "Zásada pro koncové body modelů blokuje soukromé síťové adresy.",
-          "BELOW_DEPLOYMENT_FLOOR": "Toto nasazení je nastaveno na soukromý režim, proto tento režim nelze zvolit."
+          "BELOW_DEPLOYMENT_FLOOR": "Tento server byl nainstalován tak, aby vyžadoval soukromý režim, proto zde nelze zvolit Cloudové modely. Změnit to může jen ten, kdo server spravuje."
         },
         "liveness": {
           "live": "Okamžitě",
@@ -3649,7 +3649,7 @@
         "errors": {
           "AI_MODE_NOT_AVAILABLE": "Soukromé režimy nejsou pro toto nasazení zapnuté.",
           "AI_MODE_CONTRACT_MISMATCH": "Nastavení režimů na serveru se změnilo. Načtěte stránku znovu a zkuste to znovu.",
-          "AI_MODE_BELOW_DEPLOYMENT_FLOOR": "Toto nasazení tento režim nepovoluje.",
+          "AI_MODE_BELOW_DEPLOYMENT_FLOOR": "Tento server byl nainstalován tak, aby vyžadoval soukromý režim, proto zde nelze zvolit Cloudové modely. Změnit to může jen ten, kdo server spravuje.",
           "AI_MODE_CARD_BLOCKED": "Tento režim zatím nelze zvolit.",
           "AI_MODE_SETTINGS_LOCKED": "Nastavení modelů AI tohoto pracovního prostoru se spravuje jinde a zde je jen pro čtení.",
           "AI_MODE_DIFF_CHANGED": "Nastavení modelů AI se od tohoto náhledu změnilo. Zkontrolujte aktualizované změny a potvrďte znovu.",
@@ -3767,7 +3767,8 @@
             "keepMax": "Ponechané výsledky",
             "sparseList": "Seznamy hledání podle klíčových slov"
           }
-        }
+        },
+        "howToChange": "Jak to změnit"
       },
       "locality": {
         "label": "Běží v této síti (místní)",
@@ -5946,6 +5947,7 @@
         "createTitle": "Nová dovednost",
         "reviewTitle": "Posoudit a upravit kandidáta",
         "bodyHint": "Napište pokyny, kterými se bude agent při používání této dovednosti řídit. Používejte nadpisy, seznamy a bloky kódu v Markdownu.",
+        "bodySourceMode": "Zobrazeno jako zdrojový Markdown: text obsahuje formátování, které by editor změnil (např. tabulku, obrázek, seznam úkolů nebo HTML). Uloží se přesně tak, jak je napsán.",
         "uploading": "Nahrávání {{percent}} %",
         "creating": "Vytváření…",
         "closeWhileSaving": "Dovednost se ukládá. Zavřít to půjde, až bude hotovo.",
@@ -9328,8 +9330,8 @@
       "label": "Cena",
       "spent": "Utraceno {{spent}}",
       "spentOf": "Utraceno {{spent}} z {{cap}}",
-      "tokens": "Tokeny: {{tokens}}",
-      "tokensOf": "Tokeny: {{tokens}} z {{cap}}",
+      "tokens": "Tokeny: {{tokens}} (vstup z mezipaměti se počítá méně)",
+      "tokensOf": "Tokeny: {{tokens}} z {{cap}} (vstup z mezipaměti se počítá méně)",
       "exhausted": "Rozpočet vyčerpán"
     },
     "child": {

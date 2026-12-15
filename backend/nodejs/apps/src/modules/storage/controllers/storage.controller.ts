@@ -28,6 +28,7 @@ import {
   S3StorageConfig,
 } from '../config/storage.config';
 import { Logger } from '../../../libs/services/logger.service';
+import { isClientSafeError } from '../../../libs/errors/reader-friendly';
 import { releaseOnClientClose } from '../../../libs/utils/release-on-close';
 import { parseKvObject } from '../../../libs/utils/kv-object.utils';
 import { ConfigurationManagerServiceCommand } from '../../../libs/commands/configuration_manager/cm.service.command';
@@ -417,7 +418,8 @@ export class StorageController {
     try {
       return await this.initializeStorageAdapter(req);
     } catch (error) {
-      if (!(error instanceof StorageError)) {
+      // A refusal written for the admin (an invalid mount name) is passed on, not hidden behind the generic line.
+      if (!(error instanceof StorageError) || isClientSafeError(error)) {
         throw error;
       }
       throw storageUnavailable(STORAGE_WRITE_FAILED_MESSAGE, error);

@@ -425,8 +425,7 @@
     "inboxUnread": "Inbox, {{count}} unread",
     "inboxTooltip": "Inbox: what happened, and what needs you",
     "home": "Home",
-    "needsYou": "Needs you",
-    "jobs": "Jobs",
+    "tasks": "Tasks",
     "jobsWorkingAria_one": "{{count}} job working",
     "jobsWorkingAria_other": "{{count}} jobs working"
   },
@@ -507,7 +506,8 @@
       "titleAgent": "{{name}} shared an agent chat with you",
       "body": "You can now open \"{{chat}}\".",
       "bodyNoTitle": "You can now open it from \"{{place}}\".",
-      "someone": "A colleague"
+      "someone": "A colleague",
+      "open": "Open chat"
     },
     "loadFailed": "Failed to load notifications",
     "updateFailed": "Could not update notification",
@@ -3508,7 +3508,7 @@
           "CAPS_TOO_LOW": "The local model servers are too small for this mode.",
           "SETTINGS_LOCKED": "AI model settings for this workspace are managed elsewhere and are read-only here.",
           "PRIVATE_ENDPOINTS_BLOCKED": "The model endpoint policy blocks private network addresses.",
-          "BELOW_DEPLOYMENT_FLOOR": "This deployment is set to a Private mode, so this mode can't be chosen."
+          "BELOW_DEPLOYMENT_FLOOR": "This server was installed to require a Private mode, so Cloud models can't be chosen here. Only whoever runs the server can change it."
         },
         "liveness": {
           "live": "Live",
@@ -3525,7 +3525,7 @@
         "errors": {
           "AI_MODE_NOT_AVAILABLE": "Private modes are not turned on for this deployment.",
           "AI_MODE_CONTRACT_MISMATCH": "The server's mode settings have changed. Reload the page and try again.",
-          "AI_MODE_BELOW_DEPLOYMENT_FLOOR": "This deployment doesn't allow that mode.",
+          "AI_MODE_BELOW_DEPLOYMENT_FLOOR": "This server was installed to require a Private mode, so Cloud models can't be chosen here. Only whoever runs the server can change it.",
           "AI_MODE_CARD_BLOCKED": "This mode can't be chosen yet.",
           "AI_MODE_SETTINGS_LOCKED": "AI model settings for this workspace are managed elsewhere and are read-only here.",
           "AI_MODE_DIFF_CHANGED": "The AI model settings changed since this preview. Review the updated changes and confirm again.",
@@ -3643,7 +3643,8 @@
             "keepMax": "Results kept",
             "sparseList": "Keyword search lists"
           }
-        }
+        },
+        "howToChange": "How to change this"
       },
       "locality": {
         "label": "Runs on this network (local)",
@@ -5790,6 +5791,7 @@
         "createTitle": "New skill",
         "reviewTitle": "Review & edit candidate",
         "bodyHint": "Write the instructions the agent will follow when using this skill. Use markdown headings, lists, and code blocks.",
+        "bodySourceMode": "Shown as markdown source: this text has formatting the rich editor would change (such as a table, an image, a task list or HTML). It is saved exactly as written.",
         "uploading": "Uploading {{percent}}%",
         "creating": "Creating…",
         "closeWhileSaving": "The skill is being saved. You can close this once it's done.",
@@ -9188,8 +9190,8 @@
       "label": "Cost",
       "spent": "Spent {{spent}}",
       "spentOf": "Spent {{spent}} of {{cap}}",
-      "tokens": "{{tokens}} tokens",
-      "tokensOf": "{{tokens}} of {{cap}} tokens",
+      "tokens": "{{tokens}} tokens (cached input counts less)",
+      "tokensOf": "{{tokens}} of {{cap}} tokens (cached input counts less)",
       "exhausted": "Budget used up"
     },
     "child": {
