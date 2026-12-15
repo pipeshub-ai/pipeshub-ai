@@ -21,7 +21,7 @@ from typing import Any
 
 import yaml
 
-from chart_probe import probe_chart, render as probe_render
+from chart_probe import empty_hooks, probe_chart, render as probe_render
 from test_node_logging import CHART, SECRETS
 
 APP = "ci-pipeshub-ai"
@@ -41,7 +41,9 @@ class chart_with_edition_range:
         self._dir = tempfile.TemporaryDirectory()
         chart = Path(self._dir.name) / "pipeshub-ai"
         shutil.copytree(CHART, chart, symlinks=True)
-        (chart / "templates" / "_edition.tpl").write_text(
+        stub_hooks = ("pipeshub-ai.hooks.replicaRange", "pipeshub-ai.hooks.appAutoscaling")
+        others = empty_hooks(chart, except_=stub_hooks)  # every other hook the build's _edition.tpl has, read before it is replaced
+        (chart / "templates" / "_edition.tpl").write_text(others +
             '{{- define "pipeshub-ai.hooks.replicaRange" -}}{{- $p := .Values.probe | default dict -}}'
             '{{- if $p.broken -}}two to six{{- else if $p.max -}}{{- dict "min" 2 "max" $p.max | toJson -}}'
             '{{- else -}}{}{{- end -}}{{- end -}}\n{{- define "pipeshub-ai.hooks.appAutoscaling" -}}{{- end -}}\n', encoding="utf-8")
@@ -253,6 +255,29 @@ class AutoscalerLossIsCalledOut(unittest.TestCase):
         # HorizontalPodAutoscaler for autoscaling.enabled=true, so a wrong hook (either way) fails here.
         renders_hpa = any(d["kind"] == "HorizontalPodAutoscaler" for d in docs(*self.ON))
         self.assertEqual(has_autoscaler, renders_hpa, "hooks.appAutoscaling disagrees with what the chart renders")
+
+
+
+class ChartProbeWithoutBuildHooks(unittest.TestCase):
+    """A chart without an _edition.tpl (a build that ships no hooks) still gets its probe: an extra template file whose
+    defines Helm loads last, and no hooks to answer."""
+
+    def test_the_probe_is_added_beside_the_templates_when_there_is_no_edition_file(self) -> None:
+        import chart_probe
+
+        with tempfile.TemporaryDirectory() as tmp:
+            bare = Path(tmp) / "pipeshub-ai"
+            shutil.copytree(CHART, bare, symlinks=True)
+            (bare / "templates" / "_edition.tpl").unlink()
+            self.assertEqual(empty_hooks(bare), "")
+            real = chart_probe.CHART
+            chart_probe.CHART = bare
+            try:
+                with probe_chart() as chart:
+                    self.assertFalse((chart / "templates" / "_edition.tpl").exists())
+                    self.assertEqual((chart / "templates" / "_a.tpl").read_text(encoding="utf-8"), chart_probe.PROBE)
+            finally:
+                chart_probe.CHART = real
 
 
 if __name__ == "__main__":

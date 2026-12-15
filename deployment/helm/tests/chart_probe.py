@@ -3,8 +3,8 @@
 The upgrade checks read the release's live objects with `lookup`, which `helm template` cannot do. Each read is a named
 define (pipeshub-ai.live.*), and a build's hooks are named defines too (pipeshub-ai.hooks.*), so a test can hand the
 real templates a chosen answer: this module adds a template file that redefines them from `.Values.probe`, and the
-test renders the whole chart with `--is-upgrade`, so the checks run exactly where the chart wires them. The extra
-file's path sorts last in Helm's load order, so its defines win.
+test renders the whole chart with `--is-upgrade`, so the checks run exactly where the chart wires them. It replaces the build's _edition.tpl, where the hooks are
+defined, so its defines are the only ones.
 
 probe.kafka=true             the release has a Kafka StatefulSet
 probe.liveReplicas=N         the app Deployment has N replicas
@@ -15,6 +15,7 @@ probe.hookMax=N              this build's pod range is 2 to N (hooks.replicaRang
 
 from __future__ import annotations
 
+import re
 import shutil
 import subprocess
 import tempfile
@@ -44,6 +45,16 @@ PROBE = r"""
 UPGRADE_SECRETS = [*SECRETS, "--set", "mongodb.auth.replicaSetKey=ci-key"]
 
 
+def empty_hooks(chart: Path, *, except_: tuple[str, ...] = ()) -> str:
+    """Defines that answer "" for every build hook of `chart`'s _edition.tpl but those in `except_`, so a copy whose
+    subdirectories were removed or whose _edition.tpl was replaced still has a defined hook for every call the templates make."""
+    edition = chart / "templates" / "_edition.tpl"
+    if not edition.exists():  # a build that ships no hooks
+        return ""
+    names = re.findall(r'define "(pipeshub-ai\.hooks\.[A-Za-z0-9_.]+)"', edition.read_text(encoding="utf-8"))
+    return "".join(f'{{{{- define "{n}" -}}}}{{{{- end -}}}}\n' for n in names if n not in except_)
+
+
 class probe_chart:
     def __enter__(self) -> Path:
         self._dir = tempfile.TemporaryDirectory()
@@ -53,7 +64,15 @@ class probe_chart:
         for sub in (chart / "templates").iterdir():
             if sub.is_dir():
                 shutil.rmtree(sub)
-        (chart / "templates" / "_a.tpl").write_text(PROBE, encoding="utf-8")
+        # The build's own _edition.tpl is replaced, not added to: a define in two files is won by whichever Helm loads last,
+        # and that is the build's. Every hook it has is answered here, the probed ones from values and the rest with "".
+        edition = chart / "templates" / "_edition.tpl"
+        if edition.exists():
+            probed = tuple(re.findall(r'define "(pipeshub-ai\.hooks\.[A-Za-z0-9_.]+)"', PROBE))
+            edition.write_text(PROBE + empty_hooks(chart, except_=probed), encoding="utf-8")
+        else:
+            # No build hooks to replace: an extra file whose defines Helm loads last (the shallowest, alphabetically first).
+            (chart / "templates" / "_a.tpl").write_text(PROBE, encoding="utf-8")
         return chart
 
     def __exit__(self, *_: object) -> None:
