@@ -147,13 +147,15 @@ class RedisBrokerMustNotEvict(unittest.TestCase):
         self.assertEqual(render("--set", "messageBroker.type=kafka", *self.EVICTS).returncode, 0)
 
     def test_the_last_policy_wins_wherever_it_is_set(self) -> None:
-        for args in (
-            ("--set-string", "redis.master.configuration=maxmemory-policy allkeys-lfu"),
-            ("--set", "redis.master.extraFlags={--maxmemory-policy allkeys-random}"),
-            ("--set-string", "redis.commonConfiguration=maxmemory-policy noeviction\nmaxmemory-policy volatile-lru"),
+        # Each case has a valid maxmemory, so the refusal is the policy under test and nothing else.
+        for args, policy in (
+            (("--set-string", "redis.master.configuration=maxmemory 100mb\nmaxmemory-policy allkeys-lfu"), "allkeys-lfu"),
+            (("--set", "redis.master.extraFlags={--maxmemory 100mb,--maxmemory-policy allkeys-random}"), "allkeys-random"),
+            (("--set-string", "redis.commonConfiguration=maxmemory 100mb\nmaxmemory-policy noeviction\nmaxmemory-policy volatile-lru"), "volatile-lru"),
         ):
             with self.subTest(args=args[-1]):
-                self.refused(*args)
+                err = self.refused(*args)
+                self.assertIn(f'maxmemory-policy is "{policy}"', err)
         # any case, and a comment is not a setting
         self.assertEqual(render("--set-string", "redis.commonConfiguration=maxmemory 100mb\n# maxmemory-policy allkeys-lru\nmaxmemory-policy NOEVICTION").returncode, 0)
 
