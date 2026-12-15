@@ -73,13 +73,15 @@ class Pods:
         assert all(stores) or not use_store, "the test Redis must be reachable"
         return await self.boot_stores(stores, ids, orgs=orgs)
 
-    async def boot_stores(self, stores: list[ResumeClaimStore | None], ids: list[str], *, orgs: int = 1) -> list[dict]:
+    async def boot_stores(
+        self, stores: list[ResumeClaimStore | None], ids: list[str], *, orgs: int = 1, drain_seconds: float = TAKEOVER_DRAIN_SECONDS
+    ) -> list[dict]:
         """One service per store, started at once; each gets its own container, claim, connector map and init locks.
 
         The patches wrap all of them: patching per service would let one's exit restore what another is using.
         A takeover waiter's start (``_publish_startup_resync``) is recorded in ``runs`` like a direct one, so a connector
         started a second time by a waiter is seen. The waiters are given time to end on their own after the boot pass
-        returns (``TAKEOVER_DRAIN_SECONDS``): one still polling then fails the test instead of being cancelled unseen.
+        returns (``drain_seconds``, 60 s by default): one still polling then fails the test instead of being cancelled unseen.
         They are awaited before the stores are closed: production closes a store only once its last waiter has
         ended (``close_when_idle``), never under a call in flight.
         """
@@ -163,14 +165,14 @@ class Pods:
             "app.connectors_main._publish_startup_resync", publish_startup_resync
         ), patch("app.connectors_main.connector_init_lock", init_lock):
             await asyncio.gather(*[one(n) for n in range(len(stores))])
-            _, pending = await asyncio.wait(takeovers, timeout=TAKEOVER_DRAIN_SECONDS) if takeovers else (set(), set())
+            _, pending = await asyncio.wait(takeovers, timeout=drain_seconds) if takeovers else (set(), set())
             self.pending_takeovers = len(pending)
             for task in pending:
                 task.cancel()
             await asyncio.gather(*takeovers, return_exceptions=True)
-            self.finishers_left = sum([await c.wait_finishers(TAKEOVER_DRAIN_SECONDS) for c in claim_objs])
-            assert not self.finishers_left, f"{self.finishers_left} finishes were still being asked again {TAKEOVER_DRAIN_SECONDS} s after the boot pass"
-            assert not pending, f"{len(pending)} takeover waiters were still polling {TAKEOVER_DRAIN_SECONDS} s after the boot pass"
+            self.finishers_left = sum([await c.wait_finishers(drain_seconds) for c in claim_objs])
+            assert not self.finishers_left, f"{self.finishers_left} finishes were still being asked again {drain_seconds:g} s after the boot pass"
+            assert not pending, f"{len(pending)} takeover waiters were still polling {drain_seconds:g} s after the boot pass"
             # A waiter that finished with an error is a failure of the product, not of the harness.
             for task in takeovers:
                 if not task.cancelled() and task.exception() is not None:

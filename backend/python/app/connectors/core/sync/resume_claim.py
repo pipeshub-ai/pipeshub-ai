@@ -54,10 +54,11 @@ _CALL_SECONDS = 2.0  # the wait for one reply on the wire (the client's socket t
 _REDIS_CALL_BACKSTOP_SECONDS = 15.0
 # The Postgres state has no wire timeout under its calls, so its health check keeps a tight budget of its own.
 _PG_HEALTH_CHECK_SECONDS = 3.0
-# One Postgres operation (a claim, a renew or a finish: several round trips in one transaction), after its lane. A
-# healthy server that is slow to answer (a loaded one, a distant replica) must not read as a dead one: a server that
-# really is silent still ends the call at this bound and counts as an error.
-_PG_CALL_SECONDS = 10.0
+# One Postgres operation (a claim, a renew or a finish: about ten round trips in one transaction, and a new connection
+# is several more), after its lane. A healthy server that is slow to answer (0.5 s a reply measured: a claim that opens
+# a connection takes 15 s) must not read as a dead one: a server that really is silent still ends the call at this
+# bound and counts as an error. A refused or reset connection is not waited for here, it fails at once and is ridden out.
+_PG_CALL_SECONDS = 30.0
 _TRIP_AFTER = 3
 # Calls to the store in flight at once from this process, all orgs and connectors together. Well under the client's
 # connection pool (100 for a standalone provider), so a slow store makes calls wait here, not fail at the pool.
@@ -895,7 +896,11 @@ def _is_pg_connection_error(e: Exception) -> bool:
     (lost after COMMIT was sent); every operation of the store can be asked again after either (see ``_pg_call``)."""
     import asyncpg
 
-    from app.core.db.errors import CommitOutcomeUnknown, ConnectionLost, TooManyConnections
+    from app.core.db.errors import (
+        CommitOutcomeUnknown,
+        ConnectionLost,
+        TooManyConnections,
+    )
 
     if isinstance(e, TooManyConnections | TimeoutError):  # (a TimeoutError is an OSError too)
         return False

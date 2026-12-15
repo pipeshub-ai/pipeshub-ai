@@ -7,7 +7,6 @@ from __future__ import annotations
 
 import asyncio
 import logging
-import time
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
@@ -220,9 +219,8 @@ class TestPostgresLanes:
         store = _pg(state, monkeypatch, pool=4)
         claims = [asyncio.create_task(store.claim(f"c{i}", f"t{i}", 0)) for i in range(9)]
         await asyncio.sleep(0.05)
-        began = time.monotonic()
         assert await store.renew("held", "t") is Renewal.OK
-        assert time.monotonic() - began < 0.15, "the renew has its own lane"
+        assert not all(c.done() for c in claims), "the renew was answered while the claims were still queued: its own lane"
         await asyncio.gather(*claims)
         await store.close()
 

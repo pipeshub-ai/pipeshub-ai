@@ -26,7 +26,7 @@ from tests.integration.coordination.resume_harness import DelayProxy, Pods
 from tests.integration.pg_runtime.conftest import URL
 from tests.support.require_service import missing
 
-pytestmark = [pytest.mark.integration, pytest.mark.chaos, pytest.mark.timeout(900)]
+pytestmark = [pytest.mark.integration, pytest.mark.chaos, pytest.mark.timeout(1500)]
 
 LEASE = 20
 _LOG = logging.getLogger("resume_claim_it")
@@ -66,6 +66,7 @@ async def _run(
     after_starts: int | None = 40,
     pods_n: int = 2,
     kill_sessions: bool = False,
+    drain: float = 60.0,
     caplog: pytest.LogCaptureFixture | None = None,
 ) -> tuple[Pods, list[str], int]:
     if not URL:
@@ -102,7 +103,7 @@ async def _run(
                 await conn.close()
 
         fault = asyncio.create_task(terminate() if kill_sessions else faults())
-        await asyncio.wait_for(pods.boot_stores(stores, ids, orgs=orgs), 800)
+        await asyncio.wait_for(pods.boot_stores(stores, ids, orgs=orgs, drain_seconds=drain), 1000)
         await fault
     trips = sum(1 for r in (caplog.records if caplog else []) if "are parked for up to" in r.getMessage())
     return pods, ids, trips
@@ -160,8 +161,8 @@ async def test_every_session_of_the_login_terminated_mid_boot_resumes_nothing_tw
     ("delay", "pool"),
     [
         (0.2, 4),
-        (0.5, 4),
-        (0.2, None),
+        pytest.param(0.5, 4, marks=pytest.mark.resume_gate),
+        pytest.param(0.2, None, marks=pytest.mark.resume_gate),
         pytest.param(0.5, None, marks=pytest.mark.resume_gate),
     ],
     ids=["0.2s-pool4", "0.5s-pool4", "0.2s-default-pool", "0.5s-default-pool"],
@@ -172,7 +173,7 @@ async def test_a_slow_but_healthy_server_is_not_read_as_a_dead_one(
     """40 connectors in one org per pod (32 admissions at once) on a server that is late with every reply. The calls wait
     for a lane sized to the pool, not for a pooled connection inside their own time budget: no call times out, the breaker
     stays shut and nothing is started twice."""
-    pods, ids, trips = await _run(monkeypatch, orgs=1, per_org=40, delay=delay, pool=pool, outages=None, caplog=caplog)
+    pods, ids, trips = await _run(monkeypatch, orgs=1, per_org=40, delay=delay, pool=pool, outages=None, caplog=caplog, drain=400.0)
     _assert_once(pods, ids)
     assert not trips, "the store was shut: a slow reply counted as a failure"
     assert not [r for r in caplog.records if "renew failed" in r.getMessage() or "store call" in r.getMessage()]
