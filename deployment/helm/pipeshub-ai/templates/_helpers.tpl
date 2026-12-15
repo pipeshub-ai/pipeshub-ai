@@ -1662,8 +1662,9 @@ config.internalRoutesTrustedCidrs for the Node guard (INTERNAL_ROUTES_TRUSTED_CI
 parsing.enabled (the pod network the parsing pods call from; a preset can carry it without widening an install that runs
 no parsing pods). Each entry is checked by the rule the guard applies (parseTrustedCidrs): an address and a prefix length
 of 1 or more, wholly inside 10/8, 172.16/12, 192.168/16, 100.64/10 or fc00::/7. The guard drops an entry that is not, so a
-value refused here would otherwise render, and its calls would be refused at runtime. (Stricter than the guard in one
-way: no IPv4-mapped IPv6 entries, no leading zeros.) An entry listed twice is rendered once.
+value refused here would otherwise render, and its calls would be refused at runtime. An IPv4-mapped entry
+(::ffff:10.244.0.0/112) is rendered as the IPv4 range the guard stores (10.244.0.0/16). (Stricter than the guard in one
+way: no leading zeros.) An entry listed twice is rendered once.
 */}}
 {{- define "pipeshub-ai.internalRoutesTrustedCidrs" -}}
 {{- $out := list -}}
