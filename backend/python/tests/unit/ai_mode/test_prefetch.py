@@ -666,10 +666,25 @@ def test_an_incomplete_baked_directory_falls_back_to_the_cache_as_the_parser_doe
     assert prefetch.missing() == ["docling-project/docling-layout-heron"]
 
 
-def test_the_operators_artifacts_path_means_the_cache_is_not_consulted(hub, baked, monkeypatch) -> None:
-    monkeypatch.setenv("DOCLING_ARTIFACTS_PATH", "/srv/models")
-    import shutil
+def test_an_operators_artifacts_path_that_lacks_the_models_is_missing_whatever_the_cache_holds(hub, baked, monkeypatch) -> None:
+    """Docling reads that directory and nothing else, so a full cache does not help."""
+    _fill(hub)
+    monkeypatch.setenv("DOCLING_ARTIFACTS_PATH", str(baked))  # empty
+    assert prefetch.missing() == list(prefetch.DOCLING_REPOS)
 
-    shutil.rmtree(hub, ignore_errors=True)
-    hub.mkdir()
-    assert not [r for r in prefetch.missing() if r in prefetch.DOCLING_REPOS]
+
+def test_an_operators_artifacts_path_that_is_partial_or_absent_is_missing(hub, baked, monkeypatch) -> None:
+    _fill(hub)
+    _bake_docling(baked)
+    (baked / "docling-project--docling-models" / "model_artifacts" / "tableformer" / "accurate"
+     / "tableformer_accurate.safetensors").unlink()
+    monkeypatch.setenv("DOCLING_ARTIFACTS_PATH", str(baked))
+    assert prefetch.missing() == list(prefetch.DOCLING_REPOS)
+    monkeypatch.setenv("DOCLING_ARTIFACTS_PATH", str(baked / "nowhere"))
+    assert prefetch.missing() == list(prefetch.DOCLING_REPOS)
+
+
+def test_an_operators_artifacts_path_that_holds_the_models_is_not_missing(hub, baked, monkeypatch) -> None:
+    _bake_docling(baked)
+    monkeypatch.setenv("DOCLING_ARTIFACTS_PATH", str(baked))
+    assert not [r for r in prefetch.missing() if r in prefetch.DOCLING_REPOS]  # the cache is empty: only the path counts

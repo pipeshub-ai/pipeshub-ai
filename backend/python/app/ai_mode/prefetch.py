@@ -246,22 +246,28 @@ def missing(embedding_model: str | None = None) -> list[str]:
         if not _loadable(repo, revision, _RERANKER_INT8 if repo == _RERANKER else ())
     ]
     gaps.extend(repo for repo in _extra(embedding_model) if not _loadable(repo, None))
-    if not _docling_served_from_disk():
+    served = _docling_served_from_disk()
+    if served is None:
         gaps.extend(
             repo for repo, (revision, files) in DOCLING_FILES.items()
             if not all(_cached(repo, revision, f) for f in files)
         )
+    elif not served:
+        gaps.extend(DOCLING_REPOS)  # the loader reads the operator's directory only, whatever the cache holds
     return gaps
 
 
-def _docling_served_from_disk() -> bool:
-    """Whether Docling reads its PDF models from a directory, not the Hugging Face cache: the models baked into the
-    image (``PIPESHUB_DOCLING_MODELS_DIR``) or the operator's ``DOCLING_ARTIFACTS_PATH``. It asks the parser's own
-    choice (``docling_processor._baked_choice``), so the check and the load cannot disagree."""
-    from app.modules.parsers.pdf import docling_processor
+def _docling_served_from_disk() -> bool | None:
+    """Where Docling reads its PDF models, as the parser chooses it (``docling_processor._baked_choice``): ``True``
+    when the image's directory holds them, ``None`` when it reads the Hugging Face cache, and for the operator's
+    ``DOCLING_ARTIFACTS_PATH`` (which it reads and nothing else) whether that directory holds them."""
+    from app.modules.parsers.pdf import docling_models, docling_processor
 
-    directory, source, _ = docling_processor._baked_choice(docling_processor._table_mode_name())
-    return directory is not None or source == "operator"
+    mode = docling_processor._table_mode_name()
+    directory, source, _ = docling_processor._baked_choice(mode)
+    if source == "operator":
+        return docling_models.complete(docling_models.operator_artifacts_path(), mode)
+    return True if directory is not None else None
 
 
 def ocr_gaps() -> list[str]:

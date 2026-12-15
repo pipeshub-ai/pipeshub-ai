@@ -259,6 +259,7 @@ class TestLifespan:
         from app.ai_mode.prefetch import PREFETCH_COMMAND
         from app.docling_main import lifespan
 
+        monkeypatch.delenv("DOCLING_ARTIFACTS_PATH", raising=False)
         if offline:
             monkeypatch.setenv("HF_HUB_OFFLINE", "1")
         else:
@@ -286,6 +287,28 @@ class TestLifespan:
         else:
             check.assert_not_called()
             assert lines == []
+
+    async def test_offline_start_with_an_artifacts_path_names_that_directory_not_the_fill_command(self, monkeypatch) -> None:
+        """The fill command exits 1 while DOCLING_ARTIFACTS_PATH is set, so the line must not point at it."""
+        from app.docling_main import lifespan
+
+        monkeypatch.setenv("HF_HUB_OFFLINE", "1")
+        monkeypatch.setenv("DOCLING_ARTIFACTS_PATH", "/srv/models")
+        mock_container = _make_container()
+        mock_container.config_service.return_value.close = AsyncMock()
+        mock_logger = MagicMock()
+        mock_container.logger.return_value = mock_logger
+        with (
+            patch("app.docling_main.get_initialized_container", new_callable=AsyncMock, return_value=mock_container),
+            patch("app.docling_main.DoclingService", return_value=_make_docling_service(healthy=True)),
+            patch("app.docling_main.set_docling_service"),
+            patch("app.ai_mode.prefetch.missing", return_value=["docling-project/docling-models"]),
+        ):
+            async with lifespan(MagicMock()):
+                pass
+        (line,) = [c for c in mock_logger.error.call_args_list if c.args[0] == "ai_mode.model_missing"]
+        assert "/srv/models" in line.kwargs["extra"]["fetch_command"]
+        assert "prefetch" not in line.kwargs["extra"]["fetch_command"]
 
     async def test_lifespan_wires_resource_governor(self):
         """A ResourceGovernor is constructed, exposed on app.state, wired into
