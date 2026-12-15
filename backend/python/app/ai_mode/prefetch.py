@@ -3,6 +3,11 @@
     python -m app.ai_mode.prefetch [MODEL ...]   # download (needs a route to huggingface.co); MODEL adds an embedder
     python -m app.ai_mode.prefetch --check       # exit 1 and name what is missing
 
+Both also check OnnxTR's OCR models (``app/modules/ocr/models.py``), which the image bakes into ``OCR_MODEL_DIR``
+rather than the Hugging Face cache; the fetch downloads any missing there. Only models the fetch can download are
+checked here: Tesseract's Hindi model comes from the image's OS package and is checked with the image
+(``python -m app.modules.ocr.models engines``).
+
 Both also cover the embedder the app will use when it is not the pinned one: the saved embedding entry's model when
 the bundled server runs it, else the default model the app falls back to with none saved (``embedder_in_use``).
 Settings that cannot be read within a few seconds count as none saved unless the caller says a store should hold
@@ -247,6 +252,28 @@ def missing(embedding_model: str | None = None) -> list[str]:
     return gaps
 
 
+def ocr_gaps() -> list[str]:
+    """OnnxTR's pinned model files missing from ``OCR_MODEL_DIR`` or not matching their hash. Reads the disk only."""
+    from app.modules.ocr.models import SHIPPED, ModelUnavailable, checked_path
+
+    gaps = []
+    for model in SHIPPED:
+        try:
+            checked_path(model)
+        except ModelUnavailable:
+            gaps.append(model.name)
+    return gaps
+
+
+def ocr_missing_message(name: str) -> str:
+    from app.modules.ocr.models import MODEL_DIR_ENV, model_dir
+
+    return (
+        f"OCR model file {name} is not in {model_dir()} ({MODEL_DIR_ENV}) or does not match its pinned hash. Fetch "
+        f"it where its URL is reachable with: cd /app/python && python -m app.modules.ocr.models fetch {model_dir()}"
+    )
+
+
 def _done(gaps: list[str], *, unresolved: bool) -> int:
     if gaps:
         return 1
@@ -273,7 +300,10 @@ def main(argv: list[str]) -> int:
         gaps = missing(used)
         for repo in gaps:
             print(missing_model_message(repo), file=sys.stderr)  # noqa: T201 - CLI
-        return _done(gaps, unresolved=unresolved)
+        ocr = ocr_gaps()
+        for name in ocr:
+            print(ocr_missing_message(name), file=sys.stderr)  # noqa: T201 - CLI
+        return _done([*gaps, *ocr], unresolved=unresolved)
     from app.utils.env_utils import hf_hub_offline
 
     if hf_hub_offline():
@@ -281,13 +311,21 @@ def main(argv: list[str]) -> int:
         return 1
     try:
         fetch(tuple(dict.fromkeys((*argv, *_extra(used)))))
+        if ocr_gaps():
+            from app.modules.ocr.models import fetch as fetch_ocr
+            from app.modules.ocr.models import model_dir
+
+            fetch_ocr(model_dir())
     except Exception as error:
         print(f"could not fetch the models: {type(error).__name__}: {error}", file=sys.stderr)  # noqa: T201 - CLI
         return 1
     gaps = missing(used)
     for repo in gaps:
         print(f"still missing after the fetch: {repo}", file=sys.stderr)  # noqa: T201 - CLI
-    return _done(gaps, unresolved=unresolved)
+    ocr = ocr_gaps()
+    for name in ocr:
+        print(ocr_missing_message(name), file=sys.stderr)  # noqa: T201 - CLI
+    return _done([*gaps, *ocr], unresolved=unresolved)
 
 
 if __name__ == "__main__":

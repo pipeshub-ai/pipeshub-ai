@@ -872,7 +872,7 @@ async def taxonomy_write_with_a_racing_delete(ctx: Ctx, w: World) -> None:
     g = ctx.graph(a)
     rec = w.k("A", "classified")
     writer = GraphDBTransformer(g, logging.getLogger("cleanup-contract-classify"))
-    original = writer._reconcile_edges
+    original = writer._apply_edges      # called once the write holds the record, before its first hub edge
     racing: list[threading.Thread] = []
     done: list[bool] = []
     attempts: list[str] = []
@@ -889,7 +889,7 @@ async def taxonomy_write_with_a_racing_delete(ctx: Ctx, w: World) -> None:
                 attempts.append(type(exc).__name__)
                 await asyncio.sleep(1)
 
-    async def reconcile_while_holding(*args: Any, **kwargs: Any) -> None:  # noqa: ANN401
+    async def apply_while_holding(*args: Any, **kwargs: Any) -> None:  # noqa: ANN401
         if not racing:
             thread = threading.Thread(target=lambda: ctx.aside(delete), daemon=True)
             racing.append(thread)
@@ -902,7 +902,7 @@ async def taxonomy_write_with_a_racing_delete(ctx: Ctx, w: World) -> None:
         await original(*args, **kwargs)
 
     write_failed: list[str] = []
-    with patch.object(writer, "_reconcile_edges", reconcile_while_holding):
+    with patch.object(writer, "_apply_edges", apply_while_holding):
         try:
             await writer.write_taxonomy(rec, SemanticMetadata(topics=["linked"]))
         except Exception as exc:

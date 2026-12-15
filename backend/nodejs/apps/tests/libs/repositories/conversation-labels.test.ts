@@ -13,6 +13,10 @@ import { labelContentHash } from '../../../src/modules/enterprise_search/service
 import { LEGACY_LABEL_VER } from '../../../src/modules/enterprise_search/services/conversation/privacy/label.types'
 import type { NewMessage } from '../../../src/libs/repositories/conversation/types'
 import { InMemoryChatStore } from '../../modules/enterprise_search/controller/chat-test-harness'
+import { asRequestUser } from '../../helpers/request-org-context'
+
+/** Runs `fn` as a request of `orgId` does: the store acts only for the org the call runs as. */
+const inOrg = <T>(orgId: unknown, fn: () => T): T => asRequestUser({ orgId: String(orgId) }, fn)
 
 type Row = Record<string, unknown>
 
@@ -209,7 +213,7 @@ describe('conversation repository: answer labels', () => {
       const repo = new MongoConversationRepository()
       const [first] = await repo.appendMessages(String(session._id), String(session.orgId), [labelled('One.')])
       const before = { ...(store.messagesOf(session._id)[0] as Row) }
-      const replaced = await repo.replaceMessage(first?._id as string, String(session.orgId), labelled('Two.'))
+      const replaced = await inOrg(session.orgId, () => repo.replaceMessage(first?._id as string, String(session.orgId), labelled('Two.')))
       expect(replaced).to.not.have.any.keys('provenance', 'labelHistory')
       const after = store.messagesOf(session._id)[0] as Row
       expect(after.labelHistory).to.deep.equal([{ ver: before.labelVer, provenance: before.provenance }])

@@ -98,7 +98,7 @@ async def _index_first(svc: Any, col: str, graph: _Graph, *, change_during_write
     seq.set_refused_mark_writer(graph)  # type: ignore[arg-type]  # after the store: building one registers its own graph
     store.collection_locator = _Locator(col)  # type: ignore[assignment]
     store._resync_membership_after_write = type(store)._resync_membership_after_write.__get__(store)  # type: ignore[method-assign]
-    store._cleanup_orphaned_embeddings_if_needed = AsyncMock()
+    store._cleanup_orphaned_embeddings_if_needed = AsyncMock(return_value=False)  # the record is still there: nothing released
     mark = await seq.write_refused_mark()
     token = await seq.membership_seq().open_token(VRID)
     mark_fresh_vrid(VRID, token=token, mark=mark)

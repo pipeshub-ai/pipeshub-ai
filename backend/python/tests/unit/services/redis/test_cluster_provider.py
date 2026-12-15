@@ -83,14 +83,15 @@ class TestCreateClient:
         kwargs = mock_cluster_cls.call_args.kwargs
         assert (kwargs["cluster_error_retry_attempts"], kwargs["retry"]._retries) == (1, 1)
 
-    def test_never_fewer_than_one_attempt_because_cluster_pipelines_need_one(
+    def test_the_pipeline_loop_needs_one_attempt_but_zero_retries_are_honoured(
         self, mock_cluster_cls
     ) -> None:
         provider = ClusterRedisProvider(_config())
         provider.create_client(ClientOptions(retry_attempts=0))
 
         kwargs = mock_cluster_cls.call_args.kwargs
-        assert (kwargs["cluster_error_retry_attempts"], kwargs["retry"]._retries) == (1, 1)
+        # The pipeline's loop count stays at one (with none it never sends); the connection retry is the zero that was asked for.
+        assert (kwargs["cluster_error_retry_attempts"], kwargs["retry"]._retries) == (1, 0)
 
     @pytest.mark.parametrize("attempts", [0, 1, 3])
     def test_the_real_cluster_client_accepts_these_options(self, attempts: int) -> None:
@@ -106,7 +107,7 @@ class TestCreateClient:
         client = RedisCluster(**kwargs)
 
         assert client.retry is kwargs["retry"]
-        assert client.retry._retries == max(1, attempts)
+        assert client.retry._retries == attempts
 
     def test_every_option_is_one_the_installed_redis_cluster_takes(self) -> None:
         import inspect

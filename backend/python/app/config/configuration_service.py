@@ -5,6 +5,7 @@ import os
 import threading
 import time
 from collections.abc import Callable
+from contextvars import ContextVar
 
 import dotenv
 from cachetools import LRUCache, TTLCache
@@ -16,6 +17,7 @@ from app.config.constants.service import (
 )
 from app.config.key_value_store import KeyValueStore
 from app.services.messaging.config import RedisConfig
+from app.services.redis.config import key_namespace_from_env
 from app.utils.encryption.component_key import (
     COMPONENT_DOCUMENTS,
     component_identity,
@@ -29,6 +31,23 @@ _ = dotenv.load_dotenv(dotenv.find_dotenv(usecwd=True))
 # Every process drops nothing for it: no value is stored under it.
 CHANGE_HEARTBEAT_KEY = "/system/config-change-heartbeat"
 
+# The keys ``get_config`` was asked for in this context while ``recording_reads`` is open.
+_recorded_reads: ContextVar[set[str] | None] = ContextVar("config_recorded_reads", default=None)
+
+
+class recording_reads:
+    """The keys every ``get_config`` in this context asks for (cache hits included) until the block ends: what an
+    answer computed from them depends on, so a change notification for one of them says the answer may have changed."""
+
+    def __enter__(self) -> set[str]:
+        self._keys: set[str] = set()
+        self._token = _recorded_reads.set(self._keys)
+        return self._keys
+
+    def __exit__(self, *_exc: object) -> None:
+        _recorded_reads.reset(self._token)
+
+
 # Upper bound on how long close() waits for the watch thread to hand over the
 # Pub/Sub state lock before giving up and cancelling anyway.
 _PUBSUB_LOCK_TIMEOUT_SECONDS = 5.0
@@ -38,6 +57,8 @@ class ConfigurationService:
     """Service to manage configuration using etcd or Redis store with caching."""
 
     def __init__(self, logger, key_value_store: KeyValueStore) -> None:
+        # Every service builds this at start-up, so a namespace Redis Cluster cannot hash stops the process here, whatever store it uses.
+        key_namespace_from_env()
         self.logger = logger
         self.logger.debug("🔧 Initializing ConfigurationService")
 
@@ -129,6 +150,8 @@ class ConfigurationService:
         bound covers the case where the subscription that delivers them died, for
         a key that is acted on (the artifact flags).
         """
+        if (recorded := _recorded_reads.get()) is not None:
+            recorded.add(key)
         sealed_in = getattr(self, "_sealed_endpoints_in", None)
         if sealed_in is not None and key == config_node_constants.ENDPOINTS.value:
             document = await self.get_config(
@@ -425,6 +448,11 @@ class ConfigurationService:
         """``listener(key)`` on every cross-process change notification (``__CLEAR_ALL__`` included)."""
         self._change_listeners.append(listener)
 
+    def remove_change_listener(self, listener: Callable[[str], None]) -> None:
+        """Stop calling ``listener``; a no-op for one never added. The list is replaced, not changed in place, so a
+        notification being delivered on the watch thread meanwhile finishes over the listeners it started with."""
+        self._change_listeners = [added for added in self._change_listeners if added is not listener]
+
     def cached_at(self, key: str) -> float | None:
         """When the cached value of ``key`` was read from the store (monotonic seconds); None when none is cached."""
         with self._cache_lock:
@@ -439,7 +467,10 @@ class ConfigurationService:
     async def publish_change_heartbeat(self) -> None:
         """Publish a notification no value stands behind, so every subscribed process, this one included, sees its
         subscription deliver (``change_feed_seen_at``). Never raises."""
-        await self._publish_cache_invalidation(CHANGE_HEARTBEAT_KEY)
+        try:
+            await self.store.publish_heartbeat(CHANGE_HEARTBEAT_KEY)
+        except Exception as e:
+            self.logger.warning("Failed to publish the change heartbeat: %s", str(e))
 
     def _log_safe(self, msg: str, level: str = "info") -> None:
         """Log a message, suppressing errors from closed file handles during shutdown."""

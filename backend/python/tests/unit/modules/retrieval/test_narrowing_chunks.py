@@ -284,7 +284,10 @@ class TestChunksRunOneSearchEach:
         assert [v for v, _, _ in seen][:2] == [("c1",), ("c2",)] and len(seen) == 3, "two chunks and the final search"
         for _, a, k in seen:
             assert a == (["q"], "u1", "o1", {"projectApps": ["a"]}, 7, ["v9"])
-            assert k == {"knowledge_search": True, "time_range": {"from": 1}, "caller_user_id": "creator-1", "code_vector_scope": "summary"}
+            assert k == {
+                "knowledge_search": True, "time_range": {"from": 1}, "caller_user_id": "creator-1",
+                "people_self_user_id": None, "scope_flights": None, "code_vector_scope": "summary",
+            }
         # The question a Private-mode search is evidence for reaches every chunk's search and the final one too.
         seen.clear()
         await service.search_with_filters(queries=["q"], user_id="u1", org_id="o1", evidence_for="what changed in May")

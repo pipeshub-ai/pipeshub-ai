@@ -80,7 +80,7 @@ from app.modules.transformers.transformer import (
     TransformContext,
     Transformer,
 )
-from app.modules.transformers.vectorstore import WRITTEN_UNDER, VectorStore
+from app.modules.transformers.vectorstore import WRITTEN_UNDER, VectorStore, _embeddable
 from app.services.base_client import ServiceUnavailableError
 from app.services.cache.invalidation_hooks import notify_record_indexed
 from app.services.featureflag.platform_settings import (
@@ -1300,7 +1300,7 @@ class SinkOrchestrator(Transformer):
         """The summary point of ``ctx.record``'s classification; nothing when it has no summary."""
         record = ctx.record
         metadata = record.semantic_metadata
-        if metadata is None or not (metadata.summary or "").strip():
+        if metadata is None or not _embeddable((metadata.summary or "").strip()):
             return
         # Not wrapped in a stage: it times its own steps.
         await self.vector_store.index_record_summary(

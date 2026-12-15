@@ -764,6 +764,49 @@ REDIS_MODE=standalone, and the client then connected to localhost.
 {{- end -}}
 
 {{/*
+The message broker is Redis Streams, Kafka or PostgreSQL (the app's PIPESHUB_STORE=postgres runtime); anything else (a
+typo) is refused. The app reads MESSAGE_BROKER case-insensitively, so the chart accepts any case and renders it
+lowercase (pipeshub-ai.brokerType); anything else (a would render no broker and take the other checks' branches silently.
+*/}}
+{{- define "pipeshub-ai.brokerType" -}}
+{{- .Values.messageBroker.type | default "redis" | toString | trim | lower -}}
+{{- end -}}
+
+{{- define "pipeshub-ai.validateMessageBroker" -}}
+{{- $type := include "pipeshub-ai.brokerType" . -}}
+{{- if not (has $type (list "redis" "kafka" "postgres")) -}}
+{{- fail (printf "messageBroker.type is %q: use \"redis\" (Redis Streams, the default), \"kafka\" or \"postgres\"." $type) -}}
+{{- end -}}
+{{- end -}}
+
+{{/*
+The live Kafka StatefulSet of this release as JSON ("{}" when there is none, and always under `helm template`).
+A named define so a test can hand the check a chosen answer.
+*/}}
+{{- define "pipeshub-ai.live.kafkaStatefulSet" -}}
+{{- lookup "apps/v1" "StatefulSet" .Release.Namespace (printf "%s-kafka" (include "pipeshub-ai.fullname" .)) | toJson -}}
+{{- end -}}
+
+{{/*
+Refuses moving a release off Kafka while its Kafka StatefulSet (.statefulSet, or empty) exists: events still queued in
+Kafka would never be read, and nothing here drains them. .type is messageBroker.type. The cause is the live StatefulSet,
+not the values: the usual way to meet this is an upgrade that no longer sets messageBroker.type=kafka (an older
+values file, or a preset that now defaults to Redis).
+*/}}
+{{- define "pipeshub-ai.brokerSwitchCheck" -}}
+{{- if and .statefulSet (ne (toString .type) "kafka") -}}
+{{- fail (printf "messageBroker.type is %q, but this release runs Kafka (StatefulSet %s): events still queued in Kafka would never be read, and moving an existing release from Kafka to Redis Streams is not supported yet. To keep Kafka, add --set messageBroker.type=kafka to the upgrade (--reuse-values and --reset-then-reuse-values keep a type=kafka the release was installed with; a new values file such as this chart's values-local.yaml needs the flag). Nothing was changed." (toString .type) (.statefulSet.metadata.name | default "kafka")) -}}
+{{- end -}}
+{{- end -}}
+
+{{/* On an upgrade, the Kafka check against the release's Kafka StatefulSet. lookup reads nothing under `helm template`. */}}
+{{- define "pipeshub-ai.brokerUpgradeCheck" -}}
+{{- if .Release.IsUpgrade -}}
+{{- include "pipeshub-ai.brokerSwitchCheck" (dict "statefulSet" (include "pipeshub-ai.live.kafkaStatefulSet" . | fromJson) "type" (include "pipeshub-ai.brokerType" .)) -}}
+{{- end -}}
+{{- end -}}
+
+{{/*
 Validate that each store the app is told to use is actually deployed.
 
 The services default DATA_STORE to arangodb and read KV_STORE_TYPE as given,
@@ -1265,6 +1308,78 @@ Usage: include "pipeshub-ai.imageCan" (dict "root" . "cap" "sandbox-broker")
 {{- end -}}
 
 {{/*
+The parsing pod's stop settings as they stand before the checks in templates/parsing.yaml, as JSON:
+  delay, inflight, answer: the PARSING_DRAIN_* value as set (an extraEnv entry wins over parsing.drain), "" when not set
+    (empty or null); a blank extraEnv entry is not set.
+  overridden: the PARSING_DRAIN_* names an extraEnv entry sets (the chart does not render its own for them).
+  unread: an extraEnv entry sets one of them without a value the chart can read (valueFrom).
+  window: how long the Service may still route to the pod after it is told to stop. A deleted pod leaves the Service's
+    ready endpoints at once while other pods are ready. When it is the only one (one replica, a node drain, the last pod
+    of a scale-down) the Service keeps routing to it while it is serving, and so does it for a pod the kubelet stops
+    without deleting it (a liveness restart, an eviction for node pressure, a node shutdown, as far as the kubelet's own
+    grace period allows): until /health/ready has failed readinessProbe.failureThreshold times, max(periodSeconds,
+    timeoutSeconds) apart. The change then takes up to 10 s to reach every node. A pod that stops accepting before the
+    window ends refuses requests, which the caller cannot tell from an outage.
+  default: the delay when none is set: the window, shortened to what the grace period leaves after the in-flight bound
+    (the one set, at least the answer window set plus 10 s, and at least 15 s) and the 30 s after it, but never below the earlier
+    default (10 s, or grace - 45 down to 0), so a release that does not set the delay still renders. When a value is
+    unread the earlier default is kept: the chart computes the other two from the delay, and only the earlier one is
+    known to leave room for what the pod will read.
+  unreadNames: the PARSING_DRAIN_* names whose value is unread.
+  graceForWindow: the grace period NOTES asks for, after its fix (every PARSING_DRAIN_* extraEnv entry removed, the delay
+    and the in-flight bound left for the chart to compute, an answer window kept): window + 30 s + the larger of 15 s and
+    the answer window + 10 s, for the larger of the answer window in effect and parsing.drain.answerSeconds, since either
+    can be the one kept. Meaningless while the answer window is unread.
+*/}}
+{{- define "pipeshub-ai.parsingDrainSettings" -}}
+{{- $drain := .Values.parsing.drain | default dict -}}
+{{- $names := dict "PARSING_DRAIN_DELAY_SECONDS" "delay" "PARSING_DRAIN_INFLIGHT_SECONDS" "inflight" "PARSING_DRAIN_ANSWER_SECONDS" "answer" -}}
+{{- $drainSet := dict "delay" (toString $drain.delaySeconds) "inflight" (toString $drain.inflightSeconds) "answer" (toString $drain.answerSeconds) -}}
+{{- $overridden := list -}}
+{{- $unread := false -}}
+{{- $unreadNames := list -}}
+{{- range .Values.parsing.extraEnv -}}
+{{- $v := toString .value -}}
+{{- if and (hasKey $names .name) (not (and (hasKey . "value") (or (eq $v "") (eq $v "<nil>")))) -}}
+{{- $_ := set $drainSet (get $names .name) $v -}}
+{{- $overridden = append $overridden .name -}}
+{{- if not (hasKey . "value") -}}{{- $unread = true -}}{{- $unreadNames = append $unreadNames .name -}}{{- end -}}
+{{- end -}}
+{{- end -}}
+{{- range $key, $v := $drainSet -}}{{- if eq $v "<nil>" -}}{{- $_ := set $drainSet $key "" -}}{{- end -}}{{- end -}}
+{{- $probe := (.Values.parsing.healthCheck | default dict).readinessProbe | default dict -}}
+{{- /* A probe that hangs fails only at its timeout, so failures are max(period, timeout) apart. */ -}}
+{{- $spacing := max (int ($probe.periodSeconds | default 10)) (int ($probe.timeoutSeconds | default 1)) -}}
+{{- $window := add (mul $spacing (int ($probe.failureThreshold | default 3))) 10 -}}
+{{- /* The in-flight bound the stop sequence needs: the one set, and never less than the answer window + 10 s or 15 s
+(templates/parsing.yaml refuses a bound below either). */ -}}
+{{- $inflightNeeded := 15 -}}
+{{- if regexMatch "^[0-9]+$" $drainSet.inflight -}}
+{{- $inflightNeeded = max $inflightNeeded (int $drainSet.inflight) -}}
+{{- end -}}
+{{- if regexMatch "^[0-9]+$" $drainSet.answer -}}
+{{- $inflightNeeded = max $inflightNeeded (add (int $drainSet.answer) 10) -}}
+{{- end -}}
+{{- $grace := int .Values.parsing.terminationGracePeriodSeconds -}}
+{{- $room := sub (sub $grace 30) $inflightNeeded -}}
+{{- /* Never below the earlier default (10 s, shortened to grace - 45), so a release that rendered before still renders. */ -}}
+{{- $earlier := max 0 (min 10 (sub $grace 45)) -}}
+{{- $_ := set $drainSet "overridden" $overridden -}}
+{{- $_ := set $drainSet "window" $window -}}
+{{- $_ := set $drainSet "unread" $unread -}}
+{{- $_ := set $drainSet "default" (ternary $earlier (max $earlier (min $window $room)) $unread) -}}
+{{- $_ := set $drainSet "unreadNames" $unreadNames -}}
+{{- /* The fix removes the extraEnv entries, so the answer window that remains may be parsing.drain's rather than the one in
+effect: the figure covers both. */ -}}
+{{- $answerBound := 15 -}}
+{{- range list $drainSet.answer (toString $drain.answerSeconds) -}}
+{{- if regexMatch "^[0-9]+$" . -}}{{- $answerBound = max $answerBound (add (int .) 10) -}}{{- end -}}
+{{- end -}}
+{{- $_ := set $drainSet "graceForWindow" (add (add $window 30) $answerBound) -}}
+{{- $drainSet | toJson -}}
+{{- end -}}
+
+{{/*
 The path the parsing pod's liveness probe asks. An explicit parsing.healthCheck.livenessProbe.path always wins. Otherwise
 the shallow /health/live, when the image can answer it (capability live-probes), and the deep /health when it cannot:
 a chart upgraded ahead of its image would otherwise probe a route the image lacks, get a 404 and restart the pod in a loop.
@@ -1284,7 +1399,8 @@ a chart upgraded ahead of its image would otherwise probe a route the image lack
 The app's liveness probe path. An explicit healthCheck.livenessProbe.path wins. Otherwise the shallow
 /api/v1/health/live, but only for an image whose label lists live-probes (image.capabilities): an older image has no
 such route and would answer 404 until the pod restarts. The deep /api/v1/health also probes the connectors service
-(up to 4.5 s), so under load it can miss the probe's timeout and restart a healthy pod. Readiness and startup stay deep.
+(up to 4.5 s), so under load it can miss the probe's timeout and restart a healthy pod. Readiness follows
+pipeshub-ai.appReadinessPath; the startup probe stays deep.
 */}}
 {{- define "pipeshub-ai.appLivenessPath" -}}
 {{- $explicit := .Values.healthCheck.livenessProbe.path | default "" | toString | trim -}}
@@ -1292,6 +1408,24 @@ such route and would answer 404 until the pod restarts. The deep /api/v1/health 
 {{- $explicit -}}
 {{- else if eq (include "pipeshub-ai.imageCan" (dict "root" . "cap" "live-probes")) "true" -}}
 /api/v1/health/live
+{{- else -}}
+/api/v1/health
+{{- end -}}
+{{- end -}}
+
+{{/*
+The app's readiness probe path. An explicit healthCheck.readinessProbe.path wins. Otherwise /api/v1/health/ready, but
+only for an image whose label lists ready-probes (image.capabilities): it answers 503 until this pod's own query,
+connectors and indexing services (and the Knowledge Hub read service when it runs) have each answered once, so the
+Service sends no traffic to a pod whose Python services are still starting. An older image has no such route and would
+never turn ready, so it keeps the deep /api/v1/health, which answers once Node does.
+*/}}
+{{- define "pipeshub-ai.appReadinessPath" -}}
+{{- $explicit := .Values.healthCheck.readinessProbe.path | default "" | toString | trim -}}
+{{- if $explicit -}}
+{{- $explicit -}}
+{{- else if eq (include "pipeshub-ai.imageCan" (dict "root" . "cap" "ready-probes")) "true" -}}
+/api/v1/health/ready
 {{- else -}}
 /api/v1/health
 {{- end -}}
@@ -1647,6 +1781,8 @@ adds what is specific to its role after it (the main pod: Node and the agent har
               value: {{ .Values.config.codeEdgeBuildMaxPerOrg | quote }}
             - name: CODE_EDGE_BUILD_MAX_BLOCKS
               value: {{ .Values.config.codeEdgeBuildMaxBlocks | quote }}
+            - name: CODE_EDGE_BUILD_CHUNK_FILES
+              value: {{ .Values.config.codeEdgeBuildChunkFiles | quote }}
             - name: CODE_EDGE_BUILD_MAX_FAILURES
               value: {{ .Values.config.codeEdgeBuildMaxFailures | quote }}
             - name: CODE_GRAPH_ENABLED
@@ -1822,7 +1958,7 @@ adds what is specific to its role after it (the main pod: Node and the agent har
             - name: FRONTEND_PUBLIC_URL
               value: {{ .Values.config.frontendPublicUrl | quote }}
             - name: INTERNAL_ROUTES_PUBLIC_ACCESS
-              value: {{ .Values.config.internalRoutesPublicAccess | default "log" | quote }}
+              value: {{ .Values.config.internalRoutesPublicAccess | default "" | quote }}
             - name: INTERNAL_ROUTES_TRUSTED_CIDRS
               value: {{ .Values.config.internalRoutesTrustedCidrs | default "" | quote }}
             
@@ -1875,7 +2011,7 @@ adds what is specific to its role after it (the main pod: Node and the agent har
             
             # Message broker config
             - name: MESSAGE_BROKER
-              value: {{ .Values.messageBroker.type | default "redis" | quote }}
+              value: {{ include "pipeshub-ai.brokerType" . | quote }}
             - name: REDIS_STREAMS_MAXLEN
               value: {{ .Values.messageBroker.redisStreamsMaxLen | default "500000" | quote }}
             - name: REDIS_STREAMS_RETENTION_MODE
@@ -1885,7 +2021,7 @@ adds what is specific to its role after it (the main pod: Node and the agent har
             - name: FAIR_SCHEDULING_LANE_ASSIGNMENT
               value: {{ .Values.messageBroker.laneAssignment | default "assigned" | quote }}
 
-            {{- if eq .Values.messageBroker.type "kafka" }}
+            {{- if eq (include "pipeshub-ai.brokerType" .) "kafka" }}
             - name: KAFKA_BROKERS
               value: "{{ include "pipeshub-ai.fullname" . }}-kafka:9092"
             {{- if include "pipeshub-ai.kafkaAuthEnabled" . }}
@@ -2015,6 +2151,24 @@ adds what is specific to its role after it (the main pod: Node and the agent har
             # pod, so the files must too (HOME is an emptyDir).
             - name: PIPESHUB_LOCAL_REPO_STORE
               value: /data/pipeshub/local-repos
+            # Files kept with Local storage (uploads, record copies, skills) must
+            # outlive the pod; under HOME they went with it.
+            {{- /* extraEnv is rendered earlier (through tpl) and a repeated name keeps the last value, so a name extraEnv sets is left out here; its name is rendered the same way first. */}}
+            {{- $extraNames := list }}
+            {{- range .Values.extraEnv }}
+            {{- $extraNames = append $extraNames (tpl (toString (.name | default "")) $) }}
+            {{- end }}
+            {{- if not (has "PIPESHUB_LOCAL_STORAGE_DIR" $extraNames) }}
+            - name: PIPESHUB_LOCAL_STORAGE_DIR
+              value: /data/pipeshub/local-storage
+            {{- if and (not (has "PIPESHUB_LOCAL_STORAGE_SHARED" $extraNames)) (has "ReadWriteMany" (.Values.persistence.accessModes | default (list))) }}
+            # Every app pod mounts this one volume, so they all see the same Local
+            # storage files: the app then accepts Local storage with several
+            # replicas, and still warns that folder moves are not coordinated across pods.
+            - name: PIPESHUB_LOCAL_STORAGE_SHARED
+              value: "true"
+            {{- end }}
+            {{- end }}
             {{- end }}
             # Chromium is installed into /root during the image build. HOME is
             # /home/user, and that path is an emptyDir, so Playwright would
@@ -2102,4 +2256,150 @@ The limit is a Kubernetes quantity (a plain number, a decimal or binary suffix, 
 {{- end -}}
 {{- end -}}
 {{- end -}}
+{{- end -}}
+
+{{/*
+The spec fields of a PodDisruptionBudget, or a refusal when the budget would allow no voluntary disruption
+(a drain, node upgrade or consolidation could then never move the pod) or is not an integer or N%.
+Arguments (a dict): pdb (the values map), floor (the lowest replica count the budget will see), path (the values
+path of the map, for messages), floorText (where the floor comes from), advice (how to fix a budget that blocks
+every drain), hint (extra text for a minAvailable refusal, may be empty), maxOnly (true when the pods take no
+minAvailable, so setting one is refused).
+The rounding is the disruption controller's: a percentage rounds up, so only 0% blocks maxUnavailable, and a
+minAvailable percentage blocks once it rounds up to the floor.
+*/}}
+{{- define "pipeshub-ai.pdbSpec" -}}
+{{- $floor := int64 (default 0 .floor) -}}
+{{- if lt $floor 1 -}}{{- $floor = 1 -}}{{- end -}}
+{{- if and .maxOnly (not (kindIs "invalid" .pdb.minAvailable)) -}}
+{{- fail (printf "%s.minAvailable is not supported here: only %s.maxUnavailable sets this budget. Remove minAvailable (set it to null) and use maxUnavailable." .path .path) -}}
+{{- end -}}
+{{- $key := "maxUnavailable" -}}
+{{- $v := .pdb.maxUnavailable -}}
+{{- if not (kindIs "invalid" .pdb.minAvailable) -}}
+{{- $key = "minAvailable" -}}
+{{- $v = .pdb.minAvailable -}}
+{{- else if kindIs "invalid" $v -}}
+{{- $v = 1 -}}
+{{- end -}}
+{{- if typeIs "json.Number" $v -}}
+{{- /* Helm 3.18 and later load YAML numbers as json.Number, whose kind is string: read it as the number it is. */ -}}
+{{- $v = float64 (toString $v) -}}
+{{- end -}}
+{{- $n := int64 -1 -}}
+{{- $pct := false -}}
+{{- if or (kindIs "int" $v) (kindIs "int64" $v) (kindIs "float64" $v) -}}
+{{- if and (eq (float64 $v) (floor $v)) (le (float64 $v) 2147483647.0) -}}{{- $n = int64 $v -}}{{- end -}}
+{{- else if and (kindIs "string" $v) (regexMatch "^[0-9]{1,3}%$" $v) -}}
+{{- $n = atoi (trimSuffix "%" $v) | int64 -}}
+{{- $pct = true -}}
+{{- if gt $n 100 -}}{{- $n = int64 -1 -}}{{- end -}}
+{{- end -}}
+{{- if lt $n 0 -}}
+{{- fail (printf "%s.%s is %s, which is not an integer or N%% (0 <= N <= 100); an integer must be at most 2147483647" .path $key (toJson $v)) -}}
+{{- end -}}
+{{- $blocks := false -}}
+{{- if ne $key "minAvailable" -}}
+{{- $blocks = eq $n 0 -}}
+{{- else if $pct -}}
+{{- $blocks = ge (div (add (mul $n $floor) 99) 100) $floor -}}
+{{- else -}}
+{{- $blocks = ge $n $floor -}}
+{{- end -}}
+{{- if $blocks -}}
+{{- fail (printf "%s.%s=%s would allow no voluntary disruption with %d replica(s) (%s), so a node drain or upgrade could never move the pod. %s%s" .path $key (toJson $v) $floor .floorText .advice (ternary (printf " %s" (default "" .hint)) "" (and (eq $key "minAvailable") (ne (default "" .hint) "")))) -}}
+{{- end -}}
+{{ $key }}: {{ if $pct }}{{ $v | quote }}{{ else }}{{ $n }}{{ end }}
+{{- end }}
+
+{{/*
+An init container that waits for a quorum of "host:port" targets. It succeeds once a majority of the targets
+(n/2 + 1) resolve and accept a TCP connection. A name that does not resolve yet (a StatefulSet pod's DNS name exists
+only once its pod has been created, the fresh-install failure) counts as down, so on a fresh install the wait holds,
+while one pod that is down or not yet rescheduled for an upgrade or a drain does not hold a restarting broker back:
+the ZooKeeper client skips a host it cannot resolve and connects to the next. Each name lookup and each connection
+attempt is cut off after a few seconds, so a resolver or a connect that never answers cannot outlast the deadline. After .timeoutSeconds it fails and the pod restarts, which keeps a dependency that never comes up visible.
+Uses bash's /dev/tcp in .image, so no extra image has to be pulled or carried into an air-gapped cluster.
+Takes: name, image (rendered), pullPolicy, targets (list of "host:port"), timeoutSeconds, resources, securityContext.
+*/}}
+{{- define "pipeshub-ai.waitForTcpInitContainer" -}}
+- name: {{ .name }}
+  image: {{ .image | quote }}
+  imagePullPolicy: {{ .pullPolicy }}
+  command:
+    - bash
+    - -ec
+    - |
+      targets=({{ range .targets }}{{ . | quote }} {{ end }})
+      need=$(( ${#targets[@]} / 2 + 1 ))
+      deadline=$((SECONDS + {{ int .timeoutSeconds }}))
+      # One bounded attempt: the command runs in the background and a watchdog ends it.
+      bounded() {
+        local limit=$(( deadline - SECONDS )); [ "$limit" -gt 3 ] && limit=3; [ "$limit" -lt 1 ] && limit=1
+        "$@" >/dev/null 2>&1 &
+        local pid=$!
+        ( sleep "$limit"; kill "$pid" 2>/dev/null ) 2>/dev/null &
+        local dog=$!
+        local rc=0; wait "$pid" 2>/dev/null || rc=$?
+        kill "$dog" 2>/dev/null || true
+        return "$rc"
+      }
+      connect() { exec 3<>"/dev/tcp/$1/$2"; }
+      while :; do
+        unresolved=0; up=0
+        for target in "${targets[@]}"; do
+          host="${target%:*}"; port="${target##*:}"
+          if ! bounded getent hosts "$host"; then unresolved=$((unresolved + 1)); continue; fi
+          if bounded connect "$host" "$port"; then up=$((up + 1)); fi
+          if [ "$up" -ge "$need" ] || [ "$SECONDS" -ge "$deadline" ]; then break; fi
+        done
+        if [ "$up" -ge "$need" ]; then
+          echo "${up} of ${#targets[@]} targets are accepting connections"; break
+        fi
+        if [ "$SECONDS" -ge "$deadline" ]; then
+          echo "timed out: ${unresolved} name(s) unresolved, ${up} of ${#targets[@]} accepting (need ${need})" >&2; exit 1
+        fi
+        echo "waiting: ${unresolved} name(s) unresolved, ${up} of ${#targets[@]} accepting (need ${need})"; sleep 2
+      done
+  resources:
+    {{- toYaml .resources | nindent 4 }}
+  securityContext:
+    {{- toYaml .securityContext | nindent 4 }}
+{{- end }}
+
+{{/* The ZooKeeper "host:port" list, one per replica, as the brokers connect to it. */}}
+{{- define "pipeshub-ai.zookeeperTargets" -}}
+{{- range $i := until (int .Values.zookeeper.replicaCount) }}
+- {{ include "pipeshub-ai.fullname" $ }}-zookeeper-{{ $i }}.{{ include "pipeshub-ai.fullname" $ }}-zookeeper-headless.{{ $.Release.Namespace }}.svc.cluster.local:2181
+{{- end }}
+{{- end }}
+
+{{/*
+The JVM heap of a Kafka or ZooKeeper container, KAFKA_HEAP_OPTS. The Confluent images default to a fixed heap
+(-Xmx1G for the broker, -Xmx512M for ZooKeeper) that equals the chart's memory limit, leaving nothing for metaspace,
+thread stacks, direct buffers or the page cache, so the working set sits at the limit and an OOM kill is one burst
+away. .opts (kafka.heapOpts / zookeeper.heapOpts) set to anything is used as given; empty, the heap is half the memory
+limit, as -Xmx and -Xms alike. The limit is read with pipeshub-ai.quantity (the grammar Kubernetes uses), and one under
+256Mi, whose half would be under the 128 MiB a broker or ZooKeeper needs, is refused instead of rendering a heap that
+does not fit. Takes: opts, limit (a Kubernetes memory quantity), what (for the error).
+*/}}
+{{- define "pipeshub-ai.jvmHeapEnv" -}}
+{{- if .opts }}
+- name: KAFKA_HEAP_OPTS
+  value: {{ .opts | quote }}
+{{- else if .limit }}
+{{- $given := toString .limit | trim }}
+{{- /* A YAML number such as 1073741824 reaches a template as 1.073741824e+09. */ -}}
+{{- if regexMatch "^[0-9.]+[eE]\\+?[0-9]+$" $given }}{{ $given = printf "%.0f" (float64 $given) }}{{ end }}
+{{- $bytes := include "pipeshub-ai.quantity" $given }}
+{{- if not (regexMatch "^[0-9]+(\\.[0-9]+)?([eE]\\+?[0-9]+)?$" $bytes) }}
+{{- fail (printf "%s.resources.limits.memory %q is not a memory quantity the chart can read (for example 1Gi, 512Mi, 1.5Gi, 1G or 1073741824); set %s.heapOpts to size the heap yourself" .what (toString .limit) .what) }}
+{{- end }}
+{{- $mib := int64 (floor (divf (float64 $bytes) 1048576.0)) }}
+{{- if lt $mib 256 }}
+{{- fail (printf "%s.resources.limits.memory %s is too small: the heap is half of it and needs at least 128 MiB, so the limit must be at least 256Mi; raise it or set %s.heapOpts" .what (toString .limit) .what) }}
+{{- end }}
+- name: KAFKA_HEAP_OPTS
+  value: "-Xmx{{ div $mib 2 }}m -Xms{{ div $mib 2 }}m"
+{{- end }}
 {{- end -}}

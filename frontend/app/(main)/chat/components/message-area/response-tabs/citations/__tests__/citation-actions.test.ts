@@ -31,7 +31,6 @@ const {
   buildCitationMapsFromStreaming,
   getCitationCountBySource,
   getCitationCopyHref,
-  formatSyncLabel,
 } = await import('../utils');
 const { useCitationActions } = await import('../use-citation-actions');
 
@@ -110,20 +109,6 @@ describe('small citation helpers', () => {
     expect(getCitationCopyHref(citation({ webUrl: '  ' }))).toBeUndefined();
   });
 
-  it('describes how long ago a source was synced', () => {
-    vi.useFakeTimers();
-    vi.setSystemTime(new Date('2026-09-24T12:00:00Z'));
-    const ago = (ms: number) => new Date(Date.now() - ms).toISOString();
-    expect(formatSyncLabel(undefined)).toBeUndefined();
-    expect(formatSyncLabel(ago(-5000))).toBe('Synced just now');
-    expect(formatSyncLabel(ago(30_000))).toBe('Synced just now');
-    expect(formatSyncLabel(ago(5 * 60_000))).toBe('Synced 5m ago');
-    expect(formatSyncLabel(ago(3 * 3600_000))).toBe('Synced 3h ago');
-    expect(formatSyncLabel(ago(2 * 86400_000))).toBe('Synced 2d ago');
-    expect(formatSyncLabel(ago(65 * 86400_000))).toBe('Synced 2mo ago');
-    expect(formatSyncLabel(ago(800 * 86400_000))).toBe('Synced 2y ago');
-    vi.useRealTimers();
-  });
 });
 
 describe('clicking a citation', () => {
@@ -158,6 +143,16 @@ describe('clicking a citation', () => {
       expect(openWindow).toHaveBeenCalledWith('https://slack.example/p1', '_blank', 'noopener,noreferrer');
       expect(api.sent).toHaveLength(0);
     });
+
+    it.each(['javascript:alert(1)', 'data:text/html,x', 'https://user:pw@example.com/'])(
+      'opens nothing for a connector link that is not a plain web address (%s)',
+      async (webUrl) => {
+        await actions().onOpenInCollection(citation({ origin: 'CONNECTOR', webUrl }));
+        fakeApi({ [`GET ${KB}/record/r1`]: { status: 200, data: { record: { origin: 'CONNECTOR', webUrl } } } });
+        await actions().onOpenInCollection(citation());
+        expect(openWindow).not.toHaveBeenCalled();
+      },
+    );
 
     it('opens an uploaded file in its collection', async () => {
       fakeApi({ [`GET ${KB}/record/r1`]: { status: 200, data: { record: { origin: 'UPLOAD' }, knowledgeBase: { id: 'kb 1' } } } });

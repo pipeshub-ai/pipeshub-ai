@@ -3,7 +3,7 @@
 Creating an edge locks its target until the commit. Every record links to the same few departments, categories, languages and
 topics, so a hub edge written early made every concurrent classification queue on the hub for the rest of its transaction (1.6 s waits
 on a live stack, holding the record's own lock, which blocked the record's status writes). The gate is the order of the calls in the
-transaction, not time: after the first hub edge, only hub edges are written, in one fixed order.
+transaction, not time: after the first hub edge, only hub edges are written, in one fixed order, and then the status.
 """
 
 import pytest
@@ -19,7 +19,8 @@ from app.modules.entity_resolution.models import (
 
 from .test_graphdb_entity_resolution import _metadata, _transformer, _tx_store
 
-HUBS = [C.BELONGS_TO_DEPARTMENT.value, C.BELONGS_TO_CATEGORY.value, C.BELONGS_TO_LANGUAGE.value, C.BELONGS_TO_TOPIC.value]
+# the order they are written in: the node most records share (a language) last
+HUBS = [C.BELONGS_TO_TOPIC.value, C.BELONGS_TO_CATEGORY.value, C.BELONGS_TO_DEPARTMENT.value, C.BELONGS_TO_LANGUAGE.value]
 
 
 async def _run(write_status: bool, *, explicit: bool = True) -> list:
@@ -53,21 +54,18 @@ async def test_after_the_first_hub_edge_only_hub_edges_are_written_in_one_fixed_
     hub_positions = [i for i, (name, coll) in enumerate(order) if name == "batch_create_edges" and coll in HUBS]
     assert hub_positions, order
     tail = order[hub_positions[0]:]
+    if write_status:
+        assert tail.pop()[0] == "batch_update_nodes", order      # the status write, after the edges it describes
     assert all(name in ("batch_create_edges", "batch_delete_edges") and (coll in HUBS) for name, coll in tail if name != "batch_delete_edges"), order
     assert [coll for name, coll in tail if name == "batch_create_edges"] == sorted(
         {coll for name, coll in tail if name == "batch_create_edges"}, key=HUBS.index), order
 
 
-async def test_the_status_write_comes_before_the_hub_edges() -> None:
-    order = await _run(True)
-    status = next(i for i, (name, _) in enumerate(order) if name == "batch_update_nodes")
-    first_hub = next(i for i, (name, coll) in enumerate(order) if name == "batch_create_edges" and coll in HUBS)
-    assert status < first_hub, order
-
-
-async def test_where_each_statement_commits_alone_the_status_is_written_after_the_edges_it_describes() -> None:
-    """NEO4J_EXPLICIT_TRANSACTIONS false: a failed hub edge after the status write would leave the record COMPLETED with partial edges."""
-    order = await _run(True, explicit=False)
+@pytest.mark.parametrize("explicit", [True, False])
+async def test_the_status_is_written_after_the_edges_it_describes(explicit: bool) -> None:
+    """Where each statement commits alone (NEO4J_EXPLICIT_TRANSACTIONS false) a failed hub edge after the status write would leave the
+    record COMPLETED with partial edges; in a real transaction the order is the same, so there is one order to reason about."""
+    order = await _run(True, explicit=explicit)
     status = next(i for i, (name, _) in enumerate(order) if name == "batch_update_nodes")
     last_hub = max(i for i, (name, coll) in enumerate(order) if name == "batch_create_edges" and coll in HUBS)
     assert last_hub < status, order

@@ -138,15 +138,20 @@ class GitFetchRunner:
         tick_s: float = STOP_TICK_S,
         limits: Callable[[], tuple[float | None, float | None]] | None = None,
         observer: Callable[[FetchObservation], None] | None = None,
+        depth: int | None = 1,
+        kind: str = "listing",
+        sample_memory: bool = False,
     ) -> None:
         """``fsize_bytes`` (the disk the fetch may write) and ``limits`` (the first-byte wait and the whole-fetch deadline,
         ``source_choice.fetch_limits``) are numbers or callables read when the fetch starts: both come from measurements of
         the moment. The observation it emits carries no ``units``: the entry count of a listing is known only after it has been
-        read (``GitSync`` settles it then), never estimated before."""
+        read (``GitSync`` settles it then), never estimated before. ``depth=None`` fetches the whole history (commits and
+        trees, still no blobs); ``kind`` names the fetch in its observations."""
         self.git_bin, self.remote_url, self.token, self.home = git_bin, remote_url, token, home
         self.ca_file, self.threads, self.fsize_bytes = ca_file, threads, fsize_bytes
         self.on_spawn, self.tick_s, self.limits = on_spawn, tick_s, limits
         self.observer = observer
+        self.depth, self.kind, self.sample_memory = depth, kind, sample_memory
 
     def git_args(self, repo: Path, sha: str) -> list[str]:
         """The arguments after the spawn chain: the config pairs come from ``fetch_config`` (housekeeping off).
@@ -155,13 +160,14 @@ class GitFetchRunner:
         when ``--filter`` is used, so the tolerance list cannot be applied at fetch time. The listing fetch therefore
         does not check objects as they arrive (the staging copy is never published or read until it has passed);
         ``ListingRepo.refresh`` runs ``git fsck`` on it afterwards with the same tolerated and fatal messages as the
-        chunk fetch (``git_spawn.FSCK_TOLERATED`` / ``FSCK_FATAL``): one policy for both."""
+        chunk fetch (``git_spawn.FSCK_TOLERATED`` / ``FSCK_FATAL``): one policy for both. A history fetch (``depth=None``,
+        ``git_history``) is not checked at all: only its path names are read, nothing is checked out and no blob is read."""
         return [
             *fetch_config(repo, self.remote_url, threads=self.threads, ca_file=self.ca_file),
             *git_cli.config_args((("fetch.fsckObjects", "false"), ("transfer.fsckObjects", "false"))),
             f"--git-dir={repo}",
             "fetch",
-            "--depth=1",
+            *([f"--depth={self.depth}"] if self.depth else []),
             "--filter=blob:none",
             "--no-tags",
             "--no-write-fetch-head",
@@ -193,6 +199,7 @@ class GitFetchRunner:
             progress_of=lambda: _tree_bytes(repo / "objects"),  # the pack git writes as it receives it: bytes received, not config or lock files
             on_spawn=(lambda pid, spawned=self.on_spawn: spawned(repo, pid)) if self.on_spawn else None,
             git_bin=self.git_bin,
+            sample_memory=self.sample_memory,
         )
         received = max(0, await asyncio.to_thread(_tree_bytes, repo) - before)
         if run.stopped:
@@ -201,7 +208,7 @@ class GitFetchRunner:
             if run.stall == "deadline" and self.observer is not None:
                 self.observer(
                     FetchObservation.of(
-                        "listing", run, received=run.progress_bytes, killed=True,
+                        self.kind, run, received=run.progress_bytes, killed=True,
                         expected_bytes=float(limits_seen[2]) if len(limits_seen) > 2 else 0.0,
                     )
                 )
@@ -213,7 +220,7 @@ class GitFetchRunner:
             # The host sent the blobs too: this is not a tree-only listing, and it is not kept (fail closed to the API).
             return FetchResult(received, filter_ignored=True)
         if self.observer is not None:
-            self.observer(FetchObservation.of("listing", run, received=received))
+            self.observer(FetchObservation.of(self.kind, run, received=received))
         return FetchResult(received)
 
 
@@ -228,16 +235,17 @@ class ListingRepo:
         git_bin: str = "/usr/bin/git",
         home: Path | None = None,
         claim: Callable[[Path], None] | None = None,
+        on_end: Callable[[Path], Awaitable[None]] | None = None,
         keep_versions: int = 2,
         clock: Callable[[], float] = time.time,
     ) -> None:
         self.cache, self.runner, self.git_bin = cache, runner, git_bin
         self.home = home or cache
         self.claim = claim  # writes the working dir's owner file (the lifecycle part)
+        self.on_end = on_end  # awaited before a staging dir is removed: whoever beats its owner file stops first
         self.keep_versions = keep_versions
         self._clock = clock  # wall time: the order of two runs' head readings, on any host that shares the volume
-        self._streams: set[subprocess.Popen[bytes]] = set()
-        self._streams_lock = threading.Lock()
+        self._reads = GitStreams(git_bin, self.home)
 
     def _pointer_name(self, key: RepoKey) -> str | None:
         try:
@@ -308,7 +316,11 @@ class ListingRepo:
             os.replace(work, version)  # publish the directory, then (maybe) the pointer
             self._publish_pointer(key, token, version, seen_at, started_on)
         finally:
-            shutil.rmtree(stage, ignore_errors=True)
+            try:
+                if self.on_end is not None:
+                    await self.on_end(stage)
+            finally:
+                shutil.rmtree(stage, ignore_errors=True)
         # Old versions are not removed here: a concurrent reader may still be copying or listing one. The sweeper
         # removes a version only when no live process holds an owner file in it.
         return ListingResult(version, head_sha, True, result.bytes_received)
@@ -491,17 +503,32 @@ class ListingRepo:
 
     def kill_streams(self) -> None:
         """Ends every read command this repo has open (a cancelled run's ``ls-tree`` must not outlive it)."""
-        with self._streams_lock:
-            doomed = list(self._streams)
+        self._reads.kill()
+
+    def _stream(self, listing: ListingResult, git_args: list[str], parse: Callable[[Iterable[bytes]], Iterator[object]]) -> Iterator[object]:
+        yield from self._reads.stream(listing.version_dir, git_args, parse)
+
+
+class GitStreams:
+    """Read commands streamed out of a cache repository: the hardened config, an environment built from nothing, no transport
+    and no lazy fetch, no file written. ``kill`` ends every one still open (a cancelled run's reader must not outlive it)."""
+
+    def __init__(self, git_bin: str, home: Path) -> None:
+        self.git_bin, self.home = git_bin, home
+        self._open: set[subprocess.Popen[bytes]] = set()
+        self._lock = threading.Lock()
+
+    def kill(self) -> None:
+        with self._lock:
+            doomed = list(self._open)
         for proc in doomed:
             git_cli.kill_group(proc.pid)
 
-    def _stream(self, listing: ListingResult, git_args: list[str], parse: Callable[[Iterable[bytes]], Iterator[object]]) -> Iterator[object]:
-        argv = spawn_argv(
-            [*read_config(listing.version_dir), "--git-dir", str(listing.version_dir), *git_args],
-            git_bin=self.git_bin,
-            fsize_bytes=0,
-        )
+    def stream(
+        self, git_dir: Path, git_args: Sequence[str], parse: Callable[[Iterable[bytes]], Iterator[_T]],
+        *, on_spawn: Callable[[int], None] | None = None,
+    ) -> Iterator[_T]:
+        argv = spawn_argv([*read_config(git_dir), "--git-dir", str(git_dir), *git_args], git_bin=self.git_bin, fsize_bytes=0)
         tail: deque[bytes] = deque()
         with subprocess.Popen(
             argv,
@@ -512,20 +539,22 @@ class ListingRepo:
             start_new_session=True,
         ) as proc:
             assert proc.stdout is not None and proc.stderr is not None
-            with self._streams_lock:
-                self._streams.add(proc)
+            with self._lock:
+                self._open.add(proc)
             # stderr is read while stdout is: git never blocks on a full pipe, and only the last bytes are kept.
             drain = threading.Thread(target=_drain_tail, args=(proc.stderr, tail), daemon=True)
             drain.start()
             done = False
             try:
+                if on_spawn is not None:
+                    on_spawn(proc.pid)
                 yield from parse(iter(lambda: proc.stdout.read(1 << 16), b""))  # type: ignore[union-attr]
                 done = True
             finally:
                 if not done:
                     git_cli.kill_group(proc.pid)
-                with self._streams_lock:
-                    self._streams.discard(proc)
+                with self._lock:
+                    self._open.discard(proc)
             returncode = proc.wait()
             drain.join(timeout=5)
             if returncode:

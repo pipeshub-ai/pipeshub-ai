@@ -6806,7 +6806,7 @@ class DataSourceEntitiesProcessor:
     ) -> AuthenticatorLinkResult:
         """Apply the link decision inside the open transaction."""
         unchanged = AuthenticatorLinkResult(AuthenticatorLink.UNCHANGED)
-        authenticated_by, authenticator = await self._authenticator(tx_store, connector_id, created_by)
+        authenticated_by, authenticator = await self._authenticator(tx_store, connector_id, created_by, org_id=self.org_id)
         authenticator_key = authenticator.get("_key") or authenticator.get("id")
         if not authenticator_key:
             self.logger.warning(f"User {authenticated_by} not found; connector {connector_id} has nobody to link")
@@ -6913,20 +6913,25 @@ class DataSourceEntitiesProcessor:
 
     @staticmethod
     async def _authenticator(
-        tx_store: TransactionStore, connector_id: str, created_by: str | None
+        tx_store: TransactionStore, connector_id: str, created_by: str | None, *, org_id: str | None
     ) -> tuple[str | None, dict]:
         """The id and user document of whoever authenticated this connector: the app's
-        ``authenticatedBy``, else (instances written before it existed) the creator."""
+        ``authenticatedBy``, else (instances written before it existed) the creator, read in ``org_id``."""
+        from app.edition_config import user_lookup_scope
+
         # A failed read raises: read as "nobody", it would let a grant or a link stand unchecked.
         app = await tx_store.get_app_by_id(connector_id, raise_on_error=True)
         authenticated_by = (app.authenticated_by if app else None) or created_by
-        user = await tx_store.get_user_by_user_id(authenticated_by, raise_on_error=True) if authenticated_by else None
+        user = (
+            await tx_store.get_user_by_user_id(authenticated_by, raise_on_error=True, **user_lookup_scope(org_id))
+            if authenticated_by else None
+        )
         return authenticated_by, user or {}
 
     async def get_app_authenticator_user(self, connector_id: str, created_by: str | None) -> dict:
         """The user document of whoever authenticated this connector; empty when there is none."""
         async with self.data_store_provider.transaction() as tx_store:
-            _, user = await self._authenticator(tx_store, connector_id, created_by)
+            _, user = await self._authenticator(tx_store, connector_id, created_by, org_id=self.org_id)
         return user
 
     @retry_on_deadlock()
@@ -7301,9 +7306,12 @@ class DataSourceEntitiesProcessor:
         async with self.data_store_provider.transaction() as tx_store:
             return await tx_store.get_users(self.org_id, active=False, raise_on_error=raise_on_error)
 
-    async def get_user_by_user_id(self, user_id: str, *, raise_on_error: bool = False) -> User | None:
+    async def get_user_by_user_id(
+        self, user_id: str, *, raise_on_error: bool = False, org_id: str | None = None
+    ) -> User | None:
+        scope = {} if org_id is None else {"org_id": org_id}
         async with self.data_store_provider.transaction() as tx_store:
-            raw = await tx_store.get_user_by_user_id(user_id, raise_on_error=raise_on_error)
+            raw = await tx_store.get_user_by_user_id(user_id, raise_on_error=raise_on_error, **scope)
         if not raw:
             return None
         return User.from_arango_user(raw) if isinstance(raw, dict) else raw

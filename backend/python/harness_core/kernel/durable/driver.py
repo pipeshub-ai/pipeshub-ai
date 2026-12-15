@@ -159,6 +159,7 @@ from harness_core.journal.types import (
     APPROVAL_ARGS_DIGEST,
     APPROVAL_EDIT_ORDER,
     APPROVAL_EDITS,
+    APPROVAL_NOT_APPROVABLE,
     APPROVAL_REASONS,
     APPROVAL_RULE_GRANTS,
     APPROVAL_RULE_LAYERS,
@@ -648,6 +649,9 @@ class DurableKernel:
     # Others read the conversation (the host pinned it): earlier runs reach the model as their question and final
     # answer's text, never their tool calls or results, and no compaction an earlier run wrote is used.
     answers_only_history: bool = False
+    # The host pinned the earlier turns the run's model is given (``x.pipeshub.history`` ``pinned``): exactly those
+    # and the run's own entries, nothing else of the session's journal. Unset: the journal as it is.
+    pinned_history: tuple[Mapping[str, object], ...] | None = None
     # Child runs (P6.1): Node's admission, and which tool calls delegate to it.
     children: ChildRunPort | None = None
     delegation: DelegationTools | None = None
@@ -787,6 +791,7 @@ class _ClaimedRun:
             kernel.audience,
             claim.run_id,
             answers_only=kernel.answers_only_history,
+            pinned=kernel.pinned_history,
         )
         self.log = HarnessLog.for_claim("harness_core.kernel.durable", claim)
         # G-04: the spec's plan gate, read from this run's journal whenever it decides.
@@ -1650,6 +1655,7 @@ class _ClaimedRun:
             cache_marks=compiled.cache_marks,
             context_digest=compiled.digest(),
             tool_list_key=bands.tool_list_key,
+            kept_tools=bands.kept_tools,
         )
 
     async def _compiled_sample(
@@ -2761,8 +2767,9 @@ class _ClaimedRun:
                 continue
             raw = calls.get(inv.call_id) or ToolCall(id=inv.call_id, name=inv.name)
             call = self.tool_lists.unwrap(raw)
-            if raw.name == CALL_TOOL and call.name != CALL_TOOL and isinstance(raw.arguments.get("name"), str):
-                self._called_as[inv.invocation_id] = str(raw.arguments["name"])
+            if raw.name == CALL_TOOL and call.name != CALL_TOOL:
+                # The name the model meant: through a call_tool wrapped in another, the inner one's.
+                self._called_as[inv.invocation_id] = call.name
             if call.name in renamed:
                 call = call.model_copy(update={"name": renamed[call.name]})
             if message.truncated and inv.state == "pending":
@@ -3596,13 +3603,15 @@ class _ClaimedRun:
                 )
                 calls[inv.turn] = {c.id: c for c in (message.tool_calls if message else None) or []}
             call = calls[inv.turn].get(inv.call_id) or ToolCall(id=inv.call_id, name=inv.name)
-            if not delegation.delegates(call):
+            # As the plan reads it: a delegation called through call_tool (once or wrapped twice) is the named tool's.
+            delegated = self.tool_lists.unwrap(call)
+            if not delegation.delegates(delegated):
                 # HANDOFF-CTX: what the run already gathered, so a child is not sent to fetch it again.
                 if inv.turn < turn and inv.state == "completed" and inv.result_ref is not None:
                     outcome, _ = decode_result(await self.renderer.blob(inv.result_ref))
                     gathered.append(Gathered(call, inv.turn, inv.status, outcome))
                 continue
-            item = await self._delegated_item(inv, call)
+            item = await self._delegated_item(inv, delegated)
             (batch if inv.turn == turn else earlier).append(item)
         return DelegationView(tuple(batch), tuple(earlier), dict(self.run.slots), tuple(gathered))
 
@@ -3935,6 +3944,7 @@ class _ClaimedRun:
                 external_policy=self.claim.journal_accepts(EXTERNAL_POLICY_ASKS),
                 edit_order=self.claim.journal_accepts(APPROVAL_EDIT_ORDER),
                 args_digest=self.claim.journal_accepts(APPROVAL_ARGS_DIGEST),
+                not_approvable=self.claim.journal_accepts(APPROVAL_NOT_APPROVABLE),
             )
         else:
             reason = None

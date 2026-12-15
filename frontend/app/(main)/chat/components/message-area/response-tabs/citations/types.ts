@@ -1,5 +1,7 @@
 'use client';
 
+import type { RecordPerson } from '@/chat/types';
+
 /**
  * Origin type for citations — indicates where the record came from
  */
@@ -51,11 +53,19 @@ export interface CitationData {
   boundingBox?: Array<{ x: number; y: number }>;
   /** ISO timestamp of when the citation chunk was last updated (used for "Synced X ago") */
   updatedAt?: string;
+  /** Source dates (epoch ms), folder trail and people, worked out for the viewer; null when not recorded. */
+  sourceCreatedAtTimestamp?: number | null;
+  sourceLastModifiedTimestamp?: number | null;
+  location?: string[] | null;
+  author?: RecordPerson | null;
+  lastModifiedBy?: RecordPerson | null;
   /**
    * The viewer of a shared conversation cannot read this source now: the
    * backend sent only the `[N]` number, nothing about the record.
    */
   unavailable?: boolean;
+  /** The record was deleted: shown as unavailable, saying so, with nothing of it left. */
+  deleted?: boolean;
 }
 
 /**
@@ -106,6 +116,11 @@ export interface StreamingCitationData {
     previewRenderable: boolean;
     hideWeburl: boolean;
     updatedAt?: string;
+    sourceCreatedAtTimestamp?: number | null;
+    sourceLastModifiedTimestamp?: number | null;
+    location?: string[] | null;
+    author?: RecordPerson | null;
+    lastModifiedBy?: RecordPerson | null;
   };
   citationType: string;
 }
@@ -128,4 +143,7 @@ export interface ConnectorConfig {
 export interface CitationCallbacks {
   onPreview?: (citation: CitationData, citationMaps?: CitationMaps) => void;
   onOpenInCollection?: (citation: CitationData) => void;
+  /** A name on a source card was clicked: narrow the Sources list to that person. */
+  onPickAuthor?: (person: RecordPerson) => void;
+  onPickModifier?: (person: RecordPerson) => void;
 }

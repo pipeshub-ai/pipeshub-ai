@@ -53,10 +53,10 @@ const renderCard = (props: Partial<React.ComponentProps<typeof ApprovalCard>> = 
 const input = (label: string) => screen.getByLabelText(new RegExp(`^${label}`), { selector: 'input,textarea' });
 
 describe('AP-06 the card offers Edit', () => {
-  it('AP-06: Edit is a third button between Deny and Allow once', () => {
+  it('AP-06: Edit is a third button, between Allow once and Deny', () => {
     renderCard();
     const buttons = screen.getAllByRole('button').map((b) => b.textContent);
-    expect(buttons).toEqual(['Deny', 'Edit', 'Allow once']);
+    expect(buttons).toEqual(['Allow once', 'Edit', 'Deny']);
   });
 
   it('AP-06: no Edit for an approver, for a call that offers none, or after the server said editing is not theirs', () => {

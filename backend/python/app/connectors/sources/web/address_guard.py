@@ -218,6 +218,7 @@ def _route_through_proxy(request: ClientRequest, proxy: WebFetchProxy) -> None:
 async def _guard_request(
     request: ClientRequest, handler: ClientHandlerType, *, allow_private: bool = False, public_https_only: bool = False,
     via_proxy: bool = False,
+    https_only: bool = False,
 ) -> ClientResponse:
     """Runs for every request the session sends, redirects included. aiohttp connects to an IP
     literal without asking the resolver, so literals are checked here. With ``via_proxy``, each
@@ -225,7 +226,7 @@ async def _guard_request(
     parts = urlsplit(str(request.url))
     if parts.scheme not in ("http", "https") or not parts.hostname:
         raise UnsafeAddressError(f"Only http and https URLs can be fetched, not {parts.scheme!r}")
-    if public_https_only and parts.scheme != "https":
+    if (public_https_only or https_only) and parts.scheme != "https":
         # A 307 keeps the POST body, which can carry the client secret and a code or token.
         raise UnsafeAddressError(f"Only https URLs can be fetched here, not {parts.scheme!r}")
     proxy = web_fetch_proxy(str(request.url)) if via_proxy else None
@@ -247,6 +248,7 @@ async def _guard_request(
 
 def guarded_session_kwargs(
     *, allow_private: bool = False, public_https_only: bool = False, via_proxy: bool = False,
+    https_only: bool = False,
 ) -> dict[str, object]:
     """The ``aiohttp.ClientSession`` arguments that keep its requests, and the redirects it
     follows, on public addresses.
@@ -264,6 +266,9 @@ def guarded_session_kwargs(
     request, every redirect included, goes through the proxy ``web_fetch_proxy`` picks for its
     URL (``NO_PROXY`` honoured), and sites and an ``https://`` proxy are verified against the
     proxy CA bundle. ``trust_env`` stays off, so aiohttp never picks a proxy of its own.
+
+    ``https_only`` holds every request, redirects included, to https and leaves the address rule
+    as it is: for a session whose requests carry a secret, such as an OAuth client's.
     """
     allow_private = allow_private and not public_https_only
     proxied = via_proxy and web_fetch_via_proxy_enabled()
@@ -283,7 +288,11 @@ def guarded_session_kwargs(
         ),
         "middlewares": (
             functools.partial(
-                _guard_request, allow_private=allow_private, public_https_only=public_https_only, via_proxy=proxied,
+                _guard_request,
+                allow_private=allow_private,
+                public_https_only=public_https_only,
+                via_proxy=proxied,
+                https_only=https_only,
             ),
         ),
     }

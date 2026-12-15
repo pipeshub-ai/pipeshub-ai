@@ -155,6 +155,12 @@ describe('enterprise_search/utils/ai-chat-payload', () => {
       expect(search.payload).not.to.have.property('toolApproval')
     })
 
+    it('forwards the row of the card the turn guard bound the answer to', () => {
+      const toolApproval = { approvalId: 'ap-1', decision: 'allow', cardRowId: '650000000000000000000a01' }
+      const { payload } = buildAiChatRequest({ kind: 'agent', agentKey: 'a1' }, { query: 'Tool approval: allow', toolApproval }, context())
+      expect(payload.toolApproval).to.deep.equal(toolApproval)
+    })
+
     it('omits quickMode on an agent follow-up and tools when none were sent', () => {
       const { payload } = buildAiChatRequest({ kind: 'agent', agentKey: 'a1' }, { query: 'q' }, context())
       expect(payload).not.to.have.property('quickMode')

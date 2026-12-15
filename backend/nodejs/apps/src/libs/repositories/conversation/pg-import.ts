@@ -1,4 +1,4 @@
-/** Mongo documents of `chatSessions`, `chatSessionMessages` and `citations` as rows of the conversation tables. */
+/** Mongo documents of `chatSessions`, `chatSessionMessages`, `citations` and `redactedRecords` as rows of the conversation tables. */
 import type { Tx as KernelTx } from '../../db';
 import {
   ImportPlan,
@@ -228,6 +228,15 @@ export function citationRow(d: NeutralDoc): Row | null {
   };
 }
 
+/** A record a redaction was requested for: keyed `<org>/<record>`, as the store reads it. */
+export function redactedRecordRow(d: NeutralDoc): Row | null {
+  const org = idText(d.orgId);
+  const recordId = str(d.recordId);
+  if (org === null || recordId === null || d._id !== `${org}/${recordId}`)
+    return null;
+  return { org_id: org, id: d._id, record_id: recordId, at: d.at };
+}
+
 export async function importConversationDocs(
   k: KernelTx,
   collection: string,
@@ -297,6 +306,18 @@ export async function importConversationDocs(
         );
     }
     plan.push({ table: 'conversation.citations', rows });
+  } else if (collection === 'redactedRecords') {
+    const rows: Row[] = [];
+    for (const d of docs) {
+      const r = redactedRecordRow(d);
+      if (r) rows.push(r);
+      else
+        skip(
+          d,
+          'redactedRecords document whose _id is not its <orgId>/<recordId>',
+        );
+    }
+    plan.push({ table: 'conversation.redacted_records', rows });
   } else
     throw new Error(
       `the conversation repository does not import '${collection}'`,

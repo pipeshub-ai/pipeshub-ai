@@ -51,6 +51,7 @@ const PROCUREMENT_REASONS = new Set([
   'install_licensed',
   'already_licensed',
   'development_used',
+  'paid_install',
   'wrong_code',
   'code_expired',
   'too_many_tries',

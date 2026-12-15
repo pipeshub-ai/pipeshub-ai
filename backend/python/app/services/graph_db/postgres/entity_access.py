@@ -22,6 +22,9 @@ from app.services.graph_db.common.utils import (
     PERSON_ENTITY_TYPE,
     EntityCandidateRows,
     PermittedEntityRows,
+    check_records_matching_ids,
+    check_window_mode,
+    people_param,
     person_query_ref,
     within_param,
 )
@@ -38,6 +41,8 @@ from app.services.graph_db.postgres import access as access_sql
 from app.services.graph_db.postgres.base import PgBase, _arango, _doc, _j
 
 if TYPE_CHECKING:
+    from collections.abc import Sequence
+
     from app.core.db import Tx
 
 _C = CollectionNames
@@ -59,6 +64,40 @@ _KB = Connectors.KNOWLEDGE_BASE.value
 _RETIRED = sorted(RETIRED_ROLES)
 
 
+# A record a title may name: live, neither a placeholder nor internal (record r).
+_PLAIN_RECORD = """AND r.doc->'isDeleted' IS DISTINCT FROM 'true'::jsonb AND r.doc->'isPlaceholder' IS DISTINCT FROM 'true'::jsonb
+              AND r.doc->'isInternal' IS DISTINCT FROM 'true'::jsonb"""
+# Every person clause of $3 (``people_param``) holds on record r: an entityRelations edge of the clause's types, in the type's direction, to one of the
+# clause's user or person nodes of the org. Probed from the record, so a person with many edges costs nothing here.
+_PEOPLE_FILTER = """AND NOT EXISTS (SELECT 1 FROM jsonb_to_recordset($3::jsonb) c("userIds" jsonb, "personIds" jsonb, "outTypes" jsonb, "inTypes" jsonb)
+                WHERE NOT EXISTS (SELECT 1 FROM graph.edges e JOIN graph.nodes p ON p.org_id = e.org_id AND p.coll = e.to_coll AND p.id = e.to_id
+                    WHERE e.org_id = $1 AND e.coll = 'entityRelations' AND e.from_coll = 'records' AND e.from_id = r.id
+                      AND ((e.to_coll = 'users' AND e.to_id IN (SELECT jsonb_array_elements_text(c."userIds")))
+                           OR (e.to_coll = 'person' AND e.to_id IN (SELECT jsonb_array_elements_text(c."personIds"))))
+                      AND p.doc->>'orgId' = $1 AND e.doc->>'edgeType' IN (SELECT jsonb_array_elements_text(c."outTypes")))
+                  AND NOT EXISTS (SELECT 1 FROM graph.edges e JOIN graph.nodes p ON p.org_id = e.org_id AND p.coll = e.from_coll AND p.id = e.from_id
+                    WHERE e.org_id = $1 AND e.coll = 'entityRelations' AND e.to_coll = 'records' AND e.to_id = r.id
+                      AND ((e.from_coll = 'users' AND e.from_id IN (SELECT jsonb_array_elements_text(c."userIds")))
+                           OR (e.from_coll = 'person' AND e.from_id IN (SELECT jsonb_array_elements_text(c."personIds"))))
+                      AND p.doc->>'orgId' = $1 AND e.doc->>'edgeType' IN (SELECT jsonb_array_elements_text(c."inTypes"))))"""
+
+# Built once, here, from constants (the placeholders filled with ``str.replace``, as the other statements that share
+# these filters are): no request value reaches a statement's text, every value is a bound $n. ``+`` would read as a
+# statement built by formatting to the provider's statement guard.
+# $1 org, $2 record ids, $3 people (``people_param``), $4 true.
+_RECORD_IDS_MATCHING_SQL = """/* pipeshub:graph.get_record_ids_matching */ SELECT r.id FROM graph.nodes r
+            WHERE r.org_id = $1 AND r.coll = 'records' AND r.id = ANY($2::text[]) AND r.doc->>'orgId' = $1 AND $4::boolean
+              <plain>
+              <people>""".replace("<plain>", _PLAIN_RECORD).replace("<people>", _PEOPLE_FILTER)
+
+def _bound(org_id: str) -> str:
+    """The bound org, which ``org_id`` must be: another org's id is the caller's bug, never "matches nothing"."""
+    org = current_org_id()
+    if org_id != org:
+        raise OrgMismatch("the asked org is not the bound org")
+    return org
+
+
 def _row(rid: str, doc: dict) -> dict:
     return {"_key": rid, **{f: doc.get(f) for f in _FIELDS}}
 
@@ -77,13 +116,95 @@ def _refs_by_type(refs: list[dict[str, Any]]) -> dict[str, list[dict[str, Any]]]
     return out
 
 
+# The first $6 candidate records of a person in whatever order the index gives them (``any_order``): it starts at the
+# person's edges and stops at the limit, so it reads no more than it returns however many records the person has. The
+# filters are the newest-first person scan's. A record linked twice comes back once per link, which only shortens
+# the window. $1 org, $2 org id, $3 connectors, $4 record types, $5 within, $6 limit, $7 user ids, $8 out types,
+# $9 in types, $10 person ids.
+_PERSON_ANY_ORDER_SQL = """/* pipeshub:graph.get_entity_candidate_records_person_any */ SELECT r.id, r.doc FROM (
+                  SELECT e.from_id AS id FROM graph.edges e JOIN graph.nodes p ON p.org_id = e.org_id AND p.coll = e.to_coll AND p.id = e.to_id
+                    WHERE e.org_id = $1 AND e.coll = 'entityRelations' AND e.from_coll = 'records'
+                      AND ((e.to_coll = 'users' AND e.to_id = ANY($7::text[])) OR (e.to_coll = 'person' AND e.to_id = ANY($10::text[])))
+                      AND p.doc->>'orgId' = $2 AND e.doc->>'edgeType' = ANY($8::text[])
+                  UNION ALL SELECT e.to_id FROM graph.edges e JOIN graph.nodes p ON p.org_id = e.org_id AND p.coll = e.from_coll AND p.id = e.from_id
+                    WHERE e.org_id = $1 AND e.coll = 'entityRelations' AND e.to_coll = 'records'
+                      AND ((e.from_coll = 'users' AND e.from_id = ANY($7::text[])) OR (e.from_coll = 'person' AND e.from_id = ANY($10::text[])))
+                      AND p.doc->>'orgId' = $2 AND e.doc->>'edgeType' = ANY($9::text[])) l
+                JOIN graph.nodes r ON r.org_id = $1 AND r.coll = 'records' AND r.id = l.id
+                WHERE r.doc->>'orgId' = $2 AND coalesce((r.doc->>'isDeleted')::boolean, false) = false
+                  AND (r.doc->>'indexingStatus' = 'COMPLETED' OR coalesce((r.doc->>'hasIndexedCopy')::boolean, false))
+                  AND r.doc->>'connectorId' = ANY($3::text[]) AND ($4::text[] IS NULL OR r.doc->>'recordType' = ANY($4::text[]))
+                  AND ($5::jsonb IS NULL OR NOT EXISTS (SELECT 1 FROM jsonb_array_elements($5::jsonb) s WHERE NOT coalesce(
+                    r.doc->>'connectorId' IN (SELECT jsonb_array_elements_text(s->'apps')) OR r.id IN (SELECT jsonb_array_elements_text(s->'records'))
+                    OR EXISTS (SELECT 1 FROM graph.edges b WHERE b.org_id = $1 AND b.coll = 'belongsTo' AND b.from_coll = 'records' AND b.from_id = r.id AND b.to_coll = 'recordGroups'
+                                 AND b.to_id IN (SELECT jsonb_array_elements_text(s->'groups'))), false)))
+                LIMIT $6"""
+
+
+# ``by_key``: a person's candidate records in id order (byte order) after the cursor $11, the first $6 of them. The
+# cursor and the order apply to the edges' ids, before any record is read, so the plan can sort the ids and read
+# records only until the limit: no candidate count bounds the walk. A record linked twice comes back once per link,
+# which only shortens the window. The filters and the other parameters are ``_PERSON_ANY_ORDER_SQL``'s.
+_PERSON_BY_KEY_SQL = (
+    _PERSON_ANY_ORDER_SQL
+    .replace("get_entity_candidate_records_person_any */", "get_entity_candidate_records_person_by_key */")
+    .replace("AND p.doc->>'orgId' = $2 AND e.doc->>'edgeType' = ANY($8::text[])\n",
+             "AND p.doc->>'orgId' = $2 AND e.doc->>'edgeType' = ANY($8::text[])\n"
+             "                      AND ($11::text IS NULL OR e.from_id COLLATE \"C\" > $11::text COLLATE \"C\")\n")
+    .replace("AND p.doc->>'orgId' = $2 AND e.doc->>'edgeType' = ANY($9::text[])) l",
+             "AND p.doc->>'orgId' = $2 AND e.doc->>'edgeType' = ANY($9::text[])\n"
+             "                      AND ($11::text IS NULL OR e.to_id COLLATE \"C\" > $11::text COLLATE \"C\")) l")
+    .replace("                LIMIT $6", "                ORDER BY l.id COLLATE \"C\" LIMIT $6")
+    # The edges' ids are read first and once (MATERIALIZED), then each record by its key: without statistics the
+    # planner would join the two as a nested loop over every record of the org.
+    .replace("*/ SELECT r.id, r.doc FROM (", "*/ WITH l AS MATERIALIZED (")
+    .replace(") l\n                JOIN graph.nodes r", ")\n                SELECT r.id, r.doc FROM l JOIN graph.nodes r")
+)
+assert _PERSON_BY_KEY_SQL.count("$11") == 4 and "WITH l AS MATERIALIZED (" in _PERSON_BY_KEY_SQL and "FROM l JOIN graph.nodes r" in _PERSON_BY_KEY_SQL and _PERSON_BY_KEY_SQL.count("ORDER BY l.id") == 1
+
+
+# ``listed``: the same read over the records the Knowledge listing shows, indexed or not (no placeholder, no internal
+# record), in place of the indexed ones.
+_INDEXED_RECORD = "AND (r.doc->>'indexingStatus' = 'COMPLETED' OR coalesce((r.doc->>'hasIndexedCopy')::boolean, false))"
+_LISTED_RECORD = ("AND r.doc->'isPlaceholder' IS DISTINCT FROM 'true'::jsonb "
+                  "AND r.doc->'isInternal' IS DISTINCT FROM 'true'::jsonb")
+def _listed_variant(sql: str, tag: str) -> str:
+    """``sql`` read over the listing's records: the indexing gate (exactly once) swapped for the listing's rule, and the
+    statement tag renamed. Fails at import if either text is no longer in ``sql``, never silently the indexed read."""
+    marker = f"get_entity_candidate_records_{tag} */"
+    if sql.count(_INDEXED_RECORD) != 1 or sql.count(marker) != 1:
+        raise AssertionError(f"the {tag} statement no longer holds the indexing gate and its tag exactly once")
+    listed = sql.replace(_INDEXED_RECORD, _LISTED_RECORD).replace(marker, f"get_entity_candidate_records_{tag}_listed */")
+    assert listed != sql
+    return listed
+
+
+_PERSON_ANY_ORDER_LISTED_SQL = _listed_variant(_PERSON_ANY_ORDER_SQL, "person_any")
+_PERSON_BY_KEY_LISTED_SQL = _listed_variant(_PERSON_BY_KEY_SQL, "person_by_key")
+
+
 class EntityAccessMixin(PgBase):
     # ---- the records of an entity ------------------------------------------------------------------------------
-    async def _scan(self, tx: Tx, org: str, org_id: str, typ: str, ref: dict, record_types: list[str] | None, within: list | None, offset: int, limit: int) -> tuple[list, bool]:
+    async def _scan(self, tx: Tx, org: str, org_id: str, typ: str, ref: dict, record_types: list[str] | None, within: list | None, offset: int, limit: int,
+                    *, any_order: bool = False, by_key: bool = False, listed: bool = False) -> tuple[list, bool]:
         """One page of the live records of the org that ``ref`` links to, newest first, from at most ``ENTITY_CANDIDATE_SCAN_CAP`` found; whether the cap was reached.
-        A record found by its own name is shown whether or not its content is indexed, the others only when it is."""
+        A record found by its own name is shown whether or not its content is indexed, the others only when it is. ``any_order``: the first ``limit`` candidates
+        in no set order from offset 0, never capped (see ``get_permitted_entity_records``). ``listed``: the listing's records,
+        indexed or not (``check_window_mode`` admits it only with a person ref in an any-order or by-key window). ``by_key``: the first ``limit``
+        candidates in record id order after the ref's ``after``, never capped."""
+        if by_key:
+            rows = await tx.fetch(_PERSON_BY_KEY_LISTED_SQL if listed else _PERSON_BY_KEY_SQL, org, org_id, ref["connectorIds"], list(record_types) if record_types else None,
+                                  _j(within) if within is not None else None, limit, ref["userIds"], ref["outTypes"], ref["inTypes"], ref["personIds"],
+                                  ref.get("after"))
+            return [(r["id"], _doc(r["doc"])) for r in rows if r["id"]], False
+        if any_order and typ == PERSON_ENTITY_TYPE:
+            rows = await tx.fetch(_PERSON_ANY_ORDER_LISTED_SQL if listed else _PERSON_ANY_ORDER_SQL, org, org_id, ref["connectorIds"], list(record_types) if record_types else None,
+                                  _j(within) if within is not None else None, limit, ref["userIds"], ref["outTypes"], ref["inTypes"], ref["personIds"])
+            return [(r["id"], _doc(r["doc"])) for r in rows if r["id"]], False
+        # Another type in any order: the first ``limit`` by id, which reads every candidate but answers the same.
+        cap = limit if any_order else ENTITY_CANDIDATE_SCAN_CAP
         args = (org, org_id, ref["connectorIds"], list(record_types) if record_types else None, _j(within) if within is not None else None,
-                upload_times_undated(), offset, limit, ENTITY_CANDIDATE_SCAN_CAP)
+                upload_times_undated(), offset, limit, cap)
         if typ == PERSON_ENTITY_TYPE:
             rows = await tx.fetch("""/* pipeshub:graph.get_entity_candidate_records_person */ WITH s AS (SELECT r.id, r.doc FROM graph.nodes r
                   WHERE r.org_id = $1 AND r.coll = 'records' AND r.doc->>'orgId' = $2 AND coalesce((r.doc->>'isDeleted')::boolean, false) = false
@@ -132,7 +253,7 @@ class EntityAccessMixin(PgBase):
                   AND o.ord <= CASE WHEN $11::text = '' THEN 1 ELSE $7::int + $8::int END) ORDER BY ord""",
                                   *args[:9], ref["id"], edge, list(colls), scope)
         found = [(r["id"], _doc(r["doc"])) for r in rows if r["id"]]
-        return found, bool(rows) and int(rows[0]["scanned"] or 0) >= ENTITY_CANDIDATE_SCAN_CAP
+        return found, not any_order and bool(rows) and int(rows[0]["scanned"] or 0) >= ENTITY_CANDIDATE_SCAN_CAP
 
     async def get_entity_candidate_records(self, refs: list[dict[str, Any]], org_id: str, *, record_types: list[str] | None = None, limit_per_entity: int = 20,
                                            offset: int = 0, transaction: str | None = None) -> dict[tuple[str, str], EntityCandidateRows]:
@@ -151,9 +272,11 @@ class EntityAccessMixin(PgBase):
 
     async def get_permitted_entity_records(self, refs: list[dict[str, Any]], org_id: str, user_key: str, *, app_level_connector_ids: list[str],
                                            record_types: list[str] | None = None, limit_per_entity: int = 20, offset: int = 0, window: int = 200,
-                                           timeout_seconds: float | None = None, within: list[dict[str, list[str]]] | None = None) -> dict[tuple[str, str], PermittedEntityRows]:
+                                           timeout_seconds: float | None = None, within: list[dict[str, list[str]]] | None = None,
+                                           any_order: bool = False, by_key: bool = False, listed: bool = False) -> dict[tuple[str, str], PermittedEntityRows]:
         """The window ``[offset, offset + window)`` of each entity's candidates, walked in order for up to ``limit_per_entity`` rows the user may read: one in a
         connector of ``app_level_connector_ids``, or one the user holds a permission role on. A user the graph does not know gets no rows. ``timeout_seconds`` is not applied."""
+        check_window_mode(refs, offset=offset, any_order=any_order, by_key=by_key, listed=listed)
         org = current_org_id()
         if not refs or not org_id or not user_key:
             return {}
@@ -167,7 +290,8 @@ class EntityAccessMixin(PgBase):
                 async def go(tx: Tx, ref: dict = ref, typ: str = typ) -> PermittedEntityRows | None:
                     if not await tx.fetchval("/* pipeshub:graph.get_permitted_entity_records_user */ SELECT count(*) FROM graph.nodes WHERE org_id = $1 AND coll = 'users' AND id = $2", org, user_key):
                         return None
-                    found, capped = await self._scan(tx, org, org_id, typ, ref, record_types, scopes, max(0, offset), max(1, window))
+                    found, capped = await self._scan(tx, org, org_id, typ, ref, record_types, scopes, max(0, offset), max(1, window), any_order=any_order,
+                                                    by_key=by_key, listed=listed)
                     hits = []
                     roles: dict[str, Any] = {}
                     for pos, (rid, doc) in enumerate(found):
@@ -185,6 +309,16 @@ class EntityAccessMixin(PgBase):
                     results[(typ, ref["id"])] = rows
         return results
 
+    # ---- records a request's people admit ---------------------------------------------------------------------
+    async def get_record_ids_matching(self, record_ids: Sequence[str], org_id: str, *, people: Sequence[dict[str, Any]] | None = None) -> frozenset[str]:
+        """See ``IGraphDBProvider.get_record_ids_matching``. Raises ``OrgMismatch`` when ``org_id`` is not the bound org."""
+        ids = check_records_matching_ids(record_ids)
+        org = _bound(org_id)
+        if not ids:
+            return frozenset()
+        rows = await self._q(lambda tx: tx.fetch(_RECORD_IDS_MATCHING_SQL, org, ids, _j(people_param(people)), True), None)
+        return frozenset(str(r["id"]) for r in rows)
+
     # ---- what a user can reach ---------------------------------------------------------------------------------
     async def get_entity_access_context(self, user_id: str, org_id: str, source_ids: list[str] | None = None, transaction: str | None = None,
                                         exclude_app_ids: frozenset[str] = frozenset()) -> dict[str, Any] | None:
@@ -193,7 +327,7 @@ class EntityAccessMixin(PgBase):
         app-level that they hold a grant on (their own, a group's or role's, their team's, the organization's; the source account's only in its connector), and what
         inherits from them (through record groups, from a group not hiding its children)."""
         org = current_org_id()
-        user = await self.get_user_by_user_id(user_id, raise_on_error=True)
+        user = await self.get_user_by_user_id(user_id, raise_on_error=True, org_id=org_id)
         if not user:
             return None
         uk = user["id"]
@@ -291,7 +425,7 @@ class EntityAccessMixin(PgBase):
             raise OrgMismatch("the scope names an org other than the ambient org")
         n = max(1, int(limit))
         # A connector's records are read by the vetted page of graph_0006, in byte order (the keyset the connector's index keeps), whose statement is the same filter. The other
-        # sources are small collections that the primary key pages. shortcut: record groups scan their collection past other connectors' rows, add a vetted page when one org holds
+        # sources are paged by the primary key, which seeks (org_id, coll, id > after); an org's namedEntities can run to a million rows. shortcut: record groups scan their collection past other connectors' rows, add a vetted page when one org holds
         # hundreds of thousands of them.
         records = spec.collection == CollectionNames.RECORDS.value
         if records and 0 < len(scope_id) <= 200 and len(after_key or "") <= 200 and n <= 1000:

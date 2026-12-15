@@ -2,6 +2,8 @@ import { expect } from 'chai';
 import sinon from 'sinon';
 import { ChatSession } from '../../../../src/modules/enterprise_search/schema/chat.session.schema';
 import { HarnessChatSessionRepository } from '../../../../src/libs/repositories/agent-harness/chat-session-repository/mongo';
+import { HarnessChatTitles } from '../../../../src/libs/repositories/agent-harness/audit-names/mongo';
+import { setConversationRepository } from '../../../../src/libs/repositories/conversation';
 
 describe('HarnessChatSessionRepository', () => {
   afterEach(() => sinon.restore());
@@ -270,8 +272,9 @@ describe('HarnessChatSessionRepository', () => {
       });
     });
 
-    it('marks a non-owner reader as shared and scopes agent sessions to the agent', async () => {
-      const find = stubFind({ userId: '507f191e810c19729de860ff' });
+    it('marks a non-owner reader as shared, without the title, and scopes agent sessions to the agent', async () => {
+      // A member's view of the title may differ from the owner's ("From now on"): the stream leaves it to their app.
+      const find = stubFind({ userId: '507f191e810c19729de860ff', title: 'Plan' });
       expect(
         await new HarnessChatSessionRepository().findStreamAccess({
           ...scope,
@@ -292,6 +295,63 @@ describe('HarnessChatSessionRepository', () => {
         await repository.findStreamAccess({ ...scope, actorId: 'nope' }),
       ).to.equal(null);
       expect(find.calledOnce).to.equal(true);
+    });
+  });
+
+  describe('chat titles for a person (BUG-H1)', () => {
+    const orgId = '507f1f77bcf86cd799439011';
+    const chatId = '507f1f77bcf86cd799439012';
+    const stubFind = (rows: unknown[]) => {
+      const lean = sinon.stub().resolves(rows);
+      const select = sinon.stub().returns({ lean });
+      sinon.stub(ChatSession, 'find').returns({ select } as never);
+      return select;
+    };
+
+    it('an admin page gets the titles as stored; a person gets them through the view, with what it reads', async () => {
+      const select = stubFind([{ _id: chatId, title: 'Plan', userId: 'owner' }]);
+      const view = sinon.stub().returns(undefined);
+      const reader = new HarnessChatTitles(view);
+      expect([...(await reader.titles(orgId, [chatId]))]).to.deep.equal([[chatId, 'Plan']]);
+      expect(select.firstCall.args[0]).to.equal('title');
+      expect([...(await reader.titles(orgId, [chatId], 'late'))]).to.deep.equal([[chatId, '']]);
+      expect(view.firstCall.args).to.deep.equal(['Plan', { _id: chatId, title: 'Plan', userId: 'owner' }, 'late']);
+      expect(select.secondCall.args[0]).to.equal('-activeRun -conversationErrors -compactedSummary -metadata');
+    });
+  });
+
+  describe('placement', () => {
+    const scope = {
+      orgId: '507f1f77bcf86cd799439011',
+      actorId: '507f191e810c19729de860ea',
+      sessionId: '507f1f77bcf86cd799439012',
+    };
+    const place = async (session: Record<string, unknown>, rows: unknown[]) => {
+      sinon.restore();
+      const lean = sinon.stub().resolves(session);
+      sinon.stub(ChatSession, 'findOne').returns({ select: sinon.stub().returns({ lean }) } as never);
+      const listMessages = sinon.stub().resolves(rows);
+      setConversationRepository({ listMessages } as never);
+      try {
+        return { placement: await new HarnessChatSessionRepository().placement(scope), listMessages };
+      } finally {
+        setConversationRepository();
+      }
+    };
+
+    it('an unpinned chat with nothing answered yet (a group chat made empty) is unanswered', async () => {
+      const { placement, listMessages } = await place({}, []);
+      expect(placement).to.deep.equal({ inProject: false, durable: false, unanswered: true });
+      expect(listMessages.firstCall.args[0]).to.equal(scope.sessionId);
+      expect(listMessages.firstCall.args[1]).to.deep.include({ orgId: scope.orgId, limit: 1, messageTypes: ['bot_response', 'error'] });
+    });
+
+    it('an answer, or a pin either way, makes it no longer unanswered', async () => {
+      expect((await place({}, [{ messageType: 'bot_response' }])).placement).to.deep.equal({ inProject: false, durable: false });
+      expect((await place({ harnessVersion: 'legacy' }, [])).placement).to.deep.equal({ inProject: false, durable: false });
+      const durable = await place({ harnessVersion: 'durable-v1' }, []);
+      expect(durable.placement).to.deep.equal({ inProject: false, durable: true });
+      expect(durable.listMessages.called).to.equal(false);
     });
   });
 });

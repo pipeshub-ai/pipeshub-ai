@@ -242,9 +242,9 @@ async def test_the_search_scope_of_apps_of_more_than_a_chunk_of_records_is_exact
     whole: list[str] = []
     real = access_module.records_below_app
 
-    async def spy(tx: object, org: str, app_id: str, granted: set[str], *, opens: bool) -> set[str]:
+    async def spy(tx: object, org: str, app_id: str, granted: set[str], *, opens: bool, **kw: object) -> set[str]:
         whole.append(app_id)
-        return await real(tx, org, app_id, granted, opens=opens)
+        return await real(tx, org, app_id, granted, opens=opens, **kw)
     monkeypatch.setattr(access_module, "records_below_app", spy)
     await check(w, pg_db, 3, n=2800, users=("uid-u1", "uid-u2"))
     assert WIDE in whole      # the unfiltered searches read the app whole (more than a chunk of the candidates, at least half of its records), as the real threshold says
@@ -258,9 +258,9 @@ async def test_the_search_scope_of_connectors_kg_serves_is_read_from_their_class
     walked: list[str] = []
     real = access_module.reachable_records
 
-    async def spy(tx: object, org: str, access: dict, app_ids: list[str]) -> tuple:
+    async def spy(tx: object, org: str, access: dict, app_ids: list[str], **kw: object) -> tuple:
         walked.extend(app_ids)
-        return await real(tx, org, access, app_ids)
+        return await real(tx, org, access, app_ids, **kw)
     monkeypatch.setattr(access_module, "reachable_records", spy)
     promoted = await check(w, pg_db, seed, n=40, users=("uid-u1", "uid-u2", "uid-u3", "uid-nobody"), promote=True)
     assert promoted, "the world was not promoted: the test proves nothing"
