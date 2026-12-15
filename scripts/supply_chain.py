@@ -21,6 +21,7 @@ import hashlib
 import json
 import os
 import re
+import shlex
 import shutil
 import subprocess
 import sys
@@ -902,7 +903,11 @@ _APT_VALUE_SHORT = set("otca")
 
 def _apt_get(command: str) -> str | None:
     """The apt-get subcommand of one shell command, or None when it is not apt-get or installs nothing."""
-    words = command.split()
+    # Split as the shell does, so a quoted value (-o "APT::Get::Simulate=true") is read without its quotes.
+    try:
+        words = shlex.split(command, comments=True)
+    except ValueError:
+        words = command.split()
     if "apt-get" not in words:
         return None
     args = iter(words[words.index("apt-get") + 1:])

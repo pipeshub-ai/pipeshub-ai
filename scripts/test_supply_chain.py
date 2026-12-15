@@ -808,7 +808,9 @@ class TestShippedImagesRefreshDebianPackages(SupplyChainCase):
                         "apt-get upgrade -o APT::Get::Simulate=true", "apt-get upgrade --option APT::Get::Simulate=true",
                         "apt-get upgrade --option=APT::Get::Simulate=1", "apt-get -oAPT::Get::Simulate=true upgrade",
                         "apt-get upgrade -d", "apt-get --download-only upgrade", "apt-get -yd upgrade",
-                        "apt-get upgrade -o APT::Get::Download-Only=true", "apt-get --print-uris upgrade"):
+                        "apt-get upgrade -o APT::Get::Download-Only=true", "apt-get --print-uris upgrade",
+                        'apt-get upgrade -o APT::Get::Simulate="true"', 'apt-get upgrade -o "APT::Get::Simulate=true"',
+                        "apt-get upgrade -o 'APT::Get::Simulate=true'", 'apt-get "--simulate" upgrade'):
             with self.subTest(upgrade=upgrade):
                 self.fx.write("deployment/sandbox/Dockerfile", self.BASE + f"RUN apt-get update && {upgrade} && apt-get install -y curl\n")
                 self.assertOnly("IMAGE-OS-REFRESH")
