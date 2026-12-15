@@ -367,8 +367,8 @@ describe('MongoConversationRepository against a real MongoDB', function () {
   });
 
   // Transactions need a replica set; the standalone job registers nothing here (it fails on a skip).
-  for (const batched of rsAvailable ? [false, true] : [])
-    it(`an append whose builder gives no rows is checked against the counters, even on a session this unit bound${batched ? ' (writes batched)' : ''}`, async () => {
+  for (const [batched, empty] of rsAvailable ? ([[false, 'builder'], [true, 'builder'], [false, 'list'], [true, 'list']] as const) : [])
+    it(`an append that gives no rows (${empty}) is checked against the counters, even on a session this unit bound${batched ? ' (writes batched)' : ''}`, async () => {
       const repo = new MongoConversationRepository();
       const org = new mongoose.Types.ObjectId().toHexString();
       const user = new mongoose.Types.ObjectId().toHexString();
@@ -385,7 +385,7 @@ describe('MongoConversationRepository against a real MongoDB', function () {
       const work = async (tx: Tx) => {
         await repo.appendDurableRows(ref, [{ messageType: 'user_query', content: 'q' } as never], { accounted: held, ledgerAfter }, tx);
         // The same held counters again, with a builder that gives nothing: they are stale now.
-        await repo.appendDurableRows(ref, { citations: [], build: () => [] }, { accounted: held, ledgerAfter, state: { status: 'Complete' } }, tx);
+        await repo.appendDurableRows(ref, empty === 'list' ? [] : { citations: [], build: () => [] }, { accounted: held, ledgerAfter, state: { status: 'Complete' } }, tx);
       };
       // As when the harness's bind created or bound the session in this unit: its held counters are taken as current.
       const owns = sinon.stub(transactionWrites, 'owns').returns(true);
