@@ -27,6 +27,7 @@ from app.utils.encryption.component_key import (
     process_cipher_key,
 )
 from app.utils.encryption.encryption_service import EncryptionService
+from app.utils.logging_fields import log_event
 
 _ = dotenv.load_dotenv(dotenv.find_dotenv(usecwd=True))
 
@@ -130,12 +131,13 @@ def node_endpoint_override(logger: logging.Logger | None = None, announced: set[
         if logger is not None and (announced is None or ("refused", raw) not in announced):
             if announced is not None:
                 announced.add(("refused", raw))
-            logger.warning("%s is ignored and the stored Node address is used: %s", NODE_ENDPOINT_ENV, reason)
+            # The reason is fixed text; the refused value may hold credentials and is never logged.
+            log_event(logger, "node_endpoint.override_refused", level=logging.WARNING, variable=NODE_ENDPOINT_ENV, reason=reason)
         return None
     url = raw.rstrip("/")
     if logger is not None and announced is not None and ("used", url) not in announced:
         announced.add(("used", url))
-        logger.info("Node-served endpoints (storage, iam, cm, ...) follow %s: %s", NODE_ENDPOINT_ENV, urlsplit(url).netloc)
+        log_event(logger, "node_endpoint.override_used", variable=NODE_ENDPOINT_ENV, endpoint_host=urlsplit(url).netloc)
     return url
 
 

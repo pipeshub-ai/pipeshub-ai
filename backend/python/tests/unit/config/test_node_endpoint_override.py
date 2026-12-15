@@ -122,9 +122,11 @@ async def test_a_refused_value_is_warned_about_once_with_its_reason_and_never_qu
             assert (await service.get_config(ENDPOINTS))["iam"]["endpoint"] == "http://localhost:3001"
     finally:
         service.logger.removeHandler(handler)
-    lines = [r.getMessage() for r in records if "PIPESHUB_NODE_ENDPOINT" in r.getMessage()]
-    assert len(lines) == 1, lines
-    assert "user information" in lines[0]
+    refused = [r for r in records if r.getMessage() == "node_endpoint.override_refused"]
+    assert len(refused) == 1, [r.getMessage() for r in records]
+    assert refused[0].levelno == logging.WARNING
+    assert refused[0].variable == "PIPESHUB_NODE_ENDPOINT"
+    assert "user information" in refused[0].reason
     # The whole record (message, arguments, extra fields, any traceback), not only its message.
     assert_not_logged(records, "s3cret", "evil.example")
 
@@ -132,11 +134,21 @@ async def test_a_refused_value_is_warned_about_once_with_its_reason_and_never_qu
 async def test_an_accepted_value_is_named_once_by_host(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("PIPESHUB_NODE_ENDPOINT", APP)
     service, _ = _service()
-    for _ in range(5):
-        await service.get_config(ENDPOINTS)
-    infos = [c for c in service.logger.info.call_args_list if "follow" in c.args[0]]
-    assert len(infos) == 1
-    assert infos[0].args[-1] == "rel-pipeshub-ai:3001"
+    service.logger = logging.getLogger("node-endpoint-used")
+    service.logger.setLevel(logging.INFO)
+    records: list[logging.LogRecord] = []
+    handler = logging.Handler()
+    handler.emit = records.append  # type: ignore[method-assign]
+    service.logger.addHandler(handler)
+    try:
+        for _ in range(5):
+            await service.get_config(ENDPOINTS)
+    finally:
+        service.logger.removeHandler(handler)
+    used = [r for r in records if r.getMessage() == "node_endpoint.override_used"]
+    assert len(used) == 1, [r.getMessage() for r in records]
+    assert used[0].variable == "PIPESHUB_NODE_ENDPOINT"
+    assert used[0].endpoint_host == "rel-pipeshub-ai:3001"
 
 
 async def test_a_component_with_sealed_endpoints_ignores_the_override(monkeypatch: pytest.MonkeyPatch) -> None:
