@@ -8,6 +8,7 @@ through the S3CompatibleBaseConnector base class.
 
 from contextlib import suppress
 from logging import Logger
+from typing import Any
 from urllib.parse import quote, urlparse
 
 from app.config.configuration_service import ConfigurationService
@@ -48,6 +49,7 @@ from app.connectors.sources.s3.base_connector import (
     S3CompatibleDataSourceEntitiesProcessor,
     parse_parent_external_id,
 )
+from app.sources.client.http.address_guard import url_save_problem
 from app.sources.client.minio.minio import (
     MinIOClient,
     check_endpoint_address,
@@ -300,6 +302,16 @@ class MinIOConnector(S3CompatibleBaseConnector):
     def _public_only(self) -> bool:
         """A personal connector reaches public addresses only; a team one follows the deployment rule."""
         return public_only_for_scope(self.scope)
+
+    @classmethod
+    def auth_config_problems(cls, auth_config: dict[str, Any], *, public_only: bool = True) -> list[str]:
+        """An endpoint the scope may not reach is refused when it is saved, not first at sync."""
+        try:
+            endpoint = resolve_endpoint_url(auth_config.get("endpointUrl") or "", use_ssl=auth_config.get("useSsl", True))
+        except ValueError:
+            return []  # init reports a missing or malformed endpoint
+        problem = url_save_problem(endpoint, public_only=public_only)
+        return [problem] if problem else []
 
     async def _build_data_source(self) -> MinIODataSource:
         """Build the MinIODataSource."""

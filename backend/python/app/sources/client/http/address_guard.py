@@ -41,9 +41,11 @@ from app.agents.mcp.url_guard import (
 from app.sources.client.http.http_resilient_transport import ResilientHTTPTransport
 from app.utils.url_fetcher import (
     PRIVATE_ADDRESS_SWITCH_ENV,
+    BlockedAddressError,
     FetchError,
     PublicTarget,
     UnresolvableHostError,
+    check_http_url_without_resolving,
     private_addresses_blocked,
     resolve_public_http_target,
 )
@@ -96,6 +98,20 @@ def check_url_allowed(url: str, *, allow_private: bool | None = None) -> None:
         raise AddressNotAllowedError(
             f"The address {urlsplit(url).hostname} isn't allowed: {address_rule(allow_private=allow_private)}."
         ) from e
+
+def url_save_problem(url: str, *, public_only: bool) -> str | None:
+    """Why a connector of this scope may not save ``url``, decided without DNS (a literal
+    address or a blocked name); None when it may. ``public_only`` is a personal connector's
+    rule, else the deployment's. The connection is still checked when it is made.
+    """
+    allow_private = not public_only and not private_addresses_blocked()
+    try:
+        check_http_url_without_resolving(url.strip(), block_non_global=not allow_private, allow_private=allow_private)
+    except BlockedAddressError:
+        return f"The address {urlsplit(url.strip()).hostname} isn't allowed: {address_rule(allow_private=allow_private)}."
+    except FetchError:
+        return None  # not an http(s) URL: building the client says what is wrong with it
+    return None
 
 class AddressGuardTransport(httpx.AsyncBaseTransport):
     """Checks and pins each origin with its own guard. ``allow_private`` defaults to the

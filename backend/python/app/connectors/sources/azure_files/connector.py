@@ -108,7 +108,11 @@ from app.models.permission import Permission
 from app.services.graph_db.common.record_visibility import is_live_record
 from app.services.notification.types import NotificationSeverity, NotificationType
 from app.sources.client.azure.azure_files import AzureFilesClient, AzureFilesResponse
-from app.sources.client.azure.connection_string import account_key_problem
+from app.sources.client.azure.connection_string import (
+    account_key_problem,
+    endpoint_problem,
+)
+from app.sources.client.http.address_guard import url_save_problem
 from app.sources.external.azure.azure_files import (
     CREDENTIALS_REJECTED,
     AzureFilesDataSource,
@@ -523,7 +527,7 @@ class AzureFilesConnector(BaseConnector):
             )
             return False
 
-        problems = self.auth_config_problems(auth_config)
+        problems = self.auth_config_problems(auth_config, public_only=public_only_for_scope(self.scope))
         if problems:
             self.logger.error(f"Azure Files credentials refused: {problems[0]}")
             await self._notify_problem(NotificationType.CONNECTOR_AUTH_ERROR, "Credentials refused", problems[0])
@@ -1738,10 +1742,14 @@ class AzureFilesConnector(BaseConnector):
             return None, []
 
     @classmethod
-    def auth_config_problems(cls, auth_config: dict[str, Any]) -> list[str]:
+    def auth_config_problems(cls, auth_config: dict[str, Any], *, public_only: bool = True) -> list[str]:
         if auth_config.get("authType") == AuthType.ENTRA_ID:
-            return []
-        problem = account_key_problem(auth_config.get("connectionString") or "", ShareServiceClient)
+            problem = url_save_problem(auth_config.get("accountUrl") or "", public_only=public_only)
+        else:
+            connection_string = auth_config.get("connectionString") or ""
+            problem = account_key_problem(connection_string, ShareServiceClient) or endpoint_problem(
+                connection_string, ShareServiceClient, public_only=public_only
+            )
         return [problem] if problem else []
 
     async def _create_azure_files_permissions(

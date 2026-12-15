@@ -821,7 +821,7 @@ class JiraConnector(JiraCloudPermissionsMixin, BaseConnector):
 
     @classmethod
     def auth_save_problem(
-        cls, auth_config: dict[str, Any], stored_auth_config: dict[str, Any] | None
+        cls, auth_config: dict[str, Any], stored_auth_config: dict[str, Any] | None, *, public_only: bool = True
     ) -> str | None:
         """The site check ``init`` makes for a client that sends credentials to the site URL itself."""
         if str(auth_config.get("authType") or "").strip().upper() not in ("API_TOKEN", "BASIC_AUTH"):

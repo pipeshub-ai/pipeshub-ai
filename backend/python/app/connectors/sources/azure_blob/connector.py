@@ -93,7 +93,8 @@ from app.models.entities import (
 )
 from app.models.permission import Permission
 from app.sources.client.azure.azure_blob import AzureBlobClient
-from app.sources.client.azure.connection_string import account_key_problem
+from app.sources.client.azure.connection_string import account_key_problem, endpoint_problem
+from app.sources.client.http.address_guard import url_save_problem
 from app.sources.external.azure.azure_blob import AzureBlobDataSource, azure_error_code, azure_error_text
 from app.connectors.core.base.error.stream_errors import (
     connector_not_ready,
@@ -596,7 +597,7 @@ class AzureBlobConnector(BaseConnector):
             )
             return False
 
-        problems = self.auth_config_problems(auth_config)
+        problems = self.auth_config_problems(auth_config, public_only=public_only_for_scope(self.scope))
         if problems:
             self.logger.error(f"Azure Blob credentials refused: {problems[0]}")
             await self._notify_error(NotificationType.CONNECTOR_AUTH_ERROR, "Credentials refused", problems[0])
@@ -644,10 +645,14 @@ class AzureBlobConnector(BaseConnector):
             return False
 
     @classmethod
-    def auth_config_problems(cls, auth_config: dict[str, Any]) -> list[str]:
+    def auth_config_problems(cls, auth_config: dict[str, Any], *, public_only: bool = True) -> list[str]:
         if auth_config.get("authType") == AuthType.ENTRA_ID:
-            return []
-        problem = account_key_problem(auth_config.get("azureBlobConnectionString") or "", BlobServiceClient)
+            problem = url_save_problem(auth_config.get("accountUrl") or "", public_only=public_only)
+        else:
+            connection_string = auth_config.get("azureBlobConnectionString") or ""
+            problem = account_key_problem(connection_string, BlobServiceClient) or endpoint_problem(
+                connection_string, BlobServiceClient, public_only=public_only
+            )
         return [problem] if problem else []
 
     def _generate_web_url(self, container_name: str, blob_name: str) -> str:

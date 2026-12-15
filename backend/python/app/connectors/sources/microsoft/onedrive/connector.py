@@ -2581,7 +2581,7 @@ class OneDriveConnector(OneDrivePermissionsMixin, BaseConnector):
     @classmethod
     @override
     def auth_save_problem(
-        cls, auth_config: dict[str, Any], stored_auth_config: dict[str, Any] | None
+        cls, auth_config: dict[str, Any], stored_auth_config: dict[str, Any] | None, *, public_only: bool = True
     ) -> str | None:
         """New connectors sign in with a certificate; one already signing in with a client secret keeps it."""
         if (stored_auth_config or {}).get("clientSecret"):

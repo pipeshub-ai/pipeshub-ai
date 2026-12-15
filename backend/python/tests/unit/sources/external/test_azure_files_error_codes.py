@@ -107,7 +107,9 @@ def _data_source(service: _Service) -> AzureFilesDataSource:
     config = AzureFilesConnectionStringConfig(connectionString=KEY_CONNECTION_STRING)
     from azure.storage.fileshare.aio import ShareServiceClient
 
-    async def create() -> object:
+    async def create(transport: object = None) -> object:
+        if transport is not None:  # the guarded transport: the fake service answers instead
+            await transport.close()
         # No retries: each case is one answer from the service.
         return ShareServiceClient.from_connection_string(KEY_CONNECTION_STRING, transport=service, retry_total=0)
 
@@ -194,7 +196,9 @@ class TestRetryAfter:
         config = AzureFilesConnectionStringConfig(connectionString=KEY_CONNECTION_STRING)
         from azure.storage.fileshare.aio import ShareServiceClient
 
-        async def create() -> object:
+        async def create(transport: object = None) -> object:
+            if transport is not None:  # the guarded transport: the fake service answers instead
+                await transport.close()
             return ShareServiceClient.from_connection_string(
                 KEY_CONNECTION_STRING, transport=service, retry_policy=RetryAfterExponentialRetry()
             )

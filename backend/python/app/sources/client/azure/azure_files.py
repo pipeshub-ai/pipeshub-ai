@@ -26,7 +26,7 @@ except ImportError:
     )
 
 from app.config.configuration_service import ConfigurationService
-from app.sources.client.azure.guarded_transport import public_only_transport
+from app.sources.client.azure.guarded_transport import guarded_transport
 from app.sources.client.http.address_guard import check_url_allowed
 from app.sources.client.iclient import IClient
 from app.sources.client.resilience import parse_retry_after
@@ -368,23 +368,21 @@ class AzureFilesRESTClient:
         if self._async_share_service_client is None:
             try:
                 # Only the async client sends requests; the sync one only names endpoints.
-                if self.public_only:
-                    transport = public_only_transport()
+                transport = guarded_transport(public_only=self.public_only)
+                try:
+                    client = await self.config.create_async_share_service_client(transport=transport)
                     try:
-                        client = await self.config.create_async_share_service_client(transport=transport)
-                        try:
-                            await asyncio.to_thread(check_url_allowed, client.url, allow_private=False)
-                        except BaseException:
-                            await client.close()
-                            raise
+                        await asyncio.to_thread(
+                            check_url_allowed, client.url, allow_private=False if self.public_only else None
+                        )
                     except BaseException:
-                        # The SDK client may not exist yet (a malformed URL or connection string):
-                        # the transport's session is released either way.
-                        await transport.close()
+                        await client.close()
                         raise
-                else:
-                    client = await self.config.create_async_share_service_client()
-                    await asyncio.to_thread(check_url_allowed, client.url)
+                except BaseException:
+                    # The SDK client may not exist yet (a malformed URL or connection string):
+                    # the transport's session is released either way.
+                    await transport.close()
+                    raise
                 self._async_share_service_client = client
             except Exception as e:
                 raise AzureFilesConfigurationError(

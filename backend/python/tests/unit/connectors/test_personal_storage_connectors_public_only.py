@@ -45,7 +45,7 @@ from app.sources.client.azure.azure_files import (
     AzureFilesEntraIdConfig,
     AzureFilesRESTClient,
 )
-from app.sources.client.azure.guarded_transport import public_only_transport
+from app.sources.client.azure.guarded_transport import guarded_transport
 from app.sources.client.http.address_guard import AddressNotAllowedError
 from app.sources.client.http.http_request import HTTPRequest
 from app.sources.client.minio.minio import (
@@ -197,11 +197,11 @@ def _sdk_file(kind: str) -> BlobClient | ShareFileClient:
     credential = AzureNamedKeyCredential("acct", _BLOB_KEY)
     if kind == "blob":
         return BlobClient(
-            "http://acct.blob.example", "c", "x.txt", credential=credential, transport=public_only_transport(),
+            "http://acct.blob.example", "c", "x.txt", credential=credential, transport=guarded_transport(public_only=True),
             retry_total=0,
         )
     return ShareFileClient(
-        "http://acct.file.example", "share", "x.txt", credential=credential, transport=public_only_transport(),
+        "http://acct.file.example", "share", "x.txt", credential=credential, transport=guarded_transport(public_only=True),
         retry_total=0,
     )
 
@@ -433,7 +433,7 @@ class TestRebindingAndRedirects:
     ) -> None:
         # The session the SDK sends every request through, redirect hops included, given the
         # address directly. An SDK redirect is driven end to end in the next test.
-        transport = public_only_transport()
+        transport = guarded_transport(public_only=True)
         try:
             with pytest.raises(UnsafeAddressError):
                 await transport.session.request("GET", target, allow_redirects=False)
@@ -822,15 +822,15 @@ class TestAFailedBuildReleasesTheGuardedSession:
         from app.sources.client.azure import azure_blob, azure_files, guarded_transport
 
         made: list = []
-        real = guarded_transport.public_only_transport
+        real = guarded_transport.guarded_transport
 
-        def spy() -> object:
-            transport = real()
+        def spy(**kwargs: object) -> object:
+            transport = real(**kwargs)
             made.append(transport.session)
             return transport
 
-        monkeypatch.setattr(azure_blob, "public_only_transport", spy)
-        monkeypatch.setattr(azure_files, "public_only_transport", spy)
+        monkeypatch.setattr(azure_blob, "guarded_transport", spy)
+        monkeypatch.setattr(azure_files, "guarded_transport", spy)
         _fake_dns(monkeypatch, {})
         if kind == "blob-conn":
             rest = AzureBlobRESTClient(AzureBlobConnectionStringConfig(azureBlobConnectionString=value))

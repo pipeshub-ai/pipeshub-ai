@@ -141,7 +141,9 @@ def _data_source(service: "FakeFilesService", **client_kwargs: object) -> AzureF
     config = AzureFilesConnectionStringConfig(connectionString=KEY_CONNECTION_STRING)
     from azure.storage.fileshare.aio import ShareServiceClient
 
-    async def create() -> object:
+    async def create(transport: object = None) -> object:
+        if transport is not None:  # the guarded transport: the fake service answers instead
+            await transport.close()
         return ShareServiceClient.from_connection_string(KEY_CONNECTION_STRING, transport=service, **client_kwargs)
 
     config.create_async_share_service_client = create
@@ -296,6 +298,7 @@ class TestEntraId:
         service = FakeFilesService()
         with patch("azure.identity.aio.ClientSecretCredential", _FakeCredential):
             sdk_client = await client.get_async_share_service_client()
+        await sdk_client._pipeline._transport.close()  # the guarded transport, replaced by the fake
         sdk_client._client._config.transport = service
         sdk_client._pipeline._transport = service
         credential = sdk_client.credential
