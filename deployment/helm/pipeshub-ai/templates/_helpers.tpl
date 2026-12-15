@@ -2089,6 +2089,24 @@ adds what is specific to its role after it (the main pod: Node and the agent har
             # pod, so the files must too (HOME is an emptyDir).
             - name: PIPESHUB_LOCAL_REPO_STORE
               value: /data/pipeshub/local-repos
+            # Files kept with Local storage (uploads, record copies, skills) must
+            # outlive the pod; under HOME they went with it.
+            {{- /* extraEnv is rendered earlier (through tpl) and a repeated name keeps the last value, so a name extraEnv sets is left out here; its name is rendered the same way first. */}}
+            {{- $extraNames := list }}
+            {{- range .Values.extraEnv }}
+            {{- $extraNames = append $extraNames (tpl (toString (.name | default "")) $) }}
+            {{- end }}
+            {{- if not (has "PIPESHUB_LOCAL_STORAGE_DIR" $extraNames) }}
+            - name: PIPESHUB_LOCAL_STORAGE_DIR
+              value: /data/pipeshub/local-storage
+            {{- if and (not (has "PIPESHUB_LOCAL_STORAGE_SHARED" $extraNames)) (has "ReadWriteMany" (.Values.persistence.accessModes | default (list))) }}
+            # Every app pod mounts this one volume, so they all see the same Local
+            # storage files: the app then accepts Local storage with several
+            # replicas, and still warns that folder moves are not coordinated across pods.
+            - name: PIPESHUB_LOCAL_STORAGE_SHARED
+              value: "true"
+            {{- end }}
+            {{- end }}
             {{- end }}
             # Chromium is installed into /root during the image build. HOME is
             # /home/user, and that path is an emptyDir, so Playwright would

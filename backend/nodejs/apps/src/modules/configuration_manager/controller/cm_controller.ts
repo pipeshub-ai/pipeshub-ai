@@ -142,7 +142,7 @@ import {
   canSearch,
 } from '../types/web-search.types';
 import { getCurrentOrgId } from '../../../libs/context/orgContext';
-import { localStorageReplicaProblem } from '../../storage/utils/replicas';
+import { localStorageSaveRefusal } from '../../storage/utils/replicas';
 import {
   CONFIG_SECRET_PLACEHOLDER,
   SMTP_SECRET_KEYS,
@@ -422,7 +422,7 @@ export const createStorageConfig =
         }
 
         case storageTypes.LOCAL.toLowerCase(): {
-          const replicaProblem = localStorageReplicaProblem();
+          const replicaProblem = localStorageSaveRefusal();
           if (replicaProblem) {
             throw new BadRequestError(replicaProblem);
           }

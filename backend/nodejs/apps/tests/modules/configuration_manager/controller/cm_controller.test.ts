@@ -343,6 +343,31 @@ describe('ConfigurationManager Controller', () => {
         expect(error.message).to.contain('up to 6 app replicas')
       })
 
+      it('is saved when every replica mounts one shared volume (ReadWriteMany)', async () => {
+        const shared = {
+          PIPESHUB_LOCAL_STORAGE_SHARED: process.env.PIPESHUB_LOCAL_STORAGE_SHARED,
+          PIPESHUB_LOCAL_STORAGE_DIR: process.env.PIPESHUB_LOCAL_STORAGE_DIR,
+        }
+        process.env.PIPESHUB_APP_MAX_REPLICAS = '6'
+        process.env.PIPESHUB_LOCAL_STORAGE_SHARED = 'true'
+        process.env.PIPESHUB_LOCAL_STORAGE_DIR = '/data/pipeshub/local-storage'
+        try {
+          const kvs = createMockKeyValueStore()
+          const handler = createStorageConfig(kvs, { endpoint: 'http://localhost:3003' } as any)
+          const res = createMockResponse()
+
+          await handler(createMockRequest({ body: { storageType: 'local' } }), res, createMockNext())
+
+          expect(kvs.set.calledOnce).to.be.true
+          expect(res.status.calledWith(200)).to.be.true
+        } finally {
+          for (const [name, value] of Object.entries(shared)) {
+            if (value === undefined) delete process.env[name]
+            else process.env[name] = value
+          }
+        }
+      })
+
       it('is still saved for a single replica', async () => {
         process.env.PIPESHUB_APP_MAX_REPLICAS = '1'
         const kvs = createMockKeyValueStore()
