@@ -41,6 +41,7 @@ jobs:
           persist-credentials: false
 
       - name: Semgrep
+        id: scan
         env:
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
         run: |
@@ -48,29 +49,36 @@ jobs:
           if [ -n "$BASE_SHA" ]; then
             baseline=(--baseline-commit "$BASE_SHA")
           fi
-          # As the runner's user, so git in the container owns the checkout; HOME for Semgrep's own cache.
+          # As the runner's user, so git in the container owns the checkout; HOME for Semgrep's own cache. The text
+          # report goes to /dev/null: it prints each match's source line, so p/secrets would put a secret in this public
+          # log. The summary below names path, line and rule only; the SARIF goes to code scanning.
           docker run --rm --user "$(id -u):$(id -g)" -e HOME=/tmp -v "$PWD:/src" -w /src "$SEMGREP_IMAGE" \
             semgrep scan --metrics=off --disable-version-check \
               --config p/default --config p/python --config p/typescript --config p/secrets \
               --severity ERROR --severity WARNING \
               "${baseline[@]}" \
-              --sarif-output=semgrep.sarif --json-output=semgrep.json --text
+              --sarif-output=semgrep.sarif --json-output=semgrep.json -o /dev/null
 
+      # A scan that failed can still leave a results file with nothing in it, so the count is shown as a count only
+      # when the scan succeeded.
       - name: Summary
         if: ${{ !cancelled() }}
+        env:
+          SCAN_OUTCOME: ${{ steps.scan.outcome }}
         run: |
           python3 -I - <<'EOF' >> "$GITHUB_STEP_SUMMARY"
-          import json
+          import json, os
           try:
-              results = json.load(open("semgrep.json")).get("results", [])
-          except FileNotFoundError:
-              results = None
-          if results is None:
-              print("### Semgrep wrote no results; see the Semgrep step")
-          else:
-              print(f"### Semgrep: {len(results)} finding(s), report-only")
-              for r in results[:100]:
-                  print(f"- `{r['path']}:{r['start']['line']}` {r['extra'].get('severity')} {r['check_id']}")
+              report = json.load(open("semgrep.json"))
+          except (FileNotFoundError, ValueError):
+              report = None
+          if os.environ["SCAN_OUTCOME"] != "success" or report is None:
+              print("### Semgrep scan failed or was incomplete; see the Semgrep step. Findings below may be partial.")
+          results = (report or {}).get("results", [])
+          errors = (report or {}).get("errors", [])
+          print(f"### Semgrep: {len(results)} finding(s), report-only; {len(errors)} scan error(s)")
+          for r in results[:100]:
+              print(f"- `{r['path']}:{r['start']['line']}` {r['extra'].get('severity')} {r['check_id']}")
           EOF
 
       # A fork's pull request gets a read-only token, which code scanning refuses; its summary above still shows.
