@@ -1,6 +1,6 @@
 import mongoose, { Document, Schema, Model } from 'mongoose';
 import {
-  assertCitationUpsertFilter,
+  assertNotCitationUpsert,
   CITATION_VERIFICATION_FIELDS,
   cleanCitation,
   cleanCitationUpdate,
@@ -223,24 +223,35 @@ const GUARDED = [
   'sourceKind',
 ];
 
-citationSchema.pre('validate', function () {
-  const raw = this.metadata as unknown as
+/** A citation document, cleaned in place. */
+function cleanDocument(doc: mongoose.Document & ICitation): void {
+  const raw = doc.metadata as unknown as
     { toObject?: () => unknown } | undefined;
   const plain = typeof raw?.toObject === 'function' ? raw.toObject() : raw;
-  const r = cleanCitation(this.content, plain);
+  const r = cleanCitation(doc.content, plain);
   for (const k of GUARDED) {
-    if (r.metadata[k] !== undefined) this.set(`metadata.${k}`, r.metadata[k]);
-    else if (this.get(`metadata.${k}`) !== undefined)
-      this.set(`metadata.${k}`, undefined);
+    if (r.metadata[k] !== undefined) doc.set(`metadata.${k}`, r.metadata[k]);
+    else if (doc.get(`metadata.${k}`) !== undefined)
+      doc.set(`metadata.${k}`, undefined);
   }
-  this.content = r.content as string;
+  doc.content = r.content as string;
   logDroppedCitationFields(r.dropped, 'mongo');
+}
+
+citationSchema.pre('validate', function () {
+  cleanDocument(this);
 });
 
-/** A raw citation, cleaned in place (a lean insert and bulkWrite pass raw objects that no document hook sees). */
+/**
+ * A citation passed to insertMany or bulkWrite, cleaned in place: a raw object, or a document (a lean insert or
+ * `skipValidation` never runs its validate hook).
+ */
 function cleanRaw(doc: unknown): void {
-  if (!doc || typeof doc !== 'object' || doc instanceof mongoose.Document)
+  if (doc instanceof mongoose.Document) {
+    cleanDocument(doc as mongoose.Document & ICitation);
     return;
+  }
+  if (!doc || typeof doc !== 'object') return;
   const d = doc as Record<string, unknown>;
   const r = cleanCitation(d.content, d.metadata);
   if (d.metadata !== undefined) d.metadata = r.metadata;
@@ -266,7 +277,7 @@ citationSchema.pre('bulkWrite', function (ops: unknown) {
     if (op.insertOne) cleanRaw(op.insertOne.document);
     for (const write of [op.updateOne, op.updateMany]) {
       if (!write) continue;
-      if (write.upsert === true) assertCitationUpsertFilter(write.filter);
+      assertNotCitationUpsert(write.upsert);
       write.update = cleanedUpdate(write.update);
     }
     if (op.replaceOne) cleanRaw(op.replaceOne.replacement);
@@ -278,8 +289,7 @@ for (const [ops, replacement] of [
   [['replaceOne', 'findOneAndReplace'], true],
 ] as const)
   citationSchema.pre([...ops], { document: false, query: true }, function () {
-    if (this.getOptions().upsert === true)
-      assertCitationUpsertFilter(this.getFilter());
+    assertNotCitationUpsert(this.getOptions().upsert);
     this.setUpdate(
       cleanedUpdate(
         this.getUpdate(),

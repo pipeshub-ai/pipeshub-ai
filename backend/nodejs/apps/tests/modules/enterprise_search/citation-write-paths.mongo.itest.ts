@@ -182,14 +182,36 @@ async function seed(): Promise<mongoose.Types.ObjectId> {
       expect(JSON.stringify(await Citation.collection.findOne({ _id: id }))).to.not.include('SECRET');
     });
 
-    it('refuses an upsert that would insert text from its filter into a chat citation (review)', async () => {
+    it('refuses every upsert, so no filter text can reach a new chat citation (review)', async () => {
       const refused = async (work: Promise<unknown>) => work.then(() => false, () => true);
       const insert = { $setOnInsert: { 'metadata.sourceKind': 'chat', chunkIndex: 0, citationType: 't' } };
-      expect(await refused(M.updateOne({ content: 'SECRET', 'metadata.orgId': 'o-upsert' }, insert, { upsert: true }).exec())).to.equal(true);
-      expect(
-        await refused(M.bulkWrite([{ updateOne: { filter: { content: 'SECRET' }, update: insert as never, upsert: true } }])),
-      ).to.equal(true);
-      expect(await Citation.collection.countDocuments({ content: 'SECRET' })).to.equal(0);
+      for (const filter of [{ content: 'SECRET' }, { $and: [{ content: 'SECRET' }, { chunkIndex: 0 }] }, { $or: [{ 'metadata.recordName': 'SECRET' }] }]) {
+        expect(await refused(M.updateOne(filter, insert, { upsert: true }).exec()), JSON.stringify(filter)).to.equal(true);
+        expect(
+          await refused(M.bulkWrite([{ updateOne: { filter: filter as never, update: insert as never, upsert: true } }])),
+          JSON.stringify(filter),
+        ).to.equal(true);
+      }
+      expect(await Citation.collection.countDocuments({ citationType: 't', 'metadata.sourceKind': 'chat', 'metadata.orgId': { $exists: false } })).to.equal(0);
+      expect(JSON.stringify(await Citation.collection.find({ 'metadata.orgId': { $exists: false } }).toArray())).to.not.include('SECRET');
+    });
+
+    it('cleans a document passed to a lean insertMany or to bulkWrite with validation skipped (review)', async () => {
+      const lean = (await M.insertMany([new Citation(chatDoc())], { lean: true, rawResult: true })) as unknown as Inserted;
+      await expectTextFree(Object.values(lean.insertedIds)[0]);
+      const bulk = await M.bulkWrite([{ insertOne: { document: new Citation(chatDoc()) as never } }], { skipValidation: true } as never);
+      await expectTextFree(Object.values(bulk.insertedIds)[0]);
+      const id = await seed();
+      const replacement = new Citation({ ...chatDoc(), _id: id });
+      await M.bulkWrite([{ replaceOne: { filter: { _id: id }, replacement: replacement as never } }], { skipValidation: true } as never);
+      await expectTextFree(id);
+    });
+
+    it('a plain key beside an operator is a $set key: text without the kind is refused (review)', async () => {
+      const id = await seed();
+      const refused = await M.updateOne({ _id: id }, { content: 'SECRET', $inc: { chunkIndex: 1 } } as never).exec().then(() => false, () => true);
+      expect(refused).to.equal(true);
+      expect(JSON.stringify(await Citation.collection.findOne({ _id: id }))).to.not.include('SECRET');
     });
 
     it('refuses text written without naming the kind, and changes nothing', async () => {

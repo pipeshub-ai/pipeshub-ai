@@ -224,13 +224,11 @@ const isCitationBody = (key: string): boolean =>
   key === 'content' || key === 'metadata' || key.startsWith(META);
 
 /**
- * An upsert inserts its filter's equality fields: a filter on a citation's text or metadata could put text into a new
- * chat citation that no update rule sees, so such an upsert is refused.
+ * Upserts of citations are refused. An upsert inserts its filter's equality fields, which MongoDB also takes from
+ * `$and`, single-branch `$or` and nested forms, so no check of the filter is complete; and no writer upserts a citation.
  */
-export function assertCitationUpsertFilter(filter: unknown): void {
-  if (!isObj(filter)) return;
-  if (Object.keys(filter).some((k) => isCitationBody(k)))
-    throw new Error('citation.upsert_filter_refused');
+export function assertNotCitationUpsert(upsert: unknown): void {
+  if (upsert === true) throw new Error('citation.upsert_refused');
 }
 
 /**
@@ -251,7 +249,17 @@ export function cleanCitationUpdate(
   if (Array.isArray(update))
     throw new Error('citation.pipeline_update_refused');
   if (!isObj(update)) return { update, dropped: [] };
-  if (!Object.keys(update).some((k) => k.startsWith('$'))) {
+  const shorthand = Object.keys(update).filter((k) => !k.startsWith('$'));
+  if (shorthand.length > 0 && shorthand.length < Object.keys(update).length) {
+    // Mongoose sets a plain key beside operators too: it is one more `$set` key.
+    const moved = Object.fromEntries(shorthand.map((k) => [k, update[k]]));
+    const set = isObj(update.$set) ? update.$set : {};
+    return cleanCitationUpdate(
+      { ...without(update, shorthand), $set: { ...set, ...moved } },
+      replacement,
+    );
+  }
+  if (shorthand.length > 0) {
     if (!replacement) return cleanCitationUpdate({ $set: update });
     const r = cleanCitation(update.content, update.metadata);
     const out: Obj = { ...update, metadata: r.metadata };
@@ -306,7 +314,11 @@ export function cleanCitationUpdate(
         dropped.push(top);
       } else s[key] = v;
     }
-    const kept = without(s, malformed);
+    // Mongoose drops an undefined value: a kind given as undefined names no kind.
+    const kept = without(
+      s,
+      s[KIND] === undefined ? [...malformed, KIND] : malformed,
+    );
     if (KIND in kept) kept[KIND] = citationSourceKind(kept[KIND]);
     const writesText = Object.keys(kept).some(
       (k) => isTextKey(k) && kept[k] !== '' && kept[k] !== undefined,

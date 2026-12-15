@@ -2,7 +2,7 @@ import { expect } from 'chai';
 import sinon from 'sinon';
 import { BSON } from 'mongodb';
 import {
-  assertCitationUpsertFilter,
+  assertNotCitationUpsert,
   citationSourceKind,
   cleanCitation,
   cleanCitationUpdate,
@@ -223,10 +223,24 @@ describe('conversation citation fields (MEM-V2-CIT-1a)', () => {
       expect(cleanCitationUpdate({ $unset: { 'metadata.span': '' } }).update).to.deep.equal({ $unset: { 'metadata.span': '' } });
     });
 
-    it('refuses an upsert whose filter names the citation text or metadata', () => {
-      for (const f of [{ content: 'SECRET' }, { 'metadata.quote.exact': 'S' }, { metadata: { recordId: 'r' } }])
-        expect(() => assertCitationUpsertFilter(f), JSON.stringify(f)).to.throw('citation.upsert_filter_refused');
-      expect(() => assertCitationUpsertFilter({ _id: 'x', isDeleted: false })).to.not.throw();
+    it('refuses every citation upsert (its filter can feed the insert in forms no check sees)', () => {
+      expect(() => assertNotCitationUpsert(true)).to.throw('citation.upsert_refused');
+      expect(() => assertNotCitationUpsert(undefined)).to.not.throw();
+      expect(() => assertNotCitationUpsert(false)).to.not.throw();
+    });
+
+    it('reads plain keys beside operators as $set keys', () => {
+      expect(() => cleanCitationUpdate({ content: 'SECRET', $inc: { __v: 1 } })).to.throw('citation.text_update_needs_source_kind');
+      expect(cleanCitationUpdate({ citationType: 't', $set: { chunkIndex: 1 }, $inc: { __v: 1 } }).update).to.deep.equal({
+        $inc: { __v: 1 },
+        $set: { chunkIndex: 1, citationType: 't' },
+      });
+    });
+
+    it('reads a kind given as undefined as no kind', () => {
+      expect(() => cleanCitationUpdate({ $set: { content: 'SECRET', 'metadata.sourceKind': undefined } })).to.throw(
+        'citation.text_update_needs_source_kind',
+      );
     });
 
     it('passes updates that write no citation text unchanged (what the repositories send today)', () => {
