@@ -505,7 +505,8 @@
       "titleAgent": "{{name}} 與你共用了一個代理程式聊天",
       "body": "你現在可以開啟「{{chat}}」。",
       "bodyNoTitle": "你現在可以在「{{place}}」中開啟它。",
-      "someone": "一位同事"
+      "someone": "一位同事",
+      "open": "開啟對話"
     },
     "loadFailed": "載入通知失敗",
     "updateFailed": "無法更新通知",
@@ -3471,7 +3472,7 @@
           "CAPS_TOO_LOW": "本機模型伺服器對此模式來說太小。",
           "SETTINGS_LOCKED": "此工作區的 AI 模型設定由其他地方管理，在這裡為唯讀。",
           "PRIVATE_ENDPOINTS_BLOCKED": "模型端點政策封鎖了私人網路位址。",
-          "BELOW_DEPLOYMENT_FLOOR": "此部署已設為私人模式，因此無法選擇此模式。"
+          "BELOW_DEPLOYMENT_FLOOR": "此伺服器安裝時要求使用私人模式，因此這裡無法選擇雲端模型。只有執行該伺服器的人可以變更。"
         },
         "liveness": {
           "live": "即時",
@@ -3488,7 +3489,7 @@
         "errors": {
           "AI_MODE_NOT_AVAILABLE": "此部署未開啟私有模式。",
           "AI_MODE_CONTRACT_MISMATCH": "伺服器的模式設定已變更。請重新載入頁面後再試。",
-          "AI_MODE_BELOW_DEPLOYMENT_FLOOR": "此部署不允許該模式。",
+          "AI_MODE_BELOW_DEPLOYMENT_FLOOR": "此伺服器安裝時要求使用私人模式，因此這裡無法選擇雲端模型。只有執行該伺服器的人可以變更。",
           "AI_MODE_CARD_BLOCKED": "暫時無法選擇此模式。",
           "AI_MODE_SETTINGS_LOCKED": "此工作區的 AI 模型設定由其他地方管理，在這裡為唯讀。",
           "AI_MODE_DIFF_CHANGED": "自此預覽以來 AI 模型設定已變更。請檢視更新後的變更並再次確認。",
@@ -3606,7 +3607,8 @@
             "keepMax": "保留結果數",
             "sparseList": "關鍵字搜尋清單"
           }
-        }
+        },
+        "howToChange": "如何變更"
       },
       "locality": {
         "label": "在此網路上執行（本機）",

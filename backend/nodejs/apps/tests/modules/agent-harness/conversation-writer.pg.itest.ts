@@ -648,9 +648,9 @@ for (const bin of pgBins()) {
           audience: 'owner',
           title: 'A question',
         });
+        // The stream gives the chat's title to its owner alone (a reader may not see the question it was made from).
         expect(await sessions.findStreamAccess(scope(reader))).to.deep.equal({
           audience: 'shared',
-          title: 'A question',
         });
         expect(await sessions.findStreamAccess(scope(stranger))).to.equal(null);
         expect(await sessions.placement(scope(writer))).to.deep.equal({

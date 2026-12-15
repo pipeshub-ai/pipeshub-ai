@@ -1,4 +1,19 @@
 replicaCount: 2
+# Which preset this release layers over values.yaml: default (none), local, cloud or eks. Each preset file sets it;
+# the chart renders nothing from it, so an overlay or a tool can tell the presets apart.
+preset: default
+# Set both only when something outside the app Deployment sets its pod count (a controller you run):
+# the fewest and the most pods it may run. replicaCount is then unused. A helm upgrade renders the pod count the
+# Deployment has in the cluster, so it does not reset the count that controller chose; a render that cannot read the
+# cluster (a first install, helm template, GitOps tools) leaves spec.replicas unset, so it does not reset it either
+# (a first install starts one pod, and the controller scales it into the range). After a client-side kubectl apply
+# that set spec.replicas, delete replicas from the last-applied configuration before the first sync without it, or
+# that sync resets the count to one (README, "App pod count"). The chart sizes what depends on the
+# pod count from this range: the disruption budget from min; the ReadWriteMany check, the code sandbox's share of an
+# external Docker daemon and PIPESHUB_APP_MAX_REPLICAS from max. Empty (the default): replicaCount pods, fixed.
+replicaRange:
+  min: ""
+  max: ""
 rollingUpdate:
   maxSurge: 1
   maxUnavailable: 0
@@ -78,8 +93,12 @@ secretManagement:
 image:
   repository: pipeshubai/pipeshub-ai
   pullPolicy: IfNotPresent
-  # Empty runs the chart's appVersion; never a moving tag such as latest.
+  # Empty runs the chart's appVersion (with `variant` below); never a moving tag such as latest.
   tag: ""
+  # Which build of that release runs when tag is empty: "slim" (the default) is <appVersion>-slim, the image without
+  # the pre-baked embedding model, which downloads it on first use (about 1.3 GB smaller, so a node pulls and starts it
+  # sooner); "" is <appVersion>, the full image, for nodes that cannot reach the model hub. A set tag is used as given.
+  variant: slim
   # sha256:<64 hex>, from the release notes (image-digests.txt). Set it in
   # production: a digest cannot be re-pointed, a tag can (SEC-D-04).
   digest: ""
@@ -88,7 +107,8 @@ image:
   # The default is this chart's own image. Set "none" for an image older than the
   # label: the chart then renders what the upstream chart did for it (SECRET_KEY as
   # a variable, docker code execution, the agent harness off). `live-probes` (the app's /api/v1/health/live route)
-  # is not in the default: the liveness probe stays on /api/v1/health until you add it.
+  # is not in the default: the liveness probe stays on /api/v1/health until you add it. Nor is `ready-probes` (the
+  # app's /api/v1/health/ready route): the readiness probe stays on /api/v1/health until you add it.
   capabilities: "sandbox-broker,secret-key-file,agent-harness"
 
 imagePullSecrets: []
@@ -148,7 +168,7 @@ metrics:
   port: 9091
   bind: podIP
   # Node's process metrics (event-loop utilization) on `node.port` at /metrics (the container port named
-  # `node-metrics`): the per-process signal autoscaling.eventLoopUtilization reads. The pod's prometheus.io
+  # `node-metrics`): how busy each pod's one Node thread is, for a scraper. The pod's prometheus.io
   # annotations name this port.
   node:
     port: 9090
@@ -371,6 +391,19 @@ networkPolicy:
   extraEgress: []
   # Extra egress for every store pod (e.g. Neo4j downloading a plugin at start).
   storeExtraEgress: []
+  # More peers that may open a store's client ports, keyed by store (mongodb,
+  # redis, etcd, kafka, zookeeper, qdrant, neo4j, arango), for a workload of
+  # your own such as a metrics exporter. Another key fails the render; a store
+  # this release does not run is skipped. This opens the store's side only: the
+  # workload is still default-denied, so it also needs a NetworkPolicy of its
+  # own allowing egress to DNS and the store's port. Strings are rendered as
+  # templates, so a peer can name the release:
+  #   mongodb:
+  #     - podSelector:
+  #         matchLabels:
+  #           app.kubernetes.io/name: mongodb-exporter
+  #           app.kubernetes.io/instance: '{{ .Release.Name }}'
+  storeExtraIngress: {}
   # The sandbox broker pod: the privileged DinD sidecar pulls images through it
   # and legacy open-egress sandboxes leave through it.
   sandboxBroker:
@@ -401,6 +434,13 @@ healthCheck:
   
   # Readiness probe configuration
   readinessProbe:
+    # Where the readiness probe asks. Empty picks the path from image.capabilities: /api/v1/health/ready when the list
+    # has `ready-probes`, else /api/v1/health. The ready route answers 503 until this pod's own query, connectors and
+    # indexing services (and the Knowledge Hub read service when it runs) have each answered once since Node started,
+    # then 200 without asking again, so a shared outage cannot take every pod out of the Service at once. The deep
+    # route answers 200 as soon as Node does, while those services may still be starting. An image without the ready
+    # route answers 404 and never turns ready, so name it here only when every image you run has it.
+    path: null
     initialDelaySeconds: 30
     periodSeconds: 10
     timeoutSeconds: 5
@@ -412,61 +452,12 @@ healthCheck:
     # the process alone, no store or service call) when the list has `live-probes`, else /api/v1/health. The deep route
     # also probes the connectors service (up to 4.5 s), which can push a busy pod's answer past timeoutSeconds and get
     # it restarted. An image without the live route answers it 404, so name it here only when every image you run
-    # has it. Readiness and the startup probe stay on /api/v1/health.
+    # has it. The startup probe stays on /api/v1/health; readiness follows readinessProbe.path.
     path: null
     initialDelaySeconds: 120
     periodSeconds: 15
     timeoutSeconds: 5
     failureThreshold: 3
-
-autoscaling:
-  enabled: true
-  minReplicas: 2
-  maxReplicas: 6  # Scale up to 6 pods based on load
-  # Each pod runs ONE Node process, and Node serves the whole API on one thread: a
-  # saturated Node is one busy core, a quarter of the 4-CPU request, so "70 % of the
-  # request" (the old default) could never fire while Node queued requests (PERF-E).
-  # The CPU target is therefore absolute and calibrated to one core: scale when the
-  # pod averages more than 0.7 of a core (70 % of the one core Node can use). The
-  # pod's Python services count towards it too, so it errs towards more pods.
-  targetCPUAverageValue: 700m
-  # Legacy percentage of resources.requests.cpu; when set it replaces
-  # targetCPUAverageValue. Leave empty unless your request is about one core.
-  targetCPUUtilizationPercentage: ""
-  targetMemoryUtilizationPercentage: 80  # Scale when Memory > 80%
-  # The direct signal: Node's event-loop utilization (0 to 1, the share of time
-  # its one thread was busy), which Node serves on metrics.node.port at /metrics as
-  # pipeshub_nodejs_event_loop_utilization. Needs metrics.enabled, Prometheus
-  # scraping the pods' node-metrics port and a custom-metrics adapter
-  # (e.g. prometheus-adapter) serving it on custom.metrics.k8s.io; without the
-  # adapter the HPA cannot read it, so it is off by default. The CPU target above
-  # stays as the fallback: the HPA follows whichever metric asks for more pods.
-  eventLoopUtilization:
-    enabled: false
-    metricName: pipeshub_nodejs_event_loop_utilization
-    targetAverageValue: 600m  # scale when Node's loop is busy 60 % of the time
-  # ⚠️  CRITICAL: Metrics Server is REQUIRED for autoscaling!
-  #     Without it, HPA will NOT work. Install it first:
-  #     ./deployment/helm/local-install-metrics-server.sh
-  #
-  #     Verify: kubectl get deployment metrics-server -n kube-system
-  #
-  # behavior:  # Optional: Control scale-up/down speed
-  #   scaleDown:
-  #     stabilizationWindowSeconds: 300  # Wait 5 min before scaling down
-  #     policies:
-  #       - type: Percent
-  #         value: 50  # Scale down max 50% of current pods
-  #         periodSeconds: 60
-  #   scaleUp:
-  #     stabilizationWindowSeconds: 0  # Scale up immediately
-  #     policies:
-  #       - type: Percent
-  #         value: 100  # Scale up max 100% of current pods
-  #         periodSeconds: 60
-  #       - type: Pods
-  #         value: 2  # Or add max 2 pods at a time
-  #         periodSeconds: 60
 
 # Also holds the mirrors of pushed local repositories (/data/pipeshub/local-repos).
 # With persistence off they live in the pod's emptyDir and are lost on restart.
@@ -757,11 +748,24 @@ config:
   # Empty is deny, whatever `hardened` says.
   # A request is internal only from a loopback peer (or one in internalRoutesTrustedCidrs) with no
   # forwarded header. The chart runs its services in one pod, so they call over loopback and need
-  # nothing; set the list before "deny" if services call across a network. A proxy or sidecar
+  # nothing; set the list if services call across a network (parsing pods do: parsing.enabled needs parsing.podCidrs or this,
+  # or "log": see internalRoutesTrustedPaths and parsing.nodeEndpoint). A proxy or sidecar
   # that reaches the API over loopback must set X-Forwarded-For.
   internalRoutesPublicAccess: ""
   # Comma-separated CIDRs of peers treated as internal, e.g. "10.20.0.0/16,fd00::/8". Empty by default.
   internalRoutesTrustedCidrs: ""
+  # Comma-separated /internal/ paths that a peer in internalRoutesTrustedCidrs may reach: an entry ending in "/"
+  # is a prefix, any other is that exact path; every other internal route stays loopback-only. Each entry needs an
+  # /internal/ segment and no "..", "%", backslash or "//". Empty (the default): with parsing.enabled, the one family
+  # the parsing pods call (/api/v1/document/internal/paid-results/); without it, nothing is set and a peer in
+  # internalRoutesTrustedCidrs reaches every internal route, as before (the API warns about that at start).
+  internalRoutesTrustedPaths: ""
+  # With parsing.enabled, deny (empty or "deny") and trusted CIDRs (these or parsing.podCidrs), networkPolicy.enabled must be on: the CIDR (the pod network) admits every
+  # pod, node and load-balancer address in it, and only a NetworkPolicy narrows that to the sources the app's policy admits
+  # on 3001 (the app and parsing pods, networkPolicy.ingressControllers, networkPolicy.ingress). A networkPolicy.ingress
+  # rule with no `from` on 3001 admits every source, so the chart refuses it with a trusted pod network. The cluster's CNI
+  # must enforce NetworkPolicy (kindnet and flannel on their own do not; Calico, Cilium, the EKS and GKE policy engines
+  # do). On a cluster that does not, keep "log".
 
   # SAML SP Entity ID (Issuer) — must match the Audience URI configured in your IdP.
   # Enter this value in your IdP (e.g. Okta → "Audience URI (SP Entity ID)").
@@ -923,7 +927,7 @@ sandbox:
   # per run, cpuFactor (0.75) x its CPU limit / 0.5 CPU per run, and 25% of
   # the process limit / 256, at least minTotal (2). The defaults give 3.
   # With config.dockerHost, each pod sizes itself from that daemon; when more
-  # than one pod can run (replicaCount, or autoscaling.maxReplicas) and
+  # than one pod can run (replicaCount, or replicaRange.max when set) and
   # maxTotal is empty, each pod takes 1/<pods> of it, but never below minTotal,
   # so many pods on a small daemon together can admit more runs than it fits.
   # Set maxTotal to cap each pod exactly.
@@ -1112,10 +1116,40 @@ redis:
     tolerations: []
     topologySpreadConstraints: []
   architecture: replication  # 1 master + 1 replica for minimal read failover
+  # Redis is the message broker by default (messageBroker.type), so it holds queued work, not a cache: it must
+  # refuse writes when full (noeviction) rather than drop entries, and stop below its container limit. Without a
+  # maxmemory a backlog grew past the limit, the pod was OOM-killed, and replaying its append-only file at start
+  # filled it again. maxmemory leaves half the limit for the append-only file rewrite (a fork). The subchart's
+  # module and persistence lines are kept; raise maxmemory and the limits together.
+  commonConfiguration: |-
+    loadmodule /opt/bitnami/redis/lib/redis/modules/redisearch.so
+    loadmodule /opt/bitnami/redis/lib/redis/modules/rejson.so
+    appendonly yes
+    save ""
+    maxmemory 768mb
+    maxmemory-policy noeviction
   master:
     count: 1
+    resources:
+      requests:
+        cpu: 100m
+        memory: 512Mi
+        ephemeral-storage: 50Mi
+      limits:
+        cpu: "1"
+        memory: 1536Mi
+        ephemeral-storage: 2Gi
   replica:
     replicaCount: 1
+    resources:
+      requests:
+        cpu: 100m
+        memory: 512Mi
+        ephemeral-storage: 50Mi
+      limits:
+        cpu: "1"
+        memory: 1536Mi
+        ephemeral-storage: 2Gi
   # Sentinel is disabled by default because the app client is not Sentinel-aware
   # and connects to <release>-redis-master directly. Enabling Sentinel without
   # a Sentinel-aware client will cause stale connections after a failover.
@@ -1245,9 +1279,14 @@ etcd:
       drop:
       - ALL
 
-# Message broker: "kafka" or "redis" (uses Redis Streams, default)
+# Message broker: "redis" (Redis Streams, default), "kafka", or "postgres" (the app's PostgreSQL runtime); anything else is refused.
+# An upgrade of a release that runs Kafka is refused while this is not "kafka" (queued events would never be read; moving
+# an existing release to Redis Streams is not supported yet): keep Kafka with --set messageBroker.type=kafka.
 messageBroker:
   type: redis
+  # "redis", "kafka" or "postgres". An upgrade of a release that runs Kafka is refused while its Kafka StatefulSet exists and this
+  # is not "kafka": events still queued in Kafka would never be read, and moving an existing release to Redis Streams
+  # is not supported yet. Keep Kafka with --set messageBroker.type=kafka.
   # Caps streams that have no consumer group yet. With redisStreamsRetentionMode "maxlen" (legacy) it caps
   # every stream and drops unconsumed events; the default retention trims other streams only behind their consumers.
   redisStreamsMaxLen: "500000"
@@ -1358,6 +1397,9 @@ kafka:
   # for metaspace, direct buffers and the page cache; the image's own default is a fixed 1 GB heap, the whole default limit.
   heapOpts: ""
   replicaCount: 2  # 2 brokers: one can die without data loss (RF=2, minISR=1)
+  # How long a broker's init container waits for a majority of the ZooKeeper pods (n/2 + 1) to accept connections
+  # before the pod restarts. One pod down for an upgrade or a drain does not hold a broker back.
+  zookeeperWaitSeconds: 600
   # The SCRAM-SHA-512 login the brokers and the app use (SEC-D-06). Empty password: generated once and kept in
   # <release>-kafka-auth. A password you set: 16+ characters of A-Z a-z 0-9 . _ ~ -.
   auth:
@@ -1568,6 +1610,22 @@ parsing:
   enabled: false
   replicas: 1
   port: 8092
+  # Where the parsing pods reach the Node app (storage routes, configuration). Empty = this release's application
+  # Service on 3001 (http://<fullname>:3001). Set it only for a Node app outside the release; the chart then adds
+  # no egress rule to this release's application pods, so with networkPolicy enabled allow the address yourself in
+  # networkPolicy.extraEgress. It must be an http(s) origin: no userinfo, path, query or link-local address.
+  # That app's own guard decides whether the parsing pods are admitted: on that release set
+  # config.internalRoutesTrustedCidrs to the pod network and config.internalRoutesTrustedPaths to cover the
+  # paid-result prefix (an empty path list there admits the trusted network on every /internal/ route), and
+  # restrict its ingress on 3001 (see the README).
+  nodeEndpoint: ""
+  # Comma-separated CIDRs of the pod network the parsing pods call the app from (the cluster's pod CIDR, not the
+  # Service CIDR), e.g. "10.244.0.0/16". With parsing.enabled they are added to config.internalRoutesTrustedCidrs, so
+  # the API's /internal/ guard admits the parsing pods' paid-result calls in deny mode; without parsing they are not
+  # rendered. Deny mode with a trusted pod network also needs network policy on (networkPolicy.enabled or `hardened`)
+  # on a CNI that enforces it, and no networkPolicy.ingress rule open to every source on 3001. values-local.yaml sets it;
+  # the EKS presets do not (their 3001 rule admits every source, for the ALB).
+  podCidrs: ""
   # With network policy on (networkPolicy.enabled, or `hardened`) the parsing pods get a policy of their own:
   # ingress on `port` only from the application pods; egress to DNS, the key-value store they read their
   # configuration from, networkPolicy.appExternalEgress (an OCR provider's API) and networkPolicy.egress /

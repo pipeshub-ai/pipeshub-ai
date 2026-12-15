@@ -580,6 +580,16 @@ class Etcd3DistributedKeyValueStore(KeyValueStore[T], Generic[T]):
         """No-op: etcd's own watch above already notifies other processes."""
         return None
 
+    async def publish_heartbeat(self, key: str) -> None:
+        """A put, since only a write reaches the watch. Made only while this store watches every key: a watch of its
+        own keys alone would not carry it, and the role behind one may not write it."""
+        if not any(watch.add == "add_watch_prefix_callback" for watch in self._watches.values()):
+            return
+        try:
+            await self._run(lambda c: c.put(key, self._encode(time.time())))
+        except Exception as e:
+            raise ConnectionError(f"Failed to publish heartbeat: {e}") from e
+
     async def unsubscribe_changes(self, handle: object) -> None:
         if handle is None:
             return

@@ -513,6 +513,17 @@ describe('editing an agent', () => {
     expect(router.push).toHaveBeenCalledWith('/chat');
   });
 
+  it.each([403, 404])('says the agent is gone or no longer shared after a %s, with no retry', async (status) => {
+    agentsApi.getAgent.mockRejectedValue(apiFailure(status));
+    renderInTheme(<AgentBuilder agentKey="agent-1" />);
+
+    const alert = await screen.findByRole('alert');
+    expect(within(alert).getByText("This agent doesn't exist or you no longer have access")).toBeTruthy();
+    expect(within(alert).queryByText("Couldn't load this agent")).toBeNull();
+    expect(within(alert).queryByRole('button', { name: 'Try again' })).toBeNull();
+    expect(saveButton(/save draft/i)).toHaveProperty('disabled', true);
+  });
+
   it('loads the agent when the person retries after a failed load', async () => {
     const agent = agentDetail();
     agentsApi.getAgent.mockRejectedValueOnce(apiFailure(500)).mockResolvedValue({ agent });

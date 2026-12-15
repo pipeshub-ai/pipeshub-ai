@@ -111,7 +111,9 @@ SERVICE_REPINNED = {
     "DoclingService.health_check": "e116845d3e06f371",
     "_parse_task_done": "aebc5d2734270fc3",
 }
-SERVICE_ADDED = {"DoclingService"}  # imports, and DoclingService._preload_models (DOCLING_PRELOAD_MODELS; unset it returns at once)
+# Imports, DoclingService._preload_models (DOCLING_PRELOAD_MODELS; unset it returns at once),
+# and the parse route's service-token check (#7977): a dependency of the endpoint, ahead of the lane code it leaves alone.
+SERVICE_ADDED: set[str] = {"DoclingService", "require_parse_token"}
 
 
 def _lazy_import_split(modified: set[str]) -> tuple[set[str], set[str]]:
