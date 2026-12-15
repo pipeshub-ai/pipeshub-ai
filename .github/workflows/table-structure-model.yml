@@ -64,12 +64,12 @@ jobs:
           path: ${{ env.HF_HOME }}
           key: table-structure-weights-v2.3.0
 
+      # The path is written to GITHUB_OUTPUT from Python, not taken from stdout: importing the app logs to stdout.
       - name: Fetch the model weights
         id: weights
         run: |
           for attempt in 1 2 3 4; do
-            if path=$(python3 -c "from app.services.docling.table_structure import MODEL_REPO, MODEL_REVISION; from huggingface_hub import snapshot_download; print(snapshot_download(repo_id=MODEL_REPO, revision=MODEL_REVISION, allow_patterns=['model_artifacts/tableformer/*']))"); then
-              echo "path=$path" >> "$GITHUB_OUTPUT"
+            if python3 -c "import os; from app.services.docling.table_structure import MODEL_REPO, MODEL_REVISION; from huggingface_hub import snapshot_download; path = snapshot_download(repo_id=MODEL_REPO, revision=MODEL_REVISION, allow_patterns=['model_artifacts/tableformer/*']); open(os.environ['GITHUB_OUTPUT'], 'a').write(f'path={path}\\n')"; then
               exit 0
             fi
             echo "attempt $attempt failed; retrying" >&2

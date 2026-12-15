@@ -11,7 +11,7 @@ import numpy as np
 
 from app.modules.parsers.pdf import table_hybrid_flow as flow
 from app.services.docling.table_structure_schema import ModelInfo, config_hash
-from app.services.resource_governor.gate import AdmissionGate
+from app.services.resource_governor.gate import AdmissionGate, Permit
 from app.services.resource_governor.models import Limits, Pool
 from app.services.resource_governor.registry import LimitRegistry
 
@@ -26,11 +26,11 @@ class CountingGate(AdmissionGate):
         super().__init__(Pool.HEAVY_PARSE, LimitRegistry(Limits(values=dict.fromkeys(Pool, limit))))
         self.acquires: list[int] = []
 
-    async def acquire(self, cost: int = 1, timeout: float | None = None, **kw) -> bool:
-        ok = await super().acquire(cost=cost, timeout=timeout, **kw)
-        if ok:
+    async def acquire(self, cost: int = 1, timeout: float | None = None, **kw) -> Permit | None:
+        permit = await super().acquire(cost=cost, timeout=timeout, **kw)
+        if permit is not None:
             self.acquires.append(cost)
-        return ok
+        return permit
 
 
 class FakeGovernor:
