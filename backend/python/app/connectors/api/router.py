@@ -1837,15 +1837,20 @@ def _saved_sync_values(config: object) -> dict[str, Any]:
     return copy.deepcopy(values) if isinstance(values, dict) else {}
 
 
-def _require_valid_auth_config(connector_type: str, auth_config: dict[str, Any], *, scope: object = None) -> None:
+def _require_valid_auth_config(
+    connector_type: str, auth_config: dict[str, Any], *, scope: object = None, auth_type: object = None,
+) -> None:
     """400 when the connector rejects the auth settings a save would store.
 
     ``scope`` is the instance's, from the server's record or the validated create request,
     never a field of the settings: it decides which addresses the settings may name. None
-    gets the strict rule."""
+    gets the strict rule. ``auth_type`` is the one the instance gets (the create request's),
+    never a field of the settings: it picks which checks run."""
     connector_cls = ConnectorFactory.get_connector_class(connector_type.replace(" ", ""))
     if connector_cls is None:
         return
+    if isinstance(auth_type, str) and auth_type.strip():
+        auth_config = {**auth_config, "authType": auth_type}
     problems = connector_cls.auth_config_problems(auth_config, public_only=public_only_for_scope(scope))
     if problems:
         raise HTTPException(status_code=HttpStatusCode.BAD_REQUEST.value, detail=problems[0])
@@ -6004,7 +6009,7 @@ async def create_connector_instance(
             )
 
         if config and isinstance(config.get(OAuthConfigKeys.AUTH), dict):
-            _require_valid_auth_config(connector_type, config[OAuthConfigKeys.AUTH], scope=scope)
+            _require_valid_auth_config(connector_type, config[OAuthConfigKeys.AUTH], scope=scope, auth_type=selected_auth_type)
         # Before the instance exists, so a refused save leaves nothing behind.
         # The auth type the instance gets is the body's, not a field of its auth section.
         create_auth = _auth_section(config)
