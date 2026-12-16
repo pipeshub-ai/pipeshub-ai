@@ -568,10 +568,8 @@ jobs:
         run: |
           PG_PORT="$("$GITHUB_WORKSPACE/scripts/ensure_pg_cluster.sh" "${{ matrix.pg }}")"
           eval "$(PG_ADMIN_URL="postgresql://postgres@127.0.0.1:${PG_PORT}/postgres" PREPARE_PG_PYTHON="$RUNNER_TEMP/migrate-venv/bin/python" "$GITHUB_WORKSPACE/scripts/prepare_pg_test_db.sh")"
-          # The boot resume claim's long outages (marker resume_gate, a few minutes each) run on the nightly schedule and by hand only.
-          sel=chaos
-          if [ "$GITHUB_EVENT_NAME" = pull_request ]; then sel="chaos and not resume_gate"; fi
-          args=(tests/integration/pg_runtime -m "$sel" -p no:cacheprovider)
+          # (The boot resume claim's failover and slow-server tests are chaos tests too; they run in the resume-faults job.)
+          args=(tests/integration/pg_runtime -m chaos --ignore=tests/integration/pg_runtime/test_resume_claim_pg_faults.py -p no:cacheprovider)
           python "$GITHUB_WORKSPACE/scripts/assert_no_skips.py" --collect "$RUNNER_TEMP/py-chaos.collected" "${args[@]}"
           python -m pytest "${args[@]}" --timeout=600 --junitxml="$RUNNER_TEMP/py-chaos-junit.xml"
 
@@ -580,6 +578,67 @@ jobs:
         run: |
           python3 scripts/assert_no_skips.py "$RUNNER_TEMP/py-fault-junit.xml" "$RUNNER_TEMP/py-chaos-junit.xml" \
             --collected "$RUNNER_TEMP/py-fault.collected" --collected "$RUNNER_TEMP/py-chaos.collected"
+
+  # The boot resume claim on PostgreSQL when the server fails or is slow (tests/integration/pg_runtime/test_resume_claim_pg_faults.py):
+  # every connection dropped for 5 to 120 s, double outages, a server that answers late. A job of its own, in two parts, so neither the
+  # faults job above nor this one is held to the other's length. Measured on a pull request (PostgreSQL 18): the outage part about 8
+  # minutes of pytest, the slow-server part about 7, each with about 8 minutes of setup, against a 30 minute limit. The legs marked
+  # resume_gate (60 and 120 s, 10 s + 0.5 s + 10 s, the other slow-server legs) run on the nightly schedule and by hand, on both versions.
+  resume-faults:
+    if: >-
+      github.event_name != 'pull_request' ||
+      (github.event.action == 'labeled' && contains(fromJSON('["ci:full","ci:db"]'), github.event.label.name)) ||
+      (github.event.action != 'labeled' && (contains(github.event.pull_request.labels.*.name, 'ci:full') || contains(github.event.pull_request.labels.*.name, 'ci:db')) &&
+       (github.event.action != 'unlabeled' || contains(fromJSON('["ci:full","ci:db"]'), github.event.label.name)))
+    runs-on: ubuntu-latest
+    timeout-minutes: ${{ github.event_name == 'pull_request' && 30 || 60 }}
+    strategy:
+      fail-fast: false
+      matrix:
+        pg: ${{ fromJSON(github.event_name == 'pull_request' && '["18"]' || '["17","18"]') }}
+        part: [outages, slow-server]
+    env:
+      CI: 'true'
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+
+      - name: Set up Python
+        uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        with:
+          python-version: '3.12'
+
+      - name: Install PostgreSQL ${{ matrix.pg }}
+        run: |
+          sudo install -d /usr/share/postgresql-common/pgdg
+          sudo curl -fsSL --retry 5 --retry-all-errors --retry-delay 3 -o /usr/share/postgresql-common/pgdg/apt.postgresql.org.asc https://www.postgresql.org/media/keys/ACCC4CF8.asc
+          echo "deb [signed-by=/usr/share/postgresql-common/pgdg/apt.postgresql.org.asc] https://apt.postgresql.org/pub/repos/apt $(lsb_release -cs)-pgdg main" | sudo tee /etc/apt/sources.list.d/pgdg.list
+          sudo apt-get update -qq -o Acquire::Retries=5
+          sudo apt-get install -y -qq -o Acquire::Retries=5 "postgresql-${{ matrix.pg }}" "postgresql-${{ matrix.pg }}-pgvector"
+          sudo systemctl stop postgresql || true
+
+      - name: Install the migration tool and the Python dependencies
+        run: |
+          python -m venv "$RUNNER_TEMP/migrate-venv"
+          "$RUNNER_TEMP/migrate-venv/bin/pip" install --require-hashes --no-deps -r backend/db/requirements.lock
+          cd backend/python
+          requirements/install.sh dev --project . --editable
+
+      - name: Resume claim failover and slow-server tests (${{ matrix.part }})
+        working-directory: backend/python
+        run: |
+          PG_PORT="$("$GITHUB_WORKSPACE/scripts/ensure_pg_cluster.sh" "${{ matrix.pg }}")"
+          eval "$(PG_ADMIN_URL="postgresql://postgres@127.0.0.1:${PG_PORT}/postgres" PREPARE_PG_PYTHON="$RUNNER_TEMP/migrate-venv/bin/python" "$GITHUB_WORKSPACE/scripts/prepare_pg_test_db.sh")"
+          # the long legs (marker resume_gate) run on the nightly schedule and by hand only
+          marks="chaos"
+          if [ "$GITHUB_EVENT_NAME" = pull_request ]; then marks="chaos and not resume_gate"; fi
+          if [ "${{ matrix.part }}" = slow-server ]; then sel="slow"; else sel="not slow"; fi
+          args=(tests/integration/pg_runtime/test_resume_claim_pg_faults.py -m "$marks" -k "$sel" -p no:cacheprovider)
+          python "$GITHUB_WORKSPACE/scripts/assert_no_skips.py" --collect "$RUNNER_TEMP/py-resume-faults.collected" "${args[@]}"
+          python -m pytest "${args[@]}" --timeout=1500 --durations=10 --junitxml="$RUNNER_TEMP/py-resume-faults-junit.xml"
+          python3 "$GITHUB_WORKSPACE/scripts/assert_no_skips.py" "$RUNNER_TEMP/py-resume-faults-junit.xml" --collected "$RUNNER_TEMP/py-resume-faults.collected"
 
   node:
     if: >-

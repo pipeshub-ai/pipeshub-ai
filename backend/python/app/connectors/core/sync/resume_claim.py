@@ -805,6 +805,16 @@ class PgResumeClaimStore(ResumeClaimStore):
     def _lock_name(self, connector_id: str) -> str:
         return f"resume:{connector_id}"
 
+    @contextlib.asynccontextmanager
+    async def _locked(self, connector_id: str) -> AsyncIterator[Any]:
+        """One transaction under the connector's advisory lock. A wait for it that runs out (55P03) is contention with a peer's
+        claim of the same connector, asked again by the call (``_busy``), so the runtime logs it at DEBUG, not as a failure."""
+        from app.utils.db_query_log import expecting
+
+        with expecting("55P03"):
+            async with self._state.locked(self._lock_name(connector_id), lock_timeout_ms=int(_CALL_SECONDS * 1000)) as tx:
+                yield tx
+
     async def claim(self, connector_id: str, token: str, owed_since_ms: int) -> Claim:
         """Claim under the connector's advisory lock, the one a finish takes too: a finish that finds the lease lapsed
         cannot write its marker between this claim winning the lease and deciding to start."""
@@ -822,7 +832,7 @@ class PgResumeClaimStore(ResumeClaimStore):
         from app.services.pg_state import _ACQUIRE, LOCK_PREFIX
 
         lease, done = self._pg_keys(connector_id)
-        async with self._state.locked(self._lock_name(connector_id), lock_timeout_ms=int(_CALL_SECONDS * 1000)) as tx:
+        async with self._locked(connector_id) as tx:
             raw = await tx.get("flag:" + done)
             marker = int(raw) if raw else None
             if marker is not None and owed_since_ms <= marker:
@@ -857,7 +867,7 @@ class PgResumeClaimStore(ResumeClaimStore):
             renewed = bool(await self._state.lock_renew(lease, token, self.lease_seconds))
             return Renewal.OK if renewed else Renewal.GONE
         # The start fence: under the lock a finish takes, so no marker is written between the check and the answer.
-        async with self._state.locked(self._lock_name(connector_id), lock_timeout_ms=int(_CALL_SECONDS * 1000)) as tx:
+        async with self._locked(connector_id) as tx:
             raw = await tx.get("flag:" + done)
             renewed = bool(await tx.lock_renew(lease, token, self.lease_seconds))
         if not renewed:
@@ -885,7 +895,7 @@ class PgResumeClaimStore(ResumeClaimStore):
         from app.services.pg_state import LOCK_PREFIX, WINDOW_PREFIX
 
         lease, done = self._pg_keys(connector_id)
-        async with self._state.locked(self._lock_name(connector_id), lock_timeout_ms=int(_CALL_SECONDS * 1000)) as tx:
+        async with self._locked(connector_id) as tx:
             held = await tx.fetchval(_PG_LOCK_LEASE, LOCK_PREFIX + lease, token)
             if held:
                 if started:

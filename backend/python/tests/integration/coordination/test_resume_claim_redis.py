@@ -742,6 +742,8 @@ async def test_a_lease_shorter_than_the_queue_does_not_lapse_under_a_slow_store(
         ("60s-at-35s", [(35.0, 60.0)]),
         ("120s-at-35s", [(35.0, 120.0)]),
         ("30s+5s+30s", [(35.0, 30.0), (5.0, 30.0)]),
+        # a gap the probe (every 5 s) sees: the second outage is parked as a new one, not given up on
+        ("30s+12s+30s", [(35.0, 30.0), (12.0, 30.0)]),
         ("10s+0.5s+10s", [(35.0, 10.0), (0.5, 10.0)]),
         ("45s+5s+45s", [(35.0, 45.0), (5.0, 45.0)]),
     ],

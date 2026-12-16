@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import time
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
@@ -367,3 +368,85 @@ class TestATakeoverWithNoSnapshotOfTheHolder:
         assert await claim.wait_for_takeover("c1", resume, owed_since_ms=OWED_ALWAYS) is False
         assert events[0] == "sleep", events
         assert events[:3] == ["sleep", "read", "claim"]
+
+
+class TestEachOutageIsItsOwn:
+    """What a store that answers and fails again, or answers with one blip, may not carry over from the outage before."""
+
+    @staticmethod
+    def _flaky_store(answers: dict) -> ResumeClaimStore:
+        client = MagicMock()
+        client.register_script = lambda _lua: AsyncMock()
+
+        async def probe(*_a: object, **_k: object) -> bool:
+            if not answers["up"]:
+                raise ConnectionError("down")
+            return True
+
+        client.set = probe
+        return ResumeClaimStore(_LOG, client, "")
+
+    async def test_the_wait_is_counted_from_each_trip_not_from_the_first_of_the_boot(self) -> None:
+        answers = {"up": False}
+        store = self._flaky_store(answers)
+        store.park_max_seconds = 1.0
+        with patch.object(rc, "_PROBE_EVERY_SECONDS", 0.02):
+            store._park()
+            answers["up"] = True
+            assert await asyncio.wait_for(store.wait_recovered(), 3) is True
+            await asyncio.sleep(1.2)  # longer than the whole wait: a deadline kept from the first trip is over by now
+            answers["up"] = False
+            store._park()
+            await asyncio.sleep(0.3)
+            assert store.tripped and not store.gave_up, "the second outage has its own wait"
+            answers["up"] = True
+            assert await asyncio.wait_for(store.wait_recovered(), 3) is True
+        await store.close()
+
+    async def test_a_store_that_answers_has_its_error_count_cleared(self) -> None:
+        """One failure after an answer is the first of three, not the third: the count the outage left is gone."""
+        answers = {"up": False}
+        store = self._flaky_store(answers)
+        with patch.object(rc, "_PROBE_EVERY_SECONDS", 0.02):
+            for i in range(3):
+                store._trip("claim", ConnectionError(f"down {i}"), started=time.monotonic() + i)
+            assert store.tripped
+            answers["up"] = True
+            assert await asyncio.wait_for(store.wait_recovered(), 3) is True
+        assert not store.tripped and store._errors == 0
+        store._trip("claim", ConnectionError("one blip"), started=time.monotonic() + 10)
+        assert not store.tripped, "a single error after an answer must not shut the store again"
+        await store.close()
+
+    async def test_the_budget_for_asking_a_claim_again_counts_from_the_answer(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        """A claim parked for longer than the budget for asking again is still asked again when the store answers with one
+        blip, not handed back as UNRESOLVED (nothing started, the connector left to a waiter)."""
+        now = {"t": 1000.0}
+        monkeypatch.setattr(rc, "_clock", lambda: now["t"])
+        monkeypatch.setattr(rc, "_REASK_PAUSES", (0.0,))
+        store = self._flaky_store({"up": True})
+        claim = ResumeClaim(_LOG, store)
+        replies = iter([Claim.ERROR, Claim.ACQUIRED])
+
+        async def claim_once(*_a: object, **_k: object) -> Claim:
+            return next(replies)
+
+        async def nothing(*_a: object, **_k: object) -> None:
+            return None
+
+        store.claim = claim_once  # type: ignore[method-assign]
+        store.finish = nothing  # type: ignore[method-assign]
+        store.done_marker = nothing  # type: ignore[method-assign]
+        store._park()
+        task = asyncio.create_task(claim.decide("c1"))
+        await settle(asyncio.sleep(0.05))
+        assert not task.done(), "parked"
+        now["t"] += 10_000  # far past the budget for asking again
+        store._tripped = False
+        assert store._recovered is not None
+        store._recovered.set()
+        outcome, handle = await asyncio.wait_for(task, 5)
+        assert outcome is Claim.ACQUIRED and handle is not None
+        if handle.heartbeat is not None:
+            handle.heartbeat.cancel()
+        await store.close()
