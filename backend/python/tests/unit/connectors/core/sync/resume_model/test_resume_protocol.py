@@ -224,6 +224,7 @@ def test_a_call_queued_when_the_store_is_shut_fails_at_once_and_uncounted() -> N
         t0 = asyncio.get_running_loop().time()
         with pytest.raises(StoreUnavailable) as e:
             await store.claim("c2", "t2", 0)
+        # wall-clock-ok: the loop is virtual (tests.support.resume_world.VLoop); these are virtual seconds
         assert e.value.shut and asyncio.get_running_loop().time() - t0 < 1
         await store.close()
 
