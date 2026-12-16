@@ -60,6 +60,7 @@ BAKED_MODELS_ADDED = {
     # warm-up through ``_pdf_converter``. Unset, none of it runs and ``models_state`` is only read by ``/health``.
     "PRELOAD_ENV", "PRELOAD_SECONDS_ENV", "DEFAULT_PRELOAD_SECONDS", "preload_enabled", "preload_seconds",
     "docling_worker_count", "is_out_of_memory", "_START_ID", "_models_ready", "models_state", "_pdf_pipeline_initialized", "warm_up_pdf_models",
+    "pdfs_convert_in_worker_processes",  # the preload is skipped when PDFs convert in the spawned pool
     # LOCAL_DOCLING_RECYCLED (the parsing role sets it): the setting, the on-demand reap and the conversion in an idle-exiting worker.
     "RECYCLED_ENV", "recycled_local_docling", "reap_recycled_docling_workers", "_convert_recycled",
     "_recycled_default", "enable_recycled_conversions", "recycled_conversions_enabled",

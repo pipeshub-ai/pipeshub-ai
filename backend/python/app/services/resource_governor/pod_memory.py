@@ -162,7 +162,16 @@ class FallbackDeclined(Exception):
     nothing, so the fallback does not run (a 429 here would be one that never clears)."""
 
 
+class PodMemoryTooSmall(Exception):
+    """Even a freshly started pod of this size cannot hold the parser about to run: the route answers 422."""
+
+    def __init__(self, refusal: NeverFits) -> None:
+        super().__init__("the pod is too small for this parse")
+        self.refusal = refusal
+
+
 _fallback_memory: contextvars.ContextVar[object | None] = contextvars.ContextVar("pod_memory_fallback", default=None)
+_text_route_price: contextvars.ContextVar[object | None] = contextvars.ContextVar("pod_memory_text_route", default=None)
 
 
 def bind_fallback_memory(extend: object | None) -> contextvars.Token:
@@ -185,6 +194,30 @@ async def request_fallback_memory(extra_bytes: int) -> None:
     refusal = await extend(extra_bytes)  # type: ignore[operator]
     if isinstance(refusal, FallbackDeclined):
         raise refusal
+    if refusal is not None:
+        raise PodMemoryFull(refusal.needed_bytes, refusal.occupied_bytes, refusal.limit_bytes)
+
+
+def bind_text_route_price(check: object | None) -> contextvars.Token:
+    """The route binds ``async check() -> Full | NeverFits | None`` for a PDF admitted on its OCR look."""
+    return _text_route_price.set(check)
+
+
+def unbind_text_route_price(token: contextvars.Token) -> None:
+    with contextlib.suppress(ValueError):
+        _text_route_price.reset(token)
+
+
+async def request_text_route_price() -> None:
+    """Called by the PDF parser when OCR declines (no model that reads images, or private mode) and the text route runs
+    instead: the price admission took as unmeasured is decided again as the measured price it is, so the pod refuses the
+    text parse as it would have refused the file (``PodMemoryFull``, ``PodMemoryTooSmall``). Nothing bound: no check."""
+    check = _text_route_price.get()
+    if check is None:
+        return
+    refusal = await check()  # type: ignore[operator]
+    if isinstance(refusal, NeverFits):
+        raise PodMemoryTooSmall(refusal)
     if refusal is not None:
         raise PodMemoryFull(refusal.needed_bytes, refusal.occupied_bytes, refusal.limit_bytes)
 
@@ -412,9 +445,10 @@ class PodMemoryGuard:
     ) -> Admission:
         """*pdf_route* is the text route the resolved PDF parser will take (``pod_footprint.PDF_ROUTE_*``), when known.
 
-        *needs_ocr* says the parser's look sent the PDF to OCR. The file is priced by its text route, which is what runs
-        when no model can read images, but the price is never measured: OCR may run instead, and its path has no row. So
-        the file is admitted when the pod is alone, waits beside other parses, and is never ``NeverFits``.
+        *needs_ocr* says the parser's look sent the PDF to OCR. The file is priced by its text route, but the price is not
+        taken as measured: OCR may run instead, and its path has no row. So the file is admitted when the pod is alone,
+        waits beside other parses, and is never ``NeverFits`` here. When OCR then declines and the text route runs, the
+        parser asks ``price_text_route`` to decide that price as measured before the text parse starts.
         """
         if self.mode is Mode.OFF:
             return None
@@ -608,6 +642,35 @@ class PodMemoryGuard:
             self._waiting = None
             return False
         return now - held[1] >= WAITER_AFTER_SECONDS
+
+    async def price_text_route(
+        self, ticket: Ticket, reader: str | None, size_bytes: int, pages: int | None, pdf_route: str | None,
+    ) -> Full | NeverFits | None:
+        """A PDF admitted on its OCR look (unmeasured) runs its text route after all. That route's price is decided
+        again, measured when ``Footprint.measured`` says so, with this ticket's bytes given up first: a pod that could
+        not hold the file on that route refuses it as ``admit`` would have. Admitted, the ticket keeps the bytes; refused,
+        it holds none."""
+        if self.mode is not Mode.ENFORCE or not self._footprint.measured(reader, size_bytes, pages, pdf_route):
+            return None
+        with self._lock:
+            if ticket._released:
+                return None
+            held = ticket.nbytes
+            self._tickets = max(0, self._tickets - held)
+            ticket.nbytes = 0
+            self._generation += 1
+        async with self._admit_lock:
+            decision = await self._decide(held, measured=True, key=ticket.key)
+        if isinstance(decision, Ticket):
+            with self._lock:
+                if ticket._released:  # the parse ended meanwhile: nothing would give these bytes back
+                    self._tickets = max(0, self._tickets - decision.nbytes)
+                    self._generation += 1
+                else:
+                    ticket.nbytes = decision.nbytes
+            return None
+        self.refused["full" if isinstance(decision, Full) else "never_fits"] += 1
+        return decision
 
     def _issue(self, footprint: int, key: object = None) -> Ticket:
         self._busy_since = None  # a conversion that began after our own parse did is not the one that has run for ten minutes

@@ -120,10 +120,13 @@ from app.services.resource_governor.pod_memory import (
     NeverFits,
     PodMemoryFull,
     PodMemoryGuard,
+    PodMemoryTooSmall,
     Ticket,
     UnguardedParse,
     bind_fallback_memory,
+    bind_text_route_price,
     unbind_fallback_memory,
+    unbind_text_route_price,
 )
 from app.services.resource_governor.policy import INDEX_LIGHT_WORKING_SET_GB
 from app.utils.error_class import already_logged, classify_error, level_for, log_failure
@@ -195,7 +198,7 @@ class _StageDeadlineExceeded(Exception):
 # Verdicts, stops and waits that say nothing about the file's content (a pod with no memory now answers 429).
 _NOT_A_REJECTION = (
     PasswordProtectedError, MultimodalModelNotConfiguredError, RecordGone, DoclingNotServing, LaneWaitTimeout,
-    PodMemoryFull,
+    PodMemoryFull, PodMemoryTooSmall,
 )
 
 
@@ -339,7 +342,7 @@ class _PdfPricing(NamedTuple):
     pages: int | None = None
     route: str | None = None
     token: Token | None = None
-    needs_ocr: bool = False  # the look sent it to OCR: priced by its text route, never as a measured price
+    needs_ocr: bool = False  # the look sent it to OCR: priced by its text route, measured only once that route runs
     password_error: PasswordProtectedError | None = None  # the look's verdict: the request answers PASSWORD_REQUIRED, nothing is priced or parsed
     timed_out: bool = False  # the look outlived the stage deadline: the request answers 504
 
@@ -355,7 +358,7 @@ async def _pdf_pricing(
     anyway: observe mode does nothing base does not. The look counts against the stage deadline (*deadline_s*), as it
     did inside the parse. Nothing is priced when the guard is off, the file is not a PDF, or the parser does not say
     (the footprint's default route applies). A PDF the look sends to OCR carries ``needs_ocr``: it keeps its text
-    route's price (the route it takes when no model can read images), and the guard never treats that price as measured.
+    route's price, which the guard takes as measured only when OCR declines and that route runs.
     """
     if guard.mode is Mode.OFF or fmt != "pdf":
         return _PdfPricing()
@@ -679,6 +682,7 @@ async def _parse_file(
     covers = set_permit_covers() if tier is ParseTier.HEAVY else None
     memory_ticket: Ticket | None = None
     fallback_token = None
+    text_route_token = None
     unguarded_parse: UnguardedParse | None = None
     worker_priced_token = None
     look_token = None
@@ -709,6 +713,12 @@ async def _parse_file(
             if isinstance(admission, Ticket):
                 memory_ticket = admission
                 fallback_token = bind_fallback_memory(lambda extra, held=admission: guard.extend(held, extra))
+                if pricing.needs_ocr:
+                    text_route_token = bind_text_route_price(
+                        lambda held=admission, pages=pricing.pages, route=pricing.route: guard.price_text_route(
+                            held, fmt, len(content), pages, route,
+                        ),
+                    )
                 if prices_recycled_worker(fmt):
                     worker_priced_token = mark_worker_priced()
             elif isinstance(admission, Full):
@@ -883,6 +893,8 @@ async def _parse_file(
             # The fallback parser (after Docling failed) found no memory beside what is resident: wait, like any full pod.
             _count_pool_rejection(pool, "pod_memory")
             return _pod_full_response(refused.full)
+        except PodMemoryTooSmall as refused:
+            return _pod_too_small_response(refused.refusal)
         except LaneWaitTimeout:
             # A local conversion found no CPU lane in time: retryable, like a full gate.
             logger.warning("Parse deferred: record='%s' waited too long for a CPU lane", record_name)
@@ -992,6 +1004,8 @@ async def _parse_file(
         def release_admission() -> None:
             if fallback_token is not None:
                 unbind_fallback_memory(fallback_token)
+            if text_route_token is not None:
+                unbind_text_route_price(text_route_token)
             if worker_priced_token is not None:
                 unmark_worker_priced(worker_priced_token)
             if memory_ticket is not None:

@@ -238,7 +238,8 @@ class _Recorded:
 
 def _pdf_route_app(monkeypatch: pytest.MonkeyPatch, mode: Mode, provider: str, pdfplumber: bool,
                    plumber_pages: int | None, pdfium_pages: object, docling_leg: object | None = None,
-                   limit_mib: int = 8192, needs_ocr: bool = False) -> tuple[object, list, list, list]:
+                   limit_mib: int = 8192, needs_ocr: bool = False,
+                   ocr_leg: object | None = None) -> tuple[object, list, list, list]:
     """The real route and a real SmartPDFParser. pdfplumber's look returns *plumber_pages*; pdfium (a second counter, if
     the route still used one) returns or raises *pdfium_pages*. Returns the app, what the guard was asked, what ran, and
     how many looks were taken."""
@@ -256,7 +257,7 @@ def _pdf_route_app(monkeypatch: pytest.MonkeyPatch, mode: Mode, provider: str, p
     monkeypatch.setattr(parsing_route, "get_pdf_page_count", pdfium, raising=False)
     ran: list[str] = []
     docling = docling_leg if docling_leg is not None else _Recorded("docling", ran)
-    pool, ocr = _Recorded("pool", ran), _Recorded("ocr", ran)
+    pool, ocr = _Recorded("pool", ran), ocr_leg if ocr_leg is not None else _Recorded("ocr", ran)
     if provider == "docling":
         parser = SmartPDFParser(docling, ocr)
     elif pdfplumber:
@@ -331,6 +332,93 @@ def test_a_scanned_pdf_is_never_refused_for_good_by_its_text_routes_measured_pri
     assert r.status_code == status and legs == ran and asked == [(10, "docling")]
     if status == 422:
         assert r.json()["error"]["code"] == ParseErrorCode.POD_MEMORY_TOO_SMALL.value
+    assert guard.stats()["in_flight_bytes"] == 0 and _in_use(app) == 0
+
+
+class _OcrDeclines:
+    """The OCR leg when no model can read images (or the org is in a private mode): the parser falls back to text."""
+
+    def __init__(self, ran: list[str], declined: Exception) -> None:
+        self.ran, self.declined = ran, declined
+
+    async def parse(self, content: bytes, record_name: str, config: object) -> object:
+        self.ran.append("ocr")
+        raise self.declined
+
+
+def _declines(kind: str) -> Exception:
+    from app.exceptions.indexing_exceptions import MultimodalModelNotConfiguredError
+    from app.services.parsing.providers.ocr_parser import OcrRefusedInPrivateModeError
+
+    return OcrRefusedInPrivateModeError() if kind == "private" else MultimodalModelNotConfiguredError("no model")
+
+
+@pytest.mark.parametrize("declined", ["no_model", "private"])
+def test_a_pdf_whose_ocr_declines_is_refused_for_good_when_its_text_route_never_fits(
+    monkeypatch: pytest.MonkeyPatch, declined: str,
+) -> None:
+    """The OCR look admitted the file unpriced; OCR then declines and the text route runs. Its measured price does not fit
+    even a fresh 1500 MiB pod, so the text parser never starts and the answer is the same 422 a text PDF gets."""
+    ran: list[str] = []
+    app, asked, legs, _ = _pdf_route_app(monkeypatch, Mode.ENFORCE, "default", False, 10, 10, limit_mib=1500,
+                                         needs_ocr=True, ocr_leg=_OcrDeclines(ran, _declines(declined)))
+    guard = app.state.pod_memory
+    with TestClient(app) as client:
+        r = _post(client)
+    assert r.status_code == 422 and r.json()["error"]["code"] == ParseErrorCode.POD_MEMORY_TOO_SMALL.value
+    assert ran == ["ocr"] and legs == [] and asked == [(10, "docling")]
+    assert guard.stats()["refused"]["never_fits"] == 1
+    assert guard.stats()["in_flight_bytes"] == 0 and _in_use(app) == 0
+
+
+def test_a_pdf_whose_ocr_declines_waits_on_a_pod_full_of_leftovers_like_a_text_pdf(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A quiet pod that holds only leftovers: a fresh pod would hold the text route's measured price, this one does not
+    yet. The unpriced OCR look is admitted alone; once OCR declines, the text route gets a text PDF's answer: 429 (a
+    measured price is given five minutes of refusals before the pod is taken as it is)."""
+    ran: list[str] = []
+    app, _, legs, _ = _pdf_route_app(monkeypatch, Mode.ENFORCE, "default", False, 10, 10, limit_mib=4096,
+                                     needs_ocr=True, ocr_leg=_OcrDeclines(ran, _declines("no_model")))
+    guard = app.state.pod_memory
+    guard._view.used = 3500 * MIB
+    with TestClient(app) as client:
+        r = _post(client)
+    assert r.status_code == 429 and r.json()["error"]["details"]["reason"] == "pod_memory"
+    assert ran == ["ocr"] and legs == []
+    assert guard.stats()["admitted_alone"]["unpriced"] == 1 and guard.stats()["refused"]["full"] == 1
+    assert guard.stats()["in_flight_bytes"] == 0 and _in_use(app) == 0
+
+
+def test_a_pdf_whose_ocr_declines_reads_its_text_when_the_pod_holds_the_text_route(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from app.services.parsing.interface import ParseResult
+
+    ran: list[str] = []
+    legs: list[str] = []
+
+    class _TextLayer:
+        async def parse(self, content: bytes, record_name: str, config: object) -> ParseResult:
+            legs.append("docling")
+            return ParseResult(raw_document='{"texts": [{"text": "the text layer"}]}')
+
+    app, _, _, _ = _pdf_route_app(monkeypatch, Mode.ENFORCE, "default", False, 10, 10, docling_leg=_TextLayer(),
+                                  needs_ocr=True, ocr_leg=_OcrDeclines(ran, _declines("no_model")))
+    guard = app.state.pod_memory
+    held: list[int] = []
+    original = guard.price_text_route
+
+    async def spy(ticket, *args):  # noqa: ANN202
+        refusal = await original(ticket, *args)
+        held.append(ticket.nbytes)
+        return refusal
+
+    guard.price_text_route = spy  # type: ignore[method-assign]
+    with TestClient(app) as client:
+        r = _post(client)
+    assert r.status_code == 200 and ran == ["ocr"] and legs == ["docling"]
+    assert held == [PDF_FOOTPRINT]  # the text parse runs on a ticket that carries its price
     assert guard.stats()["in_flight_bytes"] == 0 and _in_use(app) == 0
 
 

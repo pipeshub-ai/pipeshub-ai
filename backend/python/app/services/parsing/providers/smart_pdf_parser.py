@@ -45,6 +45,7 @@ from app.services.resource_governor.pod_footprint import (
 from app.services.resource_governor.pod_memory import (
     FallbackDeclined,
     request_fallback_memory,
+    request_text_route_price,
 )
 from app.utils.logging_fields import log_event
 
@@ -272,6 +273,8 @@ class SmartPDFParser:
             "images is set up. Reading its text layer instead; text only in images is left out.",
             record_name,
         )
+        # Admission priced the OCR look as unmeasured; the text route that runs now is held to its measured price.
+        await request_text_route_price()
         # A text parser that fails keeps its own error: a timeout or a crash is
         # not a missing model, and must stay retryable.
         result = await self._parse_text(content, record_name, config, page_count, ocr_fallback=False)
