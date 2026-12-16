@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 from typing import Any, cast
 
 from pydantic import BaseModel
@@ -14,6 +15,9 @@ UNKNOWN_TOOL_ERROR_PREFIX = "Unknown tool:"
 
 _PART_TYPES = (TextPart, ImagePart, ThinkingPart)
 
+# A lone surrogate cannot be encoded as UTF-8 or as canonical JSON (the journal), so it keeps json.dumps' escape.
+_SURROGATE = re.compile("[\ud800-\udfff]")
+
 
 def content_to_json(content: Any) -> str:
     """Serialize tool-result content to a JSON string.
@@ -23,9 +27,10 @@ def content_to_json(content: Any) -> str:
     if isinstance(content, BaseModel):
         return content.model_dump_json()
     try:
-        return json.dumps(content, ensure_ascii=False)
+        text = json.dumps(content, ensure_ascii=False)
     except (TypeError, ValueError):
         return str(content)
+    return _SURROGATE.sub(lambda m: f"\\u{ord(m.group()):04x}", text)
 
 
 def tool_message_content(content: Any) -> str | list[Part]:

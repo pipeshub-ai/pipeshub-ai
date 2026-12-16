@@ -2,10 +2,13 @@
 
 from __future__ import annotations
 
+import json
 from typing import TYPE_CHECKING
 
 import pytest
 
+from harness_core.contracts.canonical_json import canonical_json
+from harness_core.kernel.core.tool_content import content_to_json, tool_message_content
 from harness_core.kernel.durable import ToolExecution
 
 from .support import World, reply, scripted
@@ -35,3 +38,21 @@ async def test_non_ascii_tool_result_reaches_the_model_unchanged(shape: str) -> 
     seen = [m for call in model.requests for m in call.messages if m.role == "tool"]
     assert seen, "the model was never given the tool result"
     assert TEXT in seen[-1].text, ascii(seen[-1].text)
+
+
+@pytest.mark.parametrize("content", [{"text": f"{TEXT} \ud800 end"}, [TEXT, "\udfff"]])
+def test_a_lone_surrogate_keeps_its_escape_so_the_tool_message_still_journals(content: JsonValue) -> None:
+    """A lone surrogate cannot be encoded as UTF-8 or canonical JSON, so only it keeps its ``\\u`` escape."""
+    shown = tool_message_content(content)
+    assert isinstance(shown, str)
+    canonical_json(shown)
+    shown.encode("utf-8")
+    assert "café" in shown and ("\\ud800" in shown or "\\udfff" in shown), ascii(shown)
+
+
+def test_content_to_json_round_trips_and_encodes() -> None:
+    for content in ({"text": f"{TEXT} \ud800 \udfff"}, [TEXT, "\udbff"], {"k\ud801": TEXT}):
+        dumped = content_to_json(content)
+        dumped.encode("utf-8")
+        assert json.loads(dumped) == content
+        assert "café" in dumped
