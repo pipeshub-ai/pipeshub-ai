@@ -21,7 +21,7 @@ LOG = logging.getLogger("round13")
 def _world_run(rows_patch: dict, *, boot_delay: float = 0.0, webhook: set | None = None, pods: int = 1, stagger: float = 0.0,
                users: dict | None = None, limit: float = 4000.0, n: int = 3, reply: float = 0.05, flagged: set | None = None,
                queued: set | None = None, no_stamp: set | None = None, alive: set | None = None, boot_reference: bool = False,
-               drain_flagged_without_time: bool = False):
+               leases_unreadable: bool = False):
     """Runs ``pods`` pods over ``n`` rows after the caller rewrote some of them. ``users``: id -> time a user sync is published.
     ``alive``: ids whose run is alive (holds a lease) from the start. Returns (runs per id, published per id)."""
 
@@ -47,6 +47,7 @@ def _world_run(rows_patch: dict, *, boot_delay: float = 0.0, webhook: set | None
             for cid, fields in rows_patch.items():
                 world.rows[cid].update({k: (v(now) if callable(v) else v) for k, v in fields.items()})
             world.make_rows = lambda: None
+            world.leases_unreadable = leases_unreadable
             for cid in alive or ():
                 world.running[cid] = asyncio.get_running_loop().time() - 4000
             world.start()
@@ -71,6 +72,16 @@ def test_a_run_killed_before_the_replacement_boots_is_resumed_whatever_its_heart
                                      "lastSyncStartedAtTimestamp": lambda now: now - (dead_for_s + 300) * 1000,
                                      "updatedAtTimestamp": lambda now: now - dead_for_s * 1000}})
     assert len(runs["c000"]) == 1, f"killed {dead_for_s} s before the boot: runs={runs['c000']} published={pub}"
+
+
+@pytest.mark.parametrize(("dead_for_s", "resumed"), [(60, 0), (600, 0), (1700, 0), (2100, 1)])
+def test_with_the_leases_unreadable_a_row_is_judged_by_its_heartbeat_and_never_resumed_while_it_may_be_live(dead_for_s, resumed) -> None:
+    """The coordinator's store cannot say who holds a lease: fail closed. A SYNCING row whose heartbeat is younger than the stale
+    window (30 minutes) may be a live run, so nothing is started (the stale repair frees it later); an older one is dead."""
+    runs, pub = _world_run({"c000": {"status": "SYNCING", "pendingResync": False,
+                                     "lastSyncStartedAtTimestamp": lambda now: now - (dead_for_s + 300) * 1000,
+                                     "updatedAtTimestamp": lambda now: now - dead_for_s * 1000}}, leases_unreadable=True)
+    assert len(runs["c000"]) == resumed, f"heartbeat {dead_for_s} s old, leases unreadable: runs={runs['c000']} published={pub}"
 
 
 def test_a_dead_run_that_started_inside_the_marker_window_is_resumed(monkeypatch) -> None:

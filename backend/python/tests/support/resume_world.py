@@ -126,6 +126,7 @@ class World:
         self.rows: dict[str, dict] = {}
         self.runs: dict[str, list[tuple[float, int]]] = collections.defaultdict(list)
         self.running: dict[str, float] = {}
+        self.leases_unreadable = False  # the coordinator's store is down: the sync leases cannot be read
         self.resync_after: set[str] = set()
         self.events: dict[str, collections.deque] = collections.defaultdict(collections.deque)
         self._busy: set[str] = set()
@@ -404,6 +405,8 @@ class World:
             self._world = world
 
         async def peek_many(self, connector_ids: Any) -> set[str]:  # noqa: ANN401
+            if self._world.leases_unreadable:
+                raise ConnectionError("the lease store is down")
             return {c for c in connector_ids if c in self._world.running}
 
     def _wall(self) -> float:
