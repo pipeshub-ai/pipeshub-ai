@@ -12,10 +12,13 @@ PIPESHUB_BLOCK_PRIVATE_ADDRESSES is off, never loopback, link-local or cloud met
 
 from __future__ import annotations
 
+import functools
+
 import aiohttp
 from azure.core.pipeline.transport import AioHttpTransport  # type: ignore
 
 from app.connectors.sources.web.address_guard import guarded_session_kwargs
+from app.sources.client.minio.minio import _check_proxied_hop
 from app.utils.url_fetcher import private_addresses_blocked
 
 
@@ -26,10 +29,19 @@ def guarded_transport(*, public_only: bool) -> AioHttpTransport:
     The session is created when the transport is built and closed with the SDK client
     (``session_owner=True``). Build it from a running event loop.
     """
+    kwargs = guarded_session_kwargs(
+        allow_private=not public_only and not private_addresses_blocked(), operator_hosts=not public_only,
+    )
+    if not public_only:
+        # A team client keeps HTTP(S)_PROXY, as azure-core's own transport does; the proxy, not
+        # the resolver, looks a proxied host up, so each hop's host is checked here (as MinIO's).
+        kwargs["trust_env"] = True
+        kwargs["middlewares"] = tuple(
+            functools.partial(_check_proxied_hop, public_only=False, guard=guard)
+            for guard in kwargs["middlewares"]  # type: ignore[attr-defined]
+        )
     session = aiohttp.ClientSession(  # type: ignore[arg-type]
-        **guarded_session_kwargs(
-            allow_private=not public_only and not private_addresses_blocked(), operator_hosts=not public_only,
-        ),
+        **kwargs,
         # As azure-core's own transport: the SDK decodes a gzip body itself.
         auto_decompress=False,
     )

@@ -28,6 +28,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import TYPE_CHECKING
 from unittest.mock import AsyncMock, MagicMock, patch
 
+import aiohttp
 import pytest
 from aiobotocore.config import AioConfig
 
@@ -494,6 +495,63 @@ class _Proxy:
     def close(self) -> None:
         self._server.shutdown()
         self._server.server_close()
+
+
+class TestAzureTeamBehindProxy:
+    """A team Azure client keeps HTTP(S)_PROXY, as azure-core's own transport does; each proxied
+    hop's host is still checked here, since the proxy, not the session's resolver, looks it up.
+    A personal client never sends a host to the proxy."""
+
+    @staticmethod
+    async def _get(public_only: bool, url: str) -> None:
+        from app.sources.client.azure.guarded_transport import guarded_transport
+
+        transport = guarded_transport(public_only=public_only)
+        try:
+            async with transport.session.get(url) as response:
+                await response.read()
+        finally:
+            await transport.close()
+
+    async def test_a_team_client_goes_through_the_proxy(self, servers: _Servers, monkeypatch: pytest.MonkeyPatch) -> None:
+        proxy = _Proxy()
+        try:
+            monkeypatch.setenv("HTTP_PROXY", proxy.url)
+            monkeypatch.delenv(PRIVATE_ADDRESS_SWITCH_ENV, raising=False)
+            await self._get(False, "http://s3.redirector.test:9000/container")
+            assert proxy.reached, "a team connector keeps the deployment's proxy"
+        finally:
+            proxy.close()
+
+    async def test_a_team_redirect_to_a_metadata_name_never_reaches_the_proxy(
+        self, servers: _Servers, monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        proxy = _Proxy("http://metadata.test/computeMetadata/v1/")
+        try:
+            monkeypatch.setenv("HTTP_PROXY", proxy.url)
+            monkeypatch.delenv(PRIVATE_ADDRESS_SWITCH_ENV, raising=False)
+            gai = socket.getaddrinfo
+            monkeypatch.setattr(
+                socket, "getaddrinfo",
+                lambda host, *a, **k: [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("169.254.169.254", a[0] if a else 0))]
+                if host == "metadata.test" else gai(host, *a, **k),
+            )
+            with pytest.raises(web_guard.UnsafeAddressError):
+                await self._get(False, f"http://redirector.test:{servers.redirector_port}/container")
+            assert proxy.redirected, "the request never reached the proxy, so this tests nothing"
+            assert proxy.reached == [], "the redirect's host went to the proxy unchecked"
+        finally:
+            proxy.close()
+
+    async def test_a_personal_client_never_uses_the_proxy(self, servers: _Servers, monkeypatch: pytest.MonkeyPatch) -> None:
+        proxy = _Proxy()
+        try:
+            monkeypatch.setenv("HTTP_PROXY", proxy.url)
+            with pytest.raises(aiohttp.ClientError):  # a direct dial, nothing listens on 9000
+                await self._get(True, "http://s3.redirector.test:9000/container")
+            assert proxy.reached == [] and proxy.redirected == []
+        finally:
+            proxy.close()
 
 
 class TestMinIOTeamBehindProxy:
