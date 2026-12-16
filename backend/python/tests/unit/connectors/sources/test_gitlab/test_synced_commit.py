@@ -55,3 +55,15 @@ async def test_a_sync_that_did_not_finish_stamps_nothing(monkeypatch) -> None:
     await _sync((None, None, None), synced=False).run(_PROJECT_ID, _PROJECT_PATH, "main")
 
     stamp.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_the_empty_tree_check_reads_one_page_only() -> None:
+    """The check only asks whether the root lists anything: one page, so the client
+    neither walks every page nor warns that more pages exist."""
+    c = make_mock_connector()
+    c.runtime.ds_call = AsyncMock(return_value=type("R", (), {"success": True, "data": [{"path": "a"}]})())
+    assert await ReposSync(c)._tree_has_entries(1, "abc") is True
+    kwargs = c.runtime.ds_call.await_args.kwargs
+    assert kwargs["get_all"] is False
+    assert kwargs["recursive"] is False

@@ -547,6 +547,7 @@ class ReposSync:
         try:
             res = await c.runtime.ds_call(
                 c.data_source.list_repo_tree, project_id=project_id, ref=sha, path=None, recursive=False,
+                get_all=False,
             )
         except Exception as e:
             self.logger.warning("Could not check the file tree of project %s: %s", project_id, e)
