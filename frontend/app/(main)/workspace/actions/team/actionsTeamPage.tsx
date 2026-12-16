@@ -494,7 +494,7 @@ function TeamActionsPageContent() {
         }
         itemsHeading={t('workspace.actions.appsHeading')}
         footer={
-          <EnterpriseFeatureNotice
+          <EnterpriseFeatureNotice availableIn="enterprise"
             title={t('workspace.actions.enterprise.userActionsTitle')}
             description={t('workspace.actions.enterprise.userActionsDescription')}
           />

@@ -166,3 +166,24 @@ def test_is_artifact_record_reads_typed_and_raw_records() -> None:
     assert is_artifact_record({"recordType": "ARTIFACT"})
     assert not is_artifact_record(SimpleNamespace(record_type=RecordType.FILE))
     assert not is_artifact_record({})
+
+
+@pytest.mark.asyncio
+async def test_decide_shows_the_owner_their_own_artifact_whatever_its_provenance() -> None:
+    """The batch check a conversation read makes (`/records/access`) agrees with `may_stream`: the artifact's owner
+    (whoever asked the run that made it) always sees it, even in a chat someone else owns and with provenance unknown
+    or a source they no longer read. Anyone else still goes by provenance, and a READER edge alone shows nothing."""
+    graph = Graph()
+    graph.edges[("key-u-owner", "art-2")] = "OWNER"
+    unknown = artifact_viewer_access(graph)
+
+    assert await unknown.decide(OWNER, ["art-1", "art-2", "art-other-org"]) == {
+        "art-1": "readable",
+        "art-2": "readable",
+        "art-other-org": "unresolved",
+    }
+    assert await unknown.decide(VIEWER, ["art-1", "art-2"]) == {"art-1": "unresolved", "art-2": "unresolved"}
+
+    closed = ArtifactViewerAccess(graph, KnownProvenance({"art-1": frozenset({"kb-closed"})}))
+    assert await closed.decide(OWNER, ["art-1"]) == {"art-1": "readable"}
+    assert await closed.decide(VIEWER, ["art-1"]) == {"art-1": "denied"}

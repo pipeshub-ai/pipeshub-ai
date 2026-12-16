@@ -553,6 +553,7 @@ export class ErasureBackfillService<Tx> {
       );
       await this.deps.store.setItemStates(
         plan.digest,
+        orgId,
         [
           ...enqueue.map((item) => ({
             sessionId: item.sessionId,
@@ -615,7 +616,7 @@ export class ErasureBackfillService<Tx> {
         state: jobs.has(sessionId) ? 'erased' : 'withdrawn',
       }),
     );
-    await this.deps.store.setItemStates(digest, states);
+    await this.deps.store.setItemStates(digest, orgId, states);
     this.logger.info(
       'erasure_backfill.batch_settled',
       harnessLogMeta('erasure_backfill.batch_settled', {

@@ -30,8 +30,6 @@ from app.modules.indexing import named_entity_completion
 from app.modules.transformers.blob_storage import StorageDocumentNotFoundError
 from app.utils.time_conversion import get_epoch_timestamp_in_ms
 
-from .test_legacy_migrations import orgs as orgs
-
 if TYPE_CHECKING:
     from collections.abc import Callable, Coroutine
 

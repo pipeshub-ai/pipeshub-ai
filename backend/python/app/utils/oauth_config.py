@@ -345,6 +345,9 @@ def register_oauth_url_rule(connector_type: str, rule: OAuthUrlRule) -> None:
     _OAUTH_URL_RULES[connector_type.replace(" ", "").lower()] = rule
 
 
+# Where an OAuth app's requests go. Every request carries the client secret.
+OAUTH_DESTINATION_KEYS = ("tokenUrl", "authorizeUrl", "instanceUrl")
+_OAUTH_SECRET_KEYS = ("clientSecret", "client_secret", "clientsecret")
 CREDENTIAL_REENTRY_MESSAGE = "Enter the credentials again to use this new endpoint."
 
 # Setting names (any case) that choose which server a saved secret is sent to.
@@ -393,6 +396,26 @@ def destination_changed(incoming: Any, existing: Any) -> bool:  # noqa: ANN401
         return normalize(incoming) != normalize(existing)
     except ValueError:
         return True
+
+
+def _filled(value: object) -> bool:
+    return isinstance(value, str) and bool(value.strip())
+
+
+def reuses_secret_for_new_destination(
+    incoming: dict[str, Any], saved: dict[str, Any], defaults: dict[str, Any] | None = None,
+) -> bool:
+    """True when ``saved`` has a client secret that ``incoming`` does not type again while
+    it changes any setting that picks where the app's requests go (see ``is_destination_field``).
+    Every spelling of the secret saved with a value must be typed again under that same spelling. ``incoming`` must not carry masked
+    placeholders. A blank saved address is compared with the provider's ``defaults``."""
+    kept = [k for k in _OAUTH_SECRET_KEYS if _filled(saved.get(k))]
+    if not kept or all(_filled(incoming.get(k)) for k in kept):
+        return False
+    return any(
+        is_destination_field(key) and address_moved(value, saved.get(key), (defaults or {}).get(key))
+        for key, value in incoming.items()
+    )
 
 
 def address_moved(value: Any, stored: Any, default: Any = None) -> bool:  # noqa: ANN401
@@ -540,6 +563,28 @@ def _check_salesforce_destinations(connector_type: str, settings: dict[str, Any]
             raise ValueError(_salesforce_destination_error(key))
 
 
+def kept_secret_follows_new_address(
+    sent: dict[str, Any],
+    stored: dict[str, Any] | None,
+    secret_fields: frozenset[str] | set[str],
+    fields: list[Any] | None = None,
+) -> bool:
+    """True when a save leaves a stored secret in place (``sent`` has no value for it) while
+    it moves a destination setting. ``sent`` must have had masked secrets removed; ``fields``
+    are the schema's field definitions (their URL types and defaults count)."""
+    stored = stored or {}
+    kept = any(_filled(stored.get(k)) and k not in sent for k in secret_fields)
+    if not kept:
+        return False
+    declared = [f for f in fields or [] if isinstance(f, dict) and f.get("name")]
+    named = {f["name"] for f in declared if is_destination_field(f["name"], f.get("fieldType"))}
+    defaults = schema_field_defaults(declared)
+    return any(
+        (key in named or is_destination_field(key)) and address_moved(value, stored.get(key), defaults.get(key))
+        for key, value in sent.items()
+    )
+
+
 def check_oauth_url_settings(connector_type: str, settings: dict[str, Any] | None) -> None:
     rule = _rule_for(connector_type)
     if rule:
@@ -551,11 +596,15 @@ def pin_oauth_urls(connector_type: str, flow_config: dict[str, Any]) -> None:
     rule = _rule_for(connector_type)
     if rule:
         rule.pin(flow_config)
-    # Runs before every code exchange, refresh and revoke, so a Salesforce destination saved
-    # before the save-time check (or by a path that skips it) cannot keep receiving the secret.
+    # Runs before every code exchange, refresh and revoke, so a destination saved before the
+    # save-time check (or by a path that skips it) cannot keep receiving the secret: Salesforce's
+    # must be on a Salesforce host, and every one must be https with no user name or password, the
+    # token URL and the instance URL whose scheme ``get_oauth_config`` copies onto it included.
     # The address rule needs no repeat here: the token request's session enforces it on the
-    # address it connects to.
+    # address it connects to (and holds it, and every redirect, to https too).
     _check_salesforce_destinations(connector_type, flow_config)
+    for key in _OAUTH_DESTINATION_URL_KEYS:
+        _oauth_destination_https_host(key, flow_config.get(key), _oauth_destination_error)
 
 
 def carry_oauth_url_settings(connector_type: str, source: dict[str, Any], flow_config: dict[str, Any]) -> None:

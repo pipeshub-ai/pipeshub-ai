@@ -32,7 +32,7 @@ from app.utils.logger import (
     create_logger,
     install_log_redaction,
 )
-from app.utils.sensitive_names import is_credential_name
+from app.utils.sensitive_names import is_credential_name, name_words
 
 JWT = (
     "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9."
@@ -862,10 +862,38 @@ def test_every_service_installs_redaction_at_startup() -> None:
         ("account_id", False),
         ("accountIdentifier", False),
         ("AccountKind", False),
+        ("serviceAccountJson", True),
+        ("awsAccessSecretKey", True),
+        ("identityForwardingServiceApiKey", True),
     ],
 )
 def test_account_key_is_a_credential_name(name: str, expected: bool) -> None:
     assert is_credential_name(name) is expected
+
+
+@pytest.mark.parametrize(
+    "name",
+    [
+        "CONNECTION_STRING", "ConnectionString", "connection-string", "dbConnectionString", "MongoDBConnectionString",
+        "PASSPHRASE", "sshKeyPassphrase", "SMTPPassphrase", "serviceAccountJSON", "SERVICE_ACCOUNT_JSON",
+        "gcpServiceAccountJson", "service-account-json", "GCPServiceAccountJSON", "serviceAccountKey", "DBPassword",
+        "AWSAccessKey", "AWSSecretKey", "awsSecretAccessKey", "privateKeyPem", "apiKey", "API_KEY", "x-api-key",
+    ],
+)
+def test_credential_names_are_found_whatever_their_spelling(name: str) -> None:
+    """Snake, kebab, camel, upper case, and an acronym glued to the credential word."""
+    assert is_credential_name(name) is True
+
+
+def test_a_very_long_upper_case_name_is_split_without_looking_back() -> None:
+    """A run of capitals before a capitalised word is split at one character, so the cost stays linear."""
+    assert name_words("A" * 100_000 + "Key") == ["a" * 100_000, "key"]
+    assert is_credential_name("A" * 100_000) is False
+
+
+@pytest.mark.parametrize("name", ["account", "accountId", "serviceAccountEmail", "jsonBody", "connection", "keyCount"])
+def test_names_that_only_look_like_credentials_stay_readable(name: str) -> None:
+    assert is_credential_name(name) is False
 
 
 class TestRedactErrorForLog:

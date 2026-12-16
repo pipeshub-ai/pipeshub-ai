@@ -36,7 +36,7 @@ __all__ = ["forced_reindex_event", "is_parked_duplicate", "record_event", "reemb
 def reembeds_from_storage(record: Mapping[str, object]) -> bool:
     """Whether a file back from the trash is re-embedded from its stored blocks.
 
-    Its vectors went with the delete while its stored content stayed. A plain
+    A file trashed before the trash kept vectors has none, while its stored content stayed. A plain
     reindex compares the parsed blocks with that stored content, finds nothing
     changed and writes no vectors, so only a re-embed brings its content back to
     search. A file never indexed has no stored content and is indexed afresh.

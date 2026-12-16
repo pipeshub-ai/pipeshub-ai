@@ -558,6 +558,10 @@ class DocumentRetiredError(StorageDocumentNotFoundError):
     in-place writes. Reads of it still work. A writer stores its content in a new document."""
 
 
+class StoredObjectTooLarge(Exception):
+    """The stored object is over the caller's ``max_bytes``; refused before more than that was read."""
+
+
 class SignedUrlReadError(Exception):
     """A read from a signed URL failed in a way that a retired document explains.
 
@@ -585,6 +589,18 @@ _REJECTED_STORAGE_STATUSES = frozenset({400, 413, 415, 422})
 #: How long a process stops calling a storage service's retire route after it answered "no such route".
 _RETIRE_ROUTE_RETRY_SECONDS = 600.0
 _RETIRE_ROUTE: dict[str, float] = {"down_until": 0.0}
+
+
+async def _read_at_most(response: aiohttp.ClientResponse, max_bytes: int, document_id: str) -> bytes:
+    too_large = StoredObjectTooLarge(f"Stored object {document_id} is over {max_bytes} bytes")
+    if (response.content_length or 0) > max_bytes:
+        raise too_large
+    raw = bytearray()
+    async for chunk in response.content.iter_chunked(1 << 20):
+        raw += chunk
+        if len(raw) > max_bytes:
+            raise too_large
+    return bytes(raw)
 
 
 def _storage_status_error(
@@ -2425,6 +2441,7 @@ class BlobStorage(Transformer):
         attempt: "Callable[[], Awaitable[Any]]",
         *,
         idempotent: bool = True,
+        report_downstream: bool = True,
     ) -> Any:  # noqa: ANN401 - returns whatever the attempt returns
         """Run *attempt* again on a transient failure, with jittered backoff.
 
@@ -2433,13 +2450,17 @@ class BlobStorage(Transformer):
         established, or it died before the body was fully written. Anything
         after that point may already have been processed, and a repeat would
         create a duplicate.
+
+        ``report_downstream=False`` is for a call whose result the caller can do
+        without (a cache): it fails the same way, but is not counted as storage
+        timing out or being down, which would slow every worker's other work.
         """
         for number in range(1, _STORAGE_RETRY_ATTEMPTS + 1):
             try:
                 return await attempt()
             except Exception as error:
                 timed_out = isinstance(error, asyncio.TimeoutError)
-                if timed_out:
+                if timed_out and report_downstream:
                     get_default_downstream_feedback().report_timeout(_STORAGE_SERVICE_NAME)
                 retryable = (
                     isinstance(error, aiohttp.ClientConnectorError)
@@ -2449,7 +2470,7 @@ class BlobStorage(Transformer):
                 if not retryable:
                     raise
                 if number >= _STORAGE_RETRY_ATTEMPTS:
-                    if not timed_out:
+                    if not timed_out and report_downstream:
                         get_default_downstream_feedback().report_unavailable(_STORAGE_SERVICE_NAME)
                     raise
                 delay = random.uniform(
@@ -4323,6 +4344,7 @@ class BlobStorage(Transformer):
         document_id: str,
         *,
         version: int | None = None,
+        max_bytes: int | None = None,
     ) -> bytes:
         """Read raw bytes through the tenant-scoped internal storage API.
 
@@ -4331,6 +4353,9 @@ class BlobStorage(Transformer):
         raw bytes (main #4398); a Node from before that sent a JSON-serialized
         Buffer, still accepted while a rollout mixes versions. Callers must
         still verify the returned bytes against their immutable content ref.
+
+        With ``max_bytes``, a body over it raises ``StoredObjectTooLarge``: by its
+        Content-Length before any of it is read, else as soon as the read passes it.
         """
         headers, nodejs_endpoint, _storage_type = await self._get_auth_and_config(org_id)
         version_query = f"?version={version}" if version is not None else ""
@@ -4347,7 +4372,10 @@ class BlobStorage(Transformer):
                         response.status,
                         f"Failed to read binary object {document_id} (status: {response.status})",
                     )
-                raw = await response.read()
+                if max_bytes is None:
+                    raw = await response.read()
+                else:
+                    raw = await _read_at_most(response, max_bytes, document_id)
                 content_type = response.headers.get("Content-Type", "").lower()
 
         if "application/json" not in content_type:

@@ -27,6 +27,8 @@ from app.models.entities import (
 )
 from app.models.permission import EntityType, Permission, PermissionType
 
+pytestmark = pytest.mark.usefixtures("hard_delete_by_default")  # these cover the hard delete
+
 
 # ---------------------------------------------------------------------------
 # Helpers

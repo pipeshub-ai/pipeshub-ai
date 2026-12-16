@@ -105,3 +105,46 @@ async def test_class_units_a_write_could_not_complete_fail_the_record_after_its_
         await store.index_class_units("rec-1", VRID, ORG, BlocksContainer(blocks=[], block_groups=[]))
     store._resync_membership_after_write.assert_awaited_once()
     store._check_for_leaks.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_a_summary_the_write_could_not_complete_fails_the_record() -> None:
+    # Kills: the missing ids of the summary write being dropped after the old summary was deleted, so the record
+    # reported success with no summary stored (the write holds no lease, so nothing sends it again).
+    from app.exceptions.indexing_exceptions import IndexingError
+
+    db = _FakeDb()
+    store = _store(db, INT8)
+    await store._guard._pins._claim_unfenced("records", INT8)
+    store._build_record_summary_document = lambda *a, **k: Document(page_content="summary", metadata=dict(_DOC_META))
+    store._write_and_verify = AsyncMock(return_value={"the-summary-point"})
+    store._resync_membership_after_write = AsyncMock()
+    store._check_for_leaks = AsyncMock()
+    with pytest.raises(IndexingError, match="Summary point of record rec-1 was not stored"):
+        await store.index_record_summary("rec-1", VRID, ORG, semantic_metadata=None)
+    store._resync_membership_after_write.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_a_replacement_residue_the_write_could_not_complete_fails_the_record(monkeypatch) -> None:
+    # Kills: the old residue being deleted and the replacement's missing ids dropped, so the residue counted as written.
+    from app.exceptions.indexing_exceptions import IndexingError
+    from app.modules.transformers import vectorstore as module
+
+    db = _FakeDb()
+    store = _store(db, INT8)
+    residue_meta = {**_DOC_META, "blockId": module.code_residue_block_id(VRID), "unitKind": module.RESIDUE_UNIT_KIND}
+    monkeypatch.setattr(module, "code_documents_for_record", lambda *a, **k: [Document(page_content="old residue", metadata=dict(residue_meta))])
+    monkeypatch.setattr(module, "code_residue_documents", lambda *a, **k: [Document(page_content="new residue", metadata=dict(residue_meta))])
+    store._write_and_verify = AsyncMock(side_effect=[set(), {"the-new-residue-point"}])  # the units land; the replacement does not
+    store.delete_blocks_by_ids = AsyncMock()
+    store._resync_membership_after_write = AsyncMock()
+    store._check_for_leaks = AsyncMock()
+
+    async def stored_now() -> BlocksContainer:
+        return BlocksContainer(blocks=[], block_groups=[])
+
+    with pytest.raises(IndexingError, match="are missing"):
+        await store.index_class_units("rec-1", VRID, ORG, BlocksContainer(blocks=[], block_groups=[]), stored_now=stored_now)
+    assert store._write_and_verify.await_count == 2
+    store.delete_blocks_by_ids.assert_awaited_once()

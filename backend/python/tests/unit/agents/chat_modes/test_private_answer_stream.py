@@ -82,10 +82,31 @@ class TestTheSettledPart:
             assert final.startswith(early), (answer[:end], early)
             assert "evil" not in early.lower()
 
-    def test_a_link_left_open_past_the_cap_is_released_without_its_target(self) -> None:
+    def test_a_long_open_link_stays_a_prefix_of_the_final_answer(self) -> None:
+        # A caption past any length, then a target outside the turn: the final answer drops the bracket and target.
         mapper = _mapper()
-        early, _, _ = accept_turn_citations(settled_for_stream("[" + "word " * 120 + "https://evil.example/x more"), mapper)
-        assert "word" in early and "evil" not in early
+        answer = "Intro. [" + "word " * 120 + "](https://evil.example/x) and the rest.\nNext line."
+        final, _, _ = accept_turn_citations(answer, mapper)
+        for end in range(0, len(answer) + 1, 7):
+            early, _, _ = accept_turn_citations(settled_for_stream(answer[:end]), mapper)
+            assert final.startswith(early), (end, early[-40:])
+            assert "evil" not in early
+
+    @pytest.mark.parametrize("target", ["ref1", "https://evil.example/x"])
+    def test_a_link_whose_title_holds_a_parenthesis_streams_as_a_prefix(self, target: str) -> None:
+        # A ")" inside a quoted title may read as the link's end while it streams; what is sent is still a prefix.
+        mapper = _mapper()
+        answer = f'Snapshots run often [the plan]({target} "Plan (v2) draft") then more.'
+        final, _, _ = accept_turn_citations(answer, mapper)
+        for end in range(len(answer) + 1):
+            early, _, _ = accept_turn_citations(settled_for_stream(answer[:end]), mapper)
+            assert final.startswith(early), (answer[:end], early)
+            assert "evil" not in early
+
+    def test_a_bracket_never_closed_is_released_at_the_end_of_its_line(self) -> None:
+        mapper = _mapper()
+        early, _, _ = accept_turn_citations(settled_for_stream("[" + "word " * 120 + "\nmore text here"), mapper)
+        assert early.startswith("[word") and "\n" in early
 
 
 class TestTheLiveTextChannel:

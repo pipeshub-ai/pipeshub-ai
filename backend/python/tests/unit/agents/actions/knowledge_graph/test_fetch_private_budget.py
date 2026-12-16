@@ -18,25 +18,17 @@ from app.agents.agent_loop.private_turn import (
 from app.agents.chat_modes.evidence import ShownPassage
 from app.agents.chat_modes.private_mode import CLOUD_PROFILE, ChatProfile
 from app.ai_mode.budget import STARTING_BUDGETS
-from app.ai_mode.contract import load_contract
-from app.ai_mode.resolver import ResolvedMode
 from app.ai_mode.tokens import estimate_tokens
 from app.utils.chat_helpers import build_block_web_url
-from tests.unit.agents.actions.knowledge_graph.test_fetch_sizing import (
-    _context,
-    _fetch,
-    _hits,
-    _shown,
-    _text_record,
-)
+from tests.support.knowledge_fetch import fetch as _fetch
+from tests.support.knowledge_fetch import fetch_context as _context
+from tests.support.knowledge_fetch import hits as _hits
+from tests.support.knowledge_fetch import private_context as _private_context
+from tests.support.knowledge_fetch import shown as _shown
+from tests.support.knowledge_fetch import text_record as _text_record
 
 CPU = STARTING_BUDGETS["cpu"]
 _SHOWING = re.compile(r"\[showing (\d+) of (\d+) sections\]")
-
-
-def _cpu() -> ChatProfile:
-    contract = load_contract()
-    return ChatProfile(ResolvedMode("cpu", contract.policy("cpu"), "stored", False, None, contract.version, {}), CPU)
 
 
 def _with_headings(record: dict[str, Any], *indices: int) -> dict[str, Any]:
@@ -45,12 +37,6 @@ def _with_headings(record: dict[str, Any], *indices: int) -> dict[str, Any]:
             # As parsers store a heading: a text block written as a markdown heading.
             block["data"] = f"## Section {block['index']}"
     return record
-
-
-def _private_context(**overrides: object) -> Any:  # noqa: ANN401
-    context = _context(**overrides)
-    context.tool_state[PROFILE_STATE_KEY] = _cpu()
-    return context
 
 
 class TestWithinTheTurnsBudget:
@@ -139,6 +125,37 @@ class TestWithinTheTurnsBudget:
         assert "cut to fit" in text
         assert "rec-s" not in context.full_records_fetched
         assert "rec-s" not in context.tool_state.get("full_records_fetched", set())
+
+    async def test_many_unavailable_records_keep_the_result_within_the_reserve(self) -> None:
+        from app.agents.actions.knowledge_graph.ops.fetch import execute_fetch_record
+
+        context = _private_context()
+        missing = [f"{i:08d}-aaaa-bbbb-cccc-{i:012d}" for i in range(200)]
+        structured = MagicMock()
+        structured.coroutine = AsyncMock(return_value={
+            "ok": True, "records": [_text_record("s", 3, 40)], "not_available_ids": missing,
+        })
+        with patch("app.utils.fetch_full_record.create_fetch_full_record_tool", return_value=structured):
+            output, _ = await execute_fetch_record(
+                context=context, virtual_records={}, citation_ref_mapper=None,
+                record_ids=["rec-s", *missing], reason="read it",
+            )
+        text = str(output.data)
+        assert estimate_tokens(text) <= CPU.fetch_tokens
+        assert "200 of the records asked for are not available" in text and _shown(text, "s")
+
+    async def test_a_whole_read_the_token_cut_shortened_reports_only_the_blocks_kept(self) -> None:
+        from app.agents.agent_loop import private_turn
+        from app.agents.agent_loop.private_turn import PARTIAL_READ_STATE_KEY
+
+        real = private_turn.fetch_text_within
+        context = _private_context()
+        context.include_retrieval_context = True
+        with patch.object(private_turn, "fetch_text_within", lambda text, tokens, tail="": real(text, 200, "")):
+            await _fetch(context, [_text_record("s", 30, 40)], whole_record=True)
+        [entry] = context.tool_state["fetch_render_outcomes"]["rec-s"]
+        assert 0 < len(entry["shownBlocks"]) < 30 and entry["complete"] is False
+        assert context.tool_state.get(PARTIAL_READ_STATE_KEY) is True
 
 class TestWhatComesFirst:
     async def test_passages_shown_this_turn_and_query_hits_then_neighbours_then_headings(self) -> None:

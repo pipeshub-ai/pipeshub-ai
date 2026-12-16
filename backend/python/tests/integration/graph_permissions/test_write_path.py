@@ -52,7 +52,7 @@ from .write_path_support import (
     _suffix,
 )
 
-pytestmark = pytest.mark.integration
+pytestmark = [pytest.mark.integration, pytest.mark.usefixtures("hard_delete_by_default")]
 
 
 @pytest.fixture(params=["arango", "neo4j"])
@@ -1161,7 +1161,7 @@ async def test_a_collection_root_is_found_although_the_app_is_its_hierarchy_pare
     in_docs = await provider.find_folder_by_name_in_parent(kb_id, "sub", parent_folder_id=docs.id)
     assert in_docs and in_docs["_key"] == sub.id
 
-    names = {name for name, _mime in await provider._fetch_existing_file_names_in_parent(kb_id, None)}
+    names = {name for name, *_ in await provider._fetch_existing_file_names_in_parent(kb_id, None)}
     assert "plan.pdf" in names and "nested.pdf" not in names
 
     children = await provider.get_kb_children(kb_id, skip=0, limit=50)

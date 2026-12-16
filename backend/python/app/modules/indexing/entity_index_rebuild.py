@@ -7,12 +7,13 @@ projects what the graph already holds, with no extraction or LLM call:
 
 - per connector (app document): its record groups, then its records, indexed or not,
   removing the points of trashed ones;
-- per org (org document): its canonical taxonomy nodes, departments and
-  people, with membership read from the graph, deleting points no record
-  reaches;
+- per org (org document): its canonical taxonomy nodes, departments, people
+  and external organisations, then, while named-entity extraction is on, its
+  named entities, with membership read from the graph, deleting points no
+  record reaches (and named-entity points of merged or non-embeddable kinds);
 - per org, every ``SWEEP_INTERVAL_MS``: a sweep deleting points whose node is
-  gone, trashed (records) or belongs to another org (deleted records, record
-  groups and users, rejected stale winners);
+  gone, trashed (records), merged or belongs to another org (deleted records,
+  record groups, users and named entities, rejected stale winners);
 - per connector, once its projection is done: a payload-only backfill writing
   each record and record group point's facets (``entity_facets``) onto the
   points already there, with no embedding, until its ``entityFacetsState`` is
@@ -21,10 +22,10 @@ projects what the graph already holds, with no extraction or LLM call:
 
 A document is done when its ``entityIndexState`` equals the current marker,
 ``v<version>:<embedding fingerprint>`` (``ENTITY_INDEX_VERSION`` for
-connectors, ``ORG_PASS_VERSION`` for orgs), so a model change re-runs every
-pass, and each point records the model that embedded it, so a point
-from another model is re-embedded whenever it is next written. The marker
-also carries the collection's stamp (``EntityVectorStore.collection_stamp``),
+connectors, ``ORG_PASS_VERSION`` for orgs, with ``n`` after it while named
+entities are projected), so a model change re-runs every pass, and each
+point records the model that embedded it, so a point from another model is
+re-embedded whenever it is next written. The marker also carries the collection's stamp (``EntityVectorStore.collection_stamp``),
 so a collection dropped, recreated or emptied from outside is refilled the
 same way. Mechanics
 follow ``vector_membership_backfill``: one Redis leader, one page per tick, a
@@ -38,10 +39,14 @@ import contextlib
 import inspect
 import os
 import re
+import threading
+import time
+import weakref
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 from uuid import uuid4
 
+from app.config.configuration_service import recording_reads
 from app.config.constants.arangodb import FOLDER_MIME_TYPES, CollectionNames
 from app.connectors.services.entity_cleanup_intents import (
     clear_pending_entity_cleanup,
@@ -63,6 +68,7 @@ from app.modules.indexing.vector_membership_backfill import (
     LeaderLock,
     VectorMembershipBackfillLeaderLock,
 )
+from app.services.featureflag import platform_settings
 from app.services.graph_db.entity_index_queries import (
     APP_STATUS_DELETING,
     ENTITY_FACETS_STATE_FIELD,
@@ -73,7 +79,7 @@ from app.utils.loop_share import LoopShare
 from app.utils.time_conversion import get_epoch_timestamp_in_ms
 
 if TYPE_CHECKING:
-    from collections.abc import Callable
+    from collections.abc import Awaitable, Callable
     from logging import Logger
 
     from app.config.configuration_service import ConfigurationService
@@ -112,6 +118,15 @@ IDLE_INTERVAL_SECONDS = 60.0
 # switch. The check is a cache read; a switch ends the wait, so the leader's
 # next tick recreates a collection every other store refuses until it does.
 MODEL_CHECK_SECONDS = 5.0
+# How often the org list is read again, and every org's named-entities setting with it while the configuration change
+# feed is not shown to deliver. With a live feed an org's setting is read again only when a key its last read used is
+# announced changed, on the next tick: a flip reruns that org's pass within an idle interval either way.
+NAMED_SETTINGS_RECHECK_MS = int(IDLE_INTERVAL_SECONDS * 1000)
+# Settings reads in flight at once, and orgs whose setting one tick reads: the rest wait for the next ticks (a start,
+# or a feed not shown to deliver, reads every org), so no tick holds the leader for long.
+NAMED_SETTINGS_READ_CONCURRENCY = 32
+NAMED_SETTINGS_READS_PER_TICK = 500
+_CLEAR_ALL = "__CLEAR_ALL__"
 # ENTITY_INDEX_SWEEP_INTERVAL_SECONDS shortens it for tests; never set in production.
 SWEEP_INTERVAL_MS = int(float(os.environ.get("ENTITY_INDEX_SWEEP_INTERVAL_SECONDS") or 24 * 60 * 60) * 1000)
 # A deleted connector's entity cleanup intent older than this, whose event
@@ -152,6 +167,11 @@ ENTITY_INDEX_TAXONOMY_SOURCES: tuple[str, ...] = (
     _PEOPLE,
     _ORGS,
 )
+# Last in the org pass while named-entity extraction is on, so an org's
+# taxonomy and people come before its many named entities. The org candidate
+# is one org at a time, so a large org's named phase holds every other org's
+# pass and sweep until it ends.
+NAMED_ENTITY_SOURCES: tuple[str, ...] = (CollectionNames.NAMED_ENTITIES.value,)
 
 _SWEPT_TYPES: tuple[str, ...] = (
     EntityType.CATEGORY.value,
@@ -163,6 +183,7 @@ _SWEPT_TYPES: tuple[str, ...] = (
     EntityType.PERSON.value,
     EntityType.ORGANIZATION.value,
     EntityType.RECORD.value,
+    EntityType.NAMED_ENTITY.value,
 )
 # Node collections of a swept point, any of which may hold it (a person is
 # a member or an outsider); subcategories are resolved by level.
@@ -175,6 +196,7 @@ _SWEPT_COLLECTIONS: dict[str, tuple[str, ...]] = {
     EntityType.PERSON.value: (_USERS, _PEOPLE),
     EntityType.ORGANIZATION.value: (_ORGS,),
     EntityType.RECORD.value: (_RECORDS,),
+    EntityType.NAMED_ENTITY.value: NAMED_ENTITY_SOURCES,
 }
 # The field naming a swept node's org, where it is not orgId.
 _SWEPT_OWNER_FIELDS: dict[str, str] = {_ORGS: "parentOrgId"}
@@ -206,16 +228,19 @@ class EntityIndexState:
 
 def entity_index_marker(
     fingerprint: str, stamp: str = "", *, version: int = ENTITY_INDEX_VERSION, order: str = "",
+    named: bool = False,
 ) -> str:
     """``stamp`` is ``EntityVectorStore.collection_stamp``: a document done
     under another stamp was projected into a collection that is gone.
     ``order`` is the graph store's page order (``IGraphDBProvider.ENTITY_INDEX_PAGE_ORDER``):
     a cursor saved under another order may skip rows, so its pass starts over.
-    Empty for a store that pages as it always has, so its marker is unchanged."""
-    return f"v{version}{'@' + stamp if stamp else ''}{'.' + order if order else ''}:{fingerprint}"
+    Empty for a store that pages as it always has, so its marker is unchanged.
+    ``named``: the org pass projects named entities (``n``); off, the marker is
+    the one from before they joined it, so turning them on or off reruns it."""
+    return f"v{version}{'n' if named else ''}{'@' + stamp if stamp else ''}{'.' + order if order else ''}:{fingerprint}"
 
 
-_MARKER = re.compile(r"v\d+(?:@[0-9a-z]+)?(?:\.[0-9a-z]+)?:(.+)", re.DOTALL)
+_MARKER = re.compile(r"v\d+n?(?:@[0-9a-z]+)?(?:\.[0-9a-z]+)?:(.+)", re.DOTALL)
 
 
 def fingerprint_of(marker: object) -> str | None:
@@ -309,6 +334,7 @@ class EntityIndexRebuilder:
         config_service: ConfigurationService | None = None,
         now_ms: Callable[[], int] = get_epoch_timestamp_in_ms,
         extra_swept_collections: dict[str, str] | None = None,
+        named_entities_enabled: Callable[[], Awaitable[bool]] | None = None,
     ) -> None:
         self.logger = logger
         self.graph = graph_provider
@@ -319,7 +345,31 @@ class EntityIndexRebuilder:
         self.sweep_points_per_tick = max(1, sweep_points_per_tick)
         self.config_service = config_service
         self.now_ms = now_ms
+        # Raised, never "off": an outage read as off would rerun every org pass.
+        self.named_entities_enabled = named_entities_enabled or (
+            lambda: platform_settings.is_named_entity_extraction_enabled(config_service, raise_on_error=True)
+        )
         self._cleanup_checked_at: int | None = None
+        self._named_by_org: dict[str, bool] = {}
+        self._named_read_at: int | None = None
+        # The keys each org's setting was last read from, and the orgs that read each key. The config watch thread
+        # marks an announced key's readers changed; never held across an await.
+        self._named_lock = threading.Lock()
+        self._named_keys: dict[str, frozenset[str]] = {}
+        self._named_readers: dict[str, set[str]] = {}
+        self._named_changed: set[str] = set()
+        self._named_all_changed = False
+        # Orgs whose setting is still to be read, in order (an ordered set).
+        self._named_pending: dict[str, None] = {}
+        self._announced_while_reading: set[str] | None = None
+        # Each org's (state, sweptAt) as last listed or read, for picking a due org while settings differ.
+        self._org_states: dict[str, tuple[Any, Any]] | None = None
+        self._org_order: list[str] = []
+        self._feed = _change_feed_of(config_service)
+        self._heartbeat_sent_at: float | None = None
+        self._stop_listening: Callable[[], object] = lambda: None
+        if self._feed is not None:
+            self._stop_listening = _listen_weakly(self._feed, self, EntityIndexRebuilder._on_config_change)
         if extra_swept_collections is None:
             from app.edition_services import entity_sweep_collections
 
@@ -331,7 +381,7 @@ class EntityIndexRebuilder:
 
     async def tick(self) -> str:
         """``not_leader``, ``idle``, ``entity_cleanup``, ``connector``,
-        ``facets``, ``taxonomy`` or ``sweep``."""
+        ``facets``, ``taxonomy``, ``sweep``, or ``settings`` (only orgs' settings were read, more are to come)."""
         if not await self.lock.try_acquire():
             return "not_leader"
         if await self._reconcile_entity_cleanup():
@@ -361,20 +411,217 @@ class EntityIndexRebuilder:
                 await self._facets_page(key, app)
             return "facets"
 
-        marker = entity_index_marker(fingerprint, stamp, version=ORG_PASS_VERSION)
-        sweep_before = self.now_ms() - SWEEP_INTERVAL_MS
-        with system("entity_index_rebuild"):
-            org = await self.graph.get_entity_index_candidate(
-                _ORGS, marker, sweep_before=sweep_before,
-            )
-        if not org or not (key := _key_of(org)):
-            return "idle"
+        # Named entities join an org's pass only while its extraction setting is on,
+        # so no name is embedded while an admin has it off. A flip changes that org's
+        # marker and reruns its pass, taxonomy pages included. A settings store that
+        # cannot answer fails the tick; a settings value that cannot be decrypted
+        # still reads as off. HIGH_ACCURACY_MODE turns it on, so it must be the
+        # same on every indexing replica, or a leader change flips it.
+        picked = await self._org_candidate(fingerprint, stamp)
+        if picked is None:
+            # Settings still to be read are read on the next ticks, at the busy interval.
+            return "settings" if self._named_pending else "idle"
+        org, key, marker, named = picked
+        sources = ENTITY_INDEX_TAXONOMY_SOURCES + (NAMED_ENTITY_SOURCES if named else ())
         with _in_org(key):
             if org.get(EntityIndexState.STATE) != marker:
-                await self._run_page(_Pass(_ORGS, key, org, ENTITY_INDEX_TAXONOMY_SOURCES, marker))
+                await self._run_page(_Pass(_ORGS, key, org, sources, marker))
                 return "taxonomy"
             await self._sweep_chunk(key, org)
         return "sweep"
+
+    async def _org_candidate(self, fingerprint: str, stamp: str) -> tuple[dict[str, Any], str, str, bool] | None:
+        """An org whose pass or sweep is due, with its key, its marker and whether its pass projects named entities."""
+        named_by_org = await self._named_settings()
+        markers = {
+            named: entity_index_marker(fingerprint, stamp, version=ORG_PASS_VERSION, named=named) for named in (False, True)
+        }
+        sweep_before = self.now_ms() - SWEEP_INTERVAL_MS
+        settings = set(named_by_org.values())
+        if len(settings) <= 1:
+            # One marker for every org: the store picks a due one.
+            with system("entity_index_rebuild"):
+                org = await self.graph.get_entity_index_candidate(
+                    _ORGS, markers[next(iter(settings), False)], sweep_before=sweep_before,
+                )
+            if not org or not (key := _key_of(org)):
+                return None
+            if key in named_by_org:
+                return org, key, markers[named_by_org[key]], named_by_org[key]
+            # Created since the orgs were listed: its setting is kept like any other's, and one that differs from
+            # every other org's makes the settings mixed, so the org is picked from the list below from now on.
+            await self._read_named([key])
+            named = self._named_by_org[key]
+            if not settings or named in settings:
+                return org, key, markers[named], named
+            await self._list_orgs()
+        return await self._due_listed_org(markers, sweep_before)
+
+    async def _due_listed_org(
+        self, markers: dict[bool, str], sweep_before: int,
+    ) -> tuple[dict[str, Any], str, str, bool] | None:
+        """The first listed org due under its own marker. The list may be a window old, so an org it shows due is read
+        again before it is picked; one reset since (a migration clearing its state) is picked at the next listing."""
+        if self._org_states is None or not self._named_by_org.keys() <= self._org_states.keys():
+            await self._list_orgs()
+        states = self._org_states or {}
+        for key in self._org_order:
+            named = self._named_by_org.get(key)
+            if named is None or (held := states.get(key)) is None or not _org_due(*held, markers[named], sweep_before):
+                continue
+            with _in_org(key):      # an org's own document is in its partition: PostgreSQL refuses it to a system scope
+                org = await self.graph.get_document(key, _ORGS, raise_on_error=True)
+            if not org:
+                states.pop(key, None)
+                continue
+            states[key] = (org.get(EntityIndexState.STATE), org.get(EntityIndexState.SWEPT_AT))
+            if _org_due(*states[key], markers[named], sweep_before):
+                return org, key, markers[named], named
+        return None
+
+    async def _list_orgs(self) -> None:
+        """Every org (active or not; never an external organization, which owns no data) with its pass state."""
+        with system("entity_index_rebuild"):
+            orgs = await self.graph.get_all_orgs(active=False, raise_on_error=True) or []
+        self._org_states = {
+            key: (org.get(EntityIndexState.STATE), org.get(EntityIndexState.SWEPT_AT)) for org in orgs if (key := _key_of(org))
+        }
+        self._org_order = sorted(self._org_states)
+
+    async def _named_settings(self) -> dict[str, bool]:
+        """Each org's named-entities setting, read in that org (the setting is the org's own). An org is read when it
+        is first listed, and again when the change feed announces a key its last read used; every org is read again
+        each window while the feed is not shown to deliver (the heartbeat published a window earlier never came back),
+        as a lost notification could otherwise keep a flip from ever reaching its pass."""
+        now = self.now_ms()
+        with self._named_lock:
+            changed, all_changed = self._named_changed, self._named_all_changed
+            self._named_changed, self._named_all_changed = set(), False
+        # Every announced org this tick does not read stays announced, whatever the tick's outcome: past the bound, not
+        # listed yet (read when it came up as due, before the orgs were listed again), or a read that failed. Only the
+        # orgs this tick read, or forgot as gone, are taken off.
+        done: set[str] = set()
+        forgotten: set[str] = set()
+        try:
+            window = self._named_read_at is None or now - self._named_read_at >= NAMED_SETTINGS_RECHECK_MS
+            live = self._feed_live()
+            if window:
+                await self._heartbeat()
+            if window or self._org_states is None:
+                await self._list_orgs()
+                for gone in (set(self._named_by_org) | set(self._named_pending)) - set(self._org_order):
+                    self._forget_named(gone)
+                    forgotten.add(gone)
+            if window:
+                self._named_read_at = now
+            listed = set(self._org_order)
+            if all_changed or (window and not live):
+                self._named_pending.update(dict.fromkeys(self._org_order))
+            else:
+                self._named_pending.update(dict.fromkeys(org for org in self._org_order if org not in self._named_by_org))
+            # Announced changes first, each a setting known to have changed, within the same bound: one announced key
+            # can be read by every org (the platform settings).
+            batch = sorted(changed & listed)[:NAMED_SETTINGS_READS_PER_TICK]
+            for org in batch:
+                self._named_pending.pop(org, None)
+            for org in list(self._named_pending)[: max(0, NAMED_SETTINGS_READS_PER_TICK - len(batch))]:
+                del self._named_pending[org]
+                batch.append(org)
+            await self._read_named(batch, done)
+        except BaseException:
+            with self._named_lock:
+                self._named_all_changed |= all_changed
+            raise
+        finally:
+            if left := changed - done - forgotten:
+                with self._named_lock:
+                    self._named_changed |= left
+        return self._named_by_org
+
+    async def _read_named(self, org_ids: list[str], done: set[str] | None = None) -> None:
+        """Read each org's setting in that org, a bounded number at a time, noting the keys each read used and adding
+        each org read to ``done`` when given. A failed read raises after the others are kept, and its org is read again on the
+        next tick."""
+        if not org_ids:
+            return
+        limit = asyncio.Semaphore(NAMED_SETTINGS_READ_CONCURRENCY)
+
+        async def read(org_id: str) -> tuple[bool, frozenset[str]]:
+            async with limit:
+                with recording_reads() as keys, _in_org(org_id):
+                    named = await self.named_entities_enabled()
+                return bool(named), frozenset(keys)
+
+        with self._named_lock:
+            self._announced_while_reading = set()
+        try:
+            results = await asyncio.gather(*(read(org_id) for org_id in org_ids), return_exceptions=True)
+        finally:
+            with self._named_lock:
+                announced, self._announced_while_reading = self._announced_while_reading or set(), None
+        failure: BaseException | None = None
+        with self._named_lock:
+            for org_id, result in zip(org_ids, results, strict=True):
+                if isinstance(result, BaseException):
+                    failure = failure or result
+                    self._named_changed.add(org_id)
+                    continue
+                named, keys = result
+                if done is not None:
+                    done.add(org_id)
+                self._named_by_org[org_id] = named
+                self._unlink_named(org_id)
+                self._named_keys[org_id] = keys
+                for key in keys:
+                    self._named_readers.setdefault(key, set()).add(org_id)
+                if keys & announced:  # announced after this read may have read it: read again
+                    self._named_changed.add(org_id)
+        if failure is not None:
+            raise failure
+
+    def _forget_named(self, org_id: str) -> None:
+        self._named_pending.pop(org_id, None)
+        with self._named_lock:
+            self._named_by_org.pop(org_id, None)
+            self._unlink_named(org_id)
+
+    def _unlink_named(self, org_id: str) -> None:
+        for key in self._named_keys.pop(org_id, ()):
+            readers = self._named_readers.get(key)
+            if readers is not None:
+                readers.discard(org_id)
+                if not readers:
+                    del self._named_readers[key]
+
+    def _on_config_change(self, key: str) -> None:
+        """The config watch thread: a key announced changed marks the orgs whose setting was read from it."""
+        with self._named_lock:
+            if self._announced_while_reading is not None:
+                self._announced_while_reading.add(key)
+            if key == _CLEAR_ALL:
+                self._named_all_changed = True
+            elif readers := self._named_readers.get(key):
+                self._named_changed |= readers
+
+    def close(self) -> None:
+        """Stop following the change feed. A rebuilder that is dropped without it stops when it is collected."""
+        self._stop_listening()
+
+    def _feed_live(self) -> bool:
+        """Whether the change feed delivered the heartbeat this rebuilder published a window ago."""
+        seen_at = getattr(self._feed, "change_feed_seen_at", None)
+        seen = seen_at() if callable(seen_at) else None
+        sent = self._heartbeat_sent_at
+        return isinstance(seen, (int, float)) and sent is not None and seen >= sent
+
+    async def _heartbeat(self) -> None:
+        publish = getattr(self._feed, "publish_change_heartbeat", None)
+        if not callable(publish):
+            return
+        self._heartbeat_sent_at = time.monotonic()
+        # Bounded, and never fails the tick: a heartbeat that is not delivered only means "not live".
+        with contextlib.suppress(Exception):
+            await asyncio.wait_for(publish(), 5.0)
 
     # ------------------------------------------------------------------
     # Deleted connectors' entity cleanup
@@ -493,7 +740,8 @@ class EntityIndexRebuilder:
 
     async def _pass_page(self, run: _Pass) -> None:
         phase, after_key = run.phase, run.after_key
-        limit = self.page_size if run.collection == _APPS else self.taxonomy_page_size
+        # Named entities are long-tailed (a few mentions each), unlike taxonomy hubs.
+        limit = self.page_size if run.collection == _APPS or phase in NAMED_ENTITY_SOURCES else self.taxonomy_page_size
         rows = await self.graph.page_entity_index_source(phase, run.key, after_key, limit)
         # A store that keeps a collection per org cannot recreate them all in
         # ``embedding_fingerprint``; each is recreated when its org comes up.
@@ -934,6 +1182,35 @@ _FRESH_PROGRESS: dict[str, Any] = {
 }
 
 
+def _org_due(state: object, swept: Any, marker: str, sweep_before: int) -> bool:  # noqa: ANN401
+    return state != marker or swept is None or swept < sweep_before
+
+
+def _change_feed_of(config_service: object) -> Any:  # noqa: ANN401
+    """The configuration service whose change notifications reach this process, or None. A service that scopes keys
+    per organisation exposes the one it wraps as ``get_raw_service()``; notifications name the stored key."""
+    if config_service is None:
+        return None
+    raw = getattr(config_service, "get_raw_service", None)
+    service = raw() if callable(raw) and not inspect.iscoroutinefunction(raw) else config_service
+    listen = getattr(service, "add_change_listener", None)
+    return service if callable(listen) and not inspect.iscoroutinefunction(listen) else None
+
+
+def _listen_weakly(feed: Any, owner: object, on_change: Callable[[Any, str], None]) -> Callable[[], object]:  # noqa: ANN401
+    """Add a listener to ``feed`` that calls ``on_change(owner, key)`` without keeping ``owner`` alive, and is removed
+    when ``owner`` is collected or the returned function is called: the feed outlives every rebuilder the loop makes."""
+    ref = weakref.ref(owner)
+
+    def listener(key: str) -> None:
+        if (alive := ref()) is not None:
+            on_change(alive, key)
+
+    feed.add_change_listener(listener)
+    remove = getattr(feed, "remove_change_listener", None)
+    return weakref.finalize(owner, remove, listener) if callable(remove) else lambda: None
+
+
 def _key_of(doc: dict[str, Any]) -> str | None:
     key = doc.get("_key") or doc.get("id")
     return key if isinstance(key, str) and key else None
@@ -990,7 +1267,17 @@ async def run_entity_index_rebuild_loop(
                     lock = VectorMembershipBackfillLeaderLock(
                         logger, redis_config, owner, key=LEADER_KEY,
                     )
-                    rebuilder = None
+                    if rebuilder is not None:
+                        # Kept across a failed tick, with the new lock and the store as resolved now: its orgs'
+                        # settings, and the changes announced for them, carry on, where a new rebuilder would read
+                        # every org's setting again.
+                        store = await resolve_entity_store(app_container)
+                        if store is None:
+                            rebuilder.close()
+                            rebuilder = None
+                        else:
+                            rebuilder.lock = lock
+                            rebuilder.store = store
                 if rebuilder is None:
                     store = await resolve_entity_store(app_container)
                     if store is not None:
@@ -1018,6 +1305,8 @@ async def run_entity_index_rebuild_loop(
                 interval = IDLE_INTERVAL_SECONDS * backoff
             await _sleep_watching_model(rebuilder.store if rebuilder else None, interval)
     finally:
+        if rebuilder is not None:
+            rebuilder.close()
         if lock is not None:
             await lock.release()
             await lock.close()
@@ -1026,6 +1315,7 @@ async def run_entity_index_rebuild_loop(
 __all__ = [
     "ENTITY_INDEX_TAXONOMY_SOURCES",
     "ENTITY_INDEX_VERSION",
+    "NAMED_ENTITY_SOURCES",
     "ORG_PASS_VERSION",
     "EntityIndexRebuilder",
     "EntityIndexState",

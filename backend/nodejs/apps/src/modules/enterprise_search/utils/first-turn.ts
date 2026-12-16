@@ -15,7 +15,11 @@ import { sentRunId } from '../services/conversation/turn/turn-run';
 import { conversationTitleFromQuery } from './quoted-selection';
 import { BadRequestError } from '../../../libs/errors/http.errors';
 import { TEMPORARY_CHAT_TITLE, temporaryExpiry } from './temporary-chat';
-import { buildUserQueryMessage, extractModelInfo } from './utils';
+import {
+  buildUserQueryMessage,
+  extractModelInfo,
+  storedScopeOf,
+} from './utils';
 
 export type { FirstTurnInput } from '../services/conversation/turn/turn-extension';
 
@@ -86,7 +90,7 @@ export async function createPlainFirstTurn(
   const orgId = String(input.orgId);
   const userMessage = buildUserQueryMessage(
     body.query,
-    body.appliedFilters,
+    storedScopeOf(body),
     body.chatMode,
     input.attachments,
     input.command,

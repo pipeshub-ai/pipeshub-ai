@@ -352,6 +352,7 @@ export function describePersonWaitCases(harness: () => ContractHarness): void {
       if (store === undefined) expect.fail('backend has no child store');
       children = new ChildRunService({
         runs: h.backend.executionStore,
+        inputs: h.backend.inputs,
         children: store,
         journals: new JournalService(h.backend.payloads, testCipher()),
       });

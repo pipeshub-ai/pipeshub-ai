@@ -361,11 +361,15 @@ without extraction or model calls other than embedding:
   `docs/indexing-service.md` section 4.12), written as on the index path. The
   points of trashed records are deleted.
 - **Per org** (org document): its canonical taxonomy nodes and its
-  departments (including global ones). Membership is read from the graph and
+  departments (including global ones), people and external organisations,
+  then, while named-entity extraction is on, its named entities (see "Named
+  entities in the rebuild" below). Membership is read from the graph and
   replaces the stored one; a node no record reaches has its point deleted.
-- **Sweep, per org every 24 hours:** the org's taxonomy, department and
-  record-group points are checked against the graph in batches. A point is
-  deleted when its node is gone or belongs to another org. Points of legacy
+- **Sweep, per org every 24 hours:** the org's taxonomy, department,
+  record-group, person, organisation and named-entity points are checked
+  against the graph in batches. A point is deleted when its node is gone,
+  merged into another or belongs to another org. Named-entity points are swept
+  whether extraction is on or off: the sweep only deletes. Points of legacy
   nodes without an org are kept, because records still link to them. Record
   points are not swept; single-record delete removes them, and a
   knowledge-base record's delete also removes the taxonomy points no other
@@ -464,15 +468,83 @@ are re-embedded in place.
 Points of legacy nodes without an org are not projected, so after a recreate
 they return only when their records are reindexed.
 
+### Named entities in the rebuild
+
+Named-entity points (`named_entity`, see
+[named-entity-extraction.md](named-entity-extraction.md)) are restored by the
+org pass, after a "Clean up embeddings", a model change or a collection dropped
+or emptied from outside, without reindexing a record. On pgvector, which keeps
+the collection's stamp in its catalog, emptying the points leaves the stamp, so
+that alone does not restart the org pass; drop and recreate the collection
+instead. The org pass:
+
+- The org pass reads the `namedEntities` nodes of the org last, 200 per page
+  (most have a few mentions, unlike taxonomy hubs), keyset-paged on
+  (orgId, key) (an index on ArangoDB and Neo4j; the primary key on PostgreSQL).
+- A node of a kind that gets a vector point (embeddable and not personal data,
+  `gets_vector_point`) and not merged gets its point, with membership from the
+  `mentionsEntity` edges of the org's live records, replacing the stored one.
+  One no live record mentions has its point deleted.
+- A merged node, or one of a personal or non-embeddable kind, has its point
+  deleted by id with no graph read; such a point can be left by an older
+  release or the duplicate path.
+- This runs only while named-entity extraction is on (the Labs flag or
+  `HIGH_ACCURACY_MODE`), so no name is embedded while an admin has it off. While
+  on, the org marker carries `n` after the version (`v5n@<stamp>:<fingerprint>`).
+  Off, the marker is the one from before named entities joined the pass, so an
+  install that never turns them on runs nothing again.
+
+Costs and caveats:
+
+- The setting is read for each org, in that org (`_named_settings`), when the
+  org is first listed, with the config keys that read used recorded
+  (`recording_reads`). It is read again only when the configuration change
+  feed announces one of those keys, on the next tick, so a settled deployment
+  reads no setting at all. While the feed is not shown to deliver (the
+  heartbeat the rebuilder published a window earlier never came back, as on a
+  store that notifies no one or an etcd store watching only its own keys),
+  every org is read again each
+  `NAMED_SETTINGS_RECHECK_MS` (a minute). A tick reads at most
+  `NAMED_SETTINGS_READS_PER_TICK` orgs' settings, `NAMED_SETTINGS_READ_CONCURRENCY`
+  at a time, and leaves the rest to the next ticks at the busy interval, so a
+  start or a full re-read never holds the leader for long. Either way a flip
+  reaches the rebuild within about a minute. Notifications published while
+  the subscriber reconnects are lost, so every reconnect (Redis, PostgreSQL
+  `LISTEN`, an etcd watch) delivers `__CLEAR_ALL__` to this process alone:
+  its configuration cache is dropped and every org's setting is read again.
+- The orgs are listed once a minute. When every org's setting is the same, the
+  graph picks the due org under that one marker. Otherwise each listed org is
+  judged under its own marker from the list, and one the list shows due is read
+  again before it runs; an org reset since it was listed (a migration clearing
+  its state) is picked up at the next listing. While every setting is the same,
+  the graph's pick finds an org created since the listing, which is read on the
+  spot; one whose setting differs from the others' lists the orgs again at once.
+  While settings differ, a new org waits for the next listing (at most a
+  minute) rather than every tick listing every org.
+- Turning extraction on or off changes the org's marker, so its org pass runs
+  once more, taxonomy and people pages included. Points whose text, membership and
+  model are unchanged are not rewritten. Turning it off removes no point: search
+  ignores named-entity points while it is off, and the sweep removes only those
+  whose node is gone, merged or another org's.
+- The org candidate is one org at a time, so a large org's named phase holds
+  the other orgs' passes and sweeps until it ends.
+- The flag is read with `raise_on_error`: a settings store that cannot answer
+  fails the tick, which is retried; it is never read as off. A settings value
+  that cannot be decrypted still reads as off, and the pass then runs without
+  the named phase (and starts over when it reads on again).
+- The marker follows the leader's process: `HIGH_ACCURACY_MODE` must be the same
+  on every indexing replica, or a leadership move flips the marker and reruns
+  every org pass.
+
 ### An index emptied from outside
 
-The entity index is not part of "Delete all embeddings", nor of the records
-rebuild that an embedding model change runs. Both go through
-`CollectionRegistry.recreate_records_collections`, which drops and recreates
-records collections only. That holds even where the collection manifest lists
-`entities`: an earlier release adopted it into the manifest on some
-deployments, and there the cleanup dropped it. On a model change the entity
-store recreates and refills its own collection, as described above.
+`CollectionRegistry.recreate_records_collections` drops and recreates records
+collections only, even where the collection manifest lists `entities` (an
+earlier release adopted it into the manifest on some deployments, and there
+the cleanup dropped it). "Clean up embeddings" (`DELETE_VECTOR_COLLECTION`)
+then resets the entity index on its own (`EntityVectorStore.reset_collection`):
+the new collection has no stamp, so the rebuild refills it. On a model change
+the entity store recreates and refills its own collection, as described above.
 
 Nothing else would notice an entities collection that was emptied anyway
 (dropped by hand, or by that earlier cleanup), because every document still
@@ -624,7 +696,12 @@ line.
     the services deploy in any order.
 - Embedding runs before the per-entity locks are taken. The locks only cover
   the read, merge and write, so records sharing a popular entity do not wait
-  on each other's embedding call.
+  on each other's embedding call. A point the first, unlocked read finds
+  already current takes no lock at all, unless a delete of that point is
+  pending, or a write of it awaits the confirmation of its precision (a failed
+  confirmation deletes the point it wrote). Any tracked delete or awaited
+  confirmation, of any entity, that starts or ends during the read sends the
+  whole batch through the locked path: one turn counter covers the store.
 - The `entities` vector collection has a `metadata.level` payload index. The
   store ensures its payload indexes on every start (index creation is
   idempotent on every backend), so an existing collection picks it up too.

@@ -285,6 +285,17 @@ async def _send_until_landed(
     return answers
 
 
+
+def _same_schema(live: dict[str, Any] | None, wanted: dict[str, Any]) -> bool:
+    """The live validation schema of a collection holds what ``wanted`` says: the rule, the level (strict when unstated)
+    and the message (empty when unstated); the server adds the schema's ``type`` itself."""
+    if not live:
+        return False
+    # Compared as JSON text: Python equality would call True and 1 (or 1.0) the same, and an enum change would be skipped.
+    norm = lambda s: json.dumps([s.get("rule"), s.get("level") or "strict", s.get("message") or ""], sort_keys=True, separators=(",", ":"))  # noqa: E731
+    return norm(live) == norm(wanted)
+
+
 class ArangoHTTPClient:
     """Fully async HTTP client for ArangoDB REST API
 
@@ -1372,15 +1383,20 @@ class ArangoHTTPClient:
 
     # ==================== Collection Operations ====================
 
-    async def collection_exists(self, collection_name: str) -> bool:
-        """Check if collection exists"""
+    async def collection_exists(self, collection_name: str, *, raise_on_error: bool = False) -> bool:
+        """Check if collection exists. With ``raise_on_error``, only a 404 answers False: any other status or a
+        transport error raises, so a failed check is never read as an absent collection."""
         url = f"{self.base_url}/_db/{self.database}/_api/collection/{collection_name}"
 
         try:
             session = await self._get_session()
             async with session.get(url) as resp:
+                if raise_on_error and resp.status not in (HttpStatusCode.OK.value, HttpStatusCode.NOT_FOUND.value):
+                    raise RuntimeError(f"Could not check collection '{collection_name}' (HTTP {resp.status})")
                 return resp.status == HttpStatusCode.OK.value
         except Exception:
+            if raise_on_error:
+                raise
             return False
 
     async def create_collection(
@@ -1531,9 +1547,33 @@ class ArangoHTTPClient:
             "schema": schema
         }
 
+        # A properties change takes the collection's exclusive lock, which queues every new transaction that declares the
+        # collection until the open ones end. A start that finds the rule already in place must not send it again.
+        # ``timeout`` bounds the read and the write together: a caller may hold a lease only that long, so a write that
+        # would start after it is not sent.
+        loop = asyncio.get_running_loop()
+        deadline = None if timeout is None else loop.time() + timeout
+        try:
+            if _same_schema(await asyncio.wait_for(self.get_collection_schema(name), timeout), schema):
+                self.logger.info(f"Schema for '{name}' is already in place, not rewritten")
+                return True
+        except TimeoutError:
+            if deadline is not None:
+                self.logger.warning("db.schema.read_timed_out", extra={"collection": name, "timeout_s": timeout})
+                return False
+            # no caller deadline: a read the session timed out is unreadable now, as below
+        except Exception:
+            pass  # unreadable now: write it, as before
+
+        request_timeout = aiohttp.helpers.sentinel
+        if deadline is not None:
+            remaining = deadline - loop.time()
+            if remaining <= 0:
+                self.logger.warning("db.schema.no_time_left", extra={"collection": name, "timeout_s": timeout})
+                return False
+            request_timeout = aiohttp.ClientTimeout(total=remaining)
         try:
             session = await self._get_session()
-            request_timeout = aiohttp.ClientTimeout(total=timeout) if timeout is not None else aiohttp.helpers.sentinel
             async with session.put(url, json=payload, timeout=request_timeout) as resp:
                 if resp.status == HttpStatusCode.OK.value:
                     self.logger.info(f"Schema updated for collection '{name}'")
@@ -1643,17 +1683,18 @@ class ArangoHTTPClient:
                 )
             return (await resp.json()).get("schema") or None
 
-    async def has_collection(self, name: str) -> bool:
+    async def has_collection(self, name: str, *, raise_on_error: bool = False) -> bool:
         """
         Check if a collection exists.
 
         Args:
             name: Collection name
+            raise_on_error: Raise on anything but a found or a missing collection (``collection_exists``)
 
         Returns:
             bool: True if collection exists, False otherwise
         """
-        return await self.collection_exists(name)
+        return await self.collection_exists(name, raise_on_error=raise_on_error)
 
     async def has_graph(self, graph_name: str) -> bool:
         """

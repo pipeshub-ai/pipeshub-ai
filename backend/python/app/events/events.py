@@ -1,5 +1,6 @@
 import asyncio
 import contextlib
+import contextvars
 import dataclasses
 import hashlib
 import json
@@ -11,6 +12,7 @@ from typing import TYPE_CHECKING, Any
 
 from bs4 import BeautifulSoup
 
+from app.ai_mode.resolver import AiModeResolver
 from app.config import file_types
 from app.config.configuration_service import ConfigurationService
 from app.config.constants.arangodb import (
@@ -41,6 +43,7 @@ from app.exceptions.indexing_exceptions import (
     RecordDeletedError,
 )
 from app.models.entities import Record
+from app.modules.code_graph.connectors import is_repo_file_without_points
 from app.modules.indexing import keep_old_copy, replay_set
 from app.modules.indexing.connector_off_events import (
     SAME_BYTES_SKIP_RETRY_DELAY_S,
@@ -88,6 +91,13 @@ from app.modules.indexing.record_diagnostics import (
 from app.modules.indexing.record_diagnostics import reference as run_reference
 from app.modules.indexing.record_progress import carried_counters, current_progress
 from app.modules.indexing.vrid_guard import guard_virtual_record
+from app.modules.ocr import images as ocr_images
+from app.modules.ocr import limits as ocr_limits
+from app.modules.ocr import pipeline as ocr_pipeline
+from app.modules.ocr import provider as ocr_provider
+from app.modules.ocr import selection as ocr_selection
+from app.modules.ocr import viewing as ocr_viewing
+from app.modules.ocr.pipeline import OcrOutcome
 from app.modules.parse_engine.inspection import (
     InspectedFacts,
     inspect_facts,
@@ -108,6 +118,7 @@ from app.modules.parsers.code_parser.secret_scan import (
 from app.modules.parsers.encryption import raise_if_password_protected_office
 from app.modules.parsers.file_prep import bound_text, needs_preparing, prepare_file
 from app.modules.parsers.pdf.untrusted_pdf import InspectedPdf, inspect_untrusted_pdf
+from app.modules.parsers.plain_table_layout import is_row_cap_note, row_cap_note
 from app.modules.parsers.push_origin import record_is_push_origin
 from app.modules.parsers.text.source_text import (
     is_document_name,
@@ -118,6 +129,7 @@ from app.modules.parsers.text.source_text import (
 from app.modules.parsers.text_decoding import decode_text
 from app.modules.parsers.worker_verdict import worker_gave_up_on
 from app.modules.pipeline import parser_identity
+from app.modules.pipeline.ai_mode import TABLE_LLM, indexing_allows
 from app.modules.pipeline.connector_gate import connector_gone
 from app.modules.pipeline.fingerprint import content_revision, content_revision_of_file
 from app.modules.pipeline.ingress import StageIngress
@@ -186,6 +198,7 @@ from app.services.resource_governor import reader_tier
 from app.services.resource_governor.shape_estimate import is_text_reader
 from app.services.resource_governor.shape_scan import scan_spool
 from app.services.resource_governor.shape_scan import wanted as shape_scan_wanted
+from app.services.vector_db import membership_seq
 from app.services.vector_db.filters import OrgRequired, org_for_filter
 from app.services.vector_db.strategies.single import SingleCollectionStrategy
 from app.services.vector_db.strategy import (
@@ -252,6 +265,71 @@ def _first_non_space_byte(path: str, chunk: int = 64 * 1024) -> bytes:
 # Test aid for widening the race window on a dev stack: a pause under the duplicate attach's guard, after the twin is read again.
 DEDUP_ATTACH_TEST_DELAY_SECONDS = float(os.getenv("DEDUP_ATTACH_TEST_DELAY_SECONDS") or 0)
 
+# The duplicate check runs while the record holds an index permit, and it calls storage and the graph (and may wait on the twin's lease).
+# A storage service that answers slowly or not at all used to keep the permit for as long as the calls' own timeouts add up to (five minutes
+# observed, twice, on a pool of two permits). Past this the run is cancelled (the attach restores the record's identity when cancelled) and
+# the event is handed back like any other timeout, so the permit and the message go back.
+DEDUP_STEP_TIMEOUT_SECONDS = 120.0
+
+
+def dedup_step_timeout_seconds() -> float:
+    try:
+        value = float(os.getenv("INDEXING_DEDUP_STEP_TIMEOUT_SECONDS") or DEDUP_STEP_TIMEOUT_SECONDS)
+    except ValueError:
+        return DEDUP_STEP_TIMEOUT_SECONDS
+    return value if value > 0 else DEDUP_STEP_TIMEOUT_SECONDS
+
+
+INLINE_SETTLE_BUDGET_SECONDS = 10.0
+
+
+def inline_settle_budget_seconds() -> float:
+    """How long the attach waits for its inline settle of a copy's owed enrichment (the markers and due times carry what it leaves)."""
+    try:
+        value = float(os.getenv("INDEXING_INLINE_SETTLE_BUDGET_SECONDS") or INLINE_SETTLE_BUDGET_SECONDS)
+    except ValueError:
+        return INLINE_SETTLE_BUDGET_SECONDS
+    return value if value > 0 else INLINE_SETTLE_BUDGET_SECONDS
+
+
+_DEDUP_DEADLINE: contextvars.ContextVar[asyncio.Timeout | None] = contextvars.ContextVar("dedup_deadline", default=None)
+
+
+async def within_dedup_budget[T](awaitable: Awaitable[T]) -> T:
+    """Await the duplicate check for at most ``dedup_step_timeout_seconds()``; a ``TimeoutError`` ends it, the check cancelled."""
+    async with asyncio.timeout(dedup_step_timeout_seconds()) as deadline:
+        token = _DEDUP_DEADLINE.set(deadline)
+        try:
+            return await awaitable
+        finally:
+            _DEDUP_DEADLINE.reset(token)
+
+
+def extend_dedup_deadline(seconds: float) -> None:
+    """Give the duplicate check at least ``seconds`` more, once its attach has committed.
+
+    The attach is cancelled at the deadline and restores the record's identity, but past the commit that would turn an
+    indexed duplicate into a failed one; the settle that follows is bounded by its own budget, so it gets its own time.
+    A deadline that has already fired is left as it is: its cancel was delivered and the attach kept the commit.
+    """
+    deadline = _DEDUP_DEADLINE.get()
+    if deadline is None or deadline.expired() or (when := deadline.when()) is None:
+        return
+    loop_now = asyncio.get_running_loop().time()
+    deadline.reschedule(max(when, loop_now + seconds))
+
+
+def _cancelled_by_dedup_deadline() -> bool:
+    """The running task's only pending cancel is the duplicate check's own deadline (not a shutdown or an outer deadline)."""
+    deadline = _DEDUP_DEADLINE.get()
+    task = asyncio.current_task()
+    return deadline is not None and deadline.expired() and task is not None and task.cancelling() <= 1
+
+
+# The restore after a failed or cancelled attach calls the graph again, and a deadline that has fired does not cancel a second
+# time: unbounded, a graph that stopped answering held the index permit for its own request timeout (300 s) past the deadline.
+ATTACH_RESTORE_BUDGET_SECONDS = 30.0
+
 
 class AttachAborted(IndexingError):
     """The twin's virtual record had no points left once this record was attached: the attach is undone and the record is
@@ -293,6 +371,11 @@ def _is_meaningful_block_data(data: Any) -> bool:  # noqa: ANN401 - a block's da
     if isinstance(data, (list, dict)):
         return bool(data)
     return data is not None
+
+
+def _gets_no_points(record: Mapping[str, Any]) -> bool:
+    return is_repo_file_without_points(
+        record.get("connectorName"), record.get("recordType"), record.get("recordName"), record.get("externalRecordId"))
 
 
 def _is_code_file(mime_type: str | None, code_ext: str | None) -> bool:
@@ -392,6 +475,7 @@ class EventProcessor:
         sink_orchestrator: SinkOrchestrator | None = None,
         collection_strategy: CollectionStrategy | None = None,
         stage_ingress: StageIngress | None = None,
+        ai_mode_resolver: AiModeResolver | None = None,
         settle_owed_copy: SettleOwedCopy | None = None,
     ) -> None:
         self.logger = logger
@@ -413,6 +497,8 @@ class EventProcessor:
         # Pure/synchronous — only used to compare "does this duplicate resolve
         # to the same collection as the record being processed", never for I/O.
         self.collection_strategy = collection_strategy or SingleCollectionStrategy()
+        # Decides which OCR route a scanned page takes. Without one (a processor built for a test), today's route.
+        self.ai_mode_resolver = ai_mode_resolver
         # Counts the hand-backs of parses the parsing service cut by stopping (an ``IRetryTracker``). Assigned by the
         # indexing service once its retry tracker exists; until then, and whenever it is None, such a cut is counted.
         self.drain_requeue_tracker: "IRetryTracker | None" = None
@@ -457,6 +543,7 @@ class EventProcessor:
         provider: ParserProvider,
         file_path: str | None,
         content_rev: str | None,
+        skip_table_enrichment: bool = False,
     ) -> ParseResult:
         """Parse through the parsing service. A parse the service cut by stopping, which the client could not send again,
         is handed back without an attempt while the revision's limit allows (``_drained_handback``); any other error, and
@@ -470,6 +557,8 @@ class EventProcessor:
                 org_id=org_id,
                 provider=provider,
                 file_path=file_path,
+                # Only a plain-tables parse names the flag, so every other request stays exactly as it was.
+                **({"skip_table_enrichment": True} if skip_table_enrichment else {}),
             )
         except Exception as exc:
             if is_drained(exc) and not isinstance(exc, RequeueWithoutAttempt):
@@ -725,7 +814,10 @@ class EventProcessor:
 
         Judged only while the identity is written. A known twin identity is compared with the record's graph type; an
         unknown or in-flight twin by its own graph type. A graph read that fails raises (the event is retried).
+        A repository file indexed to no points (a catalog, anything under ``locale/``) never shares with one that gets points.
         """
+        if _gets_no_points(doc) != _gets_no_points(twin):
+            return False
         if not parser_identity.identity_write_enabled():
             # Only a repository file read as its own lines is judged: a twin is shared when its copy is labelled as built so.
             if not await self._reads_as_source_text_now(doc, _record_key(doc)):
@@ -984,10 +1076,11 @@ class EventProcessor:
         before, without a count. ``content_rev`` is the revision of the bytes that were parsed, never the one of the record read
         afterwards: a record that moved to another revision while the service parsed matches nothing."""
         fields: dict[str, Any] = {"parsingStatus": ProgressStatus.COMPLETED.value}
-        # A file read as plain text, or with pages not read whole, says so; a later revision read cleanly drops the note.
+        # A file read as plain text, with pages not read whole, or with a table cut by the row cap, says so; a later
+        # revision that needs none of these drops the note it left.
         if note is not None:
             fields[INDEXING_NOTE_FIELD] = note
-        elif is_clearable_parse_note(record_doc.get(INDEXING_NOTE_FIELD)):
+        elif is_clearable_parse_note(record_doc.get(INDEXING_NOTE_FIELD)) or is_row_cap_note(record_doc.get(INDEXING_NOTE_FIELD)):
             fields[INDEXING_NOTE_FIELD] = None
         count = page_count_of(pages)
         record_id = _record_key(record_doc)
@@ -1013,6 +1106,49 @@ class EventProcessor:
             fields.pop(INDEXING_NOTE_FIELD, None)
         await self.update_record_fields(record_doc, fields)
 
+    async def _text_layer_from_ocr(
+        self, org_id: str, record_id: str, pdf_binary: bytes, *, needs_ocr: bool
+    ) -> OcrOutcome | None:
+        """The generic OCR route's outcome for this PDF, or None when the org's AI mode keeps today's route."""
+        if self.config_service is None or self.ai_mode_resolver is None:
+            return None
+        try:
+            route = await ocr_selection.route_for_org(
+                self.ai_mode_resolver, self.config_service, org_id, needs_ocr=needs_ocr, logger=self.logger
+            )
+            if route is None or not route.generic:
+                return None
+            limits = ocr_limits.limits_from_env()
+            provider = ocr_selection.build_provider(
+                route, limits=limits, config=self.config_service, logger=self.logger
+            )
+            return await ocr_pipeline.add_text_layer(pdf_binary, provider, limits, self.logger)
+        except ocr_provider.OcrModelNotLocalError as exc:
+            exc.doc_id = exc.record_id = record_id
+            raise
+
+    async def _image_ocr(
+        self, org_id: str, record_id: str, image_type: object,
+    ) -> tuple[ocr_provider.OcrProvider, ocr_limits.OcrLimits] | None:
+        """The local OCR provider and caps that read a picture of ``image_type``, or None for today's image route
+        (cloud, no mode gate, or a picture type the OCR route does not read)."""
+        if (
+            self.config_service is None or self.ai_mode_resolver is None
+            or str(image_type or "").lower() not in ocr_images.OCR_IMAGE_TYPES
+        ):
+            return None
+        try:
+            route = await ocr_selection.route_for_org(
+                self.ai_mode_resolver, self.config_service, org_id, needs_ocr=True, logger=self.logger
+            )
+            if route is None or not route.generic:
+                return None
+            limits = ocr_limits.limits_from_env()
+            return ocr_selection.build_provider(route, limits=limits, config=self.config_service, logger=self.logger), limits
+        except ocr_provider.OcrModelNotLocalError as exc:
+            exc.doc_id = exc.record_id = record_id
+            raise
+
     async def _dispatch_pdf_binary(
         self,
         record_name: str,
@@ -1029,6 +1165,7 @@ class EventProcessor:
         inspected: InspectedPdf | None = None,
         leave_old_copy: Callable[[], Awaitable[None]] | None = None,
         spool: SpoolHandle | None = None,
+        stored_layer: str | None = None,
     ) -> AsyncGenerator[PipelineEvent, None]:
         """Route PDF bytes to OCR, pdfplumber+OpenCV, or Docling — whichever the
         existing PDF pipeline would pick for a native PDF.
@@ -1041,6 +1178,7 @@ class EventProcessor:
         ``after_inspection`` receives the inspected PDF and returns True when it refused the file (the page limit).
         ``inspected`` is an inspection the caller already took of these bytes: it is used as is, and ``after_inspection``
         is not run on it (the caller decided on it).
+        ``stored_layer`` is the layered copy the record names for viewing when the run began (``ocr_viewing``).
         """
         self.logger.debug("Checking if PDF needs OCR processing")
         already_decided = inspected is not None and isinstance(inspected.page_count, int)
@@ -1067,6 +1205,24 @@ class EventProcessor:
         pdf_size = len(pdf_binary)
         # The layout parser reads the file itself when the bytes that passed inspection are the file's own.
         from_file = spool is not None and not inspected.repaired
+        ocr = await self._text_layer_from_ocr(org_id, record_id, pdf_binary, needs_ocr=needs_ocr)
+        if (ocr is not None and ocr.layered) or stored_layer:
+            await ocr_viewing.keep_layer(
+                self.graph_provider,
+                getattr(getattr(self.processor, "sink_orchestrator", None), "blob_storage", None),
+                self.logger, org_id=org_id, record_id=record_id, virtual_record_id=virtual_record_id,
+                content_rev=content_rev, outcome=ocr, stored=stored_layer,
+            )
+        if ocr is not None:
+            # The generic OCR route decided per page and, where pages needed it, wrote a text layer into a copy:
+            # that copy is parsed like any text PDF. The original bytes and the spool file stay as they were.
+            needs_ocr = False
+            if ocr.skipped:
+                # The pages it could not read are said on the record, as a fresh note the end of the run keeps.
+                await self.processor._note_unreadable_pages(record_id, sorted(ocr.skipped))
+            if ocr.layered:
+                pdf_binary, from_file = ocr.content, False
+                pdf_size = len(pdf_binary)
         self.logger.debug("OCR requirement: %s", 'YES - Using OCR handler' if needs_ocr else 'NO - Using layout parser')
 
         if needs_ocr:
@@ -1321,6 +1477,9 @@ class EventProcessor:
         provider = ParserProvider(os.getenv("PARSER_BACKEND") or ParserProvider.DEFAULT.value)
         # What the paid calls of this revision use is listed in its manifest, for retention by reference.
         paid_run = start_run(content_revision(bytes(file_content)), "index")
+        # An org whose AI mode turns table summaries off gets plain tables from the parsing service; any other request
+        # stays exactly as it was.
+        plain_tables = not await indexing_allows(TABLE_LLM, org_id)
         try:
             parse_result = await self._parse_or_hand_back(
                 record_id=record_id,
@@ -1332,6 +1491,7 @@ class EventProcessor:
                 provider=provider,
                 file_path=file_path,
                 content_rev=content_rev,
+                skip_table_enrichment=plain_tables,
             )
         except BaseException:
             # Only wait for a pending wait-reason write: the failure path writes the record's reason next, and a late
@@ -1398,7 +1558,8 @@ class EventProcessor:
 
         # The count the page limit decided on (the parser's, else pdfium's), so the record carries it for the growth check.
         await self._persist_parsing_completed(
-            record_doc, parsed_pages, content_rev, (parse_result.metadata or {}).get(INDEXING_NOTE_KEY),
+            record_doc, parsed_pages, content_rev,
+            (parse_result.metadata or {}).get(INDEXING_NOTE_KEY) or row_cap_note(block_container.block_groups),
         )
 
         yield PipelineEvent(
@@ -2443,7 +2604,7 @@ class EventProcessor:
         current_collection: str | None,
     ) -> bool:
         return (
-            # A twin moved to the trash meanwhile is losing its vectors.
+            # A twin moved to the trash meanwhile is headed for the purge, which takes its vectors.
             is_live_record(twin)
             and twin.get("md5Checksum") == md5_checksum
             and (twin.get("orgId") or "") == (doc.get("orgId") or "")
@@ -2698,14 +2859,28 @@ class EventProcessor:
                 "Failed to persist duplicate record fields",
                 doc,
             )
-        except (Exception, asyncio.CancelledError):
+        except (Exception, asyncio.CancelledError) as exc:
             # Left holding the twin's VRID after a failure, the record would
             # keep its connectorId on that VRID's points, and a later reindex
             # of it would overwrite the twin's vectors.
-            await self._restore_identity_after_failed_attach(
-                target_key, prior_identity, vrid if sync_attempted else None
-            )
-            raise
+            committed = False
+            try:
+                async with asyncio.timeout(ATTACH_RESTORE_BUDGET_SECONDS):
+                    committed = await self._restore_identity_after_failed_attach(
+                        target_key, prior_identity, vrid if sync_attempted else None
+                    )
+            except TimeoutError:
+                # The event fails as it would have anyway; its retry redoes the attach from the identity it finds.
+                self.logger.error(
+                    "Could not restore the previous content identity of %s within %.0fs after a failed duplicate attach; "
+                    "it may still hold VRID %s until its retry",
+                    target_key, ATTACH_RESTORE_BUDGET_SECONDS, vrid,
+                )
+            # The duplicate check's deadline cut the wait for the answer of a status write that had landed: the duplicate is
+            # indexed, and the TimeoutError would have the handler mark an indexed record FAILED. Any other failure, and a
+            # shutdown's cancel, still goes up.
+            if not (committed and isinstance(exc, asyncio.CancelledError) and _cancelled_by_dedup_deadline()):
+                raise
         await self._settle_owed_inline(doc)
 
     async def _settle_owed_inline(self, doc: dict[str, Any]) -> None:
@@ -2713,12 +2888,17 @@ class EventProcessor:
         due times (follower job, sweep) carry anything this does not finish."""
         if self.settle_owed_copy is None:
             return
+        extend_dedup_deadline(2 * inline_settle_budget_seconds() + 1.0)  # the attach is committed: its deadline no longer applies
         for owed_stage in ("classify", "entities"):
             marker = OWED_FIELDS[owed_stage][0]
             if not doc.get(marker):
                 continue
             try:
-                await self.settle_owed_copy(_record_key(doc), owed_stage)
+                # Bounded: this runs inside the event that holds the record's own lease, and the settle's writes wait for that
+                # lease for the follower's whole deadline (300 s, pipeline/runtime.py), i.e. for this very event. Without the bound
+                # the attach held its index permit for 301 s and then failed the settle with RecordBusy.
+                async with asyncio.timeout(inline_settle_budget_seconds()):
+                    await self.settle_owed_copy(_record_key(doc), owed_stage)
             except Exception as exc:
                 self.logger.warning("Inline settle of %s for %s deferred: %s", owed_stage, _record_key(doc), type(exc).__name__)
 
@@ -2747,8 +2927,9 @@ class EventProcessor:
         record_key: str,
         prior_identity: dict[str, Any],
         attached_vrid: str | None,
-    ) -> None:
-        """Best effort: the event is already failing, and its retry redoes the attach."""
+    ) -> bool:
+        """Best effort: the event is already failing, and its retry redoes the attach. True when the attach had in fact
+        committed (its status write landed), so there is nothing to restore."""
         restored = False
         try:
             current = await self.graph_provider.get_document(
@@ -2760,7 +2941,7 @@ class EventProcessor:
                 # The status write landed and only its answer was lost. The
                 # attach is complete; taking its identity away now would leave
                 # a finished record with no VRID and nothing to retry it.
-                return
+                return True
             left_vrid = (current or {}).get("virtualRecordId")
             leaving = bool(left_vrid) and "virtualRecordId" in prior_identity and left_vrid != prior_identity["virtualRecordId"] and scope_fields_enabled()
             # The record leaves the virtual record it attached to: fenced like any other move off a shared one (see leaving_vrid)
@@ -2779,7 +2960,7 @@ class EventProcessor:
                     attached_vrid,
                     e,
                 )
-                return
+                return False
             # The identity is back and only the fence failed, which leaves the connector not current: the re-sync is still owed.
             self.logger.error(
                 "Restored the previous content identity of %s, but could not register the "
@@ -2788,7 +2969,7 @@ class EventProcessor:
                 e,
             )
         if not attached_vrid:
-            return
+            return False
         try:
             await self.sync_vector_membership(attached_vrid)
         except Exception as e:
@@ -2799,6 +2980,7 @@ class EventProcessor:
                 record_key,
                 e,
             )
+        return False
 
     async def on_event(
         self, event_data: dict[str, Any], spool_handle: SpoolHandle | None = None
@@ -3115,14 +3297,14 @@ class EventProcessor:
             # A store-only run stands on its own: attaching to a finished twin would copy that
             # record's statuses onto one whose statuses must stay as they are.
             with stage("graph.dedup"):
-                dedup_decision = DedupDecision() if store_only else await self._check_duplicate_by_md5(
+                dedup_decision = DedupDecision() if store_only else await within_dedup_budget(self._check_duplicate_by_md5(
                     file_content, doc, before_reusing_status=before_reusing_status,
                     content_rev=content_rev, scans_for_secrets=scans_for_secrets, md5=early_md5,
                     skip_over_limit_twins=skip_over_limit_twins, spool=spool,
                     # A user's Force reindex re-parses and re-embeds: it is never settled by a twin, and a twin's
                     # identity is never copied onto it before the decision is made.
                     force_index=refresh_requested(event_data),
-                )
+                ))
             if dedup_decision.skip_indexing:
                 self.logger.debug("Duplicate record detected, skipping processing")
                 if embed_marker:
@@ -3206,6 +3388,7 @@ class EventProcessor:
                     "Parsing service circuit breaker is open; failing fast",
                     status_code=503,
                     service_name="ParsingService",
+                    delivered=False,  # nothing was sent: the record waits for the service, it is not charged an attempt
                 )
 
             if self._use_service_pipeline():
@@ -3369,6 +3552,11 @@ class EventProcessor:
             leave_old_copy: Callable[[], Awaitable[None]] | None = None
             route_is_pdf_for_limit = dispatch is not None and dispatch.route is Route.PDF and not reads_as_code_file
             swap_new = False
+            # The page count is not known yet for a PDF the late check will measure: the record keeps the copy it names until then.
+            defer_isolation = _DEFER_ISOLATION and late_page_limit is not None and checkpoint is None and route_is_pdf_for_limit
+            # A first index may skip the membership resync after its write if no membership operation touches the vrid meanwhile: the
+            # token and the refused mark are taken here, before the first write that names the vrid. A deferred run opens nothing.
+            fresh_token = await membership_seq.open_first_index_token(virtual_record_id, deferred=defer_isolation) if first_index_vrid else None
             if swap_old_vrid and checkpoint is None and not rebuild_shared_vrid:
                 if virtual_record_id == swap_old_vrid and event_type in (
                     EventTypes.UPDATE_RECORD.value, EventTypes.REINDEX_RECORD.value
@@ -3415,7 +3603,7 @@ class EventProcessor:
                     if abandoned and abandoned != new_vrid:
                         await self._release_abandoned_vrid(org_id, abandoned)
 
-                if _DEFER_ISOLATION and late_page_limit is not None and checkpoint is None and route_is_pdf_for_limit:
+                if defer_isolation:
                     # The page count is not known yet: the record stays on the copy it names, untouched, until the late check lets the
                     # file through. A keep or a refusal then decides on the record exactly as the event found it, on any delivery.
                     leave_old_copy = _leave_old_copy
@@ -3450,7 +3638,11 @@ class EventProcessor:
                         "Failed to clear the embedding marker of record",
                         doc,
                     )
-            mark_fresh_vrid(virtual_record_id if first_index_vrid else None)
+            mark_fresh_vrid(
+                virtual_record_id if first_index_vrid else None,
+                token=fresh_token[0] if fresh_token else None,
+                mark=fresh_token[1] if fresh_token else None,
+            )
             stored_vrid = record.get("virtualRecordId")
             if keeps_stored_row_text(event_type, event_data, stored_vrid, org_id, store_only=store_only):
                 # Read only if a table asks.
@@ -3583,8 +3775,12 @@ class EventProcessor:
                     yield event
                 return
 
+            image_type = dispatch.file_type.key if dispatch is not None and dispatch.file_type else extension
+            # A Private AI mode reads a picture with its local OCR here; the parsing service has no OCR step for it.
+            local_image_ocr = await self._image_ocr(org_id, record_id, image_type) if route is Route.IMAGE else None
+
             # ── New service pipeline (opt-in via USE_PARSING_SERVICE=true) ──
-            if self._use_service_pipeline():
+            if self._use_service_pipeline() and local_image_ocr is None:
                 if isinstance(file_content, str):
                     content_bytes = file_content.encode("utf-8")
                 else:
@@ -3829,6 +4025,7 @@ class EventProcessor:
                     after_inspection=late_page_limit,
                     inspected=page_gate.inspected,
                     leave_old_copy=leave_old_copy,
+                    stored_layer=doc.get(ocr_viewing.OCR_LAYER_DOCUMENT_ID),
                     **({} if spool is None else {"spool": spool}),
                 ):
                     if event.event == IndexingEvent.PARSING_COMPLETE:
@@ -4066,14 +4263,23 @@ class EventProcessor:
                     yield event
 
             elif route is Route.IMAGE:
-                # Route image files to the image processor
-                async for event in self.processor.process_image(
-                    record_id,
-                    file_content,
-                    virtual_record_id,
-                    event_type=event_type,
-                    prev_virtual_record_id=prev_virtual_record_id,
-                ):
+                local_ocr = local_image_ocr
+                if local_ocr is not None:
+                    # A Private AI mode reads the picture's text with its local OCR, as it reads scanned pages.
+                    provider, limits = local_ocr
+                    image_events = self.processor.process_image_with_ocr(
+                        record_id, file_content, virtual_record_id, provider=provider, limits=limits,
+                        extension=str(image_type), event_type=event_type, prev_virtual_record_id=prev_virtual_record_id,
+                    )
+                else:
+                    image_events = self.processor.process_image(
+                        record_id,
+                        file_content,
+                        virtual_record_id,
+                        event_type=event_type,
+                        prev_virtual_record_id=prev_virtual_record_id,
+                    )
+                async for event in image_events:
                     if event.event == IndexingEvent.PARSING_COMPLETE:
                         file_content = content_bytes = None
                     yield event

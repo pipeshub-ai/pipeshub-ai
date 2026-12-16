@@ -35,6 +35,7 @@ import { ServiceAccountDelegation } from '../../src/modules/oauth_provider/schem
 import { DelegationEvent } from '../../src/modules/oauth_provider/schema/delegation-event.schema';
 import { Counter } from '../../src/libs/repositories/slug/mongo';
 import { describeRestContract } from './contract/rest.contract';
+import { OrgLedger, inOrg, scoped } from './pg-store-harness';
 import { Logger } from '../../src/libs/services/logger.service';
 
 function requireEnv(name: string): string {
@@ -73,7 +74,18 @@ describe('Org, project and remaining repositories against a real MongoDB', funct
 
   describeRestContract({
     orgs: new MongoOrgRepository(),
-    projects: new MongoProjectRepository(),
+    // Methods that take no org act for the org the request runs as: each call runs as the org its arguments name.
+    projects: scoped(new MongoProjectRepository(), new OrgLedger(), {
+      create: 0,
+      list: 0,
+      listWithLinkedKbForMember: 0,
+      removeUserFromAll: 0,
+      listAccessibleIds: 0,
+      bumpAclVersion: 0,
+      listPurgeable: 0,
+      dateUndatedDeletes: 0,
+      purge: 0,
+    }),
     aclVersions: true,
     connectors: new MongoConnectorsConfigRepository(),
     slack: new MongoSlackThreadRepository(),
@@ -294,16 +306,16 @@ describe('Org, project and remaining repositories against a real MongoDB', funct
     const base = { tools: [] as string[] };
     const old = await repo.create(org, owner, { ...base, name: 'Old' });
     await repo.create(org, owner, { ...base, name: 'New' });
-    await repo.upsertMembers(old._id, [{ principalId: member, principalType: 'user', role: 'viewer' }], owner);
+    await inOrg(org, () => repo.upsertMembers(old._id, [{ principalId: member, principalType: 'user', role: 'viewer' }], owner));
     await Project.collection.updateOne({ _id: new mongoose.Types.ObjectId(old._id) }, { $set: { isPinned: true, lastActivityAt: 1 } });
     const q = { scope: 'all' as const, includeArchived: false, teamIds: [], skip: 0, limit: 10 };
 
     expect((await repo.list(org, owner, q)).rows.map((r) => r.name)).to.deep.equal(['Old', 'New']);
     expect((await repo.list(org, member, q)).rows.map((r) => r.name)).to.deep.equal(['Old']);
     // The owner unpinning clears it; a viewer's unpin leaves it.
-    await repo.setPinned(old._id, member, false, false);
-    expect((await repo.getLive(old._id))?.isPinned).to.equal(true);
-    await repo.setPinned(old._id, owner, false, true);
+    await inOrg(org, () => repo.setPinned(old._id, member, false, false));
+    expect((await inOrg(org, () => repo.getLive(old._id)))?.isPinned).to.equal(true);
+    await inOrg(org, () => repo.setPinned(old._id, owner, false, true));
     expect((await repo.list(org, owner, q)).rows.map((r) => r.name)).to.deep.equal(['New', 'Old']);
   });
 });

@@ -149,7 +149,8 @@ def _build_registry(config_service: ConfigurationService, app_logger: logging.Lo
     # Shared parser instances
     # ----------------------------------------------------------------
     docling_client = DoclingClient(
-        service_url=os.getenv("DOCLING_SERVICE_URL", "http://localhost:8081")
+        service_url=os.getenv("DOCLING_SERVICE_URL", "http://localhost:8081"),
+        config_service=config_service,
     )
     docling_processor = DoclingProcessor(logger=app_logger, config=config_service)
     
@@ -178,8 +179,11 @@ def _build_registry(config_service: ConfigurationService, app_logger: logging.Lo
 
     from app.modules.parsers.pdf.ocr_handler import OCRHandler  # noqa: PLC0415
     ocr_handler = OCRHandler(app_logger, OCRProvider.VLM_OCR.value, config=config_service)
-    default_ocr_parser = OCRParser(ocr_handler, docling_md_parser)
-    docling_ocr_parser = OCRParser(ocr_handler, docling_md_parser)
+    from app.ai_mode.runtime import shared_resolver
+    # A private AI mode's OCR policy is applied by the in-process indexing path; here OCR is refused for it.
+    ai_mode_resolver = shared_resolver(config_service)
+    default_ocr_parser = OCRParser(ocr_handler, docling_md_parser, ai_mode_resolver)
+    docling_ocr_parser = OCRParser(ocr_handler, docling_md_parser, ai_mode_resolver)
     
     registry.register("blocks", ParserProvider.DEFAULT, BlocksParser(app_logger, config_service))
 
@@ -318,6 +322,10 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     from app.modules.indexing.replay_set import check_main_redis_eviction_policy
 
     await check_main_redis_eviction_policy(config_service, app_logger, "parsing")
+    from app.modules.pipeline.ai_mode import install_indexing_gate
+
+    # Table summaries made while parsing follow the org's AI mode.
+    install_indexing_gate(config_service)
 
     app.state.parser_registry = _build_registry(config_service, app_logger)
 

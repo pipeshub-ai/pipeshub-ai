@@ -187,7 +187,7 @@ describe('org, team and service-account audit lines (HTTP)', function () {
       getRoleSnapshot: async (o: string, id: string) => { const u = live(o, id); return u ? { role: u.role, kind: u.kind } : null; },
       getByEmail: async (e: string) => users.find((u) => u.email === e) ?? null,
       create: async (o: string, f: Row) => {
-        if (createRace) throw new UniqueConstraintError('users', 'email');
+        if (createRace) throw new UniqueConstraintError('users', { key: 'email' });
         const u = { _id: oid(), orgId: o, isDeleted: false, ...f }; users.push(u); return { ...u };
       },
       restoreServiceAccount: async (o: string, id: string, f: Row) => {
@@ -237,7 +237,7 @@ describe('org, team and service-account audit lines (HTTP)', function () {
       revokeDelegatedTokensForActor: async () => 0,
       revokeAllTokensForApp: async () => undefined,
     };
-    const configService = { getMcpScopes: async () => ['kb:read', 'semantic:write', 'agent:execute'] };
+    const configService = { getMcpScopes: async () => ['kb:read', 'semantic:write', 'agent:execute'], getMcpScopesVersion: async () => undefined };
     const scopeValidator = { validateScopesForApp: () => undefined, getScopeDefinitions: () => [] };
     const delegation = { revokeAllForServiceAccount: async () => undefined };
     const tokenService = new ServiceTokenService(...([logger, { encrypt: (s: string) => s }, configService, oauthTokens, scopeValidator, delegation] as unknown as ConstructorParameters<typeof ServiceTokenService>));

@@ -61,6 +61,7 @@ function service(offered: typeof GRANT | null, write = sinon.stub().resolves(tru
     executions: {
       get: sinon.stub().resolves(run),
       ruleGrantOffered: sinon.stub().resolves(offered),
+      notApprovableAsks: sinon.stub().resolves(new Map()),
     } as never,
     interactions: { resolve } as never,
     sessions: { findStreamAccess: sinon.stub().resolves({ audience: 'owner' }) } as never,
@@ -148,6 +149,7 @@ describe('BUGS-B: "Don\'t ask again" on a durable approval card', () => {
       executions: {
         get: sinon.stub().resolves(run),
         ruleGrantOffered: sinon.stub().resolves(GRANT),
+        notApprovableAsks: sinon.stub().resolves(new Map()),
         interactionDecisions: sinon.stub().resolves(new Map([['ix.approve.t1.0', 'denied']])),
       } as never,
       interactions: {

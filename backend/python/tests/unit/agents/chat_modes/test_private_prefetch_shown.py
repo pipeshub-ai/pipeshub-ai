@@ -64,3 +64,21 @@ def test_the_records_remembered_as_shown_are_the_shown_ones(shared_a_only: dict[
     remembered = {key: value for key, value in shared_a_only.items() if "id-b" in repr(value)}
     assert remembered == {}
     assert any("id-a" in repr(value) for value in shared_a_only.values())
+
+
+def test_retrieved_images_reach_the_first_call_as_on_the_ordinary_path(monkeypatch: pytest.MonkeyPatch) -> None:
+    from app.agents.chat_modes.setup import RETRIEVED_IMAGES_NOTE
+
+    a = _unit("a", "Policy A says to rotate keys every month.")
+    image = {"image_url": {"url": "data:image/png;base64,iVBORw0KGgo="}}
+    result = PrefetchResult(
+        formatted_context="", final_results=[a], virtual_record_id_to_result={"a": _record("a")},
+        tool_records=[_record("a")], citation_ref_mapper=CitationRefMapper(), is_empty=False,
+        ranked_results=[a], collected_images=[image],
+    )
+    monkeypatch.setattr(private_turn, "evidence_share", lambda *_: 600)
+    context = SimpleNamespace(tool_state={}, attachment_image_blocks=[])
+    goal = SimpleNamespace(attachment_text="", constraints=[], request_text=lambda: "what does the chart show?")
+    _apply_private_prefetch(context, goal, result, log=logging.getLogger(__name__))  # type: ignore[arg-type]
+    assert context.attachment_image_blocks == [image]
+    assert RETRIEVED_IMAGES_NOTE in goal.constraints

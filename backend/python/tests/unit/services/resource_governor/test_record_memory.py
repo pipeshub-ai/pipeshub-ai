@@ -121,13 +121,28 @@ def test_records_using_more_than_they_declare_raise_the_ratio_and_shrink_the_roo
     assert fat.room < honest.room
 
 
-def test_records_still_landing_are_charged_before_anything_new_is_admitted() -> None:
-    reader = DeclaredMemoryReader()
+class _Ledger:
+    """A ledger that holds a fixed figure and records the ratio the reader prices it at."""
+
+    def __init__(self, outstanding_gb: float) -> None:
+        self.outstanding_gb, self.asked_ratio = outstanding_gb, None
+
+    def outstanding_bytes(self, now: float | None = None, *, ratio: float | None = None) -> int:
+        self.asked_ratio = ratio
+        return int(self.outstanding_gb * GIB)
+
+
+def test_records_still_landing_are_charged_from_the_ledger_before_anything_new_is_admitted() -> None:
+    ledger = _Ledger(0.0)
+    reader = DeclaredMemoryReader(ledger)  # type: ignore[arg-type]
     reader.observe(sample(1.0))
     reader.observe(sample(1.0 + 20 * INDEX_LIGHT_WORKING_SET_GB, light=20))
     without = reader.read(LIGHT, {})
+    ledger.outstanding_gb = 4.0
     with_landing = reader.read(LIGHT, {LIGHT: 10})
     assert with_landing.room < without.room
+    assert ledger.asked_ratio is not None  # priced at the reader's own ratio, not the ledger's
+    assert reader.read(LIGHT, {LIGHT: 99}).room == with_landing.room  # a count of records is not memory: only the ledger's figure counts
 
 
 def test_the_ratio_falls_back_towards_the_prior_when_records_use_what_they_declare_again() -> None:

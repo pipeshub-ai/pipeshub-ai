@@ -5,6 +5,9 @@ schedule, a chart with its labels) inside a document that is otherwise text is n
 about as many characters as a page number and thousands of curves. ``plan_page_ocr`` finds those
 pages (``pdf_inspection.textless_pages``), and ``PageOcrPlan.apply`` reads only them with the configured VLM OCR and replaces
 each page's text regions with the OCR text (pictures stay), so page order, page numbers and every other page stay as they were.
+
+In a Private AI mode this step sends nothing: the generic OCR route (``app.modules.ocr``) already decided every page
+with the same drawn-content score and read these pages with the mode's own provider before the layout parse.
 """
 from __future__ import annotations
 
@@ -30,6 +33,7 @@ from app.modules.parsers.pdf.pdf_inspection import (
     extract_pages,
     textless_pages,
 )
+from app.modules.pipeline.ai_mode import indexing_mode
 from app.services.paid_cache.orphan import RecordGone
 from app.services.resource_governor.kinds import ParseKind
 from app.telemetry.modules.page_ocr_metrics import PAGES_UNREAD
@@ -282,10 +286,16 @@ class PageOcrPlan:
         ocr_pages = sorted(replaced)
         unread_pages = sorted(causes)
         if ocr_pages or unread_pages:
+            # Counts only: a log field is a scalar, and the page lists grow with the document (every over-cap page is
+            # unread). The page numbers stay on the result, which the record keeps.
+            textless = len(scan.selected) + len(scan.over_cap) + len(scan.uninspectable)
             logger.info(
                 "Page OCR: read %d of %d pages without a text layer; %d left as parsed",
-                len(ocr_pages), len(scan.selected) + len(scan.over_cap) + len(scan.uninspectable), len(unread_pages),
-                extra={"record_id": _record_id(), "ocr_pages": ocr_pages, "unread_pages": unread_pages},
+                len(ocr_pages), textless, len(unread_pages),
+                extra={
+                    "record_id": _record_id(), "ocr_page_count": len(ocr_pages),
+                    "textless_page_count": textless, "unread_page_count": len(unread_pages),
+                },
             )
         return PdfPagesParsed(
             pages=pages, ocr_pages=ocr_pages, unread_pages=unread_pages, detection_failed=self.detection_failed,
@@ -296,6 +306,8 @@ async def plan_page_ocr(
     source: bytes | SpoolHandle,
     config: ConfigurationService,
     logger: logging.Logger,
+    *,
+    private_ocr_done: bool = False,
 ) -> PageOcrPlan:
     """Look for the pages of *source* without a text layer and, only when there are some to read, read the AI settings.
 
@@ -334,6 +346,14 @@ async def plan_page_ocr(
         )
     if not scan.selected:
         return PageOcrPlan(scan, None, logger)
+    # Read before any model is built, and raised as it is: an outage is retried, a mode this release does not know is
+    # the admin's to fix, and neither sends anything.
+    if (await indexing_mode()).private:
+        # Nothing is sent. ``private_ocr_done``: the generic OCR route already decided every page of this file (and named
+        # the ones it could not read), so this step adds nothing. Otherwise (the parsing service, which gets the file
+        # as it was) the pages found here are left as parsed and named as unread.
+        logger.info("page_ocr.skipped", extra={"reason": "ai_mode", "pages": len(scan.selected)})
+        return PageOcrPlan(empty if private_ocr_done else scan, None, logger)
     try:
         handler = await _vlm_ocr_handler(config, logger)
     except Exception as e:

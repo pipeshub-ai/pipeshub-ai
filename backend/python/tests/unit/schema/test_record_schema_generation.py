@@ -55,6 +55,10 @@ PINNED = {
     15: "988730eeda8045bf2d211ba2168a43b5abcaf503fde3a30ac27cc69bf89ea377",  # 12 (main's work fields) and what the stranded-record sweep reads (deferralPending, waitingMarker, strandRepublish)
     # The stranded-record sweep's fields (15) and the owed-enrichment fields together: the rule that both changes need, landed second.
     16: "91beec4fb1e71e9e314974733c5106682d9eaa2478ec905dcb7306f4173e8133",  # 15 plus classifyOwed, classifyOwedDueAt, entitiesOwed, entitiesOwedDueAt, duplicateReconcileToken, owedSince
+    # Builds of the OCR text layer's layered copy stamped 16 for their own rule (15 + ocrLayerDocumentId, ocrLayerRev:
+    # fc10b3075e801b428070680689a08960ef3f11802e5f6ba9b144c4328aabf778), which collides with main's 16 above and is recorded
+    # here only; 17 is above both.
+    17: "7e0187fba3fd8daa876887c06c08152851fe2dedec33d8f9d7d8c4f6880d3b87",  # 16 + ocrLayerDocumentId, ocrLayerRev (the OCR text layer's layered copy)
 }
 # Change record_group_schema's rule -> bump RECORD_GROUP_SCHEMA_GENERATION, then pin the new hash here.
 RECORD_GROUPS_PINNED = {
@@ -133,10 +137,12 @@ def test_the_record_groups_rule_hash_is_pinned_to_its_generation() -> None:
 AGENT_SKILLS_PINNED = {
     1: "dd0419d71f58f6a8d045d5f4573c4f9c975b18d399d296452bea2ce1ef6aca6c",
     2: "945c86593ec79c4cb170a7d4689636d8365e5664ecaf2bceaa15954f8622fe7d",  # skill files in blob storage
+    3: "471c6137d2e3c0964d0a0d3311a55d761f0e3764c52d64c4b9c88f0e8f2e1980",  # the approval stamp of a learned skill
 }
 AGENT_SKILL_VERSIONS_PINNED = {
     1: "ecbf10133e2fe13a820ba339a4af05566488938044dbe0a91b531d56539988b9",
     2: "0982a115dc37bae9989e187461cceb2dd7b50cbec2f58b6a562209c02de07008",  # skill files in blob storage
+    3: "0982a115dc37bae9989e187461cceb2dd7b50cbec2f58b6a562209c02de07008",  # unchanged rule; the generation moves with the skills rule
 }
 
 
@@ -415,3 +421,11 @@ def test_a_gap_in_the_pinned_generations_is_seen() -> None:
     """The negative control: pins that skip a number (a change that took 17 when 16 was next) do not satisfy the rule above."""
     gapped = {g: h for g, h in PINNED.items() if g != 14}
     assert sorted(gapped) != list(range(min(gapped), RECORD_SCHEMA_GENERATION + 1))
+
+
+def test_the_agent_skills_rule_accepts_the_approval_stamp_the_store_writes() -> None:
+    """`GraphSkillStore.create_skill(approved_by=...)` stamps `approvedBy` and `approvedAtTimestamp`; the strict rule must
+    allow them or approving a learned skill fails on ArangoDB and on the validated Neo4j path."""
+    props = agent_skills_schema["rule"]["properties"]
+    assert props["approvedBy"] == {"type": "string"}
+    assert props["approvedAtTimestamp"] == {"type": "number"}

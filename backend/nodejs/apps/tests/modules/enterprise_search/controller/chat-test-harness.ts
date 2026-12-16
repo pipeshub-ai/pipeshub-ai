@@ -205,6 +205,8 @@ const matchesCondition = (candidates: unknown[], condition: unknown, raw: unknow
         }
         return candidates.some(match)
       }
+      case '$not':
+        return !matchesCondition(candidates, argument, raw)
       case '$nin':
         return !(argument as unknown[]).some((a) => candidates.some((c) => equals(c, a)))
       case '$exists':
@@ -1132,6 +1134,8 @@ type Reply =
  */
 export class FakeAIBackend {
   readonly calls: RecordedCall[] = []
+  /** The abort signal each call in `calls` was made with, at the same index. */
+  readonly signals: Array<AbortSignal | undefined> = []
   /** Runs as each request reaches the service, before it is answered; lets a test change the world mid-turn. */
   onRequest?: () => void
   private controller: ReadableStreamDefaultController<Uint8Array> | null = null
@@ -1145,11 +1149,14 @@ export class FakeAIBackend {
     // it logs into whichever test file runs next. The heartbeat is covered in utils.persistence.test.ts.
     if (!(searchUtils.keepRunAlive as { restore?: unknown }).restore) sinon.stub(searchUtils, 'keepRunAlive')
     sinon.stub(globalThis, 'fetch').callsFake((input: string | URL | Request, init?: RequestInit) => {
+      // As fetch does, a signal aborted beforehand sends nothing.
+      if (init?.signal?.aborted) return Promise.reject(init.signal.reason as Error)
       const url = input instanceof Request ? input.url : input.toString()
       this.onRequest?.()
       const rawBody = typeof init?.body === 'string' ? init.body : '{}'
       const headers = Object.fromEntries(new Headers(init?.headers).entries())
       this.calls.push({ url, method: init?.method ?? 'GET', headers, body: JSON.parse(rawBody) as Record<string, unknown> })
+      this.signals.push(init?.signal ?? undefined)
       const registered = this.replies.find((r) => r.path.test(url))
       if (registered?.reply.kind === 'fn') {
         const { status, body } = registered.reply.build(this.calls[this.calls.length - 1] as RecordedCall)

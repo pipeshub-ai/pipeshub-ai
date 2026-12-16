@@ -47,6 +47,7 @@ vi.mock('@/app/(main)/knowledge-base/api', () => ({
     getRecordDetails: vi.fn(async () => details.current),
     getRecordDetailsForOpen: vi.fn(async () => ({ details: details.current, grant: null })),
     deleteRecord: vi.fn(async () => undefined),
+    streamDownloadRecord: vi.fn(async () => undefined),
   },
 }));
 
@@ -155,22 +156,27 @@ describe('a large PDF on the record page', () => {
     useFeatureFlagsStore.setState({ flags: null });
   });
 
-  it('downloads a range-mode file from its own object URL and holds no cache entry while the browser reads it', async () => {
-    let n = 0;
-    URL.createObjectURL = vi.fn(() => `blob:r/${(n += 1)}`);
-    const hrefs: string[] = [];
-    const click = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(function (this: HTMLAnchorElement) {
-      hrefs.push(this.href);
-    });
+  it('downloads the original file, never the previewed copy, and holds no cache entry for it', async () => {
+    const { KnowledgeBaseApi } = await import('@/app/(main)/knowledge-base/api');
     mount();
     await waitFor(() => expect(rendered.some((r) => r.rangeTransport === transport)).toBe(true));
     fireEvent.click(screen.getAllByRole('button', { name: /download/i })[0]);
-    await waitFor(() => expect(hrefs).toHaveLength(1));
-    click.mockRestore();
-    expect(calls).toEqual([{ variant: 'original' }]);
-    // The page's hold on the entry is gone as soon as the bytes are taken, and the URL the download reads is
-    // never revoked by that release.
+    await waitFor(() => expect(KnowledgeBaseApi.streamDownloadRecord).toHaveBeenCalledWith('r1', 'Atlas.pdf'));
+    // Not through the preview cache, whose copy of a scanned PDF carries the OCR text layer.
+    expect(calls).toEqual([]);
     expect(getRecordContentCache().snapshot().entries.filter((e) => e.pins > 0)).toEqual([]);
-    expect(vi.mocked(URL.revokeObjectURL).mock.calls.map((c) => c[0])).not.toContain(hrefs[0]);
+  });
+
+  it('a whole-mode PDF preview downloads the original as well, not the previewed bytes', async () => {
+    const { KnowledgeBaseApi } = await import('@/app/(main)/knowledge-base/api');
+    vi.mocked(KnowledgeBaseApi.streamDownloadRecord).mockClear();
+    details.current = small;
+    const click = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {});
+    mount();
+    await waitFor(() => expect(rendered.some((r) => r.fileUrl === 'blob:r/1')).toBe(true));
+    fireEvent.click(screen.getAllByRole('button', { name: /download/i })[0]);
+    await waitFor(() => expect(KnowledgeBaseApi.streamDownloadRecord).toHaveBeenCalledWith('r1', 'Atlas.pdf'));
+    expect(click).not.toHaveBeenCalled();
+    click.mockRestore();
   });
 });

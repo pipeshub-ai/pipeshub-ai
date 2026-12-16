@@ -275,7 +275,9 @@ class JiraDataCenterPermissionsMixin:
                         status=scheme_response.status,
                         stage="permission scheme",
                     )
-                self.logger.warning(f"Failed to fetch permission scheme for {project_key}: {scheme_response.text()}")
+                self.logger.warning(
+                    "Failed to fetch permission scheme for %s: HTTP %s", project_key, scheme_response.status,
+                )
                 return None
 
             scheme_id = scheme_response.json().get("id")
@@ -306,9 +308,9 @@ class JiraDataCenterPermissionsMixin:
                         stage=f"permission grants (scheme {scheme_id})",
                     )
                 self.logger.warning(
-                    "Failed to fetch permission grants for scheme %s: %s",
+                    "Failed to fetch permission grants for scheme %s: HTTP %s",
                     scheme_id,
-                    grants_response.text(),
+                    grants_response.status,
                 )
                 return None
 
@@ -630,11 +632,7 @@ class JiraDataCenterPermissionsMixin:
             )
 
             if response.status != HttpStatusCode.OK.value:
-                self.logger.warning(
-                    "DC /groups/picker failed (%s): %s",
-                    response.status,
-                    response.text()[:300],
-                )
+                self.logger.warning("DC /groups/picker failed (HTTP %s)", response.status)
                 if response.status == HttpStatusCode.FORBIDDEN.value:
                     await self._notify_group_sync_failed()
                 # The groups are unknown, so on a refusal every project's stored grants, and the

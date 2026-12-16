@@ -15,6 +15,8 @@ import os
 import threading
 import time
 
+from app.services.paid_cache import call_failures
+
 PARSING_MAX_CONCURRENT_ENV = "PARSING_MAX_CONCURRENT"
 
 
@@ -129,5 +131,8 @@ def render_metrics(load: ParseLoad | None = None, default_capacity: int | None =
         "# HELP pipeshub_parse_stuck_oldest_seconds Age of the oldest conversion held after its parse ended.",
         "# TYPE pipeshub_parse_stuck_oldest_seconds gauge",
         f"pipeshub_parse_stuck_oldest_seconds {int(stuck_oldest)}",
+        "# HELP pipeshub_paid_cache_storage_calls_failed_total Paid-result storage calls that failed after their retries (kept from the indexing brake), by reason: connect, timeout, or disconnect (the connection dropped or the body broke off or arrived malformed).",
+        "# TYPE pipeshub_paid_cache_storage_calls_failed_total counter",
+        *(f'pipeshub_paid_cache_storage_calls_failed_total{{reason="{reason}"}} {count}' for reason, count in call_failures.snapshot().items()),
     ]
     return "\n".join(lines) + "\n"
