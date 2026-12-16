@@ -22,6 +22,7 @@ from app.services.parsing.remote_concurrency import (
     remote_parse_slots,
     reset_remote_parse_slots,
 )
+from tests.support.eventually import until
 from tests.support.scripted_http import Script, install, response
 from tests.unit.services.resource_governor.test_record_concurrency_wiring import (  # noqa: F401
     HEAVY,
@@ -199,7 +200,7 @@ async def test_a_waiter_is_admitted_when_the_places_grow_with_no_release() -> No
     for _ in range(3):
         assert await slots.acquire(0)
     waiter = asyncio.create_task(slots.acquire(30.0))
-    await asyncio.sleep(0.05)
+    assert await until(lambda: bool(slots._waiters)), "the caller joined the queue"
     assert not waiter.done()
     clock.now += GROW_INTERVAL_SECONDS
     assert await asyncio.wait_for(waiter, 5.0)
