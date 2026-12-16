@@ -140,13 +140,50 @@ async def test_the_stale_sync_repair_does_not_stamp_before_the_store_clock_is_kn
         assert each_org.await_count == 1
 
 
-async def test_a_start_this_process_stamped_before_the_store_clock_was_known_is_read_on_the_store_clock() -> None:
+async def test_a_start_this_process_stamped_before_the_store_clock_was_known_is_marked_and_read_as_unknown() -> None:
     pg = FakePg(0.0)
     rc.expect_store()
     stamp = rc.run_start_stamp("c1")  # the store is not open: the pod's clock
-    store = await _open_skewed_store(pg)  # the pod is SKEW s behind the store
+    assert rc.start_clock_fields("c1", stamp) == {"syncStartClock": "pod", "syncStartedAtStore": None}
+    store = await _open_skewed_store(pg)
     rc.store_decided()
-    assert rc.started_on_store_clock("c1", 0) == stamp + store.clock_offset_ms, "the row shows nothing yet: the stamp is still read"
-    assert rc.started_on_store_clock("c1", stamp) == stamp + store.clock_offset_ms
-    assert rc.started_on_store_clock("c1", stamp + 10**9) == stamp + 10**9, "a later start (another run) is read as it is"
-    assert rc.started_on_store_clock("c2", 123) == 123, "a connector this process did not start is read as stored"
+    from app.connectors_main import _row_view
+    assert rc.start_clock_fields("c1", stamp + 1) == {"syncStartClock": "store", "syncStartedAtStore": None}, "another write is another stamp"
+    view = _row_view({"status": "IDLE", "lastSyncStartedAtTimestamp": stamp, "syncStartClock": "pod"})
+    assert view.start_unknown and view.last_started_ms == stamp
+    corrected = _row_view({"status": "IDLE", "lastSyncStartedAtTimestamp": stamp, "syncStartClock": "store", "syncStartedAtStore": stamp + 300_000})
+    assert not corrected.start_unknown and corrected.last_started_ms == stamp + 300_000
+    legacy = _row_view({"status": "IDLE", "lastSyncStartedAtTimestamp": stamp})
+    assert not legacy.start_unknown and legacy.last_started_ms == stamp
+    assert store.closed is False
+
+
+async def test_the_start_clock_is_corrected_next_to_the_original_and_the_original_is_left_alone() -> None:
+    from app.connectors_main import _Built, _correct_pod_clock_starts
+
+    pg = FakePg(0.0)
+    rc.expect_store()
+    stamp = rc.run_start_stamp("c1")
+    store = await _open_skewed_store(pg)
+    rc.store_decided()
+    gp = MagicMock(update_node_fields_if_match=AsyncMock(return_value=True))
+    await _correct_pod_clock_starts([_Built("o", "c1", "s3", {}, MagicMock(), gp)], store, LOG)
+    updates, expected = gp.update_node_fields_if_match.await_args.args[2:4]
+    assert "lastSyncStartedAtTimestamp" not in updates, "the heartbeat is keyed on it"
+    assert updates == {"syncStartedAtStore": stamp + store.clock_offset_ms, "syncStartClock": "store"}
+    assert expected == {"lastSyncStartedAtTimestamp": stamp, "syncStartClock": "pod"}
+    assert rc.uncorrected_pod_clock_start("c1") is None
+
+
+async def test_a_correction_that_does_not_apply_leaves_the_start_unknown() -> None:
+    from app.connectors_main import _Built, _correct_pod_clock_starts
+
+    pg = FakePg(0.0)
+    rc.expect_store()
+    rc.run_start_stamp("c1")
+    store = await _open_skewed_store(pg)
+    rc.store_decided()
+    for gp in (MagicMock(update_node_fields_if_match=AsyncMock(return_value=False)),
+               MagicMock(update_node_fields_if_match=AsyncMock(side_effect=RuntimeError("graph down")))):
+        await _correct_pod_clock_starts([_Built("o", "c1", "s3", {}, MagicMock(), gp)], store, LOG)
+        assert rc.uncorrected_pod_clock_start("c1") is not None

@@ -42,7 +42,7 @@ from app.connectors.core.base.data_store.graph_data_store import (
 from app.connectors.core.constants import ConnectorStateKeys, SyncRunOutcome
 from app.connectors.core.sync.full_sync_coverage import FullSyncCoverage, FullSyncSeen
 from app.connectors.core.sync.full_sync_delete import delete_what_full_sync_missed
-from app.connectors.core.sync.resume_claim import coordination_now_ms, run_start_stamp
+from app.connectors.core.sync.resume_claim import coordination_now_ms, run_start_stamp, start_clock_fields
 from app.connectors.core.sync.run_context import (
     GraphTimeoutBudget,
     SyncRunStats,
@@ -253,7 +253,7 @@ async def write_app_status(
     payload: dict[str, Any] = {
         "id": connector_id,
         "status": status,
-        "updatedAtTimestamp": at_ms if at_ms is not None else coordination_now_ms(),
+        "updatedAtTimestamp": at_ms if at_ms is not None else (run_start_stamp(connector_id) if run_started else coordination_now_ms()),
     }
     if is_locked is not None:
         payload["isLocked"] = is_locked
@@ -263,6 +263,7 @@ async def write_app_status(
         payload[ConnectorStateKeys.PENDING_FULL_SYNC] = False
     if run_started:
         payload[ConnectorStateKeys.LAST_SYNC_STARTED_AT] = payload["updatedAtTimestamp"]
+        payload.update(start_clock_fields(connector_id, payload["updatedAtTimestamp"]))
     try:
         # The interface lets a store answer False instead of raising; that write did not land either.
         ensure_written(await graph_provider.batch_upsert_nodes([payload], CollectionNames.APPS.value), f"the {status} status")

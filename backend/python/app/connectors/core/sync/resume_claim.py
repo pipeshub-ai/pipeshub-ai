@@ -25,6 +25,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import contextvars
 import heapq
 import logging
 import os
@@ -119,6 +120,7 @@ class RowView:
     last_started_ms: int = 0  # lastSyncStartedAtTimestamp (stamped from the store's clock)
     updated_ms: int = 0  # updatedAtTimestamp: a running sync's heartbeat (the store's clock)
     leased: bool | None = None  # a sync lease is held for it (the coordinator's word); None: the coordinator cannot say
+    start_unknown: bool = False  # the start time was written from a pod clock: "started, when unknown" (reads as started since any boot)
 
 
 def _seconds(name: str, default: int, logger: logging.Logger) -> int:
@@ -140,13 +142,30 @@ def resume_without_claim() -> bool:
     return os.getenv("CONNECTOR_RESUME_WITHOUT_CLAIM", "").strip().lower() in ("1", "true", "yes", "on")
 
 
-_PROCESS_STARTED = time.monotonic()
+class _Process:
+    """What one connector-service process knows about the claim store's clock. A process has one (``_PROCESS``); the model gives each
+    simulated pod its own through ``_PROCESS_VAR``, so a peer cannot read another pod's memory, as in production."""
+
+    def __init__(self) -> None:
+        self.started = time.monotonic()  # the process start, on the monotonic clock
+        self.active: ResumeClaimStore | None = None  # the store this process's consumers redeem against and read the clock from
+        self.pending = False  # a store is wanted but not decided: the pod's clock is the only one
+        self.pod_clock_starts: dict[str, tuple[int, int]] = {}  # connector -> (the value written, that moment without any store offset)
+        self.started_here: set[str] = set()
+
+
+_PROCESS = _Process()
+_PROCESS_VAR: contextvars.ContextVar[_Process] = contextvars.ContextVar("resume_claim_process", default=_PROCESS)
+
+
+def _p() -> _Process:
+    return _PROCESS_VAR.get()
 
 
 def boot_reference_ms(store_ms: int, age_seconds: float | None = None) -> int:
     """This process's boot on the store's clock: the store's time now less the process's age. The store opens some time after
     the process started (consumers and the drain run in that gap); a run they start counts as "since this boot"."""
-    age = time.monotonic() - _PROCESS_STARTED if age_seconds is None else age_seconds
+    age = time.monotonic() - _p().started if age_seconds is None else age_seconds
     return int(store_ms - max(0.0, age) * 1000)
 
 
@@ -174,85 +193,96 @@ def _spawn(coro: Any, name: str, logger: logging.Logger) -> asyncio.Task:  # noq
 # --- the store's clock, for the stamps pods write -----------------------------------------------------------------------
 
 
-_ACTIVE: ResumeClaimStore | None = None
-
-
 def set_active_store(store: ResumeClaimStore | None) -> None:
     """The store this process's consumers redeem against and read the store's clock from."""
-    global _ACTIVE  # noqa: PLW0603
-    _ACTIVE = store
+    _p().active = store
 
 
 def active_store() -> ResumeClaimStore | None:
-    return _ACTIVE
+    return _p().active
 
 
 def coordination_now_ms() -> int:
     """Now on the claim store's clock (the pod's wall clock moved by the offset last measured against the store); the pod's
     own clock when no store is in use. A run's start is stamped with it, so "started after this boot" is the store's
     clock on both sides."""
-    store = _ACTIVE
+    store = _p().active
     return int(time.time() * 1000) + (store.clock_offset_ms if store is not None else 0)
 
 
 # A claim store that is wanted but not yet decided (open, or known not to be needed): until then this process has no store clock, and
 # a stamp the resume decision reads (a run's start) written from the pod's clock is untrusted. The stamps made in that window are
 # remembered, and the decision reads them on the store's clock (``started_on_store_clock``); the stored value is not rewritten.
-_STORE_PENDING = False
-_POD_CLOCK_STARTS: dict[str, tuple[int, int]] = {}  # connector -> (the value written, that moment without any store offset)
 
 
 def expect_store() -> None:
     """The claim store's open has begun: until it answers (or turns out to be unneeded) the pod's clock is the only one."""
-    global _STORE_PENDING  # noqa: PLW0603
-    _STORE_PENDING = True
+    _p().pending = True
 
 
 def store_decided() -> None:
     """The store is open, or this mode needs none: the clock of ``coordination_now_ms`` is final."""
-    global _STORE_PENDING  # noqa: PLW0603
-    _STORE_PENDING = False
+    _p().pending = False
 
 
 def store_clock_ready() -> bool:
-    return not _STORE_PENDING
+    return not _p().pending
+
+
+START_CLOCK = "syncStartClock"  # "pod": lastSyncStartedAtTimestamp was written before this process knew the store's clock; "store": on it
+START_AT_STORE = "syncStartedAtStore"  # the same start time on the store's clock, written next to the original once it is known
 
 
 def run_start_stamp(connector_id: str) -> int:
     """The time a run's start is stamped with: the store's clock. Made before the store's clock is known (the store is still
-    opening, or down), it is the pod's, and is remembered (without the offset): the stored value stays as it is, since the run's
-    heartbeat is keyed on it, and the resume's decision reads it as ``started_on_store_clock`` does."""
+    opening, or down), it is the pod's: that is remembered, and the row is marked (``start_clock_fields``) so that every pod reads it
+    as "started, time unknown" and none resumes the connector for it. The stamp itself is not rewritten (the heartbeat is keyed on it)."""
     now = coordination_now_ms()
-    if _STORE_PENDING:
-        store = _ACTIVE
-        _POD_CLOCK_STARTS[connector_id] = (now, now - (store.clock_offset_ms if store is not None else 0))
+    _p().started_here.add(connector_id)
+    if _p().pending:
+        store = _p().active
+        _p().pod_clock_starts[connector_id] = (now, now - (store.clock_offset_ms if store is not None else 0))
+    else:
+        _p().pod_clock_starts.pop(connector_id, None)
     return now
 
 
-def started_on_store_clock(connector_id: str, stored_ms: int) -> int:
-    """A connector's start time as the resume decision reads it. A run this process started before the store's clock was known
-    wrote the pod's clock: when the row shows that value, its start is that moment on the store's clock. When the row shows
-    something else (the write is still in flight, or a newer run's replaced it) the later of the two is the answer: unknown means
-    covered, never started again."""
-    got = _POD_CLOCK_STARTS.get(connector_id)
-    if got is None:
-        return stored_ms
-    written, raw = got
-    store = _ACTIVE
-    on_store = raw + (store.clock_offset_ms if store is not None else 0)
-    return on_store if stored_ms == written else max(stored_ms, on_store)
+def start_clock_fields(connector_id: str, stamp: int) -> dict[str, Any]:
+    """The row fields that say which clock ``stamp`` (a start time written now) is on."""
+    got = _p().pod_clock_starts.get(connector_id)
+    return {START_CLOCK: "pod" if got is not None and got[0] == stamp else "store", START_AT_STORE: None}
+
+
+def run_started_here(connector_id: str) -> bool:
+    """A run of this connector was started by this process (alive or not): the start-up sweep must not reset it."""
+    return connector_id in _p().started_here
+
+
+def uncorrected_pod_clock_start(connector_id: str) -> tuple[int, int] | None:
+    return _p().pod_clock_starts.get(connector_id)
+
+
+def pod_clock_starts() -> dict[str, tuple[int, int]]:
+    return dict(_p().pod_clock_starts)
+
+
+def forget_pod_clock_start(connector_id: str, written: int) -> None:
+    got = _p().pod_clock_starts.get(connector_id)
+    if got is not None and got[0] == written:
+        del _p().pod_clock_starts[connector_id]
 
 
 def reset_pod_clock_state() -> None:
     """Back to a process that has not begun opening a store (tests)."""
     store_decided()
-    _POD_CLOCK_STARTS.clear()
+    _p().pod_clock_starts.clear()
+    _p().started_here.clear()
 
 
 async def redeem_licence(connector_id: str, token: str) -> bool | None:
     """The consumer's redeem of a start event's licence: True (valid, now spent), False (unknown or revoked: drop the
     event), None (the store cannot answer: redeliver the event)."""
-    store = _ACTIVE
+    store = _p().active
     if store is None:
         return None
     try:
@@ -288,7 +318,10 @@ async def begin_licence(graph_provider: Any, connector_id: str, token: str, stat
         applied = await graph_provider.update_node_fields_if_match(
             connector_id,
             CollectionNames.APPS.value,
-            {"status": status, ConnectorStateKeys.LAST_SYNC_STARTED_AT: now, "updatedAtTimestamp": now, BOOT_RESUME_TOKEN: token},
+            {
+                "status": status, ConnectorStateKeys.LAST_SYNC_STARTED_AT: now, "updatedAtTimestamp": now, BOOT_RESUME_TOKEN: token,
+                START_CLOCK: "store", START_AT_STORE: None,
+            },
             {BOOT_RESUME_TOKEN: current},
         )
         return bool(applied)
@@ -713,7 +746,7 @@ class ResumeClaimStore:
             self._probe_task.cancel()
             with contextlib.suppress(asyncio.CancelledError, Exception):
                 await self._probe_task
-        if _ACTIVE is self:
+        if _p().active is self:
             set_active_store(None)
         if release:
             with contextlib.suppress(Exception):
@@ -1283,7 +1316,7 @@ class ResumeClaim:
     # -- the decision ---------------------------------------------------------------------------------------------------------
     def _start_visible(self, owed: int, stamp: int, row: RowView) -> bool:
         if owed == OWED_ALWAYS:
-            return row.last_started_ms > self.store.boot_ms
+            return row.start_unknown or row.last_started_ms > self.store.boot_ms
         return row.last_started_ms >= stamp or row.status in (*_STATUS_RUNNING, _STATUS_QUEUED)
 
     def _serves_the_resume(self, owed: int, row: RowView) -> bool:
@@ -1291,7 +1324,7 @@ class ResumeClaim:
         is published. An always-owed connector is not served by a run that began before this boot (a catch-up is owed)."""
         if row.status == _STATUS_QUEUED:
             return True
-        if row.status not in _STATUS_RUNNING or (owed == OWED_ALWAYS and row.last_started_ms <= self.store.boot_ms):
+        if row.status not in _STATUS_RUNNING or (owed == OWED_ALWAYS and not row.start_unknown and row.last_started_ms <= self.store.boot_ms):
             return False
         # A run is alive while it holds its sync lease, which a killed pod's lapses (the coordinator's word, as the start-up sweep
         # takes it). Where the coordinator cannot say, while its heartbeat moves. A row left SYNCING by a pod that was killed is not
@@ -1360,9 +1393,11 @@ class ResumeClaim:
                 # Nothing was interrupted: a run that began since this process booted, or within the marker window, is as good as a
                 # resume (a peer that has not reached the row yet leaves no marker for it; resuming a connector that ran minutes ago
                 # would only run it twice).
-                covered = row.last_started_ms > min(self.store.boot_ms, self.store.now_ms() - self.store.window_seconds * 1000)
+                covered = row.start_unknown or row.last_started_ms > min(
+                    self.store.boot_ms, self.store.now_ms() - self.store.window_seconds * 1000
+                )
             else:
-                covered = row.last_started_ms > self.store.boot_ms
+                covered = row.start_unknown or row.last_started_ms > self.store.boot_ms
             if covered:
                 # Another run served this interruption (the drain's, a user's, a schedule's): it is this resume's start, so the marker
                 # is written and a pod booting later does not run the connector again.

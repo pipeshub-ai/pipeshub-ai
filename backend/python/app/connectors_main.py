@@ -78,7 +78,12 @@ from app.connectors.core.sync.resume_claim import (  # noqa: E402 - after set_se
     expect_store,
     publish_status_metrics,
     resume_without_claim,
-    started_on_store_clock,
+    START_AT_STORE,
+    START_CLOCK,
+    forget_pod_clock_start,
+    pod_clock_starts,
+    run_started_here,
+    uncorrected_pod_clock_start,
     store_clock_ready,
     store_decided,
 )
@@ -300,6 +305,18 @@ async def _reset_org_stale_sync_state(graph_provider: IGraphDBProvider, logger: 
         if not stuck_keys and not locked_only:
             return
 
+        # A run this process started is alive (or ended cleanly): a sweep deferred behind the claim store runs after the consumers and the
+        # drain have started, and must not mark their runs failed. This holds whatever the coordinator can say (the local one reports no
+        # liveness).
+        here = {k for k in (stuck_keys | set(locked_only)) if run_started_here(k)}
+        if here:
+            logger.info("Startup sweep skipping %d connector(s) this process started", len(here))
+            stuck_keys -= here
+            locked_only = {k: v for k, v in locked_only.items() if k not in here}
+            stuck = [doc for doc in stuck if doc.get("id") not in here]
+            if not stuck_keys and not locked_only:
+                return
+
         # Skip anything genuinely running elsewhere.
         coordinator = get_coordinator()
         if coordinator is not None and not getattr(
@@ -510,6 +527,35 @@ async def _sweep_stale_state(app_container: ConnectorAppContainer, graph_provide
         logger.error(f"❌ Stale sync-state sweep failed: {e}", exc_info=True)
 
 
+async def _correct_pod_clock_starts(built: "list[_Built]", store: ResumeClaimStore | None, logger: logging.Logger) -> None:
+    """Runs this process started before the claim store's clock was known wrote their start from the pod's clock and marked the row
+    ``syncStartClock=pod`` (every pod reads that as "started, time unknown"). Now the store's clock is known: the same moment on it is
+    written next to the original (the run's heartbeat is keyed on the original, which is left as it is), only while the row still
+    shows that run's start. An answer of False or an error leaves the mark: unknown stays unknown, which only ever covers."""
+    stamps = pod_clock_starts()
+    if not stamps or store is None:
+        return
+    for b in built:
+        got = stamps.get(b.connector_id)
+        if got is None:
+            continue
+        written, raw = got
+        try:
+            with for_org(str(b.org_id), job="resume_sync"):
+                applied = await b.graph_provider.update_node_fields_if_match(
+                    b.connector_id, CollectionNames.APPS.value,
+                    {START_AT_STORE: raw + store.clock_offset_ms, START_CLOCK: "store"},
+                    {ConnectorStateKeys.LAST_SYNC_STARTED_AT: written, START_CLOCK: "pod"},
+                )
+        except Exception as e:
+            error_class.log_failure(
+                logger, "resume_claim.start_clock_failed", e, level=logging.WARNING, include_error_text=False, connector_id=b.connector_id
+            )
+            continue
+        if applied:
+            forget_pod_clock_start(b.connector_id, written)
+
+
 async def _boot_resume_monitor(logger: logging.Logger) -> None:
     """Gauges every few seconds, and the ERROR line: once the store has been out for 60 s, then every 10 minutes."""
     loop = asyncio.get_running_loop()
@@ -635,7 +681,12 @@ def _row_view(app: dict | None) -> RowView:
     return RowView(
         status=str(app.get("status") or "IDLE"),
         flagged=bool(app.get(ConnectorStateKeys.PENDING_FULL_SYNC) or app.get(ConnectorStateKeys.PENDING_RESYNC)),
-        last_started_ms=int(app.get(ConnectorStateKeys.LAST_SYNC_STARTED_AT) or 0),
+        # A start written from a pod's clock is "started, time unknown" until the pod that wrote it puts the store-clock time next to it.
+        last_started_ms=int(
+            (app.get(START_AT_STORE) if app.get(START_CLOCK) == "store" and app.get(START_AT_STORE) else None)
+            or app.get(ConnectorStateKeys.LAST_SYNC_STARTED_AT) or 0
+        ),
+        start_unknown=app.get(START_CLOCK) == "pod",
         updated_ms=int(app.get("updatedAtTimestamp") or 0),
     )
 
@@ -782,6 +833,7 @@ async def _resume_phase(app_container: ConnectorAppContainer, built: list[_Built
         if store is not None:
             claim = ResumeClaim(logger, store)
             app_container.resume_claim = claim
+        await _correct_pod_clock_starts(built, store, logger)
         owed_of = {b.connector_id: await _owed_since_ms(b.config_service, b.connector_id, b.app) for b in built}
         ordered = sorted(built, key=lambda b: _resume_order(owed_of[b.connector_id], b.app))
         slots = asyncio.Semaphore(32)
@@ -824,7 +876,10 @@ async def _resume_connector(
     async def _read_row() -> RowView:
         with _org():
             view = _row_view(await _current_app(b.graph_provider, logger, connector_id, b.app))
-        view = replace(view, last_started_ms=started_on_store_clock(connector_id, view.last_started_ms))
+        if uncorrected_pod_clock_start(connector_id) is not None:
+            # This process took a start stamp before the store's clock was known and the row may not show it (or its mark) yet:
+            # unknown means started, never started again.
+            view = replace(view, start_unknown=True)
         if view.status in ("SYNCING", "FULL_SYNCING"):
             view = replace(view, leased=await _lease_held(connector_id, logger))
         return view

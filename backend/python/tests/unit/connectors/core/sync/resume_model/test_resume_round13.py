@@ -172,7 +172,7 @@ def test_always_owed_rows_the_drain_served_before_the_store_opened_are_not_run_a
 
 
 def test_the_boot_reference_is_the_store_time_less_the_process_age(monkeypatch) -> None:
-    monkeypatch.setattr(rc, "_PROCESS_STARTED", rc.time.monotonic() - 90.0)
+    monkeypatch.setattr(rc._p(), "started", rc.time.monotonic() - 90.0)
     ref = rc.boot_reference_ms(1_000_000_000)
     assert 1_000_000_000 - 90_500 <= ref <= 1_000_000_000 - 89_500
     assert rc.boot_reference_ms(1_000_000_000, age_seconds=0.0) == 1_000_000_000

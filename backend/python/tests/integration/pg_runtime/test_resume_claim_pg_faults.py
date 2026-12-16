@@ -170,7 +170,7 @@ async def test_the_clock_is_the_stores_not_the_pods(monkeypatch: pytest.MonkeyPa
     import app.connectors.core.sync.resume_claim as rc
 
     # this process's boot: the store's time less the process's age (the consumers and the drain run before the store opens)
-    age_ms = (time.monotonic() - rc._PROCESS_STARTED) * 1000
+    age_ms = (time.monotonic() - rc._p().started) * 1000
     assert abs(a.boot_ms - (store_ms - age_ms)) < 3000
 
     real = time.time

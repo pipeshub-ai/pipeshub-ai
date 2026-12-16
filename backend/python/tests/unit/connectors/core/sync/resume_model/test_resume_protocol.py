@@ -365,12 +365,12 @@ def test_shutdown_with_the_store_down_and_licences_held_ends_within_the_bound_an
 def test_a_runs_start_is_stamped_on_the_stores_clock() -> None:
     store = MagicMock()
     store.clock_offset_ms = 300_000
-    with patch.object(rc, "_ACTIVE", store):
+    with patch.object(rc._p(), "active", store):
         import time
 
         got = rc.coordination_now_ms()
     assert abs(got - (int(time.time() * 1000) + 300_000)) < 2000
-    with patch.object(rc, "_ACTIVE", None):
+    with patch.object(rc._p(), "active", None):
         assert abs(rc.coordination_now_ms() - int(time.time() * 1000)) < 2000
     import inspect
 
@@ -580,7 +580,7 @@ async def test_the_stale_repair_and_the_interruption_stamp_are_on_the_stores_clo
     graph = MagicMock()
     graph.update_node_fields_if_match = AsyncMock(return_value=True)
     doc = {"id": "c1", "status": "SYNCING", "updatedAtTimestamp": 1, "lastSyncStartedAtTimestamp": 1}
-    with patch.object(rc, "_ACTIVE", store):
+    with patch.object(rc._p(), "active", store):
         assert await _repair_stale(graph, LOG, [doc]) == ["c1"]
     finished = graph.update_node_fields_if_match.await_args.args[2]["lastSyncFinishedAtTimestamp"]
     assert abs(finished - (int(time.time() * 1000) - 300_000)) < 5000, "the repair stamped the interruption with the pod's clock"

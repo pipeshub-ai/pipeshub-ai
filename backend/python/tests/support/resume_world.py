@@ -87,6 +87,7 @@ class Pod:
     started_at: float = 0.0  # loop time when this pod began to boot
     phase_b: asyncio.Task | None = None
     returned_at: float | None = None  # when ``_start_services_after_resume`` returned (consumers up, drain done)
+    proc: Any = None  # the pod's own process state in resume_claim (``real_open`` worlds)
 
 
 class World:
@@ -111,6 +112,8 @@ class World:
         skews: list[float] | None = None,
         virtual: bool = True,
         redeliver_after: float | None = None,
+        real_open: bool = False,  # drive the product's own boot: its ``_open_claim_store`` and ``ResumeClaimStore.open``, ``_sweep_stale_state``, per-pod process state
+        local_coordinator: bool = False,  # OSS's coordinator: it reports no liveness
         stamp_write_gap: float = 0.0,  # time between a run taking its start stamp and the row carrying it (the write is in flight)
         stamp_pod: int = -1,  # the pod whose clock stamps the starts of runs the drain and users cause (-1: the store's clock)
         consumer_init: float = 0.0,  # time a consumer spends between redeeming and writing the first status (a zombie spends long)  # every licensed start event is delivered a second time this long after it was published
@@ -125,6 +128,10 @@ class World:
         self.redeliver_after = redeliver_after
         self.consumer_init = consumer_init
         self.stamp_pod = stamp_pod
+        self.real_open = real_open
+        self._local: Any = None
+        self.local_coordinator = local_coordinator
+        self.sweeps: list[tuple[int, int]] = []  # (pod, how far the pod's stamp clock is from the store's when the sweep ran)
         self.stamp_write_gap = stamp_write_gap
         self.start_stamps: dict[str, int] = {}  # the start time each run took, by connector
         self.pods = [Pod(i, i * stagger, skew=(skews or [0.0] * pods)[i]) for i in range(pods)]
@@ -329,6 +336,8 @@ class World:
             await asyncio.sleep(self.row_lag)
             if pod_of_run is not None:
                 _POD.set(pod_of_run)  # the run stamps its start on that pod's clock until its store is open (``run_start_stamp``)
+                if self.real_open:
+                    rc._PROCESS_VAR.set(self.pods[pod_of_run].proc)
                 stamp = rc.run_start_stamp(cid)
             else:
                 stamp = self.store_now_ms()
@@ -337,6 +346,7 @@ class World:
             row["status"] = "SYNCING"
             row["updatedAtTimestamp"] = self.store_now_ms()
             row["lastSyncStartedAtTimestamp"] = stamp
+            row.update(rc.start_clock_fields(cid, stamp))
             row["pendingResync"] = False
             await asyncio.sleep(max(0.0, self.run_seconds - self.row_lag))
             row["status"] = "IDLE"
@@ -382,8 +392,20 @@ class World:
                     RESUME_STATUS.store_shut_since = RESUME_STATUS.store_shut_since or asyncio.get_running_loop().time()
                     await asyncio.sleep(OPEN_RETRY_SECONDS)
 
+        async def reset_stale(graph_provider: Any, logger: Any) -> None:  # noqa: ANN401 - the sweep's own tests drive the real one
+            w.sweeps.append((_POD.get(), rc.coordination_now_ms() - w.store_now_ms()))
+
+        async def create_store(cls: Any, logger: Any) -> ResumeClaimStore:  # noqa: ANN401
+            store = await w.open_store(_POD.get())
+            w.pods[_POD.get()].store = store
+            return store
+
+        if self.local_coordinator and self._local is None:
+            from app.connectors.core.sync.sync_coordinator import LocalSyncCoordinator
+
+            self._local = LocalSyncCoordinator(LOG)
         scoped = AsyncMock(return_value=(MagicMock(), MagicMock()))
-        shim = SimpleNamespace(time=lambda: self._wall())
+        shim = SimpleNamespace(time=lambda: self._wall(), monotonic=lambda: asyncio.get_running_loop().time())
         patches = [
             patch("app.connectors_main.scope_org_resources", scoped),
             patch.object(ConnectorFactory, "initialize_connector", AsyncMock(side_effect=self._init_connector)),
@@ -392,10 +414,17 @@ class World:
             patch.object(ConnectorFactory, "is_manual_sync_strategy", AsyncMock(return_value=False)),
             patch("app.connectors_main.get_dispatcher", lambda: World._Dispatcher(w)),
             patch("app.connectors_main.spawn_detached", self._spawn),
-            patch("app.connectors_main._open_claim_store", open_claim_store),
+            *([] if self.real_open else [patch("app.connectors_main._open_claim_store", open_claim_store)]),
+            *([
+                patch("app.connectors_main.reset_stale_sync_state", reset_stale),
+                patch("app.connectors_main.MessagingUtils._get_redis_config", AsyncMock(return_value=None)),
+                patch("app.services.redis.connection_provider_factory.default_redis_mode", lambda: "postgres"),
+                patch("app.services.redis.connection_provider_factory.uses_pg_state", lambda: True),
+                patch.object(rc.PgResumeClaimStore, "create", classmethod(create_store)),
+            ] if self.real_open else []),
             patch("app.connectors_main.start_kafka_consumers", start_consumers),
             patch("app.connectors_main.drain_queued_syncs", drain),
-            patch("app.connectors_main.get_coordinator", lambda: self._Coordinator(w)),
+            patch("app.connectors_main.get_coordinator", (lambda: self._local) if self.local_coordinator else (lambda: self._Coordinator(w))),
             patch("app.core.org_context.spawn_detached", self._spawn),
             patch("app.connectors_main.connector_init_lock", self._init_lock),
             patch("app.connectors_main.get_data_entities_processor_cls", lambda: None),
@@ -449,13 +478,22 @@ class World:
         p.started_at = asyncio.get_running_loop().time()
         await asyncio.sleep(p.boot_at)
         await asyncio.sleep(self.init_seconds)
-        rc.expect_store()  # as ``_post_startup`` does: the store's open begins before the consumers and the drain
+        if self.real_open:
+            p.proc = rc._Process()  # noqa: SLF001 - this pod's own process state: a peer cannot read it
+            p.proc.started = asyncio.get_running_loop().time()
+        else:
+            rc.expect_store()  # as ``_post_startup`` does: the store's open begins before the consumers and the drain
         container = MagicMock()
         container.logger = MagicMock(return_value=LOG)
         container.connectors_map = {}
         container.resume_takeover_tasks = set()
         p.container = container
         g = self._graph_shared()
+        if self.real_open:
+            from app.connectors_main import _sweep_stale_state
+
+            rc._PROCESS_VAR.set(p.proc)  # noqa: SLF001
+            await _sweep_stale_state(container, g, LOG)  # the real start-up step: opens the store's attempt chain, then sweeps (or defers)
         p.phase_b = await _start_services_after_resume(container, g, SimpleNamespace(graph_provider=g), LOG)
         p.returned_at = asyncio.get_running_loop().time() - p.started_at - p.boot_at
 
