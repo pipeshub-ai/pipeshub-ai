@@ -1,6 +1,5 @@
 /* eslint-disable @typescript-eslint/unbound-method -- AuthMiddleware handlers follow the repository's Express middleware contract and are registered by reference. */
-import { requireConfirmedStorage } from '../../configuration_manager/utils/require-confirmed-storage';
-import { KeyValueStoreService } from '../../../libs/services/keyValueStore.service';
+import { requireConfirmedStorageIn } from '../../configuration_manager/utils/require-confirmed-storage';
 import { RequestHandler, Router } from 'express';
 import { scanAfterAuthentication } from './pasted-secret-guard';
 import { createKeyedRateLimiter } from '../../../libs/middlewares/rate-limit.middleware';
@@ -553,11 +552,7 @@ function createHarnessSessionRouter(
       isAgent ? uploadSessionFilesSchema : uploadChatSessionFilesSchema,
       { stripUnknown: true },
     ),
-    requireConfirmedStorage(
-      container.isBound('KeyValueStoreService')
-        ? container.get<KeyValueStoreService>('KeyValueStoreService')
-        : undefined,
-    ),
+    requireConfirmedStorageIn(container),
     uploadBody,
     controller.upload,
   );

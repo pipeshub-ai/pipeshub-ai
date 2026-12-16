@@ -2,7 +2,10 @@ import 'reflect-metadata';
 import { expect } from 'chai';
 import sinon from 'sinon';
 import { SetupRequiredError } from '../../../../src/libs/errors/setup-required.error';
-import { requireConfirmedStorage } from '../../../../src/modules/configuration_manager/utils/require-confirmed-storage';
+import {
+  requireConfirmedStorage,
+  requireConfirmedStorageIn,
+} from '../../../../src/modules/configuration_manager/utils/require-confirmed-storage';
 
 const run = async (get: () => Promise<string | null>) => {
   const next = sinon.spy();
@@ -38,5 +41,17 @@ describe('requireConfirmedStorage', () => {
         throw new Error('store down');
       }),
     ).to.equal(undefined);
+  });
+});
+
+describe('requireConfirmedStorageIn', () => {
+  it('lets a request through when the container has no settings store', async () => {
+    const next = sinon.spy();
+    await requireConfirmedStorageIn({ isBound: () => false } as never)(
+      {} as never,
+      {} as never,
+      next,
+    );
+    expect(next.calledOnceWithExactly()).to.equal(true);
   });
 });
