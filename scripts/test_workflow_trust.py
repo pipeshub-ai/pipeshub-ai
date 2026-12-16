@@ -1935,7 +1935,7 @@ class TestPinnedPrivilegedWorkflows(unittest.TestCase):
 
     def test_the_exemptions_checkout_allowance_holds_for_the_reviewed_checkout_pin_and_any_case(self) -> None:
         pinned = self.MERGED.replace("actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1",
-            "actions/checkout@11d5960a326750d5838078e36cf38b85af677262")
+            TestPrivilegedWorkflowsFailClosed.CHECKOUT)
         self.assertNotEqual(pinned, self.MERGED)
         self.assertTrue(self._merged(pinned))
         self.assertTrue(self._merged(pinned.replace("fetch-depth", "FETCH-DEPTH")))
