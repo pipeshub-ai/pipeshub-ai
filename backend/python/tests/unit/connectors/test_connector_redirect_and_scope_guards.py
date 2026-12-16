@@ -596,7 +596,7 @@ class TestGCSTokenRedirect:
                 _service_account(f"http://redirector.test:{servers.redirector_port}/token"), public_only=public_only,
             )
             session = client.get_client()._http
-            with pytest.raises(Exception) as refused:  # noqa: B017 - the guard's refusal, wrapped by google-auth
+            with pytest.raises(Exception) as refused:  # the guard's refusal, wrapped by google-auth
                 session.credentials.refresh(session._auth_request)
             assert "MARKER" not in str(refused.value)
             assert servers.marker_hits == []
@@ -681,7 +681,9 @@ class TestGitLabTokenExchangeAndRefresh:
 
     @pytest.mark.parametrize("typed", _TYPED)
     async def test_refresh_goes_to_the_app(self, typed: str) -> None:
-        from app.connectors.core.base.token_service.token_refresh_service import TokenRefreshService
+        from app.connectors.core.base.token_service.token_refresh_service import (
+            TokenRefreshService,
+        )
         from app.utils.oauth_config import get_oauth_config
 
         service = TokenRefreshService.__new__(TokenRefreshService)
@@ -695,7 +697,9 @@ class TestGitLabTokenExchangeAndRefresh:
     async def test_refresh_with_the_persons_own_credentials_is_public_only(self) -> None:
         """An org app without credentials: the refresh falls back to the connector's own client and
         URLs, which the app does not vouch for."""
-        from app.connectors.core.base.token_service.token_refresh_service import TokenRefreshService
+        from app.connectors.core.base.token_service.token_refresh_service import (
+            TokenRefreshService,
+        )
         from app.utils.oauth_config import get_oauth_config
 
         service = TokenRefreshService.__new__(TokenRefreshService)
@@ -718,7 +722,10 @@ class TestSmallAddressRules:
         assert not _ip_is_blocked(ipaddress.ip_address("2606:4700::1"))
 
     def test_public_only_sends_no_name_to_the_proxy(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        from app.sources.client.http.address_guard import AddressNotAllowedError, check_url_allowed
+        from app.sources.client.http.address_guard import (
+            AddressNotAllowedError,
+            check_url_allowed,
+        )
 
         monkeypatch.setenv("HTTPS_PROXY", "http://proxy.test:3128")
         monkeypatch.setenv("PIPESHUB_PROXY_ALLOWED_HOSTS", "only-the-proxy.test")

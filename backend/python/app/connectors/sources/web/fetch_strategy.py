@@ -877,8 +877,8 @@ def _checked_proxy_adapter(
 
 
 def _proxy_scraper(
-    scraper: Any, tls_adapter: Any, proxy: WebFetchProxy, hop_url: str, *, operator_hosts: bool = True,  # noqa: ANN401
-) -> None:  # noqa: ANN401 -- cloudscraper is untyped
+    scraper: Any, tls_adapter: Any, proxy: WebFetchProxy, hop_url: str, *, operator_hosts: bool = True,  # noqa: ANN401 -- cloudscraper is untyped
+) -> None:
     """Send every request the scraper makes for this hop through the deployment's proxy, only to
     the hop's own origin and each URL checked first. https keeps cloudscraper's TLS context,
     which carries its cipher suite."""
