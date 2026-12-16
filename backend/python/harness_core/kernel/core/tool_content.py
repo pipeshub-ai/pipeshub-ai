@@ -23,7 +23,7 @@ def content_to_json(content: Any) -> str:
     if isinstance(content, BaseModel):
         return content.model_dump_json()
     try:
-        return json.dumps(content)
+        return json.dumps(content, ensure_ascii=False)
     except (TypeError, ValueError):
         return str(content)
 
