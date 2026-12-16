@@ -19,7 +19,7 @@ import pytest
 
 from app.modules.parsers.code_parser.path_policy import EXCLUDE_MEANING_VERSION
 from app.connectors.sources.gitlab import repos as repos_module
-from app.connectors.sources.gitlab.repos import ReposSync
+from app.connectors.sources.gitlab.repos import ReposSync, WalkOutcome
 
 from .conftest import make_mock_connector, paged_res, failed_res
 
@@ -193,11 +193,12 @@ class TestSyncRepoFull:
         empty_res.data = json.dumps(data)
 
         c.runtime.ds_call_async = AsyncMock(return_value=empty_res)
-        c.runtime.ds_call = AsyncMock()
+        # The root listing agrees the tree is empty.
+        c.runtime.ds_call = AsyncMock(return_value=MagicMock(success=True, data=[]))
         repos.build_code_file_records = AsyncMock()
 
         result = await repos._sync_repo_full(_PROJECT_ID, _PROJECT_PATH)
-        assert result is True
+        assert result is WalkOutcome.COMPLETE
 
     async def test_graphql_tree_error_returns_false(self) -> None:
         c = make_mock_connector()
@@ -206,7 +207,7 @@ class TestSyncRepoFull:
         c.runtime.ds_call_async = AsyncMock(side_effect=Exception("network error"))
 
         result = await repos._sync_repo_full(_PROJECT_ID, _PROJECT_PATH)
-        assert result is False
+        assert result is WalkOutcome.FAILED
 
     async def test_no_tree_data_returns_false(self) -> None:
         """An empty response body is a failed request, not an empty repo: the
@@ -220,7 +221,7 @@ class TestSyncRepoFull:
         c.runtime.ds_call_async = AsyncMock(return_value=res)
 
         result = await repos._sync_repo_full(_PROJECT_ID, _PROJECT_PATH)
-        assert result is False
+        assert result is WalkOutcome.FAILED
 
     async def test_graphql_errors_key_returns_false(self) -> None:
         """A page carrying a top-level errors key aborts the walk."""
@@ -234,7 +235,7 @@ class TestSyncRepoFull:
         repos.build_code_file_records = AsyncMock()
 
         result = await repos._sync_repo_full(_PROJECT_ID, _PROJECT_PATH)
-        assert result is False
+        assert result is WalkOutcome.FAILED
 
     async def test_folders_and_files_come_from_one_walk(self) -> None:
         """One page carries both node types, so a single-page repo costs exactly
@@ -247,11 +248,11 @@ class TestSyncRepoFull:
                 "nodes": [{
                     "trees": {"nodes": [{
                         "name": "src", "path": "src", "sha": "t1", "type": "tree",
-                        "webPath": "/ns/proj/-/tree/HEAD/src", "webUrl": "https://gitlab.com/x",
+                        "webPath": "/ns/project/-/tree/HEAD/src", "webUrl": "https://gitlab.com/x",
                     }]},
                     "blobs": {"nodes": [{
                         "name": "a.py", "path": "src/a.py", "sha": "b1", "type": "blob",
-                        "webPath": "/ns/proj/-/blob/HEAD/src/a.py", "webUrl": "https://gitlab.com/y",
+                        "webPath": "/ns/project/-/blob/HEAD/src/a.py", "webUrl": "https://gitlab.com/y",
                     }]},
                 }],
                 "pageInfo": {"hasNextPage": False, "endCursor": ""},
@@ -264,7 +265,7 @@ class TestSyncRepoFull:
 
         result = await repos._sync_repo_full(_PROJECT_ID, _PROJECT_PATH)
 
-        assert result is True
+        assert result is WalkOutcome.COMPLETE
         assert c.runtime.ds_call_async.await_count == 1
         repos._process_records.assert_awaited_once()
         repos.build_code_file_records.assert_awaited_once()
@@ -282,11 +283,11 @@ class TestSyncRepoFull:
                 "nodes": [{
                     "trees": {"nodes": [{
                         "name": "src", "path": "src", "sha": "t1", "type": "tree",
-                        "webPath": "/ns/proj/-/tree/HEAD/src", "webUrl": "https://gitlab.com/x",
+                        "webPath": "/ns/project/-/tree/HEAD/src", "webUrl": "https://gitlab.com/x",
                     }]},
                     "blobs": {"nodes": [{
                         "name": "a.py", "path": "src/a.py", "sha": "b1", "type": "blob",
-                        "webPath": "/ns/proj/-/blob/HEAD/src/a.py", "webUrl": "https://gitlab.com/y",
+                        "webPath": "/ns/project/-/blob/HEAD/src/a.py", "webUrl": "https://gitlab.com/y",
                     }]},
                 }],
                 "pageInfo": {"hasNextPage": False, "endCursor": ""},
@@ -296,7 +297,7 @@ class TestSyncRepoFull:
         c.runtime.ds_call_async = AsyncMock(return_value=res)
         c.data_entities_processor.on_new_records = AsyncMock(side_effect=Exception("db down"))
 
-        assert await repos._sync_repo_full(_PROJECT_ID, _PROJECT_PATH) is False
+        assert await repos._sync_repo_full(_PROJECT_ID, _PROJECT_PATH) is WalkOutcome.FAILED
 
 
 # ===========================================================================
@@ -527,7 +528,7 @@ class TestFullSyncFailureNoCheckpoint:
         c.data_source = MagicMock()
         repos = ReposSync(c)
         repos._get_code_repo_checkpoint = AsyncMock(return_value=(None, None, None))
-        repos._sync_repo_full = AsyncMock(return_value=False)
+        repos._sync_repo_full = AsyncMock(return_value=WalkOutcome.FAILED)
         repos._update_code_repo_checkpoint = AsyncMock()
 
         # Branch call succeeds
@@ -557,7 +558,7 @@ class TestFetchEntriesPageRetry:
             "data": {"project": {"repository": {"paginatedTree": {
                 "nodes": [{"trees": {"nodes": []}, "blobs": {"nodes": [{
                     "name": "a.py", "path": "a.py", "sha": "b1", "type": "blob",
-                    "webPath": "/ns/proj/-/blob/HEAD/a.py", "webUrl": "https://gitlab.com/y",
+                    "webPath": "/ns/project/-/blob/HEAD/a.py", "webUrl": "https://gitlab.com/y",
                 }]}}],
                 "pageInfo": {"hasNextPage": False, "endCursor": ""},
             }}}}
@@ -570,7 +571,7 @@ class TestFetchEntriesPageRetry:
 
         result = await repos._sync_repo_full(_PROJECT_ID, _PROJECT_PATH)
 
-        assert result is True
+        assert result is WalkOutcome.COMPLETE
         assert c.runtime.ds_call_async.await_count == 2
         repos.build_code_file_records.assert_awaited_once()
 
@@ -638,7 +639,7 @@ def _blob_page(name: str, has_next: bool, cursor: str = "") -> dict:
     return {
         "nodes": [{"trees": {"nodes": []}, "blobs": {"nodes": [{
             "name": name, "path": name, "sha": f"sha-{name}", "type": "blob",
-            "webPath": f"/ns/proj/-/blob/HEAD/{name}", "webUrl": "https://gitlab.com/y",
+            "webPath": f"/ns/project/-/blob/HEAD/{name}", "webUrl": "https://gitlab.com/y",
         }]}}],
         "pageInfo": {"hasNextPage": has_next, "endCursor": cursor},
     }
@@ -655,7 +656,7 @@ class TestTreeWalkCannotVouch:
         repos.build_code_file_records = AsyncMock()
         repos._remove_unwalked = AsyncMock(return_value=True)
 
-        assert await repos._sync_repo_full(_PROJECT_ID, _PROJECT_PATH) is False
+        assert await repos._sync_repo_full(_PROJECT_ID, _PROJECT_PATH) is WalkOutcome.FAILED
         repos.build_code_file_records.assert_not_awaited()
         repos._remove_unwalked.assert_not_awaited()
 
@@ -672,7 +673,7 @@ class TestTreeWalkCannotVouch:
 
         kind, *_ = await repos._fetch_entries_page_once(_PROJECT_PATH, _PROJECT_ID, "")
         assert kind == "abort"
-        assert await repos._sync_repo_full(_PROJECT_ID, _PROJECT_PATH) is False
+        assert await repos._sync_repo_full(_PROJECT_ID, _PROJECT_PATH) is WalkOutcome.FAILED
         repos._remove_unwalked.assert_not_awaited()
 
     async def test_missing_tree_on_a_later_page_aborts_before_removal(self) -> None:
@@ -685,7 +686,7 @@ class TestTreeWalkCannotVouch:
         repos.build_code_file_records = AsyncMock(return_value=True)
         repos._remove_unwalked = AsyncMock(return_value=True)
 
-        assert await repos._sync_repo_full(_PROJECT_ID, _PROJECT_PATH) is False
+        assert await repos._sync_repo_full(_PROJECT_ID, _PROJECT_PATH) is WalkOutcome.FAILED
         repos._remove_unwalked.assert_not_awaited()
 
     async def test_empty_page_with_more_to_follow_is_retried(self) -> None:
@@ -699,13 +700,13 @@ class TestTreeWalkCannotVouch:
         repos.build_code_file_records = AsyncMock(return_value=True)
         repos._remove_unwalked = AsyncMock(return_value=True)
 
-        assert await repos._sync_repo_full(_PROJECT_ID, _PROJECT_PATH) is True
+        assert await repos._sync_repo_full(_PROJECT_ID, _PROJECT_PATH) is WalkOutcome.COMPLETE
         assert c.runtime.ds_call_async.await_count == 3
         assert c.runtime.ds_call_async.await_args_list[2].kwargs["after_cursor"] == "c1"
         persisted = [call.args[0][0]["path"] for call in repos.build_code_file_records.await_args_list]
         assert persisted == ["a.py", "b.py"]
         repos._remove_unwalked.assert_awaited_once_with(
-            _PROJECT_ID, {"/ns/proj/-/blob/HEAD/a.py", "/ns/proj/-/blob/HEAD/b.py"},
+            _PROJECT_ID, {"/ns/project/-/blob/HEAD/a.py", "/ns/project/-/blob/HEAD/b.py"},
         )
 
     @pytest.mark.parametrize("end_cursor", ["c2", None])
@@ -720,7 +721,7 @@ class TestTreeWalkCannotVouch:
         repos.build_code_file_records = AsyncMock(return_value=True)
         repos._remove_unwalked = AsyncMock(return_value=True)
 
-        assert await repos._sync_repo_full(_PROJECT_ID, _PROJECT_PATH) is False
+        assert await repos._sync_repo_full(_PROJECT_ID, _PROJECT_PATH) is WalkOutcome.FAILED
         assert c.runtime.ds_call_async.await_count == 1 + repos_module._GITLAB_TREE_PAGE_MAX_ATTEMPTS
         repos._remove_unwalked.assert_not_awaited()
 
@@ -734,9 +735,9 @@ class TestTreeWalkCannotVouch:
         repos.build_code_file_records = AsyncMock(return_value=True)
         repos._remove_unwalked = AsyncMock(return_value=True)
 
-        assert await repos._sync_repo_full(_PROJECT_ID, _PROJECT_PATH) is True
+        assert await repos._sync_repo_full(_PROJECT_ID, _PROJECT_PATH) is WalkOutcome.COMPLETE
         assert c.runtime.ds_call_async.await_count == 2
-        repos._remove_unwalked.assert_awaited_once_with(_PROJECT_ID, {"/ns/proj/-/blob/HEAD/a.py"})
+        repos._remove_unwalked.assert_awaited_once_with(_PROJECT_ID, {"/ns/project/-/blob/HEAD/a.py"})
 
 
 # ===========================================================================
@@ -786,7 +787,7 @@ class TestModuleLevelHelpers:
     def test_repo_path_from_blob_web_url_valid(self) -> None:
         """Valid blob URL returns repo-relative path."""
         from app.connectors.sources.gitlab.repos import _repo_path_from_blob_web_url
-        url = "https://gitlab.com/ns/proj/-/blob/main/src/file.py"
+        url = "https://gitlab.com/ns/project/-/blob/main/src/file.py"
         result = _repo_path_from_blob_web_url(url)
         assert result == "src/file.py"
 

@@ -135,7 +135,7 @@ async def test_a_tree_walk_whose_cursor_stops_moving_is_abandoned_without_a_chec
         "pageInfo": {"endCursor": "2", "hasNextPage": True},
     }}}}}
     gitlab.fail("POST", r"^/api/graphql$", 200, body=stuck,
-                body_contains='"fullPath":"acme/web","branch":"HEAD","afterCursor":"2"')
+                body_contains=f'"fullPath":"acme/web","branch":"{gitlab.projects[WEB].head.sha}","afterCursor":"2"')
 
     await harness.sync_incomplete()
 

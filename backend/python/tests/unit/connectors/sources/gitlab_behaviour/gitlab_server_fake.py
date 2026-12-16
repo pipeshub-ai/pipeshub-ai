@@ -27,7 +27,7 @@ import time
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from typing import TYPE_CHECKING, Any
-from urllib.parse import parse_qs, unquote, urlencode, urlsplit
+from urllib.parse import parse_qs, quote, unquote, urlencode, urlsplit
 
 import httpx
 import requests
@@ -706,7 +706,7 @@ class FakeGitLab:
         snap = self._snapshot(project, variables.get("branch"))
         if snap is None:
             return _json({"data": {"project": {"name": project.name, "repository": {"rootRef": None, "paginatedTree": None}}}})
-        entries = _recursive_entries(project.path_with_namespace, snap.files)
+        entries = _recursive_entries(project.path_with_namespace, snap.files, variables.get("branch") or "HEAD")
         start = int(variables.get("afterCursor") or 0)
         page = entries[start:start + self.graphql_page_size]
         end = start + len(page)
@@ -805,15 +805,23 @@ def _tree_entries(files: dict[str, bytes], base: str) -> list[dict[str, Any]]:
     return trees + blobs
 
 
-def _recursive_entries(project_path: str, files: dict[str, bytes]) -> list[dict[str, Any]]:
+def gitlab_escape_path(path: str) -> str:
+    """How GitLab writes a repository path into ``webPath``/``webUrl`` (Rails ``escape_path``): the RFC 3986
+    path characters stay, everything else is percent-encoded as UTF-8 (live: ``with space`` -> ``with%20space``,
+    ``C++.yml`` and ``R&D (FP).md`` unchanged, ``テスト`` -> ``%E3%83%86...``)."""
+    return quote(path, safe="/-._~!$&'()*+,;=:@")
+
+
+def _recursive_entries(project_path: str, files: dict[str, bytes], ref: str = "HEAD") -> list[dict[str, Any]]:
+    """GraphQL ``paginatedTree`` entries: ``webPath`` names the ref the walk asked for, path encoded."""
     entries: list[dict[str, Any]] = []
     for folder in sorted(_folders_of(files)):
-        web_path = f"/{project_path}/-/tree/HEAD/{folder}"
+        web_path = f"/{project_path}/-/tree/{ref}/{gitlab_escape_path(folder)}"
         entries.append({"name": folder.rsplit("/", 1)[-1], "path": folder, "type": "tree",
                         "sha": hashlib.sha1(folder.encode()).hexdigest(), "webPath": web_path,
                         "webUrl": f"{BASE_URL}{web_path}"})
     for path, content in sorted(files.items()):
-        web_path = f"/{project_path}/-/blob/HEAD/{path}"
+        web_path = f"/{project_path}/-/blob/{ref}/{gitlab_escape_path(path)}"
         entries.append({"name": path.rsplit("/", 1)[-1], "path": path, "type": "blob", "sha": blob_sha(content),
                         "webPath": web_path, "webUrl": f"{BASE_URL}{web_path}"})
     return entries

@@ -5,11 +5,16 @@ duplicating the mock-connector setup.
 """
 from __future__ import annotations
 
+from contextlib import asynccontextmanager
+from typing import TYPE_CHECKING
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
 from app.connectors.core.base.connector.failure_notices import SyncRunState
+
+if TYPE_CHECKING:
+    from collections.abc import AsyncIterator
 
 # ---------------------------------------------------------------------------
 # Connector mock factory
@@ -101,6 +106,16 @@ def make_mock_connector() -> MagicMock:
     rsp.read_sync_point = AsyncMock(return_value=None)
     rsp.update_sync_point = AsyncMock()
     c.record_sync_point = rsp
+
+    # No stored code records, so the code-id check finds nothing to move; a test that reads the store sets its own.
+    stored = MagicMock()
+    stored.get_nodes_by_filters = AsyncMock(return_value=[])
+
+    @asynccontextmanager
+    async def _transaction(*_: object, **__: object) -> AsyncIterator[MagicMock]:
+        yield stored
+
+    c.data_store_provider = MagicMock(transaction=_transaction)
 
     # datetime_range_from_sync_filter returns (None, None) by default
     c.datetime_range_from_sync_filter = MagicMock(return_value=(None, None))

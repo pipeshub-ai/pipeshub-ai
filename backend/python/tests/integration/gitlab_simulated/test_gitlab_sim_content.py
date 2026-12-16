@@ -138,3 +138,39 @@ async def test_comment_listing_failing_while_streaming_is_not_indexed_as_empty(w
         response = await world.connector.stream_record(record)
         _ = [chunk async for chunk in response.body_iterator]
     assert err.value.status_code >= 500, "an issue whose comments could not be read streamed as if it had none"
+
+
+async def test_code_files_with_special_characters_keep_one_record(world, org) -> None:
+    """GitLab's walk names files by a percent-encoded webPath, its compare by the raw path: both key one record."""
+    gl, p = world.gl, org["project"]
+    files = {"docs/User Guide.md": "# guide\n", "docs/日本語.md": "# ja\n", "my docs/a#b.md": "# ab\n",
+             "100%.md": "# pct\n", "q?.md": "# q\n", "C++ notes.md": "# cpp\n", "a+b.md": "# plus\n"}
+    gl.commit(p, files)
+    await world.sync()
+
+    def raw(path: str) -> str:
+        return f"/{p.path_with_namespace}/-/blob/HEAD/{path}"
+
+    def code_ids(docs: dict) -> set[str]:
+        return {ext for ext, d in docs.items() if d.get("recordType") == "CODE_FILE"
+                and ext.startswith(f"/{p.path_with_namespace}/")}
+
+    walked = await world.by_type("CODE_FILE")
+    assert {raw(path) for path in files} <= code_ids(walked)
+    ja_key = walked[raw("docs/日本語.md")]["id"]
+
+    gl.commit(p, {"docs/User Guide.md": "# guide v2\n", "docs/日本語.md": None, "docs/日本語2.md": "# ja\n",
+                  "my docs/a#b.md": None, "100%.md": None})
+    await world.sync()
+
+    after = await world.by_type("CODE_FILE")
+    tree = world.code_tree(p)
+    # Every stored id names a file on the branch by its raw path: no encoded twin, nothing stale.
+    assert {ext.removeprefix(raw("")) for ext in code_ids(after)} <= set(tree)
+    assert {raw("docs/User Guide.md"), raw("docs/日本語2.md"), raw("q?.md"), raw("C++ notes.md"), raw("a+b.md")} <= code_ids(after)
+    for gone in ("docs/日本語.md", "my docs/a#b.md", "100%.md"):
+        assert raw(gone) not in after
+    assert after[raw("docs/日本語2.md")]["id"] == ja_key
+    assert f"/{p.path_with_namespace}/-/tree/HEAD/my docs" not in await world.live_docs()
+    diff = await world.diff()
+    assert diff.clean(), diff

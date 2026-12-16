@@ -16,6 +16,7 @@ import re
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
+from urllib.parse import quote
 
 from graphql import build_schema, parse, validate
 
@@ -40,11 +41,22 @@ def _normal(query: str) -> str:
     return re.sub(r"\s+", " ", query).strip()
 
 
+def escape_path(path: str) -> str:
+    """A repository path as GitLab writes it into ``webPath``/``webUrl`` (Rails ``escape_path``): the RFC 3986
+    path characters stay, everything else is percent-encoded as UTF-8 (see SOURCES.md)."""
+    return quote(path, safe="/-._~!$&'()*+,;=:@")
+
+
+# What gitlab.com answers for a ref it cannot resolve (live): one node with no entries, as for an empty tree.
+_EMPTY_TREE = {"nodes": [{"trees": {"nodes": []}, "blobs": {"nodes": []}}],
+               "pageInfo": {"endCursor": None, "hasNextPage": False}}
+
+
 def _tree_page(gl: World, p: Project, ref: str, after: str) -> dict[str, Any]:
     branch = p.default_branch if ref in ("HEAD", "") else ref
     sha = p.branches.get(branch) or (ref if ref in p.commits else None)
-    if sha is None:
-        return {"nodes": [], "pageInfo": {"endCursor": None, "hasNextPage": False}}
+    if sha is None or gl.behaviour.graphql_empty_tree:
+        return json.loads(json.dumps(_EMPTY_TREE))
     tree = p.commits[sha].tree
     dirs = sorted({"/".join(path.split("/")[:k]) for path in tree for k in range(1, path.count("/") + 1)})
     entries = sorted([(d, "tree") for d in dirs] + [(f, "blob") for f in tree])
@@ -56,7 +68,7 @@ def _tree_page(gl: World, p: Project, ref: str, after: str) -> dict[str, Any]:
     chunk = entries[start:start + size]
 
     def node(path: str, kind: str) -> dict[str, Any]:
-        web = f"/{p.path_with_namespace}/-/{kind}/{ref}/{path}"
+        web = f"/{p.path_with_namespace}/-/{kind}/{ref}/{escape_path(path)}"
         ident = git_blob_sha(tree[path]) if kind == "blob" else git_blob_sha(path.encode())
         return {"name": path.rsplit("/", 1)[-1], "path": path, "sha": ident, "type": kind, "webPath": web,
                 "webUrl": f"{gl.base_url}{web}"}

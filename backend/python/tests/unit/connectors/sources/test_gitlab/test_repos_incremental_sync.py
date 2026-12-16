@@ -22,14 +22,18 @@ Async test execution:
 from __future__ import annotations
 
 import base64
-from typing import Any
+from typing import TYPE_CHECKING, Any
 from unittest.mock import AsyncMock, MagicMock, call
 
 import pytest
 
 from app.connectors.core.registry.filters import FilterCollection, SyncFilterKey
 from app.connectors.sources.gitlab.constants import GITLAB_COMPARE_DIFF_LIMIT
-from app.connectors.sources.gitlab.repos import ReposSync, _classify_compare_diffs
+from app.connectors.sources.gitlab.repos import (
+    ReposSync,
+    WalkOutcome,
+    _classify_compare_diffs,
+)
 
 from .conftest import (
     branch_res,
@@ -51,6 +55,9 @@ _PROJECT_ID = 42
 _PROJECT_PATH = "my-group/my-project"
 _FROM_SHA = "oldsha01"
 _TO_SHA = "newsha99"
+
+if TYPE_CHECKING:
+    from collections.abc import AsyncIterator
 
 
 # ---------------------------------------------------------------------------
@@ -82,7 +89,7 @@ def _make_incremental_connector() -> tuple[MagicMock, ReposSync]:
     repos._apply_code_renames = AsyncMock(return_value=True)
     repos._upsert_code_files_by_paths = AsyncMock(return_value=True)
     repos._cleanup_emptied_folders = AsyncMock()
-    repos._sync_repo_full = AsyncMock(return_value=True)
+    repos._sync_repo_full = AsyncMock(return_value=WalkOutcome.COMPLETE)
     repos._get_code_repo_checkpoint = AsyncMock(return_value=(None, None, None))
     repos._update_code_repo_checkpoint = AsyncMock()
     repos.build_code_file_records = AsyncMock()
@@ -773,11 +780,11 @@ class TestSyncRepoMainRouting:
         c, repos = _make_incremental_connector()
         c.runtime.ds_call = AsyncMock(return_value=branch_res("sha-new"))
         repos._get_code_repo_checkpoint = AsyncMock(return_value=(None, None, None))
-        repos._sync_repo_full = AsyncMock(return_value=True)
+        repos._sync_repo_full = AsyncMock(return_value=WalkOutcome.COMPLETE)
 
         await repos.run(_PROJECT_ID, _PROJECT_PATH, "main")
-        repos._sync_repo_full.assert_called_once_with(_PROJECT_ID, _PROJECT_PATH, "HEAD")
-        repos._update_code_repo_checkpoint.assert_called_once_with(_PROJECT_ID, "sha-new", _PROJECT_PATH, "main")
+        repos._sync_repo_full.assert_called_once_with(_PROJECT_ID, _PROJECT_PATH, "sha-new")
+        repos._update_code_repo_checkpoint.assert_called_once_with(_PROJECT_ID, "sha-new", _PROJECT_PATH, "main", stamp=True)
 
     async def test_a_project_path_change_walks_the_whole_tree(self) -> None:
         """Code records are keyed by the path: after a rename only a walk re-keys them."""
@@ -786,8 +793,8 @@ class TestSyncRepoMainRouting:
         repos._get_code_repo_checkpoint = AsyncMock(return_value=("same-sha", "acme/old-name", "main"))
 
         await repos.run(_PROJECT_ID, _PROJECT_PATH, "main")
-        repos._sync_repo_full.assert_called_once_with(_PROJECT_ID, _PROJECT_PATH, "HEAD")
-        repos._update_code_repo_checkpoint.assert_called_once_with(_PROJECT_ID, "same-sha", _PROJECT_PATH, "main")
+        repos._sync_repo_full.assert_called_once_with(_PROJECT_ID, _PROJECT_PATH, "same-sha")
+        repos._update_code_repo_checkpoint.assert_called_once_with(_PROJECT_ID, "same-sha", _PROJECT_PATH, "main", stamp=True)
 
     async def test_unchanged_head_skips_all_sync(self) -> None:
         c, repos = _make_incremental_connector()
@@ -805,7 +812,7 @@ class TestSyncRepoMainRouting:
         repos._sync_repo_incremental = AsyncMock(return_value=True)
 
         await repos.run(_PROJECT_ID, _PROJECT_PATH, "main")
-        repos._update_code_repo_checkpoint.assert_called_once_with(_PROJECT_ID, "new-sha", _PROJECT_PATH, "main")
+        repos._update_code_repo_checkpoint.assert_called_once_with(_PROJECT_ID, "new-sha", _PROJECT_PATH, "main", stamp=True)
         repos._sync_repo_full.assert_not_called()
 
     async def test_incremental_failure_falls_back_to_full_sync(self) -> None:
@@ -813,20 +820,20 @@ class TestSyncRepoMainRouting:
         c.runtime.ds_call = AsyncMock(return_value=branch_res("new-sha"))
         repos._get_code_repo_checkpoint = AsyncMock(return_value=("old-sha", _PROJECT_PATH, "main"))
         repos._sync_repo_incremental = AsyncMock(return_value=False)
-        repos._sync_repo_full = AsyncMock(return_value=True)
+        repos._sync_repo_full = AsyncMock(return_value=WalkOutcome.COMPLETE)
 
         await repos.run(_PROJECT_ID, _PROJECT_PATH, "main")
-        repos._sync_repo_full.assert_called_once_with(_PROJECT_ID, _PROJECT_PATH, "HEAD")
+        repos._sync_repo_full.assert_called_once_with(_PROJECT_ID, _PROJECT_PATH, "new-sha")
 
     async def test_incremental_raise_falls_back_to_full_sync(self) -> None:
         c, repos = _make_incremental_connector()
         c.runtime.ds_call = AsyncMock(return_value=branch_res("new-sha"))
         repos._get_code_repo_checkpoint = AsyncMock(return_value=("old-sha", _PROJECT_PATH, "main"))
         repos._sync_repo_incremental = AsyncMock(side_effect=RuntimeError("graph fail"))
-        repos._sync_repo_full = AsyncMock(return_value=True)
+        repos._sync_repo_full = AsyncMock(return_value=WalkOutcome.COMPLETE)
 
         await repos.run(_PROJECT_ID, _PROJECT_PATH, "main")
-        repos._sync_repo_full.assert_called_once_with(_PROJECT_ID, _PROJECT_PATH, "HEAD")
+        repos._sync_repo_full.assert_called_once_with(_PROJECT_ID, _PROJECT_PATH, "new-sha")
         # The interrupted pass may have left folders it owed a cleanup; a compare from
         # last_sha next run names them again, so the checkpoint stays.
         repos._update_code_repo_checkpoint.assert_not_called()
@@ -836,10 +843,10 @@ class TestSyncRepoMainRouting:
         c.runtime.ds_call = AsyncMock(return_value=branch_res("new-sha"))
         repos._get_code_repo_checkpoint = AsyncMock(return_value=("old-sha", _PROJECT_PATH, "main"))
         repos._sync_repo_incremental = AsyncMock(return_value=False)
-        repos._sync_repo_full = AsyncMock(return_value=True)
+        repos._sync_repo_full = AsyncMock(return_value=WalkOutcome.COMPLETE)
 
         await repos.run(_PROJECT_ID, _PROJECT_PATH, "main")
-        repos._update_code_repo_checkpoint.assert_called_once_with(_PROJECT_ID, "new-sha", _PROJECT_PATH, "main")
+        repos._update_code_repo_checkpoint.assert_called_once_with(_PROJECT_ID, "new-sha", _PROJECT_PATH, "main", stamp=True)
 
 
 # ===========================================================================
@@ -1013,3 +1020,99 @@ class TestPathPolicy:
         rules = await repos._load_linguist_exclusions(_PROJECT_ID, "sha")
 
         assert not rules
+
+
+# ===========================================================================
+# Code ids hold the raw path; links encode it
+# ===========================================================================
+
+# GitLab's escape_path keeps the RFC 3986 path characters (live: "C++.yml" and "R&D (FP).md" unchanged).
+_GITLAB_SAFE = "/-._~!$&'()*+,;=:@"
+
+
+@pytest.mark.parametrize("path", [
+    "User Guide.md", "a#b.md", "100%.md", "q?.md", "emoji \U0001f680.md", "日本語.md",
+    "é.md", "é.md",  # the same name in NFC and NFD: two git paths, two ids
+    "my docs/sub dir/x.md", "é/x.md", "%C3%A9/x.md", "C++.yml", "a+b.md", "plain/x.md",
+])
+@pytest.mark.parametrize("kind", ["blob", "tree"])
+async def test_walk_and_compare_build_the_same_id(path: str, kind: str) -> None:
+    from urllib.parse import quote
+
+    from app.connectors.sources.gitlab.repos import (
+        _code_blob_web_path,
+        _code_tree_web_path,
+    )
+
+    encoded = quote(path, safe=_GITLAB_SAFE)
+    node = {"path": path, "name": path.rsplit("/", 1)[-1], "type": kind,
+            "webPath": f"/{_PROJECT_PATH}/-/{kind}/{_TO_SHA}/{encoded}"}
+
+    entry = ReposSync(make_mock_connector())._rekey_entry(node, _PROJECT_PATH, _TO_SHA, kind)
+
+    build = _code_blob_web_path if kind == "blob" else _code_tree_web_path
+    assert entry["webPath"] == build(_PROJECT_PATH, path)  # what the compare path builds
+    stored_by_older_build = f"/{_PROJECT_PATH}/-/{kind}/HEAD/{encoded}"
+    assert entry["movedFrom"] == (None if encoded == path else stored_by_older_build)
+
+
+async def test_code_paths_are_not_decoded_twice() -> None:
+    from app.models.entities import CodeFileRecord
+
+    c = make_mock_connector()
+    repos = ReposSync(c)
+    # A file literally named "a%20b.md", with the raw link an older incremental wrote: its stored git
+    # path is used as it is; decoding that link would ask for "a b.md".
+    record = CodeFileRecord(
+        record_name="a%20b.md", record_type="CODE_FILE", external_record_id=f"/{_PROJECT_PATH}/-/blob/HEAD/a%20b.md",
+        version=0, origin="CONNECTOR", connector_name="GITLAB", connector_id="gitlab-conn-1",
+        external_record_group_id=f"{_PROJECT_ID}-code-repository", file_path="a%20b.md", commit_sha=_TO_SHA,
+        weburl=f"https://gitlab.com/{_PROJECT_PATH}/-/blob/{_TO_SHA}/a%20b.md",
+    )
+    c.runtime.ds_call = AsyncMock(return_value=MagicMock(success=True, data=MagicMock(content=base64.b64encode(b"x").decode())))
+    assert [chunk async for chunk in repos._fetch_code_file_content(record)] == [b"x"]
+    assert c.runtime.ds_call.await_args.kwargs["file_path"] == "a%20b.md"
+
+    # The incremental's links are URLs: the path is encoded there, while the id keeps it raw.
+    c.runtime.paged_list = AsyncMock(return_value=paged_res([tree_entry("docs/User Guide.md")]))
+    repos.build_code_file_records = AsyncMock(return_value=True)
+    await repos._upsert_code_files_by_paths(_PROJECT_ID, _PROJECT_PATH, ["docs/User Guide.md"], ref=_TO_SHA)
+    [node] = repos.build_code_file_records.await_args.args[0]
+    assert node["webPath"] == f"/{_PROJECT_PATH}/-/blob/HEAD/docs/User Guide.md"
+    assert node["webUrl"] == f"https://gitlab.com/{_PROJECT_PATH}/-/blob/HEAD/docs/User%20Guide.md"
+
+
+async def _backfill_paths(nodes: list[dict]) -> set[str]:
+    """The repository paths the timestamp backfill asks GitLab about for these stored nodes."""
+    from contextlib import asynccontextmanager
+
+    c = make_mock_connector()
+    tx = MagicMock(get_nodes_by_filters=AsyncMock(return_value=nodes))
+
+    @asynccontextmanager
+    async def transaction(*_: object, **__: object) -> AsyncIterator[MagicMock]:
+        yield tx
+
+    c.data_store_provider = MagicMock(transaction=transaction)
+    repos = ReposSync(c)
+    repos._fetch_code_file_timestamps_batch = AsyncMock(return_value={})
+    await repos._run_code_file_timestamp_backfill(_PROJECT_ID)
+    return {p for call_ in repos._fetch_code_file_timestamps_batch.await_args_list for p in call_.args[1]}
+
+
+async def test_backfill_reads_a_raw_id_without_unquote() -> None:
+    base = f"/{_PROJECT_PATH}/-/blob"
+    paths = await _backfill_paths([
+        # Written by an older incremental: raw id and a raw, unencoded link.
+        {"id": "r1", "externalRecordId": f"{base}/HEAD/x%20y.md", "recordName": "x%20y.md",
+         "webUrl": f"https://gitlab.com{base}/{_TO_SHA}/x%20y.md"},
+        # Written by an older walk: GitLab's encoded id and link (a literal "%" is "%25").
+        {"id": "r2", "externalRecordId": f"{base}/HEAD/a%2520b.md", "recordName": "a%20b.md",
+         "webUrl": f"https://gitlab.com{base}/{_TO_SHA}/a%2520b.md"},
+        {"id": "r3", "externalRecordId": f"{base}/HEAD/User%20Guide.md", "recordName": "User Guide.md",
+         "webUrl": f"https://gitlab.com{base}/{_TO_SHA}/User%20Guide.md"},
+        # Written by this build: raw id.
+        {"id": "r4", "externalRecordId": f"{base}/HEAD/docs/My Notes.md", "recordName": "My Notes.md",
+         "webUrl": f"https://gitlab.com{base}/{_TO_SHA}/docs/My%20Notes.md"},
+    ])
+    assert paths == {"x%20y.md", "a%20b.md", "User Guide.md", "docs/My Notes.md"}

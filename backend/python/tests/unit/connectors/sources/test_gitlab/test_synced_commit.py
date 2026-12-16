@@ -5,7 +5,7 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-from app.connectors.sources.gitlab.repos import ReposSync
+from app.connectors.sources.gitlab.repos import ReposSync, WalkOutcome
 
 from .conftest import branch_res, make_mock_connector
 
@@ -26,7 +26,7 @@ def _sync(checkpoint: tuple, *, synced: bool = True) -> ReposSync:
     repos = ReposSync(c)
     repos._load_linguist_exclusions = AsyncMock(return_value=None)
     repos._get_code_repo_checkpoint = AsyncMock(return_value=checkpoint)
-    repos._sync_repo_full = AsyncMock(return_value=synced)
+    repos._sync_repo_full = AsyncMock(return_value=WalkOutcome.COMPLETE if synced else WalkOutcome.FAILED)
     repos._sync_repo_incremental = AsyncMock(return_value=synced)
     return repos
 

@@ -56,6 +56,7 @@ class Behaviour:
     graphql_tree_page_size: int = 100
     x_total_cap: int = 10000               # above this GitLab omits x-total / x-total-pages
     rate_limit_per_minute: int | None = None  # gitlab.com: 2000 authenticated requests/min
+    graphql_empty_tree: bool = False       # GraphQL answers an empty tree while REST still lists the files
 
 
 class Clock:
