@@ -17,7 +17,7 @@ LEASE = 120
 
 def _scenario(*, n=40, pods=2, reply=0.05, pool=3, down_at=None, back_at=None, blackhole=False, stagger=0.0,
               webhook_share=0.0, queued_share=0.0, flagged_share=0.25, no_stamp_share=0.0, crash=None, freeze=None,
-              consumer_lag=1.0, skews=None, limit=9000.0, seed=1, jump=None, drain_served=False):
+              consumer_lag=1.0, skews=None, limit=9000.0, seed=1, jump=None, drain_served=False, publish_seconds=0.05):
     import random
 
     ids = [f"c{i:03d}" for i in range(n)]
@@ -31,7 +31,7 @@ def _scenario(*, n=40, pods=2, reply=0.05, pool=3, down_at=None, back_at=None, b
     async def go():
         pg = FakePg(reply)
         world = World(ids, pods=pods, stagger=stagger, webhook=webhook, flagged=flagged, queued=queued, no_stamp=no_stamp,
-                      consumer_lag=consumer_lag, skews=skews, store_now_ms=lambda: pg.now_ms())
+                      consumer_lag=consumer_lag, skews=skews, store_now_ms=lambda: pg.now_ms(), publish_seconds=publish_seconds)
 
         async def open_store(i):
             store = PgResumeClaimStore(logging.getLogger("t"), pg.client(i), pool)
@@ -92,13 +92,14 @@ def _ok(out, *, unstarted_ok=False, up_within=5.0):
     if not unstarted_ok:
         assert r["unstarted"] == 0, r
     assert all(t is not None and t < up_within for t in r["consumers_up"]), f"the consumers waited: {r['consumers_up']}"
+    assert all(t is not None and t < up_within for t in r["returned"]), f"the start of the services waited for the store: {r['returned']}"
 
 
 SCENARIOS = {
     "healthy": dict(),
     "mid-boot": dict(down_at=2.0, back_at=62.0),
     "served": dict(queued_share=0.25, down_at=2.0, back_at=100.0),
-    "back1740": dict(down_at=2.0, back_at=1740.0),
+    "back1740": dict(down_at=4.0, back_at=1740.0),
     "permanent": dict(down_at=2.0),
     "blackhole": dict(down_at=2.0, blackhole=True),
 }
@@ -117,9 +118,11 @@ def test_grid(n, reply, scenario) -> None:
         assert out["r"]["unstarted"] == n, "a store that never answers fails closed: nothing resumes unclaimed"
 
 
-@pytest.mark.parametrize("at", [0.8, 1.0, 1.3, 2.0, 2.6, 3.5, 5.0, 8.0, 13.0, 21.0, 34.0, 60.0, 100.0, 130.0, 170.0, 250.0])
+@pytest.mark.parametrize("at", [0.8, 1.0, 1.3, 2.0, 2.3, 2.6, 3.0, 3.5, 4.0, 5.0, 8.0, 13.0, 21.0, 34.0, 60.0, 100.0, 130.0, 170.0, 250.0])
 def test_a_pod_crash_at_any_step_duplicates_nothing_and_leaves_nothing_unstarted(at) -> None:
-    out = _scenario(n=40, reply=0.2, crash=(0, at), webhook_share=0.0)
+    """The publish takes 2 s here, so a crash lands between the licence and the start: the licence is pending with no start. A
+    peer recovers it by the takeover rule (the row shows no start), and starts the connector once."""
+    out = _scenario(n=40, reply=0.2, crash=(0, at), publish_seconds=2.0)
     _ok(out)
 
 
@@ -179,3 +182,48 @@ def test_webhook_connectors_are_caught_up_by_the_last_pod_to_boot(share, stagger
 def test_three_pods_booting_twenty_seconds_apart_start_each_connector_once() -> None:
     out = _scenario(n=120, reply=0.5, pods=3, stagger=20.0)
     _ok(out)
+
+
+def test_a_store_back_just_before_the_wait_runs_out_still_gets_every_connector_started_once_back_1790() -> None:
+    """The deadline of a waiter is re-based on the end of an outage: a store that answers again at 1790 s (the wait is 1800 s) is
+    not too late, and the done markers outlive the wait (window >= wait + lease), so a late waiter finds them."""
+    out = _scenario(n=40, reply=0.2, down_at=2.0, back_at=1790.0, limit=12000.0)
+    _ok(out)
+
+
+def test_the_drain_and_the_queued_rows_run_while_the_store_is_down() -> None:
+    """Queued rows are the drain's, and the drain starts in init time: a store that never answers does not hold them."""
+    out = _scenario(n=40, reply=0.2, queued_share=0.5, down_at=1.0, limit=600.0)
+    w, r = out["w"], out["r"]
+    assert all(len(w.runs[c]) == 1 for c in w.queued), "a queued row waited for the claim store"
+    assert r["dup"] == 0 and all(t is not None and t < 5 for t in r["returned"]), r
+
+
+def test_the_waiters_deadline_is_re_based_on_the_end_of_an_outage() -> None:
+    """A store that answers again 20 s before the wait would run out gives the waiter a new deadline, not 20 s."""
+    from app.connectors.core.sync.resume_claim import ClaimResult, ResumeJob, StartOutcome
+
+    async def go() -> float:
+        pg = FakePg(0.05)
+        store = PgResumeClaimStore(logging.getLogger("t"), pg.client(0), 3)
+        store.boot_ms = await store.open_check()
+        claim = rc.ResumeClaim(logging.getLogger("t"), store)
+        polls: list[float] = []
+
+        async def always_held(cid, token, owed):
+            polls.append(asyncio.get_running_loop().time())
+            return ClaimResult("held")
+
+        store.claim = always_held
+
+        async def nothing(*a):
+            return None
+
+        job = ResumeJob("c", 0, nothing, nothing, nothing)
+        loop = asyncio.get_running_loop()
+        loop.call_later(1780.0, lambda: setattr(store, "recovered_at", loop.time()))
+        await asyncio.wait_for(claim.wait_for_takeover(job), 5000)
+        return polls[-1]
+
+    last_poll = run_virtual(go)
+    assert last_poll > 2000, f"the waiter gave up at {last_poll:.0f} s although the store had just answered again"

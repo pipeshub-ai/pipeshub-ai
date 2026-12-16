@@ -55,7 +55,7 @@ _CALL_SECONDS = 2.0  # one reply on the wire, and the wait for a connector's adv
 _REDIS_CALL_BACKSTOP_SECONDS = 15.0
 _PG_CALL_SECONDS = 30.0
 _HEALTH_CHECK_SECONDS = 15.0
-_PG_HEALTH_CHECK_SECONDS = 15.0
+_PG_HEALTH_CHECK_SECONDS = 60.0  # a new pool is several round trips: a slow server takes a while to open
 _TRIP_AFTER = 3
 _PROBE_EVERY_SECONDS = 5.0
 _OPEN_RETRY_SECONDS = 5.0
@@ -438,6 +438,7 @@ class ResumeClaimStore:
         self.clock_offset_ms = 0
         self.boot_ms = 0  # the store's time when it was opened: "a run started after this boot" is read against it
         self.last_answer = _loop_time()
+        self.recovered_at = 0.0  # when a shut store last answered again: a waiter's deadline is re-based on it
         self._errors = 0
         self._mark = 0.0
         self._shut = False
@@ -492,6 +493,7 @@ class ResumeClaimStore:
                 self._errors = 0
                 self._mark = self.last_answer = _loop_time()
                 self._shut = False
+                self.recovered_at = _loop_time()
                 from app.connectors.core.sync import resume_claim as me
 
                 me.STATUS.store_shut_since = None
@@ -562,7 +564,7 @@ class ResumeClaimStore:
     async def _closer(self) -> None:
         return None
 
-    async def close(self) -> None:
+    async def close(self, *, release: bool = True) -> None:
         self.closed = True
         if self._recovered is not None:
             self._recovered.set()
@@ -572,8 +574,9 @@ class ResumeClaimStore:
                 await self._probe_task
         if _ACTIVE is self:
             set_active_store(None)
-        with contextlib.suppress(Exception):
-            await self._closer()
+        if release:
+            with contextlib.suppress(Exception):
+                await self._closer()
 
     # -- opening -----------------------------------------------------------------------------------------------------------
     @classmethod
@@ -605,14 +608,20 @@ class ResumeClaimStore:
                 )
                 store = RedisResumeClaimStore(logger, client, provider.key_namespace or "", closer=client.aclose)
             try:
-                store.boot_ms = await asyncio.wait_for(store.open_check(), _HEALTH_CHECK_SECONDS)
+                store.boot_ms = await asyncio.wait_for(
+                    store.open_check(), _PG_HEALTH_CHECK_SECONDS if store.kind == "postgres" else _HEALTH_CHECK_SECONDS
+                )
             except BaseException:
-                await store.close()
+                # The pool of this configuration is shared by the next attempt: it is kept, not closed under it.
+                await store.close(release=store.kind != "postgres")
                 raise
         except asyncio.CancelledError:
             raise
         except Exception as e:
-            logger.warning("Boot resume claim store cannot be opened (%s)", type(e).__name__)
+            from app.core.db.errors import DbConfigError
+
+            # A configuration error says what is wrong (its text names no value); any other error is the store's own text.
+            logger.warning("Boot resume claim store cannot be opened (%s)", str(e) if isinstance(e, DbConfigError) else type(e).__name__)
             raise StoreUnavailable from e
         set_active_store(store)
         return store
@@ -1207,7 +1216,7 @@ class ResumeClaim:
             await asyncio.sleep(interval)
             if (
                 not store.tripped
-                and loop.time() >= max(spawned + store.wait_max_seconds, store.last_answer + 2 * store.lease_seconds + 60)
+                and loop.time() >= max(spawned + store.wait_max_seconds, store.recovered_at + 2 * store.lease_seconds + 60)
             ):
                 self.logger.warning("Boot resume of %s: gave up waiting behind a holder; the row stays flagged", job.connector_id)
                 return False

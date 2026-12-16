@@ -134,8 +134,10 @@ def test_the_holders_of_a_process_renew_in_one_call_per_interval() -> None:
 
 @pytest.mark.parametrize("pool", [1, 2, 3, 4])
 def test_a_renew_is_not_queued_behind_claims_and_fences(pool) -> None:
-    async def go() -> None:
-        pg = FakePg(0.5)
+    """With three connections or more one of them only renews: a renew costs its own round trips, never the wait for a free
+    connection behind claims. With fewer, the renew goes first in a single lane."""
+    async def go() -> float:
+        pg = FakePg(1.0)
         store = await _store(pg, pool=pool)
         claims = [asyncio.create_task(store.claim(f"q{i}", f"t{i}", 0)) for i in range(40)]
         await asyncio.sleep(1)
@@ -143,10 +145,26 @@ def test_a_renew_is_not_queued_behind_claims_and_fences(pool) -> None:
         t0 = loop.time()
         await store.renew_many([("q0", "t0")])
         took = loop.time() - t0
-        assert took < 25, f"the renew waited {took:.0f} s behind the queue of claims"
         await asyncio.gather(*claims)
+        return took
 
-    run_virtual(go)
+    took = run_virtual(go)
+    assert took < (7 if pool >= 3 else 20), f"the renew waited {took:.0f} s behind the queue of claims"
+
+
+def test_calls_queued_when_the_store_gets_shut_fail_at_once_not_one_timeout_each() -> None:
+    async def go() -> float:
+        pg = FakePg(0.05)
+        store = await _store(pg)
+        pg.down, pg.blackhole = True, True
+        loop = asyncio.get_running_loop()
+        t0 = loop.time()
+        results = await asyncio.gather(*[store.claim(f"c{i}", f"t{i}", 0) for i in range(10)], return_exceptions=True)
+        assert all(isinstance(r, StoreUnavailable) for r in results)
+        return loop.time() - t0
+
+    took = run_virtual(go)
+    assert took < 65, f"{took:.0f} s: the calls queued behind a shut store each ran out their own timeout"
 
 
 def test_a_call_queued_when_the_store_is_shut_fails_at_once_and_uncounted() -> None:

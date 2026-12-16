@@ -26,10 +26,13 @@ on:
       - 'backend/python/tests/integration/graph_db/refused_mark_contract.py'
       - 'backend/python/app/services/llm_gateway/rate_bucket*.py'
       - 'backend/python/app/services/messaging/**'
-      # The boot resume claim's PostgreSQL store (tests/integration/pg_runtime/test_resume_claim_pg.py).
+      # The boot resume claim's PostgreSQL store (tests/integration/pg_runtime/test_resume_claim_pg_faults.py).
       - 'backend/python/app/connectors/core/sync/resume_claim.py'
+      - 'backend/python/app/connectors/core/sync/sync_runner.py'
+      - 'backend/python/app/connectors/services/event_service.py'
       - 'backend/python/app/connectors_main.py'
-      - 'backend/python/tests/integration/coordination/resume_harness.py'
+      - 'backend/python/tests/integration/coordination/resume_legs.py'
+      - 'backend/python/tests/support/resume_*.py'
       # The window of the coalesced re-purge runs on the state tables in PostgreSQL mode (PgWindowStore).
       - 'backend/python/app/services/paid_cache/**'
       - 'backend/python/tests/support/repurge_window.py'

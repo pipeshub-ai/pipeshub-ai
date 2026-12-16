@@ -66,12 +66,15 @@ class FakePgClient:
     def __init__(self, server: FakePg, pod: int) -> None:
         self.server, self.pod = server, pod
         self.rt = None
+        self.dead = False  # the pod crashed: its connection is gone, nothing it still runs can reach the server
 
     async def close(self) -> None:
         return None
 
     async def _refuse_if_down(self) -> None:
         s = self.server
+        if self.dead:
+            raise StoreDown("the pod is gone")
         if s.down or self.pod in s.down_for:
             if s.blackhole:
                 await asyncio.sleep(3600)

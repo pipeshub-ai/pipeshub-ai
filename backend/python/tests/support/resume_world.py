@@ -83,6 +83,7 @@ class Pod:
     skew: float = 0.0  # this pod's wall clock minus the store's
     boot_task: asyncio.Task | None = None
     phase_b: asyncio.Task | None = None
+    returned_at: float | None = None  # when ``_start_services_after_resume`` returned (consumers up, drain done)
 
 
 class World:
@@ -357,6 +358,7 @@ class World:
         p.container = container
         g = self._graph_shared()
         p.phase_b = await _start_services_after_resume(container, g, SimpleNamespace(graph_provider=g), LOG)
+        p.returned_at = asyncio.get_running_loop().time() - p.boot_at
 
     def _graph_shared(self) -> Any:  # noqa: ANN401
         if not hasattr(self, "_g"):
@@ -381,6 +383,9 @@ class World:
     def crash(self, i: int) -> None:
         p = self.pods[i]
         p.crashed = True
+        db = getattr(p.store, "_db", None)
+        if db is not None:
+            db.dead = True  # a kill gives nothing back: whatever the cancelled tasks try next finds the connection gone
         for t in list(p.tasks):
             t.cancel()
         for t in list(getattr(p.container, "resume_takeover_tasks", []) or []):
@@ -428,6 +433,7 @@ class World:
             "webhook_missed": sum(1 for c in self.webhook if not any(t >= last_boot for t, _ in self.runs[c])),
             "consumers_up": [(p.consumers_up_at - p.boot_at) if p.consumers_up_at is not None else None for p in self.pods],
             "dropped_licences": self.dropped_licences,
+            "returned": [p.returned_at for p in self.pods],
         }
 
     async def close(self) -> None:

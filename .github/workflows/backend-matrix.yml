@@ -134,6 +134,8 @@ on:
       # The boot resume claim, whose real-Redis tests are in tests/integration/coordination.
       - 'backend/python/app/connectors/core/sync/resume_claim.py'
       - 'backend/python/app/connectors/core/sync/sync_runner.py'
+      - 'backend/python/app/connectors/services/event_service.py'
+      - 'backend/python/tests/support/resume_*.py'
       - 'backend/python/app/connectors/core/factory/connector_factory.py'
       - 'backend/python/app/connectors_main.py'
       - 'backend/python/tests/support/membership_*.py'
@@ -411,8 +413,8 @@ jobs:
             # tests/integration/coordination: the membership token on this Redis (its file names carry "redis", which `-k` selects)
             tests: tests/integration/vector_db tests/integration/test_multimodal_indexing.py tests/integration/coordination
             select: redis
-          # The boot resume claim's long legs (marker resume_gate: outages of 45 to 120 s, double outages, the lease-lapse test, the
-          # real-process rollouts). A job each on the nightly schedule and on a manual run, never on a pull request, so neither the
+          # The boot resume claim's long legs (marker resume_gate: outages of 45 to 120 s, double outages, the store that dies mid-boot with production
+          # defaults). A job each on the nightly schedule and on a manual run, never on a pull request, so neither the
           # coordination job above nor any other leg is held to their length: measured pytest time per server is about 28 minutes
           # (the real-process legs, on the current Redis, add 8), against the 60 minute limit here.
           - suite: vector
