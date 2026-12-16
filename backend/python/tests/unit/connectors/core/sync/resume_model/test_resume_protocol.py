@@ -418,11 +418,14 @@ async def test_two_deliveries_that_both_read_the_row_before_either_writes_start_
     """The fence is the row's own compare-and-set, not a read followed by a write."""
     row: dict = {"_key": "c1", "status": "IDLE"}
     both_read = asyncio.Barrier(2)
+    reads = [0]
 
     class Graph:
         async def get_document(self, key, collection, raise_on_error=False):
             seen = dict(row)
-            await both_read.wait()
+            reads[0] += 1
+            if reads[0] <= 2:
+                await both_read.wait()  # the first two deliveries have both read before either writes
             return seen
 
         async def update_node_fields_if_match(self, key, collection, updates, expected, *a, **k):

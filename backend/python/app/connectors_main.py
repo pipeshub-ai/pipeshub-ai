@@ -80,6 +80,7 @@ from app.connectors.core.sync.resume_claim import (  # noqa: E402
     StoreUnavailable,
     boot_resume_health,
     publish_status_metrics,
+    ROW_GONE,
     resume_without_claim,
 )
 from app.connectors.core.sync.sync_coordinator import (
@@ -575,7 +576,8 @@ class _Built:
 
 
 def _row_view(app: dict | None) -> RowView:
-    app = app or {}
+    if app is None:
+        return RowView(status=ROW_GONE)  # deleted since the traversal: nothing is resumed
     return RowView(
         status=str(app.get("status") or "IDLE"),
         flagged=bool(app.get(ConnectorStateKeys.PENDING_FULL_SYNC) or app.get(ConnectorStateKeys.PENDING_RESYNC)),
@@ -617,6 +619,7 @@ async def _build_connectors(app_container: ConnectorAppContainer, data_store: Gr
             if not users:
                 logger.info("No users found for organization %s", org_id)
                 return
+            logger.info("Found %d users for organization %s", len(users), org_id)
             config_service, org_data_store = await scope_org_resources(app_container, data_store, org_id)
 
             async def _init_app(app: dict) -> None:
@@ -770,7 +773,7 @@ async def _resume_connector(
         row = _row_view(await _current_app(b.graph_provider, logger, connector_id, b.app))
     if claim is None:
         # No claim (one process, or the operator's override): every connector resumes here, except one a run or the drain has.
-        if row.status in ("SYNCING", "FULL_SYNCING", "QUEUED"):
+        if row.status in ("SYNCING", "FULL_SYNCING", "QUEUED", ROW_GONE):
             return
         outcome = await _publish(None)
         if outcome is StartOutcome.FAILED:

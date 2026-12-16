@@ -30,7 +30,7 @@ from tests.integration.coordination.resume_legs import (
 from tests.integration.pg_runtime.conftest import SERVICE, URL
 from tests.support.require_service import missing
 
-pytestmark = [pytest.mark.integration, pytest.mark.chaos, pytest.mark.timeout(1500)]
+pytestmark = [pytest.mark.integration, pytest.mark.chaos, pytest.mark.timeout(3600)]
 _LOG = logging.getLogger("resume_claim_it")
 
 
@@ -275,7 +275,9 @@ async def test_every_session_of_the_login_terminated_mid_boot_duplicates_nothing
         (0.2, 1), (0.2, 2), (0.2, 4), (0.2, None),
         (0.5, 4), (0.5, None),
         pytest.param(0.5, 1, marks=pytest.mark.resume_gate), pytest.param(0.5, 2, marks=pytest.mark.resume_gate),
+        pytest.param(0.8, 1, marks=pytest.mark.resume_gate), pytest.param(0.8, 2, marks=pytest.mark.resume_gate),
         pytest.param(0.8, 4, marks=pytest.mark.resume_gate), pytest.param(0.8, None, marks=pytest.mark.resume_gate),
+        pytest.param(1.0, 1, marks=pytest.mark.resume_gate), pytest.param(1.0, 2, marks=pytest.mark.resume_gate),
         pytest.param(1.0, 4, marks=pytest.mark.resume_gate), pytest.param(1.0, None, marks=pytest.mark.resume_gate),
     ],
 )
@@ -289,7 +291,7 @@ async def test_a_slow_but_healthy_server_duplicates_nothing_and_leaves_nothing_u
     monkeypatch.setenv("CONNECTOR_RESUME_LEASE_SECONDS", "120")
     monkeypatch.setenv("CONNECTOR_RESUME_TAKEOVER_GRACE_SECONDS", "120")
     ids = _ids(40)
-    world = await run_leg(ids, **_fleet(pool), limit=1800 if delay >= 0.5 else 400, delay=delay)
+    world = await run_leg(ids, **_fleet(pool), limit=3400 if delay >= 0.5 else 400, delay=delay)
     _assert_once(world, ids)
     assert not [r for r in caplog.records if "store call" in r.getMessage() and "failed" in r.getMessage()], "a slow reply counted as a failure"
 

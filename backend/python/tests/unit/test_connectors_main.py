@@ -119,9 +119,14 @@ def _mock_os_getenv(data_store="arangodb"):
 
 @pytest.fixture(autouse=True)
 def _no_claim_store():  # noqa: ANN202
-    """One process: no claim store to open (a configured store that cannot be reached is waited for, which these tests are not about)."""
+    """One process: no claim store to open (a configured store that cannot be reached is waited for, which these tests are not about).
+    The boot resume's state is the process's: each test starts and leaves it clean."""
+    from app.connectors.core.sync.resume_claim import STATUS
+
+    STATUS.reset()
     with patch("app.connectors_main._open_claim_store", AsyncMock(return_value=None)):
         yield
+    STATUS.reset()
 
 class TestGetInitializedContainer:
     """Tests for get_initialized_container()."""
@@ -280,7 +285,8 @@ class TestResumeSyncServices:
 
     async def test_connector_owed_a_full_sync_is_published_not_started(self) -> None:
         """Started here it would sync incrementally; only the event path runs
-        the full sync its pendingFullSync flag asks for."""
+        the full sync its pendingFullSync flag asks for. Every connector goes that way now: one start path, and the licence travels
+        with the event."""
         from app.connectors_main import resume_sync_services
 
         mock_container = _make_container()
@@ -306,8 +312,8 @@ class TestResumeSyncServices:
             assert await resume_sync_services(mock_container, ds) is True
 
         started = {c.kwargs["connector_id"]: c.kwargs["start_sync"] for c in create.await_args_list}
-        assert started == {"owed": False, "plain": True}
-        assert [c.kwargs["connector_id"] for c in publish.await_args_list] == ["owed"]
+        assert started == {"owed": False, "plain": False}, "phase A builds every connector and starts none"
+        assert sorted(c.kwargs["connector_id"] for c in publish.await_args_list) == ["owed", "plain"], "phase B hands every start to the event path"
 
     async def test_boot_logs_user_count_not_user_details(self, caplog: pytest.LogCaptureFixture) -> None:
         """Every boot walks every org's users; only their count may reach the log."""
@@ -439,7 +445,7 @@ class TestResumeSyncServices:
             patch("app.connectors_main._open_claim_store", AsyncMock(return_value=None)),
             patch("app.connectors_main.ConnectorFactory.create_and_start_sync", AsyncMock(return_value=(MagicMock(), _STARTED))),
             patch("app.connectors_main._publish_startup_resync", AsyncMock(return_value=_FAILED)),
-            patch("app.connectors_main.spawn_detached", side_effect=lambda coro, **_k: coro.close()),
+            patch("app.connectors_main.spawn_detached", side_effect=lambda coro, **_k: (coro.close(), MagicMock())[1]),
         ):
             assert await resume_sync_services(container, ds) is True
         queued = [c for c in gp.update_node.await_args_list if c.args[0] == "owed"]

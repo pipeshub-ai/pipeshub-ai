@@ -32,6 +32,13 @@ _LOG = logging.getLogger("test")
 _OWED = ConnectorStateKeys.PENDING_FULL_SYNC
 
 
+
+@pytest.fixture(autouse=True)
+def _no_claim_store():  # noqa: ANN202
+    """One process: no claim store to open (a configured store that cannot be reached is waited for; these tests are not about it)."""
+    with patch("app.connectors_main._open_claim_store", AsyncMock(return_value=None)):
+        yield
+
 def _graph_provider() -> AsyncMock:
     gp = AsyncMock()
     gp.batch_upsert_nodes = AsyncMock()
@@ -243,6 +250,7 @@ class TestTheBootResume:
             {"_key": "c1", "type": "Slack", "scope": "personal", _OWED: True},
         ])
         graph.get_users = AsyncMock(return_value=[{"id": "u1"}])
+        graph.get_document = AsyncMock(return_value={"_key": "c1", "type": "Slack", "scope": "personal", _OWED: True})
         data_store = MagicMock()
         data_store.graph_provider = graph
 

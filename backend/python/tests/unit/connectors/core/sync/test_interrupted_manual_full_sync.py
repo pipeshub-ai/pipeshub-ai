@@ -40,6 +40,13 @@ _OWED = ConnectorStateKeys.PENDING_RESYNC
 _INTERRUPTED = {_FULL: True, _OWED: True}
 
 
+
+@pytest.fixture(autouse=True)
+def _no_claim_store():  # noqa: ANN202
+    """One process: no claim store to open (a configured store that cannot be reached is waited for; these tests are not about it)."""
+    with patch("app.connectors_main._open_claim_store", AsyncMock(return_value=None)):
+        yield
+
 def _app(**fields: object) -> dict:
     return {
         "_key": "c1",

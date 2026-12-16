@@ -67,6 +67,7 @@ _ERROR_EVERY_SECONDS = 600.0
 
 _STATUS_RUNNING = ("SYNCING", "FULL_SYNCING")
 _STATUS_QUEUED = "QUEUED"
+ROW_GONE = "GONE"  # the connector was deleted since the boot traversal read it
 
 
 class StartOutcome(Enum):
@@ -1217,6 +1218,10 @@ class ResumeClaim:
         outcome: StartOutcome | None = None
         try:
             row = await job.read_row()
+            if row.status == ROW_GONE:
+                self._finish_in_background(holder, stamp, started=False)
+                settled = True
+                return False
             if self._serves_the_resume(job.owed, row):
                 # The drain owns it, or a run is in flight: that is its start. A marker, and no publish.
                 self._finish_in_background(holder, stamp, started=True)
