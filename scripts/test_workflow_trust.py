@@ -161,6 +161,41 @@ def _reads_an_unsafe_event_field(text: str) -> bool:
     )
 
 
+# A downstream copy of this repository signs off its own privileged workflows in an optional
+# .github/workflow-trust-pins.json, so this file stays the same in every copy:
+#   {"privileged": {"<file>.yml": "<sha256>"}, "pr_data_readers": {"<file>.yml": "<sha256>"},
+#    "reviewed_scripts": {"<file>.yml: <step name>": "<sha256 of the run body>"},
+#    "reviewed_env_names": ["<NAME>", ...]}
+# Every entry takes the same security sign-off as the pins below. A malformed file fails the checks.
+EXTRA_PINS_FILE = REPO / ".github" / "workflow-trust-pins.json"
+
+
+def _extra_pins(path: Path, kind: str) -> dict[str, str]:
+    if not path.is_file():
+        return {}
+    data = json.loads(path.read_text(encoding="utf-8"))
+    pins = data.get(kind, {}) if isinstance(data, dict) else None
+    if not isinstance(pins, dict) or not all(
+        isinstance(k, str) and isinstance(v, str) and re.fullmatch(r"[0-9a-f]{64}", v) for k, v in pins.items()
+    ):
+        raise ValueError(f"{path.name}: '{kind}' must map workflow file names to SHA-256 digests")
+    return dict(pins)
+
+
+
+def _extra_names(path: Path) -> frozenset[str]:
+    """The `reviewed_env_names` of the optional pins file."""
+    if not path.is_file():
+        return frozenset()
+    data = json.loads(path.read_text(encoding="utf-8"))
+    names = data.get("reviewed_env_names", []) if isinstance(data, dict) else None
+    if not isinstance(names, list) or not all(
+        isinstance(n, str) and re.fullmatch(r"[A-Z_][A-Z0-9_]*", n) for n in names
+    ):
+        raise ValueError(f"{path.name}: 'reviewed_env_names' must list upper-case variable names")
+    return frozenset(names)
+
+
 # A shell or github-script body can fetch PR code from the event file or a ref it builds,
 # which no pattern can rule out, so a privileged workflow runs only bodies a security
 # reviewer has read. Add a body's SHA-256 with the same sign-off as the allowlist below.
@@ -170,6 +205,7 @@ REVIEWED_SCRIPTS = {
     "5ecb769ad73c21cabf679e16e9789e26703180160bf1f99c256550d611d66a27": "post-release-probe.yml: Open or update an alert issue",
     "8ea3df04f08a086a5bd673a77689303e2ebeca9cec5674345406b568089dcdd8": "post-release-probe.yml: Close the alert once healthy again",
     "0df893cfbecb5f8cf7dc7516c1a45f00ef89eacacf9753b3890673d5c0a8b69d": "dco.yml: Check Signed-off-by on every commit",
+    **{digest: label for label, digest in _extra_pins(EXTRA_PINS_FILE, "reviewed_scripts").items()},
 }
 
 
@@ -283,7 +319,7 @@ REVIEWED_INPUTS = {
 REVIEWED_ENV_NAMES = frozenset(
     {"PROBE_URL", "PROBE_TOKEN", "PROBE_SUMMARY",
      "NUMBER", "BASE", "REPO", "GH_TOKEN", "UPSTREAM"}
-)
+) | _extra_names(EXTRA_PINS_FILE)
 
 
 def _unreviewed_env(where: str, env: Any) -> list[str]:
@@ -444,25 +480,6 @@ PRIVILEGED_TRIGGER_ALLOWLIST = {"post-release-probe.yml"}
 # it and pins the new hash. A pinned file that is not in the tree has nothing to
 # check. dco.yml is a sign-off check: it reads a pull request's commits through
 # the API and fetches or checks out nothing of it.
-# A downstream copy of this repository signs off its own privileged workflows in an optional
-# .github/workflow-trust-pins.json, so this file stays the same in every copy:
-#   {"privileged": {"<file>.yml": "<sha256>"}, "pr_data_readers": {"<file>.yml": "<sha256>"}}
-# Both maps take the same security sign-off as the pins below. A malformed file fails the checks.
-EXTRA_PINS_FILE = REPO / ".github" / "workflow-trust-pins.json"
-
-
-def _extra_pins(path: Path, kind: str) -> dict[str, str]:
-    if not path.is_file():
-        return {}
-    data = json.loads(path.read_text(encoding="utf-8"))
-    pins = data.get(kind, {}) if isinstance(data, dict) else None
-    if not isinstance(pins, dict) or not all(
-        isinstance(k, str) and isinstance(v, str) and re.fullmatch(r"[0-9a-f]{64}", v) for k, v in pins.items()
-    ):
-        raise ValueError(f"{path.name}: '{kind}' must map workflow file names to SHA-256 digests")
-    return dict(pins)
-
-
 PINNED_PRIVILEGED_WORKFLOWS = {
     "dco.yml": "4d2ad49edd32c642d57e6e997fa5cb6d1cf3ee7f59a46b3b609b7d6102169310",
     **_extra_pins(EXTRA_PINS_FILE, "privileged"),
@@ -1865,6 +1882,20 @@ class TestPinnedPrivilegedWorkflows(unittest.TestCase):
         pins.write_text(json.dumps({"privileged": {"a.yml": "not-a-digest"}}), encoding="utf-8")
         with self.assertRaises(ValueError):
             _extra_pins(pins, "privileged")
+
+    def test_extra_reviewed_scripts_and_env_names_come_from_the_optional_file(self) -> None:
+        pins = self.dir / "pins.json"
+        self.assertEqual(_extra_names(pins), frozenset())
+        pins.write_text(json.dumps({"reviewed_env_names": ["A_B"]}), encoding="utf-8")
+        self.assertEqual(_extra_names(pins), frozenset({"A_B"}))
+        self.assertEqual(_extra_pins(pins, "reviewed_scripts"), {})
+        pins.write_text(json.dumps({"reviewed_scripts": {"x.yml: s": "0" * 64}}), encoding="utf-8")
+        self.assertEqual(_extra_pins(pins, "reviewed_scripts"), {"x.yml: s": "0" * 64})
+        for bad in (["bash -c x"], ["lower"], "A", [1]):
+            with self.subTest(bad=bad):
+                pins.write_text(json.dumps({"reviewed_env_names": bad}), encoding="utf-8")
+                with self.assertRaises(ValueError):
+                    _extra_names(pins)
 
     def test_the_repository_data_reader_pins_are_full_sha256_digests(self) -> None:
         for name, digest in PINNED_PR_DATA_READERS.items():
