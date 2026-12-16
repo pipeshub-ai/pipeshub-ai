@@ -93,7 +93,7 @@ _BODY = struct.Struct(
 _CHANGES = struct.Struct("<QQ")  # cpu-side changes, llm-side changes
 _HEAD = struct.Struct("<QQQfHBBB")
 _DEMAND = struct.Struct("<fIIH")
-_SLOT = struct.Struct(f"<iQ{_NK}iqqi16s" + "fIIH" * len(DEMAND_POOLS) + "Q")  # ..., the time demand was published
+_SLOT = struct.Struct(f"<iQ{_NK}iqqi16s" + "fIIH" * len(DEMAND_POOLS) + "Qq")  # ..., the time demand was published, the bytes this process's units hold (zero in an older slot)
 assert _SLOT.size <= SLOT
 assert _BODY.size + MAX_HEADS * _HEAD.size <= HOT - _HDR.size
 
@@ -411,6 +411,7 @@ class MemberBudget:
         self._holdings = [0] * _NK
         self._mem_est = 0
         self._mem_excess = 0
+        self._mem_held = 0  # what this process's live units hold: each one's observed RSS, else its estimate
         self._llm = 0
         self._service_raw = self.service.encode()[:16]
         self._demand_flat: list[Any] = [0.0, 0, 0, 0] * len(DEMAND_POOLS)
@@ -552,7 +553,7 @@ class MemberBudget:
                     os.close(fd)
         self._pid = os.getpid()
         self._holdings = [0] * _NK
-        self._mem_est = self._mem_excess = self._llm = 0
+        self._mem_est = self._mem_excess = self._mem_held = self._llm = 0
         self._demand_flat = [0.0, 0, 0, 0] * len(DEMAND_POOLS)
         self._demand_ms = 0
         self._live = set()
@@ -568,7 +569,7 @@ class MemberBudget:
 
     def _write_slot(self) -> None:
         raw = _SLOT.pack(self._pid, _now_ms(), *self._holdings, self._mem_est, self._mem_excess, self._llm,
-                         self._service_raw, *self._demand_flat, self._demand_ms)
+                         self._service_raw, *self._demand_flat, self._demand_ms, self._mem_held)
         os.pwrite(self._fd, raw, self._slot_offset(self._slot))
 
     def _read_slot(self, i: int) -> dict[str, Any]:
@@ -578,7 +579,7 @@ class MemberBudget:
         for k, pool in enumerate(DEMAND_POOLS):
             o = n + 4 + 4 * k
             demand[pool] = (float(v[o]), int(v[o + 1]), int(v[o + 2]), int(v[o + 3]))
-        return {"pid": v[0], "beat_ms": v[1], "demand_ms": int(v[-1]), "holdings": list(v[2:n]), "mem": v[n],
+        return {"pid": v[0], "beat_ms": v[1], "demand_ms": int(v[-2]), "held": int(v[-1]), "holdings": list(v[2:n]), "mem": v[n],
                 "excess": v[n + 1], "llm": v[n + 2], "service": v[n + 3].rstrip(b"\0").decode(errors="replace"), "demand": demand}
 
     def close(self) -> None:
@@ -730,6 +731,17 @@ class MemberBudget:
         return LedgerState(used=used, heads=list(hot.heads), llm_used=hot.llm_used, llm_cap=hot.llm_cap,
                            last_critical_ms=hot.last_critical_ms or None)
 
+    def held_bytes(self) -> int:
+        """The memory every live process's units hold now: each unit's observed RSS, else its estimate (it is assumed to use
+        what it reserved until it reports). This is what ``anon + shmem`` already contains for running work, so the baseline
+        takes it off (``app.capacity.baseline``)."""
+        with self._txn() as hot:
+            total = 0
+            for i in range(MAX_SLOTS):
+                if hot.occupancy[i // 64] >> (i % 64) & 1:
+                    total += max(0, self._read_slot(i)["held"])
+            return total
+
     @staticmethod
     def _mem_avail(hot: _Hot) -> int:
         """``M - baseline_ws - sum(max(actual_i, est_i))``: estimates plus what units exceed theirs by."""
@@ -762,6 +774,7 @@ class MemberBudget:
             self._holdings[k] += d.cpu
         hot.mem_charged += d.mem_bytes
         self._mem_est += d.mem_bytes
+        self._mem_held += d.mem_bytes
         if is_critical(d.family, d.cls):
             hot.last_critical_ms = now_ms
         if head is not None:
@@ -825,6 +838,7 @@ class MemberBudget:
                 self._holdings[k] = max(0, self._holdings[k] - d.cpu)
             hot.mem_charged = max(0, hot.mem_charged - d.mem_bytes)
             self._mem_est = max(0, self._mem_est - d.mem_bytes)
+            self._mem_held = max(0, self._mem_held - d.mem_bytes)
             self._apply_excess(hot)
             hot.dirty = True
             self._write_slot()
@@ -834,6 +848,7 @@ class MemberBudget:
         with self._live_lock:
             live = list(self._live)
         excess = sum(max(0, p.actual_bytes - p.mem_bytes) for p in live)
+        self._mem_held = sum(p.actual_bytes or p.mem_bytes for p in live)
         hot.mem_excess = max(0, hot.mem_excess - self._mem_excess + excess)
         self._mem_excess = excess
 

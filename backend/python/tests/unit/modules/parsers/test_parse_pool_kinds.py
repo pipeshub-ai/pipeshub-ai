@@ -234,7 +234,7 @@ def test_a_heavier_job_that_takes_a_worker_freed_while_its_spawn_was_refused_is_
 
     (entry,) = entries(pool)
     assert len(hub.workers) == 1
-    assert entry.charged_bytes >= int(1.25 * GIB)
+    assert entry.charged_bytes >= int(1.5 * GIB)  # PDF layout lane charge is 1.5 GiB (PDF_LAYOUT_LANE_GB): 1.5 GiB resident was measured in a running container, 1.25 was charged
     assert budget.stats()["growth_by_kind"].get(ParseKind.PDF_LAYOUT.value)
 
 
@@ -254,7 +254,7 @@ def test_heavier_job_on_a_light_worker_is_admitted_as_growth(
     assert wait_for(lambda: pool.stats()["busy"] == 1)
     (entry,) = entries(pool)
     assert entry is light, "the warm worker took the job"
-    assert entry.charged_bytes == int(1.25 * GIB) + 2 * MIB
+    assert entry.charged_bytes == int(1.5 * GIB) + 2 * MIB  # PDF layout lane charge is 1.5 GiB (PDF_LAYOUT_LANE_GB): 1.5 GiB resident was measured in a running container, 1.25 was charged
     assert budget.stats()["window_bytes"] == before + entry.charged_bytes - light_charge
     assert budget.held_count()[1] == tokens, "growth takes no token"
     assert len(hub.workers) == 1
@@ -275,7 +275,7 @@ def test_growth_is_charged_once_per_worker(
     (entry,) = entries(pool)
     window = budget.stats()["window_bytes"]
     submit(pool, quick, kind=ParseKind.TEXT, size=10 * 1024).future.result(timeout=10)
-    assert entry.charged_bytes == int(1.25 * GIB) + MIB, "the mark is a high-water mark: it never goes down"
+    assert entry.charged_bytes == int(1.5 * GIB) + MIB, "the mark is a high-water mark: it never goes down"
     assert budget.stats()["window_bytes"] == window
 
 
@@ -373,7 +373,7 @@ def test_a_spawn_is_charged_by_its_kind(
     ]
     assert wait_for(lambda: pool.stats()["busy"] == 3)
     charges = sorted(e.charged_bytes for e in entries(pool))
-    assert charges == sorted([int(1.25 * GIB) + MIB, int(0.65 * GIB), int(0.064 * GIB + 64 * 5 * MIB)])
+    assert charges == sorted([int(1.5 * GIB) + MIB, int(0.65 * GIB), int(0.064 * GIB + 64 * 5 * MIB)])
     stats = pool.stats()
     assert stats["charged_resident_bytes"] == sum(charges)
     assert stats["by_kind"] == {"pdf_layout": {"spawns": 1}, "render": {"spawns": 1}, "code": {"spawns": 1}}
@@ -564,9 +564,10 @@ def test_burst_of_pdf_permits_is_bounded_by_lane_admission(
     pool = make_pool(budget, hub=hub, threads=8)
     release = threading.Event()
     jobs = [submit(pool, hold, release, kind=ParseKind.PDF_LAYOUT, size=MIB) for _ in range(8)]
-    assert wait_for(lambda: len(hub.workers) >= 3)
-    time.sleep(0.5)
-    assert len(hub.alive_workers()) == 3, "3 + 3 x 1.25 GiB is 6.75 of 10 GiB; a fourth is 8.0"
+    assert wait_for(lambda: len(hub.workers) >= 2)
+    time.sleep(0.5)  # inside the 2 s spawn window, whose bytes still count
+    # At 1.5 GiB a layout worker: 3 + 2 x 1.5 is 6.0 of 10 GiB; a third makes 7.5, over the 0.70 soft mark (it was three at 1.25 GiB)
+    assert len(hub.alive_workers()) == 2
     assert budget.stats()["window_bytes"] > 0
     release.set()
     for job in jobs:
