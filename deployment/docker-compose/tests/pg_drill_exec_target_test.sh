@@ -33,7 +33,8 @@ offenders() {
       if ($l =~ /^\s*#/) { $flush->(); $start = $.; @cur = ($l); $flush->(); next }
       $start = $. unless @cur;
       push @cur, $l;
-      $flush->() unless $l =~ /\\\s*$/;
+      (my $code = $l) =~ s/(?:^|\s)#.*$//;   # a backslash inside a trailing comment continues nothing
+      $flush->() unless $code =~ /\\\s*$/;
     }
     $flush->();' "$1"
 }
@@ -92,5 +93,6 @@ passed "a comment ending in a backslash, no exec after it" '# note \\\nbk true'
 passed "a comment naming dc, then the shell builtin exec" '# see dc \\\nexec sleep 1'
 passed "a marker on the line that holds exec" 'dc \\\n  exec -T --index 1 pg-backup true  # exec-target-ok: --index 1 is the stack container'
 passed "a marker on the first line of a continued command" 'dc exec -T \\\n  --index 1 pg-backup true  # exec-target-ok: --index 1 is the stack container'
+caught "a backslash inside a trailing comment continues nothing" 'dc exec -T postgres true  # exec-target-ok: the postgres service has no copies \\\ndc exec -T pg-backup true'
 caught "a marker with no reason on a continued command" 'dc \\\n  exec -T pg-backup true  # exec-target-ok:'
 exit "$fail"
