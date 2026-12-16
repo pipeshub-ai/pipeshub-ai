@@ -90,11 +90,23 @@ describe('Labs save warnings', () => {
 
     const title = i18n.t('workspace.labs.toasts.saveWarning');
     expect(title).toBe('Saved, with a warning');
-    expect(await saveThroughPage()).toEqual([
-      { variant: 'warning', title, description: `${FIRST.message} ${SECOND.message}` },
-    ]);
+    // Every title that reached the store, in order: the success toast leaves after a 240 ms exit, so on a slow
+    // machine it can be gone before the store is read.
+    const raised: string[] = [];
+    const unsubscribe = useToastStore.subscribe((state) => {
+      state.toasts.forEach((toast) => {
+        if (!raised.includes(toast.title)) raised.push(toast.title);
+      });
+    });
+    try {
+      expect(await saveThroughPage()).toEqual([
+        { variant: 'warning', title, description: `${FIRST.message} ${SECOND.message}` },
+      ]);
+    } finally {
+      unsubscribe();
+    }
     // The success toast was raised first and made way for the warning.
-    expect(useToastStore.getState().toasts.map((toast) => toast.title)).toContain(saved.title);
+    expect(raised).toEqual([saved.title, title]);
   });
 
   it('adds no toast when the response has no warnings', async () => {
