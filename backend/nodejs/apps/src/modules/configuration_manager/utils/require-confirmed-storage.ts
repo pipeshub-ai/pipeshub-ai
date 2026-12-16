@@ -27,8 +27,10 @@ export const useSetupSettingsReader = (next: SetupSettingsReader): void => {
 };
 
 // A hung store (Redis paused) must not hang the upload: the gates give up fast and let it through.
-export const readSetupSetting: SetupSettingsReader = (keyValueStoreService, key) =>
-  withTimeout(reader(keyValueStoreService, key), FAIL_FAST_CACHE_TIMEOUT_MS);
+export const readSetupSetting: SetupSettingsReader = (
+  keyValueStoreService,
+  key,
+) => withTimeout(reader(keyValueStoreService, key), FAIL_FAST_CACHE_TIMEOUT_MS);
 
 /**
  * Refuses with `SETUP_REQUIRED` until an admin has saved the file storage once.

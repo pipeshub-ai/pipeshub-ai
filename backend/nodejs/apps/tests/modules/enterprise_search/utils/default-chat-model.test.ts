@@ -1,7 +1,7 @@
 import 'reflect-metadata'
 import { expect } from 'chai'
 import sinon from 'sinon'
-import { Request, Response } from 'express'
+import { Request } from 'express'
 import * as configUtil from '../../../../src/modules/configuration_manager/utils/util'
 import {
   fillDefaultChatModel,
@@ -14,7 +14,6 @@ import {
 } from '../../../../src/modules/enterprise_search/services/conversation/conversation-extensions'
 import { SetupRequiredError } from '../../../../src/libs/errors/setup-required.error'
 import { extractModelInfo } from '../../../../src/modules/enterprise_search/utils/utils'
-import { KeyValueStoreService } from '../../../../src/libs/services/keyValueStore.service'
 import { FAIL_FAST_CACHE_TIMEOUT_MS } from '../../../../src/libs/services/cache/fail-fast-cache'
 import { settlesAt } from '../../../helpers/settles-at'
 
@@ -63,10 +62,10 @@ describe('enterprise_search/utils/default-chat-model', () => {
   })
 
   describe('fillDefaultChatModel', () => {
-    const kv = {} as KeyValueStoreService
+    const kv = {} as never
     const run = async (body: Record<string, unknown>) => {
       const next = sinon.spy()
-      await fillDefaultChatModel(kv)({ body } as Request, {} as Response, next)
+      await fillDefaultChatModel(kv)({ body } as never, {} as never, next)
       expect(next.calledOnceWithExactly()).to.be.true
       return body
     }
@@ -120,7 +119,7 @@ describe('enterprise_search/utils/default-chat-model', () => {
         sinon.stub(configUtil, 'readStoredAiModelsConfig').resolves(stored)
         const next = sinon.spy()
 
-        await fillDefaultChatModel(kv)({ body: { query: 'hi' } } as Request, {} as Response, next)
+        await fillDefaultChatModel(kv)({ body: { query: 'hi' } } as never, {} as never, next)
 
         const [error] = next.firstCall.args as [SetupRequiredError]
         expect(error).to.be.instanceOf(SetupRequiredError)
@@ -156,8 +155,8 @@ describe('enterprise_search/utils/default-chat-model', () => {
       useConversationExtensions({ routes: { ...conversationExtensions().routes, aiModelsReader: () => reader } })
       try {
         const req = { body: { query: 'hi' }, user: { orgId: 'org-a' } } as unknown as Request
-        await fillDefaultChatModel(kv)(req, {} as Response, sinon.spy())
-        await requireChatModel(kv)(req, {} as Response, sinon.spy())
+        await fillDefaultChatModel(kv)(req, {} as never, sinon.spy())
+        await requireChatModel(kv)(req, {} as never, sinon.spy())
 
         expect(reader.args.map((args) => args[1])).to.deep.equal(['org-a', 'org-a'])
       } finally {
@@ -167,10 +166,10 @@ describe('enterprise_search/utils/default-chat-model', () => {
   })
 
   describe('requireChatModel', () => {
-    const kv = {} as KeyValueStoreService
+    const kv = {} as never
     const call = async () => {
       const next = sinon.spy()
-      await requireChatModel(kv)({} as Request, {} as Response, next)
+      await requireChatModel(kv)({} as never, {} as never, next)
       return next.firstCall.args[0] as unknown
     }
 

@@ -1,6 +1,5 @@
 import 'reflect-metadata';
 import { expect } from 'chai';
-import { Request, Response } from 'express';
 import sinon from 'sinon';
 import { SetupRequiredError } from '../../../../src/libs/errors/setup-required.error';
 import { requireConfirmedStorage } from '../../../../src/modules/configuration_manager/utils/require-confirmed-storage';
@@ -8,8 +7,8 @@ import { requireConfirmedStorage } from '../../../../src/modules/configuration_m
 const run = async (get: () => Promise<string | null>) => {
   const next = sinon.spy();
   await requireConfirmedStorage({ get } as never)(
-    {} as Request,
-    {} as Response,
+    {} as never,
+    {} as never,
     next,
   );
   return next.firstCall.args[0] as unknown;

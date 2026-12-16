@@ -97,8 +97,11 @@ export type EmbeddingReader = (
 ) => Promise<unknown>;
 
 let embeddingReader: EmbeddingReader = async (keyValueStoreService, req) =>
-  ((await readAiModels(keyValueStoreService, req)) as { embedding?: unknown } | null)
-    ?.embedding;
+  (
+    (await readAiModels(keyValueStoreService, req)) as {
+      embedding?: unknown;
+    } | null
+  )?.embedding;
 
 /** For a build whose embedding model is not part of the caller's AI model settings. */
 export const useEmbeddingReader = (next: EmbeddingReader): void => {
@@ -172,7 +175,8 @@ export const requireChatModel =
   };
 
 // Spreadsheets and images are read by a model while they are indexed, so without one they only fail there.
-const NEEDS_MODEL = /\.(csv|tsv|xls[xm]?|png|jpe?g|webp|gif|bmp|tiff?|svg|heic|heif)$/i;
+const NEEDS_MODEL =
+  /\.(csv|tsv|xls[xm]?|png|jpe?g|webp|gif|bmp|tiff?|svg|heic|heif)$/i;
 
 /** `requireChatModel` for an upload, only when one of its files needs a model to be read. */
 export const requireChatModelForFiles = (
@@ -182,7 +186,8 @@ export const requireChatModelForFiles = (
   return (req, res, next) => {
     type Named = { originalname: string; filePath?: string };
     const body = req.body as { fileBuffers?: Named[]; fileBuffer?: Named };
-    const files = body.fileBuffers ?? (body.fileBuffer ? [body.fileBuffer] : []);
+    const files =
+      body.fileBuffers ?? (body.fileBuffer ? [body.fileBuffer] : []);
     // Both names: the upload is stored under `filePath`, which the caller can set apart from the part's name.
     return files.some(
       (file) =>
@@ -201,9 +206,9 @@ export const clearNewInstallMarker = async (
   try {
     await withTimeout(
       Promise.resolve(
-        (keyValueStoreService as Partial<Pick<KeyValueStoreService, 'delete'>>).delete?.(
-          configPaths.freshInstall,
-        ),
+        (
+          keyValueStoreService as Partial<Pick<KeyValueStoreService, 'delete'>>
+        ).delete?.(configPaths.freshInstall),
       ),
       FAIL_FAST_CACHE_TIMEOUT_MS,
     );
@@ -225,14 +230,17 @@ export const requireFileSetup =
     let embeddingMissing = false;
     if (keyValueStoreService !== undefined) {
       try {
-        if (await readSetupSetting(keyValueStoreService, configPaths.freshInstall)) {
+        if (
+          await readSetupSetting(keyValueStoreService, configPaths.freshInstall)
+        ) {
           const embeddings = await withTimeout(
             embeddingReader(keyValueStoreService, req),
             FAIL_FAST_CACHE_TIMEOUT_MS,
           );
           embeddingMissing =
             !Array.isArray(embeddings) || embeddings.length === 0;
-          if (!embeddingMissing) await clearNewInstallMarker(keyValueStoreService);
+          if (!embeddingMissing)
+            await clearNewInstallMarker(keyValueStoreService);
         }
       } catch (error: unknown) {
         logger.warn('Could not read the embedding setup; the request goes on', {
