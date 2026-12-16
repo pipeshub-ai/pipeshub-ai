@@ -1150,6 +1150,17 @@ check "the sudo re-exec keeps an exported monitoring password" "$_kept" "PG_MONI
     check_exact "--upgrade with a ${q}-quoted PIPESHUB_IMAGE exits 0" "$rc" "0"
     check "the app image is read without quotes (${q})" "$(cat "$work/docker.log")" " registry.internal:5000/pipeshubai/pipeshub-ai:0.6.0-slim "
   done
+  # A repository given to a run that reuses .env is the one checked and saved; re-reading .env does not swap the saved one back.
+  printf '%s\n' "IMAGE_TAG=0.6.0-slim" "SECRET_KEY=abcdefghijklmnopqrstuvwxyz0123456789" "DATA_STORE=neo4j" "NEO4J_PASSWORD=n" \
+    "MONGO_PASSWORD=m" "COMPOSE_PROFILES=graph-neo4j" "COMPOSE_PROJECT_NAME=testproj" \
+    "PIPESHUB_IMAGE=registry.internal:5000/old/app" >"$work/.env"
+  : >"$work/docker.log"
+  (cd "$work" && env -u PIPESHUB_IMAGE_CAPABILITIES PIPESHUB_IMAGE=registry.internal:5000/new/app PATH="$work/bin:$PATH" \
+    DOCKER_LOG="$work/docker.log" bash ./install.sh --upgrade --print-env-only </dev/null >"$work/out.txt" 2>&1); rc=$?
+  check_exact "--upgrade with a newly given PIPESHUB_IMAGE exits 0" "$rc" "0"
+  check "the new repository is the image checked" "$(cat "$work/docker.log")" " registry.internal:5000/new/app:0.6.0-slim "
+  check_exact "the old repository is not used" "$(grep -c 'old/app' "$work/docker.log")" "0"
+  check_exact "the new repository is saved in .env" "$(grep '^PIPESHUB_IMAGE=' "$work/.env")" "PIPESHUB_IMAGE=registry.internal:5000/new/app"
   # The command printed to start PipesHub, pasted into a shell, hands Compose an overrides path with a space as one file.
   printf 'services: {}\n' >"$work/my extra.yml"
   printf '%s\n' "IMAGE_TAG=0.6.0-slim" "SECRET_KEY=abcdefghijklmnopqrstuvwxyz0123456789" "DATA_STORE=neo4j" "NEO4J_PASSWORD=n" \

@@ -139,6 +139,8 @@ _unquote() {
       printf '%s' "${v%"${v##*[![:space:]]}"}" ;;
   esac
 }
+# The repository this run was given, before the saved one fills in for it (apply_requested_image_repo).
+_ASKED_IMAGE="${PIPESHUB_IMAGE:-}"
 PIPESHUB_IMAGE="${PIPESHUB_IMAGE:-$(_unquote "$(_saved_env_val PIPESHUB_IMAGE)")}"
 PIPESHUB_COMPOSE_OVERRIDES="${PIPESHUB_COMPOSE_OVERRIDES:-$(_unquote "$(_saved_env_val PIPESHUB_COMPOSE_OVERRIDES)")}"
 # The PostgreSQL metrics exporters start wherever PostgreSQL runs; off, saved in .env, keeps them off on later runs. A name of its
@@ -3565,6 +3567,18 @@ apply_requested_image_source() {
   export_requested_image_source
 }
 
+# PIPESHUB_IMAGE given to a run that reuses .env: re-reading .env would hand Compose the saved repository while the
+# image checks use the new one (APP_IMAGE_REPO), so it is re-applied and saved with the image source, like a new tag.
+# After apply_requested_image_source, which starts the list afresh.
+apply_requested_image_repo() {
+  local saved
+  saved="$(_unquote "$(_saved_env_val PIPESHUB_IMAGE)")"
+  [[ -n "$_ASKED_IMAGE" && "$_ASKED_IMAGE" != "$saved" ]] || return 0
+  info "Image repository: ${saved:-pipeshubai/pipeshub-ai} -> ${_ASKED_IMAGE}"
+  _REQUESTED_SOURCE_VARS+=("PIPESHUB_IMAGE=$_ASKED_IMAGE")
+  export_requested_image_source
+}
+
 # Re-applied after every re-read of .env, which still holds the old values until the save below.
 export_requested_image_source() {
   local kv
@@ -3591,6 +3605,7 @@ if $FLAG_UPGRADE; then
   SKIP_WIZARD=true
   # Before the engine check, which reads the capabilities of the image this run will start.
   apply_requested_image_source
+  apply_requested_image_repo
   if $FLAG_ENABLE_ENGINES; then engines_check_upgrade; fi
   apply_requested_tag
 elif $ENV_EXISTS && ! $FLAG_RECONFIGURE && ! $INSTALL_SEPARATE; then
@@ -3601,6 +3616,7 @@ elif $ENV_EXISTS && ! $FLAG_RECONFIGURE && ! $INSTALL_SEPARATE; then
   set -a; . "$ENV_FILE"; set +a
   SKIP_WIZARD=true
   apply_requested_image_source
+  apply_requested_image_repo
 else
   SKIP_WIZARD=false
   if $INSTALL_SEPARATE && $ENV_EXISTS; then
