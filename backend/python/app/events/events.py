@@ -855,7 +855,7 @@ class EventProcessor:
             )
         return shares
 
-    async def _skip_same_bytes(self, record: Mapping[str, Any], record_id: str) -> bool:
+    async def _skip_same_bytes(self, record: Mapping[str, Any], record_id: str, *, record_events: bool = False) -> bool:
         """Settle a same-bytes update without parsing or embedding; False when it must run in full.
 
         0. The record's own points are still in the store (a cleanup or reset of the index leaves a COMPLETED record with none).
@@ -889,7 +889,7 @@ class EventProcessor:
             if pipeline is None or org_id not in await pipeline.orgs_holding_points(vrid):
                 return False
             await self.sync_vector_membership(vrid)
-            dispatched = await ingress.redrive_unchanged(vrid, rev, record)
+            dispatched = await ingress.redrive_unchanged(vrid, rev, record, record_events=record_events)
         except Exception as exc:
             # The record is indexed and stays as it is: no status is written and nothing is re-indexed
             # (a full run of a type not reconciled block by block replaces its vrid and takes its points
@@ -3202,7 +3202,7 @@ class EventProcessor:
                 record, record_id,
                 event_labels=(mime_type, extension, record_name, record_type, event_data.get("filePath")),
             ))[0] and await self._skip_same_bytes(
-                record, record_id
+                record, record_id, record_events=event_data.get("recordEvents") is True
             ):
                 if parser_ok[1]:
                     await self._adopt_parser_identity(record, record_id, parser_ok[1])

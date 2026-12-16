@@ -15,11 +15,15 @@ from app.connectors.core.sync.record_changes import (
     unregister_record_change_listener,
 )
 from app.connectors.core.sync.run_context import RecordOutcome
+from tests.support.log_capture import assert_text_free
 
 if TYPE_CHECKING:
     from collections.abc import Collection, Iterator, Sequence
 
     import pytest
+
+# Error texts a failure line must not carry; kept off the raising lines, which a logged stack shows.
+_WANTS_ERROR, _LISTENER_ERROR = "wants broke", "listener broke"
 
 
 class _Listener:
@@ -35,7 +39,7 @@ class _Listener:
     def on_changes(self, changes: Sequence[RecordChange]) -> Collection[str]:
         self.calls.append(changes)
         if self._fail:
-            raise RuntimeError("listener broke")
+            raise RuntimeError(_LISTENER_ERROR)
         return self._answer
 
 
@@ -87,7 +91,7 @@ class TestRegistry:
         assert deaf.calls == []
 
     def test_a_listener_that_raises_is_logged_and_skipped(self, caplog: pytest.LogCaptureFixture) -> None:
-        broken_wants, broken_call, fine = _Listener(wants=RuntimeError("no")), _Listener(fail=True), _Listener(answer={"r1"})
+        broken_wants, broken_call, fine = _Listener(wants=RuntimeError(_WANTS_ERROR)), _Listener(fail=True), _Listener(answer={"r1"})
         with _listening(broken_wants, broken_call, fine):
             assert record_changes.collecting() is True
             assert record_changes.dispatch([_change()]) == {"r1"}
@@ -95,7 +99,8 @@ class TestRegistry:
         failures = [r for r in caplog.records if r.getMessage().startswith("record_changes.")]
         assert {r.getMessage() for r in failures} == {"record_changes.wants_failed", "record_changes.listener_failed"}
         # A listener's error text can carry what it was handling: the line names the error type only.
-        assert all(getattr(r, "error_message", None) is None and getattr(r, "error_type", None) for r in failures)
+        assert_text_free(failures, _WANTS_ERROR, _LISTENER_ERROR)
+        assert all(getattr(r, "error_type", None) for r in failures)
 
 
 def test_a_written_change_reads_only_safe_fields_of_the_record() -> None:

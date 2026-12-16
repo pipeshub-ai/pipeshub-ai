@@ -409,6 +409,18 @@ async def test_redrive_revision_rebuilds_the_job_from_the_external_prerequisite(
 
 
 @pytest.mark.asyncio
+async def test_redrive_revision_carries_the_record_events_flag_onto_the_job() -> None:
+    h = _Harness(_classify_after_embed())
+    await h.coordinator.on_external_done("embed", _view(), priority=Priority.BULK, trigger="newRecord")
+    key = stage_state_key(VRID, REV, "classify")
+    h.states.states[key] = h.states.states[key].model_copy(update={"status": ProgressStatus.FAILED})
+    await h.coordinator.redrive_revision(
+        VRID, REV, ["classify"], priority=Priority.BULK, force=False, only_unfinished=True, record_events=True
+    )
+    assert StageJob.model_validate(h.producer.jobs("pipeline.classify")[-1]).record_events is True
+
+
+@pytest.mark.asyncio
 async def test_redrive_revision_of_a_revision_never_seen_asks_for_a_reindex() -> None:
     h = _Harness(_classify_after_embed())
     assert await h.coordinator.redrive_revision(VRID, REV, ["classify"], priority=Priority.INTERACTIVE, force=True) is None

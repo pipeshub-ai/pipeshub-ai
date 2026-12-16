@@ -22,10 +22,13 @@ from app.connectors.core.sync.record_changes import (
 )
 from app.connectors.core.sync.run_context import RecordOutcome
 from tests.unit.connectors.core.test_data_source_entities_processor import (
+    _make_code_record,
     _make_ctx,
+    _make_old_record,
     _make_processor,
     _make_record,
     _make_tx_store,
+    _setup_proc_for_moved,
 )
 from tests.unit.connectors.core.test_dsp_run_stats import (
     _batch,
@@ -36,7 +39,7 @@ from tests.unit.connectors.core.test_dsp_run_stats import (
 )
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Collection, Iterator, Sequence
+    from collections.abc import AsyncIterator, Callable, Collection, Iterator, Sequence
 
 pytestmark = pytest.mark.asyncio
 
@@ -77,6 +80,20 @@ def _listening(*listeners: _Listener) -> Iterator[None]:
     finally:
         for listener in listeners:
             unregister_record_change_listener(listener)
+
+
+def _publishes_with_commit(proc: dsep.DataSourceEntitiesProcessor) -> AsyncMock:
+    """The store takes the indexing requests into the write's own transaction (a PostgreSQL graph and broker)."""
+    open_transaction, in_transaction = proc.data_store_provider.transaction, AsyncMock(return_value=True)
+
+    @contextlib.asynccontextmanager
+    async def transaction(**options: object) -> AsyncIterator[AsyncMock]:
+        async with open_transaction(**options) as tx_store:
+            tx_store.publish_with_commit = in_transaction
+            yield tx_store
+
+    proc.data_store_provider.transaction = transaction
+    return in_transaction
 
 
 def _published(proc: dsep.DataSourceEntitiesProcessor) -> dict[str, dict]:
@@ -274,6 +291,66 @@ class TestIndexRequestsCarryTheAnswer:
         sent = proc.messaging_producer.send_message.await_args
         assert sent.args[0] == "record-events" and "recordEvents" not in sent.args[1]["payload"]
         assert listener.heard() == [(record.id, NEW)]
+
+    async def test_a_later_write_with_no_listener_does_not_keep_the_earlier_answer(self) -> None:
+        proc = _make_processor()
+        _Store(proc)
+        record = _make_record(external_record_id="again", external_revision_id="r1")
+
+        with _listening(_Listener(report=lambda changes: {c.record_id for c in changes})):
+            await proc.on_new_records([(record, [])])
+        await proc.on_record_content_update(record)
+
+        sent = proc.messaging_producer.send_message.await_args
+        assert sent.args[0] == "record-events" and "recordEvents" not in sent.args[1]["payload"]
+
+    async def test_with_a_listener_the_requests_wait_for_its_answer_instead_of_committing_with_the_write(self) -> None:
+        proc = _make_processor()
+        _Store(proc)
+        in_transaction = _publishes_with_commit(proc)
+        record = _make_record(external_record_id="named")
+
+        with _listening(_Listener(report=lambda changes: {record.id})):
+            await proc.on_new_records([(record, [])])
+
+        in_transaction.assert_not_awaited()
+        assert _published(proc)[record.id]["recordEvents"] is True
+
+    async def test_with_no_listener_the_requests_still_commit_with_the_write(self) -> None:
+        proc = _make_processor()
+        _Store(proc)
+        in_transaction = _publishes_with_commit(proc)
+
+        await proc.on_new_records(_batch(2))
+
+        in_transaction.assert_awaited_once()
+        assert _published(proc) == {}
+
+
+class TestMoves:
+    async def test_a_move_with_new_content_is_heard_and_its_request_carries_the_answer(self) -> None:
+        tx_store = _make_tx_store()
+        old = _make_old_record(record_id="rec-1", external_revision_id="sha-before")
+        proc = _setup_proc_for_moved(tx_store, old_record=old)
+        listener = _Listener(report=lambda changes: {c.record_id for c in changes})
+
+        with _listening(listener):
+            await proc.on_records_moved([("old/a.py", _make_code_record(external_revision_id="sha-after"), [])])
+
+        assert listener.heard() == [("rec-1", UPDATED)]
+        [update] = [m for c in proc.messaging_producer.send_messages.await_args_list for _k, m in c.args[1]]
+        assert update["eventType"] == "updateRecord" and update["payload"]["recordEvents"] is True
+
+    async def test_a_pure_rename_is_not_heard(self) -> None:
+        tx_store = _make_tx_store()
+        old = _make_old_record(record_id="rec-1", external_revision_id="sha-same")
+        proc = _setup_proc_for_moved(tx_store, old_record=old)
+        listener = _Listener()
+
+        with _listening(listener):
+            await proc.on_records_moved([("old/a.py", _make_code_record(external_revision_id="sha-same"), [])])
+
+        assert listener.calls == []
 
 
 class TestDeletes:

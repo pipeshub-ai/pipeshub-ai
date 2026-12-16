@@ -80,7 +80,7 @@ class StageIngress:
         )
 
     async def redrive_unchanged(
-        self, virtual_record_id: str, rev: str, record: Mapping[str, Any] | None = None
+        self, virtual_record_id: str, rev: str, record: Mapping[str, Any] | None = None, *, record_events: bool = False
     ) -> list[str] | None:
         """Re-dispatch the stages after embed that did not finish, for a revision whose content did not change.
 
@@ -100,6 +100,7 @@ class StageIngress:
             recover_missing=True,
             defer=defer,
             keep_claim_on_publish_failure=True,
+            record_events=record_events,
         )
 
     async def handoff_lost(self, record: Mapping[str, Any]) -> bool:

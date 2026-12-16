@@ -4,6 +4,9 @@ A listener is told, after the outermost transaction of a write commits, the reco
 rolled back is never reported. Listeners are called synchronously and never awaited, so a listener only hands the
 changes on; an exception it raises is logged and the write goes on as if nothing listened.
 
+"Committed" is the transaction block's own exit. With ``NEO4J_EXPLICIT_TRANSACTIONS=false`` each Neo4j statement commits on
+its own, so a write that later fails in the same block can stay stored without being reported.
+
 With no listener registered nothing is collected and the processor behaves as if this module did not exist.
 """
 

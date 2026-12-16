@@ -207,6 +207,7 @@ class Coordinator:
         force: bool,
         only_from: frozenset[ProgressStatus] | None = None,
         keep_claim_on_publish_failure: bool = False,
+        record_events: bool = False,
     ) -> str | None:
         """Re-dispatch one stage for one revision; None when it is already queued or running, or a newer
         release owns its state. With ``only_from``, the claim itself refuses a state whose status is not in
@@ -214,7 +215,9 @@ class Coordinator:
         caller looked is not queued again. With ``keep_claim_on_publish_failure`` a refused publish leaves the
         claim QUEUED and unpublished, for the sweep to publish, instead of releasing it and raising."""
         target = self._registry.get(stage)
-        job = self._job_for(target.name, target.version, view, priority=priority, trigger="redrive", force=force)
+        job = self._job_for(
+            target.name, target.version, view, priority=priority, trigger="redrive", force=force, record_events=record_events
+        )
         claimed_from = await self._claim(job, only_from)
         if claimed_from is None:
             return None
@@ -330,6 +333,7 @@ class Coordinator:
         recover_missing: bool = False,
         defer: frozenset[str] = frozenset(),
         keep_claim_on_publish_failure: bool = False,
+        record_events: bool = False,
     ) -> list[str] | None:
         """Re-dispatch ``stages`` for a revision the runtime has seen, from what its external
         prerequisite recorded. None when it has not seen the revision: the caller reindexes
@@ -390,7 +394,7 @@ class Coordinator:
                     only_from = frozenset({ProgressStatus.NOT_STARTED})
             job_id = await self.redrive(
                 view, stage, priority=priority, force=force, only_from=only_from,
-                keep_claim_on_publish_failure=keep_claim_on_publish_failure,
+                keep_claim_on_publish_failure=keep_claim_on_publish_failure, record_events=record_events,
             )
             if job_id is not None:
                 dispatched.append(job_id)

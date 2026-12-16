@@ -241,6 +241,14 @@ _PENDING_RECORD_CHANGES: contextvars.ContextVar[list[tuple[Record, RecordOutcome
 _REPORTED_OUTCOMES = (RecordOutcome.NEW, RecordOutcome.UPDATED)
 
 
+def _collect_record_change(record: Record, outcome: RecordOutcome | None) -> None:
+    """Note a record write for the record change listeners, when one wants the transaction's writes."""
+    # Flagged again only by the listeners' answer to this write, after its commit; with no listener, never.
+    record._record_events = False
+    if outcome in _REPORTED_OUTCOMES and (changes := _PENDING_RECORD_CHANGES.get()) is not None:
+        changes.append((record, outcome))
+
+
 class AuthenticatorLink(str, Enum):
     LINKED = "linked"
     UNLINKED = "unlinked"
@@ -1151,6 +1159,9 @@ class DataSourceEntitiesProcessor:
         """``record-events`` inside the write's own transaction where the stores allow it (see
         ``GraphTransactionStore.publish_with_commit``); False when the caller must publish after the commit."""
         if not messages:
+            return False
+        if _PENDING_RECORD_CHANGES.get():
+            # The listeners answer only after the commit, and their answer goes into these requests.
             return False
         return await tx_store.publish_with_commit(self.messaging_producer, "record-events", messages) is True
 
@@ -3923,11 +3934,7 @@ class DataSourceEntitiesProcessor:
             record, existing_record, restored=restored_from_trash, renamed=stored_under_its_id,
         ):
             _stats_sink().records[outcome] += 1
-            if (changes := _PENDING_RECORD_CHANGES.get()) is not None:
-                # Flagged again only by the listeners' answer to this write, after its commit.
-                record._record_events = False
-                if outcome in _REPORTED_OUTCOMES:
-                    changes.append((record, outcome))
+        _collect_record_change(record, outcome)
         if existing_record is None:
             # A brand-new record must be stored NOT_STARTED, not the model's
             # QUEUED default. `_mark_queued_after_publish` is a CAS from
@@ -5024,10 +5031,12 @@ class DataSourceEntitiesProcessor:
                         await tx_store.upsert_record_under_parent(
                             new_record, new_record.parent_external_record_id or None
                         )
+                        _collect_record_change(new_record, RecordOutcome.UPDATED if needs_reindex else None)
                     else:
                         # The release shares this write: on Neo4j each statement commits on
                         # its own, so a release written first outlived a refused move.
                         await tx_store.batch_upsert_records([new_record], release_trashed_external_ids=True)
+                        _collect_record_change(new_record, RecordOutcome.UPDATED if needs_reindex else None)
 
                         # existing_record=None forces _handle_parent_record to build a
                         # fresh parent edge (the stale one was deleted above). It runs

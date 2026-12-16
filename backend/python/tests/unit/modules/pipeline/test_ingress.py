@@ -100,6 +100,15 @@ async def test_an_event_that_asks_for_its_outcome_marks_the_stage_jobs_it_dispat
 
 
 @pytest.mark.asyncio
+async def test_a_same_bytes_redrive_that_asks_for_its_outcome_marks_the_stage_jobs() -> None:
+    ingress, coordinator, _ = _ingress(None)
+    coordinator.stage_names = MagicMock(return_value=["classify"])
+    coordinator.redrive_revision = AsyncMock(return_value=["job"])
+    await ingress.redrive_unchanged("vr-1", "abc", record_events=True)
+    assert coordinator.redrive_revision.await_args.kwargs["record_events"] is True
+
+
+@pytest.mark.asyncio
 async def test_a_deleted_record_raises_record_deleted() -> None:
     ingress, coordinator, graph = _ingress(None)
     with pytest.raises(RecordDeletedError) as raised:
