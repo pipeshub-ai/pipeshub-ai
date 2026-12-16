@@ -235,17 +235,16 @@ def boot_resume_health() -> dict | None:
 
 
 def _metrics() -> tuple[Any, Any, Any, Any]:
-    from app.telemetry.backend import METRICS_BACKEND
+    if "m" not in _METRICS:
+        from app.telemetry.backend import METRICS_BACKEND
 
-    return _METRICS.setdefault(
-        "m",
-        (
+        _METRICS["m"] = (
             METRICS_BACKEND.gauge("pipeshub_connector_boot_resume_pending", "Connectors the boot resume has not finished, by state", ["state"]),
             METRICS_BACKEND.gauge("pipeshub_connector_boot_resume_oldest_pending_seconds", "Age of the oldest connector the boot resume has not finished", []),
             METRICS_BACKEND.gauge("pipeshub_connector_boot_resume_unclaimed", "1 when CONNECTOR_RESUME_WITHOUT_CLAIM is in force", []),
             METRICS_BACKEND.counter("pipeshub_connector_boot_resume_taken_over_total", "Resumes taken over from a holder that stalled or died", []),
-        ),
-    )
+        )
+    return _METRICS["m"]
 
 
 _METRICS: dict[str, Any] = {}
@@ -432,7 +431,7 @@ class ResumeClaimStore:
         configured_window = _seconds("CONNECTOR_RESUME_WINDOW_SECONDS", DEFAULT_WINDOW_SECONDS, logger)
         # A waiter that polls late must not find the marker already gone: the window covers the longest wait and a lease.
         self.window_seconds = max(configured_window, self.wait_max_seconds + self.lease_seconds)
-        self.grace_seconds = TAKEOVER_GRACE_SECONDS
+        self.grace_seconds = _seconds("CONNECTOR_RESUME_TAKEOVER_GRACE_SECONDS", TAKEOVER_GRACE_SECONDS, logger)
         self.call_timeout = _REDIS_CALL_BACKSTOP_SECONDS
         self._work_lane = PrioLane(work_calls if not shared_lane else renew_calls + work_calls)
         self._renew_lane = self._work_lane if shared_lane else PrioLane(renew_calls)
@@ -1105,10 +1104,15 @@ class ResumeClaim:
             return row.last_started_ms > self.store.boot_ms
         return row.last_started_ms >= stamp or row.status in (*_STATUS_RUNNING, _STATUS_QUEUED)
 
-    async def resume_one(self, job: ResumeJob, row: RowView) -> bool:
+    def _serves_the_resume(self, owed: int, row: RowView) -> bool:
+        """A run in flight, or the drain holding the row queued, is this resume's start: a marker is written for it and nothing
+        is published. An always-owed connector is not served by a run that began before this boot (a catch-up is owed)."""
+        if row.status == _STATUS_QUEUED:
+            return True
+        return row.status in _STATUS_RUNNING and not (owed == OWED_ALWAYS and row.last_started_ms <= self.store.boot_ms)
+
+    async def resume_one(self, job: ResumeJob) -> bool:
         """Phase B for one connector, from its claim to its start or hand-back. True: wait behind a holder (a waiter)."""
-        if row.status in _STATUS_RUNNING and not (job.owed == OWED_ALWAYS and row.last_started_ms <= self.store.boot_ms):
-            return False  # a run is in flight: it serves the resume
         async with self._admit:
             return await self._claim_and_go(job)
 
@@ -1147,8 +1151,8 @@ class ResumeClaim:
         outcome: StartOutcome | None = None
         try:
             row = await job.read_row()
-            if row.status == _STATUS_QUEUED:
-                # The drain owns it and is its start: a marker, and no publish.
+            if self._serves_the_resume(job.owed, row):
+                # The drain owns it, or a run is in flight: that is its start. A marker, and no publish.
                 self._finish_in_background(holder, stamp, started=True)
                 settled = True
                 return False

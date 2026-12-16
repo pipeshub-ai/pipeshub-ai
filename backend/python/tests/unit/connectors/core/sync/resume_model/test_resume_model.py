@@ -1,0 +1,181 @@
+"""The boot resume, driven through the real phase functions and the real PostgreSQL claim store over a fake server on a virtual
+clock: the scenarios of the design's model (reviews/G-24-sim-r4), as a test. See ``tests/support/resume_world.py``."""
+from __future__ import annotations
+
+import asyncio
+import logging
+
+import pytest
+
+from app.connectors.core.sync import resume_claim as rc
+from app.connectors.core.sync.resume_claim import PgResumeClaimStore
+from tests.support.resume_fake_pg import FakePg
+from tests.support.resume_world import World, run_virtual
+
+LEASE = 120
+
+
+def _scenario(*, n=40, pods=2, reply=0.05, pool=3, down_at=None, back_at=None, blackhole=False, stagger=0.0,
+              webhook_share=0.0, queued_share=0.0, flagged_share=0.25, no_stamp_share=0.0, crash=None, freeze=None,
+              consumer_lag=1.0, skews=None, limit=9000.0, seed=1, jump=None, drain_served=False):
+    import random
+
+    ids = [f"c{i:03d}" for i in range(n)]
+    rnd = random.Random(seed)
+    webhook = {c for c in ids if rnd.random() < webhook_share}
+    queued = {c for c in ids if c not in webhook and rnd.random() < queued_share}
+    flagged = {c for c in ids if c not in webhook and (c in queued or rnd.random() < flagged_share)}
+    no_stamp = {c for c in flagged if rnd.random() < no_stamp_share}
+    out = {}
+
+    async def go():
+        pg = FakePg(reply)
+        world = World(ids, pods=pods, stagger=stagger, webhook=webhook, flagged=flagged, queued=queued, no_stamp=no_stamp,
+                      consumer_lag=consumer_lag, skews=skews, store_now_ms=lambda: pg.now_ms())
+
+        async def open_store(i):
+            store = PgResumeClaimStore(logging.getLogger("t"), pg.client(i), pool)
+            store.boot_ms = await store.open_check()
+            rc.set_active_store(store)
+            return store
+
+        world.open_store = open_store
+        with world.patched():
+            world.start()
+
+            async def faults():
+                if down_at is not None:
+                    await asyncio.sleep(down_at)
+                    pg.down, pg.blackhole = True, blackhole
+                    if back_at is not None:
+                        await asyncio.sleep(back_at - down_at)
+                        pg.down = False
+                if jump:
+                    await asyncio.sleep(jump[0])
+                    pg.skew += jump[1]
+
+            async def crashes():
+                if crash is not None:
+                    await asyncio.sleep(crash[1])
+                    world.crash(crash[0])
+
+            async def freezes():
+                if freeze is not None:
+                    await asyncio.sleep(freeze[1])
+                    world.freeze(freeze[0], freeze[2])
+
+            for f in (faults, crashes, freezes):
+                asyncio.get_running_loop().create_task(f())
+            await world.settle(limit)
+            out["r"] = world.report()
+            out["w"] = world
+            await world.close()
+        return out
+
+    return run_virtual(go)
+
+
+def test_healthy_two_pods_start_each_connector_once() -> None:
+    out = _scenario()
+    r = out["r"]
+    assert r["dup"] == 0 and r["unstarted"] == 0, r
+    assert all(t is not None and t < 5 for t in r["consumers_up"]), r
+
+
+
+
+def _ok(out, *, unstarted_ok=False, up_within=5.0):
+    r = out["r"]
+    assert r["dup"] == 0, r
+    assert r["dup_queued"] == 0, r
+    assert r["webhook_missed"] == 0 or unstarted_ok, r
+    if not unstarted_ok:
+        assert r["unstarted"] == 0, r
+    assert all(t is not None and t < up_within for t in r["consumers_up"]), f"the consumers waited: {r['consumers_up']}"
+
+
+SCENARIOS = {
+    "healthy": dict(),
+    "mid-boot": dict(down_at=2.0, back_at=62.0),
+    "served": dict(queued_share=0.25, down_at=2.0, back_at=100.0),
+    "back1740": dict(down_at=2.0, back_at=1740.0),
+    "permanent": dict(down_at=2.0),
+    "blackhole": dict(down_at=2.0, blackhole=True),
+}
+BY_INTENT = {"permanent", "blackhole"}
+
+
+@pytest.mark.parametrize("scenario", list(SCENARIOS))
+@pytest.mark.parametrize("reply", [0.2, 0.5, 1.0])
+@pytest.mark.parametrize("n", [40, 120])
+def test_grid(n, reply, scenario) -> None:
+    """Connectors x reply x scenario: 0 duplicated, the consumers up in init time, every connector started unless the store never
+    answers (then none is, and none is started twice)."""
+    out = _scenario(n=n, reply=reply, **SCENARIOS[scenario])
+    _ok(out, unstarted_ok=scenario in BY_INTENT)
+    if scenario in BY_INTENT:
+        assert out["r"]["unstarted"] == n, "a store that never answers fails closed: nothing resumes unclaimed"
+
+
+@pytest.mark.parametrize("at", [0.8, 1.0, 1.3, 2.0, 2.6, 3.5, 5.0, 8.0, 13.0, 21.0, 34.0, 60.0, 100.0, 130.0, 170.0, 250.0])
+def test_a_pod_crash_at_any_step_duplicates_nothing_and_leaves_nothing_unstarted(at) -> None:
+    out = _scenario(n=40, reply=0.2, crash=(0, at), webhook_share=0.0)
+    _ok(out)
+
+
+@pytest.mark.parametrize("at", [1.0, 2.0, 4.0, 9.0, 40.0])
+def test_a_single_pod_crash_and_a_restart_inside_the_window_duplicates_nothing(at) -> None:
+    """The pod that crashed is booted again (a second pod, later): nothing it or its predecessor started is started again."""
+    out = _scenario(n=40, reply=0.2, pods=2, stagger=120.0, crash=(0, at))
+    _ok(out)
+
+
+@pytest.mark.parametrize("pause", [60.0, 150.0, 200.0, 260.0, 400.0])
+@pytest.mark.parametrize("at", [2.5, 3.5, 6.0])
+def test_a_pod_paused_past_its_lease_duplicates_nothing(pause, at) -> None:
+    """GC, a loop stall, SIGSTOP: the pod's lease lapses behind it and a peer takes over. Its late event is dropped by the
+    licence, not started."""
+    out = _scenario(n=40, reply=0.2, freeze=(0, at, pause))
+    _ok(out)
+
+
+@pytest.mark.parametrize("lag", [2.0, 60.0, 400.0])
+def test_a_consumer_backlog_after_a_crash_does_not_start_a_connector_twice(lag) -> None:
+    out = _scenario(n=40, reply=0.2, consumer_lag=lag, crash=(0, 3.0))
+    r = out["r"]
+    assert r["dup"] == 0, r
+    assert r["unstarted"] == 0, r
+
+
+@pytest.mark.parametrize("skews", [[-300.0, 0.0], [0.0, 300.0], [-300.0, 300.0], [300.0, -300.0]])
+def test_pod_clocks_off_by_five_minutes_change_nothing(skews) -> None:
+    """Webhook catch-ups and owed rows read the store's clock on both sides: a pod ahead or behind neither misses a catch-up nor
+    repeats a resume."""
+    out = _scenario(n=40, reply=0.2, stagger=20.0, webhook_share=0.25, skews=skews)
+    _ok(out)
+
+
+@pytest.mark.parametrize("step", [60.0, 150.0, 300.0])
+def test_a_step_of_the_stores_clock_duplicates_nothing(step) -> None:
+    out = _scenario(n=40, reply=0.2, jump=(3.0, step))
+    _ok(out)
+
+
+def test_queued_rows_are_claimed_and_finished_without_a_publish_so_a_later_pod_finds_them_done() -> None:
+    out = _scenario(n=40, reply=0.2, pods=2, stagger=200.0, queued_share=0.25)
+    r = out["r"]
+    assert r["dup_queued"] == 0 and r["dup"] == 0 and r["unstarted"] == 0, r
+    w = out["w"]
+    assert sum(1 for c in w.queued if len(w.runs[c]) == 1) == len(w.queued)
+
+
+@pytest.mark.parametrize("share", [0.0, 0.25, 1.0])
+@pytest.mark.parametrize("stagger", [0.0, 20.0])
+def test_webhook_connectors_are_caught_up_by_the_last_pod_to_boot(share, stagger) -> None:
+    out = _scenario(n=40, reply=0.2, pods=3, stagger=stagger, webhook_share=share)
+    _ok(out)
+
+
+def test_three_pods_booting_twenty_seconds_apart_start_each_connector_once() -> None:
+    out = _scenario(n=120, reply=0.5, pods=3, stagger=20.0)
+    _ok(out)

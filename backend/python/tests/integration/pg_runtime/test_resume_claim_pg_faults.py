@@ -1,19 +1,13 @@
-"""The boot resume claim on PostgreSQL state when the server fails or is slow: one start per connector, whatever the outage.
+"""The boot resume claim on PostgreSQL state: the store's statements, and the fleet through outages and a slow server.
 
-Pods boot through ``resume_sync_services`` unmodified, each with its own claim store, its own connection pool (each reaches
-the server through a TCP proxy of its own, so each has a configuration of its own: ``RuntimeDb`` shares one pool per
-configuration and event loop) and its own pool lanes. A proxy delays every reply (a slow but healthy server), or drops every
-connection and refuses new ones for a while (a failover). ``pg_terminate_backend`` kills every session of the login mid-boot.
-
-Same bar as the Redis legs (tests/integration/coordination/test_resume_claim_redis.py): at most 2 of the connectors start
-twice for any outage length and for repeated outages, none is left unstarted, and a slow server never reads as a dead one.
-The legs marked ``resume_gate`` run on the nightly schedule and by hand, the others on a pull request: both in the pg-runtime
-workflow's resume-faults job (``-m chaos``).
+Each pod has its own claim pool (3 connections) reached through a TCP proxy of its own, so each has a pool of its own as in
+production (``RuntimeDb`` shares one pool per configuration). A proxy delays every reply (a slow but healthy server) or drops every
+connection and refuses new ones for a while (a failover). 0 duplicated in every leg; none unstarted but where the design fails
+closed by intent. The legs marked ``resume_gate`` run on the nightly schedule and by hand (pg-runtime.yml, job resume-faults).
 """
 from __future__ import annotations
 
 import asyncio
-import contextlib
 import logging
 import os
 import time
@@ -22,16 +16,12 @@ import uuid
 
 import pytest
 
-from app.connectors.core.sync.resume_claim import PgResumeClaimStore
-from app.services.pg_runtime import RuntimeDb
-from app.services.pg_state import PgState
-from tests.integration.coordination.resume_harness import DelayProxy, Pods
-from tests.integration.pg_runtime.conftest import URL
+from app.connectors.core.sync.resume_claim import OWED_ALWAYS, ResumeClaimStore, StoreUnavailable
+from tests.integration.coordination.resume_legs import run_leg, wait_for_starts
+from tests.integration.pg_runtime.conftest import SERVICE, URL
 from tests.support.require_service import missing
 
 pytestmark = [pytest.mark.integration, pytest.mark.chaos, pytest.mark.timeout(1500)]
-
-LEASE = 20
 _LOG = logging.getLogger("resume_claim_it")
 
 
@@ -41,210 +31,276 @@ def _via(port: int) -> str:
     return urllib.parse.urlunsplit((u.scheme, netloc, u.path, u.query, u.fragment))
 
 
-def _stores(monkeypatch: pytest.MonkeyPatch, urls: list[str], pool: int | None, lease: int = LEASE) -> list[PgResumeClaimStore]:
-    """One store per pod, each on a ``RuntimeDb`` of its own configuration (its own URL): its own pool, as in production."""
-    monkeypatch.setenv("PG_POOLER", "none")
-    monkeypatch.delenv("PG_LISTEN_URL", raising=False)
-    if pool:
-        monkeypatch.setenv("PG_POOL_MAX", str(pool))
-    else:
-        monkeypatch.delenv("PG_POOL_MAX", raising=False)
-    stores = []
-    for url in urls:
-        monkeypatch.setenv("PG_CORE_URL", url)
-        runtime = RuntimeDb()
-        assert runtime.cfg.dsn == url  # read now: the configuration is fixed at first use
-        store = PgResumeClaimStore(_LOG, PgState(runtime))
-        store.lease_seconds = lease
-        store.window_seconds = 600
-        stores.append(store)
-    return stores
-
-
-async def _close_pools(stores: list[PgResumeClaimStore]) -> None:
-    """The pools of these stores end with the test: left open, a pool keeps retrying a proxy that is gone."""
-    for store in stores:
-        db = await store._state.rt.db()
-        await db.close()
-
-
-LAPSE_LINES = ("taken over by another process", "no longer held when it finished", "was lost")
-
-
-async def _run(
-    monkeypatch: pytest.MonkeyPatch,
-    *,
-    orgs: int = 4,
-    connectors_each: int = 40,
-    delay: float = 0.05,
-    pool: int | None = None,
-    outages: list[tuple[float, float]] | None = None,
-    after_starts: int | None = 40,
-    pods_n: int = 2,
-    kill_sessions: bool = False,
-    hold_locks: float = 0.0,
-    drain: float = 60.0,
-    lease: int = LEASE,
-    caplog: pytest.LogCaptureFixture | None = None,
-) -> tuple[Pods, list[str], list[float]]:
-    """Boot the pods; returns them, the connector ids and the seconds from the first outage's start to each trip of the
-    breaker (an empty list: no trip)."""
+@pytest.fixture(autouse=True)
+def _env(monkeypatch: pytest.MonkeyPatch) -> None:
     if not URL:
         missing("PG_RUNTIME_TEST_URL is not set")
-    ids = [f"pgf-{uuid.uuid4().hex[:8]}" for _ in range(orgs * connectors_each)]
-    pods = Pods()
+    monkeypatch.setenv("REDIS_MODE", "postgres")
+    monkeypatch.setenv("PG_POOLER", "none")
+    monkeypatch.setenv("PG_RUNTIME_SERVICE", SERVICE)
+    monkeypatch.delenv("PG_LISTEN_URL", raising=False)
+    monkeypatch.setenv("CONNECTOR_RESUME_LEASE_SECONDS", "2")
+    monkeypatch.setenv("CONNECTOR_RESUME_TAKEOVER_GRACE_SECONDS", "2")
+
+
+async def _store(url: str | None = None, pool: int | None = None):  # noqa: ANN202
+    """A store the way a pod opens it: the configuration's own pool, its own DSN (so its own pool in this process)."""
+    os.environ["PG_CORE_URL"] = url or URL
+    if pool is not None:
+        os.environ["CONNECTOR_RESUME_PG_POOL"] = str(pool)
+    try:
+        store = await ResumeClaimStore.open(_LOG, None)
+    finally:
+        os.environ.pop("CONNECTOR_RESUME_PG_POOL", None)
+    assert store is not None
+    return store
+
+
+def _id() -> str:
+    return f"pg-{uuid.uuid4().hex[:10]}"
+
+
+async def test_a_claim_is_held_for_a_peer_and_done_after_the_finish() -> None:
+    a = await _store()
+    cid = _id()
+    first = await a.claim(cid, "tok-a", 0)
+    assert first.kind == "acquired" and first.stamp > 0
+    assert (await a.claim(cid, "tok-b", 0)).kind == "held"
+    assert await a.finish(cid, "tok-a", started=True, stamp=first.stamp)
+    assert (await a.claim(cid, "tok-b", 0)).kind == "done"
+    assert (await a.claim(cid, "tok-c", OWED_ALWAYS)).kind == "acquired"
+    await a.close()
+
+
+async def test_one_of_two_simultaneous_claims_wins() -> None:
+    a, b = await _store(), await _store(_via(await _noproxy()))
+    cid = _id()
+    r = await asyncio.gather(a.claim(cid, "a", 0), b.claim(cid, "b", 0))
+    assert sorted(x.kind for x in r) == ["acquired", "held"]
+    await a.close()
+    await b.close()
+
+
+async def _noproxy() -> int:
     u = urllib.parse.urlsplit(URL)
-    first_outage_at: list[float] = []
-    proxies = [DelayProxy(u.hostname, u.port, delay=delay) for _ in range(pods_n)]
-    async with contextlib.AsyncExitStack() as stack:
-        ports = [await stack.enter_async_context(px) for px in proxies]
-        stores = _stores(monkeypatch, [_via(port) for port in ports], pool, lease)
-        stack.push_async_callback(_close_pools, stores)
-
-        async def faults() -> None:
-            first = True
-            for before, down in outages or []:
-                if first and after_starts is not None:
-                    await pods.wait_for_starts(after_starts)
-                else:
-                    await asyncio.sleep(before)
-                if first:
-                    first_outage_at.append(time.time())
-                first = False
-                for px in proxies:
-                    px.failover(down)
-                await asyncio.sleep(down)
-
-        async def terminate() -> None:
-            import asyncpg
-
-            await pods.wait_for_starts(60)
-            conn = await asyncpg.connect(os.environ["PG_ADMIN_URL"])
-            try:
-                await conn.fetch(
-                    "SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE usename = $1 AND pid <> pg_backend_pid()",
-                    urllib.parse.urlsplit(URL).username,
-                )
-            finally:
-                await conn.close()
-
-        async def hold() -> None:
-            """A session outside the pods holds the advisory lock of 8 connectors: their claims wait for it (lock timeout 2 s)."""
-            import asyncpg
-
-            conn = await asyncpg.connect(os.environ["PG_ADMIN_URL"])
-            try:
-                async with conn.transaction():
-                    for cid in ids[:8]:
-                        await conn.fetchval("SELECT pg_advisory_xact_lock(hashtextextended($1::text, 0))", f"resume:{cid}")
-                    await asyncio.sleep(hold_locks)
-            finally:
-                await conn.close()
-
-        fault = asyncio.create_task(terminate() if kill_sessions else hold() if hold_locks else faults())
-        await asyncio.wait_for(pods.boot_stores(stores, ids, orgs=orgs, drain_seconds=drain), 1000)
-        await fault
-    trips = [
-        r.created - (first_outage_at[0] if first_outage_at else 0.0)
-        for r in (caplog.records if caplog else [])
-        if "are parked for up to" in r.getMessage()
-    ]
-    return pods, ids, trips
+    return u.port or 5432
 
 
-def _assert_once(pods: Pods, ids: list[str], allowed: int = 0) -> None:
-    assert set(pods.runs) == set(ids), f"{len(set(ids) - set(pods.runs))} connectors left unstarted"
-    assert pods.duplicated <= allowed, f"{pods.duplicated} of {len(ids)} connectors started twice"
+async def test_a_claim_asked_again_with_the_same_token_is_the_same_claim() -> None:
+    a = await _store()
+    cid = _id()
+    one = await a.claim(cid, "t1", 0)
+    two = await a.claim(cid, "t1", 0)
+    assert (two.kind, two.stamp) == ("acquired", one.stamp)
+    await a.close()
 
 
-def _lapses(caplog: pytest.LogCaptureFixture) -> list[str]:
-    """Lines saying a lease lapsed behind its holder and a peer took it over (or the holder found it gone)."""
-    return [r.getMessage() for r in caplog.records if any(m in r.getMessage() for m in LAPSE_LINES)]
+async def test_a_given_back_claim_leaves_no_marker_and_revokes_its_licence() -> None:
+    a = await _store()
+    cid = _id()
+    got = await a.claim(cid, "t", 0)
+    await a.finish(cid, "t", started=False, stamp=got.stamp)
+    assert (await a.claim(cid, "u", 0)).kind == "acquired"
+    assert await a.redeem(cid, "t") is False
+    assert await a.redeem(cid, "u") is True
+    assert await a.redeem(cid, "u") is False
+    await a.close()
 
 
-async def test_a_healthy_server_resumes_each_connector_once(monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture) -> None:
-    pods, ids, trips = await _run(monkeypatch, outages=None, caplog=caplog)
-    _assert_once(pods, ids)
-    assert not trips
+async def test_a_pending_licence_lapses_and_is_adopted_and_its_old_licence_revoked() -> None:
+    a = await _store()
+    cid = _id()
+    got = await a.claim(cid, "old", 0)
+    await asyncio.sleep(2.5)
+    assert (await a.claim(cid, "peer", 0)).kind == "held"
+    await asyncio.sleep(2.5)
+    lapsed = await a.claim(cid, "peer", 0)
+    assert (lapsed.kind, lapsed.token, lapsed.stamp) == ("lapsed", "old", got.stamp)
+    assert (await a.adopt(cid, "old", "new", 0))[0] == "adopted"
+    assert await a.redeem(cid, "old") is False
+    assert await a.redeem(cid, "new") is True
+    assert (await a.adopt(cid, "old", "new", 0))[0] == "adopted", "the same adopt asked again"
+    await a.close()
 
 
-@pytest.mark.parametrize("outage", [5.0, 10.0])
-async def test_a_short_failover_is_ridden_out_and_resumes_nothing_twice(
-    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, outage: float
-) -> None:
-    pods, ids, trips = await _run(monkeypatch, outages=[(0.0, outage)], caplog=caplog)
-    _assert_once(pods, ids)
-    assert not trips, "shorter than the ride-out: the breaker stays shut"
+async def test_an_adopt_that_finds_the_old_licence_spent_confirms_instead() -> None:
+    a = await _store()
+    cid = _id()
+    await a.claim(cid, "old", 0)
+    assert await a.redeem(cid, "old") is True
+    await asyncio.sleep(5.5)
+    assert (await a.claim(cid, "peer", 0)).kind == "lapsed"
+    assert (await a.adopt(cid, "old", "new", 0))[0] == "redeemed"
+    assert await a.confirm(cid, "old") is True
+    assert (await a.claim(cid, "peer", 0)).kind == "done"
+    await a.close()
+
+
+async def test_adopt_and_redeem_are_exclusive_under_a_race() -> None:
+    a = await _store()
+    cids = [_id() for _ in range(30)]
+    for cid in cids:
+        await a.claim(cid, "old", 0)
+    await asyncio.sleep(5.5)
+    results = await asyncio.gather(*[asyncio.gather(a.adopt(cid, "old", "new", 0), a.redeem(cid, "old")) for cid in cids])
+    for (kind, _stamp), redeemed in results:
+        assert (kind == "adopted") != redeemed, (kind, redeemed)
+    await a.close()
+
+
+async def test_the_clock_is_the_stores_not_the_pods(monkeypatch: pytest.MonkeyPatch) -> None:
+    import asyncpg
+
+    conn = await asyncpg.connect(os.environ.get("PG_ADMIN_URL") or URL)
+    try:
+        store_ms = int(await conn.fetchval("SELECT (extract(epoch FROM clock_timestamp()) * 1000)::bigint"))
+    finally:
+        await conn.close()
+    a = await _store()
+    assert abs(a.boot_ms - store_ms) < 3000
+    import app.connectors.core.sync.resume_claim as rc
+
+    real = time.time
+    monkeypatch.setattr(rc.time, "time", lambda: real() + 300)
+    got = await a.claim(_id(), "t", 0)
+    assert abs(got.stamp - store_ms) < 4000, "the stamp is the database's time, whatever the pod's clock says"
+    await a.close()
+
+
+async def test_a_database_that_cannot_be_reached_is_unavailable_not_absent() -> None:
+    os.environ["PG_CORE_URL"] = _via(1)
+    with pytest.raises(StoreUnavailable):
+        await ResumeClaimStore.open(_LOG, None)
+
+
+# --- the fleet ---------------------------------------------------------------------------------------------------------------
+
+
+def _fleet(pool: int | None = None):  # noqa: ANN202
+    u = urllib.parse.urlsplit(URL)
+
+    async def make(i: int, port: int):  # noqa: ANN202
+        return await _store(_via(port), pool)
+
+    return dict(upstream=(u.hostname, u.port), make_store=make)
+
+
+def _ids(n: int) -> list[str]:
+    return [f"pgf-{uuid.uuid4().hex[:8]}" for _ in range(n)]
+
+
+def _assert_once(world, ids, *, unstarted_ok: bool = False) -> None:  # noqa: ANN001
+    r = world.report()
+    assert r["dup"] == 0, f"{r['dup']} of {len(ids)} connectors started twice"
+    if not unstarted_ok:
+        assert r["unstarted"] == 0, f"{r['unstarted']} connectors left unstarted"
+
+
+async def test_two_pods_booting_together_start_each_connector_once() -> None:
+    ids = _ids(60)
+    world = await run_leg(ids, **_fleet(), limit=90, flagged={*ids[:15]}, queued={*ids[:5]})
+    _assert_once(world, ids)
 
 
 @pytest.mark.parametrize(
-    ("leg", "outages"),
-    [
-        # (seconds before, seconds down): the first from the 40th start, the next from the end of the one before
-        ("30s", [(0.0, 30.0)]),
-        ("45s", [(0.0, 45.0)]),
-        pytest.param("60s", [(0.0, 60.0)], marks=pytest.mark.resume_gate),
-        pytest.param("120s", [(0.0, 120.0)], marks=pytest.mark.resume_gate),
-        ("30s+5s+30s", [(0.0, 30.0), (5.0, 30.0)]),
-        # a gap the probe (every 5 s) sees: the second outage is parked as a new one, not given up on
-        pytest.param("30s+12s+30s", [(0.0, 30.0), (12.0, 30.0)], marks=pytest.mark.resume_gate),
-        pytest.param("10s+0.5s+10s", [(0.0, 10.0), (0.5, 10.0)], marks=pytest.mark.resume_gate),
-    ],
+    "outage",
+    [10, 30, pytest.param(45, marks=pytest.mark.resume_gate), pytest.param(60, marks=pytest.mark.resume_gate), pytest.param(120, marks=pytest.mark.resume_gate)],
 )
-async def test_an_outage_of_any_length_or_two_in_a_row_is_waited_out(
-    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, leg: str, outages: list[tuple[float, float]]
-) -> None:
-    """Every connection dropped and new ones refused mid-boot. Past the ride-out the store is shut and the connectors that
-    wait are parked until it answers: before, the claim calls on PostgreSQL had no ride-out at all (three errors tripped
-    the store within 2-3 s) and the wait ended 30 s after the trip, so a 30 s outage resumed every connector twice.
+async def test_an_outage_mid_resume_duplicates_nothing(monkeypatch: pytest.MonkeyPatch, outage: int) -> None:
+    monkeypatch.setenv("CONNECTOR_RESUME_LEASE_SECONDS", "20")
+    monkeypatch.setenv("CONNECTOR_RESUME_TAKEOVER_GRACE_SECONDS", "10")
+    ids = _ids(120)
 
-    The first trip comes only after the ride-out (the 20 s lease): a store given up on at the first three errors, as before,
-    trips within a few seconds of the outage and is caught here even when the park alone would absorb the outage."""
-    pods, ids, trips = await _run(monkeypatch, outages=outages, caplog=caplog)
-    print(f"PG-OUTAGE-LEG {leg} duplicated={pods.duplicated} of {len(ids)}")
-    _assert_once(pods, ids, allowed=2)
-    assert trips and min(trips) >= 15.0, f"the breaker shut {min(trips, default=0):.1f} s into the outage: no ride-out"
+    async def fault(world, proxies) -> None:  # noqa: ANN001
+        await wait_for_starts(world, 30)
+        for p in proxies:
+            p.failover(outage)
+        await asyncio.sleep(outage)
 
-
-async def test_every_session_of_the_login_terminated_mid_boot_resumes_nothing_twice(monkeypatch: pytest.MonkeyPatch) -> None:
-    pods, ids, _ = await _run(monkeypatch, kill_sessions=True)
-    _assert_once(pods, ids)
+    world = await run_leg(ids, **_fleet(), fault=fault, limit=outage + 300, delay=0.02)
+    _assert_once(world, ids)
 
 
-async def test_a_peer_holding_the_connectors_lock_is_contention_not_a_failing_store(
-    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
-) -> None:
-    """A session outside the pods holds the advisory lock of 8 connectors for 8 s: their claims wait for it (lock timeout 2 s),
-    are asked again, and start once the lock is free. It is no store error (the breaker stays shut, no call counted) and it
-    is not logged as a failure: a wait for the lock that ran out is the runtime's ``LockTimeout``, logged at DEBUG here."""
-    with caplog.at_level(logging.DEBUG, logger="app.core.db.uow"):
-        pods, ids, trips = await _run(monkeypatch, connectors_each=40, hold_locks=8.0, drain=120.0, caplog=caplog)
-    _assert_once(pods, ids)
-    assert not trips
-    assert not [r for r in caplog.records if "store call" in r.getMessage()], "a lock wait counted as a store error"
-    loud = [r.getMessage() for r in caplog.records if r.levelno >= logging.WARNING and "LockTimeout" in str(r.__dict__)]
-    assert not loud, loud[:2]
+@pytest.mark.resume_gate
+async def test_two_outages_in_a_row_duplicate_nothing(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("CONNECTOR_RESUME_LEASE_SECONDS", "20")
+    monkeypatch.setenv("CONNECTOR_RESUME_TAKEOVER_GRACE_SECONDS", "10")
+    ids = _ids(120)
+
+    async def fault(world, proxies) -> None:  # noqa: ANN001
+        await wait_for_starts(world, 30)
+        for gap, down in ((0, 30), (12, 30)):
+            await asyncio.sleep(gap)
+            for p in proxies:
+                p.failover(down)
+            await asyncio.sleep(down)
+
+    world = await run_leg(ids, **_fleet(), fault=fault, limit=500, delay=0.02)
+    _assert_once(world, ids)
+
+
+async def test_every_session_of_the_login_terminated_mid_boot_duplicates_nothing() -> None:
+    import asyncpg
+
+    ids = _ids(80)
+
+    async def fault(world, proxies) -> None:  # noqa: ANN001
+        await wait_for_starts(world, 20)
+        conn = await asyncpg.connect(os.environ["PG_ADMIN_URL"])
+        try:
+            await conn.fetch(
+                "SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE usename = $1 AND pid <> pg_backend_pid()",
+                urllib.parse.urlsplit(URL).username,
+            )
+        finally:
+            await conn.close()
+
+    world = await run_leg(ids, **_fleet(), fault=fault, limit=120, delay=0.02)
+    _assert_once(world, ids)
 
 
 @pytest.mark.parametrize(
     ("delay", "pool"),
     [
-        (0.2, 4),
-        (0.5, 4),
-        (0.2, None),
-        pytest.param(0.5, None, marks=pytest.mark.resume_gate),
+        (0.2, 1), (0.2, 2), (0.2, 4), (0.2, None),
+        (0.5, 4), (0.5, None),
+        pytest.param(0.5, 1, marks=pytest.mark.resume_gate), pytest.param(0.5, 2, marks=pytest.mark.resume_gate),
+        pytest.param(0.8, 4, marks=pytest.mark.resume_gate), pytest.param(0.8, None, marks=pytest.mark.resume_gate),
+        pytest.param(1.0, 4, marks=pytest.mark.resume_gate), pytest.param(1.0, None, marks=pytest.mark.resume_gate),
     ],
-    ids=["0.2s-pool4", "0.5s-pool4", "0.2s-default-pool", "0.5s-default-pool"],
 )
-async def test_a_slow_but_healthy_server_is_not_read_as_a_dead_one(
+async def test_a_slow_but_healthy_server_duplicates_nothing_and_leaves_nothing_unstarted(
     monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, delay: float, pool: int | None
 ) -> None:
-    """40 connectors in one org per pod (32 admissions at once) on a server that is late with every reply. The calls wait
-    for a lane sized to the pool, not for a pooled connection inside their own time budget: no call times out, the breaker
-    stays shut, no lease lapses behind its holder (no peer takes one over) and nothing is started twice. The lease is the
-    production 120 s: with a 20 s one 40 heartbeats every 5 s pass through one renew lane, a load no deployment has."""
-    pods, ids, trips = await _run(monkeypatch, orgs=1, connectors_each=40, delay=delay, pool=pool, outages=None, caplog=caplog, drain=400.0, lease=120)
-    _assert_once(pods, ids)
-    assert not trips, "the store was shut: a slow reply counted as a failure"
-    assert not [r for r in caplog.records if "renew failed" in r.getMessage() or "store call" in r.getMessage()]
-    assert not _lapses(caplog), f"{len(_lapses(caplog))} leases lapsed behind their holders: {_lapses(caplog)[:2]}"
+    """40 connectors per pod on a server that is late with every reply, claim pool of 1, 2, 4 or the default (3). The claim
+    store's own pool is the lane limit: a slow reply is never read as a dead server, and the production lease (120 s) is kept by
+    the batched renew. At pool 3 and above 0.5 s per reply is inside the supported envelope; below it, the connectors are served
+    late, never twice."""
+    monkeypatch.setenv("CONNECTOR_RESUME_LEASE_SECONDS", "120")
+    monkeypatch.setenv("CONNECTOR_RESUME_TAKEOVER_GRACE_SECONDS", "120")
+    ids = _ids(40)
+    world = await run_leg(ids, **_fleet(pool), limit=1800 if delay >= 0.5 else 400, delay=delay)
+    _assert_once(world, ids)
+    assert not [r for r in caplog.records if "store call" in r.getMessage() and "failed" in r.getMessage()], "a slow reply counted as a failure"
+
+
+async def test_a_peer_holding_the_connectors_lock_is_contention_not_a_failing_store(caplog: pytest.LogCaptureFixture) -> None:
+    """A session outside the pods holds the advisory lock of 8 connectors for 8 s: their claims wait (lock timeout 2 s), are asked
+    again and start once the lock is free. It is no store error."""
+    import asyncpg
+
+    ids = _ids(40)
+
+    async def fault(world, proxies) -> None:  # noqa: ANN001
+        conn = await asyncpg.connect(os.environ["PG_ADMIN_URL"])
+        try:
+            async with conn.transaction():
+                for cid in ids[:8]:
+                    await conn.fetchval("SELECT pg_advisory_xact_lock(hashtextextended($1::text, 0))", f"resume2:{cid}")
+                await asyncio.sleep(8)
+        finally:
+            await conn.close()
+
+    world = await run_leg(ids, **_fleet(), fault=fault, limit=120)
+    _assert_once(world, ids)
+    assert not [r for r in caplog.records if "store call" in r.getMessage() and "failed" in r.getMessage()]

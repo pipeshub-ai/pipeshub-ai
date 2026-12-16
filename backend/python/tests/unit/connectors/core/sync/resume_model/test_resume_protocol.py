@@ -1,0 +1,314 @@
+"""The rules of the boot resume that are not a fleet scenario: the licence at the consumer, batching and lanes of the store,
+health and metrics, the operator's override, shutdown, the stamp of a run's start."""
+from __future__ import annotations
+
+import asyncio
+import logging
+from unittest.mock import AsyncMock, MagicMock, patch
+
+import pytest
+
+from app.connectors.core.sync import resume_claim as rc
+from app.connectors.core.sync.resume_claim import PgResumeClaimStore, ResumeClaim, StoreUnavailable
+from app.connectors.services.event_service import EventService
+from tests.support.resume_fake_pg import FakePg
+from tests.support.resume_world import World, run_virtual
+from tests.unit.connectors.services.coordinator_stub import installed_stub
+
+LOG = logging.getLogger("t")
+
+
+async def _store(pg: FakePg, pod: int = 0, pool: int = 3) -> PgResumeClaimStore:
+    store = PgResumeClaimStore(LOG, pg.client(pod), pool)
+    store.boot_ms = await store.open_check()
+    return store
+
+
+# --- the licence at the consumer -----------------------------------------------------------------------------------------------
+
+
+@pytest.fixture
+def service():
+    graph = AsyncMock()
+    graph.get_document = AsyncMock(return_value=None)
+    container = MagicMock()
+    return EventService(MagicMock(spec=logging.Logger), container, graph)
+
+
+@pytest.mark.parametrize("verdict,acked", [(False, True), (None, False)])
+async def test_an_event_whose_licence_is_gone_is_dropped_and_one_nobody_can_check_is_redelivered(service, verdict, acked) -> None:
+    with installed_stub() as stub, patch("app.connectors.services.event_service.redeem_licence", AsyncMock(return_value=verdict)), \
+            patch.object(service, "_start_sync_with_lease", AsyncMock(return_value=(True, False))) as started:
+        result = await service._handle_start_sync("s3", {"orgId": "o", "connectorId": "c1", "resumeLicence": "tok"})
+    assert result is acked
+    started.assert_not_called()
+    assert stub.acquired == stub.released == ["c1"], "the admission is given back, nothing runs"
+
+
+async def test_an_event_with_a_valid_licence_starts_once_and_redeems_it_once(service) -> None:
+    redeem = AsyncMock(return_value=True)
+    with installed_stub() as stub, patch("app.connectors.services.event_service.redeem_licence", redeem), \
+            patch.object(service, "_start_sync_with_lease", AsyncMock(return_value=(True, False))) as started:
+        assert await service._handle_start_sync("s3", {"orgId": "o", "connectorId": "c1", "resumeLicence": "tok"}) is True
+    redeem.assert_awaited_once_with("c1", "tok")
+    started.assert_awaited_once()
+    assert stub.acquired == ["c1"]
+
+
+async def test_an_event_without_a_licence_is_not_checked(service) -> None:
+    redeem = AsyncMock(return_value=False)
+    with installed_stub(), patch("app.connectors.services.event_service.redeem_licence", redeem), \
+            patch.object(service, "_start_sync_with_lease", AsyncMock(return_value=(True, False))) as started:
+        await service._handle_start_sync("s3", {"orgId": "o", "connectorId": "c1"})
+    redeem.assert_not_called()
+    started.assert_awaited_once()
+
+
+async def test_a_process_with_no_store_cannot_check_a_licence() -> None:
+    rc.set_active_store(None)
+    assert await rc.redeem_licence("c", "t") is None
+
+
+def test_the_dispatcher_carries_the_licence_in_the_event() -> None:
+    from app.connectors.core.sync.sync_dispatcher import SyncEventDispatcher, SyncSpec
+
+    producer = MagicMock()
+    producer.send_message = AsyncMock()
+    d = SyncEventDispatcher(LOG, producer)
+
+    async def go() -> None:
+        with patch("app.connectors.core.sync.sync_dispatcher.get_coordinator", return_value=None):
+            await d.submit(SyncSpec("c", "s3", "o", resume_licence="tok"))
+            await d.submit(SyncSpec("c", "s3", "o"))
+
+    asyncio.run(go())
+    first, second = (c.kwargs["message"]["payload"] for c in producer.send_message.await_args_list)
+    assert first["resumeLicence"] == "tok" and "resumeLicence" not in second
+
+
+# --- the store ----------------------------------------------------------------------------------------------------------------
+
+
+def test_concurrent_renews_are_one_batch_and_each_caller_gets_its_own_answer() -> None:
+    async def go() -> None:
+        pg = FakePg(0.05)
+        store = await _store(pg)
+        for i in range(30):
+            await store.claim(f"c{i}", f"t{i}", 0)
+        before = pg.statements
+        out = await store.renew_many([(f"c{i}", f"t{i}") for i in range(30)] + [("c0", "stolen")])
+        assert pg.statements - before == 3, "one renew statement, one touch, one clock read, whatever the number of holders"
+        assert out["c1"] is True
+        assert out["c0"] in (True, False)
+        gone = await store.renew_many([("c1", "not-mine"), ("c2", "t2")])
+        assert gone == {"c1": False, "c2": True}
+
+    run_virtual(go)
+
+
+def test_the_holders_of_a_process_renew_in_one_call_per_interval() -> None:
+    async def go() -> None:
+        pg = FakePg(0.05)
+        store = await _store(pg)
+        claim = ResumeClaim(LOG, store)
+        calls = []
+        real = store.renew_many
+
+        async def counting(items):
+            calls.append(len(items))
+            return await real(items)
+
+        store.renew_many = counting
+        for i in range(25):
+            res = await store.claim(f"c{i}", f"t{i}", 0)
+            claim._register(f"c{i}", f"t{i}")
+            assert res.kind == "acquired"
+        await asyncio.sleep(130)
+        assert calls and max(calls) == 25 and len(calls) <= 5, calls
+        for h in list(claim._holders.values()):
+            claim._unregister(h)
+        await claim.close()
+
+    run_virtual(go)
+
+
+@pytest.mark.parametrize("pool", [1, 2, 3, 4])
+def test_a_renew_is_not_queued_behind_claims_and_fences(pool) -> None:
+    async def go() -> None:
+        pg = FakePg(0.5)
+        store = await _store(pg, pool=pool)
+        claims = [asyncio.create_task(store.claim(f"q{i}", f"t{i}", 0)) for i in range(40)]
+        await asyncio.sleep(1)
+        loop = asyncio.get_running_loop()
+        t0 = loop.time()
+        await store.renew_many([("q0", "t0")])
+        took = loop.time() - t0
+        assert took < 25, f"the renew waited {took:.0f} s behind the queue of claims"
+        await asyncio.gather(*claims)
+
+    run_virtual(go)
+
+
+def test_a_call_queued_when_the_store_is_shut_fails_at_once_and_uncounted() -> None:
+    async def go() -> None:
+        pg = FakePg(0.05)
+        store = await _store(pg)
+        pg.down = True
+        for _ in range(3):
+            with pytest.raises(StoreUnavailable):
+                await store.claim("c", "t", 0)
+        assert store.tripped
+        pg.blackhole = True
+        t0 = asyncio.get_running_loop().time()
+        with pytest.raises(StoreUnavailable) as e:
+            await store.claim("c2", "t2", 0)
+        assert e.value.shut and asyncio.get_running_loop().time() - t0 < 1
+        await store.close()
+
+    run_virtual(go)
+
+
+def test_a_pg_probe_that_answers_opens_the_store_again() -> None:
+    async def go() -> None:
+        pg = FakePg(0.05)
+        store = await _store(pg)
+        pg.down = True
+        for _ in range(3):
+            with pytest.raises(StoreUnavailable):
+                await store.claim("c", "t", 0)
+        pg.down = False
+        await asyncio.wait_for(store.wait_open(), 30)
+        assert not store.tripped
+        assert (await store.claim("c", "t", 0)).kind == "acquired"
+        await store.close()
+
+    run_virtual(go)
+
+
+# --- health, metrics, logs ----------------------------------------------------------------------------------------------------
+
+
+def test_boot_resume_health_survives_the_consumers_clearing_their_registry() -> None:
+    from app.connectors_main import _component_status, component_health
+
+    rc.STATUS.reset()
+    rc.STATUS.active, rc.STATUS.remaining = True, 7
+    _component_status.clear()
+    got = component_health()["boot_resume"]
+    assert got["state"] == "resuming" and got["remaining"] == 7 and got["required"] is False
+    rc.STATUS.store_shut_since = 1.0
+    assert component_health()["boot_resume"]["state"] == "waiting_for_store"
+    rc.STATUS.reset()
+    assert "boot_resume" not in component_health()
+
+
+def test_the_error_line_comes_after_a_minute_and_then_every_ten_minutes(caplog: pytest.LogCaptureFixture) -> None:
+    from app.connectors_main import _boot_resume_monitor
+
+    async def go() -> None:
+        rc.STATUS.reset()
+        rc.STATUS.active, rc.STATUS.remaining = True, 3
+        rc.STATUS.store_shut_since = asyncio.get_running_loop().time()
+        task = asyncio.create_task(_boot_resume_monitor(LOG))
+        await asyncio.sleep(1300)
+        task.cancel()
+
+    with caplog.at_level(logging.ERROR):
+        run_virtual(go)
+    lines = [r for r in caplog.records if r.levelno == logging.ERROR and "boot_resume.waiting_for_store" in r.getMessage()]
+    assert len(lines) == 3, [r.getMessage() for r in lines]
+    rc.STATUS.reset()
+
+
+def test_the_pending_gauge_and_the_override_gauge_are_published() -> None:
+    gauges: dict[str, dict] = {}
+
+    class G:
+        def __init__(self, name): self.name = name
+        def clear(self): gauges[self.name] = {}
+        def set(self, *labels, value): gauges.setdefault(self.name, {})[labels] = value
+        def inc(self, *a, **k): pass
+
+    rc.STATUS.reset()
+    rc.STATUS.active, rc.STATUS.remaining, rc.STATUS.unclaimed = True, 4, True
+    rc.STATUS.store_shut_since = 1.0
+    with patch.dict(rc._METRICS, {"m": (G("pending"), G("oldest"), G("unclaimed"), G("taken"))}, clear=True):
+        async def go():
+            rc.publish_status_metrics()
+
+        run_virtual(go)
+    assert gauges["pending"][("waiting_for_store",)] == 4.0 and gauges["pending"][("resuming",)] == 0.0
+    assert gauges["unclaimed"][()] == 1.0
+    rc.STATUS.reset()
+
+
+# --- the operator's override, shutdown, the stamp -----------------------------------------------------------------------------
+
+
+def test_the_override_resumes_every_connector_without_a_claim_and_says_so(monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture) -> None:
+    monkeypatch.setenv("CONNECTOR_RESUME_WITHOUT_CLAIM", "1")
+    ids = [f"c{i}" for i in range(20)]
+
+    async def go():
+        w = World(ids, pods=2, store_now_ms=lambda: 0)
+        opened = []
+
+        async def open_store(i):
+            opened.append(i)
+            raise AssertionError("the claim store must not be opened")
+
+        w.open_store = open_store
+        with w.patched():
+            w.start()
+            await w.settle(300)
+            r = w.report()
+            await w.close()
+        return r, w, opened
+
+    with caplog.at_level(logging.WARNING):
+        r, w, opened = run_virtual(go)
+    assert not opened and r["unstarted"] == 0
+    assert all(w.published[c] == 2 for c in ids), "no claim: each of the two pods publishes a start for each connector"
+    assert any("CONNECTOR_RESUME_WITHOUT_CLAIM" in r.getMessage() for r in caplog.records)
+    assert rc.STATUS.unclaimed
+    rc.STATUS.reset()
+
+
+def test_shutdown_with_the_store_down_and_licences_held_ends_within_the_bound_and_a_peer_recovers_them() -> None:
+    async def go():
+        pg = FakePg(0.05)
+        store = await _store(pg)
+        claim = ResumeClaim(LOG, store)
+        for i in range(32):
+            res = await store.claim(f"c{i}", f"t{i}", 0)
+            claim._register(f"c{i}", f"t{i}")
+        pg.down, pg.blackhole = True, True
+        t0 = asyncio.get_running_loop().time()
+        await claim.close()
+        took = asyncio.get_running_loop().time() - t0
+        pg.down = False
+        peer = await _store(pg, pod=1)
+        await asyncio.sleep(300)  # the lease and the takeover grace
+        kinds = {(await peer.claim(f"c{i}", "peer", 0)).kind for i in range(32)}
+        return took, kinds
+
+    took, kinds = run_virtual(go)
+    assert took < 30, took
+    assert kinds == {"lapsed"}, "what shutdown could not give back is recovered by the takeover rule"
+
+
+def test_a_runs_start_is_stamped_on_the_stores_clock() -> None:
+    store = MagicMock()
+    store.clock_offset_ms = 300_000
+    with patch.object(rc, "_ACTIVE", store):
+        import time
+
+        got = rc.coordination_now_ms()
+    assert abs(got - (int(time.time() * 1000) + 300_000)) < 2000
+    with patch.object(rc, "_ACTIVE", None):
+        assert abs(rc.coordination_now_ms() - int(time.time() * 1000)) < 2000
+    import inspect
+
+    from app.connectors.core.sync import sync_runner
+
+    assert "run_started_at = coordination_now_ms()" in inspect.getsource(sync_runner.run_sync_task)

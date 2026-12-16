@@ -460,7 +460,10 @@ async def _boot_resume_monitor(logger: logging.Logger) -> None:
     loop = asyncio.get_running_loop()
     last_log: float | None = None
     while RESUME_STATUS.active:
-        publish_status_metrics()
+        try:
+            publish_status_metrics()
+        except Exception as e:
+            error_class.log_failure(logger, "boot_resume.metrics_failed", e, level=logging.WARNING, include_error_text=False)
         since = RESUME_STATUS.store_shut_since
         if since is None:
             last_log = None
@@ -774,7 +777,7 @@ async def _resume_connector(
             await _queue_failed()
         return
     job = ResumeJob(connector_id, owed, _read_row, _publish, _queue_failed)
-    if await claim.resume_one(job, row):
+    if await claim.resume_one(job):
         claim.spawn_waiter(job, hold_task=lambda t: _hold_takeover_task(app_container, t))
 
 
