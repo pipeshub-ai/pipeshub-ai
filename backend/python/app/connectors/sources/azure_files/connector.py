@@ -112,7 +112,11 @@ from app.sources.client.azure.connection_string import (
     account_key_problem,
     endpoint_problem,
 )
-from app.sources.client.http.address_guard import url_save_problem
+from app.sources.client.http.address_guard import (
+    AddressNotAllowedError,
+    check_url_allowed,
+    url_save_problem,
+)
 from app.sources.external.azure.azure_files import (
     CREDENTIALS_REJECTED,
     AzureFilesDataSource,
@@ -147,8 +151,9 @@ _PERMISSION_CODES = frozenset({
 })
 
 
-async def _endpoint_problem(url: str) -> str | None:
-    """Why the file endpoint must not be used, or None."""
+async def _endpoint_problem(url: str, *, public_only: bool = True) -> str | None:
+    """Why the file endpoint must not be used, or None. ``public_only`` is a personal
+    connector's rule; a team connector follows the deployment's, as its client does."""
     if not url:
         # The SDK builds the default *.file.core.windows.net endpoint from the account name.
         return None
@@ -156,9 +161,14 @@ async def _endpoint_problem(url: str) -> str | None:
         return f"The file endpoint must use https: {url}"
     try:
         # Resolves the host: off the event loop.
-        await asyncio.to_thread(validate_public_http_url, url)
+        if public_only:
+            await asyncio.to_thread(validate_public_http_url, url)
+        else:
+            await asyncio.to_thread(check_url_allowed, url)
     except FetchError as e:
         return f"The file endpoint is not a public address: {e}"
+    except AddressNotAllowedError as e:
+        return f"The file endpoint is not allowed: {e}"
     return None
 
 
@@ -553,7 +563,7 @@ class AzureFilesConnector(BaseConnector):
                 self.account_url = client.get_account_url()
             except Exception as e:
                 raise ConnectorInitError(f"{self.display_name}: could not read the file endpoint from the credentials") from e
-            problem = await _endpoint_problem(self.account_url)
+            problem = await _endpoint_problem(self.account_url, public_only=public_only_for_scope(self.scope))
             if problem:
                 raise ConnectorInitError(f"{self.display_name}: {problem}")
             self.data_source = AzureFilesDataSource(client)
