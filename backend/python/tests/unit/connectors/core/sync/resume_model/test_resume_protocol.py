@@ -376,7 +376,7 @@ def test_a_runs_start_is_stamped_on_the_stores_clock() -> None:
 
     from app.connectors.core.sync import sync_runner
 
-    assert "run_started_at = coordination_now_ms()" in inspect.getsource(sync_runner.run_sync_task)
+    assert "run_started_at = run_start_stamp(connector_id)" in inspect.getsource(sync_runner.run_sync_task)
 
 
 def test_a_redeem_of_the_current_licence_is_idempotent_and_a_superseded_one_is_dropped() -> None:
