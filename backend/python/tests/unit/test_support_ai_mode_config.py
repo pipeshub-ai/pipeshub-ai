@@ -26,4 +26,6 @@ async def test_a_plain_mock_reads_as_cloud_too() -> None:
     """A MagicMock config (the graph e2e suites' search state): its unscoped service is itself, not a new mock."""
     config = resolver_ready(MagicMock())
     config.get_config.return_value = {"providers": []}
+    assert config.get_raw_service() is config
+    assert config.cached_at("/services/aiModels") is None
     assert not (await chat_profile(config, "org-1")).private

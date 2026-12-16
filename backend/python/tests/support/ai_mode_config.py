@@ -22,8 +22,8 @@ def resolver_ready(config: Any, *, ai_mode: str | None = None) -> Any:  # noqa: 
     config.add_change_listener = MagicMock()
     config.change_feed_seen_at = MagicMock(return_value=None)
     config.publish_change_heartbeat = AsyncMock()
-    # Nothing is cached (the resolver then reads the document afresh), and `get_raw_service` answers this same stand-in:
-    # a mock's own `cached_at` and `get_raw_service` would answer mocks the resolver cannot read.
+    # `cached_at` says the copy's age is unknown, which the resolver reads as the oldest the cache allows. `get_raw_service`
+    # answers this same stand-in. A mock's own methods would answer child mocks that cannot be compared or awaited.
     config.cached_at = MagicMock(return_value=None)
     config.get_raw_service = MagicMock(return_value=config)
     inner = config.get_config.side_effect
