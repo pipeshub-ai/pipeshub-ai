@@ -35,7 +35,7 @@ from app.connectors.core.constants import ConnectorStateKeys
 from app.connectors.core.factory.connector_factory import ConnectorFactory
 from app.connectors.core.registry.filters import read_saved_filters
 from app.connectors.core.registry.folder_id_scope import remove_contents_first
-from app.connectors.core.sync.resume_claim import begin_licence, redeem_licence
+from app.connectors.core.sync.resume_claim import begin_licence, redeem_licence, release_licence
 from app.connectors.core.sync.run_context import permission_skip_scope
 from app.connectors.core.sync.sync_coordinator import (
     Admission,
@@ -1051,6 +1051,7 @@ class EventService:
                 effective_full_sync = True
 
             licence = payload.get("resumeLicence")
+            fenced_token: str | None = None
             if licence:
                 # The licence's first side effect, before the full-sync prep and before the spawn: a compare-and-set on the
                 # row keyed by the token. A redelivery after a completed start, or a zombie consumer racing its successor, finds
@@ -1065,6 +1066,7 @@ class EventService:
                 if not began:
                     self.logger.info(f"Resume of {connector_id} dropped: a delivery of this event already began it")
                     return True, False
+                fenced_token = str(licence)
 
             if effective_full_sync:
                 # No "is one already running" check here: begin() above already
@@ -1081,6 +1083,8 @@ class EventService:
                     self.logger.info(f"Set status=FULL_SYNCING, isLocked=True for connector {connector_id}")
                 except Exception as lock_err:
                     self.logger.error(f"Failed to set lock for connector {connector_id}: {lock_err}")
+                    if fenced_token:
+                        await release_licence(self.graph_provider, connector_id, fenced_token)  # the redelivery retries the start
                     return False, False
 
                 # The prep below deletes sync edges before the sync task runs: the knowledge hub stops listing this
@@ -1159,6 +1163,8 @@ class EventService:
 
                 except Exception as e:
                     self.logger.error(f"Failed during full sync prep for {connector_id}: {e}")
+                    if fenced_token:
+                        await release_licence(self.graph_provider, connector_id, fenced_token)  # the redelivery retries the start
                     # No sync task will end this mark; the next stamp picks up whatever the prep deleted.
                     await self._kh_scope_end(connector_id, prep_generation, stamp=False)
                     # Release lock immediately so the connector is not stuck
@@ -1179,23 +1185,29 @@ class EventService:
 
             else:
                 # --- Normal sync: run_sync_task writes SYNCING as its first act ---
-                task = await coordinator.spawn(
-                    lease,
-                    run_sync_task(
-                        connector,
-                        connector_id,
-                        self.graph_provider,
-                        self.logger,
-                        lease=lease,
-                        coordinator=coordinator,
-                        close_connector=not cacheable,
-                        resync_spec=SyncSpec(
-                            connector_id=connector_id,
-                            connector_name=connector_name,
-                            org_id=org_id,
+                try:
+                    task = await coordinator.spawn(
+                        lease,
+                        run_sync_task(
+                            connector,
+                            connector_id,
+                            self.graph_provider,
+                            self.logger,
+                            lease=lease,
+                            coordinator=coordinator,
+                            close_connector=not cacheable,
+                            resync_spec=SyncSpec(
+                                connector_id=connector_id,
+                                connector_name=connector_name,
+                                org_id=org_id,
+                            ),
                         ),
-                    ),
-                )
+                    )
+                except BaseException:
+                    if fenced_token:
+                        # the redelivery of this event retries the start (it redeems the same licence)
+                        await asyncio.shield(release_licence(self.graph_provider, connector_id, fenced_token))
+                    raise
                 if task is None:
                     # Same reasoning as the full-sync path above: decline, record,
                     # re-issue on completion.

@@ -59,6 +59,8 @@ _PG_HEALTH_CHECK_SECONDS = 60.0  # a new pool is several round trips: a slow ser
 _TRIP_AFTER = 3
 _PROBE_EVERY_SECONDS = 5.0
 OPEN_RETRY_SECONDS = 5.0
+_OPEN_WARN_EVERY_SECONDS = 300.0
+_OPEN_WARNED = [-1e9]  # monotonic time of the last "cannot be opened" line
 _MAX_CONNECTORS_IN_FLIGHT = 32  # connectors between their claim and their finish at once (``ResumeClaim.admission``)
 _ASK_PAUSES = (0.5, 1.0, 2.0, 5.0)
 _SHUTDOWN_GIVE_BACK_SECONDS = 2.0
@@ -228,6 +230,19 @@ async def begin_licence(graph_provider: Any, connector_id: str, token: str, stat
         raise
     except Exception:
         return None
+
+
+async def release_licence(graph_provider: Any, connector_id: str, token: str) -> None:  # noqa: ANN401
+    """A licensed start that failed after the row fence and asks for a redelivery: take the token off the row again, so the redelivery
+    (which redeems the same licence) can begin it instead of finding its own token and being dropped. Compare-and-set on the token: a
+    row another licence has taken since is left alone. Best effort: a failure here leaves the old behaviour (the redelivery is dropped
+    and the stale-sync repair and the next boot recover the connector)."""
+    from app.config.constants.arangodb import CollectionNames
+
+    with contextlib.suppress(Exception):
+        await graph_provider.update_node_fields_if_match(
+            connector_id, CollectionNames.APPS.value, {BOOT_RESUME_TOKEN: None}, {BOOT_RESUME_TOKEN: token}
+        )
 
 
 # --- the state operators read (health, metrics, logs) --------------------------------------------------------------------
@@ -681,7 +696,12 @@ class ResumeClaimStore:
             from app.core.db.errors import DbConfigError
 
             # A configuration error says what is wrong (its text names no value); any other error is the store's own text.
-            logger.warning("Boot resume claim store cannot be opened (%s)", str(e) if isinstance(e, DbConfigError) else type(e).__name__)
+            now = time.monotonic()
+            if now - _OPEN_WARNED[0] >= _OPEN_WARN_EVERY_SECONDS:  # the retry asks every 5 s: one line, then one every few minutes
+                _OPEN_WARNED[0] = now
+                logger.warning(
+                    "Boot resume claim store cannot be opened (%s)", str(e) if isinstance(e, DbConfigError) else type(e).__name__
+                )
             raise StoreUnavailable from e
         set_active_store(store)
         return store
@@ -1017,8 +1037,10 @@ class PgResumeClaimStore(ResumeClaimStore):
                     return False
                 cur = int(row["done"]) if row["done"] is not None else 0
                 await tx.execute(_PG_PUT, [done_k], [str(max(cur, pstamp))], [float(self.window_seconds)])
-                await tx.execute(_PG_DROP, [pend_k])
+                # The lease row first, then the pending row: the order the renew batch and the claim take them in (a renew that took
+                # them the other way round deadlocked with a finish).
                 await tx.execute(_PG_DROP_IF, lease_k, old)
+                await tx.execute(_PG_DROP, [pend_k])
                 return True
 
         return bool(await self._guarded("confirm", PRIO_FINISH, run))
@@ -1038,9 +1060,10 @@ class PgResumeClaimStore(ResumeClaimStore):
                     cur = int(row["done"]) if row["done"] is not None else 0
                     at = stamp if stamp > 0 else (pstamp if mine and pstamp > 0 else int(row["now_ms"]))
                     await tx.execute(_PG_PUT, [done_k], [str(max(cur, at))], [float(self.window_seconds)])
+                # The lease row first, then the pending row (see ``confirm``).
+                await tx.execute(_PG_DROP_IF, lease_k, token)
                 if mine:
                     await tx.execute(_PG_DROP, [pend_k] if begun else [pend_k, lic_p + token])
-                await tx.execute(_PG_DROP_IF, lease_k, token)
                 return mine
 
         return bool(await self._guarded("finish", PRIO_FINISH, run))

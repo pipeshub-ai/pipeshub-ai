@@ -191,6 +191,7 @@ def test_a_renew_is_not_queued_behind_claims_and_fences(pool) -> None:
         return took
 
     took = run_virtual(go)
+    # wall-clock-ok: the loop is virtual (tests.support.resume_world.VLoop); these are virtual seconds
     assert took < (7 if pool >= 3 else 20), f"the renew waited {took:.0f} s behind the queue of claims"
 
 
@@ -206,6 +207,7 @@ def test_calls_queued_when_the_store_gets_shut_fail_at_once_not_one_timeout_each
         return loop.time() - t0
 
     took = run_virtual(go)
+    # wall-clock-ok: the loop is virtual (tests.support.resume_world.VLoop); these are virtual seconds
     assert took < 100, f"{took:.0f} s: the calls queued behind a shut store each ran out their own timeout"
 
 
@@ -237,6 +239,7 @@ def test_a_pg_probe_that_answers_opens_the_store_again() -> None:
             with pytest.raises(StoreUnavailable):
                 await store.claim("c", "t", 0)
         pg.down = False
+        # wall-clock-ok: the loop is virtual (tests.support.resume_world.VLoop); these are virtual seconds
         await asyncio.wait_for(store.wait_open(), 30)
         assert not store.tripped
         assert (await store.claim("c", "t", 0)).kind == "acquired"
@@ -353,6 +356,7 @@ def test_shutdown_with_the_store_down_and_licences_held_ends_within_the_bound_an
         return took, kinds
 
     took, kinds = run_virtual(go)
+    # wall-clock-ok: the loop is virtual (tests.support.resume_world.VLoop); these are virtual seconds
     assert took < 30, took
     assert kinds == {"lapsed"}, "what shutdown could not give back is recovered by the takeover rule"
 
@@ -485,3 +489,62 @@ def test_a_redeemed_licence_is_never_given_back_as_not_started() -> None:
         assert (await store.claim("c2", "peer", 0)).kind == "acquired", "an unredeemed licence is still given back"
 
     run_virtual(go)
+
+
+async def test_a_start_that_fails_after_the_fence_releases_the_token_so_the_redelivery_retries(service) -> None:
+    """The lock write raises after the row was fenced: the event is redelivered, and its licence (redeemed again) can begin the start."""
+    row: dict = {"_key": "c1", "status": "IDLE"}
+
+    async def get_document(*a, **k):  # noqa: ANN202
+        return dict(row)
+
+    async def cas(key, collection, updates, expected, *a, **k):  # noqa: ANN202
+        if any(row.get(f) != v for f, v in expected.items()):
+            return False
+        row.update({f: v for f, v in updates.items() if v is not None})
+        for f, v in updates.items():
+            if v is None:
+                row.pop(f, None)
+        return True
+
+    service.graph_provider.get_document = get_document
+    service.graph_provider.update_node_fields_if_match = cas
+    service.graph_provider.delete_sync_points_by_connector_id = AsyncMock(return_value=(0, True))
+    payload = {"orgId": "o", "connectorId": "c1", "resumeLicence": "tok", "fullSync": True}
+    with installed_stub() as stub, patch("app.connectors.services.event_service.redeem_licence", AsyncMock(return_value=True)), \
+            patch.object(service, "_ensure_connector", AsyncMock(return_value=MagicMock())), \
+            patch.object(service, "_release_full_sync_lock", AsyncMock()), \
+            patch.object(service, "_update_app_status", AsyncMock(side_effect=[RuntimeError("lock write failed"), None, None])):
+        first = await service._handle_start_sync("s3", payload)
+        assert first is False and "bootResumeToken" not in row, "the failed start gives the token back"
+        second = await service._handle_start_sync("s3", payload)
+    assert second is True and row["bootResumeToken"] == "tok" and stub.spawn.await_count == 1, "the redelivery began the start"
+
+
+def test_a_holder_that_lost_its_lease_before_the_publish_gives_the_licence_back_and_waits() -> None:
+    from app.connectors.core.sync.resume_claim import ResumeJob, RowView
+
+    async def go():
+        pg = FakePg(0.05)
+        store = await _store(pg)
+        claim = ResumeClaim(LOG, store)
+        published = []
+
+        async def read_row():
+            claim._holders["c1"].lost = True  # the renew found the lease gone while the row was being read
+            return RowView()
+
+        async def publish(token):
+            published.append(token)
+
+        async def never(*a):
+            raise AssertionError
+
+        job = ResumeJob("c1", 0, read_row, publish, never)
+        wait = await claim.resume_one(job)
+        await asyncio.sleep(5)
+        return wait, published, (await store.claim("c1", "peer", 0)).kind
+
+    wait, published, peer = run_virtual(go)
+    assert wait is True and published == [], "a holder that lost its lease starts nothing and waits behind the new holder"
+    assert peer == "acquired", "its licence was given back"

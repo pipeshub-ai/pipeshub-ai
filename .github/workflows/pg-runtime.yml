@@ -588,7 +588,7 @@ jobs:
   # 17 and 18 alike): the pull-request legs take about 17 minutes of pytest in all (the slow-server legs up to 0.5 s per reply about 14 of
   # them, the rest 3), each part with about 8 minutes of setup, against a 30 minute limit. The legs marked resume_gate (outages of 45 s and
   # more, doubles, the slow-server legs from 0.8 s and the 0.5 s legs at pool 1 and 2, the slow zombie) run on the nightly schedule and
-  # by hand, on both versions: about 12 minutes for the outages part and 16 and 26 for the two slow-server parts, against 60.
+  # by hand, on both versions, in four more parts of about 29, 23 and 24 minutes of pytest (measured by QA on PostgreSQL 17 and 18: the slow-server legs from 0.5 s at pool 1 and 2 are the long ones), each with about 8 minutes of setup, against 60.
   resume-faults:
     if: >-
       github.event_name != 'pull_request' ||
@@ -601,7 +601,7 @@ jobs:
       fail-fast: false
       matrix:
         pg: ${{ fromJSON(github.event_name == 'pull_request' && '["18"]' || '["17","18"]') }}
-        part: ${{ fromJSON(github.event_name == 'pull_request' && '["outages", "slow-fast"]' || '["outages", "slow-fast", "slow-slow"]') }}
+        part: ${{ fromJSON(github.event_name == 'pull_request' && '["outages", "slow-fast"]' || '["outages", "slow-fast", "slow-pool12", "slow-high", "slow-1s-pool12"]') }}
     env:
       CI: 'true'
     steps:
@@ -639,10 +639,13 @@ jobs:
           # the long legs (marker resume_gate) run on the nightly schedule and by hand only
           marks="chaos"
           if [ "$GITHUB_EVENT_NAME" = pull_request ]; then marks="chaos and not resume_gate"; fi
+          # (a leg is named by its delay and pool in its id: [0.5-1] is 0.5 s per reply at pool 1; the zombie leg is named "slower_than_any_grace")
           case "${{ matrix.part }}" in
-            slow-fast) sel="slow and (0.2 or 0.5)" ;;
-            slow-slow) sel="slow and (0.8 or 1.0)" ;;
-            *) sel="not slow" ;;
+            slow-fast) sel="slow_but_healthy and (0.2-1 or 0.2-2 or 0.2-4 or 0.2-None or 0.5-4 or 0.5-None)" ;;
+            slow-pool12) sel="slow_but_healthy and (0.5-1 or 0.5-2 or 0.8-1 or 0.8-2)" ;;
+            slow-high) sel="slow_but_healthy and (0.8-4 or 0.8-None or 1.0-4 or 1.0-None)" ;;
+            slow-1s-pool12) sel="slow_but_healthy and (1.0-1 or 1.0-2)" ;;
+            *) sel="not slow_but_healthy" ;;
           esac
           args=(tests/integration/pg_runtime/test_resume_claim_pg_faults.py -m "$marks" -k "$sel" -p no:cacheprovider)
           python "$GITHUB_WORKSPACE/scripts/assert_no_skips.py" --collect "$RUNNER_TEMP/py-resume-faults.collected" "${args[@]}"
