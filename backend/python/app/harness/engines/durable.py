@@ -32,6 +32,7 @@ from app.agents.agent_loop.artifact_provenance import SANDBOX_TOOL_NAMES
 from app.agents.agent_loop.connected_sources import ConnectedSources
 from app.harness.activity import journals_commands
 from app.harness.approvals import engine_guarded, layer_ask_answers
+from app.harness.artifact_saves import with_save_review
 from app.harness.artifacts.events import EventPublicationLog, presented_event
 from app.harness.artifacts.registry_store import RegistryArtifactStore
 from app.harness.assembly.assembler import (
@@ -1079,7 +1080,8 @@ class PipesHubEngineAssembler:
                 sources_of=call_provenance, log=log,
                 late_rule=engine_late_rule(registry, lazy) if lazy is not None else None,
                 # WP83-FU-3: a page from an address only the org reaches is not public.
-                review=PageReview(reachability, log=log) if reachability is not None else None,
+                # A save that made a new artifact carries no content; any other save stays unknown.
+                review=with_save_review(PageReview(reachability, log=log) if reachability is not None else None),
             ),
             # C7.14: the same connector read asked again in this run is answered from the first answer.
             read_cache=RunReadCache(

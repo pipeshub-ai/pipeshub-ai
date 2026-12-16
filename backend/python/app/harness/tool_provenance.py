@@ -11,13 +11,15 @@ word:
 - a delegate: ``DELEGATE_RULE`` (unknown; a call that spawned a child run is the child's to say);
 - the platform's own tools: by what they return (``platform_rule``): records (their records ride the citation state),
   no record content, a result derived from the call's own arguments (``TAG_OUTPUT_DERIVED``), or, for a platform
-  tool none of those names (code a sandbox ran, the workspace), ``OPAQUE_RULE``.
+  tool none of those names (code a sandbox ran, the workspace), ``OPAQUE_RULE``;
+- saving an artifact: ``ARTIFACT_SAVE_RULE`` (unknown, unless the run's review saw a receipt of a new artifact).
 """
 
 from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
+from app.harness.artifact_saves import ARTIFACT_SAVE_RULE, is_save
 from app.harness.assembly.tool_sources import PLATFORM
 from app.harness.labels import derived_output, tool_kind
 from harness_core.provenance.rules import (
@@ -38,6 +40,8 @@ if TYPE_CHECKING:
 
 def platform_rule(name: str, tool_id: str) -> ProvenanceRule:
     """A platform tool's rule, from the release's own tables of what each tool returns."""
+    if is_save(name):
+        return ARTIFACT_SAVE_RULE
     match tool_kind(name):
         case "records":
             return RECORDS_RULE
