@@ -31,6 +31,7 @@ from app.services.graph_db.common.record_visibility import (
     is_readable_record,
 )
 from app.services.messaging.config import Topic
+from app.utils.not_indexed import READABLE_ON_REQUEST
 from app.utils.time_conversion import get_epoch_timestamp_in_ms
 
 if TYPE_CHECKING:
@@ -44,13 +45,8 @@ if TYPE_CHECKING:
 # Only a record whose content nobody has parsed, or whose parse is stuck or
 # failed, is worth asking for. The rest are final answers (password, file type,
 # empty, needs a model) or a deliberate skip.
-ELIGIBLE_STATUSES = frozenset({
-    ProgressStatus.NOT_STARTED.value,
-    ProgressStatus.QUEUED.value,
-    ProgressStatus.IN_PROGRESS.value,
-    ProgressStatus.AUTO_INDEX_OFF.value,
-    ProgressStatus.FAILED.value,
-})
+# One set with the not-indexed note, which tells the model such a record can be read.
+ELIGIBLE_STATUSES = READABLE_ON_REQUEST
 
 # The marker's final outcomes, as the status the not-indexed note describes.
 _TERMINAL_MARKERS = {

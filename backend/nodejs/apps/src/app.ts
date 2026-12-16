@@ -30,6 +30,12 @@ import {
   HEALTH_LIVE_PATH,
   livenessHandler,
 } from './modules/tokens_manager/routes/health-live.route';
+import {
+  HEALTH_READY_PATH,
+  createReadinessGate,
+  localServices,
+  readinessHandler,
+} from './modules/tokens_manager/routes/health-ready.route';
 import { HttpDrain, trackRequests } from './libs/services/http-drain';
 import { ConfigService } from './modules/tokens_manager/services/cm.service';
 import { createCodeGraphRouter } from './modules/enterprise_search/routes/code-graph.routes';
@@ -137,6 +143,7 @@ import { installOrgLifecycle } from './libs/org-lifecycle';
 import type { EditionContainers } from './libs/edition/edition-boot';
 import { setSeatGuard } from './libs/edition/seat-guard';
 import { setSignInGate } from './libs/edition/sign-in-gate';
+import { setStorageReplicaProblemReader } from './modules/storage/utils/replicas';
 import { NotificationContainer } from './modules/notification/container/notification.container';
 import { NotificationConsumer } from './modules/notification/service/notification.consumer';
 import { MailConsumer } from './modules/mail/services/mail.consumer';
@@ -154,11 +161,7 @@ import { DesktopProxySocketGateway } from './modules/desktop_proxy/socket/deskto
 import { DesktopProxyContainer } from './modules/desktop_proxy/container/desktop-proxy.container';
 import { createDesktopProxyRouter } from './modules/desktop_proxy/routes/desktop-proxy.routes';
 import { registerDesktopPresence } from './libs/services/desktop-presence.provider';
-import {
-  createInternalRouteGuard,
-  parseTrustedCidrs,
-  resolveInternalRouteMode,
-} from './libs/middlewares/internal-route-guard.middleware';
+import { createInternalRouteGuardFromEnv } from './libs/middlewares/internal-route-guard.middleware';
 import {
   createGlobalRateLimiter,
   createSlackEventsRateLimiter,
@@ -514,6 +517,8 @@ export class Application {
         );
       // TODO: Initialize Logger separately and not in token manager
 
+      // Before the storage container: its start-up replica check and /health must read the saved settings alike.
+      setStorageReplicaProblemReader(editionBoot.storageReplicaProblemReader);
       this.storageServiceContainer = await StorageContainer.initialize(
         configurationManagerConfig,
         appConfig,
@@ -862,25 +867,20 @@ export class Application {
     this.app.use(xssSanitizationMiddleware);
 
     // Before the rate limiter (which skips /internal/ paths) and every router.
-    // Default `log`; `deny` (any case) refuses public requests; an unknown value warns at boot.
-    this.app.use(
-      createInternalRouteGuard(
-        this.logger,
-        resolveInternalRouteMode(
-          process.env.INTERNAL_ROUTES_PUBLIC_ACCESS,
-          this.logger,
-        ),
-        parseTrustedCidrs(
-          process.env.INTERNAL_ROUTES_TRUSTED_CIDRS,
-          this.logger,
-        ),
-      ),
-    );
+    // `deny` (any case) refuses public requests, `log` records them; unset is `deny`;
+    // an unknown value warns at boot and denies.
+    this.app.use(createInternalRouteGuardFromEnv(this.logger, process.env));
 
     // Liveness: no I/O, no auth, and ahead of the rate limiter, so a probe is
     // never throttled and never waits on a store. Dependency state is on
     // /api/v1/health.
     this.app.get(HEALTH_LIVE_PATH, livenessHandler);
+    // Readiness: 503 until this pod's own Python services have each answered
+    // once, then 200 without asking again. Also ahead of the rate limiter.
+    this.app.get(
+      HEALTH_READY_PATH,
+      readinessHandler(createReadinessGate(localServices(appConfig))),
+    );
 
     // Global rate limiter - applies to all routes
     this.app.use(

@@ -2625,9 +2625,27 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
             str: Transaction ID (e.g., "123456789")
         """
         try:
-            return await self.http_client.begin_transaction(read, write)
+            # Every edge cleanup names the collections a build adds (``_get_all_edge_collections``), so the transaction must
+            # declare them or the statement fails ("unregistered collection used in transaction"). Only ones that exist:
+            # naming a missing collection fails the transaction at begin. None are added in a default build.
+            declared = await self._with_added(read, write)
+            try:
+                return await self.http_client.begin_transaction(*declared)
+            except Exception as error:
+                # An added collection that was seen and then dropped is named by the begin's error (1203, collection not found):
+                # forget what was seen, look again, and begin once more with the ones that still exist.
+                missing = [c for c in ADDED_EDGE_COLLECTIONS if c in str(error)] if "1203" in str(error) else []
+                if not missing:
+                    raise
+                self.__dict__.setdefault("_added_edge_collections_seen", set()).difference_update(missing)
+                return await self.http_client.begin_transaction(*await self._with_added(read, write))
         except Exception:
             raise
+
+    async def _with_added(self, read: list[str], write: list[str]) -> tuple[list[str], list[str]]:
+        """``read`` and ``write`` with the added edge collections that exist (a cleanup in the transaction names them all)."""
+        added = await self._existing_added_edge_collections()
+        return [*read, *(c for c in added if c not in read)], [*write, *(c for c in added if c not in write)]
 
     async def commit_transaction(self, transaction: str) -> None:
         """
@@ -4690,7 +4708,12 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
 
     @override
     async def compare_and_set_record_fields(
-        self, record_ids: list[str], content_rev: str, fields: dict[str, Any]
+        self,
+        record_ids: list[str],
+        content_rev: str,
+        fields: dict[str, Any],
+        *,
+        if_searchable: dict[str, Any] | None = None,
     ) -> list[str]:
         keys = [rid for rid in dict.fromkeys(record_ids) if rid]
         if not keys:
@@ -4709,6 +4732,9 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
         if patch != "{}":
             binds.update(status=status, now=get_epoch_timestamp_in_ms())
             written = f"MERGE(@fields, {patch})"
+        if if_searchable:
+            binds.update(if_searchable=if_searchable, searchable=ProgressStatus.COMPLETED.value)
+            written = f"MERGE({written}, doc.indexingStatus == @searchable ? @if_searchable : {{}})"
         rows = await self.http_client.execute_aql(
             f"""
             FOR doc IN @@collection

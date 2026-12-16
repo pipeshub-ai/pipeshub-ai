@@ -11,6 +11,7 @@ from app.agents.tools.factories.base import (
 )
 from app.config.redaction import REDACTED_PLACEHOLDER
 from app.modules.agents.qna.chat_state import ChatState
+from app.sources.client.config_error import ADMIN_FIX_AUTH_TYPE
 from app.sources.client.jira.jira import (
     JiraClient,
     JiraRESTClientViaApiKey,
@@ -159,9 +160,10 @@ class JiraDataCenterClientFactory(JiraClientFactory):
     ) -> JiraClient:
         auth_type = str(toolset_config.get("authType", "")).strip().upper()
         if auth_type not in self._SUPPORTED_AUTH_TYPES:
-            raise ValueError(
+            raise ToolsetMisconfiguredError(
                 "Jira Data Center toolset requires authType API_TOKEN (Personal Access "
-                f"Token) or BASIC_AUTH (username/password), got '{auth_type or 'missing'}'"
+                f"Token) or BASIC_AUTH (username/password), got '{auth_type or 'missing'}'",
+                fix=ADMIN_FIX_AUTH_TYPE,
             )
         return await super().create_client(
             config_service=config_service,

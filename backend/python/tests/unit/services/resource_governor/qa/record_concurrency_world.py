@@ -820,6 +820,8 @@ class PoolAdapter:
             k_hat=s["k_hat"],
             k_obs=s["k_obs"],
             unlanded=s["unlanded"],
+            # What the committed-memory ledger holds for the records admitted and not yet landed: here, each at the pool's ratio
+            outstanding_gb=s["unlanded"] * s["ws"] * max(s["k_hat"] or 1.0, s["k_obs"], 1.0),
             warm_unlanded=s["warm_unlanded"],
             registry_limit=s["pool"],
         )

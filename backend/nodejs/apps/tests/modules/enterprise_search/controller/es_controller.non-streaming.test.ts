@@ -9,6 +9,7 @@ import { HttpError } from '../../../../src/libs/errors/http.errors'
 import { Logger } from '../../../../src/libs/services/logger.service'
 import { logLevelFor } from '../../../../src/libs/utils/error.middleware.utils'
 import { ErrorMiddleware } from '../../../../src/libs/middlewares/error.middleware'
+import { captureLogRecords, inRequestContext, newRequestId, recordsOf } from '../../../helpers/log-capture'
 import { SERVICE_UNAVAILABLE_MESSAGE } from '../../../../src/libs/errors/backend-error'
 import { CHAT_ERROR_MESSAGES } from '../../../../src/modules/enterprise_search/utils/chat-error-messages'
 import { NOT_ALLOWED, NOT_ALLOWED_TEXT, notAllowed, withTestAdminRefusals } from '../helpers/admin-refusals'
@@ -434,7 +435,7 @@ describe('es_controller non-streaming chat routes', () => {
         })
 
         for (const [code, status, answered, message] of [
-          ['timeout', 504, 504, CHAT_ERROR_MESSAGES.unavailable],
+          ['timeout', 504, 504, CHAT_ERROR_MESSAGES.timedOut],
           ['needs_reconciliation', 409, 409, WORDS],
           ['unknown', 500, 502, CHAT_ERROR_MESSAGES.failed],
         ] as const) {
@@ -455,7 +456,7 @@ describe('es_controller non-streaming chat routes', () => {
           const body4xx = sent(r4xx.error()!)
 
           expect(body5xx.status).to.equal(502)
-          expect(body5xx.body.error.message).to.equal(CHAT_ERROR_MESSAGES.unavailable)
+          expect(body5xx.body.error.message).to.equal(CHAT_ERROR_MESSAGES.brieflyUnavailable)
           expect(JSON.stringify(body5xx.body)).to.not.include('10.0.0.7')
           expect(r5xx.conversation().failReason, 'kept in the saved conversation').to.equal(UPSTREAM)
           expect(body4xx).to.deep.include({ status: 429 })
@@ -465,8 +466,8 @@ describe('es_controller non-streaming chat routes', () => {
         it('only an error answer is saved: another answer sent with an error status takes the failure path', async () => {
           const r = await run(flow, (ai) => ai.reply(exactPath(flow.aiPath), 502, answer('A half-written answer.')))
 
-          expect(r.error()).to.include({ statusCode: 502, message: CHAT_ERROR_MESSAGES.unavailable })
-          expect(r.messages().at(-1)).to.include({ messageType: 'error', content: CHAT_ERROR_MESSAGES.unavailable })
+          expect(r.error()).to.include({ statusCode: 502, message: CHAT_ERROR_MESSAGES.brieflyUnavailable })
+          expect(r.messages().at(-1)).to.include({ messageType: 'error', content: CHAT_ERROR_MESSAGES.brieflyUnavailable })
         })
 
         it('whose save fails is the save-failed 500, not the model status', async () => {
@@ -482,6 +483,28 @@ describe('es_controller non-streaming chat routes', () => {
 
           expect(r.error()).to.include({ statusCode: 500, message: CHAT_ERROR_MESSAGES.saveFailed })
         })
+      })
+
+      it('answers 503 and saves unavailable when opening the connection times out', async () => {
+        const connectTimeout = Object.assign(new TypeError('fetch failed'), {
+          cause: Object.assign(new Error('Connect Timeout Error'), { code: 'UND_ERR_CONNECT_TIMEOUT' }),
+        })
+        const r = await run(flow, (ai) => ai.failNetwork(exactPath(flow.aiPath), connectTimeout))
+
+        expect(r.error()).to.include({ statusCode: 503, message: SERVICE_UNAVAILABLE_MESSAGE })
+        expect(r.conversation().status).to.equal('Failed')
+        expect(r.conversation().failReason).to.equal(CHAT_ERROR_MESSAGES.unavailable)
+        expect(r.conversation().conversationErrors?.at(-1)?.errorType).to.equal('internal_error')
+      })
+
+      it('answers 503 and saves interrupted when the connection stalls with ETIMEDOUT', async () => {
+        const stalled = Object.assign(new TypeError('fetch failed'), { cause: { code: 'ETIMEDOUT' } })
+        const r = await run(flow, (ai) => ai.failNetwork(exactPath(flow.aiPath), stalled))
+
+        expect(r.error()).to.include({ statusCode: 503, message: SERVICE_UNAVAILABLE_MESSAGE })
+        expect(r.conversation().status).to.equal('Failed')
+        expect(r.conversation().failReason).to.equal(CHAT_ERROR_MESSAGES.interrupted)
+        expect(r.conversation().conversationErrors?.at(-1)?.errorType).to.equal('internal_error')
       })
 
       it('does not retry an unreachable AI backend, and says the service is unavailable', async () => {
@@ -505,6 +528,25 @@ describe('es_controller non-streaming chat routes', () => {
         expect(r.ai.calls).to.have.length(1)
         expect(r.ai.signals[0]?.aborted, 'the Python run must not outlive its caller').to.equal(true)
         expect(r.conversation().status).to.equal('Failed')
+      })
+
+      it('logs a client that left as cancelled, not as a server error, and passes no error on', async () => {
+        const records = captureLogRecords()
+        const requestId = newRequestId('non-stream-client-left')
+        const r = inRequestContext(requestId, () => start(flow, (ai) => ai.stall(exactPath(flow.aiPath))))
+        while (r.ai.calls.length === 0) await new Promise((resolve) => setImmediate(resolve))
+
+        r.res.disconnect()
+        await r.done
+
+        const mine = recordsOf(records, requestId)
+        const levelOf = (message: string) => mine.find((record) => record.message === message)?.level
+        expect(mine.filter((record) => String(record.level) === 'error'), 'nothing is logged as an error').to.deep.equal([])
+        expect(levelOf('AI backend call failed')).to.equal('info')
+        expect(levelOf('Non-streaming chat turn failed')).to.equal('info')
+        expect(r.next.called, 'nobody is waiting for an error response').to.equal(false)
+        expect(r.conversation().status).to.equal('Failed')
+        expect(r.conversation().failReason).to.equal(CHAT_ERROR_MESSAGES.interrupted)
       })
 
       it('makes no AI call when its client disconnected while the turn was set up', async () => {

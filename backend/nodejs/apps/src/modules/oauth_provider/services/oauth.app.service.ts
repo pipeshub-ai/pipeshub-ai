@@ -51,6 +51,13 @@ import {
 
 const CLIENT_SECRET_LENGTH = 32;
 
+// RFC 6749 §4.4: the client credentials grant MUST only be used by confidential clients.
+const CLIENT_CREDENTIALS_PUBLIC_CLIENT_MESSAGE =
+  'client_credentials is only allowed for confidential clients: a public client cannot keep a secret.';
+// An app saved without the flag is confidential, the schema's default.
+const isPublicClient = (app: { isConfidential?: boolean }): boolean =>
+  app.isConfidential === false;
+
 /** Token lifetimes, in seconds, of a dynamically registered client. */
 export const DYNAMIC_ACCESS_TOKEN_LIFETIME = 3600;
 export const DYNAMIC_REFRESH_TOKEN_LIFETIME = 2592000;
@@ -208,6 +215,12 @@ export class OAuthAppService {
       OAuthGrantType.REFRESH_TOKEN,
     ];
     this.validateGrantTypes(allowedGrantTypes);
+    if (
+      isPublicClient(data) &&
+      allowedGrantTypes.includes(OAuthGrantType.CLIENT_CREDENTIALS)
+    ) {
+      throw new BadRequestError(CLIENT_CREDENTIALS_PUBLIC_CLIENT_MESSAGE);
+    }
 
     // An app that allows client_credentials gets tokens with no person in
     // them. Without a service account to act as, it falls back to whoever
@@ -722,6 +735,11 @@ export class OAuthAppService {
         throw new ForbiddenError(ADMIN_ACCESS_REQUIRED_MESSAGE);
       }
 
+      // A public app that already has the grant predates this rule and keeps it, like an unbound one above.
+      if (gainingClientCredentials && isPublicClient(app)) {
+        throw new BadRequestError(CLIENT_CREDENTIALS_PUBLIC_CLIENT_MESSAGE);
+      }
+
       if (gainingClientCredentials && !app.tokenIdentityUserId) {
         throw new BadRequestError(
           'Point this application at a service account before allowing ' +
@@ -1001,14 +1019,19 @@ export class OAuthAppService {
       orgId,
       userId,
       appId,
-      {
-        clientSecretEncrypted: this.encryptionService.encrypt(clientSecret),
-      },
+      { clientSecretEncrypted: this.encryptionService.encrypt(clientSecret) },
     );
 
     if (!app) {
       throw new NotFoundError('OAuth app not found');
     }
+
+    // Tokens issued under the old secret must not outlive it. A failed revocation keeps
+    // the new secret: putting the old one back would revive it, and a concurrent rotation
+    // could restore a secret that was already replaced. The caller gets an error and
+    // rotates again, which revokes again; a token minted while this ran is caught by the
+    // secret recheck in generateTokens.
+    await this.oauthTokenService.revokeAllTokensForApp(app.clientId);
 
     this.logger.info('OAuth app secret regenerated', {
       app_id: app._id,

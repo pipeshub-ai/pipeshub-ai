@@ -438,9 +438,14 @@ def test_ls17_the_policy_records_the_2026_10_04_approval_without_widening_the_li
     entries = [e for engine in POLICY["reviewed"].values() for e in engine.values()]
     entries += list(POLICY["reviewed_shared"].values())
     entries += [m for versions in POLICY["reviewed_markers"].values() for ms in versions.values() for m in ms]
-    assert len(entries) == 12 + 2 + 22 + 1 + 4 + 10 + 1
+    assert len(entries) == 12 + 2 + 22 + 1 + 3 + 10 + 1
     first = [e for e in entries if e["approval"]["date"] == "2026-10-04"]
-    assert len(first) == 12 + 2 + 22 + 1 and all(e["approval"]["ref"] == "D29 legal review, item 4c.4" for e in first)
+    assert len(first) == 12 + 2 + 22 + 1 - 9 and all(e["approval"]["ref"] == "D29 legal review, item 4c.4" for e in first)
+    # The 2026-12-12 approval moves Pillow and the eight libraries its wheel bundles from 12.3.0 to 13.0.0, and nothing else.
+    pillow = {k: e for k, e in POLICY["reviewed_shared"].items() if e["approval"]["date"] == "2026-12-12"}
+    libs = ("freetype", "harfbuzz", "libbsd", "libjpeg-turbo", "libmd", "libpng16", "libtiff", "libxcb")
+    assert set(pillow) == {"pillow@13.0.0"} | {f"{lib}@pillow.libs" for lib in libs}
+    assert all(e.get("bundled_in", ["pillow@13.0.0"]) == ["pillow@13.0.0"] for e in pillow.values())
     # SKILLPACKS: the 2026-10-30 approvals cover exactly what scipy, the Node office libraries and the pdf and pptx
     # packs' libraries bring that the lists do not pass.
     # WP-78: the recorded 2026-11-03 approval of the Goose licences is the one later engine entry (LS-21).
@@ -448,7 +453,7 @@ def test_ls17_the_policy_records_the_2026_10_04_approval_without_widening_the_li
         "ansi_colours@1.2.3"
     ]
     later = {k: e for k, e in POLICY["reviewed_shared"].items() if e["approval"]["date"] == "2026-10-30"}
-    assert set(later) == SCIPY_GCC | {"buffers@0.1.1"} | PDF_PACKS
+    assert set(later) == SCIPY_GCC | PDF_PACKS
     assert all("SKILLPACKS" in e["approval"]["ref"] for e in later.values())
     assert all(e.get("bundled_in") == ["scipy@1.18.1"] for k, e in later.items() if k.endswith("scipy.libs"))
     assert all(e.get("bundled_in") == ["pypdfium2@5.14.0"] for k, e in later.items() if "pypdfium2" in k)
@@ -458,7 +463,7 @@ def test_ls18_a_shared_approval_holds_in_every_engines_scan_and_an_engines_own_e
     """SKILLPACKS: the runtime layer is one component set in every engine image, so its approvals are too."""
     for engine in ("opencode", "codex", "claude_code", "acp-gemini"):
         allow = scan.Allowlist.load(scan.DEFAULT_ALLOWLIST, engine)
-        assert {"matplotlib@3.11.2", "libgfortran@numpy.libs", "buffers@0.1.1"} <= set(allow.reviewed), engine
+        assert {"matplotlib@3.11.2", "libgfortran@numpy.libs", "libgcc_s@scipy.libs"} <= set(allow.reviewed), engine
     assert "poe-oauth@0.0.8" not in scan.Allowlist.load(scan.DEFAULT_ALLOWLIST, "codex").reviewed
     policy = tmp_path / "policy.json"
     own = {"licence": "GPL-2.0-only", "approval": {"by": "x", "date": "2026-10-30", "ref": "y"}}
@@ -485,8 +490,8 @@ def test_ls18_an_npm_bundle_engine_is_scanned_only_as_an_image_layer(tmp_path: P
 def test_ls17_the_tools_layer_manifest_passes_and_an_upgrade_does_not(tmp_path: Path) -> None:
     components = json.loads(TOOLS_MANIFEST.read_text())["components"]
     report = _layer(tmp_path, {"x": b"x"}, components)
-    assert (report.verdict, report.blocked, report.packages) == ("pass_with_notices", [], 320)
-    assert sum(1 for n in report.notices if "approval" in n) == 22 + 4 + 10
+    assert (report.verdict, report.blocked, report.packages) == ("pass_with_notices", [], 221)
+    assert sum(1 for n in report.notices if "approval" in n) == 22 + 3 + 10
     bumped = [{**c, "version": "12.4.0"} if c["name"] == "pillow" else c for c in components]
     blocked = {b["package"] for b in _layer(tmp_path, {"x": b"x"}, bumped).blocked}
     assert "pillow@12.4.0" in blocked

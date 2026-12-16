@@ -32,6 +32,45 @@ async def test_versions_without_a_live_owner_go_once_old_enough() -> None:
     assert result.cursor == {"org": "org-a", "phase": CANDIDATES, "after": None}
 
 
+async def test_an_orphan_takes_the_files_only_it_names(skill_blobs) -> None:
+    graph = _graph()
+    gone, shared, live, fresh = [await skill_blobs.put("org-a", "k", n, n.encode(), "text/plain") for n in ("gone", "shared", "live", "fresh")]
+    graph.docs[VERSIONS]["gone_v1"]["resourceDocIds"] = [gone, shared]
+    graph.docs[VERSIONS]["gone_fresh"]["resourceDocIds"] = [shared, fresh]
+    graph.docs[VERSIONS]["earlier_v1"]["resourceDocIds"] = [live]
+    graph.docs[SKILLS]["s-live"]["resourceDocIds"] = [live]
+
+    result = await SkillOrphansTask().run_batch(make_ctx(graph))
+
+    assert result.deleted == 2 and not graph.has(VERSIONS, "gone_v1")
+    # Only gone_v1's own file goes: one a kept version or the live skill names stays.
+    assert sorted(skill_blobs.documents.values()) == [b"fresh", b"live", b"shared"]
+
+
+async def test_a_skill_whose_files_are_still_moving_out_of_the_graph_waits_for_a_later_pass(skill_blobs) -> None:
+    """The move may hand a kept version a file an orphan names: purging on what the janitor read could take it."""
+    graph = _graph()
+    graph.docs[VERSIONS]["gone_v1"]["resourceDocIds"] = [await skill_blobs.put("org-a", "k", "a", b"a", "text/plain")]
+    graph.docs[VERSIONS]["gone_fresh"].update(resourcePaths=["a.md"], resourceContents=["a"])
+
+    result = await SkillOrphansTask().run_batch(make_ctx(graph))
+
+    assert graph.has(VERSIONS, "gone_v1") and skill_blobs.documents, "the moving skill is left whole"
+    assert result.deleted == 1 and not graph.has(VERSIONS, "earlier_v1"), "another skill's orphan still goes"
+
+
+async def test_a_failed_purge_keeps_the_versions_for_the_next_pass(skill_blobs) -> None:
+    from unittest.mock import AsyncMock, patch
+
+    graph = _graph()
+    graph.docs[VERSIONS]["gone_v1"]["resourceDocIds"] = [await skill_blobs.put("org-a", "k", "a", b"a", "text/plain")]
+
+    with patch.object(skill_blobs, "purge", AsyncMock(side_effect=RuntimeError("storage down"))):
+        result = await SkillOrphansTask().run_batch(make_ctx(graph))
+
+    assert result.deleted == 0 and graph.has(VERSIONS, "gone_v1") and graph.has(VERSIONS, "earlier_v1")
+
+
 async def test_dry_run_deletes_nothing() -> None:
     graph = _graph()
 

@@ -17,6 +17,11 @@ from typing import TYPE_CHECKING, Any, TypeVar
 
 from app.core.org_context import spawn_detached
 from app.services.resource_governor import shape_scan
+from app.services.resource_governor.committed_memory import (
+    CommittedMemory,
+    ReservationLedger,
+    committed_declared_gb,
+)
 from app.services.resource_governor.container_link import auto_inputs as _auto_inputs
 from app.services.resource_governor.download_ahead import (
     HEAVY_DOWNLOAD_AHEAD,
@@ -86,7 +91,10 @@ from app.services.resource_governor.policy import (
     resolve_ceilings,
     resolve_heavy_working_set,
     split_ceilings,
+    start_limits,
     start_rate_limiter_params,
+    start_state,
+    startup_brake,
     warm_start_limits,
 )
 from app.services.resource_governor.probe import (
@@ -115,7 +123,7 @@ from app.services.resource_governor.yield_signal import YieldState
 
 if TYPE_CHECKING:
     import logging
-    from collections.abc import Awaitable, Callable, Iterator
+    from collections.abc import Awaitable, Callable, Iterator, Mapping
     from collections.abc import Set as AbstractSet
     from pathlib import Path
 
@@ -129,6 +137,10 @@ _T = TypeVar("_T")
 # runs parse work (Docling conversions, asyncio.to_thread offloads), and a
 # liveness probe must not queue behind it. Threads start on first use.
 _HEALTH_EXECUTOR = ThreadPoolExecutor(max_workers=2, thread_name_prefix="health-stats")
+
+
+#: Memory-only looks taken before the first full sample, at 1/3 and 2/3 of its delay.
+STARTUP_BRAKE_STEPS = 2
 
 
 async def run_for_health(fn: Callable[..., _T], *args: object) -> _T:
@@ -253,10 +265,21 @@ class ResourceGovernor:
             )
 
         self._state_lock = threading.Lock()
-        self._registry = LimitRegistry(warm_start_limits(self._ceilings))
-        self._state = ControllerState.initial()
+        # The limits a pool had before a start-up look lowered it; the first full sample decides from these (under _state_lock), except a
+        # heavy-parse pool a memory incident was reported for: that saved limit is discarded (newer evidence wins).
+        self._before_looks: dict[Pool, int] = {}
+        # Where the pools begin: the warm start, or narrower when this process starts already at the soft memory line.
+        self._start_limits = start_limits(initial_snapshot, self._ceilings, self._worker_count, self._policy_working_set())
+        if self._start_limits != warm_start_limits(self._ceilings):
+            self._logger.warning(
+                "ResourceGovernor: starting at mem_pressure=%s (soft line %.0f%%); pools begin at %s instead of the warm start, and widen only as pressure stays under the soft line",
+                _fmt_ratio(initial_snapshot.mem_pressure_raw), MEM_SOFT * 100,
+                ", ".join(f"{pool.value}={self._start_limits.get(pool)}" for pool in Pool),
+            )
+        self._registry = LimitRegistry(self._start_limits)
+        self._state = start_state(self._start_limits, warm_start_limits(self._ceilings))
         self._container = (
-            auto.link(container_fleet, self._ceilings, self._logger) if auto is not None and not remote_parse_slots else None
+            auto.link(container_fleet, self._ceilings, self._logger, initial_snapshot, self._policy_working_set()) if auto is not None and not remote_parse_slots else None
         )
 
         # Adaptive record concurrency (``None`` sources: static limits, exactly what the policy alone sets). The tick raises the index
@@ -265,9 +288,12 @@ class ResourceGovernor:
         self._shared_bound: dict[Pool, int] = {}  # per index pool: the limit the shared ramp last gave this process (auto profile only)
         self._policy_read: PolicyRead | None = None
         self._incident_pending = False
+        # What admitted records are still to add to the reading: every gate reserves into it, the record tick reads it.
+        self._committed: CommittedMemory = ReservationLedger(committed_declared_gb(), worker_count=self._worker_count)
+        self._committed.observe(initial_snapshot, self._clock())  # what the cgroup holds before any record of this process, and the room admission starts from
         if record_sources is not None:
-            warm = warm_start_limits(self._ceilings)
-            self._record = RecordTick(record_sources, memory=record_memory, configs={
+            warm = self._start_limits
+            self._record = RecordTick(record_sources, memory=record_memory, committed=self._committed, configs={
                 pool: PoolConfig(
                     initial=warm.get(pool),
                     floor=pressure_floor(pool, ceiling_for(pool, self._ceilings), self._worker_count),
@@ -310,6 +336,8 @@ class ResourceGovernor:
         # Threads waiting on the shared heavy-parse slots (slot_wait()).
         self._slot_waiting = 0
         self._slot_wait_lock = threading.Lock()
+        # Readers of how long the oldest queued event has waited (see ``add_waiting_source``).
+        self._waiting_sources: list[Callable[[], Mapping[str, Any]]] = []
 
         # Records too big for the count limits reserve their memory here.
         self.memory_budget = MemoryBudget()
@@ -427,6 +455,8 @@ class ResourceGovernor:
                 rate_limiter=self._rate_limiters.get(pool),
                 clock=self._clock,
                 warm_start=self._warm_start(pool),
+                committed=self._committed,
+                floor=pressure_floor(pool, ceiling_for(pool, self._ceilings), self._worker_count) if pool in RECORD_POOLS else 0,
             )
             self._gates[pool] = created
             return created
@@ -435,7 +465,7 @@ class ResourceGovernor:
         """How many of an index pool's first permits are warm-start permits (the record controller waits for them to land); none for any other pool or without record control."""
         if self._record is None or pool not in RECORD_POOLS:
             return 0
-        return warm_start_limits(self._ceilings).get(pool)
+        return self._start_limits.get(pool)
 
     @property
     def ceilings(self) -> Ceilings:
@@ -507,6 +537,28 @@ class ResourceGovernor:
             with self._slot_wait_lock:
                 self._slot_waiting -= 1
 
+    def add_waiting_source(self, source: Callable[[], Mapping[str, Any]]) -> None:
+        """Register a reader of how long the oldest event this process owes work on has waited.
+
+        ``source`` returns ``{"oldest_not_started_s": seconds or None, ...}`` and must not block: it
+        is called from ``stats()``, which the health endpoint and the load signal read. Read-only:
+        nothing here changes a limit or an admission.
+        """
+        if source not in self._waiting_sources:
+            self._waiting_sources.append(source)
+
+    def _waiting_stats(self) -> dict[str, Any]:
+        """The ``waiting`` block of ``stats()``: the oldest of every source's age. Empty with no source."""
+        oldest: float | None = None
+        for source in list(self._waiting_sources):
+            try:
+                age = source().get("oldest_not_started_s")
+            except Exception:
+                continue  # a reader that fails shows nothing; it cannot fail the health read
+            if isinstance(age, (int, float)) and not isinstance(age, bool) and (oldest is None or age > oldest):
+                oldest = float(age)
+        return {"oldest_not_started_s": oldest}
+
     @property
     def heavy_working_set(self) -> HeavyWorkingSet:
         """The working set a heavy permit assumes as of the last sample, and where it came from."""
@@ -561,8 +613,29 @@ class ResourceGovernor:
         shape_scan.governor_started()
         ticks = spawn_detached(self._run_record_ticks(), name="record-ticks") if self._record is not None else None
         try:
+            first = True
             while self._running:
                 delay = self._sample_interval + self._rng() * self._jitter
+                if first and self._container is None:
+                    # Before the first full sample the limits are the start limits and nothing looks at memory for a
+                    # whole interval. Look at one third and two thirds of it, memory rules only (``startup_brake``): the
+                    # full sample then sees the interval's demand and state as it always did.
+                    for _ in range(STARTUP_BRAKE_STEPS):
+                        await self._sleep(delay / (STARTUP_BRAKE_STEPS + 1))
+                        if not self._running:
+                            break
+                        try:
+                            await self._startup_brake_once()
+                        except asyncio.CancelledError:
+                            raise
+                        except Exception as exc:
+                            from app.utils.error_class import (
+                                log_failure,  # imported here: the lane child processes import this module and must print nothing
+                            )
+
+                            log_failure(self._logger, "governor.startup_look", exc, include_error_text=False, note="keeping previous limits")
+                    delay /= STARTUP_BRAKE_STEPS + 1
+                first = False
                 await self._sleep(delay)
                 if not self._running:
                     break
@@ -736,11 +809,52 @@ class ResourceGovernor:
             return None
         return int(limit), int(self._idle_bytes)
 
+    def _observe_committed(self, snapshot: ResourceSnapshot, now: float) -> None:
+        """Hand the ledger a reading, and wake the gates: it may have opened room for a record the ledger refused."""
+        self._committed.observe(snapshot, now)
+        with self._gates_lock:
+            gates = list(self._gates.values())
+        for gate in gates:
+            gate.wake()
+
+    async def _startup_brake_once(self) -> None:
+        """One look before the first full sample: shrink by the memory rules alone (``policy.startup_brake``).
+
+        The look only lowers the registry. The limits the pools had before it are kept, and the first full sample decides
+        from them as if no look had happened, so the looks hold new admissions down for a third of an interval or two and
+        change what the policy decides afterwards in one case only: ``report_memory_incident`` for the heavy-parse pool
+        discards that pool's saved limit (the incident is newer evidence than the limit it had before the looks), so the
+        first full sample decides that pool from the registry's limit: the look's if it is lower, else the incident's.
+        """
+        now = self._clock()
+        # A peek commits nothing (no CPU counter, no baseline calibration): the first full sample reads exactly what it would have without the looks.
+        peek = getattr(self._probe, "peek", None) or self._probe.snapshot
+        snapshot = await asyncio.to_thread(peek)
+        self._observe_committed(snapshot, now)
+        changed: list[tuple[Pool, int, int]] = []
+        with self._state_lock:
+            current = self._registry.snapshot()
+            braked = startup_brake(
+                current, snapshot, self._ceilings, now, self._sample_interval, self._worker_count, self._policy_working_set(),
+            )
+            for pool in Pool:
+                if self._registry.set(pool, braked.get(pool)):
+                    self._before_looks.setdefault(pool, current.get(pool))
+                    changed.append((pool, current.get(pool), braked.get(pool)))
+        if changed:
+            self._logger.info(
+                "ResourceGovernor limits changed: %s (mem_pressure=%s start-up look, source=%s)",
+                ", ".join(f"{pool.value}:{old}->{new}" for pool, old, new in changed),
+                _fmt_ratio(snapshot.mem_pressure_raw),
+                snapshot.source,
+            )
+
     async def _sample_once(self) -> None:
         now = self._clock()
         snapshot = await asyncio.to_thread(self._probe.snapshot)
         self.memory_budget.limit = free_memory_share_bytes(snapshot, self._worker_count)
         self._note_idle(snapshot)
+        self._observe_committed(snapshot, now)
         lanes = self._lanes
         if lanes is not None:
             try:
@@ -761,6 +875,9 @@ class ResourceGovernor:
         with self._state_lock:
             state_at_start = self._state
             current = self._registry.snapshot()
+            if self._before_looks:
+                current = Limits(values={p: self._before_looks.get(p, current.get(p)) for p in Pool})
+                self._before_looks = {}
             handled = self._record.take_throttle_ownership() if self._record is not None else frozenset()
             new_limits, new_state = next_limits(
                 current=current,
@@ -1024,7 +1141,8 @@ class ResourceGovernor:
             self._incident_pending = True  # the next record tick cuts the index pools it owns
             floor = floor_for(Pool.HEAVY_PARSE, self._ceilings.heavy)
             current = self._registry.get(Pool.HEAVY_PARSE)
-            self._registry.set(Pool.HEAVY_PARSE, max(floor, current // 2))
+            self._before_looks.pop(Pool.HEAVY_PARSE, None)  # newer evidence wins: what the pool had before the looks is older than this incident
+            self._registry.set(Pool.HEAVY_PARSE, min(current, max(floor, current // 2)))  # an incident never raises a pool a hot start put below its floor
             before = self._state
             self._state = self._state.with_update(Pool.HEAVY_PARSE, replace(
                 self._state.get(Pool.HEAVY_PARSE),
@@ -1227,6 +1345,7 @@ class ResourceGovernor:
             },
             **({"capacity": self._container.stats()} if self._container is not None else {}),
             "records": self._record_stats(),
+            **({"waiting": self._waiting_stats()} if self._waiting_sources else {}),
         }
 
     def _record_stats(self) -> dict[str, Any]:

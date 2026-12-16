@@ -9,6 +9,7 @@ import { ProjectServiceAccessAdapter } from '../../../src/modules/projects/servi
 import { ProjectService } from '../../../src/modules/projects/services/project.service';
 import { matchesFilter } from '../enterprise_search/controller/chat-test-harness';
 import { itAsOrg } from '../../helpers/request-org-context';
+import { validationErrorOf } from '../../helpers/validation-error';
 
 const oid = () => new mongoose.Types.ObjectId();
 const ORG = oid();
@@ -151,16 +152,15 @@ describe('projects behind IProjectAccessPort', () => {
 
   describe('project member schema', () => {
     const base = { orgId: ORG, userId: OWNER, name: 'p' };
-    // eslint-disable-next-line @typescript-eslint/no-deprecated -- the schema check alone, synchronously
-    const validate = (member: Row) => new Project({ ...base, members: [{ addedBy: OWNER, ...member }] }).validateSync();
+    const validate = (member: Row) => validationErrorOf(new Project({ ...base, members: [{ addedBy: OWNER, ...member }] }));
 
-    it('accepts a team row with an ObjectId principalId', () => {
-      expect(validate({ principalType: 'team', principalId: TEAM_A, role: 'viewer' })).to.equal(undefined);
+    it('accepts a team row with an ObjectId principalId', async () => {
+      expect(await validate({ principalType: 'team', principalId: TEAM_A, role: 'viewer' })).to.equal(undefined);
     });
 
-    it('rejects a user or team row without principalId', () => {
-      expect(validate({ principalType: 'user', role: 'viewer' })).to.not.equal(undefined);
-      expect(validate({ principalType: 'team', role: 'viewer' })).to.not.equal(undefined);
+    it('rejects a user or team row without principalId', async () => {
+      expect(await validate({ principalType: 'user', role: 'viewer' })).to.not.equal(undefined);
+      expect(await validate({ principalType: 'team', role: 'viewer' })).to.not.equal(undefined);
     });
   });
 });

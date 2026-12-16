@@ -22,7 +22,8 @@ from test_netpol import notes
 from test_node_logging import CHART
 from test_security_profile import DEFAULT, containers, render, workload
 
-PARSING = ["--set", "parsing.enabled=true"]
+# The guard mode is stated: an empty one is deny, which needs the pod network listed.
+PARSING = ["--set", "parsing.enabled=true", "--set", "config.internalRoutesPublicAccess=log"]
 WITHOUT = ["--set", "image.capabilities=sandbox-broker\\,secret-key-file\\,agent-harness"]
 WITH = ["--set", "image.capabilities=sandbox-broker\\,live-probes"]
 LEGACY = ["--set", "image.capabilities=none"]

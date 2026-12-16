@@ -715,6 +715,7 @@
         "backend/nodejs/apps/tests/modules/agent-harness/legacy-header.bench.ts",
         "backend/nodejs/apps/tests/modules/control-plane/me-capabilities.http.test.ts",
         "backend/nodejs/apps/tests/modules/control-plane/routing.test.ts",
+        "backend/nodejs/apps/tests/modules/agent-harness/group-chat-first-turn-routing.test.ts",
         "backend/python/tests/unit/harness/test_qa8_routing_vectors.py",
         "backend/nodejs/apps/tests/modules/agent-harness/session-controller.test.ts",
         "backend/nodejs/apps/tests/modules/agent-harness/session-routes.test.ts",
@@ -1514,6 +1515,7 @@
         "backend/python/tests/unit/harness_core/gateway/fixtures/codex_responses_request.json",
         "backend/python/harness_core/gateway/priority_gate.py",
         "backend/python/harness_core/gateway/cut_calls.py",
+        "backend/python/harness_core/gateway/usage.py",
         "backend/python/app/harness/provider_gate.py",
         "backend/python/app/harness/run_chat_model.py",
         "backend/python/app/harness/run_image_model.py",
@@ -1559,6 +1561,7 @@
         "backend/python/tests/unit/harness/test_r11_meter_interactions.py",
         "backend/python/tests/unit/harness/test_wp61_live_class.py",
         "backend/python/tests/unit/harness/test_wp61_provider_gate_scope.py",
+        "backend/python/tests/unit/harness/test_model_gateway_usage_port.py",
         "backend/python/tests/unit/harness/test_wp56_shared_key_fairness.py",
         "backend/python/tests/unit/harness_core/gateway/test_wp56_parallel_fallback.py",
         "backend/python/tests/unit/harness_core/gateway/test_wp66_honest_meter.py",
@@ -3693,6 +3696,7 @@
         "backend/python/harness_core/lazy_exports.py"
       ],
       "tests": [
+        "backend/nodejs/apps/tests/modules/agent-harness/harness-mongo-connect.test.ts",
         "backend/python/tests/unit/harness_core/test_manual_clock.py",
         "backend/python/tests/unit/harness_core/test_virtual_time.py",
         "backend/python/tests/unit/harness_core/test_scripted_model.py",

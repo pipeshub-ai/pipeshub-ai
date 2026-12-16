@@ -190,6 +190,7 @@
     "sandboxWait": "Warten auf eine freie Sandbox…",
     "engineVersionWait": "Pausiert: wartet auf eine kompatible Version der Coding-Engine…",
     "storeWait": "Der Dateispeicher antwortet nicht; die Aufgabe geht weiter, sobald er wieder da ist…",
+    "capabilityWait": "Warten, bis eine verbundene App oder ein Tool dieses Agenten wieder verfügbar ist…",
     "remoteImageBlocked": "Externes Bild nicht geladen",
     "remoteImageFrom": "von {{host}}",
     "remoteImageLoad": "Bild laden",
@@ -407,8 +408,7 @@
     "inboxUnread": "Posteingang, {{count}} ungelesen",
     "inboxTooltip": "Posteingang: was passiert ist und was Ihre Aufmerksamkeit braucht",
     "home": "Startseite",
-    "needsYou": "Braucht dich",
-    "jobs": "Jobs",
+    "tasks": "Aufgaben",
     "jobsWorkingAria_one": "{{count}} Job läuft",
     "jobsWorkingAria_other": "{{count}} Jobs laufen"
   },
@@ -489,7 +489,8 @@
       "titleAgent": "{{name}} hat einen Agenten-Chat mit Ihnen geteilt",
       "body": "Sie können „{{chat}}“ jetzt öffnen.",
       "bodyNoTitle": "Sie können ihn jetzt unter „{{place}}“ öffnen.",
-      "someone": "Ein Kollege"
+      "someone": "Ein Kollege",
+      "open": "Chat öffnen"
     },
     "loadFailed": "Benachrichtigungen konnten nicht geladen werden",
     "updateFailed": "Benachrichtigung konnte nicht aktualisiert werden",
@@ -3043,9 +3044,9 @@
         "descriptionLabel": "Beschreibung",
         "descriptionPlaceholder": "Kurze Beschreibung dieser Anwendung",
         "grantTypesHeading": "Grant-Typen",
-        "grantAuthorizationCode": "Authorization code",
-        "grantRefreshToken": "Refresh token",
-        "grantClientCredentials": "Client credentials",
+        "grantAuthorizationCode": "Autorisierungscode",
+        "grantRefreshToken": "Refresh-Token",
+        "grantClientCredentials": "Client-Anmeldedaten",
         "redirectHeading": "Redirect-URI",
         "redirectHelper": "Mindestens eine Callback-URL ist erforderlich. In Produktion ist HTTPS erforderlich.",
         "redirectPlaceholder": "https://ihreapp.de/callback",
@@ -3393,7 +3394,7 @@
           "CAPS_TOO_LOW": "Die lokalen Modellserver sind für diesen Modus zu klein.",
           "SETTINGS_LOCKED": "Die KI-Modelleinstellungen dieses Arbeitsbereichs werden an anderer Stelle verwaltet und sind hier schreibgeschützt.",
           "PRIVATE_ENDPOINTS_BLOCKED": "Die Endpunktrichtlinie für Modelle blockiert private Netzwerkadressen.",
-          "BELOW_DEPLOYMENT_FLOOR": "Diese Bereitstellung ist auf einen privaten Modus festgelegt, daher kann dieser Modus nicht gewählt werden."
+          "BELOW_DEPLOYMENT_FLOOR": "Dieser Server wurde so installiert, dass er einen privaten Modus verlangt, daher können Cloud-Modelle hier nicht gewählt werden. Nur wer den Server betreibt, kann das ändern."
         },
         "liveness": {
           "live": "Sofort",
@@ -3410,7 +3411,7 @@
         "errors": {
           "AI_MODE_NOT_AVAILABLE": "Private Modi sind für diese Bereitstellung nicht aktiviert.",
           "AI_MODE_CONTRACT_MISMATCH": "Die Moduseinstellungen des Servers haben sich geändert. Laden Sie die Seite neu und versuchen Sie es erneut.",
-          "AI_MODE_BELOW_DEPLOYMENT_FLOOR": "Diese Bereitstellung erlaubt diesen Modus nicht.",
+          "AI_MODE_BELOW_DEPLOYMENT_FLOOR": "Dieser Server wurde so installiert, dass er einen privaten Modus verlangt, daher können Cloud-Modelle hier nicht gewählt werden. Nur wer den Server betreibt, kann das ändern.",
           "AI_MODE_CARD_BLOCKED": "Dieser Modus kann noch nicht gewählt werden.",
           "AI_MODE_SETTINGS_LOCKED": "Die KI-Modelleinstellungen dieses Arbeitsbereichs werden an anderer Stelle verwaltet und sind hier schreibgeschützt.",
           "AI_MODE_DIFF_CHANGED": "Die KI-Modelleinstellungen haben sich seit dieser Vorschau geändert. Prüfen Sie die aktualisierten Änderungen und bestätigen Sie erneut.",
@@ -3528,7 +3529,8 @@
             "keepMax": "Behaltene Ergebnisse",
             "sparseList": "Stichwort-Suchlisten"
           }
-        }
+        },
+        "howToChange": "So ändern Sie das"
       },
       "locality": {
         "label": "Läuft in diesem Netzwerk (lokal)",
@@ -4246,7 +4248,7 @@
       "refreshInstance": "Instanzdetails aktualisieren",
       "saveConfig": "Konfiguration speichern",
       "continueToConfiguration": "Weiter zur Konfiguration",
-      "createConnector": "Create connector",
+      "createConnector": "Konnektor erstellen",
       "oauthSigningIn": "Schließen Sie die Anmeldung bei Ihrem Anbieter ab…",
       "oauthNotConfirmed": "Die Anmeldung konnte nicht bestätigt werden. Wenn Sie das Fenster geschlossen haben, wählen Sie Anmelden, um es erneut zu versuchen. Wenn Sie die Anmeldung abgeschlossen haben, schließen Sie dieses Panel und öffnen Sie es erneut, um zu prüfen, ob Verbunden angezeigt wird.",
       "oauthTimedOut": "Die Anmeldung ist nach 5 Minuten abgelaufen. Wählen Sie Anmelden, um es erneut zu versuchen.",
@@ -4678,9 +4680,9 @@
         "title": "Indexierungs- und Synchronisierungsfilter",
         "description": "Indexierungsfilter gelten immer. Aktivieren oder deaktivieren Sie Optionen und passen Sie Werte nach Bedarf an. Fügen Sie nur die benötigten Synchronisierungsfilter hinzu. Listen- und Datumsfilter verwenden einen Operator und einen Wert. Entfernen Sie einen Synchronisierungsfilter, wenn Sie diese Einschränkung nicht benötigen.",
         "syncTitle": "Synchronisierungsfilter",
-        "syncDescription": "Limits what is imported. With no filters, everything you have access to is synced, unless the connector applies a default limit of its own. Add a filter to narrow it, for example to certain locations or a date range.",
+        "syncDescription": "Begrenzt, was importiert wird. Ohne Filter wird alles synchronisiert, worauf Sie Zugriff haben, sofern der Konnektor nicht selbst eine Standardgrenze anwendet. Fügen Sie einen Filter hinzu, um den Umfang einzugrenzen, z. B. auf bestimmte Speicherorte oder einen Zeitraum.",
         "indexingTitle": "Indexierungsfilter",
-        "indexingDescription": "Chooses which synced content types become searchable in chat and search. Untick a type to skip it.",
+        "indexingDescription": "Legt fest, welche synchronisierten Inhaltstypen in Chat und Suche durchsuchbar werden. Wählen Sie einen Typ ab, um ihn zu überspringen.",
         "add": "Filter hinzufügen",
         "incomplete": "Vervollständigen Sie unten für jeden Filter den Operator und den Wert, um hier eine Zusammenfassung zu sehen.",
         "empty": "Noch keine Filter. Wählen Sie über „Filter hinzufügen“ einen der unterstützten Filter aus.",
@@ -5580,7 +5582,7 @@
         "newTitle": "Neuer Slack-Bot",
         "namePlaceholder": "z. B. Mein Slack-Bot",
         "botToken": "Bot-Token",
-        "signingSecret": "Signing secret",
+        "signingSecret": "Signing Secret",
         "signingSecretPlaceholder": "Signing Secret eingeben",
         "agent": "Agent",
         "agentPlaceholder": "Agent auswählen",
@@ -6375,6 +6377,7 @@
         "createTitle": "Neuer Skill",
         "reviewTitle": "Vorschlag prüfen und bearbeiten",
         "bodyHint": "Beschreiben Sie die Anweisungen, die der Agent bei der Verwendung dieses Skills befolgen soll. Verwenden Sie Markdown-Überschriften, Listen und Codeblöcke.",
+        "bodySourceMode": "Als Markdown-Quelltext angezeigt: Dieser Text enthält Formatierungen, die der Editor ändern würde (z. B. eine Tabelle, ein Bild, eine Aufgabenliste oder HTML). Er wird genau so gespeichert, wie er geschrieben ist.",
         "uploading": "Wird hochgeladen: {{percent}} %",
         "creating": "Wird erstellt…",
         "closeWhileSaving": "Der Skill wird gespeichert. Sie können dies schließen, sobald es fertig ist.",
@@ -7806,6 +7809,7 @@
       "samlSignInFailedTitle": "Anmeldung fehlgeschlagen",
       "samlSignInFailedDescription": "SAML SSO konnte nicht abgeschlossen werden. Bitte versuchen Sie es erneut.",
       "samlAccountChangedDescription": "Sie haben sich mit einem anderen Konto angemeldet als mit der eingegebenen E-Mail-Adresse. Melden Sie sich mit dem passenden Konto an, oder gehen Sie zurück und geben Sie die E-Mail-Adresse dieses Kontos ein.",
+      "samlIdpInitiatedUnavailableDescription": "Ihre Organisation meldet sich über die PipesHub-Anmeldeseite an, nicht über die App-Liste Ihres Identitätsanbieters. Beginnen Sie auf der Anmeldeseite.",
       "orgEmailVerifiedTitle": "Organisation verifiziert",
       "orgEmailVerifiedDescription": "Ihre Organisation ist jetzt aktiv. Melden Sie sich an, um fortzufahren.",
       "orgEmailVerifyFailedTitle": "Verifizierung fehlgeschlagen",
@@ -7845,8 +7849,8 @@
       "hidePassword": "Passwort verbergen",
       "accountDisabled": "Ihr Konto wurde deaktiviert.",
       "tooManyIncorrectCredentials": "Sie haben zu oft falsche Anmeldedaten eingegeben",
-      "showOtp": "Show OTP",
-      "hideOtp": "Hide OTP"
+      "showOtp": "OTP anzeigen",
+      "hideOtp": "OTP ausblenden"
     },
     "desktopHandoff": {
       "title": "Anmeldung an PipesHub gesendet",
@@ -9122,8 +9126,8 @@
       "label": "Kosten",
       "spent": "{{spent}} ausgegeben",
       "spentOf": "{{spent}} von {{cap}} ausgegeben",
-      "tokens": "{{tokens}} Tokens",
-      "tokensOf": "{{tokens}} von {{cap}} Tokens",
+      "tokens": "{{tokens}} Tokens (zwischengespeicherte Eingabe zählt weniger)",
+      "tokensOf": "{{tokens}} von {{cap}} Tokens (zwischengespeicherte Eingabe zählt weniger)",
       "exhausted": "Budget aufgebraucht"
     },
     "child": {
