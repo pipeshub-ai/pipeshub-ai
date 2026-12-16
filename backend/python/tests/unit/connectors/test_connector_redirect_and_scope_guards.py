@@ -793,6 +793,15 @@ class TestGitLabTokenExchangeAndRefresh:
 
 
 class TestSmallAddressRules:
+    @pytest.mark.parametrize("url", ["https://[abc/", "http://[::1"])
+    def test_an_unparseable_address_is_a_save_problem_not_a_crash(self, url: str) -> None:
+        from app.connectors.sources.azure_blob.connector import AzureBlobConnector
+        from app.sources.client.http.address_guard import url_save_problem
+
+        problem = url_save_problem(url, public_only=True)
+        assert problem and url not in problem
+        assert AzureBlobConnector.auth_config_problems({"authType": "ENTRA_ID", "accountUrl": url}) == [problem]
+        assert url_save_problem("https://example.com", public_only=True) is None
     def test_site_local_ipv6_is_not_public(self) -> None:
         from app.utils.url_fetcher import _ip_is_blocked
 

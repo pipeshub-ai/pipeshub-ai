@@ -115,6 +115,9 @@ def url_save_problem(url: str, *, public_only: bool) -> str | None:
         return f"The address {urlsplit(url.strip()).hostname} isn't allowed: {address_rule(allow_private=allow_private)}."
     except FetchError:
         return None  # not an http(s) URL: building the client says what is wrong with it
+    except ValueError:
+        # urlparse refuses it (an unclosed IPv6 bracket); the URL itself is not repeated, as it may hold a secret.
+        return "The address isn't a valid URL. Check it and enter it again."
     return None
 
 class AddressGuardTransport(httpx.AsyncBaseTransport):
