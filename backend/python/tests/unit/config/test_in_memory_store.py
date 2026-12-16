@@ -289,7 +289,7 @@ class TestGetKey:
         assert result is None
 
     @pytest.mark.asyncio
-    async def test_a_read_checks_only_the_keys_written_with_a_ttl(self, store):
+    async def test_a_read_checks_only_the_keys_written_with_a_ttl(self, store) -> None:
         """A read once checked every stored key for expiry: 10,000 reads of a store of 3,000 keys took 30 million checks."""
         for i in range(100):
             await store.create_key(f"/plain/{i}", i)
