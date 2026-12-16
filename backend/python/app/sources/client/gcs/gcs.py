@@ -83,8 +83,9 @@ class GCSRESTClientViaServiceAccount:
                     # google-auth sends the signed token request to the key file's own token_uri.
                     if self.service_account_info.get("token_uri"):
                         check_url_allowed(str(self.service_account_info["token_uri"]), allow_private=self._allow_private())
+                    # Scoped here: storage.Client scopes only its own copy, not the session it is given.
                     self._credentials = service_account.Credentials.from_service_account_info(
-                        self.service_account_info
+                        self.service_account_info, scopes=storage.Client.SCOPE,
                     )
         return self._credentials
 

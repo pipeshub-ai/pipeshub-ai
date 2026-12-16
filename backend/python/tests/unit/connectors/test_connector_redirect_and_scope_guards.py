@@ -571,6 +571,29 @@ class TestGCSTokenRedirect:
     """A public token_uri that redirects inward: the refresh session checks every hop, behind an
     environment proxy too, so the token request never reaches the redirect's target."""
 
+    def test_the_guarded_session_asks_for_the_storage_scopes(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        """storage.Client scopes only its own copy of the credentials, so the session the client
+        is handed must carry the scopes itself, or the token it gets is good for no storage call."""
+        from google.auth import jwt
+        from google.oauth2 import _client
+
+        import app.sources.client.gcs.gcs as gcs
+
+        monkeypatch.setattr(gcs, "check_url_allowed", lambda *_a, **_k: None)
+        sent: dict = {}
+
+        def token_endpoint(_request: object, _token_uri: str, body: dict, **_kw: object) -> dict:
+            sent.update(body)
+            return {"access_token": "t", "expires_in": 3600}
+
+        monkeypatch.setattr(_client, "_token_endpoint_request", token_endpoint)
+        session = gcs.GCSRESTClientViaServiceAccount(
+            _service_account("https://oauth2.googleapis.com/token"),
+        ).get_client()._http
+        session.credentials.refresh(session._auth_request)
+        claims = jwt.decode(sent["assertion"], verify=False)
+        assert set(gcs.storage.Client.SCOPE) <= set(claims.get("scope", "").split())
+
     @pytest.mark.parametrize("proxied", [False, True], ids=["direct", "env-proxy"])
     @pytest.mark.parametrize(("public_only", "block"), _SCOPES)
     def test_refresh_never_follows_inward(
