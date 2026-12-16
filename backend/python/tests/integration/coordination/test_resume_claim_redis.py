@@ -381,3 +381,36 @@ async def test_a_shutdown_between_the_publish_and_the_finish_does_not_start_the_
 
     world = await run_leg(ids, **_fleet(host, port), fault=fault, limit=120, delay=0.2, consumer_init=12.0, run_seconds=0.5)
     _assert_once(world, ids)
+
+
+@pytest.mark.parametrize("delay", [0.0, 0.05])
+async def test_a_redeem_in_flight_is_never_given_back_unstarted(redis_server, delay: float) -> None:
+    """The give-back and the redeem of one licence race through two clients: a redeemed licence is written as started, so a peer
+    never acquires the connector afresh while the redeemed event starts it."""
+    import random
+
+    from tests.support.resume_proxy import DelayProxy
+
+    host, port, _ = redis_server
+    async with DelayProxy(host, port, delay=delay) as pa, DelayProxy(host, port, delay=delay) as pb:
+        a, b = await _open("127.0.0.1", pa), await _open("127.0.0.1", pb)
+        try:
+            violations, redeemed = [], 0
+            for i in range(80):
+                cid, tok = f"race-{uuid.uuid4().hex[:8]}", f"t-{i}"
+                assert (await a.claim(cid, tok, 1)).kind == "acquired"
+                gap = random.uniform(0, 3 * max(delay, 0.005))
+
+                async def fin():
+                    await asyncio.sleep(gap)
+                    return await a.finish(cid, tok, started=False, stamp=0)
+
+                ok, _ = await asyncio.gather(b.redeem(cid, tok), fin())
+                redeemed += bool(ok)
+                if ok and (await a.claim(cid, f"peer-{i}", 1)).kind == "acquired":
+                    violations.append((cid, gap))
+        finally:
+            await a.close()
+            await b.close()
+    assert redeemed, "no redeem won: the race was not exercised"
+    assert not violations, f"{len(violations)} of 80 redeemed licences were given back unstarted"

@@ -7,7 +7,7 @@ import time
 import traceback
 from collections.abc import AsyncGenerator, Awaitable, Callable
 from contextlib import asynccontextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, replace as dataclass_replace
 from typing import Any
 
 import uvicorn
@@ -451,6 +451,54 @@ async def _open_claim_store(app_container: ConnectorAppContainer, logger: loggin
         await asyncio.sleep(OPEN_RETRY_SECONDS)
 
 
+# How long the start-up sweep waits for the claim store before it is deferred behind it (see ``_post_startup``).
+SWEEP_STORE_WAIT_SECONDS = 5.0
+
+
+def _claim_store_task(app_container: ConnectorAppContainer, logger: logging.Logger) -> asyncio.Task:
+    """The one attempt chain that opens the claim store, started by the start-up sweep (its stamps are on the store's clock) and
+    joined by phase B. Result: the store, or None when this mode needs none."""
+    task = getattr(app_container, "resume_store_task", None)
+    if not isinstance(task, asyncio.Task):
+
+        async def open_once() -> ResumeClaimStore | None:
+            if resume_without_claim():
+                return None
+            return await _open_claim_store(app_container, logger)
+
+        task = spawn_detached(open_once(), name="resume_claim_store")
+        app_container.resume_store_task = task
+        _hold_takeover_task(app_container, task)
+    return task
+
+
+async def _sweep_stale_state(app_container: ConnectorAppContainer, graph_provider: IGraphDBProvider, logger: logging.Logger) -> None:
+    """The start-up sweep, run once the claim store is open.
+
+    It stamps the interruption (finish time, flags) that a peer's marker is later compared with: on the claim store's clock, so the
+    store is opened first (phase B joins the same attempt chain). If it is not open within ``SWEEP_STORE_WAIT_SECONDS`` the sweep is
+    deferred behind it, and phase B waits for the sweep before it decides anything: nothing is stamped from the pod's clock, nothing
+    resumes unclaimed, the rows stay as the crash left them (a dead SYNCING row is still resumed, from its lease) and a user's sync of
+    such a row is refused until the store answers."""
+    try:
+        store_task = _claim_store_task(app_container, logger)
+        done, _ = await asyncio.wait({store_task}, timeout=SWEEP_STORE_WAIT_SECONDS)
+        if done:
+            await reset_stale_sync_state(graph_provider, logger)
+            return
+        logger.warning("Start-up sweep of stale sync state deferred until the claim store opens")
+
+        async def sweep_after_store() -> None:
+            await asyncio.shield(store_task)
+            await reset_stale_sync_state(graph_provider, logger)
+
+        sweep = spawn_detached(sweep_after_store(), name="stale_sync_sweep")
+        app_container.resume_sweep_task = sweep
+        _hold_takeover_task(app_container, sweep)
+    except Exception as e:
+        logger.error(f"❌ Stale sync-state sweep failed: {e}", exc_info=True)
+
+
 async def _boot_resume_monitor(logger: logging.Logger) -> None:
     """Gauges every few seconds, and the ERROR line: once the store has been out for 60 s, then every 10 minutes."""
     loop = asyncio.get_running_loop()
@@ -581,6 +629,19 @@ def _row_view(app: dict | None) -> RowView:
     )
 
 
+async def _lease_held(connector_id: str, logger: logging.Logger) -> bool | None:
+    """Whether a sync lease is held for the connector (True: a run is alive somewhere; False: none is, so a SYNCING row is a
+    dead run's). None: the coordinator cannot say (it reports no liveness, or the read failed)."""
+    coordinator = get_coordinator()
+    if coordinator is None or not getattr(coordinator, "reports_liveness", False):
+        return None
+    try:
+        return connector_id in await coordinator.peek_many({connector_id})
+    except Exception as e:
+        error_class.log_failure(logger, "resume_claim.lease_read_failed", e, level=logging.WARNING, include_error_text=False, connector_id=connector_id)
+        return None
+
+
 def _resume_order(owed: int, app: dict) -> int:
     """Owed rows first (an interrupted run), then those no schedule covers (webhook), then the rest."""
     if 0 < owed < OWED_ALWAYS or (app.get(ConnectorStateKeys.PENDING_FULL_SYNC) or app.get(ConnectorStateKeys.PENDING_RESYNC)):
@@ -698,7 +759,15 @@ async def _resume_phase(app_container: ConnectorAppContainer, built: list[_Built
                 "so a rollout may resume one twice"
             )
         else:
-            store = await _open_claim_store(app_container, logger)
+            store = await asyncio.shield(_claim_store_task(app_container, logger))
+        sweep = getattr(app_container, "resume_sweep_task", None)
+        if isinstance(sweep, asyncio.Task):
+            # The sweep was deferred behind the store (it was not open in time): it has stamped its interruptions by now, and
+            # what it flagged is what the decisions below read.
+            await asyncio.shield(sweep)
+            for b in built:
+                with for_org(str(b.org_id), job="resume_sync"):
+                    b.app = await _current_app(b.graph_provider, logger, b.connector_id, b.app) or b.app
         if store is not None:
             claim = ResumeClaim(logger, store)
             app_container.resume_claim = claim
@@ -743,7 +812,10 @@ async def _resume_connector(
 
     async def _read_row() -> RowView:
         with _org():
-            return _row_view(await _current_app(b.graph_provider, logger, connector_id, b.app))
+            view = _row_view(await _current_app(b.graph_provider, logger, connector_id, b.app))
+        if view.status in ("SYNCING", "FULL_SYNCING"):
+            view = dataclass_replace(view, leased=await _lease_held(connector_id, logger))
+        return view
 
     async def _publish(token: str | None) -> StartOutcome:
         with _org():
@@ -1224,13 +1296,6 @@ async def shutdown_container_resources(container: ConnectorAppContainer) -> None
             for task in pending:
                 task.cancel()
             await asyncio.wait(pending, timeout=10)
-        resume_claim = getattr(container, "resume_claim", None)
-        if resume_claim is not None:
-            try:
-                await asyncio.wait_for(resume_claim.close(), 15)
-            except Exception as e:
-                error_class.log_failure(logger, "resume_claim.close_failed", e, level=logging.WARNING, include_error_text=False)
-
         # Cancel all running connector sync/reindex tasks so they can clean up
         # gracefully before the database and messaging connections are torn down
         try:
@@ -1260,6 +1325,16 @@ async def shutdown_container_resources(container: ConnectorAppContainer) -> None
                 logger.info("Waited on %d detached sync finalizer(s)", outstanding)
         except Exception as e:
             logger.warning(f"Error waiting for sync finalizers at shutdown: {e}")
+
+        # The claim closes after the syncs are cut short: what they stamp (the interruption's finish time) is on the store's clock,
+        # which is only known while the store is open. Each licence still held is given back with one bounded attempt (what is left
+        # is recovered by the takeover rule), then the store closes.
+        resume_claim = getattr(container, "resume_claim", None)
+        if resume_claim is not None:
+            try:
+                await asyncio.wait_for(resume_claim.close(), 15)
+            except Exception as e:
+                error_class.log_failure(logger, "resume_claim.close_failed", e, level=logging.WARNING, include_error_text=False)
 
         try:
             coordinator = get_coordinator()
@@ -1570,10 +1645,7 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
 
         # A resumed sync writes SYNCING as its first act, and this sweep must
         # not clobber that write.
-        try:
-            await reset_stale_sync_state(graph_provider, logger)
-        except Exception as e:
-            logger.error(f"❌ Stale sync-state sweep failed: {e}", exc_info=True)
+        await _sweep_stale_state(app_container, graph_provider, logger)
         # The sweep above runs once; with other processes it cannot see, a sync whose process dies later is caught here.
         if connector_processes(max_connector_workers()) > 1 or sync_executor_enabled():
             app.state.stale_sync_repair_task = spawn_detached(

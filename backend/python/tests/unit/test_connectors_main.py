@@ -445,8 +445,12 @@ class TestResumeSyncServices:
             patch("app.connectors_main._open_claim_store", AsyncMock(return_value=None)),
             patch("app.connectors_main.ConnectorFactory.create_and_start_sync", AsyncMock(return_value=(MagicMock(), _STARTED))),
             patch("app.connectors_main._publish_startup_resync", AsyncMock(return_value=_FAILED)),
-            patch("app.connectors_main.spawn_detached", side_effect=lambda coro, **_k: (coro.close(), MagicMock())[1]),
+            patch(
+                "app.connectors_main.spawn_detached",
+                side_effect=lambda coro, name=None, **_k: asyncio.ensure_future(coro) if name == "resume_claim_store" else (coro.close(), MagicMock())[1],
+            ),
         ):
+            container.resume_store_task = None
             assert await resume_sync_services(container, ds) is True
         queued = [c for c in gp.update_node.await_args_list if c.args[0] == "owed"]
         assert queued and queued[0].args[2]["pendingResync"] is True, "the failed start is left for the drain"

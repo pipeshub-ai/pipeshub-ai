@@ -118,6 +118,7 @@ class RowView:
     flagged: bool = False  # pendingResync or pendingFullSync
     last_started_ms: int = 0  # lastSyncStartedAtTimestamp (stamped from the store's clock)
     updated_ms: int = 0  # updatedAtTimestamp: a running sync's heartbeat (the store's clock)
+    leased: bool | None = None  # a sync lease is held for it (the coordinator's word); None: the coordinator cannot say
 
 
 def _seconds(name: str, default: int, logger: logging.Logger) -> int:
@@ -137,6 +138,16 @@ def _seconds(name: str, default: int, logger: logging.Logger) -> int:
 def resume_without_claim() -> bool:
     """The operator's override: resume every connector without a claim (the store cannot be fixed)."""
     return os.getenv("CONNECTOR_RESUME_WITHOUT_CLAIM", "").strip().lower() in ("1", "true", "yes", "on")
+
+
+_PROCESS_STARTED = time.monotonic()
+
+
+def boot_reference_ms(store_ms: int, age_seconds: float | None = None) -> int:
+    """This process's boot on the store's clock: the store's time now less the process's age. The store opens some time after
+    the process started (consumers and the drain run in that gap); a run they start counts as "since this boot"."""
+    age = time.monotonic() - _PROCESS_STARTED if age_seconds is None else age_seconds
+    return int(store_ms - max(0.0, age) * 1000)
 
 
 def _loop_time() -> float:
@@ -684,8 +695,10 @@ class ResumeClaimStore:
                 )
                 store = RedisResumeClaimStore(logger, client, provider.key_namespace or "", closer=client.aclose)
             try:
-                store.boot_ms = await asyncio.wait_for(
-                    store.open_check(), _PG_HEALTH_CHECK_SECONDS if store.kind == "postgres" else _HEALTH_CHECK_SECONDS
+                store.boot_ms = boot_reference_ms(
+                    await asyncio.wait_for(
+                        store.open_check(), _PG_HEALTH_CHECK_SECONDS if store.kind == "postgres" else _HEALTH_CHECK_SECONDS
+                    )
                 )
             except BaseException:
                 # The pool of this configuration is shared by the next attempt: it is kept, not closed under it.
@@ -1055,6 +1068,11 @@ class PgResumeClaimStore(ResumeClaimStore):
                 ptok, pstamp = self._split(row["pending"])
                 mine = row["pending"] is not None and ptok == token
                 begun = started
+                if not begun and mine:
+                    # Taking the licence row out and finding it there is one statement, as in ``adopt``: a redeem that has deleted it
+                    # but not yet committed holds its row lock, so this DELETE waits for it and then finds nothing. A plain read of
+                    # the spent row would miss that redeem and give a licence back that its consumer is about to start.
+                    begun = not await tx.fetchval(_PG_TAKE, lic_p + token)  # no licence row: redeemed, a start made or in flight
                 if not begun and await tx.fetchval(_PG_LIVE, lease_k.removesuffix(":lease") + f":spent:{token}"):
                     begun = True  # a redeemed licence is a start made or in flight: never given back as not started
                 if begun:
@@ -1064,7 +1082,7 @@ class PgResumeClaimStore(ResumeClaimStore):
                 # The lease row first, then the pending row (see ``confirm``).
                 await tx.execute(_PG_DROP_IF, lease_k, token)
                 if mine:
-                    await tx.execute(_PG_DROP, [pend_k] if begun else [pend_k, lic_p + token])
+                    await tx.execute(_PG_DROP, [pend_k])
                 return mine
 
         return bool(await self._guarded("finish", PRIO_FINISH, run))
@@ -1221,9 +1239,12 @@ class ResumeClaim:
             return True
         if row.status not in _STATUS_RUNNING or (owed == OWED_ALWAYS and row.last_started_ms <= self.store.boot_ms):
             return False
-        # A run is alive while its heartbeat moves. A row left SYNCING by a pod that was killed (no heartbeat for the stale window) is
-        # not a run in flight: it is resumed, as it was before the claim existed. (The repair that would mark it failed runs after
-        # 30-35 minutes; waiting for it would leave the connector idle that long.)
+        # A run is alive while it holds its sync lease, which a killed pod's lapses (the coordinator's word, as the start-up sweep
+        # takes it). Where the coordinator cannot say, while its heartbeat moves. A row left SYNCING by a pod that was killed is not
+        # a run in flight: it is resumed, as it was before the claim existed, whenever the replacement boots (the repair that would
+        # mark it failed runs after 30-35 minutes; waiting for it would leave the connector idle that long).
+        if row.leased is not None:
+            return row.leased
         from app.connectors.core.sync.sync_runner import stale_sync_after_ms
 
         return row.updated_ms > self.store.now_ms() - stale_sync_after_ms()
@@ -1277,7 +1298,9 @@ class ResumeClaim:
                 self._finish_in_background(holder, stamp, started=True)
                 settled = True
                 return False
-            if 0 < job.owed < OWED_ALWAYS:
+            if row.status in _STATUS_RUNNING:
+                covered = False  # a run that is not in flight (``_serves_the_resume`` said so) served nothing: it died
+            elif 0 < job.owed < OWED_ALWAYS:
                 covered = not row.flagged
             elif job.owed == 0:
                 # Nothing was interrupted: a run that began since this process booted, or within the marker window, is as good as a

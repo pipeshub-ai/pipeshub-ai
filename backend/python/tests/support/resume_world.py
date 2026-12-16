@@ -380,7 +380,7 @@ class World:
             patch("app.connectors_main._open_claim_store", open_claim_store),
             patch("app.connectors_main.start_kafka_consumers", start_consumers),
             patch("app.connectors_main.drain_queued_syncs", drain),
-            patch("app.connectors_main.get_coordinator", lambda: None),
+            patch("app.connectors_main.get_coordinator", lambda: self._Coordinator(w)),
             patch("app.core.org_context.spawn_detached", self._spawn),
             patch("app.connectors_main.connector_init_lock", self._init_lock),
             patch("app.connectors_main.get_data_entities_processor_cls", lambda: None),
@@ -394,6 +394,17 @@ class World:
         finally:
             for p in reversed(patches):
                 p.stop()
+
+    class _Coordinator:
+        """The sync leases as the fleet sees them: one is held while a run is alive (``World.running``); a crashed pod's lapses."""
+
+        reports_liveness = True
+
+        def __init__(self, world: World) -> None:
+            self._world = world
+
+        async def peek_many(self, connector_ids: Any) -> set[str]:  # noqa: ANN401
+            return {c for c in connector_ids if c in self._world.running}
 
     def _wall(self) -> float:
         pod = _POD.get()

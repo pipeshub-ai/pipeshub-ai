@@ -366,3 +366,37 @@ async def test_a_shutdown_between_the_publish_and_the_finish_does_not_start_the_
 
     world = await run_leg(ids, **_fleet(), fault=fault, limit=120, delay=0.2, consumer_init=12.0, run_seconds=0.5)
     _assert_once(world, ids)
+
+
+@pytest.mark.parametrize(("delay", "trials"), [(0.0, 400), (0.05, 150)])
+async def test_a_redeem_in_flight_is_never_given_back_unstarted(delay: float, trials: int) -> None:
+    """A redeem that has deleted the licence row but not yet committed, and the finish that gives the licence back unstarted, race on
+    two connections of their own: the finish must wait for the redeem and write the marker (the redeemed event starts the connector).
+    A finish that only reads the spent row misses the redeem under read committed and frees the connector for a peer's second start."""
+    import random
+
+    from tests.support.resume_proxy import DelayProxy
+
+    u = urllib.parse.urlsplit(URL)
+    async with DelayProxy(u.hostname, u.port, delay=delay) as pa, DelayProxy(u.hostname, u.port, delay=delay) as pb:
+        a, b = await _store(_via(pa)), await _store(_via(pb))
+        try:
+            violations, redeemed = [], 0
+            for i in range(trials):
+                cid, tok = _id(), f"t-{i}"
+                assert (await a.claim(cid, tok, 1)).kind == "acquired"
+                gap = random.uniform(0, 4 * max(delay, 0.01))
+
+                async def fin():
+                    await asyncio.sleep(gap)
+                    return await a.finish(cid, tok, started=False, stamp=0)
+
+                ok, _ = await asyncio.gather(b.redeem(cid, tok), fin())
+                redeemed += bool(ok)
+                if ok and (await a.claim(cid, f"peer-{i}", 1)).kind == "acquired":
+                    violations.append((cid, gap))
+        finally:
+            await a.close()
+            await b.close()
+    assert redeemed, "no redeem won: the race was not exercised"
+    assert not violations, f"{len(violations)} of {trials} redeemed licences were given back unstarted and a peer acquired the connector"
