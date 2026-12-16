@@ -78,10 +78,10 @@ from app.connectors.core.sync.resume_claim import (  # noqa: E402 - after set_se
     expect_store,
     forget_pod_clock_start,
     pod_clock_starts,
-    store_clock_ready,
-    store_decided,
     publish_status_metrics,
     resume_without_claim,
+    store_clock_ready,
+    store_decided,
 )
 from app.connectors.core.sync.sync_coordinator import (
     connector_processes,
