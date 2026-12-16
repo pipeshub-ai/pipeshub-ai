@@ -1161,6 +1161,28 @@ check "the sudo re-exec keeps an exported monitoring password" "$_kept" "PG_MONI
   check "the new repository is the image checked" "$(cat "$work/docker.log")" " registry.internal:5000/new/app:0.6.0-slim "
   check_exact "the old repository is not used" "$(grep -c 'old/app' "$work/docker.log")" "0"
   check_exact "the new repository is saved in .env" "$(grep '^PIPESHUB_IMAGE=' "$work/.env")" "PIPESHUB_IMAGE=registry.internal:5000/new/app"
+  # A digest pinned in the old repository would still be the image Compose starts, so it goes with the repository.
+  printf '%s\n' "IMAGE_TAG=0.6.0-slim" "SECRET_KEY=abcdefghijklmnopqrstuvwxyz0123456789" "DATA_STORE=neo4j" "NEO4J_PASSWORD=n" \
+    "MONGO_PASSWORD=m" "COMPOSE_PROFILES=graph-neo4j" "COMPOSE_PROJECT_NAME=testproj" \
+    "PIPESHUB_IMAGE=registry.internal:5000/old/app" "PIPESHUB_APP_PINNED=registry.internal:5000/old/app@sha256:$(printf 'a%.0s' {1..64})" >"$work/.env"
+  (cd "$work" && env -u PIPESHUB_IMAGE_CAPABILITIES PIPESHUB_IMAGE=registry.internal:5000/new/app PATH="$work/bin:$PATH" \
+    DOCKER_LOG="$work/docker.log" bash ./install.sh --upgrade --print-env-only </dev/null >"$work/out.txt" 2>&1); rc=$?
+  check_exact "--upgrade with a new repository over a pinned old one exits 0" "$rc" "0"
+  check_exact "the old repository's pin is cleared" "$(grep '^PIPESHUB_APP_PINNED=' "$work/.env")" "PIPESHUB_APP_PINNED="
+  (cd "$work" && env -u PIPESHUB_IMAGE_CAPABILITIES PIPESHUB_IMAGE=registry.internal:5000/new/app PATH="$work/bin:$PATH" \
+    DOCKER_LOG="$work/docker.log" bash ./install.sh --upgrade --print-env-only </dev/null >"$work/out.txt" 2>&1)
+  check_exact "the same repository given again changes nothing more" "$(grep -c 'Image repository:' "$work/out.txt")" "0"
+  # An engine-only command restarts the app and exits before the save: a new repository there is refused, not run unsaved.
+  printf '%s\n' "IMAGE_TAG=0.6.0-slim" "SECRET_KEY=abcdefghijklmnopqrstuvwxyz0123456789" "DATA_STORE=neo4j" "NEO4J_PASSWORD=n" \
+    "MONGO_PASSWORD=m" "COMPOSE_PROFILES=graph-neo4j" "COMPOSE_PROJECT_NAME=testproj" \
+    "PIPESHUB_IMAGE=registry.internal:5000/old/app" >"$work/.env"
+  for flag in --disable-engines --enable-engines; do
+    (cd "$work" && env -u PIPESHUB_IMAGE_CAPABILITIES PIPESHUB_IMAGE=registry.internal:5000/new/app PATH="$work/bin:$PATH" \
+      DOCKER_LOG="$work/docker.log" bash ./install.sh "$flag" </dev/null >"$work/out.txt" 2>&1); rc=$?
+    check_exact "$flag with a new repository is refused" "$rc" "1"
+    check "$flag names the way to change both" "$(cat "$work/out.txt")" "Changing the app image (PIPESHUB_IMAGE) needs a run that starts the app"
+    check_exact "$flag leaves the saved repository" "$(grep '^PIPESHUB_IMAGE=' "$work/.env")" "PIPESHUB_IMAGE=registry.internal:5000/old/app"
+  done
   # The command printed to start PipesHub, pasted into a shell, hands Compose an overrides path with a space as one file.
   printf 'services: {}\n' >"$work/my extra.yml"
   printf '%s\n' "IMAGE_TAG=0.6.0-slim" "SECRET_KEY=abcdefghijklmnopqrstuvwxyz0123456789" "DATA_STORE=neo4j" "NEO4J_PASSWORD=n" \
