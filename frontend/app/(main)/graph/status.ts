@@ -6,7 +6,9 @@ import type { GraphStatus } from './types';
  * What the view tells the person about the health of what they are looking at, as
  * i18n keys (copy lives in the locale files). No message here may carry a count, a name
  * or an id that depends on what the viewer cannot access: the only things said are
- * about the graph build, the check and the answer, never about hidden items.
+ * about the graph build, the check and the answer, never about hidden items. The one
+ * exception is a failure's `detail`: the server's own words, which it writes only from what
+ * the caller can read (an ambiguous repo name lists only repos the caller can open).
  */
 export type NoticeLevel = 'info' | 'warning' | 'error';
 
@@ -18,6 +20,8 @@ export interface Notice {
   /** Key under `graph.` in the locale files. */
   key: string;
   action?: NoticeAction;
+  /** The server's own words, read after the notice (an ambiguous address names the matches). */
+  detail?: string;
 }
 
 const BUILD_NOTICES: Partial<Record<GraphStatus, Notice>> = {
@@ -41,6 +45,8 @@ export interface NoticeInput {
   incomplete: boolean;
   verify: VerifyState;
   failure: GraphFailure | null;
+  /** The server's words on that failure, if any (`ExplorerSnapshot.failureDetail`). */
+  failureDetail?: string | null;
   /** The meter has stepped down at least once. */
   simplified: boolean;
   /** Nodes in the view; the picture shows only the first `hardCap`, the table all of them. */
@@ -55,20 +61,23 @@ export interface NoticeInput {
   tableOnly?: boolean;
 }
 
+const detailOf = (input: NoticeInput): { detail?: string } => (input.failureDetail ? { detail: input.failureDetail } : {});
+
 /** Notices in the order they should be read, most important first. */
 export function noticesFor(input: NoticeInput): Notice[] {
   const out: Notice[] = [];
   if (input.verify === 'blank') out.push({ level: 'error', key: 'graph.verify.blank' });
   else if (input.verify === 'degraded') out.push({ level: 'warning', key: 'graph.verify.degraded' });
   if (input.failure === 'unavailable') out.push({ level: 'error', key: 'graph.error.unavailable', action: 'retry' });
+  else if (input.failure === 'partial') out.push({ level: 'warning', key: 'graph.error.partial', action: 'retry' });
   else if (input.failure === 'not-available') {
     out.push({ level: 'info', key: 'graph.error.notAvailable' });
     // Says nothing about the item: only that a switch that hides a whole kind of file is off.
     if (input.includeTests === false) out.push({ level: 'info', key: 'graph.hint.testsOff' });
   } else if (input.failure === 'revoked') out.push({ level: 'info', key: 'graph.error.revoked' });
   else if (input.failure === 'full') out.push({ level: 'warning', key: 'graph.error.full' });
-  else if (input.failure === 'ambiguous') out.push({ level: 'info', key: 'graph.error.ambiguous' });
-  else if (input.failure === 'unexpected') out.push({ level: 'error', key: 'graph.error.unexpected', action: 'retry' });
+  else if (input.failure === 'ambiguous') out.push({ level: 'info', key: 'graph.error.ambiguous', ...detailOf(input) });
+  else if (input.failure === 'unexpected') out.push({ level: 'error', key: 'graph.error.unexpected', action: 'retry', ...detailOf(input) });
   if (input.lastAdded === 0 && !input.failure) out.push({ level: 'info', key: 'graph.nothingNew' });
   const build = BUILD_NOTICES[input.status];
   if (build) out.push(build);

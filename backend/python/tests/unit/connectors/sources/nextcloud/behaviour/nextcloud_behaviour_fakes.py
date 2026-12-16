@@ -634,7 +634,7 @@ class FakeRecordsDb:
             self.deleted.append(record.record_name)
 
     async def on_records_deleted_cascade(self, record_ids: list[str], connector_id: str,
-                                         cascade_children: bool = True) -> dict[str, Any]:
+                                         cascade_children: bool = True, include_trashed_roots: bool = False) -> dict[str, Any]:
         """Deletes each record with everything below it along parent edges, all or nothing."""
         doomed: list[str] = []
         pending = list(record_ids)

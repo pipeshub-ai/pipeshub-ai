@@ -1,4 +1,4 @@
-"""The Local Repository connector end to end, through the push API behind ``pipeshub index``.
+"""The Local Repository connector end to end, through the Local Repository push API.
 
 Registers a repository, sends its manifest and files, commits, and waits for the status to reach ``ready`` (the connector synced the mirror,
 every record is indexed and the code graph is built). Then a second, ordinary user tries to reach it: the repository is invisible to them, and
@@ -70,7 +70,7 @@ def _wait_ready(api: Api, repo_key: str) -> dict[str, Any]:
         resp = api.call("GET", f"/{repo_key}")
         assert resp.status_code == 200, resp.text
         last = resp.json()
-        if last["state"] in ("ready", "failed", "partial", "stuck"):
+        if last["state"] in ("ready", "failed", "stuck"):
             return last
         time.sleep(3)
     pytest.fail(f"the repository was still {last.get('state')} after {READY_TIMEOUT_S} s: {last}")

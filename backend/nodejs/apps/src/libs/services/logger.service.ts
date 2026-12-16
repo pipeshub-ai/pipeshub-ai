@@ -1,6 +1,5 @@
 import winston, { Logform } from 'winston';
 import axios from 'axios';
-import { Request } from 'express';
 import { injectable } from 'inversify';
 import path from 'path';
 import { threadId } from 'worker_threads';
@@ -14,12 +13,12 @@ import {
 import { BaseError } from '../errors/base.error';
 import {
   axiosErrorForLog,
-  redactHeadersForLog,
   redactLogMetadata,
-  redactQueryForLog,
+  SAFE_LOG_FIELD_NAMES,
   redactSecretsInText,
 } from '../utils/log-redaction.utils';
 import { getProvider } from './structured-logging';
+import { setOwnKey } from '../utils/dropped-keys';
 
 const redactMetadata = winston.format((info) => {
   if (info.metadata !== undefined) {
@@ -75,16 +74,9 @@ const SENSITIVE_KEY_FRAGMENTS = [
   'salt',
 ];
 
-/** Decoded claims and scope lists are not credentials and stay useful in logs. */
-const SAFE_KEY_EXCEPTIONS = new Set([
-  'tokenpayload',
-  'tokenscopes',
-  'tokenusage',
-]);
-
 function isSensitiveKey(key: string): boolean {
   const normalized = key.toLowerCase().replace(/[^a-z0-9]/g, '');
-  if (SAFE_KEY_EXCEPTIONS.has(normalized)) {
+  if (SAFE_LOG_FIELD_NAMES.has(normalized)) {
     return false;
   }
   return SENSITIVE_KEY_FRAGMENTS.some((fragment) =>
@@ -645,14 +637,19 @@ export class Logger {
       if (key === 'parent' || key === '_readableState' || key === 'pipes') {
         continue;
       }
+      // A log line keeps every key as data; setOwnKey stops a `__proto__` key from becoming the prototype.
       if (isSensitiveKey(key)) {
-        sanitized[key] = typeof value === 'number' ? value : REDACTED;
+        setOwnKey(sanitized, key, typeof value === 'number' ? value : REDACTED);
         continue;
       }
       try {
-        sanitized[key] = this.sanitizeForLogging(value, seen, withStack);
+        setOwnKey(
+          sanitized,
+          key,
+          this.sanitizeForLogging(value, seen, withStack),
+        );
       } catch (error) {
-        sanitized[key] = '[Unable to serialize]';
+        setOwnKey(sanitized, key, '[Unable to serialize]');
       }
     }
     return sanitized;
@@ -840,16 +837,5 @@ export class Logger {
 
   debug(message: string, meta?: any) {
     this.logWithLevel(LogLevel.Debug, message, meta);
-  }
-
-  logRequest(req: Request, meta?: any) {
-    const callerInfo = this.getCallerInfo();
-    this.info(`${req.method} ${req.path}`, {
-      ...meta,
-      ...callerInfo,
-      query: redactQueryForLog(req.query),
-      params: req.params,
-      headers: redactHeadersForLog(req.headers),
-    });
   }
 }

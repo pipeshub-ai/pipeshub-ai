@@ -93,7 +93,16 @@ def test_llm_row_texts_are_charged_as_each_batch_arrives(monkeypatch) -> None:
     )
     parser = load(workbook_zip(f"<sheetData>{rows}</sheetData>"))
     _quiet(parser)
-    returned = [0]
+    # 1000 rows are 20 batches of 50, 10 at a time. The test, not the event loop, decides which
+    # batches finish: batch 0 returns once all ten running batches have started; the rest block
+    # until they are cancelled.
+    started: list[int] = []
+    completed: list[int] = []
+    cancelled: list[int] = []
+    stopped: list[int] = []
+    charged: list[int] = []
+    ten_running = asyncio.Event()
+    never = asyncio.Event()
 
     async def detect(_rows: object, _llm: object) -> SimpleNamespace:
         return SimpleNamespace(has_headers=True, num_header_rows=1, confidence="high")
@@ -102,20 +111,48 @@ def test_llm_row_texts_are_charged_as_each_batch_arrives(monkeypatch) -> None:
         return "s"
 
     async def get_rows_text(batch: list, _summary: str, **_kwargs: object) -> list[str]:
-        await asyncio.sleep(0)
-        returned[0] += 1
+        index = len(started)
+        started.append(index)
+        if len(started) == 10:
+            ten_running.set()
+        try:
+            await (ten_running.wait() if index == 0 else never.wait())
+        except asyncio.CancelledError:
+            cancelled.append(index)
+            raise
+        completed.append(index)
         return ["z" * 100_000] * len(batch)
+
+    real_charge_text = module._OutputBudget.charge_text
+
+    def spy(self: object, *texts: object) -> None:
+        charged.append(sum(len(t) for t in texts if isinstance(t, str) and len(t) >= 100_000))
+        real_charge_text(self, *texts)
 
     parser.detect_excel_headers_with_llm = detect
     parser.get_table_summary = summary
     parser.get_rows_text = get_rows_text
+    monkeypatch.setattr(module._OutputBudget, "charge_text", spy)
     monkeypatch.setenv("MAX_TABLE_ROWS_FOR_LLM", "5000")
     parser._output.left = 10_000_000  # one batch of 50 x 100 KB x 2 is 10 MB
+
+    async def run() -> None:
+        # the timeout only turns "charged after all batches" (a hang here) into a failure
+        try:
+            await asyncio.wait_for(parser.get_blocks_from_workbook(MagicMock()), timeout=60)
+        finally:
+            # what was stopped by the time the error left the parser (asyncio.run cancels the rest later)
+            stopped.extend(cancelled)
+
     with pytest.raises(ParseError) as raised:
-        asyncio.run(parser.get_blocks_from_workbook(MagicMock()))
+        asyncio.run(run())
     assert raised.value.message == user_errors.EXCEL_TOO_LARGE
-    # 1000 rows are 20 batches, 10 at a time; the first arrival is refused and the rest are cancelled
-    assert returned[0] < 15, returned[0]  # all 20 without the fix
+    # the first arrival was charged (as it arrived, while nine batches were still running) and refused
+    assert completed == [0]
+    assert [c for c in charged if c] == [50 * 100_000]
+    # the refusal stopped every batch that was running; none returned and none was charged
+    assert sorted(stopped) == [i for i in started if i != 0]
+    assert len(started) >= 10
 
 
 def test_a_stray_far_cell_does_not_probe_the_bounding_box(monkeypatch) -> None:

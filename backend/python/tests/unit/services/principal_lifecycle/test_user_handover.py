@@ -1,0 +1,91 @@
+"""A restore inside the grace window gives back what the delete passed to the heir, unless the heir changed it."""
+
+from __future__ import annotations
+
+import pytest
+
+from app.agents.agent_loop.skills.graph_store import transfer_skill_author
+from app.services.principal_lifecycle.user_handover import (
+    give_back_handover,
+    handover_key,
+    record_handover,
+)
+from app.services.principal_lifecycle.user_transfer import transfer_user_ownership
+from tests.unit.services.principal_lifecycle.support import FakeGraph, FakeKv
+from tests.unit.services.principal_lifecycle.test_user_transfer import ORG, _world
+
+KEY = handover_key(ORG, "u1")
+
+
+async def _delete(g: FakeGraph, kv: FakeKv) -> None:
+    async def record(items: list[dict]) -> None:
+        await record_handover(kv, ORG, "u1", heir_user_id="admin1", heir_key="hk", items=items)
+
+    moved = await transfer_user_ownership(g, ORG, user_key="uk", user_id="u1", heir_user_id="admin1", record=record)
+    await transfer_skill_author(g, ORG, ["uk", "u1"], moved.heir_key, record=record)
+
+
+def _with_skill(g: FakeGraph) -> FakeGraph:
+    g.put("agentSkills", "org-1_mine", orgId=ORG, name="mine", createdBy="uk", updatedAtTimestamp=5)
+    g.link("permission", "users", "uk", "agentSkills", "org-1_mine", role="OWNER")
+    return g
+
+
+async def test_restore_gives_back_everything_the_heir_left_alone() -> None:
+    g, kv = _with_skill(_world()), FakeKv({})
+    await _delete(g, kv)
+    assert {i["id"] for i in kv.keys[KEY]["items"]} == {"kb-1", "kb-private", "ag-1", "ag-svc", "ag-bound", "tp-1", "org-1_mine"}
+
+    assert await give_back_handover(g, kv, ORG, "u1", "uk") == 7
+
+    private = g.docs["apps"]["kb-private"]
+    assert (private["createdBy"], private["name"], private["hideConnector"]) == ("u1", "Private", True)
+    assert g.edge("permission", "users", "uk", "apps", "kb-private")["role"] == "OWNER"
+    assert g.edge("permission", "users", "hk", "apps", "kb-private") is None
+    assert g.docs["apps"]["kb-1"]["name"] == "U1-kb"
+    assert g.docs["agentInstances"]["ag-svc"]["isActive"] is True  # switched off for the heir, back on for its owner
+    assert all(g.docs["agentInstances"][k]["createdBy"] == "uk" for k in ("ag-1", "ag-svc", "ag-bound"))
+    assert g.docs["agentTemplates"]["tp-1"]["createdBy"] == "uk"
+    assert g.docs["agentSkills"]["org-1_mine"]["createdBy"] == "uk"
+    assert g.docs["agentSkills"]["org-1_mine"]["updatedAtTimestamp"] == 5
+    assert g.edge("permission", "users", "uk", "agentSkills", "org-1_mine")["role"] == "OWNER"
+    assert KEY not in kv.keys
+
+
+async def test_an_item_the_heir_changed_or_gave_away_stays() -> None:
+    g, kv = _world(), FakeKv({})
+    await _delete(g, kv)
+    g.docs["apps"]["kb-1"]["updatedAtTimestamp"] += 1  # the heir renamed it
+    g.docs["agentTemplates"]["tp-1"]["createdBy"] = "u2k"  # passed on
+
+    assert await give_back_handover(g, kv, ORG, "u1", "uk") == 4
+
+    assert g.docs["apps"]["kb-1"]["createdBy"] == "admin1"
+    assert g.edge("permission", "users", "hk", "apps", "kb-1")["role"] == "OWNER"
+    assert g.docs["agentTemplates"]["tp-1"]["createdBy"] == "u2k"
+    assert g.docs["apps"]["kb-private"]["createdBy"] == "u1"
+
+
+async def test_nothing_moves_when_the_record_cannot_be_stored() -> None:
+    g = _world()
+
+    class Refusing(FakeKv):
+        async def set_config(self, key: str, value: object, **_: object) -> bool:
+            return False
+
+    with pytest.raises(RuntimeError):
+        await _delete(g, Refusing({}))
+    assert g.docs["apps"]["kb-1"]["createdBy"] == "u1"
+
+
+async def test_a_redelivered_delete_keeps_what_the_first_run_recorded() -> None:
+    g, kv = _world(), FakeKv({})
+    await _delete(g, kv)
+    await _delete(g, kv)  # finds nothing left to move
+    assert len(kv.keys[KEY]["items"]) == 6
+
+
+async def test_no_record_gives_back_nothing() -> None:
+    g = _world()
+    assert await give_back_handover(g, FakeKv({}), ORG, "u1", "uk") == 0
+    assert g.docs["apps"]["kb-1"]["createdBy"] == "u1"

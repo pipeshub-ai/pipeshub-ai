@@ -151,6 +151,24 @@ export function createMemoryRouter(container: Container): Router {
     }),
   );
 
+  // ADR-MEM-04 D2: a forget card shows the memory's words to its owner, read as them; anyone else gets 404.
+  router.get(
+    '/:memoryId',
+    auth.authenticate,
+    requireScopes(OAuthScopeNames.USER_READ),
+    ValidationMiddleware.validate(memoryParamsSchema),
+    handle(async (req, res) => {
+      res
+        .status(200)
+        .json(
+          await service(container).getOwn(
+            viewer(req),
+            String(req.params.memoryId),
+          ),
+        );
+    }),
+  );
+
   router.patch(
     '/:memoryId',
     auth.authenticate,

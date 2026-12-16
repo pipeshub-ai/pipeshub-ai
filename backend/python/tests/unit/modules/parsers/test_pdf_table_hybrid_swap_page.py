@@ -105,7 +105,7 @@ def test_a_model_grid_is_never_re_read_from_the_page(monkeypatch: pytest.MonkeyP
     def boom(*a, **k):  # noqa: ANN202
         raise AssertionError("re-read")
 
-    monkeypatch.setattr(ola, "_reextract_grid_and_bbox", boom)
+    monkeypatch.setattr(ola, "_reextract_grid_spans_and_bbox", boom)
     r = model_region()
     assert ola._reextract_region_payload(r, object(), [], 200.0, 200.0) is r and r.table_grid == [["a", "b"], ["c", "d"]]
 

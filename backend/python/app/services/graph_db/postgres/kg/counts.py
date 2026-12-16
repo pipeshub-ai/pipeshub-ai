@@ -11,6 +11,9 @@ seed run whatever that switch says: the trigger adds deltas on every write, and 
 more. A restore keeps no counter row and adds no delta (kg_0015), so the seed counts each connector whole again. Facet 2 (record type and origin) is no longer kept
 (kg_0023): nothing read it.
 
+The rows under ``app_sk`` 0 and facet 0 are write marks, not counts (kg_0034): one per statement that changed kg.records or kg.links, whose sum is the org's kg write epoch
+(``read.EPOCH``). No connector has key 0, so no count, seed, check or sweep reads them; the fold folds them with the deltas, which keeps their sum.
+
 :func:`check` compares a connector's counters with a recount of its rows after each periodic verify (``net.verify_due``) and reports a difference; it changes nothing.
 """
 from __future__ import annotations
@@ -43,7 +46,9 @@ FOLD_READ = """/* pipeshub:kg.counts_fold_read */ WITH d AS MATERIALIZED (SELECT
   k AS (SELECT DISTINCT app_sk, facet, class_id, kind, folder, record_type, origin FROM d)
 SELECT * FROM d
 UNION ALL SELECT c.id, c.app_sk, c.facet, c.class_id, c.kind, c.folder, c.record_type, c.origin, c.n, c.folded FROM k JOIN kg.counts c ON c.org_id = $1 AND c.folded
-    AND c.app_sk = k.app_sk AND c.facet = 1 AND c.class_id = k.class_id AND c.kind = k.kind AND c.folder = k.folder WHERE k.facet = 1"""
+    AND c.app_sk = k.app_sk AND c.facet = 1 AND c.class_id = k.class_id AND c.kind = k.kind AND c.folder = k.folder WHERE k.facet = 1
+UNION ALL SELECT c.id, c.app_sk, c.facet, c.class_id, c.kind, c.folder, c.record_type, c.origin, c.n, c.folded FROM kg.counts c WHERE c.org_id = $1 AND c.folded AND c.app_sk = 0
+    AND c.facet = 0 AND EXISTS (SELECT 1 FROM k WHERE k.app_sk = 0 AND k.facet = 0)"""
 UNSEEDED = """/* pipeshub:kg.counts_unseeded */ SELECT s.app_sk FROM kg.projection_state s WHERE s.org_id = $1 AND s.app_sk <> 0
     AND NOT EXISTS (SELECT 1 FROM kg.counts c WHERE c.org_id = s.org_id AND c.app_sk = s.app_sk AND c.facet = 0) ORDER BY s.app_sk LIMIT $2"""
 # What a connector's rows count now and, in one row of its own (facet NULL), the ids of every counter row of the connector that the same snapshot sees (the rows a seed replaces).

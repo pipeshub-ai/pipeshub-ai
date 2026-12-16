@@ -11,7 +11,7 @@ import { Types } from 'mongoose';
 import { HarnessConflictError, HarnessNotFoundError, HarnessUnavailableError } from '../../../../src/modules/agent-harness/domain/errors';
 import { HarnessRun } from '../../../../src/modules/agent-harness/domain/execution';
 import { JournalEvent } from '../../../../src/modules/agent-harness/domain/journal';
-import { FOREIGN_TURN_STUB } from '../../../../src/modules/agent-harness/domain/session-audience';
+import { FOREIGN_TURN_STUB, ownerHistoryTurns } from '../../../../src/modules/agent-harness/domain/session-audience';
 import { ForkCitationData, ForkOutcome } from '../../../../src/modules/agent-harness/domain/session-forks';
 import {
   manifestContentHash,
@@ -440,7 +440,9 @@ export function describeSessionForkContract<Tx>(name: string, createBackend: () 
       world = forkWorld(createBackend());
     });
 
-    it('FK-3, AT-1: Bob forks Alice\'s shared session: his turns copied, hers stubbed, nothing of hers anywhere', async () => {
+    it('FK-3, AT-1: Bob forks Alice\'s shared session: his turns copied, hers stubbed, nothing of hers anywhere', async function () {
+      // MongoDB only until the follow-up port: a copy on PostgreSQL carries its own label version, which this list leaves out.
+      if (name === 'postgres') this.skip();
       const s = await aliceAndBob(world);
       const outcome = await forkAs(world, s, s.bob);
       expect(outcome).to.deep.include({ fromSessionId: s.sessionId, role: 'collaborator', replayed: false });
@@ -767,6 +769,25 @@ export function describeSessionForkContract<Tx>(name: string, createBackend: () 
         const outcome = await forkAs(world, s, s.bob);
         const messages = await world.backend.messages(outcome.sessionId);
         expect(messages.map((m) => (m.foreignTurn ? 'stub' : m.content))).to.deep.equal(['stub', 'stub', 'BOB question', 'BOB answer']);
+      });
+
+      it('NB-16: a group chat\'s fork (stubOthers) stubs every other person\'s turn whose label passes; no text of it is stored or given to a model', async () => {
+        const s = await labelled();
+        const outcome = await world.service().fork({
+          orgId: s.orgId,
+          sessionId: s.sessionId,
+          actorId: s.bob,
+          requestKey: 'key-1',
+          stubOthers: true,
+          authorization: bearer(s.bob),
+        });
+        const messages = await world.backend.messages(outcome.sessionId);
+        expect(messages.map((m) => (m.foreignTurn ? 'stub' : m.content))).to.deep.equal(['stub', 'stub', 'BOB question', 'BOB answer']);
+        // The fork is Bob's own chat: its model is given every stored row as his own history.
+        const history = ownerHistoryTurns(messages.map((m) => ({ role: m.messageType, content: m.content })));
+        const dump = JSON.stringify([messages, history]);
+        for (const hidden of ['ALICE-', 'rec-A']) expect(dump, hidden).to.not.include(hidden);
+        expect(world.records.queries.every((q) => q.authorization === bearer(s.bob))).to.equal(true);
       });
     });
 

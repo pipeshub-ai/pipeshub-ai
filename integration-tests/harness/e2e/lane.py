@@ -7,7 +7,6 @@ journal reader in the app container (``journal_read.js``) and Node's log. Standa
 
 from __future__ import annotations
 
-import contextlib
 import json
 import os
 import shlex
@@ -20,6 +19,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from node_log import message_of, record_at
 from stack_signin import org_access_token
 
 REPO = Path(__file__).resolve().parents[3]
@@ -295,24 +295,14 @@ class Stack:
 
     def node_events(self, event: str) -> list[Json]:
         """Node's structured log records of one harness event (the line's message), whatever request wrote them."""
-        return self._node_records(lambda line: line.rsplit(" - ", 1)[-1] == event)
+        return self._node_records(lambda line: message_of(line) == event)
 
     def _node_records(self, wanted: Callable[[str], bool]) -> list[Json]:
         out: list[Json] = []
         lines = self.runtime.node_log().splitlines()
         for index, line in enumerate(lines):
-            if not wanted(line):
-                continue
-            record: Json = {"message": line.rsplit(" - ", 1)[-1]}
-            if index + 1 < len(lines) and lines[index + 1].startswith("metadata: {"):
-                block = ["{"]
-                for follow in lines[index + 2:]:
-                    block.append(follow)
-                    if follow == "}":
-                        break
-                with contextlib.suppress(ValueError):
-                    record.update(json.loads("\n".join(block)))
-            out.append(record)
+            if wanted(line):
+                out.append(record_at(lines, index))
         return out
 
     def set_process_env(self, env: dict[str, str]) -> bool:
@@ -457,6 +447,19 @@ def launch(stack_id: str, run: str, extra: dict[str, str] | None = None) -> None
 def tear_down(stack_id: str, run: str) -> None:
     env = {**os.environ, "E2E_STATE_DIR": str(STATE_DIR)}
     subprocess.run(["bash", str(_script(stack_id)), "down", run], env=env, check=False, capture_output=True, text=True)
+
+
+ENGINES_PY = REPO / "deployment/e2e/engines.py"
+
+
+def engine_image(kind: str) -> str:
+    """The image the release's allowlist runs ``kind`` on (``deployment/e2e/engines.py image``)."""
+    done = subprocess.run(["python3", str(ENGINES_PY), "image", kind], check=True, capture_output=True, text=True)
+    return done.stdout.strip()
+
+
+def image_present(image: str) -> bool:
+    return subprocess.run(["docker", "image", "inspect", image], check=False, capture_output=True).returncode == 0
 
 
 def kind_available() -> bool:

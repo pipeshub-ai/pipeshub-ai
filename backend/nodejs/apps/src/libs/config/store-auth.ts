@@ -1,7 +1,9 @@
 import net from 'net';
 import tls from 'tls';
 import { readFileSync } from 'fs';
-import { hardenedProfile } from '../utils/security-profile';
+import { hardenedProfile, securityProfile } from '../utils/security-profile';
+import { usesMongo } from '../repositories/store-select';
+import { usesInProcessCache } from '../services/redis.service';
 
 /**
  * SEC-D-06: every store the app uses must refuse a client without a credential. Compose and Helm start the bundled
@@ -17,7 +19,14 @@ export type StoreAuthMode = 'enforce' | 'warn';
 
 export interface StoreAuthFinding {
   store:
-    'redis' | 'qdrant' | 'mongodb' | 'neo4j' | 'arangodb' | 'etcd' | 'kafka';
+    | 'redis'
+    | 'redisVector'
+    | 'qdrant'
+    | 'mongodb'
+    | 'neo4j'
+    | 'arangodb'
+    | 'etcd'
+    | 'kafka';
   /** What is wrong, and what to set. */
   problem: string;
 }
@@ -27,6 +36,7 @@ export type AnonymousProbe = () => Promise<boolean | null>;
 
 export interface StoreAuthProbes {
   redis?: AnonymousProbe;
+  redisVector?: AnonymousProbe;
   qdrant?: AnonymousProbe;
 }
 
@@ -46,6 +56,29 @@ export function storeAuthMode(env: Env): StoreAuthMode {
 }
 
 const empty = (value: string | undefined): boolean => !value?.trim();
+
+/** The vector store's Redis endpoint, when VECTOR_DB_TYPE=redis: REDIS_VECTOR_HOST and REDIS_VECTOR_PORT, falling back to REDIS_HOST and REDIS_PORT as its client does. */
+function redisVectorEndpoint(env: Env): { host: string; port: string } | null {
+  if ((env.VECTOR_DB_TYPE ?? '').trim().toLowerCase() !== 'redis') return null;
+  const host = env.REDIS_HOST?.trim() || 'localhost';
+  const port = env.REDIS_PORT?.trim() || '6379';
+  return {
+    host: env.REDIS_VECTOR_HOST?.trim() || host,
+    port: env.REDIS_VECTOR_PORT?.trim() || port,
+  };
+}
+
+/** Whether anything talks to the Redis server at REDIS_HOST:REDIS_PORT: the cache (sessions, rate limits), the key-value store, the broker or a BullMQ crawl scheduler. */
+function usesRedis(env: Env): boolean {
+  const is = (value: string | undefined, store: string, unset = ''): boolean =>
+    (value?.trim().toLowerCase() || unset) === store;
+  return (
+    !usesInProcessCache(env) ||
+    is(env.KV_STORE_TYPE, 'redis', 'redis') ||
+    is(env.MESSAGE_BROKER, 'redis', 'redis') ||
+    is(env.CRAWL_SCHEDULER, 'bullmq')
+  );
+}
 
 function mongoUriLacksCredential(uri: string): boolean {
   const match = /^mongodb(?:\+srv)?:\/\/([^/?#]*)/i.exec(uri.trim());
@@ -71,7 +104,11 @@ export function configuredStoreAuthFindings(env: Env): StoreAuthFinding[] {
         'QDRANT_API_KEY is empty: set it to a random value (openssl rand -hex 24), the same one Qdrant starts with.',
     });
   }
-  if (env.MONGO_URI && mongoUriLacksCredential(env.MONGO_URI)) {
+  if (
+    usesMongo(env) &&
+    env.MONGO_URI &&
+    mongoUriLacksCredential(env.MONGO_URI)
+  ) {
     findings.push({
       store: 'mongodb',
       problem:
@@ -207,8 +244,27 @@ export function qdrantAnonymousProbe(
 
 export function defaultStoreAuthProbes(env: Env): StoreAuthProbes {
   const vector = (env.VECTOR_DB_TYPE ?? 'qdrant').trim().toLowerCase();
+  const app = usesRedis(env);
+  const vectorAt = redisVectorEndpoint(env);
+  // One probe per server: the vector store gets its own unless the app's probe already dials its endpoint.
+  const vectorOwnProbe =
+    vectorAt &&
+    !(
+      app &&
+      vectorAt.host === (env.REDIS_HOST?.trim() || 'localhost') &&
+      vectorAt.port === (env.REDIS_PORT?.trim() || '6379')
+    );
   return {
-    redis: redisAnonymousProbe(env),
+    ...(app ? { redis: redisAnonymousProbe(env) } : {}),
+    ...(vectorOwnProbe
+      ? {
+          redisVector: redisAnonymousProbe({
+            ...env,
+            REDIS_HOST: vectorAt.host,
+            REDIS_PORT: vectorAt.port,
+          }),
+        }
+      : {}),
     ...(vector === 'qdrant' ? { qdrant: qdrantAnonymousProbe(env) } : {}),
   };
 }
@@ -216,6 +272,8 @@ export function defaultStoreAuthProbes(env: Env): StoreAuthProbes {
 const ANSWERED_ANONYMOUSLY: Record<keyof StoreAuthProbes, string> = {
   redis:
     'Redis answered a PING without a password: start it with --requirepass (REDIS_PASSWORD; Compose and install.sh do) and give the app the same REDIS_PASSWORD.',
+  redisVector:
+    'The Redis vector store answered a PING without a password: start it with --requirepass and give the app the same REDIS_VECTOR_PASSWORD (or REDIS_PASSWORD).',
   qdrant:
     'Qdrant listed its collections without an API key: start it with QDRANT__SERVICE__API_KEY and give the app the same QDRANT_API_KEY.',
 };
@@ -260,7 +318,10 @@ interface WarnLogger {
   warn(message: string, meta?: Record<string, unknown>): void;
 }
 
-/** Refuses (throws StoreAuthRefused) or, with STORE_AUTH_CHECK=warn, logs each finding. */
+/**
+ * Refuses (throws StoreAuthRefused) or, with STORE_AUTH_CHECK=warn, logs each finding. Starting on the compatibility
+ * profile or with an open store also logs one summary warning that says how to close both.
+ */
 export async function enforceStoreAuth(
   env: Env,
   logger: WarnLogger,
@@ -270,14 +331,33 @@ export async function enforceStoreAuth(
     env,
     probes ?? defaultStoreAuthProbes(env),
   );
-  if (findings.length === 0) return findings;
-  if (storeAuthMode(env) === 'enforce') throw new StoreAuthRefused(findings);
+  if (findings.length > 0 && storeAuthMode(env) === 'enforce')
+    throw new StoreAuthRefused(findings);
   for (const finding of findings) {
     logger.warn('store_auth.unauthenticated_store', {
       store: finding.store,
       problem: finding.problem,
       mode: 'warn',
     });
+  }
+  const profile = securityProfile(env);
+  if (profile === 'compatibility' || findings.length > 0) {
+    // STORE_AUTH_CHECK=warn named only when it is set so: unset reads warn on the compatibility profile too.
+    const escapeSet =
+      findings.length > 0 &&
+      (env.STORE_AUTH_CHECK ?? '').trim().toLowerCase() === 'warn';
+    logger.warn(
+      'PipesHub is running with the compatibility security profile or a store that accepts clients without a credential. ' +
+        'Give every store its password and set PIPESHUB_HARDENED=true; on Docker Compose, PIPESHUB_HARDENED=true ./install.sh --upgrade does both.' +
+        (escapeSet
+          ? ' STORE_AUTH_CHECK=warn lets it start with the stores in openStores open: remove it once each has its credential.'
+          : ''),
+      {
+        securityEvent: 'security_profile_open',
+        profile,
+        openStores: findings.map((f) => f.store),
+      },
+    );
   }
   return findings;
 }

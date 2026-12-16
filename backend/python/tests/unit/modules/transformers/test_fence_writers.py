@@ -400,6 +400,7 @@ async def test_the_entity_index_carries_a_payload_index_on_the_epoch_tag() -> No
     store = object.__new__(EntityVectorStore)
     store.logger = logging.getLogger("epoch-index")
     store.vector_db_service = AsyncMock()
+    store._index_ensures, store._drops, store._pending_placement = {}, 0, {}
     await store._ensure_payload_indexes("entities")
     assert EMBED_EPOCH_FIELD in [c.kwargs["field_name"] for c in store.vector_db_service.create_index.await_args_list]
 
@@ -636,3 +637,236 @@ async def test_a_listing_that_fails_leaves_the_tail_with_nothing_to_sweep_and_do
     from app.core import org_context
 
     assert await org_context.spawn_detached(handler._org_ids_to_sweep()) == []
+
+
+# -- the embedding model ------------------------------------------------------------------------------------------
+
+LARGE, M3 = "BAAI/bge-large-en-v1.5", "BAAI/bge-m3"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("relabelled", [None, "while it embeds", "right before it writes"])
+async def test_a_batch_of_the_model_an_empty_collection_was_relabelled_from_leaves_no_points(relabelled) -> None:
+    from app.services.vector_db.strategy import RecordContext
+    from tests.unit.services.vector_db.test_collection_registry import _make_registry
+
+    db = _FakeDb()
+    store = _store(db, FP32)
+    _with_epoch(store, db)
+    store.model_name = LARGE
+    # The real registry over the writer's key-value store: the manifest, the pins and the epochs are the writer's.
+    registry = _make_registry(vector_db_service=db, config_service=store._guard._pins._config)
+    store.collection_registry = registry
+    await registry._record_in_manifest(RECORDS, RecordContext(org_id=ORG, embedding_model=LARGE), 4)
+
+    async def relabel() -> None:  # a writer of the new model finds the collection empty and names it
+        await registry._record_in_manifest(RECORDS, RecordContext(org_id=ORG, embedding_model=M3), 4)
+
+    if relabelled == "while it embeds":
+        real = store.dense_embeddings.aembed_documents_witnessed
+
+        async def embed_then_relabel(*a, **k):  # noqa: ANN202
+            result = await real(*a, **k)
+            await relabel()
+            return result
+
+        store.dense_embeddings.aembed_documents_witnessed = embed_then_relabel
+    elif relabelled == "right before it writes":  # after the model check, before the upsert
+        written = db.upsert_points
+
+        async def relabel_then_write(collection_name, points):  # noqa: ANN202
+            await relabel()
+            await written(collection_name, points)
+
+        db.upsert_points = relabel_then_write
+    if relabelled is None:
+        await store.index_documents(_blocks("b1"), ORG, "rec-1", VRID)
+        assert db.points
+        return
+    with pytest.raises(Exception):  # noqa: B017 - refused before the write, or removed after it: either way it fails
+        await store.index_documents(_blocks("b1"), ORG, "rec-1", VRID)
+    assert db.points == [], "no vector of the old model under a manifest that names the new one"
+
+
+@pytest.mark.asyncio
+async def test_a_batch_of_the_new_model_written_while_an_empty_collection_is_relabelled_keeps_its_points() -> None:
+    """A writer of the model the collection is relabelled for may finish inside the relabel: its points survive the sweep."""
+    from app.services.vector_db.strategy import RecordContext
+    from tests.unit.services.vector_db.test_collection_registry import _make_registry
+
+    db = _FakeDb()
+    store = _store(db, FP32)
+    _with_epoch(store, db)
+    store.model_name = M3
+    registry = _make_registry(vector_db_service=db, config_service=store._guard._pins._config)
+    store.collection_registry = registry
+    await registry._record_in_manifest(RECORDS, RecordContext(org_id=ORG, embedding_model=LARGE), 4)
+
+    manifest = registry._manifest_store
+    record = manifest.record
+    pending = [True]
+
+    async def record_then_write(entry) -> None:  # the writer checks, writes and confirms right after the new model is named
+        await record(entry)
+        if pending and entry.embedding_model == M3:
+            pending.clear()
+            await store.index_documents(_blocks("b1"), ORG, "rec-1", VRID)
+
+    manifest.record = record_then_write
+    await registry._record_in_manifest(RECORDS, RecordContext(org_id=ORG, embedding_model=M3), 4)
+    assert not pending and db.points
+    await store._guard.sweep_dead(RECORDS, ORG)
+    assert db.points, "the new model's completed batch was swept with the old model's epoch"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("serving", [FP32, None], ids=["confirmed after the write", "never confirmed"])
+async def test_a_batch_of_the_old_model_that_captures_the_new_epoch_before_the_relabel_is_recorded_leaves_no_points(serving) -> None:
+    """The relabel moves the epoch, then names the new model. A batch of the old model that captures the new epoch,
+    embeds, passes the manifest check and writes (and confirms, when its server witnesses its weights) in between is
+    refused: the epoch it captured names the new model."""
+    from app.services.vector_db.strategy import RecordContext
+    from tests.unit.services.vector_db.test_collection_registry import _make_registry
+
+    db = _FakeDb()
+    store = _store(db, serving)
+    _with_epoch(store, db)
+    store.model_name = LARGE
+    registry = _make_registry(vector_db_service=db, config_service=store._guard._pins._config)
+    store.collection_registry = registry
+    await registry._record_in_manifest(RECORDS, RecordContext(org_id=ORG, embedding_model=LARGE), 4)
+
+    manifest = registry._manifest_store
+    record = manifest.record
+    outcome: list = []
+
+    async def write_then_record(entry) -> None:  # the epoch has moved; the new model is not named yet
+        if entry.embedding_model == M3 and not outcome:
+            try:
+                await store.index_documents(_blocks("b1"), ORG, "rec-1", VRID)
+                outcome.append("written")
+            except Exception as exc:  # the outcome is asserted below
+                outcome.append(exc)
+        await record(entry)
+
+    manifest.record = write_then_record
+    await registry._record_in_manifest(RECORDS, RecordContext(org_id=ORG, embedding_model=M3), 4)
+    assert outcome and outcome[0] != "written", "the old model's batch was accepted under the new model's epoch"
+    assert db.points == [], "no vector of the old model under a manifest that names the new one"
+    assert (await registry._manifest_store.get(RECORDS, fresh=True)).embedding_model == M3
+
+
+@pytest.mark.asyncio
+async def test_an_epoch_bound_by_a_relabel_that_was_never_recorded_is_replaced_for_the_recorded_model() -> None:
+    """A relabel whose record failed leaves the epoch bound to its model and the manifest naming the old one. The next
+    write of the recorded model binds a new epoch to it, so its writers are not refused for ever."""
+    from app.services.vector_db.strategy import RecordContext
+    from tests.unit.services.vector_db.test_collection_registry import _make_registry
+
+    db = _FakeDb()
+    store = _store(db, FP32)
+    _with_epoch(store, db)
+    store.model_name = LARGE
+    registry = _make_registry(vector_db_service=db, config_service=store._guard._pins._config)
+    store.collection_registry = registry
+    large = RecordContext(org_id=ORG, embedding_model=LARGE)
+    await registry._record_in_manifest(RECORDS, large, 4)
+
+    manifest = registry._manifest_store
+    record = manifest.record
+
+    async def failing(entry) -> None:
+        if entry.embedding_model == M3:
+            raise ConnectionError("the store went away")
+        await record(entry)
+
+    manifest.record = failing
+    with pytest.raises(ConnectionError):
+        await registry._record_in_manifest(RECORDS, RecordContext(org_id=ORG, embedding_model=M3), 4)
+    manifest.record = record
+    epochs = store._guard._pins.epochs
+    assert await epochs.bound_model(RECORDS) == M3
+    with pytest.raises(Exception):  # noqa: B017 - refused under the epoch bound to the other model
+        await store.index_documents(_blocks("b1"), ORG, "rec-1", VRID)
+    assert db.points == []
+
+    await registry._record_in_manifest(RECORDS, large, 4)  # what the next ensure_collection of the recorded model runs
+    assert await epochs.bound_model(RECORDS) == LARGE
+    await store.index_documents(_blocks("b1"), ORG, "rec-1", VRID)
+    assert db.points
+
+
+@pytest.mark.asyncio
+async def test_two_relabels_that_overlap_leave_the_label_of_the_epoch_that_is_current() -> None:
+    """Two writers of other models relabel an empty collection at once. Whatever order their records land in, the
+    manifest ends naming the model of the current epoch, and the writer that lost is refused."""
+    from app.services.vector_db.embedder_fingerprint import EmbedderMismatchError
+    from app.services.vector_db.strategy import RecordContext
+    from tests.unit.services.vector_db.test_collection_registry import _make_registry
+
+    small = "BAAI/bge-small-en-v1.5"
+    db = _FakeDb()
+    store = _store(db, FP32)
+    registry = _make_registry(vector_db_service=db, config_service=store._guard._pins._config)
+    await registry._record_in_manifest(RECORDS, RecordContext(org_id=ORG, embedding_model=LARGE), 4)
+
+    manifest = registry._manifest_store
+    record = manifest.record
+    pending = [True]
+
+    async def other_relabel_first(entry) -> None:  # the other relabel moves the epoch and records before this one records
+        if pending and entry.embedding_model == M3:
+            pending.clear()
+            manifest.record = record
+            await registry._record_in_manifest(RECORDS, RecordContext(org_id=ORG, embedding_model=small), 4)
+        await record(entry)
+
+    manifest.record = other_relabel_first
+    with pytest.raises(EmbedderMismatchError):
+        await registry._record_in_manifest(RECORDS, RecordContext(org_id=ORG, embedding_model=M3), 4)
+    assert await store._guard._pins.epochs.bound_model(RECORDS) == small
+    assert (await manifest.get(RECORDS, fresh=True)).embedding_model == small
+
+
+@pytest.mark.asyncio
+async def test_a_label_rewritten_from_an_epoch_that_moved_again_ends_naming_the_current_one() -> None:
+    """A relabels to bge-m3; B relabels to bge-large after A's record, so A writes B's model back; C relabels to bge-m3
+    again between A's read of B's epoch and that write. The label must end naming C's model, the current epoch's."""
+    from app.services.vector_db.embedder_fingerprint import EmbedderMismatchError
+    from app.services.vector_db.strategy import RecordContext
+    from tests.unit.services.vector_db.test_collection_registry import _make_registry
+
+    db = _FakeDb()
+    store = _store(db, FP32)
+    registry = _make_registry(vector_db_service=db, config_service=store._guard._pins._config)
+    await registry._record_in_manifest(RECORDS, RecordContext(org_id=ORG, embedding_model="BAAI/bge-small-en-v1.5"), 4)
+
+    manifest = registry._manifest_store
+    record = manifest.record
+    state = {"calls": 0, "inside": False}
+
+    async def relabel(model: str) -> None:
+        state["inside"] = True
+        try:
+            await registry._record_in_manifest(RECORDS, RecordContext(org_id=ORG, embedding_model=model), 4)
+        finally:
+            state["inside"] = False
+
+    async def interleaved(entry) -> None:
+        if state["inside"]:
+            return await record(entry)
+        state["calls"] += 1
+        if state["calls"] == 1:  # A names bge-m3, then B relabels to bge-large
+            await record(entry)
+            return await relabel(LARGE)
+        if state["calls"] == 2:  # A is about to write back bge-large, read from B's epoch: C relabels to bge-m3 first
+            await relabel(M3)
+        return await record(entry)
+
+    manifest.record = interleaved
+    with pytest.raises(EmbedderMismatchError):
+        await registry._record_in_manifest(RECORDS, RecordContext(org_id=ORG, embedding_model=M3), 4)
+    manifest.record = record
+    assert state["calls"] >= 2
+    assert await store._guard._pins.epochs.bound_model(RECORDS) == M3
+    assert (await manifest.get(RECORDS, fresh=True)).embedding_model == M3, "the label names a model the current epoch is not bound to"

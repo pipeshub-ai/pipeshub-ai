@@ -17,12 +17,15 @@ import {
 import { createMockLogger, createSnakeCaseLogKeyGuard } from '../../../helpers/mock-logger'
 import { FIRST_PARTY_DEVICE_CLIENT_ID } from '../../../../src/modules/oauth_provider/constants/constants'
 import { NO_APP_CREATOR } from '../../../../src/libs/repositories/oauth-app'
+import { setIdentityLookup, type IdentityLookup } from '../../../../src/libs/repositories/identity-lookup'
+import { setOAuthTokenRepository, type OAuthTokenRepository } from '../../../../src/libs/repositories/oauth-token'
+import { forOrg, getCurrentOrgId } from '../../../../src/libs/context/orgContext'
 
 // OAuthAccessToken.findOne is read with .lean(); a fake has to answer it.
 const leanResult = (value: unknown): any => ({ lean: () => Promise.resolve(value) })
 
 // The re-read after a user grant stores its tokens.
-function stubCurrentApp(doc: { allowedScopes: string[]; knowledgeLimit?: unknown } | null) {
+function stubCurrentApp(doc: { allowedScopes: string[]; knowledgeLimit?: unknown; clientSecretEncrypted?: string } | null) {
   return sinon.stub(OAuthApp, 'findOne').returns({
     select: sinon.stub().returns({
       lean: sinon.stub().returns({ exec: sinon.stub().resolves(doc) }),
@@ -275,6 +278,23 @@ describe('OAuthTokenService', () => {
         expect(accessRevoke.calledOnce).to.be.true
         expect(accessRevoke.firstCall.args[1]).to.include({ isRevoked: true })
         expect(refreshRevoke.calledOnce).to.be.true
+      })
+
+      it('revokes the new tokens when the client secret was rotated while they were minted', async () => {
+        stubCurrentApp({ allowedScopes: ['org:read', 'offline_access'], clientSecretEncrypted: 'rotated' })
+        const accessRevoke = sinon.stub(OAuthAccessToken, 'updateOne').resolves({} as any)
+        sinon.stub(OAuthRefreshToken, 'updateOne').resolves({} as any)
+
+        try {
+          await service.generateTokens(
+            { ...mockApp, clientSecretEncrypted: 'read-by-the-grant' }, userId, orgId, ['org:read', 'offline_access'],
+            true, undefined, undefined, { recheckAppScopes: true },
+          )
+          expect.fail('Should have thrown')
+        } catch (error) {
+          expect(error).to.be.instanceOf(InvalidGrantError)
+        }
+        expect(accessRevoke.calledOnce).to.be.true
       })
 
       it('revokes the new tokens when the app was deleted while they were minted', async () => {
@@ -803,6 +823,78 @@ describe('OAuthTokenService', () => {
       expect(result).to.be.true
       expect(refreshStub.calledOnce).to.be.true
     })
+
+    describe('on PostgreSQL, with no session', () => {
+      const bound: Array<[string, string | undefined]> = []
+      beforeEach(() => {
+        bound.length = 0
+        process.env.DOC_STORE = 'postgres'
+        setOAuthTokenRepository({
+          revokeAccessByHash: async () => {
+            bound.push(['access', getCurrentOrgId()])
+            return false
+          },
+          revokeRefreshByHash: async () => {
+            bound.push(['refresh', getCurrentOrgId()])
+            return true
+          },
+        } as unknown as OAuthTokenRepository)
+      })
+      afterEach(() => {
+        delete process.env.DOC_STORE
+        setOAuthTokenRepository()
+        setIdentityLookup()
+      })
+
+      it('revokes as the org that holds both tokens', async () => {
+        setIdentityLookup({
+          resolveToken: async () => ({ orgId: 'org-a' }),
+          resolveRefresh: async () => ({ orgId: 'org-a' }),
+        } as unknown as IdentityLookup)
+
+        expect(await service.revokeToken('token', 'client-1')).to.be.true
+        expect(bound).to.deep.equal([['access', 'org-a'], ['refresh', 'org-a']])
+      })
+
+      it("refuses another org's token: the revoke runs as the bound org and finds no row", async () => {
+        // The store matches a row only in its holder's org (org_id = the bound org), as the PostgreSQL repository does.
+        const holder = 'org-other'
+        setOAuthTokenRepository({
+          revokeAccessByHash: async () => {
+            bound.push(['access', getCurrentOrgId()])
+            return getCurrentOrgId() === holder
+          },
+          revokeRefreshByHash: async () => {
+            bound.push(['refresh', getCurrentOrgId()])
+            return getCurrentOrgId() === holder
+          },
+        } as unknown as OAuthTokenRepository)
+        setIdentityLookup({
+          resolveToken: async () => ({ orgId: holder }),
+          resolveRefresh: async () => ({ orgId: holder }),
+        } as unknown as IdentityLookup)
+
+        expect(await forOrg('org-a', 'test', () => service.revokeToken('token', 'client-1'))).to.be.false
+        expect(bound).to.deep.equal([['access', 'org-a'], ['refresh', 'org-a']])
+      })
+
+      it('runs as before for a token no org holds', async () => {
+        setIdentityLookup({ resolveToken: async () => null, resolveRefresh: async () => null } as unknown as IdentityLookup)
+
+        expect(await service.revokeToken('token', 'client-1')).to.be.true
+        expect(bound).to.deep.equal([['access', undefined], ['refresh', undefined]])
+      })
+
+      it('keeps an org already bound and asks no lookup', async () => {
+        const refuse = async () => {
+          throw new Error('no lookup with an org bound')
+        }
+        setIdentityLookup({ resolveToken: refuse, resolveRefresh: refuse } as unknown as IdentityLookup)
+
+        expect(await forOrg('org-a', 'test', () => service.revokeToken('token', 'client-1'))).to.be.true
+        expect(bound).to.deep.equal([['access', 'org-a'], ['refresh', 'org-a']])
+      })
+    })
   })
 
   describe('revokeAllTokensForApp', () => {
@@ -924,6 +1016,48 @@ describe('OAuthTokenService', () => {
     it('should return inactive for invalid token', async () => {
       const result = await service.introspectToken('invalid-token', 'client-1')
       expect(result.active).to.be.false
+    })
+
+    it('returns inactive for an expired token', async () => {
+      const token = jwt.sign(
+        { userId: 'user-1', orgId: 'org-1', iss: testIssuer, scope: 'org:read', client_id: 'client-1', tokenType: 'oauth' },
+        testSecret,
+        { algorithm: 'HS256', expiresIn: -10 },
+      )
+      expect(await service.introspectToken(token, 'client-1')).to.deep.equal({ active: false })
+    })
+
+    // RFC 7662 2.3: a token we could not look up is not an inactive one; the controller answers 503.
+    it('rejects when the store cannot be read, instead of calling the token inactive', async () => {
+      const token = jwt.sign(
+        { userId: 'user-1', orgId: 'org-1', iss: testIssuer, scope: 'org:read', client_id: 'client-1', tokenType: 'oauth', jti: 'jti-1' },
+        testSecret,
+        { algorithm: 'HS256' },
+      )
+      sinon.stub(OAuthAccessToken, 'findOne').throws(new Error('connection closed'))
+
+      const error = await service.introspectToken(token, 'client-1').then(() => null, (e: unknown) => e)
+      expect(error).to.be.instanceOf(Error)
+      expect((error as Error).message).to.equal('connection closed')
+    })
+
+    it('rejects when the agent registration cannot be read, instead of calling the token inactive', async () => {
+      const token = jwt.sign(
+        { userId: 'user-1', orgId: 'org-1', iss: testIssuer, scope: 'org:read', client_id: 'client-1', tokenType: 'oauth', jti: 'jti-1', agent_registration_id: 'reg_r1' },
+        testSecret,
+        { algorithm: 'HS256' },
+      )
+      setIdentityLookup({ resolveToken: async () => ({ orgId: 'org-1', userId: 'user-1' }) } as unknown as IdentityLookup)
+      setOAuthTokenRepository({
+        findAgentRegistrationById: async () => { throw new Error('registration store down') },
+      } as unknown as OAuthTokenRepository)
+      try {
+        const error = await service.introspectToken(token, 'client-1').then(() => null, (e: unknown) => e)
+        expect((error as Error).message).to.equal('registration store down')
+      } finally {
+        setOAuthTokenRepository()
+        setIdentityLookup()
+      }
     })
   })
 
@@ -1268,21 +1402,39 @@ describe('OAuthTokenService', () => {
         { algorithm: 'HS256' },
       )
 
-    it('updates lastUsedAt when the stored token has never been touched', async () => {
-      const tokenDoc = { _id: new Types.ObjectId(), isRevoked: false, lastUsedAt: undefined }
+    it('updates lastUsedAt, as the token org, when the stored token has never been touched', async () => {
+      const orgId = new Types.ObjectId()
+      const tokenDoc = { _id: new Types.ObjectId(), orgId, isRevoked: false, lastUsedAt: undefined }
       sinon.stub(OAuthAccessToken, 'findOne').returns(leanResult(tokenDoc as any))
-      const updateStub = sinon.stub(OAuthAccessToken, 'updateOne').resolves({} as any)
+      const stampedAs: Array<string | undefined> = []
+      const updateStub = sinon.stub(OAuthAccessToken, 'updateOne').callsFake((() => {
+        stampedAs.push(getCurrentOrgId())
+        return Promise.resolve({})
+      }) as any)
 
       await service.verifyAccessToken(signValidToken())
       await flushMicrotasks()
 
       expect(updateStub.calledOnce).to.be.true
       expect(updateStub.firstCall.args[0]).to.deep.equal({ _id: tokenDoc._id })
+      expect(stampedAs).to.deep.equal([String(orgId)])
+    })
+
+    it('does not stamp a stored token that names no org', async () => {
+      const tokenDoc = { _id: new Types.ObjectId(), isRevoked: false, lastUsedAt: undefined }
+      sinon.stub(OAuthAccessToken, 'findOne').returns(leanResult(tokenDoc as any))
+      const updateStub = sinon.stub(OAuthAccessToken, 'updateOne').resolves({} as any)
+
+      await service.verifyAccessToken(signValidToken()).catch(() => undefined)
+      await flushMicrotasks()
+
+      expect(updateStub.called).to.be.false
     })
 
     it('skips the update when lastUsedAt is within the throttle window', async () => {
       const tokenDoc = {
         _id: new Types.ObjectId(),
+        orgId: new Types.ObjectId(),
         isRevoked: false,
         lastUsedAt: new Date(Date.now() - 60 * 1000), // 1 minute ago
       }
@@ -1298,6 +1450,7 @@ describe('OAuthTokenService', () => {
     it('updates lastUsedAt again once the throttle window has passed', async () => {
       const tokenDoc = {
         _id: new Types.ObjectId(),
+        orgId: new Types.ObjectId(),
         isRevoked: false,
         lastUsedAt: new Date(Date.now() - 6 * 60 * 1000), // 6 minutes ago
       }
@@ -1656,6 +1809,34 @@ describe('OAuthTokenService - branch coverage', () => {
       const result = await service.revokeToken('token', 'client-1')
       expect(result).to.be.true
     })
+
+    it('should revoke a refresh token sent with an access_token hint', async () => {
+      const accessStub = sinon.stub(OAuthAccessToken, 'updateOne').resolves({ modifiedCount: 0 } as any)
+      const refreshStub = sinon.stub(OAuthRefreshToken, 'updateOne').resolves({ modifiedCount: 1 } as any)
+
+      const result = await service.revokeToken('token', 'client-1', 'access_token')
+      expect(result).to.be.true
+      expect(accessStub.calledBefore(refreshStub)).to.be.true
+      expect(refreshStub.firstCall.args[0]).to.deep.include({ clientId: { $eq: 'client-1' } })
+    })
+
+    it('should revoke an access token sent with a refresh_token hint', async () => {
+      const accessStub = sinon.stub(OAuthAccessToken, 'updateOne').resolves({ modifiedCount: 1 } as any)
+      const refreshStub = sinon.stub(OAuthRefreshToken, 'updateOne').resolves({ modifiedCount: 0 } as any)
+
+      const result = await service.revokeToken('token', 'client-1', 'refresh_token')
+      expect(result).to.be.true
+      expect(refreshStub.calledBefore(accessStub)).to.be.true
+      expect(accessStub.firstCall.args[0]).to.deep.include({ clientId: { $eq: 'client-1' } })
+    })
+
+    it('should return false without throwing for an unknown token with a hint', async () => {
+      sinon.stub(OAuthAccessToken, 'updateOne').resolves({ modifiedCount: 0 } as any)
+      sinon.stub(OAuthRefreshToken, 'updateOne').resolves({ modifiedCount: 0 } as any)
+
+      const result = await service.revokeToken('token', 'client-1', 'refresh_token')
+      expect(result).to.be.false
+    })
   })
 
   // =========================================================================
@@ -1725,9 +1906,14 @@ describe('OAuthTokenService - branch coverage', () => {
       }
 
       let rotate: sinon.SinonStub
+      let rotateAs: Array<string | undefined>
 
       beforeEach(() => {
-        rotate = sinon.stub(OAuthRefreshToken, 'updateOne').resolves({ modifiedCount: 1 } as any)
+        rotateAs = []
+        rotate = sinon.stub(OAuthRefreshToken, 'updateOne').callsFake((() => {
+          rotateAs.push(getCurrentOrgId())
+          return Promise.resolve({ modifiedCount: 1 })
+        }) as any)
         stubCurrentApp({ allowedScopes: ['user:read', 'offline_access'] })
       })
 
@@ -1880,6 +2066,8 @@ describe('OAuthTokenService - branch coverage', () => {
         expect(result.refreshToken).to.be.a('string')
         const [filter, update] = rotate.firstCall.args as any[]
         expect(filter).to.deep.equal({ _id: stored._id, isRevoked: false })
+        // as the org the stored token names: the token endpoint binds none of its own
+        expect(rotateAs).to.deep.equal([orgId.toString()])
         expect(update.$set.isRevoked).to.equal(true)
         expect(update.$set.revokedReason).to.equal('rotated')
         expect(accessCreate.calledOnce).to.be.true

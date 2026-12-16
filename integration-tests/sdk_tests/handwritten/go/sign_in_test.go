@@ -30,13 +30,13 @@ func TestHandwritten_SignIn(t *testing.T) {
 		Credentials: components.CreateCredentialsPasswordCredentials(components.PasswordCredentials{
 			Password: utils.GetEnv("PIPESHUB_TEST_USER_PASSWORD", ""),
 		}),
-	})
+	}, nil)
 	require.NoError(t, err)
 	final := signedIn.AuthenticateResponse.AuthenticateFinalResponse
 	require.NotNil(t, final, "sign-in did not finish: %+v", signedIn.AuthenticateResponse)
 	assert.NotEmpty(t, final.AccessToken)
 
-	refreshed, err := s.UserAccount.RefreshToken(ctx, operations.RefreshTokenSecurity{ScopedToken: final.RefreshToken})
+	refreshed, err := s.UserAccount.RefreshToken(ctx, operations.RefreshTokenSecurity{ScopedToken: final.RefreshToken}, nil, nil, nil)
 	require.NoError(t, err)
 	assert.NotEmpty(t, refreshed.RefreshTokenResponse.AccessToken)
 	assert.Equal(t, email, refreshed.RefreshTokenResponse.User.Email)

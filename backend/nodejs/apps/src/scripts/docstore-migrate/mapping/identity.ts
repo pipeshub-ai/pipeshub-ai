@@ -4,6 +4,8 @@ export const org: CollectionMapping = {
   collection: 'org',
   repository: 'org',
   table: 'identity.orgs',
+  // the chosen slugs, claimed by the importer in the unit that writes each organisation (importOrgDocs)
+  sideTables: ['identity.org_slugs'],
   idCol: 'org_id',
   orgPath: '_id',
   orgCol: 'org_id',
@@ -20,6 +22,7 @@ export const org: CollectionMapping = {
     { col: 'on_boarding_status', path: 'onBoardingStatus', type: 'text' },
     { col: 'is_deleted', path: 'isDeleted', type: 'bool', readAbsentAs: false },
     { col: 'deleted_by_user', path: 'deletedByUser', type: 'text' },
+    { col: 'deleted_at', path: 'deletedAt', type: 'date' },
     { col: 'admin_role_guard_at', path: 'adminRoleGuardAt', type: 'date' },
     { col: 'signup_channel', path: 'signupChannel', type: 'text' },
     {
@@ -30,12 +33,23 @@ export const org: CollectionMapping = {
     { col: 'created_at', path: 'createdAt', type: 'date' },
     { col: 'updated_at', path: 'updatedAt', type: 'date' },
   ],
-  derived: [],
+  // the erase progress is not copied (see dropped): a moved deleted org's deactivation and erase run again
+  derived: ['erase'],
   dropped: [
+    {
+      path: 'pendingCreate',
+      reason:
+        'marks an organisation whose create failed partway; preflight refuses the move while any document holds it, so no such row is copied',
+    },
     {
       path: 'adminRoleLease',
       reason:
         'standalone-Mongo lease for admin-role changes; PostgreSQL serialises them with the org row lock',
+    },
+    {
+      path: 'erase',
+      reason:
+        "the org purge's progress on a deleted org: on a move its deactivation and erase run again from deleted_at",
     },
   ],
   held: [
@@ -106,7 +120,8 @@ export const users: CollectionMapping = {
       col: 'has_logged_in',
       path: 'hasLoggedIn',
       type: 'bool',
-      readAbsentAs: false,
+      // MongoDB's lists read a user without the field as signed in (`$ne: false`); the copy keeps that.
+      readAbsentAs: true,
     },
     { col: 'designation', path: 'designation', type: 'text' },
     { col: 'kind', path: 'kind', type: 'text', readAbsentAs: 'human' },
@@ -122,6 +137,8 @@ export const users: CollectionMapping = {
     { col: 'address', path: 'address', type: 'json' },
     { col: 'is_deleted', path: 'isDeleted', type: 'bool', readAbsentAs: false },
     { col: 'deleted_by', path: 'deletedBy', type: 'text' },
+    { col: 'deleted_at', path: 'deletedAt', type: 'date' },
+    { col: 'purge', path: 'purge', type: 'json' },
     { col: 'created_at', path: 'createdAt', type: 'date' },
     { col: 'updated_at', path: 'updatedAt', type: 'date' },
   ],
@@ -166,6 +183,7 @@ export const userGroups: CollectionMapping = {
     { col: 'type', path: 'type', type: 'text' },
     { col: 'is_deleted', path: 'isDeleted', type: 'bool', readAbsentAs: false },
     { col: 'deleted_by', path: 'deletedBy', type: 'oid' },
+    { col: 'deleted_at', path: 'deletedAt', type: 'bigint' },
     { col: 'created_at', path: 'createdAt', type: 'date' },
     { col: 'updated_at', path: 'updatedAt', type: 'date' },
   ],

@@ -19,6 +19,7 @@ from app.config.constants.service import config_node_constants
 from app.schema.arango.documents import agent_schema
 from app.services.graph_db.arango.arango_http_provider import ArangoHTTPProvider
 from app.services.graph_db.neo4j.neo4j_provider import Neo4jProvider
+from tests.support.ai_mode_config import resolver_ready
 from tests.support.bound_org import bind_test_org
 
 if TYPE_CHECKING:
@@ -271,12 +272,12 @@ async def _legacy_chat(agent: dict[str, Any]) -> bool:
 
     graph = AsyncMock()
     graph.get_agent = AsyncMock(return_value={
-        "_key": "agent-1", "name": "agent", "knowledge": [], "toolsets": [], "models": [],
+        "_key": "agent-1", "orgId": ORG, "name": "agent", "knowledge": [], "toolsets": [], "models": [],
         "createdBy": "caller-key", "isServiceAccount": False, **agent,
     })
     graph.check_agent_permission = AsyncMock(return_value={"can_edit": False, "role": "viewer"})
     services = {"graph_provider": graph, "retrieval_service": MagicMock(), "reranker_service": MagicMock(),
-                "config_service": AsyncMock(), "logger": logging.getLogger("wp51-legacy")}
+                "config_service": resolver_ready(AsyncMock()), "logger": logging.getLogger("wp51-legacy")}
     request = MagicMock()
     request.body = AsyncMock(return_value=json.dumps({"query": "q"}).encode())
     request.headers = {}

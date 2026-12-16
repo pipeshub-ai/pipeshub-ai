@@ -8,6 +8,7 @@ from typing import Any
 from docling_core.types.doc.document import DoclingDocument
 from fastapi import (
     BackgroundTasks,
+    Depends,
     FastAPI,
     File,
     Form,
@@ -19,8 +20,10 @@ from fastapi import (
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ValidationError
 
+from app.api.middlewares.auth import authMiddleware, require_service_token
 from app.capacity.admission import docling_demand, parse_class, reserve_or_adopt
 from app.capacity.member_budget import AdmissionTimeout, Permit
+from app.config.constants.service import TokenScopes
 from app.core.org_context import spawn_in_request
 from app.modules.parsers.pdf.docling_processor import (
     DoclingProcessor,
@@ -45,6 +48,7 @@ from app.services.resource_governor import (
 from app.services.resource_governor.lanes import LaneWaitTimeout
 from app.services.resource_governor.memory_domain import parse_admission_cap
 from app.utils.env_config import env_choice
+from app.utils.error_class import log_failure
 from app.utils.lazy_heavy import ensure_docling
 from app.utils.logger import create_logger
 from app.utils.memory_release import release_freed_memory
@@ -82,27 +86,23 @@ class DoclingService:
         self.processor = None
 
     async def initialize(self) -> None:
-        """Initialize the service with configuration"""
-        try:
-            # Allow external wiring to provide config_service. If not provided,
-            # skip initialization and let the caller wire it later.
-            if not self.config_service:
-                raise ValueError("Config service not provided")
+        """Initialize the service with configuration. A failure is raised; the code that starts the service logs it."""
+        # Allow external wiring to provide config_service. If not provided,
+        # skip initialization and let the caller wire it later.
+        if not self.config_service:
+            raise ValueError("Config service not provided")
 
-            # This service exists to run Docling, so load it now rather than on the first
-            # request (the processor itself imports it lazily).
-            await ensure_docling()
+        # This service exists to run Docling, so load it now rather than on the first
+        # request (the processor itself imports it lazily).
+        await ensure_docling()
 
-            # Initialize DoclingProcessor
-            self.processor = DoclingProcessor(
-                logger=self.logger,
-                config=self.config_service
-            )
+        # Initialize DoclingProcessor
+        self.processor = DoclingProcessor(
+            logger=self.logger,
+            config=self.config_service
+        )
 
-            self.logger.info("✅ Docling service initialized successfully")
-        except Exception as e:
-            self.logger.error(f"❌ Failed to initialize Docling service: {str(e)}")
-            raise
+        self.logger.info("Docling service initialized")
 
     async def parse_pdf_only(
         self,
@@ -115,34 +115,29 @@ class DoclingService:
         Args:
             page_range: Optional 1-based inclusive (start, end) page range.
         """
-        try:
-            self.logger.info(f"🚀 Parsing PDF (phase 1): {record_name}")
-            if self.processor is None:
-                raise RuntimeError("DoclingService not initialized: processor is None")
+        self.logger.info("Parsing PDF")
+        if self.processor is None:
+            raise RuntimeError("DoclingService not initialized: processor is None")
 
-            doc = await self.processor.parse_document(
-                record_name, pdf_binary, page_range=page_range
-            )
-            self.logger.info(f"✅ Successfully parsed PDF: {record_name}")
-            return doc
-
-        except Exception as e:
-            self.logger.error(f"❌ Error parsing PDF {record_name}: {str(e)}")
-            raise
+        doc = await self.processor.parse_document(
+            record_name, pdf_binary, page_range=page_range
+        )
+        self.logger.info("Parsed PDF")
+        return doc
 
     async def health_check(self) -> bool:
         """Check if the Docling service is healthy"""
         try:
             # Check if service is properly initialized
             if self.processor is None:
-                self.logger.warning("⚠️ DoclingService not initialized: processor is None")
+                self.logger.warning("DoclingService not initialized: processor is None")
                 return False
 
             # Additional health checks can be added here
             # For now, just check if the processor exists
             return True
         except Exception as e:
-            self.logger.error(f"❌ Health check failed: {str(e)}")
+            log_failure(self.logger, "docling.health_check_failed", e)
             return False
 
 
@@ -261,7 +256,15 @@ def serialize_docling_doc(doc: DoclingDocument) -> str:
         raise TypeError(f"Failed to serialize DoclingDocument: {e}") from e
 
 
-@app.post("/parse-pdf", response_model=ParseResponse)
+require_parse_token = require_service_token(TokenScopes.DOCUMENT_PARSE)
+
+
+# The parsing service's token, as on its own parse route: refused before any conversion starts.
+@app.post(
+    "/parse-pdf",
+    response_model=ParseResponse,
+    dependencies=[Depends(authMiddleware), Depends(require_parse_token)],
+)
 async def parse_pdf_endpoint(
     background_tasks: BackgroundTasks,
     file: UploadFile = File(...),
@@ -339,8 +342,9 @@ async def parse_pdf_endpoint(
         # No CPU lane became free in time: the same retryable answer as a full gate. The
         # task has already returned the permit.
         return _backpressure_response()
-    except Exception:
-        logger.exception("PDF parsing failed for %s", record_name)
+    except Exception as exc:
+        # Logged here once, without text: Docling's errors quote the file name and the document.
+        log_failure(logger, "docling.parse_failed", exc, include_error_text=False)
         return _parse_failure_response("PARSE_FAILED", "Parsing failed")
     finally:
         if not handed_off:
@@ -361,7 +365,10 @@ def _parse_task_done(task: asyncio.Task) -> None:
     abandoned = task in _abandoned
     _abandoned.discard(task)
     if abandoned and not task.cancelled() and task.exception() is not None:
-        logger.warning("Abandoned Docling parse failed: %r", task.exception())
+        log_failure(
+            logger, "docling.parse_failed", task.exception(), level=logging.WARNING, include_error_text=False,
+            reason="abandoned",
+        )
 
 
 async def _parse_holding_gate(

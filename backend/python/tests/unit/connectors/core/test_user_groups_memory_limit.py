@@ -124,7 +124,7 @@ class TestIsolation:
 
         assert store.committed == ["A", "C"]
         assert raised.value.groups == ["B"]
-        assert "B" in str(raised.value) and "NEO4J_HEAP_MAX" in str(raised.value)
+        assert "B" in str(raised.value) and "NEO4J_MEMORY_LIMIT" in str(raised.value)
         # one transaction per group
         assert store.transactions == 3
         # access is re-evaluated for the connector of the groups that did commit

@@ -74,6 +74,8 @@ class TestArangoCompareAndSet:
 
         query, bind_vars = provider.http_client.execute_aql.await_args.args[:2]
         # the run fragment reads @now, so it is bound; every bound variable is used, and the clock is not written
-        assert "queuedAtTimestamp: @now" not in query
+        # (the rule's patch holds the clock for the queue statuses only; the swap's own field list does not carry it for FAILED)
+        assert "{ indexingStatus: @new_status, queuedAtTimestamp: @now }" not in query
+        assert "(@new_status IN ['NOT_STARTED', 'QUEUED'] ? " in query
         for name in bind_vars:
             assert name.startswith("@") or f"@{name}" in query, name

@@ -3,6 +3,7 @@ import net from 'node:net';
 import type { AddressInfo } from 'node:net';
 import {
   configuredStoreAuthFindings,
+  defaultStoreAuthProbes,
   enforceStoreAuth,
   qdrantAnonymousProbe,
   redisAnonymousProbe,
@@ -205,19 +206,168 @@ describe('libs/config/store-auth (SEC-D-06)', () => {
       expect(logged.length).to.be.greaterThan(0);
     });
 
-    it('warn starts and logs each finding once', async () => {
+    it('warn starts and logs each finding once, then one summary', async () => {
       const logged: Record<string, unknown>[] = [];
+      const messages: string[] = [];
       const findings = await enforceStoreAuth(
         { ...COMPLETE, STORE_AUTH_CHECK: 'warn', QDRANT_API_KEY: '' },
-        { warn: (_m, meta) => logged.push(meta ?? {}) },
+        { warn: (m, meta) => { messages.push(m); logged.push(meta ?? {}); } },
         { redis: open, qdrant: open },
       );
+      expect(messages[2]).to.include('STORE_AUTH_CHECK=warn lets it start with the stores in openStores open');
+      expect(messages[2]).to.include('PIPESHUB_HARDENED=true ./install.sh --upgrade');
       expect(findings.map((f) => f.store)).to.deep.equal(['qdrant', 'redis']);
-      expect(logged.map((m) => m.store)).to.deep.equal(['qdrant', 'redis']);
+      expect(logged.map((m) => m.store)).to.deep.equal(['qdrant', 'redis', undefined]);
+      expect(logged[2]).to.deep.equal({
+        securityEvent: 'security_profile_open',
+        profile: 'hardened',
+        openStores: ['qdrant', 'redis'],
+      });
+    });
+
+    it('the compatibility profile logs one summary warning at start, even with every store closed', async () => {
+      const logged: Array<[string, Record<string, unknown>]> = [];
+      const compat: Partial<typeof COMPLETE> = { ...COMPLETE };
+      delete compat.PIPESHUB_HARDENED;
+      await enforceStoreAuth(
+        compat,
+        { warn: (m, meta) => logged.push([m, meta ?? {}]) },
+        { redis: closed, qdrant: closed },
+      );
+      expect(logged).to.have.length(1);
+      expect(logged[0]![0]).to.include('PIPESHUB_HARDENED=true');
+      expect(logged[0]![0]).to.include('./install.sh --upgrade');
+      expect(logged[0]![0]).to.not.include('STORE_AUTH_CHECK=warn');
+      expect(logged[0]![1]).to.deep.equal({
+        securityEvent: 'security_profile_open',
+        profile: 'compatibility',
+        openStores: [],
+      });
+    });
+
+    it('on the compatibility profile an open store is not blamed on a STORE_AUTH_CHECK nobody set', async () => {
+      const messages: string[] = [];
+      const compat: Partial<typeof COMPLETE> = { ...COMPLETE };
+      delete compat.PIPESHUB_HARDENED;
+      await enforceStoreAuth(
+        { ...compat, REDIS_PASSWORD: '' },
+        { warn: (m) => messages.push(m) },
+        { redis: open, qdrant: closed },
+      );
+      const summary = messages.find((m) => m.startsWith('PipesHub is running'));
+      expect(summary).to.include('PIPESHUB_HARDENED=true ./install.sh --upgrade');
+      expect(summary).to.not.include('STORE_AUTH_CHECK');
+    });
+
+    it('the hardened profile with every store closed logs nothing', async () => {
+      const logged: unknown[] = [];
+      await enforceStoreAuth(
+        COMPLETE,
+        { warn: (m) => logged.push(m) },
+        { redis: closed, qdrant: closed },
+      );
+      expect(logged).to.deep.equal([]);
     });
 
     it('closed and unknown stores pass', async () => {
       expect(await storeAuthFindings(COMPLETE, { redis: closed, qdrant: async () => null })).to.deep.equal([]);
+    });
+  });
+
+  describe('only the stores in use are checked', () => {
+    const POSTGRES_ONLY = {
+      PIPESHUB_HARDENED: 'true',
+      STORE_AUTH_CHECK: 'enforce',
+      DOC_STORE: 'postgres',
+      DATA_STORE: 'postgres',
+      VECTOR_DB_TYPE: 'pgvector',
+      KV_STORE_TYPE: 'postgres',
+      MESSAGE_BROKER: 'postgres',
+      REDIS_MODE: 'postgres',
+    };
+
+    it('a PostgreSQL-only install does not probe Redis and starts while an open Redis answers on REDIS_HOST:REDIS_PORT', async () => {
+      const redis = await fakeRedis('+PONG\r\n');
+      try {
+        const env = { ...POSTGRES_ONLY, REDIS_HOST: '127.0.0.1', REDIS_PORT: String(redis.port) };
+        expect(await enforceStoreAuth(env, quiet)).to.deep.equal([]);
+        expect(defaultStoreAuthProbes(env)).to.not.have.property('redis');
+      } finally {
+        await redis.close();
+      }
+    });
+
+    it('a Redis in use (cache, key-value store, broker or BullMQ scheduler) is still probed and refused when open', async () => {
+      const redis = await fakeRedis('+PONG\r\n');
+      try {
+        const at = { REDIS_HOST: '127.0.0.1', REDIS_PORT: String(redis.port) };
+        for (const uses of [
+          { REDIS_MODE: 'standalone' },
+          { KV_STORE_TYPE: 'redis' },
+          { MESSAGE_BROKER: 'redis' },
+          { CRAWL_SCHEDULER: 'bullmq' },
+          { REDIS_MODE: '', KV_STORE_TYPE: '', MESSAGE_BROKER: '' },
+        ]) {
+          let thrown: unknown;
+          try {
+            await enforceStoreAuth({ ...POSTGRES_ONLY, ...uses, ...at }, quiet);
+          } catch (error) {
+            thrown = error;
+          }
+          expect(thrown, JSON.stringify(uses)).to.be.instanceOf(StoreAuthRefused);
+          expect((thrown as StoreAuthRefused).findings.map((f) => f.store), JSON.stringify(uses)).to.deep.equal(['redis']);
+        }
+      } finally {
+        await redis.close();
+      }
+    });
+
+    it('a Redis vector store is probed where its client connects: REDIS_VECTOR_HOST and REDIS_VECTOR_PORT, else REDIS_HOST and REDIS_PORT', async () => {
+      const redis = await fakeRedis('+PONG\r\n');
+      const refusedBy = async (env: Record<string, string | undefined>): Promise<string[]> => {
+        try {
+          await enforceStoreAuth(env, quiet);
+          return [];
+        } catch (error) {
+          expect(error, JSON.stringify(env)).to.be.instanceOf(StoreAuthRefused);
+          return (error as StoreAuthRefused).findings.map((f) => f.store);
+        }
+      };
+      try {
+        const open = String(redis.port);
+        const vector = { ...POSTGRES_ONLY, VECTOR_DB_TYPE: 'redis', VECTOR_REDIS_MODE: 'standalone' };
+        // The open server is the vector endpoint, named or by fallback.
+        for (const env of [
+          { REDIS_HOST: '127.0.0.1', REDIS_PORT: open },
+          { REDIS_HOST: '127.0.0.1', REDIS_PORT: open, REDIS_VECTOR_HOST: '127.0.0.1' },
+          { REDIS_HOST: 'unused.invalid', REDIS_PORT: '1', REDIS_VECTOR_HOST: '127.0.0.1', REDIS_VECTOR_PORT: open },
+          { REDIS_HOST: '127.0.0.1', REDIS_PORT: '1', REDIS_VECTOR_PORT: open },
+        ]) {
+          expect(await refusedBy({ ...vector, ...env }), JSON.stringify(env)).to.deep.equal(['redisVector']);
+        }
+        // The open server is only an unused REDIS_HOST: the vector client connects elsewhere.
+        for (const elsewhere of [{ REDIS_VECTOR_HOST: 'vector.invalid' }, { REDIS_VECTOR_PORT: '1' }]) {
+          const env = { ...vector, REDIS_HOST: '127.0.0.1', REDIS_PORT: open, ...elsewhere };
+          expect(await refusedBy(env), JSON.stringify(elsewhere)).to.deep.equal([]);
+          expect(defaultStoreAuthProbes(env), JSON.stringify(elsewhere)).to.not.have.property('redis');
+        }
+        // The app's Redis and a separate vector Redis are two servers, two probes; one shared endpoint is one probe.
+        const both = { ...vector, REDIS_MODE: 'standalone', REDIS_HOST: 'redis.invalid', REDIS_VECTOR_HOST: '127.0.0.1', REDIS_VECTOR_PORT: open };
+        expect(Object.keys(defaultStoreAuthProbes(both)).sort()).to.deep.equal(['redis', 'redisVector']);
+        expect(await refusedBy(both)).to.deep.equal(['redisVector']);
+        const shared = { ...vector, REDIS_MODE: 'standalone', REDIS_HOST: '127.0.0.1', REDIS_PORT: open };
+        expect(Object.keys(defaultStoreAuthProbes(shared))).to.deep.equal(['redis']);
+        expect(await refusedBy(shared)).to.deep.equal(['redis']);
+      } finally {
+        await redis.close();
+      }
+    });
+
+    it('a MONGO_URI without a password counts only while documents, or a repository kept there, use Mongo', () => {
+      const env = { ...POSTGRES_ONLY, MONGO_URI: 'mongodb://mongodb:27017/es' };
+      expect(configuredStoreAuthFindings(env)).to.deep.equal([]);
+      expect(configuredStoreAuthFindings({ ...env, DOC_STORE_MONGO_REPOS: 'users' }).map((f) => f.store)).to.deep.equal(['mongodb']);
+      expect(configuredStoreAuthFindings({ ...env, DOC_STORE: 'mongo' }).map((f) => f.store)).to.deep.equal(['mongodb']);
     });
   });
 

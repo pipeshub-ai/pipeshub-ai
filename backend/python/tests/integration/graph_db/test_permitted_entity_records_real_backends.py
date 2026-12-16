@@ -18,7 +18,7 @@ hangs under a record group the user holds nothing on.
 A second topic links one record no grant reaches: its record group inherits
 from the gated record-level App and the record from the group.
 
-  docker compose -f deployment/docker-compose/docker-compose.integration.graph-db.yml \\
+  docker compose -f deployment/docker-compose/integration/docker-compose.integration.graph-db.yml \\
     up -d --wait neo4j-graph-it arango-graph-it
   cd backend/python && NEO4J_IT_URI=bolt://localhost:17687 ARANGO_IT_URL=http://localhost:18529 \\
     pytest tests/integration/graph_db/test_permitted_entity_records_real_backends.py -m integration
@@ -599,6 +599,12 @@ class TestNeo4jRoleWalkLeftOut:
 
 
 class TestThroughThePermissionLayer:
+    @pytest.fixture(autouse=True)
+    def _no_search_deadline(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        # These cases are about which entities and records come back, not the deadline (its unit tests cover it): a
+        # runner that plans the probes cold ran past the 4s and the search raised EntitySearchTimedOut.
+        monkeypatch.setattr("app.modules.retrieval.entity_permissions.SEARCH_DEADLINE_SECONDS", 60.0)
+
     async def test_search_keeps_an_entity_whose_readable_records_are_old(self, backend) -> None:
         """KG-11: the newest 70 are unreadable; the old probe saw only 60."""
         provider, org_id = backend

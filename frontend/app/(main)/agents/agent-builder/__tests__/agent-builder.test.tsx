@@ -39,6 +39,8 @@ vi.mock('@/config', async (importOriginal) => ({
   PermissionLockIcon: () => <span>Locked</span>,
   InheritedConfigNotice: () => null,
   McpAgentApprovalsNotice: () => null,
+  agentBuilderExtension: (await vi.importActual<typeof import('../agent-builder-extension')>('../agent-builder-extension'))
+    .defaultAgentBuilderExtension,
 }));
 
 // Nothing here may reach the network: every API module below is faked, and
@@ -112,7 +114,7 @@ import { AgentBuilder } from '../agent-builder';
 function lastSavedPayload(fn: ReturnType<typeof vi.fn>): AgentFormPayload {
   const call = fn.mock.calls[fn.mock.calls.length - 1];
   if (!call) throw new Error('Nothing was saved');
-  // updateAgent(key, payload, options) or createAgent(payload).
+  // createAgent(payload, options?) and updateAgent(key, payload, options?)
   return (typeof call[0] === 'string' ? call[1] : call[0]) as AgentFormPayload;
 }
 
@@ -372,7 +374,16 @@ describe('building a new agent', () => {
     fetchOrgModels.mockRejectedValue(apiFailure(503));
     renderInTheme(<AgentBuilder agentKey={null} />);
 
-    expect(await screen.findByText('Failed to load builder resources')).toBeTruthy();
+    expect(await screen.findByText(/^Couldn't load the builder's models, skills and tools\./)).toBeTruthy();
+  });
+
+  it("says why the builder could not load, in the server's words", async () => {
+    fetchOrgModels.mockRejectedValue(apiFailure(403, { error: { code: 'HTTP_FORBIDDEN', message: 'Your role cannot build agents', requestId: 'req-40' } }));
+    renderInTheme(<AgentBuilder agentKey={null} />);
+
+    expect(
+      await screen.findByText("Couldn't load the builder's models, skills and tools. Your role cannot build agents. Reference: req-40"),
+    ).toBeTruthy();
   });
 });
 
@@ -502,6 +513,17 @@ describe('editing an agent', () => {
     expect(router.push).toHaveBeenCalledWith('/chat');
   });
 
+  it.each([403, 404])('says the agent is gone or no longer shared after a %s, with no retry', async (status) => {
+    agentsApi.getAgent.mockRejectedValue(apiFailure(status));
+    renderInTheme(<AgentBuilder agentKey="agent-1" />);
+
+    const alert = await screen.findByRole('alert');
+    expect(within(alert).getByText("This agent doesn't exist or you no longer have access")).toBeTruthy();
+    expect(within(alert).queryByText("Couldn't load this agent")).toBeNull();
+    expect(within(alert).queryByRole('button', { name: 'Try again' })).toBeNull();
+    expect(saveButton(/save draft/i)).toHaveProperty('disabled', true);
+  });
+
   it('loads the agent when the person retries after a failed load', async () => {
     const agent = agentDetail();
     agentsApi.getAgent.mockRejectedValueOnce(apiFailure(500)).mockResolvedValue({ agent });
@@ -605,7 +627,7 @@ describe('editing an agent', () => {
 
     confirmSpy.mockReturnValueOnce(true);
     fireEvent.click(screen.getByRole('button', { name: 'Go back' }));
-    expect(router.push).toHaveBeenCalledWith('/chat');
+    expect(router.push).toHaveBeenCalledWith('/agents/');
     confirmSpy.mockRestore();
   });
 
@@ -751,7 +773,7 @@ describe('deleting an agent', () => {
     return screen.findByRole('dialog', { name: 'Delete this agent?' });
   }
 
-  it('deletes only after the person types DELETE, then leaves the builder', async () => {
+  it('deletes only after the person types DELETE, then leaves the builder for the Agents page', async () => {
     await renderExistingAgent();
 
     const dialog = await openDeleteDialog();
@@ -764,7 +786,7 @@ describe('deleting an agent', () => {
     fireEvent.click(confirm);
 
     await waitFor(() => expect(agentsApi.deleteAgent).toHaveBeenCalledWith('agent-1'));
-    expect(router.replace).toHaveBeenCalledWith('/chat/');
+    expect(router.replace).toHaveBeenCalledWith('/agents/');
   });
 
 

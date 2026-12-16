@@ -13,6 +13,7 @@ import { CardSendNotice } from './card-send-notice';
 import { useInteractionFocus } from '../../hooks/use-interaction-focus';
 import { ApprovalAskNote, approvalAskRules } from '@/config';
 import { mayApprove } from '../../approval-authority';
+import { NOT_APPROVABLE_KEYS, notApprovableOf } from '../../not-approvable';
 import type { ApprovalDecision, ApprovalScope, DecisionAuthority, PendingApproval } from '../../types';
 import {
   activeCardStyle,
@@ -178,7 +179,10 @@ function ApprovalGroupCard({ group, active, onDecide, onDecideAll, authority, co
   const headingRef = useRef<HTMLDivElement>(null);
   const sending = open.some((item) => item.status === 'sending');
   // "Allow all" is refused whole when one call is not the viewer's to approve (an ask a rule decides).
-  const canApprove = items.every((item) => mayApprove(authority, item.reason));
+  const canApprove = items.every((item) => mayApprove(authority, item.reason) && notApprovableOf(authority, item) === undefined);
+  // 8f: an ask the authority read names (its reason may predate the flag) keeps its row, Allow disabled, and says why.
+  const blockedReason = open.map((item) => notApprovableOf(authority, item)).find((code) => code !== undefined);
+  const blockedId = `group-${group.key}-not-approvable`.replace(/[^\w-]/g, '-');
   const canDeny = authority?.deny ?? true;
   const ruleReason = items.find((item) => approvalAskRules.holds(item.reason))?.reason;
   const waitsOnRule = !canApprove && ruleReason !== undefined;
@@ -239,6 +243,11 @@ function ApprovalGroupCard({ group, active, onDecide, onDecideAll, authority, co
           </Text>
         ) : null}
         <DisplaySafetyNote texts={shownTexts} />
+        {blockedReason !== undefined ? (
+          <Text id={blockedId} size="2" color="gray" data-testid="approval-not-approvable" data-reason={blockedReason}>
+            {t(NOT_APPROVABLE_KEYS[blockedReason])}
+          </Text>
+        ) : null}
         <Box
           style={{ padding: 'var(--space-2)', borderRadius: 'var(--radius-2)', backgroundColor: 'var(--olive-3)', maxHeight: 360, overflow: 'auto' }}
         >
@@ -260,8 +269,12 @@ function ApprovalGroupCard({ group, active, onDecide, onDecideAll, authority, co
                             {t('approvalCard.flow.deny')}
                           </Button>
                         ) : null}
-                        {mayApprove(authority, item.reason) ? (
+                        {mayApprove(authority, item.reason) && notApprovableOf(authority, item) === undefined ? (
                           <Button size="1" variant="soft" disabled={item.status === 'sending'} style={TARGET} onClick={() => onDecide(item, 'approved')} aria-label={t('interaction.allowItem', { item: itemLine(item) })}>
+                            {t('approvalCard.flow.allowOnce')}
+                          </Button>
+                        ) : notApprovableOf(authority, item) !== undefined ? (
+                          <Button size="1" variant="soft" disabled style={TARGET} aria-describedby={blockedId} data-testid="approval-allow-disabled" aria-label={t('interaction.allowItem', { item: itemLine(item) })}>
                             {t('approvalCard.flow.allowOnce')}
                           </Button>
                         ) : null}
@@ -387,7 +400,7 @@ function ApprovalInteractionCard({ group, state, ...decide }: { group: ApprovalG
     return (
       <PlanApprovalCard
         approval={first}
-        canApprove={mayApprove(decide.authority, first.reason)}
+        canApprove={mayApprove(decide.authority, first.reason) && notApprovableOf(decide.authority, first) === undefined}
         canDeny={decide.authority?.deny ?? true}
         active={state === 'active'}
         paused={decide.paused}

@@ -75,7 +75,13 @@ import {
   PAYLOAD_GC_INDEX,
   PAYLOAD_OWNER_INDEX,
   SESSION_EVENTS_BY_SESSION_INDEX,
+  STREAMS_BY_REFS_INDEXED_INDEX,
 } from '../journal/schema/journal.schema';
+import {
+  AgentJournalRecordRefModel,
+  RECORD_REFS_BY_RECORD_INDEX,
+  RECORD_REFS_BY_SESSION_INDEX,
+} from '../journal-record-index/schema/journal-record-index.schema';
 import {
   AgentMemoryModel,
   SUPERSEDED_MEMORIES_INDEX,
@@ -85,6 +91,11 @@ import {
   MEMORIES_BY_SESSION_INDEX,
   PENDING_MEMORIES_INDEX,
 } from '../memory/schema/memory.schema';
+import {
+  AgentMemoryTombstoneModel,
+  TOMBSTONES_BY_OWNER_INDEX,
+  TOMBSTONES_BY_SESSION_INDEX,
+} from '../memory/schema/memory-tombstone.schema';
 import {
   AgentSandboxSnapshotModel,
   SNAPSHOTS_BY_AGE_INDEX,
@@ -533,6 +544,23 @@ export const MEMORY_SETTLEMENT_MIGRATION = indexMigration('memory-settlement', [
   },
 ]);
 
+const tombstones = AgentMemoryTombstoneModel.collection.collectionName;
+
+/** ADR-MEM-03 D4: a person's or a conversation's erasure takes the tombstones of what they deleted. */
+export const MEMORY_TOMBSTONES_MIGRATION = indexMigration('memory-tombstones', [
+  {
+    collection: tombstones,
+    name: TOMBSTONES_BY_OWNER_INDEX,
+    key: { orgId: 1, ownerId: 1 },
+  },
+  {
+    collection: tombstones,
+    name: TOMBSTONES_BY_SESSION_INDEX,
+    key: { orgId: 1, sessionId: 1 },
+    partialFilterExpression: { sessionId: { $type: 'string' } },
+  },
+]);
+
 const nextRuns = AgentNextRunModel.collection.collectionName;
 
 /**
@@ -580,6 +608,31 @@ export const SANDBOX_SNAPSHOTS_MIGRATION = indexMigration('sandbox-snapshots', [
     key: { orgId: 1, sessionId: 1 },
   },
 ]);
+
+/**
+ * The journal's record index: a deleted record's refs, the deleted-record sweep's page of record ids, and erasure of
+ * a session's refs; the streams begun before the index, which its backfill reads.
+ */
+export const JOURNAL_RECORD_INDEX_MIGRATION = indexMigration(
+  'journal-record-index',
+  [
+    {
+      collection: AgentJournalRecordRefModel.collection.collectionName,
+      name: RECORD_REFS_BY_RECORD_INDEX,
+      key: { orgId: 1, recordId: 1, streamId: 1 },
+    },
+    {
+      collection: AgentJournalRecordRefModel.collection.collectionName,
+      name: RECORD_REFS_BY_SESSION_INDEX,
+      key: { orgId: 1, sessionId: 1 },
+    },
+    {
+      collection: SessionStreamCounterModel.collection.collectionName,
+      name: STREAMS_BY_REFS_INDEXED_INDEX,
+      key: { orgId: 1, refsIndexed: 1 },
+    },
+  ],
+);
 
 const runCopy = (
   d: Document,
@@ -715,6 +768,7 @@ export async function sealStoredRunInputs(
  * staying in the run's sealed input. One idempotent update, at every boot.
  */
 export async function typedReviewMessages(db: Db): Promise<number> {
+  // row-writer-exempt: a boot-time fix of stored `/review` questions (only what was typed stays), unstamped: a copy read before it shows the fix at its next full read
   const done = await db.collection('chatSessionMessages').updateMany(
     {
       messageType: 'user_query',
@@ -779,6 +833,20 @@ export const SCHEDULES_MIGRATION = indexMigration('schedules', [
     key: { status: 1, watchUntil: 1 },
   },
 ]);
+
+/** The schedules' indexes alone, for an install that runs schedules without the harness (ADR-SCH-02 D1). */
+export async function migrateScheduleStore(
+  db: Db,
+): Promise<IndexMigrationResult> {
+  const results = [
+    await SCHEDULES_MIGRATION.up(db),
+    await TRIGGERS_MIGRATION.up(db),
+  ];
+  return {
+    created: results.flatMap((r) => r.created),
+    dropped: results.flatMap((r) => r.dropped),
+  };
+}
 
 const forks = AgentSessionForkModel.collection.collectionName;
 
@@ -886,6 +954,7 @@ export const HARNESS_MIGRATIONS: readonly HarnessMigration[] = [
   STRANDED_RUNS_MIGRATION,
   ERASURE_BACKFILL_MIGRATION,
   MEMORY_SETTLEMENT_MIGRATION,
+  MEMORY_TOMBSTONES_MIGRATION,
   AUDIT_PENDING_MIGRATION,
   AUDIT_QUERIES_MIGRATION,
   MEMORY_CORRECTIONS_MIGRATION,
@@ -896,6 +965,7 @@ export const HARNESS_MIGRATIONS: readonly HarnessMigration[] = [
   AUDIT_SEARCH_MIGRATION,
   RUN_LISTS_MIGRATION,
   INBOX_MIGRATION,
+  JOURNAL_RECORD_INDEX_MIGRATION,
 ];
 
 export async function migrateHarnessIndexes(

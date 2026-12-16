@@ -123,6 +123,53 @@ def _table_emitter(model_cfg, pdf_path: str):  # noqa: ANN001, ANN202
         return None
 
 
+def _layout_of(pdf_path: str, collector=None, emitter=None) -> list[ParsedPageData]:  # noqa: ANN001
+    pages: list[ParsedPageData] = []
+    with pdfplumber.open(pdf_path) as pdf:
+        raster_cache = DocumentRasterCache(pdf_path, num_pages=len(pdf.pages))
+        model_rasters = DocumentRasterCache(
+            pdf_path, dpi=MODEL_DPI, num_pages=len(pdf.pages), window=MODEL_RASTER_WINDOW_PAGES
+        )
+        if emitter is not None:
+            emitter.begin(len(pdf.pages))
+        for page_index, page in enumerate(pdf.pages):
+            started = time.monotonic()
+            regions = _drop_unmapped_glyphs(
+                extract_layout_regions(
+                    page, pdf_path=pdf_path, raster_cache=raster_cache, model_raster_cache=model_rasters,
+                    **({"table_collector": collector, "page_index": page_index} if collector is not None else {}),
+                    **({"table_emitter": emitter, "page_index": page_index} if emitter is not None else {}),
+                )
+            )
+            if emitter is not None:
+                emitter.note_page(time.monotonic() - started)
+            # pdf.pages keeps every Page, and each caches its parsed chars and
+            # layout: ~5 MB a page until the PDF is closed.
+            page.close()
+            pages.append(
+                ParsedPageData(
+                    page_number=page_index + 1,
+                    width=float(page.width),
+                    height=float(page.height),
+                    regions=regions,
+                )
+            )
+    return pages
+
+
+def _layout_with_tables(pdf_path: str, spool_dir: str | None, model_cfg) -> list[ParsedPageData]:  # noqa: ANN001
+    collector = _table_collector(spool_dir, pdf_path)
+    emitter = _table_emitter(model_cfg, pdf_path)
+    try:
+        return _layout_of(pdf_path, collector, emitter)
+    finally:
+        if emitter is not None:
+            emitter.finish()
+        # The collector holds the rendered document open: close it on a failed parse too (the worker outlives it).
+        if collector is not None:
+            collector.close()
+
+
 def parse_pdf_layout(pdf_bytes: bytes, spool_dir: str | None = None, model_cfg=None) -> list[ParsedPageData]:  # noqa: ANN001
     """The pages' layout regions. With *spool_dir*, also spool the table jobs of the structure-model shadow run there;
     that never changes the result and never raises. With *model_cfg* (``table_hybrid_emit.ModelCfg``) and
@@ -130,54 +177,25 @@ def parse_pdf_layout(pdf_bytes: bytes, spool_dir: str | None = None, model_cfg=N
     _cap_cv2_threads()
     # The rasteriser reads the file by path.
     tmp_path: str | None = None
-    emitter = None
-    collector = None
     try:
         with tempfile.NamedTemporaryFile(delete=False, suffix=".pdf", prefix="pipeshub_pdf_") as tmp:
             tmp_path = tmp.name
             tmp.write(pdf_bytes)
             tmp.flush()
-        pages: list[ParsedPageData] = []
-        collector = _table_collector(spool_dir, tmp_path)
-        emitter = _table_emitter(model_cfg, tmp_path)
-        with pdfplumber.open(tmp_path) as pdf:
-            raster_cache = DocumentRasterCache(tmp_path, num_pages=len(pdf.pages))
-            model_rasters = DocumentRasterCache(
-                tmp_path, dpi=MODEL_DPI, num_pages=len(pdf.pages), window=MODEL_RASTER_WINDOW_PAGES
-            )
-            if emitter is not None:
-                emitter.begin(len(pdf.pages))
-            for page_index, page in enumerate(pdf.pages):
-                started = time.monotonic()
-                regions = _drop_unmapped_glyphs(
-                    extract_layout_regions(
-                        page, pdf_path=tmp_path, raster_cache=raster_cache, model_raster_cache=model_rasters,
-                        **({"table_collector": collector, "page_index": page_index} if collector is not None else {}),
-                        **({"table_emitter": emitter, "page_index": page_index} if emitter is not None else {}),
-                    )
-                )
-                if emitter is not None:
-                    emitter.note_page(time.monotonic() - started)
-                # pdf.pages keeps every Page, and each caches its parsed chars and
-                # layout: ~5 MB a page until the PDF is closed.
-                page.close()
-                pages.append(
-                    ParsedPageData(
-                        page_number=page_index + 1,
-                        width=float(page.width),
-                        height=float(page.height),
-                        regions=regions,
-                    )
-                )
-        return pages
+        return _layout_with_tables(tmp_path, spool_dir, model_cfg)
     finally:
-        if emitter is not None:
-            emitter.finish()
-        # The collector holds the rendered document open: close it on a failed parse too (the worker outlives it).
-        if collector is not None:
-            collector.close()
         if tmp_path is not None:
             with contextlib.suppress(OSError):
                 os.unlink(tmp_path)
         # The worker outlives the parse: hand its pages, chars and rasters back.
+        _release_freed_memory()
+
+
+def parse_pdf_layout_file(pdf_path: str, spool_dir: str | None = None, model_cfg=None) -> list[ParsedPageData]:  # noqa: ANN001
+    """``parse_pdf_layout`` of a file that is already on disk (a record's spool file): the job carries the path, the
+    worker opens the file read-only and never writes or removes it. *spool_dir* and *model_cfg* as there."""
+    _cap_cv2_threads()
+    try:
+        return _layout_with_tables(pdf_path, spool_dir, model_cfg)
+    finally:
         _release_freed_memory()

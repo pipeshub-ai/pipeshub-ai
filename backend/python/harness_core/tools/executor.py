@@ -71,7 +71,7 @@ if TYPE_CHECKING:
     from harness_core.tools.base import Tool
     from harness_core.tools.invocation import InvocationJournal
 
-__all__ = ["UNKNOWN_TOOL_ERROR_PREFIX", "ToolExecutor", "collapse_repeated_name", "log_tool_call_end"]
+__all__ = ["UNKNOWN_TOOL_ERROR_PREFIX", "ToolExecutor", "collapse_repeated_name", "log_tool_call_end", "resolved_tool_name"]
 
 logger = logging.getLogger("harness_core.tools")
 
@@ -141,6 +141,27 @@ class _Ended:
     output: ToolOutput | None = None
     duration_ms: int | None = None
     deny_reason: str | None = None
+
+
+def resolved_tool_name(registry: ToolRegistry, name: str) -> str:
+    """``ToolExecutor.resolve_tool_name`` over ``registry``: what a policy reads to judge the call its executor runs."""
+    if registry.has(name):
+        return name
+    collapsed = collapse_repeated_name(name)
+    if collapsed is not None and collapsed != name and registry.has(collapsed):
+        return collapsed
+    # The model addressed a toolset by its group name (e.g. a
+    # `KnowledgeHub`-style toolset with one tool, called as
+    # `"knowledgehub"` instead of `"knowledgehub__list_files"`) instead
+    # of the concrete `app__tool` name. `expand_tool_names` already
+    # knows how to turn a group/prefix name into its member tool names
+    # for schema listing (see `registry.py`) — reuse it here so a call
+    # that unambiguously means one tool still succeeds instead of
+    # round-tripping an "unknown tool" error back to the model.
+    candidates = registry.expand_tool_names([name])
+    if len(candidates) == 1:
+        return candidates[0]
+    return name
 
 
 def collapse_repeated_name(name: str) -> str | None:
@@ -387,7 +408,7 @@ class ToolExecutor:
                 await on_denied(reason)
             ended.outcome, ended.reason = "skipped", "denied"
             ended.deny_reason = pre_ctx.decision_code
-            return CoreToolResult(tool_call_id=call.id, name=call.name, content=reason, is_error=True)
+            return CoreToolResult(tool_call_id=call.id, name=call.name, content=reason, is_error=True, denied=True)
 
         from harness_core.models.transports.opik_tracing import (
             maybe_start_tool_span,
@@ -489,6 +510,7 @@ class ToolExecutor:
                     sources=list(final.sources),
                     artifact_meta=post_ctx.metadata.get("artifact_meta"),
                     error_code=None if final.success else (final.error_code or "failed"),
+                    public_reason=None if final.success else final.public_reason,
                     retry_after_s=None if final.success else final.retry_after_s,
                 )
 
@@ -522,23 +544,7 @@ class ToolExecutor:
         silently skip a check that should have applied to the tool that
         actually runs.
         """
-        if self._registry.has(name):
-            return name
-        collapsed = collapse_repeated_name(name)
-        if collapsed is not None and collapsed != name and self._registry.has(collapsed):
-            return collapsed
-        # The model addressed a toolset by its group name (e.g. a
-        # `KnowledgeHub`-style toolset with one tool, called as
-        # `"knowledgehub"` instead of `"knowledgehub__list_files"`) instead
-        # of the concrete `app__tool` name. `expand_tool_names` already
-        # knows how to turn a group/prefix name into its member tool names
-        # for schema listing (see `registry.py`) — reuse it here so a call
-        # that unambiguously means one tool still succeeds instead of
-        # round-tripping an "unknown tool" error back to the model.
-        candidates = self._registry.expand_tool_names([name])
-        if len(candidates) == 1:
-            return candidates[0]
-        return name
+        return resolved_tool_name(self._registry, name)
 
     def unknown_tool_error(
         self, name: str, *, callable_: Callable[[str], bool] | None = None
@@ -672,6 +678,7 @@ class ToolExecutor:
                     error=str(core_result.content) if core_result.is_error else None,
                     sources=list(core_result.sources),
                     error_code=known_code(core_result.error_code),
+                    public_reason=core_result.public_reason if core_result.is_error else None,
                     retry_after_s=core_result.retry_after_s,
                     cause=core_result.cause,
                     end_fields=core_result.end_fields,
@@ -696,6 +703,8 @@ class ToolExecutor:
             # `ToolErrorTracker`'s 3-strike limit blocks the tool outright.
             return ToolOutput(
                 success=False, error=f"{exc}\n\n{_usage_hint(tool)}", error_code="invalid_call",
+                # The harness's own words about the arguments, never a dependency's; the tool's path is internal.
+                public_reason=str(exc).removeprefix(f"{tool.path}: "),
                 end_fields={"reason": "bad_args", "error_class": "bad_request"},
             )
         except Exception as exc:
@@ -723,7 +732,9 @@ def _without_secrets(output: ToolOutput) -> ToolOutput:
     stay (the model needs them to correct its call), a key, token or password in them is masked."""
     if output.success:
         return output
-    return replace(output, error=_masked(output.error), data=_masked(output.data))
+    return replace(
+        output, error=_masked(output.error), data=_masked(output.data), public_reason=_masked(output.public_reason),
+    )
 
 
 def _masked(value: object) -> object:

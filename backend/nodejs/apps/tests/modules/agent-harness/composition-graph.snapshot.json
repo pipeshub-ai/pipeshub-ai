@@ -139,14 +139,16 @@
      "journal": {
       "class": "AuditedJournalStore",
       "audit": "MongoAuditChainStore",
-      "inner": "SnapshotRecordingJournalStore"
+      "inner": "RecordingJournalStore"
      },
      "journals": {
       "class": "JournalService",
       "cipher": "EnvelopeCipher",
       "inlineMaxBytes": "number",
       "payloads": "MongoPayloadStore",
-      "recorders": []
+      "recorders": [
+       "Object"
+      ]
      },
      "labelledListeners": [],
      "labelledRuns": {
@@ -287,7 +289,9 @@
       "cipher": "EnvelopeCipher",
       "inlineMaxBytes": "number",
       "payloads": "MongoPayloadStore",
-      "recorders": []
+      "recorders": [
+       "Object"
+      ]
      },
      "logger": {
       "class": "Object",
@@ -299,7 +303,7 @@
      "store": {
       "class": "AuditedJournalStore",
       "audit": "MongoAuditChainStore",
-      "inner": "SnapshotRecordingJournalStore"
+      "inner": "RecordingJournalStore"
      },
      "transaction": "function"
     },
@@ -405,10 +409,11 @@
       "logger": "Object"
      },
      "inner": {
-      "class": "SnapshotRecordingJournalStore",
-      "inner": "PayloadReferencingJournalStore",
-      "region": "string",
-      "snapshots": "MongoSandboxSnapshotIndex"
+      "class": "RecordingJournalStore",
+      "inner": "SnapshotRecordingJournalStore",
+      "recorders": [
+       "Object"
+      ]
      }
     },
     "time": {
@@ -427,10 +432,11 @@
       "logger": "Object"
      },
      "inner": {
-      "class": "SnapshotRecordingJournalStore",
-      "inner": "PayloadReferencingJournalStore",
-      "region": "string",
-      "snapshots": "MongoSandboxSnapshotIndex"
+      "class": "RecordingJournalStore",
+      "inner": "SnapshotRecordingJournalStore",
+      "recorders": [
+       "Object"
+      ]
      }
     },
     "journals": {
@@ -443,7 +449,14 @@
      "payloads": {
       "class": "MongoPayloadStore"
      },
-     "recorders": []
+     "recorders": [
+      {
+       "class": "Object",
+       "name": "string",
+       "record": "function",
+       "take": "function"
+      }
+     ]
     },
     "ledger": {
      "class": "MongoBudgetLedger",
@@ -706,7 +719,7 @@
      "journal": {
       "class": "AuditedJournalStore",
       "audit": "MongoAuditChainStore",
-      "inner": "SnapshotRecordingJournalStore"
+      "inner": "RecordingJournalStore"
      },
      "runKeys": {
       "class": "HmacRunKeyDigest",
@@ -778,10 +791,11 @@
       "logger": "Object"
      },
      "inner": {
-      "class": "SnapshotRecordingJournalStore",
-      "inner": "PayloadReferencingJournalStore",
-      "region": "string",
-      "snapshots": "MongoSandboxSnapshotIndex"
+      "class": "RecordingJournalStore",
+      "inner": "SnapshotRecordingJournalStore",
+      "recorders": [
+       "Object"
+      ]
      }
     },
     "journals": {
@@ -794,7 +808,14 @@
      "payloads": {
       "class": "MongoPayloadStore"
      },
-     "recorders": []
+     "recorders": [
+      {
+       "class": "Object",
+       "name": "string",
+       "record": "function",
+       "take": "function"
+      }
+     ]
     },
     "labelledListeners": [],
     "labelledRuns": {
@@ -836,14 +857,16 @@
      "journal": {
       "class": "AuditedJournalStore",
       "audit": "MongoAuditChainStore",
-      "inner": "SnapshotRecordingJournalStore"
+      "inner": "RecordingJournalStore"
      },
      "journals": {
       "class": "JournalService",
       "cipher": "EnvelopeCipher",
       "inlineMaxBytes": "number",
       "payloads": "MongoPayloadStore",
-      "recorders": []
+      "recorders": [
+       "Object"
+      ]
      },
      "logger": {
       "class": "Object",
@@ -866,7 +889,7 @@
      "journal": {
       "class": "AuditedJournalStore",
       "audit": "MongoAuditChainStore",
-      "inner": "SnapshotRecordingJournalStore"
+      "inner": "RecordingJournalStore"
      },
      "time": {
       "class": "Object",
@@ -1082,14 +1105,16 @@
      "journal": {
       "class": "AuditedJournalStore",
       "audit": "MongoAuditChainStore",
-      "inner": "SnapshotRecordingJournalStore"
+      "inner": "RecordingJournalStore"
      },
      "journals": {
       "class": "JournalService",
       "cipher": "EnvelopeCipher",
       "inlineMaxBytes": "number",
       "payloads": "MongoPayloadStore",
-      "recorders": []
+      "recorders": [
+       "Object"
+      ]
      },
      "labelledListeners": [],
      "labelledRuns": {
@@ -1306,7 +1331,7 @@
      "journal": {
       "class": "AuditedJournalStore",
       "audit": "MongoAuditChainStore",
-      "inner": "SnapshotRecordingJournalStore"
+      "inner": "RecordingJournalStore"
      },
      "runKeys": {
       "class": "HmacRunKeyDigest",
@@ -1378,10 +1403,11 @@
       "logger": "Object"
      },
      "inner": {
-      "class": "SnapshotRecordingJournalStore",
-      "inner": "PayloadReferencingJournalStore",
-      "region": "string",
-      "snapshots": "MongoSandboxSnapshotIndex"
+      "class": "RecordingJournalStore",
+      "inner": "SnapshotRecordingJournalStore",
+      "recorders": [
+       "Object"
+      ]
      }
     },
     "journals": {
@@ -1394,7 +1420,14 @@
      "payloads": {
       "class": "MongoPayloadStore"
      },
-     "recorders": []
+     "recorders": [
+      {
+       "class": "Object",
+       "name": "string",
+       "record": "function",
+       "take": "function"
+      }
+     ]
     },
     "labelledListeners": [],
     "labelledRuns": {
@@ -1436,14 +1469,16 @@
      "journal": {
       "class": "AuditedJournalStore",
       "audit": "MongoAuditChainStore",
-      "inner": "SnapshotRecordingJournalStore"
+      "inner": "RecordingJournalStore"
      },
      "journals": {
       "class": "JournalService",
       "cipher": "EnvelopeCipher",
       "inlineMaxBytes": "number",
       "payloads": "MongoPayloadStore",
-      "recorders": []
+      "recorders": [
+       "Object"
+      ]
      },
      "logger": {
       "class": "Object",
@@ -1466,7 +1501,7 @@
      "journal": {
       "class": "AuditedJournalStore",
       "audit": "MongoAuditChainStore",
-      "inner": "SnapshotRecordingJournalStore"
+      "inner": "RecordingJournalStore"
      },
      "time": {
       "class": "Object",
@@ -1605,10 +1640,11 @@
       "logger": "Object"
      },
      "inner": {
-      "class": "SnapshotRecordingJournalStore",
-      "inner": "PayloadReferencingJournalStore",
-      "region": "string",
-      "snapshots": "MongoSandboxSnapshotIndex"
+      "class": "RecordingJournalStore",
+      "inner": "SnapshotRecordingJournalStore",
+      "recorders": [
+       "Object"
+      ]
      }
     },
     "runKeys": {
@@ -1633,6 +1669,24 @@
    },
    "engineImages": "null",
    "groupAccess": "null",
+   "inputs": {
+    "class": "RunInputSeal",
+    "cipher": {
+     "class": "EnvelopeCipher",
+     "keys": {
+      "class": "OrgDataKeys",
+      "cache": "Map",
+      "kek": "fake:keyEncryptionKey",
+      "loading": "Map",
+      "logger": "Object",
+      "newKey": "function",
+      "newKid": "function",
+      "now": "function",
+      "options": "Object",
+      "store": "MongoDataKeyStore"
+     }
+    }
+   },
    "journals": {
     "class": "JournalService",
     "cipher": {
@@ -1654,7 +1708,14 @@
     "payloads": {
      "class": "MongoPayloadStore"
     },
-    "recorders": []
+    "recorders": [
+     {
+      "class": "Object",
+      "name": "string",
+      "record": "function",
+      "take": "function"
+     }
+    ]
    },
    "logger": {
     "class": "Object",
@@ -1799,10 +1860,11 @@
       "logger": "Object"
      },
      "inner": {
-      "class": "SnapshotRecordingJournalStore",
-      "inner": "PayloadReferencingJournalStore",
-      "region": "string",
-      "snapshots": "MongoSandboxSnapshotIndex"
+      "class": "RecordingJournalStore",
+      "inner": "SnapshotRecordingJournalStore",
+      "recorders": [
+       "Object"
+      ]
      }
     },
     "time": {
@@ -1976,14 +2038,16 @@
      "journal": {
       "class": "AuditedJournalStore",
       "audit": "MongoAuditChainStore",
-      "inner": "SnapshotRecordingJournalStore"
+      "inner": "RecordingJournalStore"
      },
      "journals": {
       "class": "JournalService",
       "cipher": "EnvelopeCipher",
       "inlineMaxBytes": "number",
       "payloads": "MongoPayloadStore",
-      "recorders": []
+      "recorders": [
+       "Object"
+      ]
      },
      "labelledListeners": [],
      "labelledRuns": {
@@ -2225,14 +2289,16 @@
      "journal": {
       "class": "AuditedJournalStore",
       "audit": "MongoAuditChainStore",
-      "inner": "SnapshotRecordingJournalStore"
+      "inner": "RecordingJournalStore"
      },
      "journals": {
       "class": "JournalService",
       "cipher": "EnvelopeCipher",
       "inlineMaxBytes": "number",
       "payloads": "MongoPayloadStore",
-      "recorders": []
+      "recorders": [
+       "Object"
+      ]
      },
      "labelledListeners": [],
      "labelledRuns": {
@@ -2319,10 +2385,11 @@
       "logger": "Object"
      },
      "inner": {
-      "class": "SnapshotRecordingJournalStore",
-      "inner": "PayloadReferencingJournalStore",
-      "region": "string",
-      "snapshots": "MongoSandboxSnapshotIndex"
+      "class": "RecordingJournalStore",
+      "inner": "SnapshotRecordingJournalStore",
+      "recorders": [
+       "Object"
+      ]
      }
     },
     "journals": {
@@ -2335,7 +2402,14 @@
      "payloads": {
       "class": "MongoPayloadStore"
      },
-     "recorders": []
+     "recorders": [
+      {
+       "class": "Object",
+       "name": "string",
+       "record": "function",
+       "take": "function"
+      }
+     ]
     },
     "members": "null",
     "transaction": "function"
@@ -2460,6 +2534,28 @@
    "payloads": {
     "class": "MongoPayloadStore"
    },
+   "records": {
+    "class": "JournalRecordRedaction",
+    "deps": {
+     "class": "Object",
+     "cipher": {
+      "class": "EnvelopeCipher",
+      "keys": "OrgDataKeys"
+     },
+     "index": {
+      "class": "MongoJournalRecordIndex"
+     },
+     "journal": {
+      "class": "MongoJournalStore",
+      "time": "Object"
+     },
+     "payloads": {
+      "class": "MongoPayloadStore"
+     },
+     "rewritten": "function",
+     "transaction": "function"
+    }
+   },
    "runInput": {
     "class": "RunInputSeal",
     "cipher": {
@@ -2500,10 +2596,11 @@
       "logger": "Object"
      },
      "inner": {
-      "class": "SnapshotRecordingJournalStore",
-      "inner": "PayloadReferencingJournalStore",
-      "region": "string",
-      "snapshots": "MongoSandboxSnapshotIndex"
+      "class": "RecordingJournalStore",
+      "inner": "SnapshotRecordingJournalStore",
+      "recorders": [
+       "Object"
+      ]
      }
     },
     "journals": {
@@ -2516,7 +2613,14 @@
      "payloads": {
       "class": "MongoPayloadStore"
      },
-     "recorders": []
+     "recorders": [
+      {
+       "class": "Object",
+       "name": "string",
+       "record": "function",
+       "take": "function"
+      }
+     ]
     },
     "logger": {
      "class": "Object",
@@ -2549,7 +2653,14 @@
     "payloads": {
      "class": "MongoPayloadStore"
     },
-    "recorders": []
+    "recorders": [
+     {
+      "class": "Object",
+      "name": "string",
+      "record": "function",
+      "take": "function"
+     }
+    ]
    },
    "store": {
     "class": "AuditedJournalStore",
@@ -2567,16 +2678,21 @@
      }
     },
     "inner": {
-     "class": "SnapshotRecordingJournalStore",
+     "class": "RecordingJournalStore",
      "inner": {
-      "class": "PayloadReferencingJournalStore",
-      "inner": "SealedJournalStore",
-      "references": "MongoPayloadStore"
+      "class": "SnapshotRecordingJournalStore",
+      "inner": "PayloadReferencingJournalStore",
+      "region": "string",
+      "snapshots": "MongoSandboxSnapshotIndex"
      },
-     "region": "string",
-     "snapshots": {
-      "class": "MongoSandboxSnapshotIndex"
-     }
+     "recorders": [
+      {
+       "class": "Object",
+       "name": "string",
+       "record": "function",
+       "take": "function"
+      }
+     ]
     }
    },
    "verifier": {
@@ -2691,10 +2807,11 @@
       "logger": "Object"
      },
      "inner": {
-      "class": "SnapshotRecordingJournalStore",
-      "inner": "PayloadReferencingJournalStore",
-      "region": "string",
-      "snapshots": "MongoSandboxSnapshotIndex"
+      "class": "RecordingJournalStore",
+      "inner": "SnapshotRecordingJournalStore",
+      "recorders": [
+       "Object"
+      ]
      }
     },
     "runKeys": {
@@ -2797,16 +2914,21 @@
      }
     },
     "inner": {
-     "class": "SnapshotRecordingJournalStore",
+     "class": "RecordingJournalStore",
      "inner": {
-      "class": "PayloadReferencingJournalStore",
-      "inner": "SealedJournalStore",
-      "references": "MongoPayloadStore"
+      "class": "SnapshotRecordingJournalStore",
+      "inner": "PayloadReferencingJournalStore",
+      "region": "string",
+      "snapshots": "MongoSandboxSnapshotIndex"
      },
-     "region": "string",
-     "snapshots": {
-      "class": "MongoSandboxSnapshotIndex"
-     }
+     "recorders": [
+      {
+       "class": "Object",
+       "name": "string",
+       "record": "function",
+       "take": "function"
+      }
+     ]
     }
    },
    "journals": {
@@ -2830,7 +2952,14 @@
     "payloads": {
      "class": "MongoPayloadStore"
     },
-    "recorders": []
+    "recorders": [
+     {
+      "class": "Object",
+      "name": "string",
+      "record": "function",
+      "take": "function"
+     }
+    ]
    },
    "labelledListeners": [],
    "labelledRuns": {
@@ -2877,10 +3006,11 @@
       "logger": "Object"
      },
      "inner": {
-      "class": "SnapshotRecordingJournalStore",
-      "inner": "PayloadReferencingJournalStore",
-      "region": "string",
-      "snapshots": "MongoSandboxSnapshotIndex"
+      "class": "RecordingJournalStore",
+      "inner": "SnapshotRecordingJournalStore",
+      "recorders": [
+       "Object"
+      ]
      }
     },
     "journals": {
@@ -2893,7 +3023,14 @@
      "payloads": {
       "class": "MongoPayloadStore"
      },
-     "recorders": []
+     "recorders": [
+      {
+       "class": "Object",
+       "name": "string",
+       "record": "function",
+       "take": "function"
+      }
+     ]
     },
     "logger": {
      "class": "Object",
@@ -2924,10 +3061,11 @@
       "logger": "Object"
      },
      "inner": {
-      "class": "SnapshotRecordingJournalStore",
-      "inner": "PayloadReferencingJournalStore",
-      "region": "string",
-      "snapshots": "MongoSandboxSnapshotIndex"
+      "class": "RecordingJournalStore",
+      "inner": "SnapshotRecordingJournalStore",
+      "recorders": [
+       "Object"
+      ]
      }
     },
     "time": {
@@ -3023,16 +3161,21 @@
      }
     },
     "inner": {
-     "class": "SnapshotRecordingJournalStore",
+     "class": "RecordingJournalStore",
      "inner": {
-      "class": "PayloadReferencingJournalStore",
-      "inner": "SealedJournalStore",
-      "references": "MongoPayloadStore"
+      "class": "SnapshotRecordingJournalStore",
+      "inner": "PayloadReferencingJournalStore",
+      "region": "string",
+      "snapshots": "MongoSandboxSnapshotIndex"
      },
-     "region": "string",
-     "snapshots": {
-      "class": "MongoSandboxSnapshotIndex"
-     }
+     "recorders": [
+      {
+       "class": "Object",
+       "name": "string",
+       "record": "function",
+       "take": "function"
+      }
+     ]
     }
    },
    "time": {
@@ -3051,6 +3194,7 @@
     "isOrgAdmin": "function",
     "notices": {
      "class": "RepositoryInboxNotices",
+     "logger": "undefined",
      "repository": "function"
     },
     "preferences": {
@@ -3168,14 +3312,16 @@
      "journal": {
       "class": "AuditedJournalStore",
       "audit": "MongoAuditChainStore",
-      "inner": "SnapshotRecordingJournalStore"
+      "inner": "RecordingJournalStore"
      },
      "journals": {
       "class": "JournalService",
       "cipher": "EnvelopeCipher",
       "inlineMaxBytes": "number",
       "payloads": "MongoPayloadStore",
-      "recorders": []
+      "recorders": [
+       "Object"
+      ]
      },
      "labelledListeners": [],
      "labelledRuns": {
@@ -3272,7 +3418,7 @@
      "journal": {
       "class": "AuditedJournalStore",
       "audit": "MongoAuditChainStore",
-      "inner": "SnapshotRecordingJournalStore"
+      "inner": "RecordingJournalStore"
      },
      "time": {
       "class": "Object",
@@ -3368,7 +3514,7 @@
      "journal": {
       "class": "AuditedJournalStore",
       "audit": "MongoAuditChainStore",
-      "inner": "SnapshotRecordingJournalStore"
+      "inner": "RecordingJournalStore"
      },
      "time": {
       "class": "Object",
@@ -3381,14 +3527,16 @@
      "journal": {
       "class": "AuditedJournalStore",
       "audit": "MongoAuditChainStore",
-      "inner": "SnapshotRecordingJournalStore"
+      "inner": "RecordingJournalStore"
      },
      "journals": {
       "class": "JournalService",
       "cipher": "EnvelopeCipher",
       "inlineMaxBytes": "number",
       "payloads": "MongoPayloadStore",
-      "recorders": []
+      "recorders": [
+       "Object"
+      ]
      },
      "ledger": {
       "class": "MongoBudgetLedger",
@@ -3552,10 +3700,11 @@
       "logger": "Object"
      },
      "inner": {
-      "class": "SnapshotRecordingJournalStore",
-      "inner": "PayloadReferencingJournalStore",
-      "region": "string",
-      "snapshots": "MongoSandboxSnapshotIndex"
+      "class": "RecordingJournalStore",
+      "inner": "SnapshotRecordingJournalStore",
+      "recorders": [
+       "Object"
+      ]
      }
     },
     "journals": {
@@ -3568,7 +3717,14 @@
      "payloads": {
       "class": "MongoPayloadStore"
      },
-     "recorders": []
+     "recorders": [
+      {
+       "class": "Object",
+       "name": "string",
+       "record": "function",
+       "take": "function"
+      }
+     ]
     },
     "logger": {
      "class": "Object",
@@ -3690,14 +3846,16 @@
      "journal": {
       "class": "AuditedJournalStore",
       "audit": "MongoAuditChainStore",
-      "inner": "SnapshotRecordingJournalStore"
+      "inner": "RecordingJournalStore"
      },
      "journals": {
       "class": "JournalService",
       "cipher": "EnvelopeCipher",
       "inlineMaxBytes": "number",
       "payloads": "MongoPayloadStore",
-      "recorders": []
+      "recorders": [
+       "Object"
+      ]
      },
      "labelledListeners": [],
      "labelledRuns": {
@@ -3787,7 +3945,7 @@
      "journal": {
       "class": "AuditedJournalStore",
       "audit": "MongoAuditChainStore",
-      "inner": "SnapshotRecordingJournalStore"
+      "inner": "RecordingJournalStore"
      },
      "time": {
       "class": "Object",
@@ -3827,10 +3985,11 @@
       "logger": "Object"
      },
      "inner": {
-      "class": "SnapshotRecordingJournalStore",
-      "inner": "PayloadReferencingJournalStore",
-      "region": "string",
-      "snapshots": "MongoSandboxSnapshotIndex"
+      "class": "RecordingJournalStore",
+      "inner": "SnapshotRecordingJournalStore",
+      "recorders": [
+       "Object"
+      ]
      }
     },
     "time": {
@@ -3850,10 +4009,11 @@
       "logger": "Object"
      },
      "inner": {
-      "class": "SnapshotRecordingJournalStore",
-      "inner": "PayloadReferencingJournalStore",
-      "region": "string",
-      "snapshots": "MongoSandboxSnapshotIndex"
+      "class": "RecordingJournalStore",
+      "inner": "SnapshotRecordingJournalStore",
+      "recorders": [
+       "Object"
+      ]
      }
     },
     "journals": {
@@ -3866,7 +4026,14 @@
      "payloads": {
       "class": "MongoPayloadStore"
      },
-     "recorders": []
+     "recorders": [
+      {
+       "class": "Object",
+       "name": "string",
+       "record": "function",
+       "take": "function"
+      }
+     ]
     },
     "ledger": {
      "class": "MongoBudgetLedger",
@@ -4587,10 +4754,11 @@
       "logger": "Object"
      },
      "inner": {
-      "class": "SnapshotRecordingJournalStore",
-      "inner": "PayloadReferencingJournalStore",
-      "region": "string",
-      "snapshots": "MongoSandboxSnapshotIndex"
+      "class": "RecordingJournalStore",
+      "inner": "SnapshotRecordingJournalStore",
+      "recorders": [
+       "Object"
+      ]
      }
     },
     "journals": {
@@ -4603,7 +4771,14 @@
      "payloads": {
       "class": "MongoPayloadStore"
      },
-     "recorders": []
+     "recorders": [
+      {
+       "class": "Object",
+       "name": "string",
+       "record": "function",
+       "take": "function"
+      }
+     ]
     },
     "logger": {
      "class": "Object",
@@ -4764,7 +4939,7 @@
      "journal": {
       "class": "AuditedJournalStore",
       "audit": "MongoAuditChainStore",
-      "inner": "SnapshotRecordingJournalStore"
+      "inner": "RecordingJournalStore"
      },
      "runKeys": {
       "class": "HmacRunKeyDigest",
@@ -4836,10 +5011,11 @@
       "logger": "Object"
      },
      "inner": {
-      "class": "SnapshotRecordingJournalStore",
-      "inner": "PayloadReferencingJournalStore",
-      "region": "string",
-      "snapshots": "MongoSandboxSnapshotIndex"
+      "class": "RecordingJournalStore",
+      "inner": "SnapshotRecordingJournalStore",
+      "recorders": [
+       "Object"
+      ]
      }
     },
     "journals": {
@@ -4852,7 +5028,14 @@
      "payloads": {
       "class": "MongoPayloadStore"
      },
-     "recorders": []
+     "recorders": [
+      {
+       "class": "Object",
+       "name": "string",
+       "record": "function",
+       "take": "function"
+      }
+     ]
     },
     "labelledListeners": [],
     "labelledRuns": {
@@ -4894,14 +5077,16 @@
      "journal": {
       "class": "AuditedJournalStore",
       "audit": "MongoAuditChainStore",
-      "inner": "SnapshotRecordingJournalStore"
+      "inner": "RecordingJournalStore"
      },
      "journals": {
       "class": "JournalService",
       "cipher": "EnvelopeCipher",
       "inlineMaxBytes": "number",
       "payloads": "MongoPayloadStore",
-      "recorders": []
+      "recorders": [
+       "Object"
+      ]
      },
      "logger": {
       "class": "Object",
@@ -4924,7 +5109,7 @@
      "journal": {
       "class": "AuditedJournalStore",
       "audit": "MongoAuditChainStore",
-      "inner": "SnapshotRecordingJournalStore"
+      "inner": "RecordingJournalStore"
      },
      "time": {
       "class": "Object",
@@ -5010,10 +5195,11 @@
       "logger": "Object"
      },
      "inner": {
-      "class": "SnapshotRecordingJournalStore",
-      "inner": "PayloadReferencingJournalStore",
-      "region": "string",
-      "snapshots": "MongoSandboxSnapshotIndex"
+      "class": "RecordingJournalStore",
+      "inner": "SnapshotRecordingJournalStore",
+      "recorders": [
+       "Object"
+      ]
      }
     },
     "time": {
@@ -5109,14 +5295,16 @@
      "journal": {
       "class": "AuditedJournalStore",
       "audit": "MongoAuditChainStore",
-      "inner": "SnapshotRecordingJournalStore"
+      "inner": "RecordingJournalStore"
      },
      "journals": {
       "class": "JournalService",
       "cipher": "EnvelopeCipher",
       "inlineMaxBytes": "number",
       "payloads": "MongoPayloadStore",
-      "recorders": []
+      "recorders": [
+       "Object"
+      ]
      },
      "labelledListeners": [],
      "labelledRuns": {
@@ -5374,6 +5562,14 @@
      },
      "sessions": "fake:sessions"
     },
+    "erasures": {
+     "class": "MongoErasureJobStore",
+     "time": {
+      "class": "Object",
+      "expr": "function",
+      "read": "function"
+     }
+    },
     "inputs": {
      "class": "RunInputSeal",
      "cipher": {
@@ -5381,6 +5577,7 @@
       "keys": "OrgDataKeys"
      }
     },
+    "mayWatch": "function",
     "runs": {
      "class": "MongoExecutionStore",
      "approverNotices": "null",
@@ -5392,7 +5589,7 @@
      "journal": {
       "class": "AuditedJournalStore",
       "audit": "MongoAuditChainStore",
-      "inner": "SnapshotRecordingJournalStore"
+      "inner": "RecordingJournalStore"
      },
      "time": {
       "class": "Object",
@@ -5426,16 +5623,21 @@
      }
     },
     "inner": {
-     "class": "SnapshotRecordingJournalStore",
+     "class": "RecordingJournalStore",
      "inner": {
-      "class": "PayloadReferencingJournalStore",
-      "inner": "SealedJournalStore",
-      "references": "MongoPayloadStore"
+      "class": "SnapshotRecordingJournalStore",
+      "inner": "PayloadReferencingJournalStore",
+      "region": "string",
+      "snapshots": "MongoSandboxSnapshotIndex"
      },
-     "region": "string",
-     "snapshots": {
-      "class": "MongoSandboxSnapshotIndex"
-     }
+     "recorders": [
+      {
+       "class": "Object",
+       "name": "string",
+       "record": "function",
+       "take": "function"
+      }
+     ]
     }
    },
    "journals": {
@@ -5459,7 +5661,14 @@
     "payloads": {
      "class": "MongoPayloadStore"
     },
-    "recorders": []
+    "recorders": [
+     {
+      "class": "Object",
+      "name": "string",
+      "record": "function",
+      "take": "function"
+     }
+    ]
    },
    "ledger": {
     "class": "MongoBudgetLedger",
@@ -5501,14 +5710,16 @@
      "journal": {
       "class": "AuditedJournalStore",
       "audit": "MongoAuditChainStore",
-      "inner": "SnapshotRecordingJournalStore"
+      "inner": "RecordingJournalStore"
      },
      "journals": {
       "class": "JournalService",
       "cipher": "EnvelopeCipher",
       "inlineMaxBytes": "number",
       "payloads": "MongoPayloadStore",
-      "recorders": []
+      "recorders": [
+       "Object"
+      ]
      },
      "logger": {
       "class": "Object",
@@ -5632,14 +5843,16 @@
      "journal": {
       "class": "AuditedJournalStore",
       "audit": "MongoAuditChainStore",
-      "inner": "SnapshotRecordingJournalStore"
+      "inner": "RecordingJournalStore"
      },
      "journals": {
       "class": "JournalService",
       "cipher": "EnvelopeCipher",
       "inlineMaxBytes": "number",
       "payloads": "MongoPayloadStore",
-      "recorders": []
+      "recorders": [
+       "Object"
+      ]
      },
      "labelledListeners": [],
      "labelledRuns": {
@@ -5940,14 +6153,16 @@
      "journal": {
       "class": "AuditedJournalStore",
       "audit": "MongoAuditChainStore",
-      "inner": "SnapshotRecordingJournalStore"
+      "inner": "RecordingJournalStore"
      },
      "journals": {
       "class": "JournalService",
       "cipher": "EnvelopeCipher",
       "inlineMaxBytes": "number",
       "payloads": "MongoPayloadStore",
-      "recorders": []
+      "recorders": [
+       "Object"
+      ]
      },
      "labelledListeners": [],
      "labelledRuns": {
@@ -6119,7 +6334,7 @@
      "journal": {
       "class": "AuditedJournalStore",
       "audit": "MongoAuditChainStore",
-      "inner": "SnapshotRecordingJournalStore"
+      "inner": "RecordingJournalStore"
      },
      "runKeys": {
       "class": "HmacRunKeyDigest",
@@ -6191,10 +6406,11 @@
       "logger": "Object"
      },
      "inner": {
-      "class": "SnapshotRecordingJournalStore",
-      "inner": "PayloadReferencingJournalStore",
-      "region": "string",
-      "snapshots": "MongoSandboxSnapshotIndex"
+      "class": "RecordingJournalStore",
+      "inner": "SnapshotRecordingJournalStore",
+      "recorders": [
+       "Object"
+      ]
      }
     },
     "journals": {
@@ -6207,7 +6423,14 @@
      "payloads": {
       "class": "MongoPayloadStore"
      },
-     "recorders": []
+     "recorders": [
+      {
+       "class": "Object",
+       "name": "string",
+       "record": "function",
+       "take": "function"
+      }
+     ]
     },
     "labelledListeners": [],
     "labelledRuns": {
@@ -6249,14 +6472,16 @@
      "journal": {
       "class": "AuditedJournalStore",
       "audit": "MongoAuditChainStore",
-      "inner": "SnapshotRecordingJournalStore"
+      "inner": "RecordingJournalStore"
      },
      "journals": {
       "class": "JournalService",
       "cipher": "EnvelopeCipher",
       "inlineMaxBytes": "number",
       "payloads": "MongoPayloadStore",
-      "recorders": []
+      "recorders": [
+       "Object"
+      ]
      },
      "logger": {
       "class": "Object",
@@ -6279,7 +6504,7 @@
      "journal": {
       "class": "AuditedJournalStore",
       "audit": "MongoAuditChainStore",
-      "inner": "SnapshotRecordingJournalStore"
+      "inner": "RecordingJournalStore"
      },
      "time": {
       "class": "Object",
@@ -6422,14 +6647,16 @@
      "journal": {
       "class": "AuditedJournalStore",
       "audit": "MongoAuditChainStore",
-      "inner": "SnapshotRecordingJournalStore"
+      "inner": "RecordingJournalStore"
      },
      "journals": {
       "class": "JournalService",
       "cipher": "EnvelopeCipher",
       "inlineMaxBytes": "number",
       "payloads": "MongoPayloadStore",
-      "recorders": []
+      "recorders": [
+       "Object"
+      ]
      },
      "labelledListeners": [],
      "labelledRuns": {
@@ -6581,7 +6808,14 @@
      "payloads": {
       "class": "MongoPayloadStore"
      },
-     "recorders": []
+     "recorders": [
+      {
+       "class": "Object",
+       "name": "string",
+       "record": "function",
+       "take": "function"
+      }
+     ]
     },
     "logger": {
      "class": "Object",
@@ -6598,10 +6832,11 @@
       "logger": "Object"
      },
      "inner": {
-      "class": "SnapshotRecordingJournalStore",
-      "inner": "PayloadReferencingJournalStore",
-      "region": "string",
-      "snapshots": "MongoSandboxSnapshotIndex"
+      "class": "RecordingJournalStore",
+      "inner": "SnapshotRecordingJournalStore",
+      "recorders": [
+       "Object"
+      ]
      }
     },
     "transaction": "function"
@@ -6685,14 +6920,16 @@
      "journal": {
       "class": "AuditedJournalStore",
       "audit": "MongoAuditChainStore",
-      "inner": "SnapshotRecordingJournalStore"
+      "inner": "RecordingJournalStore"
      },
      "journals": {
       "class": "JournalService",
       "cipher": "EnvelopeCipher",
       "inlineMaxBytes": "number",
       "payloads": "MongoPayloadStore",
-      "recorders": []
+      "recorders": [
+       "Object"
+      ]
      },
      "labelledListeners": [],
      "labelledRuns": {
@@ -6829,7 +7066,14 @@
     "payloads": {
      "class": "MongoPayloadStore"
     },
-    "recorders": []
+    "recorders": [
+     {
+      "class": "Object",
+      "name": "string",
+      "record": "function",
+      "take": "function"
+     }
+    ]
    },
    "store": {
     "class": "AuditedJournalStore",
@@ -6847,16 +7091,21 @@
      }
     },
     "inner": {
-     "class": "SnapshotRecordingJournalStore",
+     "class": "RecordingJournalStore",
      "inner": {
-      "class": "PayloadReferencingJournalStore",
-      "inner": "SealedJournalStore",
-      "references": "MongoPayloadStore"
+      "class": "SnapshotRecordingJournalStore",
+      "inner": "PayloadReferencingJournalStore",
+      "region": "string",
+      "snapshots": "MongoSandboxSnapshotIndex"
      },
-     "region": "string",
-     "snapshots": {
-      "class": "MongoSandboxSnapshotIndex"
-     }
+     "recorders": [
+      {
+       "class": "Object",
+       "name": "string",
+       "record": "function",
+       "take": "function"
+      }
+     ]
     }
    }
   },
@@ -6914,10 +7163,11 @@
       "logger": "Object"
      },
      "inner": {
-      "class": "SnapshotRecordingJournalStore",
-      "inner": "PayloadReferencingJournalStore",
-      "region": "string",
-      "snapshots": "MongoSandboxSnapshotIndex"
+      "class": "RecordingJournalStore",
+      "inner": "SnapshotRecordingJournalStore",
+      "recorders": [
+       "Object"
+      ]
      }
     },
     "journals": {
@@ -6930,7 +7180,14 @@
      "payloads": {
       "class": "MongoPayloadStore"
      },
-     "recorders": []
+     "recorders": [
+      {
+       "class": "Object",
+       "name": "string",
+       "record": "function",
+       "take": "function"
+      }
+     ]
     },
     "logger": {
      "class": "Object",
@@ -7041,7 +7298,7 @@
      "journal": {
       "class": "AuditedJournalStore",
       "audit": "MongoAuditChainStore",
-      "inner": "SnapshotRecordingJournalStore"
+      "inner": "RecordingJournalStore"
      },
      "runKeys": {
       "class": "HmacRunKeyDigest",
@@ -7113,10 +7370,11 @@
       "logger": "Object"
      },
      "inner": {
-      "class": "SnapshotRecordingJournalStore",
-      "inner": "PayloadReferencingJournalStore",
-      "region": "string",
-      "snapshots": "MongoSandboxSnapshotIndex"
+      "class": "RecordingJournalStore",
+      "inner": "SnapshotRecordingJournalStore",
+      "recorders": [
+       "Object"
+      ]
      }
     },
     "journals": {
@@ -7129,7 +7387,14 @@
      "payloads": {
       "class": "MongoPayloadStore"
      },
-     "recorders": []
+     "recorders": [
+      {
+       "class": "Object",
+       "name": "string",
+       "record": "function",
+       "take": "function"
+      }
+     ]
     },
     "labelledListeners": [],
     "labelledRuns": {
@@ -7171,14 +7436,16 @@
      "journal": {
       "class": "AuditedJournalStore",
       "audit": "MongoAuditChainStore",
-      "inner": "SnapshotRecordingJournalStore"
+      "inner": "RecordingJournalStore"
      },
      "journals": {
       "class": "JournalService",
       "cipher": "EnvelopeCipher",
       "inlineMaxBytes": "number",
       "payloads": "MongoPayloadStore",
-      "recorders": []
+      "recorders": [
+       "Object"
+      ]
      },
      "logger": {
       "class": "Object",
@@ -7201,7 +7468,7 @@
      "journal": {
       "class": "AuditedJournalStore",
       "audit": "MongoAuditChainStore",
-      "inner": "SnapshotRecordingJournalStore"
+      "inner": "RecordingJournalStore"
      },
      "time": {
       "class": "Object",
@@ -7492,14 +7759,16 @@
      "journal": {
       "class": "AuditedJournalStore",
       "audit": "MongoAuditChainStore",
-      "inner": "SnapshotRecordingJournalStore"
+      "inner": "RecordingJournalStore"
      },
      "journals": {
       "class": "JournalService",
       "cipher": "EnvelopeCipher",
       "inlineMaxBytes": "number",
       "payloads": "MongoPayloadStore",
-      "recorders": []
+      "recorders": [
+       "Object"
+      ]
      },
      "labelledListeners": [],
      "labelledRuns": {
@@ -7787,7 +8056,7 @@
      "journal": {
       "class": "AuditedJournalStore",
       "audit": "MongoAuditChainStore",
-      "inner": "SnapshotRecordingJournalStore"
+      "inner": "RecordingJournalStore"
      },
      "runKeys": {
       "class": "HmacRunKeyDigest",
@@ -7859,10 +8128,11 @@
       "logger": "Object"
      },
      "inner": {
-      "class": "SnapshotRecordingJournalStore",
-      "inner": "PayloadReferencingJournalStore",
-      "region": "string",
-      "snapshots": "MongoSandboxSnapshotIndex"
+      "class": "RecordingJournalStore",
+      "inner": "SnapshotRecordingJournalStore",
+      "recorders": [
+       "Object"
+      ]
      }
     },
     "journals": {
@@ -7875,7 +8145,14 @@
      "payloads": {
       "class": "MongoPayloadStore"
      },
-     "recorders": []
+     "recorders": [
+      {
+       "class": "Object",
+       "name": "string",
+       "record": "function",
+       "take": "function"
+      }
+     ]
     },
     "labelledListeners": [],
     "labelledRuns": {
@@ -7917,14 +8194,16 @@
      "journal": {
       "class": "AuditedJournalStore",
       "audit": "MongoAuditChainStore",
-      "inner": "SnapshotRecordingJournalStore"
+      "inner": "RecordingJournalStore"
      },
      "journals": {
       "class": "JournalService",
       "cipher": "EnvelopeCipher",
       "inlineMaxBytes": "number",
       "payloads": "MongoPayloadStore",
-      "recorders": []
+      "recorders": [
+       "Object"
+      ]
      },
      "logger": {
       "class": "Object",
@@ -7947,7 +8226,7 @@
      "journal": {
       "class": "AuditedJournalStore",
       "audit": "MongoAuditChainStore",
-      "inner": "SnapshotRecordingJournalStore"
+      "inner": "RecordingJournalStore"
      },
      "time": {
       "class": "Object",
@@ -8191,11 +8470,13 @@
      },
      "engineImages": {
       "class": "HttpEngineAvailability",
+      "asking": "null",
       "cached": "null",
       "credential": "function",
       "endpoint": "function",
       "fetchImpl": "function",
-      "options": "Object"
+      "options": "Object",
+      "outage": "null"
      },
      "floor": {
       "class": "ClaimFloor",
@@ -8228,14 +8509,16 @@
      "journal": {
       "class": "AuditedJournalStore",
       "audit": "MongoAuditChainStore",
-      "inner": "SnapshotRecordingJournalStore"
+      "inner": "RecordingJournalStore"
      },
      "journals": {
       "class": "JournalService",
       "cipher": "EnvelopeCipher",
       "inlineMaxBytes": "number",
       "payloads": "fake:payloads",
-      "recorders": []
+      "recorders": [
+       "Object"
+      ]
      },
      "labelledListeners": [
       "function"
@@ -8380,13 +8663,15 @@
       "cipher": "EnvelopeCipher",
       "inlineMaxBytes": "number",
       "payloads": "fake:payloads",
-      "recorders": []
+      "recorders": [
+       "Object"
+      ]
      },
      "logger": "fake:logger",
      "store": {
       "class": "AuditedJournalStore",
       "audit": "MongoAuditChainStore",
-      "inner": "SnapshotRecordingJournalStore"
+      "inner": "RecordingJournalStore"
      },
      "transaction": "function"
     },
@@ -8481,10 +8766,11 @@
       "logger": "fake:logger"
      },
      "inner": {
-      "class": "SnapshotRecordingJournalStore",
-      "inner": "SealedJournalStore",
-      "region": "string",
-      "snapshots": "MongoSandboxSnapshotIndex"
+      "class": "RecordingJournalStore",
+      "inner": "SnapshotRecordingJournalStore",
+      "recorders": [
+       "Object"
+      ]
      }
     },
     "time": {
@@ -8503,10 +8789,11 @@
       "logger": "fake:logger"
      },
      "inner": {
-      "class": "SnapshotRecordingJournalStore",
-      "inner": "SealedJournalStore",
-      "region": "string",
-      "snapshots": "MongoSandboxSnapshotIndex"
+      "class": "RecordingJournalStore",
+      "inner": "SnapshotRecordingJournalStore",
+      "recorders": [
+       "Object"
+      ]
      }
     },
     "journals": {
@@ -8517,7 +8804,14 @@
      },
      "inlineMaxBytes": "number",
      "payloads": "fake:payloads",
-     "recorders": []
+     "recorders": [
+      {
+       "class": "Object",
+       "name": "string",
+       "record": "function",
+       "take": "function"
+      }
+     ]
     },
     "ledger": {
      "class": "MongoBudgetLedger",
@@ -8799,7 +9093,7 @@
      "journal": {
       "class": "AuditedJournalStore",
       "audit": "MongoAuditChainStore",
-      "inner": "SnapshotRecordingJournalStore"
+      "inner": "RecordingJournalStore"
      },
      "runKeys": {
       "class": "HmacRunKeyDigest",
@@ -8827,14 +9121,18 @@
     },
     "engineImages": {
      "class": "HttpEngineAvailability",
+     "asking": "null",
      "cached": "null",
      "credential": "function",
      "endpoint": "function",
      "fetchImpl": "function",
      "options": {
       "class": "Object",
+      "logger": "fake:logger",
+      "reader": "string",
       "ttlMs": "number"
-     }
+     },
+     "outage": "null"
     },
     "floor": {
      "class": "ClaimFloor",
@@ -8878,10 +9176,11 @@
       "logger": "fake:logger"
      },
      "inner": {
-      "class": "SnapshotRecordingJournalStore",
-      "inner": "SealedJournalStore",
-      "region": "string",
-      "snapshots": "MongoSandboxSnapshotIndex"
+      "class": "RecordingJournalStore",
+      "inner": "SnapshotRecordingJournalStore",
+      "recorders": [
+       "Object"
+      ]
      }
     },
     "journals": {
@@ -8892,7 +9191,14 @@
      },
      "inlineMaxBytes": "number",
      "payloads": "fake:payloads",
-     "recorders": []
+     "recorders": [
+      {
+       "class": "Object",
+       "name": "string",
+       "record": "function",
+       "take": "function"
+      }
+     ]
     },
     "labelledListeners": [
      "function"
@@ -8932,14 +9238,16 @@
      "journal": {
       "class": "AuditedJournalStore",
       "audit": "MongoAuditChainStore",
-      "inner": "SnapshotRecordingJournalStore"
+      "inner": "RecordingJournalStore"
      },
      "journals": {
       "class": "JournalService",
       "cipher": "EnvelopeCipher",
       "inlineMaxBytes": "number",
       "payloads": "fake:payloads",
-      "recorders": []
+      "recorders": [
+       "Object"
+      ]
      },
      "logger": "fake:logger",
      "maxBytes": "number",
@@ -8956,7 +9264,7 @@
      "journal": {
       "class": "AuditedJournalStore",
       "audit": "MongoAuditChainStore",
-      "inner": "SnapshotRecordingJournalStore"
+      "inner": "RecordingJournalStore"
      },
      "time": {
       "class": "Object",
@@ -9138,11 +9446,13 @@
      },
      "engineImages": {
       "class": "HttpEngineAvailability",
+      "asking": "null",
       "cached": "null",
       "credential": "function",
       "endpoint": "function",
       "fetchImpl": "function",
-      "options": "Object"
+      "options": "Object",
+      "outage": "null"
      },
      "floor": {
       "class": "ClaimFloor",
@@ -9175,14 +9485,16 @@
      "journal": {
       "class": "AuditedJournalStore",
       "audit": "MongoAuditChainStore",
-      "inner": "SnapshotRecordingJournalStore"
+      "inner": "RecordingJournalStore"
      },
      "journals": {
       "class": "JournalService",
       "cipher": "EnvelopeCipher",
       "inlineMaxBytes": "number",
       "payloads": "fake:payloads",
-      "recorders": []
+      "recorders": [
+       "Object"
+      ]
      },
      "labelledListeners": [
       "function"
@@ -9444,7 +9756,7 @@
      "journal": {
       "class": "AuditedJournalStore",
       "audit": "MongoAuditChainStore",
-      "inner": "SnapshotRecordingJournalStore"
+      "inner": "RecordingJournalStore"
      },
      "runKeys": {
       "class": "HmacRunKeyDigest",
@@ -9472,14 +9784,18 @@
     },
     "engineImages": {
      "class": "HttpEngineAvailability",
+     "asking": "null",
      "cached": "null",
      "credential": "function",
      "endpoint": "function",
      "fetchImpl": "function",
      "options": {
       "class": "Object",
+      "logger": "fake:logger",
+      "reader": "string",
       "ttlMs": "number"
-     }
+     },
+     "outage": "null"
     },
     "floor": {
      "class": "ClaimFloor",
@@ -9523,10 +9839,11 @@
       "logger": "fake:logger"
      },
      "inner": {
-      "class": "SnapshotRecordingJournalStore",
-      "inner": "SealedJournalStore",
-      "region": "string",
-      "snapshots": "MongoSandboxSnapshotIndex"
+      "class": "RecordingJournalStore",
+      "inner": "SnapshotRecordingJournalStore",
+      "recorders": [
+       "Object"
+      ]
      }
     },
     "journals": {
@@ -9537,7 +9854,14 @@
      },
      "inlineMaxBytes": "number",
      "payloads": "fake:payloads",
-     "recorders": []
+     "recorders": [
+      {
+       "class": "Object",
+       "name": "string",
+       "record": "function",
+       "take": "function"
+      }
+     ]
     },
     "labelledListeners": [
      "function"
@@ -9577,14 +9901,16 @@
      "journal": {
       "class": "AuditedJournalStore",
       "audit": "MongoAuditChainStore",
-      "inner": "SnapshotRecordingJournalStore"
+      "inner": "RecordingJournalStore"
      },
      "journals": {
       "class": "JournalService",
       "cipher": "EnvelopeCipher",
       "inlineMaxBytes": "number",
       "payloads": "fake:payloads",
-      "recorders": []
+      "recorders": [
+       "Object"
+      ]
      },
      "logger": "fake:logger",
      "maxBytes": "number",
@@ -9601,7 +9927,7 @@
      "journal": {
       "class": "AuditedJournalStore",
       "audit": "MongoAuditChainStore",
-      "inner": "SnapshotRecordingJournalStore"
+      "inner": "RecordingJournalStore"
      },
      "time": {
       "class": "Object",
@@ -9709,6 +10035,435 @@
    "snapshot": "null",
    "timer": "null"
   },
+  "AgentHarnessChatSchedules": {
+   "class": "ChatScheduleService",
+   "logger": "fake:logger",
+   "options": {
+    "class": "Object",
+    "actors": "fake:schedules.actors",
+    "engines": {
+     "class": "CodingEngineService",
+     "eligibility": {
+      "class": "EngineEligibility",
+      "options": "Object"
+     },
+     "options": {
+      "class": "Object",
+      "access": "ModelAccessService",
+      "availability": "HttpEngineAvailability",
+      "ceilings": "Object",
+      "engineWorkers": "Object",
+      "logger": "fake:logger",
+      "preferences": "fake:codingEnginePreferences",
+      "sandboxMode": "string",
+      "transaction": "fake:controlPlane"
+     },
+     "releases": [
+      {
+       "class": "Object",
+       "accountKinds": [
+        "string",
+        "string",
+        "string",
+        "string"
+       ],
+       "approvals": "Object",
+       "egress": "string",
+       "engine": "Object",
+       "isolationMin": "string",
+       "limits": "Object",
+       "mode": "string",
+       "reasoningEffort": "null",
+       "skills": "null",
+       "subAgents": "Object",
+       "tools": "Object"
+      },
+      {
+       "class": "Object",
+       "accountKinds": [
+        "string",
+        "string",
+        "string",
+        "string"
+       ],
+       "approvals": "Object",
+       "egress": "string",
+       "engine": "Object",
+       "isolationMin": "string",
+       "limits": "Object",
+       "mode": "string",
+       "reasoningEffort": "null",
+       "skills": "null",
+       "subAgents": "Object",
+       "tools": "Object"
+      },
+      {
+       "class": "Object",
+       "accountKinds": [
+        "string",
+        "string",
+        "string",
+        "string"
+       ],
+       "approvals": "Object",
+       "egress": "string",
+       "engine": "Object",
+       "isolationMin": "string",
+       "limits": "Object",
+       "mode": "string",
+       "reasoningEffort": "null",
+       "skills": "null",
+       "subAgents": "Object",
+       "tools": "Object"
+      },
+      {
+       "class": "Object",
+       "accountKinds": [
+        "string",
+        "string",
+        "string",
+        "string"
+       ],
+       "approvals": "Object",
+       "egress": "string",
+       "engine": "Object",
+       "isolationMin": "string",
+       "limits": "Object",
+       "mode": "string",
+       "reasoningEffort": "null",
+       "skills": "null",
+       "subAgents": "Object",
+       "tools": "Object"
+      },
+      {
+       "class": "Object",
+       "accountKinds": [
+        "string",
+        "string",
+        "string",
+        "string"
+       ],
+       "approvals": "Object",
+       "egress": "string",
+       "engine": "Object",
+       "isolationMin": "string",
+       "limits": "Object",
+       "mode": "string",
+       "reasoningEffort": "null",
+       "skills": "null",
+       "subAgents": "Object",
+       "tools": "Object"
+      },
+      {
+       "class": "Object",
+       "accountKinds": [
+        "string",
+        "string",
+        "string",
+        "string"
+       ],
+       "approvals": "Object",
+       "egress": "string",
+       "engine": "Object",
+       "isolationMin": "string",
+       "limits": "Object",
+       "mode": "string",
+       "reasoningEffort": "null",
+       "skills": "null",
+       "subAgents": "Object",
+       "tools": "Object"
+      },
+      {
+       "class": "Object",
+       "accountKinds": [
+        "string",
+        "string",
+        "string",
+        "string"
+       ],
+       "approvals": "Object",
+       "egress": "string",
+       "engine": "Object",
+       "isolationMin": "string",
+       "limits": "Object",
+       "mode": "string",
+       "reasoningEffort": "null",
+       "skills": "null",
+       "subAgents": "Object",
+       "tools": "Object"
+      },
+      {
+       "class": "Object",
+       "accountKinds": [
+        "string",
+        "string",
+        "string",
+        "string"
+       ],
+       "approvals": "Object",
+       "egress": "string",
+       "engine": "Object",
+       "isolationMin": "string",
+       "limits": "Object",
+       "mode": "string",
+       "reasoningEffort": "null",
+       "skills": "null",
+       "subAgents": "Object",
+       "tools": "Object"
+      }
+     ],
+     "sandboxGap": "null",
+     "withoutGvisor": "boolean"
+    },
+    "logger": "fake:logger",
+    "marks": {
+     "class": "JournalScheduleMarks",
+     "journals": {
+      "class": "JournalService",
+      "cipher": "EnvelopeCipher",
+      "inlineMaxBytes": "number",
+      "payloads": "fake:payloads",
+      "recorders": [
+       "Object"
+      ]
+     },
+     "store": {
+      "class": "AuditedJournalStore",
+      "audit": "MongoAuditChainStore",
+      "inner": "RecordingJournalStore"
+     },
+     "transaction": "function"
+    },
+    "runs": {
+     "class": "ExecutionService",
+     "asksListeners": [
+      "function"
+     ],
+     "budgets": {
+      "class": "MongoBudgetLedger",
+      "costs": "null",
+      "time": "Object"
+     },
+     "capabilities": {
+      "class": "HarnessCapabilityService",
+      "intervalMs": "number",
+      "logger": "fake:logger",
+      "now": "function",
+      "probes": [
+       "JournalDurabilityProbe",
+       "DispatchCapabilityProbe",
+       "fake:capabilityProbe",
+       "HttpSandboxIsolationProbe"
+      ],
+      "refreshing": "null",
+      "retryDelayMs": "number",
+      "retryTimer": "null",
+      "snapshot": "null",
+      "timer": "null"
+     },
+     "children": {
+      "class": "MongoChildRunStore",
+      "budgets": "MongoBudgetLedger",
+      "dispatches": "MongoDispatchOutbox",
+      "inputs": "RunInputSeal",
+      "journal": "AuditedJournalStore",
+      "runKeys": "HmacRunKeyDigest",
+      "time": "Object"
+     },
+     "clock": {
+      "class": "Object",
+      "now": "function"
+     },
+     "endedListeners": [
+      "function",
+      "function"
+     ],
+     "engineEligibility": {
+      "class": "Object",
+      "check": "function"
+     },
+     "engineImages": {
+      "class": "HttpEngineAvailability",
+      "asking": "null",
+      "cached": "null",
+      "credential": "function",
+      "endpoint": "function",
+      "fetchImpl": "function",
+      "options": "Object",
+      "outage": "null"
+     },
+     "floor": {
+      "class": "ClaimFloor",
+      "claims": "number",
+      "floorEvery": "number"
+     },
+     "grantableAskListeners": [
+      "function"
+     ],
+     "guardedFeatures": [
+      "string",
+      "string",
+      "string",
+      "string",
+      "string",
+      "string",
+      "string"
+     ],
+     "history": {
+      "class": "RunHistoryContent",
+      "blobs": "fake:payloads",
+      "cipher": "EnvelopeCipher",
+      "partBytes": "number",
+      "references": "null"
+     },
+     "inputs": {
+      "class": "RunInputSeal",
+      "cipher": "EnvelopeCipher"
+     },
+     "journal": {
+      "class": "AuditedJournalStore",
+      "audit": "MongoAuditChainStore",
+      "inner": "RecordingJournalStore"
+     },
+     "journals": {
+      "class": "JournalService",
+      "cipher": "EnvelopeCipher",
+      "inlineMaxBytes": "number",
+      "payloads": "fake:payloads",
+      "recorders": [
+       "Object"
+      ]
+     },
+     "labelledListeners": [
+      "function"
+     ],
+     "labelledRuns": {
+      "class": "Set"
+     },
+     "logger": "fake:logger",
+     "metrics": {
+      "class": "Object",
+      "approvalsRequested": "function",
+      "claimed": "function",
+      "commitReplayed": "function",
+      "modelCharged": "function",
+      "runCacheRead": "function",
+      "runQuarantined": "function",
+      "turnEnded": "function"
+     },
+     "movedListeners": [
+      "function"
+     ],
+     "resolveSpec": "function",
+     "runJournal": {
+      "class": "RunJournalReader",
+      "bytes": "number",
+      "clock": "Object",
+      "followers": "Map",
+      "held": "Map",
+      "idleMs": "number",
+      "journal": "AuditedJournalStore",
+      "journals": "JournalService",
+      "logger": "fake:logger",
+      "maxBytes": "number",
+      "pageSize": "number"
+     },
+     "store": {
+      "class": "MongoExecutionStore",
+      "approverNotices": "null",
+      "conversations": "fake:conversations",
+      "dispatches": "MongoDispatchOutbox",
+      "journal": "AuditedJournalStore",
+      "time": "Object"
+     },
+     "sweptTranscripts": {
+      "class": "Object",
+      "expired": "function",
+      "openCalls": "function",
+      "project": "function",
+      "settled": "function"
+     },
+     "unlabelledListeners": [
+      "function"
+     ],
+     "upcasters": {
+      "2": "function",
+      "class": "Object"
+     },
+     "waitingListeners": [],
+     "wakeup": "fake:wakeup",
+     "workerFeatures": {
+      "class": "WorkerFeatureAvailability",
+      "cached": "Map",
+      "clock": "Object",
+      "known": "Map",
+      "logger": "fake:logger",
+      "metrics": "Object",
+      "sightings": "MongoWorkerFeatureSightings",
+      "windowMs": "number",
+      "writeFailed": "boolean",
+      "written": "Map"
+     },
+     "workingListeners": [
+      "function"
+     ]
+    },
+    "schedules": {
+     "class": "ScheduleService",
+     "actors": "fake:schedules.actors",
+     "agentVersions": {
+      "class": "ActorAgentVersions",
+      "access": "fake:agentAccess",
+      "actors": "fake:schedules.actors"
+     },
+     "agents": "null",
+     "budgets": "null",
+     "conversations": {
+      "class": "RepositoryChatConversations",
+      "repository": "function"
+     },
+     "firer": {
+      "class": "ScheduleFirer",
+      "actors": "fake:schedules.actors",
+      "connectorEvents": "BrokerTriggerSource",
+      "harnessOn": "function",
+      "logger": "fake:logger",
+      "newId": "function",
+      "notifier": "InboxAwareScheduleNotifier",
+      "records": "fake:recordAccess",
+      "runners": "Object",
+      "setting": "fake:schedules.setting",
+      "settings": "Object",
+      "store": "fake:schedules.store",
+      "ticking": "null",
+      "timer": "null",
+      "waitNotices": "undefined",
+      "watching": "Set"
+     },
+     "logger": "fake:logger",
+     "newId": "function",
+     "newSecret": "function",
+     "newToken": "function",
+     "reach": "null",
+     "setting": "fake:schedules.setting",
+     "slackBots": "undefined",
+     "store": "fake:schedules.store",
+     "storeReady": "function",
+     "transaction": "fake:controlPlane",
+     "triggers": {
+      "class": "Object",
+      "notifyChannels": "function",
+      "webhookMaxBytes": "function",
+      "webhookPerMinute": "function"
+     }
+    },
+    "store": "fake:schedules.store",
+    "vias": {
+     "class": "Object",
+     "via": "function"
+    }
+   }
+  },
   "AgentHarnessChildRuns": {
    "class": "ChildRunService",
    "children": {
@@ -9741,10 +10496,11 @@
       "logger": "fake:logger"
      },
      "inner": {
-      "class": "SnapshotRecordingJournalStore",
-      "inner": "SealedJournalStore",
-      "region": "string",
-      "snapshots": "MongoSandboxSnapshotIndex"
+      "class": "RecordingJournalStore",
+      "inner": "SnapshotRecordingJournalStore",
+      "recorders": [
+       "Object"
+      ]
      }
     },
     "runKeys": {
@@ -9769,16 +10525,38 @@
    },
    "engineImages": {
     "class": "HttpEngineAvailability",
+    "asking": "null",
     "cached": "null",
     "credential": "function",
     "endpoint": "function",
     "fetchImpl": "function",
     "options": {
      "class": "Object",
+     "logger": "fake:logger",
+     "reader": "string",
      "ttlMs": "number"
-    }
+    },
+    "outage": "null"
    },
    "groupAccess": "null",
+   "inputs": {
+    "class": "RunInputSeal",
+    "cipher": {
+     "class": "EnvelopeCipher",
+     "keys": {
+      "class": "OrgDataKeys",
+      "cache": "Map",
+      "kek": "fake:keyEncryptionKey",
+      "loading": "Map",
+      "logger": "fake:logger",
+      "newKey": "function",
+      "newKid": "function",
+      "now": "function",
+      "options": "Object",
+      "store": "MongoDataKeyStore"
+     }
+    }
+   },
    "journals": {
     "class": "JournalService",
     "cipher": {
@@ -9798,7 +10576,14 @@
     },
     "inlineMaxBytes": "number",
     "payloads": "fake:payloads",
-    "recorders": []
+    "recorders": [
+     {
+      "class": "Object",
+      "name": "string",
+      "record": "function",
+      "take": "function"
+     }
+    ]
    },
    "logger": "fake:logger",
    "operatorControls": {
@@ -9930,10 +10715,11 @@
       "logger": "fake:logger"
      },
      "inner": {
-      "class": "SnapshotRecordingJournalStore",
-      "inner": "SealedJournalStore",
-      "region": "string",
-      "snapshots": "MongoSandboxSnapshotIndex"
+      "class": "RecordingJournalStore",
+      "inner": "SnapshotRecordingJournalStore",
+      "recorders": [
+       "Object"
+      ]
      }
     },
     "time": {
@@ -10062,11 +10848,13 @@
      },
      "engineImages": {
       "class": "HttpEngineAvailability",
+      "asking": "null",
       "cached": "null",
       "credential": "function",
       "endpoint": "function",
       "fetchImpl": "function",
-      "options": "Object"
+      "options": "Object",
+      "outage": "null"
      },
      "floor": {
       "class": "ClaimFloor",
@@ -10099,14 +10887,16 @@
      "journal": {
       "class": "AuditedJournalStore",
       "audit": "MongoAuditChainStore",
-      "inner": "SnapshotRecordingJournalStore"
+      "inner": "RecordingJournalStore"
      },
      "journals": {
       "class": "JournalService",
       "cipher": "EnvelopeCipher",
       "inlineMaxBytes": "number",
       "payloads": "fake:payloads",
-      "recorders": []
+      "recorders": [
+       "Object"
+      ]
      },
      "labelledListeners": [
       "function"
@@ -10220,13 +11010,17 @@
     },
     "availability": {
      "class": "HttpEngineAvailability",
+     "asking": "null",
      "cached": "null",
      "credential": "function",
      "endpoint": "function",
      "fetchImpl": "function",
      "options": {
-      "class": "Object"
-     }
+      "class": "Object",
+      "logger": "fake:logger",
+      "reader": "string"
+     },
+     "outage": "null"
     },
     "ceilings": {
      "class": "Object",
@@ -10239,6 +11033,7 @@
     },
     "logger": "fake:logger",
     "preferences": "fake:codingEnginePreferences",
+    "sandboxMode": "string",
     "transaction": "fake:controlPlane"
    },
    "releases": [
@@ -10643,6 +11438,7 @@
      }
     }
    ],
+   "sandboxGap": "null",
    "withoutGvisor": "boolean"
   },
   "AgentHarnessConversationGrants": {
@@ -10783,11 +11579,13 @@
      },
      "engineImages": {
       "class": "HttpEngineAvailability",
+      "asking": "null",
       "cached": "null",
       "credential": "function",
       "endpoint": "function",
       "fetchImpl": "function",
-      "options": "Object"
+      "options": "Object",
+      "outage": "null"
      },
      "floor": {
       "class": "ClaimFloor",
@@ -10820,14 +11618,16 @@
      "journal": {
       "class": "AuditedJournalStore",
       "audit": "MongoAuditChainStore",
-      "inner": "SnapshotRecordingJournalStore"
+      "inner": "RecordingJournalStore"
      },
      "journals": {
       "class": "JournalService",
       "cipher": "EnvelopeCipher",
       "inlineMaxBytes": "number",
       "payloads": "fake:payloads",
-      "recorders": []
+      "recorders": [
+       "Object"
+      ]
      },
      "labelledListeners": [
       "function"
@@ -10911,10 +11711,11 @@
       "logger": "fake:logger"
      },
      "inner": {
-      "class": "SnapshotRecordingJournalStore",
-      "inner": "SealedJournalStore",
-      "region": "string",
-      "snapshots": "MongoSandboxSnapshotIndex"
+      "class": "RecordingJournalStore",
+      "inner": "SnapshotRecordingJournalStore",
+      "recorders": [
+       "Object"
+      ]
      }
     },
     "journals": {
@@ -10925,7 +11726,14 @@
      },
      "inlineMaxBytes": "number",
      "payloads": "fake:payloads",
-     "recorders": []
+     "recorders": [
+      {
+       "class": "Object",
+       "name": "string",
+       "record": "function",
+       "take": "function"
+      }
+     ]
     },
     "logger": "fake:logger",
     "members": "fake:auditNames.members",
@@ -11021,6 +11829,26 @@
     }
    },
    "payloads": "fake:payloads",
+   "records": {
+    "class": "JournalRecordRedaction",
+    "deps": {
+     "class": "Object",
+     "cipher": {
+      "class": "EnvelopeCipher",
+      "keys": "OrgDataKeys"
+     },
+     "index": {
+      "class": "MongoJournalRecordIndex"
+     },
+     "journal": {
+      "class": "MongoJournalStore",
+      "time": "Object"
+     },
+     "payloads": "fake:payloads",
+     "rewritten": "function",
+     "transaction": "function"
+    }
+   },
    "runInput": {
     "class": "RunInputSeal",
     "cipher": {
@@ -11061,10 +11889,11 @@
       "logger": "fake:logger"
      },
      "inner": {
-      "class": "SnapshotRecordingJournalStore",
-      "inner": "SealedJournalStore",
-      "region": "string",
-      "snapshots": "MongoSandboxSnapshotIndex"
+      "class": "RecordingJournalStore",
+      "inner": "SnapshotRecordingJournalStore",
+      "recorders": [
+       "Object"
+      ]
      }
     },
     "journals": {
@@ -11075,7 +11904,14 @@
      },
      "inlineMaxBytes": "number",
      "payloads": "fake:payloads",
-     "recorders": []
+     "recorders": [
+      {
+       "class": "Object",
+       "name": "string",
+       "record": "function",
+       "take": "function"
+      }
+     ]
     },
     "logger": "fake:logger",
     "maxBytes": "number",
@@ -11100,7 +11936,14 @@
     },
     "inlineMaxBytes": "number",
     "payloads": "fake:payloads",
-    "recorders": []
+    "recorders": [
+     {
+      "class": "Object",
+      "name": "string",
+      "record": "function",
+      "take": "function"
+     }
+    ]
    },
    "store": {
     "class": "AuditedJournalStore",
@@ -11112,17 +11955,21 @@
      "logger": "fake:logger"
     },
     "inner": {
-     "class": "SnapshotRecordingJournalStore",
+     "class": "RecordingJournalStore",
      "inner": {
-      "class": "SealedJournalStore",
-      "cipher": "EnvelopeCipher",
-      "inner": "MongoJournalStore",
-      "logger": "fake:logger"
+      "class": "SnapshotRecordingJournalStore",
+      "inner": "SealedJournalStore",
+      "region": "string",
+      "snapshots": "MongoSandboxSnapshotIndex"
      },
-     "region": "string",
-     "snapshots": {
-      "class": "MongoSandboxSnapshotIndex"
-     }
+     "recorders": [
+      {
+       "class": "Object",
+       "name": "string",
+       "record": "function",
+       "take": "function"
+      }
+     ]
     }
    },
    "verifier": {
@@ -11274,10 +12121,11 @@
       "logger": "fake:logger"
      },
      "inner": {
-      "class": "SnapshotRecordingJournalStore",
-      "inner": "SealedJournalStore",
-      "region": "string",
-      "snapshots": "MongoSandboxSnapshotIndex"
+      "class": "RecordingJournalStore",
+      "inner": "SnapshotRecordingJournalStore",
+      "recorders": [
+       "Object"
+      ]
      }
     },
     "runKeys": {
@@ -11306,14 +12154,18 @@
    },
    "engineImages": {
     "class": "HttpEngineAvailability",
+    "asking": "null",
     "cached": "null",
     "credential": "function",
     "endpoint": "function",
     "fetchImpl": "function",
     "options": {
      "class": "Object",
+     "logger": "fake:logger",
+     "reader": "string",
      "ttlMs": "number"
-    }
+    },
+    "outage": "null"
    },
    "floor": {
     "class": "ClaimFloor",
@@ -11381,17 +12233,21 @@
      "logger": "fake:logger"
     },
     "inner": {
-     "class": "SnapshotRecordingJournalStore",
+     "class": "RecordingJournalStore",
      "inner": {
-      "class": "SealedJournalStore",
-      "cipher": "EnvelopeCipher",
-      "inner": "MongoJournalStore",
-      "logger": "fake:logger"
+      "class": "SnapshotRecordingJournalStore",
+      "inner": "SealedJournalStore",
+      "region": "string",
+      "snapshots": "MongoSandboxSnapshotIndex"
      },
-     "region": "string",
-     "snapshots": {
-      "class": "MongoSandboxSnapshotIndex"
-     }
+     "recorders": [
+      {
+       "class": "Object",
+       "name": "string",
+       "record": "function",
+       "take": "function"
+      }
+     ]
     }
    },
    "journals": {
@@ -11413,7 +12269,14 @@
     },
     "inlineMaxBytes": "number",
     "payloads": "fake:payloads",
-    "recorders": []
+    "recorders": [
+     {
+      "class": "Object",
+      "name": "string",
+      "record": "function",
+      "take": "function"
+     }
+    ]
    },
    "labelledListeners": [
     "function"
@@ -11458,10 +12321,11 @@
       "logger": "fake:logger"
      },
      "inner": {
-      "class": "SnapshotRecordingJournalStore",
-      "inner": "SealedJournalStore",
-      "region": "string",
-      "snapshots": "MongoSandboxSnapshotIndex"
+      "class": "RecordingJournalStore",
+      "inner": "SnapshotRecordingJournalStore",
+      "recorders": [
+       "Object"
+      ]
      }
     },
     "journals": {
@@ -11472,7 +12336,14 @@
      },
      "inlineMaxBytes": "number",
      "payloads": "fake:payloads",
-     "recorders": []
+     "recorders": [
+      {
+       "class": "Object",
+       "name": "string",
+       "record": "function",
+       "take": "function"
+      }
+     ]
     },
     "logger": "fake:logger",
     "maxBytes": "number",
@@ -11494,10 +12365,11 @@
       "logger": "fake:logger"
      },
      "inner": {
-      "class": "SnapshotRecordingJournalStore",
-      "inner": "SealedJournalStore",
-      "region": "string",
-      "snapshots": "MongoSandboxSnapshotIndex"
+      "class": "RecordingJournalStore",
+      "inner": "SnapshotRecordingJournalStore",
+      "recorders": [
+       "Object"
+      ]
      }
     },
     "time": {
@@ -11577,17 +12449,21 @@
      "logger": "fake:logger"
     },
     "inner": {
-     "class": "SnapshotRecordingJournalStore",
+     "class": "RecordingJournalStore",
      "inner": {
-      "class": "SealedJournalStore",
-      "cipher": "EnvelopeCipher",
-      "inner": "MongoJournalStore",
-      "logger": "fake:logger"
+      "class": "SnapshotRecordingJournalStore",
+      "inner": "SealedJournalStore",
+      "region": "string",
+      "snapshots": "MongoSandboxSnapshotIndex"
      },
-     "region": "string",
-     "snapshots": {
-      "class": "MongoSandboxSnapshotIndex"
-     }
+     "recorders": [
+      {
+       "class": "Object",
+       "name": "string",
+       "record": "function",
+       "take": "function"
+      }
+     ]
     }
    },
    "time": {
@@ -11705,7 +12581,14 @@
      },
      "inlineMaxBytes": "number",
      "payloads": "fake:payloads",
-     "recorders": []
+     "recorders": [
+      {
+       "class": "Object",
+       "name": "string",
+       "record": "function",
+       "take": "function"
+      }
+     ]
     },
     "logger": "fake:logger",
     "store": {
@@ -11716,10 +12599,11 @@
       "logger": "fake:logger"
      },
      "inner": {
-      "class": "SnapshotRecordingJournalStore",
-      "inner": "SealedJournalStore",
-      "region": "string",
-      "snapshots": "MongoSandboxSnapshotIndex"
+      "class": "RecordingJournalStore",
+      "inner": "SnapshotRecordingJournalStore",
+      "recorders": [
+       "Object"
+      ]
      }
     },
     "transaction": "function"
@@ -11799,7 +12683,7 @@
      "journal": {
       "class": "AuditedJournalStore",
       "audit": "MongoAuditChainStore",
-      "inner": "SnapshotRecordingJournalStore"
+      "inner": "RecordingJournalStore"
      },
      "runKeys": {
       "class": "HmacRunKeyDigest",
@@ -11827,14 +12711,18 @@
     },
     "engineImages": {
      "class": "HttpEngineAvailability",
+     "asking": "null",
      "cached": "null",
      "credential": "function",
      "endpoint": "function",
      "fetchImpl": "function",
      "options": {
       "class": "Object",
+      "logger": "fake:logger",
+      "reader": "string",
       "ttlMs": "number"
-     }
+     },
+     "outage": "null"
     },
     "floor": {
      "class": "ClaimFloor",
@@ -11878,10 +12766,11 @@
       "logger": "fake:logger"
      },
      "inner": {
-      "class": "SnapshotRecordingJournalStore",
-      "inner": "SealedJournalStore",
-      "region": "string",
-      "snapshots": "MongoSandboxSnapshotIndex"
+      "class": "RecordingJournalStore",
+      "inner": "SnapshotRecordingJournalStore",
+      "recorders": [
+       "Object"
+      ]
      }
     },
     "journals": {
@@ -11892,7 +12781,14 @@
      },
      "inlineMaxBytes": "number",
      "payloads": "fake:payloads",
-     "recorders": []
+     "recorders": [
+      {
+       "class": "Object",
+       "name": "string",
+       "record": "function",
+       "take": "function"
+      }
+     ]
     },
     "labelledListeners": [
      "function"
@@ -11932,14 +12828,16 @@
      "journal": {
       "class": "AuditedJournalStore",
       "audit": "MongoAuditChainStore",
-      "inner": "SnapshotRecordingJournalStore"
+      "inner": "RecordingJournalStore"
      },
      "journals": {
       "class": "JournalService",
       "cipher": "EnvelopeCipher",
       "inlineMaxBytes": "number",
       "payloads": "fake:payloads",
-      "recorders": []
+      "recorders": [
+       "Object"
+      ]
      },
      "logger": "fake:logger",
      "maxBytes": "number",
@@ -11956,7 +12854,7 @@
      "journal": {
       "class": "AuditedJournalStore",
       "audit": "MongoAuditChainStore",
-      "inner": "SnapshotRecordingJournalStore"
+      "inner": "RecordingJournalStore"
      },
      "time": {
       "class": "Object",
@@ -12068,6 +12966,7 @@
     "isOrgAdmin": "function",
     "notices": {
      "class": "RepositoryInboxNotices",
+     "logger": "fake:logger",
      "repository": "function"
     },
     "preferences": {
@@ -12102,7 +13001,9 @@
       "memories": {
        "class": "MemoryService",
        "access": "SharedCitationService",
+       "actors": "fake:schedules.actors",
        "choices": "undefined",
+       "journal": "ExecutionService",
        "logger": "fake:logger",
        "now": "function",
        "runs": "MongoExecutionStore",
@@ -12172,11 +13073,13 @@
      },
      "engineImages": {
       "class": "HttpEngineAvailability",
+      "asking": "null",
       "cached": "null",
       "credential": "function",
       "endpoint": "function",
       "fetchImpl": "function",
-      "options": "Object"
+      "options": "Object",
+      "outage": "null"
      },
      "floor": {
       "class": "ClaimFloor",
@@ -12209,14 +13112,16 @@
      "journal": {
       "class": "AuditedJournalStore",
       "audit": "MongoAuditChainStore",
-      "inner": "SnapshotRecordingJournalStore"
+      "inner": "RecordingJournalStore"
      },
      "journals": {
       "class": "JournalService",
       "cipher": "EnvelopeCipher",
       "inlineMaxBytes": "number",
       "payloads": "fake:payloads",
-      "recorders": []
+      "recorders": [
+       "Object"
+      ]
      },
      "labelledListeners": [
       "function"
@@ -12310,7 +13215,7 @@
      "journal": {
       "class": "AuditedJournalStore",
       "audit": "MongoAuditChainStore",
-      "inner": "SnapshotRecordingJournalStore"
+      "inner": "RecordingJournalStore"
      },
      "time": {
       "class": "Object",
@@ -12413,7 +13318,7 @@
      "journal": {
       "class": "AuditedJournalStore",
       "audit": "MongoAuditChainStore",
-      "inner": "SnapshotRecordingJournalStore"
+      "inner": "RecordingJournalStore"
      },
      "time": {
       "class": "Object",
@@ -12426,14 +13331,16 @@
      "journal": {
       "class": "AuditedJournalStore",
       "audit": "MongoAuditChainStore",
-      "inner": "SnapshotRecordingJournalStore"
+      "inner": "RecordingJournalStore"
      },
      "journals": {
       "class": "JournalService",
       "cipher": "EnvelopeCipher",
       "inlineMaxBytes": "number",
       "payloads": "fake:payloads",
-      "recorders": []
+      "recorders": [
+       "Object"
+      ]
      },
      "ledger": {
       "class": "MongoBudgetLedger",
@@ -12516,7 +13423,311 @@
     "logger": "fake:logger",
     "records": "fake:recordAccess"
    },
+   "actors": "fake:schedules.actors",
    "choices": "undefined",
+   "journal": {
+    "class": "ExecutionService",
+    "asksListeners": [
+     "function"
+    ],
+    "budgets": {
+     "class": "MongoBudgetLedger",
+     "costs": "null",
+     "time": {
+      "class": "Object",
+      "expr": "function",
+      "read": "function"
+     }
+    },
+    "capabilities": {
+     "class": "HarnessCapabilityService",
+     "intervalMs": "number",
+     "logger": "fake:logger",
+     "now": "function",
+     "probes": [
+      {
+       "class": "JournalDurabilityProbe",
+       "name": "string",
+       "probeJournal": "function",
+       "provides": [
+        "string"
+       ],
+       "record": "function"
+      },
+      {
+       "class": "DispatchCapabilityProbe",
+       "brokerType": "function",
+       "environment": "process.env",
+       "name": "string",
+       "provides": [
+        "string",
+        "string"
+       ]
+      },
+      "fake:capabilityProbe",
+      {
+       "class": "HttpSandboxIsolationProbe",
+       "credential": "function",
+       "endpoint": "function",
+       "fetchImpl": "function",
+       "name": "string",
+       "provides": [
+        "string"
+       ]
+      }
+     ],
+     "refreshing": "null",
+     "retryDelayMs": "number",
+     "retryTimer": "null",
+     "snapshot": "null",
+     "timer": "null"
+    },
+    "children": {
+     "class": "MongoChildRunStore",
+     "budgets": {
+      "class": "MongoBudgetLedger",
+      "costs": "null",
+      "time": "Object"
+     },
+     "dispatches": {
+      "class": "MongoDispatchOutbox",
+      "ready": "fake:runReady"
+     },
+     "inputs": {
+      "class": "RunInputSeal",
+      "cipher": "EnvelopeCipher"
+     },
+     "journal": {
+      "class": "AuditedJournalStore",
+      "audit": "MongoAuditChainStore",
+      "inner": "RecordingJournalStore"
+     },
+     "runKeys": {
+      "class": "HmacRunKeyDigest",
+      "keys": "null",
+      "others": "function",
+      "secret": "function"
+     },
+     "time": {
+      "class": "Object",
+      "expr": "function",
+      "read": "function"
+     }
+    },
+    "clock": {
+     "class": "Object",
+     "now": "function"
+    },
+    "endedListeners": [
+     "function",
+     "function"
+    ],
+    "engineEligibility": {
+     "class": "Object",
+     "check": "function"
+    },
+    "engineImages": {
+     "class": "HttpEngineAvailability",
+     "asking": "null",
+     "cached": "null",
+     "credential": "function",
+     "endpoint": "function",
+     "fetchImpl": "function",
+     "options": {
+      "class": "Object",
+      "logger": "fake:logger",
+      "reader": "string",
+      "ttlMs": "number"
+     },
+     "outage": "null"
+    },
+    "floor": {
+     "class": "ClaimFloor",
+     "claims": "number",
+     "floorEvery": "number"
+    },
+    "grantableAskListeners": [
+     "function"
+    ],
+    "guardedFeatures": [
+     "string",
+     "string",
+     "string",
+     "string",
+     "string",
+     "string",
+     "string"
+    ],
+    "history": {
+     "class": "RunHistoryContent",
+     "blobs": "fake:payloads",
+     "cipher": {
+      "class": "EnvelopeCipher",
+      "keys": "OrgDataKeys"
+     },
+     "partBytes": "number",
+     "references": "null"
+    },
+    "inputs": {
+     "class": "RunInputSeal",
+     "cipher": {
+      "class": "EnvelopeCipher",
+      "keys": "OrgDataKeys"
+     }
+    },
+    "journal": {
+     "class": "AuditedJournalStore",
+     "audit": {
+      "class": "MongoAuditChainStore",
+      "announced": "WeakMap",
+      "logger": "fake:logger"
+     },
+     "inner": {
+      "class": "RecordingJournalStore",
+      "inner": "SnapshotRecordingJournalStore",
+      "recorders": [
+       "Object"
+      ]
+     }
+    },
+    "journals": {
+     "class": "JournalService",
+     "cipher": {
+      "class": "EnvelopeCipher",
+      "keys": "OrgDataKeys"
+     },
+     "inlineMaxBytes": "number",
+     "payloads": "fake:payloads",
+     "recorders": [
+      {
+       "class": "Object",
+       "name": "string",
+       "record": "function",
+       "take": "function"
+      }
+     ]
+    },
+    "labelledListeners": [
+     "function"
+    ],
+    "labelledRuns": {
+     "class": "Set"
+    },
+    "logger": "fake:logger",
+    "metrics": {
+     "class": "Object",
+     "approvalsRequested": "function",
+     "claimed": "function",
+     "commitReplayed": "function",
+     "modelCharged": "function",
+     "runCacheRead": "function",
+     "runQuarantined": "function",
+     "turnEnded": "function"
+    },
+    "movedListeners": [
+     "function"
+    ],
+    "resolveSpec": "function",
+    "runJournal": {
+     "class": "RunJournalReader",
+     "bytes": "number",
+     "clock": {
+      "class": "Object",
+      "now": "function"
+     },
+     "followers": {
+      "class": "Map"
+     },
+     "held": {
+      "class": "Map"
+     },
+     "idleMs": "number",
+     "journal": {
+      "class": "AuditedJournalStore",
+      "audit": "MongoAuditChainStore",
+      "inner": "RecordingJournalStore"
+     },
+     "journals": {
+      "class": "JournalService",
+      "cipher": "EnvelopeCipher",
+      "inlineMaxBytes": "number",
+      "payloads": "fake:payloads",
+      "recorders": [
+       "Object"
+      ]
+     },
+     "logger": "fake:logger",
+     "maxBytes": "number",
+     "pageSize": "number"
+    },
+    "store": {
+     "class": "MongoExecutionStore",
+     "approverNotices": "null",
+     "conversations": "fake:conversations",
+     "dispatches": {
+      "class": "MongoDispatchOutbox",
+      "ready": "fake:runReady"
+     },
+     "journal": {
+      "class": "AuditedJournalStore",
+      "audit": "MongoAuditChainStore",
+      "inner": "RecordingJournalStore"
+     },
+     "time": {
+      "class": "Object",
+      "expr": "function",
+      "read": "function"
+     }
+    },
+    "sweptTranscripts": {
+     "class": "Object",
+     "expired": "function",
+     "openCalls": "function",
+     "project": "function",
+     "settled": "function"
+    },
+    "unlabelledListeners": [
+     "function"
+    ],
+    "upcasters": {
+     "2": "function",
+     "class": "Object"
+    },
+    "waitingListeners": [],
+    "wakeup": "fake:wakeup",
+    "workerFeatures": {
+     "class": "WorkerFeatureAvailability",
+     "cached": {
+      "class": "Map"
+     },
+     "clock": {
+      "class": "Object",
+      "now": "function"
+     },
+     "known": {
+      "class": "Map"
+     },
+     "logger": "fake:logger",
+     "metrics": {
+      "class": "Object",
+      "live": "function",
+      "stranded": "function",
+      "withheld": "function"
+     },
+     "sightings": {
+      "class": "MongoWorkerFeatureSightings",
+      "time": "Object"
+     },
+     "windowMs": "number",
+     "writeFailed": "boolean",
+     "written": {
+      "class": "Map"
+     }
+    },
+    "workingListeners": [
+     "function"
+    ]
+   },
    "logger": "fake:logger",
    "now": "function",
    "runs": {
@@ -12535,10 +13746,11 @@
       "logger": "fake:logger"
      },
      "inner": {
-      "class": "SnapshotRecordingJournalStore",
-      "inner": "SealedJournalStore",
-      "region": "string",
-      "snapshots": "MongoSandboxSnapshotIndex"
+      "class": "RecordingJournalStore",
+      "inner": "SnapshotRecordingJournalStore",
+      "recorders": [
+       "Object"
+      ]
      }
     },
     "time": {
@@ -12639,10 +13851,11 @@
       "logger": "fake:logger"
      },
      "inner": {
-      "class": "SnapshotRecordingJournalStore",
-      "inner": "SealedJournalStore",
-      "region": "string",
-      "snapshots": "MongoSandboxSnapshotIndex"
+      "class": "RecordingJournalStore",
+      "inner": "SnapshotRecordingJournalStore",
+      "recorders": [
+       "Object"
+      ]
      }
     },
     "journals": {
@@ -12653,7 +13866,14 @@
      },
      "inlineMaxBytes": "number",
      "payloads": "fake:payloads",
-     "recorders": []
+     "recorders": [
+      {
+       "class": "Object",
+       "name": "string",
+       "record": "function",
+       "take": "function"
+      }
+     ]
     },
     "logger": "fake:logger",
     "quotaLedger": {
@@ -12742,11 +13962,13 @@
      },
      "engineImages": {
       "class": "HttpEngineAvailability",
+      "asking": "null",
       "cached": "null",
       "credential": "function",
       "endpoint": "function",
       "fetchImpl": "function",
-      "options": "Object"
+      "options": "Object",
+      "outage": "null"
      },
      "floor": {
       "class": "ClaimFloor",
@@ -12779,14 +14001,16 @@
      "journal": {
       "class": "AuditedJournalStore",
       "audit": "MongoAuditChainStore",
-      "inner": "SnapshotRecordingJournalStore"
+      "inner": "RecordingJournalStore"
      },
      "journals": {
       "class": "JournalService",
       "cipher": "EnvelopeCipher",
       "inlineMaxBytes": "number",
       "payloads": "fake:payloads",
-      "recorders": []
+      "recorders": [
+       "Object"
+      ]
      },
      "labelledListeners": [
       "function"
@@ -12874,7 +14098,7 @@
      "journal": {
       "class": "AuditedJournalStore",
       "audit": "MongoAuditChainStore",
-      "inner": "SnapshotRecordingJournalStore"
+      "inner": "RecordingJournalStore"
      },
      "time": {
       "class": "Object",
@@ -12914,10 +14138,11 @@
       "logger": "fake:logger"
      },
      "inner": {
-      "class": "SnapshotRecordingJournalStore",
-      "inner": "SealedJournalStore",
-      "region": "string",
-      "snapshots": "MongoSandboxSnapshotIndex"
+      "class": "RecordingJournalStore",
+      "inner": "SnapshotRecordingJournalStore",
+      "recorders": [
+       "Object"
+      ]
      }
     },
     "time": {
@@ -12937,10 +14162,11 @@
       "logger": "fake:logger"
      },
      "inner": {
-      "class": "SnapshotRecordingJournalStore",
-      "inner": "SealedJournalStore",
-      "region": "string",
-      "snapshots": "MongoSandboxSnapshotIndex"
+      "class": "RecordingJournalStore",
+      "inner": "SnapshotRecordingJournalStore",
+      "recorders": [
+       "Object"
+      ]
      }
     },
     "journals": {
@@ -12951,7 +14177,14 @@
      },
      "inlineMaxBytes": "number",
      "payloads": "fake:payloads",
-     "recorders": []
+     "recorders": [
+      {
+       "class": "Object",
+       "name": "string",
+       "record": "function",
+       "take": "function"
+      }
+     ]
     },
     "ledger": {
      "class": "MongoBudgetLedger",
@@ -13335,6 +14568,11 @@
    "deps": {
     "class": "Object",
     "bus": "fake:activity.bus",
+    "citations": {
+     "class": "SharedCitationService",
+     "logger": "fake:logger",
+     "records": "fake:recordAccess"
+    },
     "content": {
      "class": "RunContentService",
      "blobs": "fake:payloads",
@@ -13450,11 +14688,13 @@
      },
      "engineImages": {
       "class": "HttpEngineAvailability",
+      "asking": "null",
       "cached": "null",
       "credential": "function",
       "endpoint": "function",
       "fetchImpl": "function",
-      "options": "Object"
+      "options": "Object",
+      "outage": "null"
      },
      "floor": {
       "class": "ClaimFloor",
@@ -13487,14 +14727,16 @@
      "journal": {
       "class": "AuditedJournalStore",
       "audit": "MongoAuditChainStore",
-      "inner": "SnapshotRecordingJournalStore"
+      "inner": "RecordingJournalStore"
      },
      "journals": {
       "class": "JournalService",
       "cipher": "EnvelopeCipher",
       "inlineMaxBytes": "number",
       "payloads": "fake:payloads",
-      "recorders": []
+      "recorders": [
+       "Object"
+      ]
      },
      "labelledListeners": [
       "function"
@@ -13578,10 +14820,11 @@
       "logger": "fake:logger"
      },
      "inner": {
-      "class": "SnapshotRecordingJournalStore",
-      "inner": "SealedJournalStore",
-      "region": "string",
-      "snapshots": "MongoSandboxSnapshotIndex"
+      "class": "RecordingJournalStore",
+      "inner": "SnapshotRecordingJournalStore",
+      "recorders": [
+       "Object"
+      ]
      }
     },
     "journals": {
@@ -13592,7 +14835,14 @@
      },
      "inlineMaxBytes": "number",
      "payloads": "fake:payloads",
-     "recorders": []
+     "recorders": [
+      {
+       "class": "Object",
+       "name": "string",
+       "record": "function",
+       "take": "function"
+      }
+     ]
     },
     "logger": "fake:logger",
     "runs": {
@@ -13723,11 +14973,13 @@
      },
      "availability": {
       "class": "HttpEngineAvailability",
+      "asking": "null",
       "cached": "null",
       "credential": "function",
       "endpoint": "function",
       "fetchImpl": "function",
-      "options": "Object"
+      "options": "Object",
+      "outage": "null"
      },
      "ceilings": {
       "class": "Object",
@@ -13740,6 +14992,7 @@
      },
      "logger": "fake:logger",
      "preferences": "fake:codingEnginePreferences",
+     "sandboxMode": "string",
      "transaction": "fake:controlPlane"
     },
     "releases": [
@@ -14144,6 +15397,7 @@
       }
      }
     ],
+    "sandboxGap": "null",
     "withoutGvisor": "boolean"
    },
    "collaboratorTurns": "fake:collaboratorTurns",
@@ -14232,11 +15486,13 @@
       "class": "EngineProfileStep",
       "availability": {
        "class": "HttpEngineAvailability",
+       "asking": "null",
        "cached": "null",
        "credential": "function",
        "endpoint": "function",
        "fetchImpl": "function",
-       "options": "Object"
+       "options": "Object",
+       "outage": "null"
       },
       "ceilings": {
        "class": "Object",
@@ -14257,6 +15513,7 @@
         "Object",
         "Object"
        ],
+       "sandboxGap": "null",
        "withoutGvisor": "boolean"
       },
       "eligibility": {
@@ -14636,6 +15893,7 @@
        "Object",
        "Object"
       ],
+      "sandboxGap": "null",
       "withoutGvisor": "boolean"
      },
      "logger": "fake:logger",
@@ -14698,10 +15956,11 @@
       "logger": "fake:logger"
      },
      "inner": {
-      "class": "SnapshotRecordingJournalStore",
-      "inner": "SealedJournalStore",
-      "region": "string",
-      "snapshots": "MongoSandboxSnapshotIndex"
+      "class": "RecordingJournalStore",
+      "inner": "SnapshotRecordingJournalStore",
+      "recorders": [
+       "Object"
+      ]
      }
     },
     "journals": {
@@ -14712,7 +15971,14 @@
      },
      "inlineMaxBytes": "number",
      "payloads": "fake:payloads",
-     "recorders": []
+     "recorders": [
+      {
+       "class": "Object",
+       "name": "string",
+       "record": "function",
+       "take": "function"
+      }
+     ]
     },
     "logger": "fake:logger",
     "quotaLedger": {
@@ -14858,7 +16124,7 @@
      "journal": {
       "class": "AuditedJournalStore",
       "audit": "MongoAuditChainStore",
-      "inner": "SnapshotRecordingJournalStore"
+      "inner": "RecordingJournalStore"
      },
      "runKeys": {
       "class": "HmacRunKeyDigest",
@@ -14886,14 +16152,18 @@
     },
     "engineImages": {
      "class": "HttpEngineAvailability",
+     "asking": "null",
      "cached": "null",
      "credential": "function",
      "endpoint": "function",
      "fetchImpl": "function",
      "options": {
       "class": "Object",
+      "logger": "fake:logger",
+      "reader": "string",
       "ttlMs": "number"
-     }
+     },
+     "outage": "null"
     },
     "floor": {
      "class": "ClaimFloor",
@@ -14937,10 +16207,11 @@
       "logger": "fake:logger"
      },
      "inner": {
-      "class": "SnapshotRecordingJournalStore",
-      "inner": "SealedJournalStore",
-      "region": "string",
-      "snapshots": "MongoSandboxSnapshotIndex"
+      "class": "RecordingJournalStore",
+      "inner": "SnapshotRecordingJournalStore",
+      "recorders": [
+       "Object"
+      ]
      }
     },
     "journals": {
@@ -14951,7 +16222,14 @@
      },
      "inlineMaxBytes": "number",
      "payloads": "fake:payloads",
-     "recorders": []
+     "recorders": [
+      {
+       "class": "Object",
+       "name": "string",
+       "record": "function",
+       "take": "function"
+      }
+     ]
     },
     "labelledListeners": [
      "function"
@@ -14991,14 +16269,16 @@
      "journal": {
       "class": "AuditedJournalStore",
       "audit": "MongoAuditChainStore",
-      "inner": "SnapshotRecordingJournalStore"
+      "inner": "RecordingJournalStore"
      },
      "journals": {
       "class": "JournalService",
       "cipher": "EnvelopeCipher",
       "inlineMaxBytes": "number",
       "payloads": "fake:payloads",
-      "recorders": []
+      "recorders": [
+       "Object"
+      ]
      },
      "logger": "fake:logger",
      "maxBytes": "number",
@@ -15015,7 +16295,7 @@
      "journal": {
       "class": "AuditedJournalStore",
       "audit": "MongoAuditChainStore",
-      "inner": "SnapshotRecordingJournalStore"
+      "inner": "RecordingJournalStore"
      },
      "time": {
       "class": "Object",
@@ -15091,10 +16371,11 @@
       "logger": "fake:logger"
      },
      "inner": {
-      "class": "SnapshotRecordingJournalStore",
-      "inner": "SealedJournalStore",
-      "region": "string",
-      "snapshots": "MongoSandboxSnapshotIndex"
+      "class": "RecordingJournalStore",
+      "inner": "SnapshotRecordingJournalStore",
+      "recorders": [
+       "Object"
+      ]
      }
     },
     "time": {
@@ -15163,11 +16444,13 @@
      },
      "engineImages": {
       "class": "HttpEngineAvailability",
+      "asking": "null",
       "cached": "null",
       "credential": "function",
       "endpoint": "function",
       "fetchImpl": "function",
-      "options": "Object"
+      "options": "Object",
+      "outage": "null"
      },
      "floor": {
       "class": "ClaimFloor",
@@ -15200,14 +16483,16 @@
      "journal": {
       "class": "AuditedJournalStore",
       "audit": "MongoAuditChainStore",
-      "inner": "SnapshotRecordingJournalStore"
+      "inner": "RecordingJournalStore"
      },
      "journals": {
       "class": "JournalService",
       "cipher": "EnvelopeCipher",
       "inlineMaxBytes": "number",
       "payloads": "fake:payloads",
-      "recorders": []
+      "recorders": [
+       "Object"
+      ]
      },
      "labelledListeners": [
       "function"
@@ -15470,6 +16755,14 @@
      },
      "sessions": "fake:sessions"
     },
+    "erasures": {
+     "class": "MongoErasureJobStore",
+     "time": {
+      "class": "Object",
+      "expr": "function",
+      "read": "function"
+     }
+    },
     "inputs": {
      "class": "RunInputSeal",
      "cipher": {
@@ -15477,6 +16770,7 @@
       "keys": "OrgDataKeys"
      }
     },
+    "mayWatch": "function",
     "names": {
      "class": "Object",
      "agents": "null",
@@ -15493,7 +16787,7 @@
      "journal": {
       "class": "AuditedJournalStore",
       "audit": "MongoAuditChainStore",
-      "inner": "SnapshotRecordingJournalStore"
+      "inner": "RecordingJournalStore"
      },
      "time": {
       "class": "Object",
@@ -15511,6 +16805,7 @@
   },
   "AgentHarnessRunStreams": {
    "class": "RunStreamService",
+   "conversationView": "null",
    "conversations": "fake:conversationReader",
    "costPushMs": "undefined",
    "heartbeatMs": "number",
@@ -15524,17 +16819,21 @@
      "logger": "fake:logger"
     },
     "inner": {
-     "class": "SnapshotRecordingJournalStore",
+     "class": "RecordingJournalStore",
      "inner": {
-      "class": "SealedJournalStore",
-      "cipher": "EnvelopeCipher",
-      "inner": "MongoJournalStore",
-      "logger": "fake:logger"
+      "class": "SnapshotRecordingJournalStore",
+      "inner": "SealedJournalStore",
+      "region": "string",
+      "snapshots": "MongoSandboxSnapshotIndex"
      },
-     "region": "string",
-     "snapshots": {
-      "class": "MongoSandboxSnapshotIndex"
-     }
+     "recorders": [
+      {
+       "class": "Object",
+       "name": "string",
+       "record": "function",
+       "take": "function"
+      }
+     ]
     }
    },
    "journals": {
@@ -15556,7 +16855,14 @@
     },
     "inlineMaxBytes": "number",
     "payloads": "fake:payloads",
-    "recorders": []
+    "recorders": [
+     {
+      "class": "Object",
+      "name": "string",
+      "record": "function",
+      "take": "function"
+     }
+    ]
    },
    "liveBus": "fake:liveBus",
    "logger": "fake:logger",
@@ -15582,10 +16888,11 @@
       "logger": "fake:logger"
      },
      "inner": {
-      "class": "SnapshotRecordingJournalStore",
-      "inner": "SealedJournalStore",
-      "region": "string",
-      "snapshots": "MongoSandboxSnapshotIndex"
+      "class": "RecordingJournalStore",
+      "inner": "SnapshotRecordingJournalStore",
+      "recorders": [
+       "Object"
+      ]
      }
     },
     "journals": {
@@ -15596,7 +16903,14 @@
      },
      "inlineMaxBytes": "number",
      "payloads": "fake:payloads",
-     "recorders": []
+     "recorders": [
+      {
+       "class": "Object",
+       "name": "string",
+       "record": "function",
+       "take": "function"
+      }
+     ]
     },
     "logger": "fake:logger",
     "maxBytes": "number",
@@ -15650,17 +16964,21 @@
      "logger": "fake:logger"
     },
     "inner": {
-     "class": "SnapshotRecordingJournalStore",
+     "class": "RecordingJournalStore",
      "inner": {
-      "class": "SealedJournalStore",
-      "cipher": "EnvelopeCipher",
-      "inner": "MongoJournalStore",
-      "logger": "fake:logger"
+      "class": "SnapshotRecordingJournalStore",
+      "inner": "SealedJournalStore",
+      "region": "string",
+      "snapshots": "MongoSandboxSnapshotIndex"
      },
-     "region": "string",
-     "snapshots": {
-      "class": "MongoSandboxSnapshotIndex"
-     }
+     "recorders": [
+      {
+       "class": "Object",
+       "name": "string",
+       "record": "function",
+       "take": "function"
+      }
+     ]
     }
    },
    "journals": {
@@ -15682,7 +17000,14 @@
     },
     "inlineMaxBytes": "number",
     "payloads": "fake:payloads",
-    "recorders": []
+    "recorders": [
+     {
+      "class": "Object",
+      "name": "string",
+      "record": "function",
+      "take": "function"
+     }
+    ]
    },
    "ledger": {
     "class": "MongoBudgetLedger",
@@ -15724,14 +17049,16 @@
      "journal": {
       "class": "AuditedJournalStore",
       "audit": "MongoAuditChainStore",
-      "inner": "SnapshotRecordingJournalStore"
+      "inner": "RecordingJournalStore"
      },
      "journals": {
       "class": "JournalService",
       "cipher": "EnvelopeCipher",
       "inlineMaxBytes": "number",
       "payloads": "fake:payloads",
-      "recorders": []
+      "recorders": [
+       "Object"
+      ]
      },
      "logger": "fake:logger",
      "quotaLedger": {
@@ -15822,11 +17149,13 @@
      },
      "engineImages": {
       "class": "HttpEngineAvailability",
+      "asking": "null",
       "cached": "null",
       "credential": "function",
       "endpoint": "function",
       "fetchImpl": "function",
-      "options": "Object"
+      "options": "Object",
+      "outage": "null"
      },
      "floor": {
       "class": "ClaimFloor",
@@ -15859,14 +17188,16 @@
      "journal": {
       "class": "AuditedJournalStore",
       "audit": "MongoAuditChainStore",
-      "inner": "SnapshotRecordingJournalStore"
+      "inner": "RecordingJournalStore"
      },
      "journals": {
       "class": "JournalService",
       "cipher": "EnvelopeCipher",
       "inlineMaxBytes": "number",
       "payloads": "fake:payloads",
-      "recorders": []
+      "recorders": [
+       "Object"
+      ]
      },
      "labelledListeners": [
       "function"
@@ -16132,11 +17463,13 @@
      },
      "engineImages": {
       "class": "HttpEngineAvailability",
+      "asking": "null",
       "cached": "null",
       "credential": "function",
       "endpoint": "function",
       "fetchImpl": "function",
-      "options": "Object"
+      "options": "Object",
+      "outage": "null"
      },
      "floor": {
       "class": "ClaimFloor",
@@ -16169,14 +17502,16 @@
      "journal": {
       "class": "AuditedJournalStore",
       "audit": "MongoAuditChainStore",
-      "inner": "SnapshotRecordingJournalStore"
+      "inner": "RecordingJournalStore"
      },
      "journals": {
       "class": "JournalService",
       "cipher": "EnvelopeCipher",
       "inlineMaxBytes": "number",
       "payloads": "fake:payloads",
-      "recorders": []
+      "recorders": [
+       "Object"
+      ]
      },
      "labelledListeners": [
       "function"
@@ -16276,107 +17611,6 @@
   "AgentHarnessScheduleFirer": {
    "class": "ScheduleFirer",
    "actors": "fake:schedules.actors",
-   "admission": {
-    "class": "RunAdmissionScheduledRuns",
-    "admissions": {
-     "class": "RunAdmissionService",
-     "clock": {
-      "class": "Object",
-      "now": "function"
-     },
-     "codingEngine": {
-      "class": "CodingEngineService",
-      "eligibility": "EngineEligibility",
-      "options": "Object",
-      "releases": [
-       "Object",
-       "Object",
-       "Object",
-       "Object",
-       "Object",
-       "Object",
-       "Object",
-       "Object"
-      ],
-      "withoutGvisor": "boolean"
-     },
-     "collaboratorTurns": "fake:collaboratorTurns",
-     "gate": {
-      "class": "RolloutGate",
-      "routing": "OrgScopedRoutingDecider"
-     },
-     "inline": {
-      "class": "HttpInlineClaimHint",
-      "credential": "function",
-      "logger": "fake:logger",
-      "queryService": "function",
-      "timeoutMs": "number"
-     },
-     "log": {
-      "class": "AdmissionLog",
-      "logger": "fake:logger",
-      "tracer": "Object"
-     },
-     "logger": "fake:logger",
-     "newId": "function",
-     "placement": "undefined",
-     "policy": {
-      "class": "AdmissionPipeline",
-      "steps": [
-       "HarnessAccessStep",
-       "OperatorStopStep",
-       "AgentAuthorizer",
-       "Object",
-       "EngineProfileStep",
-       "ModelAccessStep",
-       "ModelGroupStep",
-       "ExecutorStep",
-       "AgentCodeStep",
-       "RunSurfaceStep",
-       "ReleasePinStep",
-       "DeliverablePinStep",
-       "ModelFallbackStep",
-       "OutputLocaleStep",
-       "KeywordSearchBudgetStep",
-       "Object",
-       "RepositoryStep",
-       "PolicyPinning"
-      ]
-     },
-     "questionAnswered": "function",
-     "references": "fake:recordAccess",
-     "repin": "function",
-     "repositories": {
-      "class": "SessionRepositoryService",
-      "options": "Object"
-     },
-     "roles": "fake:roles",
-     "store": {
-      "class": "MongoRunAdmissionStore",
-      "conversations": "fake:conversations",
-      "dispatches": "MongoDispatchOutbox",
-      "history": "fake:history",
-      "historyContent": "RunHistoryContent",
-      "importContent": "SessionImportContent",
-      "inputs": "RunInputSeal",
-      "journal": "AuditedJournalStore",
-      "journals": "JournalService",
-      "logger": "fake:logger",
-      "quotaLedger": "MongoAdmissionQuotaLedger",
-      "quotaMetrics": "Object",
-      "quotas": "Object",
-      "runKeys": "HmacRunKeyDigest",
-      "sessions": "fake:sessions",
-      "time": "Object",
-      "transactionsAvailable": "boolean"
-     },
-     "turnLabels": {
-      "class": "SharedCitationService",
-      "logger": "fake:logger",
-      "records": "fake:recordAccess"
-     }
-    }
-   },
    "connectorEvents": {
     "class": "BrokerTriggerSource",
     "clock": "function",
@@ -16387,228 +17621,7 @@
     "starting": "null",
     "streams": "function"
    },
-   "digests": {
-    "class": "RunTimelineService",
-    "journal": {
-     "class": "AuditedJournalStore",
-     "audit": {
-      "class": "MongoAuditChainStore",
-      "announced": "WeakMap",
-      "logger": "fake:logger"
-     },
-     "inner": {
-      "class": "SnapshotRecordingJournalStore",
-      "inner": "SealedJournalStore",
-      "region": "string",
-      "snapshots": "MongoSandboxSnapshotIndex"
-     }
-    },
-    "journals": {
-     "class": "JournalService",
-     "cipher": {
-      "class": "EnvelopeCipher",
-      "keys": "OrgDataKeys"
-     },
-     "inlineMaxBytes": "number",
-     "payloads": "fake:payloads",
-     "recorders": []
-    },
-    "ledger": {
-     "class": "MongoBudgetLedger",
-     "costs": "null",
-     "time": {
-      "class": "Object",
-      "expr": "function",
-      "read": "function"
-     }
-    },
-    "runs": {
-     "class": "SessionRunService",
-     "clock": "function",
-     "compacts": {
-      "class": "MongoRunAdmissionStore",
-      "conversations": "fake:conversations",
-      "dispatches": "MongoDispatchOutbox",
-      "history": "fake:history",
-      "historyContent": "RunHistoryContent",
-      "importContent": "SessionImportContent",
-      "inputs": "RunInputSeal",
-      "journal": "AuditedJournalStore",
-      "journals": "JournalService",
-      "logger": "fake:logger",
-      "quotaLedger": "MongoAdmissionQuotaLedger",
-      "quotaMetrics": "Object",
-      "quotas": "Object",
-      "runKeys": "HmacRunKeyDigest",
-      "sessions": "fake:sessions",
-      "time": "Object",
-      "transactionsAvailable": "boolean"
-     },
-     "erasures": {
-      "class": "MongoErasureJobStore",
-      "time": "Object"
-     },
-     "executions": {
-      "class": "ExecutionService",
-      "asksListeners": [
-       "function"
-      ],
-      "budgets": "MongoBudgetLedger",
-      "capabilities": "HarnessCapabilityService",
-      "children": "MongoChildRunStore",
-      "clock": "Object",
-      "endedListeners": [
-       "function",
-       "function"
-      ],
-      "engineEligibility": "Object",
-      "engineImages": "HttpEngineAvailability",
-      "floor": "ClaimFloor",
-      "grantableAskListeners": [
-       "function"
-      ],
-      "guardedFeatures": [
-       "string",
-       "string",
-       "string",
-       "string",
-       "string",
-       "string",
-       "string"
-      ],
-      "history": "RunHistoryContent",
-      "inputs": "RunInputSeal",
-      "journal": "AuditedJournalStore",
-      "journals": "JournalService",
-      "labelledListeners": [
-       "function"
-      ],
-      "labelledRuns": "Set",
-      "logger": "fake:logger",
-      "metrics": "Object",
-      "movedListeners": [
-       "function"
-      ],
-      "resolveSpec": "function",
-      "runJournal": "RunJournalReader",
-      "store": "MongoExecutionStore",
-      "sweptTranscripts": "Object",
-      "unlabelledListeners": [
-       "function"
-      ],
-      "upcasters": "Object",
-      "waitingListeners": [],
-      "wakeup": "fake:wakeup",
-      "workerFeatures": "WorkerFeatureAvailability",
-      "workingListeners": [
-       "function"
-      ]
-     },
-     "sessions": "fake:sessions"
-    },
-    "spend": {
-     "class": "RunSpendReader",
-     "ledger": {
-      "class": "MongoBudgetLedger",
-      "costs": "null",
-      "time": "Object"
-     }
-    },
-    "usageSource": {
-     "class": "Object",
-     "access": {
-      "class": "SessionRunService",
-      "clock": "function",
-      "compacts": "MongoRunAdmissionStore",
-      "erasures": "MongoErasureJobStore",
-      "executions": "ExecutionService",
-      "sessions": "fake:sessions"
-     },
-     "runs": {
-      "class": "MongoSessionRunLookup"
-     }
-    },
-    "workspaces": {
-     "class": "WorkspaceService",
-     "cipher": {
-      "class": "EnvelopeCipher",
-      "keys": "OrgDataKeys"
-     },
-     "keys": {
-      "class": "SessionWorkspaceKeys",
-      "cipher": "EnvelopeCipher",
-      "logger": "fake:logger",
-      "newKey": "function",
-      "newKeyId": "function",
-      "now": "function",
-      "store": "MongoWorkspaceKeyStore"
-     },
-     "logger": "fake:logger",
-     "now": "function",
-     "repository": {
-      "class": "MongoWorkspaceRepository"
-     },
-     "runs": {
-      "class": "ExecutionService",
-      "asksListeners": [
-       "function"
-      ],
-      "budgets": "MongoBudgetLedger",
-      "capabilities": "HarnessCapabilityService",
-      "children": "MongoChildRunStore",
-      "clock": "Object",
-      "endedListeners": [
-       "function",
-       "function"
-      ],
-      "engineEligibility": "Object",
-      "engineImages": "HttpEngineAvailability",
-      "floor": "ClaimFloor",
-      "grantableAskListeners": [
-       "function"
-      ],
-      "guardedFeatures": [
-       "string",
-       "string",
-       "string",
-       "string",
-       "string",
-       "string",
-       "string"
-      ],
-      "history": "RunHistoryContent",
-      "inputs": "RunInputSeal",
-      "journal": "AuditedJournalStore",
-      "journals": "JournalService",
-      "labelledListeners": [
-       "function"
-      ],
-      "labelledRuns": "Set",
-      "logger": "fake:logger",
-      "metrics": "Object",
-      "movedListeners": [
-       "function"
-      ],
-      "resolveSpec": "function",
-      "runJournal": "RunJournalReader",
-      "store": "MongoExecutionStore",
-      "sweptTranscripts": "Object",
-      "unlabelledListeners": [
-       "function"
-      ],
-      "upcasters": "Object",
-      "waitingListeners": [],
-      "wakeup": "fake:wakeup",
-      "workerFeatures": "WorkerFeatureAvailability",
-      "workingListeners": [
-       "function"
-      ]
-     },
-     "writers": {
-      "class": "MongoWorkspaceWriterStore"
-     }
-    }
-   },
+   "harnessOn": "function",
    "logger": "fake:logger",
    "newId": "function",
    "notifier": {
@@ -16620,8 +17633,29 @@
     }
    },
    "records": "fake:recordAccess",
-   "runs": {
-    "class": "MongoRunStatusReader"
+   "runners": {
+    "class": "Object",
+    "harness": {
+     "class": "HarnessScheduleRunner",
+     "admission": {
+      "class": "RunAdmissionScheduledRuns",
+      "admissions": "RunAdmissionService"
+     },
+     "digests": {
+      "class": "RunTimelineService",
+      "journal": "AuditedJournalStore",
+      "journals": "JournalService",
+      "ledger": "MongoBudgetLedger",
+      "runs": "SessionRunService",
+      "spend": "RunSpendReader",
+      "usageSource": "Object",
+      "workspaces": "WorkspaceService"
+     },
+     "kind": "string",
+     "runs": {
+      "class": "MongoRunStatusReader"
+     }
+    }
    },
    "setting": "fake:schedules.setting",
    "settings": {
@@ -16633,7 +17667,10 @@
    "store": "fake:schedules.store",
    "ticking": "null",
    "timer": "null",
-   "waitNotices": "undefined"
+   "waitNotices": "undefined",
+   "watching": {
+    "class": "Set"
+   }
   },
   "AgentHarnessSchedules": {
    "class": "ScheduleService",
@@ -16645,32 +17682,13 @@
    },
    "agents": "null",
    "budgets": "null",
+   "conversations": {
+    "class": "RepositoryChatConversations",
+    "repository": "function"
+   },
    "firer": {
     "class": "ScheduleFirer",
     "actors": "fake:schedules.actors",
-    "admission": {
-     "class": "RunAdmissionScheduledRuns",
-     "admissions": {
-      "class": "RunAdmissionService",
-      "clock": "Object",
-      "codingEngine": "CodingEngineService",
-      "collaboratorTurns": "fake:collaboratorTurns",
-      "gate": "RolloutGate",
-      "inline": "HttpInlineClaimHint",
-      "log": "AdmissionLog",
-      "logger": "fake:logger",
-      "newId": "function",
-      "placement": "undefined",
-      "policy": "AdmissionPipeline",
-      "questionAnswered": "function",
-      "references": "fake:recordAccess",
-      "repin": "function",
-      "repositories": "SessionRepositoryService",
-      "roles": "fake:roles",
-      "store": "MongoRunAdmissionStore",
-      "turnLabels": "SharedCitationService"
-     }
-    },
     "connectorEvents": {
      "class": "BrokerTriggerSource",
      "clock": "function",
@@ -16681,53 +17699,7 @@
      "starting": "null",
      "streams": "function"
     },
-    "digests": {
-     "class": "RunTimelineService",
-     "journal": {
-      "class": "AuditedJournalStore",
-      "audit": "MongoAuditChainStore",
-      "inner": "SnapshotRecordingJournalStore"
-     },
-     "journals": {
-      "class": "JournalService",
-      "cipher": "EnvelopeCipher",
-      "inlineMaxBytes": "number",
-      "payloads": "fake:payloads",
-      "recorders": []
-     },
-     "ledger": {
-      "class": "MongoBudgetLedger",
-      "costs": "null",
-      "time": "Object"
-     },
-     "runs": {
-      "class": "SessionRunService",
-      "clock": "function",
-      "compacts": "MongoRunAdmissionStore",
-      "erasures": "MongoErasureJobStore",
-      "executions": "ExecutionService",
-      "sessions": "fake:sessions"
-     },
-     "spend": {
-      "class": "RunSpendReader",
-      "ledger": "MongoBudgetLedger"
-     },
-     "usageSource": {
-      "class": "Object",
-      "access": "SessionRunService",
-      "runs": "MongoSessionRunLookup"
-     },
-     "workspaces": {
-      "class": "WorkspaceService",
-      "cipher": "EnvelopeCipher",
-      "keys": "SessionWorkspaceKeys",
-      "logger": "fake:logger",
-      "now": "function",
-      "repository": "MongoWorkspaceRepository",
-      "runs": "ExecutionService",
-      "writers": "MongoWorkspaceWriterStore"
-     }
-    },
+    "harnessOn": "function",
     "logger": "fake:logger",
     "newId": "function",
     "notifier": {
@@ -16739,8 +17711,15 @@
      }
     },
     "records": "fake:recordAccess",
-    "runs": {
-     "class": "MongoRunStatusReader"
+    "runners": {
+     "class": "Object",
+     "harness": {
+      "class": "HarnessScheduleRunner",
+      "admission": "RunAdmissionScheduledRuns",
+      "digests": "RunTimelineService",
+      "kind": "string",
+      "runs": "MongoRunStatusReader"
+     }
     },
     "setting": "fake:schedules.setting",
     "settings": {
@@ -16752,17 +17731,20 @@
     "store": "fake:schedules.store",
     "ticking": "null",
     "timer": "null",
-    "waitNotices": "undefined"
+    "waitNotices": "undefined",
+    "watching": {
+     "class": "Set"
+    }
    },
    "logger": "fake:logger",
    "newId": "function",
    "newSecret": "function",
    "newToken": "function",
    "reach": "null",
-   "rollout": "fake:rollout",
    "setting": "fake:schedules.setting",
    "slackBots": "undefined",
    "store": "fake:schedules.store",
+   "storeReady": "function",
    "transaction": "fake:controlPlane",
    "triggers": {
     "class": "Object",
@@ -16804,10 +17786,11 @@
       "logger": "fake:logger"
      },
      "inner": {
-      "class": "SnapshotRecordingJournalStore",
-      "inner": "SealedJournalStore",
-      "region": "string",
-      "snapshots": "MongoSandboxSnapshotIndex"
+      "class": "RecordingJournalStore",
+      "inner": "SnapshotRecordingJournalStore",
+      "recorders": [
+       "Object"
+      ]
      }
     },
     "logger": "fake:logger",
@@ -16821,12 +17804,14 @@
       "cipher": "EnvelopeCipher",
       "inlineMaxBytes": "number",
       "payloads": "fake:payloads",
-      "recorders": []
+      "recorders": [
+       "Object"
+      ]
      },
      "store": {
       "class": "AuditedJournalStore",
       "audit": "MongoAuditChainStore",
-      "inner": "SnapshotRecordingJournalStore"
+      "inner": "RecordingJournalStore"
      }
     },
     "runs": {
@@ -16932,7 +17917,7 @@
      "journal": {
       "class": "AuditedJournalStore",
       "audit": "MongoAuditChainStore",
-      "inner": "SnapshotRecordingJournalStore"
+      "inner": "RecordingJournalStore"
      },
      "runKeys": {
       "class": "HmacRunKeyDigest",
@@ -16960,14 +17945,18 @@
     },
     "engineImages": {
      "class": "HttpEngineAvailability",
+     "asking": "null",
      "cached": "null",
      "credential": "function",
      "endpoint": "function",
      "fetchImpl": "function",
      "options": {
       "class": "Object",
+      "logger": "fake:logger",
+      "reader": "string",
       "ttlMs": "number"
-     }
+     },
+     "outage": "null"
     },
     "floor": {
      "class": "ClaimFloor",
@@ -17011,10 +18000,11 @@
       "logger": "fake:logger"
      },
      "inner": {
-      "class": "SnapshotRecordingJournalStore",
-      "inner": "SealedJournalStore",
-      "region": "string",
-      "snapshots": "MongoSandboxSnapshotIndex"
+      "class": "RecordingJournalStore",
+      "inner": "SnapshotRecordingJournalStore",
+      "recorders": [
+       "Object"
+      ]
      }
     },
     "journals": {
@@ -17025,7 +18015,14 @@
      },
      "inlineMaxBytes": "number",
      "payloads": "fake:payloads",
-     "recorders": []
+     "recorders": [
+      {
+       "class": "Object",
+       "name": "string",
+       "record": "function",
+       "take": "function"
+      }
+     ]
     },
     "labelledListeners": [
      "function"
@@ -17065,14 +18062,16 @@
      "journal": {
       "class": "AuditedJournalStore",
       "audit": "MongoAuditChainStore",
-      "inner": "SnapshotRecordingJournalStore"
+      "inner": "RecordingJournalStore"
      },
      "journals": {
       "class": "JournalService",
       "cipher": "EnvelopeCipher",
       "inlineMaxBytes": "number",
       "payloads": "fake:payloads",
-      "recorders": []
+      "recorders": [
+       "Object"
+      ]
      },
      "logger": "fake:logger",
      "maxBytes": "number",
@@ -17089,7 +18088,7 @@
      "journal": {
       "class": "AuditedJournalStore",
       "audit": "MongoAuditChainStore",
-      "inner": "SnapshotRecordingJournalStore"
+      "inner": "RecordingJournalStore"
      },
      "time": {
       "class": "Object",
@@ -17198,11 +18197,13 @@
      },
      "engineImages": {
       "class": "HttpEngineAvailability",
+      "asking": "null",
       "cached": "null",
       "credential": "function",
       "endpoint": "function",
       "fetchImpl": "function",
-      "options": "Object"
+      "options": "Object",
+      "outage": "null"
      },
      "floor": {
       "class": "ClaimFloor",
@@ -17235,14 +18236,16 @@
      "journal": {
       "class": "AuditedJournalStore",
       "audit": "MongoAuditChainStore",
-      "inner": "SnapshotRecordingJournalStore"
+      "inner": "RecordingJournalStore"
      },
      "journals": {
       "class": "JournalService",
       "cipher": "EnvelopeCipher",
       "inlineMaxBytes": "number",
       "payloads": "fake:payloads",
-      "recorders": []
+      "recorders": [
+       "Object"
+      ]
      },
      "labelledListeners": [
       "function"
@@ -17387,7 +18390,14 @@
      },
      "inlineMaxBytes": "number",
      "payloads": "fake:payloads",
-     "recorders": []
+     "recorders": [
+      {
+       "class": "Object",
+       "name": "string",
+       "record": "function",
+       "take": "function"
+      }
+     ]
     },
     "logger": "fake:logger",
     "store": {
@@ -17398,10 +18408,11 @@
       "logger": "fake:logger"
      },
      "inner": {
-      "class": "SnapshotRecordingJournalStore",
-      "inner": "SealedJournalStore",
-      "region": "string",
-      "snapshots": "MongoSandboxSnapshotIndex"
+      "class": "RecordingJournalStore",
+      "inner": "SnapshotRecordingJournalStore",
+      "recorders": [
+       "Object"
+      ]
      }
     },
     "transaction": "function"
@@ -17458,11 +18469,13 @@
      },
      "engineImages": {
       "class": "HttpEngineAvailability",
+      "asking": "null",
       "cached": "null",
       "credential": "function",
       "endpoint": "function",
       "fetchImpl": "function",
-      "options": "Object"
+      "options": "Object",
+      "outage": "null"
      },
      "floor": {
       "class": "ClaimFloor",
@@ -17495,14 +18508,16 @@
      "journal": {
       "class": "AuditedJournalStore",
       "audit": "MongoAuditChainStore",
-      "inner": "SnapshotRecordingJournalStore"
+      "inner": "RecordingJournalStore"
      },
      "journals": {
       "class": "JournalService",
       "cipher": "EnvelopeCipher",
       "inlineMaxBytes": "number",
       "payloads": "fake:payloads",
-      "recorders": []
+      "recorders": [
+       "Object"
+      ]
      },
      "labelledListeners": [
       "function"
@@ -17613,7 +18628,14 @@
     },
     "inlineMaxBytes": "number",
     "payloads": "fake:payloads",
-    "recorders": []
+    "recorders": [
+     {
+      "class": "Object",
+      "name": "string",
+      "record": "function",
+      "take": "function"
+     }
+    ]
    },
    "store": {
     "class": "AuditedJournalStore",
@@ -17625,17 +18647,21 @@
      "logger": "fake:logger"
     },
     "inner": {
-     "class": "SnapshotRecordingJournalStore",
+     "class": "RecordingJournalStore",
      "inner": {
-      "class": "SealedJournalStore",
-      "cipher": "EnvelopeCipher",
-      "inner": "MongoJournalStore",
-      "logger": "fake:logger"
+      "class": "SnapshotRecordingJournalStore",
+      "inner": "SealedJournalStore",
+      "region": "string",
+      "snapshots": "MongoSandboxSnapshotIndex"
      },
-     "region": "string",
-     "snapshots": {
-      "class": "MongoSandboxSnapshotIndex"
-     }
+     "recorders": [
+      {
+       "class": "Object",
+       "name": "string",
+       "record": "function",
+       "take": "function"
+      }
+     ]
     }
    }
   },
@@ -17657,6 +18683,7 @@
       "engineWorkers": "Object",
       "logger": "fake:logger",
       "preferences": "fake:codingEnginePreferences",
+      "sandboxMode": "string",
       "transaction": "fake:controlPlane"
      },
      "releases": [
@@ -17813,6 +18840,7 @@
        "tools": "Object"
       }
      ],
+     "sandboxGap": "null",
      "withoutGvisor": "boolean"
     },
     "logger": "fake:logger",
@@ -17947,10 +18975,11 @@
       "logger": "fake:logger"
      },
      "inner": {
-      "class": "SnapshotRecordingJournalStore",
-      "inner": "SealedJournalStore",
-      "region": "string",
-      "snapshots": "MongoSandboxSnapshotIndex"
+      "class": "RecordingJournalStore",
+      "inner": "SnapshotRecordingJournalStore",
+      "recorders": [
+       "Object"
+      ]
      }
     },
     "journals": {
@@ -17961,7 +18990,14 @@
      },
      "inlineMaxBytes": "number",
      "payloads": "fake:payloads",
-     "recorders": []
+     "recorders": [
+      {
+       "class": "Object",
+       "name": "string",
+       "record": "function",
+       "take": "function"
+      }
+     ]
     },
     "logger": "fake:logger",
     "quotaLedger": {
@@ -18077,7 +19113,7 @@
      "journal": {
       "class": "AuditedJournalStore",
       "audit": "MongoAuditChainStore",
-      "inner": "SnapshotRecordingJournalStore"
+      "inner": "RecordingJournalStore"
      },
      "runKeys": {
       "class": "HmacRunKeyDigest",
@@ -18105,14 +19141,18 @@
     },
     "engineImages": {
      "class": "HttpEngineAvailability",
+     "asking": "null",
      "cached": "null",
      "credential": "function",
      "endpoint": "function",
      "fetchImpl": "function",
      "options": {
       "class": "Object",
+      "logger": "fake:logger",
+      "reader": "string",
       "ttlMs": "number"
-     }
+     },
+     "outage": "null"
     },
     "floor": {
      "class": "ClaimFloor",
@@ -18156,10 +19196,11 @@
       "logger": "fake:logger"
      },
      "inner": {
-      "class": "SnapshotRecordingJournalStore",
-      "inner": "SealedJournalStore",
-      "region": "string",
-      "snapshots": "MongoSandboxSnapshotIndex"
+      "class": "RecordingJournalStore",
+      "inner": "SnapshotRecordingJournalStore",
+      "recorders": [
+       "Object"
+      ]
      }
     },
     "journals": {
@@ -18170,7 +19211,14 @@
      },
      "inlineMaxBytes": "number",
      "payloads": "fake:payloads",
-     "recorders": []
+     "recorders": [
+      {
+       "class": "Object",
+       "name": "string",
+       "record": "function",
+       "take": "function"
+      }
+     ]
     },
     "labelledListeners": [
      "function"
@@ -18210,14 +19258,16 @@
      "journal": {
       "class": "AuditedJournalStore",
       "audit": "MongoAuditChainStore",
-      "inner": "SnapshotRecordingJournalStore"
+      "inner": "RecordingJournalStore"
      },
      "journals": {
       "class": "JournalService",
       "cipher": "EnvelopeCipher",
       "inlineMaxBytes": "number",
       "payloads": "fake:payloads",
-      "recorders": []
+      "recorders": [
+       "Object"
+      ]
      },
      "logger": "fake:logger",
      "maxBytes": "number",
@@ -18234,7 +19284,7 @@
      "journal": {
       "class": "AuditedJournalStore",
       "audit": "MongoAuditChainStore",
-      "inner": "SnapshotRecordingJournalStore"
+      "inner": "RecordingJournalStore"
      },
      "time": {
       "class": "Object",
@@ -18317,6 +19367,7 @@
       "engineWorkers": "Object",
       "logger": "fake:logger",
       "preferences": "fake:codingEnginePreferences",
+      "sandboxMode": "string",
       "transaction": "fake:controlPlane"
      },
      "releases": [
@@ -18473,6 +19524,7 @@
        "tools": "Object"
       }
      ],
+     "sandboxGap": "null",
      "withoutGvisor": "boolean"
     },
     "isolation": "function",
@@ -18651,11 +19703,13 @@
      },
      "engineImages": {
       "class": "HttpEngineAvailability",
+      "asking": "null",
       "cached": "null",
       "credential": "function",
       "endpoint": "function",
       "fetchImpl": "function",
-      "options": "Object"
+      "options": "Object",
+      "outage": "null"
      },
      "floor": {
       "class": "ClaimFloor",
@@ -18688,14 +19742,16 @@
      "journal": {
       "class": "AuditedJournalStore",
       "audit": "MongoAuditChainStore",
-      "inner": "SnapshotRecordingJournalStore"
+      "inner": "RecordingJournalStore"
      },
      "journals": {
       "class": "JournalService",
       "cipher": "EnvelopeCipher",
       "inlineMaxBytes": "number",
       "payloads": "fake:payloads",
-      "recorders": []
+      "recorders": [
+       "Object"
+      ]
      },
      "labelledListeners": [
       "function"
@@ -18955,7 +20011,7 @@
      "journal": {
       "class": "AuditedJournalStore",
       "audit": "MongoAuditChainStore",
-      "inner": "SnapshotRecordingJournalStore"
+      "inner": "RecordingJournalStore"
      },
      "runKeys": {
       "class": "HmacRunKeyDigest",
@@ -18983,14 +20039,18 @@
     },
     "engineImages": {
      "class": "HttpEngineAvailability",
+     "asking": "null",
      "cached": "null",
      "credential": "function",
      "endpoint": "function",
      "fetchImpl": "function",
      "options": {
       "class": "Object",
+      "logger": "fake:logger",
+      "reader": "string",
       "ttlMs": "number"
-     }
+     },
+     "outage": "null"
     },
     "floor": {
      "class": "ClaimFloor",
@@ -19034,10 +20094,11 @@
       "logger": "fake:logger"
      },
      "inner": {
-      "class": "SnapshotRecordingJournalStore",
-      "inner": "SealedJournalStore",
-      "region": "string",
-      "snapshots": "MongoSandboxSnapshotIndex"
+      "class": "RecordingJournalStore",
+      "inner": "SnapshotRecordingJournalStore",
+      "recorders": [
+       "Object"
+      ]
      }
     },
     "journals": {
@@ -19048,7 +20109,14 @@
      },
      "inlineMaxBytes": "number",
      "payloads": "fake:payloads",
-     "recorders": []
+     "recorders": [
+      {
+       "class": "Object",
+       "name": "string",
+       "record": "function",
+       "take": "function"
+      }
+     ]
     },
     "labelledListeners": [
      "function"
@@ -19088,14 +20156,16 @@
      "journal": {
       "class": "AuditedJournalStore",
       "audit": "MongoAuditChainStore",
-      "inner": "SnapshotRecordingJournalStore"
+      "inner": "RecordingJournalStore"
      },
      "journals": {
       "class": "JournalService",
       "cipher": "EnvelopeCipher",
       "inlineMaxBytes": "number",
       "payloads": "fake:payloads",
-      "recorders": []
+      "recorders": [
+       "Object"
+      ]
      },
      "logger": "fake:logger",
      "maxBytes": "number",
@@ -19112,7 +20182,7 @@
      "journal": {
       "class": "AuditedJournalStore",
       "audit": "MongoAuditChainStore",
-      "inner": "SnapshotRecordingJournalStore"
+      "inner": "RecordingJournalStore"
      },
      "time": {
       "class": "Object",

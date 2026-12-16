@@ -7,8 +7,9 @@ that runs out of memory, pdfium reads the page tree only.
 from __future__ import annotations
 
 import logging
-import threading
 from dataclasses import dataclass
+
+from app.modules.parsers.pdf.pdfium_lock import PDFIUM_LOCK
 
 _logger = logging.getLogger(__name__)
 
@@ -34,10 +35,6 @@ PageCount = int | Unreadable | Unavailable
 COUNT_TIMEOUT_SECONDS = 120.0
 _LOGGED = {"no_pool": False}
 
-# pdfium is not thread-safe: concurrent opens of the same file in one process fail with "Data format error". A worker
-# process runs one job at a time; the lock covers a caller that runs ``count_pages`` in its own process (a test).
-_PDFIUM_OPEN = threading.Lock()
-
 
 def count_pages(content: bytes) -> int:
     """Pages of *content* as pdfium sees them; 0 when pdfium opens it but finds no pages.
@@ -46,7 +43,8 @@ def count_pages(content: bytes) -> int:
     """
     from app.modules.parsers.encryption import open_pdfium_document
 
-    with _PDFIUM_OPEN:
+    # A worker process runs one job at a time; the lock covers a caller that counts in its own process (a test).
+    with PDFIUM_LOCK:
         document = open_pdfium_document(content)
         try:
             return len(document)

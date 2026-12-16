@@ -9,8 +9,8 @@ there left the event unacknowledged. The vector store is not asked anything now.
 A forced reindex of the same record still runs (it is not acknowledged as a replay) and takes no point out of the
 vector store ahead of its work, so the guard does not turn a real reindex into a no-op.
 
-  docker compose -f deployment/docker-compose/docker-compose.integration.vector-db.yml \
-    -f deployment/docker-compose/docker-compose.integration.graph-db.yml \
+  docker compose -f deployment/docker-compose/integration/docker-compose.integration.vector-db.yml \
+    -f deployment/docker-compose/integration/docker-compose.integration.graph-db.yml \
     up -d --wait qdrant-vector-it neo4j-graph-it arango-graph-it
   cd backend/python && pytest tests/integration/test_replay_guard_e2e.py -m integration
 
@@ -31,6 +31,7 @@ import pytest
 from app.config.constants.arangodb import CollectionNames, EventTypes, ProgressStatus
 from app.modules.indexing import run as run_module
 from app.modules.indexing.run import IndexingPipeline
+from app.modules.indexing.stored_content_cleanup import StoredContentCleanup
 from app.services.messaging.config import IndexingEvent
 from app.services.messaging.kafka.handlers.record import RecordEventHandler
 from app.services.vector_db import membership as membership_module
@@ -133,8 +134,7 @@ async def world(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch)
         collection = await registry.ensure_collection(RecordContext(org_id=org), embedding_size=DIM)
         pipeline = IndexingPipeline(
             logger=logger, config_service=make_config_service(), graph_provider=graph,
-            collection_registry=registry, vector_db_service=qdrant,
-        )
+            collection_registry=registry, vector_db_service=qdrant, stored_content=StoredContentCleanup(logger, graph, AsyncMock()))
         w = _World(graph, qdrant, collection, pipeline, org, f"conn-rg-{suffix}", f"rec-rg-{suffix}", f"vr-rg-{suffix}")
         await graph.batch_upsert_nodes(
             [{"id": w.connector, "orgId": org, "name": "c", "type": "SLACK", "appGroup": "Slack", "scope": "team",

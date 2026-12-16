@@ -128,13 +128,7 @@ async def _write_credentials_to_redis(
         existing_config: dict = {}
         raw = await client.get(redis_key)
         if raw:
-            try:
-                encrypted_str = json.loads(raw.decode("utf-8"))
-            except (json.JSONDecodeError, UnicodeDecodeError) as exc:
-                raise RuntimeError(
-                    f"Existing Redis KV config for connector {connector_id!r} is not valid JSON. "
-                    "Aborting to prevent data loss."
-                ) from exc
+            encrypted_str = _stored_ciphertext(raw, "Redis", connector_id)
             try:
                 existing_config = json.loads(_decrypt(key_bytes, encrypted_str))
             except Exception as exc:
@@ -166,6 +160,27 @@ async def _write_credentials_to_redis(
         await client.aclose()
 
     logger.info("Wrote OAuth credentials to Redis for connector %s", connector_id)
+
+
+def _stored_ciphertext(raw: bytes, store: str, connector_id: str) -> str:
+    """The encrypted text of a stored config. The app now keeps it as its own text (iv:ciphertext:tag); entries written
+    before that hold it JSON-encoded, with the quotes. Both forms are read, as the app reads them."""
+    try:
+        text = raw.decode("utf-8")
+    except UnicodeDecodeError as exc:
+        raise RuntimeError(
+            f"Existing {store} KV config for connector {connector_id!r} is not text. Aborting to prevent data loss."
+        ) from exc
+    try:
+        value = json.loads(text)
+    except json.JSONDecodeError:
+        return text
+    if isinstance(value, str):
+        return value
+    raise RuntimeError(
+        f"Existing {store} KV config for connector {connector_id!r} is not an encrypted value. "
+        "Aborting to prevent data loss."
+    )
 
 
 def _write_credentials_to_etcd(
@@ -212,13 +227,7 @@ def _write_credentials_to_etcd(
     existing_config: dict = {}
     raw, _ = client.get(path)
     if raw:
-        try:
-            encrypted_str = json.loads(raw.decode("utf-8"))
-        except (json.JSONDecodeError, UnicodeDecodeError) as exc:
-            raise RuntimeError(
-                f"Existing etcd KV config for connector {connector_id!r} is not valid JSON. "
-                "Aborting to prevent data loss."
-            ) from exc
+        encrypted_str = _stored_ciphertext(raw, "etcd", connector_id)
         try:
             existing_config = json.loads(_decrypt(key_bytes, encrypted_str))
         except Exception as exc:
@@ -238,6 +247,44 @@ def _write_credentials_to_etcd(
     serialized = json.dumps(encrypted).encode("utf-8")
     client.put(path, serialized)
     logger.info("Wrote OAuth credentials to etcd for connector %s", connector_id)
+
+
+async def delete_backend_kv_key(path: str) -> None:
+    """Delete ``path`` from the KV store the backend reads (not the test-only namespace the
+    ``config_service`` fixture writes to), and tell the backend to drop its cached copy."""
+    kv_type = os.getenv("KV_STORE_TYPE", "redis").lower()
+    if kv_type == "etcd":
+        import etcd3
+
+        host, _, port = os.getenv("ETCD_URL", "localhost:2379").split("://")[-1].partition(":")
+        client = etcd3.client(host=host, port=int(port or 2379),
+                              user=os.getenv("ETCD_USERNAME") or None, password=os.getenv("ETCD_PASSWORD") or None)
+        client.delete(path)
+        return
+    if kv_type != "redis":
+        raise ValueError(f"Unsupported KV_STORE_TYPE: {kv_type!r}. Expected 'redis' or 'etcd'.")
+    from app.services.redis.config import ClientOptions, RedisConnectionConfig
+    from app.services.redis.connection_provider_factory import (
+        get_prepared_redis_provider,
+    )
+
+    provider = await get_prepared_redis_provider(
+        RedisConnectionConfig.from_host_port(
+            host=os.getenv("REDIS_HOST", "localhost"),
+            port=int(os.getenv("REDIS_PORT", "6379")),
+            password=os.getenv("REDIS_PASSWORD") or None,
+            db=int(os.getenv("REDIS_DB", "0")),
+        )
+    )
+    client = provider.create_client(ClientOptions(decode_responses=False))
+    ns = provider.key_namespace
+    ns_prefix = f"{ns}:" if ns else ""
+    try:
+        # The backend's prefix (compose: REDIS_KV_PREFIX, default pipeshub:kv:), as _write_credentials_to_redis uses.
+        await client.delete(f"{ns_prefix}{os.getenv('REDIS_KV_PREFIX', 'pipeshub:kv:')}{path}")
+        await client.publish(f"{ns_prefix}{_CACHE_INVALIDATION_CHANNEL}", path)
+    finally:
+        await client.aclose()
 
 
 async def _write_credentials_to_kv(

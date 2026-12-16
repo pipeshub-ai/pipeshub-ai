@@ -25,11 +25,16 @@ from app.models.blocks import (
     TableMetadata,
 )
 from app.modules.parsers import parse_pool
-from app.modules.parsers.pdf.layout_pages import ParsedPageData, parse_pdf_layout
+from app.modules.parsers.pdf.layout_pages import (
+    ParsedPageData,
+    parse_pdf_layout,
+    parse_pdf_layout_file,
+)
 from app.modules.parsers.pdf.opencv_layout_analyzer import (
     LayoutRegion,
     LayoutRegionType,
 )
+from app.modules.parsers.pdf.page_ocr import PdfPagesParsed, plan_page_ocr
 from app.services.messaging.config import messaging_env
 from app.services.paid_cache.access import remember_cache
 from app.services.resource_governor.kinds import ParseKind
@@ -37,10 +42,14 @@ from app.utils.aimodels import INDEXING_SDK_RETRIES
 from app.utils.indexing_helpers import generate_simple_row_text, unique_column_keys
 from app.utils.indexing_metrics import track_indexing_enrichment
 from app.utils.llm import get_llm_for_role
+from app.utils.register_diagram import apply_register_pairs, register_pairs
+from app.utils.spool import SpoolHandle
 from app.utils.table_enrichment import (
     TableEnrichmentResult,
     enrich_table_grid,
     enrich_tables,
+    normalize_grid,
+    tables_without_model,
 )
 from app.utils.table_row_memory import with_row_digest
 
@@ -188,8 +197,12 @@ def _table_row_blocks(
     parent_index: int,
     citation: CitationMetadata,
     row_digests: Sequence[Optional[str]] = (),
+    row_citations: Sequence[Optional[CitationMetadata]] = (),
 ) -> list[Block]:
-    """One TABLE_ROW block per non-empty row text, indexed from ``first_index``, with the row's digest when it has one."""
+    """One TABLE_ROW block per non-empty row text, indexed from ``first_index``, with the row's digest when it has one.
+
+    ``row_citations[i]`` is row i's own box; a row without one cites the whole table (``citation``).
+    """
     out: list[Block] = []
     for i, row_text in enumerate(row_texts):
         if not row_text:
@@ -206,7 +219,7 @@ def _table_row_blocks(
                     "row_natural_language_text": row_text,
                     "row_number": i + 1,
                 }, row_digests, i),
-                citation_metadata=citation,
+                citation_metadata=(row_citations[i] if i < len(row_citations) else None) or citation,
             )
         )
     return out
@@ -230,7 +243,7 @@ class PDFPlumberOpenCVProcessor:
     async def parse_document(
         self,
         doc_name: str,
-        content: bytes | BytesIO,
+        content: bytes | BytesIO | SpoolHandle,
         *,
         table_model: bool = False,
         record_id: str | None = None,
@@ -241,45 +254,36 @@ class PDFPlumberOpenCVProcessor:
         the layout is parsed and start after the parse has returned; it changes nothing in the result. ``record_id``
         names the record in that run's log lines; ``None`` means unknown.
         """
-        stream = content if isinstance(content, BytesIO) else BytesIO(content)
-        stream.seek(0)
-        pdf_bytes = stream.read()
+        if isinstance(content, SpoolHandle):
+            # The job carries the path and the worker opens the record's file: no copy of it in this process or in
+            # the job. The caller keeps the handle until this returns (the handler releases it after the parse).
+            layout_fn, source, size = parse_pdf_layout_file, content.path, content.size
+        else:
+            stream = content if isinstance(content, BytesIO) else BytesIO(content)
+            stream.seek(0)
+            pdf_bytes = stream.read()
+            layout_fn, source, size = parse_pdf_layout, pdf_bytes, len(pdf_bytes)
 
         coordinator, admission, request_id = self._shadow_admit(record_id, table_model=table_model)
         parse_started = time.monotonic()
         model_cfg = self._hybrid_cfg(record_id, request_id, table_model=table_model)
+        if model_cfg is not None:
+            table_args: tuple = (None, model_cfg)
+        elif admission is not None:
+            table_args = (admission.spool_dir,)
+        else:
+            table_args = ()
         # The worker may run as long as the PDF record it parses for.
         try:
-            if model_cfg is not None:
-                pages_data = await parse_pool.submit(
-                    parse_pdf_layout,
-                    pdf_bytes,
-                    None,
-                    model_cfg,
-                    label=doc_name,
-                    size=len(pdf_bytes),
-                    timeout=messaging_env.pdf_record_processing_timeout,
-                    kind=ParseKind.PDF_LAYOUT,
-                )
-            elif admission is None:
-                pages_data = await parse_pool.submit(
-                    parse_pdf_layout,
-                    pdf_bytes,
-                    label=doc_name,
-                    size=len(pdf_bytes),
-                    timeout=messaging_env.pdf_record_processing_timeout,
-                    kind=ParseKind.PDF_LAYOUT,
-                )
-            else:
-                pages_data = await parse_pool.submit(
-                    parse_pdf_layout,
-                    pdf_bytes,
-                    admission.spool_dir,
-                    label=doc_name,
-                    size=len(pdf_bytes),
-                    timeout=messaging_env.pdf_record_processing_timeout,
-                    kind=ParseKind.PDF_LAYOUT,
-                )
+            pages_data = await parse_pool.submit(
+                layout_fn,
+                source,
+                *table_args,
+                label=doc_name,
+                size=size,
+                timeout=messaging_env.pdf_record_processing_timeout,
+                kind=ParseKind.PDF_LAYOUT,
+            )
         except BaseException:
             if admission is not None:
                 coordinator.abandon(admission)
@@ -295,6 +299,27 @@ class PDFPlumberOpenCVProcessor:
             )
         self._log_table_hybrid(pages_data)
         return pages_data
+
+    async def parse_document_with_page_ocr(
+        self,
+        doc_name: str,
+        content: bytes | BytesIO | SpoolHandle,
+        *,
+        private_ocr_done: bool = False,
+        table_model: bool = False,
+        record_id: str | None = None,
+    ) -> PdfPagesParsed:
+        """``parse_document``, then the pages without a text layer read by OCR: the one place that does both.
+
+        Looking for those pages comes first, and the AI settings are read only when there are some, so a text PDF
+        pays almost nothing and an unreadable settings store stops the record before the layout parse.
+        """
+        if isinstance(content, BytesIO):
+            content.seek(0)
+            content = content.read()
+        plan = await plan_page_ocr(content, self.config, self.logger, private_ocr_done=private_ocr_done)
+        pages = await self.parse_document(doc_name, content, table_model=table_model, record_id=record_id)
+        return await plan.apply(content, pages)
 
     def _hybrid_cfg(self, record_id: str | None, request_id: str | None, *, table_model: bool):  # noqa: ANN202
         """The worker's configuration for ``PDF_TABLE_EXTRACTION=hybrid``, or ``None``: the mode is off, the caller is not a
@@ -376,6 +401,10 @@ class PDFPlumberOpenCVProcessor:
                 for region in pd.regions:
                     if region.type == LayoutRegionType.TABLE and region.table_grid:
                         table_regions.append(region)
+        if table_regions and await tables_without_model(None):
+            # The org's AI mode turns table summaries off: plain rows, no model built.
+            skip_llm_enrichment = True
+            table_regions = []
 
         table_enrichments: dict[int, TableEnrichmentResult] = {}
         if table_regions:
@@ -438,6 +467,30 @@ class PDFPlumberOpenCVProcessor:
             page_number=page_data.page_number,
             bounding_boxes=points,
         )
+
+    def _row_citations(
+        self,
+        region: LayoutRegion,
+        page_data: ParsedPageData,
+        header_rows: int,
+        first_rows: Optional[dict[int, int]] = None,
+    ) -> list[Optional[CitationMetadata]]:
+        """A citation per data row (grid row ``header_rows + i``): the table's width, the row's height.
+
+        ``first_rows`` maps a grid row to an earlier row its box starts at (a register field row and its bit labels).
+        Empty when the region has no row spans that line up with its grid; a row whose
+        span falls outside the table gets None. Either way that row cites the whole table.
+        """
+        spans = region.table_row_spans
+        if not spans or not region.table_grid or len(spans) != len(region.table_grid):
+            return []
+        x0, y0, x1, y1 = region.bbox
+        out: list[Optional[CitationMetadata]] = []
+        first_rows = first_rows or {}
+        for g in range(header_rows, len(spans)):
+            top, bottom = max(spans[first_rows.get(g, g)][0], y0), min(spans[g][1], y1)
+            out.append(self._make_citation((x0, top, x1, bottom), page_data) if top < bottom else None)
+        return out
 
     def _build_text_block(
         self,
@@ -519,6 +572,7 @@ class PDFPlumberOpenCVProcessor:
                 _plain_row_texts, len(data_rows), raw_headers, data_rows
             )
             row_digests: list[Optional[str]] = []
+            header_rows = 1
         else:
             if enrichment is None:
                 # The pre-pass and this walk are meant to visit the same table
@@ -538,6 +592,10 @@ class PDFPlumberOpenCVProcessor:
             column_headers = enrichment.headers
             table_rows_text = enrichment.descriptions
             row_digests = enrichment.row_digests
+            header_rows = enrichment.header_row_count
+
+        pairs = register_pairs(normalize_grid(grid))
+        table_rows_text = apply_register_pairs(table_rows_text, header_rows, pairs)
 
         num_rows = len(grid)
         num_cols = len(grid[0]) if grid else 0
@@ -564,8 +622,12 @@ class PDFPlumberOpenCVProcessor:
             citation_metadata=citation,
         )
 
+        row_citations = self._row_citations(
+            region, page_data, header_rows, {field: label for field, (label, _) in pairs.items()}
+        )
         row_blocks = await _run_sized(
-            _table_row_blocks, len(table_rows_text), table_rows_text, len(blocks), bg.index, citation, row_digests
+            _table_row_blocks, len(table_rows_text), table_rows_text, len(blocks), bg.index, citation, row_digests,
+            row_citations,
         )
         row_indices = [b.index for b in row_blocks]
         blocks.extend(row_blocks)

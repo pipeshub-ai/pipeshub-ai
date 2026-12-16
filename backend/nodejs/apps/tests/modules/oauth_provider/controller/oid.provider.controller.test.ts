@@ -3,6 +3,7 @@ import { expect } from 'chai'
 import sinon from 'sinon'
 import crypto from 'crypto'
 import { OIDCProviderController } from '../../../../src/modules/oauth_provider/controller/oid.provider.controller'
+import { asRequestUser } from '../../../helpers/request-org-context'
 
 describe('OIDCProviderController', () => {
   let controller: OIDCProviderController
@@ -35,8 +36,8 @@ describe('OIDCProviderController', () => {
     mockFirstPartyDeviceAppService = {
       getOrCreate: sinon.stub().resolves('pipeshub-agent'),
     }
-    // Built as the Enterprise edition does, so the shared discovery logic is
-    // exercised; the Community answer has its own test below.
+    // Built with discovery offered, so the shared discovery logic is
+    // exercised; the answer when it is not offered has its own test below.
     controller = new OIDCProviderController(
       mockOAuthTokenService,
       mockScopeValidatorService,
@@ -76,6 +77,16 @@ describe('OIDCProviderController', () => {
         '/device_authorization',
       )
       expect(config.token_endpoint_auth_methods_supported).to.include('none')
+      expect(config.revocation_endpoint_auth_methods_supported).to.deep.equal([
+        'none',
+        'client_secret_basic',
+        'client_secret_post',
+      ])
+      expect(config.introspection_endpoint_auth_methods_supported).to.deep.equal([
+        'none',
+        'client_secret_basic',
+        'client_secret_post',
+      ])
     })
 
     it('does not advertise delegation where the edition does not offer it', async () => {
@@ -327,6 +338,18 @@ describe('OIDCProviderController', () => {
   })
 
   describe('userInfo', () => {
+    // the OAuth middleware runs the handler in the org the token names
+    const ORG = '507f1f77bcf86cd799439012'
+
+    it('answers 401 for a token that names no org, without reading any account', async () => {
+      const Users = require('../../../../src/modules/user_management/schema/users.schema').Users
+      const find = sinon.stub(Users, 'findById').resolves({ _id: 'user-1', email: 'x@example.com' })
+      const req = { oauth: { scopes: ['profile', 'email'], payload: { userId: 'user-1' } } } as any
+      await controller.userInfo(req, mockRes, mockNext)
+      expect(mockRes.status.calledWith(401)).to.be.true
+      expect(find.called).to.be.false
+    })
+
     it('should return 401 when user not found', async () => {
       const Users = require('../../../../src/modules/user_management/schema/users.schema').Users
       sinon.stub(Users, 'findById').resolves(null)
@@ -334,11 +357,11 @@ describe('OIDCProviderController', () => {
       const req = {
         oauth: {
           scopes: ['profile', 'email'],
-          payload: { userId: 'user-1' },
+          payload: { userId: 'user-1', orgId: ORG },
         },
       } as any
 
-      await controller.userInfo(req, mockRes, mockNext)
+      await asRequestUser(req.oauth.payload, () => controller.userInfo(req, mockRes, mockNext))
       expect(mockRes.status.calledWith(401)).to.be.true
     })
 
@@ -357,15 +380,53 @@ describe('OIDCProviderController', () => {
       const req = {
         oauth: {
           scopes: ['profile', 'email'],
-          payload: { userId: 'user-1' },
+          payload: { userId: 'user-1', orgId: ORG },
         },
       } as any
 
-      await controller.userInfo(req, mockRes, mockNext)
+      await asRequestUser(req.oauth.payload, () => controller.userInfo(req, mockRes, mockNext))
       const userInfo = mockRes.json.firstCall.args[0]
       expect(userInfo.name).to.equal('John Doe')
       expect(userInfo.email).to.equal('john@example.com')
       expect(userInfo.email_verified).to.be.true
+    })
+
+    const profileFor = async (user: Record<string, unknown>) => {
+      const Users = require('../../../../src/modules/user_management/schema/users.schema').Users
+      sinon.stub(Users, 'findById').resolves({ _id: 'user-1', ...user })
+      const req = {
+        oauth: { scopes: ['openid', 'profile'], payload: { userId: 'user-1', orgId: ORG } },
+      } as any
+      await asRequestUser(req.oauth.payload, () => controller.userInfo(req, mockRes, mockNext))
+      return mockRes.json.firstCall.args[0]
+    }
+
+    it('names a user who has only a full name by that full name, without guessing given or family names', async () => {
+      const userInfo = await profileFor({ fullName: 'Test Person' })
+      expect(userInfo.name).to.equal('Test Person')
+      expect(userInfo).to.not.have.property('given_name')
+      expect(userInfo).to.not.have.property('family_name')
+    })
+
+    it('prefers the first and last names over the full name when both are stored', async () => {
+      const userInfo = await profileFor({ firstName: 'John', lastName: 'Doe', fullName: 'Johnny D' })
+      expect(userInfo.name).to.equal('John Doe')
+      expect(userInfo.given_name).to.equal('John')
+      expect(userInfo.family_name).to.equal('Doe')
+    })
+
+    it('gives only the name part that is stored', async () => {
+      const userInfo = await profileFor({ firstName: 'John', fullName: 'John Doe' })
+      expect(userInfo.name).to.equal('John')
+      expect(userInfo.given_name).to.equal('John')
+      expect(userInfo).to.not.have.property('family_name')
+    })
+
+    it('gives an empty name when no name is stored', async () => {
+      const userInfo = await profileFor({ fullName: '   ' })
+      expect(userInfo.name).to.equal('')
+      expect(userInfo).to.not.have.property('given_name')
+      expect(userInfo).to.not.have.property('family_name')
     })
   })
 })

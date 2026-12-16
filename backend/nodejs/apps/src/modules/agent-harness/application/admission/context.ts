@@ -1,3 +1,4 @@
+import type { PinnedTurnRows } from '../../transport/pinned-history';
 import type { AccessGroupsPolicy } from '../../../control-plane';
 import type { Heads, ResolvedRunConfig } from '../../../control-plane';
 import type { RunSurface } from '../../domain/admission';
@@ -52,6 +53,13 @@ export interface SubmitDurableRun {
     /** A stored `/review`'s fresh expansion, made by the route (LC2FIX): asked in place of what its message keeps. */
     query?: string;
   };
+  /**
+   * The earlier turns the host chose for this run's model (`AdmitRunCommand.pinnedHistory`); absent: the session's
+   * history as admission reads it.
+   */
+  pinnedHistory?: ReadonlyArray<Record<string, unknown>>;
+  /** What the host stores on the turn's rows (`AdmitRunCommand.turnRows`); only with `pinnedHistory`. */
+  turnRows?: PinnedTurnRows;
   /** A schedule's firing (P8a): admitted into a new session as `runKind: scheduled`. */
   trigger?: RunTrigger;
   /** The agent version the schedule pinned (OWD-14); absent: the agent's latest published version. */

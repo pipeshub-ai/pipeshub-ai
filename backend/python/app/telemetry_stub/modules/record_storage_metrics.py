@@ -62,10 +62,32 @@ def record_property_projection(outcome: str) -> None:
     return None
 
 
+def pushed_properties_refused(outcome: str) -> None:
+    return None
+
+
+def record_delete_guard(outcome: str) -> None:
+    return None
+
+
 PROPERTY_VALUES_DROPPED = NOOP
 
 
 def record_property_value_dropped() -> None:
+    return None
+
+
+PROPERTY_SWEEP_ROWS = NOOP
+
+
+def record_property_sweep_row(outcome: str) -> None:
+    return None
+
+
+PROPERTY_SWEEP_LAPS = NOOP
+
+
+def record_property_sweep_lap(kind: str, outcome: str) -> None:
     return None
 
 

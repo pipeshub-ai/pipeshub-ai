@@ -73,7 +73,8 @@ class TestScriptedToolCallLifecycle:
     async def test_successful_tool_call_then_final_text(self) -> None:
         from app.agent_loop_lib.core.types import Goal
 
-        context = make_context()
+        # The question the run answers, as a chat request carries it.
+        context = make_context(query="What is 3 + 4?")
         transport = ScriptedTransport()
         transport.add_tool_call(ToolCall(id="call-1", name=_CALC_TOOL_NAME, arguments={"a": 3, "b": 4}))
         transport.add_text("The sum is 7.")
@@ -92,7 +93,7 @@ class TestScriptedToolCallLifecycle:
     async def test_tool_error_does_not_crash_the_run(self) -> None:
         from app.agent_loop_lib.core.types import Goal
 
-        context = make_context()
+        context = make_context(query="What is 3 + ?")
         transport = ScriptedTransport()
         # Missing required "b" argument -> the underlying function raises.
         transport.add_tool_call(ToolCall(id="call-1", name=_CALC_TOOL_NAME, arguments={"a": 3}))
@@ -165,6 +166,9 @@ class TestWrapUpNote:
         assert isinstance(wrap_up[-1], ToolMessage)
         assert "last tool round" in wrap_up[-1].step_footer
         assert "plain text, without calling tools" in wrap_up[-1].step_footer
+        assert "still produce your best version of it" in wrap_up[-1].step_footer
+        # Labelled unfinished only where it is, not wholesale (a finished, checked deliverable is not "partial").
+        assert "if any of it is unfinished or unchecked, say which part" in wrap_up[-1].step_footer
         assert not any(
             isinstance(m, UserMessage) and m.injected for m in wrap_up
         ), "no injected user message"

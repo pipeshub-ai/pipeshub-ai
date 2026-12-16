@@ -17,6 +17,8 @@ from app.utils.env_config import env_seconds
 if TYPE_CHECKING:
     from redis.asyncio import Redis
 
+    from app.services.redis.advisory import Outage
+
 LOCK_TTL_MS = 120_000
 
 _RENEW_LUA = "if redis.call('GET', KEYS[1]) == ARGV[1] then return redis.call('PEXPIRE', KEYS[1], ARGV[2]) end return 0"
@@ -204,9 +206,16 @@ class RedisLocks:
 
     shared = True
 
-    def __init__(self, client: "Redis", key_namespace: str = "") -> None:
+    def __init__(
+        self, client: "Redis", key_namespace: str = "", *, advisory: "Redis | None" = None,
+        outage: "Outage | None" = None,
+    ) -> None:
         self._client = client
         self._prefix = f"{key_namespace}:" if key_namespace else ""
+        #: A client without retries and with short limits, for the reads that only help (``marker_value``): an existence
+        #: check goes on without a marker it cannot read, so it must not wait out the standard client's retries.
+        self._advisory = advisory
+        self._outage = outage
 
     def key_of(self, name: str) -> str:
         return f"{self._prefix}{name}"
@@ -236,7 +245,16 @@ class RedisLocks:
         return bool(await self._client.exists(self.key_of(name)))
 
     async def marker_value(self, name: str) -> str | None:
-        value = await self._client.get(self.key_of(name))
+        if self._advisory is None or self._outage is None:
+            value = await self._client.get(self.key_of(name))
+        else:
+            self._outage.check()
+            try:
+                value = await self._advisory.get(self.key_of(name))
+            except Exception as exc:
+                self._outage.failed(exc)
+                raise
+            self._outage.ok()
         if value is None:
             return None
         return value.decode() if isinstance(value, bytes) else str(value)

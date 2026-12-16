@@ -65,6 +65,8 @@ STATELESS_IMAGES = frozenset(
         "nginx",
         "searxng/searxng",
         "unclecode/crawl4ai",
+        # The local-ai profile's model server: reads its weights read-only, stores nothing.
+        "ghcr.io/ggml-org/llama.cpp",
         # Main's schema migration job (#5274): runs once against PostgreSQL, keeps nothing.
         "pipeshubai/pipeshub-migrate",
         # Main's PostgreSQL metrics exporters (#6342): they read statistics over a connection and keep nothing.
@@ -77,18 +79,12 @@ STORE_OF_IMAGE = {image: store for store in STORES for image in store.images}
 EXTRA_STATELESS = frozenset(extended({}, "stateful_file_limits", "stateless_images"))
 
 
-def _shipped(path: Path) -> bool:
-    # main's cost-class bench overlay (integration-tests/perf) is a test stack: it caps the base services, adds no store
-    return not path.name.startswith("docker-compose.integration.") and path.name != "docker-compose.bench.yml"
-
-
-SHIPPED = sorted(
-    p for p in [*COMPOSE_DIR.glob("*.yml"), *COMPOSE_DIR.glob("beta/*.yml"), *COMPOSE_DIR.glob("hot-reload/*.yml")]
-    if _shipped(p)
-)
+SHIPPED = sorted([*COMPOSE_DIR.glob("*.yml"), *COMPOSE_DIR.glob("beta/*.yml"), *COMPOSE_DIR.glob("hot-reload/*.yml")])
 TEST_STACKS = sorted(
     [
-        *(p for p in COMPOSE_DIR.glob("*.yml") if not _shipped(p)),
+        # The CI integration stacks and main's cost-class bench overlay (integration-tests/perf), which caps the base
+        # services and adds no store.
+        *COMPOSE_DIR.glob("integration/*.yml"),
         *COMPOSE_DIR.glob("tests/*.yml"),
         *(REPO_ROOT / "deployment" / "e2e").glob("*.yml"),
         FAULT_STACK,

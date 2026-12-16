@@ -13,6 +13,7 @@ For the standard interactive install, see the [Deployment Guide in the main READ
 - [Environment overrides for CI / scripted installs](#environment-overrides-for-ci--scripted-installs)
 - [Upgrading an existing Compose install](#upgrading-an-existing-compose-install)
 - [MongoDB replica set](#mongodb-replica-set)
+- [Qdrant storage upgrades](#qdrant-storage-upgrades)
 - [A second instance on the same host](#a-second-instance-on-the-same-host)
 - [Manual deployment with Compose profiles](#manual-deployment-with-compose-profiles)
 - [Durable agent harness topology](#durable-agent-harness-topology)
@@ -316,6 +317,67 @@ about the replica-set config and runs without transactions).
   lost, but every member of a multi-node set must share the same key.
 - Back up `.env` (it holds `MONGO_PASSWORD`).
 
+## Qdrant storage upgrades
+
+Qdrant converts its storage one minor release at a time (the latest patch of each) and cannot downgrade it. An
+older release still opens newer storage without an error and runs on it, so the volume records the release that
+last started on it in `/qdrant/storage/.pipeshub-qdrant-version`, and every Compose file's `qdrant` command runs a
+storage guard (`deployment/helm/pipeshub-ai/files/qdrant-storage-guard.sh`) before Qdrant. A start can die while
+Qdrant migrates, so a second record, `/qdrant/storage/.pipeshub-qdrant-opened`, names the release that last
+*finished* opening the volume: a watcher the guard starts beside Qdrant writes it once Qdrant answers `/readyz`. The
+guard:
+
+- starts Qdrant and rewrites the record when the image is the recorded release, a newer patch of it, or one minor
+  newer than a release that finished opening the volume;
+- refuses (exit 78, reason in `docker compose -p <project> logs qdrant`) an image older than the record (an older
+  patch included), more than one minor newer, or one minor newer than a release that started and never finished
+  opening it (start that release again until it is ready first);
+- refuses a volume that has collections but no record unless the image is Qdrant 1.16 or older: such a volume
+  comes from before the record, when PipesHub shipped 1.15. If a later release opened it, set
+  `PIPESHUB_QDRANT_STORAGE_VERSION` in `.env` to that release; it is read only while the volume has no record;
+- records the image on a volume without collections.
+
+The watcher checks `/readyz` every 5 seconds, so the finished record can trail readiness by that much. Before you
+stop a Qdrant you started to step a volume by hand, wait until it is written:
+`docker compose -p <project> exec qdrant cat /qdrant/storage/.pipeshub-qdrant-opened` names the running release.
+Stopping earlier loses nothing, but the next minor is refused until that release has started again and become
+ready. `./install.sh` writes the record itself after each step it runs.
+
+`./install.sh` (and `--upgrade`) walks an older volume to the pinned release before starting anything:
+
+1. Takes the volume's release from its record; without one, from `PIPESHUB_QDRANT_STORAGE_VERSION` (what you say
+   opened it, the same setting the guard reads), then `QDRANT_STORAGE_VERSION` in `.env` (what the installer last
+   recorded), then the image of the project's existing `qdrant` container (only if its command is Qdrant itself, an
+   install from before the guard, and it was ever started; a guarded container with no record on the volume never
+   opened it), and otherwise 1.15.5. A recorded release that never finished opening the volume is opened again
+   first, and an image older than the recorded release (an older patch included) stops the install.
+2. If the pinned release is more than one minor newer, stops the app and Qdrant, offers a copy of the volume in
+   `backups/`, and opens the volume with each release in between (1.16.3, 1.17.1, 1.18.3, 1.19.2) and then the
+   pinned one, in a throwaway container with no network, each until every collection has loaded. The volume
+   records each release before it opens it, so a rerun after a failed or interrupted step resumes from that
+   release and never opens the volume with an older one.
+3. Counts the points of every collection under the release it started from and under the pinned release, and
+   stops before starting PipesHub if they differ. A release in between that counts differently is reported and the
+   walk goes on: 1.18.3 has reported fewer points than 1.17.1 and 1.19.2 on the same storage. The starting counts
+   are kept on the volume (`/qdrant/storage/.pipeshub-qdrant-upgrade-baseline`) until the pinned release counts the
+   same, so a rerun after an interruption or a stop compares against them again before it starts PipesHub.
+
+Starting a Compose file directly (`docker compose up -d`) gets the guard but not the walk: on an older volume it
+refuses, and `./install.sh --upgrade` does the walk. A Compose file from before the guard has no check at all, so do
+not start one on a volume a newer release opened.
+
+`./install.sh` walks only the volume of the project it manages (`pipeshub-ai`, or `PIPESHUB_PROJECT`). A hot-reload
+stack (`hot-reload/docker-compose.dev.*.yml`) is its own Compose project, so when its guard refuses an older volume,
+`./install.sh --upgrade` does not reach that volume, and pointing `PIPESHUB_PROJECT` at the hot-reload project would
+start the base stack on its data. The volume holds development data, so the supported path is to remove it and
+index again. Removing it deletes every collection in it for good, so copy anything you need first:
+
+1. Find the hot-reload project's name before you stop anything: `docker compose ls -a` lists every project,
+   stopped ones included, with the compose files each was started from.
+2. Stop it by that name: `docker compose -p <project> -f hot-reload/docker-compose.dev.<store>.yml down`.
+3. Remove its Qdrant volume: `docker volume rm <project>_qdrant_storage`. This cannot be undone.
+4. Start the hot-reload stack again and index the sources again.
+
 ---
 
 ## A second instance on the same host
@@ -585,15 +647,21 @@ Every store starts only with its credential, and the app refuses to start agains
 
 | Store | Credential | Notes |
 |---|---|---|
-| Redis | `REDIS_PASSWORD` | `--requirepass` always; `docker compose exec redis redis-cli` signs in by itself (`REDISCLI_AUTH`). |
+| Redis | `REDIS_PASSWORD` | `--requirepass` when the password is set; `docker compose exec redis redis-cli` signs in by itself (`REDISCLI_AUTH`). |
 | Qdrant | `QDRANT_API_KEY` | |
 | MongoDB | `MONGO_PASSWORD` | Kept on the volume: never change it in `.env` alone. |
 | Kafka (`broker-kafka`) | `KAFKA_PASSWORD` (user `KAFKA_USERNAME`, default `pipeshub`) | SCRAM-SHA-512. `kafka-init` writes the user at each start, so changing the password and restarting rotates it. ZooKeeper is reachable by Kafka alone. |
 | etcd (`kv-etcd`) | client certificates | TLS with `--client-cert-auth`. `etcd-tls` keeps a CA in its own volume and gives the app, the egress proxy and the sandbox broker one certificate each, renewed before expiry on any start. |
 
-Compose refuses to render with an empty `REDIS_PASSWORD`, `QDRANT_API_KEY`, `MONGO_PASSWORD` or `KAFKA_PASSWORD`.
-`KAFKA_PASSWORD` is required even with Redis Streams, because Compose renders every profile. `install.sh` generates all
-of them. `./install.sh --upgrade` fills in any that an older `.env` lacks and says which; MongoDB's and the graph
+On the hardened profile (`PIPESHUB_HARDENED=true`), the Redis and MongoDB containers also exit with an error when their password is empty, and name the variable on stderr. `STORE_AUTH_CHECK=warn` lets them start without one, for a store protected another way. The compatibility profile is unchanged: they start open and warn, and the app logs one warning at start that names the open stores. The admin health report (`GET /api/v1/health`, `deployment.securityProfile`) says `compatibility` or `hardened`.
+
+An interactive `./install.sh --upgrade` on the compatibility profile offers to switch to the hardened one (Enter accepts). Switching generates the missing store passwords, adds MongoDB's root user to its volume before MongoDB starts with authentication (the data is not changed), and keeps the app port where it is published: an install on every interface gets `APP_BIND_ADDRESS=0.0.0.0` written to `.env` (set `127.0.0.1` to keep it on this machine). Only a new install binds `127.0.0.1` by default. When MongoDB already has its root user but `.env` has no `MONGO_PASSWORD`, the switch stops before it writes or stops anything and says to set the password first. `PIPESHUB_HARDENED=true ./install.sh --upgrade --yes` switches without a prompt; `--yes` alone, or a run with no terminal, keeps the profile.
+
+`install.sh` generates `REDIS_PASSWORD`, `QDRANT_API_KEY`, `MONGO_PASSWORD` and `KAFKA_PASSWORD`. The main
+`docker-compose.yml` renders with any of them empty, and that store then has no login. On the hardened profile the app
+refuses to start against it unless `STORE_AUTH_CHECK=warn`; on the compatibility profile it starts and logs each
+finding. `docker-compose.build.neo4j.yml` and `docker-compose.prod-legacy.yml` refuse to render with an empty
+`REDIS_PASSWORD`, `QDRANT_API_KEY` or `MONGO_PASSWORD`. `./install.sh --upgrade` fills in any that an older `.env` lacks and says which; MongoDB's and the graph
 database's passwords are the exception, because those stores keep theirs on their volume.
 
 **Upgrading a manual (`cp env.template .env`) install:** set the missing values, each from `openssl rand -hex 24`,
@@ -615,6 +683,27 @@ containers at runtime. The Compose services read standard environment variables,
 so any tool that can populate the container environment will work.
 
 ---
+
+### Internal routes and public access
+
+`INTERNAL_ROUTES_PUBLIC_ACCESS` controls requests that reach `/internal/` API routes from outside. `deny` answers 404. `log` records them and lets them through. Left blank (the default), it is `deny` on either security profile. An explicit `log` or `deny` always wins, so an install that sets `log` keeps it.
+
+A request counts as internal only when its source address is loopback (`127.0.0.0/8`, `::1`) or inside `INTERNAL_ROUTES_TRUSTED_CIDRS`, and it carries no `Forwarded`, `X-Forwarded-For` or `X-Real-IP` header. Everything else is public. `log` records the request and lets it through; `deny` answers 404. A private address that is not loopback, such as the Docker gateway that a published port shows for an outside client, is public unless you list it.
+
+`INTERNAL_ROUTES_TRUSTED_CIDRS` is a comma-separated list such as `10.20.0.0/16,fd00::/8`. It is empty by default. Each entry must lie wholly inside private address space (RFC 1918, `100.64.0.0/10`, `fc00::/7`); anything else, including a public or match-all range, is ignored with a warning and never widens access.
+
+`INTERNAL_ROUTES_TRUSTED_PATHS` limits what a peer in those ranges may reach: a comma-separated list of paths, each starting with `/` and naming an `/internal/` segment. An entry ending in `/` is a prefix, such as `/api/v1/document/internal/paid-results/`; any other entry is that exact path. A listed peer is admitted only on a matching path (a path with `..`, `%`, `\` or `//` never matches); every other internal route stays loopback-only. Unset means a listed peer reaches every internal route. Set but empty, or with no usable entry, means it reaches none (entries that are not valid are ignored with a warning). A listed range admits every address in it (other pods, a node's bridge address, a load balancer that targets pod addresses), so keep it as narrow as you can and enforce it with a NetworkPolicy that your network plugin applies. The Helm chart requires that in deny mode when the parsing pods are enabled, and refuses a CIDR or path the guard would ignore. The base `docker-compose.yml` does not pass this variable to the app container, so a value in `.env` alone does nothing: the parsing overlay passes it, and any other Compose setup that sets `INTERNAL_ROUTES_TRUSTED_CIDRS` should add `INTERNAL_ROUTES_TRUSTED_PATHS` to the `pipeshub-ai` service's `environment` in an override file.
+
+- The all-in-one image, the Compose files in this repo and the Helm chart run Node and the services that call it in one container (one pod on Kubernetes), so those calls arrive over loopback and need nothing. Parsing in its own container or pods is the exception.
+- The parsing overlay (`docker-compose.parsing.yml`) runs parsing in its own container, which calls the app's paid-result routes across the Compose network (`PIPESHUB_NODE_ENDPOINT`, `http://pipeshub-ai:3000` by default). With `deny`, the default, set `INTERNAL_ROUTES_TRUSTED_CIDRS` to that network's range (`docker network inspect`); the overlay sets `INTERNAL_ROUTES_TRUSTED_PATHS` to the paid-result prefix, so that range reaches nothing else. In `log` mode those calls are logged and served. The Helm chart's parsing pods are covered above.
+- If your services call the API across a network, set `INTERNAL_ROUTES_TRUSTED_CIDRS` to the ranges they come from. To find them, set `log` for a while: a service address that is logged is one `deny` refuses.
+- A test stack that calls these routes from the host, through the published port, sets `log` (the `integration/` Compose files do).
+
+A reverse proxy or tunnel that runs on the same host or in the same container reaches the API over loopback. It must set `X-Forwarded-For` (or `Forwarded` or `X-Real-IP`), as nginx, Traefik, Caddy and most load balancers do when configured for it. A proxy that strips these headers makes every public request look internal.
+
+The value is read without regard to case or surrounding spaces. An unknown value is logged at startup and treated as blank, so a typo denies.
+
+These routes also require their scoped token.
 
 ## OAuth dynamic registration and device grant
 
@@ -730,6 +819,8 @@ not documented here.
 | `PIPESHUB_RECORD_CACHE_BYTES` | bytes per worker, capped at 512 MiB; `0` turns the cache off (`redis` too) | 512 MiB |
 | `GREP_THREADS` | threads per search, capped at half the container's CPUs | half the CPUs |
 | `PIPESHUB_AGENT_MAX_TURN_OUTPUT_CHARS` | characters, `0` removes the limit | `1000000` |
+| `PIPESHUB_AGENT_MAX_TURNS` | turns, `1` to `200` | `15` |
+| `PIPESHUB_AGENT_MAX_TURNS_DEEP_RESEARCH` | turns, `1` to `200` | `30` |
 
 `direct` calls model providers without the LangChain layer. A provider with no direct
 transport, or with credentials it cannot use, falls back to LangChain for that turn
@@ -758,6 +849,14 @@ CPU for answering, and defaults to that cap.
 3600-second signing lifetime so a URL handed out at the end of its cached life still has
 time left to use. A value that is not a number falls back to the default rather than
 failing to start.
+
+`PIPESHUB_AGENT_MAX_TURNS` and `PIPESHUB_AGENT_MAX_TURNS_DEEP_RESEARCH` cap the model turns one agent chat
+takes before it must answer (deep research uses the second). Raise them for long tasks such
+as coding work; each turn is a model call. They are read on every request, a value above 200
+is lowered to 200, and a value that is not a whole number of at least 1 is ignored (logged
+once) in favour of the default. They apply to the classic chat path only: a run on the agent
+harness keeps the turn budget of its policy (`budgets.maxTurns`, 15 in the release), which
+these settings do not change.
 
 `PIPESHUB_AGENT_MAX_TURN_OUTPUT_CHARS` is a safety net for a model that never stops
 writing, most often one stuck repeating itself inside a tool call on a gateway or local
@@ -893,10 +992,49 @@ PipesHub starts and indexes documents **without** outbound internet when models 
 already cached locally. The default **slim** image downloads the embedding model
 on first use, so leave `HF_HUB_OFFLINE` unset there. Set `HF_HUB_OFFLINE=1` only
 on air-gapped hosts that already have the models (or use the full `latest` image).
+
+In a **Private AI mode** (`PIPESHUB_AI_MODE` set to `cpu`, `gpu_small` or `gpu_large`) the container turns
+the model hub clients offline itself and never downloads a model at run time. This is a setting of the whole
+install: it follows `PIPESHUB_AI_MODE` (what `install.sh --ai-mode` saves), not the mode an admin picks for an
+organization in the settings, because every organization shares the same model processes. An install without
+`PIPESHUB_AI_MODE` keeps downloading models on first use.
+
+`install.sh` fetches the models before it starts the stack (any Private mode, `--model-url` included). A re-run
+whose volume already holds them downloads nothing; if the fetch fails, the install stops before anything starts
+and prints the command below. To fetch the embedder, the reranker and Docling's layout and table models into the
+model volume by hand, where huggingface.co is reachable:
+
+```bash
+docker compose -p <project> run --rm --no-deps --entrypoint /usr/local/bin/docker-entrypoint.sh \
+  -e HF_HUB_OFFLINE= -e TRANSFORMERS_OFFLINE= pipeshub-ai sh -c 'cd /app/python && python -m app.ai_mode.prefetch'
+```
+
+Both also fetch or check the embedding model the install will use when it is not the pinned one: the saved embedding model when the bundled server runs it. With none saved the app uses `BAAI/bge-m3` in a Private mode, which is already in the pinned set, so nothing extra is fetched. Settings that cannot be read count as none saved on a new install, before its stack has first started (the installer passes `-e PIPESHUB_PREFETCH_NEW_INSTALL=true`), and where no stack exists (a CI job or an image build, which pass nothing). On an existing install (`-e PIPESHUB_PREFETCH_NEW_INSTALL=false`) whose settings store is not running, both fetch or check the rest and exit 2: the saved embedding model was not checked, and the installer says so and goes on. `python -m app.ai_mode.prefetch --check` lists what is missing. On an air-gapped host, run the fetch on a
+connected machine with `HF_HOME` set to an empty folder and copy that folder into the `<project>_pipeshub_hf_cache` volume; the installer's check then finds the models and
+downloads nothing. A missing model fails its component with an `ai_mode.model_missing` log line that names the
+command.
+
 **Cloud LLMs** (Gemini, OpenAI,
 Anthropic, …) and **external connectors** (Google, Slack, Microsoft, …) require
 the **`pipeshub-ai` container** to reach the public internet — not just your
 browser or host shell.
+
+### Docling PDF models
+
+The image carries the two models Docling's PDF pipeline loads (layout and table structure, both table modes) in
+`/opt/pipeshub/docling-models`, so the first PDF parse makes no Hugging Face request and works with no route out.
+Settings, none needed by default:
+
+- `PIPESHUB_DOCLING_MODELS_DIR`: another directory with the same layout, or `off` to read the Hugging Face cache
+  as before. A named directory is checked against the pinned hashes once per process.
+- `DOCLING_ARTIFACTS_PATH` (Docling's own setting) takes precedence over both.
+- `python -m app.modules.parsers.pdf.docling_models verify [DIR]` checks a directory against the pinned hashes and
+  downloads nothing (with no `DIR` it checks the configured or default one). To fill the Hugging Face cache for an
+  install that does not use the image's copy, run `python -m app.modules.parsers.pdf.docling_models` with no
+  subcommand, with `PIPESHUB_DOCLING_MODELS_DIR=off` set.
+- The log line `docling.models.source`, written when a process parses its first PDF (a process that parses none writes nothing), says where it reads the models: `image`, `operator` or `hub`
+  (with a `reason`). If Docling rejects the directory, the process logs an error and fetches the models from the
+  Hub instead of falling back to another parser.
 
 ### Symptoms
 

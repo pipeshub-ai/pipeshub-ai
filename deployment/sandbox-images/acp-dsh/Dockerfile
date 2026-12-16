@@ -1,5 +1,5 @@
 # Engine sandbox image for DeepSeek Harness's ACP server (`dsh --profile acp`, ACP-driver, WP-105, C2.43): DeepSeek's
-# unmodified npm release (@deepseek-ai/dsh, MIT) with the exact dependency tree of engine/package-lock.json (some 650
+# unmodified npm release (@deepseek-ai/dsh, MIT) with the exact dependency tree of engine/package-lock.json (some 600
 # packages, every one integrity-pinned in the lock; npm ci without install scripts), its entry point lib/bin.js pinned
 # by digest, run by the sandbox broker (P5.1) as uid 1000 with a read-only root, no capabilities and no network but the
 # egress proxy. Build with build.sh (engine-build.sh), which verifies the registry tarball and its bin.js against

@@ -16,7 +16,7 @@ AUTO_INDEX_OFF with no reason too, and must stay so.
 Arango enforces the records schema strictly, so its run also proves every field
 the resume writes is declared there.
 
-  docker compose -f deployment/docker-compose/docker-compose.integration.graph-db.yml \
+  docker compose -f deployment/docker-compose/integration/docker-compose.integration.graph-db.yml \
     up -d --wait neo4j-graph-it arango-graph-it
   cd backend/python && pytest tests/integration/test_connector_resume_requeue_e2e.py -m integration
 
@@ -29,7 +29,7 @@ import logging
 import os
 import uuid
 from typing import TYPE_CHECKING
-from unittest.mock import MagicMock, patch
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
@@ -56,6 +56,7 @@ from tests.integration.real_graph import (
     connect_arango,
     connect_neo4j,
 )
+from tests.support.in_memory_config import InMemoryConfigService
 
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator
@@ -197,7 +198,7 @@ async def test_pause_and_resume_requeue_only_what_the_pause_parked(graph: IGraph
             CollectionNames.ORG_APP_RELATION.value,
         )
 
-        processor = DataSourceEntitiesProcessor(logger, GraphDataStore(logger, graph), MagicMock())
+        processor = DataSourceEntitiesProcessor(logger, GraphDataStore(logger, graph), InMemoryConfigService())
         processor.org_id = ORG_ID
         processor.messaging_producer = _RecordingProducer()
         names = ["queued-1", "queued-2", "in-flight", "manual-only", "failed", "trashed", "refused"]
@@ -230,6 +231,7 @@ async def test_pause_and_resume_requeue_only_what_the_pause_parked(graph: IGraph
         producer = _RecordingProducer()
         container = MagicMock()
         container.messaging_producer = producer
+        container.config_service.return_value.get_config = AsyncMock(return_value={})  # manual indexing off
         service = EntityEventService(logger, graph, container)
 
         await _set_active(graph, connector_id, False)

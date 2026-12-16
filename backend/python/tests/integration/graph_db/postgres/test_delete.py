@@ -39,10 +39,11 @@ def attach(f: str, t: str) -> dict:
     return {"from_id": f, "from_collection": "records", "to_id": t, "to_collection": "records", "relationshipType": "ATTACHMENT"}
 
 
-NO_ORG = {"delete_connector_instance": ("c", "o"), "delete_record": ("r", "u", "o"), "delete_record_by_external_id": ("c", "e", "u"), "unlink_nodes_missed_by_full_sync": ("c", {}),
-          "_direct_attachment_ids": ("r", "o", None), "_attachments_to_delete": ("r", "o", None), "_collect_connector_entities": ("c",),
-          "_refuse_without_delete_role": ("r", {}, "u", None), "_node_fields_by_id": ("records", ["a"], ("f",)), "_delete_all_edges_for_nodes": ("", ["records/a"], ["nodeRelations"]),
-          "sweep_deleted_connector_writes": ("c",)}
+NO_ORG = {"delete_connector_instance": ("c", "o"), "delete_record": ("r", "u", "o"), "delete_record_by_external_id": ("c", "e", "u"), "delete_edges_of_nodes": (["records/a"], ["nodeRelations"]),
+          "_direct_attachment_ids": ("r", "o", None), "_attachments_to_delete": ("r", "o", None), "collect_connector_entities": ("c",),
+          "_refuse_without_delete_role": ("r", {}, "u", None), "delete_org_data_page": ("o", 1), "count_org_nodes": ("o",), "_delete_all_edges_for_nodes": ("", ["records/a"], ["nodeRelations"]),
+          "sweep_deleted_connector_writes": ("c",),
+          "delete_dangling_edges": {"after": None, "limit": 1, "older_than_ms": 0, "dry_run": True}}  # keyword-only
 METHODS = {n for n, f in vars(DeleteMixin).items() if not n.startswith("__") and callable(f)} - {"_drows"}
 
 
@@ -52,10 +53,12 @@ def test_every_public_method_of_the_module_is_in_the_no_org_cases() -> None:
 
 @pytest.mark.parametrize("name", sorted(NO_ORG))
 async def test_no_org_is_an_error_even_where_a_failed_delete_answers_a_dictionary(pg_provider, name: str) -> None:
+    a = NO_ORG[name]
+    args, kwargs = ((), a) if isinstance(a, dict) else (a, {})
     with pytest.raises(MissingOrgContext):
-        await getattr(pg_provider, name)(*NO_ORG[name])
+        await getattr(pg_provider, name)(*args, **kwargs)
     with org_context.system("test.no-org"), pytest.raises((SystemContextNotAllowed, MissingOrgContext)):
-        await getattr(pg_provider, name)(*NO_ORG[name])
+        await getattr(pg_provider, name)(*args, **kwargs)
 
 
 async def test_a_record_of_another_org_is_reported_like_a_missing_one(pg_db) -> None:
@@ -135,6 +138,18 @@ async def test_a_role_given_through_a_group_counts_and_a_connector_s_own_delete_
     assert (await p.delete_record("g1", "ext-m", p.org))["success"]
     assert (await p.delete_record("g2", "ext-m", p.org))["code"] == 403
     assert (await p.delete_record("g2", "ext-m", p.org, soft_delete=True, delete_source=DeleteSource.CONNECTOR))["success"]
+
+
+@pytest.mark.parametrize("member", ["groups", "roles", "teams"])
+async def test_a_group_that_no_longer_exists_gives_no_deleting_role(pg_db, member: str) -> None:
+    """The user is a member of ``gone`` (no node: its edges outlived it) whose OWNER grant on the record is still stored. As the access check, it grants nothing."""
+    p = bound(pg_db)
+    await p.batch_upsert_nodes([rec(p.org, "g1")], "records")
+    await p.batch_upsert_nodes([{"_key": "k-m", "userId": "ext-m", "orgId": p.org}], "users")
+    await p.batch_create_edges([{"from_id": "k-m", "from_collection": "users", "to_id": "gone", "to_collection": member, "type": "USER", "role": "READER"},
+                                {"from_id": "gone", "from_collection": member, "to_id": "g1", "to_collection": "records", "type": "GROUP", "role": "OWNER"}], "permission")
+    assert (await p.delete_record("g1", "ext-m", p.org))["code"] == 403
+    assert (await p.get_document("g1", "records")).get("isDeleted") is not True
 
 
 async def test_a_belongs_to_edge_to_a_group_is_not_membership_for_a_deleting_role(pg_db) -> None:

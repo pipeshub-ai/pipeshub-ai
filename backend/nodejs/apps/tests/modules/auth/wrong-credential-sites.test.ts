@@ -6,7 +6,9 @@ import path from 'path';
 // request submitted (a code, a password, a CAPTCHA, an identity-provider
 // token), wrong, expired or already used, is a WrongCredentialError
 // (bad_request); the request's own session or token refused is an
-// UnauthorizedError (auth_expired). Keyed on the messages, not on lines, so a
+// UnauthorizedError (auth_expired). A form field checked on a route the caller
+// is already signed in to is a BadRequestError: the bearer is fine, so a 401
+// would read as the session ending. Keyed on the messages, not on lines, so a
 // new throw of the same message, or a reformat, is still checked.
 
 const SOURCES = [
@@ -24,10 +26,11 @@ const SUBMITTED_CREDENTIAL = [
   'GOOGLE_SIGN_IN_FAILED',
   'WRONG_ACCOUNT',
   "'Invalid CAPTCHA verification.",
-  "'Current password is incorrect.'",
   `"This Microsoft account doesn't match`,
   "'Your Microsoft sign-in expired.",
 ];
+
+const SIGNED_IN_FIELD = ["'Current password is incorrect.'"];
 
 const OWN_SESSION = [
   'SESSION_NO_LONGER_VALID',
@@ -74,6 +77,14 @@ describe('auth 401 sites: a submitted credential vs the request’s own session 
       const types = carrying(message);
       expect(types, 'thrown at least once').to.include('WrongCredentialError');
       expect(types).to.not.include('UnauthorizedError');
+    });
+  }
+
+  for (const message of SIGNED_IN_FIELD) {
+    it(`${message} is thrown only as a BadRequestError`, () => {
+      const types = carrying(message);
+      expect(types, 'thrown at least once').to.not.be.empty;
+      expect(types.filter((type) => type !== 'BadRequestError')).to.deep.equal([]);
     });
   }
 

@@ -1,6 +1,7 @@
 """Tests for the LocalKB connector, KB service, Knowledge Hub service, and migration service."""
 
 import uuid
+from collections.abc import Iterator
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
@@ -21,6 +22,7 @@ from app.connectors.sources.localKB.handlers.kb_service import (
 from app.connectors.sources.localKB.handlers.knowledge_hub_service import (
     KnowledgeHubService,
 )
+from app.core.org_context import for_org
 from app.models.entities import FileRecord, RecordType
 from fastapi import HTTPException
 
@@ -28,6 +30,13 @@ from fastapi import HTTPException
 # ---------------------------------------------------------------------------
 # Helpers
 # ---------------------------------------------------------------------------
+
+@pytest.fixture(autouse=True)
+def _bound_org() -> Iterator[None]:
+    # As in a request: the knowledge-base service reads users in the org the request is bound to.
+    with for_org("org1", job="unit"):
+        yield
+
 
 def _make_connector():
     """Build a KnowledgeBaseConnector with all dependencies mocked."""

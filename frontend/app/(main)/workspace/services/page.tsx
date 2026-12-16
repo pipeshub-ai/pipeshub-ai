@@ -1,5 +1,6 @@
 'use client';
 
+import { ServicesSkeleton } from '@/app/(main)/workspace/components/settings-skeletons';
 import React, { useEffect, useCallback, useState, useMemo, useRef } from 'react';
 import { useRouter } from 'next/navigation';
 import { useTranslation } from 'react-i18next';
@@ -13,7 +14,6 @@ import {
   Button,
 } from '@radix-ui/themes';
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
-import { LottieLoader } from '@/app/components/ui/lottie-loader';
 import { useToastStore } from '@/lib/store/toast-store';
 import { useUserStore, selectIsAdmin, selectIsProfileInitialized } from '@/lib/store/user-store';
 import {
@@ -24,7 +24,7 @@ import {
   type ServiceStatus,
   type AppServices,
 } from '@/lib/store/services-health-store';
-import { apiClient } from '@/lib/api';
+import { apiClient, toastApiFailure } from '@/lib/api';
 import { HealthWarnings, readHealthWarnings } from './health-warnings';
 import { VectorDbMemoryWarning } from './vector-db-memory';
 import { getVectorDbMemoryReport, type VectorDbMemoryReport } from './api';
@@ -188,6 +188,7 @@ export default function ServicesPage() {
   const [isRefreshing, setIsRefreshing] = useState(false);
   const [localInfra, setLocalInfra] = useState(infraServices);
   const [localApp, setLocalApp] = useState(appServices);
+  const [extraApp, setExtraApp] = useState<Record<string, ServiceStatus> | null>(null);
   const [localServiceNames, setLocalServiceNames] = useState<Record<string, string> | null>(null);
   const [localDeployment, setLocalDeployment] = useState<Deployment | null>(null);
   const [localLastChecked, setLocalLastChecked] = useState(lastChecked);
@@ -196,12 +197,18 @@ export default function ServicesPage() {
   const [vectorDbMemory, setVectorDbMemory] = useState<VectorDbMemoryReport | null>(null);
   // Each refresh starts a new memory request; only the latest may set the state.
   const memoryRequest = useRef(0);
+  const extraRequest = useRef(0);
 
   const infraServiceList = useMemo(
     () => buildInfraServices(localDeployment, localInfra, t),
     [localDeployment, localInfra, t],
   );
-  const appServiceList = useMemo(() => buildAppServices(t, localApp), [t, localApp]);
+  // Each answer stands alone: the main services stay authoritative for their own keys.
+  const appStatuses = useMemo<AppServices | null>(
+    () => (localApp || extraApp ? ({ ...extraApp, ...localApp } as AppServices) : null),
+    [localApp, extraApp],
+  );
+  const appServiceList = useMemo(() => buildAppServices(t, appStatuses), [t, appStatuses]);
 
   useEffect(() => {
     if (isProfileInitialized && isAdmin === false) {
@@ -217,8 +224,23 @@ export default function ServicesPage() {
     if (request === memoryRequest.current) setVectorDbMemory(report);
   }, []);
 
+  // Added checks for an admin: kept apart from the health store the app's gates read, and
+  // never waited on by the main rows.
+  const fetchExtraServices = useCallback(async () => {
+    const request = ++extraRequest.current;
+    let services: Record<string, ServiceStatus> | null = null;
+    try {
+      const { data } = await apiClient.get('/api/v1/health/services/extra', { suppressErrorToast: true });
+      services = data?.services ?? null;
+    } catch {
+      services = null;
+    }
+    if (request === extraRequest.current) setExtraApp(services);
+  }, []);
+
   const fetchHealth = useCallback(async (showToast = false) => {
     void fetchVectorDbMemory();
+    void fetchExtraServices();
     try {
       const [infraResp, servicesResp] = await Promise.allSettled([
         apiClient.get('/api/v1/health', { suppressErrorToast: true }),
@@ -236,22 +258,25 @@ export default function ServicesPage() {
       setLocalWarnings(readHealthWarnings(infraData?.warnings));
       setLocalLastChecked(Date.now());
 
-      if (showToast) {
+      // Either health route answers 200 even when services are down, so a rejection means the
+      // check itself failed. Both calls are quiet: say why, not that services are unhealthy.
+      const failedCheck = [infraResp, servicesResp].find((r) => r.status === 'rejected');
+      if (showToast && failedCheck?.status === 'rejected') {
+        toastApiFailure(failedCheck.reason, t('workspace.services.fetchFailed'));
+      } else if (showToast) {
         const allHealthy = infraData?.status === 'healthy' && servicesData?.status === 'healthy';
         addToast({
           variant: allHealthy ? 'success' : 'warning',
           title: allHealthy ? t('workspace.services.allHealthy') : t('workspace.services.someUnhealthy'),
         });
       }
-    } catch {
-      if (showToast) {
-        addToast({ variant: 'error', title: t('workspace.services.fetchFailed') });
-      }
+    } catch (err: unknown) {
+      if (showToast) toastApiFailure(err, t('workspace.services.fetchFailed'));
     } finally {
       setIsLoading(false);
       setIsRefreshing(false);
     }
-  }, [addToast, t, fetchVectorDbMemory]);
+  }, [addToast, t, fetchVectorDbMemory, fetchExtraServices]);
 
   useEffect(() => {
     if (!isProfileInitialized || isAdmin === false) return;
@@ -269,9 +294,7 @@ export default function ServicesPage() {
 
   if (isLoading) {
     return (
-      <Flex align="center" justify="center" style={{ height: '100%', width: '100%' }}>
-        <LottieLoader variant="loader" size={48} showLabel label={t('workspace.services.loading')} />
-      </Flex>
+      <ServicesSkeleton label={t('workspace.services.loading')} />
     );
   }
 
@@ -391,7 +414,7 @@ export default function ServicesPage() {
               <ServiceRow
                 key={meta.key}
                 meta={meta}
-                status={localApp?.[meta.key as keyof typeof localApp]}
+                status={appStatuses?.[meta.key]}
               />
             ))}
             <AgentHarnessHealthRow health={agentHarness} />

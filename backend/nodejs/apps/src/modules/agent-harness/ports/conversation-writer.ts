@@ -17,6 +17,8 @@ export interface UserTurn {
   senderId?: string;
   /** The /command `query` was expanded from (SLASH1); a regenerate asks the same text again. */
   command?: RunCommand;
+  /** Fields the host of a pinned turn stores on its question (`TurnRowFields.question`); never the harness's own. */
+  hostFields?: Record<string, unknown>;
 }
 
 export type ConversationStatus = 'Complete' | 'Failed';
@@ -72,6 +74,7 @@ export interface ConversationWriter<Tx = unknown> {
    * Whether `answerId` is an answer of this conversation in this org. Asked
    * before anything about the conversation's runs, so an id from elsewhere is
    * not found rather than told the conversation's state (QA-26).
+   * The error row a failed run left in its place is an answer too.
    */
   hasAnswer(ref: ConversationRef, answerId: string, tx: Tx): Promise<boolean>;
 
@@ -81,6 +84,7 @@ export interface ConversationWriter<Tx = unknown> {
    * returns the question as stored, to be asked again. Null otherwise; nothing
    * is removed. Not an accounted harness write, so the next import realigns
    * the journal's history to the conversation (MG-2c).
+   * That answer may be the error row a failed run left in its place.
    */
   retractLastAnswer(
     ref: ConversationRef,

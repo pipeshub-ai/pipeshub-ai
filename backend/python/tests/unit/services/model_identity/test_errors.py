@@ -94,6 +94,29 @@ class TestClassifyGatewayError:
     def test_other_errors_are_not_policy(self, status, body) -> None:
         assert classify_gateway_error(status, body) is None
 
+    @pytest.mark.parametrize(
+        "message",
+        [
+            "max_tokens exceeds the model's max budget of 32000 tokens",
+            "the thinking budget is over budget for this model",
+        ],
+    )
+    def test_invalid_request_that_mentions_a_budget_is_not_a_refusal(self, message) -> None:
+        body = {"error": {"message": message, "type": "invalid_request_error"}}
+        assert classify_gateway_error(400, body) is None
+
+    @pytest.mark.parametrize("status", [402, 422])
+    def test_a_gateways_in_call_budget_refusal_with_the_generic_type_is_a_refusal(self, status) -> None:
+        body = {"error": {"message": "Budget has been exceeded! Current cost: 2.0, Max budget: 1.0", "type": "invalid_request_error"}}
+        assert classify_gateway_error(status, body).kind is GatewayPolicyKind.BUDGET
+
+    def test_a_google_invalid_argument_that_mentions_a_budget_is_not_a_refusal(self) -> None:
+        body = {"error": {"code": 400, "message": "thinking budget exceeds the max budget of 24576", "status": "INVALID_ARGUMENT"}}
+        assert classify_gateway_error(400, body) is None
+
+    def test_budget_phrase_without_a_type_is_still_a_refusal(self) -> None:
+        assert classify_gateway_error(400, {"error": {"message": "Budget has been exceeded"}}).kind is GatewayPolicyKind.BUDGET
+
     def test_accepts_json_text_python_repr_and_bytes(self) -> None:
         assert classify_gateway_error(400, json.dumps(BUDGET_BODY)).kind is GatewayPolicyKind.BUDGET
         assert classify_gateway_error(400, repr(BUDGET_BODY)).kind is GatewayPolicyKind.BUDGET

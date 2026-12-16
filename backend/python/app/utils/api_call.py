@@ -1,6 +1,11 @@
+import asyncio
+import hashlib
 import json
+from collections.abc import AsyncIterator, Awaitable, Callable, Mapping
 
 import aiohttp  # type: ignore
+from fastapi.responses import Response, StreamingResponse
+from starlette.types import Receive, Scope, Send
 from tenacity import (  # type: ignore
     retry,
     retry_if_exception,
@@ -9,10 +14,15 @@ from tenacity import (  # type: ignore
 )
 
 from app.config.constants.http_status_code import HttpStatusCode
-from app.connectors.core.base.error.stream_errors import SOURCE_REFUSAL_HEADER
+from app.connectors.core.base.error.stream_errors import (
+    SOURCE_PAUSED_SCOPE_CONNECTOR,
+    SOURCE_PAUSED_SCOPE_HEADER,
+    SOURCE_REFUSAL_HEADER,
+)
 from app.exceptions.non_retryable import NonRetryableError
 from app.services.base_client import parse_retry_after
 from app.utils.request_context import inject_request_headers
+from app.utils.spool import BodySink, SpoolBodyTooLarge, SpoolFull, SpoolHandle
 
 # 4xx responses that *are* worth retrying — caller may be rate-limited
 # (429) or the upstream timed out servicing the request (408). Every
@@ -36,17 +46,85 @@ class ResponseTooLargeError(NonRetryableError):
 _LIMITED_READ_CHUNK = 1024 * 1024
 
 
-async def read_limited(response: aiohttp.ClientResponse, max_bytes: int) -> bytes:
-    """*response*'s body, stopping with ResponseTooLargeError once it passes *max_bytes*."""
+class ContentMismatchError(Exception):
+    """A download whose body is not what its sender declared (short, damaged, or another file): it is never parsed or indexed, and never retried."""
+
+
+def _declared_digest(headers: Mapping[str, str]) -> str | None:
+    """The sha-256 the sender says the body hashes to (``X-Content-SHA256``), or None when it said nothing."""
+    digest = (headers.get("X-Content-SHA256") or "").strip().lower()
+    return digest or None
+
+
+def _check_body(headers: Mapping[str, str], total: int, hashed: object, digest: str | None) -> None:
+    """The body's length is the declared one and its sha-256 is the sender's, else ``ContentMismatchError``. Whatever a proxy or a middleware did to the
+    stream, a body cut short or changed never gets past here."""
+    declared = _decoded_length(headers)
+    if declared is not None and declared != total:
+        raise ContentMismatchError(f"the body is {total} bytes, not the {declared} its sender declared")
+    if digest is not None and hashed.hexdigest() != digest:  # type: ignore[attr-defined]
+        raise ContentMismatchError(f"the body is not what its sender said (sha-256 {hashed.hexdigest()[:12]}, expected {digest[:12]})")  # type: ignore[attr-defined]
+
+
+async def read_limited(response: aiohttp.ClientResponse, max_bytes: int | None, digest: str | None = None) -> bytes:
+    """*response*'s body, stopping with ResponseTooLargeError once it passes *max_bytes* (None: no limit).
+
+    With *digest* (the sender's sha-256) the body is hashed as it arrives, off the event loop, and checked with its length at the end."""
     length = response.headers.get("Content-Length")
-    if length is not None and length.isdigit() and int(length) > max_bytes:
+    if max_bytes is not None and length is not None and length.isdigit() and int(length) > max_bytes:
         raise ResponseTooLargeError(max_bytes)
     body = bytearray()
+    hashed = hashlib.sha256()
     async for chunk in response.content.iter_chunked(_LIMITED_READ_CHUNK):
         body.extend(chunk)
-        if len(body) > max_bytes:
+        if max_bytes is not None and len(body) > max_bytes:
             raise ResponseTooLargeError(max_bytes)
+        if digest is not None:
+            await asyncio.to_thread(hashed.update, chunk)
+    if digest is not None:
+        _check_body(response.headers, len(body), hashed, digest)
     return bytes(body)
+
+
+async def _read_spooled(
+    response: aiohttp.ClientResponse, max_bytes: int | None, size_hint: int | None, digest: str | None = None
+) -> object:
+    """The body as bytes below the spool threshold, else a ``SpoolHandle`` of the file it was written to.
+
+    aiohttp raises ``ClientPayloadError`` when the body ends short of its Content-Length; the file is removed
+    then and the error passes on unchanged (the record's delivery is retried by its consumer)."""
+    declared = _decoded_length(response.headers)
+    if max_bytes is not None and declared is not None and declared > max_bytes:
+        raise ResponseTooLargeError(max_bytes)
+    sink = BodySink(size_hint=size_hint)
+    hashed = hashlib.sha256()
+    try:
+        await sink.begin(declared)
+        total = 0
+        async for chunk in response.content.iter_chunked(_LIMITED_READ_CHUNK):
+            total += len(chunk)
+            if max_bytes is not None and total > max_bytes:
+                raise ResponseTooLargeError(max_bytes)
+            if digest is not None:
+                await asyncio.to_thread(hashed.update, chunk)
+            await sink.write(chunk)
+        if declared is not None and total != declared:
+            raise aiohttp.ClientPayloadError(f"The body ended after {total} of {declared} bytes")
+        if digest is not None:
+            _check_body(response.headers, total, hashed, digest)
+        return sink.finish()
+    finally:
+        sink.discard()
+
+
+def _decoded_length(headers: Mapping[str, str]) -> int | None:
+    """Content-Length as the length of the body aiohttp hands over, or None when they differ: with a
+    Content-Encoding (a proxy that compresses) aiohttp decodes the body, and the header counts the encoded bytes."""
+    encoding = (headers.get("Content-Encoding") or "").strip().lower()
+    if encoding not in ("", "identity"):
+        return None
+    length = headers.get("Content-Length")
+    return int(length) if length is not None and length.isdigit() else None
 
 
 class ApiCallError(Exception):
@@ -59,6 +137,8 @@ class ApiCallError(Exception):
     ``retry_after_seconds`` when the response said how long to wait.
     ``source_reason`` is set when the answer relayed the source's own refusal
     (``SOURCE_REFUSAL_HEADER``): its detail, written for people.
+    ``connector_paused`` is set when the answer said the wait holds for the
+    whole connector (``SOURCE_PAUSED_SCOPE_HEADER``), not this item alone.
     """
 
     def __init__(
@@ -67,11 +147,14 @@ class ApiCallError(Exception):
         status_code: int | None = None,
         retry_after_seconds: float | None = None,
         source_reason: str | None = None,
+        *,
+        connector_paused: bool = False,
     ) -> None:
         super().__init__(message)
         self.status_code = status_code
         self.retry_after_seconds = retry_after_seconds
         self.source_reason = source_reason
+        self.connector_paused = connector_paused
 
 
 def _source_reason(headers: object, body: str) -> str | None:
@@ -85,11 +168,15 @@ def _source_reason(headers: object, body: str) -> str | None:
     return detail if isinstance(detail, str) and detail.strip() else None
 
 
+def _connector_paused(headers: object) -> bool:
+    return hasattr(headers, "get") and headers.get(SOURCE_PAUSED_SCOPE_HEADER) == SOURCE_PAUSED_SCOPE_CONNECTOR
+
+
 def _should_retry(exc: BaseException) -> bool:
     # A truncated/half-written chunked response is an upstream application
     # bug, not a transient transport error — retrying it just multiplies
     # log spam and delays the real failure surfacing to the caller.
-    if isinstance(exc, aiohttp.ClientPayloadError):
+    if isinstance(exc, (aiohttp.ClientPayloadError, ContentMismatchError)):
         return False
     if isinstance(exc, ApiCallError):
         status = exc.status_code
@@ -118,17 +205,43 @@ def _should_retry(exc: BaseException) -> bool:
     wait=wait_exponential(multiplier=1, min=4, max=_MAX_RETRY_WAIT_SECONDS),
     retry=retry_if_exception(_should_retry),
 )
-async def make_api_call(route: str, token: str, *, max_bytes: int | None = None) -> dict:
+async def make_api_call(
+    route: str, token: str, *, max_bytes: int | None = None, spool_body: bool = False, size_hint: int | None = None,
+    raw_body: bool = False,
+) -> dict:
     """
     Make an API call with the JWT token.
 
     Args:
         route (str): The route to send the request to
         token (str): The JWT token to use for authentication
+        max_bytes: refuse a body larger than this (checked against Content-Length first)
+        spool_body: a non-JSON body at or above the spool threshold is written to a spool file as it arrives and
+            ``data`` is its ``SpoolHandle`` (the caller releases it); below it ``data`` is ``bytes`` as ever.
+            A partial file is removed on every failure, including a stream cut short.
+        raw_body: the body is the file's own bytes whatever its content type: a file served as ``application/json`` is
+            not decoded (decoding drops its line breaks, key order and comments).
 
     Returns:
         dict: The response from the API
     """
+    # The file is the caller's only once this returns. An error or a cancel while the response and the session close
+    # comes after the body was read, so what was read is released here.
+    held: list[SpoolHandle] = []
+    try:
+        return await _call_once(
+            route, token, max_bytes, spool_body=spool_body, size_hint=size_hint, held=held, raw_body=raw_body,
+        )
+    except BaseException:
+        for handle in held:
+            handle.release()
+        raise
+
+
+async def _call_once(
+    route: str, token: str, max_bytes: int | None, *, spool_body: bool, size_hint: int | None, held: list[SpoolHandle],
+    raw_body: bool = False,
+) -> dict:
     try:
         async with aiohttp.ClientSession() as session:
             url = route
@@ -142,27 +255,39 @@ async def make_api_call(route: str, token: str, *, max_bytes: int | None = None)
             async with session.get(url, headers=headers) as response:
                 # Check status code FIRST - before reading content
                 if response.status != HttpStatusCode.SUCCESS.value:
+                    if response.status == HttpStatusCode.PAYLOAD_TOO_LARGE.value and max_bytes is not None:
+                        # The connectors service refused a capped type before relaying it.
+                        raise ResponseTooLargeError(max_bytes)
                     error_text = await response.text()
                     raise ApiCallError(
                         f"API call to {url} failed with status {response.status}: {error_text}",
                         status_code=response.status,
                         retry_after_seconds=parse_retry_after(response.headers.get("Retry-After")),
                         source_reason=_source_reason(response.headers, error_text),
+                        connector_paused=_connector_paused(response.headers),
                     )
 
                 content_type = response.headers.get("Content-Type", "").lower()
+                is_json = "application/json" in content_type and not raw_body
+                digest = _declared_digest(response.headers)  # said by a sender that knows what the body must be (a stored file): checked as it is read
 
-                if max_bytes is not None:
-                    # Held to a size: the body is read in chunks and refused once it passes it.
-                    body = await read_limited(response, max_bytes)
-                    if "application/json" in content_type:
+                if spool_body and not is_json:
+                    data = await _read_spooled(response, max_bytes, size_hint, digest)
+                    if isinstance(data, SpoolHandle):
+                        held.append(data)
+                    return {"is_json": False, "data": data}
+
+                if max_bytes is not None or digest is not None:
+                    # Held to a size, or to what its sender says it hashes to: the body is read in chunks, refused once it passes the size, and checked.
+                    body = await read_limited(response, max_bytes, digest)
+                    if is_json:
                         try:
                             return {"is_json": True, "data": json.loads(body)}
                         except ValueError:
                             pass
                     return {"is_json": False, "data": body}
 
-                if response.status == HttpStatusCode.SUCCESS.value and "application/json" in content_type:
+                if response.status == HttpStatusCode.SUCCESS.value and is_json:
                     try:
                         data = await response.json()
                         return {"is_json": True, "data": data}
@@ -179,8 +304,135 @@ async def make_api_call(route: str, token: str, *, max_bytes: int | None = None)
         # logs the original parser error (e.g. TransferEncodingError) with
         # its traceback intact.
         raise
-    except (ApiCallError, ResponseTooLargeError):
+    except (ApiCallError, ResponseTooLargeError, SpoolFull, SpoolBodyTooLarge, ContentMismatchError):
         # Re-raise unwrapped; the generic handler below would hide status_code or the size refusal.
         raise
     except Exception as e:
         raise ApiCallError(f"Failed to make API call to {route}: {e}") from e
+
+
+_RELAY_CHUNK = 1024 * 1024
+# The body of a relayed file is paced by the downstream client (Starlette waits for each send), so no total limit
+# applies to it: only the upstream may be held to account, for a connect that does not finish and a read that stalls.
+# The same limits as the storage reads in app/services/storage_documents.py.
+_RELAY_SOCK_CONNECT_S = 10.0
+# The whole connection phase (name resolution, a pooled connection, the socket): with no total, nothing else bounds it.
+_RELAY_CONNECT_S = 30.0
+_RELAY_SOCK_READ_S = 60.0
+# The answers read whole (an error body, the legacy JSON shape): each chunk resets the read stall, so they get an
+# overall limit, the 300 s the session's total used to give them. The streamed body has none: the client paces it.
+_RELAY_BUFFERED_READ_S = 300.0
+
+
+async def relay_stored_file(
+    route: str,
+    token: str,
+    *,
+    media_type: str,
+    headers: Mapping[str, str] | None = None,
+    max_bytes: int | None = None,
+) -> Response | StreamingResponse:
+    """GET *route* and hand its body on in chunks, never holding the whole file.
+
+    A capped type is refused against Content-Length before the first byte is relayed. Once headers are sent a
+    status cannot change, so a body that ends short of its Content-Length (or passes the cap) is cut by raising
+    in the stream: the caller's connection ends short and its client sees a payload error, a retryable download
+    failure, never a complete-looking truncated file. A JSON answer (the legacy ``{"data": [...]}`` shape) is
+    still read whole.
+    """
+    session = aiohttp.ClientSession(
+        timeout=aiohttp.ClientTimeout(
+            total=None, connect=_RELAY_CONNECT_S, sock_connect=_RELAY_SOCK_CONNECT_S, sock_read=_RELAY_SOCK_READ_S,
+        )
+    )
+    response: aiohttp.ClientResponse | None = None
+    try:
+        response = await session.get(
+            route,
+            headers=inject_request_headers({"Authorization": f"Bearer {token}", "Content-Type": "application/json"}),
+        )
+        if response.status != HttpStatusCode.SUCCESS.value:
+            async with asyncio.timeout(_RELAY_BUFFERED_READ_S):
+                error_text = await response.text()
+            raise ApiCallError(
+                f"API call to {route} failed with status {response.status}: {error_text}",
+                status_code=response.status,
+                retry_after_seconds=parse_retry_after(response.headers.get("Retry-After")),
+                source_reason=_source_reason(response.headers, error_text),
+                connector_paused=_connector_paused(response.headers),
+            )
+        declared = _decoded_length(response.headers)
+        if max_bytes is not None and declared is not None and declared > max_bytes:
+            raise ResponseTooLargeError(max_bytes)
+        if "application/json" in response.headers.get("Content-Type", "").lower():
+            # The legacy shape is read whole, so a capped type is held to its cap here too (a chunked answer has no length).
+            async with asyncio.timeout(_RELAY_BUFFERED_READ_S):
+                raw = await read_limited(response, max_bytes) if max_bytes is not None else await response.read()
+            try:
+                parsed = json.loads(raw)
+            except ValueError:
+                parsed = raw
+            if isinstance(parsed, dict):
+                parsed = parsed.get("data")
+            content = bytes(parsed) if isinstance(parsed, list) else parsed
+            if not isinstance(content, (bytes, bytearray)):
+                content = b""
+            await _close(response, session)
+            return Response(content=bytes(content), media_type=media_type, headers=dict(headers or {}))
+    except BaseException:
+        await _close(response, session)
+        raise
+
+    closed = False
+
+    async def close_upstream() -> None:
+        nonlocal closed
+        if not closed:
+            closed = True
+            await _close(response, session)
+
+    async def body() -> AsyncIterator[bytes]:
+        sent = 0
+        try:
+            async for chunk in response.content.iter_chunked(_RELAY_CHUNK):
+                sent += len(chunk)
+                if max_bytes is not None and sent > max_bytes:
+                    raise ResponseTooLargeError(max_bytes)
+                yield chunk
+            if declared is not None and sent != declared:
+                raise aiohttp.ClientPayloadError(f"The stored file ended after {sent} of {declared} bytes")
+        finally:
+            await close_upstream()
+
+    out = dict(headers or {})
+    if declared is not None:
+        out["Content-Length"] = str(declared)
+    return _RelayResponse(body(), close_upstream, media_type=media_type, headers=out)
+
+
+class _RelayResponse(StreamingResponse):
+    """A streaming answer that closes its upstream however it ends. The body generator's own ``finally`` only runs
+    once it has started, and the server sends the headers first: a client that leaves then never starts it."""
+
+    def __init__(
+        self,
+        content: AsyncIterator[bytes],
+        close_upstream: Callable[[], Awaitable[None]],
+        *,
+        media_type: str,
+        headers: Mapping[str, str],
+    ) -> None:
+        super().__init__(content, media_type=media_type, headers=dict(headers))
+        self._close_upstream = close_upstream
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        try:
+            await super().__call__(scope, receive, send)
+        finally:
+            await self._close_upstream()
+
+
+async def _close(response: aiohttp.ClientResponse | None, session: aiohttp.ClientSession) -> None:
+    if response is not None:
+        response.close()
+    await session.close()

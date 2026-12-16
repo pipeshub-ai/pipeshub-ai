@@ -2,7 +2,7 @@
 member (a Person node) only through a record the caller can read, on Neo4j and
 ArangoDB.
 
-  docker compose -f deployment/docker-compose/docker-compose.integration.graph-db.yml \\
+  docker compose -f deployment/docker-compose/integration/docker-compose.integration.graph-db.yml \\
     up -d --wait neo4j-graph-it arango-graph-it
   cd backend/python && pytest tests/integration/graph_db/test_find_person_non_members_real_backends.py -m integration
 """

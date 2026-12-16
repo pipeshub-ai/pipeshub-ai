@@ -6,6 +6,8 @@ backend/python/tests/cohesion/test_sec_sc_supply_chain.py collects these same ca
 
 from __future__ import annotations
 
+import base64
+import hashlib
 import json
 import os
 import re
@@ -167,6 +169,31 @@ class TestSecSc07HashedPythonLocks(SupplyChainCase):
         self.fx.write("deploy/Dockerfile", "FROM scratch\nRUN uv pip install --system \\\n    -e .\n")
         findings = self.assertOnly("PY-INSTALL")
         self.assertEqual(sorted(f.path for f in findings), [".github/workflows/bad.yml:4", "deploy/Dockerfile:2"])
+
+    def test_sec_sc_07_a_quoted_or_path_prefixed_pip_without_hashes_fails(self) -> None:
+        self.fx.write(".github/workflows/bad.yml", "jobs:\n  a:\n    steps:\n      - run: |\n"
+                      '          "$RUNNER_TEMP/venv/bin/pip" install -r backend/db/requirements.txt\n'
+                      "          /opt/venv/bin/pip3 install x\n"
+                      "          '$VENV/bin/python3.12' -m pip install y\n"
+                      '          "$RUNNER_TEMP/venv/bin/pip" install --require-hashes --no-deps -r r.lock\n')
+        # A quoted pip is kept only as the command (followed by `install`); a message ending in a pip path stays masked.
+        self.fx.write("scripts/setup.sh", '"$VENV/bin/pip" install z\necho "pip install is not run here"\n'
+                      '"pip" install w\necho "pip install x with /opt/venv/bin/pip"\n'
+                      # A continued quoted pip, and hash text inside a quoted argument (not an option).
+                      '"$VENV/bin/pip" \\\n    install q\npip install r "foo/--require-hashes/pip" install\n'
+                      # A quoted option is still the option.
+                      'pip install "--require-hashes" --no-deps -r r.lock\n')
+        # Hashed installs in a quoted run scalar and with a quoted option pass.
+        self.fx.write(".github/workflows/good.yml", "jobs:\n  a:\n    steps:\n"
+                      "      - run: 'pip install --require-hashes --no-deps -r r.lock'\n"
+                      '      - run: pip install "--require-hashes" --no-deps -r r.lock\n'
+                      "      - run: pip install --no-deps -r r.lock --require-hashes>install.log\n")
+        self.fx.write("Makefile", "deps:\n\t'pip3' install v\n")
+        findings = self.assertOnly("PY-INSTALL")
+        self.assertEqual(sorted(f.path for f in findings),
+                         [".github/workflows/bad.yml:5", ".github/workflows/bad.yml:6", ".github/workflows/bad.yml:7",
+                          "Makefile:2", "scripts/setup.sh:1", "scripts/setup.sh:3", "scripts/setup.sh:5",
+                          "scripts/setup.sh:7"])
 
     def test_sec_sc_07_a_uv_lock_file_without_a_hash_fails(self) -> None:
         self.fx.write("integration-tests/uv.lock", textwrap.dedent(f"""\
@@ -361,6 +388,63 @@ class TestSecSc10NodeInstalls(SupplyChainCase):
         self.fx.lock_json["packages"]["node_modules/left-pad"]["resolved"] = "https://evil.example/left-pad.tgz"
         self.fx.write_node_lock()
         self.assertOnly("NODE-INTEGRITY")
+
+    def _vendor(self, resolved: str, data: bytes = b"tarball bytes", integrity: str | None = None) -> None:
+        self.fx.write("frontend/vendor/pad-1.0.0.tgz", "")
+        (self.fx.root / "frontend/vendor/pad-1.0.0.tgz").write_bytes(data)
+        digest = "sha512-" + base64.b64encode(hashlib.sha512(data).digest()).decode()
+        self.fx.lock_json["packages"]["node_modules/pad"] = {"version": "1.0.0", "resolved": resolved,
+                                                            "integrity": digest if integrity is None else integrity}
+        self.fx.write_node_lock()
+
+    def test_sec_sc_10_a_vendored_tarball_inside_the_repository_with_its_hash_passes(self) -> None:
+        self._vendor("file:vendor/pad-1.0.0.tgz")
+        self.assertEqual(sc.run_checks(self.fx.root), [])
+
+    def test_sec_sc_10_a_vendored_tarball_is_refused_unless_it_is_in_the_repository_and_matches(self) -> None:
+        other = "sha512-" + base64.b64encode(hashlib.sha512(b"other bytes").digest()).decode()
+        cases = {
+            "is not exactly the sha512 of the file": ("file:vendor/pad-1.0.0.tgz", other),
+            "is not a vendored tarball in the repository": ("file:vendor/missing-1.0.0.tgz", None),
+            "is not a path inside the repository": ("file:../outside/pad-1.0.0.tgz", None),
+            "is not a path inside the repository ": ("file:/tmp/pad-1.0.0.tgz", None),
+            "has no sha512 integrity": ("file:vendor/pad-1.0.0.tgz", ""),
+            "resolves outside the npm registry": ("git+https://example.com/pad.git#0123", None),
+        }
+        for why, (resolved, integrity) in cases.items():
+            with self.subTest(resolved=resolved, integrity=integrity):
+                self._vendor(resolved, integrity=integrity)
+                (finding,) = self.assertOnly("NODE-INTEGRITY")
+                self.assertIn(why.strip(), finding.message)
+
+    def test_sec_sc_10_a_target_npm_resolves_elsewhere_is_refused_even_with_a_matching_decoy(self) -> None:
+        """npm-package-arg reads a file: target as a URL: a leading ~ is the home directory, and `.`, `..`,
+        percent escapes, backslashes, `?` and `#` change the path. A decoy committed at the literal path must not pass."""
+        decoy = b"decoy bytes"
+        both = " ".join("sha512-" + base64.b64encode(hashlib.sha512(b).digest()).decode() for b in (decoy, b"home bytes"))
+        for target in ("~/.npm/pad.tgz", "~", "vendor/./pad.tgz", "vendor/%70ad.tgz", "vendor\\pad.tgz",
+                       "vendor/pad.tgz#x", "vendor/pad.tgz?x", "C:/pad.tgz"):
+            with self.subTest(target=target):
+                literal = self.fx.root / "frontend" / target
+                if literal.parent.is_relative_to(self.fx.root):
+                    literal.parent.mkdir(parents=True, exist_ok=True)
+                    if not literal.is_dir():
+                        literal.write_bytes(decoy)
+                self.fx.lock_json["packages"]["node_modules/pad"] = {"version": "1.0.0", "resolved": f"file:{target}",
+                                                                    "integrity": both}
+                self.fx.write_node_lock()
+                (finding,) = self.assertOnly("NODE-INTEGRITY")
+                self.assertIn("is not a path inside the repository", finding.message)
+
+    def test_sec_sc_10_a_vendored_tarball_needs_exactly_its_own_hash(self) -> None:
+        """npm accepts a file matching any listed hash, so a second token would let another file through."""
+        own = "sha512-" + base64.b64encode(hashlib.sha512(b"tarball bytes").digest()).decode()
+        other = "sha512-" + base64.b64encode(hashlib.sha512(b"other bytes").digest()).decode()
+        for integrity in (f"{own} {other}", f"{other} {own}", f"{own}?opt"):
+            with self.subTest(integrity=integrity):
+                self._vendor("file:vendor/pad-1.0.0.tgz", integrity=integrity)
+                (finding,) = self.assertOnly("NODE-INTEGRITY")
+                self.assertIn("is not exactly the sha512 of the file", finding.message)
 
     def test_sec_sc_10_a_package_json_with_dependencies_and_no_lock_fails(self) -> None:
         self.fx.write("tools/x/package.json", json.dumps({"dependencies": {"left-pad": "1.3.0"}}))
@@ -933,6 +1017,63 @@ class TestInstalledMatchesTheLock(SupplyChainCase):
         self.fx.locks["runtime"] += "pywin32==311 ; sys_platform == 'win32' \\\n    --hash=sha256:" + H1 + "\n"
         self.fx.write_locks()
         self.assertEqual(sc.check_installed(self.fx.root, self.site(requests="2.34.2", litellm="1.106.2")), [])
+
+
+class TestVendoredWheels(unittest.TestCase):
+    """A wheel committed in the repository ([tool.uv.sources] path) is locked by its file's sha256 like any package."""
+
+    def test_only_path_sources_that_name_a_wheel_count(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="pxh-sc-") as d:
+            root = Path(d)
+            (root / sc.PY_DIR).mkdir(parents=True)
+            (root / sc.PY_DIR / "pyproject.toml").write_text(textwrap.dedent("""\
+                [tool.uv.sources]
+                Vendored_Pkg = { path = "vendor/pkg/vendored_pkg-1.0-py3-none-any.whl" }
+                per-platform = [
+                    { path = "vendor/pp/per_platform-1.0-cp312-cp312-linux.whl", marker = "sys_platform == 'linux'" },
+                    { path = "vendor/pp/per_platform-1.0-cp312-cp312-mac.whl", marker = "sys_platform == 'darwin'" },
+                ]
+                local-dir = { path = "../other" }
+                from-git = { git = "https://example.invalid/x.git" }
+                """), encoding="utf-8")
+            py = root / sc.PY_DIR
+            self.assertEqual(sc.vendored_wheels(root),
+                             {"vendored-pkg": [py / "vendor/pkg/vendored_pkg-1.0-py3-none-any.whl"],
+                              "per-platform": [py / "vendor/pp/per_platform-1.0-cp312-cp312-linux.whl",
+                                               py / "vendor/pp/per_platform-1.0-cp312-cp312-mac.whl"]})
+
+    def test_this_repository_locks_each_vendored_wheel_at_the_committed_file(self) -> None:
+        # Offline guard: a wheel swapped without regenerating the locks fails here, not only at install time.
+        locks, _ = sc.load_locks(REAL_REPO)
+        for name, wheels in sc.vendored_wheels(REAL_REPO).items():
+            digests = sorted(hashlib.sha256(w.read_bytes()).hexdigest() for w in wheels)
+            pinned = False
+            for lock_name in sc.HASHED_LOCKS:
+                # A dev-only package is in dev.lock alone; each lock that pins it must pin every committed file.
+                entries = [e for e in locks[lock_name].entries if e.key == name]
+                if entries:
+                    pinned = True
+                    self.assertEqual(sorted({h for e in entries for h in e.hashes}), digests,
+                                     f"{lock_name}.lock pins {name} by other hashes")
+            self.assertTrue(pinned, f"{name} is in no lock")
+
+    def test_one_package_s_wheels_must_be_one_version(self) -> None:
+        for mac_version, refused in (("2.0", True), ("1.0.0", False)):  # 1.0.0 is the same release as 1.0 (PEP 440)
+            with self.subTest(mac_version=mac_version), tempfile.TemporaryDirectory(prefix="pxh-sc-") as d:
+                root = Path(d)
+                (root / sc.PY_DIR).mkdir(parents=True)
+                (root / sc.PY_DIR / "pyproject.toml").write_text(textwrap.dedent(f"""\
+                    [tool.uv.sources]
+                    per-platform = [
+                        {{ path = "vendor/pp/per_platform-1.0-cp312-cp312-linux.whl", marker = "sys_platform == 'linux'" }},
+                        {{ path = "vendor/pp/per_platform-{mac_version}-cp312-cp312-mac.whl", marker = "sys_platform == 'darwin'" }},
+                    ]
+                    """), encoding="utf-8")
+                if refused:
+                    with self.assertRaisesRegex(SystemExit, "one version"):
+                        sc.vendored_wheels(root)
+                else:
+                    self.assertEqual(len(sc.vendored_wheels(root)["per-platform"]), 2)
 
 
 class TestThisRepository(unittest.TestCase):

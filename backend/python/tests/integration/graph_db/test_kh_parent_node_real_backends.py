@@ -4,7 +4,7 @@ The tree is written through the real ``DataSourceEntitiesProcessor``, as a conne
 answered no parent for every connector record: the branch that reads it is a subquery, whose value is an
 array, and an array names no document.
 
-Requires the graph stack from deployment/docker-compose/docker-compose.integration.graph-db.yml
+Requires the graph stack from deployment/docker-compose/integration/docker-compose.integration.graph-db.yml
 (NEO4J_IT_URI, NEO4J_IT_PASSWORD, ARANGO_IT_URL, ARANGO_IT_PASSWORD; the defaults match it). The
 PostgreSQL counterpart is ``postgres/test_kh_parent_node.py``.
 """

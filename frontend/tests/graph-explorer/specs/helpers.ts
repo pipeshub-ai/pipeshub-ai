@@ -6,11 +6,12 @@ type Fake = {
   revoked: Set<number>;
   outage: boolean;
   latencyMs: number;
+  searchReadCap: number;
   status: string;
   incomplete: boolean;
   hubs: string[];
   fileOf: (id: string) => number | undefined;
-  visibleNeighbours: (id: string, direction?: string, includeTests?: boolean) => string[];
+  visibleNeighbours: (id: string, direction?: string, includeTests?: boolean, types?: string[]) => string[];
   canSeeId: (id: string, includeTests?: boolean) => boolean;
   idsInFile: (file: number) => number[] | string[];
 };
@@ -42,6 +43,20 @@ export const fileOfId = (id: string) => Math.floor(Number(id.replace('block:b', 
 
 /** The badge on the centre row, read from the product's own English strings so a rewording cannot break the specs. */
 export const FOCUS_BADGE: string = en.graph.ui.table.focus;
+/** The explorer's own words for its controls, so a rewording cannot break the specs. */
+export const UI = {
+  title: en.graph.title,
+  beta: en.common.beta.label,
+  open: en.graph.ui.open,
+  expand: en.graph.ui.expand,
+  more: en.graph.ui.moreRow,
+  showList: en.graph.ui.showTable,
+  showGraph: en.graph.ui.showGraph,
+  usedBy: en.graph.ui.direction.inbound,
+  uses: en.graph.ui.direction.outbound,
+};
+/** Group headings and "more" rows are drawn on the canvas too; they are not nodes. */
+const isNode = (id: string) => !id.startsWith('group-');
 
 /**
  * The Cytoscape instance the engine keeps on its container (read only). Each helper below finds it inside its own
@@ -59,7 +74,39 @@ export const cyNodeIds = (page: Page): Promise<string[]> =>
     const host = [...document.querySelectorAll('div')].find((x) => (x as unknown as { _cyreg?: unknown })._cyreg);
     const cy = host && (host as unknown as { _cyreg: { cy: CyHandle } })._cyreg.cy;
     return cy ? cy.nodes().map((n) => n.id()) : [];
+  }).then((ids) => ids.filter(isNode));
+
+/** The group headings and "more" rows drawn, by element id. */
+export const cyDecorations = (page: Page): Promise<string[]> =>
+  page.evaluate(() => {
+    const host = [...document.querySelectorAll('div')].find((x) => (x as unknown as { _cyreg?: unknown })._cyreg);
+    const cy = host && (host as unknown as { _cyreg: { cy: CyHandle } })._cyreg.cy;
+    return cy ? cy.nodes().map((n) => n.id()) : [];
+  }).then((ids) => ids.filter((id) => !isNode(id)));
+
+type EdgeHandle = { id: () => string; data: (k: string) => string; renderedMidpoint: () => { x: number; y: number } };
+type EdgeCy = { edges: () => EdgeHandle[]; container: () => Element };
+
+/** The edge types drawn, one entry per edge. */
+export const cyEdgeTypes = (page: Page): Promise<string[]> =>
+  page.evaluate(() => {
+    const host = [...document.querySelectorAll('div')].find((x) => (x as unknown as { _cyreg?: unknown })._cyreg);
+    const cy = host && (host as unknown as { _cyreg: { cy: EdgeCy } })._cyreg.cy;
+    return cy ? [...cy.edges()].map((e) => e.data('type')) : [];
   });
+
+/** Where the first edge of `type` is drawn (its middle), in page pixels. */
+export const cyEdgePoint = (page: Page, type: string): Promise<{ x: number; y: number; id: string } | null> =>
+  page.evaluate((wanted) => {
+    const host = [...document.querySelectorAll('div')].find((x) => (x as unknown as { _cyreg?: unknown })._cyreg);
+    const cy = host && (host as unknown as { _cyreg: { cy: EdgeCy } })._cyreg.cy;
+    if (!cy) return null;
+    const edge = [...cy.edges()].find((e) => e.data('type') === wanted);
+    if (!edge) return null;
+    const box = cy.container().getBoundingClientRect();
+    const at = edge.renderedMidpoint();
+    return { x: box.left + at.x, y: box.top + at.y, id: edge.id() };
+  }, type);
 
 export const cyEdgeCount = (page: Page): Promise<number> =>
   page.evaluate(() => {
@@ -93,19 +140,19 @@ export const urlParams = (page: Page) => new URL(page.url()).searchParams;
 /** Wait until the picture holds at least `n` nodes. */
 export const waitForNodes = (page: Page, n = 1) => expect.poll(async () => (await cyNodeIds(page)).length, { timeout: 15_000 }).toBeGreaterThanOrEqual(n);
 
-/** The labels listed in the table view (switch to it first). */
+/** The labels listed in the table view (switch to it first): each row's name, without its badge or file. */
 export async function tableLabels(page: Page): Promise<string[]> {
-  return page.getByRole('rowheader').evaluateAll(
-    (els, badge) => els.map((e) => (e.textContent ?? '').replace(new RegExp(`${badge}$`), '').trim()),
-    FOCUS_BADGE,
-  );
+  return page.getByRole('rowheader').evaluateAll((els) => els.map((e) => (e.querySelector('span')?.textContent ?? '').trim()));
 }
+
+/** A table row's name (without its badge or file). */
+export const rowName = async (row: import('@playwright/test').Locator) => ((await row.getByRole('rowheader').locator('span').first().textContent()) ?? '').trim();
 
 export const notices = (page: Page) => page.locator('[role=status], [role=alert]').allInnerTexts();
 
-/** The direction control is a segmented control whose items read "Callers and callees", "Callers", "Callees". */
+/** The direction control is a segmented control whose items read "Used by", "Both", "Uses", in that order. */
 export const direction = (page: Page, which: 'any' | 'inbound' | 'outbound') =>
-  page.locator('button[role=radio]').nth(['any', 'inbound', 'outbound'].indexOf(which));
+  page.locator('button[role=radio]').nth(['inbound', 'any', 'outbound'].indexOf(which));
 
 /** No call is in flight: the picture's container is not marked busy. */
 export const idle = (page: Page) => expect(page.locator('[aria-busy=true]')).toHaveCount(0);

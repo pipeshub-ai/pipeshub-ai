@@ -122,10 +122,10 @@ async def test_a_permit_is_given_back_between_tables_so_a_conversion_is_never_he
 
     async def competitor() -> None:
         await asyncio.sleep(0.05)
-        ok = await gate.acquire(1, timeout=0.5)  # /parse-pdf's wait is far longer than one table
-        competitor_waits.append(ok)
-        if ok:
-            gate.release(1)
+        permit = await gate.acquire(1, timeout=0.5)  # /parse-pdf's wait is far longer than one table
+        competitor_waits.append(permit is not None)
+        if permit is not None:
+            gate.release(1, permit=permit)
 
     results = await asyncio.gather(post(4), competitor())
     assert results[0].status_code == 200 and competitor_waits == [True]
@@ -150,7 +150,7 @@ async def test_negative_control_a_permit_held_for_the_whole_request_starves_the_
 
     async def competitor() -> bool:
         await asyncio.sleep(0.05)
-        return await gate.acquire(1, timeout=0.5)
+        return await gate.acquire(1, timeout=0.5) is not None
 
     _, ok = await asyncio.gather(whole_batch(), competitor())
     assert ok is False
@@ -219,10 +219,10 @@ async def test_a_request_queued_for_the_model_holds_no_permit(tmp_path) -> None:
 
     async def conversion() -> bool:
         await asyncio.sleep(0.3)  # both requests are in; one runs, one waits for its turn
-        ok = await gate.acquire(1, timeout=0.3)
-        if ok:
-            gate.release(1)
-        return ok
+        permit = await gate.acquire(1, timeout=0.3)
+        if permit is not None:
+            gate.release(1, permit=permit)
+        return permit is not None
 
     reserve = None
 

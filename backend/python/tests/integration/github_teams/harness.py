@@ -14,17 +14,25 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import inspect
 import json
 import logging
+import os
+import shutil
+import ssl
+import tempfile
 import types
 import uuid
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import TYPE_CHECKING, Any
-from unittest.mock import MagicMock
 
 import httpx
+import pytest
 
 from app.config.constants.arangodb import CollectionNames, Connectors
+from app.connectors.core.base.connector.connector_service import IncompleteSyncError
+from app.connectors.core.base.content_cache.content_fetch import GitRemote
 from app.connectors.core.base.data_processor.data_source_entities_processor import (
     DataSourceEntitiesProcessor,
 )
@@ -32,10 +40,13 @@ from app.connectors.core.base.data_store.graph_data_store import GraphDataStore
 from app.connectors.core.sync import sync_runner
 from app.connectors.sources.github_teams import runtime as runtime_module
 from app.connectors.sources.github_teams.connector import GitHubTeamsConnector
+from app.connectors.sources.github_teams.git_sync import GitSync
+from app.core.org_context import OrgContext, bind
 from app.sources.client.github import github as client_module
 from app.sources.external.github import github_async as ds_module
 from app.utils.time_conversion import get_epoch_timestamp_in_ms
 from tests.integration.github_teams.sim import spec as gh_spec
+from tests.integration.github_teams.sim.gitmirror import GitMirror
 from tests.integration.github_teams.sim.model import (
     Behaviour,
     Issue,
@@ -50,6 +61,8 @@ from tests.integration.real_graph import (
     connect_arango,
     connect_neo4j,
 )
+from tests.support.git_host import GitHttpHost, https_pki
+from tests.support.in_memory_config import InMemoryConfigService
 
 if TYPE_CHECKING:
     from app.models.entities import Record
@@ -71,10 +84,48 @@ ABSENT_ON_PURPOSE: dict[str, tuple[str, Any]] = {
     "updated_at": ("pull-request-review has submitted_at only", lambda d: "submitted_at" in d),
 }
 
+class OrgBound:
+    """The PostgreSQL graph provider checks the org of every call (``org_context_missing`` otherwise): this binds the world's
+    org around each coroutine call, as a request or a job would. Plain attributes and sync methods pass through."""
+
+    def __init__(self, provider: Any, org_id: str, db: Any) -> None:  # noqa: ANN401
+        self._p, self._org, self._db = provider, org_id, db
+
+    async def disconnect(self) -> None:
+        await self._db.close()
+
+    def __getattr__(self, name: str) -> Any:  # noqa: ANN401
+        attr = getattr(self._p, name)
+        if not inspect.iscoroutinefunction(attr):
+            return attr
+
+        async def call(*args: Any, **kwargs: Any) -> Any:  # noqa: ANN401
+            with bind(OrgContext(self._org, None, "job", "job:github-teams-it", "t")):
+                return await attr(*args, **kwargs)
+
+        return call
+
+
+async def connect_postgres(monkeypatch: Any) -> tuple[Any, Any]:  # noqa: ANN401
+    """The production PostgreSQL graph provider on the migrated test database (PG_CORE_URL, see
+    ``scripts/prepare_pg_test_db.sh``)."""
+    from app.core.db import DbConfig, KernelDB
+    from app.services.graph_db.postgres.provider import PostgresGraphProvider
+
+    if not os.environ.get("PG_CORE_URL"):
+        pytest.skip("PG_CORE_URL is not set")
+    monkeypatch.setenv("GRAPH_SCHEMA_ENFORCEMENT", "off")  # as the provider's own real-database suites: payloads are the connector's
+    db = KernelDB(DbConfig.from_env("connectors"))
+    await db.start()
+    return PostgresGraphProvider(logging.getLogger("github_teams_it.postgres"), db), db
+
+
 async def connect(backend: str, monkeypatch: Any) -> Any:  # noqa: ANN401
     """The production graph provider on the integration graph store (NEO4J_IT_URI /
     ARANGO_IT_URL, see ``tests.integration.real_graph``)."""
     logger = logging.getLogger(f"github_teams_it.{backend}")
+    if backend == "postgres":
+        return await connect_postgres(monkeypatch)
     try:
         if backend == "neo4j":
             return await connect_neo4j(logger, monkeypatch)
@@ -108,32 +159,39 @@ async def remove_owned(graph: Any, org_id: str, connector_id: str) -> None:  # n
 
 class Producer:
     def __init__(self) -> None:
-        self.events: list[tuple[str, dict[str, Any]]] = []
+        self.events: list[tuple[str, dict[str, Any]]] = []  # not yet consumed by ``World.index``
+        self.history: list[tuple[str, dict[str, Any]]] = []  # everything ever sent
 
     async def initialize(self) -> None:
         return None
 
     async def send_message(self, topic: str, message: dict[str, Any], key: str | None = None, **_: Any) -> bool:  # noqa: ANN401
         self.events.append((topic, message))
+        self.history.append((topic, message))
         return True
 
     async def send_messages(self, topic: str, items: list[Any], **_: Any) -> list[bool]:  # noqa: ANN401
         for _key, message in items:
             self.events.append((topic, message))
+            self.history.append((topic, message))
         return [True] * len(items)
 
     def of_type(self, event_type: str) -> list[dict[str, Any]]:
         return [m for _, m in self.events if isinstance(m, dict) and m.get("eventType") == event_type]
 
 
-class ConfigService:
+class ConfigService(InMemoryConfigService):
+    """The shared in-memory store (every key the processor writes, such as the source-account state, is kept), with the connector's
+    config and the platform settings this world sets."""
+
     def __init__(self, connector_id: str, config: dict[str, Any]) -> None:
+        super().__init__()
         self.connector_id = connector_id
         self.config = config
         self.platform: dict[str, Any] = {}
         self.fail_reads = 0  # the next N reads of the connector config raise
 
-    async def get_config(self, path: str, default: Any = None, **_: Any) -> Any:  # noqa: ANN401
+    async def get_config(self, path: str, default: Any = None, **kwargs: Any) -> Any:  # noqa: ANN401
         if path == f"/services/connectors/{self.connector_id}/config":
             if self.fail_reads:
                 self.fail_reads -= 1
@@ -141,7 +199,13 @@ class ConfigService:
             return json.loads(json.dumps(self.config))
         if path == "/services/platform/settings":
             return self.platform or default
-        return default
+        return await super().get_config(path, default, **kwargs)
+
+    async def compare_and_set_config(self, key, expected, new) -> bool:
+        # The connector processor keeps its per-connector account state by compare-and-set (SourceAccounts).
+        if await self.get_config(key) != expected:
+            return False
+        return await self.set_config(key, new)
 
 
 class LogCapture(logging.Handler):
@@ -181,14 +245,21 @@ class Diff:
 
 class World:
     def __init__(self, backend: str, graph: Any, gh: GitHub) -> None:  # noqa: ANN401
+        if backend == "postgres":
+            graph, self._pg_db = graph  # (provider, db); wrapped below once the org id exists
         self.backend, self.graph, self.gh = backend, graph, gh
         self.api = ApiServer(gh)
         self.internet = Internet(gh, self.api)
         suffix = uuid.uuid4().hex[:10]
-        self.org_id = f"org-gh-{suffix}"
+        # The PostgreSQL graph store holds an org id to its own format (24 hex characters); the others take any text.
+        self.org_id = uuid.uuid4().hex[:24] if backend == "postgres" else f"org-gh-{suffix}"
         self.connector_id = f"ghteams-{suffix}"
         self.creator_id = f"user-creator-{suffix}"
+        if backend == "postgres":
+            self.graph = graph = OrgBound(graph, self.org_id, self._pg_db)
         self.creator_email = "admin@acme.com"
+        # A sync that showed the creator's account records them in the listed-authenticators marker for good.
+        self.creator_was_listed = False
         self.logger = logging.getLogger(f"github_teams_it.world.{suffix}")
         self.logger.setLevel(logging.DEBUG)
         self.logger.propagate = False
@@ -196,7 +267,7 @@ class World:
         self.logger.addHandler(self.logs)
         self.producer = Producer()
         self.store = GraphDataStore(self.logger, graph)
-        self.processor = DataSourceEntitiesProcessor(self.logger, self.store, MagicMock())
+        self.processor = DataSourceEntitiesProcessor(self.logger, self.store, InMemoryConfigService())
         self.processor.org_id = self.org_id
         self.processor.messaging_producer = self.producer
         self.users: dict[str, str] = {}  # email -> PipesHub userId
@@ -217,23 +288,54 @@ class World:
 
     @classmethod
     async def create(cls, backend: str, monkeypatch: Any, *, behaviour: Behaviour | None = None,  # noqa: ANN401
-                     soft_delete: bool = False) -> "World":
+                     soft_delete: bool = False, git_mode: bool = False) -> "World":
         graph = await connect(backend, monkeypatch)
         world = cls(backend, graph, GitHub(behaviour))
-        world.soft_delete = soft_delete
-        await world.api.start()
-        world._patch(monkeypatch)
-        now = get_epoch_timestamp_in_ms()
-        await graph.batch_upsert_nodes(
-            [{"id": world.org_id, "name": "Acme", "accountType": "enterprise", "isActive": True,
-              "createdAtTimestamp": now, "updatedAtTimestamp": now}], collection=CollectionNames.ORGS.value)
-        await graph.batch_upsert_nodes(
-            [{"id": world.connector_id, "name": "GitHub Teams", "type": Connectors.GITHUB_TEAMS.value,
-              "appGroup": "Github", "scope": "team", "isActive": True, "createdBy": world.creator_id,
-              "authType": "API_TOKEN", "isConfigured": True, "isAuthenticated": True, "orgId": world.org_id,
-              "createdAtTimestamp": now, "updatedAtTimestamp": now}], collection=CollectionNames.APPS.value)
-        await world.add_pipeshub_user(world.creator_email, user_id=world.creator_id)
+        try:
+            graph = world.graph
+            world.soft_delete = soft_delete
+            if git_mode:
+                await world._start_git_host(monkeypatch)
+            await world.api.start()
+            world._patch(monkeypatch)
+            now = get_epoch_timestamp_in_ms()
+            await graph.batch_upsert_nodes(
+                [{"id": world.org_id, "name": "Acme", "accountType": "enterprise", "isActive": True,
+                  "createdAtTimestamp": now, "updatedAtTimestamp": now}], collection=CollectionNames.ORGS.value)
+            await graph.batch_upsert_nodes(
+                [{"id": world.connector_id, "name": "GitHub Teams", "type": Connectors.GITHUB_TEAMS.value,
+                  "appGroup": "Github", "scope": "team", "isActive": True, "createdBy": world.creator_id,
+                  "authType": "API_TOKEN", "isConfigured": True, "isAuthenticated": True, "orgId": world.org_id,
+                  "createdAtTimestamp": now, "updatedAtTimestamp": now}], collection=CollectionNames.APPS.value)
+            await world.add_pipeshub_user(world.creator_email, user_id=world.creator_id)
+        except BaseException:
+            # The graph connection (a PostgreSQL pool) is open: a fixture whose setup raised never reaches ``destroy``, so it is closed here.
+            with contextlib.suppress(Exception):
+                await world.destroy()
+            raise
         return world
+
+    async def _start_git_host(self, monkeypatch: Any) -> None:  # noqa: ANN401
+        """Serve the simulator's repositories over smart HTTP (TLS, loopback) and make the connector's git mode read them: every
+        commit the simulator makes is also a real commit, and the connector's ``GitSync`` is pointed at this host."""
+        self.git_root = Path(tempfile.mkdtemp(prefix="s8a-sim-", dir=os.environ.get("TMPDIR") or None))
+        self.gh.git_mirror = GitMirror(self.git_root / "srv")
+        ca, cert, key = https_pki(["localhost"])
+        for name, text in (("ca", ca), ("cert", cert), ("key", key)):
+            (self.git_root / f"{name}.pem").write_text(text)
+        tls = ssl.create_default_context(ssl.Purpose.CLIENT_AUTH)
+        tls.load_cert_chain(str(self.git_root / "cert.pem"), str(self.git_root / "key.pem"))
+        self.git_host = GitHttpHost(self.git_root / "srv")
+        await self.git_host.start("127.0.0.1", tls=tls)
+
+    def _use_git_mode(self, connector: GitHubTeamsConnector) -> None:
+        repos = connector.repos
+        root = self.git_root
+        repos.git = GitSync(
+            repos, cache_root=root / "cache", scratch_root=root / "scratch", ca_file=str(root / "ca.pem"),
+            remote_for=lambda r: GitRemote(f"https://localhost:{self.git_host.port}/{r.full_name}.git", self.gh.sync_token.value),
+            environ={"GITHUB_FULL_SYNC_CONTENT_SOURCE": "git"},
+        )
 
     def _patch(self, monkeypatch: Any) -> None:  # noqa: ANN401
         world, gh = self, self.gh
@@ -350,6 +452,39 @@ class World:
             values["branch"] = {"operator": "in", "type": "select", "value": [branch]}
         self.branch = branch
 
+    def save_sync_filter(self, key: str, entries: list[str] | None) -> bool:
+        """The admin saves a list filter (Exclude, Include, Pinned revisions). Whether the next sync is a full one is decided by
+        the product's own rule (``code_filters_need_full_sync``, the one every save route uses), not by this harness."""
+        import copy
+
+        from app.connectors.core.registry.code_indexing_flags import (
+            code_filters_need_full_sync,
+        )
+
+        old = copy.deepcopy(self.config)
+        values = self.config["filters"]["sync"].setdefault("values", {})
+        if entries is None:
+            values.pop(key, None)
+        else:
+            values[key] = {"operator": "in", "type": "list", "value": list(entries)}
+        needs = code_filters_need_full_sync(old, self.config)
+        if needs and self.synced_once:
+            self.pending_full_sync = True
+        return needs
+
+    def set_pins(self, entries: list[str] | None) -> bool:
+        return self.save_sync_filter("pinned_revisions", entries)
+
+    def set_includes(self, entries: list[str] | None) -> bool:
+        return self.save_sync_filter("include_paths", entries)
+
+    def set_excludes(self, entries: list[str] | None) -> bool:
+        return self.save_sync_filter("exclude_paths", entries)
+
+    def deleted_records(self) -> list[dict[str, Any]]:
+        """The ``deleteRecord`` events sent so far: the message the indexing side turns into removing a record's vectors."""
+        return [m for _, m in self.producer.history if isinstance(m, dict) and m.get("eventType") == "deleteRecord"]
+
     def set_indexing(self, **values: bool) -> None:
         self.config["filters"]["indexing"]["values"] = {
             k: {"operator": "is", "type": "boolean", "value": v} for k, v in values.items()}
@@ -358,17 +493,26 @@ class World:
 
     def trash(self, on: bool = True) -> None:
         assert self.config_service is not None
-        self.config_service.platform = {"featureFlags": {"ENABLE_SOFT_DELETE": on}} if on else {}
+        # Written for both values: the flag is on by default (#7620), so a world with no entry has the trash on.
+        self.config_service.platform = {"featureFlags": {"ENABLE_SOFT_DELETE": on}}
 
     async def start(self) -> GitHubTeamsConnector:
         if self.config_service is None:
             self.config_service = ConfigService(self.connector_id, self.config)
-            if self.soft_delete:
-                self.trash(True)
+            self.trash(self.soft_delete)
             self.processor.config_service = self.config_service
         connector = GitHubTeamsConnector(self.logger, self.processor, self.store, self.config_service,
                                          self.connector_id, "team", self.creator_id)
         assert await connector.init() is True, self.logs.text()[-2000:]
+        if getattr(self, "git_host", None) is not None:
+            self._use_git_mode(connector)
+        # Whatever the mode, the connector's git is the guard (loopback only, violations recorded).
+        if getattr(self, "guard_git", None):
+            connector.repos.git.git_bin = self.guard_git
+        if getattr(self, "git_host", None) is None:
+            # Without a git host of its own the connector's git mode must stay off: it would fetch from the real github.com
+            # (with the simulator's token) and the outcome would depend on the internet. Per-file REST is the simulator's.
+            connector.repos.git.mode = "api"
         self.connector = connector
         return connector
 
@@ -410,6 +554,7 @@ class World:
             await self.start()
         assert self.connector is not None
         self.gh.tick(180)  # syncs are minutes apart
+        self.creator_was_listed = self.creator_was_listed or self.creator_listed()
         full, self.pending_full_sync, self.synced_once = full or self.pending_full_sync, False, True
         # A full sync as the product runs one (EventService, then sync_runner): the sync
         # points go first; links are not deleted up front. The processor notes what the
@@ -419,12 +564,24 @@ class World:
             await self.graph.delete_sync_points_by_connector_id(connector_id=self.connector_id)
             processor, seen = sync_runner._begin_full_sync_run(self.connector, self.connector_id)
         try:
-            await self.connector.run_sync()
+            incomplete: IncompleteSyncError | None = None
+            try:
+                await self.connector.run_sync()
+            except IncompleteSyncError as exc:
+                incomplete = exc  # ran to the end: the runner still settles the full sync, then fails the run
             if seen is not None:
-                assert await sync_runner._unlink_what_full_sync_missed(
+                settled = await sync_runner._unlink_what_full_sync_missed(
                     self.connector, self.connector_id, self.graph, self.logger, seen
-                ), "the unlink after the full sync failed"
+                )
+                if incomplete is None:
+                    assert settled, "the unlink after the full sync failed"
+                elif not settled:
+                    self.pending_full_sync = True  # the one retry an incomplete full sync owes
+            if incomplete is not None:
+                raise incomplete
         except Exception as exc:
+            if full and not isinstance(exc, IncompleteSyncError):
+                self.pending_full_sync = True  # cut short: the runner owes the next sync in full
             await self._drain()
             if index:
                 await self.index()
@@ -492,6 +649,18 @@ class World:
         head = repo.head(self.branch)
         return head.tree if head else {}
 
+    def creator_listed(self) -> bool:
+        """Whether the user sync shows the creator's email on an account that can hold access: as a public or a
+        verified-domain email of an org member or of an outside collaborator. Such a creator has their own account
+        and is never linked; once shown, the connector's listed-authenticators marker keeps them unlinked."""
+        principals: list[User] = []
+        for org in self.gh.orgs.values():
+            principals += [self.gh.users[uid] for uid in org.members]
+            for repo in self.gh.repos.values():
+                if repo.owner is org:
+                    principals += [self.gh.users[uid] for uid in repo.collaborators]
+        return any(self.creator_email in (u.email, u.corporate_email) for u in principals)
+
     def gh_user(self, email: str) -> User | None:
         for u in self.gh.users.values():
             if email in (u.email, u.corporate_email):
@@ -513,6 +682,8 @@ class World:
                 issue = repo.issues.get(int(tail))
                 return repo, issue if issue and not issue.deleted and issue.transferred_to is None else None
             if kind == "pull":
+                if not repo.has_pull_requests:  # GitHub hides every pull request (404) while they are off
+                    return repo, None
                 return repo, repo.pulls.get(int(tail))
             tree = self.tree(repo)
             if kind == "blob":
@@ -529,7 +700,7 @@ class World:
                 continue
             items: list[Any] = [i for i in repo.issues.values()
                                 if repo.has_issues and not i.deleted and i.transferred_to is None]
-            items += list(repo.pulls.values())
+            items += list(repo.pulls.values()) if repo.has_pull_requests else []
             for item in items:
                 texts = [item.body or "", *(c.body for c in item.comments)]
                 texts += [c.body for c in getattr(item, "review_comments", [])]
@@ -570,7 +741,7 @@ class World:
                 for issue in (repo.issues.values() if repo.has_issues else ()):
                     if not issue.deleted and issue.transferred_to is None and f"{rid}/issues/{issue.number}" not in docs:
                         out.missing.append(f"issue {repo.name}#{issue.number}")
-                for pr in repo.pulls.values():
+                for pr in (repo.pulls.values() if repo.has_pull_requests else ()):
                     if f"{rid}/pull/{pr.number}" not in docs:
                         out.missing.append(f"pr {repo.name}#{pr.number}")
                 for path in self.tree(repo):
@@ -579,12 +750,14 @@ class World:
         for external_id, doc in docs.items():
             if self._truth(None, doc) is None:
                 out.stale.append(f"{doc.get('recordType')}:{doc.get('recordName', external_id)}")
+        token_user = self.gh.token_user(self.gh.sync_token)
+        creator_unlisted = not (self.creator_was_listed or self.creator_listed())
         for email in emails or list(self.users):
             seen = await self.visible_to(email)
             viewer = self.gh_user(email)
-            # The user who connected the connector also reads what its GitHub account reads
-            # (the product's authenticatedAs link), whatever their own email.
-            linked = self.gh.token_user(self.gh.sync_token) if email == self.creator_email else None
+            # The user who connected the connector also reads what its GitHub account reads (the
+            # product's authenticatedAs link), unless the user sync showed them an account of their own.
+            linked = token_user if email == self.creator_email and creator_unlisted else None
             for external_id, doc in docs.items():
                 truth = self._truth(viewer, doc) or (linked is not None and self._truth(linked, doc))
                 name = f"{doc.get('recordType')}:{doc.get('recordName', external_id)}"
@@ -635,11 +808,16 @@ class World:
     # ------------------------------------------------------------------ teardown
 
     async def destroy(self) -> None:
-        if self.connector is not None:
-            with contextlib.suppress(Exception):
-                await self.connector.cleanup()
-        await self.api.stop()
+        # The graph connection is closed whatever an earlier step raised (a setup that failed half way calls this too).
         try:
+            sync_runner._INCOMPLETE_FULL_SYNC_RETRYING.discard(self.connector_id)
+            if self.connector is not None:
+                with contextlib.suppress(Exception):
+                    await self.connector.cleanup()
+            await self.api.stop()
+            if getattr(self, "git_host", None) is not None:
+                await self.git_host.stop()
+                shutil.rmtree(self.git_root, ignore_errors=True)
             await remove_owned(self.graph, self.org_id, self.connector_id)
         finally:
             disconnect = getattr(self.graph, "disconnect", None)

@@ -8,6 +8,7 @@ import { humanizeToolName, isWebTool } from './utils/tool-display';
 import { displaySafe } from '@/lib/utils/display-safe';
 import { engineName, isAcpEngine } from '@/app/(main)/workspace/ai-accounts/access-copy';
 import { approvalAskRules } from '@/config';
+import { SCHEDULE_CREATE_TITLE } from '@/app/(main)/workspace/schedules/schedule-words';
 import type { ApprovalReason, PendingApproval } from './types';
 
 /** A destination is the call's own text: masked like its arguments (QA-11) and display-safe (SEC-B-04). */
@@ -57,6 +58,8 @@ export function interactionAction(
 ): string {
   const bare = bareTool(approval.toolName);
   if (VERBS.has(bare)) return t(`interaction.verb.${bare}`, { count });
+  const scheduleWords = scheduleVerb(t, approval, count);
+  if (scheduleWords !== null) return scheduleWords;
   const display = shownName(approval.displayName);
   const dotted = display?.split(' · ');
   // "E2Esaas · create_ticket" and a bare tool id are ids, worded "Create ticket"; a written name stays as written.
@@ -76,6 +79,58 @@ const REPOSITORY_TITLES: Readonly<Record<string, string>> = {
   repository_fetch: 'interaction.titleClone',
   repository_push: 'interaction.titlePush',
 };
+
+/**
+ * `pipeshub@schedules/create` (ADR-SCH-01 D2), by its tool id or its model name. Matched whole: an MCP server's
+ * `mcp_x_schedule_create` never passes for PipesHub's own schedule card (SEC-B-04).
+ */
+export type ScheduleTool = 'create' | 'update' | 'delete';
+
+const SCHEDULE_TOOLS: ReadonlyMap<string, ScheduleTool> = new Map(
+  (['create', 'update', 'delete'] as const).flatMap((tool) =>
+    [`pipeshub@schedules/${tool}`, `schedule_${tool}`, `pipeshub__schedule_${tool}`].map((id) => [id, tool] as const),
+  ),
+);
+
+/** Which of PipesHub's schedule tools (ADR-SCH-03 D1) a harness approval is for, by its id or model name; else null. */
+export const scheduleToolOf = (approval: Pick<PendingApproval, 'toolName'>): ScheduleTool | null =>
+  SCHEDULE_TOOLS.get(approval.toolName) ?? null;
+
+export const isScheduleCreate = (approval: Pick<PendingApproval, 'toolName'>): boolean => scheduleToolOf(approval) === 'create';
+
+/**
+ * `pipeshub@memory/forget_memory` (ADR-MEM-04), by its tool id or its model name. Matched whole, as the schedule
+ * tools are: another server's `forget_memory`-like tool never gets PipesHub's forget card.
+ */
+const FORGET_MEMORY_TOOLS: ReadonlySet<string> = new Set([
+  'pipeshub@memory/forget_memory',
+  'forget_memory',
+  'memory__forget_memory',
+]);
+
+/** Whether a harness approval is for PipesHub's own `forget_memory`. */
+export const isForgetMemory = (approval: Pick<PendingApproval, 'toolName'>): boolean =>
+  FORGET_MEMORY_TOOLS.has(approval.toolName);
+
+const SCHEDULE_VERBS: Readonly<Record<ScheduleTool, string>> = {
+  create: 'interaction.verb.scheduleCreate',
+  update: 'interaction.verb.scheduleUpdate',
+  delete: 'interaction.verb.scheduleDelete',
+};
+const SCHEDULE_TITLES: Readonly<Record<ScheduleTool, string>> = {
+  create: SCHEDULE_CREATE_TITLE,
+  update: 'interaction.titleScheduleUpdate',
+  delete: 'interaction.titleScheduleDelete',
+};
+
+/** "Set up a schedule", "Change a schedule", "Delete a schedule": a schedule tool's title before its card knows more. */
+export const scheduleTitle = (t: TFunction, tool: ScheduleTool): string => t(SCHEDULE_TITLES[tool]);
+
+/** "Set up a schedule", "Change 2 schedules": a schedule tool's verb; null for any other tool. */
+export function scheduleVerb(t: TFunction, approval: Pick<PendingApproval, 'toolName'>, count = 1): string | null {
+  const tool = scheduleToolOf(approval);
+  return tool === null ? null : t(SCHEDULE_VERBS[tool], { count });
+}
 
 /** WP-63: the upload hold of a read-write site after a private read, asked once per run and site. */
 export const SITE_UPLOAD_RULE = 'site_upload';
@@ -126,6 +181,12 @@ export function interactionTitle(
   if (isSiteUpload(approval)) {
     return t('interaction.titleSiteUpload', { destination: masked(approval.reason?.destination) ?? t('interaction.outside') });
   }
+  // ADR-SCH-01 D4: the card's body says the schedule; its title is the app's words, never the tool's name.
+  // ADR-SCH-03 D5: a change's card titles it with the schedule's name once it knows it (scheduleChangeWords).
+  const scheduleTool = scheduleToolOf(approval);
+  if (scheduleTool !== null) return scheduleTitle(t, scheduleTool);
+  // ADR-MEM-04 D2: the card's body shows the memory; its title is the app's words, never the tool's name.
+  if (isForgetMemory(approval)) return t('interaction.titleForgetMemory');
   // WP-63: a clone names its repository ("Clone github.com/o/r?", its size in the card's body); a push its branch.
   const repository = REPOSITORY_TITLES[bareTool(approval.toolName)];
   const where = masked(approval.reason?.destination);
@@ -143,6 +204,47 @@ export function interactionTitle(
   if (destination) return t('interaction.titleTo', { what, destination });
   if (app) return t('interaction.titleIn', { what, app });
   return t('interaction.title', { what });
+}
+
+/**
+ * Where the call sends, said on its card as "Goes to …" (the legacy approval card's line), masked and display-safe;
+ * undefined when the card has no such line: no destination, a web read (its reason line names the address), or a
+ * card whose title is its destination (the upload hold, a clone or a push), or PipesHub's own schedule and memory
+ * actions, which go nowhere outside the app: the destination their ask names is their own title.
+ */
+export function goesTo(approval: Pick<PendingApproval, 'toolName' | 'reason'>): string | undefined {
+  const where = masked(approval.reason?.destination)?.trim();
+  if (!where) return undefined;
+  const bare = bareTool(approval.toolName);
+  if (isWebTool(bare) || isSiteUpload(approval) || REPOSITORY_TITLES[bare] !== undefined) return undefined;
+  if (scheduleToolOf(approval) !== null || isForgetMemory(approval)) return undefined;
+  return where;
+}
+
+/** The card's title once "Goes to …" says the destination: the same words without it ("Create issue in Jira?"). */
+export function titleWithoutDestination(
+  t: TFunction,
+  approval: Pick<PendingApproval, 'toolName' | 'displayName' | 'reason'>,
+): string {
+  if (goesTo(approval) === undefined || !approval.reason) return interactionTitle(t, approval);
+  return interactionTitle(t, { ...approval, reason: { ...approval.reason, destination: undefined } });
+}
+
+// Verbs whose effect cannot be taken back, as a whole word of the tool's own name (`jira_delete_issue`,
+// `purge_cache`): "remove", "archive" or "close" can be undone, so they are not here.
+const UNDOABLE_NEVER: ReadonlySet<string> = new Set(['delete', 'destroy', 'purge', 'erase', 'wipe', 'truncate']);
+
+/**
+ * The legacy card's "Can't be undone": a delete. The harness card has no risk class from the server, so it is the
+ * calls whose effect is a delete by what they are: PipesHub's own schedule delete and memory forget, and a tool whose
+ * own name says delete, destroy, purge, erase, wipe or truncate.
+ */
+export function cannotBeUndone(approval: Pick<PendingApproval, 'toolName'>): boolean {
+  if (scheduleToolOf(approval) === 'delete' || isForgetMemory(approval)) return true;
+  return bareTool(approval.toolName)
+    .toLowerCase()
+    .split(/[^a-z]+/)
+    .some((word) => UNDOABLE_NEVER.has(word));
 }
 
 /** "Codex wants to:", or "The code task wants to:" when the engine is not named (an older server). */

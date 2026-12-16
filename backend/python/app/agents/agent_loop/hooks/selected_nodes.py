@@ -10,6 +10,8 @@ from __future__ import annotations
 import logging
 from typing import TYPE_CHECKING
 
+from app.utils.record_access import knowledge_reader_of
+
 if TYPE_CHECKING:
     from app.agent_loop_lib.hooks.middleware.context import AgentLifecycleContext
     from app.agent_loop_lib.hooks.middleware.pipeline import Middleware, Next
@@ -35,7 +37,7 @@ def selected_nodes_prompt(context: "AgentContext") -> "Middleware[AgentLifecycle
             text = await list_selected_nodes(
                 {"filters": context.filters or {}},
                 context.graph_provider,
-                context.user_id,
+                knowledge_reader_of(context),
                 context.org_id,
             )
         except Exception:

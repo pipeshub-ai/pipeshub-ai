@@ -48,22 +48,26 @@ class ChatTurn:
 async def build_chat_environment(
     run: RunContext, services: RunServices, model: ResolvedModel
 ) -> ToolEnvironment:
+    from fastapi import HTTPException
+
     from app.agents.agent_loop.context import AgentContext
     from app.agents.chat_modes.setup import (
         TurnScopeRefused,
         enrich_chat_identity,
         prepare_chat_state,
     )
+    from app.api.routes.agent import _require_live_person
     from app.api.routes.chatbot import (
         DEFAULT_CONTEXT_LENGTH,
         _load_org_doc,
-        _load_user_doc,
         load_system_prompts,
     )
     from app.harness.assembly.scope import requested_filters
     from app.harness.assembly.tool_environment import ToolEnvironment, _attachment, _log
+    from app.modules.retrieval.turn_filters import TURN_TIME_RANGE_KEY
     from app.services.featureflag.platform_settings import is_user_context_enabled
     from app.utils.attachment_utils import keep_accessible_attachments
+    from app.utils.user_lookup import get_user_or_503
 
     assert run.chat is not None
     logger = services.logger()
@@ -73,14 +77,22 @@ async def build_chat_environment(
     policy = run.chat.policy()
 
     user_doc, org_doc, user_context_flag, system_prompts, entity_store = await asyncio.gather(
-        _load_user_doc(graph, run.actor_id),
+        get_user_or_503(graph, run.actor_id, org_id=run.org_id),
         _load_org_doc(graph, run.org_id),
         is_user_context_enabled(config_service),
         load_system_prompts(config_service, logger),
         services.entity_vector_store(run.org_id),
         return_exceptions=True,
     )
-    email = user_doc.get("email") if isinstance(user_doc, dict) else None
+    # A failed read is not a missing person: it fails this attempt, so the run is assembled again.
+    if isinstance(user_doc, BaseException):
+        raise user_doc
+    # No record, or one that is removed, disabled or not a person: the run has no live person to act as.
+    try:
+        _require_live_person(user_doc)
+    except HTTPException as exc:
+        raise RunRefused("identity_unavailable", str(exc.detail)) from exc
+    email = user_doc.get("email")
     user_info: dict[str, Any] = {
         "userId": run.actor_id,
         "orgId": run.org_id,
@@ -102,7 +114,8 @@ async def build_chat_environment(
         "query": run.query,
         "limit": 50,
         "previous_conversations": previous_conversations,
-        "filters": requested_filters(run.knowledge),
+        # The turn's people and types narrow inside the pinned knowledge.
+        "filters": {**requested_filters(run.knowledge), **run.turn_filters},
         "retrievalMode": "HYBRID",
         "quickMode": False,
         "chatMode": run.chat_mode,
@@ -116,6 +129,7 @@ async def build_chat_environment(
         "runId": run.run_id,
         "includeRetrievalContext": run.include_retrieval_context,
         "keywordSearchBudget": run.keyword_search_budget,
+        TURN_TIME_RANGE_KEY: run.turn_time_range,
     }
     try:
         setup = await prepare_chat_state(
@@ -176,7 +190,11 @@ async def shape_chat_goal(
     import logging
 
     from app.agents.agent_loop.retrieval_ledger import emit_prefetch_retrieval_context
-    from app.agents.chat_modes.setup import apply_prefetch, start_prefetch
+    from app.agents.chat_modes.setup import (
+        apply_prefetch,
+        read_whole_target,
+        start_prefetch,
+    )
 
     legacy_log = logging.getLogger("app.harness.assembly.chat")
     started = start_prefetch(
@@ -190,6 +208,7 @@ async def shape_chat_goal(
     )
     prefetched = await started if started is not None else None
     apply_prefetch(context, goal, prefetched, registry=registry, log=legacy_log)
+    await read_whole_target(context, goal, log=legacy_log)
     # Into the presenter's sink: journaled with the pre-run commit (inert unless the run opted in).
     await emit_prefetch_retrieval_context(context, scheduled=started is not None, result=prefetched)
     log.info(

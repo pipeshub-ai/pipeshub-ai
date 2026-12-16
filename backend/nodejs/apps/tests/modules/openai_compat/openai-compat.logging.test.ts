@@ -15,7 +15,7 @@ import { Logger } from '../../../src/libs/services/logger.service';
 import { ErrorMiddleware } from '../../../src/libs/middlewares/error.middleware';
 import { requestContextMiddleware } from '../../../src/libs/middlewares/request.context';
 import { accessLog } from '../../../src/libs/middlewares/access-log.middleware';
-import { registerUpstreams } from '../../../src/libs/http/upstream-call';
+import { isUpstreamRefusal, registerUpstreams } from '../../../src/libs/http/upstream-call';
 import { runWithRequestContext } from '../../../src/libs/context/request-context';
 import { captureLogRecords, newRequestId, recordsOf } from '../../helpers/log-capture';
 import { callApi } from '../../../src/modules/openai_compat/utils/pipeshub-api';
@@ -338,7 +338,8 @@ describe('self-answered failures: one reason on the request’s lines', function
       await callApi({ baseUrl: 'http://127.0.0.1:9', authorization: 'Bearer t' }, '/knowledgeBase').catch((e) => {
         refused = e;
       });
-      expect(String(refused)).to.include('Blocked request');
+      expect(isUpstreamRefusal(refused)).to.equal(true);
+      expect((refused as { cause?: { reason?: string } }).cause?.reason).to.include('not a registered PipesHub service');
     });
 
     it('our own API answered the failure (a 500): no line of its own, the access line says the class', async () => {
@@ -378,13 +379,17 @@ describe('self-answered failures: one reason on the request’s lines', function
       await new Promise<void>((resolve) => app.close(() => resolve()));
     });
 
-    for (const [code, cls] of [[500, 'upstream_5xx'], [503, 'unavailable'], [404, 'not_found']] as const) {
-      it(`a ${code} passed through: same status and body, access line ${cls}`, async () => {
+    // An error answer goes to the error middleware (handleBackendError): the envelope, a 500 answered 502.
+    for (const [code, answered, cls] of [[500, 502, 'upstream_5xx'], [503, 503, 'unavailable'], [404, 404, 'not_found']] as const) {
+      it(`a ${code} is answered ${answered} in the error envelope, access line ${cls}`, async () => {
         status = code;
         app = await listen(withRequestLayer((a) => a.get('/api/v1/skills', listSkills({ aiBackend: originOf(skills) } as any) as any)));
         const res = await fetch(`${originOf(app)}/api/v1/skills`);
-        expect(res.status).to.equal(code);
-        expect(await res.json()).to.deep.equal({ detail: 'skills store is down' });
+        expect(res.status).to.equal(answered);
+        const body = await res.json();
+        expect(body).to.have.property('error');
+        expect(body).to.not.have.property('detail');
+        if (code === 404) expect(body.error.message).to.equal('skills store is down');
         expect((await access()).error_class).to.equal(cls);
       });
     }
@@ -421,7 +426,7 @@ describe('self-answered failures: one reason on the request’s lines', function
           }),
         );
         const res = await fetch(`${originOf(app)}/api/v1/artifacts/a1`);
-        expect(res.status).to.equal(code === 404 ? 404 : 500);
+        expect(res.status).to.equal(code === 404 ? 404 : 502);
         await access();
         const failureLines = mine().filter((r) => level(r) !== 'debug' && r.message !== 'http.request.end' && r.message !== 'upstream.call.end');
         expect(failureLines.map((r) => r.message)).to.deep.equal(['http.request.error']);

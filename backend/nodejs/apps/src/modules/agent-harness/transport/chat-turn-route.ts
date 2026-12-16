@@ -31,6 +31,7 @@ import { prepareResolvedTurn, signsResolvedTurn } from './resolved-turn-header';
 import {
   identityString,
   knowledgeLimited,
+  refuseUnidentifiedCaller,
   requestPrincipalKind,
   requestVia,
 } from './request-identity';
@@ -43,6 +44,12 @@ import {
 import { responseSink, writeSseHead } from './sse';
 import { formatSseFrame } from '../projection/frames';
 import { SURFACE_HEADER } from './surface-header';
+import { turnKeptOnClassicLoop } from './classic-turn-mark';
+import {
+  pinnedHostFields,
+  pinnedTurnHistory,
+  type PinnedTurnRows,
+} from './pinned-history';
 
 /** Legacy's own run deadline for a chat turn (the admission default). */
 const CHAT_TURN_DEADLINE_MS = RELEASE_DEFAULTS.runs.deadlineMs;
@@ -84,16 +91,31 @@ const ATTACHMENT_FIELDS = [
 export const SLACK_THREAD_FIELD = 'slackThread';
 
 /**
+ * The id a client gives one sent message so a resend of it is not a second message (the web app's and the Slack
+ * bot's sends carry it). A durable turn takes it as its idempotency key; a chat whose rules live only in today's loop
+ * is kept there by the guard in front of the harness (`keepTurnOnClassicLoop`), never by this field.
+ */
+export const CLIENT_MESSAGE_FIELD = 'clientMessageId';
+
+/** The idempotency key a client's message id names its turn with, or null when it cannot be one. */
+const messageKey = (clientMessageId: unknown): string | null => {
+  if (typeof clientMessageId !== 'string') return null;
+  const parsed = boundedId.safeParse(`message:${clientMessageId}`);
+  return parsed.success ? parsed.data : null;
+};
+
+/**
  * Legacy fields a durable turn serves the same way without them: the wire
  * protocol is always AG-UI, the caller context becomes `input.caller`, and
- * the client's run id names the turn (its idempotency key). Anything else
- * (client history, forged identities) keeps the turn on legacy.
+ * the client's message id or run id names the turn (its idempotency key).
+ * Anything else (client history, forged identities) keeps the turn on legacy.
  */
 const SERVED_FIELDS = new Set([
   'protocol',
   'callerDisplayName',
   'callerEmail',
   'runId',
+  CLIENT_MESSAGE_FIELD,
   SLACK_THREAD_FIELD,
 ]);
 
@@ -119,10 +141,14 @@ const ROUTING_FIELDS = new Set([
  * field a client starts sending never moves its turns to today's loop unnoticed.
  */
 export const LEGACY_ONLY_FIELDS: Readonly<Record<string, string>> = {
+  temporary:
+    "the harness keeps its own record of a run, which the temporary chat's purge does not delete",
   compareTurn:
     "Compare models answers one question with two models side by side, which only today's loop does",
   toolApproval:
     "an answer to today's loop's parked approval card; a durable run's approvals resume through its interaction",
+  codeVectorScope:
+    "an experiment read only by today's loop's semantic search (which of a code file's points it may return); a durable run does not carry it",
 };
 
 /** How the durable route takes a body field; undefined: it does not know the field, so the turn stays on legacy. */
@@ -134,10 +160,6 @@ export function chatTurnFieldRole(
   if (ROUTING_FIELDS.has(key)) return 'routing';
   return key in LEGACY_ONLY_FIELDS ? 'legacy' : undefined;
 }
-
-/** A gated turn that only today's loop could serve (the harness is off for it, or routing chose the classic path). */
-export const GATES_NEED_HARNESS =
-  'gates_need_harness: dry runs, plan approval and verification run only on the agent harness, which is not serving this chat';
 
 /**
  * The body field a turn asks for the durable harness with (ASSIST1). Only the
@@ -185,6 +207,11 @@ export interface ChatTurnRouteOptions {
    * ModelGroupStep holds harness turns to them. Absent: group access is not composed.
    */
   modelGroups?: Pick<ChatModelGroups, 'admits'>;
+  /** An existing conversation whose turns today's loop must serve, whatever routing says. */
+  legacyOnly?: (
+    identity: RequestIdentity,
+    sessionId: string,
+  ) => Promise<boolean>;
   /** G2 (ADR-INBOX-01): while the turn's stream is open its sender watches the conversation. */
   watchers?: Pick<RunWatchRegistry, 'watch'>;
 }
@@ -257,6 +284,7 @@ export function chatTurnInput(
   kind: 'chat' | 'agent',
   turn: ChatTurnKind = 'send',
   command?: RunCommand,
+  hostFields: ReadonlySet<string> = new Set<string>(),
 ): RunInputSnapshot | null {
   if (!isObject(body)) return null;
   const sent = present(body);
@@ -269,11 +297,23 @@ export function chatTurnInput(
   if (Array.isArray(history) && history.length === 0) {
     delete sent['previousConversations'];
   }
+  // `units` is the default `codeVectorScope`: the same turn as one that omits it, so it routes the same (no reason to keep it on today's loop).
+  if (sent['codeVectorScope'] === 'units') delete sent['codeVectorScope'];
   const durable = (key: string): boolean => {
+    // A field the host's own checks served for a turn it pinned (`pinTurnHistory`); the run never carries it.
+    if (hostFields.has(key) && chatTurnFieldRole(key) === undefined)
+      return true;
     const role = chatTurnFieldRole(key);
     return role !== undefined && role !== 'legacy';
   };
   if (!Object.keys(sent).every(durable)) return null;
+  // A message id that cannot name the turn could not stop a resend from running twice; today's loop checks it.
+  if (
+    sent[CLIENT_MESSAGE_FIELD] !== undefined &&
+    messageKey(sent[CLIENT_MESSAGE_FIELD]) === null
+  ) {
+    return null;
+  }
   const picked: Json = Object.fromEntries(
     RUN_INPUT_FIELDS.filter((key) => key in sent).map((key) => [
       key,
@@ -433,7 +473,11 @@ const sentChatMode = (body: unknown): string | undefined => {
   return typeof chatMode === 'string' ? chatMode : undefined;
 };
 
-/** The turn's idempotency key: the client's, its run id's, or one minted for this request. */
+/**
+ * The turn's idempotency key: the client's header, its message id's, its run id's, or one minted for this request.
+ * The message id comes before the run id: a client sends the same message again with a new run id, and only the
+ * message id makes that resend the same turn.
+ */
 function turnKey(
   req: Request,
   body: unknown,
@@ -447,6 +491,12 @@ function turnKey(
       );
     }
     return { idempotencyKey: parsed.data, firstSubmission: false };
+  }
+  const fromMessage = isObject(body)
+    ? messageKey(body[CLIENT_MESSAGE_FIELD])
+    : null;
+  if (fromMessage !== null) {
+    return { idempotencyKey: fromMessage, firstSubmission: false };
   }
   const runId = isObject(body) ? body['runId'] : undefined;
   const fromRun =
@@ -477,6 +527,13 @@ export function chatTurnMiddleware(
     res: Response,
     next: NextFunction,
   ): Promise<void> => {
+    // Before anything is read or written; a Slack turn has no user yet and is bound to its linked person below.
+    try {
+      refuseUnidentifiedCaller(req);
+    } catch (error) {
+      next(transportError(error));
+      return;
+    }
     const agentKey =
       options.kind === 'agent' ? (req.params['agentKey'] as string) : null;
     // Taken off the body here: it is admission's alone, and today's loop, which has no coding engine, never sees it.
@@ -497,7 +554,7 @@ export function chatTurnMiddleware(
     const legacy = async (route?: ResolvedRoute): Promise<void> => {
       if (sentGates.kind === 'gates') {
         // Today's loop has no gates: a dry run there would act for real, so the turn is refused, never run ungated.
-        next(new BadRequestError(GATES_NEED_HARNESS));
+        next(transportError(gatesNeedRuntime()));
         return;
       }
       // Without group access nothing is awaited: today's loop is reached in the same tick (QA6-F11).
@@ -668,13 +725,43 @@ export function chatTurnMiddleware(
         : {}),
     };
     const turn = options.turn ?? 'send';
-    const input = chatTurnInput(body, options.kind, turn, expandedCommand(res));
-    // A knowledge-limited token's turn stays with today's loop, which holds it to the limit.
-    if (input === null || knowledgeLimited(req)) {
+    const input = chatTurnInput(
+      body,
+      options.kind,
+      turn,
+      expandedCommand(res),
+      pinnedHostFields(req),
+    );
+    // A knowledge-limited token's turn stays with today's loop, which holds it to the limit; so does one a guard in
+    // front of the harness kept there (a chat other people read or write in).
+    if (
+      input === null ||
+      knowledgeLimited(req) ||
+      turnKeptOnClassicLoop(req) ||
+      (sessionId !== undefined &&
+        (await options.legacyOnly?.(identity, sessionId)) === true)
+    ) {
       if (await refusedAsGatedAnswer(identity)) return;
       service.declined({ ...who, chatMode }, 'surface_request_not_supported');
       await legacy();
       return;
+    }
+    // The earlier turns a guard in front of the harness chose for this turn's model; one it cannot give keeps the turn
+    // on today's loop, which reads them itself.
+    let pinnedHistory: ReadonlyArray<Record<string, unknown>> | undefined;
+    let turnRows: PinnedTurnRows | undefined;
+    const pinned = pinnedTurnHistory(req);
+    if (pinned !== undefined) {
+      try {
+        const built = await pinned();
+        pinnedHistory = built.previousConversations;
+        turnRows = built.rows;
+      } catch {
+        if (await refusedAsGatedAnswer(identity)) return;
+        service.declined({ ...who, chatMode }, 'surface_request_not_supported');
+        await legacy();
+        return;
+      }
     }
     const caller = surface === 'slack' ? slackCaller(req, body) : undefined;
     const reply = surface === 'slack' ? slackReply(req, body) : undefined;
@@ -693,6 +780,10 @@ export function chatTurnMiddleware(
         ...(codingEngine !== undefined ? { codingEngine } : {}),
         ...(repository !== undefined ? { repository } : {}),
         ...(sentGates.kind === 'gates' ? { gates: sentGates.gates } : {}),
+        ...(pinnedHistory !== undefined ? { pinnedHistory } : {}),
+        ...(pinnedHistory !== undefined && turnRows !== undefined
+          ? { turnRows }
+          : {}),
         ...(options.kind === 'chat' && durableRequested(body)
           ? { durableRequested: true }
           : {}),

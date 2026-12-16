@@ -55,7 +55,7 @@ pods of the same store reach each other on any port (replication, election). The
 {{- $_ := set $stores "qdrant" (dict "selectors" (list (merge (dict "app.kubernetes.io/component" "qdrant") $chart)) "ports" (list 6333 6334) "clients" (list "main")) -}}
 {{- if .Values.neo4j.enabled }}{{ $_ := set $stores "neo4j" (dict "selectors" (list (merge (dict "app.kubernetes.io/component" "neo4j") $chart)) "ports" (list 7687 7474) "clients" (list "main")) }}{{ end -}}
 {{- if .Values.arango.enabled }}{{ $_ := set $stores "arango" (dict "selectors" (list (merge (dict "app.kubernetes.io/component" "arango") $chart)) "ports" (list 8529) "clients" (list "main")) }}{{ end -}}
-{{- if eq .Values.messageBroker.type "kafka" -}}
+{{- if eq (include "pipeshub-ai.brokerType" .) "kafka" -}}
 {{- $_ := set $stores "kafka" (dict "selectors" (list (merge (dict "app.kubernetes.io/component" "kafka") $chart)) "ports" (list 9092) "clients" (list "main")) -}}
 {{- $_ := set $stores "zookeeper" (dict "selectors" (list (merge (dict "app.kubernetes.io/component" "zookeeper") $chart)) "ports" (list 2181) "clients" (list "kafka")) -}}
 {{- end -}}

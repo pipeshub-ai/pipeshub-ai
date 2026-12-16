@@ -22,6 +22,8 @@ export interface PlatformSettingsPayload {
   /** Only the flags an admin changed; the rest follow their release default. */
   featureFlagOverrides?: Record<string, boolean>;
   notices?: { durableAgentDefault?: DurableDefaultNotice };
+  /** English language name agents answer in; '' leaves agents to their own prompt. Absent on older servers. */
+  responseLanguage?: string;
 }
 
 /** What a save sends: only what changed. A flag set to its release default follows that default again. */
@@ -29,8 +31,10 @@ export interface PlatformSettingsChanges {
   fileUploadMaxSizeBytes?: number;
   featureFlags?: Record<string, boolean>;
   notices?: { durableAgentDefault: DurableDefaultChoice };
+  /** '' clears the language. */
+  responseLanguage?: string;
   /** What the page showed for each setting sent (UX2): the server refuses a save over someone else's newer choice. */
-  expected?: { featureFlags?: Record<string, boolean>; fileUploadMaxSizeBytes?: number };
+  expected?: { featureFlags?: Record<string, boolean>; fileUploadMaxSizeBytes?: number; responseLanguage?: string };
 }
 
 /** The server's reason code when someone else changed a setting this save decides (UX2). */
@@ -53,11 +57,15 @@ export interface AvailableFlag {
   key: string;
   label: string;
   description: string;
+  /** Translation key of the description, shown instead of it; its text can include `{{description}}`. */
+  descriptionKey?: string;
   defaultEnabled: boolean;
   /** Labs shows these only after "Show advanced feature flags" is opened. */
   advanced?: boolean;
   /** A switch of the agent harness, which is in beta; listed only where the install turned the harness on. */
   requiresAgentHarness?: boolean;
+  /** A feature in beta, whatever it needs (Scheduled runs, ADR-SCH-02): Labs marks it Beta. */
+  beta?: boolean;
 }
 
 export interface AvailableFlagsResponse {

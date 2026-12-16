@@ -46,7 +46,7 @@ concurrency:
 env:
   PIPESHUB_BASE_URL: http://localhost:3000
   MESSAGE_BROKER: redis
-  COMPOSE_FILE_NEO4J: docker-compose.integration.neo4j.yml
+  COMPOSE_FILE_NEO4J: integration/docker-compose.integration.neo4j.yml
 
 jobs:
   scale-run:

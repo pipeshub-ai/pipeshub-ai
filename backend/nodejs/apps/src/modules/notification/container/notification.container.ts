@@ -22,8 +22,19 @@ import {
   PlatformAlertHandler,
   logIfPlatformAlertsBlocked,
 } from '../service/platform-alert.handler';
-// Who receives installation-wide alerts is chosen in src/config.ts.
-import { resolvePlatformAdminRecipients } from '../../../config';
+import {
+  INotificationEmailDispatcher,
+  NOTIFICATION_EMAIL_DISPATCHER,
+  noNotificationEmails,
+} from '../service/notification-email.port';
+import {
+  INotificationDeliveryPolicy,
+  NOTIFICATION_DELIVERY_POLICY,
+  deliverToRecipients,
+} from '../service/notification-delivery.port';
+import { IRedisConnectionProvider } from '../../../libs/services/redis/connectionProvider.interface';
+import { getRedisProvider } from '../../../libs/services/redis/connectionProviderFactory';
+import { redisConnectionConfigFromHostPort } from '../../../libs/services/redis/connectionConfig';
 
 const loggerConfig = {
   service: 'NotificationContainer',
@@ -32,6 +43,8 @@ const loggerConfig = {
 export class NotificationContainer {
   private static container: Container | null = null;
   private static logger: Logger = Logger.getInstance(loggerConfig);
+  /** Run on dispose, for services bound into the container after `initialize`. */
+  private static disposers: Array<() => Promise<void>> = [];
 
   static async initialize(appConfig: AppConfig): Promise<Container> {
     const container = new Container();
@@ -61,19 +74,52 @@ export class NotificationContainer {
       .bind<IMessageProducer>('MessageProducer')
       .toConstantValue(messageProducer);
 
+    container
+      .bind<IRedisConnectionProvider>('RedisConnectionProvider')
+      .toDynamicValue(() =>
+        getRedisProvider(
+          redisConnectionConfigFromHostPort({
+            host: appConfig.redis.host,
+            port: appConfig.redis.port,
+            username: appConfig.redis.username,
+            password: appConfig.redis.password,
+            db: appConfig.redis.db,
+            tls: appConfig.redis.tls,
+          }),
+        ),
+      );
     container.bind(NotificationService).toSelf().inSingletonScope();
     container.bind(MailProducer).toSelf().inSingletonScope();
     container
       .bind<PlatformAdminRecipientsResolver>(PLATFORM_ADMIN_RECIPIENTS)
-      .toConstantValue(() => resolvePlatformAdminRecipients());
+      // Who receives installation-wide alerts is chosen in src/config.ts. Loaded on
+      // first use: config.ts re-exports the routers, and the user controller they
+      // build on loads this container, so a static import here is a cycle.
+      .toConstantValue(() =>
+        import('../../../config').then((edition) =>
+          edition.resolvePlatformAdminRecipients(),
+        ),
+      );
     container.bind(PlatformAlertHandler).toSelf().inSingletonScope();
     logIfPlatformAlertsBlocked(this.logger);
 
     container.bind(NotificationProducer).toSelf().inSingletonScope();
     container.bind(NotificationConsumer).toSelf().inSingletonScope();
 
+    container
+      .bind<INotificationEmailDispatcher>(NOTIFICATION_EMAIL_DISPATCHER)
+      .toConstantValue(noNotificationEmails);
+    container
+      .bind<INotificationDeliveryPolicy>(NOTIFICATION_DELIVERY_POLICY)
+      .toConstantValue(deliverToRecipients);
+
     this.container = container;
     return container;
+  }
+
+  /** Registers a shutdown step; it runs once, on the next `dispose`. */
+  static onDispose(disposer: () => Promise<void>): void {
+    this.disposers.push(disposer);
   }
 
   /** Cross-container access for session force-logout emits (e.g. role change). */
@@ -112,6 +158,15 @@ export class NotificationContainer {
       }
     } catch {
       // ignore disconnect errors during shutdown
+    }
+    const disposers = this.disposers;
+    this.disposers = [];
+    for (const dispose of disposers) {
+      try {
+        await dispose();
+      } catch {
+        // ignore disconnect errors during shutdown
+      }
     }
     c.unbindAll();
     this.container = null;

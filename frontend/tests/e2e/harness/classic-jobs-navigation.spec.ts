@@ -18,7 +18,7 @@ import { lane, ScriptedModel, ScriptedSaas, type Lane } from './support/lane';
 import {
   allowAsk,
   badgeLabel,
-  chatDot,
+  rowMark,
   DESKTOP,
   openDetails,
   grantTools,
@@ -119,22 +119,22 @@ test("Sidebar dots: working from the server's state, finished unseen, then clear
   try {
     await other.setViewportSize(DESKTOP);
     await other.goto(`/chat/?agentId=${job.agentKey}`);
-    await expect(chatDot(other, job.conversationId)).toHaveAttribute('data-dot', 'working', { timeout: 60_000 });
-    await expect(chatDot(other, job.conversationId)).toContainText('Working');
+    await expect.poll(async () => (await rowMark(other, job.conversationId))?.state, { timeout: 60_000 }).toBe('working');
+    await expect.poll(async () => (await rowMark(other, job.conversationId))?.words ?? '').toContain('Working');
     await shoot(other, 'dots-working-desktop-light');
 
     // The tab that has the chat open marks it seen when its run ends; with it closed, nobody has seen the finish.
     await page.close();
     await releaseUntil(model, async () => (await jobTimeline(apiContext, job.agentKey, job.conversationId, ids.turnRunId)).status === 'completed', 'the turn completes');
     // The dot follows a finished run without a reload: while a listed chat works the sidebar revalidates every 30 s (§6).
-    await expect(chatDot(other, job.conversationId)).toHaveAttribute('data-dot', 'finished', { timeout: 60_000 });
-    await expect(chatDot(other, job.conversationId)).toContainText('Finished since you last looked');
+    await expect.poll(async () => (await rowMark(other, job.conversationId))?.state, { timeout: 60_000 }).toBe('finished');
+    await expect.poll(async () => (await rowMark(other, job.conversationId))?.words ?? '').toContain('Finished since you last looked');
     await shoot(other, 'dots-finished-desktop-light');
 
     const calls = recordApiCalls(other);
     await other.goto(chatUrl(job.agentKey, job.conversationId));
     await expect(other.getByText(scenario.answer, { exact: true }).first()).toBeVisible({ timeout: 60_000 });
-    await expect(chatDot(other, job.conversationId)).toHaveCount(0, { timeout: 30_000 });
+    await expect.poll(async () => await rowMark(other, job.conversationId), { timeout: 30_000 }).toBeNull();
     expect(calls.filter((c) => c.method === 'PUT' && c.path.endsWith('/seen')), 'one seen mark per open').toHaveLength(1);
   } finally {
     await other.close();

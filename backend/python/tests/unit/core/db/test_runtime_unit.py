@@ -4,7 +4,8 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
-from contextlib import asynccontextmanager
+import threading
+from contextlib import asynccontextmanager, nullcontext
 from pathlib import Path
 from types import SimpleNamespace
 from typing import TYPE_CHECKING, ClassVar
@@ -34,7 +35,7 @@ from app.core.db import (
 )
 from app.core.db import capabilities as caps
 from app.core.db.pool import PooledConnection
-from app.core.db.uow import Tx
+from app.core.db.uow import OrgLimits, Tx
 
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator
@@ -73,6 +74,21 @@ def test_config_validates_and_derives_from_the_pooler() -> None:
             DbConfig(**{"service": "query", "dsn": "x", **bad})
 
 
+async def test_a_kernel_db_gets_the_editions_org_limits_hook_unless_the_caller_names_one(monkeypatch) -> None:
+    from app import edition
+
+    async def edition_hook(org: str) -> OrgLimits:
+        return OrgLimits(statement_timeout_ms=100)
+
+    async def own(org: str) -> None:
+        return None
+
+    monkeypatch.setattr(edition, "db_org_limits", lambda: edition_hook)
+    assert await _db()._limits("o") == OrgLimits(statement_timeout_ms=100)
+    named = KernelDB(DbConfig(service="query", dsn="postgresql://x@h/db"), org_limits=own)
+    assert await named._limits("o") is None
+
+
 def test_pooled_connection_sends_no_client_reset() -> None:
     assert PooledConnection.get_reset_query(object()) == ""  # type: ignore[arg-type]
 
@@ -90,6 +106,10 @@ def test_write_prologue_references_the_fence_output_in_the_outer_select() -> Non
 
     outer = uow.PROLOGUE_WRITE.split("FROM pre")[0]
     assert "s.fence" in outer and "kernel.assert_profile_epoch($8) AS fence" in uow.PROLOGUE_WRITE
+    # the org is set in the materialized pre, which the fence's subquery reads, so it is set before the fence runs
+    pre = uow.PROLOGUE_WRITE.split("SELECT pre.r")[0]
+    assert "MATERIALIZED" in pre and "set_config('app.org_id', $2, true) AS org" in pre
+    assert uow.PROLOGUE_WRITE.count("app.org_id") == 1 and "pre.org IS NOT NULL) s" in uow.PROLOGUE_WRITE
     assert "fence" not in uow.PROLOGUE_READ
 
 
@@ -1151,3 +1171,88 @@ def test_a_driver_error_on_a_connection_the_pool_already_took_back_is_a_lost_con
     tx._con = SimpleNamespace(is_closed=released)  # type: ignore[assignment]
     err = asyncpg.InternalClientError("unexpected message while the backend was ended")
     assert isinstance(_db().map_error(err, tx), ConnectionLost)
+
+
+# ---- a process that serves reads only ------------------------------------------------------------------------
+class _CountingPool:
+    def __init__(self) -> None:
+        self.acquired = 0
+
+    async def acquire(self, timeout: float) -> None:
+        self.acquired += 1
+        raise PoolTimeoutProbe
+
+
+class PoolTimeoutProbe(Exception):
+    """Raised by ``_CountingPool.acquire``: the unit got as far as taking a connection."""
+
+
+@pytest.mark.parametrize("scope", ["process", "block"])
+async def test_a_write_unit_is_refused_before_it_takes_a_connection_and_a_read_unit_is_not(monkeypatch, scope: str) -> None:
+    from app.core.db import WritesRefused, refuse_writes, uow
+    from app.core.db.uow import reads_only
+
+    monkeypatch.setattr(uow, "_writes_refused", threading.Event())
+    db, pool = _db(), _CountingPool()
+    db._pool, db._home_loop = pool, asyncio.get_running_loop()  # type: ignore[assignment]
+    guard = reads_only() if scope == "block" else nullcontext()
+    if scope == "process":
+        refuse_writes()
+    with guard, org_context.bind(org_context.OrgContext("o", "u", "user", "jwt", "r")):
+        for open_unit in (lambda: db.uow(write=True), lambda: db.runtime_uow(write=True), lambda: db.uow(write=True, idempotent=True)):
+            with pytest.raises(WritesRefused):
+                async with open_unit():
+                    pytest.fail("body must not run")
+        assert pool.acquired == 0
+        with pytest.raises(PoolTimeoutProbe):
+            async with db.uow():
+                pytest.fail("the probe pool hands out no connection")
+        assert pool.acquired == 1
+
+
+async def test_reads_only_ends_with_its_block() -> None:
+    from app.core.db.uow import _reads_only, reads_only
+
+    with reads_only():
+        assert _reads_only.get()
+    assert not _reads_only.get()
+
+
+@pytest.mark.parametrize("unit", ["uow", "runtime_uow"])
+async def test_a_refused_write_on_a_new_event_loop_opens_no_pool(monkeypatch, unit: str) -> None:
+    from app.core.db import WritesRefused, uow
+    from app.core.db.uow import reads_only
+
+    db = _db()
+    db._pool, db._home_loop = _CountingPool(), object()  # type: ignore[assignment]  # this loop is a side loop
+
+    async def no_pool(**_: object) -> None:
+        pytest.fail("a refused write must not resolve a pool")
+
+    monkeypatch.setattr(db, "_pool_here", no_pool)
+    monkeypatch.setattr(uow, "_writes_refused", threading.Event())
+    with reads_only(), org_context.bind(org_context.OrgContext("o", "u", "user", "jwt", "r")), pytest.raises(WritesRefused):
+        async with getattr(db, unit)(write=True):
+            pytest.fail("body must not run")
+
+
+async def test_an_allowed_write_runs_where_writes_are_refused_and_every_other_write_stays_refused(monkeypatch) -> None:
+    from app.core.db import WritesRefused, allowed_write, refuse_writes, uow
+
+    monkeypatch.setattr(uow, "_writes_refused", threading.Event())
+    db, pool = _db(), _CountingPool()
+    db._pool, db._home_loop = pool, asyncio.get_running_loop()  # type: ignore[assignment]
+    refuse_writes()
+    with org_context.bind(org_context.OrgContext("o", "u", "user", "jwt", "r")):
+        with allowed_write("kg.demote_request"), pytest.raises(PoolTimeoutProbe):
+            async with db.uow(write=True):
+                pytest.fail("the probe pool hands out no connection")
+        assert pool.acquired == 1                                      # the named write got as far as a connection
+        for open_unit in (lambda: db.uow(write=True), lambda: db.runtime_uow(write=True), lambda: db.jobs_uow(write=True)):
+            with pytest.raises(WritesRefused):                         # outside its block, every write is refused again
+                async with open_unit():
+                    pytest.fail("body must not run")
+        assert pool.acquired == 1
+    with pytest.raises(ValueError, match="not an allowed write"):
+        with allowed_write("kg.records"):
+            pytest.fail("an unnamed write is never allowed")

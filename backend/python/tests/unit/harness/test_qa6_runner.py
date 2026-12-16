@@ -3,25 +3,37 @@
 from __future__ import annotations
 
 import json
-import sys
 from dataclasses import replace
 from datetime import date, timedelta
 from pathlib import Path
 from types import SimpleNamespace
+from typing import TYPE_CHECKING
 
 import pytest
+from e2e_isolation import e2e_on_path, e2e_scripts
+
+if TYPE_CHECKING:
+    from collections.abc import Iterator
 
 E2E = Path(__file__).resolve().parents[5] / "integration-tests" / "harness" / "e2e"
-sys.path.insert(0, str(E2E))
 
-import checks  # noqa: E402
-import matrix  # noqa: E402
-import observe  # noqa: E402
-import plan  # noqa: E402
-import results  # noqa: E402
-import rotation  # noqa: E402
 
-import scripts  # noqa: E402
+with e2e_on_path(E2E):
+    import checks
+    import matrix
+    import observe
+    import plan
+    import results
+    import rotation
+
+scripts = e2e_scripts(E2E)
+
+
+@pytest.fixture(autouse=True)
+def _runner_on_path() -> Iterator[None]:
+    """The tests import more of the runner as they go (``driver``, ``fixtures``, ``lane``), by bare name."""
+    with e2e_on_path(E2E):
+        yield
 
 FACTORS = json.loads((matrix.DATA / "e2e-factors.json").read_text())["factors"]
 ROWS = matrix.all_rows()
@@ -123,6 +135,10 @@ def _card(interaction: str, child: str | None = None, name: str = "approval_requ
     (_obs(events=[{"type": "tool.denied", "data": {"rule": "flow_external_write"}}]), True, "denied:flow_external_write"),
     (_obs(route="legacy", write_results=["approval_unavailable: this action would send content outside"]), True,
      "refused:approval_unavailable"),
+    (_obs(route="legacy", write_results=["Waiting for approval"], write_statuses=["awaiting_approval"]), True,
+     "held:tool_approval"),
+    (_obs(route="legacy", write_results=["Waiting for approval", "Blocked"], write_statuses=["awaiting_approval", "blocked"]),
+     True, "not_written:finished"),
     (_obs(cards=[CARD], decisions=["expire"], terminal="error", error_code="approval_expired"), True,
      "expired:approval_expired"),
 ])
@@ -180,6 +196,11 @@ HISTORY = [
      _obs(session_events=[HISTORY[0], {**HISTORY[2], "seq": 3}])),
     ("always: first frame", _obs(), _obs(first_frame="RUN_STARTED")),
     ("always: the script ran", _obs(marker="QA6 m", answer="QA6 m"), _obs(marker="QA6 m", answer="tool unavailable")),
+    ("always: the script ran", _obs(route="legacy", marker="QA6 m", write_statuses=["awaiting_approval"]),
+     _obs(route="legacy", marker="QA6 m", write_statuses=["blocked"])),
+    # A hold the same call's later result settled is no longer an excuse for a turn that lost the script.
+    ("always: the script ran", _obs(route="legacy", marker="QA6 m", write_statuses=["blocked", "awaiting_approval"]),
+     _obs(route="legacy", marker="QA6 m", write_statuses=["awaiting_approval", "completed"])),
     ("route durable: spec pinned first", _obs(events=HISTORY), _obs(events=[HISTORY[0], HISTORY[2], HISTORY[1]])),
     ("route legacy: nothing admitted", _obs(route="legacy"), _obs(route="legacy", events=HISTORY[:1])),
     ("route legacy: one record says why", _obs(route="legacy", legacy_reasons=["infrastructure_unavailable"]), _obs(route="legacy")),
@@ -615,3 +636,24 @@ def test_r31journey_fu7_the_default_chats_agent_mode_asks_for_the_harness_and_it
     assert {m: plan.MODES[m] for m in ("universal", "project")} == {
         "universal": ("assistant", "agent", False), "project": ("assistant", "internal_search", True),
     }
+
+
+def test_a_card_the_driver_leaves_is_never_answered() -> None:
+    """After a first-turn Deny, Node declines the regenerated turn's call itself (ADR-GRANT-01 D9): a driver answer
+    would race that decline and read as the user's own (Cursor, #6808)."""
+    import driver as e2e_driver
+
+    posted: list[tuple[str, str]] = []
+    drv = object.__new__(e2e_driver.Driver)
+    drv.plan = SimpleNamespace(turn=SimpleNamespace(decision="deny"))
+    drv.stack = SimpleNamespace(api=SimpleNamespace(ok=lambda method, path, body: posted.append((method, path))))
+    drv.paths = SimpleNamespace(run=lambda session, run: f"/s/{session}/runs/{run}")
+    card = SimpleNamespace(data={"value": {"interactionId": "ix-1"}})
+    left = e2e_driver.TurnRecord("r1", None, session_id="s1", decision=e2e_driver.LEAVE)
+    left.run_id = "run-1"
+    drv._decide(left, card)
+    assert posted == [] and left.decisions == []
+    answered = e2e_driver.TurnRecord("r2", None, session_id="s1")
+    answered.run_id = "run-1"
+    drv._decide(answered, card)
+    assert [m for m, _ in posted] == ["POST"] and answered.decisions == ["denied"]

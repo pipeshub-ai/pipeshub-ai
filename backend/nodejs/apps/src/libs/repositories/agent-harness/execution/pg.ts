@@ -67,7 +67,10 @@ import {
   TERMINAL_RUN_STATUSES,
   transitionEffects,
   validateCommitBatch,
-  waitForPersonMs,
+  deploymentWaitMs,
+  expiresApprovals,
+  approvalWaitExpired,
+  leftToApprovalExpiry,
   waitsForPerson,
   WORKER_OWNED_RUN_STATUSES,
   heldByAnotherAttempt,
@@ -78,6 +81,7 @@ import {
   priorityClassOf,
   priorityFields,
   priorityRank,
+  unrankedIsAbove,
   type ClaimOrder,
 } from '../../../../modules/agent-harness/domain/priority-class';
 import {
@@ -88,7 +92,10 @@ import {
   PreparedJournalAppend,
   PreparedJournalEvent,
 } from '../../../../modules/agent-harness/domain/journal';
-import type { RunSurface } from '../../../../modules/agent-harness/domain/admission';
+import {
+  earlierRunLabel,
+  type RunSurface,
+} from '../../../../modules/agent-harness/domain/admission';
 import {
   PinnedRunSpec,
   RunVia,
@@ -157,7 +164,7 @@ import { Params, fill } from '../../pg-util';
 import {
   decodeDoc,
   docParam,
-  jobsUnit,
+  jobsUnitAcrossOrgs,
   rowRegion,
   type PgKernelTx,
 } from '../pg-documents/pg';
@@ -446,24 +453,28 @@ export class PgExecutionStore
     worker?: ClaimingWorker,
     order: ClaimOrder = {},
   ): Promise<ClaimCandidate[]> {
-    return jobsUnit('agent-harness.claim-queue', { write: true }, async (k) => {
-      const p = new Params();
-      const now = `${p.add(await this.time.now(k))}::double precision`;
-      const macros = {
-        DUE: this.dueFor(role),
-        ABOVE:
-          order.above !== undefined
-            ? `AND (priority_rank IS NULL OR priority_rank < ${p.add(priorityRank(order.above))})`
-            : '',
-        WAITED: this.waitedFor(role, tClaimMs, now, p),
-        NOW: now,
-        CAN_RUN: worker !== undefined ? `AND ${canRunSql(worker, p)}` : '',
-        PRIORITY: order.floor ? '' : 'priority_rank NULLS FIRST, ',
-        LIMIT: p.add(Math.max(limit, 1)),
-      };
-      const { rows } = await k.query<{ org_id: string; run_id: string }>(
-        fill(
-          `/* pipeshub:harness.runs_claimable */ SELECT org_id, run_id FROM harness.runs
+    return jobsUnitAcrossOrgs(
+      'agent-harness.claim-queue',
+      { write: true },
+      async (k) => {
+        const p = new Params();
+        const now = `${p.add(await this.time.now(k))}::double precision`;
+        const macros = {
+          DUE: this.dueFor(role),
+          // A run admitted before classes (no rank) reads as interactive: above every lower class only.
+          ABOVE:
+            order.above !== undefined
+              ? `AND (${unrankedIsAbove(order.above) ? 'priority_rank IS NULL OR ' : ''}priority_rank < ${p.add(priorityRank(order.above))})`
+              : '',
+          WAITED: this.waitedFor(role, tClaimMs, now, p),
+          NOW: now,
+          CAN_RUN: worker !== undefined ? `AND ${canRunSql(worker, p)}` : '',
+          PRIORITY: order.floor ? '' : 'priority_rank NULLS FIRST, ',
+          LIMIT: p.add(Math.max(limit, 1)),
+        };
+        const { rows } = await k.query<{ org_id: string; run_id: string }>(
+          fill(
+            `/* pipeshub:harness.runs_claimable */ SELECT org_id, run_id FROM harness.runs
           WHERE @{DUE}
             @{ABOVE}
             AND @{WAITED}
@@ -472,12 +483,13 @@ export class PgExecutionStore
           ORDER BY @{PRIORITY}not_before NULLS FIRST, created_at, org_id, run_id
           LIMIT @{LIMIT}
           FOR UPDATE SKIP LOCKED`,
-          macros,
-        ),
-        p.values,
-      );
-      return rows.map((row) => ({ orgId: row.org_id, runId: row.run_id }));
-    });
+            macros,
+          ),
+          p.values,
+        );
+        return rows.map((row) => ({ orgId: row.org_id, runId: row.run_id }));
+      },
+    );
   }
 
   async markWaiting(
@@ -486,7 +498,7 @@ export class PgExecutionStore
     limit: number,
     worker: ClaimingWorker,
   ): Promise<WaitingRun[]> {
-    const hidden = await jobsUnit(
+    const hidden = await jobsUnitAcrossOrgs(
       'agent-harness.mark-waiting',
       { write: true },
       async (k) => {
@@ -751,7 +763,11 @@ export class PgExecutionStore
     const documents =
       filter.orgId !== undefined
         ? await inOrgRead(filter.orgId, read)
-        : await jobsUnit('agent-harness.open-runs', { write: false }, read);
+        : await jobsUnitAcrossOrgs(
+            'agent-harness.open-runs',
+            { write: false },
+            read,
+          );
     return documents.map((document) => {
       const engine = (
         document['engineProfile'] as PinnedEngineProfile | null | undefined
@@ -772,7 +788,7 @@ export class PgExecutionStore
     limit: number,
   ): Promise<StrandedRun[]> {
     if (limit <= 0) return [];
-    const documents = await jobsUnit(
+    const documents = await jobsUnitAcrossOrgs(
       'agent-harness.stranded-runs',
       { write: false },
       async (k) =>
@@ -940,9 +956,32 @@ export class PgExecutionStore
     return this.attemptFailure(run, now);
   }
 
+  async approvalWaitsDue(limit: number): Promise<HarnessRun[]> {
+    if (limit <= 0) return [];
+    const documents = await jobsUnitAcrossOrgs(
+      'agent-harness.approval-waits-due',
+      { write: false },
+      async (k) =>
+        runDocs(
+          k,
+          `/* pipeshub:harness.runs_approval_waits_due */ SELECT doc FROM harness.runs
+            WHERE status = 'waiting_approval' AND absolute_deadline_at <= $1::double precision
+              AND harness_major = 2 AND doc->>'suspendedFor' = 'approval'
+              AND NOT EXISTS (SELECT 1 FROM jsonb_array_elements_text(COALESCE(doc->'openInteractions', '[]'::jsonb)) AS ix(id)
+                              WHERE ix.id NOT LIKE 'ix.approve.%')
+            ORDER BY absolute_deadline_at, org_id, run_id LIMIT $2`,
+          [await this.time.now(k), limit],
+        ),
+    );
+    // The SQL checked the deadline on DB time; the rest of the predicate is the domain's.
+    return documents
+      .map(toRun)
+      .filter((run) => approvalWaitExpired(run, run.absoluteDeadlineAt));
+  }
+
   async unclaimedRuns(ageMs: number, limit: number): Promise<HarnessRun[]> {
     if (limit <= 0) return [];
-    return jobsUnit(
+    return jobsUnitAcrossOrgs(
       'agent-harness.unclaimed-runs',
       { write: false },
       async (k) =>
@@ -960,7 +999,7 @@ export class PgExecutionStore
   }
 
   async promoteInline(tClaimMs: number, limit: number): Promise<number> {
-    const due = await jobsUnit(
+    const due = await jobsUnitAcrossOrgs(
       'agent-harness.promote-inline',
       { write: true },
       async (k) =>
@@ -1155,7 +1194,13 @@ export class PgExecutionStore
               ? personWaitDeadline(
                   current,
                   now,
-                  personWaitWindowMs(currentDocument, waitForPersonMs()),
+                  personWaitWindowMs(
+                    currentDocument,
+                    deploymentWaitMs(effects.suspendedFor, [
+                      ...(current.openInteractions ?? []),
+                      ...requested,
+                    ]),
+                  ),
                 )
               : {}),
             ...(releasesWorker
@@ -1408,7 +1453,10 @@ export class PgExecutionStore
             for (const interactionId of resolving)
               assertResolvable(current, interactionId);
             if (RESUMABLE_RUN_STATUSES.has(current.status)) {
-              if (current.absoluteDeadlineAt <= now) {
+              if (
+                current.absoluteDeadlineAt <= now &&
+                !expiresApprovals(command)
+              ) {
                 throw new HarnessConflictError(
                   'DEADLINE_EXCEEDED',
                   'Run deadline has elapsed',
@@ -1786,7 +1834,7 @@ export class PgExecutionStore
   async sweep(limit: number, transcripts?: SweptTranscripts): Promise<number> {
     const bound = Math.min(Math.max(limit, 1), 100);
     // Ties in admission order, as Mongo's natural order breaks them: a parent before the children it admitted.
-    const { leaseExpired, pastDeadline, now } = await jobsUnit(
+    const { leaseExpired, pastDeadline, now } = await jobsUnitAcrossOrgs(
       'agent-harness.sweep',
       { write: true },
       async (k) => {
@@ -1871,6 +1919,7 @@ export class PgExecutionStore
     }
     for (const document of pastDeadline) {
       const current = toRun(document);
+      if (leftToApprovalExpiry(current, now)) continue;
       const won = await forEnumeratedOrg(
         current.orgId,
         'agent-harness.sweep',
@@ -2199,10 +2248,14 @@ export class PgExecutionStore
               [run.orgId, run.sessionId, seen.visible],
             );
       return [
-        ...(latest === undefined ? [] : [parseTurnLabel(latest['label'])]),
+        ...(latest === undefined
+          ? []
+          : [earlierRunLabel(latest, parseTurnLabel(latest['label']))]),
         ...(seen?.visible ?? []).map((runId) => {
           const found = visible.find((document) => document['runId'] === runId);
-          return found === undefined ? null : parseTurnLabel(found['label']);
+          return found === undefined
+            ? null
+            : earlierRunLabel(found, parseTurnLabel(found['label']));
         }),
       ];
     });

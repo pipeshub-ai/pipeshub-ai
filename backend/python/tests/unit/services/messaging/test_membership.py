@@ -84,7 +84,17 @@ class TestChecks:
     def _admin(described: list[Any]) -> MagicMock:
         admin = MagicMock()
         admin.start, admin.close = AsyncMock(), AsyncMock()
-        admin.describe_consumer_groups = AsyncMock(return_value=described)
+        calls = iter(range(len(described) * 100))
+
+        async def describe(groups: list[str]) -> list[Any]:
+            """One described response per call. A call for two or more groups fails, as aiokafka 0.14 does for a broken
+            answer."""
+            if len(groups) > 1:
+                raise RuntimeError("Buffer underrun decoding string")
+            # A list holding fewer responses than the groups asked for repeats its last response.
+            return [described[min(next(calls), len(described) - 1)]]
+
+        admin.describe_consumer_groups = AsyncMock(side_effect=describe)
         return admin
 
     @pytest.mark.asyncio
@@ -110,6 +120,33 @@ class TestChecks:
         )
 
         assert await m.kafka_untagged(lambda: admin, ["g1", "g2"]) == ["old-g1", "old-g2"]
+        assert [c.args[0] for c in admin.describe_consumer_groups.await_args_list] == [["g1"], ["g2"]]
+
+    @pytest.mark.asyncio
+    async def test_kafka_one_failing_group_among_several_fails_the_check(self) -> None:
+        """Any group's failure fails the check: a later group's error is not lost behind a clean first one."""
+        admin = self._admin([self._described(1, (0, "g1", [])), self._described(1, (15, "g2", []))])
+        with pytest.raises(RuntimeError, match="g2"):
+            await m.kafka_untagged(lambda: admin, ["g1", "g2"])
+        admin.close.assert_awaited_once()
+        assert [c.args[0] for c in admin.describe_consumer_groups.await_args_list] == [["g1"], ["g2"]]
+
+    @pytest.mark.asyncio
+    async def test_kafka_a_describe_call_that_raises_for_a_later_group_fails_the_check(self) -> None:
+        """aiokafka 0.14 reports a broken describe by raising, not by an error code: no group's answer may stand in for it."""
+        admin = MagicMock()
+        admin.start, admin.close = AsyncMock(), AsyncMock()
+        first = self._described(1, (0, "g1", ["indexing"]))
+
+        async def describe(groups: list[str]) -> list[Any]:
+            if groups == ["g2"]:
+                raise ConnectionError("connection closed")
+            return [first]
+
+        admin.describe_consumer_groups = AsyncMock(side_effect=describe)
+        with pytest.raises(ConnectionError):
+            await m.kafka_untagged(lambda: admin, ["g1", "g2"])
+        admin.close.assert_awaited_once()
         assert [c.args[0] for c in admin.describe_consumer_groups.await_args_list] == [["g1"], ["g2"]]
 
     @pytest.mark.asyncio
@@ -347,3 +384,152 @@ class TestExpectedGroups:
         assert await publisher.publish_once() is None
         assert puts == []
         check.assert_not_awaited()
+
+
+class _CountingRedis:
+    """A fakeredis client (real ``SCAN ... TYPE`` filtering) that records every ``scan_iter`` call."""
+
+    def __init__(self) -> None:
+        import fakeredis
+
+        self.redis = fakeredis.FakeAsyncRedis()
+        self.scans: list[dict[str, Any]] = []
+
+    def scan_iter(self, *args: Any, **kwargs: Any) -> Any:  # noqa: ANN401
+        self.scans.append(kwargs)
+        return self.redis.scan_iter(*args, **kwargs)
+
+    def __getattr__(self, name: str) -> Any:  # noqa: ANN401
+        return getattr(self.redis, name)
+
+
+async def _seeded_redis() -> _CountingRedis:
+    client = _CountingRedis()
+    await client.redis.mset({f"messaging:indexed:{{r{i}}}": "1" for i in range(5_000)})
+    for stream in [*(f"record-events.{n}" for n in range(8)), "record-events.9", "pipeline.classify", "pipeline.classify.1", "pipeline.classifyX.1"]:
+        await client.redis.xadd(stream, {"k": "v"})
+    await client.redis.set("record-events.5x", "not a stream")
+    return client
+
+
+class TestStreamDiscovery:
+    GROUPS = {
+        "records": ["record-events"],
+        "priority": ["record-events-priority"],
+        "classify": ["pipeline.classify"],
+    }
+
+    @pytest.mark.asyncio
+    async def test_one_scan_over_the_stream_keys_finds_every_lane_of_every_group(self) -> None:
+        """One SCAN walk with a large COUNT, filtered to streams by the server: lanes of another lane count are found, a
+        string key that looks like a lane and a topic that merely shares a prefix are not, a topic with no key is kept."""
+        client = await _seeded_redis()
+
+        streams = await m.redis_group_streams(client, self.GROUPS)
+
+        assert streams == {
+            "records": ["record-events", *(f"record-events.{n}" for n in range(8)), "record-events.9"],
+            "priority": ["record-events-priority"],
+            "classify": ["pipeline.classify", "pipeline.classify.1"],
+        }
+        assert len(client.scans) == 1
+        assert client.scans[0].get("count", 0) >= 1000 and client.scans[0].get("_type") == "stream"
+
+    @pytest.mark.asyncio
+    async def test_an_unrelated_key_that_is_not_utf8_does_not_fail_the_check(self) -> None:
+        """Key names are arbitrary bytes. On a client that decodes replies (how the services connect), an unrelated stream
+        named with invalid UTF-8 must not fail every check: only the keys a group matches are decoded."""
+        import fakeredis
+
+        redis = fakeredis.FakeAsyncRedis(decode_responses=True)
+        for stream in (b"\xff", b"other.\xfe", b"record-events.1", b"record-events"):
+            await redis.xadd(stream, {"k": "v"})
+
+        assert await m.redis_group_streams(redis, {"records": ["record-events"]}) == {
+            "records": ["record-events", "record-events.1"],
+        }
+
+    @pytest.mark.asyncio
+    async def test_a_lane_of_a_group_that_is_not_utf8_fails_the_check(self) -> None:
+        """A stream a group matches whose name cannot be read is not skipped: the check fails and nothing is published."""
+        import fakeredis
+
+        redis = fakeredis.FakeAsyncRedis(decode_responses=True)
+        await redis.xadd(b"record-events.\xff", {"k": "v"})
+
+        with pytest.raises(UnicodeDecodeError):
+            await m.redis_group_streams(redis, {"records": ["record-events"]})
+
+    @pytest.mark.asyncio
+    async def test_a_server_that_refuses_the_type_filter_publishes_nothing(self) -> None:
+        """Redis before 6.0 has no ``SCAN ... TYPE``: the check fails, nothing is written, and readers stay stale."""
+        from redis.exceptions import ResponseError
+
+        class Refusing:
+            def scan_iter(self, **kwargs: Any) -> Any:  # noqa: ANN401
+                async def gen() -> Any:  # noqa: ANN401
+                    raise ResponseError("syntax error")
+                    yield  # pragma: no cover
+
+                return gen()
+
+        async def check(groups: dict[str, list[str]]) -> list[str]:
+            return await m.redis_untagged(Refusing(), await m.redis_group_streams(Refusing(), groups))
+
+        puts: list = []
+        publisher = TestPublisher._publisher(check, puts)
+
+        assert await publisher.publish_once() is None
+        assert puts == []
+
+
+class TestSlowCheck:
+    @pytest.mark.asyncio
+    async def test_a_check_longer_than_the_period_is_reported_and_the_entry_keeps_its_start_time(
+        self, caplog: pytest.LogCaptureFixture,
+    ) -> None:
+        clock = {"now": NOW}
+        puts: list = []
+
+        async def slow_check(groups: dict[str, list[str]]) -> list[str]:
+            clock["now"] += int(m.CHECK_PERIOD_SECONDS * 1000) + 1_000
+            return []
+
+        publisher = m.MembershipPublisher(
+            logging.getLogger("slow"), slow_check, TestPublisher._put_into(puts), holder="h1",
+            now_ms=lambda: clock["now"], groups=lambda: {"g": ["t"]}, expected=lambda: {"g": ["t"]},
+        )
+        with caplog.at_level(logging.WARNING, logger="slow"):
+            await publisher.publish_once()
+
+        assert puts and puts[0][1]["checkedAt"] == NOW
+        assert any("check took" in r.message and "stale" in r.message for r in caplog.records)
+
+    @pytest.mark.asyncio
+    async def test_a_check_within_the_period_says_nothing(self, caplog: pytest.LogCaptureFixture) -> None:
+        clock = {"now": NOW}
+
+        async def check(groups: dict[str, list[str]]) -> list[str]:
+            clock["now"] += 1_000
+            return []
+
+        publisher = m.MembershipPublisher(
+            logging.getLogger("quick"), check, TestPublisher._put_into([]), holder="h1",
+            now_ms=lambda: clock["now"], groups=lambda: {"g": ["t"]}, expected=lambda: {"g": ["t"]},
+        )
+        with caplog.at_level(logging.WARNING, logger="quick"):
+            await publisher.publish_once()
+
+        assert not any("check took" in r.message for r in caplog.records)
+
+
+@pytest.mark.asyncio
+async def test_a_failure_of_the_idle_inclusive_check_alone_still_publishes_without_untagged_any() -> None:
+    """The idle-inclusive result is then unmeasured (absent), which the strict verdict reads as stale."""
+    puts: list = []
+    publisher = TestPublisher._publisher(AsyncMock(return_value=[]), puts, check_any=AsyncMock(side_effect=RuntimeError("down")))
+
+    await publisher.publish_once()
+
+    assert len(puts) == 1 and "untaggedAny" not in puts[0][1]
+    assert not m.evaluate_strict([puts[0][1]], NOW).ok

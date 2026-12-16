@@ -124,21 +124,21 @@ export function AuthorizeTab({ startOAuthPopup, isAuthenticating }: AuthorizeTab
             </Text>
             <LoadingButton
               type="button"
-              variant="outline"
-              color="gray"
+              variant="soft"
               size="2"
               loading={reauthOauthBusy}
               loadingLabel="Authenticating…"
               style={{
-                width: '100%',
+                alignSelf: 'flex-start',
                 display: 'inline-flex',
                 alignItems: 'center',
-                justifyContent: 'center',
                 gap: 8,
+                fontWeight: 500,
+                cursor: 'pointer',
               }}
               onClick={() => void startOAuthPopup()}
             >
-              <MaterialIcon name="vpn_key" size={16} color="var(--gray-11)" />
+              <MaterialIcon name="sync_lock" size={16} />
               Re-authenticate with provider
             </LoadingButton>
           </Flex>

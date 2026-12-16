@@ -52,6 +52,7 @@ from app.modules.entity_resolution.normalizer import (
 )
 from app.modules.entity_resolution.organizations import usable_organization_names
 from app.modules.entity_resolution.prompt import build_prompt, candidate_handles
+from app.modules.pipeline.ai_mode import KNOWLEDGE, indexing_allows
 from app.services.graph_db.taxonomy import MAX_MERGE_REDIRECT_HOPS, MERGED_INTO_FIELD
 from app.telemetry.modules import entity_resolution_metrics as metrics
 from app.utils.aimodels import INDEXING_SDK_RETRIES
@@ -596,6 +597,10 @@ class EntityResolver:
     ) -> dict[int, MergeDecision]:
         if not unresolved or not self._needs_model(unresolved, candidates):
             return {}
+        if not await self._model_allowed(org_id):
+            # The names stay unresolved and become new nodes, as when the model call fails.
+            metrics.record_fallback("ai_mode", len(unresolved))
+            return {}
         stats.model_calls += 1
         prompt = build_prompt(metadata.summary, unresolved, candidates)
         try:
@@ -633,6 +638,15 @@ class EntityResolver:
             return {}
         metrics.record_model_call("ok")
         return decisions
+
+    async def _model_allowed(self, org_id: str) -> bool:
+        """Whether the org's AI mode lets indexing merge names with the model (``knowledge``). A mode that cannot be
+        decided makes no call: the names fall back to new nodes, never to a guess."""
+        try:
+            return await indexing_allows(KNOWLEDGE, org_id)
+        except Exception as exc:
+            self.logger.warning("entity_resolution.ai_mode_unknown", extra={"error_type": type(exc).__name__})
+            return False
 
     async def _get_llm(self, org_id: str) -> BaseChatModel:
         llm = self._llms.get(org_id)

@@ -17,6 +17,7 @@ from app.capacity.member_budget import AdmissionTimeout
 from app.modules.parsers import parse_pool
 from tests.support import ledger_procs as lp
 from tests.support.member_budget_env import GIB, install_budget
+from tests.support.service_tokens import SecretsConfig
 
 if TYPE_CHECKING:
     from collections.abc import Iterator
@@ -187,7 +188,7 @@ async def test_the_indexing_client_holds_no_tokens_while_it_waits_on_docling(mon
 
     b = install_budget(monkeypatch, tmp_path / "l")
     during: list[int] = []
-    client = DoclingClient(service_url="http://docling.invalid")
+    client = DoclingClient(config_service=SecretsConfig(), service_url="http://docling.invalid")
 
     async def post(path: str, **_kw: object) -> MagicMock:
         during.append(b.snapshot()["used"])

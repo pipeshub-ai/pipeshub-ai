@@ -1,0 +1,112 @@
+# Domain packs
+
+A domain pack adds a domain layer on top of the PipesHub record foundation without changing the core: its own attributes,
+what counts as its kinds of thing in each source, the relations it computes, and optionally other names for core fields and
+record types.
+
+The contract is `DOMAIN_PACK_CONTRACT_VERSION` (now **1.0**). Write a pack against
+**`app.modules.record_index.pack_api`** only: everything else under `app.modules.record_index` is internal and may change in
+any release.
+
+## Public API
+
+| Name | What it is |
+| --- | --- |
+| `DOMAIN_PACK_CONTRACT_VERSION` | the contract version PipesHub serves, `"major.minor"` |
+| `DomainPack` | the protocol a pack implements (below) |
+| `KindRule` | one way a source holds a kind: record types, item types or container (group) types |
+| `RelationshipResolver` | the protocol of a named relation: `async resolve(record_ids, graph) -> set[str]` |
+| `GraphView` | the read-only graph a resolver is given: `linked(record_ids, relations=())`, `children(record_ids)` |
+| `AttributeDefinition`, `AttributeType`, `Visibility` | an attribute, its type (`keyword`, `number`, `date`) and who may see it |
+| `ANY_SOURCE` | the scope (`*`) of an attribute that applies across sources |
+| `pack_attribute(pack, field_id, label, type, ...)` | builds a pack attribute: key `*/<field_id>`, origin `pack:<pack>` |
+| `check_pack(pack)` | every way a pack breaks the contract; `[]` when it meets it |
+| `IncompatiblePack` | raised when a pack that `check_pack` faults is registered |
+
+## What a pack implements
+
+```python
+class DomainPack(Protocol):
+    name: str                      # lower_snake_case, unique among the packs in force
+    contract_version: str          # the version you wrote it for, e.g. DOMAIN_PACK_CONTRACT_VERSION
+
+    def attributes(self, org_id: str) -> Iterable[AttributeDefinition]: ...
+    def kinds(self, org_id: str, connector_name: str, connector_id: str) -> Sequence[KindRule]: ...
+    def resolvers(self) -> Mapping[str, RelationshipResolver]: ...
+
+    # Optional:
+    def field_aliases(self) -> Mapping[str, str]: ...        # alias -> core field, e.g. {"urgency": "priority"}
+    def record_type_aliases(self) -> Mapping[str, str]: ...  # alias -> core record type, e.g. {"MATTER": "CASE"}
+```
+
+`attributes` and `kinds` take the org, so a pack can answer per org (for example from that org's own settings). `kinds` is
+asked per connector instance; return an empty list for a source the pack has nothing in.
+
+Rules `check_pack` enforces:
+
+- attributes are scoped `*` (build them with `pack_attribute`) with origin `pack:<name>`, each key once;
+- `kinds(org_id, connector_name, connector_id)` returns `KindRule`s;
+- every relation is named `<name>.<relation>`, so two packs cannot collide, and is a `RelationshipResolver`;
+- a field alias is lower_snake_case and names a core field; a record type alias is UPPER_SNAKE_CASE and names a core record
+  type;
+- `contract_version` is `major.minor` with a supported major.
+
+A pack that breaks a rule is refused at registration and logged; the other packs still load.
+
+### Aliases: the core always wins
+
+An alias lets a question use a pack's word for a core field or record type. Two rules keep an alias from ever taking a pack
+down:
+
+- an alias that is a core field, core record type or core alias is **ignored** with one warning, and the pack loads. This
+  holds when a later release adds the core alias: the core's meaning is kept, and the pack keeps working;
+- an alias that two packs claim is **ignored for both** with one warning naming them, whatever order they load in.
+
+What `check_pack` cannot see, and a pack must still keep:
+
+- **Read only through the `GraphView`.** It returns only records the asker may read and never walks through one they may
+  not, so a resolver that reads nothing else cannot reach anything the asker cannot. Do not open a database client.
+- **Restricted fields stay restricted.** An attribute whose source shows or hides it per user is `Visibility.RESTRICTED`; its
+  values are never indexed or shown.
+- **No model-visible tools.** What a pack adds is found through the same lookups as everything else, and the core writes any
+  sentence the model reads about it.
+- **Answer quickly and do not raise.** A pack that raises while answering is logged and contributes nothing to that answer.
+
+## Example
+
+[`backend/python/examples/domain_packs/support_desk.py`](../backend/python/examples/domain_packs/support_desk.py) is a complete
+pack in about 70 lines: two attributes, one kind held as tickets in help desks and as cases in a CRM, one relation
+(`support_desk.escalated_to`) and one field alias. Its test,
+`backend/python/tests/unit/modules/record_index/test_pack_contract.py`, is the contract test: it runs `check_pack`, registers
+the pack, checks the example imports nothing but `pack_api`, and runs the relation against a view that hides a record, to show
+the relation cannot return it. Copy both to start a pack; keep `assert check_pack(pack) == []` in your tests.
+
+## Stability
+
+The contract follows semantic versioning on `DOMAIN_PACK_CONTRACT_VERSION`:
+
+- **Minor (1.0 to 1.1)** only adds: a new optional member with a default, a new optional argument, a new name in `pack_api`.
+  A pack written for 1.0 loads unchanged on every 1.x.
+- **Major (1.x to 2.0)** may break: a member renamed or removed, a signature or meaning changed. Each major's changes and how
+  to move a pack across are listed below when it ships.
+- **Support window.** When a new major ships, the previous major stays supported for **12 months**: packs written for it keep
+  loading, with one deprecation warning per pack in the log, and their behaviour does not change.
+- **Enforced by release, never by date.** Which majors load is a fixed table in each release
+  (`SUPPORTED_CONTRACT_MAJORS`: each major `current` or `deprecated`). No clock is read. A major is removed from the table
+  only in a release made at least 12 months after the next major shipped, so an installation that does not upgrade never
+  loses a pack, whatever its clock says. A pack for a major not in the table is refused at registration with a message
+  naming the version it targets and the majors supported.
+- The public surface is locked by a test (`PUBLIC_API` in the contract test): a change to it is a contract change and is
+  recorded here.
+
+| Version | Status | Support ends | Changes |
+| --- | --- | --- | --- |
+| 1.0 | current | 12 months after 2.0 ships | First published version. |
+
+## Loading
+
+The core loads packs through the extension hook `app.edition_config.domain_packs`. It is `None` (no packs), a callable
+returning the packs, or a `"module:attr"` path to such a callable. The path is imported only when packs are first loaded, so
+the hook module never imports a pack (a pack imports core modules that import the hook module). The packs are loaded once per
+process; a pack the contract refuses is logged and left out, and a hook that cannot be imported or called loads no pack while
+the core runs on.

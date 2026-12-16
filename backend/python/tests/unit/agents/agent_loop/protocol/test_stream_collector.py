@@ -7,7 +7,9 @@ from unittest.mock import AsyncMock
 
 import pytest
 
+from app.agents.agent_loop.error_classification import _USER_MESSAGES
 from app.agents.agent_loop.protocol.stream_collector import (
+    _ERROR_CODE_STATUS,
     NO_RESPONSE_MESSAGE,
     SSEFrame,
     SSEFrameParser,
@@ -189,6 +191,7 @@ class TestErrorResponse:
         [
             ("llm_initialization_failed", 424),
             ("llm_not_configured", 424),
+            ("AI_MODE_PLACEMENT_REFUSED", 424),
             ("toolset_config_missing", 424),
             ("mcp_server_config_missing", 424),
             # A rejected key or missing model is the admin's to fix, not a PipesHub fault.
@@ -232,3 +235,127 @@ class TestErrorResponse:
         stream = _Stream(_frame("error", {"message": "odd", "status_code": 200}))
 
         assert (await collect_stream_outcome(stream)).to_response().status_code == 500
+
+
+
+class TestErrorAnswer:
+    """A run that ended on an error answer (`respond.py::_emit_error_response`) answers that error's status, with the
+    whole answer as the body so Node saves it as the stream path does."""
+
+    @staticmethod
+    def _error_answer(code: str) -> dict:
+        return {
+            "answer": "The words for the reader.",
+            "citations": [],
+            "confidence": "Low",
+            "answerMatchType": "Error",
+            "errorCode": code,
+            "parts": [{"type": "text", "text": "The words for the reader."}],
+            "toolNames": ["web_search"],
+        }
+
+    @pytest.mark.parametrize(
+        ("code", "status"),
+        [
+            ("rate_limit", 429),
+            ("quota_exceeded", 429),
+            ("budget_exceeded", 429),
+            ("budget_exhausted", 429),
+            ("budget_insufficient", 429),
+            ("needs_reconciliation", 409),
+            ("model_access_denied", 403),
+            ("auth_error", 424),
+            ("request_too_large", 413),
+            ("content_filter", 422),
+            ("invalid_request", 400),
+            ("server_error", 502),
+            ("timeout", 504),
+            ("unknown", 500),
+        ],
+    )
+    async def test_answers_its_status_with_the_whole_answer(self, code: str, status: int) -> None:
+        completion = self._error_answer(code)
+
+        response = (await collect_stream_outcome(_Stream(_run_finished(completion)))).to_response()
+
+        assert response.status_code == status
+        assert _body(response) == {**completion, "code": code, "message": "The words for the reader."}
+
+    async def test_keeps_the_events_it_was_asked_for(self) -> None:
+        stream = _Stream(
+            _frame("CUSTOM", {"type": "CUSTOM", "runId": "r1", "name": "agent_mention", "value": {"ref": "p2"}}),
+            _run_finished(self._error_answer("rate_limit")),
+        )
+
+        response = (await collect_stream_outcome(stream, keep_events=frozenset({"agent_mention"}))).to_response()
+
+        assert response.status_code == 429
+        assert _body(response)["events"] == [{"name": "agent_mention", "value": {"ref": "p2"}}]
+
+    @pytest.mark.parametrize(
+        "completion",
+        [
+            {"answer": "42", "citations": [], "answerMatchType": "Derived From Blocks"},
+            {"answer": "partial", "status": "stopped", "answerMatchType": "Fallback Response"},
+            {"answer": "no code", "answerMatchType": "Error"},
+            {"answer": "a code but no error answer", "errorCode": "rate_limit"},
+        ],
+    )
+    async def test_anything_else_stays_a_200(self, completion: dict) -> None:
+        response = (await collect_stream_outcome(_Stream(_run_finished(completion)))).to_response()
+
+        assert response.status_code == 200
+        assert _body(response) == completion
+
+    def test_every_error_answer_code_but_unknown_has_its_own_status(self) -> None:
+        """An error answer's code the reader can act on is never the generic 500: `unknown` alone is ours."""
+        unmapped = sorted(code for code in _USER_MESSAGES if code != "unknown" and code not in _ERROR_CODE_STATUS)
+
+        assert unmapped == []
+
+
+class TestKeptEvents:
+    """`keep_events`: the root run's custom events a non-streaming route returns with the answer."""
+
+    def _custom(self, name: str, value: dict, **extra) -> str:
+        return _frame("CUSTOM", {"type": "CUSTOM", "runId": "r1", "name": name, "value": value, **extra})
+
+    async def test_named_root_events_go_back_with_the_answer_in_order(self) -> None:
+        stream = _Stream(
+            self._custom("agent_mention", {"type": "participant", "ref": "participant_2"}),
+            self._custom("agent_draft", {"draft": "secret"}),
+            self._custom("agent_mention", {"type": "participant", "ref": "participant_9"}, parentRunId="r0"),
+            _frame("agent_mention", {"type": "participant", "ref": "participant_3"}),
+            self._custom("agent_mention", {"type": "participant", "ref": "participant_4"}),
+            _run_finished({"answer": "@Bea, over to you."}),
+        )
+
+        outcome = await collect_stream_outcome(stream, keep_events=frozenset({"agent_mention"}))
+
+        assert _body(outcome.to_response()) == {
+            "answer": "@Bea, over to you.",
+            "events": [
+                {"name": "agent_mention", "value": {"type": "participant", "ref": "participant_2"}},
+                {"name": "agent_mention", "value": {"type": "participant", "ref": "participant_3"}},
+                {"name": "agent_mention", "value": {"type": "participant", "ref": "participant_4"}},
+            ],
+        }
+
+    async def test_without_keep_events_the_answer_is_unchanged(self) -> None:
+        stream = _Stream(
+            self._custom("agent_mention", {"type": "participant", "ref": "participant_2"}),
+            _run_finished({"answer": "42"}),
+        )
+
+        assert _body((await collect_stream_outcome(stream)).to_response()) == {"answer": "42"}
+
+    async def test_a_failed_run_returns_its_error_without_the_events(self) -> None:
+        stream = _Stream(
+            self._custom("agent_mention", {"type": "participant", "ref": "participant_2"}),
+            _run_error("boom", "server_error"),
+        )
+
+        response = (await collect_stream_outcome(stream, keep_events=frozenset({"agent_mention"}))).to_response()
+
+        assert response.status_code == 502
+        assert "events" not in _body(response)

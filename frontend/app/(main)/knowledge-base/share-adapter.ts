@@ -23,7 +23,15 @@ export function createKBShareAdapter(kbId: string): ShareAdapter {
     supportsTeams: true,
 
     async getSharedMembers(): Promise<SharedMember[]> {
-      const { data } = await apiClient.get(`${BASE}/${kbId}/permissions`, { suppressErrorToast: true });
+      // The creator's access can't be changed or removed by anyone, so their row is locked. Without the
+      // collection (a failed read), no row is locked and the server still refuses a change to the creator.
+      const [{ data }, creatorId] = await Promise.all([
+        apiClient.get(`${BASE}/${kbId}/permissions`, { suppressErrorToast: true }),
+        apiClient
+          .get(`${BASE}/${kbId}`, { suppressErrorToast: true })
+          .then(({ data: kb }) => (typeof kb?.createdBy === 'string' ? kb.createdBy : ''))
+          .catch(() => ''),
+      ]);
       const permissions = Array.isArray(data) ? data : data.permissions ?? [];
       return permissions.map((p: Record<string, unknown>) => {
         const isTeam = (p.type as string)?.toUpperCase() === 'TEAM';
@@ -39,6 +47,8 @@ export function createKBShareAdapter(kbId: string): ShareAdapter {
           role: ((p.role as string) ?? (p.relationship as string) ?? 'READER') as ShareRole,
           isOwner: ((p.role as string) ?? (p.relationship as string)) === 'OWNER',
           isCurrentUser: !isTeam && id === currentUserId,
+          // A collection migrated from an older version names its creator by graph key rather than user id.
+          isLocked: !isTeam && !!creatorId && (id === creatorId || p.id === creatorId),
         };
       });
     },

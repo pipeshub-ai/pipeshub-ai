@@ -133,6 +133,10 @@ run shell "installer sandbox-plane tests" \
   'exists deployment/docker-compose/tests/sandbox_plane_test.sh' \
   bash deployment/docker-compose/tests/sandbox_plane_test.sh
 
+run shell "installer coding-engine tests" \
+  'exists deployment/docker-compose/tests/engines_installer_test.sh' \
+  bash deployment/docker-compose/tests/engines_installer_test.sh
+
 run shell "installer offline bundle tests" \
   'exists deployment/docker-compose/tests/offline_bundle_test.sh' \
   bash deployment/docker-compose/tests/offline_bundle_test.sh
@@ -169,8 +173,9 @@ run shell "omnigent helper tests" \
 PY="${PYTHON:-python3}"
 # Standard library only (python3 -I): the guard's own tests, then what is not committed yet. CI runs it over a
 # pull request's commits (.github/workflows/edition-guard.yml).
+# A tree that has its own guard says so in scripts/edition_guard.skip (first line: why); this one is then not applicable.
 run python "edition guard" \
-  'exists scripts/edition_guard.py && have python3' \
+  'exists scripts/edition_guard.py && have python3 && { [[ ! -e scripts/edition_guard.skip ]] || { head -n 1 scripts/edition_guard.skip; false; }; }' \
   bash -c "python3 -I -m unittest discover -s scripts -p 'test_edition_guard.py' && python3 -I scripts/edition_guard.py --worktree"
 
 # R31-JOURNEY (ADR-TEST-01): every feasible feature x path x shape cell covered or tracked, every named test real;
@@ -191,12 +196,27 @@ run python "golden agent evals" \
   "exists backend/python/tests/evals && have $PY && has_pytest $PY" \
   bash -c "cd backend/python && $PY -m pytest tests/evals -q --disable-warnings"
 
+# The --ignore list is the one the CI integration job uses (a cohesion test keeps the two equal): the ignored
+# directories need a database, a cluster or a model server and fail on purpose without one.
 run python "python service tests (no infra)" \
   "exists backend/python/tests/integration && have $PY && has_pytest $PY" \
   bash -c "cd backend/python && $PY -m pytest tests/integration \
       --ignore=tests/integration/redis_cluster \
+      --ignore=tests/integration/pg_runtime \
+      --ignore=tests/integration/coordination \
+      --ignore=tests/integration/db \
+      --ignore=tests/integration/pg_fault \
+      --ignore=tests/integration/graph_db/postgres \
       --ignore=tests/integration/skills/test_npm_import_live.py \
+      --ignore=tests/integration/ai_mode/test_local_llama_live.py \
+      --ignore=tests/integration/spend \
       -q --disable-warnings --timeout=300"
+
+# The load-test harness's own tests. A suite of its own: it needs pytest, not the service suites' pytest-timeout.
+# The Docker cases (-m docker) run only with LT_SOAK_LIVE=1 in CI's loadtest-tests job, never here.
+run python "load-test harness tests" \
+  'exists loadtest/tests && have $PY && "$PY" -c "import pytest, requests"' \
+  bash -c "cd loadtest && $PY -m pytest tests -m 'not docker' -q"
 
 # ── frontend ─────────────────────────────────────────────────────────────────
 run frontend "locale parity" \

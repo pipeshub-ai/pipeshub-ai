@@ -11,7 +11,7 @@ as reached:
 - a record in the trash, or a record of another org, does not;
 - the trash purge names the purged record's entities the same way.
 
-  docker compose -f deployment/docker-compose/docker-compose.integration.graph-db.yml \\
+  docker compose -f deployment/docker-compose/integration/docker-compose.integration.graph-db.yml \\
     up -d --wait neo4j-graph-it arango-graph-it
   cd backend/python && pytest tests/integration/graph_db/test_kb_record_entity_cleanup_real_backends.py -m integration
 

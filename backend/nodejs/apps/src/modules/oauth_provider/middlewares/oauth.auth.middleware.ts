@@ -7,6 +7,7 @@ import {
   parseScopeString,
 } from '../services/scope.validator.service';
 import { OAuthTokenPayload } from '../types/oauth.types';
+import { withoutRetiredScopes } from '../config/scopes.config';
 import {
   InvalidTokenError,
   ExpiredTokenError,
@@ -16,6 +17,7 @@ import {
   answerOAuthServerFailure,
   logOAuthServerFailure,
 } from '../utils/oauth-failure';
+import { getOrgRepository } from '../../../libs/repositories/org';
 import { getUserRepository } from '../../../libs/repositories/user';
 import { assertDelegationStillHolds } from '../services/delegation-guard';
 import {
@@ -170,19 +172,38 @@ export class OAuthAuthMiddleware {
 
       const token = authHeader.substring(7);
       const payload = await this.oauthTokenService.verifyAccessToken(token);
+      // Audience-bound tokens (RFC 8707) are only issued for /mcp, and this middleware guards no /mcp route.
+      if (payload.aud !== undefined) {
+        throw new InvalidTokenError('This token is only valid at /mcp');
+      }
       const scopes = parseScopeString(payload.scope);
       if (scopes.length === 0) {
         throw new InvalidTokenError('Token carries no scopes');
       }
 
+      // A token is minted for an account of an org; one naming none is refused before anything is read for it.
+      if (typeof payload.orgId !== 'string' || payload.orgId === '') {
+        throw new InvalidTokenError('Token names no organization');
+      }
+
       await asToken(payload, () => assertDelegatedTokenStillHolds(payload));
+
+      // The organisation the token names must still exist (a removed organisation's tokens stop with it).
+      const orgLive = await asToken(payload, () =>
+        getOrgRepository().isActive(payload.orgId),
+      );
+      if (!orgLive) {
+        throw new InvalidTokenError(
+          'Organization not found or has been removed',
+        );
+      }
 
       // Attach OAuth info to request
       req.oauth = {
         clientId: payload.client_id,
         userId: payload.userId,
         orgId: payload.orgId,
-        scopes,
+        scopes: withoutRetiredScopes(scopes),
         payload,
       };
       setContextIdentity(payload);
@@ -192,6 +213,7 @@ export class OAuthAuthMiddleware {
     } catch (error) {
       // RFC 6750 Section 3.1: Always include WWW-Authenticate header on 401
       if (error instanceof ExpiredTokenError) {
+        this.logger.debug('oauth.request.refused', { code: 'invalid_token' });
         res.setHeader(
           'WWW-Authenticate',
           buildWwwAuthenticateHeader(
@@ -207,6 +229,7 @@ export class OAuthAuthMiddleware {
       }
 
       if (error instanceof InvalidTokenError) {
+        this.logger.debug('oauth.request.refused', { code: 'invalid_token' });
         res.setHeader(
           'WWW-Authenticate',
           buildWwwAuthenticateHeader('invalid_token', error.message),
@@ -393,7 +416,7 @@ export function scopeCheck(
           }
 
           const hasAllScopes = scopeValidatorService.hasAllScopes(
-            tokenScopes,
+            withoutRetiredScopes(tokenScopes),
             requiredScopes,
           );
 
