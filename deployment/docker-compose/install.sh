@@ -168,7 +168,8 @@ COMPOSE_FILES=("${BASE_COMPOSE_FILES[@]}")
 # The same files, as the hints print them for an operator to paste: each shell-quoted, so a path with a space stays one.
 COMPOSE_FILES_SHOWN="$(printf '%q ' "${BASE_COMPOSE_FILES[@]}")"
 COMPOSE_FILES_SHOWN="${COMPOSE_FILES_SHOWN% }"
-APP_IMAGE_REPO="${PIPESHUB_IMAGE:-pipeshubai/pipeshub-ai}"
+DEFAULT_APP_IMAGE_REPO="pipeshubai/pipeshub-ai"
+APP_IMAGE_REPO="${PIPESHUB_IMAGE:-$DEFAULT_APP_IMAGE_REPO}"
 DEFAULT_PROJECT="pipeshub-ai"
 PROJECT_NAME="$DEFAULT_PROJECT"
 INSTALL_SEPARATE=false
@@ -3573,13 +3574,16 @@ apply_requested_image_source() {
 apply_requested_image_repo() {
   local saved
   saved="$(_unquote "$(_saved_env_val PIPESHUB_IMAGE)")"
+  # No saved line is the default repository (the installer writes the line only for another one), not a change from it.
+  saved="${saved:-$DEFAULT_APP_IMAGE_REPO}"
   [[ -n "$_ASKED_IMAGE" && "$_ASKED_IMAGE" != "$saved" ]] || return 0
   # The engine steps alone restart the app and exit before the save, so the new repository would run without being saved.
   if $ENGINES_ONLY; then
     die "Changing the app image (PIPESHUB_IMAGE) needs a run that starts the app. Add --upgrade to this command to change it and the engines in one run."
   fi
-  info "Image repository: ${saved:-the default} -> ${_ASKED_IMAGE}"
-  # The pin names a digest in the old repository, and Compose prefers it to PIPESHUB_IMAGE.
+  info "Image repository: ${saved} -> ${_ASKED_IMAGE}"
+  # The pin names a digest in the old repository, and Compose prefers it to PIPESHUB_IMAGE. A launch that pins the new
+  # repository's digest drops this entry (pin_release_images), so the save keeps that digest.
   _REQUESTED_SOURCE_VARS+=("PIPESHUB_IMAGE=$_ASKED_IMAGE" PIPESHUB_APP_PINNED=)
   export_requested_image_source
 }
@@ -6305,6 +6309,10 @@ pin_release_images() { # args: pulled(true|false) with_sandbox(true|false)
   rm -f "$_COSIGN_ERR"
   env_file_set PIPESHUB_APP_PINNED "$app"
   env_file_set PIPESHUB_SANDBOX_PINNED "$sandbox"
+  # These digests are the ones to keep: a pin queued to be cleared (a changed repository) would replace them at the save.
+  local kv kept=()
+  for kv in ${_REQUESTED_SOURCE_VARS[@]+"${_REQUESTED_SOURCE_VARS[@]}"}; do [[ "$kv" == PIPESHUB_*_PINNED=* ]] || kept+=("$kv"); done
+  _REQUESTED_SOURCE_VARS=(${kept[@]+"${kept[@]}"})
 }
 
 # ── Offline bundle (R41SUPPLY-FU-7, ADR-SEC-06 D2) ───────────────────────────

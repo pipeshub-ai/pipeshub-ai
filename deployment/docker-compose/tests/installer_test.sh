@@ -1183,6 +1183,36 @@ check "the sudo re-exec keeps an exported monitoring password" "$_kept" "PG_MONI
     check "$flag names the way to change both" "$(cat "$work/out.txt")" "Changing the app image (PIPESHUB_IMAGE) needs a run that starts the app"
     check_exact "$flag leaves the saved repository" "$(grep '^PIPESHUB_IMAGE=' "$work/.env")" "PIPESHUB_IMAGE=registry.internal:5000/old/app"
   done
+  # A .env with no PIPESHUB_IMAGE line runs the default repository: naming that one is no change, so nothing is refused or cleared.
+  default_repo="$(sed -n 's/^DEFAULT_APP_IMAGE_REPO="\(.*\)"$/\1/p' "$work/install.sh")"
+  default_pin="${default_repo}@sha256:$(printf 'c%.0s' {1..64})"
+  printf '%s\n' "IMAGE_TAG=0.6.0-slim" "SECRET_KEY=abcdefghijklmnopqrstuvwxyz0123456789" "DATA_STORE=neo4j" "NEO4J_PASSWORD=n" \
+    "MONGO_PASSWORD=m" "COMPOSE_PROFILES=graph-neo4j" "COMPOSE_PROJECT_NAME=testproj" "PIPESHUB_APP_PINNED=$default_pin" >"$work/.env"
+  (cd "$work" && env -u PIPESHUB_IMAGE_CAPABILITIES PIPESHUB_IMAGE="$default_repo" PATH="$work/bin:$PATH" \
+    DOCKER_LOG="$work/docker.log" bash ./install.sh --upgrade --print-env-only </dev/null >"$work/out.txt" 2>&1); rc=$?
+  check_exact "--upgrade naming the default repository over no saved line exits 0" "$rc" "0"
+  check_exact "the default repository named is not a change" "$(grep -c 'Image repository:' "$work/out.txt")" "0"
+  check_exact "and its pin is kept" "$(grep '^PIPESHUB_APP_PINNED=' "$work/.env")" "PIPESHUB_APP_PINNED=$default_pin"
+  for flag in --disable-engines --enable-engines; do
+    (cd "$work" && env -u PIPESHUB_IMAGE_CAPABILITIES PIPESHUB_IMAGE="$default_repo" PATH="$work/bin:$PATH" \
+      DOCKER_LOG="$work/docker.log" bash ./install.sh "$flag" </dev/null >"$work/out.txt" 2>&1)
+    check_exact "$flag naming the default repository is not refused as a change" "$(grep -c 'Changing the app image' "$work/out.txt")" "0"
+  done
+  # A launch pins the new repository's digest after the old pin was queued to be cleared: the save must keep the new digest.
+  (
+    for fn in env_file_set persist_env_var pin_release_images persist_requested_image_source; do extract_fn "$fn" "$work/install.sh"; done >"$work/pin-fns.sh"
+    . "$work/pin-fns.sh"
+    image_verify_mode() { echo off; }; warn() { :; }
+    pin_release_image() { printf '%s@sha256:%s' "$2" "$(printf 'd%.0s' {1..64})"; }
+    ENV_FILE="$work/.env"; _APP_IMAGE="registry.internal:5000/new/app:0.6.0-slim"; _SANDBOX_IMAGE=""
+    printf '%s\n' "PIPESHUB_IMAGE=registry.internal:5000/old/app" "PIPESHUB_APP_PINNED=registry.internal:5000/old/app@sha256:$(printf 'a%.0s' {1..64})" >"$ENV_FILE"
+    _REQUESTED_SOURCE_VARS=("PIPESHUB_IMAGE=registry.internal:5000/new/app" PIPESHUB_APP_PINNED=)
+    pin_release_images true false >/dev/null 2>&1
+    persist_requested_image_source
+  )
+  check_exact "a launch that changes the repository saves the new digest" "$(grep '^PIPESHUB_APP_PINNED=' "$work/.env")" \
+    "PIPESHUB_APP_PINNED=registry.internal:5000/new/app:0.6.0-slim@sha256:$(printf 'd%.0s' {1..64})"
+  check_exact "and the new repository with it" "$(grep '^PIPESHUB_IMAGE=' "$work/.env")" "PIPESHUB_IMAGE=registry.internal:5000/new/app"
   # The command printed to start PipesHub, pasted into a shell, hands Compose an overrides path with a space as one file.
   printf 'services: {}\n' >"$work/my extra.yml"
   printf '%s\n' "IMAGE_TAG=0.6.0-slim" "SECRET_KEY=abcdefghijklmnopqrstuvwxyz0123456789" "DATA_STORE=neo4j" "NEO4J_PASSWORD=n" \
@@ -1256,7 +1286,8 @@ check "PIPESHUB_NO_PULL=yes skips the refresh" "$(should_pull_image false false 
 check "refresh target honours the pinned tag" "$inner" '_APP_IMAGE="${APP_IMAGE_REPO}:${IMAGE_TAG:-latest}"'
 
 # Downstream builds: image repository and extra compose files.
-check "app image repository defaults to pipeshubai/pipeshub-ai" "$inner" 'APP_IMAGE_REPO="${PIPESHUB_IMAGE:-pipeshubai/pipeshub-ai}"'
+check "app image repository defaults to pipeshubai/pipeshub-ai" "$inner" 'DEFAULT_APP_IMAGE_REPO="pipeshubai/pipeshub-ai"'
+check "and PIPESHUB_IMAGE replaces the default" "$inner" 'APP_IMAGE_REPO="${PIPESHUB_IMAGE:-$DEFAULT_APP_IMAGE_REPO}"'
 check "compose app image follows PIPESHUB_IMAGE" "$(cat "$REPO_ROOT/deployment/docker-compose/docker-compose.yml")" 'image: ${PIPESHUB_APP_PINNED:-${PIPESHUB_IMAGE:-pipeshubai/pipeshub-ai}:${IMAGE_TAG:-latest}}'
 check "extra compose files are read from PIPESHUB_COMPOSE_OVERRIDES" "$inner" 'read -r -a _compose_overrides <<< "$PIPESHUB_COMPOSE_OVERRIDES"'
 check "image and overrides are saved in .env" "$inner" 'printf '"'"'PIPESHUB_COMPOSE_OVERRIDES=%s\n'"'"' "$PIPESHUB_COMPOSE_OVERRIDES" >> "$ENV_FILE"'
