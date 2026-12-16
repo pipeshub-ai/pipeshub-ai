@@ -30,6 +30,7 @@ on:
       - 'backend/db/**'
       - 'deployment/docker-compose/tests/pg_entrypoint_layout_test.sh'
       - 'deployment/docker-compose/tests/pg_restore_reach_test.sh'
+      - 'deployment/docker-compose/tests/pg_drill_exec_target_test.sh'
       - 'deployment/docker-compose/tests/postgres_*_test.sh'
       - 'deployment/docker-compose/tests/pg_roles_script_test.sh'
       - 'deployment/docker-compose/docker-compose.monitoring.yml'
@@ -79,6 +80,9 @@ jobs:
 
       - name: Restore refuses a target the archived WAL cannot reach
         run: bash deployment/docker-compose/tests/pg_restore_reach_test.sh
+
+      - name: The restore drill reaches pg-backup by name
+        run: bash deployment/docker-compose/tests/pg_drill_exec_target_test.sh
 
       - name: PostgreSQL alert rules parse, fire on synthetic series and load in Prometheus
         run: bash deployment/docker-compose/tests/postgres_alert_rules_test.sh
