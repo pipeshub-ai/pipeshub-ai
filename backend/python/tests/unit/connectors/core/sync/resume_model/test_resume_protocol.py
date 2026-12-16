@@ -440,3 +440,48 @@ async def test_two_deliveries_that_both_read_the_row_before_either_writes_start_
     assert row["bootResumeToken"] == "tok" and row["status"] == "SYNCING"
     assert await rc.begin_licence(graph, "c1", "tok", "SYNCING") is False, "a delivery after the start finds the token"
     assert await rc.begin_licence(graph, "c1", "tok-of-the-next-boot", "SYNCING") is True, "a later licence is a new start"
+
+
+def test_a_finish_cancelled_by_the_shutdown_is_written_as_started_when_the_publish_had_returned() -> None:
+    """``close`` cancels the finish in flight and writes what the holder's outcome was: the marker of a start, not a give-back."""
+    from app.connectors.core.sync.resume_claim import ResumeJob, RowView, StartOutcome
+
+    async def go():
+        pg = FakePg(0.1)
+        store = await _store(pg)
+        claim = ResumeClaim(LOG, store)
+
+        async def read_row():
+            return RowView()
+
+        async def publish(token):
+            return StartOutcome.STARTED
+
+        async def never(*a):
+            raise AssertionError
+
+        job = ResumeJob("c1", 0, read_row, publish, never)
+        await claim.resume_one(job)  # claimed, published; its finish is now in flight (about 0.8 s)
+        await asyncio.sleep(0.3)
+        await claim.close()
+        peer = await _store(pg, pod=1)
+        return (await peer.claim("c1", "peer", 0)).kind, await peer.redeem("c1", "x")
+
+    kind, _ = run_virtual(go)
+    assert kind == "done", f"a peer finds {kind}: the licence was given back as not started after its publish had returned"
+
+
+def test_a_redeemed_licence_is_never_given_back_as_not_started() -> None:
+    """The store's own rule, whatever the caller asks: once a consumer has redeemed a licence its start is made or in flight."""
+    async def go():
+        pg = FakePg(0.05)
+        store = await _store(pg)
+        got = await store.claim("c1", "t1", 0)
+        assert await store.redeem("c1", "t1") is True
+        assert await store.finish("c1", "t1", started=False, stamp=got.stamp) is True
+        assert (await store.claim("c1", "peer", 0)).kind == "done", "no marker was written for a start that is in flight"
+        got2 = await store.claim("c2", "t2", 0)
+        assert await store.finish("c2", "t2", started=False, stamp=got2.stamp) is True
+        assert (await store.claim("c2", "peer", 0)).kind == "acquired", "an unredeemed licence is still given back"
+
+    run_virtual(go)

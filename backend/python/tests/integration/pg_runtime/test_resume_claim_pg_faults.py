@@ -25,6 +25,7 @@ from app.connectors.core.sync.resume_claim import (
 from tests.integration.coordination.resume_legs import (
     lose_redeem_replies,
     run_leg,
+    wait_for_publish,
     wait_for_starts,
 )
 from tests.integration.pg_runtime.conftest import SERVICE, URL
@@ -349,3 +350,19 @@ async def test_a_zombie_consumer_slower_than_any_grace_and_its_successor_start_t
     world = await run_leg(ids, **_fleet(), limit=300, redeliver_after=1.0, consumer_init=130.0)
     _assert_once(world, ids)
     assert world.fenced > 0
+
+
+async def test_a_shutdown_between_the_publish_and_the_finish_does_not_start_the_connector_again(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Pod 0 publishes, its consumer redeems and spends 12 s in the connector's init before the first status write, and the pod is
+    stopped while its finishes are still in flight (every reply is 0.2 s late): the licence is written as started, never given
+    back, so the peer's waiter finds the marker and does not start the connector a second time."""
+    monkeypatch.setenv("CONNECTOR_RESUME_LEASE_SECONDS", "8")
+    monkeypatch.setenv("CONNECTOR_RESUME_TAKEOVER_GRACE_SECONDS", "4")
+    ids = _ids(30)
+
+    async def fault(world, proxies) -> None:  # noqa: ANN001
+        await wait_for_publish(world)
+        await world.shutdown(0)
+
+    world = await run_leg(ids, **_fleet(), fault=fault, limit=120, delay=0.2, consumer_init=12.0, run_seconds=0.5)
+    _assert_once(world, ids)

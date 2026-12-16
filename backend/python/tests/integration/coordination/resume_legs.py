@@ -27,6 +27,13 @@ async def wait_for_starts(world: World, count: int, timeout: float = 120.0) -> N
         await asyncio.sleep(0.05)
 
 
+async def wait_for_publish(world: World, timeout: float = 120.0) -> None:
+    end = time.monotonic() + timeout
+    while not any(world.published.values()):
+        assert time.monotonic() < end, "no start event was ever published"
+        await asyncio.sleep(0.02)
+
+
 async def run_leg(
     ids: list[str],
     *,

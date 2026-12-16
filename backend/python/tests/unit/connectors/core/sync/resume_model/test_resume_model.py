@@ -19,7 +19,7 @@ LEASE = 120
 def _scenario(*, n=40, pods=2, reply=0.05, pool=3, down_at=None, back_at=None, blackhole=False, stagger=0.0,
               webhook_share=0.0, queued_share=0.0, flagged_share=0.25, no_stamp_share=0.0, crash=None, freeze=None,
               consumer_lag=1.0, skews=None, limit=9000.0, seed=1, jump=None, drain_served=False, publish_seconds=0.05,
-              lose_redeem=0, redeliver_after=None, row_lag=1.0, run_seconds=60.0, consumer_init=0.0):
+              lose_redeem=0, redeliver_after=None, row_lag=1.0, run_seconds=60.0, consumer_init=0.0, shutdown=None):
     import random
 
     ids = [f"c{i:03d}" for i in range(n)]
@@ -70,7 +70,12 @@ def _scenario(*, n=40, pods=2, reply=0.05, pool=3, down_at=None, back_at=None, b
                     await asyncio.sleep(freeze[1])
                     world.freeze(freeze[0], freeze[2])
 
-            for f in (faults, crashes, freezes):
+            async def shutdowns():
+                if shutdown is not None:
+                    await asyncio.sleep(shutdown[1])
+                    await world.shutdown(shutdown[0])
+
+            for f in (faults, crashes, freezes, shutdowns):
                 asyncio.get_running_loop().create_task(f())
             await world.settle(limit)
             out["r"] = world.report()
@@ -282,3 +287,24 @@ def test_a_writer_clock_skew_does_not_change_the_fence(skew) -> None:
     """The fence compares tokens, not times: a pod whose clock is off writes the row and the redelivery is still dropped."""
     out = _scenario(n=20, reply=0.2, redeliver_after=30.0, run_seconds=5.0, skews=[skew, -skew])
     assert out["r"]["dup"] == 0 and out["r"]["unstarted"] == 0, out["r"]
+
+
+@pytest.mark.parametrize("init", [0.0, 45.0])
+@pytest.mark.parametrize("at", [1.8, 2.0, 2.2, 2.4, 2.7, 3.0, 3.6, 5.0, 8.0])
+def test_a_shutdown_between_the_publish_and_the_finish_does_not_start_the_connector_again(at, init) -> None:
+    """The pod publishes, the consumer redeems and goes on to begin the run (``init``: its init before the first status write),
+    and the pod is stopped before its finish landed: the licence is written as started and never given back, so a peer waiting
+    behind it finds the marker instead of a free connector with no lease and no pending record (the publish takes 0.05 s, a
+    finish a second and a half on this store, consumers answer at once)."""
+    out = _scenario(n=40, reply=0.2, consumer_lag=0.05, shutdown=(0, at), consumer_init=init, run_seconds=5.0)
+    _ok(out)
+
+
+@pytest.mark.parametrize("seed", [623626, 382536, 11, 12, 13])
+@pytest.mark.parametrize("reply", [0.2, 0.5])
+def test_rows_served_by_another_run_before_phase_b_reaches_them_get_a_marker_for_the_pods_that_boot_later(seed, reply) -> None:
+    """The drain's run of a QUEUED row (or a user's sync) can end before the first pod's phase B reads the row, which then reads
+    idle and unflagged: it is covered, and the marker is written all the same, so pods booting 20 s apart do not run it again."""
+    out = _scenario(n=80, reply=reply, pods=3, stagger=20.0, queued_share=0.1, seed=seed, run_seconds=3.0)
+    r = out["r"]
+    assert r["dup"] == 0 and r["dup_queued"] == 0 and r["unstarted"] == 0, r

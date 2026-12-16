@@ -420,18 +420,26 @@ redis.call('DEL', KEYS[2])
 if redis.call('GET', KEYS[1]) == ARGV[1] then redis.call('DEL', KEYS[1]) end
 return 1
 """
-# KEYS: lease, pending, done, licences. ARGV: token, started (1/0), window ms, stamp.
+# KEYS: lease, pending, done, licences, spent. ARGV: token, started (1/0), window ms, stamp (0: the pending record's).
+# A licence a consumer already redeemed (``spent``) is a start made or in flight: it is never given back as not started, whatever
+# the caller asked, so no shutdown, cancel or failed hand-off can leave a connector with no lease, no pending and no marker while its
+# run begins (a peer would then start it again).
 _FINISH_LUA = _LUA_PRELUDE + """
-local ptok = parse(redis.call('GET', KEYS[2]))
+local ptok, pstamp = parse(redis.call('GET', KEYS[2]))
 local mine = ptok == ARGV[1]
-if ARGV[2] == '1' then
+local started = ARGV[2] == '1'
+if not started and redis.call('EXISTS', KEYS[5]) == 1 then started = true end
+if started then
+    local stamp = tonumber(ARGV[4])
+    if (not stamp or stamp <= 0) and mine then stamp = tonumber(pstamp) end
+    if not stamp or stamp <= 0 then stamp = now_ms() end
     local cur = redis.call('GET', KEYS[3])
-    if cur and tonumber(cur) >= tonumber(ARGV[4]) then redis.call('PEXPIRE', KEYS[3], ARGV[3])
-    else redis.call('SET', KEYS[3], ARGV[4], 'PX', ARGV[3]) end
+    if cur and tonumber(cur) >= stamp then redis.call('PEXPIRE', KEYS[3], ARGV[3])
+    else redis.call('SET', KEYS[3], fmt(stamp), 'PX', ARGV[3]) end
 end
 if mine then
     redis.call('DEL', KEYS[2])
-    if ARGV[2] ~= '1' then redis.call('SREM', KEYS[4], ARGV[1]) end
+    if not started then redis.call('SREM', KEYS[4], ARGV[1]) end
 end
 if redis.call('GET', KEYS[1]) == ARGV[1] then redis.call('DEL', KEYS[1]) end
 if mine then return 1 end
@@ -578,6 +586,10 @@ class ResumeClaimStore:
         self._ok()
         self._sent_ms, self._recv_ms = sent_ms, time.time() * 1000
         return result
+
+    def now_ms(self) -> int:
+        """The store's clock now, as this process last measured it against its own."""
+        return int(time.time() * 1000) + self.clock_offset_ms
 
     def _observe(self, store_ms: int) -> None:
         """The store's clock against ours, measured at the middle of the exchange."""
@@ -745,6 +757,7 @@ class RedisResumeClaimStore(ResumeClaimStore):
 
     async def finish(self, connector_id: str, token: str, *, started: bool, stamp: int) -> bool:
         keys = self._keys(connector_id)
+        keys = [*keys, keys[3].removesuffix(":lic") + f":spent:{token}"]
         out = await self._guarded(
             "finish", PRIO_FINISH,
             lambda: self._finish_script(keys=keys, args=[token, int(started), self.window_seconds * 1000, stamp]),
@@ -1016,13 +1029,17 @@ class PgResumeClaimStore(ResumeClaimStore):
         async def run() -> bool:
             async with self._locked(connector_id) as tx:
                 row = await tx.fetchrow(_PG_READ, done_k, pend_k, lease_k)
-                ptok, _ = self._split(row["pending"])
+                ptok, pstamp = self._split(row["pending"])
                 mine = row["pending"] is not None and ptok == token
-                if started:
+                begun = started
+                if not begun and await tx.fetchval(_PG_LIVE, lease_k.removesuffix(":lease") + f":spent:{token}"):
+                    begun = True  # a redeemed licence is a start made or in flight: never given back as not started
+                if begun:
                     cur = int(row["done"]) if row["done"] is not None else 0
-                    await tx.execute(_PG_PUT, [done_k], [str(max(cur, stamp))], [float(self.window_seconds)])
+                    at = stamp if stamp > 0 else (pstamp if mine and pstamp > 0 else int(row["now_ms"]))
+                    await tx.execute(_PG_PUT, [done_k], [str(max(cur, at))], [float(self.window_seconds)])
                 if mine:
-                    await tx.execute(_PG_DROP, [pend_k] if started else [pend_k, lic_p + token])
+                    await tx.execute(_PG_DROP, [pend_k] if begun else [pend_k, lic_p + token])
                 await tx.execute(_PG_DROP_IF, lease_k, token)
                 return mine
 
@@ -1079,6 +1096,8 @@ class ResumeJob:
 class _Holder:
     connector_id: str
     token: str
+    stamp: int = 0
+    started: bool = False  # the publish returned and the start counts: whatever else happens, the licence is never given back unstarted
     lost: bool = False
     done: bool = False
 
@@ -1112,8 +1131,8 @@ class ResumeClaim:
                 attempt += 1
 
     # -- holding a licence ------------------------------------------------------------------------------------------------------
-    def _register(self, connector_id: str, token: str) -> _Holder:
-        holder = _Holder(connector_id, token)
+    def _register(self, connector_id: str, token: str, stamp: int = 0) -> _Holder:
+        holder = _Holder(connector_id, token, stamp)
         self._holders[connector_id] = holder
         if self._renewer is None or self._renewer.done():
             self._renewer = _spawn(self._renew_loop(), "resume_renew", self.logger)
@@ -1213,7 +1232,7 @@ class ResumeClaim:
 
     async def _hold(self, job: ResumeJob, token: str, stamp: int) -> bool:
         """This pod holds the licence: re-read the row, then start (publish), or hand the licence back. True: wait."""
-        holder = self._register(job.connector_id, token)
+        holder = self._register(job.connector_id, token, stamp)
         settled = False
         outcome: StartOutcome | None = None
         try:
@@ -1229,10 +1248,18 @@ class ResumeClaim:
                 return False
             if 0 < job.owed < OWED_ALWAYS:
                 covered = not row.flagged
+            elif job.owed == 0:
+                # Nothing was interrupted: a run that began since this process booted, or within the marker window, is as good as a
+                # resume (a peer that has not reached the row yet leaves no marker for it; resuming a connector that ran minutes ago
+                # would only run it twice).
+                covered = row.last_started_ms > min(self.store.boot_ms, self.store.now_ms() - self.store.window_seconds * 1000)
             else:
                 covered = row.last_started_ms > self.store.boot_ms
             if covered:
-                self._finish_in_background(holder, stamp, started=False)
+                # Another run served this interruption (the drain's, a user's, a schedule's): it is this resume's start, so the marker
+                # is written and a pod booting later does not run the connector again.
+                holder.started = True
+                self._finish_in_background(holder, stamp, started=True)
                 settled = True
                 return False
             if holder.lost:
@@ -1240,6 +1267,7 @@ class ResumeClaim:
                 settled = True
                 return True
             outcome = await job.publish(token)
+            holder.started = outcome.counts_as_resumed
             if outcome.counts_as_resumed:
                 self._finish_in_background(holder, stamp, started=True)
             else:
@@ -1301,5 +1329,7 @@ class ResumeClaim:
         for t in tasks:
             t.cancel()
         await asyncio.gather(*tasks, return_exceptions=True)
-        await asyncio.gather(*[self._give_back_now(h, 0, started=False) for h in holders], return_exceptions=True)
+        # A licence whose publish returned is a start that happened: it is written as started (its finish was cancelled above,
+        # unfinished), never given back; the others are given back unstarted.
+        await asyncio.gather(*[self._give_back_now(h, h.stamp, started=h.started) for h in holders], return_exceptions=True)
         await self.store.close()

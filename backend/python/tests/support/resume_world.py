@@ -460,6 +460,20 @@ class World:
         for t in list(getattr(p.container, "resume_takeover_tasks", []) or []):
             t.cancel()
 
+    async def shutdown(self, i: int) -> None:
+        """A graceful stop of pod ``i``, in the order of ``shutdown_container_resources``: the resume tasks and waiters are cancelled and
+        joined, then the claim gives each licence back with one bounded attempt and closes the store. Its consumers stop."""
+        p = self.pods[i]
+        # (as in the product: only the set of resume tasks; the claim's own finishers and heartbeats are cancelled by ``claim.close``)
+        tasks = [t for t in list(getattr(p.container, "resume_takeover_tasks", [])) if t is not asyncio.current_task()]
+        for t in tasks:
+            t.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
+        claim = getattr(p.container, "resume_claim", None)
+        if claim is not None:
+            await asyncio.wait_for(claim.close(), 30)
+        p.crashed = True
+
     def freeze(self, i: int, seconds: float) -> None:
         self.pods[i].frozen_until = asyncio.get_running_loop().time() + seconds
 
