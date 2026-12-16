@@ -22,7 +22,11 @@ from app.connectors.core.sync.resume_claim import (
     ResumeClaimStore,
     StoreUnavailable,
 )
-from tests.integration.coordination.resume_legs import run_leg, wait_for_starts
+from tests.integration.coordination.resume_legs import (
+    lose_redeem_replies,
+    run_leg,
+    wait_for_starts,
+)
 from tests.integration.pg_runtime.conftest import SERVICE, URL
 from tests.support.require_service import missing
 
@@ -310,3 +314,35 @@ async def test_a_peer_holding_the_connectors_lock_is_contention_not_a_failing_st
     world = await run_leg(ids, **_fleet(), fault=fault, limit=120)
     _assert_once(world, ids)
     assert not [r for r in caplog.records if "store call" in r.getMessage() and "failed" in r.getMessage()]
+
+
+async def test_a_redeem_whose_reply_is_lost_does_not_lose_the_start() -> None:
+    ids = _ids(40)
+    fleet = _fleet()
+    fleet["make_store"] = lose_redeem_replies(fleet["make_store"], 8)
+    world = await run_leg(ids, **fleet, limit=120)
+    _assert_once(world, ids)
+
+
+async def test_an_event_redelivered_after_a_completed_start_is_dropped_by_the_row() -> None:
+    ids = _ids(40)
+    world = await run_leg(ids, **_fleet(), limit=120, redeliver_after=2.0)
+    _assert_once(world, ids)
+    assert world.fenced > 0, "no redelivery reached the fence"
+
+
+async def test_a_zombie_consumer_and_its_successor_start_the_connector_once() -> None:
+    ids = _ids(40)
+    world = await run_leg(ids, **_fleet(), limit=120, redeliver_after=1.0, consumer_init=6.0)
+    _assert_once(world, ids)
+    assert world.fenced > 0
+
+
+@pytest.mark.resume_gate
+async def test_a_zombie_consumer_slower_than_any_grace_and_its_successor_start_the_connector_once() -> None:
+    """The first consumer redeems and then spends 130 s before its first status write (more than the 120 s a time-based rule would
+    allow); the event goes to a second consumer at once. The row's compare-and-set, not a clock, lets exactly one of them start."""
+    ids = _ids(20)
+    world = await run_leg(ids, **_fleet(), limit=300, redeliver_after=1.0, consumer_init=130.0)
+    _assert_once(world, ids)
+    assert world.fenced > 0

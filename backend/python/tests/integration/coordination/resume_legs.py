@@ -52,12 +52,37 @@ async def run_leg(
         with world.patched():
             world.start()
             task = asyncio.create_task(fault(world, proxies)) if fault is not None else None
+            world.fault_task = task
             try:
                 await world.settle(limit, step=0.5)
                 if task is not None:
-                    await asyncio.wait_for(task, 30)
+                    await asyncio.wait_for(task, 30)  # (the world is not done before the fault is)
             finally:
                 if task is not None and not task.done():
                     task.cancel()
                 await world.close()
     return world
+
+
+def lose_redeem_replies(make_store: Callable[[int, int], Awaitable[Any]], count: int) -> Callable[[int, int], Awaitable[Any]]:
+    """Wrap ``make_store`` so the first ``count`` redeems (over all pods) run on the store and their reply is lost: the caller sees the
+    store unavailable, as after a connection reset between the server's commit and the answer."""
+    from app.connectors.core.sync.resume_claim import StoreUnavailable
+
+    left = [count]
+
+    async def make(i: int, port: int) -> Any:  # noqa: ANN401
+        store = await make_store(i, port)
+        real = store.redeem
+
+        async def redeem(connector_id: str, token: str) -> bool:
+            result = await real(connector_id, token)
+            if left[0] > 0:
+                left[0] -= 1
+                raise StoreUnavailable
+            return result
+
+        store.redeem = redeem
+        return store
+
+    return make

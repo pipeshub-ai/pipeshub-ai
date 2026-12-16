@@ -20,7 +20,12 @@ from app.connectors.core.sync.resume_claim import (
     StoreUnavailable,
 )
 from app.services.messaging.config import RedisConfig
-from tests.integration.coordination.resume_legs import LOG, run_leg, wait_for_starts
+from tests.integration.coordination.resume_legs import (
+    LOG,
+    lose_redeem_replies,
+    run_leg,
+    wait_for_starts,
+)
 from tests.support.require_service import missing
 
 pytestmark = [pytest.mark.integration, pytest.mark.timeout(300)]
@@ -219,8 +224,9 @@ async def test_two_pods_booting_together_start_each_connector_once(redis_server)
     assert world.report()["dup_queued"] == 0
 
 
-@pytest.mark.resume_gate
-@pytest.mark.parametrize("outage", [10, 30, 45, 60, 120])
+@pytest.mark.parametrize(
+    "outage", [10, 30, *(pytest.param(n, marks=pytest.mark.resume_gate) for n in (45, 60, 120))]
+)
 async def test_an_outage_at_the_start_of_the_resume_duplicates_nothing(redis_server, monkeypatch: pytest.MonkeyPatch, outage: int) -> None:
     host, port, _ = redis_server
     monkeypatch.setenv("CONNECTOR_RESUME_LEASE_SECONDS", "20")
@@ -321,3 +327,39 @@ async def test_a_store_that_dies_mid_boot_with_production_defaults_does_not_hold
     world = await run_leg(ids, **_fleet(host, port), fault=fault, limit=300, delay=0.1)
     assert seen["consumers"] < 5, "the consumers waited for the store"
     _assert_once(world, ids)
+
+
+async def test_a_redeem_whose_reply_is_lost_does_not_lose_the_start(redis_server) -> None:
+    host, port, _ = redis_server
+    ids = _ids(40)
+    fleet = _fleet(host, port)
+    fleet["make_store"] = lose_redeem_replies(fleet["make_store"], 8)
+    world = await run_leg(ids, **fleet, limit=120)
+    _assert_once(world, ids)
+
+
+async def test_an_event_redelivered_after_a_completed_start_is_dropped_by_the_row(redis_server) -> None:
+    host, port, _ = redis_server
+    ids = _ids(40)
+    world = await run_leg(ids, **_fleet(host, port), limit=120, redeliver_after=2.0)
+    _assert_once(world, ids)
+    assert world.fenced > 0, "no redelivery reached the fence"
+
+
+async def test_a_zombie_consumer_and_its_successor_start_the_connector_once(redis_server) -> None:
+    host, port, _ = redis_server
+    ids = _ids(40)
+    world = await run_leg(ids, **_fleet(host, port), limit=120, redeliver_after=1.0, consumer_init=6.0)
+    _assert_once(world, ids)
+    assert world.fenced > 0
+
+
+@pytest.mark.resume_gate
+async def test_a_zombie_consumer_slower_than_any_grace_and_its_successor_start_the_connector_once(redis_server) -> None:
+    """The first consumer redeems and then spends 130 s before its first status write (more than the 120 s a time-based rule would
+    allow); the event goes to a second consumer at once. The row's compare-and-set, not a clock, lets exactly one of them start."""
+    host, port, _ = redis_server
+    ids = _ids(20)
+    world = await run_leg(ids, **_fleet(host, port), limit=300, redeliver_after=1.0, consumer_init=130.0)
+    _assert_once(world, ids)
+    assert world.fenced > 0

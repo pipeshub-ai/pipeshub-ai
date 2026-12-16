@@ -415,8 +415,8 @@ jobs:
             select: redis
           # The boot resume claim's long legs (marker resume_gate: outages of 45 to 120 s, double outages, the store that dies mid-boot with production
           # defaults). A job each on the nightly schedule and on a manual run, never on a pull request, so neither the
-          # coordination job above nor any other leg is held to their length: measured pytest time per server is about 28 minutes
-          # (the real-process legs, on the current Redis, add 8), against the 60 minute limit here.
+          # coordination job above nor any other leg is held to their length: measured pytest time per server is about 7 minutes
+          # of gate legs and 1.5 of the rest, with about 8 minutes of setup, against the 30 minute limit here.
           - suite: vector
             backend: redis · resume gate, Redis 7
             compose: integration/docker-compose.integration.vector-db.yml
@@ -424,7 +424,7 @@ jobs:
             tests: tests/integration/coordination
             select: redis and not floor
             gate_only: true
-            timeout: 60
+            timeout: 30
           - suite: vector
             backend: redis · resume gate, Redis 6.2
             compose: integration/docker-compose.integration.vector-db.yml
@@ -432,7 +432,7 @@ jobs:
             tests: tests/integration/coordination/test_resume_claim_redis.py
             select: floor
             gate_only: true
-            timeout: 60
+            timeout: 30
           # Redis too: the stranded-record sweep publishes onto a real stream.
           # Qdrant too: the trash's vector cleanup runs against a real collection.
           # One job per shard of the discovered real-graph files; scripts/test_graph_shards.py checks every shard is here for both stores.

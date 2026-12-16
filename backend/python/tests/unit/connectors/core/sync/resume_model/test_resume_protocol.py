@@ -62,12 +62,12 @@ async def test_an_event_without_a_licence_is_not_checked_and_not_fenced(service)
     assert stub.spawn.await_count == 1
 
 
-async def _licensed(service, doc, payload_extra=None, *, update=None):  # noqa: ANN202
+async def _licensed(service, doc, payload_extra=None, *, update=None):
     calls: list[str] = []
     service.graph_provider.get_document = AsyncMock(return_value=doc)
     service.graph_provider.update_node_fields_if_match = update or AsyncMock(side_effect=lambda *a, **k: calls.append("fence") or True)
 
-    async def delete_points(**k):  # noqa: ANN202
+    async def delete_points(**k):
         calls.append("prep")
         return 0, True
 
@@ -398,7 +398,11 @@ def test_a_redeem_of_the_current_licence_is_idempotent_and_a_superseded_one_is_d
 async def test_the_stale_syncing_repair_fires_for_a_crash_between_the_first_status_write_and_the_spawn() -> None:
     """The one case left unstarted: the fence wrote SYNCING and the consumer died before the run was spawned. The row shows SYNCING
     with a heartbeat that never moves: the stale-sync repair marks it failed and owed (pendingResync), so the next boot resumes it."""
-    from app.connectors.core.sync.sync_runner import repair_stale_sync, sync_progress_is_stale, stale_sync_after_ms
+    from app.connectors.core.sync.sync_runner import (
+        repair_stale_sync,
+        stale_sync_after_ms,
+        sync_progress_is_stale,
+    )
 
     now = 10_000_000_000
     doc = {"id": "c1", "status": "SYNCING", "updatedAtTimestamp": now - stale_sync_after_ms() - 1, "lastSyncStartedAtTimestamp": now - 10_000_000, "bootResumeToken": "tok"}
@@ -416,12 +420,12 @@ async def test_two_deliveries_that_both_read_the_row_before_either_writes_start_
     both_read = asyncio.Barrier(2)
 
     class Graph:
-        async def get_document(self, key, collection, raise_on_error=False):  # noqa: ANN202
+        async def get_document(self, key, collection, raise_on_error=False):
             seen = dict(row)
             await both_read.wait()
             return seen
 
-        async def update_node_fields_if_match(self, key, collection, updates, expected, *a, **k):  # noqa: ANN202
+        async def update_node_fields_if_match(self, key, collection, updates, expected, *a, **k):
             if any(row.get(f) != v for f, v in expected.items()):
                 return False
             row.update(updates)

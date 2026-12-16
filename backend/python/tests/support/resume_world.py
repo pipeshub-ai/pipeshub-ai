@@ -136,6 +136,7 @@ class World:
         self.dropped_licences = 0
         self._pending_redeliveries = 0
         self._pending_handlers = 0
+        self.fault_task: asyncio.Task | None = None  # the scenario's fault: the world is not done while it runs
         self.fenced = 0  # deliveries the row's fence dropped
         self.unchecked_licences = 0
         self.queue_failed: list[str] = []
@@ -224,7 +225,7 @@ class World:
 
     def publish(self, cid: str, by: str, token: str | None, pod: int) -> None:
         self.published[cid] += 1
-        event = (asyncio.get_running_loop().time(), by, token, pod)
+        event = (asyncio.get_running_loop().time(), by, token, pod, False)
         self.events[cid].append(event)
         if self.redeliver_after is not None and token is not None:
             self._pending_redeliveries += 1
@@ -239,7 +240,7 @@ class World:
         """The broker delivers the event again to another consumer (a crash before the offset commit, a rebalance) while the first may
         still be running (a zombie): its own task, not behind the first delivery."""
         self._pending_redeliveries -= 1
-        again = (asyncio.get_running_loop().time(), *event[1:])
+        again = (asyncio.get_running_loop().time(), *event[1:4], True)
         self._pending_handlers += 1
 
         async def go() -> None:
@@ -274,11 +275,11 @@ class World:
             self._busy.discard(cid)
 
     async def _handle(self, cid: str, event: tuple) -> None:
-        req, by, token, pod = event
+        req, by, token, pod, redelivered = event
         if token is not None:
             verdict = None
             while verdict is None:
-                store = next((p.store for p in ([self.pods[pod]] + self.pods) if p.store is not None and not p.crashed), None)
+                store = next((p.store for p in ([self.pods[pod], *self.pods]) if p.store is not None and not p.crashed), None)
                 try:
                     verdict = await store.redeem(cid, token) if store is not None else None
                 except StoreUnavailable:
@@ -290,7 +291,8 @@ class World:
                 self.dropped_licences += 1
                 return
             # The consumer's init (OAuth, a live connection test) comes before the fence; a zombie spends long here.
-            await asyncio.sleep(self.consumer_init)
+            if not redelivered:
+                await asyncio.sleep(self.consumer_init)  # only the first delivery is the slow one (the zombie)
             began = None
             while began is None:
                 began = await rc.begin_licence(self._graph_shared(), cid, token, "SYNCING")
@@ -461,6 +463,8 @@ class World:
         self.pods[i].frozen_until = asyncio.get_running_loop().time() + seconds
 
     def _all_done(self) -> bool:
+        if self.fault_task is not None and not self.fault_task.done():
+            return False
         for p in self.pods:
             if p.crashed:
                 continue
