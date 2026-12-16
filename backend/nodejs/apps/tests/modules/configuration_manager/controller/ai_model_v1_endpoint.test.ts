@@ -161,6 +161,58 @@ describe('AI models: an OpenAI-compatible endpoint missing /v1', () => {
     expect(store.snapshot().llm?.[0]?.configuration.apiKey).to.equal('k-stored')
   })
 
+  // Two members of one connection; the second is on `siblingEndpoint`.
+  const sharedConnection = (siblingEndpoint: string): AIModelsConfig => {
+    const config = stored(BASE)
+    config.llm = [
+      { ...config.llm![0]!, connectionId: 'conn-1' },
+      {
+        provider: 'openAICompatible',
+        modelKey: 'llm-2',
+        isDefault: false,
+        isMultimodal: false,
+        isReasoning: false,
+        connectionId: 'conn-1',
+        configuration: { model: 'gemma4-mini', endpoint: siblingEndpoint, apiKey: 'k-stored' },
+      },
+    ]
+    return config
+  }
+
+  it('update: a corrected member leaves a connection whose other members stay at the bare endpoint', async () => {
+    const store = memoryStore(sharedConnection(BASE))
+
+    const { res } = await update(store, { model: 'gemma4', endpoint: BASE })
+
+    expect(res.statusCode).to.equal(200)
+    const [edited, sibling] = store.snapshot().llm ?? []
+    expect(edited?.configuration.endpoint).to.equal(`${BASE}/v1`)
+    expect(edited?.connectionId).to.be.a('string').and.not.equal('conn-1')
+    // The sibling was never checked against /v1, so it is left exactly as it was.
+    expect(sibling?.connectionId).to.equal('conn-1')
+    expect(sibling?.configuration.endpoint).to.equal(BASE)
+  })
+
+  it('update: a corrected member stays in its connection when the other members are already at /v1', async () => {
+    const store = memoryStore(sharedConnection(`${BASE}/v1`))
+
+    await update(store, { model: 'gemma4', endpoint: BASE })
+
+    const [edited] = store.snapshot().llm ?? []
+    expect(edited?.configuration.endpoint).to.equal(`${BASE}/v1`)
+    expect(edited?.connectionId).to.equal('conn-1')
+  })
+
+  it('update: a corrected model alone in its connection keeps it', async () => {
+    const config = stored(BASE)
+    config.llm = [{ ...config.llm![0]!, connectionId: 'conn-1' }]
+    const store = memoryStore(config)
+
+    await update(store, { model: 'gemma4', endpoint: BASE })
+
+    expect(store.snapshot().llm?.[0]?.connectionId).to.equal('conn-1')
+  })
+
   it('update: a model moved by another save during the check is still refused', async () => {
     const store = memoryStore(stored(BASE))
     execute.callsFake(async () => {
@@ -185,11 +237,11 @@ describe('AI models: an OpenAI-compatible endpoint missing /v1', () => {
   })
 
   const batch = async (store: ReturnType<typeof memoryStore>, connectionId?: string) => {
-    const events: string[] = []
+    const sseChunks: string[] = []
     const res: any = {
       headersSent: false, writableEnded: false, writableFinished: false,
       setHeader: () => res, flushHeaders: () => undefined, on: () => res,
-      write: (chunk: string) => (events.push(String(chunk)), true),
+      write: (chunk: string) => (sseChunks.push(chunk), true),
       end: () => ((res.writableEnded = true), (res.writableFinished = true), res),
       status: () => res, json: () => res,
     }
@@ -211,7 +263,7 @@ describe('AI models: an OpenAI-compatible endpoint missing /v1', () => {
       res,
       () => undefined,
     )
-    return events.join('')
+    return sseChunks.join('')
   }
 
   it('batch: a new connection saves every model with the endpoint that worked', async () => {

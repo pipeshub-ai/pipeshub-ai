@@ -4423,6 +4423,26 @@ export const updateAIModelProvider =
             correctedTo ? { ...configuration, endpoint: correctedTo } : configuration,
             moved ? withoutForwardingCredentials(latestSaved) : latestSaved,
           );
+          // A connection sends one key to one endpoint: a member saved with /v1 alone would make the next
+          // rotation refuse the whole connection, so that member takes a connection of its own instead.
+          if (correctedTo && current.model.connectionId) {
+            const connectionId: unknown = current.model.connectionId;
+            const correctedConfiguration = current.model.configuration;
+            const siblingElsewhere = AI_MODEL_TYPES.some((type) =>
+              (latest[type] ?? []).some(
+                (entry) =>
+                  entry.connectionId === connectionId &&
+                  entry.modelKey !== modelKey &&
+                  aiModelDestinationsDiffer(
+                    correctedConfiguration,
+                    entry.configuration ?? {},
+                  ),
+              ),
+            );
+            if (siblingElsewhere) {
+              current.model.connectionId = randomUUID();
+            }
+          }
           current.model.isMultimodal = isMultimodal;
           current.model.isDefault = isDefault;
           current.model.isReasoning = isReasoning;
