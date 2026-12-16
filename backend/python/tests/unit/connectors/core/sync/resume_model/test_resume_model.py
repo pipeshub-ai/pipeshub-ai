@@ -18,7 +18,8 @@ LEASE = 120
 
 def _scenario(*, n=40, pods=2, reply=0.05, pool=3, down_at=None, back_at=None, blackhole=False, stagger=0.0,
               webhook_share=0.0, queued_share=0.0, flagged_share=0.25, no_stamp_share=0.0, crash=None, freeze=None,
-              consumer_lag=1.0, skews=None, limit=9000.0, seed=1, jump=None, drain_served=False, publish_seconds=0.05):
+              consumer_lag=1.0, skews=None, limit=9000.0, seed=1, jump=None, drain_served=False, publish_seconds=0.05,
+              lose_redeem=0, redeliver_after=None, row_lag=1.0, run_seconds=60.0):
     import random
 
     ids = [f"c{i:03d}" for i in range(n)]
@@ -32,7 +33,9 @@ def _scenario(*, n=40, pods=2, reply=0.05, pool=3, down_at=None, back_at=None, b
     async def go():
         pg = FakePg(reply)
         world = World(ids, pods=pods, stagger=stagger, webhook=webhook, flagged=flagged, queued=queued, no_stamp=no_stamp,
-                      consumer_lag=consumer_lag, skews=skews, store_now_ms=lambda: pg.now_ms(), publish_seconds=publish_seconds)
+                      consumer_lag=consumer_lag, skews=skews, store_now_ms=lambda: pg.now_ms(), publish_seconds=publish_seconds,
+                      redeliver_after=redeliver_after, row_lag=row_lag, run_seconds=run_seconds)
+        pg.lose_redeem_replies = lose_redeem
 
         async def open_store(i):
             client = pg.client(i)
@@ -240,3 +243,44 @@ def test_the_waiters_deadline_is_re_based_on_the_end_of_an_outage() -> None:
 
     last_poll = run_virtual(go)
     assert last_poll > 2000, f"the waiter gave up at {last_poll:.0f} s although the store had just answered again"
+
+
+def test_a_redeem_whose_reply_is_lost_is_started_by_the_redelivery_after_the_grace_and_not_twice() -> None:
+    """The store spent the licence and the consumer never heard: the redelivered event finds it spent, the row shows no start, and
+    once the grace has passed (a live consumer would have written its first status by now) it starts the run, once."""
+    out = _scenario(n=20, reply=0.2, lose_redeem=10)
+    _ok(out)
+    r = out["r"]
+    assert r["dropped_licences"] == 0, r
+    w = out["w"]
+    assert all(len(w.runs[c]) == 1 for c in w.ids)
+    assert max(t for c in w.ids for t, _ in w.runs[c]) >= 120, "a spent licence is not started before the grace has passed"
+
+
+@pytest.mark.parametrize("redeliver_after", [2.0, 30.0, 150.0, 600.0])
+def test_an_event_redelivered_after_a_completed_start_does_not_start_the_connector_again(redeliver_after) -> None:
+    """A consumer that crashed after its run began and before its offset was committed, or a zombie after a rebalance: the second
+    delivery finds the licence spent and the row showing a start since the licence's stamp, and drops the event."""
+    out = _scenario(n=20, reply=0.2, redeliver_after=redeliver_after, run_seconds=5.0)
+    r = out["r"]
+    assert r["dup"] == 0 and r["unstarted"] == 0, r
+    assert r["dropped_licences"] > 0, "no redelivery was judged: the scenario does not test the rule"
+
+
+def test_a_redelivery_within_the_grace_of_a_start_the_row_does_not_show_yet_is_retried_not_started() -> None:
+    out = _scenario(n=20, reply=0.2, redeliver_after=3.0, row_lag=30.0)
+    r = out["r"]
+    assert r["dup"] == 0 and r["unstarted"] == 0, r
+    assert out["w"].unchecked_licences > 0, "the redelivery should have been told to try later"
+
+
+def test_a_zombie_consumer_slower_than_the_grace_is_the_documented_limit(capsys) -> None:
+    """A consumer that redeemed and then took longer than the grace (120 s) to write its first status, while the event is
+    delivered again: the second delivery sees a spent licence, no start in the row and a marker older than the grace, and starts.
+    Within the grace nothing is started twice; past it the rule cannot tell a zombie from a consumer that died."""
+    within = _scenario(n=20, reply=0.2, redeliver_after=30.0, row_lag=60.0)
+    beyond = _scenario(n=20, reply=0.2, redeliver_after=130.0, row_lag=200.0)
+    assert within["r"]["dup"] == 0, within["r"]
+    with capsys.disabled():
+        print(f"ZOMBIE within-grace dup={within['r']['dup']} beyond-grace dup={beyond['r']['dup']} of 20")
+    assert beyond["r"]["unstarted"] == 0

@@ -44,7 +44,7 @@ from app.connectors.core.sync.sync_coordinator import (
     get_coordinator,
     stop_wait_sec,
 )
-from app.connectors.core.sync.resume_claim import redeem_licence
+from app.connectors.core.sync.resume_claim import check_licence
 from app.connectors.core.sync.sync_dispatcher import SyncSpec
 from app.connectors.core.sync.sync_runner import (
     drain_queued_syncs,
@@ -837,18 +837,25 @@ class EventService:
             )
             return False
 
-        # A boot resume's event carries the licence its claim holds. It is redeemed in the claim store, once, before anything
-        # starts: a licence that was taken over (its holder stalled, a peer adopted the resume) is gone, and the event is
-        # dropped. A store that cannot answer redelivers the event: nothing starts on a licence nobody can check.
+        # A boot resume's event carries the licence its claim holds. It is redeemed in the claim store, once, before anything starts: a
+        # licence that was taken over (its holder stalled, a peer adopted the resume) is gone, and the event is dropped. A licence an
+        # earlier delivery of this event already spent starts only if that delivery left no run in the connector's row. A store that
+        # cannot answer redelivers the event: nothing starts on a licence nobody can check.
         licence = payload.get("resumeLicence")
         if licence:
-            verdict = await redeem_licence(str(connector_id), str(licence))
-            if verdict is not True:
+            async def _last_started_ms() -> int | None:
+                doc = await self.graph_provider.get_document(
+                    document_key=connector_id, collection=CollectionNames.APPS.value, raise_on_error=True
+                )
+                return int((doc or {}).get(ConnectorStateKeys.LAST_SYNC_STARTED_AT) or 0) if isinstance(doc, dict) else None
+
+            verdict = await check_licence(str(connector_id), str(licence), int(payload.get("resumeStamp") or 0), _last_started_ms)
+            if verdict != "start":
                 if lease is not None:
                     await coordinator.end(lease)
                     self._schedule_drain()
-                if verdict is None:
-                    self.logger.warning(f"Could not check the resume licence of {connector_id}; redelivering the event")
+                if verdict == "retry":
+                    self.logger.warning(f"Could not settle the resume licence of {connector_id}; redelivering the event")
                     return False
                 self.logger.info(f"Resume of {connector_id} dropped: its licence was taken over or already used")
                 return True

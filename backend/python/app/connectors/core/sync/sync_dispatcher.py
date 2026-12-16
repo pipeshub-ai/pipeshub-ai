@@ -36,6 +36,8 @@ class SyncSpec:
     #: The boot resume's licence: the claim's token. The consumer redeems it in the claim store before it starts the run, so a
     #: start whose licence was taken over (its holder stalled) is dropped.
     resume_licence: str | None = None
+    #: The licence's stamp (ms, the store's clock): a run started since it is the start the licence stood for.
+    resume_stamp: int = 0
 
 
 class SubmitResult(Enum):
@@ -83,7 +85,7 @@ class SyncEventDispatcher:
                         "updatedAtTimestamp": now,
                         "sourceCreatedAtTimestamp": now,
                         **({"bootResume": True} if spec.boot_resume else {}),
-                        **({"resumeLicence": spec.resume_licence} if spec.resume_licence else {}),
+                        **({"resumeLicence": spec.resume_licence, "resumeStamp": spec.resume_stamp} if spec.resume_licence else {}),
                     },
                     "timestamp": get_epoch_timestamp_in_ms(),
                 },

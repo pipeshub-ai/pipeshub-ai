@@ -40,38 +40,68 @@ def service():
     return EventService(MagicMock(spec=logging.Logger), container, graph)
 
 
-@pytest.mark.parametrize("verdict,acked", [(False, True), (None, False)])
+@pytest.mark.parametrize("verdict,acked", [("drop", True), ("retry", False)])
 async def test_an_event_whose_licence_is_gone_is_dropped_and_one_nobody_can_check_is_redelivered(service, verdict, acked) -> None:
-    with installed_stub() as stub, patch("app.connectors.services.event_service.redeem_licence", AsyncMock(return_value=verdict)), \
+    with installed_stub() as stub, patch("app.connectors.services.event_service.check_licence", AsyncMock(return_value=verdict)), \
             patch.object(service, "_start_sync_with_lease", AsyncMock(return_value=(True, False))) as started:
-        result = await service._handle_start_sync("s3", {"orgId": "o", "connectorId": "c1", "resumeLicence": "tok"})
+        result = await service._handle_start_sync("s3", {"orgId": "o", "connectorId": "c1", "resumeLicence": "tok", "resumeStamp": 5})
     assert result is acked
     started.assert_not_called()
     assert stub.acquired == stub.released == ["c1"], "the admission is given back, nothing runs"
 
 
-async def test_an_event_with_a_valid_licence_starts_once_and_redeems_it_once(service) -> None:
-    redeem = AsyncMock(return_value=True)
-    with installed_stub() as stub, patch("app.connectors.services.event_service.redeem_licence", redeem), \
+async def test_an_event_with_a_valid_licence_starts_once_and_checks_it_once(service) -> None:
+    check = AsyncMock(return_value="start")
+    with installed_stub() as stub, patch("app.connectors.services.event_service.check_licence", check), \
             patch.object(service, "_start_sync_with_lease", AsyncMock(return_value=(True, False))) as started:
-        assert await service._handle_start_sync("s3", {"orgId": "o", "connectorId": "c1", "resumeLicence": "tok"}) is True
-    redeem.assert_awaited_once_with("c1", "tok")
+        assert await service._handle_start_sync("s3", {"orgId": "o", "connectorId": "c1", "resumeLicence": "tok", "resumeStamp": 5}) is True
+    assert check.await_args.args[:3] == ("c1", "tok", 5)
     started.assert_awaited_once()
     assert stub.acquired == ["c1"]
 
 
 async def test_an_event_without_a_licence_is_not_checked(service) -> None:
-    redeem = AsyncMock(return_value=False)
-    with installed_stub(), patch("app.connectors.services.event_service.redeem_licence", redeem), \
+    check = AsyncMock(return_value="drop")
+    with installed_stub(), patch("app.connectors.services.event_service.check_licence", check), \
             patch.object(service, "_start_sync_with_lease", AsyncMock(return_value=(True, False))) as started:
         await service._handle_start_sync("s3", {"orgId": "o", "connectorId": "c1"})
-    redeem.assert_not_called()
+    check.assert_not_called()
     started.assert_awaited_once()
 
 
 async def test_a_process_with_no_store_cannot_check_a_licence() -> None:
     rc.set_active_store(None)
-    assert await rc.redeem_licence("c", "t") is None
+    assert await rc.check_licence("c", "t", 0, AsyncMock(return_value=0)) == "retry"
+
+
+@pytest.mark.parametrize(
+    ("kind", "age_s", "row_started", "expected"),
+    [
+        ("valid", 0, 0, "start"),
+        ("unknown", 0, 0, "drop"),
+        ("spent", 5, 100, "drop"),  # a start since the stamp: the first delivery ran it
+        ("spent", 5, 99, "retry"),  # no start yet, the marker is younger than the grace: it may be about to
+        ("spent", 119, 0, "retry"),
+        ("spent", 121, 99, "start"),  # no start, the marker older than the grace: the first delivery never started it
+        ("spent", 121, 100, "drop"),
+    ],
+)
+async def test_what_a_consumer_does_with_a_licence_by_what_the_store_and_the_row_say(kind, age_s, row_started, expected) -> None:
+    store = MagicMock()
+    store.spent_grace_seconds = 120
+    store.redeem = AsyncMock(return_value=rc.Redeemed(kind, age_s * 1000))
+    with patch.object(rc, "_ACTIVE", store):
+        assert await rc.check_licence("c", "t", 100, AsyncMock(return_value=row_started)) == expected
+
+
+async def test_a_row_that_cannot_be_read_and_a_store_that_cannot_answer_both_retry() -> None:
+    store = MagicMock()
+    store.spent_grace_seconds = 120
+    store.redeem = AsyncMock(return_value=rc.Redeemed("spent", 999_000))
+    with patch.object(rc, "_ACTIVE", store):
+        assert await rc.check_licence("c", "t", 100, AsyncMock(side_effect=RuntimeError("graph down"))) == "retry"
+        store.redeem = AsyncMock(side_effect=StoreUnavailable())
+        assert await rc.check_licence("c", "t", 100, AsyncMock(return_value=0)) == "retry"
 
 
 def test_the_dispatcher_carries_the_licence_in_the_event() -> None:
@@ -337,14 +367,16 @@ def test_a_runs_start_is_stamped_on_the_stores_clock() -> None:
     assert "run_started_at = coordination_now_ms()" in inspect.getsource(sync_runner.run_sync_task)
 
 
-def test_a_redeem_whose_reply_was_lost_is_answered_valid_again_to_the_redelivery_and_an_adopt_after_it_confirms() -> None:
+def test_a_redeem_is_valid_once_then_spent_with_its_age_and_unknown_when_never_issued() -> None:
     async def go():
         pg = FakePg(0.05)
         store = await _store(pg)
         await store.claim("c", "old", 0)
-        assert await store.redeem("c", "old") is True
-        assert await store.redeem("c", "old") is True, "the redelivered event is not dropped"
-        assert await store.redeem("c", "never-issued") is False
+        assert (await store.redeem("c", "old")).kind == "valid"
+        await asyncio.sleep(10)
+        again = await store.redeem("c", "old")
+        assert again.kind == "spent" and 9_000 <= again.age_ms <= 12_000, again
+        assert (await store.redeem("c", "never-issued")).kind == "unknown"
         await asyncio.sleep(300)
         assert (await store.claim("c", "peer", 0)).kind == "lapsed"
         assert (await store.adopt("c", "old", "new", 0))[0] == "redeemed"

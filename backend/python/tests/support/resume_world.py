@@ -110,6 +110,7 @@ class World:
         init_seconds: float = 0.7,
         skews: list[float] | None = None,
         virtual: bool = True,
+        redeliver_after: float | None = None,  # every licensed start event is delivered a second time this long after it was published
     ) -> None:
         self.ids = ids
         self.open_store = open_store
@@ -118,6 +119,7 @@ class World:
         self.consumer_lag, self.row_lag, self.run_seconds = consumer_lag, row_lag, run_seconds
         self.publish_seconds, self.graph_read, self.init_seconds = publish_seconds, graph_read, init_seconds
         self.virtual = virtual
+        self.redeliver_after = redeliver_after
         self.pods = [Pod(i, i * stagger, skew=(skews or [0.0] * pods)[i]) for i in range(pods)]
         self.rows: dict[str, dict] = {}
         self.runs: dict[str, list[tuple[float, int]]] = collections.defaultdict(list)
@@ -130,6 +132,7 @@ class World:
         self.published = collections.Counter()
         self.log: collections.Counter = collections.Counter()
         self.dropped_licences = 0
+        self._pending_redeliveries = 0
         self.unchecked_licences = 0
         self.queue_failed: list[str] = []
         self._consumer_tasks: set[asyncio.Task] = set()
@@ -204,12 +207,26 @@ class World:
             await w._frozen()
             await asyncio.sleep(w.publish_seconds)
             await w._frozen()
-            w.publish(spec.connector_id, f"p{_POD.get()}", spec.resume_licence, _POD.get())
+            w.publish(spec.connector_id, f"p{_POD.get()}", spec.resume_licence, _POD.get(), spec.resume_stamp)
             return SubmitResult.ACCEPTED
 
-    def publish(self, cid: str, by: str, token: str | None, pod: int) -> None:
+    def publish(self, cid: str, by: str, token: str | None, pod: int, stamp: int = 0) -> None:
         self.published[cid] += 1
-        self.events[cid].append((asyncio.get_running_loop().time(), by, token, pod))
+        event = (asyncio.get_running_loop().time(), by, token, pod, stamp)
+        self.events[cid].append(event)
+        if self.redeliver_after is not None and token is not None:
+            self._pending_redeliveries += 1
+            asyncio.get_running_loop().call_later(self.redeliver_after, self._redeliver, cid, event)
+        if cid not in self._busy:
+            self._busy.add(cid)
+            t = asyncio.get_running_loop().create_task(self._consume(cid))
+            self._consumer_tasks.add(t)
+            t.add_done_callback(self._consumer_tasks.discard)
+
+    def _redeliver(self, cid: str, event: tuple) -> None:
+        """The broker delivers the event again (a crash before the offset commit, a rebalance, a zombie consumer)."""
+        self._pending_redeliveries -= 1
+        self.events[cid].append((asyncio.get_running_loop().time(), *event[1:]))
         if cid not in self._busy:
             self._busy.add(cid)
             t = asyncio.get_running_loop().create_task(self._consume(cid))
@@ -225,21 +242,23 @@ class World:
                     await asyncio.wait(waits, return_when=asyncio.FIRST_COMPLETED)
                     for w in waits:
                         w.cancel()
-                req, by, token, pod = self.events[cid][0]
+                req, by, token, pod, stamp = self.events[cid][0]
                 await asyncio.sleep(max(0.0, req + self.consumer_lag - loop.time()))
                 self.events[cid].popleft()
                 if token is not None:
-                    verdict = None
-                    while verdict is None:
-                        store = next((p.store for p in ([self.pods[pod], *self.pods]) if p.store is not None and not p.crashed), None)
-                        try:
-                            verdict = await store.redeem(cid, token) if store is not None else None
-                        except StoreUnavailable:
-                            verdict = None
-                        if verdict is None:
+                    verdict = "retry"
+                    while verdict == "retry":
+                        store = next((p.store for p in ([self.pods[pod]] + self.pods) if p.store is not None and not p.crashed), None)
+                        rc.set_active_store(store)
+
+                        async def last_started(cid: str = cid) -> int:
+                            return int(self.rows[cid]["lastSyncStartedAtTimestamp"])
+
+                        verdict = await rc.check_licence(cid, token, stamp, last_started)
+                        if verdict == "retry":
                             self.unchecked_licences += 1
                             await asyncio.sleep(5)
-                    if not verdict:
+                    if verdict == "drop":
                         self.dropped_licences += 1
                         continue
                 if cid in self.running:
@@ -418,7 +437,7 @@ class World:
             for t in getattr(p.container, "resume_takeover_tasks", []) if p.container is not None else []:
                 if not t.done() and not t.get_name().startswith("boot_resume_monitor"):
                     return False
-        return not any(self.events.values()) and not self.running and not self._busy
+        return not any(self.events.values()) and not self.running and not self._busy and not self._pending_redeliveries
 
     async def settle(self, limit: float, step: float = 10.0) -> None:
         loop = asyncio.get_running_loop()

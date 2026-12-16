@@ -42,6 +42,7 @@ class FakePg:
         self.down_for: set[int] = set()
         self._locks: dict[str, asyncio.Lock] = {}
         self.statements = 0
+        self.lose_redeem_replies = 0  # the next N successful redeems commit and their reply is lost
 
     def now(self) -> float:
         return asyncio.get_running_loop().time() + self.skew
@@ -101,6 +102,7 @@ class FakePgClient:
                 mutex = None
                 raise LockTimeout("lock_timeout") from None
         tx = FakeTx(self)
+        self.last_tx = tx
         try:
             await self._refuse_if_down()
             yield tx
@@ -112,6 +114,8 @@ class FakePgClient:
             if mutex is not None:
                 mutex.release()
         await asyncio.sleep(s.reply)  # COMMIT and its reply: a cancel here leaves the writes (committed, reply lost)
+        if tx.lose_reply:
+            raise StoreDown("the reply was lost")
 
 
 class FakeTx:
@@ -119,6 +123,7 @@ class FakeTx:
         self.c = client
         self.s = client.server
         self._undo: list[tuple[str, list | None]] = []
+        self.lose_reply = False
 
     def rollback(self) -> None:
         for key, old in reversed(self._undo):
@@ -151,10 +156,14 @@ class FakeTx:
         assert m is not None, f"untagged statement: {sql[:60]}"
         return m.group(1)
 
-    async def fetchrow(self, sql: str, *a: Any) -> dict:  # noqa: ANN401
-        assert await self._stmt(sql) == "read"
-        done_k, pend_k, lease_k = a
+    async def fetchrow(self, sql: str, *a: Any) -> dict | None:  # noqa: ANN401
+        op = await self._stmt(sql)
         s = self.s
+        if op == "spent":
+            row = s.live(a[0])
+            return {"at": int(row[0]), "now_ms": s.now_ms()} if row is not None else None
+        assert op == "read", op
+        done_k, pend_k, lease_k = a
         done, pend, lease = s.live(done_k), s.live(pend_k), s.live(lease_k)
         return {
             "done": done[0] if done else None,
@@ -178,9 +187,10 @@ class FakeTx:
             if s.live(a[0]) is None:
                 return None
             self._drop(a[0])
+            if s.lose_redeem_replies > 0:
+                s.lose_redeem_replies -= 1
+                self.lose_reply = True
             return True
-        if op == "live":
-            return True if s.live(a[0]) is not None else None
         if op == "clock":
             return s.now_ms()
         raise AssertionError(op)

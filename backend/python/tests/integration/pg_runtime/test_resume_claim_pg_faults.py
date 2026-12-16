@@ -106,9 +106,9 @@ async def test_a_given_back_claim_leaves_no_marker_and_revokes_its_licence() -> 
     got = await a.claim(cid, "t", 0)
     await a.finish(cid, "t", started=False, stamp=got.stamp)
     assert (await a.claim(cid, "u", 0)).kind == "acquired"
-    assert await a.redeem(cid, "t") is False
-    assert await a.redeem(cid, "u") is True
-    assert await a.redeem(cid, "u") is True, "the redelivery of an event whose reply was lost starts what the first delivery did not"
+    assert (await a.redeem(cid, "t")).kind == "unknown"
+    assert (await a.redeem(cid, "u")).kind == "valid"
+    assert (await a.redeem(cid, "u")).kind == "spent", "a redelivery is told the licence was spent, and how long ago"
     await a.close()
 
 
@@ -122,8 +122,8 @@ async def test_a_pending_licence_lapses_and_is_adopted_and_its_old_licence_revok
     lapsed = await a.claim(cid, "peer", 0)
     assert (lapsed.kind, lapsed.token, lapsed.stamp) == ("lapsed", "old", got.stamp)
     assert (await a.adopt(cid, "old", "new", 0))[0] == "adopted"
-    assert await a.redeem(cid, "old") is False
-    assert await a.redeem(cid, "new") is True
+    assert (await a.redeem(cid, "old")).kind == "unknown"
+    assert (await a.redeem(cid, "new")).kind == "valid"
     assert (await a.adopt(cid, "old", "new", 0))[0] == "adopted", "the same adopt asked again"
     await a.close()
 
@@ -132,7 +132,7 @@ async def test_an_adopt_that_finds_the_old_licence_spent_confirms_instead() -> N
     a = await _store()
     cid = _id()
     await a.claim(cid, "old", 0)
-    assert await a.redeem(cid, "old") is True
+    assert (await a.redeem(cid, "old")).kind == "valid"
     await asyncio.sleep(5.5)
     assert (await a.claim(cid, "peer", 0)).kind == "lapsed"
     assert (await a.adopt(cid, "old", "new", 0))[0] == "redeemed"
@@ -149,7 +149,7 @@ async def test_adopt_and_redeem_are_exclusive_under_a_race() -> None:
     await asyncio.sleep(5.5)
     results = await asyncio.gather(*[asyncio.gather(a.adopt(cid, "old", "new", 0), a.redeem(cid, "old")) for cid in cids])
     for (kind, _stamp), redeemed in results:
-        assert (kind == "adopted") != redeemed, (kind, redeemed)
+        assert (kind == "adopted") != (redeemed.kind == "valid"), (kind, redeemed)
     await a.close()
 
 
