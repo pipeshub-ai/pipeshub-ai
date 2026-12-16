@@ -746,13 +746,13 @@ async def _resume_connector(
         with _org():
             return _row_view(await _current_app(b.graph_provider, logger, connector_id, b.app))
 
-    async def _publish(token: str | None, stamp: int = 0) -> StartOutcome:
+    async def _publish(token: str | None) -> StartOutcome:
         with _org():
             return await _publish_startup_resync(
                 app_container, b.config_service, logger,
                 connector_name=b.connector_name, connector_id=connector_id, org_id=b.org_id,
                 app=await _current_app(b.graph_provider, logger, connector_id, b.app),
-                graph_provider=b.graph_provider, resume_token=token, resume_stamp=stamp,
+                graph_provider=b.graph_provider, resume_token=token,
             )
 
     async def _queue_failed() -> None:
@@ -772,7 +772,7 @@ async def _resume_connector(
         # No claim (one process, or the operator's override): every connector resumes here, except one a run or the drain has.
         if row.status in ("SYNCING", "FULL_SYNCING", "QUEUED"):
             return
-        outcome = await _publish(None, 0)
+        outcome = await _publish(None)
         if outcome is StartOutcome.FAILED:
             await _queue_failed()
         return
@@ -838,7 +838,6 @@ async def _publish_startup_resync(
     app: dict | None = None,
     graph_provider: IGraphDBProvider | None = None,
     resume_token: str | None = None,
-    resume_stamp: int = 0,
 ) -> StartOutcome:
     """Hand a startup sync to whichever process consumes sync events.
 
@@ -882,7 +881,6 @@ async def _publish_startup_resync(
                 org_id=org_id,
                 boot_resume=manual,
                 resume_licence=resume_token,
-                resume_stamp=resume_stamp,
             )
         )
         logger.info(f"Startup resync for {connector_id}: {result.value}")

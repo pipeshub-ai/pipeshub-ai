@@ -108,15 +108,6 @@ class ClaimResult:
 
 
 @dataclass(frozen=True)
-class Redeemed:
-    """The store's answer to a consumer redeeming a start event's licence: ``valid`` (taken out now), ``spent`` (an earlier delivery
-    of this event took it out ``age_ms`` ago, on the store's clock) or ``unknown`` (never issued, revoked, or too old)."""
-
-    kind: str
-    age_ms: int = 0
-
-
-@dataclass(frozen=True)
 class RowView:
     """What the claim reads of a connector's row."""
 
@@ -189,36 +180,53 @@ def coordination_now_ms() -> int:
     return int(time.time() * 1000) + (store.clock_offset_ms if store is not None else 0)
 
 
-async def check_licence(
-    connector_id: str, token: str, stamp: int, read_last_started_ms: Callable[[], Awaitable[int | None]]
-) -> str:
-    """What a consumer does with a start event that carries a licence: ``start`` (valid: begin the run), ``drop`` (revoked, or a
-    redelivery of an event whose run the row shows), ``retry`` (the store cannot answer, or the first delivery may still be writing
-    its first status: redeliver the event later).
-
-    A licence found already spent means an earlier delivery redeemed it. If that delivery started the run the connector's row shows a
-    start since the licence's stamp (both on the store's clock) and this one is dropped. If the row shows none and the spent marker is
-    younger than the grace (the time a live consumer needs to write its first status), the first delivery may be about to: retry.
-    Otherwise the first delivery never started it (its reply was lost, it died after redeeming): start. The licence's holder cannot
-    be both: an adopt takes the licence out first, so a spent licence is never also adopted."""
+async def redeem_licence(connector_id: str, token: str) -> bool | None:
+    """The consumer's redeem of a start event's licence: True (valid, now spent), False (unknown or revoked: drop the
+    event), None (the store cannot answer: redeliver the event)."""
     store = _ACTIVE
     if store is None:
-        return "retry"
+        return None
     try:
-        res = await store.redeem(connector_id, token)
+        return await store.redeem(connector_id, token)
     except StoreUnavailable:
-        return "retry"
-    if res.kind == "valid":
-        return "start"
-    if res.kind != "spent":
-        return "drop"
+        return None
+
+
+BOOT_RESUME_TOKEN = "bootResumeToken"
+
+
+async def begin_licence(graph_provider: Any, connector_id: str, token: str, status: str) -> bool | None:  # noqa: ANN401
+    """The fence at the first side effect of a licensed start: the run's first status write, made as a compare-and-set on the
+    connector's row keyed by the licence token, before the full-sync prep and before the run is spawned.
+
+    True: this delivery began the licence (the row now shows ``status``, the start time on the store's clock and the token).
+    False: another delivery already did (a redelivery after a completed start, a zombie consumer and its successor race on one row,
+    exactly one wins): drop the event. None: the row could not be read or written: redeliver. No clock is compared.
+
+    The redeem is idempotent for the current token, so a redelivery always reaches this check; the row, not the store's marker,
+    says whether the licence was used."""
+    from app.config.constants.arangodb import CollectionNames
+    from app.connectors.core.constants import ConnectorStateKeys
+
     try:
-        started = await read_last_started_ms()
+        doc = await graph_provider.get_document(connector_id, CollectionNames.APPS.value, raise_on_error=True)
+        if not isinstance(doc, dict):
+            return False  # the connector is gone
+        current = doc.get(BOOT_RESUME_TOKEN)
+        if current == token:
+            return False
+        now = coordination_now_ms()
+        applied = await graph_provider.update_node_fields_if_match(
+            connector_id,
+            CollectionNames.APPS.value,
+            {"status": status, ConnectorStateKeys.LAST_SYNC_STARTED_AT: now, "updatedAtTimestamp": now, BOOT_RESUME_TOKEN: token},
+            {BOOT_RESUME_TOKEN: current},
+        )
+        return bool(applied)
+    except asyncio.CancelledError:
+        raise
     except Exception:
-        return "retry"
-    if started is not None and started >= stamp:
-        return "drop"
-    return "retry" if res.age_ms < store.spent_grace_seconds * 1000 else "start"
+        return None
 
 
 # --- the state operators read (health, metrics, logs) --------------------------------------------------------------------
@@ -437,18 +445,15 @@ local ptok, pstamp = parse(redis.call('GET', KEYS[2]))
 if ptok == ARGV[1] then redis.call('SET', KEYS[2], ptok .. ':' .. pstamp .. ':' .. fmt(t), 'KEEPTTL') end
 return {1, fmt(t)}
 """
-# KEYS: licences, spent. ARGV: token, ttl ms. Taking the licence out is the redeem; it leaves ``spent`` holding the store's time. Asked
-# again for a spent licence (an event redelivered after the first delivery redeemed it) the answer is "spent" and its age: the
-# consumer decides from the connector's row whether that first delivery started the run.
-_REDEEM_LUA = _LUA_PRELUDE + """
-local t = now_ms()
+# KEYS: licences, spent. ARGV: token, ttl ms. A licence is spent once; asking again for one this very event already spent (its
+# reply was lost, the event was redelivered) is answered valid again, so a redelivery reaches the row's fence (``begin_licence``), which says whether the first delivery began the run.
+_REDEEM_LUA = """
 if redis.call('SREM', KEYS[1], ARGV[1]) == 1 then
-    redis.call('SET', KEYS[2], fmt(t), 'PX', ARGV[2])
-    return {'valid', '0', fmt(t)}
+    redis.call('SET', KEYS[2], '1', 'PX', ARGV[2])
+    return 1
 end
-local at = redis.call('GET', KEYS[2])
-if at then return {'spent', fmt(t - tonumber(at)), fmt(t)} end
-return {'unknown', '0', fmt(t)}
+if redis.call('EXISTS', KEYS[2]) == 1 then return 1 end
+return 0
 """
 
 
@@ -474,9 +479,6 @@ class ResumeClaimStore:
         # A waiter that polls late must not find the marker already gone: the window covers the longest wait and a lease.
         self.window_seconds = max(configured_window, self.wait_max_seconds + self.lease_seconds)
         self.grace_seconds = _seconds("CONNECTOR_RESUME_TAKEOVER_GRACE_SECONDS", TAKEOVER_GRACE_SECONDS, logger)
-        # How long a live consumer may take between redeeming a licence and writing the run's first status (the connector is built and
-        # its connection tested first): the same budget the takeover rule gives a start.
-        self.spent_grace_seconds = _seconds("CONNECTOR_RESUME_SPENT_GRACE_SECONDS", self.grace_seconds, logger)
         self.call_timeout = _REDIS_CALL_BACKSTOP_SECONDS
         self._work_lane = PrioLane(work_calls if not shared_lane else renew_calls + work_calls)
         self._renew_lane = self._work_lane if shared_lane else PrioLane(renew_calls)
@@ -603,7 +605,7 @@ class ResumeClaimStore:
     async def renew_many(self, items: list[tuple[str, str]]) -> dict[str, bool]:
         raise NotImplementedError
 
-    async def redeem(self, connector_id: str, token: str) -> Redeemed:
+    async def redeem(self, connector_id: str, token: str) -> bool:
         raise NotImplementedError
 
     async def _closer(self) -> None:
@@ -770,14 +772,13 @@ class RedisResumeClaimStore(ResumeClaimStore):
             raise StoreUnavailable
         return out
 
-    async def redeem(self, connector_id: str, token: str) -> Redeemed:
+    async def redeem(self, connector_id: str, token: str) -> bool:
         keys = self._keys(connector_id)
         spent = keys[3].removesuffix(":lic") + f":spent:{token}"
         out = await self._guarded(
             "redeem", PRIO_FINISH, lambda: self._redeem_script(keys=[keys[3], spent], args=[token, self._ttl_ms])
         )
-        self._observe(int(_s(out[2])))
-        return Redeemed(_s(out[0]), int(_s(out[1])))
+        return bool(int(_s(out)))
 
 
 # --- PostgreSQL -----------------------------------------------------------------------------------------------------------
@@ -808,9 +809,8 @@ _PG_DROP_IF = """/* pipeshub:resume.dropif */
 DELETE FROM platform.kv_entries WHERE key = $1 AND value = convert_to($2, 'UTF8')"""
 _PG_TAKE = """/* pipeshub:resume.take */
 DELETE FROM platform.kv_entries WHERE key = $1 AND expires_at > clock_timestamp() RETURNING true"""
-_PG_SPENT = """/* pipeshub:resume.spent */
-SELECT convert_from(value, 'UTF8')::bigint AS at, (extract(epoch FROM clock_timestamp()) * 1000)::bigint AS now_ms
-FROM platform.kv_entries WHERE key = $1 AND expires_at > clock_timestamp()"""
+_PG_LIVE = """/* pipeshub:resume.live */
+SELECT true FROM platform.kv_entries WHERE key = $1 AND expires_at > clock_timestamp()"""
 _PG_RENEW = """/* pipeshub:resume.renew */
 UPDATE platform.kv_entries e SET expires_at = clock_timestamp() + make_interval(secs => $3::double precision), updated_at = clock_timestamp()
 FROM unnest($1::text[], $2::text[]) AS u(k, tok)
@@ -1045,25 +1045,19 @@ class PgResumeClaimStore(ResumeClaimStore):
         self._observe(now)
         return {c: lease in renewed for (c, _), lease in zip(items, leases, strict=True)}
 
-    async def redeem(self, connector_id: str, token: str) -> Redeemed:
+    async def redeem(self, connector_id: str, token: str) -> bool:
         lic = self._k(connector_id)[3] + token
 
         spent = self._k(connector_id)[0].removesuffix(":lease") + f":spent:{token}"
 
-        async def run() -> tuple[Redeemed, int]:
+        async def run() -> bool:
             async with self._db.tx() as tx:
                 if await tx.fetchval(_PG_TAKE, lic):
-                    now = int(await tx.fetchval(_PG_CLOCK))
-                    await tx.execute(_PG_PUT, [spent], [str(now)], [self._ttl])
-                    return Redeemed("valid"), now
-                row = await tx.fetchrow(_PG_SPENT, spent)
-                if row is not None:
-                    return Redeemed("spent", int(row["now_ms"]) - int(row["at"])), int(row["now_ms"])
-                return Redeemed("unknown"), int(await tx.fetchval(_PG_CLOCK))
+                    await tx.execute(_PG_PUT, [spent], ["1"], [self._ttl])
+                    return True
+                return bool(await tx.fetchval(_PG_LIVE, spent))  # a redelivery of an event that already spent it
 
-        out, now = await self._guarded("redeem", PRIO_FINISH, run)
-        self._observe(now)
-        return out
+        return bool(await self._guarded("redeem", PRIO_FINISH, run))
 
 
 # --- the protocol -----------------------------------------------------------------------------------------------------------
@@ -1076,7 +1070,7 @@ class ResumeJob:
     connector_id: str
     owed: int  # 0 nothing owed, a stamp (ms): interrupted then, OWED_ALWAYS
     read_row: Callable[[], Awaitable[RowView]]
-    publish: Callable[[str, int], Awaitable[StartOutcome]]  # hand the start to the consumers, with the licence token and its stamp
+    publish: Callable[[str], Awaitable[StartOutcome]]  # hand the start to the consumers, carrying the licence token
     queue_failed: Callable[[], Awaitable[None]]  # a start that failed after the licence: queue it for the drain
 
 
@@ -1240,7 +1234,7 @@ class ResumeClaim:
                 self._finish_in_background(holder, stamp, started=False)
                 settled = True
                 return True
-            outcome = await job.publish(token, stamp)
+            outcome = await job.publish(token)
             if outcome.counts_as_resumed:
                 self._finish_in_background(holder, stamp, started=True)
             else:

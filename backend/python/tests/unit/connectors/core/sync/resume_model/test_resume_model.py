@@ -19,7 +19,7 @@ LEASE = 120
 def _scenario(*, n=40, pods=2, reply=0.05, pool=3, down_at=None, back_at=None, blackhole=False, stagger=0.0,
               webhook_share=0.0, queued_share=0.0, flagged_share=0.25, no_stamp_share=0.0, crash=None, freeze=None,
               consumer_lag=1.0, skews=None, limit=9000.0, seed=1, jump=None, drain_served=False, publish_seconds=0.05,
-              lose_redeem=0, redeliver_after=None, row_lag=1.0, run_seconds=60.0):
+              lose_redeem=0, redeliver_after=None, row_lag=1.0, run_seconds=60.0, consumer_init=0.0):
     import random
 
     ids = [f"c{i:03d}" for i in range(n)]
@@ -34,7 +34,7 @@ def _scenario(*, n=40, pods=2, reply=0.05, pool=3, down_at=None, back_at=None, b
         pg = FakePg(reply)
         world = World(ids, pods=pods, stagger=stagger, webhook=webhook, flagged=flagged, queued=queued, no_stamp=no_stamp,
                       consumer_lag=consumer_lag, skews=skews, store_now_ms=lambda: pg.now_ms(), publish_seconds=publish_seconds,
-                      redeliver_after=redeliver_after, row_lag=row_lag, run_seconds=run_seconds)
+                      redeliver_after=redeliver_after, row_lag=row_lag, run_seconds=run_seconds, consumer_init=consumer_init)
         pg.lose_redeem_replies = lose_redeem
 
         async def open_store(i):
@@ -245,42 +245,40 @@ def test_the_waiters_deadline_is_re_based_on_the_end_of_an_outage() -> None:
     assert last_poll > 2000, f"the waiter gave up at {last_poll:.0f} s although the store had just answered again"
 
 
-def test_a_redeem_whose_reply_is_lost_is_started_by_the_redelivery_after_the_grace_and_not_twice() -> None:
-    """The store spent the licence and the consumer never heard: the redelivered event finds it spent, the row shows no start, and
-    once the grace has passed (a live consumer would have written its first status by now) it starts the run, once."""
+def test_a_redeem_whose_reply_is_lost_is_redeemed_again_by_the_redelivery_and_starts_once() -> None:
+    """The store spent the licence and the consumer never heard: the retry redeems again (the current licence is idempotent), the row's
+    fence sees no start, and the run begins, once, without waiting for any grace."""
     out = _scenario(n=20, reply=0.2, lose_redeem=10)
     _ok(out)
-    r = out["r"]
-    assert r["dropped_licences"] == 0, r
     w = out["w"]
     assert all(len(w.runs[c]) == 1 for c in w.ids)
-    assert max(t for c in w.ids for t, _ in w.runs[c]) >= 120, "a spent licence is not started before the grace has passed"
+    assert max(t for c in w.ids for t, _ in w.runs[c]) < 100, "a lost reply delays the start by a retry, not by a grace"
 
 
 @pytest.mark.parametrize("redeliver_after", [2.0, 30.0, 150.0, 600.0])
 def test_an_event_redelivered_after_a_completed_start_does_not_start_the_connector_again(redeliver_after) -> None:
     """A consumer that crashed after its run began and before its offset was committed, or a zombie after a rebalance: the second
-    delivery finds the licence spent and the row showing a start since the licence's stamp, and drops the event."""
+    delivery redeems the same licence again and the row's fence finds its token there."""
     out = _scenario(n=20, reply=0.2, redeliver_after=redeliver_after, run_seconds=5.0)
     r = out["r"]
     assert r["dup"] == 0 and r["unstarted"] == 0, r
-    assert r["dropped_licences"] > 0, "no redelivery was judged: the scenario does not test the rule"
+    assert out["w"].fenced > 0, "no redelivery reached the fence: the scenario does not test it"
 
 
-def test_a_redelivery_within_the_grace_of_a_start_the_row_does_not_show_yet_is_retried_not_started() -> None:
-    out = _scenario(n=20, reply=0.2, redeliver_after=3.0, row_lag=30.0)
+@pytest.mark.parametrize("init", [30.0, 130.0, 260.0, 400.0, 1500.0])
+@pytest.mark.parametrize("redeliver_after", [10.0, 200.0])
+def test_a_zombie_consumer_and_its_successor_race_on_the_row_and_exactly_one_starts(init, redeliver_after) -> None:
+    """The first consumer redeemed and then spends ``init`` seconds in the connector's init (OAuth, a live test, a stall) before
+    its first status write; the partition is revoked and the event goes to a second consumer, which starts at once. No grace is
+    longer than a zombie: the row's compare-and-set lets one of them in."""
+    out = _scenario(n=12, reply=0.2, redeliver_after=redeliver_after, consumer_init=init, run_seconds=5.0)
     r = out["r"]
     assert r["dup"] == 0 and r["unstarted"] == 0, r
-    assert out["w"].unchecked_licences > 0, "the redelivery should have been told to try later"
+    assert out["w"].fenced > 0
 
 
-def test_a_zombie_consumer_slower_than_the_grace_is_the_documented_limit(capsys) -> None:
-    """A consumer that redeemed and then took longer than the grace (120 s) to write its first status, while the event is
-    delivered again: the second delivery sees a spent licence, no start in the row and a marker older than the grace, and starts.
-    Within the grace nothing is started twice; past it the rule cannot tell a zombie from a consumer that died."""
-    within = _scenario(n=20, reply=0.2, redeliver_after=30.0, row_lag=60.0)
-    beyond = _scenario(n=20, reply=0.2, redeliver_after=130.0, row_lag=200.0)
-    assert within["r"]["dup"] == 0, within["r"]
-    with capsys.disabled():
-        print(f"ZOMBIE within-grace dup={within['r']['dup']} beyond-grace dup={beyond['r']['dup']} of 20")
-    assert beyond["r"]["unstarted"] == 0
+@pytest.mark.parametrize("skew", [-30.0, 30.0, -300.0, 300.0])
+def test_a_writer_clock_skew_does_not_change_the_fence(skew) -> None:
+    """The fence compares tokens, not times: a pod whose clock is off writes the row and the redelivery is still dropped."""
+    out = _scenario(n=20, reply=0.2, redeliver_after=30.0, run_seconds=5.0, skews=[skew, -skew])
+    assert out["r"]["dup"] == 0 and out["r"]["unstarted"] == 0, out["r"]

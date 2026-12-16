@@ -102,9 +102,9 @@ async def test_a_given_back_claim_leaves_no_marker_and_revokes_its_licence(redis
     got = await a.claim(cid, "t", 0)
     await a.finish(cid, "t", started=False, stamp=got.stamp)
     assert (await a.claim(cid, "u", 0)).kind == "acquired"
-    assert (await a.redeem(cid, "t")).kind == "unknown"
-    assert (await a.redeem(cid, "u")).kind == "valid"
-    assert (await a.redeem(cid, "u")).kind == "spent", "a redelivery is told the licence was spent, and how long ago"
+    assert await a.redeem(cid, "t") is False
+    assert await a.redeem(cid, "u") is True
+    assert await a.redeem(cid, "u") is True, "a redelivery of the current licence redeems again: the row's fence tells whether the first delivery began the run"
     await a.close()
 
 
@@ -121,8 +121,8 @@ async def test_a_pending_licence_lapses_and_is_adopted_or_confirmed(redis_server
     assert (lapsed.kind, lapsed.token, lapsed.stamp) == ("lapsed", "old", got.stamp)
     kind, stamp = await a.adopt(cid, "old", "new", 0)
     assert kind == "adopted" and stamp > 0
-    assert (await a.redeem(cid, "old")).kind == "unknown", "a takeover revokes the licence it takes over"
-    assert (await a.redeem(cid, "new")).kind == "valid"
+    assert await a.redeem(cid, "old") is False, "a takeover revokes the licence it takes over"
+    assert await a.redeem(cid, "new") is True
     # the same adopt asked again (its reply was lost) is the same adopt
     assert (await a.adopt(cid, "old", "new", 0))[0] == "adopted"
     await a.close()
@@ -133,7 +133,7 @@ async def test_an_adopt_that_finds_the_old_licence_spent_confirms_instead(redis_
     a = await _open(host, port)
     cid = _id()
     await a.claim(cid, "old", 0)
-    assert (await a.redeem(cid, "old")).kind == "valid"  # the consumer started the run
+    assert await a.redeem(cid, "old") is True  # the consumer started the run
     await asyncio.sleep(4.5)
     assert (await a.claim(cid, "peer", 0)).kind == "lapsed"
     assert (await a.adopt(cid, "old", "new", 0))[0] == "redeemed"
@@ -147,7 +147,7 @@ async def test_an_always_owed_adopt_goes_ahead_over_a_spent_licence(redis_server
     a = await _open(host, port)
     cid = _id()
     await a.claim(cid, "old", OWED_ALWAYS)
-    assert (await a.redeem(cid, "old")).kind == "valid"
+    assert await a.redeem(cid, "old") is True
     await asyncio.sleep(4.5)
     assert (await a.claim(cid, "peer", OWED_ALWAYS)).kind == "lapsed"
     assert (await a.adopt(cid, "old", "new", OWED_ALWAYS))[0] == "adopted"
@@ -164,7 +164,7 @@ async def test_adopt_and_redeem_are_exclusive_under_a_race(redis_server) -> None
     await asyncio.sleep(4.5)  # every lease lapsed and every pending is past the grace
     results = await asyncio.gather(*[asyncio.gather(a.adopt(cid, "old", "new", 0), a.redeem(cid, "old")) for cid in cids])
     for (kind, _stamp), redeemed in results:
-        assert (kind == "adopted") != (redeemed.kind == "valid"), (kind, redeemed)
+        assert (kind == "adopted") != redeemed, (kind, redeemed)
     await a.close()
 
 

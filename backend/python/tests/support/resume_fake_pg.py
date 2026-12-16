@@ -191,6 +191,8 @@ class FakeTx:
                 s.lose_redeem_replies -= 1
                 self.lose_reply = True
             return True
+        if op == "live":
+            return True if s.live(a[0]) is not None else None
         if op == "clock":
             return s.now_ms()
         raise AssertionError(op)

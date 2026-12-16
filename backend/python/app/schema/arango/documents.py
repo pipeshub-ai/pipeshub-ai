@@ -230,6 +230,9 @@ app_schema = {
             # app.services.messaging.kafka.handlers.entity: rewritten while a user-link pass runs, left to go stale after it.
             "userLinkStartedAtTimestamp": {"type": ["number", "null"]},
             "lastSyncOutcome": {"type": ["string", "null"]},
+            # The boot resume licence whose start event began the last run: a second delivery of the same event finds its own token
+            # here (app.connectors.core.sync.resume_claim.begin_licence) and is dropped.
+            "bootResumeToken": {"type": ["string", "null"]},
             "lastSyncSummary": {"type": ["string", "null"]},
             # What the connector's admin has to do (JSON text, see ActionItem); null when nothing.
             "actionItems": {"type": ["string", "null"]},
