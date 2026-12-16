@@ -3,7 +3,7 @@
  "componentMap": "docs/test-plan/data/components.json",
  "harnessTestFiles": 2153,
  "claimedTestFiles": 4584,
- "claimedTests": 50166,
+ "claimedTests": 50175,
  "claimedFilesByLevel": {
   "cohesion": 64,
   "component": 41,
@@ -9649,7 +9649,7 @@
    "name": "Skills",
    "status": "built (creator scoping by CPS, merged at a168c7d5c)",
    "files": 47,
-   "tests": 638,
+   "tests": 642,
    "filesByLevel": {
     "component": 1,
     "contract": 2,
@@ -9664,7 +9664,7 @@
     "gate-slow": 1,
     "integration": 5,
     "integration-docker": 19,
-    "unit": 549
+    "unit": 553
    },
    "markers": {
     "docker": 6,
@@ -9874,7 +9874,7 @@
      "path": "backend/python/tests/unit/services/skills/test_package_importer.py",
      "level": "unit",
      "markers": [],
-     "tests": 69
+     "tests": 73
     },
     {
      "path": "frontend/app/(main)/workspace/sidebar/__tests__/sidebar-skills-visibility.test.tsx",
@@ -28706,14 +28706,14 @@
    "name": "Frontend workspace and admin surfaces",
    "status": "built",
    "files": 396,
-   "tests": 2981,
+   "tests": 2984,
    "filesByLevel": {
     "e2e-browser": 16,
     "unit": 380
    },
    "testsByLevel": {
     "e2e-browser": 56,
-    "unit": 2925
+    "unit": 2928
    },
    "markers": {},
    "unmatchedTestGlobs": [],
@@ -29656,7 +29656,7 @@
      "path": "frontend/app/(main)/workspace/connectors/components/__tests__/config-success-dialog.test.tsx",
      "level": "unit",
      "markers": [],
-     "tests": 8
+     "tests": 10
     },
     {
      "path": "frontend/app/(main)/workspace/connectors/components/__tests__/connector-catalog-layout.test.tsx",
@@ -29992,7 +29992,7 @@
      "path": "frontend/app/(main)/workspace/connectors/utils/__tests__/sync-toggle-feedback.test.ts",
      "level": "unit",
      "markers": [],
-     "tests": 10
+     "tests": 11
     },
     {
      "path": "frontend/app/(main)/workspace/connectors/utils/__tests__/url-field.test.ts",
@@ -31105,7 +31105,7 @@
    "name": "Deployment, migrations and upgrade",
    "status": "built",
    "files": 155,
-   "tests": 581,
+   "tests": 583,
    "filesByLevel": {
     "cohesion": 17,
     "deployment": 86,
@@ -31117,7 +31117,7 @@
     "unit": 29
    },
    "testsByLevel": {
-    "cohesion": 84,
+    "cohesion": 86,
     "deployment": 0,
     "e2e-browser": 0,
     "fault": 69,
@@ -31264,7 +31264,7 @@
      "path": "backend/python/tests/cohesion/test_wp87_air_gapped.py",
      "level": "cohesion",
      "markers": [],
-     "tests": 7
+     "tests": 9
     },
     {
      "path": "backend/python/tests/cohesion/test_wp87_operator_docs.py",
