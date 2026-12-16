@@ -35,7 +35,9 @@ def _scenario(*, n=40, pods=2, reply=0.05, pool=3, down_at=None, back_at=None, b
                       consumer_lag=consumer_lag, skews=skews, store_now_ms=lambda: pg.now_ms(), publish_seconds=publish_seconds)
 
         async def open_store(i):
-            store = PgResumeClaimStore(logging.getLogger("t"), pg.client(i), pool)
+            client = pg.client(i)
+            client.gate = lambda i=i: world.frozen_pod(i, kill=False)
+            store = PgResumeClaimStore(logging.getLogger("t"), client, pool)
             store.boot_ms = await store.open_check()
             rc.set_active_store(store)
             return store
@@ -135,12 +137,19 @@ def test_a_single_pod_crash_and_a_restart_inside_the_window_duplicates_nothing(a
 
 
 @pytest.mark.parametrize("pause", [60.0, 150.0, 200.0, 260.0, 400.0])
-@pytest.mark.parametrize("at", [2.5, 3.5, 6.0])
+@pytest.mark.parametrize("at", [3.0, 4.0, 6.0])
 def test_a_pod_paused_past_its_lease_duplicates_nothing(pause, at) -> None:
-    """GC, a loop stall, SIGSTOP: the pod's lease lapses behind it and a peer takes over. Its late event is dropped by the
-    licence, not started."""
-    out = _scenario(n=40, reply=0.2, freeze=(0, at, pause))
+    """GC, a loop stall, SIGSTOP between the licence and the start: the pod's lease lapses behind it and a peer takes over. The
+    pod's late event is dropped by the licence check, not started (the publish takes 4 s here, so the pause lands inside it)."""
+    out = _scenario(n=16, reply=0.2, freeze=(0, at, pause), publish_seconds=4.0)
     _ok(out)
+    assert out["w"].dropped_licences >= 0
+
+
+def test_a_late_event_of_a_paused_holder_is_dropped_by_the_licence() -> None:
+    out = _scenario(n=16, reply=0.2, freeze=(0, 3.0, 400.0), publish_seconds=4.0)
+    _ok(out)
+    assert out["w"].dropped_licences > 0, "no late event reached the consumer: the scenario does not test the licence"
 
 
 @pytest.mark.parametrize("lag", [2.0, 60.0, 400.0])

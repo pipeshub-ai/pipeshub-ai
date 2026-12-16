@@ -408,6 +408,16 @@ local ptok, pstamp = parse(redis.call('GET', KEYS[2]))
 if ptok == ARGV[1] then redis.call('SET', KEYS[2], ptok .. ':' .. pstamp .. ':' .. fmt(t), 'KEEPTTL') end
 return {1, fmt(t)}
 """
+# KEYS: licences, spent. ARGV: token, ttl ms. A licence is spent once; asking again for one this very event already spent (its
+# reply was lost, the event was redelivered) is answered valid again, so a redelivery starts what the first delivery did not.
+_REDEEM_LUA = """
+if redis.call('SREM', KEYS[1], ARGV[1]) == 1 then
+    redis.call('SET', KEYS[2], '1', 'PX', ARGV[2])
+    return 1
+end
+if redis.call('EXISTS', KEYS[2]) == 1 then return 1 end
+return 0
+"""
 
 
 def _s(x: Any) -> str:  # noqa: ANN401
@@ -633,9 +643,9 @@ class RedisResumeClaimStore(ResumeClaimStore):
         self._client = client
         self._ns = f"{namespace}:" if namespace else ""
         self._close_client = closer
-        self._claim_script, self._adopt_script, self._confirm_script, self._finish_script, self._renew_script = (
-            client.register_script(lua) for lua in (_CLAIM_LUA, _ADOPT_LUA, _CONFIRM_LUA, _FINISH_LUA, _RENEW_LUA)
-        )
+        (
+            self._claim_script, self._adopt_script, self._confirm_script, self._finish_script, self._renew_script, self._redeem_script,
+        ) = (client.register_script(lua) for lua in (_CLAIM_LUA, _ADOPT_LUA, _CONFIRM_LUA, _FINISH_LUA, _RENEW_LUA, _REDEEM_LUA))
 
     async def _closer(self) -> None:
         if self._close_client is not None:
@@ -727,7 +737,10 @@ class RedisResumeClaimStore(ResumeClaimStore):
 
     async def redeem(self, connector_id: str, token: str) -> bool:
         keys = self._keys(connector_id)
-        out = await self._guarded("redeem", PRIO_FINISH, lambda: self._client.srem(keys[3], token))
+        spent = keys[3].removesuffix(":lic") + f":spent:{token}"
+        out = await self._guarded(
+            "redeem", PRIO_FINISH, lambda: self._redeem_script(keys=[keys[3], spent], args=[token, self._ttl_ms])
+        )
         return bool(int(_s(out)))
 
 
@@ -759,6 +772,8 @@ _PG_DROP_IF = """/* pipeshub:resume.dropif */
 DELETE FROM platform.kv_entries WHERE key = $1 AND value = convert_to($2, 'UTF8')"""
 _PG_TAKE = """/* pipeshub:resume.take */
 DELETE FROM platform.kv_entries WHERE key = $1 AND expires_at > clock_timestamp() RETURNING true"""
+_PG_LIVE = """/* pipeshub:resume.live */
+SELECT true FROM platform.kv_entries WHERE key = $1 AND expires_at > clock_timestamp()"""
 _PG_RENEW = """/* pipeshub:resume.renew */
 UPDATE platform.kv_entries e SET expires_at = clock_timestamp() + make_interval(secs => $3::double precision), updated_at = clock_timestamp()
 FROM unnest($1::text[], $2::text[]) AS u(k, tok)
@@ -996,9 +1011,14 @@ class PgResumeClaimStore(ResumeClaimStore):
     async def redeem(self, connector_id: str, token: str) -> bool:
         lic = self._k(connector_id)[3] + token
 
+        spent = self._k(connector_id)[0].removesuffix(":lease") + f":spent:{token}"
+
         async def run() -> bool:
             async with self._db.tx() as tx:
-                return bool(await tx.fetchval(_PG_TAKE, lic))
+                if await tx.fetchval(_PG_TAKE, lic):
+                    await tx.execute(_PG_PUT, [spent], ["1"], [self._ttl])
+                    return True
+                return bool(await tx.fetchval(_PG_LIVE, spent))  # a redelivery of an event that already spent it
 
         return bool(await self._guarded("redeem", PRIO_FINISH, run))
 

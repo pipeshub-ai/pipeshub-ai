@@ -84,6 +84,7 @@ class Pod:
     up: asyncio.Event = field(default_factory=asyncio.Event)
     skew: float = 0.0  # this pod's wall clock minus the store's
     boot_task: asyncio.Task | None = None
+    started_at: float = 0.0  # loop time when this pod began to boot
     phase_b: asyncio.Task | None = None
     returned_at: float | None = None  # when ``_start_services_after_resume`` returned (consumers up, drain done)
 
@@ -160,13 +161,16 @@ class World:
         return task
 
     async def _frozen(self) -> None:
-        pod = _POD.get()
+        await self.frozen_pod(_POD.get())
+
+    async def frozen_pod(self, pod: int, *, kill: bool = True) -> None:
+        """Hold the caller while pod ``pod`` is paused (GC, a stalled loop, SIGSTOP): nothing it does reaches the world."""
         if 0 <= pod < len(self.pods):
             p = self.pods[pod]
             remaining = p.frozen_until - asyncio.get_running_loop().time()
             if remaining > 0:
                 await asyncio.sleep(remaining)
-            if p.crashed:
+            if p.crashed and kill:
                 raise asyncio.CancelledError
 
     def _graph(self) -> Any:  # noqa: ANN401
@@ -246,6 +250,10 @@ class World:
                         self.log["back_to_back"] += 1
                     continue
                 self._start_run(cid, by)
+        except Exception:
+            LOG.exception("the consumer of %s failed", cid)
+            self.log["consumer_errors"] += 1
+            raise
         finally:
             self._busy.discard(cid)
 
@@ -355,6 +363,7 @@ class World:
 
         p = self.pods[i]
         _POD.set(i)
+        p.started_at = asyncio.get_running_loop().time()
         await asyncio.sleep(p.boot_at)
         await asyncio.sleep(self.init_seconds)
         container = MagicMock()
@@ -364,7 +373,7 @@ class World:
         p.container = container
         g = self._graph_shared()
         p.phase_b = await _start_services_after_resume(container, g, SimpleNamespace(graph_provider=g), LOG)
-        p.returned_at = asyncio.get_running_loop().time() - p.boot_at
+        p.returned_at = asyncio.get_running_loop().time() - p.started_at - p.boot_at
 
     def _graph_shared(self) -> Any:  # noqa: ANN401
         if not hasattr(self, "_g"):
@@ -437,7 +446,7 @@ class World:
             "dup": dups["plain"], "dup_queued": dups["queued"], "dup_always": dups["always"],
             "unstarted": sum(1 for c in self.ids if not self.runs[c]),
             "webhook_missed": sum(1 for c in self.webhook if not any(t >= last_boot for t, _ in self.runs[c])),
-            "consumers_up": [(p.consumers_up_at - p.boot_at) if p.consumers_up_at is not None else None for p in self.pods],
+            "consumers_up": [(p.consumers_up_at - p.started_at - p.boot_at) if p.consumers_up_at is not None else None for p in self.pods],
             "dropped_licences": self.dropped_licences,
             "returned": [p.returned_at for p in self.pods],
         }

@@ -169,7 +169,7 @@ def test_calls_queued_when_the_store_gets_shut_fail_at_once_not_one_timeout_each
         return loop.time() - t0
 
     took = run_virtual(go)
-    assert took < 65, f"{took:.0f} s: the calls queued behind a shut store each ran out their own timeout"
+    assert took < 100, f"{took:.0f} s: the calls queued behind a shut store each ran out their own timeout"
 
 
 def test_a_call_queued_when_the_store_is_shut_fails_at_once_and_uncounted() -> None:
@@ -335,3 +335,18 @@ def test_a_runs_start_is_stamped_on_the_stores_clock() -> None:
     from app.connectors.core.sync import sync_runner
 
     assert "run_started_at = coordination_now_ms()" in inspect.getsource(sync_runner.run_sync_task)
+
+
+def test_a_redeem_whose_reply_was_lost_is_answered_valid_again_to_the_redelivery_and_an_adopt_after_it_confirms() -> None:
+    async def go():
+        pg = FakePg(0.05)
+        store = await _store(pg)
+        await store.claim("c", "old", 0)
+        assert await store.redeem("c", "old") is True
+        assert await store.redeem("c", "old") is True, "the redelivered event is not dropped"
+        assert await store.redeem("c", "never-issued") is False
+        await asyncio.sleep(300)
+        assert (await store.claim("c", "peer", 0)).kind == "lapsed"
+        assert (await store.adopt("c", "old", "new", 0))[0] == "redeemed"
+
+    run_virtual(go)

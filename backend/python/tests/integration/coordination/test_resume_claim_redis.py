@@ -104,7 +104,7 @@ async def test_a_given_back_claim_leaves_no_marker_and_revokes_its_licence(redis
     assert (await a.claim(cid, "u", 0)).kind == "acquired"
     assert await a.redeem(cid, "t") is False
     assert await a.redeem(cid, "u") is True
-    assert await a.redeem(cid, "u") is False, "a licence is spent once"
+    assert await a.redeem(cid, "u") is True, "the redelivery of an event whose reply was lost starts what the first delivery did not"
     await a.close()
 
 
@@ -205,9 +205,10 @@ def _ids(n: int) -> list[str]:
 
 def _assert_once(world, ids, *, unstarted_ok: bool = False) -> None:
     r = world.report()
-    assert r["dup"] == 0, f"{r['dup']} of {len(ids)} connectors started twice"
+    print(f"LEG connectors={len(ids)} dup={r['dup']} unstarted={r['unstarted']} dropped_licences={r['dropped_licences']} unchecked={world.unchecked_licences}")
+    assert r["dup"] == 0, f"{r['dup']} of {len(ids)} connectors started twice: {r}"
     if not unstarted_ok:
-        assert r["unstarted"] == 0, f"{r['unstarted']} connectors left unstarted"
+        assert r["unstarted"] == 0, f"{r['unstarted']} connectors left unstarted: {r}"
 
 
 async def test_two_pods_booting_together_start_each_connector_once(redis_server) -> None:

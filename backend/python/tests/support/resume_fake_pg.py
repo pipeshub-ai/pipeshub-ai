@@ -66,6 +66,7 @@ class FakePgClient:
     def __init__(self, server: FakePg, pod: int) -> None:
         self.server, self.pod = server, pod
         self.rt = None
+        self.gate = None  # a coroutine function: holds every call of a pod that is paused
         self.dead = False  # the pod crashed: its connection is gone, nothing it still runs can reach the server
 
     async def close(self) -> None:
@@ -73,6 +74,8 @@ class FakePgClient:
 
     async def _refuse_if_down(self) -> None:
         s = self.server
+        if self.gate is not None:
+            await self.gate()
         if self.dead:
             raise StoreDown("the pod is gone")
         if s.down or self.pod in s.down_for:
@@ -90,7 +93,13 @@ class FakePgClient:
         if lock is not None:
             await asyncio.sleep(2 * s.reply)  # set lock_timeout, advisory lock
             mutex = s.lock(lock)
-            await mutex.acquire()
+            try:
+                await asyncio.wait_for(mutex.acquire(), (lock_timeout_ms or 3_600_000) / 1000)
+            except TimeoutError:
+                from app.core.db.errors import LockTimeout
+
+                mutex = None
+                raise LockTimeout("lock_timeout") from None
         tx = FakeTx(self)
         try:
             await self._refuse_if_down()
@@ -170,6 +179,8 @@ class FakeTx:
                 return None
             self._drop(a[0])
             return True
+        if op == "live":
+            return True if s.live(a[0]) is not None else None
         if op == "clock":
             return s.now_ms()
         raise AssertionError(op)
