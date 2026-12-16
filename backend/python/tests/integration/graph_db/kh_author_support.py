@@ -346,7 +346,8 @@ async def options(kit: Kit, viewer: str, *, parent: str | None = None, parent_ty
         with patch.object(et, "_entity_state", AsyncMock(side_effect=lambda *_: dict(state))):
             for q in OPTION_QUERIES:
                 for person in await et.search_people(
-                    request, q=q, agentKey=None, role="author", limit=20, connectorIds=within, graph_provider=kit.provider,
+                    request, q=q, agentKey=None, role="author", limit=20, connectorIds=within, members=False,
+                    graph_provider=kit.provider,
                 ):
                     found[person.id] = (person.name, person.isCurrentUser)
     ordered = sorted(found.items(), key=lambda kv: (not kv[1][1], kv[1][0].casefold(), kv[0]))
