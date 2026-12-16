@@ -1,5 +1,6 @@
 """The boot resume, driven through the real phase functions and the real PostgreSQL claim store over a fake server on a virtual
 clock: the scenarios of the design's model (reviews/G-24-sim-r4), as a test. See ``tests/support/resume_world.py``."""
+# ruff: noqa: ANN202, C408
 from __future__ import annotations
 
 import asyncio
@@ -201,7 +202,10 @@ def test_the_drain_and_the_queued_rows_run_while_the_store_is_down() -> None:
 
 def test_the_waiters_deadline_is_re_based_on_the_end_of_an_outage() -> None:
     """A store that answers again 20 s before the wait would run out gives the waiter a new deadline, not 20 s."""
-    from app.connectors.core.sync.resume_claim import ClaimResult, ResumeJob, StartOutcome
+    from app.connectors.core.sync.resume_claim import (
+        ClaimResult,
+        ResumeJob,
+    )
 
     async def go() -> float:
         pg = FakePg(0.05)

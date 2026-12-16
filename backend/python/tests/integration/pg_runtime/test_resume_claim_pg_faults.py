@@ -5,6 +5,7 @@ production (``RuntimeDb`` shares one pool per configuration). A proxy delays eve
 connection and refuses new ones for a while (a failover). 0 duplicated in every leg; none unstarted but where the design fails
 closed by intent. The legs marked ``resume_gate`` run on the nightly schedule and by hand (pg-runtime.yml, job resume-faults).
 """
+# ruff: noqa: ANN202, C408
 from __future__ import annotations
 
 import asyncio
@@ -16,7 +17,11 @@ import uuid
 
 import pytest
 
-from app.connectors.core.sync.resume_claim import OWED_ALWAYS, ResumeClaimStore, StoreUnavailable
+from app.connectors.core.sync.resume_claim import (
+    OWED_ALWAYS,
+    ResumeClaimStore,
+    StoreUnavailable,
+)
 from tests.integration.coordination.resume_legs import run_leg, wait_for_starts
 from tests.integration.pg_runtime.conftest import SERVICE, URL
 from tests.support.require_service import missing
@@ -43,7 +48,7 @@ def _env(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("CONNECTOR_RESUME_TAKEOVER_GRACE_SECONDS", "2")
 
 
-async def _store(url: str | None = None, pool: int | None = None):  # noqa: ANN202
+async def _store(url: str | None = None, pool: int | None = None):
     """A store the way a pod opens it: the configuration's own pool, its own DSN (so its own pool in this process)."""
     os.environ["PG_CORE_URL"] = url or URL
     if pool is not None:
@@ -176,10 +181,10 @@ async def test_a_database_that_cannot_be_reached_is_unavailable_not_absent() -> 
 # --- the fleet ---------------------------------------------------------------------------------------------------------------
 
 
-def _fleet(pool: int | None = None):  # noqa: ANN202
+def _fleet(pool: int | None = None):
     u = urllib.parse.urlsplit(URL)
 
-    async def make(i: int, port: int):  # noqa: ANN202
+    async def make(i: int, port: int):
         return await _store(_via(port), pool)
 
     return dict(upstream=(u.hostname, u.port), make_store=make)
@@ -189,7 +194,7 @@ def _ids(n: int) -> list[str]:
     return [f"pgf-{uuid.uuid4().hex[:8]}" for _ in range(n)]
 
 
-def _assert_once(world, ids, *, unstarted_ok: bool = False) -> None:  # noqa: ANN001
+def _assert_once(world, ids, *, unstarted_ok: bool = False) -> None:
     r = world.report()
     assert r["dup"] == 0, f"{r['dup']} of {len(ids)} connectors started twice"
     if not unstarted_ok:
@@ -211,7 +216,7 @@ async def test_an_outage_mid_resume_duplicates_nothing(monkeypatch: pytest.Monke
     monkeypatch.setenv("CONNECTOR_RESUME_TAKEOVER_GRACE_SECONDS", "10")
     ids = _ids(120)
 
-    async def fault(world, proxies) -> None:  # noqa: ANN001
+    async def fault(world, proxies) -> None:
         await wait_for_starts(world, 30)
         for p in proxies:
             p.failover(outage)
@@ -227,7 +232,7 @@ async def test_two_outages_in_a_row_duplicate_nothing(monkeypatch: pytest.Monkey
     monkeypatch.setenv("CONNECTOR_RESUME_TAKEOVER_GRACE_SECONDS", "10")
     ids = _ids(120)
 
-    async def fault(world, proxies) -> None:  # noqa: ANN001
+    async def fault(world, proxies) -> None:
         await wait_for_starts(world, 30)
         for gap, down in ((0, 30), (12, 30)):
             await asyncio.sleep(gap)
@@ -244,7 +249,7 @@ async def test_every_session_of_the_login_terminated_mid_boot_duplicates_nothing
 
     ids = _ids(80)
 
-    async def fault(world, proxies) -> None:  # noqa: ANN001
+    async def fault(world, proxies) -> None:
         await wait_for_starts(world, 20)
         conn = await asyncpg.connect(os.environ["PG_ADMIN_URL"])
         try:
@@ -291,7 +296,7 @@ async def test_a_peer_holding_the_connectors_lock_is_contention_not_a_failing_st
 
     ids = _ids(40)
 
-    async def fault(world, proxies) -> None:  # noqa: ANN001
+    async def fault(world, proxies) -> None:
         conn = await asyncpg.connect(os.environ["PG_ADMIN_URL"])
         try:
             async with conn.transaction():

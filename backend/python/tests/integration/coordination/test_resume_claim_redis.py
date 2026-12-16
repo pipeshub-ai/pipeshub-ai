@@ -4,17 +4,21 @@ The first half drives ``RedisResumeClaimStore`` itself (claim, held, lapsed, ado
 clock). The second half boots simulated pods with the real phase functions over a proxy that delays or drops the connection
 (``tests/support/resume_world.py``). Both read the server given by ``REDIS_RUNTIME_TEST_URL`` and ``REDIS_FLOOR_TEST_URL``.
 """
+# ruff: noqa: ANN201, ANN202, C408
 from __future__ import annotations
 
 import asyncio
-import logging
 import os
 import time
 import uuid
 
 import pytest
 
-from app.connectors.core.sync.resume_claim import OWED_ALWAYS, ResumeClaimStore, StoreUnavailable
+from app.connectors.core.sync.resume_claim import (
+    OWED_ALWAYS,
+    ResumeClaimStore,
+    StoreUnavailable,
+)
 from app.services.messaging.config import RedisConfig
 from tests.integration.coordination.resume_legs import LOG, run_leg, wait_for_starts
 from tests.support.require_service import missing
@@ -23,7 +27,7 @@ pytestmark = [pytest.mark.integration, pytest.mark.timeout(300)]
 
 
 @pytest.fixture(params=["REDIS_RUNTIME_TEST_URL", "REDIS_FLOOR_TEST_URL"], ids=["current", "floor-6.2"])
-async def redis_server(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch):  # noqa: ANN201
+async def redis_server(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch):
     url = os.environ.get(request.param, "")
     if not url:
         missing(f"{request.param} is not set")
@@ -44,7 +48,7 @@ async def redis_server(request: pytest.FixtureRequest, monkeypatch: pytest.Monke
     await client.aclose()
 
 
-async def _open(host: str, port: int):  # noqa: ANN202
+async def _open(host: str, port: int):
     store = await ResumeClaimStore.open(LOG, RedisConfig(host=host, port=port))
     assert store is not None
     return store
@@ -188,8 +192,8 @@ async def test_a_store_that_cannot_be_reached_is_unavailable_not_absent() -> Non
 # --- the fleet ---------------------------------------------------------------------------------------------------------------
 
 
-def _fleet(host: str, port: int):  # noqa: ANN202
-    async def make(i: int, proxy_port: int):  # noqa: ANN202
+def _fleet(host: str, port: int):
+    async def make(i: int, proxy_port: int):
         return await _open("127.0.0.1", proxy_port)
 
     return dict(upstream=(host, port), make_store=make)
@@ -199,7 +203,7 @@ def _ids(n: int) -> list[str]:
     return [f"f-{uuid.uuid4().hex[:8]}" for _ in range(n)]
 
 
-def _assert_once(world, ids, *, unstarted_ok: bool = False) -> None:  # noqa: ANN001
+def _assert_once(world, ids, *, unstarted_ok: bool = False) -> None:
     r = world.report()
     assert r["dup"] == 0, f"{r['dup']} of {len(ids)} connectors started twice"
     if not unstarted_ok:
@@ -222,7 +226,7 @@ async def test_an_outage_at_the_start_of_the_resume_duplicates_nothing(redis_ser
     monkeypatch.setenv("CONNECTOR_RESUME_TAKEOVER_GRACE_SECONDS", "10")
     ids = _ids(160)
 
-    async def fault(world, proxies) -> None:  # noqa: ANN001
+    async def fault(world, proxies) -> None:
         await wait_for_starts(world, 40)
         for p in proxies:
             p.failover(outage)
@@ -239,7 +243,7 @@ async def test_two_outages_in_a_row_duplicate_nothing(redis_server, monkeypatch:
     monkeypatch.setenv("CONNECTOR_RESUME_TAKEOVER_GRACE_SECONDS", "10")
     ids = _ids(160)
 
-    async def fault(world, proxies) -> None:  # noqa: ANN001
+    async def fault(world, proxies) -> None:
         await wait_for_starts(world, 40)
         for gap, down in ((0, 30), (12, 30)):
             await asyncio.sleep(gap)
@@ -260,7 +264,7 @@ async def test_a_read_only_primary_duplicates_nothing(redis_server, monkeypatch:
     monkeypatch.setenv("CONNECTOR_RESUME_TAKEOVER_GRACE_SECONDS", "10")
     ids = _ids(100)
 
-    async def fault(world, proxies) -> None:  # noqa: ANN001
+    async def fault(world, proxies) -> None:
         await wait_for_starts(world, 20)
         await client.execute_command("REPLICAOF", "127.0.0.1", 1)
         await asyncio.sleep(12)
@@ -282,7 +286,7 @@ async def test_a_paused_server_duplicates_nothing(redis_server, monkeypatch: pyt
     monkeypatch.setenv("CONNECTOR_RESUME_TAKEOVER_GRACE_SECONDS", "10")
     ids = _ids(100)
 
-    async def fault(world, proxies) -> None:  # noqa: ANN001
+    async def fault(world, proxies) -> None:
         await wait_for_starts(world, 20)
         await client.execute_command("CLIENT", "PAUSE", 8000, "ALL")
         await asyncio.sleep(8)
@@ -302,13 +306,12 @@ async def test_a_store_that_dies_mid_boot_with_production_defaults_does_not_hold
     ids = _ids(120)
     seen: dict[str, float] = {}
 
-    async def fault(world, proxies) -> None:  # noqa: ANN001
+    async def fault(world, proxies) -> None:
         await wait_for_starts(world, 5)
         for p in proxies:
             p.kill()
         t0 = time.monotonic()
-        while any(p.consumers_up_at is None for p in world.pods):
-            await asyncio.sleep(0.1)
+        await asyncio.gather(*(p.up.wait() for p in world.pods))
         seen["consumers"] = time.monotonic() - t0
         await asyncio.sleep(20)
         for p in proxies:

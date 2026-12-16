@@ -1,5 +1,6 @@
 """The rules of the boot resume that are not a fleet scenario: the licence at the consumer, batching and lanes of the store,
 health and metrics, the operator's override, shutdown, the stamp of a run's start."""
+# ruff: noqa: ANN201, ANN202, ANN204
 from __future__ import annotations
 
 import asyncio
@@ -9,7 +10,11 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 
 from app.connectors.core.sync import resume_claim as rc
-from app.connectors.core.sync.resume_claim import PgResumeClaimStore, ResumeClaim, StoreUnavailable
+from app.connectors.core.sync.resume_claim import (
+    PgResumeClaimStore,
+    ResumeClaim,
+    StoreUnavailable,
+)
 from app.connectors.services.event_service import EventService
 from tests.support.resume_fake_pg import FakePg
 from tests.support.resume_world import World, run_virtual
@@ -298,7 +303,7 @@ def test_shutdown_with_the_store_down_and_licences_held_ends_within_the_bound_an
         store = await _store(pg)
         claim = ResumeClaim(LOG, store)
         for i in range(32):
-            res = await store.claim(f"c{i}", f"t{i}", 0)
+            await store.claim(f"c{i}", f"t{i}", 0)
             claim._register(f"c{i}", f"t{i}")
         pg.down, pg.blackhole = True, True
         t0 = asyncio.get_running_loop().time()

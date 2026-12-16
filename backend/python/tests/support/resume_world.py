@@ -16,9 +16,7 @@ import collections
 import contextlib
 import contextvars
 import copy
-import heapq
 import logging
-import random
 import time
 from dataclasses import dataclass, field
 from types import SimpleNamespace
@@ -27,7 +25,10 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 from app.connectors.core.factory.connector_factory import ConnectorFactory
 from app.connectors.core.sync import resume_claim as rc
-from app.connectors.core.sync.resume_claim import OWED_ALWAYS, ResumeClaimStore, StoreUnavailable
+from app.connectors.core.sync.resume_claim import (
+    ResumeClaimStore,
+    StoreUnavailable,
+)
 from app.connectors.core.sync.sync_dispatcher import SubmitResult
 
 LOG = logging.getLogger("resume_world")
@@ -80,6 +81,7 @@ class Pod:
     crashed: bool = False
     frozen_until: float = 0.0
     consumers_up_at: float | None = None
+    up: asyncio.Event = field(default_factory=asyncio.Event)
     skew: float = 0.0  # this pod's wall clock minus the store's
     boot_task: asyncio.Task | None = None
     phase_b: asyncio.Task | None = None
@@ -135,7 +137,6 @@ class World:
     def make_rows(self) -> None:
         now = self.store_now_ms()
         for c in self.ids:
-            wh = c in self.webhook
             fl = c in self.flagged or c in self.queued
             self.rows[c] = {
                 "_key": c, "id": c, "type": "S3", "scope": "personal", "createdBy": "u",
@@ -162,8 +163,9 @@ class World:
         pod = _POD.get()
         if 0 <= pod < len(self.pods):
             p = self.pods[pod]
-            while p.frozen_until > asyncio.get_running_loop().time():
-                await asyncio.sleep(p.frozen_until - asyncio.get_running_loop().time())
+            remaining = p.frozen_until - asyncio.get_running_loop().time()
+            if remaining > 0:
+                await asyncio.sleep(remaining)
             if p.crashed:
                 raise asyncio.CancelledError
 
@@ -214,15 +216,18 @@ class World:
         loop = asyncio.get_running_loop()
         try:
             while self.events[cid]:
-                while not any(p.consumers_up_at is not None and not p.crashed for p in self.pods):
-                    await asyncio.sleep(1)
+                if not any(p.up.is_set() for p in self.pods):
+                    waits = [asyncio.ensure_future(p.up.wait()) for p in self.pods]
+                    await asyncio.wait(waits, return_when=asyncio.FIRST_COMPLETED)
+                    for w in waits:
+                        w.cancel()
                 req, by, token, pod = self.events[cid][0]
                 await asyncio.sleep(max(0.0, req + self.consumer_lag - loop.time()))
                 self.events[cid].popleft()
                 if token is not None:
                     verdict = None
                     while verdict is None:
-                        store = next((p.store for p in ([self.pods[pod]] + self.pods) if p.store is not None and not p.crashed), None)
+                        store = next((p.store for p in ([self.pods[pod], *self.pods]) if p.store is not None and not p.crashed), None)
                         try:
                             verdict = await store.redeem(cid, token) if store is not None else None
                         except StoreUnavailable:
@@ -270,10 +275,11 @@ class World:
     @contextlib.contextmanager
     def patched(self) -> Any:  # noqa: ANN401
         w = self
-        coordinator = MagicMock()
+        MagicMock()
 
         async def start_consumers(app_container: Any, graph_provider: Any) -> list:  # noqa: ANN401
             w.pods[_POD.get()].consumers_up_at = asyncio.get_running_loop().time()
+            w.pods[_POD.get()].up.set()
             return []
 
         async def drain(graph_provider: Any, logger: Any) -> None:  # noqa: ANN401
@@ -287,7 +293,7 @@ class World:
             return a[-1] in w.webhook
 
         async def open_claim_store(app_container: Any, logger: Any) -> ResumeClaimStore | None:  # noqa: ANN401
-            from app.connectors_main import RESUME_STATUS, OPEN_RETRY_SECONDS
+            from app.connectors_main import OPEN_RETRY_SECONDS, RESUME_STATUS
 
             while True:
                 try:
