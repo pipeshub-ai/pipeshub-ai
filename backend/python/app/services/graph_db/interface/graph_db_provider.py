@@ -6060,7 +6060,7 @@ class IGraphDBProvider(ABC):
         """``get_accessible_virtual_record_ids`` with every record kept: ``{virtualRecordId: (recordId, ...)}``, the
         ids sorted, of each record that passes the whole enumeration (apps and selection, metadata filters, the
         demo-app exclusion, dates, indexed, live and not internal). Several records can share a virtual record
-        id; the one-record map keeps whichever it met first, so which record it names depends on the others. This
+        id; the one-record map keeps the smallest record id among them, whoever can open it. This
         one does not choose: a search under people checks each record and lets the smallest readable one
         decide. Never cached; raises on any failure (an incomplete list would read as fewer records)."""
         pass
