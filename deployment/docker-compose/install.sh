@@ -3578,7 +3578,7 @@ apply_requested_image_repo() {
   if $ENGINES_ONLY; then
     die "Changing the app image (PIPESHUB_IMAGE) needs a run that starts the app. Add --upgrade to this command to change it and the engines in one run."
   fi
-  info "Image repository: ${saved:-pipeshubai/pipeshub-ai} -> ${_ASKED_IMAGE}"
+  info "Image repository: ${saved:-the default} -> ${_ASKED_IMAGE}"
   # The pin names a digest in the old repository, and Compose prefers it to PIPESHUB_IMAGE.
   _REQUESTED_SOURCE_VARS+=("PIPESHUB_IMAGE=$_ASKED_IMAGE" PIPESHUB_APP_PINNED=)
   export_requested_image_source
