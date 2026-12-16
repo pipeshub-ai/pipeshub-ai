@@ -23,7 +23,7 @@ LOG = logging.getLogger("real_boot")
 
 def _boot(*, n: int = 30, pods: int = 1, skews: list[float] | None = None, open_after: list[float] | None = None, reply: float = 0.3,
           stagger: float = 0.0, always_owed: bool = True, limit: float = 6000.0, local_coordinator: bool = False, slow_sweep: float = 0.0,
-          users: dict | None = None, webhook: bool = False):
+          users: dict | None = None, webhook: bool = False, sweep_flags: str | None = None):
     ids = [f"c{i:03d}" for i in range(n)]
 
     async def go():
@@ -43,10 +43,18 @@ def _boot(*, n: int = 30, pods: int = 1, skews: list[float] | None = None, open_
 
                 async def slow(graph_provider, logger):
                     await asyncio.sleep(slow_sweep)
+                    if sweep_flags:  # what the real sweep does to a row a crash left behind: idle, interrupted, owed a resume
+                        row = world.rows[sweep_flags]
+                        row.update(status="IDLE", pendingResync=True, lastSyncFinishedAtTimestamp=pg.now_ms())
                     world.sweeps.append((-2, rc.coordination_now_ms() - world.store_now_ms()))
 
                 sweep_patch = patch("app.connectors_main.reset_stale_sync_state", slow)
                 sweep_patch.start()
+            if sweep_flags:
+                world.make_rows()
+                world.rows[sweep_flags].update(status="SYNCING", pendingResync=False, lastSyncStartedAtTimestamp=pg.now_ms() - 60_000,
+                                               updatedAtTimestamp=pg.now_ms() - 120_000)
+                world.make_rows = lambda: None
             world.start()
             for cid, at in (users or {}).items():
                 asyncio.get_running_loop().call_later(at, lambda c=cid: world.publish(c, "user", None, -1))
@@ -95,3 +103,12 @@ def test_phase_b_decides_nothing_until_the_deferred_sweep_has_finished() -> None
     # (the rows here carry nothing owed: phase B publishes them all once it decides)
     starts = [t for r in runs.values() for t, _ in r]
     assert starts and min(starts) >= 119.0, f"a connector was resumed while the sweep was still running: {sorted(starts)[:3]}"
+
+
+def test_phase_b_reads_the_rows_the_deferred_sweep_left_behind() -> None:
+    """A crashed run (started a minute ago, no lease) is found by the sweep, which a slow store defers: it marks the row interrupted. Phase B
+    must decide on that row, not on the one phase A read before the sweep: a connector with nothing owed that ran a minute ago is
+    covered by the window rule, one interrupted a minute ago is owed a resume."""
+    runs, sweeps, _ = _boot(pods=1, always_owed=False, n=2, open_after=[20.0], slow_sweep=10.0, sweep_flags="c000", limit=3000.0)
+    assert sweeps
+    assert len(runs["c000"]) == 1, f"the interrupted connector was not resumed: {runs['c000']}"
