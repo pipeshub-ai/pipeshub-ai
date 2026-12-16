@@ -11,7 +11,9 @@ import type { CommandStartedEvent, Document } from 'mongodb';
 import { mongoActorReader } from '../../../src/libs/repositories/agent-harness/actor-authority/mongo';
 import { linkAllPendingAudit, pendingAuditAppend, AUDIT_PENDING } from '../../../src/libs/repositories/agent-harness/audit-linking/mongo';
 import { HarnessConversationWriter } from '../../../src/libs/repositories/agent-harness/conversation-writer/mongo';
-import { appendAccounted } from '../../../src/libs/repositories/agent-harness/history-source/mongo';
+import { harnessLedgerAfter } from '../../../src/libs/repositories/agent-harness/history-source/mongo';
+import { getConversationRepository } from '../../../src/libs/repositories/conversation';
+import { MongoTx } from '../../../src/libs/repositories/mongo';
 import { HarnessChatSessionRepository } from '../../../src/libs/repositories/agent-harness/chat-session-repository/mongo';
 import { MongoOrgData } from '../../../src/libs/repositories/agent-harness/principal-erasure/mongo';
 import { inMongoTransaction } from '../../../src/libs/repositories/agent-harness/durable-transaction/mongo';
@@ -97,17 +99,19 @@ describe('harness stores filter by org on MongoDB, as on PostgreSQL', function (
     expect(await ChatSessionMessage.countDocuments({ sessionId: new Types.ObjectId(sessionA), orgId: new Types.ObjectId(orgA) })).to.equal(1);
   });
 
-  it("history-source: an accounted append for org A naming org B's session leaves B's session as it was", async () => {
+  it("the durable append: an accounted append for org A naming org B's session leaves B's session as it was", async () => {
     const [orgA, orgB] = [oid(), oid()];
     const ownerA = new Types.ObjectId();
     const sessionA = String((await ChatSession.create({ userId: ownerA, orgId: new Types.ObjectId(orgA), initiator: ownerA, title: 't' }))._id);
     const sessionB = await seedSession(orgB);
     const counters = { lastSeq: 0, ledger: null, rev: 0 };
     const append = (sessionId: string, tx: ClientSession | null = null) =>
-      appendAccounted({ _id: sessionId, orgId: orgA }, tx, [{ messageType: 'user_query', content: 'q' } as never], {}, {
-        ref: { orgId: orgA, sessionId },
-        accounted: counters,
-      });
+      getConversationRepository().appendDurableRows(
+        { orgId: orgA, sessionId },
+        [{ messageType: 'user_query', content: 'q' } as never],
+        { accounted: counters, ledgerAfter: harnessLedgerAfter },
+        new MongoTx(tx ?? undefined),
+      );
     const bindA = (tx: ClientSession) =>
       new HarnessChatSessionRepository().bindDurableSession({ orgId: orgA, actorId: String(ownerA), sessionId: sessionA }, 1, tx);
     const rowsOfB = () => ChatSessionMessage.countDocuments({ sessionId: new Types.ObjectId(sessionB) });
@@ -130,10 +134,12 @@ describe('harness stores filter by org on MongoDB, as on PostgreSQL', function (
     const reads = await commandsOn('chatSessions', () =>
       inMongoTransaction(async (tx) => {
         const binding = await bindA(tx);
-        return appendAccounted({ _id: sessionA, orgId: orgA }, tx, [{ messageType: 'user_query', content: 'q2' } as never], {}, {
-          ref: { orgId: orgA, sessionId: sessionA },
-          accounted: binding!.accounted,
-        });
+        return getConversationRepository().appendDurableRows(
+          { orgId: orgA, sessionId: sessionA },
+          [{ messageType: 'user_query', content: 'q2' } as never],
+          { accounted: binding!.accounted, ledgerAfter: harnessLedgerAfter },
+          new MongoTx(tx),
+        );
       }, { batchWrites: true }),
     );
     expect(reads.filter((c) => c['find'] !== undefined), 'a session this attempt bound is not read again').to.have.length(0);

@@ -15,7 +15,7 @@ guard back on (<chart> is the chart reference you installed from):
 
   helm upgrade {{ .Release.Name }} <chart> --namespace {{ .Release.Namespace }} --reuse-values --set allowRename=false
 {{- end }}
-{{- if and .Values.podDisruptionBudget.enabled (le (int (ternary .Values.autoscaling.minReplicas .Values.replicaCount (not (empty .Values.autoscaling.enabled)))) 1) }}
+{{- if and .Values.podDisruptionBudget.enabled (le (include "pipeshub-ai.minReplicas" . | int) 1) }}
 
 The application can run as a single replica (its minimum is one), and then its
 disruption budget lets a node drain or upgrade evict the pod: expect a short
@@ -50,6 +50,30 @@ the data volume. If you had mounted your own volume at /home/user/.local, keep
 that mount and set PIPESHUB_LOCAL_STORAGE_DIR=/home/user/.local in extraEnv:
 each document records its file's full path, so files copied to the new folder
 are not found under their old records.
+{{- end }}
+
+{{- $hadHpa := include "pipeshub-ai.appHpaFromRelease" . }}
+{{- if and (ne (include "pipeshub-ai.hooks.appAutoscaling" .) "true") (or (.Values.autoscaling).enabled $hadHpa) }}
+
+WARNING: this chart does not autoscale the application.
+{{- if $hadHpa }}
+This upgrade deletes the HorizontalPodAutoscaler an earlier version of the chart created for this release.
+{{- end }}
+{{- if (.Values.autoscaling).enabled }}
+The autoscaling.* values are set, and ignored.
+{{- end }}
+{{- if (include "pipeshub-ai.replicaRange" . | fromJson).set }}
+replicaRange is set, so replicaCount is unused: a helm upgrade keeps the pod count the Deployment has, and helm
+template and GitOps renderers leave spec.replicas unset (if an earlier client-side kubectl apply set it, delete
+replicas from its last-applied configuration before the first sync, or that sync resets the count to one). Run your
+own autoscaler against the Deployment, within replicaRange.min and replicaRange.max.
+{{- else }}
+The application runs replicaCount pods. To keep an autoscaler, run your own against the Deployment and set
+replicaRange.min and replicaRange.max: a helm upgrade then keeps the pod count the autoscaler chose, and helm template
+and GitOps renderers leave spec.replicas unset, so a sync does not reset it either (after an earlier client-side
+kubectl apply that set it, delete replicas from its last-applied configuration first). (Those renderers read nothing from
+the cluster, so they cannot see an existing HorizontalPodAutoscaler.)
+{{- end }}
 {{- end }}
 
 == IMPORTANT SECURITY NOTE ==
@@ -176,19 +200,16 @@ Neo4j:
 
 == NEXT STEPS ==
 
-1. Install metrics-server for HPA (if autoscaling is enabled):
-   ./deployment/helm/local-install-metrics-server.sh
-
-2. Configure ingress (if needed):
+1. Configure ingress (if needed):
    --set ingress.enabled=true --set ingress.className=nginx
 
-3. Verify deployment:
+2. Verify deployment:
    kubectl get pods -l "app.kubernetes.io/name=pipeshub-ai,app.kubernetes.io/instance={{ .Release.Name }}"
 
-4. Get application URL:
+3. Get application URL:
    kubectl get svc {{ include "pipeshub-ai.fullname" . }}
 
-5. Forward ports for local access (from your laptop):
+4. Forward ports for local access (from your laptop):
 
    # UI + API — sufficient for everyday use:
    kubectl port-forward -n {{ .Release.Namespace }} svc/{{ include "pipeshub-ai.fullname" . }} 3001:3001
@@ -206,7 +227,6 @@ Neo4j:
   In-cluster only (Node calls these; no laptop port-forward needed):
   Query:     http://{{ include "pipeshub-ai.fullname" . }}:8000
   Indexing:  http://{{ include "pipeshub-ai.fullname" . }}:8091
-  Docling:   http://{{ include "pipeshub-ai.fullname" . }}:8081
 
 {{- if .Values.ingress.enabled }}
 

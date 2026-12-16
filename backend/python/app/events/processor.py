@@ -250,7 +250,7 @@ class Processor:
             sink_orchestrator.bind_release_owner(release)
 
         # Initialize Docling client for external service
-        self.docling_client = DoclingClient()
+        self.docling_client = DoclingClient(config_service=self.config_service)
         # Shared local block-builder: parsing (DoclingDocument) is fetched either
         # from the external Docling service (PDF) or parsed in-process (DOCX/PPTX/OCR),
         # but block construction (incl. LLM table enrichment) always happens here.

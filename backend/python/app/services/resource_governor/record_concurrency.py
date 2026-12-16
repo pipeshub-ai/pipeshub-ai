@@ -31,8 +31,6 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Protocol, runtime_checkable
 
-from app.services.resource_governor.memory_ratio import unlanded_reserve
-
 # Hold and growth reasons. The set is closed: the observability layer maps every one.
 REASONS = frozenset(
     {
@@ -144,6 +142,7 @@ class PoolSignals:
     declared_per_record: float | None = None
     k_hat: float | None = None  # learned memory per declared memory
     unlanded: int = 0  # records admitted whose memory has not fully landed yet
+    outstanding_gb: float = 0.0  # what those records are still expected to add, from the committed-memory ledger (this worker's)
     registry_limit: int | None = (
         None  # the limit now in the registry; the policy may have moved it
     )
@@ -206,16 +205,14 @@ def memory_step_limit(s: PoolSignals, room: int) -> int:
     """Records the dynamic headroom allows in one growth step (the caller has checked it is known).
 
     Uses the larger of the learned and the observed memory per declared record. Memory that records
-    admitted earlier have yet to land is reserved first (the shared ``unlanded_reserve``, with no ledger
-    holding the declared part); of what is left at most half is used, never more than the ledger ``room``."""
+    admitted earlier have yet to land is reserved first (the committed-memory ledger's figure, ``outstanding_gb``); of what is
+    left at most half is used, never more than the ledger ``room``."""
     headroom, declared = s.dynamic_headroom or 0.0, s.declared_per_record or 0.0
     if declared <= 0:
         return 0
     k_eff = max(s.k_hat or 1.0, s.k_obs, 1.0)
     per_record = k_eff * declared
-    usable = headroom - unlanded_reserve(
-        max(0, s.unlanded) * declared, k_eff, declared_held=False
-    )
+    usable = headroom - max(0.0, s.outstanding_gb)
     return min(room, max(0, math.floor(HEADROOM_STEP_FRACTION * usable / per_record)))
 
 

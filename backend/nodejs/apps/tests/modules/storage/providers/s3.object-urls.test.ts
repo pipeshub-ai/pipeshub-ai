@@ -13,7 +13,7 @@ import { requestContextMiddleware } from '../../../../src/libs/middlewares/reque
 import { captureLogRecords, newRequestId, recordsOf } from '../../../helpers/log-capture'
 
 // The object URLs the S3 adapter saves on a document and later turns back into a key, on AWS and on an
-// S3-compatible store reached through AWS_ENDPOINT_URL_S3 (path-style or virtual-hosted).
+// S3-compatible store reached through PIPESHUB_STORAGE_S3_ENDPOINT (path-style or virtual-hosted).
 
 const ENDPOINT = 'http://seaweedfs.pipeshub-local.svc:8333'
 const KEY = 'org1/PipesHub/KnowledgeBase/doc-1/current/zephyr-b863a9ce.md'
@@ -25,10 +25,13 @@ interface Setup {
 }
 
 function adapterFor({ endpoint, pathStyle, bucket = 'pipeshub' }: Setup): AmazonS3Adapter {
+  delete process.env.AWS_ENDPOINT_URL // the SDK-wide endpoint, which the resolver also reads
   delete process.env.AWS_ENDPOINT_URL_S3
+  delete process.env.PIPESHUB_STORAGE_S3_ENDPOINT
   delete process.env.AWS_S3_FORCE_PATH_STYLE
-  if (endpoint !== undefined) process.env.AWS_ENDPOINT_URL_S3 = endpoint
-  if (pathStyle === true) process.env.AWS_S3_FORCE_PATH_STYLE = 'true'
+  delete process.env.PIPESHUB_STORAGE_S3_FORCE_PATH_STYLE
+  if (endpoint !== undefined) process.env.PIPESHUB_STORAGE_S3_ENDPOINT = endpoint
+  if (pathStyle === true) process.env.PIPESHUB_STORAGE_S3_FORCE_PATH_STYLE = 'true'
   return new AmazonS3Adapter({
     accessKeyId: 'AKIAIOSFODNN7EXAMPLE',
     secretAccessKey: 'wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY',
@@ -162,8 +165,11 @@ describe('AmazonS3Adapter stored object URLs', () => {
     })
 
     it('saves and reads the amazonaws.com.cn form in a China region', () => {
+      delete process.env.AWS_ENDPOINT_URL
       delete process.env.AWS_ENDPOINT_URL_S3
+      delete process.env.PIPESHUB_STORAGE_S3_ENDPOINT
       delete process.env.AWS_S3_FORCE_PATH_STYLE
+      delete process.env.PIPESHUB_STORAGE_S3_FORCE_PATH_STYLE
       const adapter = new AmazonS3Adapter({
         accessKeyId: 'AKIAIOSFODNN7EXAMPLE',
         secretAccessKey: 'wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY',
@@ -225,6 +231,20 @@ describe('AmazonS3Adapter stored object URLs', () => {
       // The same shape under a host that is neither AWS nor the endpoint is path style on a renamed host.
       expect(keyOf(adapter, `http://other.minio.svc:9000/pipeshub/${KEY}`)).to.equal(KEY)
       expect(warn.callCount).to.equal(1)
+    })
+
+    it('refuses a host longer than a DNS name, fast', () => {
+      const adapter = adapterFor({})
+      const host = `a.s3-${'-.s3--'.repeat(20000)}`
+      const started = Date.now()
+      expect(() => keyOf(adapter, `https://${host}/pipeshub/${KEY}`)).to.throw(StorageUrlParseError)
+      expect(Date.now() - started).to.be.below(1000)
+    })
+
+    it('reads a 253-character host with a trailing root dot under another host', () => {
+      const host = `pipeshub.${'a'.repeat(63)}.${'b'.repeat(63)}.${'c'.repeat(63)}.${'d'.repeat(52)}.`
+      expect(host.length).to.equal(254)
+      expect(keyOf(adapterFor({}), `https://${host}/pipeshub/${KEY}`)).to.equal(KEY)
     })
 
     it('reads a path-style bucket segment before a host label', () => {
