@@ -1,4 +1,5 @@
 import { RequestHandler } from 'express';
+import { Container } from 'inversify';
 import { SetupRequiredError } from '../../../libs/errors/setup-required.error';
 import { KeyValueStoreService } from '../../../libs/services/keyValueStore.service';
 import { Logger } from '../../../libs/services/logger.service';
@@ -61,3 +62,16 @@ export const requireConfirmedStorage =
     }
     next(pending ? new SetupRequiredError(['storage']) : undefined);
   };
+
+/**
+ * The same gate, built from the app container. A route that sits in a module with its own rules on reading
+ * configuration (the agent harness) uses this and never touches the store itself.
+ */
+export const requireConfirmedStorageIn = (
+  container: Container,
+): RequestHandler =>
+  requireConfirmedStorage(
+    container.isBound('KeyValueStoreService')
+      ? container.get<KeyValueStoreService>('KeyValueStoreService')
+      : undefined,
+  );
