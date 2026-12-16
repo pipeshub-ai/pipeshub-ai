@@ -4216,27 +4216,30 @@ async def get_assistant_agent(
                 f"Error listing org knowledge bases for assistant: {e}", exc_info=True
             )
 
-        connectors = await graph_provider.get_user_apps(
-            user_id=user_key,
-        )
-        for connector in connectors:
-            connector_id = connector.get("id", "") or connector.get("_key", "")
-            connector_name = connector.get("name", "")
-            connector_type = connector.get("type", "")
+        # The connectors of this org the user passes the gate for, the same list the search's access check uses.
+        # Its own try: a failed read lists no connectors and keeps the knowledge bases listed above.
+        try:
+            connectors = await graph_provider.get_gated_apps(user_key, org_id)
+            for connector in connectors:
+                connector_id = connector.get("id", "") or connector.get("_key", "")
+                connector_name = connector.get("name", "")
+                connector_type = connector.get("type", "")
 
-            if connector_type == Connectors.KNOWLEDGE_BASE.value:
-                continue
-            # Build knowledge source entry
-            knowledge_entry = {
-                "connectorId": connector_id,
-                "name": connector_name,
-                "displayName": connector_name,
-                "type": connector_type,
-                "filtersParsed": {
-                    "records": []
+                if connector_type == Connectors.KNOWLEDGE_BASE.value:
+                    continue
+                # Build knowledge source entry
+                knowledge_entry = {
+                    "connectorId": connector_id,
+                    "name": connector_name,
+                    "displayName": connector_name,
+                    "type": connector_type,
+                    "filtersParsed": {
+                        "records": []
+                    }
                 }
-            }
-            knowledge_sources.append(knowledge_entry)
+                knowledge_sources.append(knowledge_entry)
+        except Exception as e:
+            logger.error(f"Error listing connectors for assistant: {e}", exc_info=True)
     except Exception as e:
         logger.error(f"Error fetching knowledge sources: {e}", exc_info=True)
         knowledge_sources = []
