@@ -56,7 +56,7 @@ stack_env() {
   export COMPOSE_PROJECT_NAME="$proj" COMPOSE_ENV_FILES="$work/env$major"
 }
 dc() { $DOCKER compose "$@"; }
-# The stack's own pg-backup container, by name. Not `dc exec pg-backup`: the restored copies run as one-off containers of the same
+# The stack's own pg-backup container, by name. Not `dc exec pg-backup`: the restored copies run as one-off containers of the same  # exec-target-ok: this comment names the form the drill avoids
 # service and stay up until the end of an iteration, and some Compose releases (2.38 among them) let `exec` pick one of those, so
 # a check meant for the stack ran against a copy (pg1-path /pgbackrest-restore) and failed with pgBackRest [058].
 bk() { $DOCKER exec -i "$proj-pg-backup-1" "$@"; }

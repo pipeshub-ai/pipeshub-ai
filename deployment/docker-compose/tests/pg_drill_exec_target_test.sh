@@ -2,28 +2,28 @@
 # The restore drill reaches the stack's pg-backup container by name (`bk`, or `docker exec <name>`), never through `compose exec`:
 # its restored copies are one-off containers of the same service and stay up until the end of an iteration, and Compose before
 # 2.39.3 lets `exec` pick one of them, so a check meant for the stack ran against a copy and failed with pgBackRest [058].
-# Static, no Docker, and no shell parsing, so that it fails closed. The rule: the word `exec` after `dc`, `compose` or
-# `pipeshub-compose.sh` (flags such as -p or -f may sit between them) is an offence wherever it stands on a line, quoted or not,
-# in a command substitution or not, after a line continuation or a tab. Whole-line comments are skipped. The one exemption is an
-# inline `# exec-target-ok: <reason>` on the same line, and the reason must not be empty. The cases at the end prove the rule.
+# Static, no Docker, and no shell grammar, so that it fails closed. Each physical line stands alone: a line with the word `exec` and
+# any of the words `dc`, `compose`, `docker-compose` or `pipeshub-compose.sh` is an offence, quoted or not, comment or not. So is a
+# line holding only `exec` after a line that ends in a backslash and holds one of those words. The one exemption is an inline
+# `# exec-target-ok: <reason>` on the same line, with a reason that is not empty. The cases at the end prove the rule.
 set -euo pipefail
 cd "$(dirname "$0")"
 drill=postgres_backup_restore_test.sh
 fail=0
 
-# the offending lines of a file, continuation lines joined: prints "lineno: text"
+# the offending lines of a file: prints "lineno: text"
 offenders() {
   perl -e '
-    my ($buf, $start, $n) = ("", 0, 0);
+    my $open = 0;   # the previous line ended in a backslash and held a compose word
     while (my $l = <>) {
-      $n++; chomp $l; $start ||= $n;
-      if ($l =~ s/\\\s*$//) { $buf .= "$l "; next }
-      my $c = $buf . $l; $buf = ""; my $at = $start; $start = 0;
-      $c =~ s/\t/ /g;
-      next if $c =~ /^\s*#/;
-      next unless $c =~ /(?:^|[^\w-])(?:dc|compose|pipeshub-compose\.sh)(?:\s+-\S+(?:\s+\S+)?)*\s+exec\b/;
+      chomp $l; (my $c = $l) =~ s/\t/ /g;
+      my $word = $c =~ /\b(?:dc|compose|docker-compose|pipeshub-compose\.sh)\b/;
+      my $exec = $c =~ /\bexec\b/;
+      my $hit = ($exec && $word) || ($open && $c =~ /^\s*exec\b/);
+      $open = $word && $c =~ /\\\s*$/;
+      next unless $hit;
       next if $c =~ /#\s*exec-target-ok:\s*\S/;
-      $c =~ s/^\s+//; print "$at: $c\n";
+      $c =~ s/^\s+//; print "$.: $c\n";
     }' "$1"
 }
 
@@ -64,8 +64,15 @@ caught "a substitution that runs the postgres service" 'x="$(dc exec -T postgres
 caught "a marker with no reason"     'dc exec -T postgres true  # exec-target-ok:'
 caught "a marker with a blank reason" 'dc exec -T postgres true  # exec-target-ok:   '
 passed "a marker with a reason"      'dc exec -T postgres true  # exec-target-ok: the postgres service has no one-off copies'
-passed "a marker on the last line of a continuation" 'dc exec -T \\\n    --index 1 pg-backup true  # exec-target-ok: --index 1 is the stack container'
+passed "a marker on the line that holds exec" 'dc \\\n  exec -T --index 1 pg-backup true  # exec-target-ok: --index 1 is the stack container'
 passed "docker exec by name"         '$DOCKER exec -i "$proj-pg-backup-1" pgbackrest check'
 passed "bk"                          'bk pgbackrest check'
-passed "a whole-line comment"        '# dc exec -T pg-backup pgbackrest check'
+caught "a comment ending in a backslash, then a real exec" '# note \\\ndc exec -T pg-backup true'
+caught "a quoted command name"        '"dc" exec -T pg-backup true'
+caught "a quoted option value with a space" 'dc -f "my compose.yml" exec -T pg-backup true'
+caught "docker-compose"               'docker-compose exec -T pg-backup true'
+caught "exec on the line after the command and a backslash" 'dc \\\n  exec -T pg-backup true'
+caught "a comment that names the form" '# never use dc exec pg-backup'
+passed "a comment with a marker"      '# never use dc exec pg-backup  # exec-target-ok: names the form to avoid'
+passed "a comment ending in a backslash, no exec after it" '# note \\\nbk true'
 exit "$fail"
