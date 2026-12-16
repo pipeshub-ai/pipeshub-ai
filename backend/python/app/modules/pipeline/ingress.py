@@ -42,6 +42,8 @@ class StageIngress:
         self._logger = logger
         # Records whose event asked for a forced reindex, while that event is processed.
         self._forced: set[str] = set()
+        # Records whose event asked that its indexing outcome be reported (``recordEvents``), while it is processed.
+        self._record_events: set[str] = set()
 
     def mark_forced(self, record_id: str) -> None:
         """The record's current event is a forced reindex; its stages ignore fingerprints."""
@@ -49,6 +51,13 @@ class StageIngress:
 
     def clear_forced(self, record_id: str) -> None:
         self._forced.discard(record_id)
+
+    def mark_record_events(self, record_id: str) -> None:
+        """The record's current event asked that its outcome be reported; its stage jobs carry ``record_events``."""
+        self._record_events.add(record_id)
+
+    def clear_record_events(self, record_id: str) -> None:
+        self._record_events.discard(record_id)
 
     async def redrive(
         self,
@@ -156,6 +165,7 @@ class StageIngress:
             # The record is already searchable; a broker hiccup must not fail it.
             keep_claim_on_publish_failure=True,
             defer=frozenset({CLASSIFY}) if defer_classify else frozenset(),
+            record_events=record.id in self._record_events,
             **({"reason": ai_mode_reason(skipped)} if skipped else {}),
         )
 

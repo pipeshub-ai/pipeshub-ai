@@ -156,6 +156,7 @@ class Coordinator:
         keep_claim_on_publish_failure: bool = False,
         defer: frozenset[str] = frozenset(),
         reason: str | None = None,
+        record_events: bool = False,
     ) -> list[str]:
         """A prerequisite produced outside the stage runtime finished for this revision.
 
@@ -165,7 +166,8 @@ class Coordinator:
         ``keep_claim_on_publish_failure`` is for callers that cannot cheaply retry (the
         record is already searchable): a job the broker refused stays QUEUED for the
         sweeper instead of failing the caller. Stages in ``defer`` are left without a
-        state, as if never reached, until something redrives them.
+        state, as if never reached, until something redrives them. ``record_events`` is
+        carried on the jobs dispatched from here and on their successors' (``StageJob.record_events``).
         """
         if not self._registry.is_external(stage):
             raise ValueError(f"{stage!r} is not an external prerequisite")
@@ -182,7 +184,8 @@ class Coordinator:
                     patch=StageStatePatch.dispatch(job),
                 )
         return await self._dispatch_after(
-            stage, view, priority=priority, force=force, keep_claim=keep_claim_on_publish_failure, defer=defer
+            stage, view, priority=priority, force=force, keep_claim=keep_claim_on_publish_failure, defer=defer,
+            record_events=record_events,
         )
 
     async def on_stage_done(self, job: StageJob, result: StageResult) -> list[str]:
@@ -191,7 +194,9 @@ class Coordinator:
             return []
         if result.record_view is None:
             raise ValueError(f"stage {job.stage!r} finished without a record view; successors cannot be evaluated")
-        return await self._dispatch_after(job.stage, result.record_view, priority=job.priority, force=job.force)
+        return await self._dispatch_after(
+            job.stage, result.record_view, priority=job.priority, force=job.force, record_events=job.record_events
+        )
 
     async def redrive(
         self,
@@ -519,6 +524,7 @@ class Coordinator:
         force: bool,
         keep_claim: bool = False,
         defer: frozenset[str] = frozenset(),
+        record_events: bool = False,
     ) -> list[str]:
         policy = await self._policy(view.org_id)
         published: list[str] = []
@@ -540,7 +546,9 @@ class Coordinator:
                     await self._skip(stage, view, policy, priority=priority, trigger=done)
                     frontier.append(stage.name)
                     continue
-                job = self._job_for(stage.name, stage.version, view, priority=priority, trigger=done, force=force)
+                job = self._job_for(
+                    stage.name, stage.version, view, priority=priority, trigger=done, force=force, record_events=record_events
+                )
                 claimed_from = await self._claim(job)
                 if claimed_from is not None:
                     await self._publish(job, release_to=None if keep_claim else claimed_from)
@@ -690,8 +698,10 @@ class Coordinator:
 
     @staticmethod
     def _job_for(
-        stage: str, version: int, view: RecordView, *, priority: Priority, trigger: str, force: bool
+        stage: str, version: int, view: RecordView, *, priority: Priority, trigger: str, force: bool,
+        record_events: bool = False,
     ) -> StageJob:
         return StageJob.for_view(
-            view, stage=stage, stage_version=version, priority=priority, trigger=trigger, force=force
+            view, stage=stage, stage_version=version, priority=priority, trigger=trigger, force=force,
+            record_events=record_events,
         )

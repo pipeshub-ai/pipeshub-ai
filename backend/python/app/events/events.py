@@ -3049,6 +3049,7 @@ class EventProcessor:
         # reference, regardless of where in the try block an exception occurs.
         file_content: bytes | str | None = None
         forced_record_id: str | None = None
+        reported_record_id: str | None = None
         store_only = store_only_active()
         try:
             # Extract event type and record ID
@@ -3427,6 +3428,10 @@ class EventProcessor:
             if self.stage_ingress is not None and bool(event_data.get("forceReindex")):
                 self.stage_ingress.mark_forced(record_id)
                 forced_record_id = record_id
+            if self.stage_ingress is not None and event_data.get("recordEvents") is True:
+                # The request asked that its outcome be reported: the stage jobs it leads to carry the flag.
+                self.stage_ingress.mark_record_events(record_id)
+                reported_record_id = record_id
 
             prev_virtual_record_id = None
             abandoned_virtual_record_id = None
@@ -4338,6 +4343,8 @@ class EventProcessor:
         finally:
             if forced_record_id is not None and self.stage_ingress is not None:
                 self.stage_ingress.clear_forced(forced_record_id)
+            if reported_record_id is not None and self.stage_ingress is not None:
+                self.stage_ingress.clear_record_events(reported_record_id)
             # Release the file-content reference so the async-generator frame
             # does not keep megabytes of raw bytes alive after aclose().
             # Buffer cleanup from the payload dict is handled by record.py's
