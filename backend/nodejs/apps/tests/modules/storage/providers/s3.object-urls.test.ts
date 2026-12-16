@@ -238,6 +238,7 @@ describe('AmazonS3Adapter stored object URLs', () => {
       const host = `a.s3-${'-.s3--'.repeat(20000)}`
       const started = Date.now()
       expect(() => keyOf(adapter, `https://${host}/pipeshub/${KEY}`)).to.throw(StorageUrlParseError)
+      // wall-clock-ok: a capped host is refused in about a millisecond; one second only catches a regex that backtracks
       expect(Date.now() - started).to.be.below(1000)
     })
 

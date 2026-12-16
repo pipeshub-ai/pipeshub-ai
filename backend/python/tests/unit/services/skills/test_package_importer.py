@@ -12,13 +12,16 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
+from app import edition_services
 from app.services.skills import package_importer
 from app.services.skills.npm_command_parser import PackageSpec
 from app.services.skills.package_importer import (
+    INTERNET_IMPORT_ENV,
     ImportPreview,
     PackageImportError,
     SkillPackageImporter,
     _canonical_archive_path,
+    internet_import_enabled,
 )
 from app.utils.public_http import (
     PublicFetchError,
@@ -29,6 +32,13 @@ from app.utils.public_http import (
     TooManyRedirectsError,
     UnsafeUrlError,
 )
+
+
+@pytest.fixture(autouse=True)
+def _internet_import_on(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The fetch tests below need imports from the internet on, whatever the build's default."""
+    monkeypatch.setenv(INTERNET_IMPORT_ENV, "true")
+
 
 _VALID_SKILL_MD = """---
 name: pdf-extractor
@@ -373,6 +383,36 @@ class TestExtractionBudget:
         })
         with pytest.raises(PackageImportError, match="too large once extracted"):
             SkillPackageImporter().preview_upload("pack.tar.gz", data)
+
+
+class TestInternetImportSwitch:
+    @pytest.mark.parametrize(("value", "expected"), [("true", True), ("ON", True), ("1", True), ("false", False),
+                                                      (" off ", False), ("0", False), ("no", False)])
+    def test_the_setting_decides(self, value: str, expected: bool) -> None:
+        assert internet_import_enabled({INTERNET_IMPORT_ENV: value}) is expected
+
+    @pytest.mark.parametrize("value", ["", "maybe"])
+    def test_unset_or_unreadable_takes_the_build_default(self, value: str) -> None:
+        env = {INTERNET_IMPORT_ENV: value} if value else {}
+        assert internet_import_enabled(env) is edition_services.skill_internet_import_default()
+
+    async def test_off_refuses_npm_url_and_catalog_before_any_request(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.setenv(INTERNET_IMPORT_ENV, "false")
+        fetcher = _FakeFetcher({})
+        importer = SkillPackageImporter(fetcher)
+        for preview in (
+            importer.preview_npm(PackageSpec(name="pdf-extractor")),
+            importer.preview_url("https://github.com/acme/skills"),
+            importer.preview_catalog_slug("pdf-extractor"),
+        ):
+            with pytest.raises(PackageImportError, match="turned off on this server"):
+                await preview
+        assert fetcher.calls == []
+
+    def test_off_still_accepts_an_upload(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.setenv(INTERNET_IMPORT_ENV, "false")
+        data = _make_zip({"SKILL.md": _VALID_SKILL_MD.encode()})
+        assert SkillPackageImporter().preview_upload("pdf-extractor.zip", data).name == "pdf-extractor"
 
 
 class TestPreviewNpm:
