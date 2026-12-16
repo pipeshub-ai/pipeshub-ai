@@ -416,31 +416,81 @@ def test_a_stale_controller_does_not_write_the_baseline(ledger: Path) -> None:
     assert a.set_baseline(1, epoch=1) is False
 
 
-class _RacyLedger:
-    """A ledger whose last unit ends between the memory reading and the read of what it holds: held reads 3 GiB before, 0 after."""
+def test_a_unit_that_reserves_while_the_memory_is_read_cannot_make_the_reading_idle(ledger: Path) -> None:
+    """The held bytes and the memory are taken under one ledger lock: a reservation made meanwhile waits until the sample is out."""
+    import threading
 
-    def __init__(self, reads: list[int] | None = None) -> None:
-        self.reads = [3 * GIB, 0] if reads is None else reads
-        self.written: list[int] = []
+    budget = open_budget(ledger, mem=32 * GIB)
+    services, burst = 5 * GIB, 3 * GIB
+    started = threading.Event()
+    state = {"work": 0, "blocked": True}
 
-    def held_bytes(self) -> int:
-        return self.reads.pop(0) if self.reads else 0
+    def worker() -> None:
+        started.set()
+        permit = budget.try_reserve(Demand(Family.PARSE, 1, burst, "small"))  # reserve, allocate, release
+        state["work"] = burst
+        permit.release()  # type: ignore[union-attr]
+        state["work"] = 0
 
-    def set_baseline(self, baseline_ws: int, *, epoch: int | None = None) -> bool:
-        self.written.append(baseline_ws)
-        return True
+    thread = threading.Thread(target=worker, daemon=True)
 
+    def read() -> int:
+        thread.start()
+        started.wait(5)
+        thread.join(0.3)  # free to run unless the ledger lock holds it back
+        state["blocked"] = thread.is_alive()
+        return services + (burst if not state["blocked"] else 0)  # the work's memory is in the reading only if it ran meanwhile
 
-def test_a_reading_that_overlapped_work_is_not_taken_as_an_idle_reading() -> None:
-    ledger = _RacyLedger()
-    tracker = BaselineTracker(ledger, lambda: 8 * GIB)  # 5 GiB of services and 3 GiB of work that ended during the tick
+    tracker = BaselineTracker(budget, read)
     tracker.update()
-    assert tracker.floor == 0  # held was read before and after the memory: it was not idle for the whole reading
-    tracker.update()  # the next tick sees an idle ledger throughout
-    assert tracker.floor == 8 * GIB
+    thread.join(5)
+    assert state["blocked"], "a reservation ran while the idle sample was being taken"
+    assert tracker.floor == services
 
 
-def test_a_unit_that_started_during_the_reading_is_not_taken_as_idle_either() -> None:
-    tracker = BaselineTracker(_RacyLedger([0, 3 * GIB]), lambda: 8 * GIB)
-    tracker.update()
-    assert tracker.floor == 0
+def test_held_bytes_does_not_count_a_process_that_died(ledger: Path) -> None:
+    import multiprocessing as mp
+    import os
+    import signal
+
+    from tests.support import ledger_procs as lp
+
+    ctx = mp.get_context("spawn")
+    parent, child = ctx.Pipe()
+    budget = open_budget(ledger, mem=10 * GIB)
+    proc = ctx.Process(target=lp.hold_and_wait, args=(str(ledger), "docling", 2, child))
+    proc.start()
+    assert parent.recv() is True
+    assert budget.held_bytes() > 0
+    os.kill(proc.pid, signal.SIGKILL)
+    proc.join()
+    assert budget.held_bytes() == 0  # its slot is returned, not subtracted from the baseline until a reservation fails
+
+
+def test_a_container_restart_onto_a_surviving_ledger_starts_clean_and_keeps_the_floor(ledger: Path) -> None:
+    """The ledger directory is an emptyDir: it outlives a container restart, not a pod replacement."""
+    import multiprocessing as mp
+    import os
+    import signal
+
+    from tests.support import ledger_procs as lp
+
+    ctx = mp.get_context("spawn")
+    parent, child = ctx.Pipe()
+    first = open_budget(ledger, mem=10 * GIB, service="old")
+    now = int(time.time() * 1000)
+    old = ElectedController(first, 15, BaselineTracker(first, lambda: 5 * GIB))
+    old.tick(lambda s, d: {}, now_ms=now)
+    proc = ctx.Process(target=lp.hold_and_wait, args=(str(ledger), "docling", 2, child))
+    proc.start()
+    assert parent.recv() is True
+    os.kill(proc.pid, signal.SIGKILL)  # the container dies: every process of the old incarnation is gone
+    proc.join()
+    first.close()
+
+    reborn = open_budget(ledger, mem=10 * GIB, service="new")  # the new container attaches to the same directory
+    assert reborn.snapshot()["mem_charged"] == 0 and reborn.held_bytes() == 0  # no stuck charges
+    control = ElectedController(reborn, 15, BaselineTracker(reborn, lambda: 5 * GIB))
+    control.tick(lambda s, d: {}, now_ms=now + 60_000)  # the old controller's beat is stale: this one takes the role
+    assert control.is_controller and control.epoch is not None and control.epoch > 1
+    assert control.baseline.floor == 5 * GIB and reborn.snapshot()["baseline_ws"] == 5 * GIB

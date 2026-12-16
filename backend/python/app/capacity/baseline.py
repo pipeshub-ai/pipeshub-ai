@@ -47,7 +47,7 @@ REFRESH_MARGIN_BYTES = 0
 
 
 class _Ledger(Protocol):
-    def held_bytes(self) -> int: ...
+    def held_while(self, read: Callable[[], Any]) -> tuple[int, Any]: ...
 
     def set_baseline(self, baseline_ws: int, *, epoch: int | None = None) -> bool: ...
 
@@ -98,15 +98,15 @@ class BaselineTracker:
 
     def update(self, epoch: int | None = None) -> int | None:
         """Publish the baseline (fenced to ``epoch`` when given); the value, or ``None`` when the container's memory cannot be read (nothing is changed)."""
-        # Idle means nothing was held before and after the memory was read: a unit that ended in between is in the reading.
-        held = max(0, self._ledger.held_bytes())
-        resident = self._reader()
+        # Idle means nothing was held while the memory was read: both are taken under the ledger lock, since a unit can reserve,
+        # allocate and release between two separate reads.
+        held, resident = self._ledger.held_while(self._reader)
+        held = max(0, held)
         if resident is None:
             if not self._logged_missing:
                 self._logged_missing = True
                 _LOG.warning("capacity baseline: no cgroup v2 memory.stat; the memory ledger runs without a baseline")
             return None
-        held = max(held, self._ledger.held_bytes())
         now = self._clock()
         if held <= 0:
             self._set_floor(resident, now)

@@ -32,7 +32,7 @@ import weakref
 import zlib
 from dataclasses import dataclass
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, TypeVar
 
 from app.capacity.budget_policy import (
     PRECEDENCE,
@@ -55,9 +55,10 @@ except ImportError:  # pragma: no cover - POSIX only
     fcntl = None  # type: ignore[assignment]
 
 if TYPE_CHECKING:
-    from collections.abc import Iterator, Mapping
+    from collections.abc import Callable, Iterator, Mapping
 
 _LOG = logging.getLogger(__name__)
+_T = TypeVar("_T")
 
 FAMILIES = tuple(Family)
 CLASSES = ("small", "large", "huge", None)
@@ -738,13 +739,21 @@ class MemberBudget:
     def held_bytes(self) -> int:
         """The memory every live process's units hold now: each unit's observed RSS, else its estimate (it is assumed to use
         what it reserved until it reports). This is what ``anon + shmem`` already contains for running work, so the baseline
-        takes it off (``app.capacity.baseline``)."""
+        takes it off (``app.capacity.baseline``). A process that died is returned first: its slot is not live work."""
+        return self.held_while(lambda: None)[0]
+
+    def held_while(self, read: Callable[[], _T]) -> tuple[int, _T]:
+        """``held_bytes`` and ``read()``, with no reservation or release in between: both are taken under the ledger lock.
+
+        A reading of the container's memory is idle only if nothing was held while it was taken; two reads of the held bytes
+        either side of it cannot show that, because a unit can reserve, allocate and release between them."""
+        self._reap_dead()
         with self._txn() as hot:
             total = 0
             for i in range(MAX_SLOTS):
                 if hot.occupancy[i // 64] >> (i % 64) & 1:
                     total += max(0, self._read_slot(i)["held"])
-            return total
+            return total, read()
 
     @staticmethod
     def _mem_avail(hot: _Hot) -> int:
