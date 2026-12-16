@@ -159,6 +159,50 @@ def test_the_fetch_keeps_a_main_the_cache_already_has(hub) -> None:
     assert _main_ref(hub, PRIVATE_MODE_EMBEDDING_MODEL).read_text() == newer
 
 
+def test_a_ref_write_cut_short_leaves_no_main_and_the_next_fetch_writes_it(hub, monkeypatch) -> None:
+    """An empty or half-written ``main`` would pass the next fetch's "already there" check and never be repaired."""
+    from pathlib import Path as RealPath
+
+    write = RealPath.write_text
+
+    def cut_short(self: RealPath, data: str, *a: object, **k: object) -> int:
+        self.touch()
+        raise OSError("no space left on device")
+
+    snapshot, single, docling = _fetch_offline_fakes()
+    with snapshot, single, docling:
+        with monkeypatch.context() as patched:
+            patched.setattr(RealPath, "write_text", cut_short)
+            with pytest.raises(OSError, match="no space"):
+                prefetch.fetch()
+        ref = _main_ref(hub, PRIVATE_MODE_EMBEDDING_MODEL)
+        assert list(ref.parent.iterdir()) == []
+        monkeypatch.setattr(RealPath, "write_text", write)
+        prefetch.fetch()
+    assert ref.read_text() == PRIVATE_MODE_EMBEDDING_REVISION
+    assert [p.name for p in ref.parent.iterdir()] == ["main"]
+
+
+def test_a_main_published_between_the_check_and_the_write_is_kept(hub, monkeypatch) -> None:
+    """A hub download into the same cache can publish ``main`` after the fetch saw none: the fetch must not replace it."""
+    from pathlib import Path as RealPath
+
+    newer = "b" * 40
+    write = RealPath.write_text
+
+    def published_meanwhile(self: RealPath, data: str, *a: object, **k: object) -> int:
+        self.with_name("main").write_bytes(newer.encode())
+        return write(self, data, *a, **k)
+
+    monkeypatch.setattr(RealPath, "write_text", published_meanwhile)
+    snapshot, single, docling = _fetch_offline_fakes()
+    with snapshot, single, docling:
+        prefetch.fetch()
+    ref = _main_ref(hub, PRIVATE_MODE_EMBEDDING_MODEL)
+    assert ref.read_text() == newer
+    assert [p.name for p in ref.parent.iterdir()] == ["main"]
+
+
 # A sentence-transformers snapshot as the hub serves it: the transformer at the root, then pooling and normalize.
 _MODULES = json.dumps([
     {"path": "", "type": "sentence_transformers.models.Transformer"},

@@ -131,9 +131,18 @@ def _keep_main(repo: str, revision: str) -> None:
     from huggingface_hub.file_download import repo_folder_name
 
     ref = Path(constants.HF_HUB_CACHE) / repo_folder_name(repo_id=repo, repo_type="model") / "refs" / "main"
-    if not ref.exists():
-        ref.parent.mkdir(parents=True, exist_ok=True)
-        ref.write_text(revision)
+    if ref.exists():
+        return
+    ref.parent.mkdir(parents=True, exist_ok=True)
+    # Written aside, then linked: ``main`` appears whole or not at all (a write cut short would leave an empty ref the
+    # next fetch takes for a real one), and never over a ``main`` a download published since the check above.
+    aside = ref.with_name(f".main.{os.getpid()}")
+    try:
+        aside.write_text(revision)
+        with contextlib.suppress(FileExistsError):
+            os.link(aside, ref)
+    finally:
+        aside.unlink(missing_ok=True)
 
 
 def fetch(extra_models: tuple[str, ...] = ()) -> None:
