@@ -3709,7 +3709,7 @@ async def get_connector_stats_endpoint(
             request, graph_provider, connector_registry, connector_id, org_id
         )
 
-        result = await connector_stats(graph_provider, org_id, connector_id)
+        result = await connector_stats(graph_provider, org_id, connector_id, request.state.user.get("userId"))
         if result["success"]:
              return {"success": True, "data": result["data"]}
         else:
