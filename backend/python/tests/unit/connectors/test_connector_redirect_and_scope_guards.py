@@ -835,54 +835,53 @@ _ATLASSIAN = [
     ("confluence_datacenter.connector", "ConfluenceDataCenterConnector", ("team", "personal")),
     ("confluence_datacenter_personal.connector", "ConfluenceDataCenterPersonalConnector", ("personal",)),
 ]
-# EE's own subclasses swap in its client builders; present in the EE tree only.
-_EE_ATLASSIAN = [
-    ("app.ee.connectors.sources.atlassian.jira_cloud.connector", "EEJiraConnector", ("team", "personal")),
-    ("app.ee.connectors.sources.atlassian.confluence_cloud.connector", "EEConfluenceConnector", ("team", "personal")),
-]
 
 
-def _atlassian_cases() -> list[object]:
-    import importlib.util
+def atlassian_cases(connectors: list[tuple[str, str, tuple[str, ...]]]) -> list[object]:
+    """One case per connector class and scope it serves."""
+    return [pytest.param(m, c, scope, id=f"{c}-{scope}") for m, c, scopes in connectors for scope in scopes]
 
-    cases = [(f"app.connectors.sources.atlassian.{m}", c, s) for m, c, s in _ATLASSIAN]
-    if importlib.util.find_spec("app.ee.connectors") is not None:
-        cases += _EE_ATLASSIAN
-    return [pytest.param(m, c, scope, id=f"{c}-{scope}") for m, c, scopes in cases for scope in scopes]
+
+async def assert_client_gets_the_scope_rule(module: str, name: str, scope: str) -> None:
+    """The connector builds its Jira or Confluence client with its own scope's rule."""
+    import importlib
+
+    from app.connectors.core.address_policy import public_only_for_scope
+    from app.sources.client.confluence.confluence import ConfluenceClient
+    from app.sources.client.jira.jira import JiraClient
+
+    seen: list[object] = []
+
+    async def build(*_a: object, **kwargs: object) -> None:
+        seen.append(kwargs.get("public_only", "missing"))
+        raise _Built
+
+    cls = getattr(importlib.import_module(module), name)
+    connector = _connector(cls, scope)
+    connector.config_service.get_config = AsyncMock(
+        return_value={"auth": {"authType": "API_TOKEN", "baseUrl": "https://jira.example.com", "apiToken": "pat"}},
+    )
+    connector._client_resilience = AsyncMock(return_value=None)
+    with patch.object(JiraClient, "build_from_services", build), \
+         patch.object(ConfluenceClient, "build_from_services", build):
+        for builder in ("_build_jira_client", "_build_confluence_client"):
+            if hasattr(connector, builder):
+                with pytest.raises(_Built):
+                    await getattr(connector, builder)()
+                break
+        else:
+            with contextlib.suppress(Exception):  # init wraps the stop in its own error
+                await connector.init()
+    assert seen == [public_only_for_scope(scope)], f"{name} ({scope}) built its client with {seen}"
 
 
 class TestAtlassianConnectorsPassTheirScope:
-    """Every Jira and Confluence connector, EE's twins included, builds its client with its own
-    scope's rule: a team connector keeps the deployment rule, a personal one is public only."""
+    """Every Jira and Confluence connector builds its client with its own scope's rule: a team
+    connector keeps the deployment rule, a personal one is public only."""
 
-    @pytest.mark.parametrize(("module", "name", "scope"), _atlassian_cases())
+    @pytest.mark.parametrize(
+        ("module", "name", "scope"),
+        atlassian_cases([(f"app.connectors.sources.atlassian.{m}", c, s) for m, c, s in _ATLASSIAN]),
+    )
     async def test_client_gets_the_scope_rule(self, module: str, name: str, scope: str) -> None:
-        import importlib
-
-        from app.connectors.core.address_policy import public_only_for_scope
-        from app.sources.client.confluence.confluence import ConfluenceClient
-        from app.sources.client.jira.jira import JiraClient
-
-        seen: list[object] = []
-
-        async def build(*_a: object, **kwargs: object) -> None:
-            seen.append(kwargs.get("public_only", "missing"))
-            raise _Built
-
-        cls = getattr(importlib.import_module(module), name)
-        connector = _connector(cls, scope)
-        connector.config_service.get_config = AsyncMock(
-            return_value={"auth": {"authType": "API_TOKEN", "baseUrl": "https://jira.example.com", "apiToken": "pat"}},
-        )
-        connector._client_resilience = AsyncMock(return_value=None)
-        with patch.object(JiraClient, "build_from_services", build), \
-             patch.object(ConfluenceClient, "build_from_services", build):
-            for builder in ("_build_jira_client", "_build_confluence_client"):
-                if hasattr(connector, builder):
-                    with pytest.raises(_Built):
-                        await getattr(connector, builder)()
-                    break
-            else:
-                with contextlib.suppress(Exception):  # init wraps the stop in its own error
-                    await connector.init()
-        assert seen == [public_only_for_scope(scope)], f"{name} ({scope}) built its client with {seen}"
+        await assert_client_gets_the_scope_rule(module, name, scope)
