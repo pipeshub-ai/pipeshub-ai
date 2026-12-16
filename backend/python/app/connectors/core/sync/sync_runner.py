@@ -163,7 +163,7 @@ async def _touch_while_running(
             pass
         try:
             touched = await graph_provider.update_node_fields_if_match(
-                connector_id, CollectionNames.APPS.value, {"updatedAtTimestamp": get_epoch_timestamp_in_ms()},
+                connector_id, CollectionNames.APPS.value, {"updatedAtTimestamp": coordination_now_ms()},
                 {ConnectorStateKeys.LAST_SYNC_STARTED_AT: started_at, "status": status},
             )
         except Exception as e:
@@ -253,7 +253,7 @@ async def write_app_status(
     payload: dict[str, Any] = {
         "id": connector_id,
         "status": status,
-        "updatedAtTimestamp": at_ms if at_ms is not None else get_epoch_timestamp_in_ms(),
+        "updatedAtTimestamp": at_ms if at_ms is not None else coordination_now_ms(),
     }
     if is_locked is not None:
         payload["isLocked"] = is_locked
@@ -463,7 +463,7 @@ async def _finalize(
     # Any run the shutdown cut short, incremental ones too: the boot resume of a connector is skipped for a window once a
     # peer has resumed it, unless the connector is flagged as interrupted after that (see ``resume_claim``).
     still_requested = {ConnectorStateKeys.PENDING_RESYNC: True} if full_sync_still_requested else {}
-    finished_at = get_epoch_timestamp_in_ms()
+    finished_at = coordination_now_ms()  # the store's clock: an interruption is ordered against a resume marker by it
     ended = (
         {
             ConnectorStateKeys.LAST_SYNC_FINISHED_AT: finished_at,

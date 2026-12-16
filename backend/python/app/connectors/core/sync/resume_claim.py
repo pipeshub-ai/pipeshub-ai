@@ -117,6 +117,7 @@ class RowView:
     status: str = "IDLE"
     flagged: bool = False  # pendingResync or pendingFullSync
     last_started_ms: int = 0  # lastSyncStartedAtTimestamp (stamped from the store's clock)
+    updated_ms: int = 0  # updatedAtTimestamp: a running sync's heartbeat (the store's clock)
 
 
 def _seconds(name: str, default: int, logger: logging.Logger) -> int:
@@ -1218,7 +1219,14 @@ class ResumeClaim:
         is published. An always-owed connector is not served by a run that began before this boot (a catch-up is owed)."""
         if row.status == _STATUS_QUEUED:
             return True
-        return row.status in _STATUS_RUNNING and not (owed == OWED_ALWAYS and row.last_started_ms <= self.store.boot_ms)
+        if row.status not in _STATUS_RUNNING or (owed == OWED_ALWAYS and row.last_started_ms <= self.store.boot_ms):
+            return False
+        # A run is alive while its heartbeat moves. A row left SYNCING by a pod that was killed (no heartbeat for the stale window) is
+        # not a run in flight: it is resumed, as it was before the claim existed. (The repair that would mark it failed runs after
+        # 30-35 minutes; waiting for it would leave the connector idle that long.)
+        from app.connectors.core.sync.sync_runner import stale_sync_after_ms
+
+        return row.updated_ms > self.store.now_ms() - stale_sync_after_ms()
 
     async def resume_one(self, job: ResumeJob) -> bool:
         """Phase B for one connector, from its claim to its start or hand-back. True: wait behind a holder (a waiter)."""

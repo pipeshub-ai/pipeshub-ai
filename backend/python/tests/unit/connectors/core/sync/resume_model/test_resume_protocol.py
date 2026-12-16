@@ -548,3 +548,39 @@ def test_a_holder_that_lost_its_lease_before_the_publish_gives_the_licence_back_
     wait, published, peer = run_virtual(go)
     assert wait is True and published == [], "a holder that lost its lease starts nothing and waits behind the new holder"
     assert peer == "acquired", "its licence was given back"
+
+
+@pytest.mark.parametrize(
+    ("status", "heartbeat_age_min", "expected"),
+    [("SYNCING", 1, True), ("FULL_SYNCING", 5, True), ("SYNCING", 60, False), ("FULL_SYNCING", 600, False), ("QUEUED", 600, True), ("IDLE", 1, False)],
+)
+def test_a_row_left_syncing_by_a_pod_that_was_killed_is_resumed_not_read_as_a_run_in_flight(status, heartbeat_age_min, expected) -> None:
+    """A run is alive while its heartbeat moves; a row whose heartbeat stopped for the stale window is a dead pod's, not a run."""
+    from app.connectors.core.sync.resume_claim import RowView
+
+    store = MagicMock()
+    store.boot_ms = 0
+    store.now_ms = lambda: 10_000_000_000
+    claim = ResumeClaim(LOG, store)
+    row = RowView(status=status, last_started_ms=1, updated_ms=10_000_000_000 - heartbeat_age_min * 60_000)
+    assert claim._serves_the_resume(0, row) is expected
+
+
+async def test_the_stale_repair_and_the_interruption_stamp_are_on_the_stores_clock() -> None:
+    """Owed (the time a run was interrupted) is ordered against a resume marker: both must be the store's time, whichever pod wrote it."""
+    import inspect
+    import time
+
+    from app.connectors.core.sync import sync_runner
+    from app.connectors_main import _repair_stale
+
+    store = MagicMock()
+    store.clock_offset_ms = -300_000  # this pod's clock is 5 minutes ahead of the store's
+    graph = MagicMock()
+    graph.update_node_fields_if_match = AsyncMock(return_value=True)
+    doc = {"id": "c1", "status": "SYNCING", "updatedAtTimestamp": 1, "lastSyncStartedAtTimestamp": 1}
+    with patch.object(rc, "_ACTIVE", store):
+        assert await _repair_stale(graph, LOG, [doc]) == ["c1"]
+    finished = graph.update_node_fields_if_match.await_args.args[2]["lastSyncFinishedAtTimestamp"]
+    assert abs(finished - (int(time.time() * 1000) - 300_000)) < 5000, "the repair stamped the interruption with the pod's clock"
+    assert "finished_at = coordination_now_ms()" in inspect.getsource(sync_runner._finalize)

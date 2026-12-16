@@ -320,6 +320,7 @@ class World:
         async def run() -> None:
             await asyncio.sleep(self.row_lag)
             row["status"] = "SYNCING"
+            row["updatedAtTimestamp"] = self.store_now_ms()
             row["lastSyncStartedAtTimestamp"] = self.store_now_ms()
             row["pendingResync"] = False
             await asyncio.sleep(max(0.0, self.run_seconds - self.row_lag))

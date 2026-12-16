@@ -74,6 +74,7 @@ from app.connectors.core.sync.resume_claim import (  # noqa: E402 - after set_se
     StartOutcome,
     StoreUnavailable,
     boot_resume_health,
+    coordination_now_ms,
     publish_status_metrics,
     resume_without_claim,
 )
@@ -332,7 +333,7 @@ async def _reset_org_stale_sync_state(graph_provider: IGraphDBProvider, logger: 
             if not stuck_keys and not locked_only:
                 return
 
-        now = get_epoch_timestamp_in_ms()
+        now = coordination_now_ms()
         payloads = [
             {
                 "id": key,
@@ -382,7 +383,7 @@ _STALE_CHECK_FIELDS = ["id", "status", "orgId", "updatedAtTimestamp", ConnectorS
 async def _repair_stale(graph_provider: IGraphDBProvider, logger: logging.Logger, docs: list[dict]) -> list[str]:
     """Repair each running status in ``docs`` whose heartbeat has not moved for the stale window, only while its document
     still shows that run (a sync that started since keeps it). Returns the connector ids repaired."""
-    now = get_epoch_timestamp_in_ms()
+    now = coordination_now_ms()
     return [
         doc["id"] for doc in docs
         if doc.get("id") and sync_progress_is_stale(doc, now, logger) and await repair_stale_sync(graph_provider, doc["id"], doc, now)
@@ -393,7 +394,7 @@ async def _repair_org_stale_syncs(graph_provider: IGraphDBProvider, logger: logg
     docs = of_org(await graph_provider.get_nodes_by_field_in(
         CollectionNames.APPS.value, "status", _RUNNING_STATUSES, _STALE_CHECK_FIELDS,
     ), org_id)
-    now = get_epoch_timestamp_in_ms()
+    now = coordination_now_ms()
     docs = [doc for doc in docs if doc.get("id") and sync_progress_is_stale(doc, now, logger)]
     coordinator = get_coordinator()
     if docs and coordinator is not None and getattr(coordinator, "reports_liveness", True):
@@ -576,6 +577,7 @@ def _row_view(app: dict | None) -> RowView:
         status=str(app.get("status") or "IDLE"),
         flagged=bool(app.get(ConnectorStateKeys.PENDING_FULL_SYNC) or app.get(ConnectorStateKeys.PENDING_RESYNC)),
         last_started_ms=int(app.get(ConnectorStateKeys.LAST_SYNC_STARTED_AT) or 0),
+        updated_ms=int(app.get("updatedAtTimestamp") or 0),
     )
 
 
