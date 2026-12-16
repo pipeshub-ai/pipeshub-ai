@@ -207,6 +207,7 @@ async def test_a_failed_withdrawal_does_not_stop_the_user_sync_or_tell_the_owner
     w = world(["a", "off", "x"])
     w.status.update(off="disabled", x=_odata(500))
     w.c.user_sync_point.data[ACCOUNT_CHECK_KEY] = {"streaks": json.dumps({"x": UNCONFIRMED_SYNCS_BEFORE_CLOSE - 1})}
+    withdraw = w.c.data_entities_processor.withdraw_app_user_access.side_effect
     w.c.data_entities_processor.withdraw_app_user_access.side_effect = RuntimeError("graph unavailable")
     w.list(["a"], complete=False)
 
@@ -214,7 +215,34 @@ async def test_a_failed_withdrawal_does_not_stop_the_user_sync_or_tell_the_owner
 
     assert set(w.stored) == {"a", "off", "x"}
     assert not _closing_notices(w), "x still has access, so the owner is not told it lost it"
-    assert "x" in json.loads(w.c.user_sync_point.data[ACCOUNT_CHECK_KEY]["pending_notice"])
+    state = w.c.user_sync_point.data[ACCOUNT_CHECK_KEY]
+    assert json.loads(state["pending_notice"]) == []           # owed only once a close commits
+    assert json.loads(state["streaks"])["x"] >= UNCONFIRMED_SYNCS_BEFORE_CLOSE
+
+    w.c.data_entities_processor.withdraw_app_user_access.side_effect = withdraw
+    await w.c._sync_users()                                     # the next refused read closes x again, and it holds
+
+    assert set(w.stored) == {"a"} and len(_closing_notices(w)) == 1
+
+
+@pytest.mark.asyncio
+async def test_a_close_whose_withdrawal_failed_is_not_told_once_a_read_confirms_the_account(
+        world: Callable[[list[str]], World]) -> None:
+    w = world(["a", "x"])
+    w.status["x"] = _odata(500)
+    w.c.user_sync_point.data[ACCOUNT_CHECK_KEY] = {"streaks": json.dumps({"x": UNCONFIRMED_SYNCS_BEFORE_CLOSE - 1})}
+    withdraw = w.c.data_entities_processor.withdraw_app_user_access.side_effect
+    w.c.data_entities_processor.withdraw_app_user_access.side_effect = RuntimeError("graph unavailable")
+    w.list(["a"], complete=False)
+    await w.sync()                                              # x is past the grace, but its withdrawal fails
+    w.c.data_entities_processor.withdraw_app_user_access.side_effect = withdraw
+    w.status["x"] = "present"                                   # the next read confirms x; the listing still leaves it out
+    await w.sync()
+    await w.sync()
+
+    assert "x" in w.stored, "x was confirmed active, so it keeps its link"
+    assert not _closing_notices(w), "x never lost access, so the owner is not told it did"
+    assert json.loads(w.c.user_sync_point.data[ACCOUNT_CHECK_KEY]["pending_notice"]) == []
 
 
 @pytest.mark.parametrize("name", ["outlook", "sharepoint"])

@@ -146,7 +146,8 @@ async def withdraw_unconfirmed_accounts(
         "pending_notice": json.dumps(sorted(pending)),
     }
     # Saved before the withdrawal: the owner's notice of a close stays owed until it is sent.
-    if state is not None and not await _save(sync_point, log, saved_state, new_state) and closed:
+    saved_ok = state is not None and await _save(sync_point, log, saved_state, new_state)
+    if state is not None and not saved_ok and closed:
         # Without the saved notice a close would go untold if the notice then failed; this sync closes nobody.
         log.error(f"Could not save the owed notice; {len(closed)} account(s) past the grace keep access this sync")
         closed = []
@@ -158,11 +159,17 @@ async def withdraw_unconfirmed_accounts(
         try:
             await processor.withdraw_app_user_access(connector.connector_id, lost)
         except Exception as e:
-            # The group and grant rewrites that follow still run; an owed notice stays owed (saved above), and the next
-            # sync finds these accounts linked and withdraws them again. A failed write says nothing of the listing, so
-            # a trusted one stays trusted (there is no close then: a close comes only from a failed read).
+            # The group and grant rewrites that follow still run. The write is one transaction, so every account in
+            # ``lost`` is still linked: its notice is no longer owed, or a later read that confirms the account would
+            # leave it linked and the owner told it lost access. A close keeps its count, so the next refused read
+            # closes it again. A failed write says nothing of the listing, so a trusted one stays trusted (there is no
+            # close then: a close comes only from a failed read).
             log.error(f"Withdrawing {len(lost)} gone or disabled account(s) failed; tried again next sync: {e}",
                       exc_info=True)
+            if state is not None:
+                still_owed = pending - {u.source_user_id for u in lost}
+                await _save(sync_point, log, new_state if saved_ok else saved_state,
+                            new_state | {"pending_notice": json.dumps(sorted(still_owed))})
             return trusted
     if closed:
         asked_ids = {u.source_user_id for u in asked}
