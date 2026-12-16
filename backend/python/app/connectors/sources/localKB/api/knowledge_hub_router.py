@@ -4,7 +4,7 @@ import contextlib
 import logging
 import re
 import time
-from collections.abc import AsyncIterator, Iterator
+from collections.abc import AsyncIterator, Awaitable, Callable, Iterator, Mapping
 from dataclasses import replace
 from typing import Any, Dict, List, Optional, Set, Union
 
@@ -23,6 +23,7 @@ from app.config.constants.service import OAuthScopes
 from app.connectors.sources.localKB.api.knowledge_hub_models import (
     CountItem,
     CountsInfo,
+    FiltersInfo,
     IncludeOption,
     KnowledgeHubErrorResponse,
     KnowledgeHubNodesResponse,
@@ -48,7 +49,11 @@ from app.connectors.sources.localKB.handlers.kh_bounded import (
 from app.connectors.sources.localKB.handlers.kh_listing_ext import (
     EXT_CURSOR_MAX_AGE,
     NO_LISTING,
+    NO_NAMED,
     KnowledgeHubListing,
+    NamedFallback,
+    NamedSet,
+    RootGate,
 )
 from app.connectors.sources.localKB.handlers.kh_merge import sort_order
 from app.connectors.sources.localKB.handlers.knowledge_hub_service import (
@@ -448,10 +453,18 @@ async def _handle_get_nodes(
                 bounded = decode_bounded_cursor(cursor)
             except ValueError:
                 raise _bad_cursor() from None
+            if bounded.mode == "named" and (parent_id is not None or not await _hook_installed(
+                request, knowledge_hub_service, user_id, org_id, cursor,
+            )):
+                # Only a listing read from named nodes, at the root, hands such a cursor out: with no hook installed
+                # it is as unreadable as it was before the mode existed.
+                raise _bad_cursor()
             if bounded.bound != bound_key(connection_limit(request.state.user)):
                 # Its offset and position count rows of another limit's listing.
                 raise _bad_cursor()
             carried = bounded.params
+            if bounded.mode == "named" and carried.get("q") is not None:
+                raise _bad_cursor()             # a listing read from named nodes never searches
             q, node_types, record_types = carried.get("q"), carried.get("node_types"), carried.get("record_types")
             origins, connector_ids = carried.get("origins"), carried.get("connector_ids")
             author_ids = carried.get("author_ids")
@@ -532,6 +545,8 @@ async def _handle_get_nodes(
         listing, url_ext, ext = await _resolve_listing(
             request, knowledge_hub_service, user_id, org_id, cursor, bounded, outer_ext,
         )
+        if bounded is not None and bounded.mode == "named" and not listing.active:
+            raise _bad_cursor()
         listing_params = {
             "q": q, "sort_by": sort_by, "sort_order": sort_order, "node_types": node_types,
             "record_types": record_types, "origins": origins, "connector_ids": connector_ids,
@@ -574,13 +589,41 @@ async def _handle_get_nodes(
             limit_sources = connection_limit(request.state.user)
             # Past this the web app has stopped waiting: what the listing still asks the graph is ended there.
             with deadline_after(_deadline_seconds(listing)):
-                async with _in_listing(listing, ext):
+                async with _in_listing(listing, ext) as prepared:
                     if listing.active:
-                        # The one way an active listing is read: every row is admitted by the listing before it is paged.
-                        result = await _listing_refill(
-                            request, knowledge_hub_service, query, listing,
-                            bounded=bounded, params=listing_params, limited=limit_sources is not None,
-                        )
+                        limited = limit_sources is not None
+                        named = NO_NAMED
+                        held: dict[str, Any] = {}
+                        if _named_candidate(query, bounded):
+                            named = await _named_set(request, knowledge_hub_service, query, listing, prepared, limited=limited, held=held)
+                        result = None
+                        if named.nodes is not None:
+                            # Listed from the nodes the listing names: each already admitted, so only the request's own
+                            # filters, the connection limit and the page remain.
+                            try:
+                                result = await _listing_named(
+                                    request, knowledge_hub_service, query, named.nodes,
+                                    bounded=bounded, params=listing_params, limited=limited, arrows=named.arrows, fields=named.fields,
+                                    record_types_hold_folders=named.record_types_hold_folders,
+                                )
+                            except NamedFallback:
+                                named = NamedSet(None, True)         # the page's arrows ran out of time: read as a listing that cannot be named is read
+                        if result is not None:
+                            pass
+                        elif bounded is not None and bounded.mode == "named":
+                            # The nodes can no longer be named (the listing grew, or ran out of time): the listing starts again at
+                            # its first page, and says so.
+                            result = await _listing_refill(
+                                request, knowledge_hub_service, {**query, "cursor": None, "page": 1}, listing,
+                                bounded=None, params=listing_params, limited=limited, no_422=True, gate=held.get("gate"),
+                            )
+                            result.listingRestarted = True
+                        else:
+                            # Every row of the other way an active listing is read is admitted by the listing before it is paged.
+                            result = await _listing_refill(
+                                request, knowledge_hub_service, query, listing,
+                                bounded=bounded, params=listing_params, limited=limited, no_422=named.no_422, gate=held.get("gate"),
+                            )
                     elif parent_id is None and limit_sources is not None:
                         result = await _root_inside_connection(
                             request, knowledge_hub_service, query, bounded=bounded, params=listing_params,
@@ -674,8 +717,10 @@ def _refuse_unrefillable(
     """An active listing is read only through ``_listing_refill``, which resumes only its own cursor, under the node it
     was issued for, and reads at most one page's rows per request: any other way in is a 400."""
     if cursor:
-        if bounded is None or bounded.mode != "search" or bounded.parent != place:
+        if bounded is None or bounded.mode not in ("search", "named") or bounded.parent != place:
             raise _bad_cursor()
+        if bounded.mode == "named" and place != (None, None):
+            raise _bad_cursor()                 # a listing is read from named nodes at the root only
     elif page > 1:
         raise _page_walk_refused(1)
 
@@ -720,15 +765,16 @@ async def _resolve_listing(
 
 
 @contextlib.asynccontextmanager
-async def _in_listing(listing: KnowledgeHubListing, ext: str | None) -> AsyncIterator[None]:
-    """Every read of an active listing runs inside its boundary, over what ``prepare`` built once for the request."""
+async def _in_listing(listing: KnowledgeHubListing, ext: str | None) -> AsyncIterator[object]:
+    """Every read of an active listing runs inside its boundary, over what ``prepare`` built once for the request (which it
+    hands to the block)."""
     if not listing.active:
-        yield
+        yield None
         return
     with listing.boundary():
         prepared = await listing.prepare(ext) if ext is not None else None
         async with listing.scope(prepared):
-            yield
+            yield prepared
 
 
 @contextlib.contextmanager
@@ -861,7 +907,7 @@ def _offer_whole_apps_only(response: KnowledgeHubNodesResponse, whole_apps: list
 
 
 def _admits(
-    item: NodeItem, query: dict[str, Any], authored: frozenset[str] = frozenset(), admitted: frozenset[str] | None = None,
+    item: NodeItem, query: dict[str, Any], authored: frozenset[str] = frozenset(), admitted: frozenset[str] | None = None, *, record_types_hold_folders: bool = True,
 ) -> bool:
     """Whether ``item`` passes the request's filters, as the listing query applies them. ``authored``: the
     records among the items with an Author-facet edge to one of ``author_ids`` (:func:`_authored`). ``admitted``: with an
@@ -879,6 +925,8 @@ def _admits(
     ):
         if allowed and value not in allowed:
             return False
+    if query["record_types"] and not record_types_hold_folders and item.nodeType != "record":
+        return False          # the store's own rule: a record type narrows to the rows that are records (a folder is none)
     connector_ids = query["connector_ids"]
     if connector_ids and item.connectorId not in connector_ids and item.id not in connector_ids:
         return False
@@ -1072,16 +1120,129 @@ async def _search_inside_connection(
     )
 
 
+def _named_candidate(query: dict[str, Any], bounded: BoundedCursor | None) -> bool:
+    """Whether the listing may be read from named nodes: at the root, with no search text, and not on a page of the refill
+    (a refill's cursor stays a refill's)."""
+    return query["parent_id"] is None and not query["q"] and (bounded is None or bounded.mode == "named")
+
+
+async def _named_set(
+    request: Request, service: KnowledgeHubService, query: dict[str, Any], listing: KnowledgeHubListing, prepared: object,
+    *, limited: bool, held: dict[str, Any] | None = None,
+) -> NamedSet:
+    """What the listing names for this request. The root gate is read only if the listing asks for it."""
+    org_id, user_id = query["org_id"], query["user_id"]
+
+    read: list[RootGate | None] = []
+
+    async def gate() -> RootGate | None:
+        # Read at most once for the request, however often the listing asks.
+        if not read:
+            within = await _within_apps(request, org_id, user_id) if limited else None
+            read.append(await service.named_gate(user_id, org_id, within_app_ids=within, connector_ids=query["connector_ids"]))
+            if held is not None and read[0] is not None:
+                held["gate"] = read[0]          # a listing that has to start again reads from it, not from the graph again
+        return read[0]
+
+    return await listing.named_nodes(prepared, gate)
+
+
+async def _listing_named(
+    request: Request, service: KnowledgeHubService, query: dict[str, Any], nodes: list[Any],
+    *, bounded: BoundedCursor | None, params: dict[str, Any], limited: bool,
+    arrows: Callable[[list[str]], Awaitable[dict[str, bool]]] | None = None,
+    fields: Callable[[list[str]], Awaitable[dict[str, Mapping[str, Any]]]] | None = None,
+    record_types_hold_folders: bool = True,
+) -> KnowledgeHubNodesResponse:
+    """The root of an active listing read from the nodes it names, each already readable and admitted: the request's filters,
+    the connection limit, the providers' order and one page of the rest, with exact totals. Read again on every page."""
+    graph_provider = request.app.state.graph_provider
+    org_id, user_id, limit = query["org_id"], query["user_id"], query["limit"]
+    include = query["include"] or []
+    extras = [i for i in include if i != "counts"] or None
+    items = await service.named_node_items(user_id, org_id, nodes)
+    authored = await _authored(graph_provider, query, org_id, items)
+    rows = [item for item in items if _admits(item, query, authored, record_types_hold_folders=record_types_hold_folders)]
+    if limited and rows:
+        outside = await ids_outside_connection(request, graph_provider, org_id, user_id, [item.id for item in rows])
+        rows = [item for item in rows if item.id not in outside]
+    rows = _sorted_like_the_providers(rows, query["sort_by"], query["sort_order"])
+    offset = bounded.seen if bounded is not None else (query["page"] - 1) * limit
+    page = rows[offset:offset + limit]
+    if arrows is not None and page:
+        # The arrows of the rows of THIS page only (as the providers read them), after the filters, the order and the offset.
+        settled = await arrows([item.id for item in page])
+        for item in page:
+            if item.id in settled:
+                item.hasChildren = settled[item.id]
+    if fields is not None and page:
+        # The fields the provider's rows carry beyond the node's document, of THIS page's rows only.
+        await service.apply_named_fields(page, await fields([item.id for item in page]), user_id, org_id)
+    await service.attach_people_for_user(page, user_id, org_id)
+    end = offset + len(page)
+    bound = bound_key(connection_limit(request.state.user))
+    place = (query["parent_id"], query["parent_type"])
+    filters: FiltersInfo | None
+    permissions = None
+    if extras:
+        # The filter options and the permissions come from the listing's own read of one row.
+        first = await service.get_nodes(
+            **{**query, "page": 1, "limit": 1, "cursor": None, "flattened": True, "include": extras},
+            **({"within_app_ids": await _within_apps(request, org_id, user_id)} if limited else {}),
+        )
+        if not first.success:
+            return first
+        filters, permissions = first.filters, first.permissions
+    else:
+        filters = FiltersInfo(applied=await service._applied_filters(
+            None, user_id, org_id, q=None, node_types=query["node_types"], record_types=query["record_types"],
+            origins=query["origins"], connector_ids=query["connector_ids"], author_ids=query["author_ids"],
+            indexing_status=query["indexing_status"], created_at=query["created_at"], updated_at=query["updated_at"],
+            size=query["size"], sort_by=query["sort_by"], sort_order=query["sort_order"],
+        ))
+    return KnowledgeHubNodesResponse(
+        success=True,
+        items=page,
+        pagination=PaginationInfo(
+            limit=limit,
+            totalItems=len(rows),
+            hasNext=end < len(rows),
+            hasPrev=offset > 0,
+            startIndex=offset + 1 if page else 0,
+            endIndex=end,
+            currentPageItems=len(page),
+            nextCursor=(
+                encode_bounded_cursor("named", end, params=params, bound=bound, parent=place) if end < len(rows) else None
+            ),
+            prevCursor=(
+                encode_bounded_cursor("named", max(0, offset - limit), params=params, bound=bound, parent=place)
+                if offset > 0 else None
+            ),
+            page=None if bounded is not None else query["page"],
+        ),
+        filters=filters,
+        permissions=permissions,
+        breadcrumbs=[] if "breadcrumbs" in include else None,
+        counts=_counts(rows) if "counts" in include else None,
+    )
+
+
+async def _within_apps(request: Request, org_id: str, user_id: str) -> frozenset:
+    whole, partial = await connection_apps(request, request.app.state.graph_provider, org_id, user_id)
+    return frozenset(whole | partial)
+
+
 async def _listing_refill(
     request: Request, service: KnowledgeHubService, query: dict[str, Any], listing: KnowledgeHubListing,
-    *, bounded: BoundedCursor | None, params: dict[str, Any], limited: bool,
+    *, bounded: BoundedCursor | None, params: dict[str, Any], limited: bool, no_422: bool = False, gate: RootGate | None = None,
 ) -> KnowledgeHubNodesResponse:
     """A listing the extension narrows, read from the service's own search pages (under the browsed node, or from the
     root, narrowed to the connection's apps when it has a limit), each page kept to the rows ``listing.admits`` passes.
 
     The pages are refilled until full or ``BOUNDED_MAX_BATCHES`` reads were made, so a request reads at most
     ``REFILL_SCAN_ROWS`` rows whatever follows: a short page, or an empty one, still carries ``hasNext`` and a cursor.
-    The total counts the rows found so far and is never exact while a page follows.
+    The total counts the rows found so far and is never exact while a page follows. ``no_422``: the first page never answers
+    the 422 of a listing too wide to scan; it is the short or empty page with ``hasNext``.
     """
     graph_provider = request.app.state.graph_provider
     org_id, user_id, limit = query["org_id"], query["user_id"], query["limit"]
@@ -1102,6 +1263,7 @@ async def _listing_refill(
             **{**query, "page": 1 if at.cursor else at.page, "limit": REFILL_BATCH, "cursor": at.cursor,
                "flattened": True, "include": extras if first else None},
             **({"within_app_ids": within} if within is not None else {}),
+            **({"gate": gate} if gate is not None else {}),
         )
         if response.success:
             preparing = preparing or bool(response.preparing)
@@ -1122,7 +1284,7 @@ async def _listing_refill(
     )
     if read.failed:
         return read.first
-    if bounded is None and not read.kept and read.stop is not None and scanned >= REFILL_SCAN_ROWS:
+    if bounded is None and not no_422 and not read.kept and read.stop is not None and scanned >= REFILL_SCAN_ROWS:
         # Page 1 read every row it may and none is the listing's: asked to be narrowed or opened at a folder.
         raise HTTPException(status_code=422, detail=str(KnowledgeHubListingTooLarge()))
     items = read.kept[:limit]

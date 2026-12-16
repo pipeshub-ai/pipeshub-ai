@@ -81,6 +81,9 @@ export { KbSelectionActions } from '@/app/(main)/knowledge-base/components/kb-se
 export { useKbUploadExtras } from '@/app/(main)/knowledge-base/hooks/use-kb-upload-extras';
 export { useKbListExtraColumns } from '@/app/(main)/knowledge-base/hooks/use-kb-list-extra-columns';
 export { useKbItemMenuExtras } from '@/app/(main)/knowledge-base/hooks/use-kb-item-menu-extras';
+// Extra parameters and filter chips of the knowledge-base listing (OSS: none)
+export { useListingExtraKeys, normalizeListingExtras, useExtraListingChips, interpretExtraListing } from '@/app/(main)/knowledge-base/hooks/use-extra-listing-chips';
+export type { ExtraListingChipsArgs } from '@/app/(main)/knowledge-base/hooks/use-extra-listing-chips';
 export { useRecordDetailsExtras } from '@/app/(main)/record/hooks/use-record-details-extras';
 export { ConnectorOverviewExtras } from '@/app/(main)/workspace/connectors/components/instance-panel/connector-overview-extras';
 export { ConnectorConfigureExtras } from '@/app/(main)/workspace/connectors/components/configure-tab/connector-configure-extras';

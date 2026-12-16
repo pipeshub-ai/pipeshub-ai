@@ -240,7 +240,7 @@ def decode_bounded_cursor(token: str) -> BoundedCursor:
     valid = (
         (bound is None or isinstance(bound, str)) and
         isinstance(issued_at, int) and not isinstance(issued_at, bool) and issued_at >= 0 and
-        mode in ("browse", "search")
+        mode in ("browse", "search", "named")
         and all(isinstance(v, int) and not isinstance(v, bool) for v in (seen, page, skip))
         and seen >= 0 and page >= 1 and skip >= 0
         and (cursor is None or isinstance(cursor, str))

@@ -45,6 +45,7 @@ from app.connectors.sources.localKB.handlers.kh_listing_ext import (
     EXT_CURSOR_MAX_AGE,
     LISTING_UNAVAILABLE_DETAIL,
     NO_LISTING,
+    KnowledgeHubListing,
     listing_unavailable,
 )
 from app.connectors.sources.localKB.handlers.knowledge_hub_service import (
@@ -118,7 +119,7 @@ class Source:
         )
 
 
-class Listing:
+class Listing(KnowledgeHubListing):
     """An active listing extension that admits the rows ``rule(item)`` says."""
 
     active = True
@@ -344,8 +345,8 @@ class TestEveryPathIsRefilled:
         ({"cursor": "signed.cursor"}, "a cursor that is not a bounded one, at the root"),
         ({"cursor": "signed.cursor", "parent_id": PARENT}, "the same below a parent"),
         ({"cursor": _token(_lim1(m="browse"))}, "a forged browse cursor"),
-        ({"cursor": _token(_lim1(m="named"))}, "a forged named cursor"),
-        ({"cursor": _token(_lim1(m="named")), "parent_id": PARENT, "q": "a"}, "a forged named cursor below a parent with q"),
+        ({"cursor": _token(_lim1(m="named", o=[PARENT, "recordGroup"])), "parent_id": PARENT}, "a named cursor below a parent"),
+        ({"cursor": _token(_lim1(m="named", f={"listing_ext": "1", "q": "ab"}))}, "a named cursor that carries a search"),
         ({"page": 2}, "page 2 without a cursor"),
         ({"page": 2, "parent_id": PARENT}, "page 2 below a parent"),
     ])
@@ -512,7 +513,7 @@ class TestCursorRefusals:
 
     @pytest.mark.parametrize("edit", [
         {"n": -1}, {"n": "1"}, {"p": 0}, {"s": -1}, {"c": 7}, {"f": {"listing_ext": 1}},
-        {"f": {"nope": "x"}}, {"b": "0" * 16}, {"b": None}, {"m": "browse"}, {"m": "named"}, {"m": "x"},
+        {"f": {"nope": "x"}}, {"b": "0" * 16}, {"b": None}, {"m": "browse"}, {"m": "x"},
         {"t": int(time.time()) - EXT_CURSOR_MAX_AGE - 5}, {"t": None}, {"t": True},
     ])
     async def test_a_tampered_cursor_is_a_400(self, edit: dict) -> None:

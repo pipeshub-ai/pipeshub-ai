@@ -39,6 +39,26 @@ import {
 vi.setConfig({ testTimeout: 20_000 });
 
 const nav = vi.hoisted(() => ({ current: null as ReturnType<typeof createNavigation> | null }));
+// What the page asks the edition about its extra listing parameters. The default is this edition's: none, known.
+const extraEdition = vi.hoisted(() => {
+  const NONE = { keys: [] as readonly string[], known: true } as { keys: readonly string[]; known: boolean; unreadable?: boolean };
+  let state = NONE;
+  const listeners = new Set<() => void>();
+  return {
+    NONE,
+    interpret: null as null | ((input: { error?: unknown; data?: unknown; bag?: Record<string, string> }) => unknown),
+    normalize: null as null | ((bag: Record<string, string> | undefined) => Record<string, string> | undefined),
+    get: () => state,
+    set(next: { keys: readonly string[]; known: boolean; unreadable?: boolean }) {
+      state = next;
+      listeners.forEach((l) => l());
+    },
+    subscribe(l: () => void) {
+      listeners.add(l);
+      return () => listeners.delete(l);
+    },
+  };
+});
 const router = vi.hoisted(() => ({ push: vi.fn(), replace: vi.fn(), back: vi.fn(), prefetch: vi.fn() }));
 
 vi.mock('next/navigation', () => ({
@@ -152,6 +172,14 @@ vi.mock('@/config', async (importOriginal) => {
       slots.hookArgs.push(kbId);
       return slots.extras;
     },
+    // An edition that registers extra listing parameters; `extraEdition` says whether they are in use yet.
+    useListingExtraKeys: () => {
+      const state = useSyncExternalStore(extraEdition.subscribe, extraEdition.get);
+      return state;
+    },
+    // As they are: this file's extras are not an edition's real ones.
+    normalizeListingExtras: (bag: Record<string, string> | undefined) => (extraEdition.normalize ? extraEdition.normalize(bag) : bag),
+    interpretExtraListing: (input: unknown) => extraEdition.interpret?.(input) ?? null,
     SelectionActionBar: (props: React.ComponentProps<typeof actual.SelectionActionBar>) => {
       slots.selection.props =
         props.selectedCount > 0 ? { selectedItems: (props.selectedItems ?? []) as Array<{ id: string }>, onChanged: props.onChanged } : null;
@@ -295,6 +323,9 @@ beforeEach(() => {
     if (url != null) nav.current!.setUrl(String(url));
   });
   permissions.denied.clear();
+  extraEdition.set(extraEdition.NONE);
+  extraEdition.interpret = null;
+  extraEdition.normalize = null;
   // Loads a previous test left in flight must not leak into this one.
   resetKnowledgeBaseSession();
   useKnowledgeBaseStore.setState(useKnowledgeBaseStore.getInitialState(), true);
@@ -2185,7 +2216,7 @@ describe('Knowledge base page — All Records', () => {
       params?.cursor === 'c21' ? hubResponse([later]) : emptyPage(`c${Number(params?.cursor?.slice(1) ?? 0) + 1}`));
     openAt('/knowledge-base?view=all-records');
     await waitFor(() => expect(api.hub.getAllRootItems).toHaveBeenCalledWith(expect.objectContaining({ cursor: 'c20' }), expect.anything()));
-    expect(await screen.findByText('No records found')).toBeTruthy();
+    expect(await screen.findByText('No items on this page. More may follow.')).toBeTruthy();
     expect(api.hub.getAllRootItems).not.toHaveBeenCalledWith(expect.objectContaining({ cursor: 'c21' }), expect.anything());
     // The footer sits beside the empty body, not in it, and the body may shrink below its content: a short viewport clips the body, never the footer.
     const next = await screen.findByRole('button', { name: /Next/ });
@@ -3152,5 +3183,194 @@ describe('Knowledge base page — the records list is an accessible table', () =
     const status = await screen.findByRole('status');
     expect(screen.getByRole('table').contains(status)).toBe(false);
     expect(await violations()).toEqual([]);
+  });
+});
+
+describe('Knowledge base page — an edition\'s extra listing parameters', () => {
+  const ROW = hubNode({ id: 'rec-1', name: 'Plan.docx', origin: 'CONNECTOR', connector: 'GOOGLE_DRIVE' });
+  const ON = { keys: ['groupIds', 'groupMode'], known: true };
+  const ID = '11111111-1111-4111-8111-111111111111';
+  const lastParams = () => api.hub.getAllRootItems.mock.calls.at(-1)?.[0] as Record<string, unknown> | undefined;
+  const urlNow = () => nav.current!.getParams().toString();
+
+  it('sends them with the listing when in use, and keeps them in the URL', async () => {
+    extraEdition.set(ON);
+    withCollections();
+    api.hub.getAllRootItems.mockResolvedValue(hubResponse([ROW]));
+    openAt(`/knowledge-base?view=all-records&groupIds=${ID}&groupMode=direct`);
+
+    expect(await screen.findByRole('row', { name: 'Plan.docx' })).toBeTruthy();
+    expect(lastParams()).toMatchObject({ groupIds: ID, groupMode: 'direct' });
+    expect(urlNow()).toContain(`groupIds=${ID}`);
+  });
+
+  it('holds the listing while it is unknown whether they are in use, and keeps the link intact (R2-6)', async () => {
+    extraEdition.set({ keys: ['groupIds', 'groupMode'], known: false });
+    withCollections();
+    api.hub.getAllRootItems.mockResolvedValue(hubResponse([ROW]));
+    openAt(`/knowledge-base?view=all-records&groupIds=${ID}`);
+
+    await new Promise((resolve) => setTimeout(resolve, 150));
+    expect(api.hub.getAllRootItems).not.toHaveBeenCalled();
+    expect(urlNow()).toContain(`groupIds=${ID}`);
+
+    act(() => extraEdition.set(ON));
+    expect(await screen.findByRole('row', { name: 'Plan.docx' })).toBeTruthy();
+    expect(lastParams()).toMatchObject({ groupIds: ID });
+    expect(urlNow()).toContain(`groupIds=${ID}`);
+  });
+
+  it('drops them from the filter and the URL once it is known they are not in use, and asks without them', async () => {
+    extraEdition.set({ keys: ['groupIds', 'groupMode'], known: false });
+    withCollections();
+    api.hub.getAllRootItems.mockResolvedValue(hubResponse([ROW]));
+    openAt(`/knowledge-base?view=all-records&groupIds=${ID}`);
+    await new Promise((resolve) => setTimeout(resolve, 100));
+
+    act(() => extraEdition.set({ keys: [], known: true }));
+    expect(await screen.findByRole('row', { name: 'Plan.docx' })).toBeTruthy();
+    expect(lastParams()).not.toHaveProperty('groupIds');
+    await waitFor(() => expect(urlNow()).not.toContain('groupIds'));
+    expect(useKnowledgeBaseStore.getState().allRecordsFilter.extra).toBeUndefined();
+  });
+
+  it('a registered name that is also a listing parameter never reaches it from the URL', async () => {
+    extraEdition.set(ON);
+    withCollections();
+    api.hub.getAllRootItems.mockResolvedValue(hubResponse([ROW]));
+    openAt(`/knowledge-base?view=all-records&groupIds=${ID}&include=secret&limit=7`);
+    expect(await screen.findByRole('row', { name: 'Plan.docx' })).toBeTruthy();
+    expect(lastParams()).toMatchObject({ limit: 7, include: 'counts,permissions,breadcrumbs,availableFilters' });
+  });
+
+  it('says what the edition says for a refused listing, and does not ask again by itself', async () => {
+    extraEdition.set(ON);
+    extraEdition.interpret = ({ error }) => (error ? { action: 'show', message: 'Edition says not available', retryable: false } : null);
+    withCollections();
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    api.hub.getAllRootItems.mockRejectedValue({ type: 'VALIDATION_ERROR', message: 'Invalid group filter', statusCode: 400 });
+    openAt(`/knowledge-base?view=all-records&groupIds=${ID}`);
+
+    expect(await screen.findByText('Edition says not available')).toBeTruthy();
+    expect(screen.queryByText('Failed to load records')).toBeNull();
+    expect(screen.queryByRole('button', { name: /Try again/i })).toBeNull();
+  });
+
+  it('does not count a busy answer down and retry by itself; Retry is the person\'s', async () => {
+    extraEdition.set(ON);
+    extraEdition.interpret = ({ error }) => (error ? { action: 'show', message: 'Busy, try again', retryable: true } : null);
+    withCollections();
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    api.hub.getAllRootItems.mockRejectedValue({ type: 'SERVICE_UNAVAILABLE', message: 'busy', statusCode: 503 });
+    openAt(`/knowledge-base?view=all-records&groupIds=${ID}`);
+
+    expect(await screen.findByText('Busy, try again')).toBeTruthy();
+    const asked = api.hub.getAllRootItems.mock.calls.length;
+    await new Promise((resolve) => setTimeout(resolve, 1500));
+    expect(api.hub.getAllRootItems).toHaveBeenCalledTimes(asked);
+    fireEvent.click(screen.getByRole('button', { name: /Try again|Retry/i }));
+    await waitFor(() => expect(api.hub.getAllRootItems).toHaveBeenCalledTimes(asked + 1));
+  });
+
+  it('restarts at page 1, filters kept, with the edition\'s notice, when the cursor is refused', async () => {
+    extraEdition.set(ON);
+    extraEdition.interpret = ({ error }) => (error ? { action: 'restart', message: 'Showing it again from the start' } : null);
+    withCollections();
+    api.hub.getAllRootItems.mockImplementation(async (params?: { cursor?: string }) => {
+      if (params?.cursor) throw { type: 'VALIDATION_ERROR', message: 'Invalid cursor: expired', statusCode: 400 };
+      return hubResponse([ROW]);
+    });
+    openAt(`/knowledge-base?view=all-records&groupIds=${ID}&cursor=old`);
+
+    expect(await screen.findByRole('row', { name: 'Plan.docx' })).toBeTruthy();
+    expect(lastParams()).toMatchObject({ groupIds: ID });
+    expect(lastParams()).not.toHaveProperty('cursor');
+    await waitFor(() => expect(toastTexts()).toContain('Showing it again from the start'));
+  });
+
+  it('shows the edition\'s notice when the answer says the listing started over', async () => {
+    extraEdition.set(ON);
+    extraEdition.interpret = ({ data }) =>
+      (data as { listingRestarted?: boolean } | undefined)?.listingRestarted ? { action: 'restart', message: 'Started over' } : null;
+    withCollections();
+    api.hub.getAllRootItems.mockResolvedValue({ ...hubResponse([ROW]), listingRestarted: true });
+    openAt(`/knowledge-base?view=all-records&groupIds=${ID}`);
+
+    expect(await screen.findByRole('row', { name: 'Plan.docx' })).toBeTruthy();
+    await waitFor(() => expect(toastTexts()).toContain('Started over'));
+  });
+
+  it('F-1: a failed read never deletes the link or the filter: the listing waits, says so, and goes out once it can be read', async () => {
+    const UNREADABLE = { keys: ['groupIds', 'groupMode'], known: false, unreadable: true };
+    extraEdition.set(UNREADABLE);
+    withCollections();
+    api.hub.getAllRootItems.mockResolvedValue(hubResponse([ROW]));
+    openAt(`/knowledge-base?view=all-records&groupIds=${ID}&groupMode=direct`);
+
+    expect(await screen.findByText(/could not be checked yet/)).toBeTruthy();
+    expect(api.hub.getAllRootItems).not.toHaveBeenCalled();
+    expect(urlNow()).toContain(`groupIds=${ID}`);
+    expect(useKnowledgeBaseStore.getState().allRecordsFilter.extra).toEqual({ groupIds: ID, groupMode: 'direct' });
+
+    act(() => extraEdition.set(ON));
+    expect(await screen.findByRole('row', { name: 'Plan.docx' })).toBeTruthy();
+    expect(lastParams()).toMatchObject({ groupIds: ID, groupMode: 'direct' });
+  });
+
+  it('F-1: a read that fails in the middle of the session (a refresh of the flags) keeps the URL and the filter', async () => {
+    extraEdition.set(ON);
+    withCollections();
+    api.hub.getAllRootItems.mockResolvedValue(hubResponse([ROW]));
+    openAt(`/knowledge-base?view=all-records&groupIds=${ID}`);
+    expect(await screen.findByRole('row', { name: 'Plan.docx' })).toBeTruthy();
+
+    act(() => extraEdition.set({ keys: ['groupIds', 'groupMode'], known: false, unreadable: true }));
+    await new Promise((resolve) => setTimeout(resolve, 150));
+    expect(urlNow()).toContain(`groupIds=${ID}`);
+    expect(useKnowledgeBaseStore.getState().allRecordsFilter.extra).toEqual({ groupIds: ID });
+  });
+
+  it('F-1: only an answer that says they are not in use (known) drops them; unknown keeps them', async () => {
+    extraEdition.set({ keys: ['groupIds'], known: false });
+    withCollections();
+    api.hub.getAllRootItems.mockResolvedValue(hubResponse([ROW]));
+    openAt(`/knowledge-base?view=all-records&groupIds=${ID}`);
+    await new Promise((resolve) => setTimeout(resolve, 200));
+    expect(useKnowledgeBaseStore.getState().allRecordsFilter.extra).toEqual({ groupIds: ID });
+    act(() => extraEdition.set({ keys: [], known: true }));
+    await waitFor(() => expect(useKnowledgeBaseStore.getState().allRecordsFilter.extra).toBeUndefined());
+  });
+
+  it('R2-B: the edition\'s normalizing is wired in: a link of 6 ids is asked for with 5', async () => {
+    extraEdition.set(ON);
+    extraEdition.normalize = (bag) => (bag?.groupIds ? { ...bag, groupIds: bag.groupIds.split(',').slice(0, 5).join(',') } : bag);
+    withCollections();
+    api.hub.getAllRootItems.mockResolvedValue(hubResponse([ROW]));
+    const six = ['a1', 'a2', 'a3', 'a4', 'a5', 'a6'].join(',');
+    openAt(`/knowledge-base?view=all-records&groupIds=${six}`);
+    expect(await screen.findByRole('row', { name: 'Plan.docx' })).toBeTruthy();
+    expect(lastParams()).toMatchObject({ groupIds: 'a1,a2,a3,a4,a5' });
+    expect(urlNow()).not.toContain('a6');
+  });
+
+  it('F-2: an applied extra counts as an active filter: an empty answer says "No results found", not "No records found"', async () => {
+    extraEdition.set(ON);
+    withCollections();
+    api.hub.getAllRootItems.mockResolvedValue(hubResponse([]));
+    openAt(`/knowledge-base?view=all-records&groupIds=${ID}`);
+    expect(await screen.findByText('No results found')).toBeTruthy();
+    expect(screen.queryByText('No records found')).toBeNull();
+  });
+
+  it('F-2: changing an extra asks for the listing again with the new value (the refetch key)', async () => {
+    extraEdition.set(ON);
+    withCollections();
+    api.hub.getAllRootItems.mockResolvedValue(hubResponse([ROW]));
+    openAt(`/knowledge-base?view=all-records&groupIds=${ID}`);
+    expect(await screen.findByRole('row', { name: 'Plan.docx' })).toBeTruthy();
+    const before = api.hub.getAllRootItems.mock.calls.length;
+    act(() => useKnowledgeBaseStore.getState().setAllRecordsFilter({ extra: { groupIds: 'other-value' } }));
+    await waitFor(() => expect(api.hub.getAllRootItems.mock.calls.length).toBeGreaterThan(before));
+    expect(lastParams()).toMatchObject({ groupIds: 'other-value' });
   });
 });

@@ -21,6 +21,13 @@ import { i18n } from '@/lib/i18n';
 export type ToastVariant = 'loading' | 'success' | 'error' | 'info' | 'warning';
 export type ToastPlacement = 'top' | 'bottom';
 
+/**
+ * Why a toast ended, as its `onClose` hears it. `timeout`: its clock ran out. `close`: the close button, or a press on the card.
+ * `action`: its action button was pressed. `dismissed`: a caller dismissed it by id. `replaced`: a newer toast took its place.
+ * `dropped`: it was still waiting for its turn and never showed. `cleared`: every toast was cleared at once.
+ */
+export type ToastCloseReason = 'timeout' | 'close' | 'action' | 'dismissed' | 'replaced' | 'dropped' | 'cleared';
+
 export interface ToastAction {
   label: string;
   icon?: string;
@@ -51,6 +58,11 @@ export interface Toast {
   isExiting?: boolean;              // For exit animation
   /** Raised while an Undo toast showed; it comes up, in order, once that one has gone. */
   isWaiting?: boolean;
+  /**
+   * Called once, with the reason, when the toast ends by any route (see `ToastCloseReason`). Held outside the immer state, like
+   * `renderDescription`. It runs after the toast has left the store's list of live toasts, so it may add a toast of its own.
+   */
+  onClose?: (reason: ToastCloseReason) => void;
 }
 
 export interface ToastOptions {
@@ -62,10 +74,25 @@ export interface ToastOptions {
   duration?: number | null;         // Override default duration
   contentLayout?: 'default' | 'expanded';
   placement?: ToastPlacement;
+  onClose?: (reason: ToastCloseReason) => void;
 }
 
 // Immer cannot safely hold render callbacks; keep them outside the draft state.
 const renderDescriptionByToastId = new Map<string, () => ReactNode>();
+// A toast's `onClose`, until it has been called: taking it out of this map is what makes it run exactly once.
+const onCloseByToastId = new Map<string, (reason: ToastCloseReason) => void>();
+
+/** Calls (once) the `onClose` a toast was raised with. A handler that throws must not stop the toast store or the other handlers. */
+function fireClose(id: string, reason: ToastCloseReason): void {
+  const handler = onCloseByToastId.get(id);
+  if (!handler) return;
+  onCloseByToastId.delete(id);
+  try {
+    handler(reason);
+  } catch (error) {
+    console.error('Toast onClose failed:', error);
+  }
+}
 // One auto-dismiss timer per toast, so a variant change replaces the old one instead of racing it.
 // A timer pauses while the reader points at or focuses the toast, and resumes with the time it had left.
 interface RemovalTimer {
@@ -126,7 +153,7 @@ type ToastUpdate = Partial<Omit<Toast, 'id' | 'createdAt' | 'renderDescription'>
 /** The API error toast a bare error toast folds into, if there is one. */
 function apiToastToFoldInto(toast: NewToast): string | null {
   if (unmatchedOutcome) return null;
-  if (toast.variant !== 'error' || toast.description || toast.renderDescription || toast.action) return null;
+  if (toast.variant !== 'error' || toast.description || toast.renderDescription || toast.action || toast.onClose) return null;
   const apiToastId = recentApiErrorToast(API_ERROR_FOLD_MS);
   return apiToastId && isToastActive(apiToastId) ? apiToastId : null;
 }
@@ -205,7 +232,8 @@ interface ToastActions {
   addToast: (toast: Omit<Toast, 'id' | 'createdAt' | 'isExiting'>) => string;
   /** Puts a built toast on screen now (internal: addToast decides whether it waits). */
   presentToast: (toast: Toast) => void;
-  removeToast: (id: string) => void;
+  /** Ends a toast. `reason` is what its `onClose` hears: a caller dismissing by id is `dismissed`, the clock is `timeout`, a press of the close button is `close`. */
+  removeToast: (id: string, reason?: ToastCloseReason) => void;
   updateToast: (id: string, updates: ToastUpdate) => void;
   clearAll: () => void;
   setHovered: (hovered: boolean) => void;
@@ -278,10 +306,11 @@ export const useToastStore = create<ToastStore>()(
           return foldInto;
         }
         const id = generateId();
-        const { renderDescription, ...toastFields } = toastData;
+        const { renderDescription, onClose, ...toastFields } = toastData;
         if (renderDescription) {
           renderDescriptionByToastId.set(id, renderDescription);
         }
+        if (onClose) onCloseByToastId.set(id, onClose);
         // Action toasts (Undo, View) close on the same clock; the pause on hover or focus gives time to reach them.
         const duration = toastFields.duration !== undefined
           ? toastFields.duration
@@ -323,7 +352,7 @@ export const useToastStore = create<ToastStore>()(
               const { id: replacedId, createdAt: _createdAt, isExiting: _isExiting, isWaiting: _isWaiting, ...fields } = t;
               replacedLoading.set(replacedId, { ...fields, renderDescription: renderDescriptionByToastId.get(replacedId) });
             }
-            get().removeToast(t.id);
+            get().removeToast(t.id, 'replaced');
           });
 
         set((state) => {
@@ -332,10 +361,10 @@ export const useToastStore = create<ToastStore>()(
           state.toasts.unshift({ ...toast, isWaiting: false });
         });
 
-        scheduleRemoval(id, duration, (toastId) => get().removeToast(toastId));
+        scheduleRemoval(id, duration, (toastId) => get().removeToast(toastId, 'timeout'));
       },
 
-      removeToast: (requestedId) => {
+      removeToast: (requestedId, reason = 'dismissed') => {
         const id = resolveToastId(requestedId);
         // Dismissing a replaced loading toast means its outcome is no longer wanted.
         if (!get().toasts.some((t) => t.id === id && isShowing(t))) {
@@ -348,6 +377,7 @@ export const useToastStore = create<ToastStore>()(
           set((state) => {
             state.toasts = state.toasts.filter((t) => t.id !== id);
           });
+          fireClose(id, 'dropped');
           return;
         }
         // Check if toast exists and isn't already exiting
@@ -365,6 +395,8 @@ export const useToastStore = create<ToastStore>()(
         // The next waiting toast comes up as this one leaves, with its full lifetime from now.
         const next = get().toasts.find((t) => t.isWaiting);
         if (next) get().presentToast({ ...next, createdAt: Date.now() });
+        // After the next one is up, so a handler that raises a toast of its own queues behind it instead of cutting in.
+        fireClose(id, reason);
 
         // Remove after the exit transition
         setTimeout(() => {
@@ -382,7 +414,9 @@ export const useToastStore = create<ToastStore>()(
 
       updateToast: (requestedId, updates) => {
         const id = resolveToastId(requestedId);
-        const { renderDescription, ...toastUpdates } = updates;
+        const { renderDescription, onClose: updatedOnClose, ...toastUpdates } = updates;
+        // A new `onClose` replaces the old one; the handler never goes into the immer state.
+        if (updatedOnClose && get().toasts.some((t) => t.id === id && !t.isExiting)) onCloseByToastId.set(id, updatedOnClose);
 
         // The toast was replaced while it was loading: keep its progress, and
         // bring its outcome back as the current toast.
@@ -404,6 +438,7 @@ export const useToastStore = create<ToastStore>()(
           const { duration: _loadingDuration, showCloseButton: _loadingClose, ...outcome } = next;
           const newId = get().addToast({
             ...outcome,
+            ...(updatedOnClose ? { onClose: updatedOnClose } : {}),
             ...(toastUpdates.duration !== undefined ? { duration: toastUpdates.duration } : {}),
             ...(toastUpdates.showCloseButton !== undefined ? { showCloseButton: toastUpdates.showCloseButton } : {}),
           });
@@ -434,13 +469,15 @@ export const useToastStore = create<ToastStore>()(
               toast.showCloseButton = toastUpdates.showCloseButton ?? (toastUpdates.variant !== 'loading');
 
               // A waiting toast's clock starts when it comes up, not now.
-              if (!toast.isWaiting) scheduleRemoval(id, newDuration, (toastId) => get().removeToast(toastId));
+              if (!toast.isWaiting) scheduleRemoval(id, newDuration, (toastId) => get().removeToast(toastId, 'timeout'));
             }
           }
         });
       },
 
       clearAll: () => {
+        const closing = [...onCloseByToastId.entries()];
+        onCloseByToastId.clear();
         renderDescriptionByToastId.clear();
         replacedLoading.clear();
         forwardedIds.clear();
@@ -453,6 +490,14 @@ export const useToastStore = create<ToastStore>()(
         set((state) => {
           state.toasts = [];
           state.isHovered = false;
+        });
+        // With the list already empty, so a handler sees the store as it is now.
+        closing.forEach(([, handler]) => {
+          try {
+            handler('cleared');
+          } catch (error) {
+            console.error('Toast onClose failed:', error);
+          }
         });
       },
 

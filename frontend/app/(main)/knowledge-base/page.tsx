@@ -27,7 +27,8 @@ import {
 import type { MentionNode } from '@/chat/utils/node-mentions';
 import { CollectionStatsPanel } from './components/collection-stats-panel';
 import type { UploadFileItem } from './components';
-import { SelectionActionBar, useKbUploadExtras } from '@/config';
+import { SelectionActionBar, useKbUploadExtras, useListingExtraKeys, normalizeListingExtras, interpretExtraListing } from '@/config';
+import { extrasKey, pickExtras } from './listing-extras';
 import { useUploadStore, generateUploadId } from '@/lib/store/upload-store';
 import { notifyUploadFailures } from '@/lib/utils/upload-failure-feedback';
 import { useUploadLimits } from '@/lib/hooks/use-upload-limits';
@@ -246,6 +247,7 @@ function KnowledgeBasePageContent() {
     rawFilter.origins?.join(','),
     rawFilter.connectorIds?.join(','),
     rawFilter.authorIds?.join(','),
+    extrasKey(rawFilter.extra),
     rawFilter.sizeRange,
     rawFilter.createdAfter,
     rawFilter.createdBefore,
@@ -271,6 +273,7 @@ function KnowledgeBasePageContent() {
     rawAllRecordsFilter.origins?.join(','),
     rawAllRecordsFilter.connectorIds?.join(','),
     rawAllRecordsFilter.authorIds?.join(','),
+    extrasKey(rawAllRecordsFilter.extra),
     rawAllRecordsFilter.sizeRange,
     rawAllRecordsFilter.createdAfter,
     rawAllRecordsFilter.createdBefore,
@@ -359,6 +362,17 @@ function KnowledgeBasePageContent() {
 
   const lastHydratedUrl = useRef('');
 
+  // The extra listing parameters in use. While that is unknown (an edition's flags still loading) a link keeps its
+  // parameters and the listing waits; once known, parameters that are not in use leave the filter and so the URL.
+  const { keys: extraKeys, known: extraKeysKnown, unreadable: extraUnreadable } = useListingExtraKeys();
+  const extraKeysKey = extraKeys.join(',');
+  const extraKeysKnownRef = useRef(extraKeysKnown);
+  extraKeysKnownRef.current = extraKeysKnown;
+  const extraUnreadableRef = useRef(!!extraUnreadable);
+  extraUnreadableRef.current = !!extraUnreadable;
+  const extraKeysRef = useRef(extraKeys);
+  extraKeysRef.current = extraKeys;
+
   // Read URL → Store: Always apply URL params to store when URL changes
   useEffect(() => {
     const currentUrl = searchParams.toString();
@@ -376,7 +390,12 @@ function KnowledgeBasePageContent() {
     const allRecords = getIsAllRecordsMode(searchParams);
 
     if (allRecords) {
-      const parsed = parseAllRecordsParams(searchParams);
+      const parsed = parseAllRecordsParams(searchParams, extraKeys);
+      if (parsed.filter.extra) {
+        const normal = normalizeListingExtras(parsed.filter.extra);
+        if (normal) parsed.filter.extra = normal;
+        else delete parsed.filter.extra;
+      }
       store.hydrateAllRecordsFilter(parsed.filter);
       store.setAllRecordsSort(parsed.sort);
       store.setAllRecordsLimit(parsed.limit);
@@ -396,6 +415,17 @@ function KnowledgeBasePageContent() {
     }
   }, [searchParams]);
 
+  // Parameters that turned out not to be in use leave the filter, and the URL follows.
+  useEffect(() => {
+    // Only an answer that says they are not in use removes them: a failed read is never `known`, so it never deletes a link.
+    if (!extraKeysKnown) return;
+    const current = useKnowledgeBaseStore.getState().allRecordsFilter;
+    if (extrasKey(current.extra) === extrasKey(pickExtras(current.extra, extraKeys))) return;
+    const { extra: _dropped, ...rest } = current;
+    const kept = pickExtras(current.extra, extraKeys);
+    useKnowledgeBaseStore.getState().hydrateAllRecordsFilter(kept ? { ...rest, extra: kept } : rest);
+  }, [extraKeysKnown, extraKeysKey]);
+
   // Write Store → URL: Sync filter/sort/pagination changes to URL
   useEffect(() => {
     const store = useKnowledgeBaseStore.getState();
@@ -414,7 +444,8 @@ function KnowledgeBasePageContent() {
           store.allRecordsFilter,
           store.allRecordsSort,
           { cursor: store.allRecordsPagination.cursor, limit: store.allRecordsPagination.limit },
-          debouncedAllRecordsSearchQuery
+          debouncedAllRecordsSearchQuery,
+          extraKeys
         )
       : serializeCollectionsParams(
           store.filter,
@@ -437,6 +468,7 @@ function KnowledgeBasePageContent() {
     allRecordsFilter, allRecordsSort, allRecordsPagination.cursor, allRecordsPagination.limit, debouncedAllRecordsSearchQuery,
     isAllRecordsMode,
     searchParams,
+    extraKeysKey,
   ]);
 
   // Check if any filters are active (for empty state messaging)
@@ -452,7 +484,8 @@ function KnowledgeBasePageContent() {
         allRecordsFilter.updatedBefore ||
         allRecordsFilter.origins?.length ||
         allRecordsFilter.connectorIds?.length ||
-        allRecordsFilter.authorIds?.length
+        allRecordsFilter.authorIds?.length ||
+        extrasKey(allRecordsFilter.extra)
       );
     }
     return !!(
@@ -465,7 +498,8 @@ function KnowledgeBasePageContent() {
       filter.updatedBefore ||
       filter.origins?.length ||
       filter.connectorIds?.length ||
-      filter.authorIds?.length
+      filter.authorIds?.length ||
+      extrasKey(filter.extra)
     );
   }, [isAllRecordsMode, allRecordsFilter, filter]);
 
@@ -644,6 +678,17 @@ function KnowledgeBasePageContent() {
 
   // All Records mode: Fetch table data (reusable callback)
   const fetchAllRecordsTableData = useCallback(async (nodeType?: string, nodeId?: string, page?: number, busyRetry = false, retryOf: number | null = null) => {
+    // A link with extra parameters waits until it is known they are in use: asking early could be refused.
+    if (!extraKeysKnownRef.current && extrasKey(useKnowledgeBaseStore.getState().allRecordsFilter.extra)) {
+      // Unreadable for good: say so instead of waiting for ever; the listing goes out once it can be read.
+      if (extraUnreadableRef.current) {
+        allRecordsFetchRef.current?.abort();
+        setAllRecordsRefused(true);
+        setAllRecordsTableError(t('kb.filtersUnread'));
+        setIsLoadingAllRecordsTable(false);
+      }
+      return;
+    }
     // A retry of a source being prepared carries the generation of the answer that scheduled it: once a newer All Records request has started (a search,
     // a filter, a page, a refresh), that one stands, and the retry is not sent.
     if (retryOf !== null && retryOf !== allRecordsFetchGeneration) return;
@@ -672,8 +717,11 @@ function KnowledgeBasePageContent() {
       const params = buildAllRecordsFilterParams(
         { ...currentAllRecordsFilter, searchQuery: currentAllRecordsSearchQuery },
         currentAllRecordsSort,
-        currentPagination
+        currentPagination,
+        extraKeysRef.current
       );
+      // A listing narrowed by an edition's extra parameters explains its own refusals.
+      const quietBadRequest = !!extrasKey(pickExtras(currentAllRecordsFilter.extra, extraKeysRef.current));
       // Sending a cursor as well would repeat this page: the cursor wins.
       if (page && page > 1) {
         delete params.cursor;
@@ -688,11 +736,11 @@ function KnowledgeBasePageContent() {
           nodeType as NodeType,
           nodeId,
           params,
-          { signal: controller.signal, quietRefusals: true }
+          { signal: controller.signal, quietRefusals: true, quietBadRequest }
         );
       } else {
         // Root level - fetch all records
-        data = await KnowledgeHubApi.getAllRootItems(params, { signal: controller.signal });
+        data = await KnowledgeHubApi.getAllRootItems(params, { signal: controller.signal, quietBadRequest });
       }
       // A retry whose listing the user has left by now (another node, the Collections view) shows nothing.
       if (controller.signal.aborted || !stillSignedIn() || (busyRetry && !isPreparingCurrent(preparingKey(true, nodeType, nodeId)))) return;
@@ -710,6 +758,9 @@ function KnowledgeBasePageContent() {
         return;
       }
       allRecordsEmptyHops.current = 0;
+      // An edition's extra parameters may have the listing start over; it says so once.
+      const answered = interpretExtraListing({ data, bag: pickExtras(currentAllRecordsFilter.extra, extraKeysRef.current) });
+      if (answered?.action === 'restart') toast.info(answered.message);
       setAllRecordsTableData(data);
       settlePreparing(preparingKey(true, nodeType, nodeId), data.preparing, () => void fetchAllRecordsTableDataRef.current?.(nodeType, nodeId, page, true, fetchGeneration));
       // An app's tree lives in the app children cache, which this does not fill.
@@ -730,6 +781,22 @@ function KnowledgeBasePageContent() {
       // A refused cursor goes back to the first page instead of erroring; the
       // effect watching the cursor issues that fetch.
       const rejectedCursor = useKnowledgeBaseStore.getState().allRecordsPagination.cursor;
+      // A listing narrowed by an edition's extra parameters says what went wrong in its own words.
+      const extraNotice = interpretExtraListing({
+        error,
+        bag: pickExtras(useKnowledgeBaseStore.getState().allRecordsFilter.extra, extraKeysRef.current),
+      });
+      if (extraNotice?.action === 'restart' && rejectedCursor) {
+        toast.info(extraNotice.message);
+        useKnowledgeBaseStore.getState().setAllRecordsCursor(null);
+        return;
+      }
+      if (extraNotice?.action === 'show') {
+        // No automatic retry: Retry, when it can help, is the person's.
+        setAllRecordsRefused(!extraNotice.retryable);
+        setAllRecordsTableError(extraNotice.message);
+        return;
+      }
       if (isRejectedCursorError(error, rejectedCursor)) {
         useKnowledgeBaseStore.getState().setAllRecordsCursor(null);
         return;
@@ -799,6 +866,21 @@ function KnowledgeBasePageContent() {
       fetchAllRecordsTableData();
     }
   }, [isAllRecordsMode, allRecordsNodeType, allRecordsNodeId]);
+
+  // Unreadable for good while the link carries extras: the note shows (the fetch says it).
+  useEffect(() => {
+    if (extraUnreadable && isAllRecordsMode) fetchAllRecordsTableData(allRecordsNodeType ?? undefined, allRecordsNodeId ?? undefined);
+  }, [extraUnreadable]);
+
+  // The listing waited for it to be known whether the extra parameters are in use: it goes out now.
+  const extraKeysWereKnown = useRef(extraKeysKnown);
+  useEffect(() => {
+    const was = extraKeysWereKnown.current;
+    extraKeysWereKnown.current = extraKeysKnown;
+    if (!was && extraKeysKnown && isAllRecordsMode) {
+      fetchAllRecordsTableData(allRecordsNodeType ?? undefined, allRecordsNodeId ?? undefined);
+    }
+  }, [extraKeysKnown]);
 
   // All Records mode: Re-fetch when filter or sort changes
   const isFirstFilterSortFetch = useRef(true);
@@ -1077,8 +1159,8 @@ function KnowledgeBasePageContent() {
   // Helper to build navigation URLs that preserve view mode
   const buildNavUrl = useCallback(
     (params: Record<string, string>) =>
-      buildNavUrlFn(params, isAllRecordsMode, debouncedSearchQuery, debouncedAllRecordsSearchQuery),
-    [isAllRecordsMode, debouncedSearchQuery, debouncedAllRecordsSearchQuery]
+      buildNavUrlFn(params, isAllRecordsMode, debouncedSearchQuery, debouncedAllRecordsSearchQuery, extraKeysRef.current),
+    [isAllRecordsMode, debouncedSearchQuery, debouncedAllRecordsSearchQuery, extraKeysKey]
   );
 
   // Sync with URL params and fetch data
