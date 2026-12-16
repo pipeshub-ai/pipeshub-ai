@@ -57,6 +57,32 @@ class Container:
         budget.refresh_memory()
 
 
+@pytest.fixture
+def other_process(ledger: Path):  # noqa: ANN201
+    """Start a process that holds a unit of the ledger; always killed and joined, also when the test fails."""
+    import multiprocessing as mp
+
+    from tests.support import ledger_procs as lp
+
+    ctx = mp.get_context("spawn")
+    started: list = []
+
+    def start() -> object:
+        parent, child = ctx.Pipe()
+        proc = ctx.Process(target=lp.hold_and_wait, args=(str(ledger), "docling", 2, child), daemon=True)
+        proc.start()
+        started.append((proc, parent))
+        assert parent.recv() is True
+        return proc
+
+    yield start
+    for proc, parent in started:
+        if proc.is_alive():
+            proc.kill()
+        proc.join(10)
+        parent.close()
+
+
 def tick(controller: ElectedController) -> None:
     controller.tick(lambda s, d: {})
 
@@ -448,44 +474,30 @@ def test_a_unit_that_reserves_while_the_memory_is_read_cannot_make_the_reading_i
     assert tracker.floor == services
 
 
-def test_held_bytes_does_not_count_a_process_that_died(ledger: Path) -> None:
-    import multiprocessing as mp
+def test_held_bytes_does_not_count_a_process_that_died(ledger: Path, other_process) -> None:  # noqa: ANN001
     import os
     import signal
 
-    from tests.support import ledger_procs as lp
-
-    ctx = mp.get_context("spawn")
-    parent, child = ctx.Pipe()
     budget = open_budget(ledger, mem=10 * GIB)
-    proc = ctx.Process(target=lp.hold_and_wait, args=(str(ledger), "docling", 2, child))
-    proc.start()
-    assert parent.recv() is True
+    proc = other_process()
     assert budget.held_bytes() > 0
     os.kill(proc.pid, signal.SIGKILL)
-    proc.join()
+    proc.join(10)
     assert budget.held_bytes() == 0  # its slot is returned, not subtracted from the baseline until a reservation fails
 
 
-def test_a_container_restart_onto_a_surviving_ledger_starts_clean_and_keeps_the_floor(ledger: Path) -> None:
+def test_a_container_restart_onto_a_surviving_ledger_starts_clean_and_keeps_the_floor(ledger: Path, other_process) -> None:  # noqa: ANN001
     """The ledger directory is an emptyDir: it outlives a container restart, not a pod replacement."""
-    import multiprocessing as mp
     import os
     import signal
 
-    from tests.support import ledger_procs as lp
-
-    ctx = mp.get_context("spawn")
-    parent, child = ctx.Pipe()
     first = open_budget(ledger, mem=10 * GIB, service="old")
     now = int(time.time() * 1000)
     old = ElectedController(first, 15, BaselineTracker(first, lambda: 5 * GIB))
     old.tick(lambda s, d: {}, now_ms=now)
-    proc = ctx.Process(target=lp.hold_and_wait, args=(str(ledger), "docling", 2, child))
-    proc.start()
-    assert parent.recv() is True
+    proc = other_process()
     os.kill(proc.pid, signal.SIGKILL)  # the container dies: every process of the old incarnation is gone
-    proc.join()
+    proc.join(10)
     first.close()
 
     reborn = open_budget(ledger, mem=10 * GIB, service="new")  # the new container attaches to the same directory
@@ -494,3 +506,30 @@ def test_a_container_restart_onto_a_surviving_ledger_starts_clean_and_keeps_the_
     control.tick(lambda s, d: {}, now_ms=now + 60_000)  # the old controller's beat is stale: this one takes the role
     assert control.is_controller and control.epoch is not None and control.epoch > 1
     assert control.baseline.floor == 5 * GIB and reborn.snapshot()["baseline_ws"] == 5 * GIB
+
+
+@pytest.mark.parametrize("call", ["held_bytes", "held_while"])
+def test_a_forked_child_may_read_the_held_bytes_before_anything_else(ledger: Path, call: str) -> None:
+    """A forked child's first call into the ledger is a read that looks for dead holders before it takes the ledger lock."""
+    import os
+
+    budget = open_budget(ledger)
+    pid = os.fork()
+    if pid == 0:  # the child: no assertion framework here, the exit code is the answer
+        code = 1
+        try:
+            if call == "held_while":
+                budget.held_while(lambda: None)
+            else:
+                budget.held_bytes()
+            code = 0
+        finally:
+            os._exit(code)
+    try:
+        _, status = os.waitpid(pid, 0)
+    finally:
+        try:
+            os.kill(pid, 9)
+        except OSError:
+            pass
+    assert os.WIFEXITED(status) and os.WEXITSTATUS(status) == 0

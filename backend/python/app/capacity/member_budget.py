@@ -648,6 +648,7 @@ class MemberBudget:
         The look for a dead holder takes no ledger lock (it reads the hot block, which is checksummed, and tries each
         occupied slot's lifetime lock); the ledger lock is taken only when someone is found.
         """
+        self._attach_if_forked()  # the hot block is read below, before any ``_txn`` would reattach a forked child's descriptors
         hot = self._read_hot()
         dead = False
         for i in range(MAX_SLOTS):
