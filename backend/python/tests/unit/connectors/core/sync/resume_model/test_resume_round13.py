@@ -2,6 +2,7 @@
 
 The real phase functions and the real PostgreSQL claim store over the fake server on a virtual clock (``tests/support/resume_world.py``).
 A row is rewritten before the pods boot (``rows_patch``); a run is alive while it is in ``World.running`` (it holds the sync lease)."""
+# ruff: noqa: ANN202
 from __future__ import annotations
 
 import asyncio

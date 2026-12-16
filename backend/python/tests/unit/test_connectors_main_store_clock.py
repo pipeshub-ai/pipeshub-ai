@@ -2,6 +2,7 @@
 
 A pod whose clock is 300 s off the store's stamps ``lastSyncFinishedAtTimestamp`` when it cuts a sync short (shutdown) or sweeps the
 rows a crash left (boot); a peer's marker is compared with that stamp, so it is read from the store while the store is open."""
+# ruff: noqa: ANN202
 from __future__ import annotations
 
 import asyncio
