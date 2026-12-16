@@ -21,9 +21,18 @@ offenders() {
       $c =~ s/\t/ /g; next if $c =~ /^\s*#/;
       # every command of the line (split at ; && || | and $( ), so that a later one is seen too
       for my $cmd (split /;|&&|\|\||\||\$\(|`/, $c) {
-        next unless $cmd =~ /(?:^|[\s\/])(?:dc|compose|pipeshub-compose\.sh)(?=\s)(?:\s+-\S+(?:\s+\S+)?)*?\s+exec(?=\s)/;
-        next if $cmd =~ /--index\b/;
-        next if $cmd =~ /\sexec(?:\s+-\S+)*\s+"?postgres"?(?=\s)/;
+        next unless $cmd =~ /(?:^|[\s\/])(?:dc|compose|pipeshub-compose\.sh)(?=\s)(?:\s+-\S+(?:\s+\S+)?)*?\s+exec(?=\s)(.*)$/;
+        my $rest = $1; $rest =~ s/\s#.*$//;   # a trailing comment names no container
+        # exec options come before the service: skip them (and the values of -u -e -w --index), the first word left is the service
+        my ($index, $svc, @w) = (0, "", split " ", $rest);
+        while (@w) {
+          my $w = shift @w;
+          if ($w =~ /^--index(=|$)/) { $index = 1; shift @w if $w eq "--index"; next }
+          if ($w =~ /^(?:-[uew]|--user|--env|--workdir)$/) { shift @w; next }
+          next if $w =~ /^-/;
+          ($svc = $w) =~ s/^["\x27]|["\x27]$//g; last;
+        }
+        next if $index || $svc eq "postgres";
         $cmd =~ s/^\s+//; print "$at: $cmd\n";
       }
     }' "$1"
@@ -47,6 +56,13 @@ caught "a tab before exec"          'dc\texec -T pg-backup true'
 caught "a line continuation"        'dc exec -T \\\n    pg-backup pgbackrest check'
 caught "inside a command substitution" 'x="$(dc exec -T pg-backup pgbackrest info)"'
 caught "after a pipe"               'echo x | dc exec -T pg-backup cat'
+caught "-u postgres before the service"  'dc exec -T -u postgres pg-backup pgbackrest check'
+caught "--user postgres before the service" 'dc exec --user postgres pg-backup pgbackrest check'
+caught "-e and -w values before the service" 'dc exec -e A=postgres -w /tmp pg-backup true'
+caught "--index in a comment after it"   'dc exec -T pg-backup pgbackrest check # TODO: add --index 1'
+caught "--index in the command's own arguments" "dc exec -T pg-backup sh -c 'echo --index'"
+passed "--index=1 form"                  'dc exec --index=1 pg-backup true'
+passed "-u with the postgres service"    'dc exec -u root postgres true'
 passed "--index 1"                  'dc exec -T --index 1 pg-backup true'
 passed "the postgres service"       'scripts/pipeshub-compose.sh exec -T postgres psql -U postgres'
 passed "docker exec by name"        '$DOCKER exec -i "$proj-pg-backup-1" pgbackrest check'
