@@ -31,6 +31,10 @@ from aiohttp.helpers import strip_auth_from_url
 from aiohttp.resolver import DefaultResolver
 from yarl import URL
 
+from app.sources.client.http.address_guard import (
+    AddressNotAllowedError,
+    check_url_allowed,
+)
 from app.utils.url_fetcher import (
     FetchError,
     IPAddress,
@@ -256,6 +260,23 @@ async def _guard_request(
     if proxy is not None:
         _route_through_proxy(request, proxy)
     return await handler(request)
+
+
+async def _check_proxied_hop(
+    request: aiohttp.ClientRequest, handler: aiohttp.ClientHandlerType, *, public_only: bool,
+    guard: aiohttp.ClientMiddlewareType,
+) -> aiohttp.ClientResponse:
+    """A request sent through HTTP(S)_PROXY names its host to the proxy, so the session's resolver
+    never sees it: check that host here, by the endpoint's own rule, on every hop, redirects included.
+
+    shortcut: the proxy looks the name up again (not pinned), as ``check_url_allowed`` says.
+    """
+    if request.proxy is not None:
+        try:
+            await asyncio.to_thread(check_url_allowed, str(request.url), allow_private=False if public_only else None)
+        except AddressNotAllowedError as e:
+            raise UnsafeAddressError(str(e)) from e
+    return await guard(request, handler)
 
 
 def guarded_session_kwargs(

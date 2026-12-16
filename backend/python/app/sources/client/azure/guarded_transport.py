@@ -17,8 +17,10 @@ import functools
 import aiohttp
 from azure.core.pipeline.transport import AioHttpTransport  # type: ignore
 
-from app.connectors.sources.web.address_guard import guarded_session_kwargs
-from app.sources.client.minio.minio import _check_proxied_hop
+from app.connectors.sources.web.address_guard import (
+    _check_proxied_hop,
+    guarded_session_kwargs,
+)
 from app.utils.url_fetcher import private_addresses_blocked
 
 

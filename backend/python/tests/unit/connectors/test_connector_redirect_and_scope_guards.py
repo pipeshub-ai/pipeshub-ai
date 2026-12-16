@@ -112,7 +112,7 @@ def servers(monkeypatch: pytest.MonkeyPatch) -> Iterator[_Servers]:
         web_guard, "_check",
         lambda host, address, **kw: None if _is_redirector(host) else _REAL_CHECK(host, address, **kw),
     )
-    for module in (minio_client, azure_blob):
+    for module in (minio_client, azure_blob, web_guard):
         real = module.check_url_allowed
         monkeypatch.setattr(
             module, "check_url_allowed",
