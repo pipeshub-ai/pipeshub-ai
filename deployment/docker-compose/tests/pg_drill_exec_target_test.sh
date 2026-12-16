@@ -33,9 +33,10 @@ offenders() {
       if ($l =~ /^\s*#/) { $flush->(); $start = $.; @cur = ($l); $flush->(); next }
       $start = $. unless @cur;
       push @cur, $l;
-      # a line continues only on an unescaped final backslash (an odd run of them) that no trailing comment holds
+      # a line continues only when both the raw line and the line without its trailing comment end in an odd run of backslashes
       (my $code = $l) =~ s/(?:^|\s)#.*$//;
-      my $cont = $l =~ /(\\+)$/ && length($1) % 2 == 1 && $code eq $l;
+      my $odd = sub { $_[0] =~ /(\\+)$/ && length($1) % 2 == 1 };
+      my $cont = $odd->($l) && $odd->($code);
       $flush->() unless $cont;
     }
     $flush->();' "$1"
@@ -99,5 +100,6 @@ caught "a backslash inside a trailing comment continues nothing" 'dc exec -T pos
 caught "an escaped backslash before a comment continues nothing" 'dc exec -T postgres true \\\\ # exec-target-ok: no copies\ndc exec -T pg-backup true'
 caught "an escaped space before a hash continues nothing" 'dc exec -T postgres true \\ # exec-target-ok: no copies\ndc exec -T pg-backup true'
 caught "echo with an escaped backslash and a marker" 'echo ok \\\\ # exec-target-ok: reason\ndc exec -T pg-backup true'
+caught "an escaped space holding a hash, then a continued line" 'dc \\\n  -f foo\\ # name.yml \\\n  exec -T pg-backup true'
 caught "a marker with no reason on a continued command" 'dc \\\n  exec -T pg-backup true  # exec-target-ok:'
 exit "$fail"
