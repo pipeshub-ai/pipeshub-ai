@@ -120,6 +120,8 @@ RAW_CALL_ALLOWANCES = {
     ("modules/transformers/embed_admission.py", "embed_images_admitted"):
         "the same multimodal call as _process_image_embeddings, sent in chunks under an admission from the shared bucket",
     ("modules/parsers/pdf/opencv_layout_analyzer.py", "_rasterize_page"): "a PDF byte stream, not a model",
+    ("modules/parsers/pdf/table_hybrid_sync_client.py", "post_batch"):
+        "the answer of the Docling service's own table-structure model: no provider, no cost",
     ("modules/named_entities/strategies/agent/transport.py", "_stream"):
         "an agent turn streamed under the indexing slot; the agent's retries are off (transports)",
 }

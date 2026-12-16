@@ -17,11 +17,12 @@ from app.modules.parsers.pdf.opencv_layout_analyzer import (
     LayoutRegion,
     LayoutRegionType,
     _detect_tables,
+    _extract_table_and_spans,
     _grid_and_spans_by_projection,
     _known_row_spans,
     _merge_regions,
     _merge_table_currency_columns,
-    _reextract_grid_and_spans,
+    _reextract_grid_spans_and_bbox,
     _reextract_region_payload,
     _remember_row_spans,
     _trim_with_spans,
@@ -87,18 +88,27 @@ class TestGridBuildersKeepRowSpans:
 
     def test_reextracted_grid_keeps_row_spans(self) -> None:
         page = _page(_ruled_table_pdf([("A", "B", "C"), ("1", "2", "3"), ("4", "5", "6"), ("7", "8", "9")]))
-        grid, spans = _reextract_grid_and_spans(page, (COLS[0], ROW_TOPS[0], COLS[-1], ROW_TOPS[-1]), PAGE_W, PAGE_H)
+        grid, spans, _own = _reextract_grid_spans_and_bbox(page, (COLS[0], ROW_TOPS[0], COLS[-1], ROW_TOPS[-1]), PAGE_W, PAGE_H)
         assert grid[3] == ["7", "8", "9"]
         _assert_spans_hold_their_rows(spans, ROW_TOPS[:4])
 
     def test_a_word_outside_every_cell_stretches_the_row_it_joins(self) -> None:
-        # The region reaches below the last rule; the word there joins the last row's text,
+        # The crop reaches below the last rule; the word there joins the last row's text,
         # so the last row's box must reach it too.
         page = _page(_ruled_table_pdf([("A", "B", "C"), ("1", "2", "3"), ("4", "5", "6"), ("7", "8", "9")], below="continued"))
-        grid, spans = _reextract_grid_and_spans(page, (COLS[0], ROW_TOPS[0], COLS[-1], ROW_TOPS[-1] + 20.0), PAGE_W, PAGE_H)
+        grid, spans = _extract_table_and_spans(page.within_bbox((COLS[0], ROW_TOPS[0], COLS[-1], ROW_TOPS[-1] + 20.0)))
         last = next(i for i, row in enumerate(grid) if any("continued" in (c or "") for c in row))
         assert spans[last][1] > ROW_TOPS[-1] + 5.0
         assert spans[0] == pytest.approx((ROW_TOPS[0], ROW_TOPS[1]), abs=1.0)
+
+    def test_a_ruled_region_re_read_keeps_a_word_below_its_rules_out_of_the_grid(self) -> None:
+        # Re-reading a region matches the ruled table: a word below its last rule stays text, and the rows keep
+        # their own spans.
+        page = _page(_ruled_table_pdf([("A", "B", "C"), ("1", "2", "3"), ("4", "5", "6"), ("7", "8", "9")], below="continued"))
+        grid, spans, own = _reextract_grid_spans_and_bbox(page, (COLS[0], ROW_TOPS[0], COLS[-1], ROW_TOPS[-1] + 20.0), PAGE_W, PAGE_H)
+        assert own is not None and own[3] == pytest.approx(ROW_TOPS[4], abs=1.0)
+        assert not any("continued" in (c or "") for row in grid for c in row)
+        _assert_spans_hold_their_rows(spans, ROW_TOPS[:4])
 
     def test_projection_rows_span_their_words(self) -> None:
         def word(text: str, x0: float, top: float) -> dict[str, object]:
