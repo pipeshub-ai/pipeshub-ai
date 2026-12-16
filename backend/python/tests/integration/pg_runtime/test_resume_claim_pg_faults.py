@@ -167,8 +167,11 @@ async def test_the_clock_is_the_stores_not_the_pods(monkeypatch: pytest.MonkeyPa
     finally:
         await conn.close()
     a = await _store()
-    assert abs(a.boot_ms - store_ms) < 3000
     import app.connectors.core.sync.resume_claim as rc
+
+    # this process's boot: the store's time less the process's age (the consumers and the drain run before the store opens)
+    age_ms = (time.monotonic() - rc._PROCESS_STARTED) * 1000  # noqa: SLF001
+    assert abs(a.boot_ms - (store_ms - age_ms)) < 3000
 
     real = time.time
     monkeypatch.setattr(rc.time, "time", lambda: real() + 300)

@@ -179,8 +179,11 @@ async def test_the_clock_is_the_stores_not_the_pods(redis_server, monkeypatch: p
     a = await _open(host, port)
     sec, usec = await client.time()
     store_ms = int(sec) * 1000 + int(usec) // 1000
-    assert abs(a.boot_ms - store_ms) < 2000
     import app.connectors.core.sync.resume_claim as rc
+
+    # this process's boot: the store's time less the process's age (the consumers and the drain run before the store opens)
+    age_ms = (time.monotonic() - rc._PROCESS_STARTED) * 1000  # noqa: SLF001
+    assert abs(a.boot_ms - (store_ms - age_ms)) < 2000
 
     real = time.time
     monkeypatch.setattr(rc.time, "time", lambda: real() + 300)  # this pod's clock is 5 minutes fast
