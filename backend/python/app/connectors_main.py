@@ -61,17 +61,12 @@ from app.connectors.core.base.token_service.startup_service import startup_servi
 from app.connectors.core.constants import ConnectorStateKeys, SyncRunOutcome
 from app.connectors.core.factory.connector_factory import ConnectorFactory
 from app.connectors.core.sync.resume_claim import (  # noqa: E402 - after set_service_suffix(), like the imports around it
-    _ERROR_AFTER_SECONDS as ERROR_AFTER_SECONDS,
-)
-from app.connectors.core.sync.resume_claim import (  # noqa: E402
-    _ERROR_EVERY_SECONDS as ERROR_EVERY_SECONDS,
-)
-from app.connectors.core.sync.resume_claim import (  # noqa: E402
-    _OPEN_RETRY_SECONDS as OPEN_RETRY_SECONDS,
-)
-from app.connectors.core.sync.resume_claim import (  # noqa: E402
+    ERROR_AFTER_SECONDS,
+    ERROR_EVERY_SECONDS,
+    OPEN_RETRY_SECONDS,
     OWED_ALWAYS,
     ROW_GONE,
+    STATUS,
     ResumeClaim,
     ResumeClaimStore,
     ResumeJob,
@@ -81,9 +76,6 @@ from app.connectors.core.sync.resume_claim import (  # noqa: E402
     boot_resume_health,
     publish_status_metrics,
     resume_without_claim,
-)
-from app.connectors.core.sync.resume_claim import (
-    STATUS as RESUME_STATUS,
 )
 from app.connectors.core.sync.sync_coordinator import (
     connector_processes,
@@ -446,7 +438,7 @@ async def _open_claim_store(app_container: ConnectorAppContainer, logger: loggin
         try:
             redis_config = await MessagingUtils._get_redis_config(app_container)
             store = await ResumeClaimStore.open(logger, redis_config)
-            RESUME_STATUS.store_shut_since = None
+            STATUS.store_shut_since = None
             return store
         except StoreUnavailable:
             pass
@@ -454,7 +446,7 @@ async def _open_claim_store(app_container: ConnectorAppContainer, logger: loggin
             raise
         except Exception as e:
             error_class.log_failure(logger, "resume_claim.config_unavailable", e, level=logging.WARNING, include_error_text=False)
-        RESUME_STATUS.store_shut_since = RESUME_STATUS.store_shut_since or loop.time()
+        STATUS.store_shut_since = STATUS.store_shut_since or loop.time()
         await asyncio.sleep(OPEN_RETRY_SECONDS)
 
 
@@ -462,12 +454,12 @@ async def _boot_resume_monitor(logger: logging.Logger) -> None:
     """Gauges every few seconds, and the ERROR line: once the store has been out for 60 s, then every 10 minutes."""
     loop = asyncio.get_running_loop()
     last_log: float | None = None
-    while RESUME_STATUS.active:
+    while STATUS.active:
         try:
             publish_status_metrics()
         except Exception as e:
             error_class.log_failure(logger, "boot_resume.metrics_failed", e, level=logging.WARNING, include_error_text=False)
-        since = RESUME_STATUS.store_shut_since
+        since = STATUS.store_shut_since
         if since is None:
             last_log = None
         else:
@@ -476,10 +468,10 @@ async def _boot_resume_monitor(logger: logging.Logger) -> None:
                 last_log = now
                 log_event(
                     logger, "boot_resume.waiting_for_store", level=logging.ERROR,
-                    connectors=RESUME_STATUS.remaining + RESUME_STATUS.waiters, longest_wait_s=int(now - since),
+                    connectors=STATUS.remaining + STATUS.waiters, longest_wait_s=int(now - since),
                 )
-        if RESUME_STATUS.state() is None:
-            RESUME_STATUS.active = False
+        if STATUS.state() is None:
+            STATUS.active = False
             break
         await asyncio.sleep(5.0)
     publish_status_metrics()
@@ -688,17 +680,17 @@ async def _resume_phase(app_container: ConnectorAppContainer, built: list[_Built
     Everything that waits for the claim store waits here, where nothing else depends on it. Returns once every connector has
     been decided; connectors behind a holder carry on in takeover waiters."""
     logger = app_container.logger()
-    RESUME_STATUS.reset()
+    STATUS.reset()
     if not built:
         return True
-    RESUME_STATUS.active = True
-    RESUME_STATUS.remaining = len(built)
+    STATUS.active = True
+    STATUS.remaining = len(built)
     _hold_takeover_task(app_container, spawn_detached(_boot_resume_monitor(logger), name="boot_resume_monitor"))
     claim: ResumeClaim | None = None
     try:
         store: ResumeClaimStore | None = None
         if resume_without_claim():
-            RESUME_STATUS.unclaimed = True
+            STATUS.unclaimed = True
             logger.warning(
                 "CONNECTOR_RESUME_WITHOUT_CLAIM is set: every connector resumes in this process without the claim, "
                 "so a rollout may resume one twice"
@@ -723,7 +715,7 @@ async def _resume_phase(app_container: ConnectorAppContainer, built: list[_Built
                     logger, "resume_claim.connector_failed", e, level=logging.ERROR, include_error_text=False, connector_id=b.connector_id
                 )
             finally:
-                RESUME_STATUS.remaining -= 1
+                STATUS.remaining -= 1
 
         results = await asyncio.gather(*[_one(b) for b in ordered], return_exceptions=True)
         for r in results:

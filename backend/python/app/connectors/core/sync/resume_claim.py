@@ -58,12 +58,12 @@ _HEALTH_CHECK_SECONDS = 15.0
 _PG_HEALTH_CHECK_SECONDS = 60.0  # a new pool is several round trips: a slow server takes a while to open
 _TRIP_AFTER = 3
 _PROBE_EVERY_SECONDS = 5.0
-_OPEN_RETRY_SECONDS = 5.0
+OPEN_RETRY_SECONDS = 5.0
 _MAX_CONNECTORS_IN_FLIGHT = 32  # connectors between their claim and their finish at once (``ResumeClaim.admission``)
 _ASK_PAUSES = (0.5, 1.0, 2.0, 5.0)
 _SHUTDOWN_GIVE_BACK_SECONDS = 2.0
-_ERROR_AFTER_SECONDS = 60.0
-_ERROR_EVERY_SECONDS = 600.0
+ERROR_AFTER_SECONDS = 60.0
+ERROR_EVERY_SECONDS = 600.0
 
 _STATUS_RUNNING = ("SYNCING", "FULL_SYNCING")
 _STATUS_QUEUED = "QUEUED"

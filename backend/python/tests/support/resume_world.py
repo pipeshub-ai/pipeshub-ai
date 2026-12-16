@@ -354,7 +354,8 @@ class World:
             return a[-1] in w.webhook
 
         async def open_claim_store(app_container: Any, logger: Any) -> ResumeClaimStore | None:  # noqa: ANN401
-            from app.connectors_main import OPEN_RETRY_SECONDS, RESUME_STATUS
+            from app.connectors.core.sync.resume_claim import OPEN_RETRY_SECONDS
+            from app.connectors.core.sync.resume_claim import STATUS as RESUME_STATUS
 
             while True:
                 try:
