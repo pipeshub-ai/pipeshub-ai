@@ -1,5 +1,5 @@
 """The boot resume, driven through the real phase functions and the real PostgreSQL claim store over a fake server on a virtual
-clock: the scenarios of the design's model (reviews/G-24-sim-r4), as a test. See ``tests/support/resume_world.py``."""
+clock: the scenarios of the design's protocol model, as a test. See ``tests/support/resume_world.py``."""
 # ruff: noqa: ANN202, C408
 from __future__ import annotations
 

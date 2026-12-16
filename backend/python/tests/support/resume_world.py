@@ -5,7 +5,7 @@ What is real: ``connectors_main._build_connectors``, ``_resume_phase``, ``_start
 or a real Redis or PostgreSQL). What is faked: the graph (rows a test sets), the connector's construction, the dispatcher
 (it publishes an event), the consumer (it redeems the licence in the store and starts a run), the Kafka consumers' start.
 
-The run model is the model's (reviews/G-24-sim-r4/rev4.py): an event arrives after ``consumer_lag``; with a run in flight it is
+The run model: an event arrives after ``consumer_lag``; with a run in flight it is
 dropped when it predates the run, else a back-to-back run follows; the run's first status write comes ``row_lag`` later and
 stamps ``lastSyncStartedAtTimestamp`` from the store's clock.
 """
