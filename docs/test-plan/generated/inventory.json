@@ -2,8 +2,8 @@
  "generatedBy": "scripts/harness_test_inventory.py",
  "componentMap": "docs/test-plan/data/components.json",
  "harnessTestFiles": 2153,
- "claimedTestFiles": 4584,
- "claimedTests": 50166,
+ "claimedTestFiles": 4586,
+ "claimedTests": 50171,
  "claimedFilesByLevel": {
   "cohesion": 64,
   "component": 41,
@@ -18,7 +18,7 @@
   "live": 6,
   "perf": 3,
   "replay": 17,
-  "unit": 3805
+  "unit": 3807
  },
  "components": [
   {
@@ -18034,15 +18034,15 @@
    "id": "LEG",
    "name": "Legacy query path (today's loop)",
    "status": "built (reference and kill-switch target)",
-   "files": 971,
-   "tests": 20805,
+   "files": 973,
+   "tests": 20810,
    "filesByLevel": {
     "contract": 7,
     "integration": 3,
     "integration-docker": 2,
     "live": 6,
     "replay": 1,
-    "unit": 952
+    "unit": 954
    },
    "testsByLevel": {
     "contract": 93,
@@ -18050,7 +18050,7 @@
     "integration-docker": 25,
     "live": 39,
     "replay": 7,
-    "unit": 20624
+    "unit": 20629
    },
    "markers": {
     "ai_agents": 6,
@@ -20130,6 +20130,12 @@
      "tests": 24
     },
     {
+     "path": "backend/python/tests/unit/agents/actions/knowledge_graph/test_search_tool_consistency.py",
+     "level": "unit",
+     "markers": [],
+     "tests": 2
+    },
+    {
      "path": "backend/python/tests/unit/agents/actions/knowledge_graph/test_search_turn_filters.py",
      "level": "unit",
      "markers": [],
@@ -21960,6 +21966,12 @@
      "level": "unit",
      "markers": [],
      "tests": 27
+    },
+    {
+     "path": "backend/python/tests/unit/agents/chat_modes/test_prefetch_citation_consistency.py",
+     "level": "unit",
+     "markers": [],
+     "tests": 3
     },
     {
      "path": "backend/python/tests/unit/agents/chat_modes/test_private_answer_stream.py",
