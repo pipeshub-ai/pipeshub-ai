@@ -375,7 +375,7 @@ async def test_a_shutdown_between_the_publish_and_the_finish_does_not_start_the_
     host, port, _ = redis_server
     ids = _ids(30)
 
-    async def fault(world, proxies) -> None:  # noqa: ANN001
+    async def fault(world, proxies) -> None:
         await wait_for_publish(world)
         await world.shutdown(0)
 

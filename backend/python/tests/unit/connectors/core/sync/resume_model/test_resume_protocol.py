@@ -496,10 +496,10 @@ async def test_a_start_that_fails_after_the_fence_releases_the_token_so_the_rede
     """The lock write raises after the row was fenced: the event is redelivered, and its licence (redeemed again) can begin the start."""
     row: dict = {"_key": "c1", "status": "IDLE"}
 
-    async def get_document(*a, **k):  # noqa: ANN202
+    async def get_document(*a, **k):
         return dict(row)
 
-    async def cas(key, collection, updates, expected, *a, **k):  # noqa: ANN202
+    async def cas(key, collection, updates, expected, *a, **k):
         if any(row.get(f) != v for f, v in expected.items()):
             return False
         row.update({f: v for f, v in updates.items() if v is not None})

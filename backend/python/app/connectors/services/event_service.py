@@ -35,7 +35,11 @@ from app.connectors.core.constants import ConnectorStateKeys
 from app.connectors.core.factory.connector_factory import ConnectorFactory
 from app.connectors.core.registry.filters import read_saved_filters
 from app.connectors.core.registry.folder_id_scope import remove_contents_first
-from app.connectors.core.sync.resume_claim import begin_licence, redeem_licence, release_licence
+from app.connectors.core.sync.resume_claim import (
+    begin_licence,
+    redeem_licence,
+    release_licence,
+)
 from app.connectors.core.sync.run_context import permission_skip_scope
 from app.connectors.core.sync.sync_coordinator import (
     Admission,
