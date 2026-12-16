@@ -13,6 +13,7 @@ fail=0
 # the offending commands in a file: continuation lines joined, comments and tabs dropped; prints "lineno: command"
 offenders() {
   perl -e '
+    use Text::ParseWords;
     my ($n, $buf, $start) = (0, "", 0);
     while (my $l = <>) {
       $n++; chomp $l; $start ||= $n;
@@ -24,13 +25,14 @@ offenders() {
         next unless $cmd =~ /(?:^|[\s\/])(?:dc|compose|pipeshub-compose\.sh)(?=\s)(?:\s+-\S+(?:\s+\S+)?)*?\s+exec(?=\s)(.*)$/;
         my $rest = $1; $rest =~ s/\s#.*$//;   # a trailing comment names no container
         # exec options come before the service: skip them (and the values of -u -e -w --index), the first word left is the service
-        my ($index, $svc, @w) = (0, "", split " ", $rest);
+        my ($index, $svc, @w) = (0, "", shellwords($rest));   # quote-aware, nothing is evaluated
         while (@w) {
           my $w = shift @w;
-          if ($w =~ /^--index(=|$)/) { $index = 1; shift @w if $w eq "--index"; next }
+          # index 0 selects no replica in Compose, so only an integer above 0 names the stack
+          if ($w =~ /^--index(?:=(.*))?$/) { my $v = defined $1 ? $1 : shift @w; $index = 1 if defined $v && $v =~ /^[1-9][0-9]*$/; next }
           if ($w =~ /^(?:-[uew]|--user|--env|--workdir)$/) { shift @w; next }
           next if $w =~ /^-/;
-          ($svc = $w) =~ s/^["\x27]|["\x27]$//g; last;
+          $svc = $w; last;
         }
         next if $index || $svc eq "postgres";
         $cmd =~ s/^\s+//; print "$at: $cmd\n";
@@ -63,6 +65,12 @@ caught "--index in a comment after it"   'dc exec -T pg-backup pgbackrest check 
 caught "--index in the command's own arguments" "dc exec -T pg-backup sh -c 'echo --index'"
 passed "--index=1 form"                  'dc exec --index=1 pg-backup true'
 passed "-u with the postgres service"    'dc exec -u root postgres true'
+caught "-e with a quoted value holding the service name" "dc exec -e 'PGAPPNAME=backup postgres' pg-backup pgbackrest check"
+caught "-e with a double-quoted value holding the service name" 'dc exec -e "PGAPPNAME=backup postgres" pg-backup pgbackrest check'
+caught "--index 0 (the same as none)" 'dc exec --index 0 pg-backup true'
+caught "--index=0 (the same as none)" 'dc exec --index=0 pg-backup true'
+passed "--index=2"                       'dc exec --index=2 pg-backup true'
+passed "-e with a quoted value, postgres service" "dc exec -e 'A=b c' postgres true"
 passed "--index 1"                  'dc exec -T --index 1 pg-backup true'
 passed "the postgres service"       'scripts/pipeshub-compose.sh exec -T postgres psql -U postgres'
 passed "docker exec by name"        '$DOCKER exec -i "$proj-pg-backup-1" pgbackrest check'
