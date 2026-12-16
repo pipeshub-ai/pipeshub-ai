@@ -40,9 +40,9 @@ from app.connectors.core.base.data_store.graph_data_store import (
     is_timeout,
 )
 from app.connectors.core.constants import ConnectorStateKeys, SyncRunOutcome
-from app.connectors.core.sync.resume_claim import coordination_now_ms
 from app.connectors.core.sync.full_sync_coverage import FullSyncCoverage, FullSyncSeen
 from app.connectors.core.sync.full_sync_delete import delete_what_full_sync_missed
+from app.connectors.core.sync.resume_claim import coordination_now_ms
 from app.connectors.core.sync.run_context import (
     GraphTimeoutBudget,
     SyncRunStats,

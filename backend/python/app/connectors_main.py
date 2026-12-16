@@ -5,9 +5,9 @@ import logging
 import os
 import time
 import traceback
-from dataclasses import dataclass
 from collections.abc import AsyncGenerator, Awaitable, Callable
 from contextlib import asynccontextmanager
+from dataclasses import dataclass
 from typing import Any
 
 import uvicorn
@@ -71,7 +71,7 @@ from app.connectors.core.sync.resume_claim import (  # noqa: E402
 )
 from app.connectors.core.sync.resume_claim import (  # noqa: E402
     OWED_ALWAYS,
-    STATUS as RESUME_STATUS,
+    ROW_GONE,
     ResumeClaim,
     ResumeClaimStore,
     ResumeJob,
@@ -80,8 +80,10 @@ from app.connectors.core.sync.resume_claim import (  # noqa: E402
     StoreUnavailable,
     boot_resume_health,
     publish_status_metrics,
-    ROW_GONE,
     resume_without_claim,
+)
+from app.connectors.core.sync.resume_claim import (
+    STATUS as RESUME_STATUS,
 )
 from app.connectors.core.sync.sync_coordinator import (
     connector_processes,
