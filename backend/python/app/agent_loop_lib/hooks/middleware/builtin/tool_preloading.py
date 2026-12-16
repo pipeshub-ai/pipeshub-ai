@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import logging
 import re
+from contextvars import ContextVar
 from typing import TYPE_CHECKING
 
 from app.agent_loop_lib.hooks.middleware.context import AgentLifecycleContext
@@ -35,6 +36,11 @@ tool_disclosure` — so there is nothing for preloading to usefully unlock).
 
 logger = logging.getLogger(__name__)
 
+# The pointer part ("may also be relevant") this run's preloading rendered, exactly as it is in the prompt, or None.
+# Set on every run's PRE_AGENT (child runs share the runtime's hooks), so a model-call interceptor can tell those bytes
+# apart from the rest of the prompt.
+RENDERED_POINTERS: ContextVar[str | None] = ContextVar("tool_preloading_rendered_pointers", default=None)
+
 
 def tool_preloading(
     *,
@@ -58,6 +64,7 @@ def tool_preloading(
     search_index = index or KeywordToolIndex()
 
     async def _middleware(ctx: AgentLifecycleContext, next_fn) -> None:
+        RENDERED_POINTERS.set(None)
         scope = ctx.scope
         if scope is None or ctx.goal is None or not ctx.goal.description:
             await next_fn()
@@ -102,6 +109,7 @@ def tool_preloading(
             scope.visible_tools = scope.visible_tools | set(unlock_names)
 
         section = _render_preload_section(unlocked, pointers)
+        RENDERED_POINTERS.set(_render_pointers(pointers) or None)
         if section:
             scope.extra_prompt_sections["preloaded_tools"] = section
         else:
@@ -206,12 +214,18 @@ def _render_preload_section(
             "fetch_tools for them:\n" + lines
         )
     if pointers:
-        lines = "\n".join(f"- {name}: {description}" for name, description in pointers)
-        parts.append(
-            "The following toolset(s) may also be relevant — call fetch_tools(toolset) "
-            "if one turns out to apply:\n" + lines
-        )
+        parts.append(_render_pointers(pointers))
     return "\n\n".join(parts)
 
 
-__all__ = ["tool_preloading"]
+def _render_pointers(pointers: list[tuple[str, str]]) -> str:
+    if not pointers:
+        return ""
+    lines = "\n".join(f"- {name}: {description}" for name, description in pointers)
+    return (
+        "The following toolset(s) may also be relevant — call fetch_tools(toolset) "
+        "if one turns out to apply:\n" + lines
+    )
+
+
+__all__ = ["RENDERED_POINTERS", "tool_preloading"]
