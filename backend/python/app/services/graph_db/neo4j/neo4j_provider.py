@@ -10604,12 +10604,13 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
         *,
         raise_on_error: bool = False,
         with_dates: bool = False,
-        exclude_app_ids: frozenset[str] = frozenset(),
         limit: int | None = None,
+        exclude_app_ids: frozenset[str] = frozenset(),
     ) -> dict[str, str] | list[DatedRow]:
         """
         Get a mapping of virtualRecordId -> recordId from Knowledge Bases (RecordGroups).
         With ``with_dates``, every row instead, with its dates (``dated_scope``); with ``limit`` too, at most that many.
+        A KB in ``exclude_app_ids`` is left out, even when named in ``kb_ids``.
 
         Args:
             user_id: The userId field value
@@ -10618,8 +10619,6 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
             metadata_filters: Optional metadata filters
             time_range: Optional source created/modified time bounds in epoch ms — see
                 `_build_time_range_conditions` for the accepted keys.
-            exclude_app_ids: KBs left out even where the user holds a permission on them,
-                even when named in ``kb_ids``.
 
         Returns:
             Dict mapping virtualRecordId -> recordId for accessible KB records
@@ -10635,10 +10634,8 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
             # file collection) are excluded so they never surface in
             # unscoped search. An explicit kb_ids list — how a project chat
             # reaches its own hidden KB — is honoured as-is.
-            if kb_ids:
-                kb_filter_clause = f" WHERE {cypher_app_in_org('kb', '$orgId')} AND kb.id IN $kb_ids AND NOT kb.id IN $exclude_app_ids"
-            else:
-                kb_filter_clause = f" WHERE {cypher_app_in_org('kb', '$orgId')} AND coalesce(kb.isHidden, false) = false AND NOT kb.id IN $exclude_app_ids"
+            kb_scope = " AND kb.id IN $kb_ids" if kb_ids else " AND coalesce(kb.isHidden, false) = false"
+            kb_filter_clause = f" WHERE {cypher_app_in_org('kb', '$orgId')}{kb_scope} AND NOT kb.id IN $exclude_app_ids"
 
             # Prepare parameters (populated further below, and mutated by time-range conditions)
             parameters = {
@@ -10681,8 +10678,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
                 WHERE ute.type = "USER"
                 OPTIONAL MATCH (team)-[tke:PERMISSION]->(kb:App {{type: "KB"}})
                 // Only a team and a collection of the request's organization count
-                WHERE tke.type = "TEAM" AND {cypher_team_of_org('team', '$orgId')} AND {cypher_app_in_org('kb', '$orgId')}{' AND kb.id IN $kb_ids' if kb_ids else ' AND coalesce(kb.isHidden, false) = false'}
-                  AND NOT kb.id IN $exclude_app_ids
+                WHERE tke.type = "TEAM" AND {cypher_team_of_org('team', '$orgId')} AND {cypher_app_in_org('kb', '$orgId')}{' AND kb.id IN $kb_ids' if kb_ids else ' AND coalesce(kb.isHidden, false) = false'} AND NOT kb.id IN $exclude_app_ids
                 OPTIONAL MATCH (r:Record)-[:BELONGS_TO]->(kb)
                 WHERE {cypher_searchable_record("r")}
                   AND {live_record}
@@ -11072,7 +11068,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
         raise_on_error: bool = False,
         exclude_app_ids: frozenset[str] = frozenset(),
     ) -> dict[str, str]:
-        """KB half of the accessible map: live access check, cached contents.
+        """KB half of the accessible map: live access check, cached contents. A KB in ``exclude_app_ids`` is left out.
 
         Only valid for an unfiltered request — the cached per-KB maps carry no
         metadata filter or time range, so the caller must have ruled both out.
@@ -11085,10 +11081,8 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
             accessible = await self._get_accessible_kb_ids(
                 user_id, org_id, include_hidden=bool(kb_ids)
             )
-            accessible_set = set(accessible)
-            targets = [kb for kb in kb_ids if kb in accessible_set] if kb_ids else accessible
-            # The per-KB maps are shared by every user, so an excluded KB is dropped here rather than from a cached map.
-            targets = [kb for kb in targets if kb not in exclude_app_ids]
+            accessible_set = set(accessible) - exclude_app_ids
+            targets = [kb for kb in (kb_ids or accessible) if kb in accessible_set]
 
             if not targets:
                 return {}
@@ -11568,18 +11562,19 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
                 )
 
             def kb_task(kb_filter: list[str] | None) -> "Awaitable[dict[str, str]]":
+                kb_read = functools.partial(self._get_kb_virtual_ids, exclude_app_ids=exclude_app_ids)
                 if copies and row_limit is not None:
-                    return lambda: self._get_kb_virtual_ids(  # type: ignore[return-value]
+                    return lambda: kb_read(  # type: ignore[return-value]
                         user_id, org_id, kb_filter, metadata_filters, time_range=time_range,
-                        raise_on_error=True, with_dates=True, limit=row_limit, exclude_app_ids=exclude_app_ids,
+                        raise_on_error=True, with_dates=True, limit=row_limit,
                     )
                 if copies:
                     return rows_within(
                         shared,
                         ("kb", user_id, org_id, tuple(kb_filter or ()), frozen_filters(metadata_filters), tuple(sorted(exclude_app_ids))),
-                        lambda span: self._get_kb_virtual_ids(
+                        lambda span: kb_read(
                             user_id, org_id, kb_filter, metadata_filters, time_range=span,
-                            raise_on_error=True, with_dates=True, exclude_app_ids=exclude_app_ids,
+                            raise_on_error=True, with_dates=True,
                         ),
                         time_range,
                     )
@@ -11591,15 +11586,15 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
                     return read_within(
                         shared,
                         ("kb", user_id, org_id, tuple(kb_filter or ()), frozen_filters(metadata_filters), tuple(sorted(exclude_app_ids))),
-                        lambda: self._get_kb_virtual_ids(
+                        lambda: kb_read(
                             user_id, org_id, kb_filter, metadata_filters, time_range=shared.span,
-                            raise_on_error=True, with_dates=True, exclude_app_ids=exclude_app_ids,
+                            raise_on_error=True, with_dates=True,
                         ),
                         time_range, raise_on_error=raise_on_error, logger=self.logger,
                     )
-                return self._get_kb_virtual_ids(
+                return kb_read(
                     user_id, org_id, kb_filter, metadata_filters, time_range=time_range,
-                    raise_on_error=raise_on_error, exclude_app_ids=exclude_app_ids,
+                    raise_on_error=raise_on_error,
                 )
 
             # Step 3: Determine tasks

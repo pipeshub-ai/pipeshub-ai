@@ -1421,11 +1421,6 @@ _AQL_DEDUPED_RETURN = "RETURN DISTINCT {virtualRecordId: pair.virtualRecordId, r
 _AQL_DATED_RETURN = "RETURN pair"
 
 
-def _smallest_record_per_virtual_id(results: list[dict] | None) -> dict[str, str]:
-    """``virtualRecordId -> recordId`` over the pair rows, the smallest record id winning."""
-    return smallest_per_virtual_id((r.get("virtualRecordId"), r.get("recordId")) for r in results or () if r)
-
-
 def _aql_row_limit(bind_vars: dict[str, Any], limit: int | None) -> str:
     """A bounded walk's cut, inside the loop: only rows the walk returns count toward it (a record without a virtual
     record id is dropped after the loop), so a walk that returns fewer than ``limit`` rows was not cut."""
@@ -1433,6 +1428,11 @@ def _aql_row_limit(bind_vars: dict[str, Any], limit: int | None) -> str:
         return ""
     bind_vars["rowLimit"] = int(limit)
     return "FILTER record.virtualRecordId != null\n                        LIMIT @rowLimit"
+
+
+def _smallest_record_per_virtual_id(results: list[dict] | None) -> dict[str, str]:
+    """``virtualRecordId -> recordId`` over the pair rows, the smallest record id winning."""
+    return smallest_per_virtual_id((r.get("virtualRecordId"), r.get("recordId")) for r in results or () if r)
 
 
 def _dated_rows(results: list[dict] | None) -> list[DatedRow]:
@@ -30303,12 +30303,13 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
         *,
         raise_on_error: bool = False,
         with_dates: bool = False,
-        exclude_app_ids: frozenset[str] = frozenset(),
         limit: int | None = None,
+        exclude_app_ids: frozenset[str] = frozenset(),
     ) -> dict[str, str] | list[DatedRow]:
         """
         Get a mapping of virtualRecordId -> recordId from Knowledge Bases (RecordGroups).
         With ``with_dates`` and ``limit``, at most ``limit`` dated rows from each of the direct and team paths.
+        A KB in ``exclude_app_ids`` is left out, even when named in ``kb_ids``.
 
         Args:
             user_id: The userId field value
@@ -30317,8 +30318,6 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
             metadata_filters: Optional metadata filters
             time_range: Optional source created/modified time bounds in epoch ms —
                 see `_append_source_created_time_filters` for the accepted keys.
-            exclude_app_ids: KBs left out even where the user holds a permission on them,
-                even when named in ``kb_ids``.
 
         Returns:
             Dict mapping virtualRecordId -> recordId for accessible KB records
@@ -30912,18 +30911,19 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
                 )
 
             def kb_task(kb_filter: list[str] | None) -> "Awaitable[dict[str, str]]":
+                kb_read = functools.partial(self._get_kb_virtual_ids, exclude_app_ids=exclude_app_ids)
                 if copies and row_limit is not None:
-                    return lambda: self._get_kb_virtual_ids(  # type: ignore[return-value]
+                    return lambda: kb_read(  # type: ignore[return-value]
                         user_id, org_id, kb_filter, metadata_filters, time_range=time_range,
-                        raise_on_error=True, with_dates=True, limit=row_limit, exclude_app_ids=exclude_app_ids,
+                        raise_on_error=True, with_dates=True, limit=row_limit,
                     )
                 if copies:
                     return rows_within(
                         shared,
                         ("kb", user_id, org_id, tuple(kb_filter or ()), frozen_filters(metadata_filters), tuple(sorted(exclude_app_ids))),
-                        lambda span: self._get_kb_virtual_ids(
+                        lambda span: kb_read(
                             user_id, org_id, kb_filter, metadata_filters, time_range=span,
-                            raise_on_error=True, with_dates=True, exclude_app_ids=exclude_app_ids,
+                            raise_on_error=True, with_dates=True,
                         ),
                         time_range,
                     )
@@ -30931,15 +30931,15 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
                     return read_within(
                         shared,
                         ("kb", user_id, org_id, tuple(kb_filter or ()), frozen_filters(metadata_filters), tuple(sorted(exclude_app_ids))),
-                        lambda: self._get_kb_virtual_ids(
+                        lambda: kb_read(
                             user_id, org_id, kb_filter, metadata_filters, time_range=shared.span,
-                            raise_on_error=True, with_dates=True, exclude_app_ids=exclude_app_ids,
+                            raise_on_error=True, with_dates=True,
                         ),
                         time_range, raise_on_error=raise_on_error, logger=self.logger,
                     )
-                return self._get_kb_virtual_ids(
+                return kb_read(
                     user_id, org_id, kb_filter, metadata_filters, time_range=time_range,
-                    raise_on_error=raise_on_error, exclude_app_ids=exclude_app_ids,
+                    raise_on_error=raise_on_error,
                 )
 
             if scope is None:
