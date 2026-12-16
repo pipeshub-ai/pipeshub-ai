@@ -1,6 +1,5 @@
 import 'reflect-metadata';
 import { expect } from 'chai';
-import { Request, Response } from 'express';
 import sinon from 'sinon';
 import * as configUtil from '../../../../src/modules/configuration_manager/utils/util';
 import { SetupRequiredError } from '../../../../src/libs/errors/setup-required.error';
@@ -17,7 +16,7 @@ const run = async (values: Record<string, string>) => {
   const next = sinon.spy();
   await requireFileSetup({
     get: async (key: string) => values[key] ?? null,
-  } as never)({} as Request, {} as Response, next);
+  } as never)({} as never, {} as never, next);
   return next.firstCall.args[0] as SetupRequiredError | undefined;
 };
 
@@ -47,12 +46,12 @@ describe('requireFileSetup', () => {
 });
 
 describe('requireChatModelForFiles', () => {
-  it('lets a text upload through without reading the models', () => {
+  it('lets a text upload through without reading the models', async () => {
     const get = sinon.spy();
     const next = sinon.spy();
-    requireChatModelForFiles({ get } as never)(
-      { body: { fileBuffers: [{ originalname: 'notes.txt' }] } } as Request,
-      {} as Response,
+    await requireChatModelForFiles({ get } as never)(
+      { body: { fileBuffers: [{ originalname: 'notes.txt' }] } } as never,
+      {} as never,
       next,
     );
     expect(next.calledOnceWithExactly()).to.equal(true);
@@ -71,8 +70,8 @@ describe('requireChatModelForFiles with a renamed upload', () => {
         body: {
           fileBuffers: [{ originalname: 'a.txt', filePath: 'a.csv' }],
         },
-      } as Request,
-      {} as Response,
+      } as never,
+      {} as never,
       next,
     );
     expect(next.firstCall.args[0]).to.be.instanceOf(SetupRequiredError);

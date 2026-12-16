@@ -812,7 +812,11 @@ export function createUserRouter(container: Container) {
         next();
         return;
       }
-      void smtpConfigCheck(config.cmBackend, config.scopedJwtSecret)(req, res, next);
+      void smtpConfigCheck(config.cmBackend, config.scopedJwtSecret)(
+        req,
+        res,
+        next,
+      );
     },
     async (
       req: AuthenticatedUserRequest,

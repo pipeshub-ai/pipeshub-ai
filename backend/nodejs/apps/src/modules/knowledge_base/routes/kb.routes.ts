@@ -1,5 +1,8 @@
 import { Router } from 'express';
-import { requireChatModelForFiles, requireFileSetup } from '../../enterprise_search/utils/default-chat-model';
+import {
+  requireChatModelForFiles,
+  requireFileSetup,
+} from '../../enterprise_search/utils/default-chat-model';
 import { Container } from 'inversify';
 import { AuthMiddleware } from '../../../libs/middlewares/auth.middleware';
 import {
