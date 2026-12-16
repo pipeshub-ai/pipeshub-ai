@@ -439,7 +439,12 @@ for (const p of __panels) {
             self._thread = threading.Thread(target=_run_loop, daemon=True, name="crawl4ai-browser")
             self._thread.start()
             started.wait()
-            await self._run_in_browser_thread(self._start_proxy())
+            try:
+                await self._run_in_browser_thread(self._start_proxy())
+            except BaseException:
+                # A half-started fetcher keeps its loop, so a retry would skip the proxies: unwind it.
+                await self.close()
+                raise
         await self._run_in_browser_thread(self._supervisor_for(browser_like=browser_like))
 
     async def _start_proxy(self) -> None:

@@ -457,6 +457,34 @@ class TestWebAndRSSFollowTheScope:
             fetcher._loop = None
             await fetcher._close_proxy()
 
+    async def test_failed_proxy_start_is_unwound_so_a_retry_starts_again(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        """The second (personal) guard proxy failing to bind must not leave a running loop
+        behind: start() would then skip the proxies on every retry."""
+        import app.connectors.sources.web.crawl4ai_fetcher as fetcher_mod
+
+        real_start = fetcher_mod.start_guard_proxy
+        calls: list[bool] = []
+
+        async def flaky(*args: object, operator_hosts: bool = True, **kwargs: object) -> asyncio.Server:
+            calls.append(operator_hosts)
+            if len(calls) == 2:
+                raise OSError("address in use")
+            return await real_start(*args, operator_hosts=operator_hosts, **kwargs)
+
+        monkeypatch.setattr(fetcher_mod, "start_guard_proxy", flaky)
+        monkeypatch.setattr(fetcher_mod.Crawl4AIFetcher, "_supervisor_for", AsyncMock())
+        fetcher = fetcher_mod.Crawl4AIFetcher()
+        with pytest.raises(OSError):
+            await fetcher.start()
+        assert fetcher._loop is None and fetcher._thread is None and fetcher._proxy is None
+        try:
+            await fetcher.start()
+            assert fetcher._proxy is not None and fetcher._public_proxy is not None
+            assert fetcher._semaphore is not None
+        finally:
+            await fetcher.close()
+        assert calls == [True, False, True, False]
+
 
 class TestChatFetchIgnoresTheOperatorHosts:
     """WEB_CONNECTOR_ALLOWED_HOSTS is the admin's list for team crawls. A chat's or agent's fetch
